@@ -140,6 +140,42 @@ save-cli-test:
 save-cli-install:
     cargo install --path crates/save-cli
 
+# --- KSP-in-the-loop harness (mod/Nova.TestDriver + crates/ksp-harness) ---
+#
+# Nova.TestDriver is a stock-only KSPAddon that executes line-delimited JSON
+# commands from 127.0.0.1 on KSP's main thread. ksp-harness launches KSP
+# headless (-batchmode -nographics), drives it, and runs scripted scenarios.
+# Neither depends on Nova, Waterfall, Dragonglass or ModuleManager.
+
+# Build the in-game test driver.
+test-driver-build config="Release":
+    dotnet build mod/Nova.TestDriver/Nova.TestDriver.csproj -c {{config}}
+
+# Install the test driver into a KSP directory (default ./game). It is
+# inert unless KSP is started with NOVA_TESTDRIVER_PORT set.
+test-driver-install ksp_path="./game": test-driver-build
+    mkdir -p "{{ksp_path}}/GameData/NovaTestDriver"
+    cp mod/Nova.TestDriver/build/Nova.TestDriver.dll "{{ksp_path}}/GameData/NovaTestDriver/"
+    @echo "Installed → {{ksp_path}}/GameData/NovaTestDriver"
+
+# Build the harness client.
+harness-build:
+    cargo build --release -p ksp-harness
+
+# Run the harness CLI against ./game (forward args):
+#   just harness start | status | stop
+#   just harness cmd launch craft="Kerbal X"
+#   just harness wait scene==FLIGHT flight_ready==true
+harness *args: harness-build
+    target/release/ksp-harness "$@"
+
+# Boot KSP headless, run one scenario, quit KSP. Exit code 0 = pass.
+harness-run scenario="smoke": test-driver-install harness-build
+    target/release/ksp-harness run {{scenario}}
+
+# The milestone-1 check: stock craft to the pad, warp, launch.
+harness-smoke: (harness-run "smoke")
+
 # --- Release packaging ---
 
 # Stage GameData/Nova/ into a zip for distribution. Includes:
