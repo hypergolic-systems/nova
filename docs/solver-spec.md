@@ -55,8 +55,8 @@ For each process, activity `a_p`. For each reachable pair and resource, a flow `
 4. **Store state.** An empty store cannot discharge. A full store cannot charge.
 5. **Reach.** Flows exist only between pairs in the reach relation.
 6. **Conservation.** Every unit leaving a store or producer arrives at exactly one consumer or store.
-8. **Link capacities.** A cross-vessel process (§5) is also bounded by the capacity of each link it uses.
 7. **Resources with no store.** A resource that no reachable store can absorb (for example heat with no sink) must balance exactly among processes.
+8. **Link capacities.** A cross-vessel process (§5) is also bounded by the capacity of each link it uses.
 
 These are all linear. Call the set of solutions the **feasible set**.
 
