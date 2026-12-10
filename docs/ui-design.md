@@ -1,6 +1,6 @@
 # Nova UI design
 
-Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative.
+Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative.
 
 This document describes how the Nova UI looks, how it is organised, and why. The code is in `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the vessel view in `components/vessel/` with its model and adapters in `vessel/`, the rest of the flight HUD in `components/flight/`, and the shapes nova-server is being built to serve in `design/`.
 
@@ -109,8 +109,8 @@ Weight carries hierarchy: bold for names, totals and times; regular for everythi
 |---|---|
 | `ui/StatusMark` | The status glyph. |
 | `ui/Gauge` | The level bar: white fill, quarter marks, optional cyan reserve line. Colour only when flagged. |
-| `ui/StoreRow`, `StoreList` | A stored quantity: `code ×count │ gauge │ amount │ rate │ time left`. Same columns everywhere. A group opens to its members, worst first, eight at a time. A cyan tick before the time means "time to the reserve line". A row may carry one line under it for something that belongs to the store (a tank's cooler: lamp, state, button). |
-| `ui/UnitRow`, `FlowList` | A producer or consumer, or a group: lamp, name, count ("3 of 4" when some are not running), note, value, action button. Supply and demand totals are drawn as bars on one scale; demand above supply is hatched, not amber, because a battery may be covering it. A flow with no unit (experiments, antennas) is rows with no figures and no total. |
+| `ui/StoreRow`, `StoreList` | A stored quantity: `code ×count │ gauge │ amount │ rate │ time left`. Same columns everywhere. A group opens to its members, worst first, eight at a time. The rate and time captions appear only when some row has a rate. A cyan tick before the time means "time to the reserve line". A row may carry one line under it for something that belongs to the store (a tank's cooler: lamp, state, button). |
+| `ui/UnitRow`, `FlowList` | A producer or consumer, or a group: lamp, name, count ("3 of 4" when some are not running), note, value, action button. Short of room, the note is cut before the name. Supply and demand totals are drawn as bars on one scale that start at the same place; the part of demand that supply does not cover is hatched, not amber, because a battery may be covering it. A flow with no unit (experiments, antennas) is rows with no figures and no total. |
 | `ui/Facts` | Label and value pairs. |
 | `ui/Button` | The one button: cyan outline, filled for a primary action, dashed while a command is pending. |
 | `ui/StatusTiles` | The seven tiles. |
@@ -255,6 +255,7 @@ Placement is pure functions of rectangles (`design/place.ts`, tested).
 
 - **Hovering a list row:** to the right of the stock list, its top on the row's top. Sweeping down the list moves the card only vertically, in row steps, beside the row being read (`tracking/card-list-row.png`, `card-list-row-bottom.png`).
 - **Hovering a map icon:** beside where the pointer was when the hover started: right, else left, else below, else above, else a diagonal. If the icon then drifts (warp, camera), the card does not follow it.
+- **An icon under a Nova panel that takes no pointer** (the summary docked in the flight map) can still be hovered. The card then goes beside that panel, not over it.
 - **Never over** the thing hovered (the anchor includes stock's own caption label beside the icon), never over a stock widget, always fully on screen (`tracking/card-edge-*.png`). Stock's widgets are not hard-coded: the mod reports their rectangles (`keepOut`), because their size depends on stock's UI scale.
 - **The selected vessel** docks in a fixed column on the right edge (`placeDockSlot`). The column depends on the screen and on stock's widgets only, never on the vessel, so the view does not move from one selection to the next; it grows down the column and scrolls inside it. Two columns are tried, flush with the edge and stepped left of a narrow widget on it (the KnowledgeBase tabs), and the one with the taller clear span is used. A stock panel opening in the column shortens it (`keepOut` changes) and the view stays clear.
 - Pointing at another vessel shows its glance beside the docked view, which is how two vessels are compared (`vessel-view/tracking-4-selected-and-hover.png`). Pointing at the selected vessel adds nothing.
@@ -265,7 +266,7 @@ Timing: the first card appears after the pointer has rested 70 ms, so crossing a
 
 `VesselViewLayer` is mounted by the tracking-station entry (`tracking.ts`, where it is the whole of Nova's UI) and by the flight HUD, for the map view. It renders nothing until the mod reports a hover or a selection.
 
-In flight the rack already holds a full view, so the vessel selected in the map docks at *summary* depth (headlines, no input) beside the rack, and "Show" in the fleet panel brings it into the rack (`vessel-view/flight-3-map-glance-and-summary.png`). A vessel the rack is already showing gets no card.
+In flight the rack already holds a full view, so the vessel selected in the map docks at *summary* depth (headlines, no input, no chevrons) on the right edge under a short rack or beside a tall one, and "Show" in the fleet panel brings it into the rack (`vessel-view/flight-3-map-glance-and-summary.png`, `flight-4-map-rack-open.png`). A vessel the rack is already showing gets no card. Cards keep clear of everything Nova and Dragonglass already have on the flight screen: the rack, the time bar, the annunciator, the fleet panel, the staging stack and the navball (`flight-5-map-fleet-open.png`). Panels are 92% opaque, so one over another shows both.
 
 ### 14.6 What it needs
 
@@ -439,7 +440,7 @@ Every subsystem body is the same things in the same order (`VesselSection`): sto
 | Power | EC, opening to each battery | Supply: solar arrays, RTGs, fuel cells. Demand: avionics, ion engines, reaction wheels, cryocoolers, radiator pumps, lights, landing legs. | | Extend / Retract per array and for all; Start / Stop test load; cooler stage |
 | Propulsion (was Propulsion and Tanks) | One row per propellant, opening to its tanks, a cooler line under a cooled tank | Thrust: chemical and nuclear engines. Ion engines. | Reactor instrument: core temperature against idle, operating and limit, and the throttle. Editor: the tank loadout editor. | Start / Shut down; Start reactor; throttle (drag); Reset trip; cooler stage |
 | Thermal | Temperatures toward their limits (RTG, ion core, reactor core), with time to the limit where the rate is known | Rejection: radiators. Heat load: RTGs, ion engines, cryocoolers. | | Extend / Retract radiator; cooler stage |
-| Comms (was System) | A probe's stored commands | Commands in and out. Antennas. | Link, link rate, slowest hop, signal to noise | Extend / Retract antenna |
+| Comms (was System) | A probe's stored commands | Commands in and out. Antennas. | Link; and while there is one, link rate, slowest hop, signal to noise | Extend / Retract antenna |
 | Crew | | | One line per kerbal: trait and part | |
 | Science | Data storage, opening to each store with its file count | Experiments | The atmosphere and long-term-study drawings with what is covered; the goo chamber | Start / Stop experiment; View files; goo cover |
 
@@ -469,6 +470,7 @@ A craft being built has no rates, no forecasts and nothing to switch. That is `m
 - The horizon and notices give way to one line: "Rated figures. Rates and forecasts begin at launch."
 - Flows show rated figures (an array's rated output, a wheel's rated draw). Stores show what is loaded: batteries full, tanks as filled. Rate and time columns are blank and their captions are dropped.
 - There are no control buttons. The craft is configured by the tank loadout editor (an instrument of Propulsion) and the part menu.
+- Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
 - Only what a design can know is built: power, propulsion, comms. Thermal needs a solver; crew and science need a flight.
 - It adds the staging section, and its kind reads "Design".
 
@@ -503,6 +505,28 @@ In their place: 2,694 lines in 13 files (`components/vessel/`, `src/vessel/`), o
 
 Kept as instruments: the science drawings, `FileListModal`, `MysteryGooChamber`, `editor/TanksView` with `TankRowEditor`.
 
+### 16.8.1 Review in a browser, 2026-12-10
+
+Every state in `ui/tools/hud-shots/vessel-view.json` was looked at in Chrome at 1080p, 1440p and 4K, at scale 1.5 and in compact density, and a script checked every row of every fixture vessel, with every section and group open, for text cut short, rows spilling out of the view and neighbours overlapping. What was wrong and is fixed:
+
+- A demand a hair above supply hatched the whole bar. Only the uncovered part is hatched now.
+- Supply and demand bars started at different places when their labels differed in length ("Rejection", "Heat load").
+- "rate" and "time left" captions stood over columns with nothing in them (tanks at rest, data stores).
+- A long name and a long note cut each other short (`HG-55 High Gain …  retracted, 5.70 Mbit/s at…`). The name wins; a retracted antenna's note is "retracted".
+- With no link, Comms showed three rows of dashes. It shows "Link: None".
+- A periapsis under the surface used a hyphen for its minus sign.
+- At summary depth the section titles were indented for a chevron that is not there.
+- In the flight map a glance could land on top of the docked summary, and on the time bar, fleet panel, staging stack or navball: only the rack was avoided.
+- At a UI scale above 1 the summary no longer counted the rack as owning the right edge and docked in the middle of the map.
+- The editor showed a tank loaded empty in amber.
+
+Found and not fixed:
+
+- **A unitless Δv on the PRP tile.** On the fixtures, a vessel that reports Δv shows `1.8k` or `190` there, beside tiles in percent and time. The tile is 42 px wide inside, which does not fit a unit. See §16.9.
+- **The time bar and the annunciator overlap** when the UI scale is set above the automatic one (1.5 at 1080p): the annunciator is centred on the screen and the bar grows into it. Not reached at the automatic scale at 1080p, 1440p or 4K.
+- **A glance at scale 1.5 on a 1080p screen** can have nowhere clear to go and then covers part of the staging stack. It takes the place that covers least.
+- The science drawings fill progress in the cyan that elsewhere means "you can act on this" (§11, left alone).
+
 ### 16.9 Decisions for the owner
 
 1. **Key stores at every depth.** The alternative keeps the rack as it was and makes the glance a different arrangement of it.
@@ -512,6 +536,7 @@ Kept as instruments: the science drawings, `FileListModal`, `MysteryGooChamber`,
 5. **Derived time left on the mod's path.** Key stores show "4m 10s" from the mod's level and rate. That is arithmetic on reported numbers, not a forecast, and it raises no caution. If even that should wait for the server, the adapter can drop rates.
 6. **The reactor's uncoloured temperature bar** (§16.4).
 7. **nova-server's `PowerDevice` has one kind for every consumer.** The mod's topics distinguish avionics, wheels, coolers, lights; the server path lists them as "Loads" named by part. A finer kind, or a label, in `VESSEL_POWER` would let both sources give the same rows. The same goes for per-kind notes (why a unit is not running), which §9 already asks for.
+8. **What the PRP tile says.** Percent of the emptiest propellant, or Δv when the vessel reports one, with no unit (`1.8k`). Pick one: always percent, with Δv in the headline; or Δv with the tile's code reading `Δv`.
 
 ### 16.10 Not verified
 
