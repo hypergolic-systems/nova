@@ -1,0 +1,39 @@
+# PB-NUK Radioisotope Thermoelectric Generator (stock `rtg`).
+# Nova's design for it, ported from configs/overrides/electrical/RTG.cfg by
+# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+#
+# PB-NUK Pu-238 RTG, MMRTG-class (Curiosity / Perseverance). 125 W
+# electrical BOL from ~2 kW thermal at ~6% conversion efficiency —
+# the remaining ~1875 W is waste heat the cooling loop has to deal
+# with. Decay quantized to 0.1%/step → ~46 d/step at Pu-238's
+# 87.7-year half-life; both electrical and waste heat decay together.
+#
+# Thermal model: device temperature ranges 0..525 °C (real MMRTG
+# hot-side limit). thermalMassJK sets the heat capacity of the
+# device; together they imply buffer capacity = thermalMassJK ×
+# maxOperatingTempC = 1.05 MJ. At 1875 W production (no cooling,
+# vacuum) the device crosses 0 → 525 °C in roughly 9 minutes.
+#
+# Built-in body radiation is quantized into 10 discrete rejection
+# tiers (R_i = envFactor × i / N). At full T (saturated) the device
+# rejects 1800 W in vacuum / 2200 W at 1 atm; intermediate buffer
+# fractions step down linearly. The buffer pins to its equilibrium
+# tier when reached — no cycling at marginal cooling. See Rtg.cs
+# for the full model. maxHeatRateOut leaves headroom over nominal
+# waste production so radiators can drain stored heat (not just
+# match production).
+#
+# It removed the part's ModuleCoreHeat, ModuleGenerator. It left the part's
+# ModuleCargoPart in place.
+part = "rtg"
+dry_mass_kg = 80           # stock's mass: the patch leaves it alone
+
+[rtg]
+power_w = 125              # electrical, when new
+half_life_days = 32032
+thermal_output_w = 2000    # decay heat, when new
+max_operating_temp_c = 525
+thermal_mass_j_per_k = 2000
+max_heat_out_w = 3000      # to the vessel's heat bus
+vacuum_rejection_w = 1800  # radiated when hot
+atm_rejection_w = 2200

@@ -38,7 +38,9 @@ fn weight(size: &str) -> f64 {
     }
 }
 
-pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count: usize) -> BTreeMap<&'static str, String> {
+/// `designed`: the stock parts with a Nova definition; `removed`: the ones
+/// the old design removed from the game.
+pub fn tables(census: &Census, entries: &[Entry], designed: &BTreeSet<String>, removed: &BTreeSet<String>) -> BTreeMap<&'static str, String> {
     let mut t: BTreeMap<&'static str, String> = BTreeMap::new();
     let player: Vec<&Entry> = entries.iter().filter(|e| !e.part.hidden).collect();
     let hidden: Vec<&Entry> = entries.iter().filter(|e| e.part.hidden).collect();
@@ -54,11 +56,11 @@ pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count
     let _ = writeln!(s, "| … not offered (kerbals, flag, asteroid, comet, parts hidden from the tech tree) | {} |", hidden.len());
     let _ = writeln!(s, "| Distinct stock modules named by those parts | {} |", ROWS.len());
     let _ = writeln!(s, "| Player parts with no `MODULE` at all | {} |", player.iter().filter(|e| e.part.modules.is_empty()).count());
-    let _ = writeln!(s, "| Player parts with a hand-written definition today | {existing_count} |");
-    let _ = writeln!(s, "| Player parts the existing server could simulate, given a definition file (every blocking need exists) | {} |", player.iter().filter(|e| e.works_with(&exists)).count());
-    let _ = writeln!(s, "| Player parts the generator writes a *complete* definition for | {} |", count(Level::Complete));
-    let _ = writeln!(s, "| Player parts the generator writes a *functional* definition for (losses listed in the file) | {} |", count(Level::Functional));
-    let _ = writeln!(s, "| Player parts it does not write | {} |", count(Level::None));
+    let _ = writeln!(s, "| Stock parts with a designed Nova definition (`data/Parts/Stock`; §1.1) | {} |", designed.len());
+    let _ = writeln!(s, "| *Analysis only:* player parts whose every blocking stock behaviour the server already has | {} |", player.iter().filter(|e| e.works_with(&exists)).count());
+    let _ = writeln!(s, "| *Analysis only:* player parts whose stock config the generator can restate *completely* in the simulated subset of the schema | {} |", count(Level::Complete));
+    let _ = writeln!(s, "| *Analysis only:* … *functionally* (losses listed in the draft) | {} |", count(Level::Functional));
+    let _ = writeln!(s, "| *Analysis only:* … not restatable | {} |", count(Level::None));
     t.insert("summary", s);
 
     // ---- categories ------------------------------------------------------
@@ -346,7 +348,8 @@ pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count
 
     // ---- milestones ------------------------------------------------------------------------
     let mut s = String::new();
-    let _ = writeln!(s, "| After | Adds | Parts that work | … complete | Newly working | Newly working, by category |\n|---|---|---:|---:|---:|---|");
+    let player_designed = player.iter().filter(|e| designed.contains(&e.part.name)).count();
+    let _ = writeln!(s, "| After | Adds | Parts whose stock behaviour is covered (\"work\") | … complete | … of the {player_designed} with a Nova design: work | … complete | Newly working | Newly working, by category |\n|---|---|---:|---:|---:|---:|---:|---|");
     let mut before: BTreeSet<&str> = BTreeSet::new();
     for (i, m) in MILESTONES.iter().enumerate() {
         let built = matrix::built_through(i);
@@ -363,12 +366,14 @@ pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count
         before = working.iter().map(|e| e.part.name.as_str()).collect();
         let _ = writeln!(
             s,
-            "| **{}** {} | {} | {} | {} | {} | {} |",
+            "| **{}** {} | {} | {} | {} | {} | {} | {} | {} |",
             m.id,
             m.title,
             if i == 0 { "(exists)".to_string() } else { ticks(m.items) },
             working.len(),
             complete,
+            working.iter().filter(|e| designed.contains(&e.part.name)).count(),
+            player.iter().filter(|e| designed.contains(&e.part.name) && e.complete_with(&built)).count(),
             new,
             by_cat.iter().map(|(c, n)| format!("{c} {n}")).collect::<Vec<_>>().join(", ")
         );
@@ -380,7 +385,7 @@ pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count
         player.len(),
         if never.is_empty() { "none".into() } else { examples(&never, 20) }
     );
-    let _ = writeln!(s, "\nS0 counts what the existing server could simulate given a definition file; {existing_count} parts have one today.");
+    let _ = writeln!(s, "\nThe milestones count stock behaviour the server would have to cover, part by part. They are not a count of Nova parts: a part is a Nova part only once it has a design (§1.1). The two middle columns are the parts that have one: how many of them the milestone leaves with nothing of stock's blocking behaviour missing, and with nothing of stock's missing at all.");
     t.insert("milestones", s);
 
     // ---- greedy ordering ---------------------------------------------------------------------
@@ -501,16 +506,15 @@ pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count
     let _ = writeln!(s, "<details><summary>The {} functional ones</summary>\n\n{}\n\n</details>", functional.len(), names(&functional));
     t.insert("generator", s);
 
-    t.insert("existing", existing.to_string());
 
     // ---- every part -----------------------------------------------------------------------------------
     let mut s = String::new();
-    let _ = writeln!(s, "| Part | Title | Category | From | Mass t | Needs, to work | Also, to be complete | Works | Complete | Generated |\n|---|---|---|---|---:|---|---|:-:|:-:|:-:|");
+    let _ = writeln!(s, "| Part | Title | Category | From | Mass t | Nova design | Needs, to work | Also, to be complete | Works | Complete | Restatable |\n|---|---|---|---|---:|:-:|---|---|:-:|:-:|:-:|");
     for e in entries {
         let list = |blocking: bool| e.needs.iter().filter(|n| n.blocking == blocking && !EXISTS.contains(&n.item)).map(|n| n.item).collect::<Vec<_>>().join(" ");
         let _ = writeln!(
             s,
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             e.part.name,
             e.part.title.replace('|', "/"),
             if e.part.hidden { "(not offered)" } else { e.part.category.as_str() },
@@ -520,6 +524,13 @@ pub fn tables(census: &Census, entries: &[Entry], existing: &str, existing_count
                 _ => "",
             },
             e.part.mass_t.map_or("–".into(), gen::num),
+            if designed.contains(&e.part.name) {
+                "**yes**"
+            } else if removed.contains(&e.part.name) {
+                "removed"
+            } else {
+                ""
+            },
             list(true),
             list(false),
             milestone_label(e.functional_at),

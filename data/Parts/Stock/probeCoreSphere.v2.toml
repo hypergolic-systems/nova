@@ -1,0 +1,30 @@
+# Probodobodyne Stayputnik (stock `probeCoreSphere.v2`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/probeCoreSphere_v2.cfg and
+# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter.
+# It left the part's ModuleKerbNetAccess in place.
+part = "probeCoreSphere.v2"
+dry_mass_kg = 50           # stock's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 10               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 360000        # stock: 10 units of ElectricCharge (36 kJ each)
+max_rate_w = 100           # in or out
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000
+
+[data_storage]
+capacity_bytes = 102400

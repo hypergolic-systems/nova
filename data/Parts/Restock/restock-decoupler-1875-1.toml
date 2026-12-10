@@ -1,0 +1,13 @@
+# TD-18 Decoupler (ReStock Plus `restock-decoupler-1875-1`).
+# Nova's design for it, ported from
+# configs/overrides/structural/restock-decoupler-1875-1.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDecouple. It left the part's ModuleCargoPart,
+# ModulePartVariants, ModuleTestSubject, ModuleToggleCrossfeed in place.
+part = "restock-decoupler-1875-1"
+dry_mass_kg = 90           # ReStock Plus's mass: the patch leaves it alone
+
+[decoupler]
+ejection_impulse_ns = 1250 # to each side: ejectionForce = 125 kN, halved, for one 0.02 s frame
+explosive_node = "top"

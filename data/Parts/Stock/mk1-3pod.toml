@@ -1,0 +1,55 @@
+# Mk1-3 Command Pod (stock `mk1-3pod`).
+# Nova's design for it, ported from configs/overrides/electrical/mk1-3pod.cfg
+# and configs/overrides/propulsion/mk1-3pod.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCommand, ModuleConductionMultiplier,
+# ModuleDataTransmitter, ModuleInventoryPart, ModuleLiftingSurface,
+# ModuleProbeControlPoint, ModuleRCSFX, ModuleReactionWheel,
+# ModuleScienceContainer, ModuleScienceExperiment. It left the part's
+# FlagDecal, ModuleColorChanger in place.
+part = "mk1-3pod"
+dry_mass_kg = 2600         # stock's mass: the patch leaves it alone
+command = true
+crew_capacity = 3
+
+[load]
+power_w = 150              # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 9000000       # stock: 150 units of ElectricCharge (60 kJ each)
+max_rate_w = 2500          # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 15000
+yaw_torque_nm = 15000
+roll_torque_nm = 15000
+power_w = 750              # with one axis at full torque
+
+# Stock holds 30 units of MonoPropellant (120 kg); this holds 120 L of
+# Hydrazine (120 kg).
+[tank_volume]
+volume_l = 120
+max_rate_l_per_s = 100     # in or out, shared by the slices
+
+[[tank]]
+resource = "Hydrazine"
+capacity_l = 120
+
+[rcs]
+thrust_n = 1000            # per nozzle, vacuum
+isp_s = 230                # vacuum
+thruster_transform = "thrustTransform"
+
+[[rcs.propellant]]
+resource = "Hydrazine"
+ratio = 1                  # by volume
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

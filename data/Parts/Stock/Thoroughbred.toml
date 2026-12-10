@@ -1,0 +1,32 @@
+# S2-17 "Thoroughbred" Solid Fuel Booster (stock `Thoroughbred`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/solidBoosterS2-17.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleEngines, ModuleGimbal. It left the part's
+# FXModuleAnimateThrottle, FXModuleLookAtConstraint, ModuleSurfaceFX in place.
+part = "Thoroughbred"
+dry_mass_kg = 10000        # stock's mass: the patch leaves it alone
+
+# Stock: 8000u × 7.5 kg/u = 60000 kg. Nova: 60000/1.8 ≈ 33333 L.
+# Stock holds 8000 units of SolidFuel (60000 kg); this holds 33335 L of Solid
+# Propellant (60003 kg).
+[tank_volume]
+volume_l = 33335
+max_rate_l_per_s = 600     # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 33335
+
+[engine]
+thrust_n = 1700000         # vacuum
+isp_s = 270                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume

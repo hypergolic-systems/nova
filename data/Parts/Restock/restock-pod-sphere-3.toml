@@ -1,0 +1,30 @@
+# SP-3 'Mandarin' Reentry Module (ReStock Plus `restock-pod-sphere-3`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/restock-pod-sphere-3.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand,
+# ModuleConductionMultiplier, ModuleDataTransmitter, ModuleInventoryPart,
+# ModuleScienceContainer, ModuleScienceExperiment. It left the part's
+# ModuleAblator, ModuleAnchoredDecoupler, ModuleColorChanger,
+# ModulePartVariants in place.
+part = "restock-pod-sphere-3"
+dry_mass_kg = 2250         # ReStock Plus's mass: the patch leaves it alone
+command = true
+crew_capacity = 3
+
+[load]
+power_w = 125              # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 2700000       # stock: 50 units of ElectricCharge (54 kJ each)
+max_rate_w = 750           # in or out
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

@@ -1,0 +1,34 @@
+# RC-XS1 Remote Guidance Unit (ReStock Plus `restock-drone-core-0625-1`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/restock-drone-core-0625-1.cfg and
+# configs/overrides/propulsion/restock-drone-core-0625-1.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleProbeControlPoint, ModuleReactionWheel, ModuleSAS,
+# ModuleScienceContainer. It left the part's ModuleKerbNetAccess in place.
+part = "restock-drone-core-0625-1"
+dry_mass_kg = 50           # ReStock Plus's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 2                # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 180000        # stock: 10 units of ElectricCharge (18 kJ each)
+max_rate_w = 50            # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 250
+yaw_torque_nm = 250
+roll_torque_nm = 250
+power_w = 25               # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

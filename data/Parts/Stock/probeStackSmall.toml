@@ -1,0 +1,38 @@
+# RC-001S Remote Guidance Unit (stock `probeStackSmall`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/probeStackSmall.cfg and
+# configs/overrides/propulsion/probeStackSmall.cfg and
+# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleReactionWheel, ModuleScienceContainer. It left the part's
+# ModuleKerbNetAccess, ModuleProbeControlPoint, ModuleSAS in place.
+part = "probeStackSmall"
+dry_mass_kg = 100          # stock's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 8                # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 180000        # stock: 15 units of ElectricCharge (12 kJ each)
+max_rate_w = 50            # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 500
+yaw_torque_nm = 500
+roll_torque_nm = 500
+power_w = 25               # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000
+
+[data_storage]
+capacity_bytes = 204800

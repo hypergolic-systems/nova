@@ -1,0 +1,70 @@
+# LV-N410 'Cherenkov' Atomic Rocket Motor (ReStock Plus `restock-engine-cherenkov`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-engine-cherenkov.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# ReStockPlus Cherenkov — 2.5m nuclear-thermal rocket. 300 kN / 820 s vac;
+# ~5× LV-N's thrust scale (60 kN / 800 s).
+#
+# Tuning derived from liquidEngineLV-N.cfg by proportional scaling, with
+# some sublinear adjustments (see comments below). See LV-N for the
+# model docs — reactor state machine, throttle slew, heat balance, decay
+# heat scheduling all carry over unchanged.
+#
+# Key scaling decisions:
+#   • Power 5× LV-N (300 MW → 1.5 GW max).
+#   • Thermal mass 5× (125 kJ/K → 625 kJ/K) — proportional to reactor
+#     material mass.
+#   • Cooling coefficient ~3× (3300 W/K → 10000 W/K) — surface area
+#     scales as mass^(2/3), so radiative cooling lags volume growth.
+#     Net: cooling time from operating to cold is similar (~250 s),
+#     not the proportional 1000 s a 5× cooling would give.
+#   • OperatingTempK kept at 2700 (same as LV-N) — Cherenkov's 20 s
+#     of extra Isp comes from a hypothetically longer expansion bell,
+#     not a hotter core. Keeps gameplay throttle-temperature feel
+#     identical to LV-N.
+#   • WarmupDurationSec 60 (vs 45 LV-N) — larger reactor takes
+#     proportionally longer to warm; small bump that's noticeable.
+#
+# Nova-NTR design choice (matching LV-N): no gimbal. Strip ModuleGimbal
+# explicitly so the :LAST gimbal-inherit patch doesn't reattach it.
+#
+# On the KSP side the old patch removed the part's `EFFECTS` and set
+# `stagingIcon = LIQUID_ENGINE`. It removed the part's ModuleAlternator,
+# ModuleEnginesFX, ModuleGimbal. It left the part's FXModuleLookAtConstraint,
+# FXModuleThrottleEffects, ModuleColorChanger, ModuleJettison,
+# ModulePartVariants, ModuleTestSubject in place.
+part = "restock-engine-cherenkov"
+dry_mass_kg = 12000        # ReStock Plus's mass: the patch leaves it alone
+
+[nuclear_engine]
+thrust_n = 300000          # vacuum
+isp_s = 820                # vacuum
+thermal_mass_j_per_k = 625000
+ambient_k = 290
+cold_threshold_k = 320
+warmup_s = 60
+idle_temp_k = 1500
+operating_temp_k = 2700
+spool_end_throttle = 0.25
+idle_power_w = 75000000
+max_power_w = 1500000000
+cooling_w_per_k = 10000
+inlet_temp_k = 20
+propellant_heat_capacity_j_per_kg_k = 14300
+slew_per_s = 0.1
+decay_tau_s = 30
+chemistry = "ntr-lh2"      # _finalize/chemistry.cfg: the propellant below
+
+[[nuclear_engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 1                  # by volume
+
+# Waterfall plume fallback — WaterfallRestock's RestockPlusCherenkov.cfg
+# (if installed) strips this block and adds its own with custom audio,
+# smoke particles, and the same waterfall-ntr-lh2-1 template. Without
+# WaterfallRestock, this block keeps the engine visually alive.
+[effects]
+waterfall_template = "waterfall-ntr-lh2-1"
+waterfall_module_id = "novaCherenkovFX"
+waterfall_controllers = ["atmosphereDepth"] # stock Waterfall controllers the template reads

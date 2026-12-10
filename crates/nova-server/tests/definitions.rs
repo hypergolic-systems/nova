@@ -2,8 +2,9 @@
 //! connected KSP adds to them (proto/nova_control.proto, "What a part is").
 //!
 //! KSP-free. The directories are fixtures: the server's own
-//! (`fixtures/GameData`), one shaped like stock's (`fixtures/stock-shaped`)
-//! with the definitions Nova ships for seven stock parts (`data/`) and the
+//! (`fixtures/GameData`), one shaped like stock's (`fixtures/stock-shaped`:
+//! seven parts) with the definitions Nova ships for those seven (`data/`,
+//! which defines every part that has a design) and the
 //! attach nodes extracted from a real KSP (`fixtures/extracted`). On those
 //! the scripted client flies the craft that `crates/ksp-harness/src/nova.rs`
 //! flies in the real game. The format itself is tested in `src/defs.rs`.
@@ -14,24 +15,44 @@ use std::path::{Path, PathBuf};
 
 use common::{
     close, copy_dir, extracted_definitions, fixture_gamedata, ksp_nodes, loaded_parts, server_args, shipped_definitions,
-    stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer,
+    slice_definitions, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
 };
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
 use nova_scripted_client::ScriptedClient;
 use nova_server::catalog::{Catalog, DecouplerDef, NodeKind, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS, G0, TIER_BAC, TIER_MLI};
+use nova_server::defs;
 
 const BOOSTER_THRUST: f64 = 215_000.0;
-const BOOSTER_ISP: f64 = 320.0;
-/// kg per unit of either propellant.
-const DENSITY: f64 = 5.0;
+const BOOSTER_ISP: f64 = 315.0;
+/// kg per litre.
+const RP1: f64 = 0.8;
+const LOX: f64 = 1.2;
+const METHANE: f64 = 0.42;
+/// The FL-T400's default loadout, litres: kerosene and oxygen at the
+/// LV-T45's 2:3.
+const BOOSTER_RP1: f64 = 800.0;
+const BOOSTER_LOX: f64 = 1200.0;
+/// The slice craft's FL-T100, litres: methane and oxygen at the LV-909's 4:5.
+const UPPER_METHANE: f64 = 220.0;
+const UPPER_LOX: f64 = 275.0;
+/// Fraction of a tank's capacity that boils off a second under plain
+/// insulation: a hundredth a day for oxygen, half that for methane.
+const LOX_BOILOFF: f64 = 0.01 / 86_400.0;
+const METHANE_BOILOFF: f64 = 0.005 / 86_400.0;
+const SLICE_DRY: f64 = 100.0 + 10.0 + 62.5 + 500.0 + 40.0 + 250.0 + 1500.0;
+
+/// Kilograms a second the slice craft loses to boil-off while every
+/// cryogenic tank on it has something in it.
+fn slice_boiloff(booster_lox: bool) -> f64 {
+    let booster = if booster_lox { BOOSTER_LOX * LOX_BOILOFF * LOX } else { 0.0 };
+    booster + UPPER_LOX * LOX_BOILOFF * LOX + UPPER_METHANE * METHANE_BOILOFF * METHANE
+}
 const PAD_ALTITUDE: f64 = 72.5;
 /// The slice craft's root above its lowest attach node, plus the clearance.
 const ROOT_HEIGHT: f64 = 5.4663068 + 0.15;
 /// Rest positions down the stack (KSP's Y), from the parts' attach nodes.
 const STACK_Y: [f64; 7] = [0.0, -0.2870818, -0.6995818, -1.0120818, -1.8920818, -2.9238068, -3.8363068];
-const SLICE_PARTS: [&str; 7] =
-    ["probeCoreOcto.v2", "batteryBankMini", "fuelTankSmallFlat", "liquidEngine3.v2", "Decoupler.1", "fuelTank", "liquidEngine2.v2"];
 
 fn body(index: u32, name: &str, parent: i32, mu: f64, radius: f64, period: f64, sma: f64) -> cp::BodyDef {
     cp::BodyDef {
@@ -180,20 +201,102 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
 }
 
 #[test]
-fn the_stock_stand_in_files_define_the_seven_parts_of_the_slice() {
-    // What Nova ships, by itself: sound, and every part of it marked.
+fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
+    // What Nova ships, by itself: sound. A file that is wrong in any way
+    // (an unknown key, a resource or propellant nobody defines, a tank that
+    // overflows its volume) is a problem, and there are none.
     let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
     assert_eq!((shipped.problems(), shipped.warnings()), (&[] as &[String], &[] as &[String]));
-    let mut names: Vec<&str> = shipped.parts().map(|p| p.name.as_str()).collect();
-    names.sort_unstable();
-    let mut expected = SLICE_PARTS.to_vec();
-    expected.sort_unstable();
-    assert_eq!(names, expected);
-    assert!(shipped.parts().all(|p| p.stand_in), "every stock part is a stand-in, and says so");
+    assert!(shipped.parts().all(|p| !p.stand_in), "these are Nova's design, not stand-ins");
     assert!(shipped.parts().all(|p| p.title == p.name && p.attach_nodes.is_empty()), "with no KSP side there is no title and no node");
     assert!(shipped.crafts().next().is_none(), "and so no craft can be stacked");
-    assert_eq!(shipped.resources().map(|r| (r.name.as_str(), r.density, r.boiloff_per_second)).collect::<Vec<_>>(), vec![("LiquidFuel", DENSITY, 0.0), ("Oxidizer", DENSITY, 0.0)]);
 
+    // The old design's registry, with its densities; boil-off a day.
+    let resources: Vec<(&str, &str, f64, f64)> =
+        shipped.resources().map(|r| (r.name.as_str(), r.abbreviation.as_str(), r.density, r.boiloff_per_second * 86_400.0)).collect();
+    let expected = [
+        ("Electric Charge", "EC", 0.0, 0.0),
+        ("Heat", "Heat", 0.0, 0.0),
+        ("Hydrazine", "N2H4", 1.0, 0.0),
+        ("Liquid Hydrogen", "LH2", 0.07, 0.03),
+        ("Liquid Oxygen", "LOX", 1.2, 0.01),
+        ("Methane", "CH4", 0.42, 0.005),
+        ("NTO", "NTO", 1.45, 0.0),
+        ("RP-1", "RP-1", 0.8, 0.0),
+        ("Solid Propellant", "APCP", 1.8, 0.0),
+        ("Xenon", "Xe", 2.0, 0.0),
+    ];
+    assert_eq!(resources.len(), expected.len());
+    for (got, want) in resources.iter().zip(expected) {
+        assert_eq!((got.0, got.1, got.2), (want.0, want.1, want.2));
+        assert!(close(got.3, want.3, 1e-15), "{}: {} a day", got.0, got.3);
+    }
+
+    // One file per part, in the directory of where the part comes from.
+    let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();
+    let restock = shipped.parts().filter(|p| p.file.contains("/Parts/Restock/")).count();
+    assert_eq!((stock, restock, shipped.parts().count()), (147, 78, 225));
+    for p in shipped.parts() {
+        assert!(p.file.ends_with(&format!("/{}.toml", p.name)), "{} is in {}", p.name, p.file);
+        assert_eq!(p.name.starts_with("restock-"), p.file.contains("/Parts/Restock/"), "{}", p.file);
+        // What a part declares that is not simulated is one of the kinds
+        // the format lists: nothing is carried unseen.
+        for kind in p.inert.keys() {
+            assert!(defs::INERT_COMPONENTS.contains(&kind.as_str()) || kind == "solar", "{}: {kind}", p.name);
+        }
+        for path in p.unused.keys() {
+            assert!(defs::UNUSED_ATTRIBUTES.contains(&path.as_str()) || path.starts_with("rtg."), "{}: {path}", p.name);
+        }
+        // A tank volume holds its default loadout exactly: the old design
+        // gave every tank's slices as its whole volume.
+        if let Some(volume) = &p.tank_volume {
+            let held: f64 = p.tanks.iter().map(|t| t.capacity).sum();
+            assert!(close(held, volume.volume, 1e-9) && volume.max_rate > 0.0, "{}: {held} of {}", p.name, volume.volume);
+        }
+        assert_eq!(p.tank_volume.is_some(), !p.tanks.is_empty(), "{}", p.name);
+        // An engine burns what the resources define, by mass.
+        if let Some(engine) = &p.engine {
+            assert!(engine.max_mass_flow() > 0.0 && engine.propellants.iter().all(|x| x.density > 0.0), "{}", p.name);
+        }
+    }
+
+    // What is simulated of them today, and what is carried inert.
+    let with = |f: &dyn Fn(&nova_server::catalog::PartDef) -> bool| shipped.parts().filter(|p| f(p)).count();
+    assert_eq!(with(&|p| p.engine.is_some()), 42);
+    assert_eq!(with(&|p| !p.tanks.is_empty()), 85);
+    assert_eq!(with(&|p| p.battery.is_some()), 33);
+    assert_eq!(with(&|p| p.command), 29);
+    assert_eq!(with(&|p| p.decoupler.is_some()), 15);
+    assert_eq!(with(&|p| p.fuel_cell.is_some()), 2);
+    assert_eq!(with(&|p| p.solar_watts > 0.0), 1, "the one fixed panel; the seven that unfold are inert");
+    assert_eq!(with(&|p| p.generator_watts > 0.0), 1, "the RTG, as a constant generator");
+    assert_eq!(with(&|p| p.crew_capacity > 0), 14);
+    let inert = |kind: &str| with(&|p| p.inert.contains_key(kind));
+    let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).chain([("solar", inert("solar"))]).collect();
+    assert_eq!(
+        counts,
+        vec![
+            ("probe", 1),
+            ("reaction_wheel", 27),
+            ("rcs", 18),
+            ("nuclear_engine", 2),
+            ("ion_engine", 1),
+            ("antenna", 42),
+            ("docking_port", 8),
+            ("data_storage", 8),
+            ("light", 1),
+            ("thermometer", 1),
+            ("mystery_goo", 1),
+            ("landing_leg", 3),
+            ("radiator", 6),
+            ("effects", 4),
+            ("solar", 7),
+        ]
+    );
+}
+
+#[test]
+fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them() {
     // On an install shaped like stock's, with the extracted attach nodes.
     let c = stock_catalog();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
@@ -201,28 +304,40 @@ fn the_stock_stand_in_files_define_the_seven_parts_of_the_slice() {
     assert!(c.part("strutCube").is_none());
     let part = |name: &str| c.part(name).unwrap();
 
+    // Dry masses are stock's: the old design left them alone.
     let dry: Vec<f64> = SLICE_PARTS.iter().map(|n| part(n).dry_mass).collect();
     assert_eq!(dry, vec![100.0, 10.0, 62.5, 500.0, 40.0, 250.0, 1500.0]);
+    assert_eq!(dry.iter().sum::<f64>(), SLICE_DRY);
     let core = part("probeCoreOcto.v2");
-    assert_eq!((core.battery, core.load_watts, core.command), (Some(10_000.0), 20.0, true));
-    assert_eq!(part("batteryBankMini").battery, Some(200_000.0));
+    assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
+    // Declared and kept, not simulated yet.
+    assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["antenna", "data_storage", "reaction_wheel"]);
+    assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));
+    assert_eq!(core.unused.keys().map(String::as_str).collect::<Vec<_>>(), vec!["battery.max_rate_w", "load.test_power_w"]);
+    assert_eq!(part("batteryBankMini").battery, Some(1_800_000.0));
     assert!(!part("batteryBankMini").command);
-    let tanks = |name: &str| part(name).tanks.iter().map(|t| (t.resource.as_str(), t.capacity)).collect::<Vec<_>>();
-    assert_eq!(tanks("fuelTankSmallFlat"), vec![("LiquidFuel", 45.0), ("Oxidizer", 55.0)]);
-    assert_eq!(tanks("fuelTank"), vec![("LiquidFuel", 180.0), ("Oxidizer", 220.0)]);
+    let tanks = |name: &str| part(name).tanks.iter().map(|t| (t.resource.as_str(), t.capacity, t.tier)).collect::<Vec<_>>();
+    assert_eq!(tanks("fuelTankSmallFlat"), vec![("RP-1", 200.0, TIER_MLI), ("Liquid Oxygen", 300.0, TIER_MLI)]);
+    assert_eq!(tanks("fuelTank"), vec![("RP-1", BOOSTER_RP1, TIER_MLI), ("Liquid Oxygen", BOOSTER_LOX, TIER_MLI)]);
+    let volume = part("fuelTank").tank_volume.as_ref().unwrap();
+    assert_eq!((volume.volume, volume.max_rate, &volume.holds), (2000.0, 1000.0, &None));
     let upper = part("liquidEngine3.v2").engine.as_ref().unwrap();
-    assert_eq!((upper.max_thrust, upper.isp, upper.thrust_transform.as_str()), (60_000.0, 345.0, "thrustTransform"));
+    assert_eq!((upper.max_thrust, upper.isp, upper.thrust_transform.as_str()), (60_000.0, 360.0, "thrustTransform"));
+    assert_eq!(upper.propellants.iter().map(|p| (p.resource.as_str(), p.ratio, p.density)).collect::<Vec<_>>(), vec![("Methane", 4.0, METHANE), ("Liquid Oxygen", 5.0, LOX)]);
     let booster = part("liquidEngine2.v2").engine.as_ref().unwrap();
     assert_eq!((booster.max_thrust, booster.isp), (BOOSTER_THRUST, BOOSTER_ISP));
-    assert_eq!(booster.propellants.iter().map(|p| (p.resource.as_str(), p.ratio, p.density)).collect::<Vec<_>>(), vec![("LiquidFuel", 0.9, DENSITY), ("Oxidizer", 1.1, DENSITY)]);
+    assert_eq!(booster.propellants.iter().map(|p| (p.resource.as_str(), p.ratio, p.density)).collect::<Vec<_>>(), vec![("RP-1", 2.0, RP1), ("Liquid Oxygen", 3.0, LOX)]);
+    let gimbal = &part("liquidEngine2.v2").unused["engine.gimbal"];
+    assert_eq!((gimbal["range_deg"].as_integer(), gimbal["transform"].as_str()), (Some(3), Some("Gimbal")));
+    assert_eq!(part("liquidEngine2.v2").unused["engine.chemistry"].as_str(), Some("kerolox"));
     assert_eq!(part("Decoupler.1").decoupler, Some(DecouplerDef { ejection_impulse: 1000.0 }));
-    assert!(c.resource("ElectricCharge").is_none(), "stock's charge is a battery, not a fluid");
+    assert_eq!(c.resource("Electric Charge").map(|r| r.density), Some(0.0), "charge has no mass: a part holds it in a battery");
 
     // Titles are KSP's: stock's localisation tags, resolved from its dictionary.
     assert_eq!(part("fuelTank").title, "FL-T400 Fuel Tank");
     assert_eq!(part("liquidEngine3.v2").title, "LV-909 \"Terrier\" Liquid Fuel Engine");
     // The definition file is named below its directory.
-    assert!(part("fuelTank").file.ends_with("data/Parts/Stock/fuelTank.toml"), "{}", part("fuelTank").file);
+    assert!(part("fuelTank").file.ends_with("/Parts/Stock/fuelTank.toml"), "{}", part("fuelTank").file);
 
     // Attach nodes are KSP's, here as extracted. The OKTO lists its bottom
     // node first: that is index 0 in KSP too.
@@ -243,6 +358,13 @@ fn the_stock_stand_in_files_define_the_seven_parts_of_the_slice() {
         slice.parts[1..].iter().map(|p| p.placement.attachment.as_ref().map(|a| (a.parent_node_index, a.child_node_index)).unwrap()).collect();
     assert_eq!(nodes, vec![(0, 0), (1, 0), (1, 0), (1, 0), (1, 0), (1, 0)]);
     assert_eq!(slice.parts.iter().map(|p| p.stage).collect::<Vec<_>>(), vec![None, None, None, Some(2), Some(1), None, Some(0)]);
+    // The craft fills its upper tank for the engine under it, within the
+    // tank's volume; the others hold their default loadout.
+    let upper_tanks: Vec<(&str, f64)> = slice.parts[2].tanks.as_ref().unwrap().iter().map(|t| (t.resource.as_str(), t.capacity)).collect();
+    assert_eq!(upper_tanks, vec![("Methane", UPPER_METHANE), ("Liquid Oxygen", UPPER_LOX)]);
+    assert!(UPPER_METHANE + UPPER_LOX <= part("fuelTankSmallFlat").tank_volume.as_ref().unwrap().volume);
+    assert_eq!(UPPER_METHANE * 5.0, UPPER_LOX * 4.0, "at the LV-909's mixture, so neither is left over");
+    assert!(slice.parts.iter().enumerate().all(|(i, p)| p.tanks.is_some() == (i == 2)));
 }
 
 #[test]
@@ -256,14 +378,28 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
         return;
     }
     let began = std::time::Instant::now();
-    let c = Catalog::from_dirs(Some(&dir), &stock_definitions());
+    let c = Catalog::from_dirs(Some(&dir), &[shipped_definitions(), extracted_definitions()]);
     println!("{} parts, {} resources, {} crafts in {:?}", c.parts().count(), c.resources().count(), c.crafts().count(), began.elapsed());
-    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]), "every definition names a part stock's configs define");
+    assert_eq!(c.problems(), &[] as &[String]);
+    // Every definition under Parts/Stock names a part stock's configs
+    // define. The ones under Parts/Restock name ReStock Plus's, which this
+    // install may not have: each of those is a warning and is not used.
+    let restock = dir.join("ReStockPlus").is_dir();
+    for w in c.warnings() {
+        assert!(!restock && w.contains("/Parts/Restock/") && w.contains("which no PART config defines"), "{w}");
+    }
+    assert_eq!(c.warnings().len(), if restock { 0 } else { 78 });
+    assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), 147);
     // The real configs give the titles the stock-shaped fixture was written
-    // with, and nothing else is taken from them: the two catalogues are the
-    // same seven parts.
+    // with, and nothing else is taken from them: the slice's seven parts
+    // are the same in both catalogues, but for where their files were read.
     let shaped = stock_catalog();
-    assert_eq!(c.parts().collect::<Vec<_>>(), shaped.parts().collect::<Vec<_>>());
+    for name in SLICE_PARTS {
+        let (mut real, mut fixture) = ((**c.part(name).unwrap()).clone(), (**shaped.part(name).unwrap()).clone());
+        real.file.clear();
+        fixture.file.clear();
+        assert_eq!(real, fixture);
+    }
     assert_eq!(c.craft("slice").unwrap(), shaped.craft("slice").unwrap());
     assert!(c.parts().all(|p| !p.title.is_empty() && !p.title.starts_with('#')), "stock's dictionary has every stock title");
 }
@@ -321,25 +457,43 @@ fn a_craft_of_parts_from_definition_files_is_launched_placed_and_flown_to_exact_
     assert_eq!(k.situation, cp::Situation::Prelaunch as i32);
 
     // The Reconcile states every part's mass, so nothing is ever massless.
-    let dry = 100.0 + 10.0 + 62.5 + 500.0 + 40.0 + 250.0 + 1500.0;
-    let wet = dry + (100.0 + 400.0) * DENSITY;
+    let launched = reconcile.ut;
+    let wet = SLICE_DRY + BOOSTER_RP1 * RP1 + BOOSTER_LOX * LOX + UPPER_METHANE * METHANE + UPPER_LOX * LOX;
+    assert!(close(wet, 4964.9, 1e-9));
     assert_eq!(desired.outputs.len(), 7);
     let stated: f64 = desired.outputs.iter().map(|o| o.mass.as_ref().unwrap().value).sum();
     assert!(close(stated, wet, 1e-9), "{stated}");
-    assert!(close(c.mass(&c.vessels[&v]).unwrap(), wet, 1e-9));
+    // From then on the oxygen and the methane boil off, under the plain
+    // insulation a tank has by default.
+    c.run_for(DT).unwrap();
+    let rate: f64 = c.vessels[&v].parts.iter().map(|p| c.outputs[&p.id].mass.as_ref().unwrap().rate).sum();
+    assert!(close(rate, -slice_boiloff(true), 1e-15), "{rate}");
+    assert!(close(c.mass(&c.vessels[&v]).unwrap(), wet - slice_boiloff(true) * (c.ut - launched), 1e-9));
 
-    // Fly it: the booster burns its own tank, and only that, to nothing.
+    // Fly it: the booster burns its own tank, and only that. Kerosene and
+    // oxygen leave at the engine's 2:3 by volume, which is how the tank
+    // holds them; the oxygen has also been boiling since launch, so it runs
+    // out first, by a hair, and that is the end of the burn.
     c.throttle = 1.0;
     c.stage().unwrap();
     c.run_for(DT).unwrap();
-    let t0 = c.ut - DT;
     assert_eq!(c.thrust(&c.vessels[&v]), BOOSTER_THRUST);
+    // When the server lit it: where the tank's mass ramp turns down.
+    let t0 = c.outputs[&ids[5]].mass.as_ref().unwrap().ut;
+    assert!((0.0..=DT).contains(&(c.ut - t0)), "ignited {} s ago", c.ut - t0);
     let flow = BOOSTER_THRUST / (BOOSTER_ISP * G0);
-    let burn = 400.0 * DENSITY / flow;
+    let litres = flow / ((2.0 * RP1 + 3.0 * LOX) / 5.0);
+    let (rp1_flow, lox_flow) = (litres * 2.0 / 5.0, litres * 3.0 / 5.0);
+    let lox_boiling = BOOSTER_LOX * LOX_BOILOFF;
+    let burn = (BOOSTER_LOX - lox_boiling * (t0 - launched)) / (lox_flow + lox_boiling);
+    assert!(close(burn, 29.885, 1e-3), "about half a minute: {burn}");
     c.run_until(burn + 1.0, |c| c.thrust(&c.vessels[&v]) == 0.0).unwrap();
     let late = c.ut - (t0 + burn);
     assert!((0.0..=2.0 * DT).contains(&late), "thrust ended {late} s after the analytic depletion time");
-    assert!(close(c.mass(&c.vessels[&v]).unwrap(), wet - 400.0 * DENSITY, 1e-6));
+    let rp1_left = BOOSTER_RP1 - rp1_flow * burn;
+    assert!(rp1_left > 0.0 && rp1_left < 0.01, "what the boiled oxygen would have burnt: {rp1_left} L");
+    let after = SLICE_DRY + rp1_left * RP1 + UPPER_METHANE * METHANE + UPPER_LOX * LOX - slice_boiloff(false) * (c.ut - launched);
+    assert!(close(c.mass(&c.vessels[&v]).unwrap(), after, 1e-6), "{} vs {after}; rp1_left {rp1_left}", c.mass(&c.vessels[&v]).unwrap());
     let impulse = c.impulse[&ids[6]];
     assert!(close(impulse, BOOSTER_THRUST * burn, BOOSTER_THRUST * 2.0 * DT), "impulse {impulse}");
 
@@ -386,7 +540,7 @@ fn a_quickload_mid_burn_states_thrust_and_mass_in_the_reconcile_itself() {
     let mass: f64 = desired.outputs.iter().map(|o| o.mass.as_ref().unwrap().value).sum();
     let rate: f64 = desired.outputs.iter().map(|o| o.mass.as_ref().unwrap().rate).sum();
     assert!(close(mass, saved_mass, 1e-6), "{mass} vs {saved_mass}");
-    assert!(close(rate, -BOOSTER_THRUST / (BOOSTER_ISP * G0), 1e-9), "and the mass is still falling at the engine's flow");
+    assert!(close(rate, -BOOSTER_THRUST / (BOOSTER_ISP * G0) - slice_boiloff(true), 1e-9), "and the mass is still falling at the engine's flow, and the boil-off's");
     // Before any frame on the new timeline, the client already has both.
     assert_eq!(c.thrust(&c.vessels[&v]), BOOSTER_THRUST);
     assert!(close(c.mass(&c.vessels[&v]).unwrap(), saved_mass, 1e-6));
@@ -419,7 +573,7 @@ fn a_report_is_answered_with_the_parts_the_server_simulates() {
     assert_eq!(by_name("fuelTank").thrust_transform, "");
     let log = server.process.log_text();
     assert!(log.contains(&format!("KSP reported {reported} parts with their attach nodes: 7 simulated")), "{log}");
-    assert!(log.contains("(7 stand-ins, 0 not in use), 1 crafts; 3 bodies from KSP"), "{log}");
+    assert!(log.contains("(0 stand-ins, 0 not in use), 1 crafts; 3 bodies from KSP"), "{log}");
     no_warnings(&server);
 }
 
@@ -438,7 +592,7 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
     assert_eq!(install.problems, Vec::<String>::new());
     assert_eq!(install.warnings.len(), 1, "{:?}", install.warnings);
     let warning = &install.warnings[0];
-    assert!(warning.contains("data/Parts/Stock/fuelTank.toml: defines part \"fuelTank\", which KSP did not load; the definition is not used"), "{warning}");
+    assert!(warning.contains("/Parts/Stock/fuelTank.toml: defines part \"fuelTank\", which KSP did not load; the definition is not used"), "{warning}");
     assert_eq!(install.parts.len(), 6);
     assert!(install.parts.iter().all(|p| p.name != "fuelTank"), "the part is not handed over as simulated");
     let log = server.process.log_text();
@@ -459,7 +613,7 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
 #[test]
 fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     // A definition for a part no PART config under GameData defines.
-    let definitions = copy_dir(&shipped_definitions(), "ghost");
+    let definitions = copy_dir(&slice_definitions(), "ghost");
     std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ndry_mass_kg = 1\n").unwrap();
     // And one that names a part by its config name, not by KSP's.
     std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ndry_mass_kg = 1\n").unwrap();
@@ -525,7 +679,7 @@ fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_afte
 
     // Without the extracted file and without KSP nobody knows the nodes:
     // the parts are simulated, and the craft that needs stacking is not offered.
-    let bare = Catalog::from_dirs(Some(&gamedata), &[shipped_definitions()]);
+    let bare = Catalog::from_dirs(Some(&gamedata), &[slice_definitions()]);
     assert_eq!(bare.parts().count(), 7);
     assert!(bare.parts().all(|p| p.attach_nodes.is_empty()) && bare.craft("slice").is_none());
 
@@ -687,7 +841,7 @@ fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulat
     // The config files under GameData can change after either side read
     // them, or be other files altogether: only the part names KSP reports
     // matter. Here the server read no PART config at all.
-    let server = TestServer::start(&["--definitions", shipped_definitions().to_str().unwrap()]);
+    let server = TestServer::start(&["--definitions", slice_definitions().to_str().unwrap()]);
     let mut c = server.client();
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);

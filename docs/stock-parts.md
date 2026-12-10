@@ -1,29 +1,35 @@
 # Stock parts: what Nova is missing
 
-Status: **analysis, 2026-12-10**. Nothing here is decided; §11 lists what the owner has to decide. It complements [`architecture.md`](architecture.md) (D7, D8, D10, D20, §5.6, §12) and [`solver-spec.md`](solver-spec.md).
+Status: **analysis, with the owner's decisions of 2026-12-10 recorded in §11.** It complements [`architecture.md`](architecture.md) (D7, D8, D10, D20, §5.6, §12) and [`solver-spec.md`](solver-spec.md).
 
-Nova simulates seven stock parts today. When the server takes a part over, the client strips *every* stock module and resource from its prefab and attaches one stateless Nova module (`mod/Nova.Client/Install.cs`), so whatever stock did that Nova does not replace stops existing on that part. This document counts what stock's parts are made of, says what Nova must do about each stock module, and orders the work.
+**The rule (§11, decision 1): no part has an identity in Nova unless it has been explicitly designed.** A part's definition (`data/Parts`) is checked in and hand-owned; nothing is generated into `data/`. A stock part with no definition is not a Nova part: the server does not simulate it and it cannot be launched. The definitions that exist are Nova's old design for stock's and ReStock Plus's parts, ported from its ModuleManager patches (`configs/overrides`): SI units, real propellants, tanks as volumes.
+
+When the server takes a part over, the client strips *every* stock module and resource from its prefab and attaches one stateless Nova module (`mod/Nova.Client/Install.cs`), so whatever stock did that Nova does not replace stops existing on that part. This document counts what stock's parts are made of, says what Nova must do about each stock module, says which parts have a design and how much of it the server simulates, and orders the work.
 
 ## How to regenerate
 
-Every table between a pair of `census:NAME` HTML comment markers is written by `crates/stock-census` from the stock configs. Do not edit them by hand.
+Every table between a pair of `census:NAME` HTML comment markers is written by `crates/stock-census` from the stock configs and from `data/`. Do not edit them by hand.
 
 ```
 just stock-census                              # needs $KSP_GAMEDATA or ./game/GameData
 just stock-census --gamedata ~/games/KSP/GameData
-just stock-census --with keep,defs,srb         # "how many parts work if we build these?"
+just stock-census --with keep,defs,srb         # "how many parts' stock behaviour is covered if we build these?"
+just port-parts --check                        # data/Parts is what the converter writes from configs/overrides
 ```
 
-It reads every `.cfg` KSP would load (through `crates/ksp-cfg`), and writes:
+It reads every `.cfg` KSP would load (through `crates/ksp-cfg`), Nova's definitions (through the server's own reader), and the old design's patches, and writes:
 
 | Output (under `target/stock-census/`) | What |
 |---|---|
-| `parts.json` | Every part: category, expansion, mass, cost, tech, crew, attach-node source, variants, every `RESOURCE`, every `MODULE` node in full, its needs, the milestone at which it works |
+| `parts.json` | Every part: category, expansion, mass, cost, tech, crew, attach-node source, variants, every `RESOURCE`, every `MODULE` node in full, its needs, the milestone at which its stock behaviour is covered |
 | `parts.csv`, `modules.csv`, `resources.csv`, `engines.csv` | The same, flat |
 | `tables.md` | Every table of this document |
-| `generated/complete/`, `generated/functional/`, `generated/Resources/` | Draft definition files (§9). Scratch output: nothing reads them |
+| `port-report.md` | What the converter noticed in the old design's data (§10); written by `just port-parts` |
+| `generated/complete/`, `generated/functional/`, `generated/Resources/` | Draft definitions restating *stock's* configs (§9). **An analysis aid only**: scratch output that nothing reads and that is never copied into `data/` |
 
 The judgement in this document is data in `crates/stock-census/src/matrix.rs`: one row per stock module (classification, work item, when it blocks a part), the work items with sizes, and the milestones. Change a judgement there and re-run; every count follows. The prose around the tables is hand-written and quotes only numbers the tables contain.
+
+`just port-parts` is how `data/Parts` was first written: `crates/stock-census/src/port.rs` reads `configs/overrides/**` and writes one definition per part. The files are hand-owned from here on. A test holds each to what the converter writes until its first line is changed to start `# Hand-ported`, which says "this file has left the old patch behind"; the converter then leaves it alone.
 
 ## 1. Headline
 
@@ -36,18 +42,153 @@ The judgement in this document is data in `crates/stock-census/src/matrix.rs`: o
 | … not offered (kerbals, flag, asteroid, comet, parts hidden from the tech tree) | 22 |
 | Distinct stock modules named by those parts | 119 |
 | Player parts with no `MODULE` at all | 22 |
-| Player parts with a hand-written definition today | 7 |
-| Player parts the existing server could simulate, given a definition file (every blocking need exists) | 165 |
-| Player parts the generator writes a *complete* definition for | 61 |
-| Player parts the generator writes a *functional* definition for (losses listed in the file) | 118 |
-| Player parts it does not write | 282 |
+| Stock parts with a designed Nova definition (`data/Parts/Stock`; §1.1) | 147 |
+| *Analysis only:* player parts whose every blocking stock behaviour the server already has | 165 |
+| *Analysis only:* player parts whose stock config the generator can restate *completely* in the simulated subset of the schema | 61 |
+| *Analysis only:* … *functionally* (losses listed in the draft) | 118 |
+| *Analysis only:* … not restatable | 282 |
 <!-- /census:summary -->
 
-Three readings of "how many parts work", all out of the 461 the player is offered:
+The four *analysis only* rows are about **stock's behaviour, not about Nova parts**: how many parts' stock configs fall inside what the server can already do, or could be restated by the generator of §9. They size the work items of §5 and §6. They are not a plan to generate definitions, and none of those parts is a Nova part because of them.
 
-- **7** are simulated today (hand-written files).
-- **179** could be handed to the existing server tomorrow by generating their definitions (§9): 61 lose nothing, 118 lose what the seven already lose (gimbal, alternator, shroud, SAS, variants, …).
-- **165** is the number whose every *blocking* need already exists in the server; it differs from 179 because 17 parts need only a resource definition the generator writes, and 3 parts need a tank that starts empty, which the schema cannot say.
+### 1.1 The designed set
+
+<!-- census:designed -->
+| | Count |
+|---|---:|
+| Patch files of the old design (`configs/overrides`) | 254 |
+| Parts with a designed Nova definition (`data/Parts`) | 225 |
+| … stock parts (`data/Parts/Stock`) | 147 |
+| …… offered to the player, of 461 | 145 |
+| …… not offered (`HighGainAntenna5`, `Size2LFB`) | 2 |
+| … ReStock Plus parts (`data/Parts/Restock`) | 78 |
+| Of the 145 player stock parts with a design: everything in the definition is simulated today | 0 |
+| … every component is simulated; some attributes are declared and unused | 78 |
+| … at least one component is declared and inert | 67 |
+| Player stock parts the old design removed from the game (`!PART`) | 16 |
+| Player stock parts with no design: not Nova parts (the backlog) | 300 |
+<!-- /census:designed -->
+
+Of the 461 parts stock offers the player, **145 have a Nova design**, 16 were removed from the game by the old design, and **300 have none**: they are the backlog for the owner to design (§1.3). Two more designed stock parts are not offered to the player (`HighGainAntenna5`, the old model of the HG-5; `Size2LFB`, the old Twin-Boar). 78 further definitions are for ReStock Plus parts; they are kept apart in `data/Parts/Restock`, and on an install without ReStock Plus the server warns once for each and does not use it.
+
+"Everything in the definition is simulated" is **0**, because every ported definition declares at least one thing the server does not act on yet, if only a battery's rate limit or a tank's volume. The useful split is the next two rows: **78** player parts have every *component* simulated (tanks, engines, batteries, decouplers, the two fuel cells, the fixed solar panel, the RTG as a constant generator) and only attributes unused; **67** carry at least one component that is inert.
+
+<!-- census:designed-categories -->
+| Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | Removed by the old design | No design |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Aero | 69 | 0 | 0 | 0 | 0 | 0 | 69 |
+| Cargo | 20 | 0 | 0 | 0 | 0 | 0 | 20 |
+| Communication | 9 | 9 | 0 | 0 | 9 | 0 | 0 |
+| Control | 9 | 8 | 0 | 0 | 8 | 0 | 1 |
+| Coupling | 30 | 13 | 0 | 7 | 6 | 4 | 13 |
+| Electrical | 19 | 16 | 0 | 9 | 7 | 0 | 3 |
+| Engine | 42 | 28 | 0 | 25 | 3 | 6 | 8 |
+| FuelTank | 55 | 29 | 0 | 29 | 0 | 3 | 23 |
+| Ground | 14 | 3 | 0 | 0 | 3 | 0 | 11 |
+| Payload | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
+| Pods | 28 | 22 | 0 | 0 | 22 | 0 | 6 |
+| Propulsion | 16 | 8 | 0 | 8 | 0 | 3 | 5 |
+| Robotics | 22 | 0 | 0 | 0 | 0 | 0 | 22 |
+| Science | 17 | 2 | 0 | 0 | 2 | 0 | 15 |
+| Structural | 51 | 0 | 0 | 0 | 0 | 0 | 51 |
+| Thermal | 12 | 6 | 0 | 0 | 6 | 0 | 6 |
+| Utility | 32 | 1 | 0 | 0 | 1 | 0 | 31 |
+| **All** | **461** | **145** | **0** | **78** | **67** | **16** | **300** |
+<!-- /census:designed-categories -->
+
+No part of the airframe has a design: no wing, fin, nose cone, adapter without propellant, strut, truss, fairing, bay or wheel. The old design covered what its simulation covered (propulsion, power, command, comms, a little science and thermal) and left structure to stock.
+
+### 1.2 Declared, not simulated
+
+The definition format (`crates/nova-server/src/defs.rs`) states everything that is designed about a part. What the server does not act on yet is still read and checked as strictly as the rest, and kept as written: a whole component is **inert** (the part loads and flies without it), an attribute of a simulated component is **unused**. The lists are `INERT_COMPONENTS` and `UNUSED_ATTRIBUTES` in `defs.rs`; when the server learns one, it leaves the list and the files do not change.
+
+<!-- census:inert -->
+| Declared, not simulated | Stock parts | ReStock Plus parts | Stock parts carrying it |
+|---|---:|---:|---|
+| **inert** `[probe]` | 1 | 0 | `probeCoreOcto2.v2` |
+| **inert** `[reaction_wheel]` | 21 | 6 | `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `advSasModule`, `asasmodule1-2`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeStackLarge`, `probeStackSmall`, `sasModule` |
+| **inert** `[rcs]` | 6 | 12 | `RCSBlock.v2`, `RCSLinearSmall`, `RCSblock.01.small`, `linearRcs`, `mk1-3pod`, `vernierEngine` |
+| **inert** `[nuclear_engine]` | 1 | 1 | `nuclearEngine` |
+| **inert** `[ion_engine]` | 1 | 0 | `ionEngine` |
+| **inert** `[antenna]` | 31 | 11 | `HECS2.ProbeCore`, `HighGainAntenna`, `HighGainAntenna5`, `HighGainAntenna5.v2`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `RelayAntenna100`, `RelayAntenna5`, `RelayAntenna50`, `SurfAntenna`, `commDish`, `cupola`, `landerCabinSmall`, `longAntenna`, `mediumDishAntenna`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
+| **inert** `[docking_port]` | 6 | 2 | `dockingPort1`, `dockingPort2`, `dockingPort3`, `dockingPortLarge`, `dockingPortLateral`, `mk2DockingPort` |
+| **inert** `[data_storage]` | 8 | 0 | `HECS2.ProbeCore`, `mk1pod.v2`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreOcto2.v2`, `probeCoreSphere.v2`, `probeStackSmall` |
+| **inert** `[light]` | 1 | 0 | `spotLight1.v2` |
+| **inert** `[thermometer]` | 1 | 0 | `sensorThermometer` |
+| **inert** `[mystery_goo]` | 1 | 0 | `GooExperiment` |
+| **inert** `[landing_leg]` | 3 | 0 | `landingLeg1-2`, `landingLeg1`, `miniLandingLeg` |
+| **inert** `[radiator]` | 6 | 0 | `foldingRadLarge`, `foldingRadMed`, `foldingRadSmall`, `radPanelEdge`, `radPanelLg`, `radPanelSm` |
+| **inert** `[effects]` | 3 | 1 | `engineLargeSkipper.v2`, `ionEngine`, `nuclearEngine` |
+| **inert** `[solar]` with a `deploy_animation` | 7 | 0 | `largeSolarPanel`, `solarPanelOX10C`, `solarPanelOX10L`, `solarPanels1`, `solarPanels2`, `solarPanels3`, `solarPanels4` |
+| unused `crew_capacity` | 10 | 4 | `Mark1Cockpit`, `Mark2Cockpit`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle` |
+| unused `tank_volume` | 50 | 35 | `Clydesdale`, `MassiveBooster`, `Mite`, `RCSFuelTank`, `RCSTank1-2`, `Rockomax16.BW`, `Rockomax32.BW`, `Rockomax64.BW`, `Rockomax8BW`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3LargeTank`, `Size3MediumTank`, `Size3SmallTank`, `Thoroughbred`, `adapterMk3-Mk2`, `adapterMk3-Size2`, `adapterMk3-Size2Slant`, `adapterSize2-Mk2`, `adapterSize2-Size1`, `adapterSize2-Size1Slant`, `adapterSize3-Mk3`, `externalTankCapsule`, `externalTankRound`, `externalTankToroid`, `fuelTank.long`, `fuelTank`, `fuelTankSmall`, `fuelTankSmallFlat`, `miniFuelTank`, `mk1-3pod`, `mk1pod.v2`, `mk2FuselageLongLFO`, `mk2FuselageShortLFO`, `mk2FuselageShortMono`, `mk3FuselageLFO.100`, `mk3FuselageLFO.25`, `mk3FuselageLFO.50`, `mk3FuselageMONO`, `radialRCSTank`, `rcsTankMini`, `rcsTankRadialLong`, `sepMotor1`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `xenonTank`, `xenonTankLarge`, `xenonTankRadial` |
+| unused `battery.max_rate_w` | 26 | 7 | `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `batteryBank`, `batteryBankLarge`, `batteryBankMini`, `batteryPack`, `cupola`, `ksp.r.largeBatteryPack`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
+| unused `load.test_power_w` | 22 | 7 | `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreOcto2.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
+| unused `solar.tracking` | 1 | 0 | `solarPanels5` |
+| unused `solar.sun_transform` | 1 | 0 | `solarPanels5` |
+| unused `engine.class` | 27 | 15 | `Clydesdale`, `MassiveBooster`, `Mite`, `SSME`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `Thoroughbred`, `engineLargeSkipper.v2`, `liquidEngine.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `microEngine.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `sepMotor1`, `smallRadialEngine.v2`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `toroidalAerospike` |
+| unused `engine.chemistry` | 27 | 15 | `Clydesdale`, `MassiveBooster`, `Mite`, `SSME`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `Thoroughbred`, `engineLargeSkipper.v2`, `liquidEngine.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `microEngine.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `sepMotor1`, `smallRadialEngine.v2`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `toroidalAerospike` |
+| unused `engine.gimbal` | 15 | 10 | `SSME`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `engineLargeSkipper.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `smallRadialEngine.v2` |
+| unused `fuel_cell.manifold_l` | 2 | 0 | `FuelCell`, `FuelCellArray` |
+| unused `fuel_cell.manifold_refill_l_per_s` | 2 | 0 | `FuelCell`, `FuelCellArray` |
+| unused `decoupler.explosive_node` | 7 | 7 | `Decoupler.0`, `Decoupler.1`, `Decoupler.2`, `Decoupler.3`, `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
+| unused `decoupler.crossfeed` | 3 | 0 | `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
+| unused `rtg.*` (all but `power_w`) | 1 | 0 | `rtg` |
+<!-- /census:inert -->
+
+Three of these change what a player sees today and are worth knowing before flying the ported parts:
+
+- **A solar panel that unfolds is inert whole** (7 of the 8 panels). A folded panel making power would be worse than one making none.
+- **The nuclear and ion engines are inert**: their thrust depends on a reactor and on electrical power the server does not model, and an engine that ignored them would be free thrust.
+- **`decoupler.explosive_node` is unused**: the server separates at the joint above the decoupler. That is right for `top` on a decoupler mounted the usual way and for `srf`; it is wrong for `bottom` (ReStock Plus's `restock-engine-les-2` and `restock-airlock-1`) and for a decoupler mounted upside down.
+
+### 1.3 The backlog: stock parts with no design
+
+<!-- census:backlog -->
+| Category | No design | Parts |
+|---|---:|---|
+| Aero | 69 | `AdvancedCanard`, `CanardController`, `CircularIntake`, `FanShroud.01`, `FanShroud.02`, `FanShroud.03`, `IntakeRadialLong`, `MK1IntakeFuselage`, `R8winglet`, `Size.1.5.Cone`, `StandardCtrlSrf`, `airScoop`, `airbrake1`, `airlinerCtrlSrf`, `airlinerMainWing`, `airlinerTailFin`, `airplaneTail`, `airplaneTailB`, `basicFin`, `delta.small`, `deltaWing`, `elevon2`, `elevon3`, `elevon5`, `largeFanBlade`, `largeHeliBlade`, `largePropeller`, `mediumFanBlade`, `mediumHeliBlade`, `mediumPropeller`, `miniIntake`, `nacelleBody`, `noseCone`, `noseconeTiny`, `noseconeVS`, `pointyNoseConeA`, `pointyNoseConeB`, `radialEngineBody`, `ramAirIntake`, `rocketNoseCone.v3`, `rocketNoseConeSize3`, `rocketNoseConeSize4`, `shockConeIntake`, `smallCtrlSrf`, `smallFanBlade`, `smallHeliBlade`, `smallPropeller`, `standardNoseCone`, `structuralWing`, `structuralWing2`, `structuralWing3`, `structuralWing4`, `sweptWing`, `sweptWing1`, `sweptWing2`, `tailfin`, `wingConnector`, `wingConnector2`, `wingConnector3`, `wingConnector4`, `wingConnector5`, `wingShuttleDelta`, `wingShuttleElevon1`, `wingShuttleElevon2`, `wingShuttleRudder`, `wingShuttleStrake`, `wingStrake`, `winglet`, `winglet3` |
+| Cargo | 20 | `CargoStorageUnit`, `ConformalStorageUnit`, `DeployedCentralStation`, `DeployedGoExOb`, `DeployedIONExp`, `DeployedRTG`, `DeployedSatDish`, `DeployedSeismicSensor`, `DeployedSolarPanel`, `DeployedWeatherStn`, `cargoContainer`, `evaChute`, `evaCylinder`, `evaJetpack`, `evaRepairKit`, `evaScienceKit`, `groundAnchor`, `groundLight1`, `groundLight2`, `smallCargoContainer` |
+| Control | 1 | `avionicsNoseCone` |
+| Coupling | 13 | `Decoupler.1p5`, `Decoupler.4`, `EnginePlate1p5`, `EnginePlate2`, `EnginePlate3`, `EnginePlate4`, `EnginePlate5`, `GrapplingDevice`, `InflatableAirlock`, `Separator.1p5`, `Separator.4`, `Size1p5.Strut.Decoupler`, `smallClaw` |
+| Electrical | 3 | `LgRadialSolarPanel`, `solarPanelSP10C`, `solarPanelSP10L` |
+| Engine | 8 | `LiquidEngineKE-1`, `LiquidEngineLV-T91`, `LiquidEngineLV-TX87`, `LiquidEngineRE-I2`, `LiquidEngineRE-J10`, `LiquidEngineRK-7`, `LiquidEngineRV-1`, `Pollux` |
+| FuelTank | 23 | `LargeTank`, `MK1Fuselage`, `RadialOreTank`, `ReleaseValve`, `Size1p5.Monoprop`, `Size1p5.Size0.Adapter.01`, `Size1p5.Size1.Adapter.01`, `Size1p5.Size1.Adapter.02`, `Size1p5.Size2.Adapter.01`, `Size1p5.Tank.01`, `Size1p5.Tank.02`, `Size1p5.Tank.03`, `Size1p5.Tank.04`, `Size1p5.Tank.05`, `Size3.Size4.Adapter.01`, `Size3To2Adapter.v2`, `Size4.EngineAdapter.01`, `Size4.Tank.01`, `Size4.Tank.02`, `Size4.Tank.03`, `Size4.Tank.04`, `SmallTank`, `fuelLine` |
+| Ground | 11 | `GearFixed`, `GearFree`, `GearLarge`, `GearMedium`, `GearSmall`, `SmallGearBay`, `roverWheel1`, `roverWheel2`, `roverWheel3`, `roverWheelM1-F`, `wheelMed` |
+| Payload | 16 | `ServiceBay.125.v2`, `ServiceBay.250.v2`, `ServiceModule18`, `ServiceModule25`, `Size1to0ServiceModule`, `fairingSize1`, `fairingSize1p5`, `fairingSize2`, `fairingSize3`, `fairingSize4`, `mk2CargoBayL`, `mk2CargoBayS`, `mk3CargoBayL`, `mk3CargoBayM`, `mk3CargoBayS`, `mk3CargoRamp` |
+| Pods | 6 | `MEMLander`, `Mk2Pod`, `kv1Pod`, `kv2Pod`, `kv3Pod`, `seatExternalCmd` |
+| Propulsion | 5 | `mk2.1m.AdapterLong`, `mk2.1m.Bicoupler`, `mk2SpacePlaneAdapter`, `monopropMiniSphere`, `noseConeAdapter` |
+| Robotics | 22 | `RotorEngine.02`, `RotorEngine.03`, `controller1000`, `hinge.01`, `hinge.01.s`, `hinge.03`, `hinge.03.s`, `hinge.04`, `piston.01`, `piston.02`, `piston.03`, `piston.04`, `rotoServo.00`, `rotoServo.02`, `rotoServo.03`, `rotoServo.04`, `rotor.01`, `rotor.01s`, `rotor.02`, `rotor.02s`, `rotor.03`, `rotor.03s` |
+| Science | 15 | `InfraredTelescope`, `Large.Crewed.Lab`, `Magnetometer`, `OrbitalScanner`, `RobotArmScanner.S1`, `RobotArmScanner.S2`, `RobotArmScanner.S3`, `ScienceBox`, `SurfaceScanner`, `SurveyScanner`, `science.module`, `sensorAccelerometer`, `sensorAtmosphere`, `sensorBarometer`, `sensorGravimeter` |
+| Structural | 51 | `EquiTriangle0`, `EquiTriangle1`, `EquiTriangle1p5`, `EquiTriangle2`, `Mk1FuselageStructural`, `Panel0`, `Panel1`, `Panel1p5`, `Panel2`, `Triangle0`, `Triangle1`, `Triangle1p5`, `Triangle2`, `Tube1`, `Tube1p5`, `Tube2`, `Tube3`, `Tube4`, `adapterEngines`, `adapterLargeSmallBi`, `adapterLargeSmallQuad`, `adapterLargeSmallTri`, `adapterSmallMiniShort`, `adapterSmallMiniTall`, `lGripPad`, `lGripStrip`, `largeAdapter`, `largeAdapter2`, `launchClamp1`, `mGripPad`, `sGripPad`, `sGripStrip`, `smallHardpoint`, `stackBiCoupler.v2`, `stackPoint1`, `stackQuadCoupler`, `stackTriCoupler.v2`, `stationHub`, `structuralIBeam1`, `structuralIBeam2`, `structuralIBeam3`, `structuralMiniNode`, `structuralPanel1`, `structuralPanel2`, `structuralPylon`, `strutConnector`, `strutCube`, `strutOcto`, `trussAdapter`, `trussPiece1x`, `trussPiece3x` |
+| Thermal | 6 | `HeatShield0`, `HeatShield1`, `HeatShield1p5`, `HeatShield2`, `HeatShield3`, `InflatableHeatShield` |
+| Utility | 31 | `ISRU`, `LaunchEscapeSystem`, `MK1CrewCabin`, `MiniDrill`, `MiniISRU`, `RadialDrill`, `crewCabin`, `domeLight1`, `fireworksLauncherBig`, `fireworksLauncherSmall`, `flagPartFlat`, `flagPartSize0`, `flagPartSize1`, `flagPartSize1p5`, `flagPartSize2`, `flagPartSize3`, `flagPartSize4`, `ladder1`, `mk2CrewCabin`, `mk3CrewCabin`, `navLight1`, `parachuteDrogue`, `parachuteLarge`, `parachuteRadial`, `parachuteSingle`, `radialDrogue`, `spotLight2.v2`, `spotLight3`, `stripLight1`, `telescopicLadder`, `telescopicLadderBay` |
+<!-- /census:backlog -->
+
+### 1.4 Parts the old design removed
+
+The old design deleted these from the game (`!PART`): the jets and the RAPIER (no air-breathing model), the LiquidFuel-only fuselages (nothing burned LiquidFuel alone), and the stack separators (any decoupler could separate both sides). They have no definition. Whether they stay removed is the owner's; under D20 nothing of Nova's edits a `PART` config, so "removed" would have to become "hidden by the client".
+
+<!-- census:removed -->
+| Part | Title | Category | Patch |
+|---|---|---|---|
+| `JetEngine` | J-33 "Wheesley" Turbofan Engine | Engine | `propulsion/jetEngineBasic.cfg` |
+| `RAPIER` | CR-7 R.A.P.I.E.R. Engine | Engine | `propulsion/rapierEngine.cfg` |
+| `Separator.0` | TS-06 Stack Separator | Coupling | `structural/separators.cfg` |
+| `Separator.1` | TS-12 Stack Separator | Coupling | `structural/separators.cfg` |
+| `Separator.2` | TS-25 Stack Separator | Coupling | `structural/separators.cfg` |
+| `Separator.3` | TS-37 Stack Separator | Coupling | `structural/separators.cfg` |
+| `miniFuselage` | Mk0 Liquid Fuel Fuselage | Propulsion | `propulsion/miniFuselage.cfg` |
+| `miniJetEngine` | J-20 "Juno" Basic Jet Engine | Engine | `propulsion/miniJet.cfg` |
+| `mk2Fuselage` | Mk2 Liquid Fuel Fuselage | Propulsion | `propulsion/mk2Fuselage.cfg` |
+| `mk2FuselageShortLiquid` | Mk2 Liquid Fuel Fuselage Short | Propulsion | `propulsion/mk2FuselageShortLiquid.cfg` |
+| `mk3FuselageLF.100` | Mk3 Liquid Fuel Fuselage Long | FuelTank | `propulsion/mk3FuselageLF_100.cfg` |
+| `mk3FuselageLF.25` | Mk3 Liquid Fuel Fuselage Short | FuelTank | `propulsion/mk3FuselageLF_25.cfg` |
+| `mk3FuselageLF.50` | Mk3 Liquid Fuel Fuselage | FuelTank | `propulsion/mk3FuselageLF_50.cfg` |
+| `turboFanEngine` | J-X4 "Whiplash" Turbo Ramjet Engine | Engine | `propulsion/jetEngineTurbo.cfg` |
+| `turboFanSize2` | J-90 "Goliath" Turbofan Engine | Engine | `propulsion/jetEngineBig.cfg` |
+| `turboJet` | J-404 "Panther" Afterburning Turbofan | Engine | `propulsion/jetEngineAfterburning.cfg` |
+<!-- /census:removed -->
 
 <!-- census:categories -->
 | Category | Squad | Making History | Breaking Ground (`Serenity`) | Total |
@@ -93,7 +234,7 @@ Names defined in more than one file (the first is kept): `kerbalEVA`, `kerbalEVA
 
 **Blocking.** A need is *blocking* for a part when the part cannot do its job without it; otherwise it is fidelity, looks or a secondary function. The same module can be both: `ModuleReactionWheel` is blocking on a reaction-wheel part and not on a probe core. The rules are per module and part category, in `matrix.rs`.
 
-- A part **works** when every blocking need is built. This is the standard the seven existing parts meet: the Swivel "works" with no gimbal, alternator, shroud or atmospheric Isp.
+- A part **works** when every blocking need is built. This is the standard the slice craft's parts meet: the Swivel "works" with no gimbal, alternator, shroud or atmospheric Isp.
 - A part is **complete** when every need is built.
 
 `ModuleCargoPart` (on 359 parts: "can be stored in an inventory or placed on EVA") is counted as a need only on the Cargo-category items, where it is the whole point.
@@ -129,45 +270,176 @@ Modules in the configs with no row: none. Rows no config uses: none.
 Player parts only; the kerbal parts hold `EVA Propellant`.
 <!-- /census:resources -->
 
-### 3.1 "A stock unit is a litre" is wrong, by stock's own data
+The table above is stock's data. Nova does not use stock's resources.
 
-The stand-in convention (`data/Resources/Stock.toml`) treats a stock unit of LiquidFuel as a litre, which makes its density 5 kg/L: denser than any propellant and half the density of lead. Stock's `RESOURCE_DEFINITION` carries a `volume` field (litres per unit; stock uses it for cargo packing) that says otherwise:
+### 3.1 Nova's resources
 
-| Resource | Stock unit | Stock's `volume` | Real density at that volume | Stand-in density | Verdict |
+Nova's resources are the old design's registry (`mod/Nova.Core/Resources/Resource.cs`), now `data/Resources/Nova.toml`. Fluids are litres and kg/L; electric charge and heat are joules, their rates watts. The densities are gameplay values, round and near the real ones; the tank volumes and mixture ratios below were balanced against them.
+
+| Resource | | kg/L | Boil-off a day, uncooled | Boils at | Notes |
 |---|---|---:|---:|---:|---|
-| LiquidFuel | 5 kg | 5 L | 1.0 kg/L | 5 kg/L | **Wrong by 5×.** At 5 L per unit it is a plausible dense kerosene (RP-1 is 0.8). |
-| Oxidizer | 5 kg | 5 L | 1.0 kg/L | 5 kg/L | **Wrong by 5×.** LOX is 1.14, NTO 1.45. |
-| MonoPropellant | 4 kg | 5 L | 0.8 kg/L | 4 kg/L | **Wrong by 5×.** Hydrazine is 1.0. |
-| SolidFuel | 7.5 kg | 5 L | 1.5 kg/L | 7.5 kg/L | **Wrong by 5×.** APCP is about 1.8. |
-| Ore | 10 kg | 5 L | 2.0 kg/L | 10 kg/L | **Wrong by 5×.** |
-| XenonGas | 0.1 kg | 0.1 L | 1.0 kg/L | 0.1 kg/L | **Wrong by 10× the other way.** Supercritical xenon is 1.6–2. |
-| Ablator | 1 kg | 1 L | 1.0 kg/L | 1 kg/L | Right, by coincidence. |
-| ElectricCharge | massless | – | – | 1 kJ | A choice, not an error. The old design used 1 J in code and re-specced batteries at 9 kJ per stock unit (Z-100: 900 kJ = 250 Wh). |
-| IntakeAir | 5 kg | – | – | – | Not a fluid in a tank at all (§3.2). |
-| EVA Propellant | 5 kg | – | – | – | On kerbals only. |
+| Electric Charge | EC | – | – | – | Joules. A part holds it in a `[battery]`. |
+| Heat | Heat | – | – | – | Joules. Declared; the server has no thermal model yet. |
+| RP-1 | RP-1 | 0.8 | – | – | Kerosene. |
+| Liquid Oxygen | LOX | 1.2 | 1 % | 90.2 K | |
+| Liquid Hydrogen | LH2 | 0.07 | 3 % | 20.3 K | |
+| Methane | CH4 | 0.42 | 0.5 % | 111.7 K | |
+| Hydrazine | N2H4 | 1.0 | – | – | Monopropellant, and the hypergolic fuel. |
+| NTO | NTO | 1.45 | – | – | The hypergolic oxidiser. |
+| Xenon | Xe | 2.0 | – | – | Supercritical, as Dawn carried it; stock's is about 1. |
+| Solid Propellant | APCP | 1.8 | – | – | One pre-mixed grain. |
 
-Nothing in the simulation is wrong because of this: mass, mass flow and ΔV depend on kg, and kg are right. What is wrong is every number a player reads in litres or L/s, and any future rule that depends on real volume (tank volume from part size, boil-off per area, pipe rates, D8). **Recommendation:** adopt stock's `volume` as the conversion for stand-ins (`capacity_l = maxAmount × volume`, density = `density × 1000 / volume`). It is a change to two resource definitions and the seven files, and the generator's `LITRES_PER_UNIT` (one constant, to become per-resource). It also makes an FL-T400 2,000 L, which is what the old design hand-authored.
+Boil-off is a fraction of the tank's *capacity* per Earth day under the plain insulation (MLI) every tank has by default; a tank can be given better (`heavy_mli`, `bac`, `zbo`), which takes 5–10 % of its volume. **Every stock LF/Ox tank holds oxygen by default, so every one of them now boils off 1 % of its oxygen capacity a day** unless its insulation is changed, which no editor can do yet. Over a launch that is grams; over a year in orbit it is the tank.
 
-### 3.2 How Nova treats each stock resource
+What stock's resources are to Nova:
 
-| Stock resource | What it is in Nova | Unit | Notes |
-|---|---|---|---|
-| LiquidFuel | A real fluid in a `[[tank]]` | L, kg/L | Stand-in for RP-1. Staged reach (D8) replaces `STACK_PRIORITY_SEARCH`. |
-| Oxidizer | A real fluid in a `[[tank]]` | L, kg/L | Stand-in for LOX (the old design made every stock LF/Ox tank RP-1/LOX by default, 40/60 by volume). |
-| MonoPropellant | A real fluid in a `[[tank]]` | L, kg/L | Stand-in for hydrazine. 21 parts hold it, 11 of them command pods. Only a `[[resource]]` entry is missing. |
-| XenonGas | A real fluid in a `[[tank]]` | L, kg/L | Only a `[[resource]]` entry is missing; the engine that burns it also needs electrical input (`ion`). |
-| SolidFuel | A fluid in a tank **private to its part** | L, kg/L | `transfer = NONE`, `NO_FLOW`: it must not join the stage's propellant node. The schema cannot mark a tank private (§7). All 12 holders are the 12 boosters. |
-| ElectricCharge | A `[battery]`, joules; rates in watts | J, W | Not a `[[resource]]`. 1 unit = 1 kJ is the stand-in; the right value is the owner's (§11). |
-| Ore | A real bulk solid in a `[[tank]]` | L, kg/L | The 3 ore tanks **start empty**, which the schema cannot say. Useless until `isru` exists. |
-| Ablator | A store the server owns and KSP's thermal physics consumes | kg | Not pumpable, not a tank. Consumption is computed by `ModuleAblator` from skin temperature each frame (§4.5, `ablator`). |
-| IntakeAir | **Not a store.** A flow produced by intakes and consumed by jets in the same instant | kg/s | Stock gives it a tiny buffer (30.4 units across 12 intakes) only because its resource system needs one. In solver terms: a resource with no store (spec §3.3 constraint 7), a producer per intake whose demand the client supplies each frame from airspeed and density. |
-| EVA Propellant | Part of a kerbal on EVA | kg | Stock refills it from the pod's MonoPropellant. With `eva`. |
+| Stock resource | In Nova |
+|---|---|
+| LiquidFuel, Oxidizer | Gone. A tank is a volume holding real propellants (§3.2). |
+| MonoPropellant | Hydrazine. |
+| XenonGas | Xenon. |
+| SolidFuel | Solid Propellant, in a tank volume that holds nothing else (`holds`, added in porting: the old editor would have let a booster be refilled with oxygen). It still joins its stage's propellant node like any tank; a tank *private to its part* does not exist yet (§7). |
+| ElectricCharge | Electric Charge in a `[battery]`, in joules. There is no fixed rate of exchange: the old design re-specced each battery (§10 lists 9 to 60 kJ per stock unit). |
+| IntakeAir | Nothing: the old design removed the jets. |
+| Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (§11); the heat shields are in the backlog. |
 
-### 3.3 Resources Nova adds that stock lacks
+Life support (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design; a crewed pod is supported without it (§11).
 
-- **Life support (D10):** O₂, CO₂, water, food, waste, with cabin O₂ and cabin CO₂ as separate resources per pressurised volume (solver spec §3.4). No stock part holds or processes any of them. 21 stock parts have `CrewCapacity` > 0 and would each need at least a cabin volume and a default supply; scrubbers, regulators and recyclers have no stock part at all. The old C# design had none of this (comments only).
-- **Heat:** a resource in joules, as the old design had it (RTG, nuclear and ion engines, radiators on one vessel heat bus). Stock's own part-temperature model stays in KSP (§4.5).
-- **Real propellants.** The old design defined Liquid Hydrogen (0.07 kg/L, boils off), Liquid Oxygen (1.2), RP-1 (0.8), Methane (0.42, boils off), Hydrazine (1.0), NTO (1.45), Xenon (2.0) and Solid Propellant (1.8) in `mod/Nova.Core/Resources/Resource.cs`, and re-specced 41 engines (stock and ReStock) to kerolox, hydrolox, methalox or hypergolic by a `novaChemistry` tag. The server already has boil-off and insulation tiers for cryogens. Whether stock parts ever leave their stand-in LiquidFuel/Oxidizer for these is the owner's (§11).
+### 3.2 How a stock tank became a Nova tank
+
+A tank is a **volume in litres** (`[tank_volume]`: `volume_l`, and `max_rate_l_per_s`, the pipe capacity in or out) divided into slices (`[[tank]]`: a resource, a capacity, an insulation tier). The definition's slices are the *default loadout*; a craft may divide the volume differently, within Σ capacity × (1 + insulation penalty) ≤ volume. The old editor let the player do that for any tank and any resources (its op was `setTankCustom`; its presets lived in the UI and were never finished, and its insulation ops had the atomicity bugs of issue #20). The server carries the volume and checks the default loadout against it; reconfiguring is not built, except that a craft fixture can state a loadout (`CraftPart::tanks`), which the slice craft needs.
+
+<!-- census:tanks -->
+| Stock contents → Nova default contents | Parts | Litres per stock unit | Nova mass / stock mass | More than 10 % from stock's mass |
+|---|---:|---:|---:|---|
+| LiquidFuel + Oxidizer → RP-1 + Liquid Oxygen | 29 | 1.000 – 5.000 | 0.21 – 1.04 | `Size2LFB` (0.21), `Size2LFB.v2` (0.21) |
+| MonoPropellant → Hydrazine | 9 | 4.000 – 5.000 | 1.00 – 1.25 | `mk2FuselageShortMono` (1.25), `mk3FuselageMONO` (1.25) |
+| SolidFuel → Solid Propellant | 9 | 4.167 – 4.375 | 1.00 – 1.05 |  |
+| XenonGas → Xenon | 3 | 0.050 | 1.00 |  |
+<!-- /census:tanks -->
+
+- **LF/Ox tanks: 5 litres per stock unit** (all but the Twin-Boar's, §10), which is stock's own `volume` for both resources, filled 40 % RP-1 and 60 % oxygen by volume: the kerolox mixture exactly, so a kerolox engine empties both together. An FL-T400 (180 + 220 units, 2000 kg) is 2000 L: 800 L of RP-1 and 1200 L of oxygen, 2080 kg. Dry masses are stock's.
+- **Monopropellant: 4 litres per unit**, which is stock's mass exactly at hydrazine's 1 kg/L. The Mk2 and Mk3 monopropellant fuselages are 5 L per unit instead, and so hold 25 % more than stock.
+- **Solids: stock's mass at 1.8 kg/L**, rounded up to the next 5 L.
+- **Xenon: stock's mass at 2 kg/L**, so 0.05 L per unit.
+
+### 3.3 Mixtures
+
+An engine's propellants come from its `chemistry`: in the old design a `novaChemistry` tag on the part, expanded at load by `_finalize/chemistry.cfg`. The ported definitions have the propellants written out and keep the tag.
+
+<!-- census:chemistry -->
+| Chemistry | Propellants, by volume | Mixture kg/L | By mass | Stock engines | ReStock Plus engines |
+|---|---|---:|---|---|---:|
+| `hydrolox` | Liquid Hydrogen 3 : Liquid Oxygen 1 | 0.3525 | Liquid Hydrogen 15 %, Liquid Oxygen 85 % | `SSME`, `Size3AdvancedEngine`, `Size3EngineCluster`, `liquidEngine2-2.v2`, `toroidalAerospike` | 2 |
+| `hypergolic` | Hydrazine 1 : NTO 1 | 1.225 | Hydrazine 41 %, NTO 59 % | `microEngine.v2`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `smallRadialEngine.v2` | 0 |
+| `ion` | Xenon 1 | 2 | Xenon 100 % | `ionEngine` | 0 |
+| `kerolox` | RP-1 2 : Liquid Oxygen 3 | 1.04 | RP-1 31 %, Liquid Oxygen 69 % | `Size2LFB`, `Size2LFB.v2`, `engineLargeSkipper.v2`, `liquidEngine.v2`, `liquidEngine2.v2`, `liquidEngineMainsail.v2` | 8 |
+| `methalox` | Methane 4 : Liquid Oxygen 5 | 0.8533 | Methane 22 %, Liquid Oxygen 78 % | `liquidEngine3.v2`, `liquidEngineMini.v2` | 0 |
+| `monoprop` | Hydrazine 1 | 1 | Hydrazine 100 % | `omsEngine` | 0 |
+| `ntr-lh2` | Liquid Hydrogen 1 | 0.07 | Liquid Hydrogen 100 % | `nuclearEngine` | 1 |
+| `srb` | Solid Propellant 1 | 1.8 | Solid Propellant 100 % | `Clydesdale`, `MassiveBooster`, `Mite`, `Shrimp`, `Thoroughbred`, `sepMotor1`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1` | 5 |
+<!-- /census:chemistry -->
+
+The ratios are gameplay values, by volume. The old design's own note: do not replace them with real volumetric mixture ratios without rebalancing every tank against them.
+
+**The default loadout feeds kerolox engines only.** A methane, hydrogen or hypergolic engine under a stock tank burns nothing until the tank is filled for it. That is by design (the player configures tanks) and it is the reason the slice craft states its upper tank's contents.
+
+### 3.4 Delta-v against stock
+
+The design goal: a stock tank and engine are worth roughly the delta-v in Nova that they are in stock. Measured, not tuned (`crates/stock-census/src/dv.rs`): full tanks, vacuum Isp, the same dry masses and payload on both sides.
+
+<!-- census:deltav -->
+| Stack | Payload t | Dry t | Stock: propellant t | Isp s | Δv m/s | Nova as shipped: propellant t | Isp s | Δv m/s | vs stock | Nova, tank filled for the engine: propellant t | Δv m/s | vs stock |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| FL-T400 + LV-909 "Terrier" | 1 | 1.75 | 2 | 345 | 2579 | cannot burn it (methalox) | 360 | – | – | 1.71 | 2403 | -7 % |
+| FL-T800 + LV-T45 "Swivel" | 2 | 4 | 4 | 320 | 2175 | 4.16 | 315 | 2202 | +1 % | 4.16 | 2202 | +1 % |
+| FL-T800 + LV-T30 "Reliant" | 2 | 3.75 | 4 | 310 | 2207 | 4.16 | 304 | 2225 | +1 % | 4.16 | 2225 | +1 % |
+| Oscar-B + 48-7S "Spark" | 0.2 | 0.36 | 0.2 | 320 | 1402 | cannot burn it (methalox) | 350 | – | – | 0.17 | 1347 | -4 % |
+| Oscar-B + LV-1 "Ant" | 0.1 | 0.15 | 0.2 | 315 | 2678 | cannot burn it (hypergolic) | 309 | – | – | 0.25 | 2998 | +12 % |
+| X200-16 + RE-L10 "Poodle" | 5 | 7.75 | 8 | 350 | 2434 | cannot burn it (hydrolox) | 462 | – | – | 2.82 | 1406 | -42 % |
+| X200-32 + RE-I5 "Skipper" | 10 | 15 | 16 | 320 | 2278 | 16.64 | 338 | 2474 | +9 % | 16.64 | 2474 | +9 % |
+| Jumbo-64 + RE-M3 "Mainsail" | 20 | 30 | 32 | 310 | 2207 | 33.28 | 304 | 2225 | +1 % | 33.28 | 2225 | +1 % |
+| S3-14400 + KR-2L+ "Rhino" | 50 | 68 | 72 | 340 | 2408 | cannot burn it (hydrolox) | 448 | – | – | 25.38 | 1393 | -42 % |
+| S3-14400 + KS-25x4 "Mammoth" | 50 | 74 | 72 | 315 | 2099 | cannot burn it (hydrolox) | 452 | – | – | 25.38 | 1307 | -38 % |
+| LFB KR-1x2 "Twin-Boar" (its own tank) | 20 | 30.5 | 32 | 300 | 2111 | 6.66 | 304 | 588 | -72 % | 6.66 | 588 | -72 % |
+| FL-T800 + T-1 "Dart" | 2 | 3.5 | 4 | 340 | 2541 | cannot burn it (hydrolox) | 436 | – | – | 1.41 | 1447 | -43 % |
+| FL-T400 + LV-N "Nerv" | 2 | 5.25 | 0.9 | 800 | 1241 | cannot burn it (ntr-lh2) | 800 | – | – | 0.14 | 206 | -83 % |
+| RT-5 "Flea" | 1 | 1.45 | 1.05 | 165 | 881 | 1.05 | 225 | 1205 | +37 % | 1.05 | 1205 | +37 % |
+| RT-10 "Hammer" | 2 | 2.75 | 2.81 | 195 | 1347 | 2.82 | 235 | 1625 | +21 % | 2.82 | 1625 | +21 % |
+| BACC "Thumper" | 5 | 6.5 | 6.15 | 210 | 1371 | 6.16 | 250 | 1634 | +19 % | 6.16 | 1634 | +19 % |
+| S1 SRB-KD25k "Kickback" | 10 | 14.5 | 19.5 | 220 | 1839 | 19.5 | 268 | 2240 | +22 % | 19.5 | 2240 | +22 % |
+| FL-R25 + O-10 "Puff" | 0.5 | 0.67 | 0.48 | 250 | 1324 | 0.48 | 240 | 1272 | -4 % | 0.48 | 1272 | -4 % |
+| PB-X150 + IX-6315 "Dawn" | 0.3 | 0.57 | 0.07 | 4200 | 4867 | 0.07 | 3100 | 3592 | -26 % | 0.07 | 3592 | -26 % |
+
+Dry mass is the engine, the tank and the payload; it is the same on both sides. Wet mass is dry plus propellant. "As shipped" is the tank's default loadout (kerosene and oxygen for every stock LF/Ox tank); "filled for the engine" is the tank's whole volume at the engine's mixture ratio.
+<!-- /census:deltav -->
+
+<!-- census:deltav-chemistry -->
+| Nova chemistry | Engines | Stacks | Stacks that burn the default loadout | … Δv vs stock: least | median | most | Tank filled for the engine, Δv vs stock: least | median | most |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| hydrolox | 5 | 64 | 0 | – | – | – | -46 % | -41 % | -35 % |
+| hypergolic | 4 | 46 | 0 | – | – | – | +12 % | +21 % | +23 % |
+| ion | 1 | 1 | 1 | -26 % | -26 % | -26 % | -26 % | -26 % | -26 % |
+| kerolox | 5 | 63 | 63 | -72 % | +1 % | +9 % | -72 % | +1 % | +9 % |
+| methalox | 2 | 34 | 0 | – | – | – | -8 % | -6 % | -2 % |
+| monoprop | 1 | 4 | 4 | -4 % | -4 % | +12 % | -4 % | -4 % | +12 % |
+| ntr-lh2 | 1 | 13 | 0 | – | – | – | -82 % | -81 % | -81 % |
+| srb | 9 | 9 | 9 | -3 % | +19 % | +37 % | -3 % | +19 % | +37 % |
+| **All** | 28 | 234 | 77 | -72 % | +1 % | +37 % | -82 % | -1 % | +37 % |
+
+A stack is one engine under one tank, for every engine and tank with a design where the engine weighs between 1 % and 50 % of the full stock tank, with a payload of half the full stock tank; an engine with its own tank is a stack by itself. Tank filled for the engine: 101 of 234 stacks are within 10 % of stock's Δv, 125 within 20 %. Default loadout: 67 of the 77 that can burn it are within 10 %.
+<!-- /census:deltav-chemistry -->
+
+<!-- census:deltav-engines -->
+| Engine | Nova chemistry | Isp s, stock | Isp s, Nova | Stacks | Default loadout, Δv vs stock | Tank filled for the engine, Δv vs stock: least | median | most | |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `Clydesdale` S2-33 "Clydesdale" Solid Fuel Booster | srb | 235 | 272 | 1 | +16 % | +16 % | +16 % | +16 % | **outlier** |
+| `MassiveBooster` S1 SRB-KD25k "Kickback" Solid Fuel Booster | srb | 220 | 268 | 1 | +22 % | +22 % | +22 % | +22 % | **outlier** |
+| `Mite` FM1 "Mite" Solid Fuel Booster | srb | 210 | 200 | 1 | -3 % | -3 % | -3 % | -3 % |  |
+| `SSME` S3 KS-25 "Vector" Liquid Fuel Engine | hydrolox | 315 | 452 | 13 | cannot burn it | -39 % | -37 % | -35 % | **outlier** |
+| `Shrimp` F3S0 "Shrimp" Solid Fuel Booster | srb | 215 | 220 | 1 | +2 % | +2 % | +2 % | +2 % |  |
+| `Size2LFB.v2` LFB KR-1x2 "Twin-Boar" Liquid Fuel Engine | kerolox | 300 | 304 | 1 | -72 % | -72 % | -72 % | -72 % | **outlier** |
+| `Size3AdvancedEngine` Kerbodyne KR-2L+ "Rhino" Liquid Fuel Engine | hydrolox | 340 | 448 | 7 | cannot burn it | -44 % | -42 % | -41 % | **outlier** |
+| `Size3EngineCluster` S3 KS-25x4 "Mammoth" Liquid Fuel Engine | hydrolox | 315 | 452 | 4 | cannot burn it | -39 % | -38 % | -36 % | **outlier** |
+| `Thoroughbred` S2-17 "Thoroughbred" Solid Fuel Booster | srb | 230 | 270 | 1 | +17 % | +17 % | +17 % | +17 % | **outlier** |
+| `engineLargeSkipper.v2` RE-I5 "Skipper" Liquid Fuel Engine | kerolox | 320 | 338 | 13 | +9 % | +8 % | +9 % | +9 % |  |
+| `ionEngine` IX-6315 "Dawn" Electric Propulsion System | ion | 4200 | 3100 | 1 | -26 % | -26 % | -26 % | -26 % | **outlier** |
+| `liquidEngine.v2` LV-T30 "Reliant" Liquid Fuel Engine | kerolox | 310 | 304 | 19 | +1 % | +1 % | +1 % | +1 % |  |
+| `liquidEngine2-2.v2` RE-L10 "Poodle" Liquid Fuel Engine | hydrolox | 350 | 462 | 19 | cannot burn it | -44 % | -41 % | -39 % | **outlier** |
+| `liquidEngine2.v2` LV-T45 "Swivel" Liquid Fuel Engine | kerolox | 320 | 315 | 19 | +1 % | +1 % | +1 % | +1 % |  |
+| `liquidEngine3.v2` LV-909 "Terrier" Liquid Fuel Engine | methalox | 345 | 360 | 20 | cannot burn it | -8 % | -6 % | -6 % |  |
+| `liquidEngineMainsail.v2` RE-M3 "Mainsail" Liquid Fuel Engine | kerolox | 310 | 304 | 11 | +1 % | +1 % | +1 % | +1 % |  |
+| `liquidEngineMini.v2` 48-7S "Spark" Liquid Fuel Engine | methalox | 320 | 350 | 14 | cannot burn it | -3 % | -2 % | -2 % |  |
+| `microEngine.v2` LV-1 "Ant" Liquid Fuel Engine | hypergolic | 315 | 309 | 6 | cannot burn it | +12 % | +12 % | +13 % | **outlier** |
+| `nuclearEngine` LV-N "Nerv" Atomic Rocket Motor | ntr-lh2 | 800 | 800 | 13 | cannot burn it | -82 % | -81 % | -81 % | **outlier** |
+| `omsEngine` O-10 "Puff" MonoPropellant Fuel Engine | monoprop | 250 | 240 | 4 | -4 % | -4 % | -4 % | +12 % |  |
+| `radialEngineMini.v2` LV-1R "Spider" Liquid Fuel Engine | hypergolic | 290 | 304 | 6 | cannot burn it | +20 % | +20 % | +20 % | **outlier** |
+| `radialLiquidEngine1-2` Mk-55 "Thud" Liquid Fuel Engine | hypergolic | 305 | 324 | 21 | cannot burn it | +21 % | +22 % | +23 % | **outlier** |
+| `sepMotor1` Sepratron I | srb | 154 | 180 | 1 | +21 % | +21 % | +21 % | +21 % | **outlier** |
+| `smallRadialEngine.v2` 24-77 "Twitch" Liquid Fuel Engine | hypergolic | 290 | 304 | 13 | cannot burn it | +20 % | +20 % | +21 % | **outlier** |
+| `solidBooster.sm.v2` RT-5 "Flea" Solid Fuel Booster | srb | 165 | 225 | 1 | +37 % | +37 % | +37 % | +37 % | **outlier** |
+| `solidBooster.v2` RT-10 "Hammer" Solid Fuel Booster | srb | 195 | 235 | 1 | +21 % | +21 % | +21 % | +21 % | **outlier** |
+| `solidBooster1-1` BACC "Thumper" Solid Fuel Booster | srb | 210 | 250 | 1 | +19 % | +19 % | +19 % | +19 % | **outlier** |
+| `toroidalAerospike` T-1 Toroidal Aerospike "Dart" Liquid Fuel Engine | hydrolox | 340 | 436 | 21 | cannot burn it | -46 % | -42 % | -41 % | **outlier** |
+
+An outlier is an engine whose median stack, with its tank filled for it, is more than 10 % from stock's Δv.
+<!-- /census:deltav-engines -->
+
+What the numbers say:
+
+- **Kerolox is on target**: the Reliant, Swivel and Mainsail are within 1 % of stock, the Skipper 9 % up (its Isp was raised from 320 to 338 s).
+- **Methalox is close**: 2–8 % down, once the tank is filled for it.
+- **The Twin-Boar is broken**: 72 % down. Its built-in tank is 6400 L where its 6400 stock *units* are 32 000 L: the one tank converted at a litre per unit. Its own comment says "sized to the same 6400 L total volume (2880 LF + 3520 Ox stock)".
+- **Hydrolox is about 40 % down**, all five engines. Hydrogen at 0.07 kg/L and a 3:1 volume mixture put 0.35 kg in a litre where kerolox puts 1.04; Isp 436–462 s against stock's 315–350 does not make that up. If hydrolox stages are meant to need bigger tanks, this is the design working; if "roughly the same" applies to them too, it is not met.
+- **The Nerv is 81 % down**: an FL-T400 holds 140 kg of hydrogen where stock burns 900 kg of LiquidFuel at the same 800 s.
+- **Hypergolics are 12–23 % up**: the mixture is denser than stock's (1.225 kg/L).
+- **Solids are 16–37 % up** (two small ones within 3 %): the propellant mass was matched to stock's and the vacuum Isp raised (the Hammer 195 → 235 s, the Flea 165 → 225 s).
+- **The Dawn is 26 % down**: the same xenon mass at 3100 s against stock's 4200 s.
+
+### 3.5 Resources stock lacks
+
+- **Heat** is declared as a resource and in the RTG, radiator, nuclear and ion definitions; nothing simulates it. Stock's own part-temperature model stays in KSP (§4.5).
+- **Life support** (D10): see above.
 
 ## 4. The coverage matrix
 
@@ -468,7 +740,7 @@ These rows are undecided because each is a question of scope or of where a bound
 | `generator` | Constant generator | - | exists |  | 2 | 2 |
 | `solar` | Fixed solar panel | - | exists |  | 2 | 2 |
 | `fuel-cell` | Fuel cell | - | exists |  | 2 | 2 |
-| `defs` | Generated definitions and resource definitions for the stock resources | S | data only: the generator in this tool writes them; needs the unit decision (§3) |  | 42 | 42 |
+| `defs` | A definition for the part, in what the schema already simulates | S | data only, but a design decision per part: nothing is generated into `data/` (§11) |  | 42 | 42 |
 | `keep` | Keep-list: selected stock modules stay on a taken-over prefab | S | a filter in Install.TakeOver plus a PAW/action scrub; the risk is in the list, not the code |  | 32 | 136 |
 | `variants` | Part variants chosen on the server, applied in KSP | M | craft field + variant in the structure hash + per-variant mass/cost in the schema; the stock module applies meshes and nodes | `keep` | 0 | 160 |
 | `decoupler-radial` | Radial decouplers | S | same server step as a stack decoupler; the joint is the surface attachment, the impulse sideways |  | 6 | 6 |
@@ -523,6 +795,8 @@ These rows are undecided because each is a question of scope or of where a bound
 
 ## 6. Part-level view and ordering
 
+This section orders the *work items* by how much of stock's behaviour each covers. It is not a schedule of which parts become Nova parts: that takes a design for each part (§11, decision 1; the backlog is §1.3). Read "works" below as "its stock behaviour would be covered", and the `defs` item as "a definition exists", however it came to.
+
 The per-part table is appendix A (all 483). To ask "how many parts work if we build X, Y, Z":
 
 ```
@@ -534,20 +808,20 @@ prints the count, and what the remaining parts are blocked on.
 ### 6.1 Proposed milestones
 
 <!-- census:milestones -->
-| After | Adds | Parts that work | … complete | Newly working | Newly working, by category |
-|---|---|---:|---:|---:|---|
-| **S0** Today: the existing schema, hand-written files | (exists) | 165 | 52 | 165 | Aero 15, Coupling 7, Electrical 10, Engine 24, FuelTank 39, Pods 11, Propulsion 14, Structural 44, Utility 1 |
-| **S1** Airframe: generated definitions, kept stock aero/visual modules, all decouplers | `defs`, `keep`, `decoupler-radial`, `decoupler-omni`, `jettison`, `strut`, `variants` | 224 | 183 | 59 | Aero 20, Coupling 9, Engine 1, FuelTank 13, Pods 1, Propulsion 2, Structural 6, Utility 7 |
-| **S2** Uncrewed orbital rocket with attitude control: gimbal, reaction wheels, RCS, SAS, SRBs, atmosphere, effects, parachute, clamps | `engine-atm`, `engine-fx`, `attitude`, `gimbal`, `alternator`, `srb`, `reaction-wheel`, `rcs`, `sas`, `command-full`, `parachute`, `launch-clamp`, `ablator`, `resource-ops` | 257 | 243 | 33 | Control 9, Engine 10, FuelTank 2, Structural 1, Thermal 5, Utility 6 |
-| **S3** Crewed capsules and payloads: pods, EVA, fairings, bays, engine plates | `crew`, `eva`, `deploy`, `fairing`, `cargo-bay`, `engine-plate` | 296 | 266 | 39 | Coupling 5, Payload 15, Pods 16, Thermal 1, Utility 2 |
-| **S4** Probes: deployable solar, lights, legs, ion, thermal, comms, science | `solar-deploy`, `light`, `legs`, `ion`, `thermal`, `comms`, `science` | 343 | 327 | 47 | Communication 9, Electrical 9, Engine 1, Ground 3, Payload 1, Science 12, Thermal 6, Utility 6 |
-| **S5** Spaceplanes and rovers: control surfaces, jets, multi-mode engines, wheels | `control-surface`, `jet`, `multimode`, `wheels` | 394 | 378 | 51 | Aero 34, Engine 6, Ground 11 |
-| **S6** Stations: docking, claw, life support, inventories | `docking`, `grapple`, `life-support`, `inventory` | 420 | 420 | 26 | Cargo 12, Coupling 9, Science 1, Utility 4 |
-| **S7** ISRU, robotics, deployed science, asteroids, fireworks | `isru`, `robotics`, `deployed-science`, `asteroids`, `firework` | 460 | 460 | 40 | Cargo 8, Robotics 22, Science 4, Utility 6 |
+| After | Adds | Parts whose stock behaviour is covered ("work") | … complete | … of the 145 with a Nova design: work | … complete | Newly working | Newly working, by category |
+|---|---|---:|---:|---:|---:|---:|---|
+| **S0** Today: what the server already simulates | (exists) | 165 | 52 | 68 | 19 | 165 | Aero 15, Coupling 7, Electrical 10, Engine 24, FuelTank 39, Pods 11, Propulsion 14, Structural 44, Utility 1 |
+| **S1** Airframe: definitions for parts that need nothing else, kept stock aero/visual modules, all decouplers | `defs`, `keep`, `decoupler-radial`, `decoupler-omni`, `jettison`, `strut`, `variants` | 224 | 183 | 83 | 52 | 59 | Aero 20, Coupling 9, Engine 1, FuelTank 13, Pods 1, Propulsion 2, Structural 6, Utility 7 |
+| **S2** Uncrewed orbital rocket with attitude control: gimbal, reaction wheels, RCS, SAS, SRBs, atmosphere, effects, parachute, clamps | `engine-atm`, `engine-fx`, `attitude`, `gimbal`, `alternator`, `srb`, `reaction-wheel`, `rcs`, `sas`, `command-full`, `parachute`, `launch-clamp`, `ablator`, `resource-ops` | 257 | 243 | 100 | 87 | 33 | Control 9, Engine 10, FuelTank 2, Structural 1, Thermal 5, Utility 6 |
+| **S3** Crewed capsules and payloads: pods, EVA, fairings, bays, engine plates | `crew`, `eva`, `deploy`, `fairing`, `cargo-bay`, `engine-plate` | 296 | 266 | 110 | 87 | 39 | Coupling 5, Payload 15, Pods 16, Thermal 1, Utility 2 |
+| **S4** Probes: deployable solar, lights, legs, ion, thermal, comms, science | `solar-deploy`, `light`, `legs`, `ion`, `thermal`, `comms`, `science` | 343 | 327 | 139 | 129 | 47 | Communication 9, Electrical 9, Engine 1, Ground 3, Payload 1, Science 12, Thermal 6, Utility 6 |
+| **S5** Spaceplanes and rovers: control surfaces, jets, multi-mode engines, wheels | `control-surface`, `jet`, `multimode`, `wheels` | 394 | 378 | 139 | 129 | 51 | Aero 34, Engine 6, Ground 11 |
+| **S6** Stations: docking, claw, life support, inventories | `docking`, `grapple`, `life-support`, `inventory` | 420 | 420 | 145 | 145 | 26 | Cargo 12, Coupling 9, Science 1, Utility 4 |
+| **S7** ISRU, robotics, deployed science, asteroids, fireworks | `isru`, `robotics`, `deployed-science`, `asteroids`, `firework` | 460 | 460 | 145 | 145 | 40 | Cargo 8, Robotics 22, Science 4, Utility 6 |
 
 Of 461 player parts. "Works": every need that would leave the part unable to do its job is built. "Complete": every need is built, looks and secondary functions included. Never working: `fuelLine`.
 
-S0 counts what the existing server could simulate given a definition file; 7 parts have one today.
+The milestones count stock behaviour the server would have to cover, part by part. They are not a count of Nova parts: a part is a Nova part only once it has a design (§1.1). The two middle columns are the parts that have one: how many of them the milestone leaves with nothing of stock's blocking behaviour missing, and with nothing of stock's missing at all.
 <!-- /census:milestones -->
 
 Why this order, where it departs from "most parts first":
@@ -641,7 +915,49 @@ Counted from the configs:
 | Parts with `TechRequired`, `entryCost` and `cost` (career) | 461 |
 <!-- /census:schema -->
 
-Proposed additions to the TOML schema (`crates/nova-server/src/defs.rs`). None is made here. One file is shown with every addition at once; the numbers in the new tables are illustrative, the counts in the comments are from the table above.
+### 7.1 What the port of the old design added
+
+The old design's data needed more than the schema had, and the schema now states all of it (`crates/nova-server/src/defs.rs`, whose head documents every key). Nothing of it is simulated beyond what was simulated before; it is read strictly, kept, and listed (§1.2).
+
+| Added | For |
+|---|---|
+| `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds` | A tank as a volume the craft divides (§3.2). Checked against the `[[tank]]` slices and their insulation. |
+| `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. `boiloff_per_day` is simulated (as `boiloff_per_s` was). |
+| `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass`, the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
+| `[nuclear_engine]`, `[ion_engine]` | The old reactor and ion-thruster models, whole. |
+| `[rcs]`, `[reaction_wheel]`, `[probe]`, `crew_capacity` | Attitude hardware, the probe's stored-command ledger and SAS level, seats. |
+| `[battery] max_rate_w`, `[load] test_power_w` | The old battery's rate limit; the command module's switchable test load. |
+| `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
+| `[rtg]` | The old RTG: decay and heat. Its `power_w` is simulated as a constant generator. |
+| `[fuel_cell]`: `manifold_l`, `manifold_refill_l_per_s` | The old cell's internal reactant buffer. |
+| `[decoupler]`: `explosive_node`, `[[decoupler.crossfeed]]` | Which joint goes; the old per-decoupler crossfeed list, which D8 replaces. |
+| `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]`, `[landing_leg]`, `[radiator]` | One table per old module. |
+| `[effects]` | The Waterfall plume template four old patches named. |
+
+A complete tank, as ported (`data/Parts/Stock/fuelTank.toml`):
+
+```toml
+part = "fuelTank"
+dry_mass_kg = 250          # stock's mass: the patch leaves it alone
+
+# Stock holds 180 units of LiquidFuel and 220 units of Oxidizer (2000 kg); this
+# holds 800 L of RP-1 and 1200 L of Liquid Oxygen (2080 kg).
+[tank_volume]
+volume_l = 2000
+max_rate_l_per_s = 1000    # in or out, shared by the slices
+
+[[tank]]
+resource = "RP-1"
+capacity_l = 800
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 1200
+```
+
+### 7.2 What it still lacks
+
+Proposed further additions. None of these is made. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are from the table above. Where §7.1 has since added a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `crew_capacity`, `explosive_node`, the solar attributes), the added form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' and parachutes' attributes, variants, career data.
 
 ```toml
 part = "liquidEngine2.v2"
@@ -749,7 +1065,7 @@ Notes on what is deliberately not in the list:
 - **`physicsless`.** 45 player parts are `PhysicsSignificance = 1`: KSP gives them no rigid body and adds their mass to the parent. The server states each part's mass through `IPartMassModifier`; whether stock then moves a physicsless part's Nova-stated mass to its parent correctly is untested (§12). If not, the server needs the flag to fold the mass in itself.
 - **Crossfeed, `fuelCrossFeed`**: replaced by staging-derived reach (D8).
 - **Temperature limits** (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces: KSP physics; they stay in the `PART` config.
-- **`stand_in`** stays. A generated file is a stand-in by definition.
+- **`stand_in`** stays in the format for provisional values; no shipped definition uses it now.
 
 ## 8. What the protocols lack
 
@@ -769,9 +1085,11 @@ Notes on what is deliberately not in the list:
 
 **Topic channel (`proto/nova_topics.proto`).** It has tanks, power and structure. Each work item that adds player-visible state adds a per-vessel topic and its operations: engines (mode, ignition, gimbal lock, thrust limiter), attitude (RCS/SAS state, wheel saturation), deployables (one topic for everything that opens, with `SetDeployed`), lights, parachutes (arm, cut, settings), decouplers and staging (the stage stack itself, and feed marks), docking ports, crew and seats, thermal, comms, science, converters. The pattern is settled by tanks and power; nothing structural is missing. Two things are: an **action-group replacement** (an operation that applies one command to a set of parts, since the PAW and stock groups are gone), and **editor-time** versions of every setting (the craft document, arch §9), which no topic carries yet.
 
-## 9. Can definitions be generated?
+## 9. Could stock's configs be restated mechanically? (analysis only)
 
-Yes, for a well-defined class, and the generator is part of the census tool (`crates/stock-census/src/gen.rs`). It applies exactly the conversion the seven hand-written files state: tonnes → kg, kN → N, one ElectricCharge → 1 kJ, one resource unit → one litre, `ejectionForce` kN → N·s as `× 10` per side (stock applies the force for one 0.02 s frame, half to each side: `ModuleDecouple.cs`, `ModuleAnchoredDecoupler.cs`). Every file it writes is read back through `nova_server::defs::read` in the same run, beside the real resource definitions, and the run fails if any does not load.
+**Nothing here is a plan to generate definitions.** By the rule of §11, a part has a definition only when it has been designed, and `data/` holds no generated file. This section keeps the earlier analysis because it measures something useful: how much of stock's parts the *simulated subset* of the schema could already express, which sizes the gap between "has a design" and "could have one cheaply".
+
+The generator (`crates/stock-census/src/gen.rs`) restates stock's own configs: tonnes → kg, kN → N, one ElectricCharge → 1 kJ, one resource unit → one litre of stock's own resource, `ejectionForce` kN → N·s as `× 10` per side (stock applies the force for one 0.02 s frame, half to each side: `ModuleDecouple.cs`, `ModuleAnchoredDecoupler.cs`). Those are stock's numbers, not Nova's design: its tanks hold LiquidFuel and Oxidizer. Its output goes to `target/stock-census/generated/` and is read back through `nova_server::defs::read` in the same run, to check that the schema can say it.
 
 <!-- census:generator -->
 | Category | Complete | Functional | Not written | Total |
@@ -816,119 +1134,134 @@ Why the rest are not written (a part can have several reasons): `deploy` 42, `ke
 </details>
 <!-- /census:generator -->
 
-- **Complete** means: everything the part does in stock is in the file. These parts can be taken over today with no loss except being storable in an inventory. They are plain tanks (LF, LF/Ox, MonoPropellant, Xenon), batteries, the two fuel cells, the two fixed solar panels, and structural parts with no module, or only `ModuleCargoPart`/`ModuleTestSubject`.
-- **Functional** means: the file is right as far as it goes and the part does its job, with listed losses. Six of the existing seven are in this class; the battery is complete.
-- The generator **writes resource definitions** for MonoPropellant and XenonGas at the same stand-in convention, since no file defines them yet.
+- **Complete** means: everything the part does in stock could be said in the simulated subset of the schema. They are plain tanks, batteries, the two fuel cells, the two fixed solar panels, and structural parts with no module, or only `ModuleCargoPart`/`ModuleTestSubject`.
+- **Functional** means: what could be said is right as far as it goes and the part would do its job, with listed losses.
 - It does **not** write: anything with a blocking need that does not exist (the list above), a tank that starts empty, an engine with two modules or one that burns ElectricCharge or IntakeAir, crewed command, any part KSP does not offer the player.
-- Fuel-cell thresholds (`start_below`, `stop_above`) are not stock data; the generator writes the old design's 0.2 and 0.8 and says so in the file.
 
-**Is it sound?** For the complete class, yes: the conversion is arithmetic and the seven hand-written files match it exactly (§10). Three cautions:
+What this says about the backlog (§1.3): of the 300 player parts with no design, the structural ones, the adapters, the nose cones and the Making History tanks need nothing the server lacks, only a design decision (for a structural part: that its mass is stock's). Three cautions apply to designing them, as they do to the parts already ported:
 
-1. **Lift.** The generator does not write wings and fins (an Aero part with `ModuleLiftingSurface` is blocked on `keep`), but 33 of the functional parts still lose a kept-class module: the Mk2 fuselages and adapters lose body lift, engines and legs lose model rigging, nose cones lose heat glow. Do the keep-list (S) before handing over anything a spaceplane is built from.
-2. **Variants.** 85 of the functional parts lose `ModulePartVariants`. What a part with model-switching variants looks like once the module is off its prefab is not known without running the game (§12): 51 player parts switch model objects.
-3. **What else a no-module part needs.** Aerodynamics and drag are KSP's and unaffected (drag cubes are part data, not a module). Attach rules stay in the `PART` config. Crossfeed needs nothing under D8. Mass is the one thing the server states, and for the 45 physicsless parts that path is unverified.
+1. **Lift.** A taken-over part loses every stock module, kept-class ones included, until the keep-list exists (§4.3): Mk2 fuselages and adapters lose body lift, engines and legs lose model rigging, nose cones lose heat glow. Do the keep-list (S) before anything a spaceplane is built from.
+2. **Variants.** What a part with model-switching variants looks like once `ModulePartVariants` is off its prefab is not known without running the game (§12): 51 player parts switch model objects, and many ported parts are among them.
+3. **Physicsless parts.** Mass is the one thing the server states for a part with no component, and for the 45 `PhysicsSignificance = 1` parts that path is unverified.
 
-**Recommendation.** Do not check 179 generated files into `data/Parts/Stock`. Make the generator the source: a `just` recipe that writes the stand-ins at build time (or a checked-in generated directory with a test that fails when it is stale, as for the extracted attach nodes), with hand-written files overriding generated ones part by part. First settle the unit convention (§3.1), since it changes every tank file.
+## 10. What the old design's data got wrong or left half-done
 
-## 10. The seven existing definitions against their configs
+The converter checks each patch against the part it patches, and the server's reader checks every file it writes. All 225 parts were ported mechanically; none needed a hand port. What it noticed, with nothing corrected:
 
-<!-- census:existing -->
-**`Decoupler.1`**
- — TD-12 Decoupler (`Squad/Parts/Coupling/Decoupler_1.cfg`)
+<!-- census:port-notes -->
+254 patch files; 225 parts ported (147 stock, 78 ReStock Plus); 16 removed by `!PART`; 0 patched parts that do not exist.
 
-- Every value in the file is the config's, converted.
-- Stock behaviour the file does not cover: Part variants chosen on the server, applied in KSP (`ModulePartVariants`).
-- Config: `ejectionForce` 100 kN, `explosiveNodeID` top.
-- Config: 1 variants (YellowAndWhite); 0 change mass, 0 move nodes.
+| Noticed | Parts |
+|---|---|
+| `NovaProbeModule` (control over a link, SAS level) is on this part alone; every other core has `NovaCommandModule`, which has neither | `probeCoreOcto2.v2` |
+| no built-in antenna: `_finalize/internal-antennas.cfg` matches `NovaCommandModule`, and this part has `NovaProbeModule` | `probeCoreOcto2.v2` |
+| stock's ElectricCharge (300 units) is left on the part: the old design did not convert it | `FuelCellArray` |
+| stock's ElectricCharge (5 units) is removed and nothing of Nova's holds its like | `probeCoreOcto2.v2` |
+| stock's ElectricCharge (50 units) is left on the part: the old design did not convert it | `FuelCell` |
+| stock's LiquidFuel (18 units) is left on the part: the old design did not convert it | `restock-engine-125-pug` |
+| stock's LiquidFuel (45 units) is left on the part: the old design did not convert it | `MpoProbe` |
+| stock's MonoPropellant (10 units) is left on the part: the old design did not convert it | `cupola` |
+| stock's MonoPropellant (100 units) is left on the part: the old design did not convert it | `mk3Cockpit.Shuttle` |
+| stock's MonoPropellant (15 units) is left on the part: the old design did not convert it | `landerCabinSmall`, `mk2Cockpit.Standard` |
+| stock's MonoPropellant (25 units) is left on the part: the old design did not convert it | `mk2Cockpit.Inline` |
+| stock's MonoPropellant (40 units) is left on the part: the old design did not convert it | `mk2LanderCabin.v2` |
+| stock's MonoPropellant (7.5 units) is left on the part: the old design did not convert it | `Mark1Cockpit`, `Mark2Cockpit` |
+| stock's MonoPropellant (75 units) is left on the part: the old design did not convert it | `mk2DockingPort` |
+| stock's Oxidizer (22 units) is left on the part: the old design did not convert it | `restock-engine-125-pug` |
+| stock's Oxidizer (55 units) is left on the part: the old design did not convert it | `MpoProbe` |
+| stock's XenonGas (3800 units) is left on the part: the old design did not convert it | `MtmStage` |
+| the decoupler lists `ALLOWED_RESOURCE`s (crossfeed through it), which staging-derived reach replaces (D8); kept as `decoupler.crossfeed` | `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
+| the decoupler names no `explosiveNodeID` (the module's default applies) | `restock-separator-1875-1` |
+| the patch removes `RESOURCE[ElectricCharge]`, which the part does not have | `foldingRadLarge`, `foldingRadMed`, `foldingRadSmall`, `radPanelEdge`, `radPanelLg`, `radPanelSm` |
 
-**`batteryBankMini`**
- — Z-200 Rechargeable Battery Bank (`Squad/Parts/Electrical/z-200Battery/z-200Battery.cfg`)
+| Stock module removed with nothing of Nova's in its place | Parts | Which |
+|---|---:|---|
+| `FXModuleAnimateRCS` | 5 | `RCSBlock.v2`, `RCSLinearSmall`, `RCSblock.01.small`, `linearRcs`, `vernierEngine` |
+| `ModuleAlternator` | 19 | `restock-engine-125-valiant`, `restock-engine-375-corgi`, `restock-engine-boar`, `restock-engine-caravel-1`, `restock-engine-cherenkov`, `restock-engine-galleon-1`, `restock-engine-schnauzer-1`, `restock-engine-torch`, … |
+| `ModuleAnimateGeneric` | 1 | `GooExperiment` |
+| `ModuleCargoPart` | 28 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `GooExperiment`, `HECS2.ProbeCore`, … |
+| `ModuleConductionMultiplier` | 6 | `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `mk1-3pod`, `mk1pod.v2` |
+| `ModuleCoreHeat` | 1 | `rtg` |
+| `ModuleDataTransmitter` | 28 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-drone-core-375-1`, `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `HECS2.ProbeCore`, … |
+| `ModuleGimbal` | 3 | `restock-engine-cherenkov`, `Clydesdale`, `Thoroughbred` |
+| `ModuleInventoryPart` | 13 | `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `Mark1Cockpit`, `Mark2Cockpit`, `landerCabinSmall`, `mk1-3pod`, … |
+| `ModuleLiftingSurface` | 4 | `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard` |
+| `ModuleProbeControlPoint` | 4 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-drone-core-375-1`, `mk1-3pod` |
+| `ModuleSAS` | 4 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-drone-core-375-1`, `probeCoreOcto2.v2` |
+| `ModuleScienceContainer` | 21 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-drone-core-375-1`, `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `HECS2.ProbeCore`, … |
+| `ModuleScienceExperiment` | 15 | `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `Mark1Cockpit`, `Mark2Cockpit`, `cupola`, `landerCabinSmall`, … |
 
-- Every value in the file is the config's, converted.
+| Battery: kJ per unit of the stock ElectricCharge it replaces | Parts | Which |
+|---:|---:|---|
+| 0.9 | 1 | `HECS2.ProbeCore` |
+| 3.6 | 1 | `mk2DroneCore` |
+| 4.5 | 1 | `MtmStage` |
+| 7.5 | 1 | `roverBody.v2` |
+| 9 | 6 | `MpoProbe`, `batteryBank`, `batteryBankLarge`, `batteryBankMini`, `batteryPack`, `ksp.r.largeBatteryPack` |
+| 12 | 2 | `probeStackLarge`, `probeStackSmall` |
+| 18 | 5 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-pod-sphere-1`, `mk1pod.v2`, `mk3Cockpit.Shuttle` |
+| 22.5 | 1 | `restock-drone-core-375-1` |
+| 24 | 1 | `mk2Cockpit.Standard` |
+| 27 | 1 | `cupola` |
+| 30 | 1 | `mk2Cockpit.Inline` |
+| 36 | 9 | `restock-mk2-pod`, `restock-pod-sphere-2`, `Mark1Cockpit`, `Mark2Cockpit`, `mk2LanderCabin.v2`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2` |
+| 54 | 2 | `restock-pod-sphere-3`, `landerCabinSmall` |
+| 60 | 1 | `mk1-3pod` |
+<!-- /census:port-notes -->
 
-**`fuelTank`**
- — FL-T400 Fuel Tank (`Squad/Parts/FuelTank/Size1_Tanks/fuelTankT400.cfg`)
+Read together with §3.4:
 
-- Every value in the file is the config's, converted.
-- Stock behaviour the file does not cover: Part variants chosen on the server, applied in KSP (`ModulePartVariants`).
-- Config: 3 variants (BlackAndWhite, White, GrayAndOrange); 0 change mass, 0 move nodes.
+1. **The Twin-Boar's tank is a fifth of the size it should be** (6400 L for 6400 stock units; every other LF/Ox tank is 5 L per unit). Both `Size2LFB` and `Size2LFB.v2`.
+2. **Hydrolox and the Nerv fall far short of stock's delta-v** on stock tanks (§3.4). Either intended (hydrogen needs volume) or the largest unmet part of the design goal.
+3. **Tank contents were reconfigurable in the old editor with no limits**: any tank, any registered resource (solid propellant in a fuel tank, oxygen in a booster), presets that lived in the UI and were not finished, tiers reset by every edit (issue #20). The format now has `holds` to limit a volume, and the converter sets it on the solid boosters only; that one line per booster is the only thing in `data/` that is not the old design's.
+4. **Stock propellant left on parts.** Eight cockpits and the Mk2 docking port keep stock MonoPropellant; the MPO probe keeps its LiquidFuel and Oxidizer, the MTM stage its 3800 units of xenon, ReStock Plus's Pug its built-in LF/Ox; the two fuel cells keep their stock ElectricCharge buffer. The pods that *were* converted (Mk1, Mk1-3, and ReStock Plus's) show what was intended. Under the new architecture the client strips every stock resource, so these parts simply hold nothing: the definitions should gain tanks or the omission should be confirmed.
+5. **The OKTO2 is the only part with the probe model** (`NovaProbeModule`: SAS level and the stored-command ledger). Every other core has `NovaCommandModule`, which has neither: most were left with stock's `ModuleSAS` still on the part, and three ReStock Plus drone cores have it removed with no SAS level stated. Because the built-in antenna patch matched `NovaCommandModule`, the OKTO2 alone has **no antenna**, and because its patch removes stock's ElectricCharge and adds no battery, **no battery** either.
+6. **Battery sizes follow no one rule.** The battery parts are 9 kJ per stock unit of ElectricCharge; pods and cores range from 0.9 kJ (HECS2: 900 kJ for stock's 1000 units, where its neighbours suggest 9 or 36 MJ) to 60 kJ (Mk1-3). The table above lists them.
+7. **Decoupler crossfeed lists** (`ALLOWED_RESOURCE`: RP-1 and oxygen, upward) are on the three stock radial decouplers only, and name only kerolox. Staging-derived reach (D8) replaces them; they are kept as `decoupler.crossfeed` and unused.
+8. **Stack separators were removed** in favour of a "full separation" toggle on every decoupler, which was editor state on the old component, not data. Nothing in a definition says a decoupler can separate both sides. ReStock Plus's two separators are defined as plain decouplers, one of them with no explosive node named.
+9. **Gimbals.** Two stock boosters (Clydesdale, Thoroughbred) and ReStock Plus's nuclear engine lose stock's gimbal with no `gimbalRange` given, by an explicit removal: probably intended for the Nerv-likes ("NTR intentionally drops gimbaling"), less clearly for the boosters. The gimbal *transform* in each definition is stock's name for it; ReStock renames the transforms of stock's own engines, which the old design handled by copying the name at load. The client should read the name from the prefab rather than trust the file.
+10. **Alternators were removed from every engine with nothing in their place**, as were the science modules of pods and cores (`ModuleScienceExperiment`, `ModuleScienceContainer`): consistent with the decisions of §11, listed in the second table.
+11. **Engine class is a label**, not behaviour: `booster`, `sustainer`, `vacuum` (and `ionic`) only ever chose a line in the part list. There is no sea-level Isp anywhere in the old data; every engine has its vacuum Isp at every altitude. The two nuclear engines have no class at all.
+12. **The fuel cell's thresholds were code, not data** (start below 20 % charge, stop above 80 %): the converter writes them into the two definitions, where they are now data.
+13. **`testLoadRate = 1000`** is on all 29 command parts: a debug load for exercising the power system. Kept as `load.test_power_w`, unused; it may not belong in part data at all.
+14. **Waterfall plumes** were configured for three stock engines only (Skipper, Nerv, Dawn) and one ReStock Plus engine; the rest relied on other mods' patches. Kept as `[effects]`.
 
-**`fuelTankSmallFlat`**
- — FL-T100 Fuel Tank (`Squad/Parts/FuelTank/Size1_Tanks/fuelTankT100.cfg`)
+Not in the old data at all, and so not in any definition: atmospheric performance, throttle limits and spool-up, alternators, engine shrouds, variants, crew behaviour beyond a seat count, life support, parachutes, heat shields, wheels, anything aerodynamic.
 
-- Every value in the file is the config's, converted.
-- Stock behaviour the file does not cover: Part variants chosen on the server, applied in KSP (`ModulePartVariants`).
-- Config: 3 variants (BlackAndWhite, White, GrayAndOrange); 0 change mass, 0 move nodes.
+## 11. Decisions
 
-**`liquidEngine2.v2`**
- — LV-T45 "Swivel" Liquid Fuel Engine (`Squad/Parts/Engine/liquidEngineLV-T45_v2/liquidEngineLV-T45_v2.cfg`)
+Decided by the owner, 2026-12-10:
 
-- Every value in the file is the config's, converted.
-- Stock behaviour the file does not cover: Alternator (`ModuleAlternator`); Engine thrust and Isp against pressure (`atmosphereCurve`); Engine effects, throttle animation, surface FX (`EFFECTS`); Gimbal (`ModuleGimbal`); Engine shrouds and jettisoned covers (`ModuleJettison`); Keep-list: selected stock modules stay on a taken-over prefab (`FXModuleLookAtConstraint`); Part variants chosen on the server, applied in KSP (`ModulePartVariants`).
-- Config: Isp 250 s at 1 atm against 320 s in vacuum; `minThrust` 0; `EngineType` LiquidFuel.
-- Config: gimbal range 3° on `Gimbal`.
-- Config: alternator 6 EC/s at full thrust (6000 W).
-- Config: 3 variants (Shroud, TrussMount, Bare); 0 change mass, 0 move nodes.
+| # | Decision |
+|---|---|
+| 1 | **No part has an identity in Nova unless it has been explicitly designed.** A definition is checked in and hand-owned. Nothing is generated into `data/`; there is no default rule that gives an undesigned part propellants or a mass, and no fallback: a stock part with no definition is not a Nova part (not simulated, not launchable). The census generator (§9) is an analysis aid whose output stays under `target/`. |
+| 2 | **Nova's old design for stock parts is kept**, not replaced by stock's numbers: SI units (kg, N, J, W, litres); realistic-ish, gamer-friendly propellants and mixture ratios (kerolox, hydrolox, methalox, hypergolics, solids, xenon, hydrazine monopropellant); stock tanks converted to volumes with default contents (§3.2), such that a stock tank and engine have roughly the delta-v in Nova that they have in stock, with leeway for round propellant fractions (§3.4 measures it). The earlier stand-in files, which carried stock's LiquidFuel and Oxidizer at a litre per unit, are gone. |
+| 3 | **Definition files are checked in**, not generated at build. `data/Parts` was written once from the old patches (`just port-parts`) and is edited by hand from here on. |
+| 4 | **Stateless stock modules may stay** on a taken-over prefab (the keep-list, §4.3). **Nova owns all gameplay state.** |
+| 5 | **Driven systems are not "stock, driven".** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. A stock module is not kept running under Nova's control with its PAW scrubbed. (This overrides the earlier recommendation to drive stock's control-surface, wheel and parachute modules; the classifications of §4.2 and §4.5 that lean on it need revisiting.) |
+| 6 | **KSP's science system is discarded entirely.** Parts are physical instruments which over time may support a variety of experiments. What is built first is the physical model of the environment at the spacecraft (for example the temperature where it is), not experiments. |
+| 7 | **Inventories and EVA construction, ISRU, asteroids, fireworks and flags will all be redone later**: deferred, and their parts hidden. **KerbNet is dropped.** |
+| 8 | **Crewed pods: lay the foundation now.** A crewed pod counts as supported before life support exists. (`crew_capacity` is declared on the 14 pods that have a design; crew itself is not simulated.) |
 
-**`liquidEngine3.v2`**
- — LV-909 "Terrier" Liquid Fuel Engine (`Squad/Parts/Engine/liquidEngineLV-909_v2/liquidEngineLV-909_v2.cfg`)
+Still open:
 
-- Every value in the file is the config's, converted.
-- Stock behaviour the file does not cover: Engine thrust and Isp against pressure (`atmosphereCurve`); Engine effects, throttle animation, surface FX (`EFFECTS`); Gimbal (`ModuleGimbal`); Engine shrouds and jettisoned covers (`ModuleJettison`); Part variants chosen on the server, applied in KSP (`ModulePartVariants`).
-- Config: Isp 85 s at 1 atm against 345 s in vacuum; `minThrust` 0; `EngineType` LiquidFuel.
-- Config: gimbal range 4° on `gimbal`.
-- Config: 3 variants (Shroud, TrussMount, Bare); 0 change mass, 3 move nodes.
-
-**`probeCoreOcto.v2`**
- — Probodobodyne OKTO (`Squad/Parts/Command/probeCoreOcto_v2/probeCoreOcto_v2.cfg`)
-
-- Every value in the file is the config's, converted.
-- Stock behaviour the file does not cover: Command: hibernation, control points, control loss without power or link (`ModuleCommand`); Nova comms: antennas, links, control over a link (`ModuleKerbNetAccess`); Reaction wheels (`ModuleReactionWheel`); SAS levels and autopilot (`ModuleSAS`).
-- Config: hibernation True; 2 named control point(s).
-- Config: reaction wheel 0.3/0.3/0.3 kN·m for 0.03 EC/s.
-- Config: SAS level 0.
-
-**Resources**
-
-- `LiquidFuel`: 5 kg/L in the file; stock's 0.005 t per unit at a litre per unit is 5 kg/L. Stock's own `volume` is 5 L per unit, which makes it 1 kg/L.
-- `Oxidizer`: 5 kg/L in the file; stock's 0.005 t per unit at a litre per unit is 5 kg/L. Stock's own `volume` is 5 L per unit, which makes it 1 kg/L.
-
-**0 value(s) differ** between the 7 hand-written part files, the resource definitions and the stock configs.
-<!-- /census:existing -->
-
-No value differs. Observations that are not discrepancies:
-
-- `liquidEngine3.v2` (Terrier): its variants **move attach nodes** (3 of 3). The server knows the nodes of each (arch §12) but no craft picks one and the client strips the variant module, so the part is always the prefab's default.
-- `liquidEngine2.v2` (Swivel): the alternator (6 kW at full thrust at the stand-in rate) is larger than every load in the slice craft; without it the probe core runs on its 10 kJ battery alone (500 s at 20 W).
-- `Decoupler.1`: `explosiveNodeID = top`. The server separates "at the joint above" the decoupler. The two agree only when the decoupler's top node faces its parent; a decoupler mounted the other way round separates at the wrong joint (§7, `explosive_node`).
-- `probeCoreOcto.v2`: stock's 20 W is the draw of `ModuleCommand`; the reaction wheel's 30 W at full torque and SAS level 0 are absent, as the file says.
-- All seven are checked at the stand-in unit convention; §3.1 argues the convention itself is wrong by 5× in volume.
-
-## 11. Decisions for the owner
-
-| # | Decision | Recommendation |
+| # | Question | Recommendation |
 |---|---|---|
-| 1 | **Unit of a stock resource.** A litre (now), or stock's own `volume` (5 L for LF/Ox/Mono/Solid/Ore, 0.1 L for Xenon)? | Stock's `volume`. Densities become physical (1.0, 0.8, 1.5 kg/L) and tank volumes match the old design's. Changes seven files and one resource file. |
-| 2 | **Energy per ElectricCharge.** 1 kJ (now), the old design's 9 kJ for batteries, or something else? | Keep 1 kJ for stand-ins: stock's rates are balanced against stock's capacities, and scaling only capacities unbalances them. Re-spec when Nova has its own parts. |
-| 3 | **Keep any stock module at all?** D7 says Nova replaces all stock *behaviour* modules. Is a stock module with no state, resources or controls "behaviour"? | Yes, keep the list in §4.3. Reimplementing wing lift, wheel colliders and model rigging buys nothing. Extend to *driven* stock modules (control surfaces, parachutes, wheels used as force engines under Nova control, PAW scrubbed) case by case, each with a quickload test. |
-| 4 | **Control surfaces: who computes deflection?** Stock's module reads `vessel.ctrlState` itself. | Leave it reading stock's control state in the first version (no resources are involved, so the server has no stake), and move it into attitude allocation only if allocation needs to know about aerodynamic torque. |
-| 5 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. It is the same shape as kinematics: physics the client owns, state the server records. |
-| 6 | **Parachute drag.** Stock's drag cubes and `ModuleParachute` physics under Nova control, or Nova's own? | Stock's, driven. Deployment timing is physics; the server holds armed/deployed/cut. |
-| 7 | **Does Nova have inventories and EVA construction?** 17 parts directly, 8 more (deployed science) after. | Defer; hide the Cargo category until decided. It is the largest feature with the least connection to the simulation. |
-| 8 | **ISRU.** Stock's model (Ore, drills, one converter), or a Nova design? | Defer the design; implement converters as plain processes when thermal exists, since that part is cheap. Hide drills and scanners until then. |
-| 9 | **Stock science experiments.** One Nova experiment per stock experiment part, or fewer, richer ones with the rest hidden? | The owner's; 19 parts wait on it. The old design's two experiments suggest "fewer, richer". |
-| 10 | **KerbNet, the Sentinel, asteroids, comets, fireworks, planted flags.** | Drop KerbNet. Defer the rest; hide the parts. |
-| 11 | **Parts Nova will never support** (`fuelLine`; whatever falls out of 7–10). | Hide them from the editor (a category change in the client at takeover, since nothing of Nova's is written into `PART` configs, D20). |
-| 12 | **Do stock parts keep LiquidFuel/Oxidizer** or move to the old design's real propellants (RP-1, LOX, LH2, methane, hydrazine, NTO) with per-engine chemistry? | Keep stock's for stand-ins: generation stays mechanical. Real propellants belong to Nova's own parts. |
-| 13 | **Career data** (`TechRequired`, `entryCost`, `cost` on all 461). Server definitions, or read from KSP's config with `ksp-cfg` as titles are? | Read from the config until Nova has its own tech tree: it is the same kind of fact as the title. |
-| 14 | **Generated definitions:** checked in, or generated at build? | Generated, with hand-written overrides (§9). |
-| 15 | **Is a crewed pod "supported" before life support exists** (D10)? No stock part has life-support hardware. | Yes: crew without consumption first, as stock. Life support arrives with Nova's own parts or a default supply per seat. |
-| 16 | **`SimulatedPart` growth:** send presentation data on the protocol, or have the client read the TOML? | Send it (§8). |
+| 9 | **The data problems of §10**: the Twin-Boar's tank, the unconverted stock propellant on pods and probes, the OKTO2's missing antenna and battery, the HECS2's battery. | Fix by hand in the definitions; each is a one-file edit, and the file is then `# Hand-ported`. |
+| 10 | **Is hydrolox meant to fall 40 % short of stock's delta-v on stock tanks, and the Nerv 80 %?** | The owner's. If not: larger volumes for the tanks is not available (one volume per tank), so it would be the mixture ratio or dedicated hydrogen tanks. |
+| 11 | **The parts the old design removed** (§1.4): still removed? | Hide them in the client until jets and separators have a design. |
+| 12 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
+| 13 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |
+| 14 | **Career data** (`TechRequired`, `entryCost`, `cost`). Server definitions, or read from KSP's config as titles are? | Read from the config until Nova has its own tech tree. |
+| 15 | **`SimulatedPart` growth:** send presentation data on the protocol, or have the client read the TOML? | Send it (§8). The gimbal transform is a case for reading it from the prefab instead (§10, 9). |
+| 16 | **ReStock Plus definitions on an install without it** produce one warning each at every start (78). | Ship them in a directory the server reads only when ReStock Plus is installed, or downgrade "part not loaded" from a warning for that directory. |
 
 ## 12. What could not be determined without running the game
 
 - **What a part looks like with `ModulePartVariants` stripped.** 51 player parts switch model objects by variant (the Swivel's shroud, truss mount and bare variants among them). If the prefab is left with every object active, taken-over parts show all variants at once. The agent running KSP can check on the Swivel, which is in the slice.
-- **Whether stock moves a physicsless part's Nova-stated mass to its parent.** 45 player parts; 9 of them have generated definitions.
+- **Whether stock moves a physicsless part's Nova-stated mass to its parent.** 45 player parts.
+- **The ported definitions in the game.** Only the slice craft's seven parts have been run in KSP, and those with the earlier stand-in data. Nobody has flown the other 138 designed stock parts under the client's takeover (every stock module stripped), nor the slice with the ported numbers: the in-game scenarios' expectations were recomputed (`crates/ksp-harness/src/nova.rs`) but not run.
+- **ReStock Plus.** Its 78 definitions take their dry masses, titles and transform names from a cut of its configs at one commit (`crates/stock-census/restock/ReStockPlus.cfg`); no install with ReStock Plus was available to check them against, nor ReStock's renaming of stock's gimbal transforms.
 - **Whether a kept stock module survives the Nova takeover in practice** (`OnStart` order, `GameEvents` subscriptions, a quickload with tree reuse). Reasoned from source in §4.3, not run.
 - **Whether module-index rewriting or placeholders is the less fragile way** to keep `ModuleCargoBay`, `ModuleSurfaceFX` and the wheel submodules pointing at the right module.
 - **Whether the server's "joint above the part" is the right joint for radial decouplers and for stack decouplers mounted upside down.** Read from `catalog.rs`; not exercised.
@@ -939,494 +1272,494 @@ No value differs. Observations that are not discrepancies:
 
 ## Appendix A. Every part
 
-*Needs, to work*: work items that do not exist yet and block the part. *Also, to be complete*: the rest. *Works* / *Complete*: the milestone of §6.1 by whose end that holds. *Generated*: what the generator writes for it today (§9). MH: Making History. BG: Breaking Ground.
+*Needs, to work*: work items that do not exist yet and block the part. *Also, to be complete*: the rest. *Works* / *Complete*: the milestone of §6.1 by whose end that holds. *Nova design*: the part has a definition in `data/Parts/Stock` (§1.1), or the old design removed it (§1.4); blank is the backlog. *Restatable*: whether stock's own config could be restated in the simulated subset of the schema (§9; analysis only). MH: Making History. BG: Breaking Ground.
 
 <!-- census:parts -->
-| Part | Title | Category | From | Mass t | Needs, to work | Also, to be complete | Works | Complete | Generated |
-|---|---|---|---|---:|---|---|:-:|:-:|:-:|
-| `AdvancedCanard` | Advanced Canard | Aero |  | 0.08 | control-surface |  | S5 | S5 |  |
-| `CanardController` | Standard Canard | Aero |  | 0.1 | control-surface |  | S5 | S5 |  |
-| `CargoStorageUnit` | SEQ-24 Cargo Storage Unit | Cargo |  | 0.4 | inventory |  | S6 | S6 |  |
-| `CircularIntake` | Circular Intake | Aero |  | 0.04 | jet | keep | S5 | S5 |  |
-| `Clydesdale` | S2-33 "Clydesdale" Solid Fuel Booster | Engine |  | 21 | defs srb | engine-atm engine-fx gimbal | S2 | S2 |  |
-| `ConformalStorageUnit` | SEQ-3C Conformal Storage Unit | Cargo |  | 0.02 | inventory |  | S6 | S6 |  |
-| `Decoupler.0` | TD-06 Decoupler | Coupling |  | 0.01 |  | variants | S0 | S1 | functional |
-| `Decoupler.1` | TD-12 Decoupler | Coupling |  | 0.04 |  | variants | S0 | S1 | functional |
-| `Decoupler.1p5` | TD-18 Decoupler | Coupling | MH | 0.09 |  | variants | S0 | S1 | functional |
-| `Decoupler.2` | TD-25 Decoupler | Coupling |  | 0.16 |  | variants | S0 | S1 | functional |
-| `Decoupler.3` | TD-37 Decoupler | Coupling |  | 0.36 |  | variants | S0 | S1 | functional |
-| `Decoupler.4` | TD-50 Decoupler | Coupling | MH | 0.64 |  | variants | S0 | S1 | functional |
-| `DeployedCentralStation` | Probodobodyne Experiment Control Station | Cargo | BG | 0.05 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedGoExOb` | Go-ob ED Monitor | Cargo | BG | 0.04 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedIONExp` | Ionographer PD-22 | Cargo | BG | 0.025 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedRTG` | Mini-NUK-PD Radioisotope Thermoelectric Generator | Cargo | BG | 0.04 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedSatDish` | Communotron Ground HG-48 | Cargo | BG | 0.035 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedSeismicSensor` | Grand Slam Passive Seismometer | Cargo | BG | 0.035 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedSolarPanel` | OX-Stat-PD Photovoltaic Panel | Cargo | BG | 0.015 | deploy deployed-science |  | S7 | S7 |  |
-| `DeployedWeatherStn` | PD-3 Weather Analyzer | Cargo | BG | 0.06 | deploy deployed-science |  | S7 | S7 |  |
-| `EnginePlate1p5` | EP-18 Engine Plate | Coupling | MH | 0.14 | engine-plate | jettison variants | S3 | S3 |  |
-| `EnginePlate2` | EP-25 Engine Plate | Coupling | MH | 0.25 | engine-plate | jettison variants | S3 | S3 |  |
-| `EnginePlate3` | EP-37 Engine Plate | Coupling | MH | 0.58 | engine-plate | jettison variants | S3 | S3 |  |
-| `EnginePlate4` | EP-50 Engine Plate | Coupling | MH | 1 | engine-plate | jettison variants | S3 | S3 |  |
-| `EnginePlate5` | EP-12 Engine Plate | Coupling | MH | 0.062 | engine-plate | jettison variants | S3 | S3 |  |
-| `EquiTriangle0` | SP-T06 Structural Panel | Structural | MH | 0.01 |  | keep variants | S0 | S1 | functional |
-| `EquiTriangle1` | SP-T12 Structural Panel | Structural | MH | 0.04 |  | keep variants | S0 | S1 | functional |
-| `EquiTriangle1p5` | SP-T18 Structural Panel | Structural | MH | 0.085 |  | keep variants | S0 | S1 | functional |
-| `EquiTriangle2` | SP-T25 Structural Panel | Structural | MH | 0.15 |  | keep variants | S0 | S1 | functional |
-| `FanShroud.01` | S-062 Fan Shroud | Aero | BG | 0.04 |  | variants | S0 | S1 | functional |
-| `FanShroud.02` | S-12 Fan Shroud | Aero | BG | 0.13 |  | variants | S0 | S1 | functional |
-| `FanShroud.03` | S-25 Fan Shroud | Aero | BG | 0.42 |  | variants | S0 | S1 | functional |
-| `FuelCell` | Fuel Cell | Electrical |  | 0.05 |  |  | S0 | S0 | complete |
-| `FuelCellArray` | Fuel Cell Array | Electrical |  | 0.24 |  |  | S0 | S0 | complete |
-| `GearFixed` | LY-01 Fixed Landing Gear | Ground |  | 0.022 | wheels |  | S5 | S5 |  |
-| `GearFree` | LY-05 Steerable Landing Gear | Ground |  | 0.015 | wheels |  | S5 | S5 |  |
-| `GearLarge` | LY-99 Extra Large Landing Gear | Ground |  | 0.6 | light wheels | keep parachute | S5 | S5 |  |
-| `GearMedium` | LY-60 Large Landing Gear | Ground |  | 0.4 | light wheels | keep parachute | S5 | S5 |  |
-| `GearSmall` | LY-35 Medium Landing Gear | Ground |  | 0.25 | light wheels | keep parachute | S5 | S5 |  |
-| `GooExperiment` | Mystery Goo™ Containment Unit\u0020 | Science |  | 0.05 | deploy science |  | S4 | S4 |  |
-| `GrapplingDevice` | Advanced Grabbing Unit | Coupling |  | 0.075 | deploy grapple | keep variants | S6 | S6 |  |
-| `HECS2.ProbeCore` | Probodobodyne HECS2 | Pods |  | 0.2 |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
-| `HeatShield0` | Heat Shield (0.625m) | Thermal |  | 0.025 | ablator decoupler-omni | keep | S2 | S2 |  |
-| `HeatShield1` | Heat Shield (1.25m) | Thermal |  | 0.1 | ablator decoupler-omni | jettison keep | S2 | S2 |  |
-| `HeatShield1p5` | Heat Shield (1.875m) | Thermal | MH | 0.3 | ablator decoupler-omni | jettison keep | S2 | S2 |  |
-| `HeatShield2` | Heat Shield (2.5m) | Thermal |  | 0.5 | ablator decoupler-omni | jettison keep | S2 | S2 |  |
-| `HeatShield3` | Heat Shield (3.75m) | Thermal |  | 1 | ablator decoupler-omni | jettison keep | S2 | S2 |  |
-| `HighGainAntenna` | Communotron HG-55 | Communication |  | 0.075 | comms deploy |  | S4 | S4 |  |
-| `HighGainAntenna5` | HG-5 High Gain Antenna | (not offered) |  | 0.07 | comms deploy |  | S4 | S4 |  |
-| `HighGainAntenna5.v2` | HG-5 High Gain Antenna | Communication |  | 0.07 | comms deploy |  | S4 | S4 |  |
-| `ISRU` | Convert-O-Tron 250 | Utility |  | 4.25 | deploy isru thermal |  | S7 | S7 |  |
-| `InflatableAirlock` | Inflatable Airlock | Coupling | MH | 0.1 | deploy docking science |  | S6 | S6 |  |
-| `InflatableHeatShield` | Heat Shield (10m) | Thermal |  | 1.5 | decoupler-omni deploy | jettison | S3 | S3 |  |
-| `InfraredTelescope` | SENTINEL Infrared Telescope | Science |  | 0.1 | asteroids science | keep | S7 | S7 |  |
-| `IntakeRadialLong` | Adjustable Ramp Intake (Radial) | Aero |  | 0.01 | jet |  | S5 | S5 |  |
-| `JetEngine` | J-33 "Wheesley" Turbofan Engine | Engine |  | 1.5 | jet | alternator deploy engine-atm engine-fx keep | S5 | S5 |  |
-| `Large.Crewed.Lab` | Mobile Processing Lab MPL-LG-2 | Science |  | 3.5 | crew inventory science | comms keep life-support | S6 | S6 |  |
-| `LargeTank` | Large Holding Tank | FuelTank |  | 2 | defs | resource-ops | S1 | S2 |  |
-| `LaunchEscapeSystem` | Launch Escape System | Utility |  | 0.9 | defs srb | engine-atm engine-fx | S2 | S2 |  |
-| `LgRadialSolarPanel` | OX-STAT-XL Photovoltaic Panels | Electrical |  | 0.04 |  |  | S0 | S0 | complete |
-| `LiquidEngineKE-1` | Kerbodyne KE-1 "Mastodon" Liquid Fuel Engine | Engine | MH | 5 |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
-| `LiquidEngineLV-T91` | LV-T91 "Cheetah" Liquid Fuel Engine | Engine | MH | 1 |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
-| `LiquidEngineLV-TX87` | LV-TX87 "Bobcat" Liquid Fuel Engine | Engine | MH | 2 |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
-| `LiquidEngineRE-I2` | RE-I2 "Skiff" Liquid Fuel Engine | Engine | MH | 1.6 |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
-| `LiquidEngineRE-J10` | RE-J10 "Wolfhound" Liquid Fuel Engine | Engine | MH | 3.3 |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
-| `LiquidEngineRK-7` | RK-7 "Kodiak" Liquid Fueled Engine | Engine | MH | 1.25 |  | alternator engine-atm engine-fx jettison variants | S0 | S2 | functional |
-| `LiquidEngineRV-1` | RV-1 "Cub" Vernier Engine | Engine | MH | 0.18 |  | engine-atm engine-fx gimbal | S0 | S2 | functional |
-| `MEMLander` | Munar Excursion Module (M.E.M.) | Pods | MH | 1.355 | crew defs | command-full comms fairing inventory keep life-support rcs science | S3 | S6 |  |
-| `MK1CrewCabin` | Mk1 Crew Cabin | Utility |  | 1 | comms crew inventory science | keep life-support | S6 | S6 |  |
-| `MK1Fuselage` | Mk1 Liquid Fuel Fuselage | FuelTank |  | 0.25 |  |  | S0 | S0 | complete |
-| `MK1IntakeFuselage` | Mk1 Diverterless Supersonic Intake | Aero |  | 0.17 | jet | keep | S5 | S5 |  |
-| `Magnetometer` | Magnetometer Boom | Science |  | 0.05 | deploy science |  | S4 | S4 |  |
-| `Mark1Cockpit` | Mk1 Cockpit | Pods |  | 1.25 | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `Mark2Cockpit` | Mk1 Inline Cockpit | Pods |  | 1 | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `MassiveBooster` | S1 SRB-KD25k "Kickback" Solid Fuel Booster | Engine |  | 4.5 | defs srb | engine-atm engine-fx variants | S2 | S2 |  |
-| `MiniDrill` | 'Drill-O-Matic Junior' Mining Excavator | Utility |  | 0.25 | deploy isru thermal |  | S7 | S7 |  |
-| `MiniISRU` | Convert-O-Tron 125 | Utility |  | 1.25 | isru thermal |  | S7 | S7 |  |
-| `Mite` | FM1 "Mite" Solid Fuel Booster | Engine |  | 0.075 | defs srb | engine-atm engine-fx jettison | S2 | S2 |  |
-| `Mk1FuselageStructural` | Structural Fuselage | Structural |  | 0.1 |  |  | S0 | S0 | complete |
-| `Mk2Pod` | Mk2 Command Pod | Pods | MH | 1.56 | crew | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `MpoProbe` | MPO Probe | Pods |  | 0.395 |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
-| `MtmStage` | MTM Stage | Pods |  | 0.415 | defs | command-full comms reaction-wheel sas | S1 | S4 | functional |
-| `OrbitalScanner` | M4435 Narrow-Band Scanner | Science |  | 0.1 | deploy isru | comms | S7 | S7 |  |
-| `Panel0` | SP-S06 Structural Panel | Structural | MH | 0.02 |  | variants | S0 | S1 | functional |
-| `Panel1` | SP-S12 Structural Panel | Structural | MH | 0.075 |  | variants | S0 | S1 | functional |
-| `Panel1p5` | SP-S18 Structural Panel | Structural | MH | 0.17 |  | variants | S0 | S1 | functional |
-| `Panel2` | SP-S25 Structural Panel | Structural | MH | 0.3 |  | variants | S0 | S1 | functional |
-| `Pollux` | THK "Pollux" Solid Fuel Booster | Engine | MH | 8 | defs srb | engine-atm engine-fx | S2 | S2 |  |
-| `PotatoComet` | A potato like comet | (not offered) |  | 150 | asteroids |  | S7 | S7 |  |
-| `PotatoRoid` | A potato like rock | (not offered) |  | 150 | asteroids |  | S7 | S7 |  |
-| `R8winglet` | AV-R8 Winglet | Aero |  | 0.1 | control-surface |  | S5 | S5 |  |
-| `RAPIER` | CR-7 R.A.P.I.E.R. Engine | Engine |  | 2 | jet multimode | engine-atm engine-fx gimbal | S5 | S5 |  |
-| `RCSBlock.v2` | RV-105 RCS Thruster Block | Control |  | 0.04 | rcs | variants | S2 | S2 |  |
-| `RCSFuelTank` | FL-R120 RCS Fuel Tank | FuelTank |  | 0.08 | defs |  | S1 | S1 | complete |
-| `RCSLinearSmall` | Place Anywhere 1 Linear RCS Port | Control |  | 0.00125 | rcs | variants | S2 | S2 |  |
-| `RCSTank1-2` | FL-R750 RCS Fuel Tank | FuelTank |  | 0.4 | defs | variants | S1 | S1 | functional |
-| `RCSblock.01.small` | RV-1X Variable Thruster Block | Control |  | 0.005 | rcs | variants | S2 | S2 |  |
-| `RadialDrill` | 'Drill-O-Matic' Mining Excavator | Utility |  | 1.25 | deploy isru thermal |  | S7 | S7 |  |
-| `RadialOreTank` | Radial Holding Tank | FuelTank |  | 0.125 | defs | resource-ops | S1 | S2 |  |
-| `RelayAntenna100` | RA-100 Relay Antenna | Communication |  | 0.65 | comms |  | S4 | S4 |  |
-| `RelayAntenna5` | RA-2 Relay Antenna | Communication |  | 0.15 | comms |  | S4 | S4 |  |
-| `RelayAntenna50` | RA-15 Relay Antenna | Communication |  | 0.3 | comms |  | S4 | S4 |  |
-| `ReleaseValve` | FTE-1 Drain Valve | FuelTank |  | 0.01 | resource-ops |  | S2 | S2 |  |
-| `RobotArmScanner.S1` | CRSY Light Scanning Arm | Science | BG | 0.06 | science |  | S4 | S4 |  |
-| `RobotArmScanner.S2` | SPRT Medium Scanning Arm | Science | BG | 0.14 | science |  | S4 | S4 |  |
-| `RobotArmScanner.S3` | OP-E Large Scanning Arm | Science | BG | 0.3 | science |  | S4 | S4 |  |
-| `Rockomax16.BW` | Rockomax X200-16 Fuel Tank | FuelTank |  | 1 |  | variants | S0 | S1 | functional |
-| `Rockomax32.BW` | Rockomax X200-32 Fuel Tank | FuelTank |  | 2 |  | variants | S0 | S1 | functional |
-| `Rockomax64.BW` | Rockomax Jumbo-64 Fuel Tank | FuelTank |  | 4 |  | variants | S0 | S1 | functional |
-| `Rockomax8BW` | Rockomax X200-8 Fuel Tank | FuelTank |  | 0.5 |  | variants | S0 | S1 | functional |
-| `RotorEngine.02` | R121 Turboshaft Engine | Robotics | BG | 0.6 | engine-plate jet robotics | alternator | S7 | S7 |  |
-| `RotorEngine.03` | R7000 Turboshaft Engine | Robotics | BG | 1.2 | engine-plate jet robotics | alternator | S7 | S7 |  |
-| `SSME` | S3 KS-25 "Vector" Liquid Fuel Engine | Engine |  | 4 |  | alternator engine-atm engine-fx gimbal jettison | S0 | S2 | functional |
-| `ScienceBox` | Experiment Storage Unit | Science |  | 0.05 | science | keep | S4 | S4 |  |
-| `Separator.0` | TS-06 Stack Separator | Coupling |  | 0.01 | decoupler-omni | variants | S1 | S1 |  |
-| `Separator.1` | TS-12 Stack Separator | Coupling |  | 0.05 | decoupler-omni | variants | S1 | S1 |  |
-| `Separator.1p5` | TS-18 Stack Separator | Coupling | MH | 0.12 | decoupler-omni | variants | S1 | S1 |  |
-| `Separator.2` | TS-25 Stack Separator | Coupling |  | 0.21 | decoupler-omni | variants | S1 | S1 |  |
-| `Separator.3` | TS-37 Stack Separator | Coupling |  | 0.48 | decoupler-omni | variants | S1 | S1 |  |
-| `Separator.4` | TS-50 Stack Separator | Coupling | MH | 0.85 | decoupler-omni | variants | S1 | S1 |  |
-| `ServiceBay.125.v2` | Service Bay (1.25m) | Payload |  | 0.1 | cargo-bay deploy | keep | S3 | S3 |  |
-| `ServiceBay.250.v2` | Service Bay (2.5m) | Payload |  | 0.3 | cargo-bay deploy | keep | S3 | S3 |  |
-| `ServiceModule18` | SM-18 Service Module | Payload | MH | 0.15 | cargo-bay jettison |  | S3 | S3 |  |
-| `ServiceModule25` | SM-25 Service Module | Payload | MH | 0.5 | cargo-bay comms jettison |  | S4 | S4 |  |
-| `Shrimp` | F3S0 "Shrimp" Solid Fuel Booster | Engine |  | 0.15 | defs srb | engine-atm engine-fx jettison | S2 | S2 |  |
-| `Size.1.5.Cone` | Protective Rocket Nosecone Mk5A | Aero | MH | 0.12 |  | variants | S0 | S1 | functional |
-| `Size1p5.Monoprop` | FL-R400 RCS Fuel Tank | FuelTank | MH | 0.25 | defs | variants | S1 | S1 | functional |
-| `Size1p5.Size0.Adapter.01` | FL-A150 Fuel Tank Adapter | FuelTank | MH | 0.1 |  | variants | S0 | S1 | functional |
-| `Size1p5.Size1.Adapter.01` | FL-A151L Fuel Tank Adapter | FuelTank | MH | 0.375 |  | variants | S0 | S1 | functional |
-| `Size1p5.Size1.Adapter.02` | FL-A151S Fuel Tank Adapter | FuelTank | MH | 0.1 |  | variants | S0 | S1 | functional |
-| `Size1p5.Size2.Adapter.01` | FL-A215 Fuel Tank Adapter | FuelTank | MH | 0.75 |  | variants | S0 | S1 | functional |
-| `Size1p5.Strut.Decoupler` | Size 1.5 Decoupler | Coupling | MH | 0.09 |  | variants | S0 | S1 | functional |
-| `Size1p5.Tank.01` | FL-TX220 Fuel Tank | FuelTank | MH | 0.1375 |  | variants | S0 | S1 | functional |
-| `Size1p5.Tank.02` | FL-TX440 Fuel Tank | FuelTank | MH | 0.275 |  | variants | S0 | S1 | functional |
-| `Size1p5.Tank.03` | FL-TX900 Fuel Tank | FuelTank | MH | 0.5625 |  | variants | S0 | S1 | functional |
-| `Size1p5.Tank.04` | FL-TX1800 Fuel Tank | FuelTank | MH | 1.125 |  | variants | S0 | S1 | functional |
-| `Size1p5.Tank.05` | FL-C1000 Fuel Tank | FuelTank | MH | 0.75 | defs srb | engine-atm engine-fx variants | S2 | S2 |  |
-| `Size1to0ServiceModule` | SM-6A Service Module | Payload | MH | 0.075 | cargo-bay jettison |  | S3 | S3 |  |
-| `Size2LFB` | LFB KR-1x2 "Twin-Boar" Liquid Fuel Engine | (not offered) |  | 10.5 |  | engine-atm engine-fx gimbal keep | S0 | S2 |  |
-| `Size2LFB.v2` | LFB KR-1x2 "Twin-Boar" Liquid Fuel Engine | Engine |  | 10.5 |  | engine-atm engine-fx gimbal keep | S0 | S2 | functional |
-| `Size3.Size4.Adapter.01` | Kerbodyne S3-S4 Adapter Tank | FuelTank | MH | 4 |  |  | S0 | S0 | complete |
-| `Size3AdvancedEngine` | Kerbodyne KR-2L+ "Rhino" Liquid Fuel Engine | Engine |  | 9 |  | alternator engine-atm engine-fx gimbal jettison keep | S0 | S2 | functional |
-| `Size3EngineCluster` | S3 KS-25x4 "Mammoth" Liquid Fuel Engine | Engine |  | 15 |  | alternator engine-atm engine-fx gimbal | S0 | S2 | functional |
-| `Size3LargeTank` | Kerbodyne S3-14400 Tank | Propulsion |  | 9 |  | variants | S0 | S1 | functional |
-| `Size3MediumTank` | Kerbodyne S3-7200 Tank | Propulsion |  | 4.5 |  | variants | S0 | S1 | functional |
-| `Size3SmallTank` | Kerbodyne S3-3600 Tank | Propulsion |  | 2.25 |  | variants | S0 | S1 | functional |
-| `Size3To2Adapter.v2` | Kerbodyne ADTP-2-3 | FuelTank |  | 1.875 |  | variants | S0 | S1 | functional |
-| `Size4.EngineAdapter.01` | Kerbodyne Engine Cluster Adapter Tank | FuelTank | MH | 5.625 |  |  | S0 | S0 | complete |
-| `Size4.Tank.01` | Kerbodyne S4-64 Fuel Tank | FuelTank | MH | 4 |  |  | S0 | S0 | complete |
-| `Size4.Tank.02` | Kerbodyne S4-128 Fuel Tank | FuelTank | MH | 8 |  |  | S0 | S0 | complete |
-| `Size4.Tank.03` | Kerbodyne S4-256 Fuel Tank | FuelTank | MH | 16 |  |  | S0 | S0 | complete |
-| `Size4.Tank.04` | Kerbodyne S4-512 Fuel Tank | FuelTank | MH | 32 |  |  | S0 | S0 | complete |
-| `SmallGearBay` | LY-10 Small Landing Gear | Ground |  | 0.045 | light wheels | keep parachute | S5 | S5 |  |
-| `SmallTank` | Small Holding Tank | FuelTank |  | 0.5 | defs | resource-ops | S1 | S2 |  |
-| `StandardCtrlSrf` | Elevon 1 | Aero |  | 0.05 | control-surface |  | S5 | S5 |  |
-| `SurfAntenna` | Communotron 16-S | Communication |  | 0.015 | comms |  | S4 | S4 |  |
-| `SurfaceScanner` | Surface Scanning Module | Science |  | 0.005 | isru |  | S7 | S7 |  |
-| `SurveyScanner` | M700 Survey Scanner | Science |  | 0.2 | deploy isru |  | S7 | S7 |  |
-| `Thoroughbred` | S2-17 "Thoroughbred" Solid Fuel Booster | Engine |  | 10 | defs srb | engine-atm engine-fx gimbal keep | S2 | S2 |  |
-| `Triangle0` | SP-R06 Structural Panel | Structural | MH | 0.01 |  | keep variants | S0 | S1 | functional |
-| `Triangle1` | SP-R12 Structural Panel | Structural | MH | 0.04 |  | keep variants | S0 | S1 | functional |
-| `Triangle1p5` | SP-R18 Structural Panel | Structural | MH | 0.085 |  | keep variants | S0 | S1 | functional |
-| `Triangle2` | SP-R25 Structural Panel | Structural | MH | 0.15 |  | keep variants | S0 | S1 | functional |
-| `Tube1` | T-12 Structural Tube | Structural | MH | 0.075 |  | variants | S0 | S1 | functional |
-| `Tube1p5` | T-18 Structural Tube | Structural | MH | 0.075 |  | variants | S0 | S1 | functional |
-| `Tube2` | T-25 Structural Tube | Structural | MH | 0.075 |  | variants | S0 | S1 | functional |
-| `Tube3` | T-37 Structural Tube | Structural | MH | 0.075 |  | variants | S0 | S1 | functional |
-| `Tube4` | T-50 Structural Tube | Structural | MH | 0.075 |  | variants | S0 | S1 | functional |
-| `adapterEngines` | Mk3 Engine Mount | Structural |  | 0.7 |  |  | S0 | S0 | complete |
-| `adapterLargeSmallBi` | TVR-200L Stack Bi-Adapter | Structural |  | 0.1 |  | variants | S0 | S1 | functional |
-| `adapterLargeSmallQuad` | TVR-400L Stack Quad-Adapter | Structural |  | 0.2 |  | variants | S0 | S1 | functional |
-| `adapterLargeSmallTri` | TVR-300L Stack Tri-Adapter | Structural |  | 0.15 |  | variants | S0 | S1 | functional |
-| `adapterMk3-Mk2` | Mk3 to Mk2 Adapter | FuelTank |  | 1.43 |  |  | S0 | S0 | complete |
-| `adapterMk3-Size2` | Mk3 to 2.5m Adapter | FuelTank |  | 1.79 |  |  | S0 | S0 | complete |
-| `adapterMk3-Size2Slant` | Mk3 to 2.5m Adapter Slanted | FuelTank |  | 1.79 |  |  | S0 | S0 | complete |
-| `adapterSize2-Mk2` | 2.5m to Mk2 Adapter | FuelTank |  | 0.57 |  |  | S0 | S0 | complete |
-| `adapterSize2-Size1` | C7 Brand Adapter - 2.5m to 1.25m | FuelTank |  | 0.57 |  |  | S0 | S0 | complete |
-| `adapterSize2-Size1Slant` | C7 Brand Adapter Slanted - 2.5m to 1.25m | FuelTank |  | 0.57 |  |  | S0 | S0 | complete |
-| `adapterSize3-Mk3` | Mk3 to 3.75m Adapter | FuelTank |  | 1.79 |  |  | S0 | S0 | complete |
-| `adapterSmallMiniShort` | FL-A5 Adapter | Structural |  | 0.04 |  | variants | S0 | S1 | functional |
-| `adapterSmallMiniTall` | FL-A10 Adapter | Structural |  | 0.05 |  | variants | S0 | S1 | functional |
-| `advSasModule` | Advanced Inline Stabilizer | Control |  | 0.1 | reaction-wheel |  | S2 | S2 |  |
-| `airScoop` | XM-G50 Radial Air Intake | Aero |  | 0.02 | jet |  | S5 | S5 |  |
-| `airbrake1` | A.I.R.B.R.A.K.E.S | Aero |  | 0.05 | control-surface | keep | S5 | S5 |  |
-| `airlinerCtrlSrf` | FAT-455 Aeroplane Control Surface | Aero |  | 0.17 | control-surface |  | S5 | S5 |  |
-| `airlinerMainWing` | FAT-455 Aeroplane Main Wing | Aero |  | 0.78 | keep |  | S1 | S1 |  |
-| `airlinerTailFin` | FAT-455 Aeroplane Tail Fin | Aero |  | 0.36 | control-surface | keep | S5 | S5 |  |
-| `airplaneTail` | Tail Connector A | Aero |  | 0.2 |  | keep | S0 | S1 | functional |
-| `airplaneTailB` | Tail Connector B | Aero |  | 0.2 |  | keep | S0 | S1 | functional |
-| `asasmodule1-2` | Advanced Reaction Wheel Module, Large | Control |  | 0.2 | reaction-wheel |  | S2 | S2 |  |
-| `avionicsNoseCone` | CH-J3 Fly-By-Wire Avionics Hub | Control |  | 0.08 | sas | comms keep | S2 | S4 |  |
-| `basicFin` | Basic Fin | Aero |  | 0.01 | keep |  | S1 | S1 |  |
-| `batteryBank` | Z-1k Rechargeable Battery Bank | Electrical |  | 0.05 |  |  | S0 | S0 | complete |
-| `batteryBankLarge` | Z-4K Rechargeable Battery Bank | Electrical |  | 0.2 |  |  | S0 | S0 | complete |
-| `batteryBankMini` | Z-200 Rechargeable Battery Bank | Electrical |  | 0.01 |  |  | S0 | S0 | complete |
-| `batteryPack` | Z-100 Rechargeable Battery Pack | Electrical |  | 0.005 |  |  | S0 | S0 | complete |
-| `cargoContainer` | SEQ-9 Container Module | Cargo |  | 0.15 | inventory |  | S6 | S6 |  |
-| `commDish` | Communotron 88-88 | Communication |  | 0.1 | comms deploy |  | S4 | S4 |  |
-| `controller1000` | KAL-1000 Controller | Robotics | BG | 0.01 | robotics |  | S7 | S7 |  |
-| `crewCabin` | PPD-10 Hitchhiker Storage Container | Utility |  | 2.25 | crew inventory science | keep life-support | S6 | S6 |  |
-| `cupola` | PPD-12 Cupola Module | Pods |  | 0.94 | crew defs | command-full comms keep life-support reaction-wheel science | S3 | S6 |  |
-| `delta.small` | Small Delta Wing | Aero |  | 0.05 | keep |  | S1 | S1 |  |
-| `deltaWing` | Delta Wing | Aero |  | 0.2 | keep |  | S1 | S1 |  |
-| `dockingPort1` | Clamp-O-Tron Shielded Docking Port | Coupling |  | 0.1 | deploy docking | keep | S6 | S6 |  |
-| `dockingPort2` | Clamp-O-Tron Docking Port | Coupling |  | 0.05 | docking | keep | S6 | S6 |  |
-| `dockingPort3` | Clamp-O-Tron Docking Port Jr. | Coupling |  | 0.02 | docking |  | S6 | S6 |  |
-| `dockingPortLarge` | Clamp-O-Tron Docking Port Sr. | Coupling |  | 0.2 | docking | keep variants | S6 | S6 |  |
-| `dockingPortLateral` | Inline Clamp-O-Tron | Coupling |  | 0.3 | deploy docking | keep | S6 | S6 |  |
-| `domeLight1` | Domelight Mk1 | Utility |  | 0.002 | light | variants | S4 | S4 |  |
-| `elevon2` | Elevon 2 | Aero |  | 0.06 | control-surface |  | S5 | S5 |  |
-| `elevon3` | Elevon 3 | Aero |  | 0.08 | control-surface |  | S5 | S5 |  |
-| `elevon5` | Elevon 5 | Aero |  | 0.08 | control-surface |  | S5 | S5 |  |
-| `engineLargeSkipper.v2` | RE-I5 "Skipper" Liquid Fuel Engine | Engine |  | 3 |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
-| `evaChute` | Personal Parachute | Cargo |  | 0.004 | inventory |  | S6 | S6 |  |
-| `evaCylinder` | EVA Fuel Cylinders | Cargo |  | 0.005 | eva inventory |  | S6 | S6 |  |
-| `evaJetpack` | EVA Jetpack | Cargo |  | 0.02 | eva inventory |  | S6 | S6 |  |
-| `evaRepairKit` | EVA Repair Kit | Cargo |  | 0.005 | inventory |  | S6 | S6 |  |
-| `evaScienceKit` | EVA Experiments Kit | Cargo |  | 0.015 | inventory |  | S6 | S6 |  |
-| `externalTankCapsule` | R-11 'Baguette' External Tank | Propulsion |  | 0.03375 |  | variants | S0 | S1 | functional |
-| `externalTankRound` | R-4 'Dumpling' External Tank | Propulsion |  | 0.01375 |  | variants | S0 | S1 | functional |
-| `externalTankToroid` | R-12 'Doughnut' External Tank | FuelTank |  | 0.0375 |  | variants | S0 | S1 | functional |
-| `fairingSize1` | AE-FF1 Airstream Protective Shell (1.25m) | Payload |  | 0.075 | cargo-bay fairing | variants | S3 | S3 |  |
-| `fairingSize1p5` | AE-FF1.5 Airstream Protective Shell (1.875m) | Payload | MH | 0.15 | cargo-bay fairing | variants | S3 | S3 |  |
-| `fairingSize2` | AE-FF2 Airstream Protective Shell (2.5m) | Payload |  | 0.175 | cargo-bay fairing | variants | S3 | S3 |  |
-| `fairingSize3` | AE-FF3 Airstream Protective Shell (3.75m) | Payload |  | 0.475 | cargo-bay fairing | variants | S3 | S3 |  |
-| `fairingSize4` | AE-FF5 Airstream Protective Shell (5m) | Payload | MH | 0.8 | cargo-bay fairing | variants | S3 | S3 |  |
-| `fireworksLauncherBig` | Starshot-32 | Utility |  | 0.03 | firework |  | S7 | S7 |  |
-| `fireworksLauncherSmall` | Starshot-8 | Utility |  | 0.00125 | firework |  | S7 | S7 |  |
-| `flag` | flag | (not offered) |  | – | eva | keep | S3 | S3 |  |
-| `flagPartFlat` | RFP-F Flag Flat | Utility |  | 0.00015 | keep | variants | S1 | S1 |  |
-| `flagPartSize0` | RFP-0 Flag (.625m) | Utility |  | 0.000025 | keep | variants | S1 | S1 |  |
-| `flagPartSize1` | RFP-1 Flag (1.25m) | Utility |  | 0.00005 | keep | variants | S1 | S1 |  |
-| `flagPartSize1p5` | RFP-1.5 Flag (1.875m) | Utility | MH | 0.000125 | keep | variants | S1 | S1 |  |
-| `flagPartSize2` | RFP-2 Flag (2.5m) | Utility |  | 0.000225 | keep | variants | S1 | S1 |  |
-| `flagPartSize3` | RFP-3 Flag (3.75m) | Utility |  | 0.0005 | keep | variants | S1 | S1 |  |
-| `flagPartSize4` | RFP-4 Flag (5m) | Utility | MH | 0.0009 | keep | variants | S1 | S1 |  |
-| `foldingRadLarge` | Thermal Control System (large) | Thermal |  | 1 | deploy thermal |  | S4 | S4 |  |
-| `foldingRadMed` | Thermal Control System (medium) | Thermal |  | 0.25 | deploy thermal |  | S4 | S4 |  |
-| `foldingRadSmall` | Thermal Control System (small) | Thermal |  | 0.05 | deploy thermal |  | S4 | S4 |  |
-| `fuelLine` | FTX-2 External Fuel Duct | FuelTank |  | 0.05 | retired | strut variants | never | never |  |
-| `fuelTank` | FL-T400 Fuel Tank | FuelTank |  | 0.25 |  | variants | S0 | S1 | functional |
-| `fuelTank.long` | FL-T800 Fuel Tank | FuelTank |  | 0.5 |  | variants | S0 | S1 | functional |
-| `fuelTankSmall` | FL-T200 Fuel Tank | FuelTank |  | 0.125 |  | variants | S0 | S1 | functional |
-| `fuelTankSmallFlat` | FL-T100 Fuel Tank | FuelTank |  | 0.0625 |  | variants | S0 | S1 | functional |
-| `groundAnchor` | Stamp-O-Tron Ground Anchor | Cargo |  | 0.05 | deploy inventory |  | S6 | S6 |  |
-| `groundLight1` | Work Lamp (Small) | Cargo |  | 0.002 | inventory light |  | S6 | S6 |  |
-| `groundLight2` | Work Lamp (Stand) | Cargo |  | 0.003 | inventory light |  | S6 | S6 |  |
-| `hinge.01` | G-11 Hinge | Robotics | BG | 0.08 | robotics | variants | S7 | S7 |  |
-| `hinge.01.s` | G-00 Hinge | Robotics | BG | 0.01 | robotics | variants | S7 | S7 |  |
-| `hinge.03` | G-12L Alligator Hinge | Robotics | BG | 0.1 | robotics | keep variants | S7 | S7 |  |
-| `hinge.03.s` | G-01L Alligator Hinge | Robotics | BG | 0.08 | robotics | keep variants | S7 | S7 |  |
-| `hinge.04` | G-32W Hinge | Robotics | BG | 0.4 | robotics | keep variants | S7 | S7 |  |
-| `ionEngine` | IX-6315 "Dawn" Electric Propulsion System | Engine |  | 0.25 | defs ion | engine-atm engine-fx | S4 | S4 |  |
-| `kerbalEVA` | kerbalEVA | (not offered) |  | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVAFuture` | kerbalEVAFuture | (not offered) | BG | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVASlimSuit` | kerbalEVASlimSuit | (not offered) |  | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVASlimSuitFemale` | kerbalEVASlimSuitFemale | (not offered) |  | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVAVintage` | kerbalEVAVintage | (not offered) | MH | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVAfemale` | kerbalEVAfemale | (not offered) |  | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVAfemaleFuture` | kerbalEVAfemaleFuture | (not offered) | BG | – | eva inventory science | keep | S6 | S6 |  |
-| `kerbalEVAfemaleVintage` | kerbalEVAfemaleVintage | (not offered) | MH | – | eva inventory science | keep | S6 | S6 |  |
-| `ksp.r.largeBatteryPack` | Z-400 Rechargeable Battery | Electrical |  | 0.02 |  |  | S0 | S0 | complete |
-| `kv1Pod` | KV-1 'Onion' Reentry Module | Pods | MH | 0.75 | ablator crew decoupler-radial | command-full comms inventory keep life-support science | S3 | S6 |  |
-| `kv2Pod` | KV-2 ‘Pea’ Reentry Module | Pods | MH | 1.5 | ablator crew decoupler-radial | command-full comms inventory keep life-support science | S3 | S6 |  |
-| `kv3Pod` | KV-3 'Pomegranate' Reentry Module | Pods | MH | 2.25 | ablator crew decoupler-radial | command-full comms inventory keep life-support science | S3 | S6 |  |
-| `lGripPad` | GP-156 Grip Pad | Structural | BG | 0.078 | keep | variants | S1 | S1 |  |
-| `lGripStrip` | GPS-156 Grip Strip | Structural | BG | 0.078 | keep |  | S1 | S1 |  |
-| `ladder1` | Pegasus I Mobility Enhancer | Utility |  | 0.005 |  |  | S0 | S0 | complete |
-| `landerCabinSmall` | Mk1 Lander Can | Pods |  | 0.6 | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `landingLeg1` | LT-1 Landing Struts | Ground |  | 0.05 | legs |  | S4 | S4 |  |
-| `landingLeg1-2` | LT-2 Landing Strut | Ground |  | 0.1 | legs |  | S4 | S4 |  |
-| `largeAdapter` | Rockomax Brand Adapter | Structural |  | 0.1 |  | variants | S0 | S1 | functional |
-| `largeAdapter2` | Rockomax Brand Adapter 02 | Structural |  | 0.08 |  | variants | S0 | S1 | functional |
-| `largeFanBlade` | R-25 Ducted Fan Blade | Aero | BG | 0.12 | control-surface | keep variants | S5 | S5 |  |
-| `largeHeliBlade` | Helicopter Blade Type S | Aero | BG | 0.18 | control-surface | keep variants | S5 | S5 |  |
-| `largePropeller` | Propeller Blade Type S | Aero | BG | 0.12 | control-surface | keep variants | S5 | S5 |  |
-| `largeSolarPanel` | Gigantor XL Solar Array | Electrical |  | 0.3 | solar-deploy |  | S4 | S4 |  |
-| `launchClamp1` | TT18-A Launch Stability Enhancer | Structural |  | 0.1 | launch-clamp |  | S2 | S2 |  |
-| `linearRcs` | Place-Anywhere 7 Linear RCS Port | Control |  | 0.02 | rcs |  | S2 | S2 |  |
-| `liquidEngine` | LV-T30 "Reliant" Liquid Fuel Engine | (not offered) |  | 1.25 |  | alternator engine-atm engine-fx jettison | S0 | S2 |  |
-| `liquidEngine.v2` | LV-T30 "Reliant" Liquid Fuel Engine | Engine |  | 1.25 |  | alternator engine-atm engine-fx jettison variants | S0 | S2 | functional |
-| `liquidEngine2` | LV-T45 "Swivel" Liquid Fuel Engine | (not offered) |  | 1.5 |  | alternator engine-atm engine-fx gimbal jettison | S0 | S2 |  |
-| `liquidEngine2-2.v2` | RE-L10 "Poodle" Liquid Fuel Engine | Engine |  | 1.75 |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
-| `liquidEngine2.v2` | LV-T45 "Swivel" Liquid Fuel Engine | Engine |  | 1.5 |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
-| `liquidEngine3.v2` | LV-909 "Terrier" Liquid Fuel Engine | Engine |  | 0.5 |  | engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
-| `liquidEngineMainsail.v2` | RE-M3 "Mainsail" Liquid Fuel Engine | Engine |  | 6 |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
-| `liquidEngineMini.v2` | 48-7S "Spark" Liquid Fuel Engine | Engine |  | 0.13 |  | engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
-| `longAntenna` | Communotron 16 | Communication |  | 0.005 | comms deploy |  | S4 | S4 |  |
-| `mGripPad` | GP-036 Grip Pad | Structural | BG | 0.018 | keep | variants | S1 | S1 |  |
-| `mediumDishAntenna` | Communotron DTS-M1 | Communication |  | 0.05 | comms deploy |  | S4 | S4 |  |
-| `mediumFanBlade` | R-12 Ducted Fan Blade | Aero | BG | 0.035 | control-surface | keep variants | S5 | S5 |  |
-| `mediumHeliBlade` | Helicopter Blade Type B | Aero | BG | 0.05 | control-surface | keep variants | S5 | S5 |  |
-| `mediumPropeller` | Propeller Blade Type B | Aero | BG | 0.035 | control-surface | keep variants | S5 | S5 |  |
-| `microEngine.v2` | LV-1 "Ant" Liquid Fuel Engine | Engine |  | 0.02 |  | engine-atm engine-fx variants | S0 | S2 | functional |
-| `miniFuelTank` | Oscar-B Fuel Tank | FuelTank |  | 0.025 |  |  | S0 | S0 | complete |
-| `miniFuselage` | Mk0 Liquid Fuel Fuselage | Propulsion |  | 0.025 |  |  | S0 | S0 | complete |
-| `miniIntake` | Small Circular Intake | Aero |  | 0.007 | jet |  | S5 | S5 |  |
-| `miniJetEngine` | J-20 "Juno" Basic Jet Engine | Engine |  | 0.25 | jet | alternator engine-atm engine-fx | S5 | S5 |  |
-| `miniLandingLeg` | LT-05 Micro Landing Strut | Ground |  | 0.015 | legs |  | S4 | S4 |  |
-| `mk1-3pod` | Mk1-3 Command Pod | Pods |  | 2.6 | crew defs | command-full comms inventory keep life-support rcs reaction-wheel science | S3 | S6 |  |
-| `mk1pod.v2` | Mk1 Command Pod | Pods |  | 0.8 | crew defs | command-full comms inventory keep life-support reaction-wheel science variants | S3 | S6 |  |
-| `mk2.1m.AdapterLong` | Mk2 to 1.25m Adapter Long | Propulsion |  | 0.57 |  | keep | S0 | S1 | functional |
-| `mk2.1m.Bicoupler` | Mk2 Bicoupler | Propulsion |  | 0.29 |  | keep | S0 | S1 | functional |
-| `mk2CargoBayL` | Mk2 Cargo Bay CRG-08 | Payload |  | 0.5 | cargo-bay deploy | keep | S3 | S3 |  |
-| `mk2CargoBayS` | Mk2 Cargo Bay CRG-04 | Payload |  | 0.25 | cargo-bay deploy | keep | S3 | S3 |  |
-| `mk2Cockpit.Inline` | Mk2 Inline Cockpit | Pods |  | 2 | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `mk2Cockpit.Standard` | Mk2 Cockpit | Pods |  | 2 | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `mk2CrewCabin` | MK2 Crew Cabin | Utility |  | 2.03 | crew inventory science | keep life-support | S6 | S6 |  |
-| `mk2DockingPort` | Mk2 Clamp-O-Tron | Coupling |  | 0.3 | defs deploy docking | keep | S6 | S6 |  |
-| `mk2DroneCore` | MK2 Drone Core | Pods |  | 0.2 |  | command-full comms reaction-wheel sas | S0 | S4 | functional |
-| `mk2Fuselage` | Mk2 Liquid Fuel Fuselage | Propulsion |  | 0.57 |  | keep | S0 | S1 | functional |
-| `mk2FuselageLongLFO` | Mk2 Rocket Fuel Fuselage | Propulsion |  | 0.57 |  | keep | S0 | S1 | functional |
-| `mk2FuselageShortLFO` | Mk2 Rocket Fuel Fuselage Short | Propulsion |  | 0.29 |  | keep | S0 | S1 | functional |
-| `mk2FuselageShortLiquid` | Mk2 Liquid Fuel Fuselage Short | Propulsion |  | 0.29 |  | keep | S0 | S1 | functional |
-| `mk2FuselageShortMono` | Mk2 Monopropellant Tank | Propulsion |  | 0.29 | defs | keep | S1 | S1 | functional |
-| `mk2LanderCabin` | Mk2 Lander Can | (not offered) |  | 2.5 | comms crew defs inventory reaction-wheel science | command-full keep life-support | S6 | S6 |  |
-| `mk2LanderCabin.v2` | Mk2 Lander Can | Pods |  | 1.355 | crew defs | command-full comms deploy inventory keep life-support reaction-wheel science variants | S3 | S6 |  |
-| `mk2SpacePlaneAdapter` | Mk2 to 1.25m Adapter | Propulsion |  | 0.29 |  | keep | S0 | S1 | functional |
-| `mk3CargoBayL` | Mk3 Cargo Bay CRG-100 | Payload |  | 6 | cargo-bay deploy |  | S3 | S3 |  |
-| `mk3CargoBayM` | Mk3 Cargo Bay CRG-50 | Payload |  | 3 | cargo-bay deploy |  | S3 | S3 |  |
-| `mk3CargoBayS` | Mk3 Cargo Bay CRG-25 | Payload |  | 1.5 | cargo-bay deploy |  | S3 | S3 |  |
-| `mk3CargoRamp` | Mk3 Cargo Ramp | Payload |  | 4 | cargo-bay deploy |  | S3 | S3 |  |
-| `mk3Cockpit.Shuttle` | Mk3 Cockpit | Pods |  | 3.5 | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
-| `mk3CrewCabin` | Mk3 Passenger Module | Utility |  | 7.9 | crew inventory science | keep life-support | S6 | S6 |  |
-| `mk3FuselageLF.100` | Mk3 Liquid Fuel Fuselage Long | FuelTank |  | 7.14 |  |  | S0 | S0 | complete |
-| `mk3FuselageLF.25` | Mk3 Liquid Fuel Fuselage Short | FuelTank |  | 1.79 |  |  | S0 | S0 | complete |
-| `mk3FuselageLF.50` | Mk3 Liquid Fuel Fuselage | FuelTank |  | 3.57 |  |  | S0 | S0 | complete |
-| `mk3FuselageLFO.100` | Mk3 Rocket Fuel Fuselage Long | FuelTank |  | 7.14 |  |  | S0 | S0 | complete |
-| `mk3FuselageLFO.25` | Mk3 Rocket Fuel Fuselage Short | FuelTank |  | 1.79 |  |  | S0 | S0 | complete |
-| `mk3FuselageLFO.50` | Mk3 Rocket Fuel Fuselage | FuelTank |  | 3.57 |  |  | S0 | S0 | complete |
-| `mk3FuselageMONO` | Mk3 Monopropellant Tank | FuelTank |  | 1.4 | defs |  | S1 | S1 | complete |
-| `monopropMiniSphere` | Stratus-V Minified Monopropellant Tank | Propulsion | MH | 0.01 | defs |  | S1 | S1 | complete |
-| `nacelleBody` | Engine Nacelle | Aero |  | 0.15 | jet | keep | S5 | S5 |  |
-| `navLight1` | Navigation Light Mk1 | Utility |  | 0.001 | light | variants | S4 | S4 |  |
-| `noseCone` | Aerodynamic Nose Cone | Aero |  | 0.03 |  | variants | S0 | S1 | functional |
-| `noseConeAdapter` | NCS Adapter | Propulsion |  | 0.1 |  | keep | S0 | S1 | functional |
-| `noseconeTiny` | Tiny Nosecone | Aero | BG | 0.001 |  |  | S0 | S0 | complete |
-| `noseconeVS` | Very Small Nosecone | Aero | BG | 0.004 |  |  | S0 | S0 | complete |
-| `nuclearEngine` | LV-N "Nerv" Atomic Rocket Motor | Engine |  | 3 |  | alternator engine-atm engine-fx jettison keep | S0 | S2 | functional |
-| `omsEngine` | O-10 "Puff" MonoPropellant Fuel Engine | Engine |  | 0.09 | defs | engine-atm engine-fx gimbal | S1 | S2 | functional |
-| `parachuteDrogue` | Mk25 Parachute | Utility |  | 0.2 | parachute |  | S2 | S2 |  |
-| `parachuteLarge` | Mk16-XL Parachute | Utility |  | 0.3 | parachute |  | S2 | S2 |  |
-| `parachuteRadial` | Mk2-R Radial-Mount Parachute | Utility |  | 0.1 | parachute |  | S2 | S2 |  |
-| `parachuteSingle` | Mk16 Parachute | Utility |  | 0.1 | parachute |  | S2 | S2 |  |
-| `piston.01` | 3P6 Hydraulic Cylinder | Robotics | BG | 0.16 | robotics | variants | S7 | S7 |  |
-| `piston.02` | 1P2 Hydraulic Cylinder | Robotics | BG | 0.032 | robotics | variants | S7 | S7 |  |
-| `piston.03` | 3PT Telescoping Hydraulic Cylinder | Robotics | BG | 0.3 | robotics | variants | S7 | S7 |  |
-| `piston.04` | 1P4 Telescoping Hydraulic Cylinder | Robotics | BG | 0.048 | robotics | variants | S7 | S7 |  |
-| `pointyNoseConeA` | Advanced Nose Cone - Type A | Aero |  | 0.075 |  | keep variants | S0 | S1 | functional |
-| `pointyNoseConeB` | Advanced Nose Cone - Type B | Aero |  | 0.075 |  | keep variants | S0 | S1 | functional |
-| `probeCoreCube` | Probodobodyne QBE | Pods |  | 0.07 |  | command-full comms sas | S0 | S4 | functional |
-| `probeCoreHex` | Probodobodyne HECS | (not offered) |  | 0.1 | comms reaction-wheel sas | command-full | S4 | S4 |  |
-| `probeCoreHex.v2` | Probodobodyne HECS | Pods |  | 0.1 |  | command-full comms reaction-wheel sas | S0 | S4 | functional |
-| `probeCoreOcto.v2` | Probodobodyne OKTO | Pods |  | 0.1 |  | command-full comms reaction-wheel sas | S0 | S4 | functional |
-| `probeCoreOcto2.v2` | Probodobodyne OKTO2 | Pods |  | 0.04 |  | command-full comms sas | S0 | S4 | functional |
-| `probeCoreSphere.v2` | Probodobodyne Stayputnik | Pods |  | 0.05 |  | command-full comms | S0 | S4 | functional |
-| `probeStackLarge` | RC-L01 Remote Guidance Unit | Pods |  | 0.5 |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
-| `probeStackSmall` | RC-001S Remote Guidance Unit | Pods |  | 0.1 |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
-| `radPanelEdge` | Radiator Panel (edge) | Thermal |  | 0.03 | thermal |  | S4 | S4 |  |
-| `radPanelLg` | Radiator Panel (large) | Thermal |  | 0.05 | thermal |  | S4 | S4 |  |
-| `radPanelSm` | Radiator Panel (small) | Thermal |  | 0.01 | thermal |  | S4 | S4 |  |
-| `radialDecoupler` | TT-38K Radial Decoupler | Coupling |  | 0.025 | decoupler-radial |  | S1 | S1 |  |
-| `radialDecoupler1-2` | Hydraulic Detachment Manifold | Coupling |  | 0.4 | decoupler-radial |  | S1 | S1 |  |
-| `radialDecoupler2` | TT-70 Radial Decoupler | Coupling |  | 0.05 | decoupler-radial |  | S1 | S1 |  |
-| `radialDrogue` | Mk12-R Radial-Mount Drogue Chute | Utility |  | 0.075 | parachute |  | S2 | S2 |  |
-| `radialEngineBody` | Engine Pre-cooler | Aero |  | 0.15 | jet | keep | S5 | S5 |  |
-| `radialEngineMini.v2` | LV-1R "Spider" Liquid Fuel Engine | Engine |  | 0.02 |  | engine-atm engine-fx gimbal keep variants | S0 | S2 | functional |
-| `radialLiquidEngine1-2` | Mk-55 "Thud" Liquid Fuel Engine | Engine |  | 0.9 |  | engine-atm engine-fx gimbal | S0 | S2 | functional |
-| `radialRCSTank` | Stratus-V Roundified Monopropellant Tank | FuelTank |  | 0.02 | defs |  | S1 | S1 | complete |
-| `ramAirIntake` | Adjustable Ramp Intake | Aero |  | 0.06 | jet | keep | S5 | S5 |  |
-| `rcsTankMini` | FL-R20 RCS Fuel Tank | FuelTank |  | 0.02 | defs |  | S1 | S1 | complete |
-| `rcsTankRadialLong` | Stratus-V Cylindrified Monopropellant Tank | FuelTank |  | 0.03 | defs |  | S1 | S1 | complete |
-| `rocketNoseCone.v2` | Protective Rocket Nose Cone Mk7 | (not offered) |  | 0.2 |  | variants | S0 | S1 |  |
-| `rocketNoseCone.v3` | Protective Rocket Nose Cone Mk7 | Aero |  | 0.2 |  | variants | S0 | S1 | functional |
-| `rocketNoseConeSize3` | Protective Rocket Nose Cone Mk12A | Aero |  | 0.4 |  | variants | S0 | S1 | functional |
-| `rocketNoseConeSize4` | Protective Rocket Nose Cone Mk16A | Aero | MH | 0.8 |  |  | S0 | S0 | complete |
-| `rotoServo.00` | Rotation Servo M-06 | Robotics | BG | 0.016 | robotics | variants | S7 | S7 |  |
-| `rotoServo.02` | Rotation Servo F-12 | Robotics | BG | 0.06 | robotics | variants | S7 | S7 |  |
-| `rotoServo.03` | Rotation Servo M-12 | Robotics | BG | 0.08 | robotics | variants | S7 | S7 |  |
-| `rotoServo.04` | Rotation Servo M-25 | Robotics | BG | 0.48 | robotics | variants | S7 | S7 |  |
-| `rotor.01` | EM-16 Light Duty Rotor | Robotics | BG | 0.02 | engine-plate robotics | variants | S7 | S7 |  |
-| `rotor.01s` | EM-16S Light Duty Rotor | Robotics | BG | 0.018 | engine-plate robotics | variants | S7 | S7 |  |
-| `rotor.02` | EM-32 Standard Rotor | Robotics | BG | 0.1 | engine-plate robotics | variants | S7 | S7 |  |
-| `rotor.02s` | EM-32S Standard Rotor | Robotics | BG | 0.09 | engine-plate robotics | variants | S7 | S7 |  |
-| `rotor.03` | EM-64 Heavy Rotor | Robotics | BG | 0.6 | engine-plate robotics | variants | S7 | S7 |  |
-| `rotor.03s` | EM-64S Heavy Rotor | Robotics | BG | 0.55 | engine-plate robotics | variants | S7 | S7 |  |
-| `roverBody` | Probodobodyne RoveMate | (not offered) |  | 0.15 | comms sas | command-full | S4 | S4 |  |
-| `roverBody.v2` | Probodobodyne RoveMate | Pods |  | 0.15 |  | command-full comms keep sas variants | S0 | S4 | functional |
-| `roverWheel1` | RoveMax Model M1 | Ground |  | 0.075 | wheels | keep | S5 | S5 |  |
-| `roverWheel2` | RoveMax Model S2 | Ground |  | 0.05 | wheels | keep | S5 | S5 |  |
-| `roverWheel3` | RoveMax Model XL3 | Ground |  | 1.25 | wheels | keep | S5 | S5 |  |
-| `roverWheelM1-F` | RoveMax M1-F Rover Wheel | Ground | MH | 0.025 | wheels | keep variants | S5 | S5 |  |
-| `rtg` | PB-NUK Radioisotope Thermoelectric Generator | Electrical |  | 0.08 |  | thermal | S0 | S4 | functional |
-| `sGripPad` | GP-004 Grip Pad | Structural | BG | 0.002 | keep | variants | S1 | S1 |  |
-| `sGripStrip` | GPS-025 Grip Strip | Structural | BG | 0.012 | keep |  | S1 | S1 |  |
-| `sasModule` | Small Inline Reaction Wheel | Control |  | 0.05 | reaction-wheel |  | S2 | S2 |  |
-| `science.module` | SC-9001 Science Jr. | Science |  | 0.2 | deploy science |  | S4 | S4 |  |
-| `seatExternalCmd` | EAS-1 External Command Seat | Pods |  | 0.05 | crew eva | life-support | S3 | S6 |  |
-| `sensorAccelerometer` | Double-C Seismic Accelerometer | Science |  | 0.005 | science |  | S4 | S4 |  |
-| `sensorAtmosphere` | Atmospheric Fluid Spectro-Variometer | Science |  | 0.005 | science |  | S4 | S4 |  |
-| `sensorBarometer` | PresMat Barometer | Science |  | 0.005 | science |  | S4 | S4 |  |
-| `sensorGravimeter` | GRAVMAX Negative Gravioli Detector | Science |  | 0.005 | science |  | S4 | S4 |  |
-| `sensorThermometer` | 2HOT Thermometer | Science |  | 0.005 | science |  | S4 | S4 |  |
-| `sepMotor1` | Sepratron I | Engine |  | 0.0125 | defs srb | engine-atm engine-fx | S2 | S2 |  |
-| `shockConeIntake` | Shock Cone Intake | Aero |  | 0.12 | jet | keep | S5 | S5 |  |
-| `smallCargoContainer` | SEQ-3 Cargo Storage Unit | Cargo |  | 0.05 | inventory |  | S6 | S6 |  |
-| `smallClaw` | Advanced Grabbing Unit Jr. | Coupling |  | 0.03 | deploy grapple | keep variants | S6 | S6 |  |
-| `smallCtrlSrf` | Elevon 4 | Aero |  | 0.04 | control-surface |  | S5 | S5 |  |
-| `smallFanBlade` | R-062 Ducted Fan Blade | Aero | BG | 0.01 | control-surface | keep variants | S5 | S5 |  |
-| `smallHardpoint` | Small Hardpoint | Structural |  | 0.05 |  |  | S0 | S0 | complete |
-| `smallHeliBlade` | Helicopter Blade Type A | Aero | BG | 0.015 | control-surface | keep variants | S5 | S5 |  |
-| `smallPropeller` | Propeller Blade Type A | Aero | BG | 0.01 | control-surface | keep variants | S5 | S5 |  |
-| `smallRadialEngine` | 24-77 "Twitch" Liquid Fuel Engine | (not offered) |  | 0.09 |  | engine-atm engine-fx gimbal | S0 | S2 |  |
-| `smallRadialEngine.v2` | 24-77 "Twitch" Liquid Fuel Engine | Engine |  | 0.08 |  | engine-atm engine-fx gimbal keep variants | S0 | S2 | functional |
-| `solarPanelOX10C` | OX-10C Photovoltaic Panels | Electrical |  | 0.09 | solar-deploy |  | S4 | S4 |  |
-| `solarPanelOX10L` | OX-10L 1x5 Photovoltaic Panels | Electrical |  | 0.09 | solar-deploy |  | S4 | S4 |  |
-| `solarPanelSP10C` | SP-10C Photovoltaic Panels | Electrical |  | 0.13 | solar-deploy |  | S4 | S4 |  |
-| `solarPanelSP10L` | SP-10L 1x5 Photovoltaic Panels | Electrical |  | 0.13 | solar-deploy |  | S4 | S4 |  |
-| `solarPanels1` | SP-W 3x2 Photovoltaic Panels | Electrical |  | 0.025 | solar-deploy |  | S4 | S4 |  |
-| `solarPanels2` | SP-L 1x6 Photovoltaic Panels | Electrical |  | 0.025 | solar-deploy |  | S4 | S4 |  |
-| `solarPanels3` | OX-4W 3x2 Photovoltaic Panels | Electrical |  | 0.0175 | solar-deploy |  | S4 | S4 |  |
-| `solarPanels4` | OX-4L 1x6 Photovoltaic Panels | Electrical |  | 0.0175 | solar-deploy |  | S4 | S4 |  |
-| `solarPanels5` | OX-STAT Photovoltaic Panels | Electrical |  | 0.005 |  |  | S0 | S0 | complete |
-| `solidBooster.sm.v2` | RT-5 "Flea" Solid Fuel Booster | Engine |  | 0.45 | defs srb | engine-atm engine-fx jettison variants | S2 | S2 |  |
-| `solidBooster.v2` | RT-10 "Hammer" Solid Fuel Booster | Engine |  | 0.75 | defs srb | engine-atm engine-fx jettison variants | S2 | S2 |  |
-| `solidBooster1-1` | BACC "Thumper" Solid Fuel Booster | Engine |  | 1.5 | defs srb | engine-atm engine-fx | S2 | S2 |  |
-| `spotLight1` | Illuminator Mk1 | (not offered) |  | 0.015 | light |  | S4 | S4 |  |
-| `spotLight1.v2` | Illuminator Mk1 | Utility |  | 0.015 | light | variants | S4 | S4 |  |
-| `spotLight2` | Illuminator Mk2 | (not offered) |  | 0.015 | light |  | S4 | S4 |  |
-| `spotLight2.v2` | Illuminator Mk2 | Utility |  | 0.015 | light | variants | S4 | S4 |  |
-| `spotLight3` | Spotlight Mk1 | Utility |  | 0.005 | light | variants | S4 | S4 |  |
-| `stackBiCoupler.v2` | TVR-200 Stack Bi-Coupler | Structural |  | 0.1 |  | variants | S0 | S1 | functional |
-| `stackPoint1` | BZ-52 Radial Attachment Point | Structural |  | 0.04 |  |  | S0 | S0 | complete |
-| `stackQuadCoupler` | TVR-2160C Mk2 Stack Quad-Coupler | Structural |  | 0.175 |  | variants | S0 | S1 | functional |
-| `stackTriCoupler.v2` | TVR-1180C Mk1 Stack Tri-Coupler | Structural |  | 0.15 |  | variants | S0 | S1 | functional |
-| `standardNoseCone` | Small Nose Cone | Aero |  | 0.01 |  | keep | S0 | S1 | functional |
-| `stationHub` | Rockomax HubMax Multi-Point Connector | Structural |  | 1.5 |  |  | S0 | S0 | complete |
-| `stripLight1` | Lightstrip Mk1 | Utility |  | 0.001 | light | variants | S4 | S4 |  |
-| `structuralIBeam1` | M-Beam 650 I-Beam | Structural |  | 0.08 |  |  | S0 | S0 | complete |
-| `structuralIBeam2` | M-Beam 200 I-Beam | Structural |  | 0.375 |  |  | S0 | S0 | complete |
-| `structuralIBeam3` | M-Beam 200 I-Beam Pocket Edition | Structural |  | 0.1875 |  |  | S0 | S0 | complete |
-| `structuralMiniNode` | The Not-Rockomax Micronode | Structural |  | 0.15 |  |  | S0 | S0 | complete |
-| `structuralPanel1` | M-1x1 Structural Panel | Structural |  | 0.075 |  |  | S0 | S0 | complete |
-| `structuralPanel2` | M-2x2 Structural Panel | Structural |  | 0.3 |  |  | S0 | S0 | complete |
-| `structuralPylon` | Structural Pylon | Structural |  | 0.2 |  |  | S0 | S0 | complete |
-| `structuralWing` | Structural Wing Type A | Aero |  | 0.1 | keep |  | S1 | S1 |  |
-| `structuralWing2` | Structural Wing Type B | Aero |  | 0.1 | keep |  | S1 | S1 |  |
-| `structuralWing3` | Structural Wing Type C | Aero |  | 0.05 | keep |  | S1 | S1 |  |
-| `structuralWing4` | Structural Wing Type D | Aero |  | 0.025 | keep |  | S1 | S1 |  |
-| `strutConnector` | EAS-4 Strut Connector | Structural |  | 0.05 | strut | variants | S1 | S1 |  |
-| `strutCube` | Cubic Octagonal Strut | Structural |  | 0.001 |  |  | S0 | S0 | complete |
-| `strutOcto` | Octagonal Strut | Structural |  | 0.001 |  |  | S0 | S0 | complete |
-| `sweptWing` | Swept Wings | Aero |  | 0.275 | keep |  | S1 | S1 |  |
-| `sweptWing1` | Swept Wing Type A | Aero |  | 0.113 | keep |  | S1 | S1 |  |
-| `sweptWing2` | Swept Wing Type B | Aero |  | 0.226 | keep |  | S1 | S1 |  |
-| `tailfin` | Tail Fin | Aero |  | 0.125 | control-surface |  | S5 | S5 |  |
-| `telescopicLadder` | Kelus Mobility Enhancer | Utility |  | 0.005 | deploy |  | S3 | S3 |  |
-| `telescopicLadderBay` | Kelus-LV Bay Mobility Enhancer | Utility |  | 0.005 | deploy |  | S3 | S3 |  |
-| `toroidalAerospike` | T-1 Toroidal Aerospike "Dart" Liquid Fuel Engine | Engine |  | 1 |  | alternator engine-atm engine-fx jettison | S0 | S2 | functional |
-| `trussAdapter` | Modular Girder Adapter | Structural |  | 0.25 |  |  | S0 | S0 | complete |
-| `trussPiece1x` | Modular Girder Segment | Structural |  | 0.125 |  |  | S0 | S0 | complete |
-| `trussPiece3x` | Modular Girder Segment XL | Structural |  | 0.375 |  |  | S0 | S0 | complete |
-| `turboFanEngine` | J-X4 "Whiplash" Turbo Ramjet Engine | Engine |  | 1.8 | jet | alternator engine-atm engine-fx gimbal | S5 | S5 |  |
-| `turboFanSize2` | J-90 "Goliath" Turbofan Engine | Engine |  | 4.5 | jet | alternator deploy engine-atm engine-fx jettison keep | S5 | S5 |  |
-| `turboJet` | J-404 "Panther" Afterburning Turbofan | Engine |  | 1.2 | jet multimode | alternator engine-atm engine-fx gimbal keep | S5 | S5 |  |
-| `vernierEngine` | Vernor Engine | Control |  | 0.08 | rcs |  | S2 | S2 |  |
-| `wheelMed` | TR-2L Ruggedized Vehicular Wheel | Ground |  | 0.105 | wheels |  | S5 | S5 |  |
-| `wingConnector` | Wing Connector Type A | Aero |  | 0.2 | keep |  | S1 | S1 |  |
-| `wingConnector2` | Wing Connector Type B | Aero |  | 0.2 | keep |  | S1 | S1 |  |
-| `wingConnector3` | Wing Connector Type C | Aero |  | 0.1 | keep |  | S1 | S1 |  |
-| `wingConnector4` | Wing Connector Type D | Aero |  | 0.05 | keep |  | S1 | S1 |  |
-| `wingConnector5` | Wing Connector Type E | Aero |  | 0.05 | keep |  | S1 | S1 |  |
-| `wingShuttleDelta` | Big-S Delta Wing | Aero |  | 0.5 | keep |  | S1 | S1 |  |
-| `wingShuttleElevon1` | Big-S Elevon 1 | Aero |  | 0.15 | control-surface |  | S5 | S5 |  |
-| `wingShuttleElevon2` | Big-S Elevon 2 | Aero |  | 0.23 | control-surface |  | S5 | S5 |  |
-| `wingShuttleRudder` | Big-S Spaceplane Tail Fin | Aero |  | 0.45 | control-surface |  | S5 | S5 |  |
-| `wingShuttleStrake` | Big-S Wing Strake | Aero |  | 0.1 | keep |  | S1 | S1 |  |
-| `wingStrake` | Wing Strake | Aero |  | 0.05 | keep |  | S1 | S1 |  |
-| `winglet` | AV-T1 Winglet | Aero |  | 0.037 | keep |  | S1 | S1 |  |
-| `winglet3` | Delta-Deluxe Winglet | Aero |  | 0.078 | control-surface |  | S5 | S5 |  |
-| `xenonTank` | PB-X150 Xenon Container | FuelTank |  | 0.024 | defs |  | S1 | S1 | complete |
-| `xenonTankLarge` | PB-X750 Xenon Container | FuelTank |  | 0.19 | defs |  | S1 | S1 | complete |
-| `xenonTankRadial` | PB-X50R Xenon Container | FuelTank |  | 0.0135 | defs |  | S1 | S1 | complete |
+| Part | Title | Category | From | Mass t | Nova design | Needs, to work | Also, to be complete | Works | Complete | Restatable |
+|---|---|---|---|---:|:-:|---|---|:-:|:-:|:-:|
+| `AdvancedCanard` | Advanced Canard | Aero |  | 0.08 |  | control-surface |  | S5 | S5 |  |
+| `CanardController` | Standard Canard | Aero |  | 0.1 |  | control-surface |  | S5 | S5 |  |
+| `CargoStorageUnit` | SEQ-24 Cargo Storage Unit | Cargo |  | 0.4 |  | inventory |  | S6 | S6 |  |
+| `CircularIntake` | Circular Intake | Aero |  | 0.04 |  | jet | keep | S5 | S5 |  |
+| `Clydesdale` | S2-33 "Clydesdale" Solid Fuel Booster | Engine |  | 21 | **yes** | defs srb | engine-atm engine-fx gimbal | S2 | S2 |  |
+| `ConformalStorageUnit` | SEQ-3C Conformal Storage Unit | Cargo |  | 0.02 |  | inventory |  | S6 | S6 |  |
+| `Decoupler.0` | TD-06 Decoupler | Coupling |  | 0.01 | **yes** |  | variants | S0 | S1 | functional |
+| `Decoupler.1` | TD-12 Decoupler | Coupling |  | 0.04 | **yes** |  | variants | S0 | S1 | functional |
+| `Decoupler.1p5` | TD-18 Decoupler | Coupling | MH | 0.09 |  |  | variants | S0 | S1 | functional |
+| `Decoupler.2` | TD-25 Decoupler | Coupling |  | 0.16 | **yes** |  | variants | S0 | S1 | functional |
+| `Decoupler.3` | TD-37 Decoupler | Coupling |  | 0.36 | **yes** |  | variants | S0 | S1 | functional |
+| `Decoupler.4` | TD-50 Decoupler | Coupling | MH | 0.64 |  |  | variants | S0 | S1 | functional |
+| `DeployedCentralStation` | Probodobodyne Experiment Control Station | Cargo | BG | 0.05 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedGoExOb` | Go-ob ED Monitor | Cargo | BG | 0.04 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedIONExp` | Ionographer PD-22 | Cargo | BG | 0.025 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedRTG` | Mini-NUK-PD Radioisotope Thermoelectric Generator | Cargo | BG | 0.04 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedSatDish` | Communotron Ground HG-48 | Cargo | BG | 0.035 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedSeismicSensor` | Grand Slam Passive Seismometer | Cargo | BG | 0.035 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedSolarPanel` | OX-Stat-PD Photovoltaic Panel | Cargo | BG | 0.015 |  | deploy deployed-science |  | S7 | S7 |  |
+| `DeployedWeatherStn` | PD-3 Weather Analyzer | Cargo | BG | 0.06 |  | deploy deployed-science |  | S7 | S7 |  |
+| `EnginePlate1p5` | EP-18 Engine Plate | Coupling | MH | 0.14 |  | engine-plate | jettison variants | S3 | S3 |  |
+| `EnginePlate2` | EP-25 Engine Plate | Coupling | MH | 0.25 |  | engine-plate | jettison variants | S3 | S3 |  |
+| `EnginePlate3` | EP-37 Engine Plate | Coupling | MH | 0.58 |  | engine-plate | jettison variants | S3 | S3 |  |
+| `EnginePlate4` | EP-50 Engine Plate | Coupling | MH | 1 |  | engine-plate | jettison variants | S3 | S3 |  |
+| `EnginePlate5` | EP-12 Engine Plate | Coupling | MH | 0.062 |  | engine-plate | jettison variants | S3 | S3 |  |
+| `EquiTriangle0` | SP-T06 Structural Panel | Structural | MH | 0.01 |  |  | keep variants | S0 | S1 | functional |
+| `EquiTriangle1` | SP-T12 Structural Panel | Structural | MH | 0.04 |  |  | keep variants | S0 | S1 | functional |
+| `EquiTriangle1p5` | SP-T18 Structural Panel | Structural | MH | 0.085 |  |  | keep variants | S0 | S1 | functional |
+| `EquiTriangle2` | SP-T25 Structural Panel | Structural | MH | 0.15 |  |  | keep variants | S0 | S1 | functional |
+| `FanShroud.01` | S-062 Fan Shroud | Aero | BG | 0.04 |  |  | variants | S0 | S1 | functional |
+| `FanShroud.02` | S-12 Fan Shroud | Aero | BG | 0.13 |  |  | variants | S0 | S1 | functional |
+| `FanShroud.03` | S-25 Fan Shroud | Aero | BG | 0.42 |  |  | variants | S0 | S1 | functional |
+| `FuelCell` | Fuel Cell | Electrical |  | 0.05 | **yes** |  |  | S0 | S0 | complete |
+| `FuelCellArray` | Fuel Cell Array | Electrical |  | 0.24 | **yes** |  |  | S0 | S0 | complete |
+| `GearFixed` | LY-01 Fixed Landing Gear | Ground |  | 0.022 |  | wheels |  | S5 | S5 |  |
+| `GearFree` | LY-05 Steerable Landing Gear | Ground |  | 0.015 |  | wheels |  | S5 | S5 |  |
+| `GearLarge` | LY-99 Extra Large Landing Gear | Ground |  | 0.6 |  | light wheels | keep parachute | S5 | S5 |  |
+| `GearMedium` | LY-60 Large Landing Gear | Ground |  | 0.4 |  | light wheels | keep parachute | S5 | S5 |  |
+| `GearSmall` | LY-35 Medium Landing Gear | Ground |  | 0.25 |  | light wheels | keep parachute | S5 | S5 |  |
+| `GooExperiment` | Mystery Goo™ Containment Unit\u0020 | Science |  | 0.05 | **yes** | deploy science |  | S4 | S4 |  |
+| `GrapplingDevice` | Advanced Grabbing Unit | Coupling |  | 0.075 |  | deploy grapple | keep variants | S6 | S6 |  |
+| `HECS2.ProbeCore` | Probodobodyne HECS2 | Pods |  | 0.2 | **yes** |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
+| `HeatShield0` | Heat Shield (0.625m) | Thermal |  | 0.025 |  | ablator decoupler-omni | keep | S2 | S2 |  |
+| `HeatShield1` | Heat Shield (1.25m) | Thermal |  | 0.1 |  | ablator decoupler-omni | jettison keep | S2 | S2 |  |
+| `HeatShield1p5` | Heat Shield (1.875m) | Thermal | MH | 0.3 |  | ablator decoupler-omni | jettison keep | S2 | S2 |  |
+| `HeatShield2` | Heat Shield (2.5m) | Thermal |  | 0.5 |  | ablator decoupler-omni | jettison keep | S2 | S2 |  |
+| `HeatShield3` | Heat Shield (3.75m) | Thermal |  | 1 |  | ablator decoupler-omni | jettison keep | S2 | S2 |  |
+| `HighGainAntenna` | Communotron HG-55 | Communication |  | 0.075 | **yes** | comms deploy |  | S4 | S4 |  |
+| `HighGainAntenna5` | HG-5 High Gain Antenna | (not offered) |  | 0.07 | **yes** | comms deploy |  | S4 | S4 |  |
+| `HighGainAntenna5.v2` | HG-5 High Gain Antenna | Communication |  | 0.07 | **yes** | comms deploy |  | S4 | S4 |  |
+| `ISRU` | Convert-O-Tron 250 | Utility |  | 4.25 |  | deploy isru thermal |  | S7 | S7 |  |
+| `InflatableAirlock` | Inflatable Airlock | Coupling | MH | 0.1 |  | deploy docking science |  | S6 | S6 |  |
+| `InflatableHeatShield` | Heat Shield (10m) | Thermal |  | 1.5 |  | decoupler-omni deploy | jettison | S3 | S3 |  |
+| `InfraredTelescope` | SENTINEL Infrared Telescope | Science |  | 0.1 |  | asteroids science | keep | S7 | S7 |  |
+| `IntakeRadialLong` | Adjustable Ramp Intake (Radial) | Aero |  | 0.01 |  | jet |  | S5 | S5 |  |
+| `JetEngine` | J-33 "Wheesley" Turbofan Engine | Engine |  | 1.5 | removed | jet | alternator deploy engine-atm engine-fx keep | S5 | S5 |  |
+| `Large.Crewed.Lab` | Mobile Processing Lab MPL-LG-2 | Science |  | 3.5 |  | crew inventory science | comms keep life-support | S6 | S6 |  |
+| `LargeTank` | Large Holding Tank | FuelTank |  | 2 |  | defs | resource-ops | S1 | S2 |  |
+| `LaunchEscapeSystem` | Launch Escape System | Utility |  | 0.9 |  | defs srb | engine-atm engine-fx | S2 | S2 |  |
+| `LgRadialSolarPanel` | OX-STAT-XL Photovoltaic Panels | Electrical |  | 0.04 |  |  |  | S0 | S0 | complete |
+| `LiquidEngineKE-1` | Kerbodyne KE-1 "Mastodon" Liquid Fuel Engine | Engine | MH | 5 |  |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
+| `LiquidEngineLV-T91` | LV-T91 "Cheetah" Liquid Fuel Engine | Engine | MH | 1 |  |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
+| `LiquidEngineLV-TX87` | LV-TX87 "Bobcat" Liquid Fuel Engine | Engine | MH | 2 |  |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
+| `LiquidEngineRE-I2` | RE-I2 "Skiff" Liquid Fuel Engine | Engine | MH | 1.6 |  |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
+| `LiquidEngineRE-J10` | RE-J10 "Wolfhound" Liquid Fuel Engine | Engine | MH | 3.3 |  |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
+| `LiquidEngineRK-7` | RK-7 "Kodiak" Liquid Fueled Engine | Engine | MH | 1.25 |  |  | alternator engine-atm engine-fx jettison variants | S0 | S2 | functional |
+| `LiquidEngineRV-1` | RV-1 "Cub" Vernier Engine | Engine | MH | 0.18 |  |  | engine-atm engine-fx gimbal | S0 | S2 | functional |
+| `MEMLander` | Munar Excursion Module (M.E.M.) | Pods | MH | 1.355 |  | crew defs | command-full comms fairing inventory keep life-support rcs science | S3 | S6 |  |
+| `MK1CrewCabin` | Mk1 Crew Cabin | Utility |  | 1 |  | comms crew inventory science | keep life-support | S6 | S6 |  |
+| `MK1Fuselage` | Mk1 Liquid Fuel Fuselage | FuelTank |  | 0.25 |  |  |  | S0 | S0 | complete |
+| `MK1IntakeFuselage` | Mk1 Diverterless Supersonic Intake | Aero |  | 0.17 |  | jet | keep | S5 | S5 |  |
+| `Magnetometer` | Magnetometer Boom | Science |  | 0.05 |  | deploy science |  | S4 | S4 |  |
+| `Mark1Cockpit` | Mk1 Cockpit | Pods |  | 1.25 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `Mark2Cockpit` | Mk1 Inline Cockpit | Pods |  | 1 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `MassiveBooster` | S1 SRB-KD25k "Kickback" Solid Fuel Booster | Engine |  | 4.5 | **yes** | defs srb | engine-atm engine-fx variants | S2 | S2 |  |
+| `MiniDrill` | 'Drill-O-Matic Junior' Mining Excavator | Utility |  | 0.25 |  | deploy isru thermal |  | S7 | S7 |  |
+| `MiniISRU` | Convert-O-Tron 125 | Utility |  | 1.25 |  | isru thermal |  | S7 | S7 |  |
+| `Mite` | FM1 "Mite" Solid Fuel Booster | Engine |  | 0.075 | **yes** | defs srb | engine-atm engine-fx jettison | S2 | S2 |  |
+| `Mk1FuselageStructural` | Structural Fuselage | Structural |  | 0.1 |  |  |  | S0 | S0 | complete |
+| `Mk2Pod` | Mk2 Command Pod | Pods | MH | 1.56 |  | crew | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `MpoProbe` | MPO Probe | Pods |  | 0.395 | **yes** |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
+| `MtmStage` | MTM Stage | Pods |  | 0.415 | **yes** | defs | command-full comms reaction-wheel sas | S1 | S4 | functional |
+| `OrbitalScanner` | M4435 Narrow-Band Scanner | Science |  | 0.1 |  | deploy isru | comms | S7 | S7 |  |
+| `Panel0` | SP-S06 Structural Panel | Structural | MH | 0.02 |  |  | variants | S0 | S1 | functional |
+| `Panel1` | SP-S12 Structural Panel | Structural | MH | 0.075 |  |  | variants | S0 | S1 | functional |
+| `Panel1p5` | SP-S18 Structural Panel | Structural | MH | 0.17 |  |  | variants | S0 | S1 | functional |
+| `Panel2` | SP-S25 Structural Panel | Structural | MH | 0.3 |  |  | variants | S0 | S1 | functional |
+| `Pollux` | THK "Pollux" Solid Fuel Booster | Engine | MH | 8 |  | defs srb | engine-atm engine-fx | S2 | S2 |  |
+| `PotatoComet` | A potato like comet | (not offered) |  | 150 |  | asteroids |  | S7 | S7 |  |
+| `PotatoRoid` | A potato like rock | (not offered) |  | 150 |  | asteroids |  | S7 | S7 |  |
+| `R8winglet` | AV-R8 Winglet | Aero |  | 0.1 |  | control-surface |  | S5 | S5 |  |
+| `RAPIER` | CR-7 R.A.P.I.E.R. Engine | Engine |  | 2 | removed | jet multimode | engine-atm engine-fx gimbal | S5 | S5 |  |
+| `RCSBlock.v2` | RV-105 RCS Thruster Block | Control |  | 0.04 | **yes** | rcs | variants | S2 | S2 |  |
+| `RCSFuelTank` | FL-R120 RCS Fuel Tank | FuelTank |  | 0.08 | **yes** | defs |  | S1 | S1 | complete |
+| `RCSLinearSmall` | Place Anywhere 1 Linear RCS Port | Control |  | 0.00125 | **yes** | rcs | variants | S2 | S2 |  |
+| `RCSTank1-2` | FL-R750 RCS Fuel Tank | FuelTank |  | 0.4 | **yes** | defs | variants | S1 | S1 | functional |
+| `RCSblock.01.small` | RV-1X Variable Thruster Block | Control |  | 0.005 | **yes** | rcs | variants | S2 | S2 |  |
+| `RadialDrill` | 'Drill-O-Matic' Mining Excavator | Utility |  | 1.25 |  | deploy isru thermal |  | S7 | S7 |  |
+| `RadialOreTank` | Radial Holding Tank | FuelTank |  | 0.125 |  | defs | resource-ops | S1 | S2 |  |
+| `RelayAntenna100` | RA-100 Relay Antenna | Communication |  | 0.65 | **yes** | comms |  | S4 | S4 |  |
+| `RelayAntenna5` | RA-2 Relay Antenna | Communication |  | 0.15 | **yes** | comms |  | S4 | S4 |  |
+| `RelayAntenna50` | RA-15 Relay Antenna | Communication |  | 0.3 | **yes** | comms |  | S4 | S4 |  |
+| `ReleaseValve` | FTE-1 Drain Valve | FuelTank |  | 0.01 |  | resource-ops |  | S2 | S2 |  |
+| `RobotArmScanner.S1` | CRSY Light Scanning Arm | Science | BG | 0.06 |  | science |  | S4 | S4 |  |
+| `RobotArmScanner.S2` | SPRT Medium Scanning Arm | Science | BG | 0.14 |  | science |  | S4 | S4 |  |
+| `RobotArmScanner.S3` | OP-E Large Scanning Arm | Science | BG | 0.3 |  | science |  | S4 | S4 |  |
+| `Rockomax16.BW` | Rockomax X200-16 Fuel Tank | FuelTank |  | 1 | **yes** |  | variants | S0 | S1 | functional |
+| `Rockomax32.BW` | Rockomax X200-32 Fuel Tank | FuelTank |  | 2 | **yes** |  | variants | S0 | S1 | functional |
+| `Rockomax64.BW` | Rockomax Jumbo-64 Fuel Tank | FuelTank |  | 4 | **yes** |  | variants | S0 | S1 | functional |
+| `Rockomax8BW` | Rockomax X200-8 Fuel Tank | FuelTank |  | 0.5 | **yes** |  | variants | S0 | S1 | functional |
+| `RotorEngine.02` | R121 Turboshaft Engine | Robotics | BG | 0.6 |  | engine-plate jet robotics | alternator | S7 | S7 |  |
+| `RotorEngine.03` | R7000 Turboshaft Engine | Robotics | BG | 1.2 |  | engine-plate jet robotics | alternator | S7 | S7 |  |
+| `SSME` | S3 KS-25 "Vector" Liquid Fuel Engine | Engine |  | 4 | **yes** |  | alternator engine-atm engine-fx gimbal jettison | S0 | S2 | functional |
+| `ScienceBox` | Experiment Storage Unit | Science |  | 0.05 |  | science | keep | S4 | S4 |  |
+| `Separator.0` | TS-06 Stack Separator | Coupling |  | 0.01 | removed | decoupler-omni | variants | S1 | S1 |  |
+| `Separator.1` | TS-12 Stack Separator | Coupling |  | 0.05 | removed | decoupler-omni | variants | S1 | S1 |  |
+| `Separator.1p5` | TS-18 Stack Separator | Coupling | MH | 0.12 |  | decoupler-omni | variants | S1 | S1 |  |
+| `Separator.2` | TS-25 Stack Separator | Coupling |  | 0.21 | removed | decoupler-omni | variants | S1 | S1 |  |
+| `Separator.3` | TS-37 Stack Separator | Coupling |  | 0.48 | removed | decoupler-omni | variants | S1 | S1 |  |
+| `Separator.4` | TS-50 Stack Separator | Coupling | MH | 0.85 |  | decoupler-omni | variants | S1 | S1 |  |
+| `ServiceBay.125.v2` | Service Bay (1.25m) | Payload |  | 0.1 |  | cargo-bay deploy | keep | S3 | S3 |  |
+| `ServiceBay.250.v2` | Service Bay (2.5m) | Payload |  | 0.3 |  | cargo-bay deploy | keep | S3 | S3 |  |
+| `ServiceModule18` | SM-18 Service Module | Payload | MH | 0.15 |  | cargo-bay jettison |  | S3 | S3 |  |
+| `ServiceModule25` | SM-25 Service Module | Payload | MH | 0.5 |  | cargo-bay comms jettison |  | S4 | S4 |  |
+| `Shrimp` | F3S0 "Shrimp" Solid Fuel Booster | Engine |  | 0.15 | **yes** | defs srb | engine-atm engine-fx jettison | S2 | S2 |  |
+| `Size.1.5.Cone` | Protective Rocket Nosecone Mk5A | Aero | MH | 0.12 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Monoprop` | FL-R400 RCS Fuel Tank | FuelTank | MH | 0.25 |  | defs | variants | S1 | S1 | functional |
+| `Size1p5.Size0.Adapter.01` | FL-A150 Fuel Tank Adapter | FuelTank | MH | 0.1 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Size1.Adapter.01` | FL-A151L Fuel Tank Adapter | FuelTank | MH | 0.375 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Size1.Adapter.02` | FL-A151S Fuel Tank Adapter | FuelTank | MH | 0.1 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Size2.Adapter.01` | FL-A215 Fuel Tank Adapter | FuelTank | MH | 0.75 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Strut.Decoupler` | Size 1.5 Decoupler | Coupling | MH | 0.09 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Tank.01` | FL-TX220 Fuel Tank | FuelTank | MH | 0.1375 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Tank.02` | FL-TX440 Fuel Tank | FuelTank | MH | 0.275 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Tank.03` | FL-TX900 Fuel Tank | FuelTank | MH | 0.5625 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Tank.04` | FL-TX1800 Fuel Tank | FuelTank | MH | 1.125 |  |  | variants | S0 | S1 | functional |
+| `Size1p5.Tank.05` | FL-C1000 Fuel Tank | FuelTank | MH | 0.75 |  | defs srb | engine-atm engine-fx variants | S2 | S2 |  |
+| `Size1to0ServiceModule` | SM-6A Service Module | Payload | MH | 0.075 |  | cargo-bay jettison |  | S3 | S3 |  |
+| `Size2LFB` | LFB KR-1x2 "Twin-Boar" Liquid Fuel Engine | (not offered) |  | 10.5 | **yes** |  | engine-atm engine-fx gimbal keep | S0 | S2 |  |
+| `Size2LFB.v2` | LFB KR-1x2 "Twin-Boar" Liquid Fuel Engine | Engine |  | 10.5 | **yes** |  | engine-atm engine-fx gimbal keep | S0 | S2 | functional |
+| `Size3.Size4.Adapter.01` | Kerbodyne S3-S4 Adapter Tank | FuelTank | MH | 4 |  |  |  | S0 | S0 | complete |
+| `Size3AdvancedEngine` | Kerbodyne KR-2L+ "Rhino" Liquid Fuel Engine | Engine |  | 9 | **yes** |  | alternator engine-atm engine-fx gimbal jettison keep | S0 | S2 | functional |
+| `Size3EngineCluster` | S3 KS-25x4 "Mammoth" Liquid Fuel Engine | Engine |  | 15 | **yes** |  | alternator engine-atm engine-fx gimbal | S0 | S2 | functional |
+| `Size3LargeTank` | Kerbodyne S3-14400 Tank | Propulsion |  | 9 | **yes** |  | variants | S0 | S1 | functional |
+| `Size3MediumTank` | Kerbodyne S3-7200 Tank | Propulsion |  | 4.5 | **yes** |  | variants | S0 | S1 | functional |
+| `Size3SmallTank` | Kerbodyne S3-3600 Tank | Propulsion |  | 2.25 | **yes** |  | variants | S0 | S1 | functional |
+| `Size3To2Adapter.v2` | Kerbodyne ADTP-2-3 | FuelTank |  | 1.875 |  |  | variants | S0 | S1 | functional |
+| `Size4.EngineAdapter.01` | Kerbodyne Engine Cluster Adapter Tank | FuelTank | MH | 5.625 |  |  |  | S0 | S0 | complete |
+| `Size4.Tank.01` | Kerbodyne S4-64 Fuel Tank | FuelTank | MH | 4 |  |  |  | S0 | S0 | complete |
+| `Size4.Tank.02` | Kerbodyne S4-128 Fuel Tank | FuelTank | MH | 8 |  |  |  | S0 | S0 | complete |
+| `Size4.Tank.03` | Kerbodyne S4-256 Fuel Tank | FuelTank | MH | 16 |  |  |  | S0 | S0 | complete |
+| `Size4.Tank.04` | Kerbodyne S4-512 Fuel Tank | FuelTank | MH | 32 |  |  |  | S0 | S0 | complete |
+| `SmallGearBay` | LY-10 Small Landing Gear | Ground |  | 0.045 |  | light wheels | keep parachute | S5 | S5 |  |
+| `SmallTank` | Small Holding Tank | FuelTank |  | 0.5 |  | defs | resource-ops | S1 | S2 |  |
+| `StandardCtrlSrf` | Elevon 1 | Aero |  | 0.05 |  | control-surface |  | S5 | S5 |  |
+| `SurfAntenna` | Communotron 16-S | Communication |  | 0.015 | **yes** | comms |  | S4 | S4 |  |
+| `SurfaceScanner` | Surface Scanning Module | Science |  | 0.005 |  | isru |  | S7 | S7 |  |
+| `SurveyScanner` | M700 Survey Scanner | Science |  | 0.2 |  | deploy isru |  | S7 | S7 |  |
+| `Thoroughbred` | S2-17 "Thoroughbred" Solid Fuel Booster | Engine |  | 10 | **yes** | defs srb | engine-atm engine-fx gimbal keep | S2 | S2 |  |
+| `Triangle0` | SP-R06 Structural Panel | Structural | MH | 0.01 |  |  | keep variants | S0 | S1 | functional |
+| `Triangle1` | SP-R12 Structural Panel | Structural | MH | 0.04 |  |  | keep variants | S0 | S1 | functional |
+| `Triangle1p5` | SP-R18 Structural Panel | Structural | MH | 0.085 |  |  | keep variants | S0 | S1 | functional |
+| `Triangle2` | SP-R25 Structural Panel | Structural | MH | 0.15 |  |  | keep variants | S0 | S1 | functional |
+| `Tube1` | T-12 Structural Tube | Structural | MH | 0.075 |  |  | variants | S0 | S1 | functional |
+| `Tube1p5` | T-18 Structural Tube | Structural | MH | 0.075 |  |  | variants | S0 | S1 | functional |
+| `Tube2` | T-25 Structural Tube | Structural | MH | 0.075 |  |  | variants | S0 | S1 | functional |
+| `Tube3` | T-37 Structural Tube | Structural | MH | 0.075 |  |  | variants | S0 | S1 | functional |
+| `Tube4` | T-50 Structural Tube | Structural | MH | 0.075 |  |  | variants | S0 | S1 | functional |
+| `adapterEngines` | Mk3 Engine Mount | Structural |  | 0.7 |  |  |  | S0 | S0 | complete |
+| `adapterLargeSmallBi` | TVR-200L Stack Bi-Adapter | Structural |  | 0.1 |  |  | variants | S0 | S1 | functional |
+| `adapterLargeSmallQuad` | TVR-400L Stack Quad-Adapter | Structural |  | 0.2 |  |  | variants | S0 | S1 | functional |
+| `adapterLargeSmallTri` | TVR-300L Stack Tri-Adapter | Structural |  | 0.15 |  |  | variants | S0 | S1 | functional |
+| `adapterMk3-Mk2` | Mk3 to Mk2 Adapter | FuelTank |  | 1.43 | **yes** |  |  | S0 | S0 | complete |
+| `adapterMk3-Size2` | Mk3 to 2.5m Adapter | FuelTank |  | 1.79 | **yes** |  |  | S0 | S0 | complete |
+| `adapterMk3-Size2Slant` | Mk3 to 2.5m Adapter Slanted | FuelTank |  | 1.79 | **yes** |  |  | S0 | S0 | complete |
+| `adapterSize2-Mk2` | 2.5m to Mk2 Adapter | FuelTank |  | 0.57 | **yes** |  |  | S0 | S0 | complete |
+| `adapterSize2-Size1` | C7 Brand Adapter - 2.5m to 1.25m | FuelTank |  | 0.57 | **yes** |  |  | S0 | S0 | complete |
+| `adapterSize2-Size1Slant` | C7 Brand Adapter Slanted - 2.5m to 1.25m | FuelTank |  | 0.57 | **yes** |  |  | S0 | S0 | complete |
+| `adapterSize3-Mk3` | Mk3 to 3.75m Adapter | FuelTank |  | 1.79 | **yes** |  |  | S0 | S0 | complete |
+| `adapterSmallMiniShort` | FL-A5 Adapter | Structural |  | 0.04 |  |  | variants | S0 | S1 | functional |
+| `adapterSmallMiniTall` | FL-A10 Adapter | Structural |  | 0.05 |  |  | variants | S0 | S1 | functional |
+| `advSasModule` | Advanced Inline Stabilizer | Control |  | 0.1 | **yes** | reaction-wheel |  | S2 | S2 |  |
+| `airScoop` | XM-G50 Radial Air Intake | Aero |  | 0.02 |  | jet |  | S5 | S5 |  |
+| `airbrake1` | A.I.R.B.R.A.K.E.S | Aero |  | 0.05 |  | control-surface | keep | S5 | S5 |  |
+| `airlinerCtrlSrf` | FAT-455 Aeroplane Control Surface | Aero |  | 0.17 |  | control-surface |  | S5 | S5 |  |
+| `airlinerMainWing` | FAT-455 Aeroplane Main Wing | Aero |  | 0.78 |  | keep |  | S1 | S1 |  |
+| `airlinerTailFin` | FAT-455 Aeroplane Tail Fin | Aero |  | 0.36 |  | control-surface | keep | S5 | S5 |  |
+| `airplaneTail` | Tail Connector A | Aero |  | 0.2 |  |  | keep | S0 | S1 | functional |
+| `airplaneTailB` | Tail Connector B | Aero |  | 0.2 |  |  | keep | S0 | S1 | functional |
+| `asasmodule1-2` | Advanced Reaction Wheel Module, Large | Control |  | 0.2 | **yes** | reaction-wheel |  | S2 | S2 |  |
+| `avionicsNoseCone` | CH-J3 Fly-By-Wire Avionics Hub | Control |  | 0.08 |  | sas | comms keep | S2 | S4 |  |
+| `basicFin` | Basic Fin | Aero |  | 0.01 |  | keep |  | S1 | S1 |  |
+| `batteryBank` | Z-1k Rechargeable Battery Bank | Electrical |  | 0.05 | **yes** |  |  | S0 | S0 | complete |
+| `batteryBankLarge` | Z-4K Rechargeable Battery Bank | Electrical |  | 0.2 | **yes** |  |  | S0 | S0 | complete |
+| `batteryBankMini` | Z-200 Rechargeable Battery Bank | Electrical |  | 0.01 | **yes** |  |  | S0 | S0 | complete |
+| `batteryPack` | Z-100 Rechargeable Battery Pack | Electrical |  | 0.005 | **yes** |  |  | S0 | S0 | complete |
+| `cargoContainer` | SEQ-9 Container Module | Cargo |  | 0.15 |  | inventory |  | S6 | S6 |  |
+| `commDish` | Communotron 88-88 | Communication |  | 0.1 | **yes** | comms deploy |  | S4 | S4 |  |
+| `controller1000` | KAL-1000 Controller | Robotics | BG | 0.01 |  | robotics |  | S7 | S7 |  |
+| `crewCabin` | PPD-10 Hitchhiker Storage Container | Utility |  | 2.25 |  | crew inventory science | keep life-support | S6 | S6 |  |
+| `cupola` | PPD-12 Cupola Module | Pods |  | 0.94 | **yes** | crew defs | command-full comms keep life-support reaction-wheel science | S3 | S6 |  |
+| `delta.small` | Small Delta Wing | Aero |  | 0.05 |  | keep |  | S1 | S1 |  |
+| `deltaWing` | Delta Wing | Aero |  | 0.2 |  | keep |  | S1 | S1 |  |
+| `dockingPort1` | Clamp-O-Tron Shielded Docking Port | Coupling |  | 0.1 | **yes** | deploy docking | keep | S6 | S6 |  |
+| `dockingPort2` | Clamp-O-Tron Docking Port | Coupling |  | 0.05 | **yes** | docking | keep | S6 | S6 |  |
+| `dockingPort3` | Clamp-O-Tron Docking Port Jr. | Coupling |  | 0.02 | **yes** | docking |  | S6 | S6 |  |
+| `dockingPortLarge` | Clamp-O-Tron Docking Port Sr. | Coupling |  | 0.2 | **yes** | docking | keep variants | S6 | S6 |  |
+| `dockingPortLateral` | Inline Clamp-O-Tron | Coupling |  | 0.3 | **yes** | deploy docking | keep | S6 | S6 |  |
+| `domeLight1` | Domelight Mk1 | Utility |  | 0.002 |  | light | variants | S4 | S4 |  |
+| `elevon2` | Elevon 2 | Aero |  | 0.06 |  | control-surface |  | S5 | S5 |  |
+| `elevon3` | Elevon 3 | Aero |  | 0.08 |  | control-surface |  | S5 | S5 |  |
+| `elevon5` | Elevon 5 | Aero |  | 0.08 |  | control-surface |  | S5 | S5 |  |
+| `engineLargeSkipper.v2` | RE-I5 "Skipper" Liquid Fuel Engine | Engine |  | 3 | **yes** |  | alternator engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
+| `evaChute` | Personal Parachute | Cargo |  | 0.004 |  | inventory |  | S6 | S6 |  |
+| `evaCylinder` | EVA Fuel Cylinders | Cargo |  | 0.005 |  | eva inventory |  | S6 | S6 |  |
+| `evaJetpack` | EVA Jetpack | Cargo |  | 0.02 |  | eva inventory |  | S6 | S6 |  |
+| `evaRepairKit` | EVA Repair Kit | Cargo |  | 0.005 |  | inventory |  | S6 | S6 |  |
+| `evaScienceKit` | EVA Experiments Kit | Cargo |  | 0.015 |  | inventory |  | S6 | S6 |  |
+| `externalTankCapsule` | R-11 'Baguette' External Tank | Propulsion |  | 0.03375 | **yes** |  | variants | S0 | S1 | functional |
+| `externalTankRound` | R-4 'Dumpling' External Tank | Propulsion |  | 0.01375 | **yes** |  | variants | S0 | S1 | functional |
+| `externalTankToroid` | R-12 'Doughnut' External Tank | FuelTank |  | 0.0375 | **yes** |  | variants | S0 | S1 | functional |
+| `fairingSize1` | AE-FF1 Airstream Protective Shell (1.25m) | Payload |  | 0.075 |  | cargo-bay fairing | variants | S3 | S3 |  |
+| `fairingSize1p5` | AE-FF1.5 Airstream Protective Shell (1.875m) | Payload | MH | 0.15 |  | cargo-bay fairing | variants | S3 | S3 |  |
+| `fairingSize2` | AE-FF2 Airstream Protective Shell (2.5m) | Payload |  | 0.175 |  | cargo-bay fairing | variants | S3 | S3 |  |
+| `fairingSize3` | AE-FF3 Airstream Protective Shell (3.75m) | Payload |  | 0.475 |  | cargo-bay fairing | variants | S3 | S3 |  |
+| `fairingSize4` | AE-FF5 Airstream Protective Shell (5m) | Payload | MH | 0.8 |  | cargo-bay fairing | variants | S3 | S3 |  |
+| `fireworksLauncherBig` | Starshot-32 | Utility |  | 0.03 |  | firework |  | S7 | S7 |  |
+| `fireworksLauncherSmall` | Starshot-8 | Utility |  | 0.00125 |  | firework |  | S7 | S7 |  |
+| `flag` | flag | (not offered) |  | – |  | eva | keep | S3 | S3 |  |
+| `flagPartFlat` | RFP-F Flag Flat | Utility |  | 0.00015 |  | keep | variants | S1 | S1 |  |
+| `flagPartSize0` | RFP-0 Flag (.625m) | Utility |  | 0.000025 |  | keep | variants | S1 | S1 |  |
+| `flagPartSize1` | RFP-1 Flag (1.25m) | Utility |  | 0.00005 |  | keep | variants | S1 | S1 |  |
+| `flagPartSize1p5` | RFP-1.5 Flag (1.875m) | Utility | MH | 0.000125 |  | keep | variants | S1 | S1 |  |
+| `flagPartSize2` | RFP-2 Flag (2.5m) | Utility |  | 0.000225 |  | keep | variants | S1 | S1 |  |
+| `flagPartSize3` | RFP-3 Flag (3.75m) | Utility |  | 0.0005 |  | keep | variants | S1 | S1 |  |
+| `flagPartSize4` | RFP-4 Flag (5m) | Utility | MH | 0.0009 |  | keep | variants | S1 | S1 |  |
+| `foldingRadLarge` | Thermal Control System (large) | Thermal |  | 1 | **yes** | deploy thermal |  | S4 | S4 |  |
+| `foldingRadMed` | Thermal Control System (medium) | Thermal |  | 0.25 | **yes** | deploy thermal |  | S4 | S4 |  |
+| `foldingRadSmall` | Thermal Control System (small) | Thermal |  | 0.05 | **yes** | deploy thermal |  | S4 | S4 |  |
+| `fuelLine` | FTX-2 External Fuel Duct | FuelTank |  | 0.05 |  | retired | strut variants | never | never |  |
+| `fuelTank` | FL-T400 Fuel Tank | FuelTank |  | 0.25 | **yes** |  | variants | S0 | S1 | functional |
+| `fuelTank.long` | FL-T800 Fuel Tank | FuelTank |  | 0.5 | **yes** |  | variants | S0 | S1 | functional |
+| `fuelTankSmall` | FL-T200 Fuel Tank | FuelTank |  | 0.125 | **yes** |  | variants | S0 | S1 | functional |
+| `fuelTankSmallFlat` | FL-T100 Fuel Tank | FuelTank |  | 0.0625 | **yes** |  | variants | S0 | S1 | functional |
+| `groundAnchor` | Stamp-O-Tron Ground Anchor | Cargo |  | 0.05 |  | deploy inventory |  | S6 | S6 |  |
+| `groundLight1` | Work Lamp (Small) | Cargo |  | 0.002 |  | inventory light |  | S6 | S6 |  |
+| `groundLight2` | Work Lamp (Stand) | Cargo |  | 0.003 |  | inventory light |  | S6 | S6 |  |
+| `hinge.01` | G-11 Hinge | Robotics | BG | 0.08 |  | robotics | variants | S7 | S7 |  |
+| `hinge.01.s` | G-00 Hinge | Robotics | BG | 0.01 |  | robotics | variants | S7 | S7 |  |
+| `hinge.03` | G-12L Alligator Hinge | Robotics | BG | 0.1 |  | robotics | keep variants | S7 | S7 |  |
+| `hinge.03.s` | G-01L Alligator Hinge | Robotics | BG | 0.08 |  | robotics | keep variants | S7 | S7 |  |
+| `hinge.04` | G-32W Hinge | Robotics | BG | 0.4 |  | robotics | keep variants | S7 | S7 |  |
+| `ionEngine` | IX-6315 "Dawn" Electric Propulsion System | Engine |  | 0.25 | **yes** | defs ion | engine-atm engine-fx | S4 | S4 |  |
+| `kerbalEVA` | kerbalEVA | (not offered) |  | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVAFuture` | kerbalEVAFuture | (not offered) | BG | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVASlimSuit` | kerbalEVASlimSuit | (not offered) |  | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVASlimSuitFemale` | kerbalEVASlimSuitFemale | (not offered) |  | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVAVintage` | kerbalEVAVintage | (not offered) | MH | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVAfemale` | kerbalEVAfemale | (not offered) |  | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVAfemaleFuture` | kerbalEVAfemaleFuture | (not offered) | BG | – |  | eva inventory science | keep | S6 | S6 |  |
+| `kerbalEVAfemaleVintage` | kerbalEVAfemaleVintage | (not offered) | MH | – |  | eva inventory science | keep | S6 | S6 |  |
+| `ksp.r.largeBatteryPack` | Z-400 Rechargeable Battery | Electrical |  | 0.02 | **yes** |  |  | S0 | S0 | complete |
+| `kv1Pod` | KV-1 'Onion' Reentry Module | Pods | MH | 0.75 |  | ablator crew decoupler-radial | command-full comms inventory keep life-support science | S3 | S6 |  |
+| `kv2Pod` | KV-2 ‘Pea’ Reentry Module | Pods | MH | 1.5 |  | ablator crew decoupler-radial | command-full comms inventory keep life-support science | S3 | S6 |  |
+| `kv3Pod` | KV-3 'Pomegranate' Reentry Module | Pods | MH | 2.25 |  | ablator crew decoupler-radial | command-full comms inventory keep life-support science | S3 | S6 |  |
+| `lGripPad` | GP-156 Grip Pad | Structural | BG | 0.078 |  | keep | variants | S1 | S1 |  |
+| `lGripStrip` | GPS-156 Grip Strip | Structural | BG | 0.078 |  | keep |  | S1 | S1 |  |
+| `ladder1` | Pegasus I Mobility Enhancer | Utility |  | 0.005 |  |  |  | S0 | S0 | complete |
+| `landerCabinSmall` | Mk1 Lander Can | Pods |  | 0.6 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `landingLeg1` | LT-1 Landing Struts | Ground |  | 0.05 | **yes** | legs |  | S4 | S4 |  |
+| `landingLeg1-2` | LT-2 Landing Strut | Ground |  | 0.1 | **yes** | legs |  | S4 | S4 |  |
+| `largeAdapter` | Rockomax Brand Adapter | Structural |  | 0.1 |  |  | variants | S0 | S1 | functional |
+| `largeAdapter2` | Rockomax Brand Adapter 02 | Structural |  | 0.08 |  |  | variants | S0 | S1 | functional |
+| `largeFanBlade` | R-25 Ducted Fan Blade | Aero | BG | 0.12 |  | control-surface | keep variants | S5 | S5 |  |
+| `largeHeliBlade` | Helicopter Blade Type S | Aero | BG | 0.18 |  | control-surface | keep variants | S5 | S5 |  |
+| `largePropeller` | Propeller Blade Type S | Aero | BG | 0.12 |  | control-surface | keep variants | S5 | S5 |  |
+| `largeSolarPanel` | Gigantor XL Solar Array | Electrical |  | 0.3 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `launchClamp1` | TT18-A Launch Stability Enhancer | Structural |  | 0.1 |  | launch-clamp |  | S2 | S2 |  |
+| `linearRcs` | Place-Anywhere 7 Linear RCS Port | Control |  | 0.02 | **yes** | rcs |  | S2 | S2 |  |
+| `liquidEngine` | LV-T30 "Reliant" Liquid Fuel Engine | (not offered) |  | 1.25 |  |  | alternator engine-atm engine-fx jettison | S0 | S2 |  |
+| `liquidEngine.v2` | LV-T30 "Reliant" Liquid Fuel Engine | Engine |  | 1.25 | **yes** |  | alternator engine-atm engine-fx jettison variants | S0 | S2 | functional |
+| `liquidEngine2` | LV-T45 "Swivel" Liquid Fuel Engine | (not offered) |  | 1.5 |  |  | alternator engine-atm engine-fx gimbal jettison | S0 | S2 |  |
+| `liquidEngine2-2.v2` | RE-L10 "Poodle" Liquid Fuel Engine | Engine |  | 1.75 | **yes** |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
+| `liquidEngine2.v2` | LV-T45 "Swivel" Liquid Fuel Engine | Engine |  | 1.5 | **yes** |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
+| `liquidEngine3.v2` | LV-909 "Terrier" Liquid Fuel Engine | Engine |  | 0.5 | **yes** |  | engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
+| `liquidEngineMainsail.v2` | RE-M3 "Mainsail" Liquid Fuel Engine | Engine |  | 6 | **yes** |  | alternator engine-atm engine-fx gimbal jettison keep variants | S0 | S2 | functional |
+| `liquidEngineMini.v2` | 48-7S "Spark" Liquid Fuel Engine | Engine |  | 0.13 | **yes** |  | engine-atm engine-fx gimbal jettison variants | S0 | S2 | functional |
+| `longAntenna` | Communotron 16 | Communication |  | 0.005 | **yes** | comms deploy |  | S4 | S4 |  |
+| `mGripPad` | GP-036 Grip Pad | Structural | BG | 0.018 |  | keep | variants | S1 | S1 |  |
+| `mediumDishAntenna` | Communotron DTS-M1 | Communication |  | 0.05 | **yes** | comms deploy |  | S4 | S4 |  |
+| `mediumFanBlade` | R-12 Ducted Fan Blade | Aero | BG | 0.035 |  | control-surface | keep variants | S5 | S5 |  |
+| `mediumHeliBlade` | Helicopter Blade Type B | Aero | BG | 0.05 |  | control-surface | keep variants | S5 | S5 |  |
+| `mediumPropeller` | Propeller Blade Type B | Aero | BG | 0.035 |  | control-surface | keep variants | S5 | S5 |  |
+| `microEngine.v2` | LV-1 "Ant" Liquid Fuel Engine | Engine |  | 0.02 | **yes** |  | engine-atm engine-fx variants | S0 | S2 | functional |
+| `miniFuelTank` | Oscar-B Fuel Tank | FuelTank |  | 0.025 | **yes** |  |  | S0 | S0 | complete |
+| `miniFuselage` | Mk0 Liquid Fuel Fuselage | Propulsion |  | 0.025 | removed |  |  | S0 | S0 | complete |
+| `miniIntake` | Small Circular Intake | Aero |  | 0.007 |  | jet |  | S5 | S5 |  |
+| `miniJetEngine` | J-20 "Juno" Basic Jet Engine | Engine |  | 0.25 | removed | jet | alternator engine-atm engine-fx | S5 | S5 |  |
+| `miniLandingLeg` | LT-05 Micro Landing Strut | Ground |  | 0.015 | **yes** | legs |  | S4 | S4 |  |
+| `mk1-3pod` | Mk1-3 Command Pod | Pods |  | 2.6 | **yes** | crew defs | command-full comms inventory keep life-support rcs reaction-wheel science | S3 | S6 |  |
+| `mk1pod.v2` | Mk1 Command Pod | Pods |  | 0.8 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science variants | S3 | S6 |  |
+| `mk2.1m.AdapterLong` | Mk2 to 1.25m Adapter Long | Propulsion |  | 0.57 |  |  | keep | S0 | S1 | functional |
+| `mk2.1m.Bicoupler` | Mk2 Bicoupler | Propulsion |  | 0.29 |  |  | keep | S0 | S1 | functional |
+| `mk2CargoBayL` | Mk2 Cargo Bay CRG-08 | Payload |  | 0.5 |  | cargo-bay deploy | keep | S3 | S3 |  |
+| `mk2CargoBayS` | Mk2 Cargo Bay CRG-04 | Payload |  | 0.25 |  | cargo-bay deploy | keep | S3 | S3 |  |
+| `mk2Cockpit.Inline` | Mk2 Inline Cockpit | Pods |  | 2 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `mk2Cockpit.Standard` | Mk2 Cockpit | Pods |  | 2 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `mk2CrewCabin` | MK2 Crew Cabin | Utility |  | 2.03 |  | crew inventory science | keep life-support | S6 | S6 |  |
+| `mk2DockingPort` | Mk2 Clamp-O-Tron | Coupling |  | 0.3 | **yes** | defs deploy docking | keep | S6 | S6 |  |
+| `mk2DroneCore` | MK2 Drone Core | Pods |  | 0.2 | **yes** |  | command-full comms reaction-wheel sas | S0 | S4 | functional |
+| `mk2Fuselage` | Mk2 Liquid Fuel Fuselage | Propulsion |  | 0.57 | removed |  | keep | S0 | S1 | functional |
+| `mk2FuselageLongLFO` | Mk2 Rocket Fuel Fuselage | Propulsion |  | 0.57 | **yes** |  | keep | S0 | S1 | functional |
+| `mk2FuselageShortLFO` | Mk2 Rocket Fuel Fuselage Short | Propulsion |  | 0.29 | **yes** |  | keep | S0 | S1 | functional |
+| `mk2FuselageShortLiquid` | Mk2 Liquid Fuel Fuselage Short | Propulsion |  | 0.29 | removed |  | keep | S0 | S1 | functional |
+| `mk2FuselageShortMono` | Mk2 Monopropellant Tank | Propulsion |  | 0.29 | **yes** | defs | keep | S1 | S1 | functional |
+| `mk2LanderCabin` | Mk2 Lander Can | (not offered) |  | 2.5 |  | comms crew defs inventory reaction-wheel science | command-full keep life-support | S6 | S6 |  |
+| `mk2LanderCabin.v2` | Mk2 Lander Can | Pods |  | 1.355 | **yes** | crew defs | command-full comms deploy inventory keep life-support reaction-wheel science variants | S3 | S6 |  |
+| `mk2SpacePlaneAdapter` | Mk2 to 1.25m Adapter | Propulsion |  | 0.29 |  |  | keep | S0 | S1 | functional |
+| `mk3CargoBayL` | Mk3 Cargo Bay CRG-100 | Payload |  | 6 |  | cargo-bay deploy |  | S3 | S3 |  |
+| `mk3CargoBayM` | Mk3 Cargo Bay CRG-50 | Payload |  | 3 |  | cargo-bay deploy |  | S3 | S3 |  |
+| `mk3CargoBayS` | Mk3 Cargo Bay CRG-25 | Payload |  | 1.5 |  | cargo-bay deploy |  | S3 | S3 |  |
+| `mk3CargoRamp` | Mk3 Cargo Ramp | Payload |  | 4 |  | cargo-bay deploy |  | S3 | S3 |  |
+| `mk3Cockpit.Shuttle` | Mk3 Cockpit | Pods |  | 3.5 | **yes** | crew defs | command-full comms inventory keep life-support reaction-wheel science | S3 | S6 |  |
+| `mk3CrewCabin` | Mk3 Passenger Module | Utility |  | 7.9 |  | crew inventory science | keep life-support | S6 | S6 |  |
+| `mk3FuselageLF.100` | Mk3 Liquid Fuel Fuselage Long | FuelTank |  | 7.14 | removed |  |  | S0 | S0 | complete |
+| `mk3FuselageLF.25` | Mk3 Liquid Fuel Fuselage Short | FuelTank |  | 1.79 | removed |  |  | S0 | S0 | complete |
+| `mk3FuselageLF.50` | Mk3 Liquid Fuel Fuselage | FuelTank |  | 3.57 | removed |  |  | S0 | S0 | complete |
+| `mk3FuselageLFO.100` | Mk3 Rocket Fuel Fuselage Long | FuelTank |  | 7.14 | **yes** |  |  | S0 | S0 | complete |
+| `mk3FuselageLFO.25` | Mk3 Rocket Fuel Fuselage Short | FuelTank |  | 1.79 | **yes** |  |  | S0 | S0 | complete |
+| `mk3FuselageLFO.50` | Mk3 Rocket Fuel Fuselage | FuelTank |  | 3.57 | **yes** |  |  | S0 | S0 | complete |
+| `mk3FuselageMONO` | Mk3 Monopropellant Tank | FuelTank |  | 1.4 | **yes** | defs |  | S1 | S1 | complete |
+| `monopropMiniSphere` | Stratus-V Minified Monopropellant Tank | Propulsion | MH | 0.01 |  | defs |  | S1 | S1 | complete |
+| `nacelleBody` | Engine Nacelle | Aero |  | 0.15 |  | jet | keep | S5 | S5 |  |
+| `navLight1` | Navigation Light Mk1 | Utility |  | 0.001 |  | light | variants | S4 | S4 |  |
+| `noseCone` | Aerodynamic Nose Cone | Aero |  | 0.03 |  |  | variants | S0 | S1 | functional |
+| `noseConeAdapter` | NCS Adapter | Propulsion |  | 0.1 |  |  | keep | S0 | S1 | functional |
+| `noseconeTiny` | Tiny Nosecone | Aero | BG | 0.001 |  |  |  | S0 | S0 | complete |
+| `noseconeVS` | Very Small Nosecone | Aero | BG | 0.004 |  |  |  | S0 | S0 | complete |
+| `nuclearEngine` | LV-N "Nerv" Atomic Rocket Motor | Engine |  | 3 | **yes** |  | alternator engine-atm engine-fx jettison keep | S0 | S2 | functional |
+| `omsEngine` | O-10 "Puff" MonoPropellant Fuel Engine | Engine |  | 0.09 | **yes** | defs | engine-atm engine-fx gimbal | S1 | S2 | functional |
+| `parachuteDrogue` | Mk25 Parachute | Utility |  | 0.2 |  | parachute |  | S2 | S2 |  |
+| `parachuteLarge` | Mk16-XL Parachute | Utility |  | 0.3 |  | parachute |  | S2 | S2 |  |
+| `parachuteRadial` | Mk2-R Radial-Mount Parachute | Utility |  | 0.1 |  | parachute |  | S2 | S2 |  |
+| `parachuteSingle` | Mk16 Parachute | Utility |  | 0.1 |  | parachute |  | S2 | S2 |  |
+| `piston.01` | 3P6 Hydraulic Cylinder | Robotics | BG | 0.16 |  | robotics | variants | S7 | S7 |  |
+| `piston.02` | 1P2 Hydraulic Cylinder | Robotics | BG | 0.032 |  | robotics | variants | S7 | S7 |  |
+| `piston.03` | 3PT Telescoping Hydraulic Cylinder | Robotics | BG | 0.3 |  | robotics | variants | S7 | S7 |  |
+| `piston.04` | 1P4 Telescoping Hydraulic Cylinder | Robotics | BG | 0.048 |  | robotics | variants | S7 | S7 |  |
+| `pointyNoseConeA` | Advanced Nose Cone - Type A | Aero |  | 0.075 |  |  | keep variants | S0 | S1 | functional |
+| `pointyNoseConeB` | Advanced Nose Cone - Type B | Aero |  | 0.075 |  |  | keep variants | S0 | S1 | functional |
+| `probeCoreCube` | Probodobodyne QBE | Pods |  | 0.07 | **yes** |  | command-full comms sas | S0 | S4 | functional |
+| `probeCoreHex` | Probodobodyne HECS | (not offered) |  | 0.1 |  | comms reaction-wheel sas | command-full | S4 | S4 |  |
+| `probeCoreHex.v2` | Probodobodyne HECS | Pods |  | 0.1 | **yes** |  | command-full comms reaction-wheel sas | S0 | S4 | functional |
+| `probeCoreOcto.v2` | Probodobodyne OKTO | Pods |  | 0.1 | **yes** |  | command-full comms reaction-wheel sas | S0 | S4 | functional |
+| `probeCoreOcto2.v2` | Probodobodyne OKTO2 | Pods |  | 0.04 | **yes** |  | command-full comms sas | S0 | S4 | functional |
+| `probeCoreSphere.v2` | Probodobodyne Stayputnik | Pods |  | 0.05 | **yes** |  | command-full comms | S0 | S4 | functional |
+| `probeStackLarge` | RC-L01 Remote Guidance Unit | Pods |  | 0.5 | **yes** |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
+| `probeStackSmall` | RC-001S Remote Guidance Unit | Pods |  | 0.1 | **yes** |  | command-full comms reaction-wheel sas science | S0 | S4 | functional |
+| `radPanelEdge` | Radiator Panel (edge) | Thermal |  | 0.03 | **yes** | thermal |  | S4 | S4 |  |
+| `radPanelLg` | Radiator Panel (large) | Thermal |  | 0.05 | **yes** | thermal |  | S4 | S4 |  |
+| `radPanelSm` | Radiator Panel (small) | Thermal |  | 0.01 | **yes** | thermal |  | S4 | S4 |  |
+| `radialDecoupler` | TT-38K Radial Decoupler | Coupling |  | 0.025 | **yes** | decoupler-radial |  | S1 | S1 |  |
+| `radialDecoupler1-2` | Hydraulic Detachment Manifold | Coupling |  | 0.4 | **yes** | decoupler-radial |  | S1 | S1 |  |
+| `radialDecoupler2` | TT-70 Radial Decoupler | Coupling |  | 0.05 | **yes** | decoupler-radial |  | S1 | S1 |  |
+| `radialDrogue` | Mk12-R Radial-Mount Drogue Chute | Utility |  | 0.075 |  | parachute |  | S2 | S2 |  |
+| `radialEngineBody` | Engine Pre-cooler | Aero |  | 0.15 |  | jet | keep | S5 | S5 |  |
+| `radialEngineMini.v2` | LV-1R "Spider" Liquid Fuel Engine | Engine |  | 0.02 | **yes** |  | engine-atm engine-fx gimbal keep variants | S0 | S2 | functional |
+| `radialLiquidEngine1-2` | Mk-55 "Thud" Liquid Fuel Engine | Engine |  | 0.9 | **yes** |  | engine-atm engine-fx gimbal | S0 | S2 | functional |
+| `radialRCSTank` | Stratus-V Roundified Monopropellant Tank | FuelTank |  | 0.02 | **yes** | defs |  | S1 | S1 | complete |
+| `ramAirIntake` | Adjustable Ramp Intake | Aero |  | 0.06 |  | jet | keep | S5 | S5 |  |
+| `rcsTankMini` | FL-R20 RCS Fuel Tank | FuelTank |  | 0.02 | **yes** | defs |  | S1 | S1 | complete |
+| `rcsTankRadialLong` | Stratus-V Cylindrified Monopropellant Tank | FuelTank |  | 0.03 | **yes** | defs |  | S1 | S1 | complete |
+| `rocketNoseCone.v2` | Protective Rocket Nose Cone Mk7 | (not offered) |  | 0.2 |  |  | variants | S0 | S1 |  |
+| `rocketNoseCone.v3` | Protective Rocket Nose Cone Mk7 | Aero |  | 0.2 |  |  | variants | S0 | S1 | functional |
+| `rocketNoseConeSize3` | Protective Rocket Nose Cone Mk12A | Aero |  | 0.4 |  |  | variants | S0 | S1 | functional |
+| `rocketNoseConeSize4` | Protective Rocket Nose Cone Mk16A | Aero | MH | 0.8 |  |  |  | S0 | S0 | complete |
+| `rotoServo.00` | Rotation Servo M-06 | Robotics | BG | 0.016 |  | robotics | variants | S7 | S7 |  |
+| `rotoServo.02` | Rotation Servo F-12 | Robotics | BG | 0.06 |  | robotics | variants | S7 | S7 |  |
+| `rotoServo.03` | Rotation Servo M-12 | Robotics | BG | 0.08 |  | robotics | variants | S7 | S7 |  |
+| `rotoServo.04` | Rotation Servo M-25 | Robotics | BG | 0.48 |  | robotics | variants | S7 | S7 |  |
+| `rotor.01` | EM-16 Light Duty Rotor | Robotics | BG | 0.02 |  | engine-plate robotics | variants | S7 | S7 |  |
+| `rotor.01s` | EM-16S Light Duty Rotor | Robotics | BG | 0.018 |  | engine-plate robotics | variants | S7 | S7 |  |
+| `rotor.02` | EM-32 Standard Rotor | Robotics | BG | 0.1 |  | engine-plate robotics | variants | S7 | S7 |  |
+| `rotor.02s` | EM-32S Standard Rotor | Robotics | BG | 0.09 |  | engine-plate robotics | variants | S7 | S7 |  |
+| `rotor.03` | EM-64 Heavy Rotor | Robotics | BG | 0.6 |  | engine-plate robotics | variants | S7 | S7 |  |
+| `rotor.03s` | EM-64S Heavy Rotor | Robotics | BG | 0.55 |  | engine-plate robotics | variants | S7 | S7 |  |
+| `roverBody` | Probodobodyne RoveMate | (not offered) |  | 0.15 |  | comms sas | command-full | S4 | S4 |  |
+| `roverBody.v2` | Probodobodyne RoveMate | Pods |  | 0.15 | **yes** |  | command-full comms keep sas variants | S0 | S4 | functional |
+| `roverWheel1` | RoveMax Model M1 | Ground |  | 0.075 |  | wheels | keep | S5 | S5 |  |
+| `roverWheel2` | RoveMax Model S2 | Ground |  | 0.05 |  | wheels | keep | S5 | S5 |  |
+| `roverWheel3` | RoveMax Model XL3 | Ground |  | 1.25 |  | wheels | keep | S5 | S5 |  |
+| `roverWheelM1-F` | RoveMax M1-F Rover Wheel | Ground | MH | 0.025 |  | wheels | keep variants | S5 | S5 |  |
+| `rtg` | PB-NUK Radioisotope Thermoelectric Generator | Electrical |  | 0.08 | **yes** |  | thermal | S0 | S4 | functional |
+| `sGripPad` | GP-004 Grip Pad | Structural | BG | 0.002 |  | keep | variants | S1 | S1 |  |
+| `sGripStrip` | GPS-025 Grip Strip | Structural | BG | 0.012 |  | keep |  | S1 | S1 |  |
+| `sasModule` | Small Inline Reaction Wheel | Control |  | 0.05 | **yes** | reaction-wheel |  | S2 | S2 |  |
+| `science.module` | SC-9001 Science Jr. | Science |  | 0.2 |  | deploy science |  | S4 | S4 |  |
+| `seatExternalCmd` | EAS-1 External Command Seat | Pods |  | 0.05 |  | crew eva | life-support | S3 | S6 |  |
+| `sensorAccelerometer` | Double-C Seismic Accelerometer | Science |  | 0.005 |  | science |  | S4 | S4 |  |
+| `sensorAtmosphere` | Atmospheric Fluid Spectro-Variometer | Science |  | 0.005 |  | science |  | S4 | S4 |  |
+| `sensorBarometer` | PresMat Barometer | Science |  | 0.005 |  | science |  | S4 | S4 |  |
+| `sensorGravimeter` | GRAVMAX Negative Gravioli Detector | Science |  | 0.005 |  | science |  | S4 | S4 |  |
+| `sensorThermometer` | 2HOT Thermometer | Science |  | 0.005 | **yes** | science |  | S4 | S4 |  |
+| `sepMotor1` | Sepratron I | Engine |  | 0.0125 | **yes** | defs srb | engine-atm engine-fx | S2 | S2 |  |
+| `shockConeIntake` | Shock Cone Intake | Aero |  | 0.12 |  | jet | keep | S5 | S5 |  |
+| `smallCargoContainer` | SEQ-3 Cargo Storage Unit | Cargo |  | 0.05 |  | inventory |  | S6 | S6 |  |
+| `smallClaw` | Advanced Grabbing Unit Jr. | Coupling |  | 0.03 |  | deploy grapple | keep variants | S6 | S6 |  |
+| `smallCtrlSrf` | Elevon 4 | Aero |  | 0.04 |  | control-surface |  | S5 | S5 |  |
+| `smallFanBlade` | R-062 Ducted Fan Blade | Aero | BG | 0.01 |  | control-surface | keep variants | S5 | S5 |  |
+| `smallHardpoint` | Small Hardpoint | Structural |  | 0.05 |  |  |  | S0 | S0 | complete |
+| `smallHeliBlade` | Helicopter Blade Type A | Aero | BG | 0.015 |  | control-surface | keep variants | S5 | S5 |  |
+| `smallPropeller` | Propeller Blade Type A | Aero | BG | 0.01 |  | control-surface | keep variants | S5 | S5 |  |
+| `smallRadialEngine` | 24-77 "Twitch" Liquid Fuel Engine | (not offered) |  | 0.09 |  |  | engine-atm engine-fx gimbal | S0 | S2 |  |
+| `smallRadialEngine.v2` | 24-77 "Twitch" Liquid Fuel Engine | Engine |  | 0.08 | **yes** |  | engine-atm engine-fx gimbal keep variants | S0 | S2 | functional |
+| `solarPanelOX10C` | OX-10C Photovoltaic Panels | Electrical |  | 0.09 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `solarPanelOX10L` | OX-10L 1x5 Photovoltaic Panels | Electrical |  | 0.09 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `solarPanelSP10C` | SP-10C Photovoltaic Panels | Electrical |  | 0.13 |  | solar-deploy |  | S4 | S4 |  |
+| `solarPanelSP10L` | SP-10L 1x5 Photovoltaic Panels | Electrical |  | 0.13 |  | solar-deploy |  | S4 | S4 |  |
+| `solarPanels1` | SP-W 3x2 Photovoltaic Panels | Electrical |  | 0.025 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `solarPanels2` | SP-L 1x6 Photovoltaic Panels | Electrical |  | 0.025 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `solarPanels3` | OX-4W 3x2 Photovoltaic Panels | Electrical |  | 0.0175 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `solarPanels4` | OX-4L 1x6 Photovoltaic Panels | Electrical |  | 0.0175 | **yes** | solar-deploy |  | S4 | S4 |  |
+| `solarPanels5` | OX-STAT Photovoltaic Panels | Electrical |  | 0.005 | **yes** |  |  | S0 | S0 | complete |
+| `solidBooster.sm.v2` | RT-5 "Flea" Solid Fuel Booster | Engine |  | 0.45 | **yes** | defs srb | engine-atm engine-fx jettison variants | S2 | S2 |  |
+| `solidBooster.v2` | RT-10 "Hammer" Solid Fuel Booster | Engine |  | 0.75 | **yes** | defs srb | engine-atm engine-fx jettison variants | S2 | S2 |  |
+| `solidBooster1-1` | BACC "Thumper" Solid Fuel Booster | Engine |  | 1.5 | **yes** | defs srb | engine-atm engine-fx | S2 | S2 |  |
+| `spotLight1` | Illuminator Mk1 | (not offered) |  | 0.015 |  | light |  | S4 | S4 |  |
+| `spotLight1.v2` | Illuminator Mk1 | Utility |  | 0.015 | **yes** | light | variants | S4 | S4 |  |
+| `spotLight2` | Illuminator Mk2 | (not offered) |  | 0.015 |  | light |  | S4 | S4 |  |
+| `spotLight2.v2` | Illuminator Mk2 | Utility |  | 0.015 |  | light | variants | S4 | S4 |  |
+| `spotLight3` | Spotlight Mk1 | Utility |  | 0.005 |  | light | variants | S4 | S4 |  |
+| `stackBiCoupler.v2` | TVR-200 Stack Bi-Coupler | Structural |  | 0.1 |  |  | variants | S0 | S1 | functional |
+| `stackPoint1` | BZ-52 Radial Attachment Point | Structural |  | 0.04 |  |  |  | S0 | S0 | complete |
+| `stackQuadCoupler` | TVR-2160C Mk2 Stack Quad-Coupler | Structural |  | 0.175 |  |  | variants | S0 | S1 | functional |
+| `stackTriCoupler.v2` | TVR-1180C Mk1 Stack Tri-Coupler | Structural |  | 0.15 |  |  | variants | S0 | S1 | functional |
+| `standardNoseCone` | Small Nose Cone | Aero |  | 0.01 |  |  | keep | S0 | S1 | functional |
+| `stationHub` | Rockomax HubMax Multi-Point Connector | Structural |  | 1.5 |  |  |  | S0 | S0 | complete |
+| `stripLight1` | Lightstrip Mk1 | Utility |  | 0.001 |  | light | variants | S4 | S4 |  |
+| `structuralIBeam1` | M-Beam 650 I-Beam | Structural |  | 0.08 |  |  |  | S0 | S0 | complete |
+| `structuralIBeam2` | M-Beam 200 I-Beam | Structural |  | 0.375 |  |  |  | S0 | S0 | complete |
+| `structuralIBeam3` | M-Beam 200 I-Beam Pocket Edition | Structural |  | 0.1875 |  |  |  | S0 | S0 | complete |
+| `structuralMiniNode` | The Not-Rockomax Micronode | Structural |  | 0.15 |  |  |  | S0 | S0 | complete |
+| `structuralPanel1` | M-1x1 Structural Panel | Structural |  | 0.075 |  |  |  | S0 | S0 | complete |
+| `structuralPanel2` | M-2x2 Structural Panel | Structural |  | 0.3 |  |  |  | S0 | S0 | complete |
+| `structuralPylon` | Structural Pylon | Structural |  | 0.2 |  |  |  | S0 | S0 | complete |
+| `structuralWing` | Structural Wing Type A | Aero |  | 0.1 |  | keep |  | S1 | S1 |  |
+| `structuralWing2` | Structural Wing Type B | Aero |  | 0.1 |  | keep |  | S1 | S1 |  |
+| `structuralWing3` | Structural Wing Type C | Aero |  | 0.05 |  | keep |  | S1 | S1 |  |
+| `structuralWing4` | Structural Wing Type D | Aero |  | 0.025 |  | keep |  | S1 | S1 |  |
+| `strutConnector` | EAS-4 Strut Connector | Structural |  | 0.05 |  | strut | variants | S1 | S1 |  |
+| `strutCube` | Cubic Octagonal Strut | Structural |  | 0.001 |  |  |  | S0 | S0 | complete |
+| `strutOcto` | Octagonal Strut | Structural |  | 0.001 |  |  |  | S0 | S0 | complete |
+| `sweptWing` | Swept Wings | Aero |  | 0.275 |  | keep |  | S1 | S1 |  |
+| `sweptWing1` | Swept Wing Type A | Aero |  | 0.113 |  | keep |  | S1 | S1 |  |
+| `sweptWing2` | Swept Wing Type B | Aero |  | 0.226 |  | keep |  | S1 | S1 |  |
+| `tailfin` | Tail Fin | Aero |  | 0.125 |  | control-surface |  | S5 | S5 |  |
+| `telescopicLadder` | Kelus Mobility Enhancer | Utility |  | 0.005 |  | deploy |  | S3 | S3 |  |
+| `telescopicLadderBay` | Kelus-LV Bay Mobility Enhancer | Utility |  | 0.005 |  | deploy |  | S3 | S3 |  |
+| `toroidalAerospike` | T-1 Toroidal Aerospike "Dart" Liquid Fuel Engine | Engine |  | 1 | **yes** |  | alternator engine-atm engine-fx jettison | S0 | S2 | functional |
+| `trussAdapter` | Modular Girder Adapter | Structural |  | 0.25 |  |  |  | S0 | S0 | complete |
+| `trussPiece1x` | Modular Girder Segment | Structural |  | 0.125 |  |  |  | S0 | S0 | complete |
+| `trussPiece3x` | Modular Girder Segment XL | Structural |  | 0.375 |  |  |  | S0 | S0 | complete |
+| `turboFanEngine` | J-X4 "Whiplash" Turbo Ramjet Engine | Engine |  | 1.8 | removed | jet | alternator engine-atm engine-fx gimbal | S5 | S5 |  |
+| `turboFanSize2` | J-90 "Goliath" Turbofan Engine | Engine |  | 4.5 | removed | jet | alternator deploy engine-atm engine-fx jettison keep | S5 | S5 |  |
+| `turboJet` | J-404 "Panther" Afterburning Turbofan | Engine |  | 1.2 | removed | jet multimode | alternator engine-atm engine-fx gimbal keep | S5 | S5 |  |
+| `vernierEngine` | Vernor Engine | Control |  | 0.08 | **yes** | rcs |  | S2 | S2 |  |
+| `wheelMed` | TR-2L Ruggedized Vehicular Wheel | Ground |  | 0.105 |  | wheels |  | S5 | S5 |  |
+| `wingConnector` | Wing Connector Type A | Aero |  | 0.2 |  | keep |  | S1 | S1 |  |
+| `wingConnector2` | Wing Connector Type B | Aero |  | 0.2 |  | keep |  | S1 | S1 |  |
+| `wingConnector3` | Wing Connector Type C | Aero |  | 0.1 |  | keep |  | S1 | S1 |  |
+| `wingConnector4` | Wing Connector Type D | Aero |  | 0.05 |  | keep |  | S1 | S1 |  |
+| `wingConnector5` | Wing Connector Type E | Aero |  | 0.05 |  | keep |  | S1 | S1 |  |
+| `wingShuttleDelta` | Big-S Delta Wing | Aero |  | 0.5 |  | keep |  | S1 | S1 |  |
+| `wingShuttleElevon1` | Big-S Elevon 1 | Aero |  | 0.15 |  | control-surface |  | S5 | S5 |  |
+| `wingShuttleElevon2` | Big-S Elevon 2 | Aero |  | 0.23 |  | control-surface |  | S5 | S5 |  |
+| `wingShuttleRudder` | Big-S Spaceplane Tail Fin | Aero |  | 0.45 |  | control-surface |  | S5 | S5 |  |
+| `wingShuttleStrake` | Big-S Wing Strake | Aero |  | 0.1 |  | keep |  | S1 | S1 |  |
+| `wingStrake` | Wing Strake | Aero |  | 0.05 |  | keep |  | S1 | S1 |  |
+| `winglet` | AV-T1 Winglet | Aero |  | 0.037 |  | keep |  | S1 | S1 |  |
+| `winglet3` | Delta-Deluxe Winglet | Aero |  | 0.078 |  | control-surface |  | S5 | S5 |  |
+| `xenonTank` | PB-X150 Xenon Container | FuelTank |  | 0.024 | **yes** | defs |  | S1 | S1 | complete |
+| `xenonTankLarge` | PB-X750 Xenon Container | FuelTank |  | 0.19 | **yes** | defs |  | S1 | S1 | complete |
+| `xenonTankRadial` | PB-X50R Xenon Container | FuelTank |  | 0.0135 | **yes** | defs |  | S1 | S1 | complete |
 <!-- /census:parts -->
 
 ## Appendix B. Attach nodes, variants, physics

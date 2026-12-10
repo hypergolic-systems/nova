@@ -966,6 +966,7 @@ dependencies = [
  "ksp-cfg",
  "nova-server",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

@@ -3,7 +3,15 @@
 //!
 //! ```text
 //! stock-census [--gamedata DIR] [--definitions DIR] [--out DIR] [--doc FILE] [--with item,item,...]
+//! stock-census port [--gamedata DIR] [--overrides DIR] [--data DIR] [--check]
+//! stock-census restock-facts --restock DIR --source TEXT
 //! ```
+//!
+//! `port` writes Nova's definitions of the parts the old design covered
+//! (`configs/overrides`) into `data/Parts`; see [`port`]. `restock-facts`
+//! cuts a ReStock Plus GameData down to what `port` reads of it.
+//!
+//! The census itself:
 //!
 //! - `--gamedata`: a KSP install's GameData (default `$KSP_GAMEDATA`, else
 //!   `game/GameData` in the repository).
@@ -11,15 +19,19 @@
 //!   (default `data` in the repository).
 //! - `--out`: where everything is written (default `target/stock-census`):
 //!   `parts.json`, `parts.csv`, `modules.csv`, `resources.csv`,
-//!   `engines.csv`, `tables.md`, and `generated/` (draft definitions).
+//!   `engines.csv`, `tables.md`, and `generated/` (draft definitions: an
+//!   analysis aid, never copied into `data/`).
 //! - `--doc`: a Markdown file whose `<!-- census:NAME -->` ...
 //!   `<!-- /census:NAME -->` blocks are replaced by the tables of that name.
 //! - `--with`: print how many parts work with these work items built on top
 //!   of what exists (ids as in the work-item table), and stop.
 
+mod designed;
+mod dv;
 mod gen;
 mod matrix;
 mod model;
+mod port;
 mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,123 +132,104 @@ fn fill(text: &str, tables: &BTreeMap<&'static str, String>) -> Result<String> {
     Ok(out)
 }
 
-/// The hand-written definitions against the conversion of their configs:
-/// the text of the document's section, and how many values differ.
-fn check_existing(defs: &nova_server::defs::Definitions, census: &model::Census, entries: &[Entry]) -> (String, usize) {
-    let mut out = String::new();
-    for p in &defs.problems {
-        let _ = writeln!(out, "Problem reading the definitions: {p}\n");
+/// The repository's root.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The cut of ReStock Plus's configs the porting reads beside stock's.
+fn restock_cut_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("restock/ReStockPlus.cfg")
+}
+
+/// Stock's parts with the ReStock Plus cut's, and the old design ported
+/// onto them.
+fn ported(gamedata: &Path, overrides: &Path) -> Result<(port::Overrides, port::Port)> {
+    let mut files = ksp_cfg::read_gamedata(gamedata).with_context(|| format!("reading {}", gamedata.display()))?;
+    let cut = restock_cut_path();
+    let bytes = std::fs::read(&cut).with_context(|| format!("reading {}", cut.display()))?;
+    files.push(ksp_cfg::File { path: "ReStockPlus/ReStockPlus.cfg".to_string(), parsed: ksp_cfg::parse_bytes(&bytes), bytes });
+    let census = model::census(&files, None);
+    if !census.parts.iter().any(|p| p.expansion == "Squad") {
+        bail!("no stock PART in {}", gamedata.display());
     }
-    let mut discrepancies = 0;
-    for def in &defs.parts {
-        let _ = writeln!(out, "**`{}`**", def.name);
-        let Some(e) = entries.iter().find(|e| e.part.name == def.name) else {
-            let _ = writeln!(out, "\n- **No stock config defines this part.**\n");
-            discrepancies += 1;
-            continue;
-        };
-        let _ = writeln!(out, " — {} (`{}`)\n", e.part.title, e.part.path);
-        let diffs = gen::compare(def, &e.draft);
-        if diffs.is_empty() {
-            let _ = writeln!(out, "- Every value in the file is the config's, converted.");
-        }
-        for d in &diffs {
-            discrepancies += 1;
-            let _ = writeln!(out, "- **Differs.** {d}");
-        }
-        for g in &e.draft.gaps {
-            let _ = writeln!(out, "- Not expressible: {g}.");
-        }
-        let missing: Vec<String> = e
-            .needs
-            .iter()
-            .filter(|n| !EXISTS.contains(&n.item) && n.item != "defs")
-            .map(|n| format!("{} (`{}`{})", matrix::item(n.item).title, n.from, if n.blocking { ", blocking" } else { "" }))
-            .collect();
-        if !missing.is_empty() {
-            let _ = writeln!(out, "- Stock behaviour the file does not cover: {}.", missing.join("; "));
-        }
-        for m in &e.part.modules {
-            let rates = |names: &[&str]| -> f64 { names.iter().flat_map(|n| m.node.nodes_named(n)).filter_map(|r| r.number("rate")).sum() };
-            match m.name.as_str() {
-                "ModuleEngines" | "ModuleEnginesFX" => {
-                    let _ = writeln!(
-                        out,
-                        "- Config: Isp {} s at 1 atm against {} s in vacuum; `minThrust` {}; `EngineType` {}.",
-                        gen::sea_level_isp(m).map_or("?".into(), gen::num),
-                        e.draft.engine.as_ref().map_or("?".into(), |x| gen::num(x.isp_s)),
-                        m.get("minThrust").unwrap_or("0"),
-                        m.get("EngineType").unwrap_or("?")
-                    );
-                }
-                "ModuleGimbal" => {
-                    let _ = writeln!(out, "- Config: gimbal range {}° on `{}`.", m.get("gimbalRange").unwrap_or("?"), m.get("gimbalTransformName").unwrap_or("?"));
-                }
-                "ModuleAlternator" => {
-                    let rate = rates(&["RESOURCE", "OUTPUT_RESOURCE"]);
-                    let _ = writeln!(out, "- Config: alternator {} EC/s at full thrust ({} W).", gen::num(rate), gen::num(rate * gen::JOULES_PER_EC));
-                }
-                "ModuleReactionWheel" => {
-                    let _ = writeln!(
-                        out,
-                        "- Config: reaction wheel {}/{}/{} kN·m for {} EC/s.",
-                        m.get("PitchTorque").unwrap_or("?"),
-                        m.get("YawTorque").unwrap_or("?"),
-                        m.get("RollTorque").unwrap_or("?"),
-                        gen::num(rates(&["RESOURCE"]))
-                    );
-                }
-                "ModuleSAS" => {
-                    let _ = writeln!(out, "- Config: SAS level {}.", m.get("SASServiceLevel").unwrap_or("0"));
-                }
-                "ModuleCommand" => {
-                    let _ = writeln!(out, "- Config: hibernation {}; {} named control point(s).", m.get("hasHibernation").unwrap_or("False"), m.node.nodes_named("CONTROLPOINT").count());
-                }
-                "ModuleDecouple" => {
-                    let _ = writeln!(out, "- Config: `ejectionForce` {} kN, `explosiveNodeID` {}.", m.get("ejectionForce").unwrap_or("10 (default)"), m.get("explosiveNodeID").unwrap_or("top (default)"));
-                }
-                _ => {}
-            }
-        }
-        if let Some(v) = &e.part.variants {
-            let _ = writeln!(out, "- Config: {} variants ({}); {} change mass, {} move nodes.", v.names.len(), v.names.join(", "), v.change_mass, v.move_nodes);
-        }
-        if !e.part.cross_feed {
-            let _ = writeln!(out, "- Config: `fuelCrossFeed = False`.");
-        }
-        let _ = writeln!(out);
-    }
-    let _ = writeln!(out, "**Resources**\n");
-    for r in &defs.resources {
-        match census.resources.iter().find(|s| s.name == r.name) {
-            Some(stock) => {
-                let expect = stock.density * 1000.0 / gen::LITRES_PER_UNIT;
-                let ok = (expect - r.density).abs() < 1e-9;
-                if !ok {
-                    discrepancies += 1;
-                }
-                let _ = writeln!(
-                    out,
-                    "- `{}`: {} kg/L in the file; stock's {} t per unit at a litre per unit is {} kg/L{}. Stock's own `volume` is {} L per unit, which makes it {} kg/L.",
-                    r.name,
-                    gen::num(r.density),
-                    gen::num(stock.density),
-                    gen::num(expect),
-                    if ok { "" } else { " — **differs**" },
-                    stock.volume.map_or("?".into(), gen::num),
-                    stock.volume.map_or("?".into(), |v| gen::num(stock.density * 1000.0 / v))
-                );
-            }
-            None => {
-                let _ = writeln!(out, "- `{}`: not a stock resource.", r.name);
-            }
+    let o = port::read_overrides(overrides)?;
+    let ported = port::port(&o, &census.parts)?;
+    Ok((o, ported))
+}
+
+/// `stock-census port [--check]`: write the old design's parts as
+/// definition files under `data/`, or check that they are as written.
+fn port_command(mut rest: impl Iterator<Item = String>) -> Result<()> {
+    let root = root();
+    let mut gamedata = std::env::var_os("KSP_GAMEDATA").map(PathBuf::from).unwrap_or_else(|| root.join("game/GameData"));
+    let mut overrides = root.join("configs/overrides");
+    let mut data = root.join("data");
+    let mut check = false;
+    while let Some(flag) = rest.next() {
+        let mut value = || rest.next().with_context(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--gamedata" => gamedata = value()?.into(),
+            "--overrides" => overrides = value()?.into(),
+            "--data" => data = value()?.into(),
+            "--check" => check = true,
+            other => bail!("unknown argument {other:?} to `port`"),
         }
     }
-    let _ = writeln!(out, "\n**{discrepancies} value(s) differ** between the {} hand-written part files, the resource definitions and the stock configs.", defs.parts.len());
-    (out, discrepancies)
+    let (_, ported) = ported(&gamedata, &overrides)?;
+    for (name, files) in &ported.orphans {
+        eprintln!("not ported: {name} ({files}) is neither a stock part nor in the ReStock Plus cut");
+    }
+    if check {
+        let wrong = port::stale(&ported, &data)?;
+        for w in &wrong {
+            eprintln!("{w}");
+        }
+        if !wrong.is_empty() {
+            bail!("{} definition file(s) under {} are not what `stock-census port` writes", wrong.len(), data.display());
+        }
+        println!("{} ported definitions are as the converter writes them", ported.parts.len());
+        return Ok(());
+    }
+    let written = port::write(&ported, &data)?;
+    let out = root.join("target/stock-census");
+    std::fs::create_dir_all(&out)?;
+    std::fs::write(out.join("port-report.md"), port::report(&ported))?;
+    let stock = ported.parts.iter().filter(|p| !p.restock).count();
+    println!("{} patch files: {} parts ported ({stock} stock, {} ReStock Plus), {written} files written under {}", ported.files, ported.parts.len(), ported.parts.len() - stock, data.display());
+    println!("{} parts the old design removed; {} patched parts that do not exist; what was noticed: target/stock-census/port-report.md", ported.removed.len(), ported.orphans.len());
+    Ok(())
+}
+
+/// `stock-census restock-facts --restock DIR --source TEXT`: cut a ReStock
+/// Plus GameData down to what the porting reads.
+fn restock_command(mut rest: impl Iterator<Item = String>) -> Result<()> {
+    let (mut dir, mut source) = (None, String::new());
+    while let Some(flag) = rest.next() {
+        let mut value = || rest.next().with_context(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--restock" => dir = Some(PathBuf::from(value()?)),
+            "--source" => source = value()?,
+            other => bail!("unknown argument {other:?} to `restock-facts`"),
+        }
+    }
+    let dir = dir.context("--restock DIR: a GameData holding ReStockPlus")?;
+    let files = ksp_cfg::read_gamedata(&dir).with_context(|| format!("reading {}", dir.display()))?;
+    let census = model::census(&files, None);
+    let o = port::read_overrides(&root().join("configs/overrides"))?;
+    let text = port::restock_cut(&o, &census.parts, &source);
+    std::fs::create_dir_all(restock_cut_path().parent().unwrap())?;
+    std::fs::write(restock_cut_path(), &text)?;
+    println!("{} parts cut into {}", text.matches("\nPART\n").count(), restock_cut_path().display());
+    Ok(())
 }
 
 fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("port") => return port_command(std::env::args().skip(2)),
+        Some("restock-facts") => return restock_command(std::env::args().skip(2)),
+        _ => {}
+    }
     let args = args()?;
     let files = ksp_cfg::read_gamedata(&args.gamedata).with_context(|| format!("reading {}", args.gamedata.display()))?;
     let cache = args.gamedata.parent().map(|p| p.join("PartDatabase.cfg")).and_then(|p| std::fs::read_to_string(p).ok());
@@ -285,8 +278,23 @@ fn main() -> Result<()> {
 
     let sources = nova_server::defs::read_dir(&args.definitions, "data").with_context(|| format!("reading {}", args.definitions.display()))?;
     let defs = nova_server::defs::read(&sources);
-    let (existing, discrepancies) = check_existing(&defs, &census, &entries);
-    let tables = tables::tables(&census, &entries, &existing, defs.parts.len());
+    for p in &defs.problems {
+        eprintln!("problem in the definitions: {p}");
+    }
+    if !defs.problems.is_empty() {
+        bail!("{} problem(s) in the definitions under {}", defs.problems.len(), args.definitions.display());
+    }
+    // The old design, ported: what the definitions were written from.
+    let (_, port) = ported(&args.gamedata, &root().join("configs/overrides"))?;
+    let stale = port::stale(&port, &args.definitions)?;
+    for w in &stale {
+        eprintln!("{w}");
+    }
+    let designed: BTreeSet<String> = defs.parts.iter().filter(|d| designed::is_stock(d)).map(|d| d.name.clone()).collect();
+    let removed: BTreeSet<String> = port.removed.iter().map(|r| r.0.clone()).collect();
+    let mut tables = tables::tables(&census, &entries, &designed, &removed);
+    tables.extend(designed::tables(&entries, &defs, &port));
+    tables.extend(dv::tables(&census, &defs));
 
     // ---- machine-readable -------------------------------------------------
     let parts_json: Vec<serde_json::Value> = entries
@@ -448,7 +456,7 @@ fn main() -> Result<()> {
     let player = entries.iter().filter(|e| !e.part.hidden).count();
     println!("{} files, {} parts ({} offered to the player), {} modules classified", census.files, entries.len(), player, ROWS.len());
     println!("generated: {} complete, {} functional definitions; all {} read back through nova_server::defs", counts[0], counts[1], expected);
-    println!("existing definitions: {} part(s) checked, {discrepancies} discrepancy(ies)", defs.parts.len());
+    println!("designed definitions: {} parts ({} stock); {} not as `stock-census port` writes them", defs.parts.len(), designed.len(), stale.len());
     println!("output in {}", args.out.display());
     Ok(())
 }
@@ -456,6 +464,66 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A KSP install's GameData, where there is one.
+    fn gamedata() -> Option<PathBuf> {
+        let dir = std::env::var_os("KSP_GAMEDATA").map(PathBuf::from).unwrap_or_else(|| root().join("game/GameData"));
+        dir.join("Squad").is_dir().then_some(dir)
+    }
+
+    #[test]
+    fn the_checked_in_definitions_are_what_the_converter_writes_and_it_writes_the_same_twice() {
+        let Some(gamedata) = gamedata() else {
+            eprintln!("no KSP install: skipped (the ReStock Plus half is checked without one, below)");
+            return;
+        };
+        let overrides = root().join("configs/overrides");
+        let (_, first) = ported(&gamedata, &overrides).unwrap();
+        let (_, second) = ported(&gamedata, &overrides).unwrap();
+        assert_eq!(first.parts.len(), 225);
+        // The densities the notes on tanks are worked out with are the install's.
+        let census = model::census(&ksp_cfg::read_gamedata(&gamedata).unwrap(), None);
+        for name in ["LiquidFuel", "Oxidizer", "MonoPropellant", "XenonGas", "SolidFuel"] {
+            assert_eq!(census.resources.iter().find(|r| r.name == name).map(|r| r.density), Some(port::stock_density(name)), "{name}");
+        }
+        assert!(first.orphans.is_empty(), "{:?}", first.orphans);
+        for (a, b) in first.parts.iter().zip(&second.parts) {
+            assert_eq!((&a.path, &a.text), (&b.path, &b.text));
+        }
+        assert_eq!(port::stale(&first, &root().join("data")).unwrap(), Vec::<String>::new(), "run `just port-parts`, or mark a file `# Hand-ported`");
+        // Every part the old design removed is a part stock has.
+        assert_eq!(first.removed.len(), 16);
+        assert!(first.removed.iter().all(|r| r.2), "{:?}", first.removed);
+    }
+
+    #[test]
+    fn the_restock_definitions_are_what_the_converter_writes_from_the_cut_with_no_ksp() {
+        // On the server's stock-shaped fixture (seven parts) in place of an
+        // install: stock parts it lacks are simply not ported.
+        let fixture = root().join("crates/nova-server/fixtures/stock-shaped/GameData");
+        let (_, port) = ported(&fixture, &root().join("configs/overrides")).unwrap();
+        let restock: Vec<&port::Ported> = port.parts.iter().filter(|p| p.restock).collect();
+        assert_eq!(restock.len(), 78);
+        for p in restock {
+            let checked_in = std::fs::read_to_string(root().join("data").join(&p.path)).unwrap();
+            assert!(checked_in.starts_with(port::HAND_PORTED) || checked_in == p.text, "{} is not what the converter writes", p.path);
+        }
+        assert!(!port.orphans.is_empty(), "the fixture has seven of stock's parts");
+    }
+
+    #[test]
+    fn every_ported_definition_reads_strictly_beside_the_shipped_resources() {
+        let sources = nova_server::defs::read_dir(&root().join("data"), "data").unwrap();
+        let defs = nova_server::defs::read(&sources);
+        assert_eq!(defs.problems, Vec::<String>::new());
+        assert_eq!(defs.parts.len(), 225);
+        // One file per part, named for it, and every one of them ported or
+        // marked as ported by hand.
+        for file in sources.iter().filter(|f| f.path.contains("/Parts/")) {
+            let header = file.text.lines().take(8).map(|l| l.trim_start_matches('#').trim()).collect::<Vec<_>>().join(" ");
+            assert!(header.contains("by `stock-census port`") || file.text.starts_with(port::HAND_PORTED), "{}", file.path);
+        }
+    }
 
     #[test]
     fn a_document_is_refilled_between_its_markers_and_nowhere_else() {

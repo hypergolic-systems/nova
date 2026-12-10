@@ -1,10 +1,13 @@
-# STAND-IN: stock's TD-12 Decoupler, simulated until Nova has a part of its own.
-# The values are stock's, converted: tonnes to kg, a unit of propellant to a
-# litre, a unit of ElectricCharge to 1 kJ, kN to N.
+# TD-12 Decoupler (stock `Decoupler.1`).
+# Nova's design for it, ported from
+# configs/overrides/structural/decouplerTD-12.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDecouple. It left the part's ModuleCargoPart,
+# ModulePartVariants, ModuleTestSubject, ModuleToggleCrossfeed in place.
 part = "Decoupler.1"
-stand_in = true
-dry_mass_kg = 40
+dry_mass_kg = 40           # stock's mass: the patch leaves it alone
 
 [decoupler]
-ejection_impulse_ns = 1000 # stock's ejectionForce of 100 kN, half to each
-                           # side, for one 20 ms physics frame
+ejection_impulse_ns = 1000 # to each side: ejectionForce = 100 kN, halved, for one 0.02 s frame
+explosive_node = "top"

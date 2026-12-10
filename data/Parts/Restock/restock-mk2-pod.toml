@@ -1,0 +1,46 @@
+# Mk2 'Acorn' Command Pod (ReStock Plus `restock-mk2-pod`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/restock-mk2-pod.cfg and
+# configs/overrides/propulsion/restock-mk2-pod.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand,
+# ModuleConductionMultiplier, ModuleDataTransmitter, ModuleInventoryPart,
+# ModuleReactionWheel, ModuleScienceContainer, ModuleScienceExperiment. It
+# left the part's FlagDecal, ModuleColorChanger, ModulePartVariants in place.
+part = "restock-mk2-pod"
+dry_mass_kg = 1560         # ReStock Plus's mass: the patch leaves it alone
+command = true
+crew_capacity = 2
+
+[load]
+power_w = 75               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 3600000       # stock: 100 units of ElectricCharge (36 kJ each)
+max_rate_w = 1000          # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 5000
+yaw_torque_nm = 5000
+roll_torque_nm = 5000
+power_w = 250              # with one axis at full torque
+
+# The part as ReStock Plus has it holds 20 units of MonoPropellant (80 kg);
+# this holds 20 L of Hydrazine (20 kg).
+[tank_volume]
+volume_l = 20
+max_rate_l_per_s = 100     # in or out, shared by the slices
+
+[[tank]]
+resource = "Hydrazine"
+capacity_l = 20
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

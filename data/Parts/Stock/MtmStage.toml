@@ -1,0 +1,33 @@
+# MTM Stage (stock `MtmStage`).
+# Nova's design for it, ported from configs/overrides/electrical/MtmStage.cfg
+# and configs/overrides/propulsion/MtmStage.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleReactionWheel. It left the part's ModuleKerbNetAccess, ModuleSAS in
+# place.
+part = "MtmStage"
+dry_mass_kg = 415          # stock's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 40               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 18000000      # stock: 4000 units of ElectricCharge (4.5 kJ each)
+max_rate_w = 5000          # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 12000
+yaw_torque_nm = 12000
+roll_torque_nm = 12000
+power_w = 600              # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

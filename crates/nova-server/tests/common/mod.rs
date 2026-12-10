@@ -62,9 +62,36 @@ pub fn stock_shaped_gamedata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/stock-shaped/GameData")
 }
 
-/// The definitions Nova ships (`data/`: the stock stand-ins).
+/// The definitions Nova ships (`data/`): the resources, and every stock and
+/// ReStock Plus part that has a design.
 pub fn shipped_definitions() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+/// The seven parts of the slice craft, which are all the stock-shaped
+/// install has.
+pub const SLICE_PARTS: [&str; 7] =
+    ["probeCoreOcto.v2", "batteryBankMini", "fuelTankSmallFlat", "liquidEngine3.v2", "Decoupler.1", "fuelTank", "liquidEngine2.v2"];
+
+/// The shipped definitions of the slice craft's parts, and the shipped
+/// resources: what an install pruned to those seven parts is given. The
+/// files are the shipped ones themselves, linked into a scratch directory
+/// laid out as `data/` is.
+pub fn slice_definitions() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let shipped = shipped_definitions().canonicalize().unwrap();
+        let dir = std::env::temp_dir().join(format!("nova-slice-definitions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Parts/Stock")).unwrap();
+        std::os::unix::fs::symlink(shipped.join("Resources"), dir.join("Resources")).unwrap();
+        for part in SLICE_PARTS {
+            let file = format!("Parts/Stock/{part}.toml");
+            std::os::unix::fs::symlink(shipped.join(&file), dir.join(&file)).unwrap();
+        }
+        dir
+    })
+    .clone()
 }
 
 /// Attach nodes extracted from a real KSP (`just extract-attach-nodes`).
@@ -72,9 +99,9 @@ pub fn extracted_definitions() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/extracted")
 }
 
-/// What a server with no KSP runs the stock parts on.
+/// What a server with no KSP runs the slice's stock parts on.
 pub fn stock_definitions() -> Vec<PathBuf> {
-    vec![shipped_definitions(), extracted_definitions()]
+    vec![slice_definitions(), extracted_definitions()]
 }
 
 /// The catalogue of the stock-shaped install, with no KSP connected.

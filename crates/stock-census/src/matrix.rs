@@ -87,7 +87,7 @@ pub const ITEMS: &[Item] = &[
     Item { id: "generator", title: "Constant generator", size: "-", why: "exists", needs: &[] },
     Item { id: "solar", title: "Fixed solar panel", size: "-", why: "exists", needs: &[] },
     Item { id: "fuel-cell", title: "Fuel cell", size: "-", why: "exists", needs: &[] },
-    Item { id: "defs", title: "Generated definitions and resource definitions for the stock resources", size: "S", why: "data only: the generator in this tool writes them; needs the unit decision (§3)", needs: &[] },
+    Item { id: "defs", title: "A definition for the part, in what the schema already simulates", size: "S", why: "data only, but a design decision per part: nothing is generated into `data/` (§11)", needs: &[] },
     Item { id: "keep", title: "Keep-list: selected stock modules stay on a taken-over prefab", size: "S", why: "a filter in Install.TakeOver plus a PAW/action scrub; the risk is in the list, not the code", needs: &[] },
     Item { id: "variants", title: "Part variants chosen on the server, applied in KSP", size: "M", why: "craft field + variant in the structure hash + per-variant mass/cost in the schema; the stock module applies meshes and nodes", needs: &["keep"] },
     Item { id: "decoupler-radial", title: "Radial decouplers", size: "S", why: "same server step as a stack decoupler; the joint is the surface attachment, the impulse sideways", needs: &[] },
@@ -460,10 +460,10 @@ pub struct Milestone {
 }
 
 pub const MILESTONES: &[Milestone] = &[
-    Milestone { id: "S0", title: "Today: the existing schema, hand-written files", items: EXISTS },
+    Milestone { id: "S0", title: "Today: what the server already simulates", items: EXISTS },
     Milestone {
         id: "S1",
-        title: "Airframe: generated definitions, kept stock aero/visual modules, all decouplers",
+        title: "Airframe: definitions for parts that need nothing else, kept stock aero/visual modules, all decouplers",
         items: &["defs", "keep", "decoupler-radial", "decoupler-omni", "jettison", "strut", "variants"],
     },
     Milestone {

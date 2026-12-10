@@ -91,7 +91,7 @@ pub fn num(x: f64) -> String {
     text
 }
 
-fn vacuum_isp(module: &Module) -> Option<f64> {
+pub fn vacuum_isp(module: &Module) -> Option<f64> {
     let curve = module.node.node("atmosphereCurve")?;
     curve.get_all("key").find_map(|k| {
         let mut fields = k.split_whitespace().map(ksp_cfg::number);
@@ -345,54 +345,6 @@ pub fn resources_toml(names: &BTreeSet<String>, stock: &[StockResource], already
     s
 }
 
-/// Differences between a hand-written definition and the conversion of its
-/// config, one line each.
-pub fn compare(def: &nova_server::catalog::PartDef, d: &Draft) -> Vec<String> {
-    let mut out = Vec::new();
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
-    let mut number = |what: &str, file: f64, cfg: f64| {
-        if !close(file, cfg) {
-            out.push(format!("{what}: the file has {}, the config gives {}", num(file), num(cfg)));
-        }
-    };
-    number("dry_mass_kg", def.dry_mass, d.dry_mass_kg);
-    number("battery capacity_j", def.battery.unwrap_or(0.0), d.battery_j.unwrap_or(0.0));
-    number("load power_w", def.load_watts, d.load_w.unwrap_or(0.0));
-    number("generator power_w", def.generator_watts, d.generator_w.unwrap_or(0.0));
-    number("solar power_w", def.solar_watts, d.solar_w.unwrap_or(0.0));
-    number("decoupler ejection_impulse_ns", def.decoupler.as_ref().map_or(0.0, |x| x.ejection_impulse), d.decoupler_ns.unwrap_or(0.0));
-    let file_tanks: Vec<(String, f64)> = def.tanks.iter().map(|t| (t.resource.clone(), t.capacity)).collect();
-    if file_tanks.len() != d.tanks.len() || file_tanks.iter().zip(&d.tanks).any(|(a, b)| a.0 != b.0 || !close(a.1, b.1)) {
-        out.push(format!("tanks: the file has {file_tanks:?}, the config gives {:?}", d.tanks));
-    }
-    if def.command != d.command {
-        out.push(format!("command: the file has {}, the config gives {}", def.command, d.command));
-    }
-    match (&def.engine, &d.engine) {
-        (None, None) => {}
-        (Some(a), Some(b)) => {
-            let mut number = |what: &str, file: f64, cfg: f64| {
-                if !close(file, cfg) {
-                    out.push(format!("{what}: the file has {}, the config gives {}", num(file), num(cfg)));
-                }
-            };
-            number("engine thrust_n", a.max_thrust, b.thrust_n);
-            number("engine isp_s", a.isp, b.isp_s);
-            if a.thrust_transform != b.transform {
-                out.push(format!("engine thrust_transform: the file has {:?}, the config gives {:?}", a.thrust_transform, b.transform));
-            }
-            let file: Vec<(String, f64)> = a.propellants.iter().map(|p| (p.resource.clone(), p.ratio)).collect();
-            if file.len() != b.propellants.len() || file.iter().zip(&b.propellants).any(|(x, y)| x.0 != y.0 || !close(x.1, y.1)) {
-                out.push(format!("engine propellants: the file has {file:?}, the config gives {:?}", b.propellants));
-            }
-        }
-        (a, b) => out.push(format!("engine: the file has {}, the config gives {}", a.is_some(), b.is_some())),
-    }
-    if def.fuel_cell.is_some() != d.fuel_cell.is_some() {
-        out.push("fuel cell: in one and not the other".into());
-    }
-    out
-}
 
 #[cfg(test)]
 mod tests {

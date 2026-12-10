@@ -1,14 +1,38 @@
-# STAND-IN: stock's Probodobodyne OKTO, simulated until Nova has a part of its own.
-# The values are stock's, converted: tonnes to kg, a unit of propellant to a
-# litre, a unit of ElectricCharge to 1 kJ, kN to N.
+# Probodobodyne OKTO (stock `probeCoreOcto.v2`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/probeCoreOcto_v2.cfg and
+# configs/overrides/propulsion/probeCoreOcto_v2.cfg and
+# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleReactionWheel. It left the part's ModuleKerbNetAccess, ModuleSAS in
+# place.
 part = "probeCoreOcto.v2"
-stand_in = true
-dry_mass_kg = 100
+dry_mass_kg = 100          # stock's mass: the patch leaves it alone
 command = true
 
-[battery]
-capacity_j = 10000         # 10 units of ElectricCharge
-
 [load]
-power_w = 20               # ModuleCommand's 0.02 units/s; the reaction wheel
-                           # and SAS are not simulated
+power_w = 5                # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 360000        # stock: 10 units of ElectricCharge (36 kJ each)
+max_rate_w = 100           # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 300
+yaw_torque_nm = 300
+roll_torque_nm = 300
+power_w = 15               # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000
+
+[data_storage]
+capacity_bytes = 102400

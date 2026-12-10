@@ -44,14 +44,20 @@ pub const G0: f64 = 9.80665;
 
 pub const ELECTRIC_CHARGE: &str = "Electric Charge";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResourceDef {
     pub name: String,
+    /// As short as a readout needs (`LH2`); empty where none is given.
+    pub abbreviation: String,
     /// kg per litre. Zero for electric charge (joules).
     pub density: f64,
     /// Fraction of a slice's capacity that boils off per second with no
     /// cooling. Zero for storables.
     pub boiloff_per_second: f64,
+    /// Kelvin, at storage pressure; zero for storables. Not used yet.
+    pub boiling_point_k: f64,
+    /// Of vaporisation; zero for storables. Not used yet.
+    pub latent_heat_j_per_kg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +119,20 @@ pub struct TankDef {
     pub tier: i32,
 }
 
+/// What a part's tanks are slices of: a volume that a craft can divide
+/// between resources as it likes. Declared; the server does not let a
+/// craft reconfigure it yet, nor limit flow by `max_rate`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TankVolumeDef {
+    /// Litres, insulation included.
+    pub volume: f64,
+    /// Litres per second in or out, shared by the slices in proportion to
+    /// their capacity.
+    pub max_rate: f64,
+    /// The only resources it may be configured to hold; `None`: any fluid.
+    pub holds: Option<Vec<String>>,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum NodeKind {
     Stack,
@@ -165,6 +185,17 @@ pub struct PartDef {
     pub engine: Option<EngineDef>,
     /// Default loadout: one tank volume, these slices, all full.
     pub tanks: Vec<TankDef>,
+    /// The volume the tanks divide, where the definition gives one.
+    pub tank_volume: Option<TankVolumeDef>,
+    /// Seats. Declared: crew is not simulated yet.
+    pub crew_capacity: u32,
+    /// Components the definition declares that the server does not
+    /// simulate yet, by table name, as written ([`crate::defs`]). The part
+    /// is simulated without them.
+    pub inert: BTreeMap<String, toml::Value>,
+    /// Attributes of simulated components that are read and checked but
+    /// that nothing acts on yet, by path (`engine.gimbal`), as written.
+    pub unused: BTreeMap<String, toml::Value>,
     /// Joules.
     pub battery: Option<f64>,
     /// Constant electrical load, watts (a probe core's avionics).
@@ -214,6 +245,10 @@ pub struct CraftPart {
     pub feeds: Vec<i32>,
     /// Where the part sits; the server carries it for the client.
     pub placement: Placement,
+    /// How the craft divides the part's tank volume, where that is not the
+    /// definition's default loadout: what the editor's tank configuration
+    /// will state. All full.
+    pub tanks: Option<Vec<TankDef>>,
 }
 
 /// A part's rest pose and how it is attached to its parent

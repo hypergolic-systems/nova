@@ -22,27 +22,39 @@
 //!
 //! These four have no rest poses: nothing draws them.
 //!
-//! On stock parts (the stand-in definitions in `data/Parts/Stock`):
+//! On stock parts (Nova's definitions for them, `data/Parts/Stock`):
 //!
 //! `slice`: the vertical slice's craft, a single stack. OKTO probe core,
 //! Z-200 battery, FL-T100 tank, LV-909, TD-12 decoupler, FL-T400 tank,
-//! LV-T45. Firing order: LV-T45; decoupler; LV-909. Its parts are placed by
+//! LV-T45. Firing order: LV-T45; decoupler; LV-909. The LV-T45 burns the
+//! FL-T400's default kerosene and oxygen; the LV-909 burns methane, so the
+//! craft fills its FL-T100 with methane and oxygen instead
+//! ([`slice_upper_tanks`]). Its parts are placed by
 //! their attach nodes, as the editor would stack them: the nodes KSP
 //! reported, or, with no KSP, the ones extracted from it earlier. Without
 //! either the craft is not offered.
 
 use nova_proto::save as pb;
 
-use crate::catalog::{Catalog, CraftDef, CraftPart, Placement};
+use crate::catalog::{Catalog, CraftDef, CraftPart, Placement, TankDef, TIER_MLI};
 use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
+
+/// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
+/// the LV-909's 4:5 by volume, in round numbers.
+pub fn slice_upper_tanks() -> Vec<TankDef> {
+    vec![
+        TankDef { resource: "Methane".to_string(), capacity: 220.0, tier: TIER_MLI },
+        TankDef { resource: "Liquid Oxygen".to_string(), capacity: 275.0, tier: TIER_MLI },
+    ]
+}
 
 /// Gap left under a craft put on a launch site, metres.
 const LAUNCH_CLEARANCE: f64 = 0.15;
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default() }
+    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None }
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -86,6 +98,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
                 org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
                 attachment,
             },
+            tanks: None,
         });
         previous = Some(def);
     }
@@ -155,7 +168,9 @@ pub fn add_known(catalog: &mut Catalog) {
             ("liquidEngine2.v2", Some(0)),
         ],
     );
-    if let Some(slice) = slice {
+    if let Some(mut slice) = slice {
+        // The LV-909 burns methane; a tank holds kerosene by default.
+        slice.parts[2].tanks = Some(slice_upper_tanks());
         catalog.insert_craft(slice);
     }
 }
