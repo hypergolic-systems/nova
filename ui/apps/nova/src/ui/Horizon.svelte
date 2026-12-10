@@ -31,9 +31,16 @@
     axis?: boolean;
     /** Only the axis, no strip: the shared header. */
     axisOnly?: boolean;
+    /** Many vessels on one strip (a closed group, the whole programme):
+     *  marks that would land on each other are drawn once, as the most
+     *  urgent of them, so the strip costs at most a hundred elements
+     *  however many notices it stands for. */
+    merge?: boolean;
+    /** Where warp will stop: a magenta line across the strip. */
+    stopUt?: number | null;
     onpick?: (n: Notice) => void;
   }
-  let { notices, ut, axis = true, axisOnly = false, onpick }: Props = $props();
+  let { notices, ut, axis = true, axisOnly = false, merge = false, stopUt = null, onpick }: Props = $props();
 
   const MIN_S = 10;
   const MAX_S = YEAR_S;
@@ -55,16 +62,46 @@
     [100 * DAY_S, '100d'],
   ];
 
-  const marks = $derived(
-    notices.map((n) => {
+  type Level = 'warning' | 'caution' | 'plan' | 'advisory' | 'nominal';
+  const RANK: Record<Level, number> = { nominal: 0, advisory: 1, plan: 2, caution: 3, warning: 4 };
+  interface Mark {
+    key: string;
+    n: Notice;
+    dt: number;
+    level: Level;
+    left: string;
+    /** How many notices this mark stands for. */
+    count: number;
+  }
+
+  const marks = $derived.by<Mark[]>(() => {
+    const all = notices.map((n): Mark => {
       const dt = n.ut === null ? 0 : n.ut - ut;
-      return {
-        n,
-        dt,
-        level: n.kind === 'plan' ? ('plan' as const) : noticeSeverity(n, ut),
-        left: (Math.round(pos(dt) * 500) / 5).toFixed(1),
-      };
-    }),
+      const level: Level = n.kind === 'plan' || n.kind === 'alarm' ? 'plan' : noticeSeverity(n, ut);
+      // Merged strips snap to 1% so neighbours coincide and collapse.
+      const p = merge ? Math.round(pos(dt) * 100) : Math.round(pos(dt) * 500) / 5;
+      return { key: n.id, n, dt, level, left: p.toFixed(1), count: 1 };
+    });
+    if (!merge) return all;
+    const buckets = new Map<string, Mark>();
+    for (const m of all) {
+      const b = buckets.get(m.left);
+      if (!b) buckets.set(m.left, { ...m, key: m.left });
+      else {
+        b.count++;
+        if (RANK[m.level] > RANK[b.level] || (RANK[m.level] === RANK[b.level] && m.dt < b.dt)) {
+          b.n = m.n;
+          b.dt = m.dt;
+          b.level = m.level;
+        }
+      }
+    }
+    // Most urgent drawn last, so it is on top where marks touch.
+    return [...buckets.values()].sort((a, b) => RANK[a.level] - RANK[b.level]);
+  });
+
+  const stopLeft = $derived(
+    stopUt === null || stopUt <= ut ? null : (Math.round(pos(stopUt - ut) * 500) / 5).toFixed(1),
   );
 </script>
 
@@ -74,12 +111,15 @@
       {#each TICKS as [t] (t)}
         <span class="hz__tick" style:left="{pos(t) * 100}%"></span>
       {/each}
-      {#each marks as m (m.n.id)}
+      {#if stopLeft !== null}
+        <span class="hz__stop" style:left="{stopLeft}%" title="Warp stops here"></span>
+      {/if}
+      {#each marks as m (m.key)}
         <button
           type="button"
           class="hz__mark"
           style:left="{m.left}%"
-          title="{m.n.title}{m.dt <= 0 ? ', now' : ', in ' + fmtEta(m.dt)}"
+          title="{m.n.title}{m.dt <= 0 ? ', now' : ', in ' + fmtEta(m.dt)}{m.count > 1 ? `, and ${m.count - 1} more` : ''}"
           onclick={() => onpick?.(m.n)}
         >
           <StatusMark level={m.level} size={9} />
@@ -112,6 +152,15 @@
     width: 1px;
     height: 4px;
     background: var(--nv-rule-strong);
+  }
+  /* Where warp stops. Magenta: the player's plan for time itself. */
+  .hz__stop {
+    position: absolute;
+    top: -2px;
+    bottom: -1px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--nv-plan);
   }
   .hz__mark {
     position: absolute;

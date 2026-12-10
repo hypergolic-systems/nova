@@ -18,6 +18,8 @@
   import WatchPanel from './components/flight/WatchPanel.svelte';
   import SummaryRack from './components/flight/SummaryRack.svelte';
   import { hud } from './design/hud.svelte';
+  import { followVesselPointer } from './design/pointer.svelte';
+  import VesselCardLayer from './components/vessel/VesselCardLayer.svelte';
   import { useTimewarp } from './telemetry/use-timewarp.svelte';
   import { useOrbit } from './telemetry/use-orbit.svelte';
   import { fmtMet } from './ui/format';
@@ -28,6 +30,10 @@
   // styles moved out with the stock-UI removal in dragonglass@f1339cc1),
   // so Nova adopts the sheet itself in `flight.ts` via the CSS Module
   // import pattern from docs/mod-ui.md. No CSS import needed here.
+
+  // The map view: a card for the vessel pointed at there. Idle until the
+  // mod publishes a hover.
+  followVesselPointer();
 
   const s = useFlightData();
   const ops = useFlightOps();
@@ -107,6 +113,8 @@
     </div>
   </div>
 </div>
+
+<VesselCardLayer />
 
 {#if hud.world}
   <SummaryRack />

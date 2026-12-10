@@ -198,7 +198,11 @@ game -> ~/games/KSP     # local KSP 1.12.5 install (Linux)
 
 The UI lives in `ui/apps/nova/` and is hosted by Dragonglass's CEF sidecar.
 
-- There are four scene entries: `mainmenu.ts`, `flight.ts`, `editor.ts`, `rnd.ts`. Each default-exports a Svelte component. `NovaUiOverrideAddon` registers them with Dragonglass's `SceneMapTopic`.
+- There are five scene entries: `mainmenu.ts`, `flight.ts`, `editor.ts`, `rnd.ts`, `tracking.ts`. Each default-exports a Svelte component. `NovaUiOverrideAddon` registers the first four with Dragonglass's `SceneMapTopic`; `tracking.ts` is not registered yet (it needs `TRACKSTATION` → `@nova/tracking`).
+- The design language, the primitives (`src/ui/`) and what is and is not built are in [`docs/ui-design.md`](docs/ui-design.md). Stay within it: colour is status only, one type family, time-to-event at the right edge.
+- **The tracking station and map view are KSP's own.** Nova adds a vessel card for whatever the player points at there (`components/vessel/VesselCardLayer`, ui-design §14). **Nova UI never tracks a moving 3D position**: the page is composited a frame or more behind the camera. The game draws what lives in 3D; Nova's panels sit still; the link is which vessel is hovered or selected (the mod's `NovaVesselPointer` topic, specified in `src/design/model.ts`).
+- `src/components/mission-control/` is a parked full replacement for the tracking station (ui-design §15). It runs in `just ui-dev` as `?scene=mission-control` and is in no scene entry. Do not ship it or extend it without being asked.
+- `src/design/` holds the data shapes the redesigned views draw (`model.ts`, a proposal for server topics that the server side reads), fixture worlds, and pure logic with tests (`just ui-test`). `src/design/sandbox/` is dev-only.
 - The bundle externalises `svelte`, `three`, `@threlte/core` and every `@dragonglass/*` specifier so it shares Dragonglass's runtime. Do not bundle Svelte.
 - There are two data paths. **New:** server topics over WebSocket, protobuf generated from `proto/nova_topics.proto`, through `@nova/topic-client`. New views use this; nothing is hand-maintained. **Legacy:** topics published by the C# mod through Dragonglass, as positional JSON arrays with single-character kind prefixes, hand-maintained on both sides (C# in `mod/Nova.Core/Telemetry/` and `mod/Nova/Telemetry/`, TypeScript in `ui/apps/nova/src/telemetry/nova-topics.ts`; change both together). Most panels are still on it.
 - Player controls are topic operations plus a Svelte view. Never the stock part action window.

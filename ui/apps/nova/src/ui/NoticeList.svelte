@@ -9,7 +9,8 @@
   // as a countdown list. Detail (what to do) shows for the notices that
   // need action, and for all of them when `detail` is 'all'.
 
-  import { noticeDue, noticeSeverity, type Notice } from '../design/model';
+  import type { Snippet } from 'svelte';
+  import { noticeSeverity, type Notice } from '../design/model';
   import StatusMark from './StatusMark.svelte';
   import { fmtEta } from './format';
 
@@ -20,9 +21,16 @@
     detail?: 'actionable' | 'all' | 'none';
     /** Prefix each line with its vessel's name (fleet-wide lists). */
     vesselName?: (id: string) => string;
+    /** The UT the time column counts down to, where that is not the
+     *  notice's own (the time deck lists when warp stops for it). */
+    when?: (n: Notice) => number | null;
+    /** A dim remark at the end of the line: "2h before it happens". */
+    note?: (n: Notice) => string | undefined;
+    /** Controls at the end of the line, outside the row's own button. */
+    action?: Snippet<[Notice]>;
     onpick?: (n: Notice) => void;
   }
-  let { notices, ut, limit = 4, detail = 'actionable', vesselName, onpick }: Props = $props();
+  let { notices, ut, limit = 4, detail = 'actionable', vesselName, when, note, action, onpick }: Props = $props();
 
   let expanded = $state(false);
   const shown = $derived(expanded ? notices : notices.slice(0, limit));
@@ -31,18 +39,22 @@
 <ul class="nl">
   {#each shown as n (n.id)}
     {@const sev = noticeSeverity(n, ut)}
-    {@const level = n.kind === 'plan' ? 'plan' : sev}
-    <li>
+    {@const level = n.kind === 'plan' || n.kind === 'alarm' ? 'plan' : sev}
+    {@const remark = note?.(n)}
+    {@const at = when ? when(n) : n.ut}
+    <li class="nl__item">
       <button type="button" class="nl__row nl__row--{level}" onclick={() => onpick?.(n)}>
         <span class="nl__mark"><StatusMark {level} /></span>
-        <span class="nl__eta">{noticeDue(n, ut) ? 'now' : fmtEta(n.ut! - ut)}</span>
+        <span class="nl__eta">{at === null || at <= ut ? 'now' : fmtEta(at - ut)}</span>
         <span class="nl__text">
           <span class="nl__title">{#if vesselName}<span class="nl__vessel">{vesselName(n.vesselId)}</span>{/if}{n.title}</span>
           {#if n.detail && (detail === 'all' || (detail === 'actionable' && (sev === 'warning' || sev === 'caution')))}
             <span class="nl__detail">{n.detail}</span>
           {/if}
         </span>
+        {#if remark}<span class="nl__note">{remark}</span>{/if}
       </button>
+      {#if action}<span class="nl__action">{@render action(n)}</span>{/if}
     </li>
   {/each}
 </ul>
@@ -54,12 +66,16 @@
 
 <style>
   .nl { list-style: none; margin: 0; padding: 0; }
+  .nl__item { display: flex; align-items: center; gap: 6px; }
+  .nl__action { flex: 0 0 auto; display: flex; gap: 4px; }
+  .nl__note { color: var(--nv-fg-3); font-size: var(--nv-t-micro); white-space: nowrap; }
   .nl__row {
     display: grid;
-    grid-template-columns: 12px 54px 1fr;
+    grid-template-columns: 12px 54px 1fr auto;
     column-gap: 6px;
     align-items: baseline;
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     padding: 2px 0;
     border: 0;
     background: none;

@@ -12,14 +12,8 @@
   // not have keeps its place, empty, so PWR is always first and COM is
   // always fifth whatever is being flown.
 
-  import { SUBSYSTEMS, SUBSYSTEM_TITLE, type Severity, type SubsystemId } from '../design/model';
-
-  export interface Tile {
-    /** Absent: the vessel has no such subsystem. */
-    present: boolean;
-    value: string;
-    severity: Severity;
-  }
+  import { SUBSYSTEMS, SUBSYSTEM_TITLE, type SubsystemId } from '../design/model';
+  import type { Tile } from '../design/summary';
 
   interface Props {
     tiles: Record<SubsystemId, Tile>;

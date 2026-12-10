@@ -16,9 +16,12 @@ import {
   sampleRamp,
   timeToBound,
   type Fact,
+  type Body,
   type Flow,
+  type Link,
   type Notice,
   type Ramp,
+  type Situation,
   type Store,
   type Subsystem,
   type SubsystemId,
@@ -28,7 +31,13 @@ import {
   type World,
 } from './model';
 
-export type FixtureName = 'station' | 'probe' | 'ascent' | 'calm';
+/** station, probe, ascent, calm: a flight, with that vessel flown.
+ *  programme, quiet, urgent, many, empty: the tracking station's worlds
+ *  (nothing flown): the busy programme, the same with nothing wrong, the
+ *  quiet one with a single warning, about two hundred vessels, none. */
+export type FixtureName =
+  | 'station' | 'probe' | 'ascent' | 'calm'
+  | 'programme' | 'quiet' | 'urgent' | 'many' | 'empty';
 
 /** A command handler mutates the world in place, as a solver result would. */
 export type CommandHandler = (world: World, ut: number) => void;
@@ -327,6 +336,10 @@ function station(calm: boolean): { vessel: VesselSummary; notices: Notice[]; com
     name: 'KSS Meridian',
     kind: 'Station',
     situation: 'Low Kerbin orbit',
+    state: 'orbit',
+    body: 'Kerbin',
+    mission: 'Meridian',
+    link: 'crewed',
     orbit: { body: 'Kerbin', ap: 252_400, pe: 248_100, period: 2 * HOUR + 2 * MIN, inclination: 0.4 },
     parts: 1012,
     crew: crew.length,
@@ -506,6 +519,10 @@ function probe(calm: boolean): { vessel: VesselSummary; notices: Notice[]; comma
     name: 'Dres Surveyor 2',
     kind: 'Probe',
     situation: 'Dres orbit',
+    state: 'orbit',
+    body: 'Dres',
+    mission: 'Dres Survey',
+    link: 'direct',
     orbit: { body: 'Dres', ap: 61_200, pe: 58_900, period: 1 * HOUR + 14 * MIN, inclination: 86.2 },
     parts: 14,
     crew: 0,
@@ -574,6 +591,9 @@ function launcher(): { vessel: VesselSummary; notices: Notice[] } {
     name: 'Aurora 7',
     kind: 'Launcher',
     situation: 'Ascent over Kerbin',
+    state: 'flying',
+    body: 'Kerbin',
+    link: 'crewed',
     orbit: { body: 'Kerbin', ap: 71_300, pe: -412_000, period: null, inclination: 0.1 },
     parts: 68,
     crew: 3,
@@ -656,7 +676,23 @@ interface Minor {
   tanks?: [code: string, name: string, capacity: number, fill: number, rate: number, reserve?: number][];
   dv?: number;
   link?: [string, string, number];
+  mission?: string;
   notices?: Omit<Notice, 'vesselId' | 'id'>[];
+}
+
+function stateOf(m: Minor): Situation {
+  const s = m.situation.toLowerCase();
+  if (s.startsWith('landed')) return 'landed';
+  if (s.startsWith('splashed')) return 'splashed';
+  if (s.includes('approach') || s.includes('bound for') || s.includes('escape')) return 'escape';
+  if (s.includes('ascent') || s.includes('descent')) return 'flying';
+  return 'orbit';
+}
+
+function linkOf(m: Minor): Link {
+  if (m.crew) return 'crewed';
+  if (!m.link || m.link[2] <= 0) return 'none';
+  return m.link[0].includes(' via ') ? 'relay' : 'direct';
 }
 
 function minor(m: Minor): { vessel: VesselSummary; notices: Notice[] } {
@@ -698,6 +734,11 @@ function minor(m: Minor): { vessel: VesselSummary; notices: Notice[] } {
       name: m.name,
       kind: m.kind,
       situation: m.situation,
+      state: stateOf(m),
+      body: m.body,
+      mission: m.mission,
+      link: linkOf(m),
+      recoverable: m.body === 'Kerbin' && (stateOf(m) === 'landed' || stateOf(m) === 'splashed'),
       orbit: { body: m.body, ap: m.ap, pe: m.pe, period: null, inclination: null },
       parts: m.parts,
       crew: m.crew ?? 0,
@@ -711,6 +752,7 @@ function minor(m: Minor): { vessel: VesselSummary; notices: Notice[] } {
 function minors(calm: boolean): Minor[] {
   const relay = (n: number): Minor => ({
     id: `kerbin-relay-${n}`,
+    mission: 'Relay Network',
     name: `Kerbin Relay ${n}`,
     kind: 'Relay',
     situation: 'Keostationary orbit',
@@ -726,6 +768,7 @@ function minors(calm: boolean): Minor[] {
   return [
     {
       id: 'pelican',
+      mission: 'Mun Surface',
       name: 'Pelican',
       kind: 'Lander',
       situation: 'Landed on the Mun',
@@ -755,11 +798,12 @@ function minors(calm: boolean): Minor[] {
               warningLead: 30 * MIN,
               ref: 'prp/0',
             },
-            { subsystem: 'pwr', title: 'Lunar night begins', kind: 'forecast', ut: UT0 + 2 * DAY_S + 3 * HOUR },
+            { subsystem: 'pwr', title: 'Lunar night begins', kind: 'forecast', event: 'light', ut: UT0 + 2 * DAY_S + 3 * HOUR },
           ],
     },
     {
       id: 'tumbleweed',
+      mission: 'Duna Expedition',
       name: 'Tumbleweed',
       kind: 'Rover',
       situation: 'Landed on Duna',
@@ -786,6 +830,7 @@ function minors(calm: boolean): Minor[] {
     },
     {
       id: 'duna-transfer',
+      mission: 'Duna Expedition',
       name: 'Duna Transfer Stage',
       kind: 'Ship',
       situation: 'Duna orbit',
@@ -800,10 +845,11 @@ function minors(calm: boolean): Minor[] {
       ],
       dv: 1_960,
       link: ['KSC direct', '220 kbit/s', 0.41],
-      notices: [{ subsystem: 'prp', title: 'Return window opens', detail: 'Ejection burn 1,610 m/s.', kind: 'plan', ut: UT0 + 61 * DAY_S }],
+      notices: [{ subsystem: 'prp', title: 'Return window opens', detail: 'Ejection burn 1,610 m/s.', kind: 'plan', event: 'window', stopLead: 1 * HOUR, ut: UT0 + 61 * DAY_S }],
     },
     {
       id: 'minmus-base',
+      mission: 'Minmus Base',
       name: 'Minmus Base Alpha',
       kind: 'Base',
       situation: 'Landed on Minmus',
@@ -822,6 +868,7 @@ function minors(calm: boolean): Minor[] {
     },
     {
       id: 'eve-probe',
+      mission: 'Eve Descent',
       name: 'Eve Atmospheric Probe',
       kind: 'Probe',
       situation: 'Eve approach',
@@ -834,12 +881,13 @@ function minors(calm: boolean): Minor[] {
       dv: 96,
       link: ['KSC direct', '9 kbit/s', 0.27],
       notices: [
-        { subsystem: 'prp', title: 'Entry interface at Eve', detail: 'Heat shield forward. Peak 9.2 g.', kind: 'plan', ut: UT0 + 16 * HOUR + 5 * MIN },
-        { subsystem: 'prp', title: 'Trim burn, 4.1 m/s', kind: 'plan', ut: UT0 + 3 * HOUR + 40 * MIN },
+        { subsystem: 'prp', title: 'Entry interface at Eve', detail: 'Heat shield forward. Peak 9.2 g.', kind: 'plan', event: 'arrival', stopLead: 10 * MIN, ut: UT0 + 16 * HOUR + 5 * MIN },
+        { subsystem: 'prp', title: 'Trim burn, 4.1 m/s', kind: 'plan', event: 'burn', stopLead: 2 * MIN, ut: UT0 + 3 * HOUR + 40 * MIN },
       ],
     },
     {
       id: 'mule-3',
+      mission: 'Meridian',
       name: 'Mule 3',
       kind: 'Ship',
       situation: 'Low Kerbin orbit',
@@ -854,10 +902,11 @@ function minors(calm: boolean): Minor[] {
       ],
       dv: 480,
       link: ['KSC via Kerbin Relay 1', '2.0 Mbit/s', 0.88],
-      notices: [{ subsystem: 'prp', title: 'Docks with KSS Meridian', kind: 'plan', ut: UT0 + 1 * HOUR + 12 * MIN }],
+      notices: [{ subsystem: 'prp', title: 'Docks with KSS Meridian', kind: 'plan', event: 'arrival', stopLead: 5 * MIN, ut: UT0 + 1 * HOUR + 12 * MIN }],
     },
     {
       id: 'jool-explorer',
+      mission: 'Jool Tour',
       name: 'Jool Explorer',
       kind: 'Probe',
       situation: 'Sun orbit, bound for Jool',
@@ -869,13 +918,14 @@ function minors(calm: boolean): Minor[] {
       tanks: [['Xe', 'Xenon', 5_600, 0.58, 0]],
       dv: 6_240,
       link: ['KSC direct', '2 kbit/s', 0.12],
-      notices: [{ subsystem: 'prp', title: 'Enters Jool sphere of influence', kind: 'plan', ut: UT0 + 212 * DAY_S }],
+      notices: [{ subsystem: 'prp', title: 'Enters Jool sphere of influence', kind: 'forecast', event: 'soi', ut: UT0 + 212 * DAY_S }],
     },
     relay(1),
     relay(2),
     relay(3),
     {
       id: 'mun-relay',
+      mission: 'Relay Network',
       name: 'Mun Relay',
       kind: 'Relay',
       situation: 'Mun orbit',
@@ -890,6 +940,7 @@ function minors(calm: boolean): Minor[] {
     },
     {
       id: 'ike-survey',
+      mission: 'Duna Expedition',
       name: 'Ike Survey Sat',
       kind: 'Probe',
       situation: 'Ike orbit',
@@ -905,28 +956,301 @@ function minors(calm: boolean): Minor[] {
   ];
 }
 
+// --- the wider programme ----------------------------------------------
+//
+// The tracking station has to be judged on a programme, not on a flight:
+// dozens of vessels around a dozen bodies, most of them fine. `more()` is
+// the rest of that programme; `crowd()` pads it procedurally to about two
+// hundred for the scaling case.
+
+/** Outward from the sun; moons after their planet. */
+export const BODIES: Body[] = [
+  { id: 'Sun', name: 'Sun', parent: '' },
+  { id: 'Moho', name: 'Moho', parent: 'Sun' },
+  { id: 'Eve', name: 'Eve', parent: 'Sun' },
+  { id: 'Gilly', name: 'Gilly', parent: 'Eve' },
+  { id: 'Kerbin', name: 'Kerbin', parent: 'Sun', home: true },
+  { id: 'Mun', name: 'Mun', parent: 'Kerbin' },
+  { id: 'Minmus', name: 'Minmus', parent: 'Kerbin' },
+  { id: 'Duna', name: 'Duna', parent: 'Sun' },
+  { id: 'Ike', name: 'Ike', parent: 'Duna' },
+  { id: 'Dres', name: 'Dres', parent: 'Sun' },
+  { id: 'Jool', name: 'Jool', parent: 'Sun' },
+  { id: 'Laythe', name: 'Laythe', parent: 'Jool' },
+  { id: 'Vall', name: 'Vall', parent: 'Jool' },
+  { id: 'Tylo', name: 'Tylo', parent: 'Jool' },
+  { id: 'Bop', name: 'Bop', parent: 'Jool' },
+  { id: 'Pol', name: 'Pol', parent: 'Jool' },
+  { id: 'Eeloo', name: 'Eeloo', parent: 'Sun' },
+];
+
+const slug = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+/** A small vessel in one line. Orbits are circular at `alt`. */
+function craft(
+  name: string,
+  kind: VesselKind,
+  body: string,
+  situation: string,
+  extra: Partial<Minor> & { alt?: number } = {},
+): Minor {
+  const landed = situation.toLowerCase().startsWith('landed');
+  const alt = landed ? null : (extra.alt ?? 120_000);
+  return {
+    id: slug(name),
+    name,
+    kind,
+    situation,
+    body,
+    ap: alt,
+    pe: alt,
+    parts: kind === 'Debris' ? 4 : kind === 'Relay' ? 11 : 30,
+    battery: kind === 'Debris' ? undefined : [200_000, 1, 0],
+    link: kind === 'Debris' ? undefined : ['KSC direct', '1.0 Mbit/s', 0.7],
+    ...extra,
+  };
+}
+
+function more(calm: boolean): Minor[] {
+  const relay = (name: string, body: string, sit: string): Minor =>
+    craft(name, 'Relay', body, sit, { alt: 1_500_000, mission: 'Relay Network', tanks: [['N₂H₄', 'Hydrazine', 40, 0.7, 0]], dv: 190 });
+  const debris = (name: string, body: string, sit: string, notices?: Minor['notices']): Minor =>
+    craft(name, 'Debris', body, sit, { notices });
+  return [
+    // Kerbin
+    craft('Skiff', 'Ship', 'Kerbin', 'Low Kerbin orbit', {
+      crew: 3,
+      mission: 'Meridian',
+      tanks: [['N₂H₄', 'Hydrazine', 600, 0.52, 0]],
+      dv: 310,
+      notices: [
+        { subsystem: 'prp', title: 'Deorbit burn, 96 m/s', detail: 'Splashdown east of the space centre.', kind: 'plan', event: 'burn', ut: UT0 + 2 * HOUR + 40 * MIN, stopLead: 2 * MIN, alarm: true },
+      ],
+    }),
+    craft('Polar Survey 4', 'Probe', 'Kerbin', 'Polar Kerbin orbit', {
+      alt: 410_000,
+      mission: 'Kerbin Survey',
+      notices: [{ subsystem: 'sci', title: 'Data storage full, survey pauses', kind: 'forecast', event: 'depletion', ut: UT0 + 3 * DAY_S + 2 * HOUR }],
+    }),
+    craft('Weather Eye 1', 'Probe', 'Kerbin', 'Keostationary orbit', { alt: 2_863_330, mission: 'Kerbin Survey' }),
+    craft('Weather Eye 2', 'Probe', 'Kerbin', 'Keostationary orbit', { alt: 2_863_330, mission: 'Kerbin Survey' }),
+    craft('Keo Depot', 'Station', 'Kerbin', 'High Kerbin orbit', {
+      alt: 1_200_000,
+      parts: 96,
+      mission: 'Meridian',
+      tanks: [
+        ['LH₂', 'Liquid hydrogen', 90_000, 0.72, -0.004],
+        ['LOX', 'Liquid oxygen', 30_000, 0.74, 0],
+      ],
+    }),
+    craft('Gull 2', 'Ship', 'Kerbin', 'Splashed down off the space centre', { crew: 2, mission: 'Meridian', parts: 12 }),
+    debris('Aurora 6 upper stage', 'Kerbin', 'Low Kerbin orbit', [
+      { subsystem: 'prp', title: 'Orbit decays, re-entry', kind: 'forecast', event: 'arrival', ut: UT0 + 9 * DAY_S },
+    ]),
+    debris('Aurora 5 upper stage', 'Kerbin', 'Low Kerbin orbit'),
+    debris('Mule 2 fairing half', 'Kerbin', 'Low Kerbin orbit'),
+    // Mun
+    craft('Mun Orbital Lab', 'Station', 'Mun', 'Mun orbit', {
+      crew: 3,
+      parts: 142,
+      alt: 60_000,
+      mission: 'Mun Surface',
+      battery: [4e6, 0.9, 60],
+      notices: [{ subsystem: 'lss', title: 'Food for 30 days left', detail: 'Next resupply is not scheduled.', kind: 'forecast', event: 'depletion', ut: UT0 + 8 * DAY_S, cautionLead: 2 * DAY_S, warningLead: 0 }],
+    }),
+    craft('Crater Hopper', 'Rover', 'Mun', 'Landed on the Mun', {
+      mission: 'Mun Surface',
+      battery: [120_000, 0.8, 4],
+      notices: [{ subsystem: 'pwr', title: 'Lunar night begins', kind: 'forecast', event: 'light', ut: UT0 + 2 * DAY_S + 4 * HOUR }],
+    }),
+    debris('Pelican descent stage', 'Mun', 'Landed on the Mun'),
+    // Minmus
+    craft('Minmus Tanker', 'Ship', 'Minmus', 'Minmus orbit', {
+      alt: 40_000,
+      mission: 'Minmus Base',
+      tanks: [
+        ['LH₂', 'Liquid hydrogen', 40_000, 0.96, -0.002],
+        ['LOX', 'Liquid oxygen', 13_000, 0.97, 0],
+      ],
+      dv: 2_300,
+      notices: [{ subsystem: 'prp', title: 'Transfer burn to Kerbin, 164 m/s', kind: 'plan', event: 'burn', ut: UT0 + 5 * DAY_S + 1 * HOUR, stopLead: 5 * MIN }],
+    }),
+    relay('Minmus Relay', 'Minmus', 'Minmus orbit'),
+    // Duna
+    relay('Duna Relay 1', 'Duna', 'Duna orbit'),
+    relay('Duna Relay 2', 'Duna', 'Duna orbit'),
+    craft('Duna Ascent Vehicle', 'Lander', 'Duna', 'Landed on Duna', {
+      mission: 'Duna Expedition',
+      parts: 52,
+      tanks: [
+        ['LOX', 'Liquid oxygen', 6_000, 0.91, calm ? 0 : -0.00002, 0.8],
+        ['CH₄', 'Methane', 4_800, 0.93, 0],
+      ],
+      dv: 1_740,
+      notices: calm
+        ? []
+        : [{ subsystem: 'prp', title: 'LOX below ascent reserve', detail: 'Boil-off. Cooler is off.', kind: 'forecast', event: 'depletion', ut: UT0 + 38 * DAY_S, cautionLead: 20 * DAY_S, warningLead: 2 * DAY_S, ref: 'prp/0' }],
+    }),
+    craft('Red Dust Base', 'Base', 'Duna', 'Landed on Duna', {
+      crew: 4,
+      parts: 211,
+      mission: 'Duna Expedition',
+      battery: [9e6, 0.84, 210],
+      notices: [{ subsystem: 'lss', title: 'Resupply lander arrives', kind: 'plan', event: 'arrival', ut: UT0 + 96 * DAY_S, stopLead: 1 * HOUR }],
+    }),
+    // Eve and Gilly
+    relay('Eve Relay', 'Eve', 'Eve orbit'),
+    craft('Gilly Sampler', 'Lander', 'Gilly', 'Landed on Gilly', {
+      mission: 'Eve Descent',
+      tanks: [['N₂H₄', 'Hydrazine', 220, 0.66, 0]],
+      dv: 640,
+      notices: [{ subsystem: 'prp', title: 'Ascent window to Eve Relay', kind: 'plan', event: 'window', ut: UT0 + 8 * DAY_S + 3 * HOUR, stopLead: 10 * MIN }],
+    }),
+    // Jool system
+    craft('Laythe Scout', 'Probe', 'Laythe', 'Laythe orbit', {
+      alt: 90_000,
+      mission: 'Jool Tour',
+      link: ['KSC via Vall Relay', '6 kbit/s', 0.18],
+      notices: [
+        { subsystem: 'com', title: 'Passes behind Jool, no link for 46m', kind: 'forecast', event: 'comms', ut: UT0 + 3 * HOUR + 5 * MIN },
+        { subsystem: 'prp', title: 'Aerobrake pass', detail: 'Periapsis 41 km.', kind: 'plan', event: 'arrival', ut: UT0 + 1 * DAY_S + 2 * HOUR, stopLead: 5 * MIN },
+      ],
+    }),
+    relay('Vall Relay', 'Vall', 'Vall orbit'),
+    craft('Tylo Orbiter', 'Probe', 'Tylo', 'Tylo orbit', {
+      alt: 200_000,
+      mission: 'Jool Tour',
+      tanks: [['N₂H₄', 'Hydrazine', 400, 0.31, 0]],
+      dv: 420,
+      notices: [{ subsystem: 'prp', title: 'Plane change, 212 m/s', kind: 'plan', event: 'burn', ut: UT0 + 12 * DAY_S, stopLead: 2 * MIN }],
+    }),
+    craft('Pol Prospector', 'Lander', 'Pol', 'Landed on Pol', { mission: 'Jool Tour' }),
+    // Around the sun
+    craft('Moho Messenger', 'Probe', 'Sun', 'Sun orbit, bound for Moho', {
+      alt: 5.2e9,
+      mission: 'Moho Survey',
+      tanks: [['Xe', 'Xenon', 4_000, 0.81, 0]],
+      dv: 5_100,
+      link: ['KSC direct', '4 kbit/s', 0.2],
+      notices: [
+        { subsystem: 'prp', title: 'Enters Moho sphere of influence', kind: 'forecast', event: 'soi', ut: UT0 + 31 * DAY_S - 4 * HOUR },
+        { subsystem: 'prp', title: 'Capture burn at Moho, 2,410 m/s', detail: '38m burn. Miss it and the next pass is in 1y 12d.', kind: 'plan', event: 'burn', ut: UT0 + 31 * DAY_S, stopLead: 10 * MIN, alarm: true },
+      ],
+    }),
+    craft('Eeloo Pathfinder', 'Probe', 'Sun', 'Sun orbit, bound for Eeloo', {
+      alt: 70e9,
+      mission: 'Eeloo Pathfinder',
+      link: ['KSC direct', '0.4 kbit/s', 0.08],
+      notices: [{ subsystem: 'prp', title: 'Enters Eeloo sphere of influence', kind: 'forecast', event: 'soi', ut: UT0 + 1 * YEAR_S + 80 * DAY_S }],
+    }),
+    craft('Kerbin–Duna Cycler', 'Ship', 'Sun', 'Sun orbit', {
+      alt: 17e9,
+      parts: 88,
+      mission: 'Duna Expedition',
+      notices: [{ subsystem: 'prp', title: 'Duna flyby, taxi departs', kind: 'plan', event: 'window', ut: UT0 + 143 * DAY_S, stopLead: 1 * DAY_S }],
+    }),
+    craft('Solar Sentinel', 'Probe', 'Sun', 'Low Sun orbit', { alt: 2.1e9, mission: 'Kerbin Survey' }),
+    debris('Jool Explorer kick stage', 'Sun', 'Sun orbit'),
+  ];
+}
+
+/** Procedural padding to about two hundred vessels: constellations,
+ *  survey fleets and debris, with events scattered across the year. */
+function crowd(): Minor[] {
+  const out: Minor[] = [];
+  let k = 0;
+  // Deterministic scatter in 0..1.
+  const r = (): number => {
+    k++;
+    const x = Math.sin(k * 12.9898) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  const constellations: [string, string, number][] = [
+    ['Kerbin', 'Kerbin Net', 24],
+    ['Mun', 'Mun Net', 9],
+    ['Minmus', 'Minmus Net', 6],
+    ['Duna', 'Duna Net', 12],
+    ['Eve', 'Eve Net', 9],
+    ['Jool', 'Jool Net', 12],
+    ['Laythe', 'Laythe Net', 6],
+    ['Dres', 'Dres Net', 4],
+    ['Sun', 'Heliostat', 8],
+  ];
+  for (const [body, name, n] of constellations) {
+    for (let i = 1; i <= n; i++) {
+      const c = craft(`${name} ${i}`, 'Relay', body, `${body} orbit`, { alt: 1_000_000, mission: 'Relay Network' });
+      const x = r();
+      if (x < 0.12) {
+        c.notices = [{ subsystem: 'prp', title: 'Station-keeping burn, 1.2 m/s', kind: 'plan', event: 'burn', ut: UT0 + (2 + r() * 300) * DAY_S, stopLead: 2 * MIN }];
+      } else if (x < 0.2) {
+        c.notices = [{ subsystem: 'pwr', title: 'Eclipse season begins', kind: 'forecast', event: 'light', ut: UT0 + (1 + r() * 120) * DAY_S }];
+      }
+      out.push(c);
+    }
+  }
+  const surveys: [string, string, VesselKind, string, number][] = [
+    ['Kerbin', 'Surveyor K', 'Probe', 'Kerbin orbit', 10],
+    ['Mun', 'Mun Prospector', 'Rover', 'Landed on the Mun', 6],
+    ['Minmus', 'Minmus Miner', 'Base', 'Landed on Minmus', 4],
+    ['Duna', 'Duna Scout', 'Rover', 'Landed on Duna', 6],
+    ['Ike', 'Ike Hopper', 'Lander', 'Landed on Ike', 3],
+    ['Eve', 'Eve Balloon', 'Probe', 'Flying over Eve', 3],
+    ['Vall', 'Vall Driller', 'Lander', 'Landed on Vall', 3],
+    ['Bop', 'Bop Sampler', 'Lander', 'Landed on Bop', 2],
+    ['Eeloo', 'Eeloo Orbiter', 'Probe', 'Eeloo orbit', 2],
+    ['Moho', 'Moho Mapper', 'Probe', 'Moho orbit', 3],
+    ['Sun', 'Tug', 'Ship', 'Sun orbit', 6],
+  ];
+  for (const [body, name, kind, sit, n] of surveys) {
+    for (let i = 1; i <= n; i++) {
+      const c = craft(`${name} ${i}`, kind, body, sit, { mission: `${body} Survey` });
+      const x = r();
+      if (x < 0.1) {
+        c.battery = [80_000, 0.4 + r() * 0.4, -0.4];
+        c.notices = [{ subsystem: 'pwr', title: 'Battery empty', kind: 'forecast', event: 'depletion', ut: UT0 + (1 + r() * 6) * HOUR, cautionLead: 2 * HOUR, warningLead: 10 * MIN, ref: 'pwr/battery' }];
+      } else if (x < 0.3) {
+        c.notices = [{ subsystem: 'sci', title: 'Survey complete', kind: 'forecast', event: 'other', ut: UT0 + (0.2 + r() * 200) * DAY_S }];
+      } else if (x < 0.4) {
+        c.notices = [{ subsystem: 'prp', title: 'Course correction, 8 m/s', kind: 'plan', event: 'burn', ut: UT0 + (0.1 + r() * 60) * DAY_S, stopLead: 2 * MIN }];
+      }
+      out.push(c);
+    }
+  }
+  for (let i = 1; i <= 36; i++) {
+    const body = ['Kerbin', 'Kerbin', 'Kerbin', 'Mun', 'Duna', 'Sun'][i % 6];
+    out.push(craft(`Spent stage ${i}`, 'Debris', body, body === 'Sun' ? 'Sun orbit' : `${body} orbit`));
+  }
+  return out;
+}
+
 // --- assembly ---------------------------------------------------------
 
 export function buildFixture(name: FixtureName): Fixture {
-  const calm = name === 'calm';
-  const world: World = { ut0: UT0, vessels: {}, notices: [], activeId: '' };
+  const world: World = { ut0: UT0, vessels: {}, notices: [], activeId: '', bodies: BODIES };
   const commands: Record<string, CommandHandler> = {};
+  if (name === 'empty') return { world, commands };
+
+  const programme = name === 'programme' || name === 'quiet' || name === 'urgent' || name === 'many';
+  const calm = name === 'calm' || name === 'quiet' || name === 'urgent';
 
   const s = station(calm);
-  const p = probe(calm);
+  // "urgent" is the quiet programme with one thing going wrong.
+  const p = probe(calm && name !== 'urgent');
   const l = launcher();
   for (const part of [s, p, ...(name === 'ascent' ? [l] : [])]) {
     world.vessels[part.vessel.id] = part.vessel;
     world.notices.push(...part.notices);
   }
   Object.assign(commands, s.commands, p.commands);
-  for (const m of minors(calm)) {
+  const fleet = [...minors(calm), ...(programme ? more(calm) : []), ...(name === 'many' ? crowd() : [])];
+  for (const m of fleet) {
     const built = minor(m);
     world.vessels[built.vessel.id] = built.vessel;
     world.notices.push(...built.notices);
   }
 
-  world.activeId = name === 'probe' ? p.vessel.id : name === 'ascent' ? l.vessel.id : s.vessel.id;
+  // The tracking station flies nothing.
+  world.activeId = programme ? '' : name === 'probe' ? p.vessel.id : name === 'ascent' ? l.vessel.id : s.vessel.id;
   return { world, commands };
 }
 

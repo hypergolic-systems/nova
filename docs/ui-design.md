@@ -1,10 +1,10 @@
 # Nova UI design
 
-Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12).
+Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). §14 (the vessel card over the stock tracking station) is the current tracking-station scope; §15 is a parked alternative.
 
 This document describes how the Nova UI looks, how it is organised, and why. The code is in `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the flight HUD in `components/flight/`, and the data shapes the HUD draws in `design/`.
 
-Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene.
+Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene. The tracking station's (§14, §15) are in [`docs/ui-design/tracking`](ui-design/tracking).
 
 ## 1. What was wrong
 
@@ -121,18 +121,21 @@ Weight carries hierarchy: bold for names, totals and times; regular for everythi
 | `ui/Facts` | Label and value pairs. |
 | `ui/Button` | The one button: cyan outline, filled for a primary action, dashed while a command is pending. |
 | `ui/StatusTiles` | The seven tiles. |
-| `ui/Horizon` | The time strip (below). |
-| `ui/NoticeList` | Mark, time, what happens, and what to do about it. |
+| `ui/Horizon` | The time strip (below). `merge` draws many vessels' marks on one strip with a bounded number of elements; `stopUt` draws where warp will stop. |
+| `ui/NoticeList` | Mark, time, what happens, and what to do about it. Optionally a remark and controls at the end of each line. |
 | `common/AccordionSection` | A section: title, status mark, headline. |
 | `SideRack` | The floating rack: content height, resizable, collapsible. |
 | `vessel/VesselHeader` | Identity and orbit. Shared by flight and editor. |
+| `vessel/VesselCard`, `VesselCardLayer` | One vessel at a glance, and the layer that shows it for whatever the player points at in KSP's own UI (§14). |
+| `fleet/FleetList` | The fleet on a shared time axis: rows, optional groups, quiet vessels folded. The flight panel uses it flat; the parked tracking station (§15) uses it grouped. |
+| `ui/TextField`, `ui/Segmented`, `ui/Refusal` | A text input, a one-of-few choice, and the line that reports a refused command. Used only by the parked tracking station so far. |
 | `common/Chip` | The earlier control primitive, still used by the older views; restyled. New code uses `Button`. |
 
 **The horizon** is the one new instrument. It is a strip with a logarithmic time axis from ten seconds to a year, with a mark for every notice. The left third is the next ten minutes; "in forty seconds" and "in two hundred days" share one line. Marks drift left as their time approaches and a mark at the left edge is happening. It appears in the rack for one vessel and in the fleet panel as one row per vessel under a shared axis, where it becomes a timeline of the whole programme.
 
 ## 7. Many vessels
 
-The fleet panel lists every vessel, most urgent first (`after/crop-fleet.png`).
+The fleet panel lists every vessel, most urgent first (`after/crop-fleet.png`). Rows, order and folding come from `design/fleet.ts` and are drawn by `fleet/FleetList`, so every place that lists the fleet agrees about what is urgent.
 
 - A vessel with a caution or warning has two lines: name and situation, then when and what.
 - A vessel with only advisories or plans has one line and its marks on the strip.
@@ -195,7 +198,7 @@ Not measured: frame time in CEF. That needs the game.
 - There is no settings surface for scale and density; they are read from `localStorage` and from `?scale=` / `?density=`.
 - Sub-pixel hairlines at fractional scales (1.35× at 1440p) are untested in CEF.
 - B612 lacks subscript digits, Δ and arrows; those glyphs come from a system fallback font. Seen working in desktop Chrome on Linux only.
-- The R&D tech tree, staging setup in the editor, and a map-view presentation are not designed.
+- The R&D tech tree and staging setup in the editor are not designed. The map view has the vessel card (§14) and nothing else.
 
 ## 12. How this was judged
 
@@ -213,6 +216,8 @@ Dev URLs (`just ui-dev`):
 | `/?warp=1000` | Time passing; cautions escalating. |
 | `/?fixture=off` | What the game shows today. |
 | `/?scene=editor`, `rnd`, `mainmenu` | The other scenes. |
+| `/?scene=tracking` | The vessel card over a mock of the stock tracking station. Hover and click its rows and icons. `&fixture=quiet`, `urgent`, `many`, `empty`. |
+| `/?scene=mission-control` | The parked full tracking station (§15). `&select=<vessel id>`, same fixtures. |
 | `&density=compact`, `&scale=1.5` | Settings. |
 
 ## 13. Decisions for the owner
@@ -226,3 +231,141 @@ Dev URLs (`just ui-dev`):
 7. **Default UI scale** is proportional to screen height. The alternative is 1× everywhere with a manual setting.
 8. **The rack is 400 px wide by default** (was 320), to fit level, amount, rate and time on one line.
 9. **Tile set and order**: PWR, PRP, THM, LSS, COM, CRW, SCI. Fixed positions mean adding one later moves the others.
+
+## 14. Tracking station: the vessel card
+
+Status: **implemented on fixtures, in a browser, over a drawn mock of the stock UI.** Not seen in the game. The mod does not publish the topic it depends on yet.
+
+### 14.1 Scope
+
+The tracking station stays KSP's own: its vessel list, its map, its Fly, Recover and Terminate buttons, its warp controls, showing Nova's vessels. Nova adds one thing over it, the card for the vessel the player points at. A full replacement was designed and partly built first; it is parked (§15).
+
+### 14.2 The rule for anything near the map
+
+**Nova never tracks a moving 3D position.** The page is rendered in another process and composited into the frame, so anything pinned to a vessel icon trails the camera by a frame or more when the player pans or zooms. The game draws everything that lives in 3D: planets, orbit lines, icons and the labels on them. Nova's panels sit at fixed screen positions. The only link between the two is *which vessel* is hovered or selected. No leader lines, no markers on the map, no per-frame positions on the wire.
+
+### 14.3 What the card is for
+
+The stock list says a vessel's name, type and mission time. The stock map says where it is. Neither says whether it is all right, or what happens to it next. The card answers those two questions in the third of a second the pointer rests on a vessel while sweeping across twenty.
+
+```
+┌──────────────────────────────────────────────┐
+│ Pelican                        Lander, 2 crew │  who
+│ Landed on the Mun                             │  where (orbit: 248 × 252 km  i 0.4°)
+│ PWR  PRP  THM  LSS  COM  CRW  SCI             │  is it OK: the rack's seven tiles,
+│ 88%  5h        64d  64%   2                   │  same places, same rule for lighting
+│ |─────────────■──○──────────────              │  what happens next: its horizon strip
+│ ■  5h 29m  LH₂ below return reserve           │  the three most urgent notices
+│ ○   2d 2h  Lunar night begins                 │
+│ LH₂  ▮▮▮▯  2.02 kL  −19.8 L/h  ❘5h 29m        │  what is running out: four stores,
+│ EC   ▮▮▮▮   528 kJ  +12.0 W    full 1h        │  time left at the right edge
+│ 1 more store                                  │
+└──────────────────────────────────────────────┘
+```
+
+It is the rack's first screenful at the size of a glance, built from the rack's primitives (`StatusTiles`, `Horizon`, `NoticeList`, `StoreList`) with the tile and store logic shared (`design/summary.ts`). A healthy vessel is a card with no colour in it; one amber tile is visible before anything is read (`tracking/card-calm.png`, `card-warning.png`, `card-station.png`).
+
+- **Stores.** Four at most: those a caution or warning points at, then those running out soonest, then the emptiest. A store that is filling or full comes last. The rest are a count ("6 more stores"); the station's thirteen cost one line.
+- **Notices.** Three, most urgent first, then a count.
+- **Nothing coming:** one grey line, "Nothing scheduled, nothing running out."
+- 360 px wide. Height follows content: about 110 px for a quiet relay, about 320 px for the station.
+- It takes no pointer input. Every click belongs to the stock UI under and around it, and nothing in it is cyan.
+
+### 14.4 Where it goes
+
+Placed once, when the hover starts, by a pure function (`design/place.ts`, tested), and then still.
+
+- **Hovering a list row:** to the right of the stock list, its top on the row's top. Sweeping down the list moves the card only vertically, in row steps, beside the row being read (`card-list-row.png`, `card-list-row-bottom.png`).
+- **Hovering a map icon:** beside where the pointer was when the hover started: right, else left, else below, else above, else a diagonal. If the icon then drifts (warp, camera), the card does not follow it.
+- **Never over** the thing hovered (the anchor includes stock's own caption label beside the icon), never over a stock widget, always fully on screen (`card-edge-*.png`). Stock's widgets are not hard-coded: the mod reports their rectangles (`keepOut`), because their size depends on stock's UI scale.
+- **The selected vessel** has the same card, marked with the selection bar, in a fixed slot on the right edge clear of stock's widgets (`card-pinned-and-hover.png`). Pointing at another vessel shows its card beside the pinned one, which is how two vessels are compared. Pointing at the selected vessel adds nothing.
+
+Timing: the first card appears after the pointer has rested 70 ms, so crossing an icon on the way elsewhere shows nothing. Once a card is up, moving to another vessel swaps it at once. Leaving holds it 120 ms so the gap between two rows does not blink. No fades: the only motion is the card being there or not.
+
+### 14.5 One component, two scenes
+
+`VesselCardLayer` is mounted by the tracking-station entry (`tracking.ts`, where it is the whole of Nova's UI) and by the flight HUD, for hovering another vessel in map view. It renders nothing until the mod reports a hover or a selection.
+
+### 14.6 What it needs
+
+**From the mod, through Dragonglass.** `src/design/model.ts`, at the end, is the contract.
+
+- One line in `NovaUiOverrideAddon`: `topic.SetOverride("TRACKSTATION", "@nova/tracking")`.
+- A topic `NovaVesselPointer`, wire `[hovered, selected, keepOut]`:
+  - `hovered`: `[vessel, source, x, y, w, h]` or `null`. `vessel` is the server's uint32 id. `source` is 0 for a map icon (`MapNode` hover) or 1 for a list row (`TrackingStationWidget.OnMouseEnter`). The rectangle is captured **once, when the hover starts**: the icon with its caption, or the row. `[cursorX, cursorY, 0, 0]` is accepted.
+  - `selected`: uint32 (`SpaceTracking.SelectedVessel`), 0 for none. No position.
+  - `keepOut`: `[x, y, w, h][]`, the stock widgets on screen (the list panel, `FlyButton` / `DeleteButton` / `RecoverButton` / `TrackButton`, the clock and warp widget, `LeaveBtn`, the application launcher, the KnowledgeBase tabs and panel).
+  - Units: CSS pixels of the page, origin top-left.
+  - Sent on change only: a hover starts, moves to another vessel or ends; the selection changes; the widgets move. Never per frame.
+- Published in `TRACKSTATION` and in `FLIGHT` while the map is open.
+
+**From Dragonglass:** nothing new. No stock UI is hidden, so no capability is declared. To confirm in the game: that a page element with `pointer-events: none` passes clicks through to KSP.
+
+**From nova-server:**
+
+| Need | Topic | State |
+|---|---|---|
+| Name, kind, situation, body, crew | `VESSELS` entry (`VesselEntry`) | Has id, name, fault. Needs the rest. |
+| Notices for the vessel | `NOTICES` (`Notice`) | Not in the schema. |
+| Tiles and stores | `VESSEL_SUMMARY` (`VesselSummary`), subscribed for the hovered or selected vessel only | Planned. |
+| Orbit line | `VESSEL_ORBIT` (`OrbitSummary`) | Planned. |
+
+Against today's server (`design/server-world.svelte.ts` mirrors `CLOCK`, `SESSION`, `VESSELS`) the card shows a name and, for a vessel whose resource simulation has stopped, that warning. Nothing else is served.
+
+### 14.7 Cost
+
+Nothing is mounted while nothing is hovered or selected. A card is about 90 elements. Placement runs when a hover starts and when the card's size changes; nothing runs per frame and no position arrives per frame. The card's numbers follow the 4 Hz clock like the rest of the UI. No animation.
+
+### 14.8 Not verified
+
+- Stock's actual layout. The mock's list, buttons, clock and tabs are from memory at UI scale 1. The design does not depend on them, since the mod sends the rectangles, but the screenshots do.
+- Whether `MapNode` hover and the list's `OnMouseEnter` are convenient to observe from the mod, and whether stock's caption rect is available at hover start.
+- Click-through in CEF. Sub-pixel edges at 1.35× (1440p).
+- The server-latency case: the card reserves the tile row while a summary is on its way, but no topic exists to exercise it.
+
+### 14.9 Decisions for the owner
+
+1. **A pinned card for the selected vessel** is included. It fell out of the same component, and gives comparison. Remove it by not sending `selected`.
+2. **Where the pinned card docks:** right edge, below the launcher, sliding down to clear stock's tabs. A fixed slot the owner prefers is a one-line change.
+3. **Four stores, three notices.** More makes the card a panel; fewer hides a second problem.
+4. **No actions on the card.** Alarms, reserves and renaming would need the card to take clicks, which collides with stock's own clicks on the same vessel. They belong to §15 or to the flight rack.
+5. **70 ms before the first card.** Zero feels more immediate and flickers when crossing the map.
+
+## 15. Future direction: a Nova tracking station (parked)
+
+Status: **designed, built on fixtures, parked** (2026-12-10). The owner's decision is hover cards first, and to expand later if needed. The code is kept runnable and out of the shipped bundle: `components/mission-control/`, `?scene=mission-control` in `just ui-dev`. Screenshots: [`tracking/full/`](ui-design/tracking/full). It was not polished further once parked.
+
+### 15.1 The idea
+
+The tracking station as mission control for the programme, with three panels answering one question each, and the game's map between them untouched (`full/programme.png`, `full/selected.png`).
+
+- **Left, where is everything.** The flight HUD's fleet panel with the folds undone: the same `FleetList`, grouped by body (home system first, moons under planets, fixed order), by mission, or flat by urgency. Search matches name, kind, situation, body and mission, all words required ("relay duna"). Scope: needs action, scheduled, all. Debris is left out unless asked for.
+- **Bottom, when does it happen.** The programme's horizon: every notice of every vessel on the one log axis, with a magenta line where warp will stop. Under it, the list of what warp stops for, in the order it will stop. Warp to next stop, warp to any entry, pause, manual rate.
+- **Right, what is this one doing.** The flight rack for the selected vessel, plus Fly, Rename, Recover, Terminate, each pending until answered and showing the server's words if refused (`full/refused.png`, `full/rename-pending.png`).
+
+### 15.2 Scaling
+
+Three levels of presence, the same in every group: a vessel with a caution or warning is named even while its group is closed; a vessel with something scheduled is shown while the group is open; a vessel with nothing coming is a count. A closed group keeps its place on the timeline, its strip carrying every mark of every vessel in it. 43 vessels fit one screen open; 217 vessels are 20 group lines and the 4 vessels that need action (`full/many.png`, `full/many-search.png`).
+
+### 15.3 Time
+
+"Needs attention" is defined once (`attentionUt` in `design/model.ts`, tested): a forecast escalating to warning always stops warp; escalating to caution, a planned event's lead time arriving, and advisories stop it according to three switches; an alarm the player set on any notice always does. The stop line on the strip makes the rule visible as a place in time before anything is pressed (`full/warp.png`, `full/warp-stopped.png`).
+
+### 15.4 What it would take
+
+Measured against §14, which needs one mod topic and three server topics.
+
+| Piece | Server | Mod | Dragonglass | Can ship over stock? | Effort |
+|---|---|---|---|---|---|
+| Fleet list (grouped, searched) as a Nova panel | `VESSELS` fields as §14, `NOTICES`, a body catalogue | none | none, if it sits beside stock's list; a capability to hide stock's list if it replaces it | Yes, but two vessel lists on one screen is worse than either. Sensible only once stock's is hidden. | Small: built. |
+| Selecting a vessel from Nova's list | none | an op: select and focus a vessel by id (`SpaceTracking.SetVessel`, `PlanetariumCamera.SetTarget`) | route the op | Yes | Small |
+| Programme horizon and the stop list, read-only | `NOTICES` with lead times | none | none | **Yes. The cheapest large gain: a strip along the bottom, clear of stock's widgets, that shows what is coming across the fleet.** | Small: built. |
+| Warp to next stop, warp to an entry | Stop rules and enforcement; `WARP` topic; commands | carry out the rate changes (KSP is the time master); stock's warp widget coexists and shows the rate | none | Yes: stock's widget keeps working beside it | Medium. The server owning warp limits is in the architecture (`WarpLimit`) and unbuilt. |
+| Alarms on notices | store the flag; include it in the stop rule | none | none | Yes | Small, after the above |
+| Rack for the selected vessel | `VESSEL_SUMMARY`, subsystem topics | none | none | Yes: it is the pinned card grown to full size | Small: the flight rack |
+| Fly, Recover, Terminate, Rename from Nova | the commands; refusal reasons | scene change on Fly | none | Stock's buttons already do the first three. Only Rename, and refusal reasons, are new. | Small each |
+| Replacing stock's widgets altogether | `RequestScene` from the UI | hide `SpaceTracking`'s canvas, keep the map and its input | a `tracking/ui` capability | No: this is the step that is all or nothing | Medium, and the only risky piece: stock's list also drives map filters and object types Nova does not model (asteroids, flags). |
+
+**Per-frame positions.** Nothing in the parked design uses a projected position: selection is by id in both directions and nothing is drawn on the map. One idea in its notes did, status marks pinned to map icons, and it is dropped under §14.2. If warnings should be visible on the map itself, the game must draw them (the mod tinting or badging a `MapNode` from server state), not the page.
+
+**Order that would make sense:** the vessel card (§14); then the read-only programme horizon over stock; then warp-to-next-stop, which is where background multi-mission play is most felt; then, only if stock's list has become the weak part, the replacement.
