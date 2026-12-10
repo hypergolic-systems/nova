@@ -43,6 +43,8 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D11 | The server owns all orbital mechanics, including sphere-of-influence crossings. | Decided |
 | D12 | Vessels that are not materialised appear in KSP as ghost vessels with no parts, or by driving KSP's vessel and orbit display directly. | Decided (which of the two: spike) |
 | D13 | The server mints part ids, in the editor as well as in flight; the client attaches them to the KSP parts it creates. | Decided |
+| D17 | The topic channel is protobuf from a single schema shared by Rust and TypeScript. | Decided |
+| D18 | The mod sets KSP's own part and vessel ids from the server's, so Dragonglass's in-game topics and the server's topics use the same ids. Part ids are therefore 32-bit. | Decided |
 | D14 | The Nova mod starts and stops the server. Dragonglass is a UI layer and does not manage it. | Decided |
 | D15 | Telemetry is subscription-based and event-driven: the server sends a value, its rate and a timestamp when the rate changes, and the UI interpolates in between. | Decided |
 | D16 | While a vessel is off rails, KSP's own recomputed orbit is suppressed in favour of the server's, which is derived in f64 from the reported state vectors. | Decided |
@@ -74,7 +76,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 
 **Topic channel (UI ↔ server).** WebSocket, speaking the topic protocol the UI already uses, so the existing UI and the simulator-as-fixture workflow carry over. The server owns the wire formats. Operations from the UI go to the server on this channel.
 
-The current positional-JSON topic frames stay for now. Generating both sides from one schema is desirable (issue #22) but is not part of this change.
+Topic frames are protobuf, generated for Rust and TypeScript from one schema (`proto/nova_topics.proto`, D17). The hand-maintained positional-JSON frames are retired. The protocol is specified in `docs/topic-protocol.md` (on the `nova-ui` branch until merged). Topics are cut per vessel subsystem (all tanks on a vessel is one topic), not per part. The UI may also send game-level commands on this channel: quicksave, load, revert, switch vessel.
 
 **Subscriptions.** The UI subscribes to the topics it is displaying; the server sends nothing for topics with no subscriber and never sends whole-world snapshots.
 
@@ -179,7 +181,7 @@ That last row removes the current behaviour of keeping every vessel's part objec
 
 **Ghost vessels.** Vessels in the world but outside the bubble still need orbit lines, map icons and targeting. The desired world lists them separately, with an orbit and no structure. The client represents each either as a stock vessel with no parts or by driving KSP's orbit and vessel display directly; which is cheaper is a spike (§13). Either way a ghost has no part objects and no modules.
 
-**Identity.** The server mints vessel ids and part ids. The client attaches those ids to the KSP parts it creates, so KSP, the server and the UI agree by construction.
+**Identity.** The server mints vessel ids and part ids. The client writes them into KSP's own id fields (`Part.persistentId`, 32-bit; the vessel id) on the parts and vessels it creates, so KSP, Dragonglass, the server and the UI agree by construction (D18).
 
 ## 8. Saves
 
