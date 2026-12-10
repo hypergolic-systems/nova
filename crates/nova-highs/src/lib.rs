@@ -29,10 +29,18 @@
 //!
 //! ## Threading
 //!
-//! `Highs` wraps a raw pointer to a HiGHS C++ object. The C++ side is
-//! not thread-safe, and the wrapper inherits `!Send + !Sync` from the
-//! pointer. A future `multi-vessel` parallel tick would give each
-//! worker its own `Highs` (matches the C# `Process` instance per vessel).
+//! `Highs` is `Send` and not `Sync`: a handle may be moved to another
+//! thread, and is used by one thread at a time (every call that touches
+//! the C++ object goes through the handle, and `&Highs` cannot be shared
+//! across threads). That is what lets a simulation that owns a solver be
+//! advanced on a worker thread and handed back. The safety argument, and
+//! what was checked in the HiGHS source to make it, is at the
+//! `unsafe impl Send` below.
+//!
+//! Every handle is created with HiGHS's `threads` option at 1. Do not
+//! raise it: HiGHS keeps one scheduler per OS thread, sized by the first
+//! solve on that thread, and refuses a solve whose `threads` differs from
+//! it. With every handle at 1, any handle can be solved on any thread.
 
 use std::ffi::CString;
 use std::os::raw::c_void;
@@ -128,6 +136,50 @@ pub struct Highs {
     next_row: i32,
 }
 
+// SAFETY: a `Highs` may be moved to another thread because nothing in the
+// C++ object it owns is tied to the thread that created it or last used it,
+// and because Rust's ownership gives the "one thread at a time" that HiGHS
+// itself does not: every FFI call here takes `&self` or `&mut self`, and
+// without `Sync` a `&Highs` cannot reach a second thread, so two threads
+// never touch one instance concurrently. A move between threads is a
+// happens-before edge (whatever hands the value over synchronises), so the
+// instance's plain memory is seen consistently.
+//
+// What "not tied to a thread" rests on, read from the HiGHS 1.14.2 source
+// (`highs-sys = "=1.14.2"`; check again before moving the pin):
+//
+// - The only thread-local state is the task scheduler
+//   (`parallel/HighsTaskExecutor.{h,cpp}`: `globalExecutorHandle` and
+//   `threadLocalWorkerDequePtr`, both `thread_local`). It belongs to the
+//   calling thread, not to a `Highs` instance: `Highs::run` looks it up (and
+//   creates it if the thread has none) at the start of every run, and no
+//   instance keeps a pointer to it between calls. With `threads = 1`, which
+//   `Highs::new` sets, a scheduler is one deque and no worker threads, so a
+//   solve runs entirely on the calling thread.
+// - `Highs_destroy` resets the *calling thread's* scheduler
+//   (`Highs::resetGlobalScheduler`), whichever thread created the instance.
+//   Other instances used on that thread are unaffected: their next run
+//   creates a scheduler again. (This already happens on one thread whenever
+//   one of several handles is dropped.)
+// - A scheduler is sized by the first run on its thread, and a later run
+//   with a different `threads` is refused. This is the one way thread
+//   identity could leak into results, and why every handle is at 1.
+// - The function-local `static` variables in `simplex/HEkkDebug.cpp`
+//   (`timeReporting`, `debugReporting`, `debugSimplex`, `debugComputeDual`)
+//   are shared by all instances and unsynchronised, but are reached only
+//   with `highs_debug_level` raised or behind compiled-in constants that are
+//   off. Do not set `highs_debug_level` through `set_option_int` on handles
+//   that are used from several threads.
+// - Logging is off (`output_flag`), so nothing writes to shared streams.
+//
+// Tested by `tests/threads.rs`: handles created on one thread, solved and
+// re-solved (warm) on others in turn and dropped on yet another, many at
+// once, with results bitwise equal to the same work on one thread.
+//
+// Not `Sync`: HiGHS has no internal locking, and even its getters are not
+// documented as safe to call concurrently on one instance.
+unsafe impl Send for Highs {}
+
 impl Highs {
     /// Create a fresh model, log output suppressed.
     pub fn new() -> Self {
@@ -135,6 +187,11 @@ impl Highs {
         assert!(!handle.is_null(), "Highs_create returned null");
         let mut h = Highs { handle, next_col: 0, next_row: 0 };
         h.set_quiet();
+        // One thread, always (see the `Send` notes): a HiGHS scheduler is
+        // per OS thread and sized by the first solve on it, so a handle
+        // left at the default (half the cores) could not be solved on a
+        // thread where a one-thread handle had been, nor the reverse.
+        h.set_option_int("threads", 1);
         h
     }
 
