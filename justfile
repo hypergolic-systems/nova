@@ -48,7 +48,14 @@ waterfall-build config="Release":
         echo "error: Waterfall submodule not initialized — run 'git submodule update --init external/waterfall'" >&2
         exit 1
     fi
-    dotnet build external/waterfall/Source/Waterfall/Waterfall.csproj -c {{config}}
+    # Waterfall uses KSPBuildTools, which wants a KSP install. Point it at
+    # our stubs/ instead so the build is the same on every machine and in
+    # CI. Set KSP_ROOT to build against a real install.
+    args=()
+    if [ -z "${KSP_ROOT:-}" ]; then
+        args+=("-p:KSPBT_GameRoot=$PWD/stubs" "-p:KSPBT_ManagedPath=$PWD/stubs")
+    fi
+    dotnet build external/waterfall/Source/Waterfall/Waterfall.csproj -c {{config}} "${args[@]}"
 
 # --- UI (ui/) ---
 
