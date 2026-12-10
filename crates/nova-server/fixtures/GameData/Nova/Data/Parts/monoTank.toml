@@ -1,0 +1,7 @@
+# FL-R25 RCS Tank (fixture). The format: crates/nova-server/src/defs.rs.
+part = "monoTank"
+dry_mass_kg = 40
+
+[[tank]]
+resource = "Hydrazine"
+capacity_l = 250

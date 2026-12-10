@@ -1,0 +1,11 @@
+# FL-T800 Booster Tank (fixture). The format: crates/nova-server/src/defs.rs.
+part = "boosterTank"
+dry_mass_kg = 400
+
+[[tank]]
+resource = "RP-1"
+capacity_l = 1350
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 1650

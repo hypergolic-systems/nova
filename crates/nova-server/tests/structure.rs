@@ -14,7 +14,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{stock_shaped_gamedata, TestServer};
+use common::{stock_catalog, TestServer};
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_server::catalog::Catalog;
@@ -61,7 +61,7 @@ impl Rig {
     fn new(name: &str, craft: &str) -> Rig {
         let data_dir = data_dir(name);
         let catalog = if craft == "slice" {
-            Catalog::from_gamedata(&stock_shaped_gamedata()).unwrap()
+            stock_catalog()
         } else {
             Catalog::builtin().clone()
         };
@@ -451,7 +451,7 @@ fn separations_are_numbered_once_and_a_desired_world_says_which_it_includes() {
 
     // A desired world sent in the window names the last directive it
     // includes, so the client applies the two in the order they were sent.
-    let out = rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: ds[0].result[1].vessel }));
+    let out = rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
     let reconcile = out
         .control
         .iter()
@@ -540,10 +540,188 @@ fn a_destroyed_root_is_refused_unless_the_client_says_where_every_survivor_went(
     assert!(results[1].vessels.is_empty(), "the vessel ended with its root: nothing stands in its place");
     assert!(!rig.world().vessels.contains_key(&v));
     assert_eq!(rig.world().vessels.len(), 2);
-    assert_eq!(rig.world().active_vessel, 0, "nothing inherits: no vessel is active until one is chosen");
     let ids: Vec<u32> = rig.world().vessels.keys().copied().collect();
     assert_eq!(ids, vec![split.vessels[1].vessel, split.vessels[2].vessel], "survivors have new ids");
-    assert!(ids.iter().all(|id| *id != v));
+    assert!(ids.iter().all(|id| *id != v), "nothing inherits the identity");
+    // Which of them the player flies now is the server's choice, by rule:
+    // neither can be controlled, so the more massive piece.
+    assert_eq!(rig.world().active_vessel, split.vessels[2].vessel);
+    assert_eq!(active_directives(&out), vec![split.vessels[2].vessel]);
+}
+
+// ---- The active vessel is the server's choice ----------------------------------
+
+/// The SetActiveVessel directives in `out`; each must come after the
+/// FrameOutput, if there is one: its event results are what introduce the
+/// vessel named.
+fn active_directives(out: &Output) -> Vec<u32> {
+    let mut frame_seen = false;
+    let has_frame = out.control.iter().any(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::Frame(_))));
+    let mut found = Vec::new();
+    for (_, m) in &out.control {
+        match &m.kind {
+            Some(cp::server_to_client::Kind::Frame(_)) => frame_seen = true,
+            Some(cp::server_to_client::Kind::SetActiveVessel(a)) => {
+                assert!(frame_seen || !has_frame, "SetActiveVessel was sent before the FrameOutput");
+                found.push(a.vessel);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn reconciles(out: &Output) -> Vec<cp::Reconcile> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Reconcile(r)) => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_switch_is_asked_of_the_server_and_granted_with_a_directive_not_a_desired_world() {
+    let mut rig = Rig::new("switch", "two-stage");
+    let v = rig.vessel;
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "probe".into(), ..Default::default() }));
+    let probe = result(&out).vessel;
+    assert_eq!(rig.world().active_vessel, probe, "the last launch is active");
+    assert_eq!(reconciles(&out).last().unwrap().active_vessel, probe, "a desired world says which vessel is flown");
+    assert!(active_directives(&out).is_empty(), "and then no directive repeats it");
+
+    let out = rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: v }));
+    assert_eq!(result(&out).status, cp::Status::Ok as i32);
+    assert_eq!(rig.world().active_vessel, v);
+    assert_eq!(active_directives(&out), vec![v]);
+    assert!(reconciles(&out).is_empty(), "no vessel is restated for a switch");
+    let directive_at = out.control.iter().position(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::SetActiveVessel(_)))).unwrap();
+    let result_at = out.control.iter().position(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::Result(_)))).unwrap();
+    assert!(directive_at < result_at, "the effect comes before the result");
+
+    // To the vessel already flown: nothing to say.
+    let out = rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: v }));
+    assert_eq!(result(&out).status, cp::Status::Ok as i32);
+    assert!(active_directives(&out).is_empty());
+
+    // To no vessel: refused, and the client is told nothing, so KSP stays
+    // where the server has it.
+    let out = rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: 999 }));
+    assert_eq!(result(&out).status, cp::Status::UnknownTarget as i32);
+    assert!(active_directives(&out).is_empty());
+    assert_eq!(rig.world().active_vessel, v);
+
+    // The controls a frame carries do not choose the active vessel either.
+    let mut input = rig.input(&[], vec![], u32::MAX);
+    input.controls = Some(cp::Controls { vessel: probe, throttle: 0.5, ..Default::default() });
+    let out = rig.control(cp::client_to_server::Kind::Frame(input));
+    assert_eq!(rig.world().active_vessel, v);
+    assert!(active_directives(&out).is_empty());
+}
+
+#[test]
+fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the_client() {
+    let mut rig = Rig::new("choose", "two-stage");
+    let (a, parts) = (rig.vessel, rig.parts.clone());
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "probe".into(), ..Default::default() }));
+    let probe = result(&out).vessel;
+    rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: a }));
+
+    // A vessel that is not the active one ends: nothing changes.
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "probe".into(), ..Default::default() }));
+    let spare = result(&out).vessel;
+    rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: a }));
+    let out = rig.frame(&[], vec![cp::event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: spare })]);
+    assert_eq!(rig.world().active_vessel, a);
+    assert!(active_directives(&out).is_empty());
+
+    // The active vessel's root is destroyed. Its pieces come first, though
+    // neither can be controlled and the probe elsewhere can: the player
+    // stays with the wreckage, on the more massive piece.
+    let (rtg, rest) = (vec![parts[1]], parts[2..].to_vec());
+    let out = rig.frame(
+        &[],
+        vec![
+            cp::event::Kind::VesselSplit(cp::VesselSplit {
+                vessel: a,
+                new_vessels: vec![cp::PartSet { parts: rtg, kinematics: None }, cp::PartSet { parts: rest, kinematics: None }],
+            }),
+            cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: a, part: parts[0] }),
+        ],
+    );
+    let split = frame_output(&out).event_results[0].clone();
+    let (small, large) = (split.vessels[1].vessel, split.vessels[2].vessel);
+    assert!(rig.vessel(large).mass(rig.world().ut) > rig.vessel(small).mass(rig.world().ut));
+    assert!(!rig.vessel(large).controllable() && rig.vessel(probe).controllable());
+    assert_eq!(rig.world().active_vessel, large);
+    assert_eq!(active_directives(&out), vec![large], "one directive, after the results that introduce the vessel");
+    assert!(reconciles(&out).is_empty());
+
+    // That piece is destroyed whole. It broke into nothing, so every vessel
+    // is a candidate: the one that can be controlled, light as it is.
+    let out = rig.frame(&[], vec![cp::event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: large })]);
+    assert!(rig.vessel(small).mass(rig.world().ut) < rig.vessel(probe).mass(rig.world().ut) || rig.vessel(probe).controllable());
+    assert_eq!(rig.world().active_vessel, probe);
+    assert_eq!(active_directives(&out), vec![probe]);
+
+    // The player terminates the vessel being flown: the choice is in the
+    // desired world that removes it.
+    let out = rig.command(cp::command::Op::Terminate(cp::Terminate { vessel: probe }));
+    assert_eq!(rig.world().active_vessel, small, "the only vessel left");
+    let reconcile = reconciles(&out).pop().unwrap();
+    assert_eq!((reconcile.active_vessel, reconcile.vessels.len()), (small, 1));
+    assert!(active_directives(&out).is_empty(), "the desired world said it");
+
+    // The last vessel ends: none is active, and the client is told so.
+    let out = rig.frame(&[], vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: small, part: parts[1] })]);
+    assert!(rig.world().vessels.is_empty());
+    assert_eq!(rig.world().active_vessel, 0);
+    assert_eq!(active_directives(&out), vec![0]);
+}
+
+#[test]
+fn the_choice_of_active_vessel_is_the_servers_on_every_timeline() {
+    // After a quickload the split that made a piece is history the server
+    // no longer holds: the rule still answers, from the vessels there are.
+    let mut rig = Rig::new("choose-loaded", "two-stage");
+    let (a, parts) = (rig.vessel, rig.parts.clone());
+    rig.stage();
+    let out = rig.stage();
+    let booster = separations(&[&out])[0].result[1].vessel;
+    rig.frame(&[], vec![]);
+    let out = rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    let snapshot = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
+            _ => None,
+        })
+        .unwrap();
+    let mut input = rig.input(&[], vec![], u32::MAX);
+    input.snapshots = vec![cp::Snapshot { id: snapshot, vessels: vec![] }];
+    let out = rig.control(cp::client_to_server::Kind::Frame(input));
+    assert_eq!(result(&out).status, cp::Status::Ok as i32);
+    let out = rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert_eq!(reconciles(&out).pop().unwrap().active_vessel, a, "a save holds which vessel was flown");
+    rig.ut = rig.world().ut;
+    let rest = parts[1..5].to_vec();
+    let out = rig.frame(
+        &[],
+        vec![
+            cp::event::Kind::VesselSplit(cp::VesselSplit { vessel: a, new_vessels: vec![cp::PartSet { parts: vec![parts[1]], kinematics: None }, cp::PartSet { parts: rest[1..].to_vec(), kinematics: None }] }),
+            cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: a, part: parts[0] }),
+        ],
+    );
+    let results = &frame_output(&out).event_results;
+    assert!(results.iter().all(|r| r.status == cp::Status::Ok as i32), "{results:?}");
+    // The pieces of this break-up before the booster separated long ago,
+    // which is heavier than either.
+    let upper = results[0].vessels[2].vessel;
+    assert!(rig.vessel(booster).mass(rig.world().ut) > rig.vessel(upper).mass(rig.world().ut));
+    assert_eq!(rig.world().active_vessel, upper);
+    assert_eq!(active_directives(&out), vec![upper]);
 }
 
 // ---- End to end: the scripted client against a real server --------------------
@@ -628,9 +806,14 @@ fn a_desired_world_sent_in_the_window_finds_the_directive_already_applied() {
     assert_eq!(c.separations_waiting(), 1);
     let piece = c.separations[0].result[1].vessel;
     let stats = c.stats;
-    // The player switches vessel before KSP's next physics frame: the
-    // Reconcile that causes arrives with the directive still waiting.
+    // The player switches vessel and the scene is restated before KSP's
+    // next physics frame: the Reconcile arrives with the directive still
+    // waiting.
     c.command_ok(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: piece })).unwrap();
+    assert_eq!(c.active_directives, vec![piece], "the switch itself is a directive naming a vessel the client will have");
+    assert_eq!(c.separations_waiting(), 1, "and restates nothing");
+    // A desired world for the scene, sent in the window.
+    c.command_ok(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 })).unwrap();
     assert_eq!(c.separations_waiting(), 0, "the directive was sent first, so it is applied first");
     assert_eq!(c.active_vessel, piece);
     assert_eq!((c.stats.kept - stats.kept, c.stats.rebuilt, c.stats.materialised), (2, stats.rebuilt, stats.materialised), "both part trees are kept");
@@ -742,8 +925,14 @@ fn physics_breakage_is_reported_by_the_client_and_applied_as_told() {
     let mut pieces: Vec<Vec<u32>> = on_server.values().cloned().collect();
     pieces.sort();
     assert_eq!(pieces, vec![vec![ids[1]], vec![ids[3]], vec![ids[4], ids[5]], vec![ids[6], ids[7]]]);
+    // The vessel ended with its root; the server chose which piece is
+    // flown (none can be controlled: the most massive, the booster), and
+    // the client followed.
+    let booster = *on_server.iter().find(|(_, parts)| **parts == vec![ids[6], ids[7]]).unwrap().0;
     ui.subscribe(tp::TopicKind::Session, 0).unwrap();
     ui.sync().unwrap();
-    assert_eq!(ui.session.unwrap().active_vessel, 0);
+    assert_eq!(ui.session.unwrap().active_vessel, booster);
+    assert_eq!(c.active_vessel, booster);
+    assert_eq!(c.active_directives, vec![booster]);
     no_complaints(&server);
 }

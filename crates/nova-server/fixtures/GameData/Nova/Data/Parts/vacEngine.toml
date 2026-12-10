@@ -1,0 +1,16 @@
+# LV-H Vacuum Engine (fixture). The format: crates/nova-server/src/defs.rs.
+part = "vacEngine"
+dry_mass_kg = 250
+
+[engine]
+thrust_n = 30000
+isp_s = 420                # vacuum
+thrust_transform = "thrustTransform"
+
+[[engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 60                 # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 21

@@ -107,6 +107,8 @@ pub struct ScriptedClient {
     pub epoch: u32,
     pub scene: cp::Scene,
     pub active_vessel: u32,
+    /// Every SetActiveVessel directive received, in order.
+    pub active_directives: Vec<u32>,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -178,6 +180,7 @@ impl ScriptedClient {
             epoch: 0,
             scene: cp::Scene::Unspecified,
             active_vessel: 0,
+            active_directives: Vec::new(),
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -268,6 +271,11 @@ impl ScriptedClient {
                 self.pending_separations.push(d);
             }
             Some(Kind::WarpLimit(_)) => {}
+            Some(Kind::SetActiveVessel(a)) => {
+                // The server's choice; the client follows.
+                self.active_vessel = a.vessel;
+                self.active_directives.push(a.vessel);
+            }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

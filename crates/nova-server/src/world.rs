@@ -219,6 +219,11 @@ impl Vessel {
         self.parts.iter_mut().find(|p| p.id == id)
     }
 
+    /// Whether it has a command part: the player can fly it.
+    pub fn controllable(&self) -> bool {
+        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command))
+    }
+
     pub fn root(&self) -> PartId {
         self.parts.first().map_or(0, |p| p.id)
     }
@@ -382,10 +387,7 @@ impl World {
         for (i, cp) in def.parts.iter().enumerate() {
             let pd = catalog
                 .part(&cp.part)
-                .ok_or_else(|| WorldError::Invalid(format!("craft {craft} uses unknown part {}", cp.part)))?;
-            if !pd.simulated {
-                return Err(WorldError::Invalid(format!("craft {craft} uses part {}, which has no Nova definition", cp.part)));
-            }
+                .ok_or_else(|| WorldError::Invalid(format!("craft {craft} uses part {}, which has no Nova definition", cp.part)))?;
             parts.push(Part {
                 id: ids[i],
                 parent: cp.parent.map_or(0, |p| ids[p]),
@@ -633,6 +635,32 @@ impl World {
     }
 }
 
+/// The vessel the player flies once the active one has ended (its root
+/// part was destroyed, or it was recovered or terminated). The server's
+/// choice, never KSP's (proto/nova_control.proto, SetActiveVessel).
+///
+/// `pieces` are the vessels the ended one broke into. They come before
+/// every other vessel: the player stays with what is left of the craft.
+/// Among equals, a vessel that can be controlled (it has a command part)
+/// comes first, then the most massive, then the lowest id. If nothing
+/// controllable is left the player is given the largest piece of wreckage
+/// to watch; with no vessel at all the answer is 0, and nothing is flown.
+pub fn choose_active(world: &World, pieces: &BTreeSet<VesselId>) -> VesselId {
+    let ut = world.ut;
+    world
+        .vessels
+        .values()
+        .max_by(|a, b| {
+            let key = |v: &Vessel| (pieces.contains(&v.id), v.controllable());
+            key(a)
+                .cmp(&key(b))
+                .then(a.mass(ut).total_cmp(&b.mass(ut)))
+                // max_by keeps the last of equals: the lower id is the greater.
+                .then(b.id.cmp(&a.id))
+        })
+        .map_or(0, |v| v.id)
+}
+
 /// `root` and everything below it.
 pub fn subtree(v: &Vessel, root: PartId) -> Vec<PartId> {
     let mut out = vec![root];
@@ -833,6 +861,36 @@ mod tests {
 
     fn all_parts(w: &World) -> BTreeSet<PartId> {
         w.vessels.values().flat_map(|v| v.part_ids()).collect()
+    }
+
+    #[test]
+    fn the_next_active_vessel_is_a_piece_first_then_controllable_then_massive_then_the_lowest_id() {
+        let k = Kinematics { body: 1, position: [700_000.0, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Orbiting };
+        let mut w = World::new("t");
+        assert_eq!(choose_active(&w, &BTreeSet::new()), 0, "no vessel: none is active");
+
+        // A two-stage craft broken in two: the core with its RTG (it can be
+        // controlled, and is light) and everything else (heavy, and not).
+        let core = w.launch("two-stage", k).unwrap();
+        let ids = w.vessels[&core].part_ids();
+        let wreck = w.split(core, &[(ids[2..].to_vec(), None)]).unwrap()[0];
+        let (a, b) = (w.launch("probe", k).unwrap(), w.launch("probe", k).unwrap());
+        let mass = |w: &World, id: VesselId| w.vessels[&id].mass(w.ut);
+        assert!(w.vessels[&core].controllable() && !w.vessels[&wreck].controllable());
+        assert!(mass(&w, wreck) > mass(&w, core) && mass(&w, core) > mass(&w, a) && mass(&w, a) == mass(&w, b));
+
+        let pieces = |ids: &[VesselId]| ids.iter().copied().collect::<BTreeSet<_>>();
+        assert_eq!(choose_active(&w, &pieces(&[core, wreck])), core, "among the pieces, the one that can be controlled, light as it is");
+        assert_eq!(choose_active(&w, &pieces(&[wreck])), wreck, "a piece before any other vessel, controllable or not");
+        assert_eq!(choose_active(&w, &pieces(&[])), core, "no piece: the controllable vessels, the most massive first");
+        assert_eq!(choose_active(&w, &pieces(&[a, b])), a, "equal in everything: the lowest id");
+        assert_eq!(choose_active(&w, &pieces(&[9999])), core, "a piece that no longer exists is not chosen");
+        w.remove_vessel(core).unwrap();
+        w.remove_vessel(a).unwrap();
+        w.remove_vessel(b).unwrap();
+        assert_eq!(choose_active(&w, &pieces(&[])), wreck, "nothing controllable is left: the wreckage is what there is to watch");
+        // It only answers; setting the active vessel is the core's.
+        assert_eq!(w.active_vessel, 0);
     }
 
     #[test]

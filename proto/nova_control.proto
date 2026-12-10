@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 3;
+  PROTOCOL_VERSION_CURRENT = 4;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +106,7 @@ message ServerToClient {
     SetOrbit set_orbit = 13;
     WarpLimit warp_limit = 14;
     Separate separate = 15;
+    SetActiveVessel set_active_vessel = 16;
   }
 }
 
@@ -524,6 +525,10 @@ message Recover {
 message Terminate {
   uint32 vessel = 1;
 }
+// The player asked to fly another vessel (stock's vessel-switch keys, the
+// map view, the tracking station). The client does not switch by itself:
+// the server grants it with SetActiveVessel (after a Reconcile, if the
+// desired world has to change first), or refuses.
 message SwitchTo {
   uint32 vessel = 1;
 }
@@ -561,30 +566,33 @@ message CommandResult {
 // What a part is, and where the bodies are
 // ---------------------------------------------------------------------------
 //
-// Parts and resources: the server reads them itself, from the .cfg files of
-// the GameData directory it is started with (--gamedata): the files KSP
-// loads, with nothing patching them in between. A PART serves both: KSP
-// takes the model, attach nodes and rendering from it and ignores the NOVA
-// node inside it; the server takes the name, mass, attach nodes and the
-// NOVA node (crates/nova-server/src/defs.rs). The client sends no part
-// data.
+// Parts and resources are defined in Nova's own files (TOML; the format is
+// documented in crates/nova-server/src/defs.rs), which the server reads at
+// start. Each part definition names the KSP part it is the simulation of.
+// The client sends no simulation data and the server sends none back.
 //
-// What the client sends instead, once, at the first main menu, is what KSP
-// actually loaded (ReportInstall): for each part its name, the config file
-// it came from and a hash of that file. The server compares that with what
-// it read. Any difference (another install, a file edited after one of the
-// two read it, a part only one of them has) is answered STATUS_REFUSED with
-// every difference listed, and the server then refuses NewGame, LoadGame
-// and Launch until a report passes: the two would simulate and draw
-// different parts. The client shows the message and does not take charge.
+// What only KSP has, it reports once, at the first main menu
+// (ReportInstall): the names of the parts it loaded, their attach nodes as
+// its part loader compiled them (config files alone do not give these:
+// some come from model transforms, some change with a part's variant), the
+// bodies and the launch sites. From then on these are authoritative for the
+// server; before a report, and with no KSP at all, it uses attach nodes
+// extracted from a KSP earlier and fixture bodies.
 //
-// The answer to a report that passes names the parts the server simulates.
-// The client takes stock behaviour off exactly those and puts its own
-// module on them.
+// The answer names the parts the server simulates: those with a Nova
+// definition that KSP loaded. The client takes stock behaviour off exactly
+// those and puts its own module on them.
 //
-// Bodies and launch sites: stock's bodies are baked into game assets, not
-// config files, so these still come from KSP, in the same report. Until one
-// arrives the server uses fixtures (a five-body Kerbol system).
+// Nothing is compared byte for byte, and nothing here refuses a game
+// because the two read different files. What is checked:
+// - A Nova definition naming a part KSP did not load is not used, and is
+//   reported in InstallCheck.warnings, naming the part and the file. Games
+//   proceed.
+// - A Nova definition file that is wrong (it does not parse, or says
+//   something impossible) is listed in InstallCheck.problems and answered
+//   STATUS_REFUSED; so is a body table that is not one tree
+//   (STATUS_INVALID_ARGUMENT). NewGame, LoadGame and Launch are then
+//   refused until that is fixed.
 //
 // The report is refused (STATUS_REFUSED) while the world holds vessels,
 // which were built from the definitions in use. Saves name parts and
@@ -604,21 +612,48 @@ message ReportInstall {
 
 message LoadedPart {
   string name = 1;  // AvailablePart.name
-  // The config file it was compiled from: path below GameData, '/' separators.
-  // Empty for a part KSP builds itself and records no file for (stock's
-  // kerbals on EVA, in every suit, and its flag): those are not compared.
-  string file = 2;
-  bytes sha256 = 3;  // of the file's bytes, read when the report is made
-  // The file's modification time is no longer the one KSP recorded when it
-  // loaded it: what KSP holds is not what the hash describes.
-  bool changed_since_load = 4;
+  // The prefab's stack and dock nodes, in the order of Part.attachNodes:
+  // nova.v1.Attachment's node indices are indices into this list.
+  repeated AttachNode attach_nodes = 2;
+  // The prefab's surface-attach node; unset if the part has none.
+  AttachNode surface_node = 3;
+  // For each variant of the part (ModulePartVariants) under which a node
+  // differs from the prefab's: the whole node list as it is under that
+  // variant, in the same order.
+  repeated VariantNodes variants = 4;
+}
+
+enum NodeKind {
+  NODE_KIND_UNSPECIFIED = 0;
+  NODE_KIND_STACK = 1;
+  NODE_KIND_DOCK = 2;
+  NODE_KIND_SURFACE = 3;
+}
+
+// Where another part can be attached. Position and orientation are in the
+// part's own axes as KSP has them (+Y along the stack), metres: the axes of
+// nova.v1.PartStructure's rest pose, not swapped like Kinematics.
+message AttachNode {
+  string id = 1;  // "top", "bottom", ...; "srfAttach" for the surface node
+  NodeKind kind = 2;
+  Vec3d position = 3;
+  Vec3d orientation = 4;
+  sint32 size = 5;
+}
+
+message VariantNodes {
+  string variant = 1;  // PartVariant.Name
+  repeated AttachNode attach_nodes = 2;
 }
 
 message InstallCheck {
   // The parts the server simulates.
   repeated SimulatedPart parts = 1;
-  // Why the report was refused, one line each. Empty when it passed.
-  repeated string mismatches = 2;
+  // Definitions that are not in use, and why, one line each: the report
+  // was accepted all the same.
+  repeated string warnings = 2;
+  // Why the report was refused, one line each. Empty when it was accepted.
+  repeated string problems = 3;
 }
 
 // What the client needs to know about a part it draws for the server.
@@ -673,7 +708,9 @@ message Reconcile {
   // from then on. Equal to Clock.epoch on the topic channel.
   uint32 epoch = 1;
   double ut = 2;
-  uint32 active_vessel = 3;  // 0 for none
+  // The vessel the player flies in this world; 0 for none. Between desired
+  // worlds it changes by SetActiveVessel.
+  uint32 active_vessel = 3;
   repeated DesiredVessel vessels = 4;  // to be materialised
   repeated GhostVessel ghosts = 5;     // in the world, not materialised
   // The id of the last Separate directive sent before this (0: none): the
@@ -763,8 +800,12 @@ message WarpLimit {
 // Until the client has applied it, its frames describe one vessel. For
 // those frames the server keeps the new vessel where it rigidly is: at its
 // rest pose relative to `vessel`'s reported position and attitude, moving
-// with it. A save made in that window holds the two vessels so, without the
-// impulse.
+// with it.
+//
+// ACCEPTED: a save made in that window holds the two vessels so, and the
+// ejection impulse is lost: loading it gives two separate vessels at rest
+// against each other, and nothing pushes them apart. The save does not
+// wait for the client and the impulse is not saved.
 message Separate {
   // Increasing, never zero, never reused by this server process.
   uint32 id = 1;
@@ -774,4 +815,25 @@ message Separate {
   double impulse = 4;
   // The vessels that now exist: `vessel` first, then the new one.
   repeated VesselIdentity result = 5;
+}
+
+// The server has chosen the vessel the player flies. It is the server's
+// choice, always: when the player asks (SwitchTo, from KSP or the UI), and
+// when the active vessel ends (its root part is destroyed, it is recovered
+// or terminated). KSP follows, and never keeps a choice of its own.
+//
+// The rule when the active vessel ends (crates/nova-server/src/world.rs,
+// choose_active): the pieces it broke into come before every other vessel;
+// among equals a vessel with a command part comes first, then the most
+// massive, then the lowest id. With no vessel left, `vessel` is 0: nothing
+// is flown, and the client leaves the scene as it is until the player
+// reverts, loads or leaves.
+//
+// CHOICE: a directive of its own, not a Reconcile. A desired world restates
+// every vessel, and one sent while the pieces of a break-up are still being
+// reported would be compared with a scene that does not have their ids yet.
+// This names a vessel the client already holds: it is sent after the
+// FrameOutput whose event results introduced it.
+message SetActiveVessel {
+  uint32 vessel = 1;  // 0 for none
 }

@@ -2,36 +2,42 @@
 //! performance, default tanks), what the resources weigh, which crafts can
 //! be launched and from where.
 //!
-//! **Parts and resources are read by the server itself** from the `.cfg`
-//! files of a GameData directory ([`Catalog::from_gamedata`], [`crate::defs`]):
-//! the same files KSP loads, with nothing patching them in between. KSP
-//! takes the model, the attach nodes and the rendering from a `PART`; the
-//! server takes the name, the mass, the attach nodes, and the simulation
-//! data from the `NOVA` node inside it. The client does not send part data.
-//! It reports what KSP loaded ([`Catalog::check_install`]), and a
-//! difference refuses the game.
+//! It is put together from three sources, each the only one for its facts:
 //!
-//! **Bodies and launch sites still come from KSP** in that same report
-//! ([`bodies_from_proto`]): stock's bodies are baked into game assets, not
-//! config files.
+//! | Fact | Source |
+//! |---|---|
+//! | Which parts are simulated; dry mass; command; tanks, battery, loads, generators, engine, fuel cell, decoupler; resources | Nova's definition files ([`crate::defs`], TOML) |
+//! | A part's title | KSP's `PART` config (`title`, through stock's localisation dictionary), read with `ksp-cfg` |
+//! | That a part exists | KSP: its report of what it loaded; before one, the `PART` configs the server read |
+//! | Attach nodes, per variant | KSP: reported from the compiled prefabs; before a report, the extracted file ([`crate::defs`]) |
+//! | Bodies, launch sites | KSP's report ([`bodies_from_proto`]); before one, fixtures |
+//!
+//! Nothing else is read from a `PART`: in particular not its `mass`, which
+//! KSP no longer uses either once the server states every part's mass.
+//!
+//! A definition naming a part that does not exist is not used and is a
+//! *warning* ([`Catalog::warnings`]); games proceed. A definition file
+//! that is wrong is a *problem* ([`Catalog::problems`]) and no game starts.
 //!
 //! **Crafts** are the server's ([`crate::crafts`]): fixtures until the
 //! editor exists.
 //!
-//! With no GameData directory the server runs on [`Catalog::builtin`]: the
-//! fixture GameData compiled into it (`fixtures/GameData`: ten parts in
-//! Nova's own format) and two launch sites on the fixture Kerbin. That is
-//! what `--dev` and most tests use.
+//! With no directories the server runs on [`Catalog::builtin`]: the fixture
+//! compiled into it (`fixtures/GameData`: ten parts of its own) and two
+//! launch sites on the fixture Kerbin. That is what `--dev` and most tests
+//! use.
 //!
 //! A world's parts hold their definition (`Arc<PartDef>`), resolved when the
 //! part is created or loaded, so nothing below the core looks a name up.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use nova_proto::control as cp;
 use nova_proto::save as pb;
+
+use crate::defs::{self, NodeSet, SourceFile};
 
 /// Standard gravity used to turn specific impulse into mass flow, m/s².
 pub const G0: f64 = 9.80665;
@@ -115,8 +121,7 @@ pub enum NodeKind {
 }
 
 /// Where another part can be attached, in the part's own axes (KSP's: +Y
-/// along the stack), metres, as KSP computes it from the config: the
-/// `node_*` line scaled by `rescaleFactor`.
+/// along the stack), metres, as KSP's part loader compiled it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttachNode {
     /// `top`, `bottom`, ...; `srfAttach` for the surface node.
@@ -134,30 +139,27 @@ pub struct DecouplerDef {
     pub ejection_impulse: f64,
 }
 
-/// The config file a part definition was read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
-    /// Path below GameData, `/`-separated.
-    pub file: String,
-    /// SHA-256 of the file's bytes as the server read them.
-    pub sha256: Vec<u8>,
-}
-
+/// A part the server simulates: its Nova definition, with the title and
+/// attach nodes KSP has for the part it names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartDef {
-    /// KSP's name for the part: the config's `name` with `_` as `.`.
+    /// KSP's name for the part (`AvailablePart.name`).
     pub name: String,
+    /// From KSP's config; the name where no config was read.
     pub title: String,
+    /// The definition file, for messages.
+    pub file: String,
+    /// Provisional values standing in for a part of Nova's own.
+    pub stand_in: bool,
     /// kg.
     pub dry_mass: f64,
-    /// Stack and dock nodes, in config order: the index is KSP's index into
-    /// `Part.attachNodes`, which is what `nova.v1.Attachment` holds.
+    /// Stack and dock nodes, in KSP's order: the index is KSP's index into
+    /// `Part.attachNodes`, which is what `nova.v1.Attachment` holds. Empty
+    /// where KSP has not said and nothing was extracted.
     pub attach_nodes: Vec<AttachNode>,
     pub surface_node: Option<AttachNode>,
-    /// The server simulates this part: it has Nova data (a `NOVA` node, or
-    /// the stand-in mapping). The client takes stock behaviour off exactly
-    /// these parts, and only these can be launched.
-    pub simulated: bool,
+    /// For each variant that moves a node: the whole list under it.
+    pub variant_nodes: BTreeMap<String, Vec<AttachNode>>,
     /// A command part: the vessel can be controlled from it.
     pub command: bool,
     pub engine: Option<EngineDef>,
@@ -173,8 +175,6 @@ pub struct PartDef {
     pub solar_watts: f64,
     pub fuel_cell: Option<FuelCellDef>,
     pub decoupler: Option<DecouplerDef>,
-    /// `None` for a definition that did not come from a file.
-    pub source: Option<Source>,
 }
 
 impl PartDef {
@@ -249,31 +249,43 @@ pub struct LaunchSite {
     pub altitude: f64,
 }
 
+/// What KSP's own config says about a part.
+#[derive(Clone, Debug, PartialEq)]
+struct ConfigPart {
+    title: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     resources: BTreeMap<String, Arc<ResourceDef>>,
+    /// The parts in use: every sound definition whose part exists.
     parts: BTreeMap<String, Arc<PartDef>>,
-    /// Further definitions of a part name, from other files. KSP uses the
-    /// first one it happens to compile; which that was is learned from the
-    /// client's report. (Stock defines its kerbals twice or three times.)
-    alternatives: BTreeMap<String, Vec<Arc<PartDef>>>,
     crafts: BTreeMap<String, Arc<CraftDef>>,
     sites: Vec<LaunchSite>,
-    /// What is wrong with the Nova definitions that were read. Not empty:
-    /// no game can start.
+
+    /// Every sound part definition read, as the file gives it.
+    definitions: Vec<PartDef>,
+    /// Attach nodes extracted from a KSP earlier, by part name.
+    extracted: BTreeMap<String, NodeSet>,
+    /// KSP's `PART` configs, by part name. `None`: none were read.
+    configs: Option<BTreeMap<String, ConfigPart>>,
+    /// What a connected KSP reported: its parts and their attach nodes.
+    reported: Option<BTreeMap<String, NodeSet>>,
+
+    /// What is wrong with the definition files. Not empty: no game starts.
     problems: Vec<String>,
+    /// Definitions that are not in use because their part does not exist.
+    warnings: Vec<String>,
     /// Where it was read from, for messages.
     origin: String,
 }
-
-/// What the server and KSP disagree on, from [`Catalog::check_install`].
-pub type Mismatches = Vec<String>;
 
 impl Catalog {
     pub fn resource(&self, name: &str) -> Option<&ResourceDef> {
         self.resources.get(name).map(Arc::as_ref)
     }
 
+    /// The simulated part with this KSP name.
     pub fn part(&self, name: &str) -> Option<&Arc<PartDef>> {
         self.parts.get(name)
     }
@@ -282,6 +294,7 @@ impl Catalog {
         self.crafts.get(name)
     }
 
+    /// The parts the server simulates.
     pub fn parts(&self) -> impl Iterator<Item = &Arc<PartDef>> {
         self.parts.values()
     }
@@ -294,17 +307,21 @@ impl Catalog {
         self.crafts.values()
     }
 
-    /// Other definitions of this part name than the one in use.
-    pub fn alternatives(&self, name: &str) -> &[Arc<PartDef>] {
-        self.alternatives.get(name).map_or(&[], Vec::as_slice)
-    }
-
     pub fn problems(&self) -> &[String] {
         &self.problems
     }
 
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    /// Whether a connected KSP has said what it loaded.
+    pub fn reported(&self) -> bool {
+        self.reported.is_some()
     }
 
     /// The site with this name, or the first one: an unknown name launches
@@ -317,53 +334,66 @@ impl Catalog {
         self.crafts.insert(craft.name.clone(), Arc::new(craft));
     }
 
-    /// The catalogue of a set of config files: every `PART`, with Nova's
-    /// data where it has any, and the resources. Never fails: what is wrong
-    /// is in [`Self::problems`]. Launch sites are the fixture's until KSP
-    /// reports its own.
-    pub fn from_files(files: &[ksp_cfg::File], origin: &str) -> Catalog {
-        let defs = crate::defs::read(files);
-        let mut c = Catalog { problems: defs.problems, origin: origin.to_string(), ..Default::default() };
-        for r in defs.resources {
+    /// The catalogue of a set of definition files and, if any were read,
+    /// KSP's config files. Never fails: what is wrong is in
+    /// [`Self::problems`]. Launch sites are the fixture's until KSP reports
+    /// its own.
+    pub fn from_sources(configs: Option<&[ksp_cfg::File]>, definitions: &[SourceFile], origin: &str) -> Catalog {
+        let read = defs::read(definitions);
+        let mut c = Catalog {
+            definitions: read.parts,
+            extracted: read.attach_nodes,
+            problems: read.problems,
+            origin: origin.to_string(),
+            ..Default::default()
+        };
+        for r in read.resources {
             c.resources.insert(r.name.clone(), Arc::new(r));
         }
-        for p in defs.parts {
-            let p = Arc::new(p);
-            if c.parts.contains_key(&p.name) {
-                // A part Nova simulates must have one definition: there is
-                // no telling which KSP would use.
-                if p.simulated || c.parts[&p.name].simulated {
-                    c.problems.push(format!(
-                        "part {:?} is defined in both {} and {}",
-                        p.name,
-                        c.parts[&p.name].source.as_ref().map_or("?", |s| s.file.as_str()),
-                        p.source.as_ref().map_or("?", |s| s.file.as_str()),
-                    ));
-                }
-                c.alternatives.entry(p.name.clone()).or_default().push(p);
-            } else {
-                c.parts.insert(p.name.clone(), p);
-            }
-        }
+        c.configs = configs.map(config_parts);
         c.sites = fixture_sites();
-        crate::crafts::add_known(&mut c);
+        c.rebuild();
         c
     }
 
-    /// The catalogue of a GameData directory on disk.
-    pub fn from_gamedata(dir: &Path) -> std::io::Result<Catalog> {
-        let files = ksp_cfg::read_gamedata(dir)?;
-        Ok(Catalog::from_files(&files, &dir.display().to_string()))
+    /// The catalogue of directories on disk: KSP's GameData (for the `PART`
+    /// configs; optional) and Nova's definitions. A directory that cannot
+    /// be read is a problem, not a failure.
+    pub fn from_dirs(gamedata: Option<&Path>, definitions: &[PathBuf]) -> Catalog {
+        let mut unreadable = Vec::new();
+        let configs = gamedata.and_then(|dir| match ksp_cfg::read_gamedata(dir) {
+            Ok(files) => Some(files),
+            Err(e) => {
+                unreadable.push(format!("cannot read KSP's GameData at {}: {e}", dir.display()));
+                None
+            }
+        });
+        let mut sources = Vec::new();
+        for dir in definitions {
+            // Paths in messages are relative to GameData where the
+            // definitions are inside it, as in an install.
+            let label = gamedata
+                .and_then(|g| dir.strip_prefix(g).ok())
+                .map_or_else(|| dir.display().to_string(), |inside| inside.display().to_string());
+            match defs::read_dir(dir, &label) {
+                Ok(files) => sources.extend(files),
+                Err(e) => unreadable.push(format!("cannot read Nova's definitions at {}: {e}", dir.display())),
+            }
+        }
+        let origin = definitions.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+        let mut c = Catalog::from_sources(configs.as_deref(), &sources, &origin);
+        unreadable.append(&mut c.problems);
+        c.problems = unreadable;
+        c
     }
 
-    /// The catalogue of the fixture GameData compiled into the server
-    /// (`fixtures/GameData`): ten parts in Nova's own format, the crafts
-    /// built from them ([`crate::crafts`]), and two launch sites on the
-    /// fixture Kerbin.
+    /// The catalogue of the fixture compiled into the server
+    /// (`fixtures/GameData`): ten parts of its own, the crafts built from
+    /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
         BUILTIN.get_or_init(|| {
-            let files: Vec<ksp_cfg::File> = FIXTURE_GAMEDATA
+            let configs: Vec<ksp_cfg::File> = FIXTURE_CONFIGS
                 .iter()
                 .map(|(path, text)| ksp_cfg::File {
                     path: path.to_string(),
@@ -371,79 +401,85 @@ impl Catalog {
                     parsed: ksp_cfg::parse(text),
                 })
                 .collect();
-            Catalog::from_files(&files, "the built-in fixture")
+            let definitions: Vec<SourceFile> =
+                FIXTURE_DEFINITIONS.iter().map(|(path, text)| SourceFile { path: path.to_string(), text: text.to_string() }).collect();
+            Catalog::from_sources(Some(&configs), &definitions, "the built-in fixture")
         })
     }
 
-    /// Compare what KSP loaded with what the server read, and take the
-    /// launch sites KSP reports. `Err` lists every difference and changes
-    /// nothing: the two would simulate and show different parts.
+    /// Work out the parts in use, and the crafts that can be built of them,
+    /// from the definitions and what is known of KSP's parts.
+    fn rebuild(&mut self) {
+        self.parts.clear();
+        self.warnings.clear();
+        for def in &self.definitions {
+            let exists = match (&self.reported, &self.configs) {
+                (Some(loaded), _) => loaded.contains_key(&def.name),
+                (None, Some(configs)) => configs.contains_key(&def.name),
+                // Nothing to check against: taken on trust until KSP says.
+                (None, None) => true,
+            };
+            if !exists {
+                let who = if self.reported.is_some() {
+                    "KSP did not load".to_string()
+                } else {
+                    "no PART config defines".to_string()
+                };
+                // The usual slip: a config's `name` with its underscore.
+                let dotted = def.name.replace('_', ".");
+                let known = |name: &str| match (&self.reported, &self.configs) {
+                    (Some(loaded), _) => loaded.contains_key(name),
+                    (None, Some(configs)) => configs.contains_key(name),
+                    (None, None) => false,
+                };
+                let hint = if dotted != def.name && known(&dotted) { format!(" (KSP's name for it is {dotted:?})") } else { String::new() };
+                self.warnings.push(format!("{}: defines part {:?}, which {who}{hint}; the definition is not used", def.file, def.name));
+                continue;
+            }
+            let mut part = def.clone();
+            if let Some(config) = self.configs.as_ref().and_then(|c| c.get(&def.name)) {
+                part.title = config.title.clone();
+            }
+            let nodes = match &self.reported {
+                Some(loaded) => loaded.get(&def.name),
+                None => self.extracted.get(&def.name),
+            };
+            if let Some(nodes) = nodes {
+                part.attach_nodes = nodes.nodes.clone();
+                part.surface_node = nodes.surface.clone();
+                part.variant_nodes = nodes.variants.clone();
+            }
+            self.parts.insert(part.name.clone(), Arc::new(part));
+        }
+        // Crafts are built from the parts in use.
+        self.crafts.clear();
+        crate::crafts::add_known(self);
+    }
+
+    /// Take what a connected KSP reports it loaded: its parts with their
+    /// attach nodes, and its launch sites. From here on these, not the
+    /// config files or the extracted nodes, say which parts exist and where
+    /// their nodes are.
     ///
-    /// - Every part KSP loaded from a config file must be one the server
-    ///   read, from the same file, with the same bytes, and the file must
-    ///   not have changed since KSP loaded it. (Parts KSP builds itself,
-    ///   reported with no file, are not compared.)
-    /// - Every part the server read must be one KSP loaded.
-    /// - The Nova definitions must be sound ([`Self::problems`]).
-    ///
-    /// Where a name has several definitions, the one from the file KSP
-    /// loaded becomes the one in use.
-    pub fn check_install(
+    /// `Err` lists what makes the report unusable, or what is wrong with
+    /// the definitions ([`Self::problems`]), and changes nothing.
+    /// Definitions whose part KSP did not load are not that: they are
+    /// [`Self::warnings`] afterwards.
+    pub fn accept_report(
         &mut self,
         loaded: &[cp::LoadedPart],
         sites: &[cp::LaunchSite],
         bodies: &BTreeSet<u32>,
-    ) -> Result<(), Mismatches> {
-        const MAX_LISTED: usize = 200;
-        let mut wrong: Mismatches = self.problems.clone();
-        let mut chosen: BTreeMap<String, Arc<PartDef>> = BTreeMap::new();
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
+    ) -> Result<(), Vec<String>> {
+        let mut wrong = self.problems.clone();
+        let mut reported: BTreeMap<String, NodeSet> = BTreeMap::new();
         for l in loaded {
-            if !seen.insert(l.name.as_str()) {
-                wrong.push(format!("KSP reported part {:?} twice", l.name));
-                continue;
-            }
-            if l.file.is_empty() {
-                // A part KSP builds itself rather than compiling from a part
-                // config of record: stock's kerbals on EVA and its flag.
-                // There is nothing to compare, and nothing of the server's
-                // may depend on it.
-                if self.parts.get(&l.name).is_some_and(|p| p.simulated) {
-                    wrong.push(format!("the server simulates part {:?}, which KSP did not load from a config file", l.name));
+            match node_set_from_proto(l) {
+                Ok(set) => {
+                    // KSP holds one part per name; a repeat says nothing new.
+                    reported.entry(l.name.clone()).or_insert(set);
                 }
-                continue;
-            }
-            let Some(current) = self.parts.get(&l.name) else {
-                wrong.push(format!("KSP loaded part {:?} from {}; the server found no such part under {}", l.name, l.file, self.origin));
-                continue;
-            };
-            let from_file = |p: &&Arc<PartDef>| p.source.as_ref().is_some_and(|s| s.file == l.file);
-            let Some(def) = std::iter::once(current).chain(self.alternatives(&l.name)).find(from_file) else {
-                wrong.push(format!(
-                    "KSP loaded part {:?} from {}; the server read it from {}",
-                    l.name,
-                    l.file,
-                    current.source.as_ref().map_or("no file", |s| s.file.as_str())
-                ));
-                continue;
-            };
-            if def.source.as_ref().is_some_and(|s| s.sha256 != l.sha256) {
-                wrong.push(format!(
-                    "{} (part {:?}) is not the file the server read: it was changed after the server started, or the server read another install",
-                    l.file, l.name
-                ));
-            } else if l.changed_since_load {
-                wrong.push(format!("{} (part {:?}) was changed after KSP loaded it", l.file, l.name));
-            } else if !Arc::ptr_eq(def, current) {
-                chosen.insert(l.name.clone(), def.clone());
-            }
-        }
-        for name in self.parts.keys() {
-            if !seen.contains(name.as_str()) {
-                wrong.push(format!(
-                    "the server read part {name:?} from {}; KSP did not load it",
-                    self.parts[name].source.as_ref().map_or("no file", |s| s.file.as_str())
-                ));
+                Err(why) => wrong.push(format!("KSP reported part {:?} with {why}", l.name)),
             }
         }
         let mut new_sites = Vec::new();
@@ -463,31 +499,84 @@ impl Catalog {
             });
         }
         if !wrong.is_empty() {
-            let more = wrong.len().saturating_sub(MAX_LISTED);
-            wrong.truncate(MAX_LISTED);
-            if more > 0 {
-                wrong.push(format!("and {more} more"));
-            }
             return Err(wrong);
         }
-        for (name, def) in chosen {
-            if let Some(old) = self.parts.insert(name.clone(), def.clone()) {
-                let others = self.alternatives.entry(name).or_default();
-                others.retain(|p| !Arc::ptr_eq(p, &def));
-                others.push(old);
-            }
-        }
+        self.reported = Some(reported);
         self.sites = new_sites;
-        // Crafts are built from the parts in use.
-        self.crafts.clear();
-        crate::crafts::add_known(self);
+        self.rebuild();
         Ok(())
     }
 }
 
-/// The fixture GameData, compiled in. A test checks it against the
-/// directory.
-pub const FIXTURE_GAMEDATA: &[(&str, &str)] = &[
+/// Name and title of every `PART` in KSP's config files. Titles are
+/// stock's localisation tags, and the dictionary is a config file like any
+/// other. Where a name is defined more than once (stock defines its
+/// kerbals in each expansion) the first is taken.
+fn config_parts(files: &[ksp_cfg::File]) -> BTreeMap<String, ConfigPart> {
+    let mut english: BTreeMap<&str, &str> = BTreeMap::new();
+    for f in files {
+        for node in f.parsed.root.nodes_named("Localization") {
+            for (tag, text) in node.node("en-us").map(|n| n.values.as_slice()).unwrap_or_default() {
+                english.entry(tag).or_insert(text);
+            }
+        }
+    }
+    let mut parts = BTreeMap::new();
+    for f in files {
+        for node in f.parsed.root.nodes_named("PART") {
+            let Some(name) = node.get("name").filter(|n| !n.is_empty()) else { continue };
+            // KSP's part name: `_` becomes `.`.
+            let name = name.replace('_', ".");
+            let title = match node.get("title") {
+                Some(tag) if tag.starts_with('#') => english.get(tag).copied().unwrap_or(tag).to_string(),
+                Some(text) => text.to_string(),
+                None => name.clone(),
+            };
+            parts.entry(name).or_insert(ConfigPart { title });
+        }
+    }
+    parts
+}
+
+/// The attach nodes a client reports for one part, checked.
+fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
+    const MAX_NODES: usize = 1000;
+    fn node(n: &cp::AttachNode, surface: bool) -> Result<AttachNode, String> {
+        let v = |v: &Option<cp::Vec3d>| v.as_ref().map(|v| [v.x, v.y, v.z]).filter(|v| v.iter().all(|x| x.is_finite()));
+        let (Some(position), Some(orientation)) = (v(&n.position), v(&n.orientation)) else {
+            return Err(format!("attach node {:?} without a finite position and orientation", n.id));
+        };
+        let kind = match cp::NodeKind::try_from(n.kind) {
+            _ if surface => NodeKind::Surface,
+            Ok(cp::NodeKind::Stack) => NodeKind::Stack,
+            Ok(cp::NodeKind::Dock) => NodeKind::Dock,
+            _ => return Err(format!("attach node {:?} of no known kind", n.id)),
+        };
+        let id = if surface { defs::SURFACE_NODE_ID } else { n.id.as_str() };
+        Ok(defs::attach_node(id, kind, position, orientation, n.size))
+    }
+    if part.attach_nodes.len() > MAX_NODES || part.variants.len() > MAX_NODES {
+        return Err("too many attach nodes".into());
+    }
+    let list = |nodes: &[cp::AttachNode]| nodes.iter().map(|n| node(n, false)).collect::<Result<Vec<_>, _>>();
+    let mut set = NodeSet {
+        nodes: list(&part.attach_nodes)?,
+        surface: part.surface_node.as_ref().map(|n| node(n, true)).transpose()?,
+        variants: BTreeMap::new(),
+    };
+    for v in &part.variants {
+        let nodes = list(&v.attach_nodes)?;
+        if nodes.len() != set.nodes.len() || nodes.iter().zip(&set.nodes).any(|(a, b)| a.id != b.id) {
+            return Err(format!("variant {:?} that does not have the part's own nodes, in order", v.variant));
+        }
+        set.variants.insert(v.variant.clone(), nodes);
+    }
+    Ok(set)
+}
+
+/// The fixture's KSP side, compiled in: the `PART` configs of its ten
+/// parts. A test checks both lists against the directory.
+pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
     ("NovaFixture/Parts/boosterTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterTank.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
@@ -498,7 +587,22 @@ pub const FIXTURE_GAMEDATA: &[(&str, &str)] = &[
     ("NovaFixture/Parts/rtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rtg.cfg")),
     ("NovaFixture/Parts/solarPanel.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solarPanel.cfg")),
     ("NovaFixture/Parts/vacEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/vacEngine.cfg")),
-    ("NovaFixture/Resources.cfg", include_str!("../fixtures/GameData/NovaFixture/Resources.cfg")),
+];
+
+/// The fixture's Nova side, compiled in: its definition files, at the
+/// paths they have below the fixture GameData.
+pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
+    ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
+    ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
+    ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
+    ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
+    ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
+    ("Nova/Data/Parts/monoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/monoTank.toml")),
+    ("Nova/Data/Parts/probeCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/probeCore.toml")),
+    ("Nova/Data/Parts/rtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rtg.toml")),
+    ("Nova/Data/Parts/solarPanel.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solarPanel.toml")),
+    ("Nova/Data/Parts/vacEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/vacEngine.toml")),
+    ("Nova/Data/Resources.toml", include_str!("../fixtures/GameData/Nova/Data/Resources.toml")),
 ];
 
 /// STUB: launch pad and runway of the stock KSC, on the fixture's Kerbin.
@@ -652,7 +756,7 @@ mod tests {
         assert_eq!(Catalog::builtin().crafts().count(), 4);
         for c in Catalog::builtin().crafts() {
             for (i, p) in c.parts.iter().enumerate() {
-                assert!(part_def(&p.part).is_some_and(|d| d.simulated), "{}: {}", c.name, p.part);
+                assert!(part_def(&p.part).is_some(), "{}: {}", c.name, p.part);
                 match p.parent {
                     None => assert_eq!(i, 0),
                     Some(parent) => assert!(parent < i),

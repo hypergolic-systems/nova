@@ -237,6 +237,55 @@ namespace Nova.Client {
       }
     }
 
+    // ---- The active vessel: the server's choice -------------------------------
+    //
+    // proto/nova_control.proto, SetActiveVessel. Which vessel the player
+    // flies is the server's to say: in every desired world, and by this
+    // directive whenever it changes in between (the player asked to switch;
+    // the active vessel ended and the server chose the next). KSP never
+    // keeps a choice of its own: every physics frame its active vessel is
+    // made the server's, and stock's ways of switching are requests to the
+    // server instead (Patches.cs).
+
+    // The vessel the server last said is flown; 0 for none.
+    uint serverActive;
+    // A directive received while a desired world was waiting to be applied:
+    // it was sent after that world, so it holds after it.
+    uint? activeAfterWorld;
+    // Set while this code switches KSP's active vessel itself.
+    public bool SwitchingByNova { get; private set; }
+
+    void OnSetActiveVessel(P.SetActiveVessel directive) {
+      stats.ActiveDirectives++;
+      if (!desiredApplied && desired != null) activeAfterWorld = directive.Vessel;
+      else serverActive = directive.Vessel;
+    }
+
+    // The server's id of a KSP vessel; 0 if it is not one the server knows.
+    public uint ServerIdOf(Vessel vessel) {
+      LiveVessel lv = vessel != null ? Find(vessel) : null;
+      return lv != null ? lv.Id : 0;
+    }
+
+    // Make KSP fly the vessel the server says is flown. With none (the
+    // last vessel ended), or one KSP does not hold, KSP is left as it is.
+    void FollowActive() {
+      if (!Active || epoch == 0 || !desiredApplied || sceneLoading || !FlightGlobals.ready) return;
+      if (serverActive == 0 || !live.TryGetValue(serverActive, out LiveVessel lv)) return;
+      Vessel vessel = lv.Vessel;
+      if (vessel == null || vessel.state == Vessel.State.DEAD || vessel == FlightGlobals.ActiveVessel) return;
+      Log.Info("the server's active vessel is " + serverActive + "; switching KSP to it");
+      SwitchingByNova = true;
+      try {
+        if (FlightGlobals.ForceSetActiveVessel(vessel)) {
+          FlightInputHandler.ResumeVesselCtrlState(vessel);
+          stats.ActiveSwitches++;
+        }
+      } finally {
+        SwitchingByNova = false;
+      }
+    }
+
     // ---- Separate: what the server decided ----------------------------------
     //
     // proto/nova_control.proto, "Who changes a vessel's structure". The
@@ -550,6 +599,7 @@ namespace Nova.Client {
       public int Superseded;
       public int SeparationsReceived;
       public int SeparationsExecuted;
+      public int ActiveDirectives, ActiveSwitches;
       public int Reconciles;
       public int Kept, Rebuilt, Materialised, TornDown;
       public int PartsReused, PartsBuilt;

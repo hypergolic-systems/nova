@@ -263,13 +263,13 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 
 pub struct Core {
     cfg: Config,
-    /// Part, resource and craft definitions: read from config files, or the
-    /// built-in fixture (`crate::catalog`).
+    /// Part, resource and craft definitions: read from Nova's definition
+    /// files, or the built-in fixture (`crate::catalog`).
     catalog: Catalog,
     /// STUB: the fixture's until the client reports KSP's (ReportInstall).
     bodies: nova_sim::Ephemeris,
-    /// Why no game may start: the client reported an install that is not
-    /// the one the catalogue was read from.
+    /// Why no game may start although the definitions are sound: the
+    /// client's last report could not be used (its body table, a site).
     install_failure: Option<String>,
     world: World,
     /// The resource simulations of `world`'s vessels.
@@ -288,6 +288,11 @@ pub struct Core {
     control: Option<ConnId>,
     /// The scene the control client was last told to be in.
     client_scene: Option<Scene>,
+    /// The active vessel the control client was last told of.
+    client_active: Option<VesselId>,
+    /// Which vessel each vessel was split from, on this timeline: what a
+    /// vessel's pieces are when it ends ([`world::choose_active`]).
+    split_from: BTreeMap<VesselId, VesselId>,
 
     topic_conns: BTreeMap<ConnId, TopicConn>,
     pending: Pending,
@@ -319,8 +324,8 @@ impl Core {
         Core::with_catalog(cfg, Catalog::builtin().clone())
     }
 
-    /// A server on `catalog`: the definitions read from a GameData
-    /// directory. Reading it is the caller's; the core does no such IO.
+    /// A server on `catalog`: the definitions read from directories on
+    /// disk. Reading them is the caller's; the core does no such IO.
     pub fn with_catalog(cfg: Config, catalog: Catalog) -> Self {
         // No game yet: the client is at its main menu, and stays there until
         // a game is started or loaded.
@@ -340,6 +345,8 @@ impl Core {
             control_unwelcomed: BTreeSet::new(),
             control: None,
             client_scene: None,
+            client_active: None,
+            split_from: BTreeMap::new(),
             topic_conns: BTreeMap::new(),
             pending: Pending::default(),
             topic_results: Vec::new(),
@@ -395,6 +402,9 @@ impl Core {
             }
         }
         self.solve_dirty();
+        // After everything else this input caused: a vessel named here is
+        // one the client has already been told of.
+        self.tell_active();
         self.flush_topics();
         std::mem::take(&mut self.out)
     }
@@ -508,6 +518,7 @@ impl Core {
             last_separation: self.last_separation,
             ..Default::default()
         };
+        self.client_active = Some(self.world.active_vessel);
         if scene != Scene::Flight {
             // Nothing is materialised outside flight: there is no joint
             // left for the client to break.
@@ -550,6 +561,7 @@ impl Core {
         self.out_parts.clear();
         // Directives of the timeline that is gone; the client drops them too.
         self.pending_separations.clear();
+        self.split_from.clear();
         self.awaiting_frame = self.control.is_some();
         self.clock.ut = self.world.ut;
         self.clock.time = self.now;
@@ -638,6 +650,8 @@ impl Core {
         }
     }
 
+    /// The player asked to fly `vessel`, from KSP or from the UI. The
+    /// server grants it: the choice of active vessel is its own.
     fn op_switch_to(&mut self, vessel: VesselId) -> Outcome {
         if !self.world.vessels.contains_key(&vessel) {
             return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
@@ -645,9 +659,61 @@ impl Core {
         if self.world.active_vessel != vessel {
             self.world.active_vessel = vessel;
             self.pending.session = true;
-            self.send_desired_world(false);
+            // STUB: every vessel is in the bubble while in flight, so the
+            // desired world does not change and the directive is enough.
+            // With proximity, a switch to a vessel outside the bubble sends
+            // the new desired world first.
+            self.tell_active();
         }
         Outcome::ok()
+    }
+
+    /// Tell the control client which vessel is active, if that is not what
+    /// it was last told (proto/nova_control.proto, SetActiveVessel). Only
+    /// in flight: elsewhere nothing is flown, and the desired world for the
+    /// flight scene will say.
+    fn tell_active(&mut self) {
+        let active = self.world.active_vessel;
+        if self.control.is_none() || self.world.scene != Scene::Flight || self.client_active == Some(active) {
+            return;
+        }
+        self.client_active = Some(active);
+        self.send_control(cp::server_to_client::Kind::SetActiveVessel(cp::SetActiveVessel { vessel: active }));
+    }
+
+    /// The active vessel `ended`: choose the one the player flies now.
+    fn choose_active_after(&mut self, ended: VesselId) {
+        let pieces: BTreeSet<VesselId> = self
+            .world
+            .vessels
+            .keys()
+            .copied()
+            .filter(|id| {
+                // Walk up the splits; a vessel is split from an older one,
+                // so the walk ends.
+                let mut at = *id;
+                while let Some(from) = self.split_from.get(&at).copied() {
+                    if from == ended {
+                        return true;
+                    }
+                    at = from;
+                }
+                false
+            })
+            .collect();
+        let chosen = world::choose_active(&self.world, &pieces);
+        self.world.active_vessel = chosen;
+        self.pending.session = true;
+        match self.world.vessels.get(&chosen) {
+            Some(v) => log::info!(
+                target: "control",
+                "active vessel {ended} ended; vessel {chosen} is active now ({}, {}, {:.0} kg)",
+                if pieces.contains(&chosen) { "a piece of it" } else { "another vessel" },
+                if v.controllable() { "controllable" } else { "not controllable" },
+                v.mass(self.world.ut)
+            ),
+            None => log::info!(target: "control", "active vessel {ended} ended and no vessel is left: none is active"),
+        }
     }
 
     fn op_remove_vessel(&mut self, vessel: VesselId) -> Outcome {
@@ -656,7 +722,7 @@ impl Core {
             Ok(_) => {
                 self.forget_vessel(vessel, tp::AbsentReason::Destroyed, 0);
                 if was_active {
-                    self.pending.session = true;
+                    self.choose_active_after(vessel);
                 }
                 self.send_desired_world(false);
                 Outcome::ok()
@@ -704,6 +770,7 @@ impl Core {
         log::info!(target: "control", "control client {conn} disconnected");
         self.control = None;
         self.client_scene = None;
+        self.client_active = None;
         self.awaiting_frame = false;
         self.pending_separations.clear();
         self.hold_clock();
@@ -771,6 +838,7 @@ impl Core {
         self.control_unwelcomed.remove(&conn);
         self.control = Some(conn);
         self.client_scene = None;
+        self.client_active = None;
         // UT is held until the client's first frame says where it is.
         self.awaiting_frame = true;
         self.hold_clock();
@@ -966,6 +1034,7 @@ impl Core {
             identities.extend(self.identity(original));
         }
         for &id in new {
+            self.split_from.insert(id, original);
             self.pending.upserted.insert(id);
             self.out_full.insert(id);
             identities.extend(self.identity(id));
@@ -1009,7 +1078,7 @@ impl Core {
                     Ok(false) => {
                         self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
                         if was_active {
-                            self.pending.session = true;
+                            self.choose_active_after(e.vessel);
                         }
                         ok(vec![])
                     }
@@ -1108,7 +1177,7 @@ impl Core {
                     Ok(_) => {
                         self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
                         if was_active {
-                            self.pending.session = true;
+                            self.choose_active_after(e.vessel);
                         }
                         ok(vec![])
                     }
@@ -1158,8 +1227,8 @@ impl Core {
             return;
         };
         let outcome = match op {
-            Op::NewGame(_) | Op::LoadGame(_) | Op::Launch(_) if self.install_failure.is_some() => {
-                Outcome::new(cp::Status::Refused, self.install_failure.clone().unwrap_or_default())
+            Op::NewGame(_) | Op::LoadGame(_) | Op::Launch(_) if self.refusal().is_some() => {
+                Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
             }
             Op::NewGame(g) => {
                 self.launch_snapshot = None;
@@ -1235,57 +1304,79 @@ impl Core {
         Outcome { vessel: id, ..Outcome::ok() }
     }
 
+    /// Why no game may start, if none may: a definition file is wrong, or
+    /// the client's last report could not be used.
+    fn refusal(&self) -> Option<String> {
+        const SHOWN: usize = 4;
+        let problems = self.catalog.problems();
+        if problems.is_empty() {
+            return self.install_failure.clone();
+        }
+        let mut message =
+            format!("Nova's definitions ({}) are wrong: {}", self.catalog.origin(), problems.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; "));
+        if problems.len() > SHOWN {
+            message.push_str(&format!("; and {} more (see the server log)", problems.len() - SHOWN));
+        }
+        Some(message)
+    }
+
     /// The client's report of what KSP loaded (proto/nova_control.proto,
-    /// "What a part is"): check it against the catalogue, and take the
-    /// bodies and launch sites from it.
+    /// "What a part is"): its parts and their attach nodes, the bodies and
+    /// the launch sites. The answer names the parts the server simulates.
     fn op_report_install(&mut self, report: cp::ReportInstall) -> Outcome {
         if !self.world.vessels.is_empty() {
             return Outcome::new(cp::Status::Refused, "the install cannot be reported while the world holds vessels");
         }
-        let failed = |core: &mut Core, status: cp::Status, mismatches: Vec<String>| -> Outcome {
-            for m in &mismatches {
-                log::warn!(target: "install", "{m}");
+        let failed = |core: &mut Core, status: cp::Status, what: &str, problems: Vec<String>| -> Outcome {
+            for p in &problems {
+                log::error!(target: "install", "{p}");
             }
             const SHOWN: usize = 4;
-            let mut message = format!(
-                "Nova's part definitions ({}) do not match what KSP loaded: {}",
-                core.catalog.origin(),
-                mismatches.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; ")
-            );
-            if mismatches.len() > SHOWN {
-                message.push_str(&format!("; and {} more (see the server log)", mismatches.len() - SHOWN));
+            let mut message = format!("{what}: {}", problems.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; "));
+            if problems.len() > SHOWN {
+                message.push_str(&format!("; and {} more (see the server log)", problems.len() - SHOWN));
             }
             core.install_failure = Some(message.clone());
-            Outcome { install: Some(cp::InstallCheck { parts: vec![], mismatches }), ..Outcome::new(status, message) }
+            Outcome { install: Some(cp::InstallCheck { problems, ..Default::default() }), ..Outcome::new(status, message) }
         };
         const MAX_PARTS: usize = 100_000;
         if report.parts.len() > MAX_PARTS || report.launch_sites.len() > MAX_PARTS {
-            return failed(self, cp::Status::InvalidArgument, vec!["the report is too large".into()]);
+            return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec!["the report is too large".into()]);
         }
         let bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
             Ok(bodies) => bodies,
-            Err(why) => return failed(self, cp::Status::InvalidArgument, vec![format!("KSP's body table is not usable: {why}")]),
+            Err(why) => return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec![format!("KSP's body table is not usable: {why}")]),
         };
         let indices = bodies.iter().map(|b| b.id.0).collect();
-        if let Err(mismatches) = self.catalog.check_install(&report.parts, &report.launch_sites, &indices) {
-            return failed(self, cp::Status::Refused, mismatches);
+        if let Err(problems) = self.catalog.accept_report(&report.parts, &report.launch_sites, &indices) {
+            let what = if self.catalog.problems().is_empty() {
+                "KSP's report is not usable".to_string()
+            } else {
+                format!("Nova's definitions ({}) are wrong", self.catalog.origin())
+            };
+            return failed(self, cp::Status::Refused, &what, problems);
         }
         let simulated: Vec<cp::SimulatedPart> = self
             .catalog
             .parts()
-            .filter(|p| p.simulated)
             .map(|p| cp::SimulatedPart {
                 name: p.name.clone(),
                 command: p.command,
                 thrust_transform: p.engine.as_ref().map(|e| e.thrust_transform.clone()).unwrap_or_default(),
             })
             .collect();
+        // Not a refusal: the definition is left out and the game goes on.
+        for warning in self.catalog.warnings() {
+            log::warn!(target: "install", "{warning}");
+        }
         log::info!(
             target: "install",
-            "KSP loaded what the server read from {}: {} parts ({} simulated), {} crafts; {} bodies from KSP",
-            self.catalog.origin(),
-            self.catalog.parts().count(),
+            "KSP reported {} parts with their attach nodes: {} simulated from the definitions in {} ({} stand-ins, {} not in use), {} crafts; {} bodies from KSP",
+            report.parts.len(),
             simulated.len(),
+            self.catalog.origin(),
+            self.catalog.parts().filter(|p| p.stand_in).count(),
+            self.catalog.warnings().len(),
             self.catalog.crafts().count(),
             bodies.len()
         );
@@ -1294,7 +1385,10 @@ impl Core {
         // Snapshots to revert to were built on the old bodies.
         self.launch_snapshot = None;
         self.prelaunch_snapshot = None;
-        Outcome { install: Some(cp::InstallCheck { parts: simulated, mismatches: vec![] }), ..Outcome::ok() }
+        Outcome {
+            install: Some(cp::InstallCheck { parts: simulated, warnings: self.catalog.warnings().to_vec(), problems: vec![] }),
+            ..Outcome::ok()
+        }
     }
 
     /// Fire the active vessel's next stage. Engines ignite; for each
@@ -1462,8 +1556,8 @@ impl Core {
             Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
-            Op::LoadGame(_) if self.install_failure.is_some() => {
-                Outcome::new(cp::Status::Refused, self.install_failure.clone().unwrap_or_default())
+            Op::LoadGame(_) if self.refusal().is_some() => {
+                Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
             }
             Op::LoadGame(g) => {
                 let outcome = self.op_load(&g.name);

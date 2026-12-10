@@ -1,0 +1,10 @@
+# OKTO Probe Core (fixture). The format: crates/nova-server/src/defs.rs.
+part = "probeCore"
+dry_mass_kg = 100
+command = true
+
+[battery]
+capacity_j = 18000
+
+[load]
+power_w = 30

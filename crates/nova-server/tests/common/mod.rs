@@ -50,7 +50,8 @@ impl Drop for TestServer {
     }
 }
 
-/// The fixture GameData the server has compiled in, on disk.
+/// The fixture GameData the server has compiled in, on disk: `PART`
+/// configs under `NovaFixture`, Nova's definitions under `Nova/Data`.
 pub fn fixture_gamedata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/GameData")
 }
@@ -61,10 +62,39 @@ pub fn stock_shaped_gamedata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/stock-shaped/GameData")
 }
 
-/// A scratch copy of a GameData directory, to spoil.
-pub fn copy_gamedata(from: &Path, name: &str) -> PathBuf {
+/// The definitions Nova ships (`data/`: the stock stand-ins).
+pub fn shipped_definitions() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+/// Attach nodes extracted from a real KSP (`just extract-attach-nodes`).
+pub fn extracted_definitions() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/extracted")
+}
+
+/// What a server with no KSP runs the stock parts on.
+pub fn stock_definitions() -> Vec<PathBuf> {
+    vec![shipped_definitions(), extracted_definitions()]
+}
+
+/// The catalogue of the stock-shaped install, with no KSP connected.
+pub fn stock_catalog() -> nova_server::catalog::Catalog {
+    nova_server::catalog::Catalog::from_dirs(Some(&stock_shaped_gamedata()), &stock_definitions())
+}
+
+/// Server arguments for `gamedata` with these definitions.
+pub fn server_args(gamedata: &Path, definitions: &[PathBuf]) -> Vec<String> {
+    let mut args = vec!["--gamedata".to_string(), gamedata.to_str().unwrap().to_string()];
+    for dir in definitions {
+        args.extend(["--definitions".to_string(), dir.to_str().unwrap().to_string()]);
+    }
+    args
+}
+
+/// A scratch copy of a directory, to spoil.
+pub fn copy_dir(from: &Path, name: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let to = std::env::temp_dir().join(format!("nova-gamedata-{name}-{}-{n}", std::process::id()));
+    let to = std::env::temp_dir().join(format!("nova-scratch-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&to);
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -82,19 +112,51 @@ pub fn copy_gamedata(from: &Path, name: &str) -> PathBuf {
     to
 }
 
-/// What a KSP that loaded `gamedata` would report: every part, the file it
-/// came from and that file's hash, as mod/Nova.Client does.
+/// The attach nodes a real KSP compiled, as the mod reports them: the
+/// extracted file stands for KSP's prefabs.
+pub fn ksp_nodes() -> std::collections::BTreeMap<String, nova_server::defs::NodeSet> {
+    let files = nova_server::defs::read_dir(&extracted_definitions(), "extracted").expect("reading the extracted nodes");
+    let read = nova_server::defs::read(&files);
+    assert_eq!(read.problems, Vec::<String>::new());
+    read.attach_nodes
+}
+
+pub fn node_to_proto(n: &nova_server::catalog::AttachNode) -> nova_proto::control::AttachNode {
+    use nova_proto::control as cp;
+    use nova_server::catalog::NodeKind;
+    let v = |v: [f64; 3]| Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] });
+    cp::AttachNode {
+        id: n.id.clone(),
+        kind: match n.kind {
+            NodeKind::Stack => cp::NodeKind::Stack,
+            NodeKind::Dock => cp::NodeKind::Dock,
+            NodeKind::Surface => cp::NodeKind::Surface,
+        } as i32,
+        position: v(n.position),
+        orientation: v(n.orientation),
+        size: n.size,
+    }
+}
+
+/// What a KSP that loaded `gamedata` would report: every part by name, as
+/// mod/Nova.Client does, with the attach nodes of its prefab.
 pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
-    use sha2::{Digest, Sha256};
+    let nodes = ksp_nodes();
     let mut parts = Vec::new();
     for file in ksp_cfg::read_gamedata(gamedata).expect("reading GameData") {
         for node in file.parsed.root.nodes_named("PART") {
             let Some(name) = node.get("name") else { continue };
+            let name = name.replace('_', ".");
+            let set = nodes.get(&name).cloned().unwrap_or_default();
             parts.push(nova_proto::control::LoadedPart {
-                name: name.replace('_', "."),
-                file: file.path.clone(),
-                sha256: Sha256::digest(&file.bytes).to_vec(),
-                changed_since_load: false,
+                name,
+                attach_nodes: set.nodes.iter().map(node_to_proto).collect(),
+                surface_node: set.surface.as_ref().map(node_to_proto),
+                variants: set
+                    .variants
+                    .iter()
+                    .map(|(variant, nodes)| nova_proto::control::VariantNodes { variant: variant.clone(), attach_nodes: nodes.iter().map(node_to_proto).collect() })
+                    .collect(),
             });
         }
     }

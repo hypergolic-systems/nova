@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Security.Cryptography;
 using UnityEngine;
 using P = Nova.Protocol.Control;
 
@@ -10,12 +8,12 @@ namespace Nova.Client {
   // What KSP loaded, reported to the server, and what the server then asks
   // of the prefabs (proto/nova_control.proto, "What a part is").
   //
-  // The server reads part definitions itself, from the same GameData
-  // directory. This sends it no part data: only, for every part KSP's part
-  // loader holds, the name, the config file it came from and a hash of that
-  // file, so that the server can tell whether it read the same thing. The
-  // bodies and the launch site do come from here: stock's bodies are not in
-  // config files.
+  // What a part is to the simulation is in Nova's own definition files,
+  // which the server reads; nothing of that passes through here. This
+  // reports what only KSP has: the names of the parts its part loader
+  // holds, their attach nodes as it compiled them (some come from model
+  // transforms and some move with a part's variant, so the config files do
+  // not give them), the bodies and the launch site.
   static class Install {
     // STAND-IN: stock's launch pad. KSP only knows where its launch sites
     // are once the space centre has been loaded, which is after this is
@@ -27,48 +25,18 @@ namespace Nova.Client {
     // The parts the server simulates, whose prefabs carry the Nova module.
     public static readonly List<string> Simulated = new List<string>();
 
-    static string GameData => Path.GetFullPath(Path.Combine(KSPUtil.ApplicationRootPath, "GameData"));
-
-    // Path below GameData with '/' separators: the form the server uses.
-    static string Relative(string path) {
-      string root = GameData.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-      string full = Path.GetFullPath(path);
-      if (full.StartsWith(root, StringComparison.Ordinal)) full = full.Substring(root.Length);
-      return full.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/');
-    }
+    // The parts as last reported: taken before stock's modules (and with
+    // them the variants) come off the prefabs. For the harness, which
+    // writes the attach nodes out for servers that run with no KSP.
+    public static List<P.LoadedPart> Reported = new List<P.LoadedPart>();
 
     public static P.ReportInstall Report() {
       var report = new P.ReportInstall();
-      var hashes = new Dictionary<string, byte[]>();
-      var changed = new Dictionary<string, bool>();
-      using (SHA256 sha = SHA256.Create()) {
-        foreach (AvailablePart info in PartLoader.LoadedPartsList) {
-          if (info == null || string.IsNullOrEmpty(info.name)) continue;
-          var loaded = new P.LoadedPart { Name = info.name, File = "", Sha256 = new byte[0] };
-          string path = info.configFileFullName;
-          if (!string.IsNullOrEmpty(path)) {
-            loaded.File = Relative(path);
-            if (!hashes.TryGetValue(path, out byte[] hash)) {
-              try {
-                hash = sha.ComputeHash(File.ReadAllBytes(path));
-                // What KSP holds is the file as it was when the game
-                // database read it; the time it recorded then says whether
-                // the bytes just hashed are still those.
-                UrlDir.UrlFile file = info.partUrlConfig != null ? info.partUrlConfig.parent : null;
-                changed[path] = file != null && File.GetLastWriteTime(path) != file.fileTime;
-              } catch (Exception e) {
-                Log.Warn("cannot read " + path + ": " + e.Message);
-                hash = new byte[0];
-                changed[path] = true;
-              }
-              hashes[path] = hash;
-            }
-            loaded.Sha256 = hash;
-            loaded.ChangedSinceLoad = changed[path];
-          }
-          report.Parts.Add(loaded);
-        }
+      foreach (AvailablePart info in PartLoader.LoadedPartsList) {
+        if (info == null || string.IsNullOrEmpty(info.name)) continue;
+        report.Parts.Add(Describe(info));
       }
+      Reported = new List<P.LoadedPart>(report.Parts);
       Bodies(report);
       report.LaunchSites.Add(new P.LaunchSite {
         Name = "LaunchPad",
@@ -78,6 +46,58 @@ namespace Nova.Client {
         Altitude = PadAltitude,
       });
       return report;
+    }
+
+    static P.Vec3d Vec(Vector3 v) => new P.Vec3d { X = v.x, Y = v.y, Z = v.z };
+
+    static P.AttachNode Node(AttachNode node) => new P.AttachNode {
+      Id = node.id ?? "",
+      Kind = node.nodeType == AttachNode.NodeType.Dock ? P.NodeKind.NodeKindDock
+        : node.nodeType == AttachNode.NodeType.Surface ? P.NodeKind.NodeKindSurface
+        : P.NodeKind.NodeKindStack,
+      Position = Vec(node.position),
+      Orientation = Vec(node.orientation),
+      Size = node.size,
+    };
+
+    // A part's name and its prefab's attach nodes, in the part's own axes.
+    static P.LoadedPart Describe(AvailablePart info) {
+      var loaded = new P.LoadedPart { Name = info.name };
+      Part prefab = info.partPrefab;
+      if (prefab == null) return loaded;
+      foreach (AttachNode node in prefab.attachNodes) loaded.AttachNodes.Add(Node(node));
+      if (prefab.srfAttachNode != null && prefab.attachRules != null && prefab.attachRules.srfAttach) {
+        P.AttachNode surface = Node(prefab.srfAttachNode);
+        surface.Kind = P.NodeKind.NodeKindSurface;
+        loaded.SurfaceNode = surface;
+      }
+
+      // A variant holds a copy of every node, changed or not, and applying
+      // it overwrites the part's node of the same id (ModulePartVariants).
+      // Only the variants under which a node ends up somewhere else are
+      // reported, each with the whole list as it then is.
+      ModulePartVariants variants = prefab.FindModuleImplementing<ModulePartVariants>();
+      if (variants == null || variants.variantList == null) return loaded;
+      foreach (PartVariant variant in variants.variantList) {
+        if (variant == null || variant.AttachNodes == null) continue;
+        var under = new P.VariantNodes { Variant = variant.Name ?? "" };
+        bool differs = false;
+        foreach (AttachNode node in prefab.attachNodes) {
+          AttachNode moved = variant.AttachNodes.Find(n => n.id == node.id);
+          if (moved == null) {
+            under.AttachNodes.Add(Node(node));
+            continue;
+          }
+          P.AttachNode described = Node(node);
+          described.Position = Vec(moved.position);
+          described.Orientation = Vec(moved.orientation);
+          described.Size = moved.size;
+          differs |= moved.position != node.position || moved.orientation != node.orientation || moved.size != node.size;
+          under.AttachNodes.Add(described);
+        }
+        if (differs) loaded.Variants.Add(under);
+      }
+      return loaded;
     }
 
     static void Bodies(P.ReportInstall report) {

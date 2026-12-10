@@ -143,7 +143,10 @@ namespace Nova.Client {
       materialised -= rebuilt;
 
       if (live.TryGetValue(world.ActiveVessel, out LiveVessel active) && active.Vessel != null) {
-        if (FlightGlobals.ActiveVessel != active.Vessel) FlightGlobals.ForceSetActiveVessel(active.Vessel);
+        if (FlightGlobals.ActiveVessel != active.Vessel) {
+          SwitchingByNova = true;
+          try { FlightGlobals.ForceSetActiveVessel(active.Vessel); } finally { SwitchingByNova = false; }
+        }
         if (wanted.TryGetValue(world.ActiveVessel, out P.DesiredVessel d)) {
           FlightInputHandler.state.mainThrottle = (float)d.Throttle;
           if (active.Vessel.ctrlState != null) active.Vessel.ctrlState.mainThrottle = (float)d.Throttle;

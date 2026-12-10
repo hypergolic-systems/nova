@@ -33,7 +33,7 @@ namespace Nova.Client {
     public Link State { get; private set; } = Link.Starting;
     // Why the link failed, as shown to the player.
     public string Failure { get; private set; }
-    // Connected, the install checked, stock behaviour off the parts the
+    // Connected, KSP's parts reported, stock behaviour off the parts the
     // server simulates: Nova is in charge.
     public bool Active => State == Link.Up && installAccepted;
 
@@ -48,9 +48,12 @@ namespace Nova.Client {
     P.Welcome welcome;
     bool installReported;
     bool installAccepted;
-    // What the server said differs between its definitions and KSP's.
-    readonly List<string> installMismatches = new List<string>();
+    // What the server said of the report: definitions it does not use
+    // (the game goes on), and what makes it refuse (no game starts).
+    readonly List<string> installWarnings = new List<string>();
+    readonly List<string> installProblems = new List<string>();
     string gameData;
+    string definitions;
 
     uint nextCommand = 1;
     readonly Dictionary<uint, Action<P.CommandResult>> commandCallbacks = new Dictionary<uint, Action<P.CommandResult>>();
@@ -66,15 +69,16 @@ namespace Nova.Client {
       dataDirectory = Environment.GetEnvironmentVariable(ServerProcess.DataDirEnv);
       if (string.IsNullOrEmpty(dataDirectory)) dataDirectory = Path.Combine(KSPUtil.ApplicationRootPath, "NovaData");
       string binary = ServerProcess.BinaryPath(modDirectory);
-      gameData = Environment.GetEnvironmentVariable(ServerProcess.GameDataEnv);
-      if (string.IsNullOrEmpty(gameData)) gameData = Path.GetFullPath(Path.Combine(KSPUtil.ApplicationRootPath, "GameData"));
+      gameData = Path.GetFullPath(Path.Combine(KSPUtil.ApplicationRootPath, "GameData"));
+      definitions = Environment.GetEnvironmentVariable(ServerProcess.DefinitionsEnv);
+      if (string.IsNullOrEmpty(definitions)) definitions = Path.Combine(Path.Combine(gameData, "Nova"), "Data");
       Patches.Install();
       GameEvents.onLevelWasLoadedGUIReady.Add(OnSceneReady);
 
-      Log.Info("starting " + binary + " (data in " + dataDirectory + ", part definitions from " + gameData + ")");
+      Log.Info("starting " + binary + " (data in " + dataDirectory + ", definitions from " + definitions + ")");
       var worker = new Thread(() => {
         try {
-          server.Start(binary, dataDirectory, gameData, TimeSpan.FromSeconds(15));
+          server.Start(binary, dataDirectory, gameData, definitions, TimeSpan.FromSeconds(15));
           Announcement a = server.Announcement;
           connection = new Connection(a.Control);
           connection.Send(new P.ClientToServer {
@@ -118,8 +122,8 @@ namespace Nova.Client {
       if (HighLogic.LoadedSceneIsFlight && !FlightDriver.Pause) FlightDriver.SetPause(true, false);
     }
 
-    // The server is there, and will not run a game on this install: its
-    // part definitions are not the ones KSP loaded. Nova does not take
+    // The server is there, and will not run a game: a definition file is
+    // wrong, or what KSP reported could not be used. Nova does not take
     // charge, and says why.
     bool refused;
     void Refuse(string why) {
@@ -138,7 +142,7 @@ namespace Nova.Client {
       failureShown = true;
       string log = server.Announcement != null ? server.Announcement.LogPath : Path.Combine(dataDirectory, "nova-server.log");
       string text = refused
-        ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. Check that KSP and Nova's server read the same GameData, and restart KSP.\nServer log: " + log
+        ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. Correct the definition files it names (GameData/Nova/Data) and restart KSP.\nServer log: " + log
         : "Nova's simulation server is not available:\n\n" + Failure + "\n\nThe game cannot continue. Restart KSP and load your save.\nServer log: " + log;
       PopupDialog.SpawnPopupDialog(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), "NovaServerFailure", "Nova", text, "OK", true, HighLogic.UISkin);
     }
@@ -198,6 +202,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Separate:
           OnSeparate(message.Separate);
           break;
+        case P.ServerToClient.KindOneofCase.SetActiveVessel:
+          OnSetActiveVessel(message.SetActiveVessel);
+          break;
         case P.ServerToClient.KindOneofCase.WarpLimit:
           break;
       }
@@ -253,15 +260,22 @@ namespace Nova.Client {
 
     public void RevertToEditor() => Send("revert_to_editor", new P.Command { RevertToEditor = new P.RevertToEditor() });
 
+    // The player asked to fly another vessel. KSP does not switch: the
+    // server answers with SetActiveVessel, or refuses.
+    public void SwitchTo(uint vessel) =>
+      Send("switch_to", new P.Command { SwitchTo = new P.SwitchTo { Vessel = vessel } },
+        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot switch vessel: " + r.Message); });
+
     public void RequestScene(P.Scene scene) =>
       Send("request_scene", new P.Command { RequestScene = new P.RequestScene { Scene = scene } });
 
     // ---- The install -------------------------------------------------------
 
     // Once, at the first main menu after the handshake: tell the server what
-    // KSP loaded. If that is what the server read, it answers with the
-    // parts it simulates, and stock behaviour comes off those. If it is not,
-    // no game starts.
+    // KSP loaded. It answers with the parts it simulates, and stock
+    // behaviour comes off those. A definition for a part KSP does not have
+    // is a warning and the game goes on; a definition file that is wrong
+    // refuses every game.
     void ReportInstall() {
       if (installReported || State != Link.Up || HighLogic.LoadedScene != GameScenes.MAINMENU) return;
       if (!PartLoader.Instance.IsReady() || FlightGlobals.Bodies == null || FlightGlobals.Bodies.Count == 0) return;
@@ -273,14 +287,16 @@ namespace Nova.Client {
         Fail("could not describe what KSP loaded: " + e);
         return;
       }
-      Log.Info("reporting what KSP loaded: " + report.Parts.Count + " parts, " + report.Bodies.Count + " bodies");
+      Log.Info("reporting what KSP loaded: " + report.Parts.Count + " parts with their attach nodes, " + report.Bodies.Count + " bodies");
       Send("report_install", new P.Command { ReportInstall = report }, result => {
         if (result.Status != P.Status.StatusOk) {
-          if (result.Install != null) installMismatches.AddRange(result.Install.Mismatches);
-          foreach (string mismatch in installMismatches) Log.Info("install mismatch: " + mismatch);
+          if (result.Install != null) installProblems.AddRange(result.Install.Problems);
+          foreach (string problem in installProblems) Log.Info("install problem: " + problem);
           Refuse(result.Message);
           return;
         }
+        if (result.Install != null) installWarnings.AddRange(result.Install.Warnings);
+        foreach (string warning in installWarnings) Log.Warn("a Nova definition is not in use: " + warning);
         Install.TakeOver(result.Install != null ? result.Install.Parts : new List<P.SimulatedPart>());
         // The editor lists craft files from these folders and logs an error
         // if they are missing. They stay empty: craft files are the
@@ -330,6 +346,8 @@ namespace Nova.Client {
     }
 
     void OnReconcile(P.Reconcile world) {
+      // A directive that follows this world is applied after it.
+      activeAfterWorld = null;
       stats.Reconciles++;
       receivedEpoch = world.Epoch;
       desired = world;
@@ -376,6 +394,10 @@ namespace Nova.Client {
           if (!physicsFrame) return;
           ReconcileLive(desired);
         }
+        // The world names the vessel flown, unless a directive sent after
+        // it has named another since.
+        serverActive = activeAfterWorld ?? desired.ActiveVessel;
+        activeAfterWorld = null;
       } else {
         if (desired.Epoch != epoch && HighLogic.LoadedSceneHasPlanetarium) Planetarium.SetUniversalTime(desired.Ut);
         ResetTimeline(desired.Epoch);
@@ -484,6 +506,7 @@ namespace Nova.Client {
         RunSeparations();
         Converge(true);
         RunSeparations();
+        FollowActive();
       }
       earlyCost = Stopwatch.GetTimestamp() - start;
     }

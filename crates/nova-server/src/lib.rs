@@ -9,9 +9,10 @@
 //! feeds the core from one task.
 //!
 //! - [`world`]: vessels, parts, stores; structural operations.
-//! - [`catalog`]: what parts and resources are; the check against what KSP loaded.
-//! - [`defs`]: part and resource definitions from KSP config files (the
-//!   `NOVA` node; STAND-IN mapping of seven stock parts).
+//! - [`catalog`]: what parts and resources are, put together from Nova's
+//!   definitions and what KSP says of its parts.
+//! - [`defs`]: Nova's definition files (TOML): parts, resources, extracted
+//!   attach nodes.
 //! - [`crafts`]: STAND-IN fixture crafts, until the editor exists.
 //! - [`resources`]: TEMPORARY seam to `nova_solver`.
 //! - [`orbit`]: state vectors to Keplerian elements.

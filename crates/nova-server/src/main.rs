@@ -3,7 +3,7 @@
 //! Started by the Nova mod as a child process:
 //!
 //! ```text
-//! nova-server --data-dir <dir> --gamedata <KSP>/GameData
+//! nova-server --data-dir <dir> --gamedata <KSP>/GameData --definitions <KSP>/GameData/Nova/Data
 //! ```
 //!
 //! - It binds two loopback ports of its own choosing and **announces** them
@@ -15,9 +15,12 @@
 //!   for `--linger-secs`, or on SIGTERM / SIGINT. The exit code is 0 for all
 //!   of these.
 //! - It logs JSON lines to `--log-file` (default `<data-dir>/nova-server.log`).
-//! - It reads its part and resource definitions from the `.cfg` files under
-//!   `--gamedata`, the directory KSP loads its own from. Without it, it runs
-//!   on the fixture definitions compiled into it.
+//! - It reads its part and resource definitions from the `*.toml` files
+//!   under each `--definitions` directory (Nova's own format:
+//!   `nova_server::defs`), and the parts' titles from KSP's `PART` configs
+//!   under `--gamedata`. With `--gamedata` alone the definitions are those
+//!   in `<gamedata>/Nova/Data`. With neither it runs on the fixture
+//!   compiled into it.
 //!
 //! Standalone, for UI development and tests:
 //!
@@ -51,10 +54,16 @@ struct Args {
     /// Where saves and the log live.
     #[arg(long, default_value = "nova-data")]
     data_dir: PathBuf,
-    /// The GameData directory to read part and resource definitions from:
-    /// the one KSP loads. Default: the fixture definitions compiled in.
+    /// KSP's GameData directory: its PART configs say which parts exist
+    /// (until KSP reports that itself) and what they are called.
     #[arg(long)]
     gamedata: Option<PathBuf>,
+    /// A directory of Nova's definition files (*.toml, any depth): parts,
+    /// resources, extracted attach nodes. Repeatable. Default:
+    /// <gamedata>/Nova/Data; with no --gamedata either, the fixture
+    /// definitions compiled in.
+    #[arg(long = "definitions")]
+    definitions: Vec<PathBuf>,
     /// Control-channel port on 127.0.0.1. Default: any free port (47600 with --dev).
     #[arg(long)]
     control_port: Option<u16>,
@@ -179,35 +188,38 @@ fn main() -> ExitCode {
 
         // After the announcement, so that the parent is not kept waiting;
         // a client that connects meanwhile waits in the listener's queue.
-        let catalog = match &args.gamedata {
-            None => Catalog::builtin().clone(),
-            Some(dir) => {
-                let began = Instant::now();
-                let catalog = match Catalog::from_gamedata(dir) {
-                    Ok(catalog) => catalog,
-                    Err(e) => {
-                        // Not fatal here: the client's report of what KSP
-                        // loaded will not match, and that is where the
-                        // player is told.
-                        log::error!(target: "install", "cannot read {}: {e}", dir.display());
-                        Catalog::from_files(&[], &format!("{}, which could not be read: {e}", dir.display()))
-                    }
-                };
-                log::info!(
-                    target: "install",
-                    "read {}: {} parts ({} simulated), {} resources, {} crafts, in {:.0} ms",
-                    dir.display(),
-                    catalog.parts().count(),
-                    catalog.parts().filter(|p| p.simulated).count(),
-                    catalog.resources().count(),
-                    catalog.crafts().count(),
-                    began.elapsed().as_secs_f64() * 1000.0
-                );
-                for problem in catalog.problems() {
-                    log::warn!(target: "install", "{problem}");
-                }
-                catalog
+        let catalog = if args.gamedata.is_none() && args.definitions.is_empty() {
+            Catalog::builtin().clone()
+        } else {
+            let began = Instant::now();
+            let definitions = match (&args.gamedata, args.definitions.is_empty()) {
+                (Some(gamedata), true) => vec![gamedata.join("Nova").join("Data")],
+                _ => args.definitions.clone(),
+            };
+            let catalog = Catalog::from_dirs(args.gamedata.as_deref(), &definitions);
+            log::info!(
+                target: "install",
+                "read the definitions in {}: {} parts simulated ({} stand-ins), {} resources, {} crafts, in {:.0} ms",
+                catalog.origin(),
+                catalog.parts().count(),
+                catalog.parts().filter(|p| p.stand_in).count(),
+                catalog.resources().count(),
+                catalog.crafts().count(),
+                began.elapsed().as_secs_f64() * 1000.0
+            );
+            // Not fatal here: no game starts while a definition is wrong,
+            // and that refusal is where the player is told.
+            for problem in catalog.problems() {
+                log::error!(target: "install", "{problem}");
             }
+            // Warnings wait for KSP's report where one is coming: what KSP
+            // loaded, not what the config files say, settles them.
+            if args.dev {
+                for warning in catalog.warnings() {
+                    log::warn!(target: "install", "{warning}");
+                }
+            }
+            catalog
         };
         let core = Core::with_catalog(
             Config {

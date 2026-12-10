@@ -2,8 +2,8 @@
 //!
 //! STAND-IN for server-side craft documents (docs/architecture.md §9):
 //! until the editor exists, the crafts that can be launched are the
-//! fixtures here, each offered when the catalogue has all of its parts and
-//! simulates them. Vessel definitions originate on the server: the client
+//! fixtures here, each offered when the catalogue simulates all of its
+//! parts. Vessel definitions originate on the server: the client
 //! never constructs one.
 //!
 //! On the fixture parts (`fixtures/GameData`):
@@ -22,12 +22,14 @@
 //!
 //! These four have no rest poses: nothing draws them.
 //!
-//! On stock parts (the stand-in mapping in [`crate::defs`]):
+//! On stock parts (the stand-in definitions in `data/Parts/Stock`):
 //!
 //! `slice`: the vertical slice's craft, a single stack. OKTO probe core,
 //! Z-200 battery, FL-T100 tank, LV-909, TD-12 decoupler, FL-T400 tank,
 //! LV-T45. Firing order: LV-T45; decoupler; LV-909. Its parts are placed by
-//! their attach nodes, as the editor would stack them.
+//! their attach nodes, as the editor would stack them: the nodes KSP
+//! reported, or, with no KSP, the ones extracted from it earlier. Without
+//! either the craft is not offered.
 
 use nova_proto::save as pb;
 
@@ -48,8 +50,8 @@ fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
 }
 
 /// A craft that is one stack, top first: each part's `top` node on the
-/// `bottom` node of the one before it. `None` if a part is missing, is not
-/// simulated, or lacks the node.
+/// `bottom` node of the one before it. `None` if a part is not simulated or
+/// its node is not known.
 pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<usize>)]) -> Option<CraftDef> {
     let mut craft = CraftDef { name: name.to_string(), title: title.to_string(), parts: Vec::new(), root_height: 0.0 };
     // Of the current part's origin, in the root's axes (KSP's: +Y up the stack).
@@ -57,7 +59,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
     let mut lowest = 0.0f64;
     let mut previous: Option<&crate::catalog::PartDef> = None;
     for (i, (part_name, stage)) in parts.iter().enumerate() {
-        let def = catalog.part(part_name).filter(|d| d.simulated)?;
+        let def = catalog.part(part_name)?;
         let mut attachment = None;
         if let Some(above) = previous {
             let (parent_node, bottom) = above.node("bottom")?;
@@ -135,7 +137,7 @@ pub fn add_known(catalog: &mut Catalog) {
         ),
     ];
     for (name, title, parts) in fixtures {
-        if parts.iter().all(|p| catalog.part(&p.part).is_some_and(|d| d.simulated)) {
+        if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             catalog.insert_craft(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height: 0.0 });
         }
     }

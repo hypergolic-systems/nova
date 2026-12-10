@@ -1,0 +1,6 @@
+# OX-STAT Solar Panel (fixture). The format: crates/nova-server/src/defs.rs.
+part = "solarPanel"
+dry_mass_kg = 5
+
+[solar]
+power_w = 60

@@ -24,8 +24,10 @@ nova-proto = { path = "../nova-proto" }
 nova-sim = { path = "../nova-sim" }
 nova-solver = { path = "../nova-solver" }
 prost.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+toml.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 

@@ -8,8 +8,9 @@
 //! writes.
 //!
 //! The expected numbers are stock's, written out here rather than read from
-//! the game, so that a mistake in the server's reading of the part configs
-//! (crates/nova-server/src/defs.rs) shows up as a failed check.
+//! the game or from Nova's definition files (data/Parts/Stock), so that a
+//! wrong value there, or a mistake in reading it, shows up as a failed
+//! check.
 
 use crate::scenario::{Ctx, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
@@ -18,14 +19,16 @@ use nova_proto::topics as tp;
 use nova_scripted_client::topics::{sample, TopicProbe};
 use prost::Message as _;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use nova_server::catalog::{AttachNode, NodeKind};
+use nova_server::defs::NodeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
         name: "nova-connect",
-        about: "the mod starts nova-server on KSP's GameData, handshakes, reports what KSP loaded (which is what the server read), and exchanges frames; KSP's save path writes nothing",
+        about: "the mod starts nova-server on Nova's definition files, handshakes, reports what KSP loaded (part names and attach nodes), and exchanges frames; KSP's save path writes nothing",
         run: connect,
     },
     Scenario {
@@ -50,12 +53,12 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-breakage",
-        about: "parts destroyed by KSP (a leaf, a part mid-tree, a vessel's root) reach the server as explicit events, and both sides hold the same pieces",
+        about: "parts destroyed by KSP (a leaf, a part mid-tree, a vessel's root) reach the server as explicit events, and both sides hold the same pieces; which vessel is flown is the server's choice: a stock switch is a request it grants, and when the active vessel's root is destroyed it picks the next",
         run: breakage,
     },
     Scenario {
         name: "nova-crash",
-        about: "a hard landing: destroyed parts and broken joints reach the server as events, and both sides end with the same wreckage",
+        about: "a hard landing: destroyed parts and broken joints reach the server as events, and both sides end with the same wreckage, flying the vessel the server chose",
         run: crash,
     },
     Scenario {
@@ -69,9 +72,14 @@ pub const ALL: &[Scenario] = &[
         run: no_server,
     },
     Scenario {
-        name: "nova-mismatch",
-        about: "(start KSP with NOVA_GAMEDATA pointing at a GameData whose FL-T400 config was edited, and --allow-log-errors) the server's part definitions are not what KSP loaded: no game starts, and the player is told which file",
-        run: mismatch,
+        name: "nova-missing-part",
+        about: "(start KSP with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
+        run: missing_part,
+    },
+    Scenario {
+        name: "nova-extract-nodes",
+        about: "(with NOVA_EXTRACT_OUT=<file> in the harness's environment) write the attach nodes KSP compiled, for the parts the server simulates (NOVA_EXTRACT_PARTS=all: every part), as a Nova definition file for servers that run with no KSP",
+        run: extract_nodes,
     },
     Scenario {
         name: "nova-server-lost",
@@ -419,18 +427,21 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["state"] == "Up" && s["server_running"] == true, "the mod started nova-server and completed the handshake")?;
     ctx.check(f(&s["server_pid"]) > 0.0 && s["topics_url"].as_str().is_some_and(|u| u.starts_with("ws://127.0.0.1:")), "the server announced itself and its topic channel")?;
     ctx.step(format!("  server pid {} control {} topics {} build {}", s["server_pid"], s["control"], s["topics_url"], s["server_build"]));
-    ctx.check(s["install_accepted"] == true && s["install_mismatches"] == json!([]), "what KSP loaded is what the server read from the same GameData: the install check passed")?;
-    let gamedata = ctx.ksp.ksp_dir.join("GameData");
-    ctx.check(s["gamedata"].as_str().is_some_and(|g| std::path::Path::new(g) == gamedata), format!("the server was given this KSP's GameData ({})", gamedata.display()))?;
+    ctx.check(s["install_accepted"] == true && s["install_warnings"] == json!([]) && s["install_problems"] == json!([]), "the server took what KSP reported: every definition names a part KSP loaded, and none is wrong")?;
+    let definitions = ctx.ksp.ksp_dir.join("GameData/Nova/Data");
+    ctx.check(s["definitions"].as_str().is_some_and(|d| std::path::Path::new(d) == definitions), format!("the server was given Nova's own definition files ({})", definitions.display()))?;
     let mut simulated: Vec<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     simulated.sort();
     let mut expected: Vec<String> = CRAFT.iter().map(|c| c.0.to_string()).collect();
     expected.sort();
     ctx.check(simulated == expected, format!("the server named the parts it simulates, and stock modules were removed from exactly those prefabs ({})", simulated.len()))?;
     let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
-    let read = log.lines().find(|l| l.contains("KSP loaded what the server read")).map(str::to_string);
+    let read = log.lines().find(|l| l.contains("KSP reported")).map(str::to_string);
     ctx.step(format!("  server: {}", read.as_deref().unwrap_or("(no install line in the server log)")));
-    ctx.check(read.is_some_and(|l| l.contains("(7 simulated)") && l.contains("bodies from KSP")), "the server read its part definitions from the config files; KSP sent it none, only the bodies")?;
+    ctx.check(read.is_some_and(|l| l.contains(": 7 simulated") && l.contains("(7 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the seven parts its definition files name, all marked stand-ins; KSP sent it names, attach nodes and bodies")?;
+    let started = log.lines().find(|l| l.contains("read the definitions in")).map(str::to_string);
+    ctx.step(format!("  server: {}", started.as_deref().unwrap_or("(no start line in the server log)")));
+    ctx.check(started.is_some_and(|l| l.contains("7 parts simulated (7 stand-ins), 2 resources, 0 crafts")), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
 
     let info = ctx.call("info", json!({}))?;
     let assemblies: Vec<String> = info["assemblies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -608,6 +619,16 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     ctx.check(worst < 1e-4, format!("every part's rest position is where KSP's own attach nodes put it (worst {worst:.6} m over {} parts)", saved.parts.len()))?;
     ctx.check(indices_agree, "and each attachment names the node indices KSP has for top and bottom")?;
 
+    ctx.step("the attach nodes checked in for servers with no KSP are the ones this KSP reported");
+    let reported = reported_nodes(ctx, false)?;
+    let checked_in = checked_in_nodes()?;
+    for (name, set) in &reported {
+        if checked_in.get(name) != Some(set) {
+            bail!("the extracted attach nodes of {name} are stale: run `just extract-attach-nodes`. KSP has {set:?}; the file has {:?}", checked_in.get(name));
+        }
+    }
+    ctx.check(reported.len() == CRAFT.len() && checked_in.len() == reported.len(), format!("crates/nova-server/fixtures/extracted/attach-nodes.toml holds exactly these {} parts, node for node", reported.len()))?;
+
     ctx.step("it rests on the pad under KSP's physics");
     std::thread::sleep(Duration::from_secs(3));
     let later = nova(ctx, "vessels", json!({}))?;
@@ -777,7 +798,7 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     let directives = nova(ctx, "separations", json!({}))?;
     let d = directives.as_array().and_then(|a| a.first()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
     ctx.check(d["executed"] == true && d["vessel"] == id && f(&d["part"]) as u32 == decoupler, "it named the vessel and the decoupler, and the joint was there to break")?;
-    ctx.check(f(&d["impulse"]) == 1000.0, "with the TD-12's ejection impulse, from the server's reading of its config (100 kN for one frame, half each way)")?;
+    ctx.check(f(&d["impulse"]) == 1000.0, "with the TD-12's ejection impulse, from its definition file (stock's 100 kN for one frame, half each way)")?;
     let result = d["result"].as_array().cloned().unwrap_or_default();
     ctx.check(result.len() == 2 && result[0]["vessel"] == id && f(&result[1]["vessel"]) as u32 == announced_lower, "its result is the two vessels the server already had")?;
     ctx.check(result.iter().all(|r| r["ksp_id"] == r["vessel"]), format!("KSP's vessels carry exactly the ids the directive announced ({} and {})", result[0]["ksp_id"], result[1]["ksp_id"]))?;
@@ -905,7 +926,30 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
     for x in settled["vessels"].as_array().into_iter().flatten().filter(|x| x["exists"] == true) {
         ctx.check(x["ksp_id"] == x["id"], format!("vessel {}: KSP's id is the server's", x["id"]))?;
     }
+
+    ctx.step("and both fly the same vessel: the one the server says");
+    let active = check_active(ctx)?;
+    if active != id {
+        ctx.check(!ksp.contains_key(&id) && ksp.contains_key(&active), format!("the launched vessel ended with its root, and the server chose vessel {active} from the wreckage"))?;
+    } else {
+        ctx.check(ksp.contains_key(&id), "the launched vessel's root survived, and it is still the one flown")?;
+    }
     finish(ctx, log_from, warnings)
+}
+
+/// The vessel the server says is flown, once KSP is flying it too.
+fn check_active(ctx: &mut Ctx) -> Result<u32> {
+    let mut ui = topics(ctx, &[(tp::TopicKind::Session, 0)])?;
+    let server = ui.session.as_ref().map_or(0, |x| x.active_vessel);
+    if server == 0 {
+        ui.subscribe(tp::TopicKind::Vessels, 0)?;
+        ui.sync()?;
+        ctx.check(ui.vessels.is_empty(), "the server flies no vessel, and that is because it has none")?;
+        return Ok(0);
+    }
+    let v = wait_vessels(ctx, "KSP to fly the vessel the server chose", 20, |v| f(&v["ksp_active"]) as u32 == server && f(&v["server_active"]) as u32 == server)?;
+    ctx.check(vessel(&v, server)?["active"] == true, format!("KSP flies vessel {server}, the one the server's session names"))?;
+    Ok(server)
 }
 
 /// What each side holds: vessel id -> its parts, sorted.
@@ -961,6 +1005,40 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
     command_ok(ctx, "stage", "stage", json!({}))?;
     let two = wait_vessels(ctx, "two vessels", 20, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
     let lower_id = two["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] != id)).map(|x| f(&x["id"]) as u32).ok_or_else(|| anyhow!("no second vessel"))?;
+    let flown = check_active(ctx)?;
+    ctx.check(flown == id, "the root side of the separation is still the vessel flown")?;
+
+    ctx.step("stock's vessel switch (the [ and ] keys, the map view) is a request, which the server grants");
+    let before = status(ctx)?;
+    let switched = nova(ctx, "stock_switch", json!({"vessel": lower_id}))?;
+    ctx.check(switched == false, "FlightGlobals.SetActiveVessel did not switch by itself")?;
+    let s = wait_status(ctx, "the server's answer to the switch", 20, |s| s["commands"]["switch_to"]["done"] == true)?;
+    ctx.check(s["commands"]["switch_to"]["ok"] == true, "it became a SwitchTo command, and the server granted it")?;
+    let flown = check_active(ctx)?;
+    ctx.check(flown == lower_id, "KSP then followed the server to the booster")?;
+    let s = status(ctx)?;
+    ctx.check(f(&s["active_directives"]) == f(&before["active_directives"]) + 1.0 && f(&s["reconcile"]["count"]) == f(&before["reconcile"]["count"]), "told by one SetActiveVessel directive; no desired world was restated")?;
+
+    ctx.step("stock's own choice of the next vessel does nothing");
+    // What stock runs half a second after an active vessel's root is
+    // destroyed: it would take the nearest controllable vessel, the probe.
+    let asked = f(&s["commands"]["switch_to"]["id"]);
+    nova(ctx, "stock_attempt_switch", json!({}))?;
+    std::thread::sleep(Duration::from_millis(500));
+    let s = status(ctx)?;
+    let flown = check_active(ctx)?;
+    ctx.check(f(&s["commands"]["switch_to"]["id"]) == asked && flown == lower_id, "KSP stays on the server's vessel, and asked for nothing")?;
+
+    ctx.step("a switch the server refuses leaves KSP where it is; and back, through stock's forced switch");
+    let refused = command(ctx, "switch_to", "switch_to", json!({"vessel": 999_999}))?;
+    let flown = check_active(ctx)?;
+    ctx.check(refused["status"] == "StatusUnknownTarget" && flown == lower_id, "no such vessel: refused, nothing changed")?;
+    let switched = nova(ctx, "stock_switch", json!({"vessel": id, "force": "true"}))?;
+    ctx.check(switched == false, "FlightGlobals.ForceSetActiveVessel did not switch by itself either")?;
+    wait_status(ctx, "the server's answer to the switch back", 20, |s| s["commands"]["switch_to"]["done"] == true && s["commands"]["switch_to"]["ok"] == true)?;
+    let flown = check_active(ctx)?;
+    ctx.check(flown == id, "the probe is flown again")?;
+    wait_vessels(ctx, "both vessels back under physics after the switches", 60, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["packed"] == false)))?;
     let splits_before = f(&status(ctx)?["splits"]);
 
     ctx.step("a leaf: the booster's engine");
@@ -987,46 +1065,142 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
     for x in v["vessels"].as_array().into_iter().flatten().filter(|x| x["exists"] == true) {
         ctx.check(x["ksp_id"] == x["id"], format!("vessel {}: KSP's id is the server's", x["id"]))?;
     }
+    let flown = check_active(ctx)?;
+    ctx.check(flown == id, "through all of that the probe core stayed the vessel flown: its root never went")?;
+
+    ctx.step("the active vessel's root: the vessel ends, and the server chooses which piece is flown");
+    let directives = f(&status(ctx)?["active_directives"]);
+    let pieces = destroy(ctx, ids[0], "after the active vessel's root")?;
+    ctx.check(pieces.len() == 2 && !pieces.contains_key(&id), format!("vessel {id} ended with its root; two pieces of wreckage are left"))?;
+    // Neither can be controlled, so the rule gives the most massive: the
+    // full FL-T400 (2250 kg) over the FL-T100 with the LV-909 (1062.5 kg).
+    let heavy = pieces.iter().find(|(_, p)| **p == set(&ids[5..6])).map(|(k, _)| *k).ok_or_else(|| anyhow!("the booster tank is not a vessel"))?;
+    let active = check_active(ctx)?;
+    ctx.check(active == heavy, format!("the server chose vessel {heavy}, the most massive piece, and KSP flies it"))?;
+    let s = status(ctx)?;
+    ctx.check(f(&s["active_directives"]) == directives + 1.0, "told by one SetActiveVessel directive")?;
+    // Stock would end the flight four seconds after the root went, if it
+    // were still flying the dead vessel.
+    std::thread::sleep(Duration::from_secs(5));
+    let dialogs = ctx.call("dialogs", json!({}))?;
+    let flown = check_active(ctx)?;
+    ctx.check(flown == heavy && dialogs.as_array().is_some_and(Vec::is_empty), format!("and it stays so: stock neither picked a vessel of its own nor ended the flight ({dialogs})"))?;
+
     let s = status(ctx)?;
     ctx.check(s["superseded"] == 0, "none of it crossed a directive")?;
-    finish(ctx, log_from, warnings)
+    // The refused switch is logged by the mod as a warning; it is the one expected.
+    finish(ctx, log_from, warnings + 1.0)
 }
 
-fn mismatch(ctx: &mut Ctx) -> Result<()> {
-    let s = wait_status_any(ctx, "the install check to be answered", 90, |s| s["state"] == "Failed" || s["active"] == true)?;
-    ctx.check(s["state"] == "Failed" && s["install_refused"] == true && s["active"] == false, "the server refused this install, and Nova is not in charge")?;
-    ctx.check(s["server_running"] == true, "the server itself is up: this is a refusal, not a lost link")?;
-    let why = s["failure"].as_str().unwrap_or("").to_string();
-    ctx.step(format!("  failure: {why}"));
-    ctx.check(why.contains("do not match what KSP loaded"), "the failure says the part definitions do not match")?;
-    ctx.check(why.contains("fuelTankT400.cfg") && why.contains("\"fuelTank\""), "and names the file and the part")?;
-    let mismatches = s["install_mismatches"].as_array().cloned().unwrap_or_default();
-    ctx.check(mismatches.len() == 1, format!("exactly the one edited file differs ({mismatches:?})"))?;
-    ctx.check(s["simulated_parts"] == json!([]), "no prefab was touched: stock parts keep their stock modules")?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while nova(ctx, "failure_dialog", json!({}))? != true {
-        if Instant::now() > deadline {
-            bail!("no dialog was shown");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let dialogs = ctx.call("dialogs", json!({}))?;
-    ctx.check(dialogs.as_array().is_some_and(|a| a.iter().any(|d| d == "Nova")), format!("the player is shown a dialog ({dialogs})"))?;
-    let errors = logged_errors(ctx, &json!(0))?;
-    ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] Nova cannot run on this install:"), format!("and it is in KSP.log, once: {errors:?}"))?;
-    let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
-    let warned = log.lines().filter(|l| l.contains("\"WARN\"") && l.contains("fuelTankT400.cfg")).count();
-    ctx.check(warned == 1, "the server's log has the difference too")?;
+// ---- Definitions and what KSP has --------------------------------------------
 
-    ctx.step("a Nova game cannot be started; stock still works");
-    nova(ctx, "new_game", json!({"title": "Harness"}))?;
-    std::thread::sleep(Duration::from_secs(1));
-    let s = status(ctx)?;
-    ctx.check(s["commands"]["new_game"].is_null() && f(&s["epoch"]) == 0.0, "the mod sends no command on a refused install")?;
-    ctx.call("new_game", json!({"name": "nova-harness-stock", "mode": "SANDBOX"}))?;
-    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
-    ctx.check(ctx.ksp.ksp_dir.join("saves/nova-harness-stock/persistent.sfs").exists(), "KSP's own save path is untouched when Nova is not in charge")?;
+/// The attach nodes the mod reported to the server, by part name: every
+/// part's, or only those of the parts the server simulates.
+fn reported_nodes(ctx: &mut Ctx, all: bool) -> Result<BTreeMap<String, NodeSet>> {
+    let simulated: BTreeSet<String> =
+        status(ctx)?["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let parts = nova(ctx, "reported_parts", json!({}))?;
+    let node = |n: &Value| -> Result<AttachNode> {
+        let kind = match n["kind"].as_str() {
+            Some("stack") => NodeKind::Stack,
+            Some("dock") => NodeKind::Dock,
+            Some("surface") => NodeKind::Surface,
+            other => bail!("an attach node of kind {other:?}"),
+        };
+        let id = if kind == NodeKind::Surface { nova_server::defs::SURFACE_NODE_ID } else { n["id"].as_str().unwrap_or("") };
+        Ok(nova_server::defs::attach_node(id, kind, vec3(&n["position"]), vec3(&n["orientation"]), n["size"].as_i64().unwrap_or(0) as i32))
+    };
+    let list = |nodes: &Value| nodes.as_array().into_iter().flatten().map(&node).collect::<Result<Vec<_>>>();
+    let mut sets = BTreeMap::new();
+    for part in parts.as_array().into_iter().flatten() {
+        let name = part["name"].as_str().unwrap_or("").to_string();
+        if !all && !simulated.contains(&name) {
+            continue;
+        }
+        let mut set = NodeSet { nodes: list(&part["nodes"])?, surface: None, variants: BTreeMap::new() };
+        if !part["surface"].is_null() {
+            set.surface = Some(node(&part["surface"])?);
+        }
+        for variant in part["variants"].as_array().into_iter().flatten() {
+            set.variants.insert(variant["name"].as_str().unwrap_or("").to_string(), list(&variant["nodes"])?);
+        }
+        sets.insert(name, set);
+    }
+    Ok(sets)
+}
+
+/// The extracted attach nodes checked in for servers that run with no KSP.
+fn checked_in_nodes() -> Result<BTreeMap<String, NodeSet>> {
+    let file = nova_server::defs::SourceFile {
+        path: "crates/nova-server/fixtures/extracted/attach-nodes.toml".into(),
+        text: include_str!("../../nova-server/fixtures/extracted/attach-nodes.toml").into(),
+    };
+    let read = nova_server::defs::read(&[file]);
+    if !read.problems.is_empty() {
+        bail!("the checked-in attach nodes do not read: {:?}", read.problems);
+    }
+    Ok(read.attach_nodes)
+}
+
+/// Write out the attach nodes KSP compiled: `just extract-attach-nodes`.
+fn extract_nodes(ctx: &mut Ctx) -> Result<()> {
+    let out = std::env::var("NOVA_EXTRACT_OUT").context("set NOVA_EXTRACT_OUT to the file to write")?;
+    let all = std::env::var("NOVA_EXTRACT_PARTS").is_ok_and(|v| v == "all");
+    ready(ctx)?;
+    let sets = reported_nodes(ctx, all)?;
+    ctx.check(!sets.is_empty(), format!("KSP reported attach nodes for {} part(s)", sets.len()))?;
+    let version = ctx.call("info", json!({}))?["ksp_version"].as_str().unwrap_or("1.12.5").to_string();
+    let header = format!(
+        "Attach nodes as KSP {version} compiled them, by part: what a connected KSP reports to\nnova-server at start, written out for servers that run with no KSP.\n\nGENERATED by `just extract-attach-nodes`. Do not edit: run that again.\nThe format is documented in crates/nova-server/src/defs.rs."
+    );
+    let text = nova_server::defs::write_attach_nodes(&header, &sets);
+    // What was written must be what the server will read.
+    let back = nova_server::defs::read(&[nova_server::defs::SourceFile { path: out.clone(), text: text.clone() }]);
+    ctx.check(back.problems.is_empty() && back.attach_nodes == sets, "the file reads back as exactly the nodes KSP reported")?;
+    std::fs::write(&out, &text).with_context(|| format!("writing {out}"))?;
+    let (nodes, variants): (usize, usize) = sets.values().fold((0, 0), |(n, v), s| (n + s.nodes.len(), v + s.variants.len()));
+    ctx.step(format!("  wrote {out}: {} parts, {nodes} nodes, {variants} variant node sets, {} bytes", sets.len(), text.len()));
     Ok(())
+}
+
+/// The name of the part the extra definition is for, and its file.
+const MISSING_PART: &str = "novaHarnessNoSuchPart";
+const MISSING_FILE: &str = "Parts/noSuchPart.toml";
+
+fn missing_part(ctx: &mut Ctx) -> Result<()> {
+    let s = ready(ctx)?;
+    ctx.check(s["state"] == "Up" && s["active"] == true && s["install_accepted"] == true, "a definition for a part KSP does not have refuses nothing: Nova is in charge")?;
+    let warnings: Vec<String> = s["install_warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    ctx.step(format!("  warnings: {warnings:?}"));
+    ctx.check(warnings.len() == 1, "the server answered the report with exactly one warning")?;
+    ctx.check(warnings[0].contains(&format!("{MISSING_PART:?}")) && warnings[0].contains(MISSING_FILE) && warnings[0].contains("which KSP did not load"), "it names the part and the definition file, and says KSP did not load it")?;
+    ctx.check(s["install_problems"] == json!([]), "and it is not a problem")?;
+    ctx.check(s["warnings"] == 1 && s["errors"] == 0, "the mod logged it as a warning, once, and no error")?;
+    let simulated = s["simulated_parts"].as_array().map_or(0, Vec::len);
+    ctx.check(simulated == CRAFT.len() && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the seven parts KSP does have are simulated; the missing one is not")?;
+    let problems = server_log_problems(ctx, 0)?;
+    for p in &problems {
+        println!("    server log: {p}");
+    }
+    ctx.check(
+        problems.len() == 1 && problems[0].contains("\"WARN\"") && problems[0].contains(MISSING_PART) && problems[0].contains(MISSING_FILE),
+        "the server's log has that one warning, naming the part and the file, and nothing else at WARN or ERROR",
+    )?;
+    let dialogs = ctx.call("dialogs", json!({}))?;
+    ctx.check(dialogs.as_array().is_some_and(|a| !a.iter().any(|d| d == "Nova")), "the player is not stopped by a dialog")?;
+
+    ctx.step("the game goes on: the craft launches and flies");
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let id = to_pad(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?.clone();
+    check_stock_off(ctx, &v)?;
+    check_mass(ctx, &v, wet_mass(), "on the pad")?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    ignite(ctx, &mut ui, id, part_ids(&v)[5])?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
+    ctx.check(f(&vessel(&up, id)?["applied_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
+    finish(ctx, log_from, 1.0)
 }
 
 // ---- The link failing ---------------------------------------------------------

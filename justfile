@@ -186,6 +186,15 @@ server-build:
 server-dev *args: server-build
     target/debug/nova-server --dev --log-stderr "$@"
 
+# The same on stock's parts, with no KSP: the stand-in definitions Nova
+# ships (data/), stock-shaped PART configs for the titles, and the attach
+# nodes extracted from a real KSP (`just extract-attach-nodes`). This is the
+# catalogue that has the `slice` craft.
+server-dev-stock *args: server-build
+    target/debug/nova-server --dev --log-stderr \
+        --gamedata crates/nova-server/fixtures/stock-shaped/GameData \
+        --definitions data --definitions crates/nova-server/fixtures/extracted "$@"
+
 # Fly the scripted demonstration flight against a running `just server-dev`,
 # on a loop (forward args, e.g. `--speed 10 --passes 1`).
 server-demo *args: server-build
@@ -283,7 +292,8 @@ client-build config="Release": client-proto
     dotnet build mod/Nova.Client/Nova.Client.csproj -c {{config}}
 
 # Install Nova.Client and a release nova-server into a KSP directory as
-# GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server).
+# GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server, and
+# Data/: Nova's definition files, from data/).
 client-install ksp_path: client-build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -300,10 +310,11 @@ client-install ksp_path: client-build
     # whose reference is not loaded yet; the library has to sort first.
     cp mod/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
+    cp -R data "$ksp/GameData/Nova/Data"
     echo "Installed → $ksp/GameData/Nova"
 
-# The stock parts the server simulates (STOCK_STAND_INS in
-# crates/nova-server/src/defs.rs): what a pruned test install must keep.
+# The stock parts Nova has stand-in definitions for (data/Parts/Stock):
+# what a pruned test install must keep.
 nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liquidEngine3.v2,liquidEngine2.v2,Decoupler.1"
 # The test install for the client: a clone of the base install with those
 # parts only, plus Nova.Client. The base install is not touched.
@@ -321,25 +332,34 @@ harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stag
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures run {{scenarios}}
 
-# A copy of the test install's config files with one part edited (the
-# FL-T400's dry mass): what nova-mismatch starts the server on, so that it
-# reads something other than what KSP loads.
-harness_mismatch_dir := justfile_directory() / 'target/nova-mismatch-gamedata'
+# Nova's definitions with one more file, for a part KSP does not have: what
+# nova-missing-part starts the server on.
+harness_missing_part_dir := justfile_directory() / 'target/nova-missing-part-definitions'
 
 # The ways Nova can fail to take charge, each in its own KSP: the server
-# cannot be started, the server read part definitions that are not KSP's,
-# and the server dies in flight. Each logs the one error it is about, hence
-# --allow-log-errors; the scenarios check that it is the only one.
+# cannot be started, and the server dies in flight. Each logs the one error
+# it is about, hence --allow-log-errors; the scenarios check that it is the
+# only one. Between them, one that is not a failure: a definition for a part
+# KSP does not have is a warning, and the game goes on.
 harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
-    rm -rf "{{harness_mismatch_dir}}" && mkdir -p "{{harness_mismatch_dir}}"
-    cd "{{harness_nova_dir}}/GameData" && find -L . -name '*.cfg' -exec cp --parents {} "{{harness_mismatch_dir}}" \;
-    sed -i 's/^\(\s*mass = \)0.25/\10.26/' "{{harness_mismatch_dir}}/Squad/Parts/FuelTank/Size1_Tanks/fuelTankT400.cfg"
+    rm -rf "{{harness_missing_part_dir}}" && cp -R data "{{harness_missing_part_dir}}"
+    printf 'part = "novaHarnessNoSuchPart"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
-        --fast-boot stub-textures --ksp-env NOVA_GAMEDATA="{{harness_mismatch_dir}}" run nova-mismatch --allow-log-errors
+        --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run nova-missing-part
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures run nova-server-lost --allow-log-errors
+
+# Regenerate the attach nodes checked in for servers that run with no KSP
+# (crates/nova-server/fixtures/extracted/attach-nodes.toml): boot KSP, and
+# write out what its part loader compiled for the parts Nova simulates.
+# `just extract-attach-nodes all <file>` writes every loaded part's instead
+# (from the pruned test install: point KSP_HARNESS_NOVA_DIR at a full one
+# with Nova.Client for all of stock).
+extract-attach-nodes parts="simulated" out=(justfile_directory() / "crates/nova-server/fixtures/extracted/attach-nodes.toml"): harness-nova-install
+    NOVA_EXTRACT_OUT="{{out}}" NOVA_EXTRACT_PARTS="{{parts}}" target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" \
+        --run-dir target/ksp-harness-nova --fast-boot stub-textures run nova-extract-nodes
 
 # --- Release packaging ---
 

@@ -38,6 +38,23 @@ namespace Nova.Client {
   //         and Quickload.
   //    10-11. FlightDriver.RevertToLaunch / RevertToPrelaunch: the pause
   //         menu's revert buttons become RevertToLaunch / RevertToEditor.
+  //
+  // C. Which vessel is flown is the server's choice (SetActiveVessel).
+  //    12.  FlightGlobals.setActiveVessel, the one funnel under
+  //         SetActiveVessel and ForceSetActiveVessel: the vessel-switch
+  //         keys, the map view's "switch to", a double click on a vessel.
+  //         A switch Nova did not make becomes the SwitchTo command and
+  //         KSP stays where it is; it follows when the server grants it.
+  //         (Stock modules that switch by themselves, docking ports and
+  //         the claw, are not on any part Nova simulates; a kerbal on EVA
+  //         is not supported yet and would arrive here as a request.)
+  //    13.  FlightLogger.AttemptVesselSwitch: stock's own choice of the
+  //         next vessel, half a second after the active one's root part is
+  //         destroyed. It does nothing: the server has chosen already.
+  //    14-15. FlightDriver.StartAndFocusVessel, both overloads: the
+  //         tracking station's "fly" and its like. The vessel becomes
+  //         SwitchTo, the scene RequestScene. UNVERIFIED in the game: no
+  //         vessel is shown outside flight yet, so nothing can be picked.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -111,6 +128,57 @@ namespace Nova.Client {
         if (scene == GameScenes.MAINMENU && !HighLogic.LoadedSceneIsGame) return true;
         Log.Info("scene " + scene + " asked for; requesting it from the server");
         nova.RequestScene(wanted);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightGlobals), "setActiveVessel", new[] { typeof(Vessel), typeof(bool), typeof(bool) })]
+    static class SetActiveVessel {
+      static bool Prefix(Vessel v, ref bool __result) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.SwitchingByNova) return true;
+        // A flight scene starting: nothing is flown yet, and stock focuses
+        // the vessel the Game names, which is the one the server named.
+        if (ReferenceEquals(FlightGlobals.ActiveVessel, null)) return true;
+        __result = false;
+        uint id = nova.ServerIdOf(v);
+        if (id == 0) {
+          Log.Info("a switch to a vessel the server does not know was asked for; ignored");
+          return false;
+        }
+        Log.Info("a switch to vessel " + id + " asked for; requesting it from the server");
+        nova.SwitchTo(id);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightLogger), nameof(FlightLogger.AttemptVesselSwitch))]
+    static class AttemptVesselSwitch {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.StartAndFocusVessel), new[] { typeof(string), typeof(int) })]
+    static class StartAndFocusVesselFromFile {
+      static bool Prefix(int vesselToFocusIdx) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.LoadingByNova) return true;
+        var vessels = FlightGlobals.Vessels;
+        if (vessels != null && vesselToFocusIdx >= 0 && vesselToFocusIdx < vessels.Count && vessels[vesselToFocusIdx] != null)
+          nova.SwitchTo(vessels[vesselToFocusIdx].persistentId);
+        nova.RequestScene(Protocol.Control.Scene.SceneFlight);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.StartAndFocusVessel), new[] { typeof(Game), typeof(int) })]
+    static class StartAndFocusVesselFromGame {
+      static bool Prefix(Game stateToLoad, int vesselToFocusIdx) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.LoadingByNova) return true;
+        var vessels = stateToLoad != null && stateToLoad.flightState != null ? stateToLoad.flightState.protoVessels : null;
+        if (vessels != null && vesselToFocusIdx >= 0 && vesselToFocusIdx < vessels.Count && vessels[vesselToFocusIdx] != null)
+          nova.SwitchTo(vessels[vesselToFocusIdx].persistentId);
+        nova.RequestScene(Protocol.Control.Scene.SceneFlight);
         return false;
       }
     }

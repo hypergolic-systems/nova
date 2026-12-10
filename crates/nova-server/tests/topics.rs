@@ -226,7 +226,8 @@ fn switching_vessel_from_the_ui_updates_the_session_and_tells_ksp() {
     assert_eq!(ui.messages[index].events.len(), 2, "session, then result");
     c.step().unwrap();
     assert_eq!(c.active_vessel, v);
-    assert_eq!(c.reconciles.last().unwrap().active_vessel, v);
+    assert_eq!(c.active_directives, vec![v], "by a SetActiveVessel directive");
+    assert_eq!(c.reconciles.last().unwrap().active_vessel, w, "no desired world was restated for it");
     // Both vessels stayed materialised and untouched.
     assert_eq!(c.stats.torn_down + c.stats.rebuilt, 0);
 

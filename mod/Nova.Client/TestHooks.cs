@@ -41,6 +41,23 @@ namespace Nova.Client {
         case "thrust_changes": return new List<object>(thrustChanges.ToArray());
         case "separations": return new List<object>(separationLog.ToArray());
         case "attach_nodes": return HookAttachNodes(Text(args, "part", ""));
+        case "reported_parts": return HookReportedParts();
+        case "switch_to": SwitchTo(Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture)); return true;
+        // Stock's way of switching vessel (the [ and ] keys, the map view),
+        // to prove it is a request to the server and not a switch.
+        case "stock_switch": {
+          uint id = Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture);
+          if (!live.TryGetValue(id, out LiveVessel target) || target.Vessel == null) throw new ArgumentException("no live vessel " + id);
+          bool force = Text(args, "force", "false") == "true";
+          return force ? FlightGlobals.ForceSetActiveVessel(target.Vessel) : FlightGlobals.SetActiveVessel(target.Vessel);
+        }
+        // Stock's own choice of the next vessel after the active one's
+        // root is destroyed (FlightLogger), which must do nothing.
+        case "stock_attempt_switch": {
+          if (FlightLogger.fetch == null) throw new InvalidOperationException("no FlightLogger");
+          FlightLogger.fetch.AttemptVesselSwitch();
+          return true;
+        }
         // The stock entry points, to prove the patches route them.
         case "stock_quicksave": QuickSaveLoad.QuickSave(); return true;
         case "stock_revert": FlightDriver.RevertToLaunch(); return true;
@@ -71,8 +88,39 @@ namespace Nova.Client {
     // was there to break, and the KSP vessels its identities went to.
     readonly List<object> separationLog = new List<object>();
 
-    // A prefab's stack and dock nodes as KSP built them from the config:
-    // what the server's own reading of the same file must agree with.
+    // Every part as it was reported to the server, attach nodes and all:
+    // what the harness writes out as the extracted attach-node file.
+    static object HookReportedParts() {
+      List<object> Nodes(List<P.AttachNode> nodes) {
+        var list = new List<object>();
+        foreach (P.AttachNode node in nodes) list.Add(Described(node));
+        return list;
+      }
+      var parts = new List<object>();
+      foreach (P.LoadedPart part in Install.Reported) {
+        var variants = new List<object>();
+        foreach (P.VariantNodes variant in part.Variants)
+          variants.Add(new Dictionary<string, object> { ["name"] = variant.Variant, ["nodes"] = Nodes(variant.AttachNodes) });
+        parts.Add(new Dictionary<string, object> {
+          ["name"] = part.Name,
+          ["nodes"] = Nodes(part.AttachNodes),
+          ["surface"] = part.SurfaceNode != null ? Described(part.SurfaceNode) : null,
+          ["variants"] = variants,
+        });
+      }
+      return parts;
+    }
+
+    static Dictionary<string, object> Described(P.AttachNode node) => new Dictionary<string, object> {
+      ["id"] = node.Id,
+      ["kind"] = node.Kind == P.NodeKind.NodeKindDock ? "dock" : node.Kind == P.NodeKind.NodeKindSurface ? "surface" : "stack",
+      ["position"] = new List<object> { node.Position.X, node.Position.Y, node.Position.Z },
+      ["orientation"] = new List<object> { node.Orientation.X, node.Orientation.Y, node.Orientation.Z },
+      ["size"] = node.Size,
+    };
+
+    // A prefab's stack and dock nodes as KSP holds them now: what the
+    // server stacked the craft from must agree with.
     static object HookAttachNodes(string name) {
       AvailablePart info = PartLoader.getPartInfoByName(name);
       if (info == null || info.partPrefab == null) throw new ArgumentException("no part '" + name + "'");
@@ -164,7 +212,12 @@ namespace Nova.Client {
         ["install_reported"] = installReported,
         ["install_accepted"] = installAccepted,
         ["install_refused"] = refused,
-        ["install_mismatches"] = new List<object>(installMismatches.ToArray()),
+        ["install_warnings"] = new List<object>(installWarnings.ToArray()),
+        ["install_problems"] = new List<object>(installProblems.ToArray()),
+        ["server_active"] = serverActive,
+        ["active_directives"] = stats.ActiveDirectives,
+        ["active_switches"] = stats.ActiveSwitches,
+        ["definitions"] = definitions,
         ["simulated_parts"] = new List<object>(Install.Simulated.ToArray()),
         ["gamedata"] = gameData,
         ["warnings"] = Log.Warnings,
@@ -302,6 +355,9 @@ namespace Nova.Client {
         ["epoch"] = epoch,
         ["vessels"] = list,
         ["ksp_vessel_count"] = FlightGlobals.Vessels != null ? FlightGlobals.Vessels.Count : 0,
+        // The vessel KSP is flying, by its id; 0 if it is gone.
+        ["ksp_active"] = FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.state != Vessel.State.DEAD ? FlightGlobals.ActiveVessel.persistentId : 0,
+        ["server_active"] = serverActive,
         ["limbo"] = limbo.Count,
       };
       return result;

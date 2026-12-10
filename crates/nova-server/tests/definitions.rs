@@ -1,23 +1,25 @@
-//! Part definitions read by the server from config files, and the check of
-//! them against what KSP loaded (proto/nova_control.proto, "What a part
-//! is").
+//! Part definitions read by the server from Nova's own files, and what a
+//! connected KSP adds to them (proto/nova_control.proto, "What a part is").
 //!
-//! KSP-free. The GameData directories are fixtures: the server's own
-//! (`fixtures/GameData`, Nova's format) and one shaped like stock's
-//! (`fixtures/stock-shaped`), on which the scripted client flies the craft
-//! that `crates/ksp-harness/src/nova.rs` flies in the real game. The real
-//! install's files are read in `crates/ksp-cfg/tests/stock.rs` and in
-//! `stock_install` below.
+//! KSP-free. The directories are fixtures: the server's own
+//! (`fixtures/GameData`), one shaped like stock's (`fixtures/stock-shaped`)
+//! with the definitions Nova ships for seven stock parts (`data/`) and the
+//! attach nodes extracted from a real KSP (`fixtures/extracted`). On those
+//! the scripted client flies the craft that `crates/ksp-harness/src/nova.rs`
+//! flies in the real game. The format itself is tested in `src/defs.rs`.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{close, copy_gamedata, fixture_gamedata, loaded_parts, stock_shaped_gamedata, TestServer};
+use common::{
+    close, copy_dir, extracted_definitions, fixture_gamedata, ksp_nodes, loaded_parts, server_args, shipped_definitions,
+    stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer,
+};
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
 use nova_scripted_client::ScriptedClient;
-use nova_server::catalog::{Catalog, DecouplerDef, NodeKind, FIXTURE_GAMEDATA, G0, TIER_BAC, TIER_MLI};
+use nova_server::catalog::{Catalog, DecouplerDef, NodeKind, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS, G0, TIER_BAC, TIER_MLI};
 
 const BOOSTER_THRUST: f64 = 215_000.0;
 const BOOSTER_ISP: f64 = 320.0;
@@ -48,7 +50,7 @@ fn body(index: u32, name: &str, parent: i32, mu: f64, radius: f64, period: f64, 
 }
 
 /// What the mod reports from a KSP that loaded `gamedata`, in outline:
-/// its parts, stock's bodies and the launch pad.
+/// its parts with their attach nodes, stock's bodies and the launch pad.
 fn report(gamedata: &Path) -> cp::ReportInstall {
     cp::ReportInstall {
         parts: loaded_parts(gamedata),
@@ -75,8 +77,16 @@ fn launch(c: &mut ScriptedClient, craft: &str) -> cp::CommandResult {
     c.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), site: "LaunchPad".into(), crew: vec![] })).unwrap()
 }
 
-fn server_on(gamedata: &Path) -> TestServer {
-    TestServer::start(&["--gamedata", gamedata.to_str().unwrap()])
+fn server_with(gamedata: &Path, definitions: &[PathBuf]) -> TestServer {
+    let args = server_args(gamedata, definitions);
+    TestServer::start(&args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A server as the mod starts it on the stock-shaped install, except that
+/// the definitions are given by path: Nova's shipped ones, and the
+/// extracted attach nodes for the time before KSP reports.
+fn stock_server() -> TestServer {
+    server_with(&stock_shaped_gamedata(), &stock_definitions())
 }
 
 fn rotate(q: &cp::Quatd, v: [f64; 3]) -> [f64; 3] {
@@ -87,32 +97,54 @@ fn rotate(q: &cp::Quatd, v: [f64; 3]) -> [f64; 3] {
     [v[0] + q.w * t[0] + c[0], v[1] + q.w * t[1] + c[1], v[2] + q.w * t[2] + c[2]]
 }
 
+fn stack_y(craft: &nova_server::catalog::CraftDef) -> Vec<f64> {
+    craft.parts.iter().map(|p| p.placement.org_pos.as_ref().unwrap().y as f64).collect()
+}
+
+fn no_warnings(server: &TestServer) {
+    let log = server.process.log_text();
+    assert!(!log.contains("\"WARN\"") && !log.contains("\"ERROR\""), "{log}");
+}
+
 // ---- Reading definitions ---------------------------------------------------
 
 #[test]
-fn the_fixture_compiled_into_the_server_is_the_fixture_gamedata_on_disk() {
+fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let on_disk = ksp_cfg::read_gamedata(&fixture_gamedata()).unwrap();
-    let files: Vec<(&str, &str)> = on_disk.iter().map(|f| (f.path.as_str(), std::str::from_utf8(&f.bytes).unwrap())).collect();
-    assert_eq!(files, FIXTURE_GAMEDATA.to_vec(), "FIXTURE_GAMEDATA in catalog.rs lists every file of fixtures/GameData");
+    let configs: Vec<(&str, &str)> = on_disk.iter().map(|f| (f.path.as_str(), std::str::from_utf8(&f.bytes).unwrap())).collect();
+    assert_eq!(configs, FIXTURE_CONFIGS.to_vec(), "FIXTURE_CONFIGS in catalog.rs lists every .cfg of fixtures/GameData");
     for f in &on_disk {
         assert_eq!(f.parsed.diagnostics, vec![], "{}", f.path);
     }
-    let read = Catalog::from_gamedata(&fixture_gamedata()).unwrap();
+    let definitions = nova_server::defs::read_dir(&fixture_gamedata().join("Nova/Data"), "Nova/Data").unwrap();
+    let files: Vec<(&str, &str)> = definitions.iter().map(|f| (f.path.as_str(), f.text.as_str())).collect();
+    assert_eq!(files, FIXTURE_DEFINITIONS.to_vec(), "FIXTURE_DEFINITIONS in catalog.rs lists every .toml of fixtures/GameData/Nova/Data");
+
+    // Given the GameData alone, the server finds the definitions where an
+    // install keeps them: GameData/Nova/Data.
+    let read = Catalog::from_dirs(Some(&fixture_gamedata()), &[fixture_gamedata().join("Nova/Data")]);
     let builtin = Catalog::builtin();
-    assert_eq!(read.problems(), &[] as &[String]);
+    assert_eq!((read.problems(), read.warnings()), (&[] as &[String], &[] as &[String]));
     assert_eq!(read.parts().collect::<Vec<_>>(), builtin.parts().collect::<Vec<_>>());
     assert_eq!(read.resources().collect::<Vec<_>>(), builtin.resources().collect::<Vec<_>>());
     assert_eq!(read.crafts().collect::<Vec<_>>(), builtin.crafts().collect::<Vec<_>>());
+    let server = TestServer::start(&["--gamedata", fixture_gamedata().to_str().unwrap()]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    c.launch("two-stage").unwrap();
+    assert!(server.process.log_text().contains("10 parts simulated (0 stand-ins), 5 resources, 4 crafts"), "{}", server.process.log_text());
+    no_warnings(&server);
 }
 
 #[test]
-fn the_fixture_parts_are_what_their_nova_nodes_say() {
+fn the_fixture_parts_are_what_their_definition_files_say() {
     let c = Catalog::builtin();
-    assert_eq!(c.problems(), &[] as &[String]);
+    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
     assert_eq!(c.parts().count(), 10);
-    assert!(c.parts().all(|p| p.simulated && p.source.is_some()));
+    assert!(c.parts().all(|p| !p.stand_in && p.file == format!("Nova/Data/Parts/{}.toml", p.name)));
     let part = |name: &str| c.part(name).unwrap();
 
+    // The title is the one thing taken from KSP's PART config.
     let core = part("probeCore");
     assert_eq!((core.title.as_str(), core.dry_mass, core.battery, core.load_watts, core.command), ("OKTO Probe Core", 100.0, Some(18_000.0), 30.0, true));
     assert_eq!(part("rtg").generator_watts, 40.0);
@@ -140,32 +172,37 @@ fn the_fixture_parts_are_what_their_nova_nodes_say() {
     assert_eq!(c.resource("Electric Charge").unwrap().density, 0.0);
     assert_eq!(c.resources().count(), 5);
 
-    // What KSP reads from the same node: attach nodes, in its order.
-    let tank = part("cryoTank");
-    assert_eq!(tank.attach_nodes.iter().map(|n| (n.id.as_str(), n.kind, n.position[1])).collect::<Vec<_>>(), vec![("top", NodeKind::Stack, 1.2), ("bottom", NodeKind::Stack, -1.2)]);
-    assert_eq!(tank.surface_node.as_ref().unwrap().position, [0.5, 0.0, 0.0]);
-
+    // No KSP has these parts, so nobody knows their attach nodes: the
+    // fixture crafts are not placed, and that is all they lack.
+    assert!(c.parts().all(|p| p.attach_nodes.is_empty() && p.surface_node.is_none()));
     let crafts: Vec<&str> = c.crafts().map(|c| c.name.as_str()).collect();
     assert_eq!(crafts, vec!["drop-tanks", "power-sat", "probe", "two-stage"], "the slice needs stock's parts");
 }
 
 #[test]
-fn stock_parts_are_simulated_through_the_stand_in_mapping() {
-    let c = Catalog::from_gamedata(&stock_shaped_gamedata()).unwrap();
-    assert_eq!(c.problems(), &[] as &[String]);
+fn the_stock_stand_in_files_define_the_seven_parts_of_the_slice() {
+    // What Nova ships, by itself: sound, and every part of it marked.
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    assert_eq!((shipped.problems(), shipped.warnings()), (&[] as &[String], &[] as &[String]));
+    let mut names: Vec<&str> = shipped.parts().map(|p| p.name.as_str()).collect();
+    names.sort_unstable();
+    let mut expected = SLICE_PARTS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    assert!(shipped.parts().all(|p| p.stand_in), "every stock part is a stand-in, and says so");
+    assert!(shipped.parts().all(|p| p.title == p.name && p.attach_nodes.is_empty()), "with no KSP side there is no title and no node");
+    assert!(shipped.crafts().next().is_none(), "and so no craft can be stacked");
+    assert_eq!(shipped.resources().map(|r| (r.name.as_str(), r.density, r.boiloff_per_second)).collect::<Vec<_>>(), vec![("LiquidFuel", DENSITY, 0.0), ("Oxidizer", DENSITY, 0.0)]);
+
+    // On an install shaped like stock's, with the extracted attach nodes.
+    let c = stock_catalog();
+    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
+    assert_eq!(c.parts().count(), 7, "the strut has a PART config and no definition: it is not simulated");
+    assert!(c.part("strutCube").is_none());
     let part = |name: &str| c.part(name).unwrap();
-    for name in SLICE_PARTS {
-        assert!(part(name).simulated, "{name}");
-    }
-    assert_eq!(c.parts().count(), 8);
-    let strut = part("strutCube");
-    assert!(!strut.simulated, "a stock part that is not mapped is known, not simulated");
-    assert_eq!((strut.dry_mass, strut.attach_nodes.len()), (1.0, 2));
 
     let dry: Vec<f64> = SLICE_PARTS.iter().map(|n| part(n).dry_mass).collect();
     assert_eq!(dry, vec![100.0, 10.0, 62.5, 500.0, 40.0, 250.0, 1500.0]);
-    // One unit of ElectricCharge is a kilojoule; the command module's rate
-    // is the avionics load.
     let core = part("probeCoreOcto.v2");
     assert_eq!((core.battery, core.load_watts, core.command), (Some(10_000.0), 20.0, true));
     assert_eq!(part("batteryBankMini").battery, Some(200_000.0));
@@ -178,21 +215,22 @@ fn stock_parts_are_simulated_through_the_stand_in_mapping() {
     let booster = part("liquidEngine2.v2").engine.as_ref().unwrap();
     assert_eq!((booster.max_thrust, booster.isp), (BOOSTER_THRUST, BOOSTER_ISP));
     assert_eq!(booster.propellants.iter().map(|p| (p.resource.as_str(), p.ratio, p.density)).collect::<Vec<_>>(), vec![("LiquidFuel", 0.9, DENSITY), ("Oxidizer", 1.1, DENSITY)]);
-    // 100 kN for one 20 ms frame, half to each side.
     assert_eq!(part("Decoupler.1").decoupler, Some(DecouplerDef { ejection_impulse: 1000.0 }));
-    assert_eq!(c.resource("LiquidFuel").unwrap().density, DENSITY);
     assert!(c.resource("ElectricCharge").is_none(), "stock's charge is a battery, not a fluid");
 
-    // Titles are stock's localisation tags, resolved from its dictionary.
+    // Titles are KSP's: stock's localisation tags, resolved from its dictionary.
     assert_eq!(part("fuelTank").title, "FL-T400 Fuel Tank");
     assert_eq!(part("liquidEngine3.v2").title, "LV-909 \"Terrier\" Liquid Fuel Engine");
-    assert_eq!(strut.title, "#autoLOC_500759", "a tag the dictionary lacks is left as it is");
+    // The definition file is named below its directory.
+    assert!(part("fuelTank").file.ends_with("data/Parts/Stock/fuelTank.toml"), "{}", part("fuelTank").file);
 
-    // The OKTO lists its bottom node first: that is index 0 in KSP too.
+    // Attach nodes are KSP's, here as extracted. The OKTO lists its bottom
+    // node first: that is index 0 in KSP too.
     assert_eq!(core.node("bottom").unwrap().0, 0);
     assert_eq!(core.node("top").unwrap().0, 1);
+    assert!(c.parts().all(|p| p.attach_nodes.iter().all(|n| n.kind != NodeKind::Surface)));
 
-    // The slice craft, stacked by attach nodes as the editor would.
+    // The slice craft, stacked by those nodes as the editor would.
     assert_eq!(c.crafts().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["slice"]);
     let slice = c.craft("slice").unwrap();
     assert_eq!(slice.parts.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(), SLICE_PARTS.to_vec());
@@ -200,7 +238,7 @@ fn stock_parts_are_simulated_through_the_stand_in_mapping() {
         let pos = p.placement.org_pos.as_ref().unwrap();
         assert!(close(pos.y as f64, y, 1e-6) && pos.x == 0.0 && pos.z == 0.0, "{}: {pos:?}", p.part);
     }
-    assert!(close(slice.root_height, ROOT_HEIGHT, 1e-9), "{}", slice.root_height);
+    assert!(close(slice.root_height, ROOT_HEIGHT, 1e-6), "{}", slice.root_height);
     let nodes: Vec<(i32, i32)> =
         slice.parts[1..].iter().map(|p| p.placement.attachment.as_ref().map(|a| (a.parent_node_index, a.child_node_index)).unwrap()).collect();
     assert_eq!(nodes, vec![(0, 0), (1, 0), (1, 0), (1, 0), (1, 0), (1, 0)]);
@@ -208,7 +246,7 @@ fn stock_parts_are_simulated_through_the_stand_in_mapping() {
 }
 
 #[test]
-fn a_real_ksp_install_is_read_whole_with_the_seven_stock_parts_simulated() {
+fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
     let dir = match std::env::var_os("KSP_GAMEDATA") {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../game/GameData"),
@@ -218,47 +256,31 @@ fn a_real_ksp_install_is_read_whole_with_the_seven_stock_parts_simulated() {
         return;
     }
     let began = std::time::Instant::now();
-    let c = Catalog::from_gamedata(&dir).unwrap();
+    let c = Catalog::from_dirs(Some(&dir), &stock_definitions());
     println!("{} parts, {} resources, {} crafts in {:?}", c.parts().count(), c.resources().count(), c.crafts().count(), began.elapsed());
-    assert_eq!(c.problems(), &[] as &[String]);
-    assert!(c.parts().count() > 250);
-    let simulated: Vec<&str> = c.parts().filter(|p| p.simulated).map(|p| p.name.as_str()).collect();
-    let mut expected = SLICE_PARTS.to_vec();
-    expected.sort_unstable();
-    assert_eq!(simulated, expected);
-    // The real files give the numbers the stock-shaped fixture was written
-    // with: the two catalogues simulate the same seven parts.
-    let shaped = Catalog::from_gamedata(&stock_shaped_gamedata()).unwrap();
-    for name in SLICE_PARTS {
-        let (real, fixture) = (c.part(name).unwrap(), shaped.part(name).unwrap());
-        let comparable = |p: &nova_server::catalog::PartDef| nova_server::catalog::PartDef { source: None, surface_node: None, ..p.clone() };
-        let mut real = comparable(real);
-        // Stock's real engines and tanks have more nodes and variants than
-        // the fixture bothers with; the stack nodes are the same.
-        real.attach_nodes.retain(|n| n.id == "top" || n.id == "bottom");
-        assert_eq!(real, comparable(fixture), "{name}");
-    }
-    let slice = c.craft("slice").unwrap();
-    assert_eq!(slice, shaped.craft("slice").unwrap());
-    // Every part has a source and a title; most titles resolved.
-    assert!(c.parts().all(|p| p.source.is_some() && !p.title.is_empty()));
-    let unresolved = c.parts().filter(|p| p.title.starts_with('#')).count();
-    assert_eq!(unresolved, 0, "stock's dictionary has every stock title");
+    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]), "every definition names a part stock's configs define");
+    // The real configs give the titles the stock-shaped fixture was written
+    // with, and nothing else is taken from them: the two catalogues are the
+    // same seven parts.
+    let shaped = stock_catalog();
+    assert_eq!(c.parts().collect::<Vec<_>>(), shaped.parts().collect::<Vec<_>>());
+    assert_eq!(c.craft("slice").unwrap(), shaped.craft("slice").unwrap());
+    assert!(c.parts().all(|p| !p.title.is_empty() && !p.title.starts_with('#')), "stock's dictionary has every stock title");
 }
 
 // ---- Flying on definitions read from disk ----------------------------------
 
 #[test]
-fn a_craft_of_parts_read_from_gamedata_is_launched_placed_and_flown_to_exact_depletion() {
+fn a_craft_of_parts_from_definition_files_is_launched_placed_and_flown_to_exact_depletion() {
     let gamedata = stock_shaped_gamedata();
-    let server = server_on(&gamedata);
+    let server = stock_server();
     let mut c = server.client();
     assert_eq!(c.scene, cp::Scene::MainMenu, "a server with no game is at the main menu");
     let checked = send_report(&mut c, report(&gamedata));
     assert_eq!(checked.status, cp::Status::Ok as i32, "{}", checked.message);
     c.new_game().unwrap();
 
-    // Only what is under the directory it was given.
+    // Only what the definitions it was given can build.
     assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);
     let v = c.launch("slice").unwrap();
 
@@ -321,8 +343,8 @@ fn a_craft_of_parts_read_from_gamedata_is_launched_placed_and_flown_to_exact_dep
     let impulse = c.impulse[&ids[6]];
     assert!(close(impulse, BOOSTER_THRUST * burn, BOOSTER_THRUST * 2.0 * DT), "impulse {impulse}");
 
-    // Stage: the directive carries the decoupler's impulse, from stock's
-    // config; the spent stage keeps the poses its parts were launched with.
+    // Stage: the directive carries the decoupler's impulse, from its
+    // definition; the spent stage keeps the poses its parts were launched with.
     c.stage().unwrap();
     c.run_for(3.0 * DT).unwrap();
     assert_eq!(c.vessels.len(), 2);
@@ -336,13 +358,13 @@ fn a_craft_of_parts_read_from_gamedata_is_launched_placed_and_flown_to_exact_dep
     assert_eq!(parts.iter().map(|p| p.part_name.as_str()).collect::<Vec<_>>(), vec!["Decoupler.1", "fuelTank", "liquidEngine2.v2"]);
     assert!(close(parts[0].org_pos.as_ref().unwrap().y as f64, STACK_Y[4], 1e-6), "poses are not re-based by the server");
     assert_eq!(c.event_failures, vec![]);
-    assert!(!server.process.log_text().contains("\"WARN\"") && !server.process.log_text().contains("\"ERROR\""));
+    no_warnings(&server);
 }
 
 #[test]
 fn a_quickload_mid_burn_states_thrust_and_mass_in_the_reconcile_itself() {
     let gamedata = stock_shaped_gamedata();
-    let server = server_on(&gamedata);
+    let server = stock_server();
     let mut c = server.client();
     assert_eq!(send_report(&mut c, report(&gamedata)).status, cp::Status::Ok as i32);
     c.new_game().unwrap();
@@ -370,121 +392,256 @@ fn a_quickload_mid_burn_states_thrust_and_mass_in_the_reconcile_itself() {
     assert!(close(c.mass(&c.vessels[&v]).unwrap(), saved_mass, 1e-6));
 }
 
-// ---- The check against what KSP loaded --------------------------------------
+// ---- What KSP reports --------------------------------------------------------
 
 #[test]
-fn a_report_that_matches_is_answered_with_the_parts_the_server_simulates() {
+fn a_report_is_answered_with_the_parts_the_server_simulates() {
     let gamedata = stock_shaped_gamedata();
-    let server = server_on(&gamedata);
+    let server = stock_server();
     let mut c = server.client();
-    // Stock builds its kerbals and flag itself and records no file for
-    // them, whether or not a config defines a part of that name: those are
-    // KSP's own and are not compared.
+    // KSP holds parts no definition names (the strut; its kerbals): they
+    // are simply not simulated.
     let mut r = report(&gamedata);
-    for (name, i) in [("kerbalEVAVintage", None), ("strutCube", r.parts.iter().position(|p| p.name == "strutCube"))] {
-        let own = cp::LoadedPart { name: name.into(), file: String::new(), sha256: vec![], changed_since_load: false };
-        match i {
-            Some(i) => r.parts[i] = own,
-            None => r.parts.push(own),
-        }
-    }
+    r.parts.push(cp::LoadedPart { name: "kerbalEVAVintage".into(), ..Default::default() });
+    let reported = r.parts.len();
     let result = send_report(&mut c, r);
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!(install.mismatches, Vec::<String>::new());
+    assert_eq!((install.warnings, install.problems), (Vec::<String>::new(), Vec::<String>::new()));
     let mut names: Vec<&str> = install.parts.iter().map(|p| p.name.as_str()).collect();
     names.sort_unstable();
     let mut expected = SLICE_PARTS.to_vec();
     expected.sort_unstable();
-    assert_eq!(names, expected, "the seven mapped parts, and not the strut");
+    assert_eq!(names, expected, "the seven defined parts, and not the strut");
     let by_name = |n: &str| install.parts.iter().find(|p| p.name == n).unwrap();
     assert!(by_name("probeCoreOcto.v2").command && !by_name("fuelTank").command);
     assert_eq!(by_name("liquidEngine2.v2").thrust_transform, "thrustTransform");
     assert_eq!(by_name("fuelTank").thrust_transform, "");
-    assert!(server.process.log_text().contains("KSP loaded what the server read"));
+    let log = server.process.log_text();
+    assert!(log.contains(&format!("KSP reported {reported} parts with their attach nodes: 7 simulated")), "{log}");
+    assert!(log.contains("(7 stand-ins, 0 not in use), 1 crafts; 3 bodies from KSP"), "{log}");
+    no_warnings(&server);
 }
 
-/// A spoiled report, and something its refusal must say.
-type Spoil = (&'static str, Box<dyn Fn(&mut cp::ReportInstall)>, &'static str);
+#[test]
+fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_the_file_and_games_proceed() {
+    let gamedata = stock_shaped_gamedata();
+    let server = stock_server();
+    let mut c = server.client();
+
+    // KSP did not load the FL-T400: a pruned install, a part pack removed.
+    let mut r = report(&gamedata);
+    r.parts.retain(|p| p.name != "fuelTank");
+    let result = send_report(&mut c, r);
+    assert_eq!(result.status, cp::Status::Ok as i32, "not a refusal: {}", result.message);
+    let install = result.install.unwrap();
+    assert_eq!(install.problems, Vec::<String>::new());
+    assert_eq!(install.warnings.len(), 1, "{:?}", install.warnings);
+    let warning = &install.warnings[0];
+    assert!(warning.contains("data/Parts/Stock/fuelTank.toml: defines part \"fuelTank\", which KSP did not load; the definition is not used"), "{warning}");
+    assert_eq!(install.parts.len(), 6);
+    assert!(install.parts.iter().all(|p| p.name != "fuelTank"), "the part is not handed over as simulated");
+    let log = server.process.log_text();
+    let warned: Vec<&str> = log.lines().filter(|l| l.contains("\"WARN\"")).collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("fuelTank.toml") && warned[0].contains("fuelTank") && !log.contains("\"ERROR\""), "{}", warned[0]);
+
+    // Games proceed; what needs the part is not on offer.
+    c.new_game().unwrap();
+    assert_eq!(launch(&mut c, "slice").status, cp::Status::UnknownTarget as i32);
+
+    // A KSP that has it: the warning is gone and the craft is back.
+    let result = send_report(&mut c, report(&gamedata));
+    assert_eq!(result.install.unwrap().warnings, Vec::<String>::new());
+    c.launch("slice").unwrap();
+}
 
 #[test]
-fn any_difference_between_what_ksp_loaded_and_what_the_server_read_refuses_the_game() {
+fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
+    // A definition for a part no PART config under GameData defines.
+    let definitions = copy_dir(&shipped_definitions(), "ghost");
+    std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ndry_mass_kg = 1\n").unwrap();
+    // And one that names a part by its config name, not by KSP's.
+    std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ndry_mass_kg = 1\n").unwrap();
+    let dirs = [definitions.clone(), extracted_definitions()];
+    let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
+    assert_eq!(c.problems(), &[] as &[String], "a missing part is not a wrong file");
+    assert_eq!(c.warnings().len(), 2, "{:?}", c.warnings());
+    assert!(c.warnings()[0].ends_with("Parts/ghost.toml: defines part \"ghostPart\", which no PART config defines; the definition is not used"), "{}", c.warnings()[0]);
+    assert!(c.warnings()[1].contains("Parts/underscore.toml: defines part \"Decoupler_1\", which no PART config defines (KSP's name for it is \"Decoupler.1\")"), "{}", c.warnings()[1]);
+    assert!(c.part("ghostPart").is_none() && c.part("Decoupler_1").is_none());
+    assert_eq!(c.parts().count(), 7, "the rest are in use");
+    assert!(c.craft("slice").is_some());
+
+    // With no PART configs at all there is nothing to check against.
+    let c = Catalog::from_dirs(None, &dirs);
+    assert_eq!(c.warnings(), &[] as &[String]);
+    assert!(c.part("ghostPart").is_some());
+
+    // KSP's report then settles it, whatever the configs said: it is what
+    // KSP loaded that exists.
+    let mut c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
+    let mut loaded = loaded_parts(&stock_shaped_gamedata());
+    loaded.push(cp::LoadedPart { name: "ghostPart".into(), ..Default::default() });
+    c.accept_report(&loaded, &[], &Default::default()).unwrap();
+    assert!(c.reported());
+    assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
+    assert!(c.warnings()[0].contains("\"Decoupler_1\", which KSP did not load (KSP's name for it is \"Decoupler.1\")"));
+    let ghost = c.part("ghostPart").unwrap();
+    assert_eq!(ghost.title, "ghostPart", "a part with no config the server read is called by its name");
+
+    // In --dev no report is coming, so the server says it at start.
+    let args = server_args(&stock_shaped_gamedata(), &dirs);
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.extend(["--dev", "--control-port", "0", "--topics-port", "0"]);
+    let server = TestServer::start(&args);
+    let mut client = server.client();
+    client.new_game().unwrap();
+    client.launch("slice").unwrap();
+    let log = server.process.log_text();
+    assert_eq!(log.lines().filter(|l| l.contains("\"WARN\"") && l.contains("which no PART config defines")).count(), 2, "{log}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(definitions);
+}
+
+// ---- Attach nodes: KSP's, reported or extracted -------------------------------
+
+#[test]
+fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_after() {
     let gamedata = stock_shaped_gamedata();
-    let server = server_on(&gamedata);
+    let nodes = ksp_nodes();
+
+    // No KSP: the extracted file.
+    let mut catalog = stock_catalog();
+    assert!(!catalog.reported());
+    for name in SLICE_PARTS {
+        let part = catalog.part(name).unwrap();
+        assert_eq!(part.attach_nodes, nodes[name].nodes, "{name}");
+        assert_eq!(part.surface_node, nodes[name].surface, "{name}");
+        assert_eq!(part.variant_nodes, nodes[name].variants, "{name}");
+        assert!(part.node("top").is_some() && part.node("bottom").is_some(), "{name}");
+    }
+    let offline = catalog.craft("slice").unwrap().clone();
+
+    // Without the extracted file and without KSP nobody knows the nodes:
+    // the parts are simulated, and the craft that needs stacking is not offered.
+    let bare = Catalog::from_dirs(Some(&gamedata), &[shipped_definitions()]);
+    assert_eq!(bare.parts().count(), 7);
+    assert!(bare.parts().all(|p| p.attach_nodes.is_empty()) && bare.craft("slice").is_none());
+
+    // KSP reports the same prefabs: the same parts, the same craft, to the bit.
+    let loaded = loaded_parts(&gamedata);
+    catalog.accept_report(&loaded, &[], &Default::default()).unwrap();
+    assert!(catalog.reported());
+    assert_eq!(catalog.craft("slice").unwrap(), &offline, "extracted and reported nodes are the same numbers");
+    let mut bare = bare;
+    bare.accept_report(&loaded, &[], &Default::default()).unwrap();
+    assert_eq!(bare.craft("slice").unwrap(), &offline, "a server with no extracted file gets everything from the report");
+
+    // KSP reports something else: it is KSP's prefab that parts are built
+    // from, so the report wins over the file. The FL-T400's bottom node is
+    // half a metre lower, and one variant of it moves the top node.
+    let mut moved = loaded.clone();
+    let tank = moved.iter_mut().find(|p| p.name == "fuelTank").unwrap();
+    let bottom = tank.attach_nodes.iter_mut().find(|n| n.id == "bottom").unwrap();
+    bottom.position.as_mut().unwrap().y -= 0.5;
+    let mut tall = tank.attach_nodes.clone();
+    tall.iter_mut().find(|n| n.id == "top").unwrap().position.as_mut().unwrap().y += 1.0;
+    tank.variants.push(cp::VariantNodes { variant: "Tall".into(), attach_nodes: tall });
+    tank.surface_node = Some(cp::AttachNode { id: "ignored".into(), kind: 0, position: Some(cp::Vec3d { x: 0.625, y: 0.0, z: 0.0 }), orientation: Some(cp::Vec3d { x: 1.0, y: 0.0, z: 0.0 }), size: 1 });
+    catalog.accept_report(&moved, &[], &Default::default()).unwrap();
+    let (before, after) = (stack_y(&offline), stack_y(catalog.craft("slice").unwrap()));
+    assert_eq!(before[..6], after[..6], "down to the tank nothing moved");
+    assert!(close(after[6], before[6] - 0.5, 1e-6), "the engine hangs from the node KSP reported: {} vs {}", after[6], before[6]);
+    assert!(close(catalog.craft("slice").unwrap().root_height, offline.root_height + 0.5, 1e-6));
+    let tank = catalog.part("fuelTank").unwrap();
+    let (base_top, tall_top) = (tank.node("top").unwrap().1.position[1], tank.variant_nodes["Tall"][tank.node("top").unwrap().0].position[1]);
+    assert!(close(tall_top, base_top + 1.0, 1e-6), "per-variant nodes are kept beside the prefab's");
+    let surface = tank.surface_node.as_ref().unwrap();
+    assert_eq!((surface.id.as_str(), surface.kind, surface.position), ("srfAttach", NodeKind::Surface, [0.625, 0.0, 0.0]));
+
+    // KSP reports a part with no nodes: then it has none, whatever the file says.
+    let mut none = loaded.clone();
+    none.iter_mut().find(|p| p.name == "Decoupler.1").unwrap().attach_nodes.clear();
+    catalog.accept_report(&none, &[], &Default::default()).unwrap();
+    assert!(catalog.part("Decoupler.1").unwrap().attach_nodes.is_empty());
+    assert!(catalog.craft("slice").is_none(), "a craft that cannot be stacked is not offered");
+
+    // The same through the protocol: the Reconcile carries poses from the
+    // nodes the client reported.
+    let server = stock_server();
     let mut c = server.client();
-    let tank = |r: &cp::ReportInstall| r.parts.iter().position(|p| p.name == "fuelTank").unwrap();
+    let mut r = report(&gamedata);
+    r.parts = moved;
+    assert_eq!(send_report(&mut c, r).status, cp::Status::Ok as i32);
+    c.new_game().unwrap();
+    c.launch("slice").unwrap();
+    let structure = c.reconciles.last().unwrap().vessels[0].definition.as_ref().unwrap().structure.as_ref().unwrap().clone();
+    assert!(close(structure.parts[6].org_pos.as_ref().unwrap().y as f64, STACK_Y[6] - 0.5, 1e-6));
+    no_warnings(&server);
+}
+
+/// A spoiled report, the status it is answered with, and something its
+/// refusal must say.
+type Spoil = (&'static str, Box<dyn Fn(&mut cp::ReportInstall)>, cp::Status, &'static str);
+
+#[test]
+fn a_report_that_cannot_be_used_refuses_the_game_until_one_can() {
+    let gamedata = stock_shaped_gamedata();
+    let server = stock_server();
+    let mut c = server.client();
+    let tank = |r: &mut cp::ReportInstall| r.parts.iter().position(|p| p.name == "fuelTank").unwrap();
 
     let spoiled: Vec<Spoil> = vec![
         (
-            "a file edited after the server read it",
+            "a node at NaN",
             Box::new(move |r| {
                 let i = tank(r);
-                r.parts[i].sha256[0] ^= 1;
+                r.parts[i].attach_nodes[0].position.as_mut().unwrap().x = f64::NAN;
             }),
-            "Squad/Parts/fuelTanks.cfg (part \"fuelTank\") is not the file the server read",
+            cp::Status::Refused,
+            "KSP reported part \"fuelTank\" with attach node \"top\" without a finite position and orientation",
         ),
         (
-            "a file edited after KSP loaded it",
+            "a node of no kind",
             Box::new(move |r| {
                 let i = tank(r);
-                r.parts[i].changed_since_load = true;
+                r.parts[i].attach_nodes[0].kind = 0;
             }),
-            "Squad/Parts/fuelTanks.cfg (part \"fuelTank\") was changed after KSP loaded it",
+            cp::Status::Refused,
+            "KSP reported part \"fuelTank\" with attach node \"top\" of no known kind",
         ),
         (
-            "a part KSP loaded from somewhere else",
+            "a variant with other nodes than the part's",
             Box::new(move |r| {
                 let i = tank(r);
-                r.parts[i].file = "OtherMod/Parts/fuelTank.cfg".into();
+                r.parts[i].variants.push(cp::VariantNodes { variant: "Odd".into(), attach_nodes: vec![] });
             }),
-            "KSP loaded part \"fuelTank\" from OtherMod/Parts/fuelTank.cfg; the server read it from Squad/Parts/fuelTanks.cfg",
+            cp::Status::Refused,
+            "KSP reported part \"fuelTank\" with variant \"Odd\" that does not have the part's own nodes",
         ),
-        (
-            "a part only KSP has",
-            Box::new(|r| {
-                r.parts.push(cp::LoadedPart { name: "modPart".into(), file: "Mod/part.cfg".into(), sha256: vec![0; 32], changed_since_load: false })
-            }),
-            "KSP loaded part \"modPart\" from Mod/part.cfg; the server found no such part",
-        ),
-        (
-            "a part only the server has",
-            Box::new(move |r| {
-                let i = tank(r);
-                r.parts.remove(i);
-            }),
-            "the server read part \"fuelTank\" from Squad/Parts/fuelTanks.cfg; KSP did not load it",
-        ),
-        (
-            "a part reported twice",
-            Box::new(move |r| {
-                let i = tank(r);
-                r.parts.push(r.parts[i].clone());
-            }),
-            "KSP reported part \"fuelTank\" twice",
-        ),
-        (
-            "a simulated part KSP has no file for",
-            Box::new(move |r| {
-                let i = tank(r);
-                r.parts[i].file.clear();
-            }),
-            "the server simulates part \"fuelTank\", which KSP did not load from a config file",
-        ),
-        ("a launch site on no body", Box::new(|r| r.launch_sites[0].body = 9), "launch site \"LaunchPad\" is on unknown body 9"),
-        ("a launch site at NaN", Box::new(|r| r.launch_sites[0].latitude = f64::NAN), "launch site \"LaunchPad\""),
+        ("a launch site on no body", Box::new(|r| r.launch_sites[0].body = 9), cp::Status::Refused, "launch site \"LaunchPad\" is on unknown body 9"),
+        ("a launch site at NaN", Box::new(|r| r.launch_sites[0].latitude = f64::NAN), cp::Status::Refused, "launch site \"LaunchPad\" has a coordinate that is not a number"),
+        ("no bodies", Box::new(|r| r.bodies.clear()), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("two roots", Box::new(|r| r.bodies[1].parent = -1), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("a body that orbits itself", Box::new(|r| r.bodies[2].parent = 2), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("a cycle of bodies", Box::new(|r| r.bodies[1].parent = 2), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("a gap in the body indices", Box::new(|r| r.bodies[2].index = 7), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("a body without mass", Box::new(|r| r.bodies[1].mu = 0.0), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("an open orbit", Box::new(|r| r.bodies[1].orbit.as_mut().unwrap().eccentricity = 1.5), cp::Status::InvalidArgument, "KSP's body table is not usable"),
+        ("a NaN radius", Box::new(|r| r.bodies[1].radius = f64::NAN), cp::Status::InvalidArgument, "KSP's body table is not usable"),
     ];
-    for (what, spoil, expect) in &spoiled {
+    for (what, spoil, status, expect) in &spoiled {
         let mut r = report(&gamedata);
         spoil(&mut r);
         let result = send_report(&mut c, r);
-        assert_eq!(result.status, cp::Status::Refused as i32, "{what}: {}", result.message);
-        assert!(result.message.contains("do not match what KSP loaded"), "{what}: {}", result.message);
-        assert!(result.message.contains(expect), "{what}: {}", result.message);
+        assert_eq!(result.status, *status as i32, "{what}: {}", result.message);
+        assert!(result.message.starts_with("KSP's report is not usable: ") && result.message.contains(expect), "{what}: {}", result.message);
         let install = result.install.unwrap();
-        assert_eq!(install.mismatches.len(), 1, "{what}: {:?}", install.mismatches);
+        assert_eq!(install.problems.len(), 1, "{what}: {:?}", install.problems);
         assert!(install.parts.is_empty(), "{what}: no part is handed over");
 
-        // No game starts on a mismatch, and the refusal says why.
+        // No game starts on it, and the refusal says why.
         for op in [
             cp::command::Op::NewGame(cp::NewGame { title: "x".into() }),
             cp::command::Op::LoadGame(cp::LoadGame { name: "quicksave".into() }),
@@ -496,26 +653,16 @@ fn any_difference_between_what_ksp_loaded_and_what_the_server_read_refuses_the_g
         }
         assert_eq!(c.scene, cp::Scene::MainMenu, "{what}");
     }
+    assert!(server.process.log_text().matches("\"ERROR\"").count() >= spoiled.len(), "each is in the server log");
 
-    // Several differences are all listed, and the message says how many more.
-    let mut r = report(&gamedata);
-    for p in &mut r.parts {
-        p.sha256[0] ^= 1;
-    }
-    let result = send_report(&mut c, r);
-    assert_eq!(result.install.unwrap().mismatches.len(), 8);
-    assert!(result.message.contains("and 4 more"), "{}", result.message);
-    let log = server.process.log_text();
-    assert!(log.matches("is not the file the server read").count() >= 9, "every difference is in the server log");
-
-    // A report that matches clears it.
+    // A report that can be used clears it.
     assert_eq!(send_report(&mut c, report(&gamedata)).status, cp::Status::Ok as i32);
     c.new_game().unwrap();
     let v = c.launch("slice").unwrap();
     c.run_for(0.2).unwrap();
     assert_eq!(c.vessels[&v].parts.len(), 7);
 
-    // And the definitions cannot be re-reported under a vessel built from them.
+    // And nothing can be re-reported under a vessel built from the definitions.
     let result = send_report(&mut c, report(&gamedata));
     assert_eq!(result.status, cp::Status::Refused as i32);
     assert!(result.message.contains("while the world holds vessels"));
@@ -523,113 +670,86 @@ fn any_difference_between_what_ksp_loaded_and_what_the_server_read_refuses_the_g
 }
 
 #[test]
-fn a_body_table_that_is_not_one_tree_is_refused() {
-    let gamedata = stock_shaped_gamedata();
-    let server = server_on(&gamedata);
-    let mut c = server.client();
-    let bad: Vec<(&str, Box<dyn Fn(&mut cp::ReportInstall)>)> = vec![
-        ("no bodies", Box::new(|k| k.bodies.clear())),
-        ("two roots", Box::new(|k| k.bodies[1].parent = -1)),
-        ("a body that orbits itself", Box::new(|k| k.bodies[2].parent = 2)),
-        ("a cycle of bodies", Box::new(|k| k.bodies[1].parent = 2)),
-        ("a gap in the body indices", Box::new(|k| k.bodies[2].index = 7)),
-        ("a body without mass", Box::new(|k| k.bodies[1].mu = 0.0)),
-        ("an open orbit", Box::new(|k| k.bodies[1].orbit.as_mut().unwrap().eccentricity = 1.5)),
-        ("a NaN radius", Box::new(|k| k.bodies[1].radius = f64::NAN)),
-    ];
-    for (what, spoil) in &bad {
-        let mut r = report(&gamedata);
-        spoil(&mut r);
-        let result = send_report(&mut c, r);
-        assert_eq!(result.status, cp::Status::InvalidArgument as i32, "{what}: {}", result.message);
-        assert!(result.message.contains("KSP's body table is not usable"), "{what}: {}", result.message);
-        assert_eq!(c.command(cp::command::Op::NewGame(cp::NewGame::default())).unwrap().status, cp::Status::Refused as i32, "{what}");
-    }
-    assert_eq!(send_report(&mut c, report(&gamedata)).status, cp::Status::Ok as i32);
-    c.new_game().unwrap();
-}
-
-#[test]
-fn a_server_reading_another_install_or_none_is_told_apart_from_ksps() {
-    // Started on the fixture compiled in, as with no --gamedata: a real KSP
-    // has none of its parts.
+fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulates_what_both_have() {
+    // Started on the fixture compiled in, as with no directories: a real
+    // KSP has none of its parts. Ten definitions are out of use; nothing
+    // is refused.
     let server = TestServer::start(&[]);
     let mut c = server.client();
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
-    assert_eq!(result.status, cp::Status::Refused as i32);
-    assert!(result.message.contains("the built-in fixture"), "{}", result.message);
-    let mismatches = result.install.unwrap().mismatches;
-    assert_eq!(mismatches.len(), 8 + 10, "KSP's eight parts are unknown and the fixture's ten are not loaded: {mismatches:?}");
+    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
+    let install = result.install.unwrap();
+    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 10, 0), "{:?}", install.warnings);
+    assert!(install.warnings.iter().all(|w| w.starts_with("Nova/Data/Parts/") && w.contains("which KSP did not load")));
+    c.new_game().unwrap();
+    assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);
 
-    // Started on a directory that is not there: it runs, and says so when asked.
-    let server = server_on(Path::new("/nonexistent/GameData"));
+    // The config files under GameData can change after either side read
+    // them, or be other files altogether: only the part names KSP reports
+    // matter. Here the server read no PART config at all.
+    let server = TestServer::start(&["--definitions", shipped_definitions().to_str().unwrap()]);
     let mut c = server.client();
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
-    assert_eq!(result.status, cp::Status::Refused as i32);
-    assert!(result.message.contains("/nonexistent/GameData, which could not be read"), "{}", result.message);
-    assert!(server.process.log_text().contains("cannot read /nonexistent/GameData"));
-    // Without a report nothing has been refused: that is how --dev and the
-    // scripted client run. It simply has nothing to launch.
-    let server = server_on(Path::new("/nonexistent/GameData"));
-    let mut c = server.client();
+    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
+    assert_eq!(result.install.unwrap().parts.len(), 7);
     c.new_game().unwrap();
-    assert_eq!(launch(&mut c, "slice").status, cp::Status::UnknownTarget as i32);
+    c.launch("slice").unwrap();
+    no_warnings(&server);
 }
 
 #[test]
-fn a_broken_nova_definition_refuses_the_game_and_names_the_file() {
-    let gamedata = copy_gamedata(&fixture_gamedata(), "broken");
-    let path = gamedata.join("NovaFixture/Parts/cryoTank.cfg");
+fn directories_that_cannot_be_read_are_problems_and_no_game_starts() {
+    for args in [
+        vec!["--gamedata", "/nonexistent/GameData"],
+        vec!["--definitions", "/nonexistent/Nova/Data"],
+    ] {
+        let server = TestServer::start(&args);
+        let mut c = server.client();
+        // Refused from the start, report or no report.
+        let refused = c.command(cp::command::Op::NewGame(cp::NewGame::default())).unwrap();
+        assert_eq!(refused.status, cp::Status::Refused as i32, "{args:?}");
+        assert!(refused.message.contains("cannot read") && refused.message.contains("/nonexistent/"), "{}", refused.message);
+        let result = send_report(&mut c, report(&stock_shaped_gamedata()));
+        assert_eq!(result.status, cp::Status::Refused as i32);
+        assert!(result.message.contains("are wrong: cannot read"), "{}", result.message);
+        assert!(!result.install.unwrap().problems.is_empty());
+        assert!(server.process.log_text().contains("cannot read"));
+    }
+}
+
+#[test]
+fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column() {
+    let gamedata = copy_dir(&fixture_gamedata(), "broken");
+    let path = gamedata.join("Nova/Data/Parts/cryoTank.toml");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("capacity = 2000", "capacity = lots")).unwrap();
-    let c = Catalog::from_gamedata(&gamedata).unwrap();
-    assert_eq!(c.problems().len(), 1);
-    assert!(!c.part("cryoTank").unwrap().simulated);
+    assert!(text.contains("capacity_l = 2000"));
+    std::fs::write(&path, text.replace("capacity_l = 2000", "capacity_l = -2000")).unwrap();
+    std::fs::write(gamedata.join("Nova/Data/Parts/rtg.toml"), "part = \"rtg\"\ndry_mass_kg = 80\n[generator]\npower_watts = 40\n").unwrap();
+    let c = Catalog::from_dirs(Some(&gamedata), &[gamedata.join("Nova/Data")]);
+    assert_eq!(
+        c.problems(),
+        &[
+            "Nova/Data/Parts/cryoTank.toml:7:14: `capacity_l = -2000` is not a number of at least 0".to_string(),
+            "Nova/Data/Parts/rtg.toml:4:1: unknown field `power_watts`, expected `power_w`".to_string(),
+        ]
+    );
+    assert!(c.part("cryoTank").is_none() && c.part("rtg").is_none(), "a wrong definition is not used");
     assert!(c.craft("two-stage").is_none() && c.craft("probe").is_some(), "crafts that need the part are not offered");
 
-    let server = server_on(&gamedata);
+    let server = TestServer::start(&["--gamedata", gamedata.to_str().unwrap()]);
     let mut c = server.client();
-    // What KSP loaded is exactly what is on disk; the definition is what is wrong.
-    let result = send_report(&mut c, report(&gamedata));
-    assert_eq!(result.status, cp::Status::Refused as i32);
-    assert!(result.message.contains("`capacity = lots` is not a number") && result.message.contains("NovaFixture/Parts/cryoTank.cfg"), "{}", result.message);
-    assert!(server.process.log_text().contains("capacity = lots"), "it was logged when the directory was read");
-    let _ = std::fs::remove_dir_all(gamedata);
-}
-
-#[test]
-fn a_part_name_defined_twice_is_settled_by_the_file_ksp_loaded() {
-    // Stock does this: its kerbals are defined again by each expansion.
-    let gamedata = copy_gamedata(&stock_shaped_gamedata(), "twice");
-    std::fs::create_dir_all(gamedata.join("ZMod")).unwrap();
-    std::fs::write(gamedata.join("ZMod/strut.cfg"), "PART\n{\n\tname = strutCube\n\tmass = 0.002\n}\n").unwrap();
-    let catalog = Catalog::from_gamedata(&gamedata).unwrap();
-    assert_eq!(catalog.problems(), &[] as &[String]);
-    assert_eq!(catalog.part("strutCube").unwrap().dry_mass, 1.0, "the first in path order, until KSP says");
-    assert_eq!(catalog.alternatives("strutCube").len(), 1);
-
-    let server = server_on(&gamedata);
-    let mut c = server.client();
-    // KSP reports one definition per name: here, the other one.
+    assert!(server.process.log_text().contains("capacity_l = -2000"), "it was logged when the directory was read");
+    // No game starts, from the start: with a KSP or without.
+    let refused = c.command(cp::command::Op::NewGame(cp::NewGame::default())).unwrap();
+    assert_eq!(refused.status, cp::Status::Refused as i32);
+    assert!(refused.message.contains("Nova/Data/Parts/cryoTank.toml:7:14: `capacity_l = -2000`") && refused.message.contains("rtg.toml:4:1"), "{}", refused.message);
+    // What KSP loaded is beside the point; the definition is what is wrong.
     let mut r = report(&gamedata);
-    let first = r.parts.iter().position(|p| p.name == "strutCube" && p.file.starts_with("Squad/")).unwrap();
-    r.parts.remove(first);
+    r.parts.push(cp::LoadedPart { name: "cryoTank".into(), ..Default::default() });
     let result = send_report(&mut c, r);
-    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
-
-    // The same check in-process, to see which definition is in use after it.
-    let mut catalog = catalog;
-    let mut loaded = loaded_parts(&gamedata);
-    loaded.remove(first);
-    catalog.check_install(&loaded, &[], &Default::default()).unwrap();
-    assert_eq!(catalog.part("strutCube").unwrap().dry_mass, 2.0);
-    assert_eq!(catalog.alternatives("strutCube")[0].dry_mass, 1.0);
-
-    // A part the server simulates must have one definition: there is no
-    // telling which KSP would draw.
-    std::fs::write(gamedata.join("ZMod/tank.cfg"), "PART\n{\n\tname = fuelTank\n\tmass = 9\n}\n").unwrap();
-    let catalog = Catalog::from_gamedata(&gamedata).unwrap();
-    assert_eq!(catalog.problems().len(), 1);
-    assert!(catalog.problems()[0].contains("\"fuelTank\" is defined in both Squad/Parts/fuelTanks.cfg and ZMod/tank.cfg"), "{:?}", catalog.problems());
+    assert_eq!(result.status, cp::Status::Refused as i32);
+    assert!(result.message.starts_with("Nova's definitions (") && result.message.contains("cryoTank.toml:7:14"), "{}", result.message);
+    assert_eq!(result.install.unwrap().problems.len(), 2);
+    assert_eq!(launch(&mut c, "probe").status, cp::Status::Refused as i32);
     let _ = std::fs::remove_dir_all(gamedata);
 }

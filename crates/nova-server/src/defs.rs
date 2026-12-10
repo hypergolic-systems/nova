@@ -1,552 +1,689 @@
-//! Part and resource definitions from KSP config files.
+//! Nova's definition files: what a part is to the simulation, what the
+//! resources weigh, and attach nodes extracted from KSP.
 //!
-//! One file serves both programs. KSP reads a `PART` for the model, the
-//! attach nodes and the rendering, and keeps without looking at it any node
-//! it does not know. The server reads the same `PART` for:
+//! These are Nova's own files, in TOML, kept apart from KSP's configs. The
+//! server reads every `*.toml` below each definitions directory it is given
+//! (`--definitions`; in an install, `GameData/Nova/Data`). A file is one of
+//! three things, told apart by its top-level keys.
 //!
-//! - `name` (KSP's part name: `_` becomes `.`), `title`, `mass` (tonnes);
-//! - the attach nodes (`node_stack_*`, `node_dock_*`, `node_attach`), scaled
-//!   as KSP's part loader scales them;
-//! - the **`NOVA` node**: what the part is to the simulation.
+//! # A part: `part = "<KSP part name>"`
 //!
-//! ```text
-//! PART
-//! {
-//!     name = cryoTank
-//!     mass = 0.35                 // tonnes; Nova's dry mass unless NOVA says otherwise
-//!     node_stack_top = 0, 1.2, 0, 0, 1, 0
-//!     NOVA
-//!     {
-//!         dry_mass = 350          // kg; optional
-//!         command = true          // optional: the vessel can be controlled from it
-//!         TANK { resource = Liquid Hydrogen  capacity = 2000  insulation = BAC }
-//!         BATTERY { capacity = 18000 }            // joules
-//!         LOAD { watts = 30 }
-//!         GENERATOR { watts = 40 }
-//!         SOLAR { watts = 60 }
-//!         ENGINE
-//!         {
-//!             thrust = 30000      // newtons
-//!             isp = 420           // seconds, vacuum
-//!             thrust_transform = thrustTransform
-//!             PROPELLANT { resource = Liquid Hydrogen  ratio = 60 }
-//!         }
-//!         FUEL_CELL
-//!         {
-//!             watts = 50  start_below = 0.2  stop_above = 0.8
-//!             REACTANT { resource = Liquid Hydrogen  litres_per_second = 1.25e-5 }
-//!         }
-//!         DECOUPLER { ejection_impulse = 500 }    // newton-seconds to each side
-//!     }
-//! }
+//! One part per file. `part` names the KSP part the file is the simulation
+//! of, as KSP knows it (`AvailablePart.name`: a `_` in a config's `name` is
+//! a `.` there). It can be one of Nova's own parts, a stock part or anyone
+//! else's: the file is the same.
+//!
+//! ```toml
+//! part = "cryoStage"
+//! stand_in = true            # optional: provisional values, to be replaced
+//! dry_mass_kg = 350          # the part with nothing in it
+//! command = true             # optional: the vessel can be controlled from it
+//!
+//! [[tank]]                   # any number; all start full
+//! resource = "Liquid Hydrogen"
+//! capacity_l = 2000
+//! insulation = "bac"         # optional: mli (default), heavy_mli, bac, zbo
+//!
+//! [battery]
+//! capacity_j = 18000
+//!
+//! [load]                     # constant electrical draw
+//! power_w = 30
+//!
+//! [generator]                # constant electrical output
+//! power_w = 40
+//!
+//! [solar]                    # electrical output in sunlight
+//! power_w = 60
+//!
+//! [engine]
+//! thrust_n = 30000           # at full throttle
+//! isp_s = 420                # vacuum
+//! thrust_transform = "thrustTransform"   # optional; this is the default
+//!
+//! [[engine.propellant]]      # at least one with mass
+//! resource = "Liquid Hydrogen"
+//! ratio = 60                 # by volume
+//!
+//! [fuel_cell]                # starts when a battery falls to start_below
+//! power_w = 50               # of its capacity, stops at stop_above
+//! start_below = 0.2
+//! stop_above = 0.8
+//!
+//! [[fuel_cell.reactant]]
+//! resource = "Liquid Hydrogen"
+//! rate_l_per_s = 1.25e-5     # at full output
+//!
+//! [decoupler]
+//! ejection_impulse_ns = 500  # optional, to each side; default 0
 //! ```
 //!
-//! (Each value on its own line: the format has no separator within one.)
+//! Units are in the key names: kilograms, litres, joules, watts, newtons,
+//! seconds. Everything but `part` and `dry_mass_kg` is optional; a part
+//! with only those two is structural.
 //!
-//! Resources are top-level `NOVA_RESOURCE { name, density, boiloff_per_second }`
-//! nodes: litres and kg per litre.
+//! # Resources: `[[resource]]`
 //!
-//! A `NOVA` node is read strictly. An unknown key or node, a missing or
-//! impossible number, a resource nobody defines: each is a *problem*, the
-//! part is left unsimulated, and no game starts until it is fixed. A typo
-//! must not silently make a tank that holds nothing.
+//! ```toml
+//! [[resource]]
+//! name = "Liquid Hydrogen"
+//! density_kg_per_l = 0.07    # 0 for electric charge, which is joules
+//! boiloff_per_s = 5.0e-6     # optional: fraction of capacity, uncooled
+//! ```
 //!
-//! # STAND-IN: stock parts
+//! # Attach nodes: `[[attach_nodes]]`
 //!
-//! Nova does not have parts of its own yet. For [`STOCK_STAND_INS`], seven
-//! stock parts, the simulation data is derived from stock's own `MODULE`
-//! and `RESOURCE` nodes by [`stand_in`]. Every provisional choice there is
-//! marked STAND-IN. It goes when those parts have `NOVA` nodes or are
-//! replaced.
+//! Generated, not written by hand (`just extract-attach-nodes`): what KSP's
+//! part loader made of each part's nodes, for running with no KSP. A
+//! connected KSP reports its own and those replace these.
+//!
+//! ```toml
+//! [[attach_nodes]]
+//! part = "fuelTank"
+//! nodes = [
+//!   { id = "top", kind = "stack", position = [0.0, 0.9375, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 },
+//! ]
+//! surface = { position = [0.625, 0.0, 0.0], orientation = [1.0, 0.0, 0.0], size = 1 }
+//!
+//! [[attach_nodes.variant]]   # only variants that move a node
+//! name = "Orange"
+//! nodes = [ ... ]            # the whole list, in the same order
+//! ```
+//!
+//! # Strictness
+//!
+//! Every file is read strictly: an unknown key, a missing or impossible
+//! number, a resource nobody defines, a part or resource defined twice.
+//! Each is a *problem* naming the file, line and column; the definition is
+//! not used, and no game starts until it is fixed. A typo must not silently
+//! make a tank that holds nothing.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::Path;
 
-use ksp_cfg::Node;
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
+use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, DecouplerDef, EngineDef, FuelCellDef, NodeKind, PartDef, Propellant, ResourceDef, Source, TankDef,
-    TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
+    AttachNode, DecouplerDef, EngineDef, FuelCellDef, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TIER_BAC,
+    TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 
-/// STAND-IN: the stock parts the server simulates from stock's own config
-/// nodes. A stock part not listed is known by name, mass and attach nodes
-/// only, keeps its stock modules in KSP, and cannot be launched.
-pub const STOCK_STAND_INS: &[&str] = &[
-    "probeCoreOcto.v2",  // OKTO: command, avionics load, small battery
-    "batteryBankMini",   // Z-200 battery
-    "fuelTankSmallFlat", // FL-T100
-    "fuelTank",          // FL-T400
-    "liquidEngine3.v2",  // LV-909 Terrier
-    "liquidEngine2.v2",  // LV-T45 Swivel
-    "Decoupler.1",       // TD-12
-];
+/// One definition file as read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceFile {
+    /// For messages: the path as the user would recognise it.
+    pub path: String,
+    pub text: String,
+}
 
-/// STAND-IN: one stock unit of ElectricCharge is a kilojoule.
-pub const JOULES_PER_ELECTRIC_CHARGE: f64 = 1000.0;
-/// STAND-IN: a stock unit of a fluid stands for a litre, so a density is
-/// stock's tonnes per unit times this (kg per "litre").
-pub const KG_PER_TONNE: f64 = 1000.0;
-/// STAND-IN: stock applies a decoupler's `ejectionForce` (kN), half to each
-/// side, for one physics frame of this many seconds.
-pub const STOCK_EJECTION_SECONDS: f64 = 0.02;
-const STOCK_ELECTRIC_CHARGE: &str = "ElectricCharge";
+/// A part's attach nodes as KSP compiled them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeSet {
+    /// Stack and dock nodes, in the order of KSP's `Part.attachNodes`.
+    pub nodes: Vec<AttachNode>,
+    pub surface: Option<AttachNode>,
+    /// For each variant that moves a node: the whole list under it.
+    pub variants: BTreeMap<String, Vec<AttachNode>>,
+}
 
 #[derive(Debug, Default)]
 pub struct Definitions {
     pub resources: Vec<ResourceDef>,
-    /// Every `PART`, in file order; a name can appear more than once.
+    /// Sound part definitions, one per part name, without what KSP knows
+    /// (title, attach nodes).
     pub parts: Vec<PartDef>,
-    /// What is wrong with Nova's own definitions. See the module
+    /// Extracted attach nodes, by KSP part name.
+    pub attach_nodes: BTreeMap<String, NodeSet>,
+    /// What is wrong, each naming its file and place. See the module
     /// documentation.
     pub problems: Vec<String>,
 }
 
-fn finite_at_least(node: &Node, key: &str, min: f64, what: &str) -> Result<f64, String> {
-    let text = node.get(key).ok_or_else(|| format!("{what} has no `{key}`"))?;
-    match ksp_cfg::number(text) {
-        Some(x) if x >= min => Ok(x),
-        _ => Err(format!("{what}: `{key} = {text}` is not a number of at least {min}")),
-    }
+// ---- The files, as written ---------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartDoc {
+    part: Spanned<String>,
+    #[serde(default)]
+    stand_in: bool,
+    dry_mass_kg: Spanned<f64>,
+    #[serde(default)]
+    command: bool,
+    #[serde(default)]
+    tank: Vec<TankDoc>,
+    battery: Option<BatteryDoc>,
+    load: Option<PowerDoc>,
+    generator: Option<PowerDoc>,
+    solar: Option<PowerDoc>,
+    engine: Option<Spanned<EngineDoc>>,
+    fuel_cell: Option<Spanned<FuelCellDoc>>,
+    decoupler: Option<DecouplerDoc>,
 }
 
-fn positive(node: &Node, key: &str, what: &str) -> Result<f64, String> {
-    let text = node.get(key).ok_or_else(|| format!("{what} has no `{key}`"))?;
-    match ksp_cfg::number(text) {
-        Some(x) if x > 0.0 => Ok(x),
-        _ => Err(format!("{what}: `{key} = {text}` is not a number above zero")),
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TankDoc {
+    resource: Spanned<String>,
+    capacity_l: Spanned<f64>,
+    #[serde(default)]
+    insulation: Insulation,
 }
 
-/// Fails on any key or child node of `node` that is not listed: a
-/// misspelling is an error, not something ignored.
-fn only(node: &Node, keys: &[&str], nodes: &[&str], what: &str) -> Result<(), String> {
-    for (k, _) in &node.values {
-        if !keys.contains(&k.as_str()) {
-            return Err(format!("{what}: unknown key `{k}`"));
-        }
-    }
-    for n in &node.nodes {
-        if !nodes.contains(&n.name.as_str()) {
-            return Err(format!("{what}: unknown node `{}`", n.name));
-        }
-    }
-    let mut seen: Vec<&str> = Vec::new();
-    for (k, _) in &node.values {
-        if seen.contains(&k.as_str()) {
-            return Err(format!("{what}: `{k}` is given twice"));
-        }
-        seen.push(k);
-    }
-    Ok(())
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Insulation {
+    #[default]
+    Mli,
+    HeavyMli,
+    Bac,
+    Zbo,
 }
 
-fn one<'a>(node: &'a Node, name: &'a str, what: &str) -> Result<Option<&'a Node>, String> {
-    let mut found = node.nodes_named(name);
-    let first = found.next();
-    if found.next().is_some() {
-        return Err(format!("{what}: more than one {name}"));
-    }
-    Ok(first)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatteryDoc {
+    capacity_j: Spanned<f64>,
 }
 
-fn truth(node: &Node, key: &str, what: &str) -> Result<bool, String> {
-    match node.get(key) {
-        None => Ok(false),
-        Some(t) if t.eq_ignore_ascii_case("true") => Ok(true),
-        Some(t) if t.eq_ignore_ascii_case("false") => Ok(false),
-        Some(t) => Err(format!("{what}: `{key} = {t}` is neither true nor false")),
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PowerDoc {
+    power_w: Spanned<f64>,
 }
 
-/// The attach nodes of a `PART`, as `PartLoader` builds them: each
-/// `node_stack_*` and `node_dock_*` line in order (KSP's `attachNodes`
-/// index), `node_attach` apart, positions multiplied by `rescaleFactor`
-/// (1.25 when absent) and by any `scale` given *before* the line.
-fn attach_nodes(part: &Node) -> (Vec<AttachNode>, Option<AttachNode>) {
-    let rescale = part.number("rescaleFactor").unwrap_or(1.25);
-    let mut scale = rescale;
-    let mut nodes = Vec::new();
-    let mut surface = None;
-    for (key, value) in &part.values {
-        if key == "scale" || key == "exportScale" {
-            if let Some(s) = ksp_cfg::number(value) {
-                scale = s * rescale;
-            }
-            continue;
-        }
-        if !key.starts_with("node") {
-            continue;
-        }
-        let words: Vec<&str> = key.split('_').collect();
-        let Some(fields) = ksp_cfg::numbers(value).filter(|f| f.len() >= 6) else { continue };
-        let kind = match words.get(1) {
-            Some(&"stack") => NodeKind::Stack,
-            Some(&"dock") => NodeKind::Dock,
-            Some(&"attach") => NodeKind::Surface,
-            _ => continue,
-        };
-        let node = AttachNode {
-            id: if kind == NodeKind::Surface { "srfAttach".to_string() } else { words.get(2).unwrap_or(&"").to_string() },
-            kind,
-            position: [fields[0] * scale, fields[1] * scale, fields[2] * scale],
-            orientation: [fields[3] * scale, fields[4] * scale, fields[5] * scale],
-            size: fields.get(6).map_or(1, |s| *s as i32),
-        };
-        if kind == NodeKind::Surface {
-            surface = Some(node);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineDoc {
+    thrust_n: Spanned<f64>,
+    isp_s: Spanned<f64>,
+    thrust_transform: Option<String>,
+    #[serde(default)]
+    propellant: Vec<PropellantDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PropellantDoc {
+    resource: Spanned<String>,
+    ratio: Spanned<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FuelCellDoc {
+    power_w: Spanned<f64>,
+    start_below: Spanned<f64>,
+    stop_above: Spanned<f64>,
+    #[serde(default)]
+    reactant: Vec<ReactantDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReactantDoc {
+    resource: Spanned<String>,
+    rate_l_per_s: Spanned<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecouplerDoc {
+    ejection_impulse_ns: Option<Spanned<f64>>,
+}
+
+/// A file of resources and extracted attach nodes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DataDoc {
+    #[serde(default)]
+    resource: Vec<ResourceDoc>,
+    #[serde(default)]
+    attach_nodes: Vec<NodesDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceDoc {
+    name: Spanned<String>,
+    density_kg_per_l: Spanned<f64>,
+    boiloff_per_s: Option<Spanned<f64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodesDoc {
+    part: Spanned<String>,
+    #[serde(default)]
+    nodes: Vec<Spanned<NodeDoc>>,
+    surface: Option<Spanned<NodeDoc>>,
+    #[serde(default)]
+    variant: Vec<VariantDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariantDoc {
+    name: Spanned<String>,
+    nodes: Vec<Spanned<NodeDoc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeDoc {
+    /// Required for a stack or dock node; a surface node is `srfAttach`.
+    id: Option<String>,
+    kind: Option<KindDoc>,
+    position: [f64; 3],
+    orientation: [f64; 3],
+    size: i32,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum KindDoc {
+    Stack,
+    Dock,
+}
+
+// ---- Reading -----------------------------------------------------------------
+
+/// The id KSP gives a part's surface-attach node.
+pub const SURFACE_NODE_ID: &str = "srfAttach";
+
+/// An attach node from its parts. KSP holds these as 32-bit floats; they
+/// are snapped to that, so that a node is the same number whether it came
+/// from a file or from KSP.
+pub fn attach_node(id: &str, kind: NodeKind, position: [f64; 3], orientation: [f64; 3], size: i32) -> AttachNode {
+    let snap = |v: [f64; 3]| v.map(|x| x as f32 as f64);
+    AttachNode { id: id.to_string(), kind, position: snap(position), orientation: snap(orientation), size }
+}
+
+/// Where in a file something is, for messages.
+struct Place<'a> {
+    file: &'a SourceFile,
+}
+
+impl Place<'_> {
+    /// `path:line:column` of a byte offset.
+    fn at(&self, offset: usize) -> String {
+        let text = &self.file.text;
+        let offset = offset.min(text.len());
+        let before = &text.as_bytes()[..offset];
+        let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+        let line_start = before.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let column = text[line_start..offset].chars().count() + 1;
+        format!("{}:{line}:{column}", self.file.path)
+    }
+
+    fn problem(&self, span: Range<usize>, what: impl std::fmt::Display) -> String {
+        format!("{}: {what}", self.at(span.start))
+    }
+
+    fn finite_at_least(&self, value: &Spanned<f64>, min: f64, key: &str) -> Result<f64, String> {
+        let x = *value.get_ref();
+        if x.is_finite() && x >= min {
+            Ok(x)
         } else {
-            nodes.push(node);
+            Err(self.problem(value.span(), format!("`{key} = {x}` is not a number of at least {min}")))
         }
     }
-    (nodes, surface)
+
+    fn positive(&self, value: &Spanned<f64>, key: &str) -> Result<f64, String> {
+        let x = *value.get_ref();
+        if x.is_finite() && x > 0.0 {
+            Ok(x)
+        } else {
+            Err(self.problem(value.span(), format!("`{key} = {x}` is not a number above zero")))
+        }
+    }
+
+    fn name(&self, value: &Spanned<String>, key: &str) -> Result<String, String> {
+        let name = value.get_ref();
+        if name.is_empty() || name.trim() != name {
+            return Err(self.problem(value.span(), format!("`{key} = {name:?}` is not a name")));
+        }
+        Ok(name.clone())
+    }
+
+    fn toml(&self, e: &toml::de::Error) -> String {
+        let at = e.span().map_or_else(|| self.file.path.clone(), |s| self.at(s.start));
+        format!("{at}: {}", e.message())
+    }
 }
 
-/// What the `NOVA` node of a part says. `resources` are the ones defined.
-fn nova(part: &mut PartDef, node: &Node, resources: &BTreeMap<String, ResourceDef>) -> Result<(), String> {
-    let what = format!("NOVA of part {:?}", part.name);
-    only(
-        node,
-        &["dry_mass", "command"],
-        &["TANK", "BATTERY", "LOAD", "GENERATOR", "SOLAR", "ENGINE", "FUEL_CELL", "DECOUPLER"],
-        &what,
-    )?;
-    let known = |name: Option<&str>, what: &str| -> Result<ResourceDef, String> {
-        let name = name.ok_or_else(|| format!("{what} has no `resource`"))?;
-        resources.get(name).cloned().ok_or_else(|| format!("{what} uses resource {name:?}, which no NOVA_RESOURCE defines"))
-    };
-    if node.get("dry_mass").is_some() {
-        part.dry_mass = finite_at_least(node, "dry_mass", 0.0, &what)?;
+fn tier(insulation: Insulation) -> i32 {
+    match insulation {
+        Insulation::Mli => TIER_MLI,
+        Insulation::HeavyMli => TIER_HEAVY_MLI,
+        Insulation::Bac => TIER_BAC,
+        Insulation::Zbo => TIER_ZBO,
     }
-    part.command = truth(node, "command", &what)?;
+}
 
-    for tank in node.nodes_named("TANK") {
-        let what = format!("a TANK of part {:?}", part.name);
-        only(tank, &["resource", "capacity", "insulation"], &[], &what)?;
-        let resource = known(tank.get("resource"), &what)?;
-        let tier = match tank.get("insulation") {
-            None | Some("MLI") => TIER_MLI,
-            Some("HEAVY_MLI") => TIER_HEAVY_MLI,
-            Some("BAC") => TIER_BAC,
-            Some("ZBO") => TIER_ZBO,
-            Some(other) => return Err(format!("{what}: insulation {other:?} is not MLI, HEAVY_MLI, BAC or ZBO")),
-        };
-        part.tanks.push(TankDef { resource: resource.name, capacity: finite_at_least(tank, "capacity", 0.0, &what)?, tier });
-    }
-    let watts = |name: &str| -> Result<f64, String> {
-        let what = format!("{name} of part {:?}", part.name);
-        match one(node, name, &what)? {
-            None => Ok(0.0),
-            Some(n) => {
-                only(n, &["watts"], &[], &what)?;
-                finite_at_least(n, "watts", 0.0, &what)
-            }
-        }
+/// A part file, checked. `resources` are the ones defined.
+fn part(place: &Place, doc: PartDoc, resources: &BTreeMap<String, ResourceDef>) -> Result<PartDef, String> {
+    let known = |name: &Spanned<String>| -> Result<&ResourceDef, String> {
+        resources
+            .get(name.get_ref())
+            .ok_or_else(|| place.problem(name.span(), format!("resource {:?} is not defined by any [[resource]]", name.get_ref())))
     };
-    part.load_watts = watts("LOAD")?;
-    part.generator_watts = watts("GENERATOR")?;
-    part.solar_watts = watts("SOLAR")?;
-    if let Some(battery) = one(node, "BATTERY", &what)? {
-        let what = format!("BATTERY of part {:?}", part.name);
-        only(battery, &["capacity"], &[], &what)?;
-        part.battery = Some(positive(battery, "capacity", &what)?);
+    let mut def = PartDef {
+        name: place.name(&doc.part, "part")?,
+        file: place.file.path.clone(),
+        stand_in: doc.stand_in,
+        dry_mass: place.finite_at_least(&doc.dry_mass_kg, 0.0, "dry_mass_kg")?,
+        command: doc.command,
+        ..Default::default()
+    };
+    // What the server will show until KSP's config gives a title.
+    def.title = def.name.clone();
+    for tank in &doc.tank {
+        def.tanks.push(TankDef {
+            resource: known(&tank.resource)?.name.clone(),
+            capacity: place.finite_at_least(&tank.capacity_l, 0.0, "capacity_l")?,
+            tier: tier(tank.insulation),
+        });
     }
-    if let Some(engine) = one(node, "ENGINE", &what)? {
-        let what = format!("ENGINE of part {:?}", part.name);
-        only(engine, &["thrust", "isp", "thrust_transform"], &["PROPELLANT"], &what)?;
+    if let Some(battery) = &doc.battery {
+        def.battery = Some(place.positive(&battery.capacity_j, "capacity_j")?);
+    }
+    let watts = |power: &Option<PowerDoc>| -> Result<f64, String> {
+        power.as_ref().map_or(Ok(0.0), |p| place.finite_at_least(&p.power_w, 0.0, "power_w"))
+    };
+    def.load_watts = watts(&doc.load)?;
+    def.generator_watts = watts(&doc.generator)?;
+    def.solar_watts = watts(&doc.solar)?;
+    if let Some(engine) = &doc.engine {
+        let span = engine.span();
+        let engine = engine.get_ref();
         let mut propellants = Vec::new();
-        for p in engine.nodes_named("PROPELLANT") {
-            only(p, &["resource", "ratio"], &[], &what)?;
-            let resource = known(p.get("resource"), &what)?;
-            propellants.push(Propellant { resource: resource.name, ratio: positive(p, "ratio", &what)?, density: resource.density });
+        for p in &engine.propellant {
+            let resource = known(&p.resource)?;
+            propellants.push(Propellant {
+                resource: resource.name.clone(),
+                ratio: place.positive(&p.ratio, "ratio")?,
+                density: resource.density,
+            });
         }
         // An engine must burn something that has mass, or its volume flow
         // is undefined.
         if !propellants.iter().any(|p| p.density > 0.0) {
-            return Err(format!("{what} has no propellant with mass"));
+            return Err(place.problem(span, "the engine has no propellant with mass"));
         }
-        part.engine = Some(EngineDef {
-            max_thrust: positive(engine, "thrust", &what)?,
-            isp: positive(engine, "isp", &what)?,
+        def.engine = Some(EngineDef {
+            max_thrust: place.positive(&engine.thrust_n, "thrust_n")?,
+            isp: place.positive(&engine.isp_s, "isp_s")?,
             propellants,
-            thrust_transform: engine.get("thrust_transform").unwrap_or("thrustTransform").to_string(),
+            thrust_transform: engine.thrust_transform.clone().unwrap_or_else(|| "thrustTransform".to_string()),
         });
     }
-    if let Some(cell) = one(node, "FUEL_CELL", &what)? {
-        let what = format!("FUEL_CELL of part {:?}", part.name);
-        only(cell, &["watts", "start_below", "stop_above"], &["REACTANT"], &what)?;
+    if let Some(cell) = &doc.fuel_cell {
+        let span = cell.span();
+        let cell = cell.get_ref();
         let mut reactants = Vec::new();
-        for r in cell.nodes_named("REACTANT") {
-            only(r, &["resource", "litres_per_second"], &[], &what)?;
-            reactants.push((known(r.get("resource"), &what)?.name, positive(r, "litres_per_second", &what)?));
+        for r in &cell.reactant {
+            reactants.push((known(&r.resource)?.name.clone(), place.positive(&r.rate_l_per_s, "rate_l_per_s")?));
         }
-        let start_below = finite_at_least(cell, "start_below", 0.0, &what)?;
-        let stop_above = finite_at_least(cell, "stop_above", 0.0, &what)?;
+        let start_below = place.finite_at_least(&cell.start_below, 0.0, "start_below")?;
+        let stop_above = place.finite_at_least(&cell.stop_above, 0.0, "stop_above")?;
         if !(start_below < stop_above && stop_above <= 1.0) {
-            return Err(format!("{what} must start below where it stops, within 0..1"));
+            return Err(place.problem(span, "the fuel cell must start below where it stops, within 0..1"));
         }
-        part.fuel_cell = Some(FuelCellDef { watts: positive(cell, "watts", &what)?, reactants, start_below, stop_above });
+        def.fuel_cell =
+            Some(FuelCellDef { watts: place.positive(&cell.power_w, "power_w")?, reactants, start_below, stop_above });
     }
-    if let Some(d) = one(node, "DECOUPLER", &what)? {
-        let what = format!("DECOUPLER of part {:?}", part.name);
-        only(d, &["ejection_impulse"], &[], &what)?;
-        part.decoupler = Some(DecouplerDef {
-            ejection_impulse: if d.get("ejection_impulse").is_some() {
-                finite_at_least(d, "ejection_impulse", 0.0, &what)?
-            } else {
-                0.0
+    if let Some(decoupler) = &doc.decoupler {
+        def.decoupler = Some(DecouplerDef {
+            ejection_impulse: match &decoupler.ejection_impulse_ns {
+                Some(impulse) => place.finite_at_least(impulse, 0.0, "ejection_impulse_ns")?,
+                None => 0.0,
             },
         });
     }
-    Ok(())
+    Ok(def)
 }
 
-/// STAND-IN: a stock part's simulation data, from stock's own nodes. It
-/// reads the config, which is the same before and after the client takes
-/// the stock modules off the prefab.
-///
-/// - `RESOURCE`: ElectricCharge is a battery ([`JOULES_PER_ELECTRIC_CHARGE`]);
-///   anything else is a tank slice of `maxAmount` litres, plain insulation.
-///   The resource's density is stock's ([`KG_PER_TONNE`]) and it does not
-///   boil off.
-/// - `ModuleEngines`, `ModuleEnginesFX`: `maxThrust` (kN), the vacuum point
-///   of `atmosphereCurve`, the `PROPELLANT` ratios.
-/// - `ModuleDecouple`, `ModuleAnchoredDecoupler`: a decoupler, with stock's
-///   `ejectionForce` as an impulse ([`STOCK_EJECTION_SECONDS`]).
-/// - `ModuleCommand`: a command part; its ElectricCharge `rate` is a
-///   constant load.
-///
-/// Everything else stock gives the part (reaction wheels, SAS, gimbals,
-/// variants, cargo) is not simulated.
-fn stand_in(
-    part: &mut PartDef,
-    node: &Node,
-    stock_density: &BTreeMap<String, f64>,
-    resources: &mut BTreeMap<String, ResourceDef>,
-) -> Result<(), String> {
-    let name = part.name.clone();
-    let mut resource = |resource: Option<&str>| -> Result<ResourceDef, String> {
-        let resource = resource.ok_or_else(|| format!("stock part {name:?} has a resource with no name"))?;
-        let density = stock_density
-            .get(resource)
-            .ok_or_else(|| format!("stock part {name:?} uses resource {resource:?}, which no RESOURCE_DEFINITION defines"))?;
-        let def = ResourceDef { name: resource.to_string(), density: density * KG_PER_TONNE, boiloff_per_second: 0.0 };
-        match resources.get(resource) {
-            Some(existing) if *existing != def => {
-                Err(format!("resource {resource:?} is defined by both a NOVA_RESOURCE and stock, differently"))
-            }
-            _ => {
-                resources.insert(resource.to_string(), def.clone());
-                Ok(def)
-            }
+fn node(place: &Place, doc: &Spanned<NodeDoc>, surface: bool) -> Result<AttachNode, String> {
+    let span = doc.span();
+    let doc = doc.get_ref();
+    if doc.position.iter().chain(&doc.orientation).any(|x| !x.is_finite()) {
+        return Err(place.problem(span, "an attach node has a coordinate that is not a number"));
+    }
+    if surface {
+        if doc.id.is_some() || doc.kind.is_some() {
+            return Err(place.problem(span, "a surface node has no `id` or `kind`"));
         }
+        return Ok(attach_node(SURFACE_NODE_ID, NodeKind::Surface, doc.position, doc.orientation, doc.size));
+    }
+    let id = doc.id.as_deref().ok_or_else(|| place.problem(span.clone(), "an attach node has no `id`"))?;
+    let kind = match doc.kind.ok_or_else(|| place.problem(span, "an attach node has no `kind`"))? {
+        KindDoc::Stack => NodeKind::Stack,
+        KindDoc::Dock => NodeKind::Dock,
     };
-    for r in node.nodes_named("RESOURCE") {
-        let what = format!("a RESOURCE of stock part {:?}", part.name);
-        let capacity = finite_at_least(r, "maxAmount", 0.0, &what)?;
-        if r.get("name") == Some(STOCK_ELECTRIC_CHARGE) {
-            if capacity > 0.0 {
-                part.battery = Some(part.battery.unwrap_or(0.0) + capacity * JOULES_PER_ELECTRIC_CHARGE);
-            }
-            continue;
+    Ok(attach_node(id, kind, doc.position, doc.orientation, doc.size))
+}
+
+fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> {
+    let name = place.name(&doc.part, "part")?;
+    let list = |nodes: &[Spanned<NodeDoc>]| nodes.iter().map(|n| node(place, n, false)).collect::<Result<Vec<_>, _>>();
+    let mut set = NodeSet {
+        nodes: list(&doc.nodes)?,
+        surface: doc.surface.as_ref().map(|n| node(place, n, true)).transpose()?,
+        variants: BTreeMap::new(),
+    };
+    for v in &doc.variant {
+        let variant = place.name(&v.name, "name")?;
+        let nodes = list(&v.nodes)?;
+        // A variant moves nodes; it does not add, remove or reorder them.
+        if nodes.len() != set.nodes.len() || nodes.iter().zip(&set.nodes).any(|(a, b)| a.id != b.id) {
+            return Err(place.problem(v.name.span(), format!("variant {variant:?} of part {name:?} does not have the part's own nodes, in order")));
         }
-        let def = resource(r.get("name"))?;
-        part.tanks.push(TankDef { resource: def.name, capacity, tier: TIER_MLI });
-    }
-    for module in node.nodes_named("MODULE") {
-        match module.get("name") {
-            Some("ModuleEngines" | "ModuleEnginesFX") => {
-                let what = format!("the engine module of stock part {:?}", part.name);
-                // atmosphereCurve: "key = <pressure, atm> <Isp, s>"; vacuum is 0.
-                let isp = module
-                    .node("atmosphereCurve")
-                    .and_then(|curve| {
-                        curve.get_all("key").find_map(|key| {
-                            let mut fields = key.split_whitespace().map(ksp_cfg::number);
-                            match (fields.next().flatten(), fields.next().flatten()) {
-                                (Some(pressure), Some(isp)) if pressure == 0.0 => Some(isp),
-                                _ => None,
-                            }
-                        })
-                    })
-                    .filter(|isp| *isp > 0.0)
-                    .ok_or_else(|| format!("{what} has no vacuum point on its atmosphereCurve"))?;
-                let mut propellants = Vec::new();
-                for p in module.nodes_named("PROPELLANT") {
-                    let def = resource(p.get("name"))?;
-                    propellants.push(Propellant { resource: def.name, ratio: positive(p, "ratio", &what)?, density: def.density });
-                }
-                if !propellants.iter().any(|p| p.density > 0.0) {
-                    return Err(format!("{what} has no propellant with mass"));
-                }
-                part.engine = Some(EngineDef {
-                    max_thrust: positive(module, "maxThrust", &what)? * 1000.0,
-                    isp,
-                    propellants,
-                    thrust_transform: module.get("thrustVectorTransformName").unwrap_or("thrustTransform").to_string(),
-                });
-            }
-            Some("ModuleDecouple" | "ModuleAnchoredDecoupler") => {
-                let force = module.number("ejectionForce").filter(|f| *f >= 0.0).unwrap_or(0.0);
-                part.decoupler = Some(DecouplerDef { ejection_impulse: force * 1000.0 * 0.5 * STOCK_EJECTION_SECONDS });
-            }
-            Some("ModuleCommand") => {
-                part.command = true;
-                // The probe core's standing draw: RESOURCE { rate } is units
-                // per second.
-                for input in module.nodes_named("RESOURCE") {
-                    if input.get("name") == Some(STOCK_ELECTRIC_CHARGE) {
-                        part.load_watts += input.number("rate").filter(|r| *r >= 0.0).unwrap_or(0.0) * JOULES_PER_ELECTRIC_CHARGE;
-                    }
-                }
-            }
-            _ => {}
+        if set.variants.insert(variant.clone(), nodes).is_some() {
+            return Err(place.problem(v.name.span(), format!("variant {variant:?} of part {name:?} is given twice")));
         }
     }
-    Ok(())
+    Ok((name, set))
+}
+
+/// Which of the two shapes a file has: one with `[[resource]]` or
+/// `[[attach_nodes]]` at the top is data, anything else is a part.
+fn is_data(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes"))
 }
 
 /// Read every definition in `files`. See the module documentation.
-pub fn read(files: &[ksp_cfg::File]) -> Definitions {
-    let mut problems = Vec::new();
-
-    // Titles: stock's are localisation tags, and the dictionary is a config
-    // file like any other.
-    let mut english: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut stock_density: BTreeMap<String, f64> = BTreeMap::new();
+pub fn read(files: &[SourceFile]) -> Definitions {
+    let mut out = Definitions::default();
     let mut resources: BTreeMap<String, ResourceDef> = BTreeMap::new();
-    for f in files {
-        for node in &f.parsed.root.nodes {
-            match node.name.as_str() {
-                "Localization" => {
-                    for (tag, text) in node.node("en-us").map(|n| n.values.as_slice()).unwrap_or_default() {
-                        english.entry(tag).or_insert(text);
+    let mut resource_files: BTreeMap<String, String> = BTreeMap::new();
+    let mut node_files: BTreeMap<String, String> = BTreeMap::new();
+    let mut part_files: Vec<&SourceFile> = Vec::new();
+
+    // Resources and extracted nodes first: parts name resources.
+    for file in files {
+        let place = Place { file };
+        if !is_data(&file.text) {
+            part_files.push(file);
+            continue;
+        }
+        let doc: DataDoc = match toml::from_str(&file.text) {
+            Ok(doc) => doc,
+            Err(e) => {
+                out.problems.push(place.toml(&e));
+                continue;
+            }
+        };
+        for r in &doc.resource {
+            let read = || -> Result<ResourceDef, String> {
+                Ok(ResourceDef {
+                    name: place.name(&r.name, "name")?,
+                    density: place.finite_at_least(&r.density_kg_per_l, 0.0, "density_kg_per_l")?,
+                    boiloff_per_second: match &r.boiloff_per_s {
+                        Some(rate) => place.finite_at_least(rate, 0.0, "boiloff_per_s")?,
+                        None => 0.0,
+                    },
+                })
+            };
+            match read() {
+                Ok(def) => match resource_files.get(&def.name) {
+                    Some(first) => out.problems.push(place.problem(r.name.span(), format!("resource {:?} is already defined in {first}", def.name))),
+                    None => {
+                        resource_files.insert(def.name.clone(), file.path.clone());
+                        resources.insert(def.name.clone(), def);
                     }
-                }
-                "RESOURCE_DEFINITION" => {
-                    if let (Some(name), Some(density)) = (node.get("name"), node.number("density")) {
-                        stock_density.entry(name.to_string()).or_insert(density);
+                },
+                Err(why) => out.problems.push(why),
+            }
+        }
+        for n in &doc.attach_nodes {
+            match node_set(&place, n) {
+                Ok((name, set)) => match node_files.get(&name) {
+                    Some(first) => out.problems.push(place.problem(n.part.span(), format!("the attach nodes of part {name:?} are already given in {first}"))),
+                    None => {
+                        node_files.insert(name.clone(), file.path.clone());
+                        out.attach_nodes.insert(name, set);
                     }
-                }
-                "NOVA_RESOURCE" => {
-                    let what = format!("NOVA_RESOURCE in {}", f.path);
-                    let read = || -> Result<ResourceDef, String> {
-                        only(node, &["name", "density", "boiloff_per_second"], &[], &what)?;
-                        let name = node.get("name").filter(|n| !n.is_empty()).ok_or_else(|| format!("a {what} has no name"))?;
-                        Ok(ResourceDef {
-                            name: name.to_string(),
-                            density: finite_at_least(node, "density", 0.0, &format!("{what} ({name})"))?,
-                            boiloff_per_second: if node.get("boiloff_per_second").is_some() {
-                                finite_at_least(node, "boiloff_per_second", 0.0, &format!("{what} ({name})"))?
-                            } else {
-                                0.0
-                            },
-                        })
-                    };
-                    match read() {
-                        Ok(def) if resources.contains_key(&def.name) => {
-                            problems.push(format!("resource {:?} is defined twice (again in {})", def.name, f.path))
-                        }
-                        Ok(def) => {
-                            resources.insert(def.name.clone(), def);
-                        }
-                        Err(why) => problems.push(why),
-                    }
-                }
-                _ => {}
+                },
+                Err(why) => out.problems.push(why),
             }
         }
     }
 
-    // A NOVA node names Nova's resources, never one that is only there
-    // because a stand-in part happened to be read first.
-    let nova_resources = resources.clone();
-    let mut parts = Vec::new();
-    for f in files {
-        let mut source = None;
-        for node in f.parsed.root.nodes_named("PART") {
-            let Some(name) = node.get("name").filter(|n| !n.is_empty()) else {
-                if node.node("NOVA").is_some() {
-                    problems.push(format!("a PART with a NOVA node in {} has no name", f.path));
-                }
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for file in part_files {
+        let place = Place { file };
+        let doc: PartDoc = match toml::from_str(&file.text) {
+            Ok(doc) => doc,
+            Err(e) => {
+                out.problems.push(place.toml(&e));
                 continue;
-            };
-            let source = source
-                .get_or_insert_with(|| Source { file: f.path.clone(), sha256: Sha256::digest(&f.bytes).to_vec() })
-                .clone();
-            let name = name.replace('_', ".");
-            let title = match node.get("title") {
-                Some(tag) if tag.starts_with('#') => english.get(tag).copied().unwrap_or(tag).to_string(),
-                Some(text) => text.to_string(),
-                None => name.clone(),
-            };
-            let (attach_nodes, surface_node) = attach_nodes(node);
-            let mut part = PartDef {
-                name,
-                title,
-                dry_mass: node.number("mass").filter(|m| *m >= 0.0).unwrap_or(0.0) * KG_PER_TONNE,
-                attach_nodes,
-                surface_node,
-                source: Some(source),
-                ..Default::default()
-            };
-            let plain = part.clone();
-            let outcome = if let Some(n) = node.node("NOVA") {
-                if node.nodes_named("NOVA").count() > 1 {
-                    Some(Err(format!("part {:?} has more than one NOVA node", part.name)))
-                } else if node.number("mass").is_none() && n.get("dry_mass").is_none() {
-                    Some(Err(format!("part {:?} has neither `mass` nor a NOVA `dry_mass`", part.name)))
-                } else {
-                    Some(nova(&mut part, n, &nova_resources))
-                }
-            } else if STOCK_STAND_INS.contains(&part.name.as_str()) {
-                Some(stand_in(&mut part, node, &stock_density, &mut resources))
-            } else {
-                None
-            };
-            match outcome {
-                Some(Ok(())) => {
-                    part.simulated = true;
-                    parts.push(part);
-                }
-                Some(Err(why)) => {
-                    problems.push(format!("{why} ({})", f.path));
-                    parts.push(plain);
-                }
-                None => parts.push(part),
             }
+        };
+        let span = doc.part.span();
+        match part(&place, doc, &resources) {
+            Ok(def) => match seen.get(&def.name) {
+                // One definition per part: there is no telling which is meant.
+                Some(first) => out.problems.push(place.problem(span, format!("part {:?} is already defined in {first}", def.name))),
+                None => {
+                    seen.insert(def.name.clone(), file.path.clone());
+                    out.parts.push(def);
+                }
+            },
+            Err(why) => out.problems.push(why),
         }
     }
-    Definitions { resources: resources.into_values().collect(), parts, problems }
+    out.resources = resources.into_values().collect();
+    out
+}
+
+/// Attach nodes as an `[[attach_nodes]]` file: what [`read`] reads back
+/// exactly. `header` is written first, as comment lines.
+pub fn write_attach_nodes(header: &str, sets: &BTreeMap<String, NodeSet>) -> String {
+    fn vector(v: [f64; 3]) -> String {
+        // The shortest text that gives the 32-bit number back.
+        format!("[{:?}, {:?}, {:?}]", v[0] as f32, v[1] as f32, v[2] as f32)
+    }
+    fn node(n: &AttachNode) -> String {
+        let kind = match n.kind {
+            NodeKind::Stack => "stack",
+            NodeKind::Dock => "dock",
+            NodeKind::Surface => {
+                return format!("{{ position = {}, orientation = {}, size = {} }}", vector(n.position), vector(n.orientation), n.size)
+            }
+        };
+        format!(
+            "{{ id = {}, kind = \"{kind}\", position = {}, orientation = {}, size = {} }}",
+            toml::Value::String(n.id.clone()),
+            vector(n.position),
+            vector(n.orientation),
+            n.size
+        )
+    }
+    fn list(nodes: &[AttachNode]) -> String {
+        if nodes.is_empty() {
+            return "nodes = []\n".to_string();
+        }
+        let mut out = "nodes = [\n".to_string();
+        for n in nodes {
+            out.push_str(&format!("  {},\n", node(n)));
+        }
+        out.push_str("]\n");
+        out
+    }
+    let mut out = String::new();
+    for line in header.lines() {
+        out.push_str(&format!("# {line}\n"));
+    }
+    for (name, set) in sets {
+        out.push_str(&format!("\n[[attach_nodes]]\npart = {}\n", toml::Value::String(name.clone())));
+        out.push_str(&list(&set.nodes));
+        if let Some(surface) = &set.surface {
+            out.push_str(&format!("surface = {}\n", node(surface)));
+        }
+        for (variant, nodes) in &set.variants {
+            out.push_str(&format!("\n[[attach_nodes.variant]]\nname = {}\n", toml::Value::String(variant.clone())));
+            out.push_str(&list(nodes));
+        }
+    }
+    out
+}
+
+/// Every `*.toml` file below `dir`, in path order. `label` stands for `dir`
+/// in the paths messages show.
+pub fn read_dir(dir: &Path, label: &str) -> std::io::Result<Vec<SourceFile>> {
+    fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            // Following links: a test install is made of them.
+            if std::fs::metadata(&path)?.is_dir() {
+                walk(&path, found)?;
+            } else if path.extension().is_some_and(|e| e == "toml") {
+                found.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut paths = Vec::new();
+    walk(dir, &mut paths)?;
+    paths.sort();
+    let mut files = Vec::new();
+    for path in paths {
+        let relative = path.strip_prefix(dir).unwrap_or(&path).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let bytes = std::fs::read(&path)?;
+        // A file that is not UTF-8 is reported where the others are: as a
+        // problem with that file, by the TOML reader.
+        files.push(SourceFile { path: format!("{label}/{relative}"), text: String::from_utf8_lossy(&bytes).into_owned() });
+    }
+    Ok(files)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn files(texts: &[(&str, &str)]) -> Vec<ksp_cfg::File> {
-        texts
-            .iter()
-            .map(|(path, text)| ksp_cfg::File { path: path.to_string(), bytes: text.as_bytes().to_vec(), parsed: ksp_cfg::parse(text) })
-            .collect()
+    const RESOURCES: &str = "[[resource]]\nname = \"Fuel\"\ndensity_kg_per_l = 0.8\n\n[[resource]]\nname = \"Charge\"\ndensity_kg_per_l = 0\n";
+
+    fn files(texts: &[(&str, &str)]) -> Vec<SourceFile> {
+        texts.iter().map(|(path, text)| SourceFile { path: path.to_string(), text: text.to_string() }).collect()
     }
 
-    const RESOURCES: &str = "NOVA_RESOURCE\n{\n name = Fuel\n density = 0.8\n}\nNOVA_RESOURCE\n{\n name = Charge\n density = 0\n}\n";
-
-    fn part_with(nova: &str) -> Definitions {
-        let text = format!("PART\n{{\n name = thing_one\n mass = 0.5\n NOVA\n {{\n{nova}\n }}\n}}\n");
-        read(&files(&[("r.cfg", RESOURCES), ("p.cfg", &text)]))
+    fn part_with(body: &str) -> Definitions {
+        let text = format!("part = \"thing.one\"\ndry_mass_kg = 500\n{body}\n");
+        read(&files(&[("r.toml", RESOURCES), ("Parts/p.toml", &text)]))
     }
 
     #[test]
-    fn a_nova_node_is_the_parts_simulation_data() {
+    fn a_part_file_is_the_parts_simulation_data() {
         let d = part_with(
-            "command = true\nTANK\n{\n resource = Fuel\n capacity = 100\n insulation = ZBO\n}\nBATTERY\n{\n capacity = 5\n}\nLOAD\n{\n watts = 2\n}\nENGINE\n{\n thrust = 1000\n isp = 300\n PROPELLANT\n {\n  resource = Fuel\n  ratio = 1\n }\n}\nDECOUPLER\n{\n ejection_impulse = 40\n}",
+            "command = true\nstand_in = true\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 100\ninsulation = \"zbo\"\n[battery]\ncapacity_j = 5\n[load]\npower_w = 2\n[engine]\nthrust_n = 1000\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1\n[decoupler]\nejection_impulse_ns = 40",
         );
         assert_eq!(d.problems, Vec::<String>::new());
         let p = &d.parts[0];
-        assert_eq!(p.name, "thing.one", "KSP's part name: _ becomes .");
-        assert!(p.simulated && p.command);
+        assert_eq!((p.name.as_str(), p.file.as_str()), ("thing.one", "Parts/p.toml"));
+        assert!(p.command && p.stand_in);
         assert_eq!(p.dry_mass, 500.0);
         assert_eq!(p.tanks, vec![TankDef { resource: "Fuel".into(), capacity: 100.0, tier: TIER_ZBO }]);
         assert_eq!((p.battery, p.load_watts), (Some(5.0), 2.0));
@@ -554,71 +691,187 @@ mod tests {
         assert_eq!((e.max_thrust, e.isp, e.thrust_transform.as_str()), (1000.0, 300.0, "thrustTransform"));
         assert_eq!(e.propellants[0].density, 0.8);
         assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 40.0 }));
-        assert_eq!(p.source.as_ref().unwrap().file, "p.cfg");
-        assert_eq!(p.source.as_ref().unwrap().sha256.len(), 32);
+        assert!(p.attach_nodes.is_empty(), "attach nodes are KSP's to say");
     }
 
     #[test]
-    fn an_empty_nova_node_is_a_structural_part_and_no_node_is_not_simulated() {
+    fn a_part_with_only_a_name_and_a_mass_is_structural() {
         let d = part_with("");
-        assert!(d.problems.is_empty() && d.parts[0].simulated && d.parts[0].engine.is_none());
-        let d = read(&files(&[("p.cfg", "PART\n{\n name = plain\n mass = 0.5\n}\n")]));
-        assert!(d.problems.is_empty());
-        assert!(!d.parts[0].simulated);
-        assert_eq!(d.parts[0].dry_mass, 500.0);
+        assert_eq!(d.problems, Vec::<String>::new());
+        let p = &d.parts[0];
+        assert!(p.engine.is_none() && p.tanks.is_empty() && !p.command && !p.stand_in && p.decoupler.is_none());
+        // A decoupler with nothing said about it pushes nothing.
+        assert_eq!(part_with("[decoupler]").parts[0].decoupler, Some(DecouplerDef { ejection_impulse: 0.0 }));
+    }
+
+    /// Every kind of wrong part file: what is wrong with it, the body, and
+    /// the place and words its problem must have.
+    #[test]
+    fn a_part_file_is_read_strictly_and_a_wrong_one_is_a_problem_naming_file_line_and_column() {
+        let wrong: &[(&str, &str, &str, &str)] = &[
+            ("a misspelt key", "comand = true", "Parts/p.toml:3:1", "unknown field `comand`"),
+            ("a misspelt table", "[[tanks]]\nresource = \"Fuel\"", "Parts/p.toml:3:3", "unknown field `tanks`"),
+            ("an unknown resource", "[[tank]]\nresource = \"Unobtainium\"\ncapacity_l = 1", "Parts/p.toml:4:12", "resource \"Unobtainium\" is not defined"),
+            ("a tank with no capacity", "[[tank]]\nresource = \"Fuel\"", "Parts/p.toml:3:1", "missing field `capacity_l`"),
+            ("a negative capacity", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = -1", "Parts/p.toml:5:14", "`capacity_l = -1` is not a number of at least 0"),
+            ("a capacity that is not a number", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = \"lots\"", "Parts/p.toml:5:14", "invalid type: string \"lots\", expected f64"),
+            ("an unknown insulation", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1\ninsulation = \"wool\"", "Parts/p.toml:6:14", "unknown variant `wool`"),
+            ("an engine with no thrust", "[engine]\nthrust_n = 0\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1", "Parts/p.toml:4:12", "`thrust_n = 0` is not a number above zero"),
+            ("an engine burning nothing", "[engine]\nthrust_n = 1\nisp_s = 300", "Parts/p.toml:3:1", "the engine has no propellant with mass"),
+            ("an engine burning only charge", "[engine]\nthrust_n = 1\nisp_s = 300\n[[engine.propellant]]\nresource = \"Charge\"\nratio = 1", "Parts/p.toml:3:1", "the engine has no propellant with mass"),
+            ("two engines", "[engine]\nthrust_n = 1\nisp_s = 1\n[engine]\nthrust_n = 1\nisp_s = 1", "Parts/p.toml:6:2", "duplicate key"),
+            ("a key twice", "command = true\ncommand = false", "Parts/p.toml:4:1", "duplicate key"),
+            ("a truth that is neither", "command = \"maybe\"", "Parts/p.toml:3:11", "invalid type: string \"maybe\", expected a boolean"),
+            ("an empty battery", "[battery]\ncapacity_j = 0", "Parts/p.toml:4:14", "`capacity_j = 0` is not a number above zero"),
+            ("a NaN load", "[load]\npower_w = nan", "Parts/p.toml:4:11", "`power_w = NaN` is not a number of at least 0"),
+            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:3:1", "must start below where it stops"),
+            ("an unknown key in a component", "[load]\npower_w = 1\nvolts = 2", "Parts/p.toml:5:1", "unknown field `volts`"),
+            ("a negative impulse", "[decoupler]\nejection_impulse_ns = -1", "Parts/p.toml:4:23", "`ejection_impulse_ns = -1`"),
+            ("text that is not TOML", "this is not toml", "Parts/p.toml:3:6", "expected"),
+        ];
+        let mut unexpected = Vec::new();
+        for (what, body, place, words) in wrong {
+            let d = part_with(body);
+            assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+            let problem = &d.problems[0];
+            if !problem.starts_with(&format!("{place}: ")) || !problem.contains(words) {
+                unexpected.push(format!("{what}: {problem}"));
+            }
+            assert!(d.parts.is_empty(), "{what}: a wrong definition is not used");
+            assert_eq!(d.resources.len(), 2, "{what}: the other files are");
+        }
+        assert_eq!(unexpected, Vec::<String>::new());
     }
 
     #[test]
-    fn a_nova_node_is_read_strictly_and_a_wrong_one_leaves_the_part_unsimulated() {
-        let wrong = [
-            ("a misspelt key", "comand = true"),
-            ("a misspelt node", "TANKS\n{\n}"),
-            ("an unknown resource", "TANK\n{\n resource = Unobtainium\n capacity = 1\n}"),
-            ("a tank with no capacity", "TANK\n{\n resource = Fuel\n}"),
-            ("a negative capacity", "TANK\n{\n resource = Fuel\n capacity = -1\n}"),
-            ("a capacity that is not a number", "TANK\n{\n resource = Fuel\n capacity = lots\n}"),
-            ("an unknown insulation", "TANK\n{\n resource = Fuel\n capacity = 1\n insulation = WOOL\n}"),
-            ("an engine with no thrust", "ENGINE\n{\n thrust = 0\n isp = 300\n PROPELLANT\n {\n  resource = Fuel\n  ratio = 1\n }\n}"),
-            ("an engine burning nothing", "ENGINE\n{\n thrust = 1\n isp = 300\n}"),
-            ("an engine burning only charge", "ENGINE\n{\n thrust = 1\n isp = 300\n PROPELLANT\n {\n  resource = Charge\n  ratio = 1\n }\n}"),
-            ("two engines", "ENGINE\n{\n}\nENGINE\n{\n}"),
-            ("a NaN mass", "dry_mass = NaN"),
-            ("a key twice", "command = true\ncommand = false"),
-            ("a truth that is neither", "command = maybe"),
-            ("an empty battery", "BATTERY\n{\n capacity = 0\n}"),
-            ("a fuel cell that stops below where it starts", "FUEL_CELL\n{\n watts = 1\n start_below = 0.8\n stop_above = 0.2\n}"),
-            ("an unknown key in a module", "LOAD\n{\n watts = 1\n volts = 2\n}"),
+    fn the_part_and_its_mass_are_required_and_checked() {
+        let one = |text: &str| read(&files(&[("p.toml", text)])).problems;
+        let cases = [
+            ("dry_mass_kg = 1\n", "p.toml:1:1", "missing field `part`"),
+            ("part = \"a\"\n", "p.toml:1:1", "missing field `dry_mass_kg`"),
+            ("part = \"\"\ndry_mass_kg = 1\n", "p.toml:1:8", "`part = \"\"` is not a name"),
+            ("part = \"a\"\ndry_mass_kg = -3\n", "p.toml:2:15", "`dry_mass_kg = -3`"),
+            ("part = \"a\"\ndry_mass_kg = inf\n", "p.toml:2:15", "`dry_mass_kg = inf`"),
+            ("prat = \"a\"\ndry_mass_kg = 1\n", "p.toml:1:1", "unknown field `prat`"),
+            ("", "p.toml:1:1", "missing field `part`"),
         ];
-        for (what, nova) in wrong {
-            let d = part_with(nova);
-            assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
-            assert!(d.problems[0].contains("thing.one") && d.problems[0].contains("p.cfg"), "{what}: {}", d.problems[0]);
-            assert_eq!(d.parts.len(), 1, "{what}");
-            let p = &d.parts[0];
-            assert!(!p.simulated && p.tanks.is_empty() && p.engine.is_none() && !p.command, "{what}");
-            assert_eq!(p.dry_mass, 500.0, "{what}: the part is still known for what KSP reads");
+        let mut unexpected = Vec::new();
+        for (text, place, words) in cases {
+            let problems = one(text);
+            assert_eq!(problems.len(), 1, "{text:?}: {problems:?}");
+            if !problems[0].starts_with(&format!("{place}: ")) || !problems[0].contains(words) {
+                unexpected.push(format!("{text:?}: {}", problems[0]));
+            }
         }
+        assert_eq!(unexpected, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_part_defined_in_two_files_is_a_problem_naming_both() {
+        let text = "part = \"a\"\ndry_mass_kg = 1\n";
+        let d = read(&files(&[("one.toml", text), ("two.toml", text)]));
+        assert_eq!(d.problems, vec!["two.toml:1:8: part \"a\" is already defined in one.toml".to_string()]);
+        assert_eq!(d.parts.len(), 1);
     }
 
     #[test]
     fn resources_are_checked_too() {
-        let d = read(&files(&[("r.cfg", "NOVA_RESOURCE\n{\n name = A\n density = 1\n}\nNOVA_RESOURCE\n{\n name = A\n density = 2\n}\nNOVA_RESOURCE\n{\n density = 2\n}\nNOVA_RESOURCE\n{\n name = B\n density = -1\n}\nNOVA_RESOURCE\n{\n name = C\n density = 1\n colour = red\n}\n")]));
-        assert_eq!(d.problems.len(), 4, "{:?}", d.problems);
+        let text = "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\n[[resource]]\nname = \"A\"\ndensity_kg_per_l = 2\n[[resource]]\nname = \"B\"\ndensity_kg_per_l = -1\n[[resource]]\nname = \"C\"\ndensity_kg_per_l = 1\nboiloff_per_s = -0.5\n";
+        let d = read(&files(&[("r.toml", text)]));
+        assert_eq!(
+            d.problems,
+            vec![
+                "r.toml:5:8: resource \"A\" is already defined in r.toml".to_string(),
+                "r.toml:9:20: `density_kg_per_l = -1` is not a number of at least 0".to_string(),
+                "r.toml:13:17: `boiloff_per_s = -0.5` is not a number of at least 0".to_string(),
+            ]
+        );
         assert_eq!(d.resources, vec![ResourceDef { name: "A".into(), density: 1.0, boiloff_per_second: 0.0 }]);
+        // A whole file that does not parse gives one problem and no resources.
+        let d = read(&files(&[("r.toml", "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\ncolour = \"red\"\n")]));
+        assert_eq!(d.problems.len(), 1);
+        assert!(d.problems[0].starts_with("r.toml:4:1: unknown field `colour`"), "{}", d.problems[0]);
+        assert!(d.resources.is_empty());
+        let d = read(&files(&[("r.toml", "[[resource]]\ndensity_kg_per_l = 1\n")]));
+        assert!(d.problems[0].contains("missing field `name`"), "{}", d.problems[0]);
+    }
+
+    const NODES: &str = r#"[[attach_nodes]]
+part = "tank"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 0.9375, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 },
+  { id = "port", kind = "dock", position = [0.0, -0.2870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },
+]
+surface = { position = [0.625, 0.0, 0.0], orientation = [1.0, 0.0, 0.0], size = 1 }
+
+[[attach_nodes.variant]]
+name = "Short"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 0.5, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 },
+  { id = "port", kind = "dock", position = [0.0, -0.2870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },
+]
+"#;
+
+    #[test]
+    fn extracted_attach_nodes_are_read_in_ksps_order_at_ksps_precision() {
+        let d = read(&files(&[("nodes.toml", NODES)]));
+        assert_eq!(d.problems, Vec::<String>::new());
+        let set = &d.attach_nodes["tank"];
+        let ids: Vec<(&str, NodeKind, i32)> = set.nodes.iter().map(|n| (n.id.as_str(), n.kind, n.size)).collect();
+        assert_eq!(ids, vec![("top", NodeKind::Stack, 1), ("port", NodeKind::Dock, 0)]);
+        assert_eq!(set.nodes[1].position[1], -0.2870818f32 as f64, "a node is the 32-bit number KSP holds");
+        let surface = set.surface.as_ref().unwrap();
+        assert_eq!((surface.id.as_str(), surface.kind, surface.position[0]), ("srfAttach", NodeKind::Surface, 0.625));
+        assert_eq!(set.variants["Short"][0].position[1], 0.5);
+        assert_eq!(set.variants["Short"][1], set.nodes[1]);
     }
 
     #[test]
-    fn attach_nodes_follow_the_part_loader() {
-        let text = "PART\n{\n name = n\n mass = 1\n node_stack_bottom = 0, -1, 0, 0, -1, 0, 2\n node_stack_top = 0, 1, 0, 0, 1, 0\n node_attach = 0.5, 0, 0, 1, 0, 0\n scale = 2\n node_dock_port_a = 0, 0, 1, 0, 0, 1\n node_stack_bad = 1, 2\n}\nPART\n{\n name = unscaled\n mass = 1\n rescaleFactor = 1\n node_stack_top = 0, 1, 0, 0, 1, 0\n}\n";
-        let d = read(&files(&[("p.cfg", text)]));
-        let p = &d.parts[0];
-        // No rescaleFactor: 1.25.
-        let ids: Vec<(&str, NodeKind, f64, i32)> =
-            p.attach_nodes.iter().map(|n| (n.id.as_str(), n.kind, n.position[1] + n.position[2], n.size)).collect();
-        assert_eq!(ids, vec![("bottom", NodeKind::Stack, -1.25, 2), ("top", NodeKind::Stack, 1.25, 1), ("port", NodeKind::Dock, 2.5, 1)]);
-        assert_eq!(p.node("top").unwrap().0, 1, "the index is the config order, which is KSP's attachNodes index");
-        let surface = p.surface_node.as_ref().unwrap();
-        assert_eq!((surface.id.as_str(), surface.position[0]), ("srfAttach", 0.625));
-        assert_eq!(d.parts[1].attach_nodes[0].position[1], 1.0);
+    fn written_attach_nodes_read_back_exactly() {
+        let mut sets = read(&files(&[("nodes.toml", NODES)])).attach_nodes;
+        sets.insert("bare \"part\"".into(), NodeSet::default());
+        sets.insert("odd".into(), NodeSet { nodes: vec![attach_node("a b", NodeKind::Stack, [1.0e-7, -0.1, 1.0 / 3.0], [0.0, 1.0, 0.0], -1)], ..Default::default() });
+        let text = write_attach_nodes("Generated.\nDo not edit.", &sets);
+        assert!(text.starts_with("# Generated.\n# Do not edit.\n"), "{text}");
+        let back = read(&files(&[("out.toml", &text)]));
+        assert_eq!(back.problems, Vec::<String>::new(), "{text}");
+        assert_eq!(back.attach_nodes, sets);
+    }
+
+    #[test]
+    fn wrong_attach_node_files_are_problems() {
+        let cases = [
+            (NODES.replace("kind = \"dock\", position = [0.0, -0.2870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },\n]\nsurface", "position = [0.0, 0.0, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },\n]\nsurface"), "an attach node has no `kind`"),
+            (NODES.replace("[0.625, 0.0, 0.0]", "[nan, 0.0, 0.0]"), "a coordinate that is not a number"),
+            (NODES.replace("name = \"Short\"\nnodes = [\n  { id = \"top\"", "name = \"Short\"\nnodes = [\n  { id = \"bottom\""), "does not have the part's own nodes"),
+            (NODES.replace("size = 1 }\n\n", "size = 1, id = \"x\" }\n\n"), "a surface node has no `id` or `kind`"),
+            (format!("{NODES}\n[[attach_nodes]]\npart = \"tank\"\n"), "the attach nodes of part \"tank\" are already given in nodes.toml"),
+            (NODES.replace("size = 1 },\n  { id = \"port\", kind = \"dock\", position = [0.0, -0.2870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },\n]\nsurface", "size = 1, radius = 2 },\n]\nsurface"), "unknown field `radius`"),
+        ];
+        for (text, words) in cases {
+            assert_ne!(text, NODES, "{words}: the case changes the file");
+            let d = read(&files(&[("nodes.toml", &text)]));
+            assert_eq!(d.problems.len(), 1, "{words}: {:?}", d.problems);
+            assert!(d.problems[0].starts_with("nodes.toml:") && d.problems[0].contains(words), "{}", d.problems[0]);
+        }
+    }
+
+    #[test]
+    fn a_directory_is_read_whole_in_path_order_and_only_its_toml_files() {
+        let dir = std::env::temp_dir().join(format!("nova-defs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Parts/Deep")).unwrap();
+        std::fs::write(dir.join("Resources.toml"), RESOURCES).unwrap();
+        std::fs::write(dir.join("Parts/Deep/b.toml"), "part = \"b\"\ndry_mass_kg = 2\n").unwrap();
+        std::fs::write(dir.join("Parts/a.toml"), "part = \"a\"\ndry_mass_kg = 1\n").unwrap();
+        std::fs::write(dir.join("Parts/readme.txt"), "not a definition").unwrap();
+        std::fs::write(dir.join("Parts/ksp.cfg"), "PART\n{\n}\n").unwrap();
+        let files = read_dir(&dir, "Data").unwrap();
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["Data/Parts/Deep/b.toml", "Data/Parts/a.toml", "Data/Resources.toml"]);
+        let d = read(&files);
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.parts.iter().map(|p| (p.name.as_str(), p.file.as_str())).collect::<Vec<_>>(), vec![("b", "Data/Parts/Deep/b.toml"), ("a", "Data/Parts/a.toml")]);
+        assert!(read_dir(&dir.join("nowhere"), "x").is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

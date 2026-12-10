@@ -35,7 +35,9 @@ Working rules during the transition:
 - **The server core is synchronous and deterministic** (`crates/nova-server/src/core.rs`): no IO, no wall clock, the same inputs give the same outputs. Nothing a peer sends may make it panic.
 - **The world is plain data that mirrors the simulation** (`world.rs`, `resources.rs`). Topics, frame outputs and saves are built from the mirror, and only the parts a simulation event names are sent.
 - **Who changes a vessel's structure** (`docs/architecture.md` §5.5): what the server decides (staging a decoupler; later undocking, action groups) it does in its own world first and sends as a directive carrying the resulting vessels (`Separate`); what physics decides (breakage, destruction) the client reports as events naming the resulting part sets. Neither side works out the other's result: the server has no rule for which piece of a broken vessel is which, and the client never reports a server-decided separation back.
-- **The server reads part definitions itself** (`docs/architecture.md` §5.6) from the `.cfg` files under KSP's GameData: `PART` name, mass and attach nodes, and the `NOVA` node inside it (`crates/nova-server/src/defs.rs`). The mod sends no part data; it reports what KSP loaded and a mismatch refuses the game. There is no ModuleManager. Do not add part data to the protocol or derive it in C#.
+- **What a part is lives in Nova's own files, in Nova's own format** (`docs/architecture.md` §5.6): TOML, one file per part, each naming the KSP part it is for (`part = "..."`), whether Nova's, stock's or a third party's. Resources are `[[resource]]` files. The format is documented once, in `crates/nova-server/src/defs.rs`; units are in the key names (`dry_mass_kg`, `capacity_l`, `capacity_j`, `power_w`, `thrust_n`, `isp_s`). Shipped definitions are in `data/` and install to `GameData/Nova/Data`. Do not put Nova data into KSP `PART` configs, derive it from stock `MODULE` nodes, send it over the protocol, or work it out in C#.
+- **Each fact has one source** (table in `docs/architecture.md` §5.6): Nova's files for everything simulated, including dry mass; KSP's `PART` config for the title only (read with `crates/ksp-cfg`); KSP itself, in `ReportInstall`, for which parts exist, their attach nodes (per variant), the bodies and the launch site. There is no ModuleManager and no file-by-file consistency check: a definition for a part KSP did not load is a warning and the game goes on; a definition file that is wrong refuses every game, naming file, line and column.
+- **The server chooses the active vessel** (`docs/architecture.md` §5.7; `world::choose_active`). KSP follows `Reconcile.active_vessel` and `SetActiveVessel`; stock's ways of switching vessel are patched into `SwitchTo` requests. Never let KSP's own choice stand.
 - The architecture review that led here is recorded as GitHub issues #1–#28.
 
 Decisions that are settled (details in `docs/architecture.md` §2):
@@ -71,6 +73,7 @@ The server and the UI against it:
 just server-build     # nova-server and nova-scripted-client into target/debug
 just server-test      # nova-proto, nova-server, scripted-client: unit tests, the core in-process, end-to-end flights
 just server-dev       # run the server standalone: control 127.0.0.1:47600, topics ws://127.0.0.1:47601/topics
+just server-dev-stock # the same on the stock parts' definitions and extracted attach nodes (the `slice` craft)
 just server-demo      # fly the scripted demonstration flight against a running server-dev, on a loop
 just ui-test          # topic-client tests (vitest); includes the real-server test if the binaries are built
 just ui-test-server   # builds the binaries, then the TypeScript client against a real server process
@@ -108,17 +111,20 @@ The mod as a client of the server (`mod/Nova.Client`; replaces `mod/Nova`, never
 
 ```
 just client-build           # C# bindings for nova.proto + nova_control.proto, then Nova.Client.dll
-just client-install <ksp>   # GameData/Nova: the mod, Harmony, protobuf-net, bin/nova-server (release build)
+just client-install <ksp>   # GameData/Nova: the mod, Harmony, protobuf-net, bin/nova-server (release build), Data/ (from data/)
 just harness-nova [scenarios]  # clone ./game with only the simulated stock parts + Nova.Client, run the nova-* scenarios in one KSP (~3 min)
-just harness-nova-failures  # the server cannot start; its part definitions are not KSP's; it dies in flight (one KSP each)
+just harness-nova-failures  # the server cannot start; a definition names a part KSP lacks (a warning, the game goes on); the server dies in flight (one KSP each)
+just extract-attach-nodes   # regenerate the checked-in attach nodes from a real KSP (crates/nova-server/fixtures/extracted)
 ```
 
-- Scenarios are in `crates/ksp-harness/src/nova.rs`. They assert on KSP through the driver's `nova` command (`mod/Nova.Client/TestHooks.cs`: `just harness cmd nova op=status`, `op=vessels`) and on the server through the topic channel and the save file. Without KSP, `crates/nova-server/tests/definitions.rs` covers part definitions and the install check, and `tests/structure.rs` the structure rule, including the window between a `Separate` directive and KSP carrying it out.
+- Scenarios are in `crates/ksp-harness/src/nova.rs`. They assert on KSP through the driver's `nova` command (`mod/Nova.Client/TestHooks.cs`: `just harness cmd nova op=status`, `op=vessels`) and on the server through the topic channel and the save file. Without KSP, `crates/nova-server/tests/definitions.rs` covers the definition files, what KSP reports and attach nodes, and `tests/structure.rs` the structure rule (including the window between a `Separate` directive and KSP carrying it out) and the choice of active vessel.
 - Nova.Client is installed into the clone (`target/ksp-nova`) only; `./game` keeps NovaTestDriver + Squad + SquadExpansion.
-- Nova has no parts of its own yet. Seven stock parts are simulated through a stand-in mapping from stock's `MODULE` and `RESOURCE` nodes, in the server (`STOCK_STAND_INS` and `stand_in` in `crates/nova-server/src/defs.rs`), every provisional choice marked STAND-IN. A part without Nova data keeps its stock modules and cannot be launched. The list is repeated in the justfile (`nova_parts`) for the pruned clone. The one craft (`slice`) is a fixture in `crates/nova-server/src/crafts.rs`.
-- Fixture GameData for tests is in `crates/nova-server/fixtures`: `GameData/` (ten parts with `NOVA` nodes, compiled into the server as the catalogue it runs on without `--gamedata`; `catalog.rs` lists the files) and `stock-shaped/` (the seven stock parts, hand-written in stock's format). `crates/ksp-cfg/tests/stock.rs` and one test in `definitions.rs` read a real install when there is one at `./game/GameData` or `$KSP_GAMEDATA`, and pass without checking anything otherwise.
-- `NOVA_SERVER_BIN`, `NOVA_DATA_DIR` and `NOVA_GAMEDATA` override where the mod finds the server binary, where the server keeps saves and its log (default `<KSP>/NovaData`), and which GameData directory the server reads (default this KSP's; anything else is for testing the mismatch).
-- Stock facts the config reader depends on: KSP does not look into directories named `zDeprecated`, `PluginData` or `.svn`; a part's name has `_` replaced by `.`; attach-node positions are scaled by `rescaleFactor` (1.25 when absent); stock builds its kerbals and flag itself and records no config file for them; where two files define the same part name, the one KSP compiles first wins, in file-system order.
+- Nova has no parts of its own yet. Seven stock parts have definitions in `data/Parts/Stock`, each marked `stand_in = true` (stock's numbers in Nova's units), with stock's two propellants in `data/Resources/Stock.toml`. A part without a definition keeps its stock modules and cannot be launched. The seven names are repeated in the justfile (`nova_parts`) for the pruned clone. The one craft (`slice`) is a fixture in `crates/nova-server/src/crafts.rs`, stacked from attach nodes.
+- **Attach nodes come from KSP**, never from config files. With no KSP the server reads them from `crates/nova-server/fixtures/extracted/attach-nodes.toml`, which is generated: `just extract-attach-nodes` boots KSP and writes what it reported for the simulated parts (`just extract-attach-nodes all <file>` for every loaded part). `nova-launch` fails if the checked-in file is stale. Regenerate it after adding a stock part to `data/` and `nova_parts`.
+- Fixtures for tests are in `crates/nova-server/fixtures`: `GameData/` (ten parts of the server's own: `PART` configs under `NovaFixture/`, definitions under `Nova/Data/`; compiled into the server as the catalogue it runs on with no directories given, and `catalog.rs` lists the files), `stock-shaped/` (the seven stock parts' `PART` configs, hand-written in stock's format: the server takes names and titles from them) and `extracted/`. `crates/ksp-cfg/tests/stock.rs` and one test in `definitions.rs` read a real install when there is one at `./game/GameData` or `$KSP_GAMEDATA`, and pass without checking anything otherwise.
+- `nova-server --gamedata <dir>` gives KSP's GameData (titles; which parts exist until KSP reports) and `--definitions <dir>` (repeatable) Nova's definition files; with `--gamedata` alone the definitions are `<dir>/Nova/Data`, with neither the built-in fixture. `just server-dev-stock` runs the stock parts with no KSP.
+- Environment: `NOVA_SERVER_BIN`, `NOVA_DATA_DIR` and `NOVA_DEFINITIONS` override where the mod finds the server binary, where the server keeps saves and its log (default `<KSP>/NovaData`), and which definitions directory the server reads (default `GameData/Nova/Data`). For the harness: `KSP_HARNESS_KSP_DIR` (the base install, default `./game`), `KSP_HARNESS_NOVA_DIR` (the clone), `NOVA_EXTRACT_OUT` and `NOVA_EXTRACT_PARTS` (set by `just extract-attach-nodes`).
+- Stock facts this depends on: KSP does not look into directories named `zDeprecated`, `PluginData` or `.svn`; a part's name has `_` replaced by `.` (a definition names the part with the `.`); a variant holds a copy of every attach node and applying it overwrites the part's node of the same id; when the active vessel's root part is destroyed stock picks the nearest controllable vessel half a second later (`FlightLogger.AttemptVesselSwitch`, switched off) and ends the flight after four if it is still on the dead vessel.
 - Things learned the hard way, all commented where they are handled: a live reconcile happens at the start of a physics frame (before stock computes forces) and a scene is only left from `Update`; stock carries a vessel's velocity in the world frame's own motion above 5 m/s (Krakensbane), so a position read at the end of a physics frame is one step of that motion ahead; the space centre, tracking station and editor re-read `persistent.sfs` on entry (answered with the in-memory `Game`); a library DLL must sort before the mod's in its GameData folder, and protobuf-net must be its `net20` build.
 
 Requirements:
@@ -136,6 +142,7 @@ Known state:
 
 ```
 docs/                   # architecture.md, solver-spec.md, topic-protocol.md (current); lp_hygiene.md (historical)
+data/                   # Nova's definition files (TOML), installed as GameData/Nova/Data: Parts/, Resources/
 proto/
   nova.proto            # persistence schema for .nvs (save) and .nvc (craft); shared by C# and Rust
   nova_control.proto    # control channel, KSP client <-> server
@@ -145,9 +152,9 @@ crates/                 # Cargo workspace
   ksp-cfg/              # KSP's ConfigNode text format, parsed as stock parses it; reads a GameData directory
   nova-solver/          # the resource solver: model, invariant checkers, oracle, fast solver, sim (time layer)
   nova-server/          # the server: core.rs (both protocols, no IO), world.rs, resources.rs (one Sim per
-                        #   vessel), topics.rs, save.rs, defs.rs (parts and resources from config files: the
-                        #   NOVA node, the stock stand-in), catalog.rs (the catalogue and its check against
-                        #   what KSP loaded), crafts.rs (fixture crafts), net.rs, main.rs; fixtures/ (GameData)
+                        #   vessel), topics.rs, save.rs, defs.rs (Nova's definition files: the TOML format,
+                        #   read strictly), catalog.rs (the catalogue: definitions + titles from PART
+                        #   configs + what KSP reports), crafts.rs (fixture crafts), net.rs, main.rs; fixtures/
   scripted-client/      # stands in for KSP: point-mass physics, the control protocol, a topic probe for tests
   nova-sim/             # imported spike: ephemeris, orbits, comms. Its staging/process solvers are superseded
   nova-highs/           # HiGHS wrapper used by nova-solver
@@ -164,7 +171,7 @@ mod/
   Nova.Client/          # the new mod: KSP as a client of nova-server. NovaClient.cs (lifecycle, messages,
                         #   scenes), FrameExchange.cs (per-frame exchange, structure events), Reconciler.cs (§7),
                         #   Materialiser.cs (definition -> stock VESSEL node), Frames.cs (frame conversions),
-                        #   Install.cs (report of what KSP loaded; prefab stripping), Patches.cs (all
+                        #   Install.cs (report of what KSP loaded, with attach nodes; prefab stripping), Patches.cs (all
                         #   Harmony patches, with reasons), NovaPartModule.cs, TestHooks.cs. Not in Nova.sln
 ui/apps/nova/           # Svelte UI. Vite library build with one entry per scene
 ui/packages/topic-client/  # TypeScript client for the topic channel (core + Svelte bindings), its tests,
