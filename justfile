@@ -395,6 +395,19 @@ harness-nova-fleet scenarios="nova-ephemeris nova-tracking nova-warp nova-soi no
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
+# The whole of stock with every definition Nova ships: a clone of the base
+# install with nothing left out (expansions included, real textures), plus
+# Nova.Client and all of data/. Every stock part with a definition is taken
+# over; ReStock Plus's definitions are warnings, the base install not
+# having it. One KSP, ~2.5 min, most of it the boot.
+harness_nova_full_dir := env_var_or_default('KSP_HARNESS_NOVA_FULL_DIR', justfile_directory() / 'target/ksp-nova-full')
+
+harness-nova-full scenarios="nova-full-install nova-scenes": test-driver-install harness-build
+    target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
+    just client-install "{{harness_nova_full_dir}}"
+    target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
+        --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
+
 # Nova's definitions with one more file, for a part KSP does not have: what
 # nova-missing-part starts the server on.
 harness_missing_part_dir := justfile_directory() / 'target/nova-missing-part-definitions'

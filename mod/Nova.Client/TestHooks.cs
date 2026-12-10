@@ -42,6 +42,7 @@ namespace Nova.Client {
         case "separations": return new List<object>(separationLog.ToArray());
         case "attach_nodes": return HookAttachNodes(Text(args, "part", ""));
         case "reported_parts": return HookReportedParts();
+        case "prefabs": return HookPrefabs();
         case "switch_to": SwitchTo(Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture)); return true;
         // Stock's way of switching vessel (the [ and ] keys, the map view),
         // to prove it is a request to the server and not a switch.
@@ -414,6 +415,27 @@ namespace Nova.Client {
 
     // Every part as it was reported to the server, attach nodes and all:
     // what the harness writes out as the extracted attach-node file.
+    // The prefab of every part the server simulates, as the takeover left
+    // it: what any instance of the part will start from.
+    static object HookPrefabs() {
+      var parts = new List<object>();
+      foreach (string name in Install.Simulated) {
+        AvailablePart info = PartLoader.getPartInfoByName(name);
+        Part prefab = info != null ? info.partPrefab : null;
+        var modules = new List<object>();
+        if (prefab != null)
+          foreach (PartModule module in prefab.Modules) modules.Add(module != null ? module.GetType().Name : "(null)");
+        parts.Add(new Dictionary<string, object> {
+          ["name"] = name,
+          ["loaded"] = prefab != null,
+          ["modules"] = modules,
+          ["resources"] = prefab != null ? prefab.Resources.Count : 0,
+          ["staging_icon"] = prefab != null ? prefab.stagingIcon ?? "" : "",
+        });
+      }
+      return parts;
+    }
+
     static object HookReportedParts() {
       List<object> Nodes(List<P.AttachNode> nodes) {
         var list = new List<object>();

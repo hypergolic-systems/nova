@@ -7,10 +7,10 @@
 //! through the topic channel as the UI sees it and through the save file it
 //! writes.
 //!
-//! The expected numbers are stock's, written out here rather than read from
-//! the game or from Nova's definition files (data/Parts/Stock), so that a
-//! wrong value there, or a mistake in reading it, shows up as a failed
-//! check.
+//! The expected numbers are Nova's design for the slice's parts, written
+//! out here rather than read from the game or from Nova's definition files
+//! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
+//! it, shows up as a failed check.
 
 use crate::scenario::{Ctx, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
@@ -75,6 +75,11 @@ pub const ALL: &[Scenario] = &[
         name: "nova-missing-part",
         about: "(start KSP with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
         run: missing_part,
+    },
+    Scenario {
+        name: "nova-full-install",
+        about: "(on an install with every stock part and all of Nova's definitions: `just harness-nova-full`) every stock part that has a definition is taken over and no other; the only warnings are for definitions of parts this install lacks (ReStock Plus's); the craft launches and flies among them",
+        run: full_install,
     },
     Scenario {
         name: "nova-extract-nodes",
@@ -1272,6 +1277,79 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
     ctx.check(f(&vessel(&up, id)?["applied_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
     finish(ctx, log_from, 1.0)
+}
+
+// ---- The whole of stock, with every definition Nova ships ---------------------
+
+/// The parts named by the definition files under `dir`, by file (relative
+/// to `dir`). Read here line by line, not with the server's reader, so that
+/// what the server says it took over is checked against the files.
+fn defined_parts(dir: &std::path::Path) -> Result<BTreeMap<String, String>> {
+    let mut parts = BTreeMap::new();
+    for path in files_under(dir) {
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let name = text.lines().find_map(|l| l.strip_prefix("part = \"").and_then(|r| r.split('"').next()));
+        if let Some(name) = name {
+            parts.insert(path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().into_owned(), name.to_string());
+        }
+    }
+    Ok(parts)
+}
+
+fn full_install(ctx: &mut Ctx) -> Result<()> {
+    let s = ready(ctx)?;
+    ctx.check(s["state"] == "Up" && s["active"] == true && s["install_accepted"] == true && s["install_problems"] == json!([]), "Nova is in charge: the server read every definition it ships and took KSP's report, with no problem")?;
+    let data = ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts");
+    let stock: BTreeSet<String> = defined_parts(&data.join("Stock"))?.into_values().collect();
+    let elsewhere: BTreeMap<String, String> = defined_parts(&data)?.into_iter().filter(|(file, _)| !file.starts_with("Stock/")).collect();
+    ctx.check(stock.len() > CRAFT.len(), format!("the install has Nova's definitions for {} stock parts and {} others", stock.len(), elsewhere.len()))?;
+
+    let simulated: BTreeSet<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let not_taken: Vec<&String> = stock.difference(&simulated).collect();
+    let undefined: Vec<&String> = simulated.difference(&stock).collect();
+    ctx.check(not_taken.is_empty() && undefined.is_empty(), format!("the server simulates exactly the {} stock parts that have a definition (defined and not simulated: {not_taken:?}; simulated with no stock definition: {undefined:?})", stock.len()))?;
+
+    let warnings: Vec<String> = s["install_warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let unexplained: Vec<&String> = warnings
+        .iter()
+        .filter(|w| !elsewhere.iter().any(|(file, part)| w.contains(&format!("Parts/{file}")) && w.contains(&format!("{part:?}")) && w.contains("which KSP did not load")))
+        .collect();
+    ctx.check(unexplained.is_empty() && warnings.len() == elsewhere.len(), format!("the server's {} warnings are one for each definition of a part this install does not have, and nothing else ({unexplained:?})", warnings.len()))?;
+    ctx.check(f(&s["warnings"]) == warnings.len() as f64 && s["errors"] == 0, "the mod logged each as a warning, once, and no error")?;
+    let problems = server_log_problems(ctx, 0)?;
+    let other: Vec<&String> = problems.iter().filter(|p| !(p.contains("\"WARN\"") && p.contains("which KSP did not load"))).collect();
+    for p in &other {
+        println!("    server log: {p}");
+    }
+    ctx.check(other.is_empty() && problems.len() == warnings.len(), "the server's log has those warnings and nothing else at WARN or ERROR")?;
+
+    ctx.step("the prefabs of the parts taken over");
+    let prefabs = nova(ctx, "prefabs", json!({}))?;
+    let prefabs = prefabs.as_array().cloned().unwrap_or_default();
+    let unclean: Vec<String> = prefabs
+        .iter()
+        .filter(|p| p["loaded"] != true || p["modules"] != json!(["NovaPartModule"]) || p["resources"] != 0 || p["staging_icon"] != "")
+        .map(|p| format!("{}: modules {} resources {}", p["name"], p["modules"], p["resources"]))
+        .collect();
+    ctx.check(prefabs.len() == stock.len() && unclean.is_empty(), format!("each of the {} has the Nova module and nothing else: no stock module, no stock resource, no staging icon ({unclean:?})", prefabs.len()))?;
+    let dialogs = ctx.call("dialogs", json!({}))?;
+    ctx.check(dialogs.as_array().is_some_and(|a| !a.iter().any(|d| d == "Nova")), "the player is not stopped by a dialog")?;
+
+    ctx.step("the game goes on: the craft launches and flies");
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let id = to_pad(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?.clone();
+    check_stock_off(ctx, &v)?;
+    check_mass(ctx, &v, wet_mass(), "on the pad")?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    ignite(ctx, &mut ui, id, part_ids(&v)[5])?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
+    ctx.check(f(&vessel(&up, id)?["applied_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
+    finish(ctx, log_from, warnings.len() as f64)
 }
 
 // ---- The link failing ---------------------------------------------------------
