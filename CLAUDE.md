@@ -80,14 +80,27 @@ KSP-in-the-loop tests (headless, stock KSP is enough):
 
 ```
 just harness-smoke          # build + install driver, boot KSP, new game -> pad -> launch, quit. Exit 0 = pass (~100 s)
-just harness-run <scenario> # scenarios live in crates/ksp-harness/src/scenarios.rs
+just harness-smoke-fast     # the same on the fast-boot install (~50 s, ~20 s of it boot); see "Fast boot" below
+just harness-run <scenario> # scenarios live in crates/ksp-harness/src/scenarios.rs; "a b c" runs several in one KSP
+just harness-run-fast <scenario> [crafts]
 just harness start          # detached instance; then: just harness status | cmd <name> k=v | wait <cond>... | log | stop
 just harness cmd help       # list driver commands
+just harness clone <dir> [--no-expansions] [--no-kspedia] [--keep-craft a,b] [--keep-parts x,y]
 ```
 
 - The driver (`mod/Nova.TestDriver`, stock-only, not in `Nova.sln`) is inert unless `NOVA_TESTDRIVER_PORT` is set. Line-delimited JSON over TCP on 127.0.0.1.
-- Only one KSP instance at a time. Harness saves are named `nova-harness*`; never touch other saves.
+- **One KSP per install directory**, any number of installs side by side. The harness only sees and stops KSP processes of the install it is pointed at (`--ksp-dir` / `KSP_HARNESS_KSP_DIR`, default `./game`), picks a free driver port per instance, and records it in the run directory (`--run-dir`; give each concurrent instance its own). For more instances, `ksp-harness clone` makes a symlink copy of an install in under a second.
+- Harness saves are named `nova-harness*`; never touch other saves.
 - Wait for `flight_ready==true` before actuating. Staging in the first frames after a vessel unpacks leaves its situation stuck at LANDED.
+- Wait for `transitioning==false` before leaving a scene. The driver holds it true until the scene has settled (30 frames after GUI-ready and every app-launcher app registered); leaving the space centre earlier makes stock KSP log errors.
+
+Fast boot (test-only; each switch gives something up):
+
+- Where stock boot time goes: the expansions' asset bundles (about half), loose textures, part compilation, KSPedia bundles, and a fixed ~15 s of Unity loading its own scene assets (first scene, then the planet system). Loading is not frame-paced; do not look for a frame-rate cap. `ksp-harness run <scenario> --boot-profile` prints the breakdown.
+- `ksp-harness clone --no-expansions --no-kspedia --keep-craft <crafts>` builds an install with only the content a test needs. `--fast-boot stub-textures` (driver, `mod/Nova.TestDriver/FastBoot.cs`) replaces every loose GameData texture with a 4x4 placeholder. `just harness-smoke-fast` uses both.
+- What that gives up: no expansion parts or modules, only the listed parts (plus kerbals, flags, asteroids), no KSPedia, and no real textures (nothing that reads pixels, texture sizes, flags or agency logos is meaningful). Physics, colliders, drag cubes (from `PartDatabase.cfg`), resources and staging are unchanged.
+- **Parts that are not in `PartDatabase.cfg` get their drag cubes rendered at boot, which the headless null graphics device cannot do properly.** That file is copied from the base install; for new parts (Nova's own), generate it on a machine with a GPU or give the parts explicit `DRAG_CUBE` nodes.
+- Reuse beats restart: keep one KSP and reset between tests. `ksp-harness run a b c` does that (main menu between scenarios). `scene name=MAINMENU`, then `new_game start=false` + `launch`, gives a clean vessel on the pad in ~10 s; `revert` gives one in ~6 s. Both are exercised by the `cycle` scenario. The first launch of a process must go through the space centre (it instantiates the launch sites), and a new game cannot be launched into from inside a flight (the old flight leaks into it); the driver refuses both.
 
 Requirements:
 - `$DRAGONGLASS_PATH` set to a Dragonglass checkout, for anything touching stubs or the UI.
@@ -118,7 +131,7 @@ crates/                 # Cargo workspace
   nova-highs/           # HiGHS wrapper used by nova-solver
   nova-telemetry/       # imported spike; unused by the server
   save-cli/             # nova-save-cli: inspector for .nvs / .nvc (prints a subset of part state)
-  ksp-harness/          # launches headless KSP and drives it: CLI + scripted scenarios
+  ksp-harness/          # launches headless KSP and drives it: CLI + scripted scenarios + install clones
 mod/
   Nova.Core/            # old C# engine, no KSP references. Porting reference.
   Nova/                 # KSP integration: KSPAddons, Harmony patches, PartModules, telemetry topics

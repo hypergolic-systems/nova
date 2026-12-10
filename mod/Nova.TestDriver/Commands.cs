@@ -171,7 +171,7 @@ namespace Nova.TestDriver {
       return Path.Combine(KSPUtil.ApplicationRootPath, "saves/" + name);
     }
 
-    [Command("new_game", "Create and start a fresh game. Args: name (required), mode (SANDBOX|SCIENCE_SANDBOX|CAREER), scene (default SPACECENTER). Only overwrites saves this driver owns (named nova-harness*, or created by it).")]
+    [Command("new_game", "Create and start a fresh game. Args: name (required), mode (SANDBOX|SCIENCE_SANDBOX|CAREER), scene (default SPACECENTER), start (default true; false creates the game and makes it current without loading a scene, so `launch` can go straight to FLIGHT and skip the space centre). Only overwrites saves this driver owns (named nova-harness*, or created by it).")]
     static object NewGame(Args a) {
       string name = a.RequireStr("name");
       var mode = ParseEnum<Game.Modes>(a.Str("mode", "SANDBOX"));
@@ -188,9 +188,12 @@ namespace Nova.TestDriver {
         "Squad/Flags/default", scene, EditorFacility.None);
       File.WriteAllText(Path.Combine(dir, Marker), "Created by Nova.TestDriver. Safe to delete.\n");
       HighLogic.CurrentGame = game;
+      HighLogic.SaveFolder = name;
       GameEvents.onGameNewStart.Fire();
-      game.Start();
-      return new Dictionary<string, object> { ["save"] = HighLogic.SaveFolder, ["mode"] = mode };
+      bool start = a.Bool("start", true);
+      SceneState.UnstartedGame = !start;
+      if (start) game.Start();
+      return new Dictionary<string, object> { ["save"] = HighLogic.SaveFolder, ["mode"] = mode, ["started"] = start };
     }
 
     [Command("load_game", "Load an existing save and start it. Args: name (save folder, required), file (default persistent).")]
@@ -219,8 +222,21 @@ namespace Nova.TestDriver {
 
     [Command("launch", "Launch a craft file into FLIGHT. Args: craft (stock name under Ships/<facility>/, or a path to a .craft), facility (VAB|SPH, default VAB), site (default LaunchPad), crew (default true).")]
     static object Launch(Args a) {
-      if (HighLogic.CurrentGame == null || !HighLogic.LoadedSceneIsGame)
+      // A game created with new_game start=false is current but has no
+      // scene yet; launching from the main menu is how the space centre
+      // is skipped.
+      if (HighLogic.CurrentGame == null || string.IsNullOrEmpty(HighLogic.SaveFolder) || HighLogic.LoadedScene == GameScenes.LOADING)
         throw new CommandException("no game running (scene " + HighLogic.LoadedScene + "); use new_game or load_game first");
+      // The launch-site facilities (and their spawn points) only exist once
+      // the space centre scene has been loaded in this process; without
+      // them FlightDriver throws and falls back to the space centre.
+      // Launching saves the current scene into the current game first. From
+      // inside a flight that would write the old flight's vessels and clock
+      // into a game that new_game start=false has just created.
+      if (SceneState.UnstartedGame && HighLogic.LoadedSceneIsGame)
+        throw new CommandException("a new game was created (start=false) while scene " + HighLogic.LoadedScene + " of the previous game is still loaded; go to MAINMENU before launching into it");
+      if (!SceneState.SpaceCenterVisited)
+        throw new CommandException("the space centre has not been loaded in this KSP process yet; the first launch must go through it (new_game with start=true)");
       string craft = a.RequireStr("craft");
       string facility = a.Str("facility", "VAB");
       string site = a.Str("site", facility == "SPH" ? "Runway" : "LaunchPad");
@@ -235,6 +251,17 @@ namespace Nova.TestDriver {
         : VesselCrewManifest.FromConfigNode(node);
       FlightDriver.StartWithNewLaunch(path, HighLogic.CurrentGame.flagURL, site, manifest);
       return new Dictionary<string, object> { ["craft"] = path, ["site"] = site, ["crew"] = manifest.CrewCount };
+    }
+
+    [Command("revert", "Revert the flight. Args: to (launch; default). Fails if KSP holds no post-launch state for this flight (the vessel did not start on the pad or runway).")]
+    static object Revert(Args a) {
+      RequireActiveVessel();
+      string to = a.Str("to", "launch");
+      if (to != "launch") throw new CommandException("revert to '" + to + "' is not supported (only: launch)");
+      if (!FlightDriver.CanRevertToPostInit || FlightDriver.PostInitState == null)
+        throw new CommandException("this flight cannot be reverted to launch");
+      FlightDriver.RevertToLaunch();
+      return to;
     }
 
     [Command("scene", "Load a scene. Args: name (MAINMENU|SPACECENTER|TRACKSTATION|...).")]
