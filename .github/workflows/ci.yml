@@ -28,7 +28,11 @@ jobs:
       MONO_LOG_MASK: asm,dll,cfg
       VSTEST_CONNECTION_TIMEOUT: "300"
     steps:
+      # Waterfall (external/waterfall) is a compile dependency of
+      # Nova.csproj; `just mod-build` fails without it.
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/checkout@v4
         with:
           repository: hypergolic-systems/dragonglass
