@@ -50,6 +50,57 @@ impl Drop for TestServer {
     }
 }
 
+/// The fixture GameData the server has compiled in, on disk.
+pub fn fixture_gamedata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/GameData")
+}
+
+/// A GameData directory shaped like stock's: the slice craft's seven parts
+/// in stock's format (fixtures/stock-shaped/README.txt).
+pub fn stock_shaped_gamedata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/stock-shaped/GameData")
+}
+
+/// A scratch copy of a GameData directory, to spoil.
+pub fn copy_gamedata(from: &Path, name: &str) -> PathBuf {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let to = std::env::temp_dir().join(format!("nova-gamedata-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&to);
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let (src, dst) = (entry.path(), to.join(entry.file_name()));
+            if src.is_dir() {
+                copy(&src, &dst);
+            } else {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+    copy(from, &to);
+    to
+}
+
+/// What a KSP that loaded `gamedata` would report: every part, the file it
+/// came from and that file's hash, as mod/Nova.Client does.
+pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
+    use sha2::{Digest, Sha256};
+    let mut parts = Vec::new();
+    for file in ksp_cfg::read_gamedata(gamedata).expect("reading GameData") {
+        for node in file.parsed.root.nodes_named("PART") {
+            let Some(name) = node.get("name") else { continue };
+            parts.push(nova_proto::control::LoadedPart {
+                name: name.replace('_', "."),
+                file: file.path.clone(),
+                sha256: Sha256::digest(&file.bytes).to_vec(),
+                changed_since_load: false,
+            });
+        }
+    }
+    parts
+}
+
 pub fn close(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol
 }

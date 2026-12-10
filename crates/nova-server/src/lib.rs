@@ -9,7 +9,10 @@
 //! feeds the core from one task.
 //!
 //! - [`world`]: vessels, parts, stores; structural operations.
-//! - [`catalog`]: STUB part and resource definitions, built-in crafts.
+//! - [`catalog`]: what parts and resources are; the check against what KSP loaded.
+//! - [`defs`]: part and resource definitions from KSP config files (the
+//!   `NOVA` node; STAND-IN mapping of seven stock parts).
+//! - [`crafts`]: STAND-IN fixture crafts, until the editor exists.
 //! - [`resources`]: TEMPORARY seam to `nova_solver`.
 //! - [`orbit`]: state vectors to Keplerian elements.
 //! - [`save`]: the world to and from `.nvs`.
@@ -19,6 +22,8 @@
 
 pub mod catalog;
 pub mod core;
+pub mod crafts;
+pub mod defs;
 pub mod logging;
 pub mod net;
 pub mod orbit;

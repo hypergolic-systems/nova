@@ -146,6 +146,9 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
     let events: Vec<cp::event::Kind> = vec![
         cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: 999, part: 1 }),
         cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: 999 }),
+        // The root part, with the whole vessel hanging from it: the server
+        // does not decide what becomes of the rest (part ids start at 1).
+        cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: 1 }),
         cp::event::Kind::VesselSplit(cp::VesselSplit { vessel: v, new_vessels: vec![] }),
         cp::event::Kind::VesselSplit(cp::VesselSplit {
             vessel: v,

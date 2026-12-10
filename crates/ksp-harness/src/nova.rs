@@ -8,8 +8,8 @@
 //! writes.
 //!
 //! The expected numbers are stock's, written out here rather than read from
-//! the game, so that a mistake in the mod's mapping of the part configs
-//! shows up as a failed check.
+//! the game, so that a mistake in the server's reading of the part configs
+//! (crates/nova-server/src/defs.rs) shows up as a failed check.
 
 use crate::scenario::{Ctx, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 pub const ALL: &[Scenario] = &[
     Scenario {
         name: "nova-connect",
-        about: "the mod starts nova-server, handshakes, uploads the catalogue, and exchanges frames; KSP's save path writes nothing",
+        about: "the mod starts nova-server on KSP's GameData, handshakes, reports what KSP loaded (which is what the server read), and exchanges frames; KSP's save path writes nothing",
         run: connect,
     },
     Scenario {
@@ -45,8 +45,13 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-stage",
-        about: "stage: Decouple directive, VesselSplit, adopted ids; parts and mass conserved",
+        about: "stage: the server splits its world and sends Separate with the result; KSP carries it out and takes the ids; a quicksave in the window; parts and mass conserved",
         run: stage,
+    },
+    Scenario {
+        name: "nova-breakage",
+        about: "parts destroyed by KSP (a leaf, a part mid-tree, a vessel's root) reach the server as explicit events, and both sides hold the same pieces",
+        run: breakage,
     },
     Scenario {
         name: "nova-crash",
@@ -62,6 +67,11 @@ pub const ALL: &[Scenario] = &[
         name: "nova-no-server",
         about: "(start KSP with NOVA_SERVER_BIN pointing nowhere, and --allow-log-errors) a server that cannot start is reported to the player, and the game stays stock",
         run: no_server,
+    },
+    Scenario {
+        name: "nova-mismatch",
+        about: "(start KSP with NOVA_GAMEDATA pointing at a GameData whose FL-T400 config was edited, and --allow-log-errors) the server's part definitions are not what KSP loaded: no game starts, and the player is told which file",
+        run: mismatch,
     },
     Scenario {
         name: "nova-server-lost",
@@ -278,7 +288,7 @@ fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
 
 /// Main menu, Nova in charge.
 fn ready(ctx: &mut Ctx) -> Result<Value> {
-    wait_status(ctx, "Nova to take charge (handshake and catalogue)", 60, |s| s["active"] == true)
+    wait_status(ctx, "Nova to take charge (handshake and install check)", 60, |s| s["active"] == true)
 }
 
 /// A new game on the server, and KSP in the space centre it asks for.
@@ -409,9 +419,18 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["state"] == "Up" && s["server_running"] == true, "the mod started nova-server and completed the handshake")?;
     ctx.check(f(&s["server_pid"]) > 0.0 && s["topics_url"].as_str().is_some_and(|u| u.starts_with("ws://127.0.0.1:")), "the server announced itself and its topic channel")?;
     ctx.step(format!("  server pid {} control {} topics {} build {}", s["server_pid"], s["control"], s["topics_url"], s["server_build"]));
-    ctx.check(s["catalogue_accepted"] == true, "the server accepted the catalogue derived from KSP's part configs")?;
-    ctx.check(s["missing_parts"] == json!([]), "this install has every part the mod maps")?;
-    ctx.check(s["stripped_parts"].as_array().map_or(0, Vec::len) == CRAFT.len(), "stock modules were removed from the mapped parts' prefabs")?;
+    ctx.check(s["install_accepted"] == true && s["install_mismatches"] == json!([]), "what KSP loaded is what the server read from the same GameData: the install check passed")?;
+    let gamedata = ctx.ksp.ksp_dir.join("GameData");
+    ctx.check(s["gamedata"].as_str().is_some_and(|g| std::path::Path::new(g) == gamedata), format!("the server was given this KSP's GameData ({})", gamedata.display()))?;
+    let mut simulated: Vec<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    simulated.sort();
+    let mut expected: Vec<String> = CRAFT.iter().map(|c| c.0.to_string()).collect();
+    expected.sort();
+    ctx.check(simulated == expected, format!("the server named the parts it simulates, and stock modules were removed from exactly those prefabs ({})", simulated.len()))?;
+    let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
+    let read = log.lines().find(|l| l.contains("KSP loaded what the server read")).map(str::to_string);
+    ctx.step(format!("  server: {}", read.as_deref().unwrap_or("(no install line in the server log)")));
+    ctx.check(read.is_some_and(|l| l.contains("(7 simulated)") && l.contains("bodies from KSP")), "the server read its part definitions from the config files; KSP sent it none, only the bodies")?;
 
     let info = ctx.call("info", json!({}))?;
     let assemblies: Vec<String> = info["assemblies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -558,6 +577,37 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     let per_part_ok = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["mass"]) - f(&p["server_mass"])).abs() < 0.05 && (f(&p["rb_mass"]) - f(&p["mass"])).abs() < 0.05));
     ctx.check(per_part_ok, "every part's mass, and its rigid body's, is the server's for that part")?;
 
+    ctx.step("the craft is the server's: stacked from the attach nodes it read, which are the ones KSP built");
+    // What the old client-side builder did with KSP's prefabs, done here
+    // from KSP's prefabs again, against what the server made of the files.
+    command_ok(ctx, "quicksave", "quicksave", json!({}))?;
+    let save = read_save(ctx, "quicksave")?;
+    let saved = save.vessels.first().and_then(|v| v.structure.as_ref()).ok_or_else(|| anyhow!("no structure in the save"))?;
+    let mut y = 0.0;
+    let mut previous_bottom: Option<(i32, f64)> = None;
+    let mut worst: f64 = 0.0;
+    let mut indices_agree = true;
+    for (i, part) in saved.parts.iter().enumerate() {
+        let nodes = nova(ctx, "attach_nodes", json!({"part": part.part_name}))?;
+        let node = |id: &str| -> Result<(i32, f64)> {
+            nodes
+                .as_array()
+                .and_then(|a| a.iter().position(|n| n["id"] == id).map(|at| (at as i32, f(&a[at]["position"][1]))))
+                .ok_or_else(|| anyhow!("{} has no {id} node in KSP", part.part_name))
+        };
+        if let Some((above, bottom)) = previous_bottom {
+            let (below, top) = node("top")?;
+            y += bottom - top;
+            let a = part.attachment.as_ref().ok_or_else(|| anyhow!("part {i} has no attachment"))?;
+            indices_agree &= a.parent_node_index == above && a.child_node_index == below;
+        }
+        let server_y = part.org_pos.as_ref().map_or(f64::NAN, |p| p.y as f64);
+        worst = worst.max((server_y - y).abs());
+        previous_bottom = Some(node("bottom")?);
+    }
+    ctx.check(worst < 1e-4, format!("every part's rest position is where KSP's own attach nodes put it (worst {worst:.6} m over {} parts)", saved.parts.len()))?;
+    ctx.check(indices_agree, "and each attachment names the node indices KSP has for top and bottom")?;
+
     ctx.step("it rests on the pad under KSP's physics");
     std::thread::sleep(Duration::from_secs(3));
     let later = nova(ctx, "vessels", json!({}))?;
@@ -682,16 +732,68 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     let coasting = nova(ctx, "vessels", json!({}))?;
     let mass_before = f(&vessel(&coasting, id)?["mass"]);
 
-    ctx.step("second stage: the decoupler. The server sends Decouple; KSP breaks the joint and reports the split");
+    ctx.step("second stage: the decoupler, with KSP held still so that the window stays open");
+    // A paused game runs no physics frame, so the directive waits. That is
+    // the window every staging has for a frame or so, held open.
+    ctx.call("pause", json!({"on": true}))?;
+    let frames_before = status(ctx)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
+    let s = status(ctx)?;
+    ctx.check(s["separations_received"] == 1 && s["separations_waiting"] == 1 && s["separations_applied"] == 0, "the Stage command was answered; its Separate directive has arrived and KSP has not carried it out")?;
+    let held = nova(ctx, "vessels", json!({}))?;
+    ctx.check(held["ksp_vessel_count"] == 1 && held["vessels"].as_array().is_some_and(|a| a.len() == 1), "KSP still has one vessel, and has reported no split")?;
+    ctx.check(s["splits"] == 0 && s["events_awaiting"] == 0, "no structure event has been sent")?;
+    let ui = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
+    let announced: Vec<u32> = ui.vessels.keys().copied().collect();
+    ctx.check(announced.len() == 2 && announced[0] == id, format!("the server's world is already two vessels ({announced:?}): it split before KSP did or said anything"))?;
+    let announced_lower = announced[1];
+    let mut ui = ui;
+    ui.subscribe(tp::TopicKind::VesselStructure, announced_lower)?;
+    ui.sync()?;
+    let announced_parts: Vec<u32> = ui.structures.get(&announced_lower).map(|s| s.parts.iter().map(|p| p.id).collect()).unwrap_or_default();
+    ctx.check(announced_parts == ids[4..], "the new vessel is the decoupler and everything below it")?;
+    drop(ui);
+
+    ctx.step("a quicksave in the window: KSP's snapshot has one vessel, the server saves two");
+    command_ok(ctx, "quicksave", "quicksave", json!({}))?;
+    let save = read_save(ctx, "quicksave")?;
+    ctx.check(save.vessels.len() == 2, "the save holds both vessels")?;
+    let (saved_upper, upper_velocity) = saved_kinematics(&save, id)?;
+    let (saved_lower, lower_velocity) = saved_kinematics(&save, announced_lower)?;
+    let saved_gap = dist(saved_upper, saved_lower);
+    ctx.check((saved_gap - 1.8920818).abs() < 0.01, format!("the new vessel is saved at its root's rest pose below the upper stage's root ({saved_gap:.4} m; the attach nodes say 1.8921)"))?;
+    ctx.check(dist(upper_velocity, lower_velocity) == 0.0, "still joined: the two are saved moving as one")?;
+    let s = status(ctx)?;
+    ctx.check(s["separations_waiting"] == 1 && f(&s["frames"]) - f(&frames_before["frames"]) <= 3.0, "the save did not wait for the separation, and took a frame or two")?;
+
+    ctx.step("resume: KSP breaks the joint and takes the identities the directive carries");
+    ctx.call("pause", json!({"on": false}))?;
     let after = wait_vessels(ctx, "two vessels, both with server ids and masses", 20, |v| {
         v["limbo"] == 0 && v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number()))
     })?;
     let s = status(ctx)?;
-    ctx.check(s["decouples"] == 1 && s["splits"] == 1, "one Decouple directive, one VesselSplit answered")?;
+    ctx.check(s["separations_executed"] == 1 && s["separations_applied"] == 1 && s["separations_waiting"] == 0, "one Separate directive, carried out")?;
+    ctx.check(s["splits"] == 0 && s["superseded"] == 0 && s["event_failures"] == 0, "and KSP did not report it back as a split it found: no structure event was sent")?;
+    let directives = nova(ctx, "separations", json!({}))?;
+    let d = directives.as_array().and_then(|a| a.first()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
+    ctx.check(d["executed"] == true && d["vessel"] == id && f(&d["part"]) as u32 == decoupler, "it named the vessel and the decoupler, and the joint was there to break")?;
+    ctx.check(f(&d["impulse"]) == 1000.0, "with the TD-12's ejection impulse, from the server's reading of its config (100 kN for one frame, half each way)")?;
+    let result = d["result"].as_array().cloned().unwrap_or_default();
+    ctx.check(result.len() == 2 && result[0]["vessel"] == id && f(&result[1]["vessel"]) as u32 == announced_lower, "its result is the two vessels the server already had")?;
+    ctx.check(result.iter().all(|r| r["ksp_id"] == r["vessel"]), format!("KSP's vessels carry exactly the ids the directive announced ({} and {})", result[0]["ksp_id"], result[1]["ksp_id"]))?;
+    // Where KSP itself had the two roots at the moment it broke the joint,
+    // against where the server had held the new vessel.
+    let ksp_offset = [0, 1, 2].map(|i| f(&result[1]["position"][i]) - f(&result[0]["position"][i]));
+    let saved_offset = [0, 1, 2].map(|i| saved_lower[i] - saved_upper[i]);
+    let off = dist(ksp_offset, saved_offset);
+    ctx.metric("separated_root_server_vs_ksp_m", format!("{off:.4}"));
+    ctx.check(off < 0.05, format!("the server held the new vessel where KSP then found its root ({off:.4} m apart)"))?;
     let upper = vessel(&after, id)?.clone();
     let lower = after["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] != id)).cloned().ok_or_else(|| anyhow!("no second vessel"))?;
     let lower_id = f(&lower["id"]) as u32;
+    ctx.check(lower_id == announced_lower, "the same id a moment later")?;
+    let hashes: Vec<&Value> = result.iter().map(|r| &r["hash"]).collect();
+    ctx.check(hashes[0] == &upper["hash"] && hashes[1] == &lower["hash"], "and the structure hashes the directive gave")?;
     ctx.check(upper["ksp_object"] == whole["ksp_object"] && upper["ksp_id"] == id && upper["active"] == true, format!("the root side keeps its identity: vessel {id}, the same KSP vessel, still active"))?;
     ctx.check(lower["ksp_id"] == lower_id && lower_id != id, format!("the other side has the id the server minted for it ({lower_id}), in KSP too"))?;
     let (up, low) = (part_ids(&upper), part_ids(&lower));
@@ -806,6 +908,127 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
+/// What each side holds: vessel id -> its parts, sorted.
+fn both_sides(ctx: &mut Ctx) -> Result<(std::collections::BTreeMap<u32, BTreeSet<u32>>, std::collections::BTreeMap<u32, BTreeSet<u32>>)> {
+    let v = nova(ctx, "vessels", json!({}))?;
+    let ksp = v["vessels"]
+        .as_array()
+        .map(|a| a.iter().filter(|x| x["exists"] == true).map(|x| (f(&x["id"]) as u32, part_ids(x).into_iter().collect())).collect())
+        .unwrap_or_default();
+    let mut ui = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
+    let ids: Vec<u32> = ui.vessels.keys().copied().collect();
+    for id in &ids {
+        ui.subscribe(tp::TopicKind::VesselStructure, *id)?;
+    }
+    ui.sync()?;
+    let server = ids.iter().map(|id| (*id, ui.structures.get(id).map(|s| s.parts.iter().map(|p| p.id).collect()).unwrap_or_default())).collect();
+    Ok((ksp, server))
+}
+
+/// Destroy one part as KSP's physics would, and wait until both sides have
+/// settled on the same pieces.
+fn destroy(ctx: &mut Ctx, part: u32, what: &str) -> Result<std::collections::BTreeMap<u32, BTreeSet<u32>>> {
+    nova(ctx, "explode", json!({"part": part}))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        ctx.ksp.check_alive()?;
+        std::thread::sleep(Duration::from_millis(300));
+        let s = status(ctx)?;
+        let v = nova(ctx, "vessels", json!({}))?;
+        let (ksp, server) = both_sides(ctx)?;
+        let gone = ksp.values().all(|parts| !parts.contains(&part));
+        let every_ksp_vessel_known = f(&v["ksp_vessel_count"]) as usize == ksp.len();
+        if gone && s["events_awaiting"] == 0 && v["limbo"] == 0 && every_ksp_vessel_known && ksp == server {
+            ctx.step(format!("  {what}: {ksp:?}"));
+            return Ok(ksp);
+        }
+        if Instant::now() > deadline {
+            bail!("{what}: the two sides did not settle on the same pieces. KSP: {ksp:?}; server: {server:?}; nova vessels: {v}");
+        }
+    }
+}
+
+fn breakage(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let id = to_pad(ctx)?;
+    let before = nova(ctx, "vessels", json!({}))?;
+    let ids = part_ids(vessel(&before, id)?);
+    let set = |parts: &[u32]| -> BTreeSet<u32> { parts.iter().copied().collect() };
+
+    ctx.step("on the pad, engines cold: decouple, so that the booster is a vessel that is not the active one");
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let two = wait_vessels(ctx, "two vessels", 20, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
+    let lower_id = two["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] != id)).map(|x| f(&x["id"]) as u32).ok_or_else(|| anyhow!("no second vessel"))?;
+    let splits_before = f(&status(ctx)?["splits"]);
+
+    ctx.step("a leaf: the booster's engine");
+    let pieces = destroy(ctx, ids[6], "after the engine")?;
+    ctx.check(pieces.len() == 2 && pieces[&lower_id] == set(&ids[4..6]) && pieces[&id] == set(&ids[..4]), "the part is gone from its vessel on both sides; nothing else changed")?;
+
+    ctx.step("a root: the booster's decoupler, with the tank still on it");
+    let pieces = destroy(ctx, ids[4], "after the booster's root")?;
+    ctx.check(!pieces.contains_key(&lower_id), format!("the vessel ended with its root part: id {lower_id} is gone on both sides"))?;
+    let survivor = pieces.iter().find(|(k, _)| **k != id).map(|(k, v)| (*k, v.clone())).ok_or_else(|| anyhow!("no surviving piece"))?;
+    ctx.check(pieces.len() == 2 && survivor.1 == set(&ids[5..6]) && survivor.0 > lower_id, format!("what was attached to it is a new vessel with a new id ({}): nothing inherited the old one", survivor.0))?;
+    let v = nova(ctx, "vessels", json!({}))?;
+    ctx.check(vessel(&v, survivor.0)?["ksp_id"] == survivor.0, "and KSP's vessel carries that id")?;
+    let splits = f(&status(ctx)?["splits"]);
+    ctx.check(splits == splits_before + 1.0, "reported as one explicit split of the survivor, then the root alone")?;
+
+    ctx.step("mid-tree: the battery of the active vessel, between the probe core and the tank");
+    let pieces = destroy(ctx, ids[1], "after the battery")?;
+    ctx.check(pieces.len() == 3 && pieces[&id] == set(&ids[..1]), "the active vessel is its root part alone, under the same id")?;
+    ctx.check(pieces.values().any(|p| *p == set(&ids[2..4])), "the tank and engine that hung from the battery are a new vessel")?;
+    let all: BTreeSet<u32> = pieces.values().flatten().copied().collect();
+    ctx.check(all == set(&[ids[0], ids[2], ids[3], ids[5]]), "every surviving part is in exactly one vessel, and no destroyed part is in any")?;
+    let v = nova(ctx, "vessels", json!({}))?;
+    for x in v["vessels"].as_array().into_iter().flatten().filter(|x| x["exists"] == true) {
+        ctx.check(x["ksp_id"] == x["id"], format!("vessel {}: KSP's id is the server's", x["id"]))?;
+    }
+    let s = status(ctx)?;
+    ctx.check(s["superseded"] == 0, "none of it crossed a directive")?;
+    finish(ctx, log_from, warnings)
+}
+
+fn mismatch(ctx: &mut Ctx) -> Result<()> {
+    let s = wait_status_any(ctx, "the install check to be answered", 90, |s| s["state"] == "Failed" || s["active"] == true)?;
+    ctx.check(s["state"] == "Failed" && s["install_refused"] == true && s["active"] == false, "the server refused this install, and Nova is not in charge")?;
+    ctx.check(s["server_running"] == true, "the server itself is up: this is a refusal, not a lost link")?;
+    let why = s["failure"].as_str().unwrap_or("").to_string();
+    ctx.step(format!("  failure: {why}"));
+    ctx.check(why.contains("do not match what KSP loaded"), "the failure says the part definitions do not match")?;
+    ctx.check(why.contains("fuelTankT400.cfg") && why.contains("\"fuelTank\""), "and names the file and the part")?;
+    let mismatches = s["install_mismatches"].as_array().cloned().unwrap_or_default();
+    ctx.check(mismatches.len() == 1, format!("exactly the one edited file differs ({mismatches:?})"))?;
+    ctx.check(s["simulated_parts"] == json!([]), "no prefab was touched: stock parts keep their stock modules")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while nova(ctx, "failure_dialog", json!({}))? != true {
+        if Instant::now() > deadline {
+            bail!("no dialog was shown");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let dialogs = ctx.call("dialogs", json!({}))?;
+    ctx.check(dialogs.as_array().is_some_and(|a| a.iter().any(|d| d == "Nova")), format!("the player is shown a dialog ({dialogs})"))?;
+    let errors = logged_errors(ctx, &json!(0))?;
+    ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] Nova cannot run on this install:"), format!("and it is in KSP.log, once: {errors:?}"))?;
+    let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
+    let warned = log.lines().filter(|l| l.contains("\"WARN\"") && l.contains("fuelTankT400.cfg")).count();
+    ctx.check(warned == 1, "the server's log has the difference too")?;
+
+    ctx.step("a Nova game cannot be started; stock still works");
+    nova(ctx, "new_game", json!({"title": "Harness"}))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let s = status(ctx)?;
+    ctx.check(s["commands"]["new_game"].is_null() && f(&s["epoch"]) == 0.0, "the mod sends no command on a refused install")?;
+    ctx.call("new_game", json!({"name": "nova-harness-stock", "mode": "SANDBOX"}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    ctx.check(ctx.ksp.ksp_dir.join("saves/nova-harness-stock/persistent.sfs").exists(), "KSP's own save path is untouched when Nova is not in charge")?;
+    Ok(())
+}
+
 // ---- The link failing ---------------------------------------------------------
 
 /// The errors the driver captured since `since`, first lines only.
@@ -831,7 +1054,7 @@ fn no_server(ctx: &mut Ctx) -> Result<()> {
     ctx.check(dialogs.as_array().is_some_and(|a| a.iter().any(|d| d == "Nova")), format!("the player is shown a dialog ({dialogs})"))?;
     let errors = logged_errors(ctx, &json!(0))?;
     ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] nova-server is not available:"), format!("and it is in KSP.log, once: {errors:?}"))?;
-    ctx.check(s["stripped_parts"] == json!([]), "stock parts keep their stock modules: the game is plain stock")?;
+    ctx.check(s["simulated_parts"] == json!([]), "stock parts keep their stock modules: the game is plain stock")?;
 
     ctx.step("stock still works: a stock save is written");
     ctx.call("new_game", json!({"name": "nova-harness-stock", "mode": "SANDBOX"}))?;
@@ -968,7 +1191,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.step("stage after the save point, then quickload: the structure differs, so the vessel is rebuilt");
     set_throttle(ctx, 0.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "the separation", 20, |v| v["limbo"] == 0 && v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["server_mass"].is_number())))?;
+    wait_vessels(ctx, "the separation", 20, |v| v["limbo"] == 0 && v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
     let epoch = f(&status(ctx)?["epoch"]);
     let wall = Instant::now();
     command_ok(ctx, "quickload", "quickload", json!({}))?;

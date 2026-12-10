@@ -105,8 +105,6 @@ pub struct Part {
     pub feeds: Vec<i32>,
     /// Engines: staged, so the throttle applies.
     pub ignited: bool,
-    /// Decouplers: staged, and the separation has been asked of the client.
-    pub fired: bool,
     /// Fuel cells: switched on by the controller.
     pub fuel_cell_running: bool,
     /// Engines: fraction of maximum thrust being delivered, from the solver.
@@ -124,7 +122,7 @@ impl Part {
     }
 
     pub fn is_decoupler(&self) -> bool {
-        self.def().is_some_and(|d| d.decoupler)
+        self.def().is_some_and(|d| d.decoupler.is_some())
     }
 
     /// Thrust in newtons.
@@ -245,10 +243,9 @@ impl Vessel {
     /// leave together and are one *stage* for propellant reach and drain
     /// order (decision D8, solver-spec §3.5).
     ///
-    /// A decoupler takes everything below it. A decoupler that has fired
-    /// but whose separation the client has not reported yet counts as the
-    /// next to go (`stages.len()`), which is the number it had before it
-    /// fired. A decoupler in no stage never fires.
+    /// A decoupler takes everything below it. A decoupler in no stage never
+    /// fires. (One that has fired is not here to ask about: the server
+    /// separates the vessel in the same step as it fires the stage.)
     pub fn discard_stages(&self) -> BTreeMap<PartId, i32> {
         let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
         for (i, stage) in self.stages.iter().enumerate() {
@@ -261,11 +258,9 @@ impl Vessel {
         for part in &self.parts {
             let inherited = out.get(&part.parent).copied().unwrap_or(NEVER_DISCARDED);
             let separates = part.parent != 0 && part.is_decoupler();
-            let here = match (separates, part.fired, own.get(&part.id)) {
-                (false, _, _) => NEVER_DISCARDED,
-                (true, true, _) => self.stages.len() as i32,
-                (true, false, Some(n)) => *n,
-                (true, false, None) => NEVER_DISCARDED,
+            let here = match (separates, own.get(&part.id)) {
+                (true, Some(n)) => *n,
+                _ => NEVER_DISCARDED,
             };
             out.insert(part.id, inherited.max(here));
         }
@@ -388,6 +383,9 @@ impl World {
             let pd = catalog
                 .part(&cp.part)
                 .ok_or_else(|| WorldError::Invalid(format!("craft {craft} uses unknown part {}", cp.part)))?;
+            if !pd.simulated {
+                return Err(WorldError::Invalid(format!("craft {craft} uses part {}, which has no Nova definition", cp.part)));
+            }
             parts.push(Part {
                 id: ids[i],
                 parent: cp.parent.map_or(0, |p| ids[p]),
@@ -414,7 +412,6 @@ impl World {
                 battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
                 feeds: cp.feeds.to_vec(),
                 ignited: false,
-                fired: false,
                 fuel_cell_running: false,
                 thrust_fraction: 0.0,
                 devices: Devices::default(),
@@ -541,48 +538,46 @@ impl World {
         Ok(new_ids)
     }
 
-    /// Removes one part. Whatever hung below it becomes new vessels, one per
-    /// orphaned subtree. Returns the new vessel ids and whether `vessel`
-    /// itself still exists.
-    pub fn destroy_part(&mut self, vessel: VesselId, part: PartId) -> Result<(Vec<VesselId>, bool), WorldError> {
+    /// Separates `vessel` at the joint between `part` and its parent: `part`
+    /// and everything below it become a new vessel, placed where they
+    /// rigidly are ([`separated_kinematics`]). The server's own decision
+    /// (staging a decoupler; undocking later). Returns the new vessel's id.
+    pub fn separate(&mut self, vessel: VesselId, part: PartId) -> Result<VesselId, WorldError> {
         let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        let target = v.part(part).ok_or(WorldError::UnknownPart(part))?;
-        let was_root = target.parent == 0;
-        let children: Vec<PartId> = v.parts.iter().filter(|p| p.parent == part).map(|p| p.id).collect();
+        let kinematics = separated_kinematics(v, part).ok_or(WorldError::UnknownPart(part))?;
+        let set = subtree(v, part);
+        let new = self.split(vessel, &[(set, Some(kinematics))])?;
+        new.first().copied().ok_or_else(|| WorldError::Invalid("the separation made no vessel".into()))
+    }
 
-        if was_root {
-            // The first child's subtree keeps the vessel's identity; the
-            // others split off.
-            let Some((&heir, others)) = children.split_first() else {
-                self.vessels.remove(&vessel);
-                if self.active_vessel == vessel {
-                    self.active_vessel = 0;
-                }
-                return Ok((Vec::new(), false));
-            };
-            let sets: Vec<_> = others.iter().map(|c| (subtree(v, *c), None)).collect();
-            let new_ids = self.split(vessel, &sets)?;
-            if let Some(v) = self.vessels.get_mut(&vessel) {
-                v.parts.retain(|p| p.id != part);
-                if let Some(h) = v.part_mut(heir) {
-                    h.parent = 0;
-                }
-                v.revision += 1;
-                v.dirty = true;
-                v.normalise();
-            }
-            Ok((new_ids, true))
-        } else {
-            let sets: Vec<_> = children.iter().map(|c| (subtree(v, *c), None)).collect();
-            let new_ids = self.split(vessel, &sets)?;
-            if let Some(v) = self.vessels.get_mut(&vessel) {
-                v.parts.retain(|p| p.id != part);
-                v.revision += 1;
-                v.dirty = true;
-                v.normalise();
-            }
-            Ok((new_ids, true))
+    /// Removes one part that has nothing attached beyond it. Returns
+    /// whether `vessel` still exists: removing its last part ends it.
+    ///
+    /// A part with children is refused. Which piece of a broken vessel is
+    /// which is for whoever saw it break to say (the client, with a split),
+    /// never for the server to work out; in particular nothing inherits the
+    /// identity of a vessel whose root part is destroyed.
+    pub fn destroy_part(&mut self, vessel: VesselId, part: PartId) -> Result<bool, WorldError> {
+        let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        v.part(part).ok_or(WorldError::UnknownPart(part))?;
+        if let Some(child) = v.parts.iter().find(|p| p.parent == part) {
+            return Err(WorldError::Invalid(format!(
+                "part {part} still has part {} attached to it; say where that went first",
+                child.id
+            )));
         }
+        if v.parts.len() == 1 {
+            self.vessels.remove(&vessel);
+            if self.active_vessel == vessel {
+                self.active_vessel = 0;
+            }
+            return Ok(false);
+        }
+        v.parts.retain(|p| p.id != part);
+        v.revision += 1;
+        v.dirty = true;
+        v.normalise();
+        Ok(true)
     }
 
     /// Merges `b` into `a`: `b`'s tree is re-rooted at `port_b` and attached
@@ -649,6 +644,93 @@ pub fn subtree(v: &Vessel, root: PartId) -> Vec<PartId> {
         }
     }
     out
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_conj(q: [f64; 4]) -> [f64; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let r = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), quat_conj(q));
+    [r[0], r[1], r[2]]
+}
+
+fn quat_unit(q: [f64; 4]) -> [f64; 4] {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 0.0 && n.is_finite() {
+        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// A part's rest pose, in KSP's part axes: position, and rotation as a
+/// Unity quaternion. The identity where the craft gave none.
+fn rest_pose(p: &Part) -> ([f64; 3], [f64; 4]) {
+    let position = p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+    let rotation = match &p.placement.org_rot {
+        Some(q) if [q.x, q.y, q.z, q.w].iter().any(|x| *x != 0.0) => quat_unit([q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
+        _ => [0.0, 0.0, 0.0, 1.0],
+    };
+    (position, rotation)
+}
+
+/// Where a part is relative to its vessel's root part, from the two rest
+/// poses: `offset` in the root's own axes (the protocol's), metres, and the
+/// part's attitude relative to the root's.
+///
+/// Rest poses are in KSP's part axes and the craft's frame; the protocol's
+/// part axes have Y and Z swapped, which also turns a Unity quaternion
+/// `(x, y, z, w)` into `(-x, -z, -y, w)`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RelativePose {
+    pub offset: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+pub fn relative_pose(v: &Vessel, part: PartId) -> Option<RelativePose> {
+    let root = v.parts.first()?;
+    let part = v.part(part)?;
+    let (root_position, root_rotation) = rest_pose(root);
+    let (position, rotation) = rest_pose(part);
+    let in_craft = [position[0] - root_position[0], position[1] - root_position[1], position[2] - root_position[2]];
+    let in_root = quat_rotate(quat_conj(root_rotation), in_craft);
+    let relative = quat_mul(quat_conj(root_rotation), rotation);
+    Some(RelativePose {
+        offset: [in_root[0], in_root[2], in_root[1]],
+        rotation: [-relative[0], -relative[2], -relative[1], relative[3]],
+    })
+}
+
+/// The kinematics of something held rigidly at `pose` from a vessel root
+/// that is at `k`: the position and attitude exactly; the velocity and
+/// rotation rate of the whole, which for a vessel that is turning differs
+/// from the piece's own by the rate times its distance from the centre of
+/// mass.
+pub fn carried(k: &Kinematics, pose: &RelativePose) -> Kinematics {
+    let offset = quat_rotate(k.rotation, pose.offset);
+    Kinematics {
+        position: [k.position[0] + offset[0], k.position[1] + offset[1], k.position[2] + offset[2]],
+        rotation: quat_unit(quat_mul(k.rotation, pose.rotation)),
+        ..*k
+    }
+}
+
+/// Where the vessel that `part` and everything below it would form is,
+/// while it is still rigidly part of `v`. This is what the server holds for
+/// a vessel it has separated until the client's frames describe it
+/// (proto/nova_control.proto, Separate).
+pub fn separated_kinematics(v: &Vessel, part: PartId) -> Option<Kinematics> {
+    Some(carried(&v.kinematics, &relative_pose(v, part)?))
 }
 
 /// The quaternion (x, y, z, w) of the rotation whose matrix has these
@@ -818,37 +900,121 @@ mod tests {
     }
 
     #[test]
-    fn destroying_a_part_orphans_its_subtrees_into_new_vessels() {
+    fn a_part_with_parts_beyond_it_cannot_be_destroyed_and_nothing_changes() {
         let (mut w, v) = launched();
         let ids = w.vessels[&v].part_ids();
-        // ids[2] is the cryo tank: children are the mono tank and the engine
-        // (which carries the whole booster).
-        let (new, alive) = w.destroy_part(v, ids[2]).unwrap();
-        assert!(alive);
-        assert_eq!(new.len(), 2);
-        assert_well_formed(&w);
-        let mut expect: BTreeSet<PartId> = ids.iter().copied().collect();
-        expect.remove(&ids[2]);
-        assert_eq!(all_parts(&w), expect);
-        assert_eq!(w.vessels[&v].part_ids(), vec![ids[0], ids[1]]);
+        let before = w.clone();
+        // ids[2] is the cryo tank: the mono tank and the engine (which
+        // carries the whole booster) hang from it.
+        assert!(matches!(w.destroy_part(v, ids[2]), Err(WorldError::Invalid(_))));
+        // The root, with everything hanging from it: nothing inherits.
+        assert!(matches!(w.destroy_part(v, ids[0]), Err(WorldError::Invalid(_))));
+        assert!(matches!(w.destroy_part(v, 999), Err(WorldError::UnknownPart(999))));
+        assert!(matches!(w.destroy_part(99, ids[1]), Err(WorldError::UnknownVessel(99))));
+        assert_eq!(w, before);
     }
 
     #[test]
-    fn destroying_the_root_passes_identity_to_its_first_child_and_the_last_part_ends_the_vessel() {
+    fn destroying_leaves_children_first_takes_a_vessel_apart_and_its_last_part_ends_it() {
         let (mut w, v) = launched();
         let ids = w.vessels[&v].part_ids();
-        let (new, alive) = w.destroy_part(v, ids[0]).unwrap();
-        assert!(alive);
-        assert_eq!(new.len(), 1);
-        assert_well_formed(&w);
-        assert_eq!(w.vessels[&v].part_ids(), vec![ids[1]]);
-
         w.active_vessel = v;
-        let (new, alive) = w.destroy_part(v, ids[1]).unwrap();
-        assert!(new.is_empty());
-        assert!(!alive);
+        // The RTG is a leaf.
+        assert_eq!(w.destroy_part(v, ids[1]), Ok(true));
+        assert_well_formed(&w);
+        assert_eq!(w.vessels[&v].revision, 2);
+        assert!(!all_parts(&w).contains(&ids[1]));
+        // Everything else, from the far end in.
+        for id in ids[2..].iter().rev() {
+            assert_eq!(w.destroy_part(v, *id), Ok(true), "part {id}");
+            assert_well_formed(&w);
+        }
+        assert_eq!(w.vessels[&v].part_ids(), vec![ids[0]]);
+        assert_eq!(w.destroy_part(v, ids[0]), Ok(false));
         assert!(!w.vessels.contains_key(&v));
         assert_eq!(w.active_vessel, 0);
+    }
+
+    #[test]
+    fn a_destroyed_root_is_reported_as_a_split_of_every_survivor_then_the_root_alone() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        // The probe core's children: the RTG and the cryo tank's subtree.
+        let survivors = vec![(vec![ids[1]], None), (subtree(&w.vessels[&v], ids[2]), None)];
+        let new = w.split(v, &survivors).unwrap();
+        assert_eq!(w.destroy_part(v, ids[0]), Ok(false));
+        assert_well_formed(&w);
+        assert!(!w.vessels.contains_key(&v), "the vessel ends with its root");
+        assert_eq!(w.vessels[&new[0]].part_ids(), vec![ids[1]]);
+        assert_eq!(w.vessels[&new[1]].root(), ids[2]);
+        assert_eq!(all_parts(&w), ids[1..].iter().copied().collect());
+    }
+
+    fn close3(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    #[test]
+    fn a_separated_vessel_is_where_its_root_part_rigidly_was() {
+        let mut w = World::new("t");
+        let catalog = Catalog::builtin();
+        let v = w.launch_from(catalog, "two-stage", kin()).unwrap();
+        // Give the stack rest poses: 1 m apart down KSP's -Y.
+        let ids = w.vessels[&v].part_ids();
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            for (i, p) in vessel.parts.iter_mut().enumerate() {
+                p.placement.org_pos = Some(nova_proto::save::Vec3 { x: 0.0, y: -(i as f32), z: 0.0 });
+            }
+            // Root axes: protocol +Z (KSP +Y, the stack axis) along inertial
+            // +X, by a quarter turn about +Y.
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            vessel.kinematics.rotation = [0.0, h, 0.0, h];
+            vessel.kinematics.velocity = [1.0, 2.0, 3.0];
+        }
+        let decoupler = ids[5];
+        let k = separated_kinematics(&w.vessels[&v], decoupler).unwrap();
+        // 5 m down the stack is 5 m along inertial -X.
+        assert!(close3(k.position, [700_000.0 - 5.0, 0.0, 0.0]), "{:?}", k.position);
+        assert_eq!(k.velocity, [1.0, 2.0, 3.0]);
+        assert_eq!(k.rotation, w.vessels[&v].kinematics.rotation);
+
+        // The root itself is where the vessel is.
+        let k0 = separated_kinematics(&w.vessels[&v], ids[0]).unwrap();
+        assert!(close3(k0.position, w.vessels[&v].kinematics.position));
+
+        let new = w.separate(v, decoupler).unwrap();
+        assert_well_formed(&w);
+        assert_eq!(w.vessels[&new].root(), decoupler);
+        assert_eq!(w.vessels[&new].part_ids(), ids[5..].to_vec());
+        assert!(close3(w.vessels[&new].kinematics.position, k.position));
+        // Rest poses are kept as launched, so a piece of the piece is placed
+        // relative to the piece's own root: 2 m further down.
+        let k2 = separated_kinematics(&w.vessels[&new], ids[7]).unwrap();
+        assert!(close3(k2.position, [700_000.0 - 7.0, 0.0, 0.0]), "{:?}", k2.position);
+        assert!(w.separate(v, ids[0]).is_err(), "a vessel is not separated from its own root");
+    }
+
+    #[test]
+    fn a_separated_vessels_attitude_follows_rest_rotations() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            // The decoupler is mounted turned a quarter about KSP's +X.
+            vessel.part_mut(ids[5]).unwrap().placement.org_rot = Some(nova_proto::save::Quat { x: h, y: 0.0, z: 0.0, w: h });
+            // The root is mounted turned the same way, and the part hangs
+            // 1 m along the craft's +Z.
+            vessel.parts[0].placement.org_rot = Some(nova_proto::save::Quat { x: h, y: 0.0, z: 0.0, w: h });
+            vessel.part_mut(ids[5]).unwrap().placement.org_pos = Some(nova_proto::save::Vec3 { x: 0.0, y: 0.0, z: 1.0 });
+        }
+        let k = separated_kinematics(&w.vessels[&v], ids[5]).unwrap();
+        // Same rest rotation as the root: the same attitude as the vessel.
+        assert!(k.rotation.iter().zip(&[0.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{:?}", k.rotation);
+        // Craft +Z seen from a root turned a quarter about +X (Unity:
+        // +Y goes to +Z) is the root's own +Y, which is the protocol's +Z.
+        assert!(close3([k.position[0] - 700_000.0, k.position[1], k.position[2]], [0.0, 0.0, 1.0]), "{:?}", k.position);
     }
 
     #[test]

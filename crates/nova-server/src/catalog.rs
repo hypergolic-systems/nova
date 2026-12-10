@@ -1,18 +1,33 @@
-//! The catalogue: what a part *is* (dry mass, engine performance, default
-//! tanks), what the resources weigh, which crafts can be launched and from
-//! where.
+//! The catalogue: what a part *is* (dry mass, attach nodes, engine
+//! performance, default tanks), what the resources weigh, which crafts can
+//! be launched and from where.
 //!
-//! In the game it comes from KSP's part configs: the mod derives it and
-//! uploads it with `SetCatalogue` (proto/nova_control.proto), and
-//! [`Catalog::from_proto`] checks it. Until a client does that, the server
-//! runs on the fixture in [`Catalog::builtin`] (STUB: ten parts, four crafts,
-//! two launch sites on the fixture Kerbin), which is what the scripted client
-//! and the tests use.
+//! **Parts and resources are read by the server itself** from the `.cfg`
+//! files of a GameData directory ([`Catalog::from_gamedata`], [`crate::defs`]):
+//! the same files KSP loads, with nothing patching them in between. KSP
+//! takes the model, the attach nodes and the rendering from a `PART`; the
+//! server takes the name, the mass, the attach nodes, and the simulation
+//! data from the `NOVA` node inside it. The client does not send part data.
+//! It reports what KSP loaded ([`Catalog::check_install`]), and a
+//! difference refuses the game.
+//!
+//! **Bodies and launch sites still come from KSP** in that same report
+//! ([`bodies_from_proto`]): stock's bodies are baked into game assets, not
+//! config files.
+//!
+//! **Crafts** are the server's ([`crate::crafts`]): fixtures until the
+//! editor exists.
+//!
+//! With no GameData directory the server runs on [`Catalog::builtin`]: the
+//! fixture GameData compiled into it (`fixtures/GameData`: ten parts in
+//! Nova's own format) and two launch sites on the fixture Kerbin. That is
+//! what `--dev` and most tests use.
 //!
 //! A world's parts hold their definition (`Arc<PartDef>`), resolved when the
 //! part is created or loaded, so nothing below the core looks a name up.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use nova_proto::control as cp;
@@ -49,6 +64,9 @@ pub struct EngineDef {
     /// Seconds. Vacuum only: static pressure is not modelled yet.
     pub isp: f64,
     pub propellants: Vec<Propellant>,
+    /// Name of the model transform(s) thrust acts along. Not used by the
+    /// simulation: handed to the client, which applies the force.
+    pub thrust_transform: String,
 }
 
 impl EngineDef {
@@ -68,7 +86,9 @@ impl EngineDef {
 
 /// Insulation tiers, as `nova.v1.InsulationTier` and the topic schema's.
 pub const TIER_MLI: i32 = 0;
+pub const TIER_HEAVY_MLI: i32 = 1;
 pub const TIER_BAC: i32 = 2;
+pub const TIER_ZBO: i32 = 3;
 
 /// Highest cryocooler stage a slice of this tier can run.
 pub fn cooling_max_stage(tier: i32) -> u32 {
@@ -87,12 +107,59 @@ pub struct TankDef {
     pub tier: i32,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    Stack,
+    Dock,
+    Surface,
+}
+
+/// Where another part can be attached, in the part's own axes (KSP's: +Y
+/// along the stack), metres, as KSP computes it from the config: the
+/// `node_*` line scaled by `rescaleFactor`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachNode {
+    /// `top`, `bottom`, ...; `srfAttach` for the surface node.
+    pub id: String,
+    pub kind: NodeKind,
+    pub position: [f64; 3],
+    pub orientation: [f64; 3],
+    pub size: i32,
+}
+
+/// A decoupler: staging it separates the vessel at the joint above it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecouplerDef {
+    /// Newton-seconds applied to each side, pushing them apart.
+    pub ejection_impulse: f64,
+}
+
+/// The config file a part definition was read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Path below GameData, `/`-separated.
+    pub file: String,
+    /// SHA-256 of the file's bytes as the server read them.
+    pub sha256: Vec<u8>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartDef {
+    /// KSP's name for the part: the config's `name` with `_` as `.`.
     pub name: String,
     pub title: String,
     /// kg.
     pub dry_mass: f64,
+    /// Stack and dock nodes, in config order: the index is KSP's index into
+    /// `Part.attachNodes`, which is what `nova.v1.Attachment` holds.
+    pub attach_nodes: Vec<AttachNode>,
+    pub surface_node: Option<AttachNode>,
+    /// The server simulates this part: it has Nova data (a `NOVA` node, or
+    /// the stand-in mapping). The client takes stock behaviour off exactly
+    /// these parts, and only these can be launched.
+    pub simulated: bool,
+    /// A command part: the vessel can be controlled from it.
+    pub command: bool,
     pub engine: Option<EngineDef>,
     /// Default loadout: one tank volume, these slices, all full.
     pub tanks: Vec<TankDef>,
@@ -105,7 +172,16 @@ pub struct PartDef {
     /// Electrical generation in sunlight, watts.
     pub solar_watts: f64,
     pub fuel_cell: Option<FuelCellDef>,
-    pub decoupler: bool,
+    pub decoupler: Option<DecouplerDef>,
+    /// `None` for a definition that did not come from a file.
+    pub source: Option<Source>,
+}
+
+impl PartDef {
+    /// The stack or dock node with this id, and its index.
+    pub fn node(&self, id: &str) -> Option<(usize, &AttachNode)> {
+        self.attach_nodes.iter().enumerate().find(|(_, n)| n.id == id)
+    }
 }
 
 /// A fuel cell on a two-level controller: it starts when a battery falls to
@@ -140,10 +216,11 @@ pub struct CraftPart {
     pub placement: Placement,
 }
 
-/// A part's rest pose and how it is attached to its parent, as the client
-/// described it (`nova.v1.PartStructure`). The server does not interpret
-/// it: it is part of the structure, and so of the structure hash, and is
-/// handed back in every definition.
+/// A part's rest pose and how it is attached to its parent
+/// (`nova.v1.PartStructure`), in KSP's part axes. It is part of the
+/// structure, and so of the structure hash, and is handed to the client in
+/// every definition. The server reads it for one thing: where the root of a
+/// vessel it has just separated is ([`crate::world::separated_kinematics`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placement {
     pub org_pos: Option<pb::Vec3>,
@@ -176,9 +253,21 @@ pub struct LaunchSite {
 pub struct Catalog {
     resources: BTreeMap<String, Arc<ResourceDef>>,
     parts: BTreeMap<String, Arc<PartDef>>,
+    /// Further definitions of a part name, from other files. KSP uses the
+    /// first one it happens to compile; which that was is learned from the
+    /// client's report. (Stock defines its kerbals twice or three times.)
+    alternatives: BTreeMap<String, Vec<Arc<PartDef>>>,
     crafts: BTreeMap<String, Arc<CraftDef>>,
     sites: Vec<LaunchSite>,
+    /// What is wrong with the Nova definitions that were read. Not empty:
+    /// no game can start.
+    problems: Vec<String>,
+    /// Where it was read from, for messages.
+    origin: String,
 }
+
+/// What the server and KSP disagree on, from [`Catalog::check_install`].
+pub type Mismatches = Vec<String>;
 
 impl Catalog {
     pub fn resource(&self, name: &str) -> Option<&ResourceDef> {
@@ -197,8 +286,25 @@ impl Catalog {
         self.parts.values()
     }
 
+    pub fn resources(&self) -> impl Iterator<Item = &Arc<ResourceDef>> {
+        self.resources.values()
+    }
+
     pub fn crafts(&self) -> impl Iterator<Item = &Arc<CraftDef>> {
         self.crafts.values()
+    }
+
+    /// Other definitions of this part name than the one in use.
+    pub fn alternatives(&self, name: &str) -> &[Arc<PartDef>] {
+        self.alternatives.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 
     /// The site with this name, or the first one: an unknown name launches
@@ -207,383 +313,148 @@ impl Catalog {
         self.sites.iter().find(|s| s.name == name).or(self.sites.first())
     }
 
-    fn add_resource(&mut self, name: &str, density: f64, boiloff_per_second: f64) {
-        self.resources
-            .insert(name.to_string(), Arc::new(ResourceDef { name: name.to_string(), density, boiloff_per_second }));
+    pub(crate) fn insert_craft(&mut self, craft: CraftDef) {
+        self.crafts.insert(craft.name.clone(), Arc::new(craft));
     }
 
-    fn add_part(&mut self, part: PartDef) {
-        self.parts.insert(part.name.clone(), Arc::new(part));
-    }
-
-    fn engine(&self, max_thrust: f64, isp: f64, propellants: &[(&str, f64)]) -> EngineDef {
-        EngineDef {
-            max_thrust,
-            isp,
-            propellants: propellants
-                .iter()
-                .map(|(name, ratio)| Propellant {
-                    resource: name.to_string(),
-                    ratio: *ratio,
-                    density: self.resource(name).map_or(0.0, |r| r.density),
-                })
-                .collect(),
+    /// The catalogue of a set of config files: every `PART`, with Nova's
+    /// data where it has any, and the resources. Never fails: what is wrong
+    /// is in [`Self::problems`]. Launch sites are the fixture's until KSP
+    /// reports its own.
+    pub fn from_files(files: &[ksp_cfg::File], origin: &str) -> Catalog {
+        let defs = crate::defs::read(files);
+        let mut c = Catalog { problems: defs.problems, origin: origin.to_string(), ..Default::default() };
+        for r in defs.resources {
+            c.resources.insert(r.name.clone(), Arc::new(r));
         }
-    }
-
-    /// The fixture every server starts with: see the module documentation.
-    ///
-    /// Resource names and densities follow `mod/Nova.Core/Resources/Resource.cs`.
-    ///
-    /// Crafts:
-    ///
-    /// `two-stage`: a probe core with an RTG on a hydrolox upper stage, over
-    /// a kerolox booster. Firing order: booster engine; decoupler; upper
-    /// engine.
-    ///
-    /// `probe`: a probe core alone, running its battery down.
-    ///
-    /// `power-sat`: a probe core with a solar panel, a fuel cell and a
-    /// cryogenic tank for it: the battery cycles with day and night, and
-    /// the fuel cell carries it through the night.
-    ///
-    /// `drop-tanks`: a kerolox core with two radial drop tanks marked as
-    /// feeding the core. Firing order: engine; both decouplers.
-    pub fn builtin() -> &'static Catalog {
-        static BUILTIN: OnceLock<Catalog> = OnceLock::new();
-        BUILTIN.get_or_init(Catalog::build_builtin)
-    }
-
-    fn build_builtin() -> Catalog {
-        let mut c = Catalog::default();
-        c.add_resource(ELECTRIC_CHARGE, 0.0, 0.0);
-        c.add_resource("Liquid Hydrogen", 0.07, 5.0e-6);
-        c.add_resource("Liquid Oxygen", 1.2, 0.0);
-        c.add_resource("RP-1", 0.8, 0.0);
-        c.add_resource("Hydrazine", 1.0, 0.0);
-
-        let part = |name: &str, title: &str, dry_mass: f64| PartDef {
-            name: name.to_string(),
-            title: title.to_string(),
-            dry_mass,
-            ..Default::default()
-        };
-        let tank = |resource: &str, capacity: f64, tier: i32| TankDef { resource: resource.to_string(), capacity, tier };
-
-        c.add_part(PartDef { battery: Some(18_000.0), load_watts: 30.0, ..part("probeCore", "OKTO Probe Core", 100.0) });
-        c.add_part(PartDef { generator_watts: 40.0, ..part("rtg", "PB-NUK Generator", 80.0) });
-        c.add_part(PartDef {
-            tanks: vec![tank("Liquid Hydrogen", 2000.0, TIER_BAC), tank("Liquid Oxygen", 700.0, TIER_MLI)],
-            ..part("cryoTank", "CT-2 Cryogenic Tank", 350.0)
-        });
-        c.add_part(PartDef {
-            tanks: vec![tank("Hydrazine", 250.0, TIER_MLI)],
-            ..part("monoTank", "FL-R25 RCS Tank", 40.0)
-        });
-        c.add_part(PartDef {
-            engine: Some(c.engine(30_000.0, 420.0, &[("Liquid Hydrogen", 60.0), ("Liquid Oxygen", 21.0)])),
-            ..part("vacEngine", "LV-H Vacuum Engine", 250.0)
-        });
-        c.add_part(PartDef { decoupler: true, ..part("decoupler", "TD-25 Decoupler", 50.0) });
-        c.add_part(PartDef {
-            tanks: vec![tank("RP-1", 1350.0, TIER_MLI), tank("Liquid Oxygen", 1650.0, TIER_MLI)],
-            ..part("boosterTank", "FL-T800 Booster Tank", 400.0)
-        });
-        c.add_part(PartDef {
-            engine: Some(c.engine(200_000.0, 300.0, &[("RP-1", 45.0), ("Liquid Oxygen", 55.0)])),
-            ..part("boosterEngine", "LV-T45 Engine", 600.0)
-        });
-        c.add_part(PartDef { solar_watts: 60.0, ..part("solarPanel", "OX-STAT Solar Panel", 5.0) });
-        c.add_part(PartDef {
-            // Hydrogen and oxygen at 2:1 by moles; about 4 MJ of electricity
-            // per litre of liquid hydrogen.
-            fuel_cell: Some(FuelCellDef {
-                watts: 50.0,
-                reactants: vec![("Liquid Hydrogen".to_string(), 1.25e-5), ("Liquid Oxygen".to_string(), 5.8e-6)],
-                start_below: 0.20,
-                stop_above: 0.80,
-            }),
-            ..part("fuelCell", "FC-50 Fuel Cell", 20.0)
-        });
-
-        let cp = |part: &str, parent: Option<usize>, stage: Option<usize>| CraftPart {
-            part: part.to_string(),
-            parent,
-            stage,
-            feeds: Vec::new(),
-            placement: Placement::default(),
-        };
-        let feeding = |part: &str, parent: Option<usize>, feeds: &[i32]| CraftPart {
-            part: part.to_string(),
-            parent,
-            stage: None,
-            feeds: feeds.to_vec(),
-            placement: Placement::default(),
-        };
-        let mut craft = |name: &str, title: &str, parts: Vec<CraftPart>| {
-            c.crafts.insert(
-                name.to_string(),
-                Arc::new(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height: 0.0 }),
-            );
-        };
-        craft(
-            "two-stage",
-            "Nova Explorer",
-            vec![
-                cp("probeCore", None, None),
-                cp("rtg", Some(0), None),
-                cp("cryoTank", Some(0), None),
-                cp("monoTank", Some(2), None),
-                cp("vacEngine", Some(2), Some(2)),
-                cp("decoupler", Some(4), Some(1)),
-                cp("boosterTank", Some(5), None),
-                cp("boosterEngine", Some(6), Some(0)),
-            ],
-        );
-        craft("probe", "Nova Probe", vec![cp("probeCore", None, None)]);
-        craft(
-            "power-sat",
-            "Nova Relay",
-            vec![
-                cp("probeCore", None, None),
-                cp("solarPanel", Some(0), None),
-                cp("cryoTank", Some(0), None),
-                cp("fuelCell", Some(2), None),
-            ],
-        );
-        craft(
-            "drop-tanks",
-            "Nova Hauler",
-            vec![
-                cp("probeCore", None, None),
-                cp("rtg", Some(0), None),
-                cp("boosterTank", Some(0), None),
-                cp("boosterEngine", Some(2), Some(0)),
-                cp("decoupler", Some(2), Some(1)),
-                feeding("boosterTank", Some(4), &[crate::world::NEVER_DISCARDED]),
-                cp("decoupler", Some(2), Some(1)),
-                feeding("boosterTank", Some(6), &[crate::world::NEVER_DISCARDED]),
-            ],
-        );
-
-        // Launch pad and runway of the stock KSC, on the fixture's Kerbin.
-        let kerbin = nova_sim::fixtures::ids::KERBIN.0;
-        let site = |name: &str, lat: f64, lon: f64, altitude: f64| LaunchSite {
-            name: name.to_string(),
-            body: kerbin,
-            latitude: lat.to_radians(),
-            longitude: lon.to_radians(),
-            altitude,
-        };
-        c.sites = vec![site("LaunchPad", -0.0972, -74.5577, 75.0), site("Runway", -0.0486, -74.7244, 70.0)];
+        for p in defs.parts {
+            let p = Arc::new(p);
+            if c.parts.contains_key(&p.name) {
+                // A part Nova simulates must have one definition: there is
+                // no telling which KSP would use.
+                if p.simulated || c.parts[&p.name].simulated {
+                    c.problems.push(format!(
+                        "part {:?} is defined in both {} and {}",
+                        p.name,
+                        c.parts[&p.name].source.as_ref().map_or("?", |s| s.file.as_str()),
+                        p.source.as_ref().map_or("?", |s| s.file.as_str()),
+                    ));
+                }
+                c.alternatives.entry(p.name.clone()).or_default().push(p);
+            } else {
+                c.parts.insert(p.name.clone(), p);
+            }
+        }
+        c.sites = fixture_sites();
+        crate::crafts::add_known(&mut c);
         c
     }
 
-    /// A catalogue and body table from a client's upload, checked: every
-    /// name is unique and resolves, every number is finite and in range,
-    /// and the bodies form one tree. `Err` says what is wrong.
-    pub fn from_proto(msg: &cp::Catalogue) -> Result<(Catalog, Vec<nova_sim::Body>), String> {
-        fn num(x: f64, what: &str, min: f64) -> Result<f64, String> {
-            if x.is_finite() && x >= min {
-                Ok(x)
-            } else {
-                Err(format!("{what} is {x}"))
-            }
-        }
-        fn positive(x: f64, what: &str) -> Result<f64, String> {
-            if x.is_finite() && x > 0.0 {
-                Ok(x)
-            } else {
-                Err(format!("{what} is {x}"))
-            }
-        }
-        const MAX_ENTRIES: usize = 100_000;
-        if msg.resources.len() > MAX_ENTRIES || msg.parts.len() > MAX_ENTRIES || msg.crafts.len() > MAX_ENTRIES {
-            return Err("the catalogue is too large".into());
-        }
+    /// The catalogue of a GameData directory on disk.
+    pub fn from_gamedata(dir: &Path) -> std::io::Result<Catalog> {
+        let files = ksp_cfg::read_gamedata(dir)?;
+        Ok(Catalog::from_files(&files, &dir.display().to_string()))
+    }
 
-        let mut c = Catalog::default();
-        for r in &msg.resources {
-            if r.name.is_empty() {
-                return Err("a resource has no name".into());
-            }
-            let def = ResourceDef {
-                name: r.name.clone(),
-                density: num(r.density, &format!("density of {}", r.name), 0.0)?,
-                boiloff_per_second: num(r.boiloff_per_second, &format!("boil-off of {}", r.name), 0.0)?,
-            };
-            if c.resources.insert(r.name.clone(), Arc::new(def)).is_some() {
-                return Err(format!("resource {:?} is defined twice", r.name));
-            }
-        }
-        let known = |c: &Catalog, resource: &str, part: &str| -> Result<f64, String> {
-            c.resource(resource).map(|r| r.density).ok_or_else(|| format!("part {part:?} uses unknown resource {resource:?}"))
-        };
-        for p in &msg.parts {
-            if p.name.is_empty() {
-                return Err("a part has no name".into());
-            }
-            let what = |field: &str| format!("{field} of part {:?}", p.name);
-            let engine = match &p.engine {
-                None => None,
-                Some(e) => {
-                    let mut propellants = Vec::new();
-                    for pr in &e.propellants {
-                        let density = known(&c, &pr.resource, &p.name)?;
-                        propellants.push(Propellant {
-                            resource: pr.resource.clone(),
-                            ratio: positive(pr.ratio, &what("a propellant ratio"))?,
-                            density,
-                        });
-                    }
-                    // An engine must burn something that has mass, or its
-                    // volume flow is undefined.
-                    if !propellants.iter().any(|x| x.density > 0.0) {
-                        return Err(format!("engine {:?} has no propellant with mass", p.name));
-                    }
-                    Some(EngineDef {
-                        max_thrust: positive(e.max_thrust, &what("thrust"))?,
-                        isp: positive(e.isp, &what("specific impulse"))?,
-                        propellants,
-                    })
-                }
-            };
-            let mut tanks = Vec::new();
-            for t in &p.tanks {
-                known(&c, &t.resource, &p.name)?;
-                tanks.push(TankDef {
-                    resource: t.resource.clone(),
-                    capacity: num(t.capacity, &what("a tank capacity"), 0.0)?,
-                    tier: t.tier,
-                });
-            }
-            let fuel_cell = match &p.fuel_cell {
-                None => None,
-                Some(f) => {
-                    let mut reactants = Vec::new();
-                    for r in &f.reactants {
-                        known(&c, &r.resource, &p.name)?;
-                        reactants.push((r.resource.clone(), positive(r.litres_per_second, &what("a reactant flow"))?));
-                    }
-                    let start_below = num(f.start_below, &what("fuel cell start level"), 0.0)?;
-                    let stop_above = num(f.stop_above, &what("fuel cell stop level"), 0.0)?;
-                    if !(start_below < stop_above && stop_above <= 1.0) {
-                        return Err(format!("fuel cell {:?} must start below where it stops, within 0..1", p.name));
-                    }
-                    Some(FuelCellDef { watts: positive(f.watts, &what("fuel cell power"))?, reactants, start_below, stop_above })
-                }
-            };
-            let def = PartDef {
-                name: p.name.clone(),
-                title: if p.title.is_empty() { p.name.clone() } else { p.title.clone() },
-                dry_mass: num(p.dry_mass, &what("dry mass"), 0.0)?,
-                engine,
-                tanks,
-                battery: (p.battery != 0.0).then_some(positive(p.battery, &what("battery capacity"))).transpose()?,
-                load_watts: num(p.load_watts, &what("load"), 0.0)?,
-                generator_watts: num(p.generator_watts, &what("generation"), 0.0)?,
-                solar_watts: num(p.solar_watts, &what("solar generation"), 0.0)?,
-                fuel_cell,
-                decoupler: p.decoupler,
-            };
-            if c.parts.insert(p.name.clone(), Arc::new(def)).is_some() {
-                return Err(format!("part {:?} is defined twice", p.name));
-            }
-        }
+    /// The catalogue of the fixture GameData compiled into the server
+    /// (`fixtures/GameData`): ten parts in Nova's own format, the crafts
+    /// built from them ([`crate::crafts`]), and two launch sites on the
+    /// fixture Kerbin.
+    pub fn builtin() -> &'static Catalog {
+        static BUILTIN: OnceLock<Catalog> = OnceLock::new();
+        BUILTIN.get_or_init(|| {
+            let files: Vec<ksp_cfg::File> = FIXTURE_GAMEDATA
+                .iter()
+                .map(|(path, text)| ksp_cfg::File {
+                    path: path.to_string(),
+                    bytes: text.as_bytes().to_vec(),
+                    parsed: ksp_cfg::parse(text),
+                })
+                .collect();
+            Catalog::from_files(&files, "the built-in fixture")
+        })
+    }
 
-        // Bodies: one tree, every parent present.
-        if msg.bodies.is_empty() || msg.bodies.len() > 10_000 {
-            return Err(format!("{} bodies", msg.bodies.len()));
-        }
-        let indices: BTreeSet<u32> = msg.bodies.iter().map(|b| b.index).collect();
-        if indices.len() != msg.bodies.len() || indices.iter().next_back().is_some_and(|m| *m as usize >= msg.bodies.len()) {
-            return Err("body indices must be 0..n, each once".into());
-        }
-        let parent_of: BTreeMap<u32, i32> = msg.bodies.iter().map(|b| (b.index, b.parent)).collect();
-        if parent_of.values().filter(|p| **p < 0).count() != 1 {
-            return Err("exactly one body must have no parent".into());
-        }
-        let mut bodies = Vec::new();
-        for b in &msg.bodies {
-            let what = |field: &str| format!("{field} of body {:?}", b.name);
-            let parent = match b.parent {
-                p if p < 0 => None,
-                p if indices.contains(&(p as u32)) && p as u32 != b.index => Some(nova_sim::BodyId(p as u32)),
-                p => return Err(format!("body {:?} has parent {p}", b.name)),
+    /// Compare what KSP loaded with what the server read, and take the
+    /// launch sites KSP reports. `Err` lists every difference and changes
+    /// nothing: the two would simulate and show different parts.
+    ///
+    /// - Every part KSP loaded from a config file must be one the server
+    ///   read, from the same file, with the same bytes, and the file must
+    ///   not have changed since KSP loaded it. (Parts KSP builds itself,
+    ///   reported with no file, are not compared.)
+    /// - Every part the server read must be one KSP loaded.
+    /// - The Nova definitions must be sound ([`Self::problems`]).
+    ///
+    /// Where a name has several definitions, the one from the file KSP
+    /// loaded becomes the one in use.
+    pub fn check_install(
+        &mut self,
+        loaded: &[cp::LoadedPart],
+        sites: &[cp::LaunchSite],
+        bodies: &BTreeSet<u32>,
+    ) -> Result<(), Mismatches> {
+        const MAX_LISTED: usize = 200;
+        let mut wrong: Mismatches = self.problems.clone();
+        let mut chosen: BTreeMap<String, Arc<PartDef>> = BTreeMap::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for l in loaded {
+            if !seen.insert(l.name.as_str()) {
+                wrong.push(format!("KSP reported part {:?} twice", l.name));
+                continue;
+            }
+            if l.file.is_empty() {
+                // A part KSP builds itself rather than compiling from a part
+                // config of record: stock's kerbals on EVA and its flag.
+                // There is nothing to compare, and nothing of the server's
+                // may depend on it.
+                if self.parts.get(&l.name).is_some_and(|p| p.simulated) {
+                    wrong.push(format!("the server simulates part {:?}, which KSP did not load from a config file", l.name));
+                }
+                continue;
+            }
+            let Some(current) = self.parts.get(&l.name) else {
+                wrong.push(format!("KSP loaded part {:?} from {}; the server found no such part under {}", l.name, l.file, self.origin));
+                continue;
             };
-            // No cycles: walking up must reach the root within n steps.
-            let mut at = b.index;
-            let mut steps = 0;
-            while let Some(p) = parent_of.get(&at).copied().filter(|p| *p >= 0) {
-                at = p as u32;
-                steps += 1;
-                if steps > msg.bodies.len() {
-                    return Err(format!("body {:?} is its own ancestor", b.name));
-                }
-            }
-            let orbit = match (&b.orbit, parent) {
-                (_, None) => None,
-                (None, Some(_)) => return Err(format!("body {:?} has a parent but no orbit", b.name)),
-                (Some(o), Some(_)) => {
-                    let e = num(o.eccentricity, &what("eccentricity"), 0.0)?;
-                    if e >= 1.0 {
-                        return Err(format!("body {:?} is not on a closed orbit", b.name));
-                    }
-                    for (x, field) in [
-                        (o.inclination, "inclination"),
-                        (o.lan, "LAN"),
-                        (o.argument_of_periapsis, "argument of periapsis"),
-                        (o.mean_anomaly_at_epoch, "mean anomaly"),
-                        (o.epoch, "epoch"),
-                    ] {
-                        if !x.is_finite() {
-                            return Err(format!("{} is {x}", what(field)));
-                        }
-                    }
-                    Some(nova_sim::OrbitalElements {
-                        semi_major_axis: positive(o.semi_major_axis, &what("semi-major axis"))?,
-                        eccentricity: e,
-                        inclination: o.inclination,
-                        lan: o.lan,
-                        arg_periapsis: o.argument_of_periapsis,
-                        mean_anomaly_at_epoch: o.mean_anomaly_at_epoch,
-                        epoch: o.epoch,
-                    })
-                }
+            let from_file = |p: &&Arc<PartDef>| p.source.as_ref().is_some_and(|s| s.file == l.file);
+            let Some(def) = std::iter::once(current).chain(self.alternatives(&l.name)).find(from_file) else {
+                wrong.push(format!(
+                    "KSP loaded part {:?} from {}; the server read it from {}",
+                    l.name,
+                    l.file,
+                    current.source.as_ref().map_or("no file", |s| s.file.as_str())
+                ));
+                continue;
             };
-            if !b.initial_rotation.is_finite() {
-                return Err(format!("{} is {}", what("initial rotation"), b.initial_rotation));
+            if def.source.as_ref().is_some_and(|s| s.sha256 != l.sha256) {
+                wrong.push(format!(
+                    "{} (part {:?}) is not the file the server read: it was changed after the server started, or the server read another install",
+                    l.file, l.name
+                ));
+            } else if l.changed_since_load {
+                wrong.push(format!("{} (part {:?}) was changed after KSP loaded it", l.file, l.name));
+            } else if !Arc::ptr_eq(def, current) {
+                chosen.insert(l.name.clone(), def.clone());
             }
-            let rotates = b.rotates && b.rotation_period.is_finite() && b.rotation_period != 0.0;
-            bodies.push(nova_sim::Body {
-                id: nova_sim::BodyId(b.index),
-                name: b.name.clone(),
-                parent,
-                mu: positive(b.mu, &what("mu"))?,
-                radius: positive(b.radius, &what("radius"))?,
-                soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
-                atmosphere: None,
-                rotation: nova_sim::BodyRotation {
-                    rotates,
-                    period_seconds: if rotates { b.rotation_period } else { 0.0 },
-                    initial_rotation_rad: b.initial_rotation,
-                    tidally_locked: b.tidally_locked,
-                },
-                orbit,
-            });
         }
-        bodies.sort_by_key(|b| b.id.0);
-
-        for s in &msg.launch_sites {
-            if !indices.contains(&s.body) {
-                return Err(format!("launch site {:?} is on unknown body {}", s.name, s.body));
+        for name in self.parts.keys() {
+            if !seen.contains(name.as_str()) {
+                wrong.push(format!(
+                    "the server read part {name:?} from {}; KSP did not load it",
+                    self.parts[name].source.as_ref().map_or("no file", |s| s.file.as_str())
+                ));
             }
-            for x in [s.latitude, s.longitude, s.altitude] {
-                if !x.is_finite() {
-                    return Err(format!("launch site {:?} has a coordinate of {x}", s.name));
-                }
+        }
+        let mut new_sites = Vec::new();
+        for s in sites {
+            if !bodies.contains(&s.body) {
+                wrong.push(format!("launch site {:?} is on unknown body {}", s.name, s.body));
             }
-            c.sites.push(LaunchSite {
+            if ![s.latitude, s.longitude, s.altitude].iter().all(|x| x.is_finite()) {
+                wrong.push(format!("launch site {:?} has a coordinate that is not a number", s.name));
+            }
+            new_sites.push(LaunchSite {
                 name: s.name.clone(),
                 body: s.body,
                 latitude: s.latitude,
@@ -591,65 +462,159 @@ impl Catalog {
                 altitude: s.altitude,
             });
         }
-
-        for cd in &msg.crafts {
-            if cd.name.is_empty() || cd.parts.is_empty() || cd.parts.len() > MAX_ENTRIES {
-                return Err(format!("craft {:?} has no name or no parts", cd.name));
+        if !wrong.is_empty() {
+            let more = wrong.len().saturating_sub(MAX_LISTED);
+            wrong.truncate(MAX_LISTED);
+            if more > 0 {
+                wrong.push(format!("and {more} more"));
             }
-            let mut parts = Vec::new();
-            for (i, p) in cd.parts.iter().enumerate() {
-                let Some(s) = &p.structure else {
-                    return Err(format!("craft {:?}: part {i} has no structure", cd.name));
-                };
-                if c.part(&s.part_name).is_none() {
-                    return Err(format!("craft {:?} uses unknown part {:?}", cd.name, s.part_name));
-                }
-                let parent = match s.parent_index {
-                    -1 if i == 0 => None,
-                    x if x >= 0 && (x as usize) < i => Some(x as usize),
-                    x => return Err(format!("craft {:?}: part {i} has parent index {x}", cd.name)),
-                };
-                let floats = s
-                    .org_pos
-                    .iter()
-                    .flat_map(|v| [v.x, v.y, v.z])
-                    .chain(s.org_rot.iter().flat_map(|q| [q.x, q.y, q.z, q.w]))
-                    .chain(s.attachment.iter().flat_map(|a| {
-                        a.srf_attach_pos.iter().chain(a.srf_attach_normal.iter()).flat_map(|v| [v.x, v.y, v.z])
-                    }));
-                for x in floats {
-                    if !x.is_finite() {
-                        return Err(format!("craft {:?}: part {i} is placed at {x}", cd.name));
-                    }
-                }
-                parts.push(CraftPart {
-                    part: s.part_name.clone(),
-                    parent,
-                    stage: match p.stage {
-                        x if x < 0 => None,
-                        x if (x as usize) < cd.parts.len() => Some(x as usize),
-                        x => return Err(format!("craft {:?}: part {i} is in stage {x}", cd.name)),
-                    },
-                    feeds: p.feeds_stages.clone(),
-                    placement: Placement {
-                        org_pos: s.org_pos.clone(),
-                        org_rot: s.org_rot.clone(),
-                        attachment: s.attachment.clone(),
-                    },
-                });
-            }
-            let def = CraftDef {
-                name: cd.name.clone(),
-                title: if cd.title.is_empty() { cd.name.clone() } else { cd.title.clone() },
-                parts,
-                root_height: num(cd.root_height, &format!("root height of craft {:?}", cd.name), 0.0)?,
-            };
-            if c.crafts.insert(cd.name.clone(), Arc::new(def)).is_some() {
-                return Err(format!("craft {:?} is defined twice", cd.name));
+            return Err(wrong);
+        }
+        for (name, def) in chosen {
+            if let Some(old) = self.parts.insert(name.clone(), def.clone()) {
+                let others = self.alternatives.entry(name).or_default();
+                others.retain(|p| !Arc::ptr_eq(p, &def));
+                others.push(old);
             }
         }
-        Ok((c, bodies))
+        self.sites = new_sites;
+        // Crafts are built from the parts in use.
+        self.crafts.clear();
+        crate::crafts::add_known(self);
+        Ok(())
     }
+}
+
+/// The fixture GameData, compiled in. A test checks it against the
+/// directory.
+pub const FIXTURE_GAMEDATA: &[(&str, &str)] = &[
+    ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
+    ("NovaFixture/Parts/boosterTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterTank.cfg")),
+    ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
+    ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
+    ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
+    ("NovaFixture/Parts/monoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/monoTank.cfg")),
+    ("NovaFixture/Parts/probeCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/probeCore.cfg")),
+    ("NovaFixture/Parts/rtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rtg.cfg")),
+    ("NovaFixture/Parts/solarPanel.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solarPanel.cfg")),
+    ("NovaFixture/Parts/vacEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/vacEngine.cfg")),
+    ("NovaFixture/Resources.cfg", include_str!("../fixtures/GameData/NovaFixture/Resources.cfg")),
+];
+
+/// STUB: launch pad and runway of the stock KSC, on the fixture's Kerbin.
+/// In the game KSP reports its own.
+fn fixture_sites() -> Vec<LaunchSite> {
+    let kerbin = nova_sim::fixtures::ids::KERBIN.0;
+    let site = |name: &str, lat: f64, lon: f64, altitude: f64| LaunchSite {
+        name: name.to_string(),
+        body: kerbin,
+        latitude: lat.to_radians(),
+        longitude: lon.to_radians(),
+        altitude,
+    };
+    vec![site("LaunchPad", -0.0972, -74.5577, 75.0), site("Runway", -0.0486, -74.7244, 70.0)]
+}
+
+/// The body table from a client's report, checked: every number is finite
+/// and in range and the bodies form one tree. `Err` says what is wrong.
+pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, String> {
+    fn num(x: f64, what: &str, min: f64) -> Result<f64, String> {
+        if x.is_finite() && x >= min {
+            Ok(x)
+        } else {
+            Err(format!("{what} is {x}"))
+        }
+    }
+    fn positive(x: f64, what: &str) -> Result<f64, String> {
+        if x.is_finite() && x > 0.0 {
+            Ok(x)
+        } else {
+            Err(format!("{what} is {x}"))
+        }
+    }
+    // Bodies: one tree, every parent present.
+    if defs.is_empty() || defs.len() > 10_000 {
+        return Err(format!("{} bodies", defs.len()));
+    }
+    let indices: BTreeSet<u32> = defs.iter().map(|b| b.index).collect();
+    if indices.len() != defs.len() || indices.iter().next_back().is_some_and(|m| *m as usize >= defs.len()) {
+        return Err("body indices must be 0..n, each once".into());
+    }
+    let parent_of: BTreeMap<u32, i32> = defs.iter().map(|b| (b.index, b.parent)).collect();
+    if parent_of.values().filter(|p| **p < 0).count() != 1 {
+        return Err("exactly one body must have no parent".into());
+    }
+    let mut bodies = Vec::new();
+    for b in defs {
+        let what = |field: &str| format!("{field} of body {:?}", b.name);
+        let parent = match b.parent {
+            p if p < 0 => None,
+            p if indices.contains(&(p as u32)) && p as u32 != b.index => Some(nova_sim::BodyId(p as u32)),
+            p => return Err(format!("body {:?} has parent {p}", b.name)),
+        };
+        // No cycles: walking up must reach the root within n steps.
+        let mut at = b.index;
+        let mut steps = 0;
+        while let Some(p) = parent_of.get(&at).copied().filter(|p| *p >= 0) {
+            at = p as u32;
+            steps += 1;
+            if steps > defs.len() {
+                return Err(format!("body {:?} is its own ancestor", b.name));
+            }
+        }
+        let orbit = match (&b.orbit, parent) {
+            (_, None) => None,
+            (None, Some(_)) => return Err(format!("body {:?} has a parent but no orbit", b.name)),
+            (Some(o), Some(_)) => {
+                let e = num(o.eccentricity, &what("eccentricity"), 0.0)?;
+                if e >= 1.0 {
+                    return Err(format!("body {:?} is not on a closed orbit", b.name));
+                }
+                for (x, field) in [
+                    (o.inclination, "inclination"),
+                    (o.lan, "LAN"),
+                    (o.argument_of_periapsis, "argument of periapsis"),
+                    (o.mean_anomaly_at_epoch, "mean anomaly"),
+                    (o.epoch, "epoch"),
+                ] {
+                    if !x.is_finite() {
+                        return Err(format!("{} is {x}", what(field)));
+                    }
+                }
+                Some(nova_sim::OrbitalElements {
+                    semi_major_axis: positive(o.semi_major_axis, &what("semi-major axis"))?,
+                    eccentricity: e,
+                    inclination: o.inclination,
+                    lan: o.lan,
+                    arg_periapsis: o.argument_of_periapsis,
+                    mean_anomaly_at_epoch: o.mean_anomaly_at_epoch,
+                    epoch: o.epoch,
+                })
+            }
+        };
+        if !b.initial_rotation.is_finite() {
+            return Err(format!("{} is {}", what("initial rotation"), b.initial_rotation));
+        }
+        let rotates = b.rotates && b.rotation_period.is_finite() && b.rotation_period != 0.0;
+        bodies.push(nova_sim::Body {
+            id: nova_sim::BodyId(b.index),
+            name: b.name.clone(),
+            parent,
+            mu: positive(b.mu, &what("mu"))?,
+            radius: positive(b.radius, &what("radius"))?,
+            soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
+            atmosphere: None,
+            rotation: nova_sim::BodyRotation {
+                rotates,
+                period_seconds: if rotates { b.rotation_period } else { 0.0 },
+                initial_rotation_rad: b.initial_rotation,
+                tidally_locked: b.tidally_locked,
+            },
+            orbit,
+        });
+    }
+    bodies.sort_by_key(|b| b.id.0);
+    Ok(bodies)
 }
 
 /// A part of the built-in fixture. For tests.
@@ -668,8 +633,10 @@ mod tests {
 
     #[test]
     fn engine_volume_flows_carry_exactly_the_engine_mass_flow() {
+        let mut engines = 0;
         for p in Catalog::builtin().parts() {
             let Some(e) = &p.engine else { continue };
+            engines += 1;
             let mass: f64 = e
                 .max_volume_flows()
                 .iter()
@@ -677,13 +644,15 @@ mod tests {
                 .sum();
             assert!((mass - e.max_mass_flow()).abs() < 1e-9 * e.max_mass_flow(), "{}", p.name);
         }
+        assert_eq!(engines, 2);
     }
 
     #[test]
-    fn every_built_in_craft_refers_to_known_parts_and_earlier_parents() {
+    fn every_built_in_craft_refers_to_simulated_parts_and_earlier_parents() {
+        assert_eq!(Catalog::builtin().crafts().count(), 4);
         for c in Catalog::builtin().crafts() {
             for (i, p) in c.parts.iter().enumerate() {
-                assert!(part_def(&p.part).is_some(), "{}: {}", c.name, p.part);
+                assert!(part_def(&p.part).is_some_and(|d| d.simulated), "{}: {}", c.name, p.part);
                 match p.parent {
                     None => assert_eq!(i, 0),
                     Some(parent) => assert!(parent < i),

@@ -27,7 +27,7 @@ namespace Nova.Client {
         case "new_game": NewGame(Text(args, "title", "Harness")); return true;
         case "launch":
           launchRequestedAt = Time.realtimeSinceStartup;
-          Launch(Text(args, "craft", StockMapping.SliceCraft), Text(args, "site", "LaunchPad"));
+          Launch(Text(args, "craft", "slice"), Text(args, "site", "LaunchPad"));
           return true;
         case "stage": Stage(); return true;
         case "quicksave": Quicksave(); return true;
@@ -39,6 +39,8 @@ namespace Nova.Client {
           return true;
         case "samples": return new List<object>(samples.ToArray());
         case "thrust_changes": return new List<object>(thrustChanges.ToArray());
+        case "separations": return new List<object>(separationLog.ToArray());
+        case "attach_nodes": return HookAttachNodes(Text(args, "part", ""));
         // The stock entry points, to prove the patches route them.
         case "stock_quicksave": QuickSaveLoad.QuickSave(); return true;
         case "stock_revert": FlightDriver.RevertToLaunch(); return true;
@@ -46,6 +48,14 @@ namespace Nova.Client {
         // Stock's way into the editor, which RequestScene then answers.
         case "stock_editor": EditorDriver.StartEditor(EditorFacility.VAB); return true;
         case "failure_dialog": return failureShown;
+        // Destroy a part the way a collision does (Part.explode): KSP makes
+        // a vessel of each part attached to it, and then it is gone.
+        case "explode": {
+          uint id = Convert.ToUInt32(args["part"], System.Globalization.CultureInfo.InvariantCulture);
+          if (!FlightGlobals.FindLoadedPart(id, out Part doomed) || doomed == null) throw new ArgumentException("no loaded part " + id);
+          doomed.explode();
+          return true;
+        }
         default: throw new ArgumentException("unknown nova op '" + op + "'");
       }
     }
@@ -57,6 +67,24 @@ namespace Nova.Client {
     // Every change of the thrust applied to a part: part, UT, newtons.
     readonly List<object> thrustChanges = new List<object>();
     readonly Dictionary<uint, double> lastThrust = new Dictionary<uint, double>();
+    // Every Separate directive carried out: what it said, whether the joint
+    // was there to break, and the KSP vessels its identities went to.
+    readonly List<object> separationLog = new List<object>();
+
+    // A prefab's stack and dock nodes as KSP built them from the config:
+    // what the server's own reading of the same file must agree with.
+    static object HookAttachNodes(string name) {
+      AvailablePart info = PartLoader.getPartInfoByName(name);
+      if (info == null || info.partPrefab == null) throw new ArgumentException("no part '" + name + "'");
+      var nodes = new List<object>();
+      foreach (AttachNode node in info.partPrefab.attachNodes)
+        nodes.Add(new Dictionary<string, object> {
+          ["id"] = node.id,
+          ["position"] = new List<object> { node.position.x, node.position.y, node.position.z },
+          ["size"] = node.size,
+        });
+      return nodes;
+    }
     // Each vessel as read back from KSP straight after the last reconcile,
     // and again at the end of that physics frame, which is the state the
     // first FrameInput of the new timeline reports.
@@ -133,9 +161,12 @@ namespace Nova.Client {
         ["server_build"] = welcome != null ? welcome.Build : null,
         ["protocol"] = (int)P.ProtocolVersion.ProtocolVersionCurrent,
         ["data_dir"] = dataDirectory,
-        ["catalogue_accepted"] = catalogueAccepted,
-        ["missing_parts"] = new List<object>(missingParts.ToArray()),
-        ["stripped_parts"] = new List<object>(StockMapping.Stripped.ToArray()),
+        ["install_reported"] = installReported,
+        ["install_accepted"] = installAccepted,
+        ["install_refused"] = refused,
+        ["install_mismatches"] = new List<object>(installMismatches.ToArray()),
+        ["simulated_parts"] = new List<object>(Install.Simulated.ToArray()),
+        ["gamedata"] = gameData,
         ["warnings"] = Log.Warnings,
         ["errors"] = Log.Errors,
         ["ut"] = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0,
@@ -148,7 +179,11 @@ namespace Nova.Client {
         ["event_failures"] = stats.EventFailures,
         ["events_awaiting"] = awaiting.Count,
         ["splits"] = stats.Splits,
-        ["decouples"] = stats.Decouples,
+        ["superseded"] = stats.Superseded,
+        ["separations_received"] = stats.SeparationsReceived,
+        ["separations_executed"] = stats.SeparationsExecuted,
+        ["separations_applied"] = separationsApplied,
+        ["separations_waiting"] = pendingSeparations.Count,
         ["bytes_sent"] = connection != null ? connection.BytesSent : 0,
         ["bytes_received"] = connection != null ? connection.BytesReceived : 0,
         ["frame_cost_mean_us"] = stats.CostMeanMicros,

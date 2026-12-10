@@ -223,7 +223,7 @@ fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent
 }
 
 #[test]
-fn a_part_destroyed_mid_tree_orphans_what_hung_below_it_into_new_vessels() {
+fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() {
     let (mut c, _, v) = session("destroy", &["two-stage"]);
     let v = v[0];
     let ids = c.world().vessels[&v].part_ids();
@@ -231,25 +231,58 @@ fn a_part_destroyed_mid_tree_orphans_what_hung_below_it_into_new_vessels() {
     c.handle(2.0, subscribe(2, TopicKind::VesselTanks, v));
     c.handle(2.0, subscribe(3, TopicKind::VesselStructure, v));
     // The cryo tank goes: the mono tank, and the engine with the whole
-    // booster, were attached to it.
+    // booster, were attached to it. Said on its own, that leaves the server
+    // to decide what the pieces are; it does not.
+    let before = c.world().clone();
     let out = c.handle(
         2.1,
         frame(1, c.epoch(), 1.0, vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] })]),
     );
     let r = &frame_output(&out).event_results[0];
-    assert_eq!(r.status, cp::Status::Ok as i32);
-    assert_eq!(r.vessels.len(), 3, "the original, then one per orphaned subtree");
+    assert_eq!(r.status, cp::Status::InvalidArgument as i32);
+    assert!(r.message.contains("still has part") && r.vessels.is_empty(), "{}", r.message);
+    assert_eq!(c.world().vessels, before.vessels, "refused whole");
+    assert!(topic_events(&out).iter().all(|e| !matches!(&e.kind, Some(Ev::Data(_)))), "and nothing is published");
+
+    // The client says where each piece went, then that the part is gone.
+    let out = c.handle(
+        2.2,
+        frame(
+            2,
+            c.epoch(),
+            1.0,
+            vec![
+                cp::event::Kind::VesselSplit(cp::VesselSplit {
+                    vessel: v,
+                    new_vessels: vec![
+                        cp::PartSet { parts: vec![ids[3]], kinematics: None },
+                        cp::PartSet { parts: ids[4..].to_vec(), kinematics: None },
+                    ],
+                }),
+                cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] }),
+            ],
+        ),
+    );
+    let results = &frame_output(&out).event_results;
+    assert!(results.iter().all(|r| r.status == cp::Status::Ok as i32), "{results:?}");
+    let r = &results[0];
+    assert_eq!(r.vessels.len(), 3, "the original, then one per set, as listed");
     assert_eq!(r.vessels[0].vessel, v);
-    assert_eq!(r.vessels[0].parts, vec![ids[0], ids[1]]);
+    assert_eq!(r.vessels[0].parts, vec![ids[0], ids[1], ids[2]]);
     assert_eq!(r.vessels[1].parts, vec![ids[3]]);
     assert_eq!(r.vessels[2].parts, ids[4..].to_vec());
-    let mut all: Vec<u32> = r.vessels.iter().flat_map(|x| x.parts.clone()).collect();
+    let after = &results[1];
+    assert_eq!(after.vessels.len(), 1, "a destroyed part makes no vessel");
+    assert_eq!((after.vessels[0].vessel, after.vessels[0].parts.clone()), (v, vec![ids[0], ids[1]]));
+    assert_ne!(after.vessels[0].structure_hash, r.vessels[0].structure_hash);
+    let mut all: Vec<u32> = after.vessels.iter().chain(&r.vessels[1..]).flat_map(|x| x.parts.clone()).collect();
     all.push(ids[2]);
     all.sort();
     assert_eq!(all, ids, "every part is accounted for exactly once");
     for identity in &r.vessels {
         assert_eq!(identity.structure_hash.len(), 32);
     }
+    assert_eq!(c.world().vessels.len(), 3);
 
     let events = topic_events(&out);
     let tanks_removed = events.iter().find_map(|e| match &e.kind {
@@ -261,7 +294,9 @@ fn a_part_destroyed_mid_tree_orphans_what_hung_below_it_into_new_vessels() {
     });
     // Every departed part is listed, with or without tanks: removing a key
     // that is not there does nothing.
-    assert_eq!(tanks_removed, Some(ids[2..].to_vec()), "departed parts leave the tanks topic");
+    let mut tanks_removed = tanks_removed.expect("a tanks delta");
+    tanks_removed.sort_unstable();
+    assert_eq!(tanks_removed, ids[2..].to_vec(), "departed parts leave the tanks topic");
     let added = events.iter().find_map(|e| match &e.kind {
         Some(Ev::Data(d)) if d.sub == 1 => match &d.payload {
             Some(tp::topic_data::Payload::Vessels(l)) => Some(l.vessels.iter().map(|x| x.id).collect::<Vec<_>>()),

@@ -455,6 +455,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ksp-cfg"
+version = "0.0.0"
+
+[[package]]
 name = "ksp-harness"
 version = "0.0.0"
 dependencies = [
@@ -581,6 +585,7 @@ dependencies = [
  "anyhow",
  "clap",
  "futures-util",
+ "ksp-cfg",
  "log",
  "nova-proto",
  "nova-scripted-client",

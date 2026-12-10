@@ -27,6 +27,33 @@
 //
 // There is one control client at a time. A second connection is rejected.
 //
+// Who changes a vessel's structure
+// --------------------------------
+// One rule, in two directions:
+//
+// - What the SERVER decides (staging a decoupler; later undocking, action
+//   groups, editor-defined sequences) flows server -> client as a directive
+//   that carries its result. The server has already changed its world when
+//   it sends Separate: the new vessel exists, with its id, parts and
+//   structure hash, and those are in the directive. The client carries it
+//   out and takes the identities as given. It does not report the
+//   separation back as something it found.
+//
+// - What PHYSICS decides (a joint breaking, a collision destroying a part, a
+//   crash) flows client -> server as events with explicit results:
+//   VesselSplit names the parts of every new vessel, PartDestroyed names a
+//   part that has nothing left attached beyond it, VesselDestroyed names a
+//   vessel that is gone. The server applies exactly what it is told and
+//   never works out a structure for itself. An event that would leave it
+//   to guess (a destroyed part with parts still hanging from it) is refused
+//   and changes nothing.
+//
+// The two can cross on the wire. FrameInput.separations_applied says which
+// directives the client had carried out when it sent the frame; an event
+// about a vessel the server has since separated is answered
+// STATUS_SUPERSEDED, changes nothing, and the client reports again from the
+// identities the directive gave it.
+//
 // Frames of reference and units
 // -----------------------------
 // SI throughout: metres, seconds, kilograms, newtons. Positions and
@@ -49,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 2;
+  PROTOCOL_VERSION_CURRENT = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,7 +105,7 @@ message ServerToClient {
     SnapshotRequest snapshot_request = 12;
     SetOrbit set_orbit = 13;
     WarpLimit warp_limit = 14;
-    Decouple decouple = 15;
+    Separate separate = 15;
   }
 }
 
@@ -223,6 +250,21 @@ message FrameInput {
   repeated Event events = 8;
   // Answers to SnapshotRequest directives (architecture §8).
   repeated Snapshot snapshots = 9;
+  // The id of the last Separate directive the client had carried out when
+  // it sent this frame (0: none). Until it reaches a directive's id the
+  // frame still describes the vessel as it was before: `vessels` has no
+  // entry for the new vessel, and the server places that vessel itself,
+  // rigidly attached where it was (see Separate).
+  uint32 separations_applied = 10;
+  // Directives that were adopted without the joint being broken by the
+  // client, because physics had got there first. For the server's log; the
+  // state of the pieces arrives as events.
+  repeated SeparationNote separation_notes = 11;
+}
+
+message SeparationNote {
+  uint32 id = 1;  // Separate.id
+  string note = 2;
 }
 
 message VesselInput {
@@ -302,17 +344,26 @@ message Event {
   }
 }
 
-// CHOICE: the server removes the part. Whatever was attached beyond it is
-// split off by the server into new vessels, reported in the result exactly as
-// for VesselSplit. Destroying the last part destroys the vessel.
+// A part no longer exists. It must have nothing attached beyond it: the
+// client first says where those parts went (VesselSplit, or their own
+// PartDestroyed, children before parents). A part that still has children on
+// the server is refused (STATUS_INVALID_ARGUMENT) and nothing changes: the
+// server does not decide which piece of a broken vessel is which.
+//
+// Destroying a vessel's last part ends the vessel. That is how the
+// destruction of a root part is reported: every surviving piece leaves in a
+// VesselSplit, as a new vessel with a new id, and then the root is destroyed
+// alone. A vessel's identity is its root part's; nothing inherits it.
 message PartDestroyed {
   uint32 vessel = 1;
   uint32 part = 2;
 }
 
-// Decouple, undock or breakage. Each set is the parts of one new vessel; the
-// parts not listed stay with `vessel`. A set must be a connected subtree. The
-// server mints an id for each set and returns them in the result.
+// A joint broke (physics, not a directive: see "Who changes a vessel's
+// structure" at the top). Each set is the parts of one new vessel; the parts
+// not listed stay with `vessel`, whose root must be among them. A set must
+// be a connected subtree. The server mints an id for each set and returns
+// them in the result; it creates no vessel the event does not list.
 message VesselSplit {
   uint32 vessel = 1;
   repeated PartSet new_vessels = 2;
@@ -381,13 +432,19 @@ enum Status {
   STATUS_UNAVAILABLE = 5;
   STATUS_INTERNAL = 6;
   STATUS_UNIMPLEMENTED = 7;
+  // A structure event about a vessel the server has separated by a
+  // directive the client had not yet carried out when it sent the event.
+  // Nothing changed. Not a fault: the client takes the directive's
+  // identities and reports what it then finds.
+  STATUS_SUPERSEDED = 8;
 }
 
 message EventResult {
   Status status = 1;
   string message = 2;
   // PartDestroyed, VesselSplit: the vessels that now exist in place of the
-  // one named, the original first. VesselsDocked: the survivor only.
+  // one named, the original first (absent if its last part was destroyed).
+  // VesselsDocked: the survivor only.
   repeated VesselIdentity vessels = 3;
   // SnapshotRequest-style follow-ups (SetOrbit after OnRails) arrive as
   // directives, not here.
@@ -398,7 +455,7 @@ message VesselIdentity {
   uint32 vessel = 1;
   bytes structure_hash = 2;
   uint32 root_part = 3;
-  repeated uint32 parts = 4;
+  repeated uint32 parts = 4;  // root first, parents before children
 }
 
 // ---------------------------------------------------------------------------
@@ -425,8 +482,8 @@ message Command {
     Terminate terminate = 24;
     SwitchTo switch_to = 25;
     Stage stage = 26;
-    // Definitions (see Catalogue)
-    SetCatalogue set_catalogue = 30;
+    // Definitions (see "What a part is")
+    ReportInstall report_install = 30;
     // Editor: defined for shape only; the server answers UNIMPLEMENTED.
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
@@ -455,7 +512,7 @@ message RequestScene {
   Scene scene = 1;
 }
 message Launch {
-  string craft = 1;  // craft name: a server-side craft file or a built-in
+  string craft = 1;  // craft name: one of the server's crafts
   string site = 2;   // "LaunchPad" or "Runway"
   repeated string crew = 3;
 }
@@ -471,9 +528,9 @@ message SwitchTo {
   uint32 vessel = 1;
 }
 // Fire the active vessel's next stage. Engines in it ignite (visible in the
-// next FrameOutput). CHOICE: for each decoupler in it the server sends a
-// Decouple directive; the client breaks the joint and reports the VesselSplit
-// that results, as it would for any other separation.
+// next FrameOutput). For each decoupler in it the server separates the
+// vessel in its own world and sends a Separate directive, before the
+// CommandResult.
 message Stage {}
 
 message OpenCraft {
@@ -496,88 +553,81 @@ message CommandResult {
   string message = 3;
   // Launch: the new vessel.
   uint32 vessel = 4;
+  // ReportInstall.
+  InstallCheck install = 5;
 }
 
 // ---------------------------------------------------------------------------
-// Catalogue: what a part is, and where the bodies are
+// What a part is, and where the bodies are
 // ---------------------------------------------------------------------------
 //
-// CHOICE (provisional; architecture §13 question 5): KSP's loaded part
-// configs and its body list stay the single source. The mod derives the
-// definitions from them and sends them once, after Welcome and before
-// anything that needs them. Until it does, the server uses the fixtures
-// compiled into it (crates/nova-server/src/catalog.rs), which is what the
-// scripted client and `--dev` run on.
+// Parts and resources: the server reads them itself, from the .cfg files of
+// the GameData directory it is started with (--gamedata): the files KSP
+// loads, with nothing patching them in between. A PART serves both: KSP
+// takes the model, attach nodes and rendering from it and ignores the NOVA
+// node inside it; the server takes the name, mass, attach nodes and the
+// NOVA node (crates/nova-server/src/defs.rs). The client sends no part
+// data.
 //
-// The catalogue is replaced as a whole. It is refused (STATUS_REFUSED) while
-// the world holds vessels, since they were built from the old one, and
-// (STATUS_INVALID_ARGUMENT) if it is not self-consistent; then nothing
-// changes. Saves name parts and resources; loading one that names something
-// the current catalogue lacks fails.
+// What the client sends instead, once, at the first main menu, is what KSP
+// actually loaded (ReportInstall): for each part its name, the config file
+// it came from and a hash of that file. The server compares that with what
+// it read. Any difference (another install, a file edited after one of the
+// two read it, a part only one of them has) is answered STATUS_REFUSED with
+// every difference listed, and the server then refuses NewGame, LoadGame
+// and Launch until a report passes: the two would simulate and draw
+// different parts. The client shows the message and does not take charge.
+//
+// The answer to a report that passes names the parts the server simulates.
+// The client takes stock behaviour off exactly those and puts its own
+// module on them.
+//
+// Bodies and launch sites: stock's bodies are baked into game assets, not
+// config files, so these still come from KSP, in the same report. Until one
+// arrives the server uses fixtures (a five-body Kerbol system).
+//
+// The report is refused (STATUS_REFUSED) while the world holds vessels,
+// which were built from the definitions in use. Saves name parts and
+// resources; loading one that names something the catalogue lacks fails.
+//
+// Crafts are the server's. Until the editor exists (architecture §9) the
+// ones that can be launched are fixtures compiled into it
+// (crates/nova-server/src/crafts.rs).
 
-message SetCatalogue {
-  Catalogue catalogue = 1;
-}
-
-message Catalogue {
-  repeated ResourceDef resources = 1;
-  repeated PartDef parts = 2;
+message ReportInstall {
+  // Every part KSP's part loader holds.
+  repeated LoadedPart parts = 1;
   // Every body, indexed as FlightGlobals.Bodies. Exactly one has no parent.
-  repeated BodyDef bodies = 3;
-  repeated LaunchSite launch_sites = 4;
-  // STAND-IN for server-side craft documents (architecture §9): until the
-  // editor exists, the crafts that can be launched are supplied here.
-  repeated CraftDef crafts = 5;
+  repeated BodyDef bodies = 2;
+  repeated LaunchSite launch_sites = 3;
 }
 
-message ResourceDef {
+message LoadedPart {
+  string name = 1;  // AvailablePart.name
+  // The config file it was compiled from: path below GameData, '/' separators.
+  // Empty for a part KSP builds itself and records no file for (stock's
+  // kerbals on EVA, in every suit, and its flag): those are not compared.
+  string file = 2;
+  bytes sha256 = 3;  // of the file's bytes, read when the report is made
+  // The file's modification time is no longer the one KSP recorded when it
+  // loaded it: what KSP holds is not what the hash describes.
+  bool changed_since_load = 4;
+}
+
+message InstallCheck {
+  // The parts the server simulates.
+  repeated SimulatedPart parts = 1;
+  // Why the report was refused, one line each. Empty when it passed.
+  repeated string mismatches = 2;
+}
+
+// What the client needs to know about a part it draws for the server.
+// STAND-IN for a client-side MODULE in Nova's own part configs, which KSP
+// would read by itself; needed while the parts are stock's.
+message SimulatedPart {
   string name = 1;
-  double density = 2;             // kg per litre; 0 for electric charge (joules)
-  double boiloff_per_second = 3;  // fraction of capacity per second, uncooled
-}
-
-message PartDef {
-  string name = 1;      // prefab lookup key: AvailablePart.name
-  string title = 2;
-  double dry_mass = 3;  // kg
-  EngineDef engine = 4;
-  // Default loadout: one tank volume, these slices, all full.
-  repeated TankDef tanks = 5;
-  double battery = 6;          // joules; 0 for none
-  double load_watts = 7;       // constant electrical load
-  double generator_watts = 8;  // constant generation
-  double solar_watts = 9;      // generation in sunlight
-  FuelCellDef fuel_cell = 10;
-  bool decoupler = 11;
-}
-
-message EngineDef {
-  double max_thrust = 1;  // newtons at full throttle
-  double isp = 2;         // seconds, vacuum
-  repeated Propellant propellants = 3;
-}
-
-message Propellant {
-  string resource = 1;
-  double ratio = 2;  // by volume
-}
-
-message TankDef {
-  string resource = 1;
-  double capacity = 2;  // litres
-  nova.v1.InsulationTier tier = 3;
-}
-
-message FuelCellDef {
-  double watts = 1;
-  repeated Reactant reactants = 2;
-  double start_below = 3;  // fraction of a battery's capacity
-  double stop_above = 4;
-}
-
-message Reactant {
-  string resource = 1;
-  double litres_per_second = 2;  // at full activity
+  bool command = 2;             // the vessel can be controlled from it
+  string thrust_transform = 3;  // engines: the model transform thrust acts along
 }
 
 message BodyDef {
@@ -608,26 +658,6 @@ message LaunchSite {
   double altitude = 5;   // of the ground at the site, metres above the body's radius
 }
 
-message CraftDef {
-  string name = 1;   // Launch.craft
-  string title = 2;  // the launched vessel's name
-  // Root first, parents before children.
-  repeated CraftPart parts = 3;
-  // Height of the root part's origin above the craft's lowest point, metres:
-  // what Launch adds to the site's altitude.
-  double root_height = 4;
-}
-
-message CraftPart {
-  // part_name, parent_index, org_pos, org_rot and attachment are used; the
-  // server mints the id and takes tanks and battery from the PartDef.
-  nova.v1.PartStructure structure = 1;
-  // Position in the firing order, 0 first; -1 if not staged.
-  sint32 stage = 2;
-  // Stages this part's tanks also feed (TankVolumeStructure.feeds_stages).
-  repeated sint32 feeds_stages = 3;
-}
-
 // ---------------------------------------------------------------------------
 // Directives (architecture §5.4)
 // ---------------------------------------------------------------------------
@@ -646,6 +676,11 @@ message Reconcile {
   uint32 active_vessel = 3;  // 0 for none
   repeated DesiredVessel vessels = 4;  // to be materialised
   repeated GhostVessel ghosts = 5;     // in the world, not materialised
+  // The id of the last Separate directive sent before this (0: none): the
+  // desired world includes its effect, and that of none after it. The
+  // client applies directives and desired worlds in the order they were
+  // sent.
+  uint32 last_separation = 6;
 }
 
 message DesiredVessel {
@@ -709,8 +744,34 @@ message WarpLimit {
   string reason = 2;
 }
 
-// Break the joint above `part` (see Stage).
-message Decouple {
-  uint32 vessel = 1;
-  uint32 part = 2;
+// The server has separated a vessel in two at one joint: decoupling now,
+// undocking when docking ports exist (the same directive: an undocked port
+// is `part`, or the part on the other side of it is). See "Who changes a
+// vessel's structure" at the top.
+//
+// The client breaks the joint between `part` and its parent, pushes the two
+// sides apart with `impulse`, and gives the KSP vessels the identities in
+// `result`. It then counts the directive as applied
+// (FrameInput.separations_applied).
+//
+// If the joint is already gone when the directive arrives (physics broke it,
+// or destroyed `part`, in the same frame), the client still takes the
+// identities: the server's world has changed whatever KSP could do. What
+// KSP then holds that differs from them (a destroyed part, a piece in
+// further pieces) it reports as events, like any other breakage.
+//
+// Until the client has applied it, its frames describe one vessel. For
+// those frames the server keeps the new vessel where it rigidly is: at its
+// rest pose relative to `vessel`'s reported position and attitude, moving
+// with it. A save made in that window holds the two vessels so, without the
+// impulse.
+message Separate {
+  // Increasing, never zero, never reused by this server process.
+  uint32 id = 1;
+  uint32 vessel = 2;  // the vessel that was divided; it keeps its root
+  uint32 part = 3;    // the root of the new vessel
+  // Newton-seconds applied to each side, along the line between them.
+  double impulse = 4;
+  // The vessels that now exist: `vessel` first, then the new one.
+  repeated VesselIdentity result = 5;
 }

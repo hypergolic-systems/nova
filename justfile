@@ -302,8 +302,8 @@ client-install ksp_path: client-build
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     echo "Installed → $ksp/GameData/Nova"
 
-# The stock parts Nova.Client maps (mod/Nova.Client/StockMapping.cs): what a
-# pruned test install must keep.
+# The stock parts the server simulates (STOCK_STAND_INS in
+# crates/nova-server/src/defs.rs): what a pruned test install must keep.
 nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liquidEngine3.v2,liquidEngine2.v2,Decoupler.1"
 # The test install for the client: a clone of the base install with those
 # parts only, plus Nova.Client. The base install is not touched.
@@ -317,17 +317,27 @@ harness-nova-install: test-driver-install harness-build
 # KSP-in-the-loop scenarios for Nova.Client (crates/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
 #   just harness-nova nova-connect        one scenario
-harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-crash nova-saves": harness-nova-install
+harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures run {{scenarios}}
 
-# The two ways the link to the server can fail, each in its own KSP: the
-# server cannot be started, and the server dies in flight. Both log the one
-# error they are about, hence --allow-log-errors; the scenarios check that
-# it is the only one.
+# A copy of the test install's config files with one part edited (the
+# FL-T400's dry mass): what nova-mismatch starts the server on, so that it
+# reads something other than what KSP loads.
+harness_mismatch_dir := justfile_directory() / 'target/nova-mismatch-gamedata'
+
+# The ways Nova can fail to take charge, each in its own KSP: the server
+# cannot be started, the server read part definitions that are not KSP's,
+# and the server dies in flight. Each logs the one error it is about, hence
+# --allow-log-errors; the scenarios check that it is the only one.
 harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
+    rm -rf "{{harness_mismatch_dir}}" && mkdir -p "{{harness_mismatch_dir}}"
+    cd "{{harness_nova_dir}}/GameData" && find -L . -name '*.cfg' -exec cp --parents {} "{{harness_mismatch_dir}}" \;
+    sed -i 's/^\(\s*mass = \)0.25/\10.26/' "{{harness_mismatch_dir}}/Squad/Parts/FuelTank/Size1_Tanks/fuelTankT400.cfg"
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures --ksp-env NOVA_GAMEDATA="{{harness_mismatch_dir}}" run nova-mismatch --allow-log-errors
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures run nova-server-lost --allow-log-errors
 

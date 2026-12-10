@@ -212,7 +212,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     .def()
                     .is_some_and(|d| d.engine.is_some())
                     .then_some(pb::EngineState { active: p.ignited }),
-                activated: p.ignited || p.fired,
+                activated: p.ignited,
                 ..Default::default()
             })
             .collect(),
@@ -348,7 +348,6 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             None => None,
         };
         let def = catalog.part(&ps.part_name).cloned();
-        let is_decoupler = def.as_ref().is_some_and(|d| d.decoupler);
         parts.push(Part {
             id: ps.id,
             parent,
@@ -363,7 +362,6 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             battery,
             feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
             ignited: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.active)),
-            fired: is_decoupler && st.is_some_and(|s| s.activated),
             fuel_cell_running: st.is_some_and(|s| s.fuel_cell.as_ref().is_some_and(|f| f.is_active)),
             thrust_fraction: 0.0,
             devices: Devices::default(),

@@ -16,15 +16,12 @@ namespace Nova.Client {
   // - Control: a command part reports itself as a control source, which is
   //   what stock derives "controllable" from.
   //
-  // The public fields are configuration, filled on the prefab from the part
-  // config when the stock modules are taken off it (StockMapping); Unity
-  // copies them to every instance.
+  // The public fields are configuration, filled on the prefab from what the
+  // server says of the part when the stock modules are taken off it
+  // (Install.TakeOver); Unity copies them to every instance.
   public class NovaPartModule : PartModule, IPartMassModifier {
     public string thrustTransformName = "";
     public bool command;
-    public bool decoupler;
-    // Stock ejection force, kN, applied for one physics frame.
-    public float ejectionForce;
 
     Transform[] thrustTransforms;
 

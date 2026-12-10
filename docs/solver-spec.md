@@ -91,7 +91,7 @@ There are no fuel lines (decision D8). Reach for propellants is built from the s
 - **A tank can be marked as feeding other stages.** A marked tank sits on a node of its own with a one-way edge to its own stage's node and to the node of each stage it is marked for. The edges are one-way: the receiving stage's tanks do not flow back, and a mark gives no tank-to-tank transfer (R4). Asparagus staging is booster tanks marked as feeding the core's stage; a drop tank is a tank whose stage has no engine, marked for the stage that has one.
 - **Drain rank is the staging order.** A store that staging discards earlier outranks one discarded later; stores never discarded rank last. With R5 this gives the wanted behaviour with no further rule: wherever a consumer reaches both, the tank that leaves first drains first, and the one that stays is not touched while the other can supply. The same rank applies to every store, so a battery on a booster is also used first and recharged last.
 
-A decoupler that has fired but whose separation has not yet been reported still divides the vessel, as the next stage to go.
+A decoupler that fires is not a case here: the server separates the vessel in the step in which the stage fires (`architecture.md` §5.5), so each half is a vessel of its own by the time anything is solved.
 
 Not in the model yet: a decoupler's own list of resources it lets across, and a maximum rate per connection (an edge capacity is the place for it; §9 question 7).
 

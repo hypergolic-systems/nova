@@ -119,7 +119,7 @@ pub struct ScriptedClient {
     pub paused: bool,
     /// Materialised vessels by server id.
     pub vessels: BTreeMap<u32, SimVessel>,
-    /// Vessels created by a split the server has not answered yet.
+    /// Vessels created by a breakage the server has not answered yet.
     limbo: Vec<SimVessel>,
     /// Last output per part.
     pub outputs: BTreeMap<u32, cp::PartOutput>,
@@ -131,15 +131,29 @@ pub struct ScriptedClient {
     needs_sync: bool,
     pending_events: Vec<cp::Event>,
     pending_snapshots: Vec<u32>,
-    pending_decouples: Vec<(u32, u32)>,
+    /// Separate directives received and not yet carried out, in order.
+    pending_separations: Vec<cp::Separate>,
+    /// The id of the last Separate directive carried out.
+    pub separations_applied: u32,
+    separation_notes: Vec<cp::SeparationNote>,
+    /// For tests of the window between a directive and its execution: while
+    /// set, directives are received and not carried out, as in a KSP that
+    /// is paused or has not reached its next physics frame.
+    pub hold_separations: bool,
     results: BTreeMap<u32, cp::CommandResult>,
 
     // ---- Records for tests ----
     pub stats: ReconcileStats,
     /// Every Reconcile received, in order.
     pub reconciles: Vec<cp::Reconcile>,
-    /// Every non-OK event result.
+    /// Every event result that is neither OK nor superseded.
     pub event_failures: Vec<cp::EventResult>,
+    /// Events answered STATUS_SUPERSEDED: they crossed a directive.
+    pub superseded: Vec<cp::EventResult>,
+    /// Every Separate directive received, in order.
+    pub separations: Vec<cp::Separate>,
+    /// Every event sent, with its result, in order.
+    pub event_log: Vec<(cp::Event, cp::EventResult)>,
     /// Frames the server answered as stale.
     pub stale_frames: u32,
     pub frames: u64,
@@ -176,11 +190,17 @@ impl ScriptedClient {
             needs_sync: true,
             pending_events: Vec::new(),
             pending_snapshots: Vec::new(),
-            pending_decouples: Vec::new(),
+            pending_separations: Vec::new(),
+            separations_applied: 0,
+            separation_notes: Vec::new(),
+            hold_separations: false,
             results: BTreeMap::new(),
             stats: ReconcileStats::default(),
             reconciles: Vec::new(),
             event_failures: Vec::new(),
+            superseded: Vec::new(),
+            separations: Vec::new(),
+            event_log: Vec::new(),
             stale_frames: 0,
             frames: 0,
             part_outputs_received: 0,
@@ -243,7 +263,10 @@ impl ScriptedClient {
                     v.orbit = s.orbit;
                 }
             }
-            Some(Kind::Decouple(d)) => self.pending_decouples.push((d.vessel, d.part)),
+            Some(Kind::Separate(d)) => {
+                self.separations.push(d.clone());
+                self.pending_separations.push(d);
+            }
             Some(Kind::WarpLimit(_)) => {}
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
@@ -262,9 +285,16 @@ impl ScriptedClient {
             self.needs_sync = true;
             self.pending_events.clear();
             self.pending_snapshots.clear();
-            self.pending_decouples.clear();
+            self.pending_separations.clear();
             self.limbo.clear();
             self.outputs.clear();
+        } else if !self.hold_separations {
+            // Directives and desired worlds are applied in the order they
+            // were sent: this world includes these separations.
+            while self.pending_separations.first().is_some_and(|d| d.id <= r.last_separation) {
+                let d = self.pending_separations.remove(0);
+                self.separate(d);
+            }
         }
         self.active_vessel = r.active_vessel;
         let desired: BTreeSet<u32> = r.vessels.iter().map(|d| d.vessel).collect();
@@ -338,9 +368,130 @@ impl ScriptedClient {
         self.reconciles.push(r);
     }
 
-    /// Break the joint above `part`: everything from `part` down becomes a
-    /// new vessel, reported to the server as a VesselSplit.
-    fn decouple(&mut self, vessel: u32, part: u32) {
+    /// Carry out a Separate directive: break the joint between `part` and
+    /// its parent, push the two sides apart, and take the identities the
+    /// server gives. Nothing is reported back as a split.
+    ///
+    /// If the joint is not there to break (the part is gone, or already in
+    /// another vessel), the identities are taken all the same, from
+    /// whichever parts still exist; what is missing is then reported as
+    /// events against those identities.
+    fn separate(&mut self, d: cp::Separate) {
+        let body = self.body;
+        let whole = self.vessels.get(&d.vessel).filter(|v| v.has_part(d.part) && v.parts.first().is_some_and(|p| p.id != d.part));
+        if let Some(v) = whole {
+            let set = v.subtree(d.part);
+            let mass_of = |ids: &dyn Fn(u32) -> bool| -> f64 {
+                v.parts
+                    .iter()
+                    .filter(|p| ids(p.id))
+                    .filter_map(|p| self.outputs.get(&p.id).and_then(|o| o.mass.as_ref()))
+                    .map(|m| m.value + m.rate * (self.ut - m.ut))
+                    .sum()
+            };
+            let (piece_mass, rest_mass) = (mass_of(&|id| set.contains(&id)), mass_of(&|id| !set.contains(&id)));
+            // The piece is pushed back along the velocity, the rest forward.
+            let along = physics::unit(v.velocity);
+            let kick = |mass: f64, sign: f64| if mass > 0.0 { physics::scale(along, sign * d.impulse / mass) } else { [0.0; 3] };
+            let piece_velocity = physics::add(v.velocity, kick(piece_mass, -1.0));
+            let rest_velocity = physics::add(v.velocity, kick(rest_mass, 1.0));
+            let Some(v) = self.vessels.get_mut(&d.vessel) else { return };
+            let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
+                std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+            v.parts = kept;
+            v.velocity = rest_velocity;
+            let piece = SimVessel {
+                id: 0,
+                structure_hash: Vec::new(),
+                parts: gone,
+                position: v.position,
+                velocity: piece_velocity,
+                situation: v.situation,
+                orbit: None,
+            };
+            let _ = body;
+            self.adopt(&d, Some(piece));
+        } else {
+            self.separation_notes.push(cp::SeparationNote {
+                id: d.id,
+                note: format!("part {} was not attached within vessel {} any more", d.part, d.vessel),
+            });
+            self.adopt(&d, None);
+        }
+        self.separations_applied = d.id;
+    }
+
+    /// Give the scene the identities a Separate directive carries. `piece`
+    /// is the vessel the client has just made by breaking the joint.
+    ///
+    /// Each identity is then compared with what the scene actually holds of
+    /// it, which differs when physics got there first: parts that no longer
+    /// exist are reported destroyed, and pieces that have come off (waiting
+    /// in limbo, their own report having crossed the directive) are
+    /// reported as a split, all against the identity just given.
+    fn adopt(&mut self, d: &cp::Separate, piece: Option<SimVessel>) {
+        let body = self.body;
+        let mut piece = piece;
+        for identity in &d.result {
+            let of_it = |v: &SimVessel| v.parts.iter().any(|p| identity.parts.contains(&p.id));
+            // Pieces of it that a breakage made.
+            let mut pieces: Vec<SimVessel> = Vec::new();
+            let mut rest = Vec::new();
+            for l in std::mem::take(&mut self.limbo) {
+                if of_it(&l) {
+                    pieces.push(l);
+                } else {
+                    rest.push(l);
+                }
+            }
+            self.limbo = rest;
+            // The vessel itself is the one holding its root part.
+            let mut main = if identity.vessel == d.vessel {
+                self.vessels.remove(&identity.vessel)
+            } else {
+                piece.take()
+            };
+            if let Some(m) = &mut main {
+                // Parts the server has put in the other vessel.
+                m.parts.retain(|p| identity.parts.contains(&p.id));
+            }
+            if !main.as_ref().is_some_and(|m| m.has_part(identity.root_part)) {
+                if let Some(m) = main.take().filter(|m| !m.parts.is_empty()) {
+                    pieces.push(m);
+                }
+                main = pieces.iter().position(|l| l.has_part(identity.root_part)).map(|i| pieces.remove(i));
+            }
+            let exists = |id: u32| main.as_ref().is_some_and(|m| m.has_part(id)) || pieces.iter().any(|l| l.has_part(id));
+            let missing: Vec<u32> = identity.parts.iter().rev().copied().filter(|id| !exists(*id)).collect();
+            if main.is_none() && pieces.is_empty() {
+                self.push_event(event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: identity.vessel }));
+                continue;
+            }
+            if !pieces.is_empty() {
+                let sets = pieces
+                    .iter()
+                    .map(|l| cp::PartSet { parts: l.parts.iter().map(|p| p.id).collect(), kinematics: Some(l.kinematics(&body)) })
+                    .collect();
+                self.push_event(event::Kind::VesselSplit(cp::VesselSplit { vessel: identity.vessel, new_vessels: sets }));
+                self.limbo.append(&mut pieces);
+            }
+            // Children before parents: each has nothing beyond it by then.
+            for part in missing {
+                self.outputs.remove(&part);
+                self.push_event(event::Kind::PartDestroyed(cp::PartDestroyed { vessel: identity.vessel, part }));
+            }
+            if let Some(mut m) = main {
+                m.id = identity.vessel;
+                m.structure_hash = identity.structure_hash.clone();
+                self.vessels.insert(m.id, m);
+            }
+        }
+    }
+
+    /// A joint breaks by itself (a stand-in for KSP's physics): everything
+    /// from `part` down becomes a new vessel, reported to the server as a
+    /// VesselSplit, with no id until the server answers.
+    pub fn break_joint(&mut self, vessel: u32, part: u32) {
         let body = self.body;
         let Some(v) = self.vessels.get_mut(&vessel) else { return };
         if !v.has_part(part) || v.parts.first().is_some_and(|p| p.id == part) {
@@ -350,14 +501,12 @@ impl ScriptedClient {
         let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
             std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
         v.parts = kept;
-        // The spent stage is pushed back along the velocity at 1 m/s.
-        let back = physics::scale(physics::unit(v.velocity), -1.0);
         let new = SimVessel {
             id: 0,
             structure_hash: Vec::new(),
             parts: gone,
             position: v.position,
-            velocity: physics::add(v.velocity, back),
+            velocity: v.velocity,
             situation: v.situation,
             orbit: None,
         };
@@ -368,6 +517,45 @@ impl ScriptedClient {
             })),
         });
         self.limbo.push(new);
+    }
+
+    /// A part is destroyed (a stand-in for a collision), as KSP does it:
+    /// each part attached to it becomes the root of a vessel of its own,
+    /// and then the part is gone. Reported as that: one VesselSplit naming
+    /// every such piece, then PartDestroyed. For a root part that ends the
+    /// vessel, and every survivor is a new one.
+    pub fn destroy_part(&mut self, vessel: u32, part: u32) {
+        let body = self.body;
+        let Some(v) = self.vessels.get_mut(&vessel) else { return };
+        if !v.has_part(part) {
+            return;
+        }
+        let children: Vec<u32> = v.parts.iter().filter(|p| p.parent == part).map(|p| p.id).collect();
+        let mut sets = Vec::new();
+        for child in children {
+            let set = v.subtree(child);
+            let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
+                std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+            v.parts = kept;
+            let new = SimVessel {
+                id: 0,
+                structure_hash: Vec::new(),
+                parts: gone,
+                position: v.position,
+                velocity: v.velocity,
+                situation: v.situation,
+                orbit: None,
+            };
+            sets.push(cp::PartSet { parts: set, kinematics: Some(new.kinematics(&body)) });
+            self.limbo.push(new);
+        }
+        v.parts.retain(|p| p.id != part);
+        self.outputs.remove(&part);
+        if !sets.is_empty() {
+            self.pending_events
+                .push(cp::Event { kind: Some(event::Kind::VesselSplit(cp::VesselSplit { vessel, new_vessels: sets })) });
+        }
+        self.push_event(event::Kind::PartDestroyed(cp::PartDestroyed { vessel, part }));
     }
 
     // ---- The frame ---------------------------------------------------------
@@ -475,6 +663,8 @@ impl ScriptedClient {
             controls: Some(cp::Controls { vessel: self.active_vessel, throttle: self.throttle, ..Default::default() }),
             events: events.clone(),
             snapshots,
+            separations_applied: self.separations_applied,
+            separation_notes: std::mem::take(&mut self.separation_notes),
         };
         self.conn.send(client_to_server::Kind::Frame(frame))?;
         self.frames += 1;
@@ -494,8 +684,13 @@ impl ScriptedClient {
         } else {
             self.apply_output(&events, output);
         }
-        for (vessel, part) in std::mem::take(&mut self.pending_decouples) {
-            self.decouple(vessel, part);
+        // KSP carries a directive out in the physics frame after the one it
+        // arrived during: the frame just sent still described the vessel as
+        // it was.
+        if !self.hold_separations {
+            for d in std::mem::take(&mut self.pending_separations) {
+                self.separate(d);
+            }
         }
         Ok(())
     }
@@ -503,10 +698,24 @@ impl ScriptedClient {
     fn apply_output(&mut self, events: &[cp::Event], output: cp::FrameOutput) {
         self.simulated_through_ut = output.simulated_through_ut;
         debug_assert_eq!(events.len(), output.event_results.len(), "one result per event");
-        for result in &output.event_results {
+        for (event, result) in events.iter().zip(&output.event_results) {
+            self.event_log.push((event.clone(), result.clone()));
+            if result.status == cp::Status::Superseded as i32 {
+                // It crossed a Separate directive. The pieces it made are
+                // given their identities by that directive, or reported
+                // again.
+                self.superseded.push(result.clone());
+                continue;
+            }
             if result.status != cp::Status::Ok as i32 {
                 self.event_failures.push(result.clone());
                 continue;
+            }
+            // The last part of a vessel: the vessel is gone.
+            if let Some(event::Kind::PartDestroyed(e)) = &event.kind {
+                if !result.vessels.iter().any(|i| i.vessel == e.vessel) {
+                    self.vessels.remove(&e.vessel);
+                }
             }
             // The answer names the vessels that now exist in place of the
             // one the event named, with their new structure hashes. A vessel
@@ -558,14 +767,14 @@ impl ScriptedClient {
         Ok(())
     }
 
-    /// A part with nothing attached below it is destroyed (a stand-in for a
-    /// collision): remove it locally and tell the server.
+    /// A part with nothing attached below it is destroyed.
     pub fn destroy_leaf_part(&mut self, vessel: u32, part: u32) {
-        if let Some(v) = self.vessels.get_mut(&vessel) {
-            v.parts.retain(|p| p.id != part);
-        }
-        self.outputs.remove(&part);
-        self.push_event(event::Kind::PartDestroyed(cp::PartDestroyed { vessel, part }));
+        self.destroy_part(vessel, part);
+    }
+
+    /// Whether a Separate directive has been received and not carried out.
+    pub fn separations_waiting(&self) -> usize {
+        self.pending_separations.len()
     }
 
     /// A whole vessel is destroyed.

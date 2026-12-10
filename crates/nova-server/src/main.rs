@@ -3,7 +3,7 @@
 //! Started by the Nova mod as a child process:
 //!
 //! ```text
-//! nova-server --data-dir <dir>
+//! nova-server --data-dir <dir> --gamedata <KSP>/GameData
 //! ```
 //!
 //! - It binds two loopback ports of its own choosing and **announces** them
@@ -15,6 +15,9 @@
 //!   for `--linger-secs`, or on SIGTERM / SIGINT. The exit code is 0 for all
 //!   of these.
 //! - It logs JSON lines to `--log-file` (default `<data-dir>/nova-server.log`).
+//! - It reads its part and resource definitions from the `.cfg` files under
+//!   `--gamedata`, the directory KSP loads its own from. Without it, it runs
+//!   on the fixture definitions compiled into it.
 //!
 //! Standalone, for UI development and tests:
 //!
@@ -31,6 +34,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use nova_server::catalog::Catalog;
 use nova_server::core::{Config, Core};
 use nova_server::net::{self, Listeners, Options, TOPICS_PATH};
 
@@ -47,6 +51,10 @@ struct Args {
     /// Where saves and the log live.
     #[arg(long, default_value = "nova-data")]
     data_dir: PathBuf,
+    /// The GameData directory to read part and resource definitions from:
+    /// the one KSP loads. Default: the fixture definitions compiled in.
+    #[arg(long)]
+    gamedata: Option<PathBuf>,
     /// Control-channel port on 127.0.0.1. Default: any free port (47600 with --dev).
     #[arg(long)]
     control_port: Option<u16>,
@@ -169,15 +177,50 @@ fn main() -> ExitCode {
             }
         }
 
-        let core = Core::new(Config {
-            data_dir: args.data_dir.clone(),
-            dev: args.dev,
-            token,
-            build: nova_server::BUILD.to_string(),
-            instance,
-            topics_url,
-            log_path: log_path.display().to_string(),
-        });
+        // After the announcement, so that the parent is not kept waiting;
+        // a client that connects meanwhile waits in the listener's queue.
+        let catalog = match &args.gamedata {
+            None => Catalog::builtin().clone(),
+            Some(dir) => {
+                let began = Instant::now();
+                let catalog = match Catalog::from_gamedata(dir) {
+                    Ok(catalog) => catalog,
+                    Err(e) => {
+                        // Not fatal here: the client's report of what KSP
+                        // loaded will not match, and that is where the
+                        // player is told.
+                        log::error!(target: "install", "cannot read {}: {e}", dir.display());
+                        Catalog::from_files(&[], &format!("{}, which could not be read: {e}", dir.display()))
+                    }
+                };
+                log::info!(
+                    target: "install",
+                    "read {}: {} parts ({} simulated), {} resources, {} crafts, in {:.0} ms",
+                    dir.display(),
+                    catalog.parts().count(),
+                    catalog.parts().filter(|p| p.simulated).count(),
+                    catalog.resources().count(),
+                    catalog.crafts().count(),
+                    began.elapsed().as_secs_f64() * 1000.0
+                );
+                for problem in catalog.problems() {
+                    log::warn!(target: "install", "{problem}");
+                }
+                catalog
+            }
+        };
+        let core = Core::with_catalog(
+            Config {
+                data_dir: args.data_dir.clone(),
+                dev: args.dev,
+                token,
+                build: nova_server::BUILD.to_string(),
+                instance,
+                topics_url,
+                log_path: log_path.display().to_string(),
+            },
+            catalog,
+        );
         let opts = Options {
             dev: args.dev,
             allowed_origins: args.allow_origin.clone(),

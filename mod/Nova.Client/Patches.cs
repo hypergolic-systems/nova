@@ -7,7 +7,7 @@ namespace Nova.Client {
   // Every Harmony patch Nova.Client makes, and why. They fall into two
   // groups; none touches how vessels are built or torn down, and none
   // touches a stock behaviour module (those are removed from the prefabs
-  // instead: StockMapping.StripPrefabs).
+  // instead: Install.TakeOver).
   //
   // All of them stand aside until Nova is in charge (NovaClient.Active), so
   // a game whose server did not start is plain stock.

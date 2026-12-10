@@ -20,7 +20,7 @@ use crate::resources::{self, Sims};
 use crate::save;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::world::{
-    self, Kinematics, Orbit, PartId, PartKinematics, Scene, Situation, VesselId, World, WorldError,
+    self, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, VesselId, World, WorldError,
 };
 use crate::catalog::Catalog;
 use crate::orbit;
@@ -83,6 +83,17 @@ struct PendingSave {
     origin: Origin,
 }
 
+/// A separation the server has made and the client has not yet said it
+/// carried out (proto/nova_control.proto, Separate): the client's frames
+/// still describe `original` as one vessel.
+struct PendingSeparation {
+    id: u32,
+    original: VesselId,
+    new: VesselId,
+    /// Where `new`'s root is held relative to `original`'s.
+    pose: RelativePose,
+}
+
 struct Clock {
     /// `ut` held at server time `time`, moving at `rate` unless paused.
     ut: f64,
@@ -98,14 +109,15 @@ struct Outcome {
     status: cp::Status,
     message: String,
     vessel: u32,
+    install: Option<cp::InstallCheck>,
 }
 
 impl Outcome {
     fn ok() -> Self {
-        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0 }
+        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0, install: None }
     }
     fn new(status: cp::Status, message: impl Into<String>) -> Self {
-        Outcome { status, message: message.into(), vessel: 0 }
+        Outcome { status, message: message.into(), vessel: 0, install: None }
     }
 }
 
@@ -127,7 +139,7 @@ fn topic_status(s: cp::Status) -> tp::CommandStatus {
         cp::Status::UnknownTarget => tp::CommandStatus::UnknownTarget,
         cp::Status::InvalidArgument => tp::CommandStatus::InvalidArgument,
         cp::Status::Refused => tp::CommandStatus::Refused,
-        cp::Status::Unavailable | cp::Status::Unimplemented => tp::CommandStatus::Unavailable,
+        cp::Status::Unavailable | cp::Status::Unimplemented | cp::Status::Superseded => tp::CommandStatus::Unavailable,
         cp::Status::Internal | cp::Status::Unspecified => tp::CommandStatus::Internal,
     }
 }
@@ -251,10 +263,14 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 
 pub struct Core {
     cfg: Config,
-    /// Part, resource, craft and launch-site definitions, and the bodies:
-    /// the built-in fixtures until the client uploads KSP's (SetCatalogue).
+    /// Part, resource and craft definitions: read from config files, or the
+    /// built-in fixture (`crate::catalog`).
     catalog: Catalog,
+    /// STUB: the fixture's until the client reports KSP's (ReportInstall).
     bodies: nova_sim::Ephemeris,
+    /// Why no game may start: the client reported an install that is not
+    /// the one the catalogue was read from.
+    install_failure: Option<String>,
     world: World,
     /// The resource simulations of `world`'s vessels.
     sims: Sims,
@@ -289,19 +305,32 @@ pub struct Core {
     pending_saves: Vec<PendingSave>,
     next_snapshot: u32,
 
+    /// Separations the client has not yet carried out, oldest first.
+    pending_separations: Vec<PendingSeparation>,
+    /// The id of the last Separate directive sent; ids are never reused.
+    last_separation: u32,
+
     out: Output,
 }
 
 impl Core {
+    /// A server on the built-in fixture catalogue.
     pub fn new(cfg: Config) -> Self {
+        Core::with_catalog(cfg, Catalog::builtin().clone())
+    }
+
+    /// A server on `catalog`: the definitions read from a GameData
+    /// directory. Reading it is the caller's; the core does no such IO.
+    pub fn with_catalog(cfg: Config, catalog: Catalog) -> Self {
         // No game yet: the client is at its main menu, and stays there until
         // a game is started or loaded.
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
         Core {
             cfg,
-            catalog: Catalog::builtin().clone(),
+            catalog,
             bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
+            install_failure: None,
             world,
             sims: Sims::new(),
             epoch: 1,
@@ -320,6 +349,8 @@ impl Core {
             prelaunch_snapshot: None,
             pending_saves: Vec::new(),
             next_snapshot: 1,
+            pending_separations: Vec::new(),
+            last_separation: 0,
             out: Output::default(),
         }
     }
@@ -330,6 +361,15 @@ impl Core {
 
     pub fn epoch(&self) -> u32 {
         self.epoch
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    /// Separate directives the client has not yet said it carried out.
+    pub fn separations_pending(&self) -> usize {
+        self.pending_separations.len()
     }
 
     /// Whether a control client has completed the handshake and is connected.
@@ -431,6 +471,7 @@ impl Core {
                     status: outcome.status as i32,
                     message: outcome.message,
                     vessel: outcome.vessel,
+                    install: outcome.install,
                 })),
             )),
             Origin::Topic(conn, id) => self.topic_results.push((
@@ -464,8 +505,14 @@ impl Core {
             epoch: self.epoch,
             ut,
             active_vessel: self.world.active_vessel,
+            last_separation: self.last_separation,
             ..Default::default()
         };
+        if scene != Scene::Flight {
+            // Nothing is materialised outside flight: there is no joint
+            // left for the client to break.
+            self.pending_separations.clear();
+        }
         // STUB: every vessel is in the bubble while in flight, and none is
         // otherwise. Proximity is not computed.
         for v in self.world.vessels.values() {
@@ -501,6 +548,8 @@ impl Core {
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
         self.out_parts.clear();
+        // Directives of the timeline that is gone; the client drops them too.
+        self.pending_separations.clear();
         self.awaiting_frame = self.control.is_some();
         self.clock.ut = self.world.ut;
         self.clock.time = self.now;
@@ -656,6 +705,7 @@ impl Core {
         self.control = None;
         self.client_scene = None;
         self.awaiting_frame = false;
+        self.pending_separations.clear();
         self.hold_clock();
         for s in std::mem::take(&mut self.pending_saves) {
             self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "KSP disconnected before the save completed"));
@@ -806,6 +856,15 @@ impl Core {
             }
         }
 
+        // Separations the client had not carried out when it sent this
+        // frame: it described the vessel as one, so the piece is still
+        // where it rigidly was.
+        for note in &frame.separation_notes {
+            log::info!(target: "control", "separation {}: {}", note.id, note.note.chars().take(300).collect::<String>());
+        }
+        self.pending_separations.retain(|p| p.id > frame.separations_applied);
+        self.hold_separated();
+
         if let Some(controls) = &frame.controls {
             let target = if controls.vessel != 0 { controls.vessel } else { self.world.active_vessel };
             if let Some(v) = self.world.vessels.get_mut(&target) {
@@ -824,6 +883,9 @@ impl Core {
         for snapshot in &frame.snapshots {
             self.on_snapshot(snapshot);
         }
+        // A snapshot from before a separation was carried out has no entry
+        // for the new vessel either.
+        self.hold_separated();
 
         self.solve_dirty();
 
@@ -860,6 +922,27 @@ impl Core {
                 event_results,
             })),
         ));
+    }
+
+    /// Keep every vessel of a pending separation at its rest pose relative
+    /// to the vessel it was separated from, oldest first (a piece of a
+    /// piece follows its own parent).
+    fn hold_separated(&mut self) {
+        for p in &self.pending_separations {
+            let Some(k) = self.world.vessels.get(&p.original).map(|v| world::carried(&v.kinematics, &p.pose)) else {
+                continue;
+            };
+            if let Some(v) = self.world.vessels.get_mut(&p.new) {
+                v.kinematics = k;
+            }
+        }
+    }
+
+    /// Whether `vessel` is one the server has separated by a directive the
+    /// client has not yet carried out: what the client says about its
+    /// structure is about a vessel that is no longer that.
+    fn superseded(&self, vessel: VesselId) -> Option<u32> {
+        self.pending_separations.iter().find(|p| p.original == vessel || p.new == vessel).map(|p| p.id)
     }
 
     fn identity(&self, vessel: VesselId) -> Option<cp::VesselIdentity> {
@@ -901,20 +984,41 @@ impl Core {
         let Some(kind) = &event.kind else {
             return fail(Outcome::new(cp::Status::InvalidArgument, "empty event"));
         };
+        // Structure events and directives can cross on the wire: see "Who
+        // changes a vessel's structure" in proto/nova_control.proto.
+        let named: &[VesselId] = match kind {
+            Kind::PartDestroyed(e) => &[e.vessel],
+            Kind::VesselSplit(e) => &[e.vessel],
+            Kind::VesselsDocked(e) => &[e.a, e.b],
+            Kind::VesselDestroyed(e) => &[e.vessel],
+            _ => &[],
+        };
+        if let Some((vessel, id)) = named.iter().find_map(|v| self.superseded(*v).map(|id| (*v, id))) {
+            log::info!(target: "control", "an event about vessel {vessel} crossed separation {id}; not applied");
+            return fail(Outcome::new(
+                cp::Status::Superseded,
+                format!("vessel {vessel} was separated by directive {id}, which this event does not know of"),
+            ));
+        }
         match kind {
             Kind::PartDestroyed(e) => {
                 let before = self.world.vessels.get(&e.vessel).map(|v| v.part_ids()).unwrap_or_default();
                 let was_active = self.world.active_vessel == e.vessel;
                 match self.world.destroy_part(e.vessel, e.part) {
-                    Ok((new, true)) => ok(self.after_split(e.vessel, &before, &new)),
-                    Ok((_, false)) => {
+                    Ok(true) => ok(self.after_split(e.vessel, &before, &[])),
+                    Ok(false) => {
                         self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
                         if was_active {
                             self.pending.session = true;
                         }
                         ok(vec![])
                     }
-                    Err(err) => fail(err.into()),
+                    Err(err) => {
+                        // A protocol error for this event: the client is to
+                        // say where every surviving piece went.
+                        log::warn!(target: "control", "PartDestroyed(vessel {}, part {}) refused: {err}", e.vessel, e.part);
+                        fail(err.into())
+                    }
                 }
             }
             Kind::VesselSplit(e) => {
@@ -1054,6 +1158,9 @@ impl Core {
             return;
         };
         let outcome = match op {
+            Op::NewGame(_) | Op::LoadGame(_) | Op::Launch(_) if self.install_failure.is_some() => {
+                Outcome::new(cp::Status::Refused, self.install_failure.clone().unwrap_or_default())
+            }
             Op::NewGame(g) => {
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
@@ -1090,7 +1197,7 @@ impl Core {
             Op::Terminate(t) => self.op_remove_vessel(t.vessel),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
-            Op::SetCatalogue(c) => self.op_set_catalogue(c),
+            Op::ReportInstall(r) => self.op_report_install(r),
             Op::OpenCraft(_)
             | Op::NewCraft(_)
             | Op::StructureChanged(_)
@@ -1128,37 +1235,71 @@ impl Core {
         Outcome { vessel: id, ..Outcome::ok() }
     }
 
-    /// Replace the catalogue and the body table with the client's.
-    fn op_set_catalogue(&mut self, msg: cp::SetCatalogue) -> Outcome {
+    /// The client's report of what KSP loaded (proto/nova_control.proto,
+    /// "What a part is"): check it against the catalogue, and take the
+    /// bodies and launch sites from it.
+    fn op_report_install(&mut self, report: cp::ReportInstall) -> Outcome {
         if !self.world.vessels.is_empty() {
-            return Outcome::new(cp::Status::Refused, "the catalogue cannot change while the world holds vessels");
+            return Outcome::new(cp::Status::Refused, "the install cannot be reported while the world holds vessels");
         }
-        let Some(catalogue) = msg.catalogue else {
-            return Outcome::new(cp::Status::InvalidArgument, "SetCatalogue without a catalogue");
+        let failed = |core: &mut Core, status: cp::Status, mismatches: Vec<String>| -> Outcome {
+            for m in &mismatches {
+                log::warn!(target: "install", "{m}");
+            }
+            const SHOWN: usize = 4;
+            let mut message = format!(
+                "Nova's part definitions ({}) do not match what KSP loaded: {}",
+                core.catalog.origin(),
+                mismatches.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; ")
+            );
+            if mismatches.len() > SHOWN {
+                message.push_str(&format!("; and {} more (see the server log)", mismatches.len() - SHOWN));
+            }
+            core.install_failure = Some(message.clone());
+            Outcome { install: Some(cp::InstallCheck { parts: vec![], mismatches }), ..Outcome::new(status, message) }
         };
-        match Catalog::from_proto(&catalogue) {
-            Ok((catalog, bodies)) => {
-                log::info!(
-                    target: "control",
-                    "catalogue from the client: {} parts, {} crafts, {} bodies",
-                    catalog.parts().count(),
-                    catalog.crafts().count(),
-                    bodies.len()
-                );
-                self.catalog = catalog;
-                self.bodies = nova_sim::Ephemeris::new(bodies);
-                // Snapshots to revert to were built from the old one.
-                self.launch_snapshot = None;
-                self.prelaunch_snapshot = None;
-                Outcome::ok()
-            }
-            Err(why) => {
-                log::warn!(target: "control", "catalogue refused: {why}");
-                Outcome::new(cp::Status::InvalidArgument, why)
-            }
+        const MAX_PARTS: usize = 100_000;
+        if report.parts.len() > MAX_PARTS || report.launch_sites.len() > MAX_PARTS {
+            return failed(self, cp::Status::InvalidArgument, vec!["the report is too large".into()]);
         }
+        let bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
+            Ok(bodies) => bodies,
+            Err(why) => return failed(self, cp::Status::InvalidArgument, vec![format!("KSP's body table is not usable: {why}")]),
+        };
+        let indices = bodies.iter().map(|b| b.id.0).collect();
+        if let Err(mismatches) = self.catalog.check_install(&report.parts, &report.launch_sites, &indices) {
+            return failed(self, cp::Status::Refused, mismatches);
+        }
+        let simulated: Vec<cp::SimulatedPart> = self
+            .catalog
+            .parts()
+            .filter(|p| p.simulated)
+            .map(|p| cp::SimulatedPart {
+                name: p.name.clone(),
+                command: p.command,
+                thrust_transform: p.engine.as_ref().map(|e| e.thrust_transform.clone()).unwrap_or_default(),
+            })
+            .collect();
+        log::info!(
+            target: "install",
+            "KSP loaded what the server read from {}: {} parts ({} simulated), {} crafts; {} bodies from KSP",
+            self.catalog.origin(),
+            self.catalog.parts().count(),
+            simulated.len(),
+            self.catalog.crafts().count(),
+            bodies.len()
+        );
+        self.bodies = nova_sim::Ephemeris::new(bodies);
+        self.install_failure = None;
+        // Snapshots to revert to were built on the old bodies.
+        self.launch_snapshot = None;
+        self.prelaunch_snapshot = None;
+        Outcome { install: Some(cp::InstallCheck { parts: simulated, mismatches: vec![] }), ..Outcome::ok() }
     }
 
+    /// Fire the active vessel's next stage. Engines ignite; for each
+    /// decoupler the server separates the vessel here and now, and tells
+    /// the client what to do and what the result is.
     fn op_stage(&mut self) -> Outcome {
         let id = self.world.active_vessel;
         let Some(v) = self.world.vessels.get_mut(&id) else {
@@ -1168,24 +1309,53 @@ impl Core {
             return Outcome::new(cp::Status::Refused, "nothing left to stage");
         }
         let stage = v.stages.remove(0);
-        let mut decouple = Vec::new();
+        let mut decouplers = Vec::new();
         for part_id in stage {
             let Some(part) = v.part_mut(part_id) else { continue };
             if part.is_decoupler() {
-                // Its stage is no longer in the list, but until the client
-                // reports the separation it still divides the vessel.
-                part.fired = true;
-                decouple.push(part_id);
+                decouplers.push(part_id);
             }
             if part.def().is_some_and(|d| d.engine.is_some()) && !part.ignited {
                 part.ignited = true;
                 v.dirty = true;
             }
         }
-        for part in decouple {
-            self.send_control(cp::server_to_client::Kind::Decouple(cp::Decouple { vessel: id, part }));
+        for part in decouplers {
+            self.separate_at(part);
         }
         Outcome::ok()
+    }
+
+    /// Separate the vessel holding `part` at the joint between `part` and
+    /// its parent: the server's own decision (staging now; undocking and
+    /// action groups later come through here too). The world is split
+    /// before anything is sent, and the directive carries the result.
+    fn separate_at(&mut self, part: PartId) {
+        // An earlier separation in the same stage may have moved it.
+        let Some(vessel) = self.world.find_part(part) else { return };
+        let Some(v) = self.world.vessels.get(&vessel) else { return };
+        if v.root() == part {
+            log::info!(target: "control", "decoupler {part} is the root of vessel {vessel}: nothing to separate it from");
+            return;
+        }
+        let impulse = v.part(part).and_then(|p| p.def()).and_then(|d| d.decoupler.as_ref()).map_or(0.0, |d| d.ejection_impulse);
+        let Some(pose) = world::relative_pose(v, part) else { return };
+        let before = v.part_ids();
+        let new = match self.world.separate(vessel, part) {
+            Ok(new) => new,
+            Err(e) => {
+                log::error!(target: "control", "could not separate vessel {vessel} at part {part}: {e}");
+                return;
+            }
+        };
+        let result = self.after_split(vessel, &before, &[new]);
+        self.last_separation = self.last_separation.wrapping_add(1).max(1);
+        let id = self.last_separation;
+        log::info!(target: "control", "separation {id}: vessel {vessel} at part {part}; the piece is vessel {new}");
+        if self.control.is_some() && self.world.scene == Scene::Flight {
+            self.pending_separations.push(PendingSeparation { id, original: vessel, new, pose });
+            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result }));
+        }
     }
 
     // ---- Topic channel -----------------------------------------------------
@@ -1292,6 +1462,9 @@ impl Core {
             Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
+            Op::LoadGame(_) if self.install_failure.is_some() => {
+                Outcome::new(cp::Status::Refused, self.install_failure.clone().unwrap_or_default())
+            }
             Op::LoadGame(g) => {
                 let outcome = self.op_load(&g.name);
                 if outcome.status == cp::Status::Ok {

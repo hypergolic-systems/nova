@@ -43,6 +43,9 @@ namespace Nova.Client {
   sealed class ServerProcess {
     public const string BinaryEnv = "NOVA_SERVER_BIN";
     public const string DataDirEnv = "NOVA_DATA_DIR";
+    // The GameData directory the server reads part definitions from.
+    // Default: this KSP's own, which is the only right answer in play.
+    public const string GameDataEnv = "NOVA_GAMEDATA";
 
     Process process;
     public Announcement Announcement { get; private set; }
@@ -56,12 +59,12 @@ namespace Nova.Client {
 
     // Blocks until the server has announced itself; call it off the main
     // thread. Throws with a message fit to show the player.
-    public void Start(string binary, string dataDirectory, TimeSpan timeout) {
+    public void Start(string binary, string dataDirectory, string gameData, TimeSpan timeout) {
       if (!File.Exists(binary)) throw new FileNotFoundException("nova-server is not installed at " + binary);
       Directory.CreateDirectory(dataDirectory);
       var info = new ProcessStartInfo {
         FileName = binary,
-        Arguments = "--data-dir \"" + dataDirectory + "\"",
+        Arguments = "--data-dir \"" + dataDirectory + "\" --gamedata \"" + gameData + "\"",
         UseShellExecute = false,
         CreateNoWindow = true,
         RedirectStandardInput = true,

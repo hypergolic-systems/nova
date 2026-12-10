@@ -31,7 +31,7 @@ namespace Nova.Client {
     float sceneRequestedAt;
 
     readonly Dictionary<uint, LiveVessel> live = new Dictionary<uint, LiveVessel>();
-    // KSP vessels made by a separation the server has not answered yet.
+    // KSP vessels made by a breakage the server has not answered yet.
     readonly List<Vessel> limbo = new List<Vessel>();
 
     // The last output the server sent for each part, by part id.
@@ -47,7 +47,20 @@ namespace Nova.Client {
     // Events sent and not yet answered: frame sequence number and handlers.
     readonly Queue<KeyValuePair<ulong, List<Action<P.EventResult>>>> awaiting = new Queue<KeyValuePair<ulong, List<Action<P.EventResult>>>>();
     readonly List<uint> pendingSnapshots = new List<uint>();
-    readonly List<P.Decouple> pendingDecouples = new List<P.Decouple>();
+
+    // Separate directives received and not yet carried out, in the order
+    // the server sent them, each with the timeline it was sent on.
+    struct PendingSeparation {
+      public P.Separate Directive;
+      public uint Epoch;
+    }
+    readonly List<PendingSeparation> pendingSeparations = new List<PendingSeparation>();
+    // The epoch of the last Reconcile received (applied or not): directives
+    // that follow it belong to that timeline.
+    uint receivedEpoch;
+    // The id of the last Separate directive carried out.
+    uint separationsApplied;
+    readonly List<P.SeparationNote> separationNotes = new List<P.SeparationNote>();
 
     void QueueEvent(P.Event e, Action<P.EventResult> done = null) => pendingEvents.Add(new PendingEvent { Event = e, Done = done });
 
@@ -58,7 +71,8 @@ namespace Nova.Client {
       pendingEvents.Clear();
       awaiting.Clear();
       pendingSnapshots.Clear();
-      pendingDecouples.Clear();
+      pendingSeparations.RemoveAll(p => p.Epoch != newEpoch);
+      separationNotes.Clear();
       limbo.Clear();
       outputs.Clear();
     }
@@ -78,7 +92,10 @@ namespace Nova.Client {
         Ut = Planetarium.GetUniversalTime(),
         WarpRate = Planetarium.fetch.timeScale * Time.timeScale,
         Paused = paused,
+        SeparationsApplied = separationsApplied,
       };
+      frame.SeparationNotes.AddRange(separationNotes);
+      separationNotes.Clear();
       if (flight) {
         foreach (LiveVessel lv in live.Values) {
           if (lv.Vessel == null || lv.Vessel.state == Vessel.State.DEAD) continue;
@@ -153,7 +170,13 @@ namespace Nova.Client {
           Log.Error("frame " + output.Seq + " carried " + handlers.Count + " events and got " + output.EventResults.Count + " results");
         for (int i = 0; i < handlers.Count && i < output.EventResults.Count; i++) {
           P.EventResult result = output.EventResults[i];
-          if (result.Status != P.Status.StatusOk) {
+          if (result.Status == P.Status.StatusSuperseded) {
+            // It crossed a Separate directive. Not a fault: the directive's
+            // identities are taken, and what KSP holds that differs from
+            // them is found and reported again by TrackStructure.
+            stats.Superseded++;
+            Log.Info("an event crossed a separation and was not applied: " + result.Message);
+          } else if (result.Status != P.Status.StatusOk) {
             stats.EventFailures++;
             Log.Warn("the server did not accept an event: " + result.Status + " " + result.Message);
           }
@@ -191,8 +214,6 @@ namespace Nova.Client {
     // events for the next one.
     void TrackFlight() {
       if (epoch == 0 || !desiredApplied || !FlightGlobals.ready) return;
-      foreach (P.Decouple d in pendingDecouples) Decouple(d);
-      pendingDecouples.Clear();
       TrackStructure();
       foreach (LiveVessel lv in live.Values) {
         Vessel v = lv.Vessel;
@@ -216,38 +237,151 @@ namespace Nova.Client {
       }
     }
 
-    // The Decouple directive: break the joint above the part. What that does
-    // to the vessels is found, like any other separation, by TrackStructure.
-    void Decouple(P.Decouple directive) {
-      if (!FlightGlobals.FindLoadedPart(directive.Part, out Part part) || part == null || part.parent == null) {
-        Log.Warn("asked to decouple part " + directive.Part + ", which is not a loaded part with a parent");
-        return;
+    // ---- Separate: what the server decided ----------------------------------
+    //
+    // proto/nova_control.proto, "Who changes a vessel's structure". The
+    // server has already separated the vessel in its world; the directive
+    // says where to break and what the result is. Nothing here is reported
+    // back as a split.
+
+    void OnSeparate(P.Separate directive) {
+      pendingSeparations.Add(new PendingSeparation { Directive = directive, Epoch = receivedEpoch != 0 ? receivedEpoch : epoch });
+      stats.SeparationsReceived++;
+    }
+
+    // Carry out the directives that are due. One is due when it belongs to
+    // the timeline the scene is on, the game is running (a joint is broken
+    // between physics steps), and any desired world sent before it has been
+    // applied: directives and desired worlds take effect in the order the
+    // server sent them.
+    void RunSeparations() {
+      if (pendingSeparations.Count == 0 || State != Link.Up) return;
+      if (!HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready || epoch == 0 || sceneLoading || FlightDriver.Pause) return;
+      while (pendingSeparations.Count > 0) {
+        PendingSeparation next = pendingSeparations[0];
+        if (next.Epoch != epoch) return;
+        if (!desiredApplied && desired != null && (desired.Epoch != epoch || next.Directive.Id > desired.LastSeparation)) return;
+        pendingSeparations.RemoveAt(0);
+        Separate(next.Directive);
       }
-      Part above = part.parent;
-      Vector3 away = (part.transform.position - above.transform.position).normalized;
-      part.decouple(0f);
-      // STAND-IN: stock's ejection force for one physics frame, half to
-      // each side. Separation dynamics are KSP's.
-      NovaPartModule nova = part.FindModuleImplementing<NovaPartModule>();
-      float force = nova != null ? nova.ejectionForce * 0.5f : 0f;
-      if (force > 0f && part.rb != null && above.rb != null) {
-        part.rb.AddForce(away * force, ForceMode.Force);
-        above.rb.AddForce(-away * force, ForceMode.Force);
+    }
+
+    void Separate(P.Separate directive) {
+      live.TryGetValue(directive.Vessel, out LiveVessel original);
+      bool exists = FlightGlobals.FindLoadedPart(directive.Part, out Part part) && Alive(part);
+      string note = null;
+      if (!exists) {
+        note = "part " + directive.Part + " no longer exists";
+      } else if (part.parent == null || original == null || part.vessel != original.Vessel) {
+        note = "part " + directive.Part + " was no longer attached within vessel " + directive.Vessel;
+      } else {
+        Part above = part.parent;
+        Vector3 away = (part.transform.position - above.transform.position).normalized;
+        part.decouple(0f);
+        // Newton-seconds to each side; KSP's rigid bodies are in tonnes, so
+        // its impulse unit is the kilonewton-second.
+        float impulse = (float)(directive.Impulse / 1000.0);
+        if (impulse > 0f && part.rb != null && above.rb != null) {
+          part.rb.AddForce(away * impulse, ForceMode.Impulse);
+          above.rb.AddForce(-away * impulse, ForceMode.Impulse);
+        }
+        stats.SeparationsExecuted++;
       }
-      stats.Decouples++;
+
+      // The identities are the server's whatever KSP could do: its world
+      // has changed. What KSP holds that differs from them (a destroyed
+      // part, a piece in further pieces) is found by TrackStructure and
+      // reported against them.
+      var record = new Dictionary<string, object> {
+        ["id"] = directive.Id,
+        ["vessel"] = directive.Vessel,
+        ["part"] = directive.Part,
+        ["impulse"] = directive.Impulse,
+        ["executed"] = note == null,
+        ["note"] = note,
+        ["ut"] = Planetarium.GetUniversalTime(),
+      };
+      var identities = new List<object>();
+      foreach (P.VesselIdentity identity in directive.Results) {
+        LiveVessel lv = Adopt(identity, original, identity.Vessel == directive.Vessel);
+        var entry = new Dictionary<string, object> {
+          ["vessel"] = identity.Vessel,
+          ["root_part"] = identity.RootPart,
+          ["parts"] = new List<object>(new List<uint>(identity.Parts ?? new uint[0]).ConvertAll(x => (object)x)),
+          ["hash"] = BitConverter.ToString(identity.StructureHash ?? new byte[0]).Replace("-", "").ToLowerInvariant(),
+          ["ksp_id"] = lv.Vessel != null ? lv.Vessel.persistentId : 0,
+          ["ksp_object"] = lv.Vessel != null ? lv.Vessel.GetInstanceID() : 0,
+        };
+        if (lv.Vessel != null) {
+          // Where KSP has its root at the moment of separation, for the
+          // harness to compare with where the server held it.
+          P.Kinematics k = Frames.Of(lv.Vessel);
+          entry["position"] = new List<object> { k.Position.X, k.Position.Y, k.Position.Z };
+        }
+        identities.Add(entry);
+      }
+      record["result"] = identities;
+      separationLog.Add(record);
+
+      separationsApplied = directive.Id;
+      if (note != null) {
+        separationNotes.Add(new P.SeparationNote { Id = directive.Id, Note = note });
+        Log.Info("separation " + directive.Id + ": " + note + "; the server's identities were taken all the same");
+      }
+    }
+
+    // Give the scene one of the identities a Separate directive carries.
+    LiveVessel Adopt(P.VesselIdentity identity, LiveVessel original, bool isOriginal) {
+      LiveVessel lv = isOriginal ? original : null;
+      if (lv == null) {
+        lv = new LiveVessel { Id = identity.Vessel, Verified = true };
+        foreach (uint id in identity.Parts ?? new uint[0])
+          lv.Parent[id] = original != null && original.Parent.TryGetValue(id, out uint parent) ? parent : 0;
+        live[lv.Id] = lv;
+      }
+      Update(lv, identity);
+      if (isOriginal && lv.Vessel != null) return lv;
+
+      // The KSP vessel standing for it is the one its root part is in. If
+      // the root part is gone, none is: the server's vessel ends with its
+      // root, and TrackStructure reports the survivors as new vessels.
+      Vessel vessel = null;
+      if (FlightGlobals.FindLoadedPart(identity.RootPart, out Part root) && Alive(root)) vessel = root.vessel;
+      if (vessel != null) {
+        foreach (LiveVessel other in live.Values)
+          if (other != lv && other.Vessel == vessel) vessel = null;
+      }
+      lv.Vessel = vessel;
+      if (vessel != null) {
+        limbo.Remove(vessel);
+        AdoptId(vessel, identity.Vessel);
+        lv.Situation = Frames.Situation(vessel.situation);
+        lv.Packed = vessel.packed;
+      }
+      return lv;
     }
 
     static bool Alive(Part part) =>
       part != null && part.State != PartStates.DEAD && part.vessel != null && part.vessel.state != Vessel.State.DEAD;
 
-    // Compare each server vessel's part set with where those parts are now
-    // in KSP. Parts that are in another KSP vessel have separated
-    // (VesselSplit); parts that are gone were destroyed (PartDestroyed).
-    // This does not care why: a decoupler, a broken joint and a crash all
-    // arrive the same way.
+    // ---- Breakage: what physics decided --------------------------------------
     //
-    // While a separation is unanswered the new vessels have no server id,
-    // so nothing more is reported until the answer is in.
+    // Compare each server vessel's part set with where those parts are now
+    // in KSP. Parts that are in another KSP vessel have broken away
+    // (VesselSplit); parts that are gone were destroyed (PartDestroyed).
+    // What the server itself decided never shows up here: by the time this
+    // runs, a Separate directive's identities have been taken, and the
+    // scene agrees with them.
+    //
+    // Everything is reported explicitly: the server works nothing out. A
+    // destroyed part is reported only once nothing is attached beyond it
+    // (children before parents, after the split that takes the survivors
+    // away). When a vessel's root part is destroyed, KSP makes a new vessel
+    // of each part that was on it; the server's vessel ends with its root,
+    // so every survivor is reported as a new vessel and none keeps the id.
+    //
+    // While a breakage is unanswered the new vessels have no server id, so
+    // nothing more is reported until the answer is in.
     void TrackStructure() {
       if (awaiting.Count > 0) return;
       List<LiveVessel> gone = null;
@@ -273,10 +407,12 @@ namespace Nova.Client {
           where[id] = part;
           if (id == lv.Parts[0]) root = part;
         }
-        // The vessel is wherever its root part is.
+        // The vessel is wherever its root part is, and nowhere if that is
+        // gone: then every surviving part has left it.
         if (root != null && root.vessel != lv.Vessel) lv.Vessel = root.vessel;
+        Vessel home = root != null ? lv.Vessel : null;
         foreach (KeyValuePair<uint, Part> kv in where) {
-          if (kv.Value.vessel == lv.Vessel) continue;
+          if (kv.Value.vessel == home) continue;
           if (away == null) away = new Dictionary<Vessel, List<uint>>();
           if (!away.TryGetValue(kv.Value.vessel, out List<uint> set)) away[kv.Value.vessel] = set = new List<uint>();
           set.Add(kv.Key);
@@ -301,7 +437,7 @@ namespace Nova.Client {
               at = parent;
               if (where.TryGetValue(at, out ancestor)) break;
             }
-            if (ancestor != null && ancestor.vessel != lv.Vessel && away != null && away.TryGetValue(ancestor.vessel, out List<uint> set)) set.Add(id);
+            if (ancestor != null && ancestor.vessel != home && away != null && away.TryGetValue(ancestor.vessel, out List<uint> set)) set.Add(id);
             else staying.Add(id);
           }
         }
@@ -411,7 +547,9 @@ namespace Nova.Client {
       public long PartOutputs;
       public long EventFailures;
       public int Splits;
-      public int Decouples;
+      public int Superseded;
+      public int SeparationsReceived;
+      public int SeparationsExecuted;
       public int Reconciles;
       public int Kept, Rebuilt, Materialised, TornDown;
       public int PartsReused, PartsBuilt;

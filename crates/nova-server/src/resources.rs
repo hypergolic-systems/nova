@@ -209,11 +209,8 @@ impl Layout {
         let rank_of = |stage: i32| -> i32 {
             if stage == NEVER_DISCARDED {
                 drain_rank_from_staging(None, events)
-            } else if (stage as usize) < events {
-                drain_rank_from_staging(Some(events - 1 - stage as usize), events)
             } else {
-                // Fired, waiting for the client to report the separation.
-                1
+                drain_rank_from_staging(Some(events.saturating_sub(1).saturating_sub(stage as usize)), events)
             }
         };
 
@@ -1155,22 +1152,25 @@ mod tests {
     }
 
     #[test]
-    fn a_fired_decoupler_still_divides_the_vessel_until_the_split_is_reported() {
+    fn stage_numbers_do_not_move_when_a_stage_fires_and_a_separation_leaves_two_whole_vessels() {
         let (mut w, v) = launched("two-stage");
         let before = w.vessels[&v].discard_stages();
+        let decoupler = part(&w, v, "decoupler").id;
         {
             let vessel = w.vessels.get_mut(&v).unwrap();
             vessel.stages.remove(0); // booster ignition
-            assert_eq!(vessel.discard_stages(), before, "stage numbers do not move when a stage fires");
-            let fired = vessel.stages.remove(0); // the decoupler
-            vessel.part_mut(fired[0]).unwrap().fired = true;
             assert_eq!(vessel.discard_stages(), before);
+            vessel.stages.remove(0); // the decoupler
         }
-        // Without the flag the two halves would be one stage, and the
-        // booster engine would reach the upper stage's oxygen.
-        let vessel = w.vessels.get_mut(&v).unwrap();
-        vessel.parts.iter_mut().for_each(|p| p.fired = false);
-        assert!(vessel.discard_stages().values().all(|s| *s == NEVER_DISCARDED));
+        // The server separates in the step in which the stage fires: there
+        // is no vessel with a fired decoupler still in it. Each half is
+        // then one stage of its own, with nothing left to discard.
+        let new = w.separate(v, decoupler).unwrap();
+        assert!(w.vessels[&v].discard_stages().values().all(|s| *s == NEVER_DISCARDED));
+        assert!(w.vessels[&new].discard_stages().values().all(|s| *s == NEVER_DISCARDED));
+        // So the booster engine cannot reach the upper stage's oxygen: it
+        // is not in the same vessel.
+        assert!(w.vessels[&new].parts.iter().all(|p| p.name != "cryoTank"));
     }
 
     /// Rates of the three kerolox tanks of `drop-tanks`: core, then the two
