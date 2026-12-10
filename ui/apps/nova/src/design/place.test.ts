@@ -92,6 +92,31 @@ describe('placeDocked beside the flight rack', () => {
     expect(hit(r, rack)).toBe(false);
     expect(r.x + r.w).toBeGreaterThan(VIEW.w - 20);
   });
+
+  it('sits beside the rack at a UI scale that widens the rack\'s own margin', () => {
+    // At 1.5x the rack ends 12 px short of the screen edge, not 8.
+    const rack: Rect = { x: 1307, y: 65, w: 601, h: 1000 };
+    const r = placeDocked({ w: 600, h: 660 }, VIEW, [rack]);
+    expect(hit(r, rack)).toBe(false);
+    expect(r.x + r.w).toBeLessThanOrEqual(rack.x);
+    expect(r.x + r.w).toBeGreaterThan(rack.x - 40);
+  });
+});
+
+describe('placeBeside under a panel that takes no pointer', () => {
+  it('a map icon under the docked summary: the glance goes beside the summary, not over it', () => {
+    const rack: Rect = { x: 1510, y: 44, w: 402, h: 1000 };
+    const summary: Rect = { x: 1098, y: 44, w: 400, h: 440 };
+    for (let x = 1100; x <= 1370; x += 30) {
+      for (let y = 50; y <= 440; y += 30) {
+        const anchor: Rect = { x, y, w: 120, h: 30 };
+        const r = placeBeside(anchor, 'map', { w: 400, h: 260 }, VIEW, [rack, summary]);
+        expect(inside(r), `inside at ${x},${y}`).toBe(true);
+        expect(hit(r, summary), `covers the summary at ${x},${y}`).toBe(false);
+        expect(hit(r, rack), `covers the rack at ${x},${y}`).toBe(false);
+      }
+    }
+  });
 });
 
 describe('placeDockSlot', () => {

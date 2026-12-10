@@ -68,12 +68,18 @@
     : 'Surface',
   );
 
-  /** The rack, as furniture a map-view card must not cover. */
-  function rackRect(): Rect[] {
-    const el = document.querySelector('aside.sr');
-    if (!el) return [];
-    const r = el.getBoundingClientRect();
-    return [{ x: r.left, y: r.top, w: r.width, h: r.height }];
+  /** What is already on the flight screen, as furniture a map-view card
+   *  must not cover: the rack, the time bar, the annunciator, the fleet
+   *  panel, and Dragonglass's staging stack and navball. Panels are 92%
+   *  opaque, so one over another shows both. Read when a card is placed. */
+  const FURNITURE = 'aside.sr, .tb, .an, .wp, .staging-stack, .navball-cluster';
+  function furniture(): Rect[] {
+    const out: Rect[] = [];
+    for (const el of document.querySelectorAll(FURNITURE)) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push({ x: r.left, y: r.top, w: r.width, h: r.height });
+    }
+    return out;
   }
 </script>
 
@@ -134,7 +140,7 @@
 
 <!-- Map view: a glance at the vessel pointed at, a summary of the one
      selected there. The rack keeps the full view. -->
-<VesselViewLayer dock="summary" avoid={rackRect} exclude={shownId} />
+<VesselViewLayer dock="summary" avoid={furniture} exclude={shownId} />
 
 {#if model}
   <SideRack>

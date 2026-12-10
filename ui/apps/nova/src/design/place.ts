@@ -100,6 +100,20 @@ export function placeBeside(
     fit(left, anchor.y - GAP - card.h, card, view),
     fit(right, anchor.y - GAP - card.h, card, view),
   );
+  if (source === 'map') {
+    // An icon lying under a panel that takes no pointer (the summary
+    // docked in the flight map) can still be hovered, and then every
+    // place beside the icon is over that panel. Go beside the panel.
+    for (const k of keepOut) {
+      if (overlap(k, anchor) === 0) continue;
+      candidates.push(
+        fit(k.x - GAP - card.w, top, card, view),
+        fit(k.x + k.w + GAP, top, card, view),
+        fit(centred, k.y + k.h + GAP, card, view),
+        fit(centred, k.y - GAP - card.h, card, view),
+      );
+    }
+  }
   return best(candidates, anchor, keepOut);
 }
 
@@ -118,7 +132,9 @@ export function placeDocked(card: Size, view: Size, keepOut: Rect[]): Rect {
   // Beside a panel that owns the right edge (the flight rack), before
   // giving the edge up altogether.
   for (const k of keepOut) {
-    if (k.x + k.w < view.w - MARGIN || k.w <= 96) continue;
+    // "Owns the right edge" allows for the panel's own margin, which
+    // grows with the UI scale.
+    if (k.x + k.w < view.w - 4 * MARGIN || k.w <= 96) continue;
     const x = k.x - GAP - card.w;
     candidates.push(fit(x, Math.max(MARGIN, k.y), card, view), fit(x, (view.h - card.h) / 2, card, view), fit(x, b, card, view));
   }
