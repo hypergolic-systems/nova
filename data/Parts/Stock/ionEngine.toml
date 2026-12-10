@@ -1,0 +1,43 @@
+# IX-6315 "Dawn" Electric Propulsion System (stock `ionEngine`).
+# Nova's design for it, ported from configs/overrides/propulsion/ionEngine.cfg
+# by `stock-census port`. The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch removed the part's `EFFECTS` and set
+# `stagingIcon = LIQUID_ENGINE`. It removed the part's ModuleEnginesFX. It
+# left the part's FXModuleAnimateThrottle, ModuleCargoPart, ModuleTestSubject
+# in place.
+part = "ionEngine"
+dry_mass_kg = 250          # stock's mass: the patch leaves it alone
+
+# NSTAR-class thruster (Dawn heritage). Two cross-system inputs —
+# Xenon (Staging / Topological) and ElectricCharge (Process /
+# Uniform) — coupled post-solve: thrust = min(xeAct, ecAct). Waste
+# heat exports to the Process Heat bus (Critical priority) — needs a
+# radiator in the stack or the engine overtemps and trips. Trip is
+# sticky; cleared via the `setIonResetTrip` topic op.
+[ion_engine]
+thrust_n = 90              # the patch: 0.09, kN — NSTAR rated
+isp_s = 3100               # s vac — NSTAR
+rated_power_w = 2300       # W at full throttle
+jet_efficiency = 0.66      # fraction EC → jet (waste = 0.34)
+thermal_mass_j_per_k = 5000 # J/K — engine block heat capacity
+ambient_k = 290            # K — vacuum-soak reference
+max_operating_temp_k = 1500 # K — overtemp trip threshold
+max_heat_rejection_w = 1500 # W — heat outlet bandwidth
+trip_propellant_shortfall = 0.05 # δSatisfaction (xe vs ec) for trip
+class = "ionic"
+chemistry = "ion"          # _finalize/chemistry.cfg: the propellant below
+
+[[ion_engine.propellant]]
+resource = "Xenon"
+ratio = 1                  # by volume
+
+# Waterfall plume. `throttle` is published by NovaIonEngineModule
+# (via IWaterfallControllerProvider — injected by WaterfallInitializePatch
+# postfix on ModuleWaterfallFX.Initialize). Nova also publishes
+# `ionTripped`, `ionHeat`, `ionEcDraw` and the base `active` — the
+# stock waterfall-ion-xenon-1 template only consumes `throttle`,
+# but a Nova-specific template can hook the others.
+[effects]
+waterfall_template = "waterfall-ion-xenon-1"
+waterfall_module_id = "novaIonFX"

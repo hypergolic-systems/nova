@@ -1,0 +1,19 @@
+# Communotron DTS-M1 (stock `mediumDishAntenna`).
+# Nova's design for it, ported from
+# configs/overrides/communications/mediumDishAntenna.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# DTS-M1 — direct, tier 4 (parallel to HG-55). Knee ≈ 15 Mm
+# vs KSC, two-of-itself at 1.5 Mm.
+#
+# It removed the part's ModuleDataTransmitter, ModuleDeployableAntenna. It
+# left the part's ModuleCargoPart in place.
+part = "mediumDishAntenna"
+dry_mass_kg = 50           # stock's mass: the patch leaves it alone
+
+[antenna]
+tx_power_w = 50
+gain = 10
+max_rate_bps = 5000        # between two of these at ref_distance_m
+ref_distance_m = 1500000
+deploy_animation = "Deploy"

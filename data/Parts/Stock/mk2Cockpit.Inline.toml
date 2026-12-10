@@ -1,0 +1,41 @@
+# Mk2 Inline Cockpit (stock `mk2Cockpit.Inline`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/mk2Cockpit_Inline.cfg and
+# configs/overrides/propulsion/mk2Cockpit_Inline.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleInventoryPart, ModuleLiftingSurface, ModuleReactionWheel,
+# ModuleScienceContainer, ModuleScienceExperiment. It left the part's
+# FlagDecal, ModuleColorChanger in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 4500000 J → 1350000 J, and its rate 1250 W → 375 W (a
+#     battery is 9 kJ per stock unit of ElectricCharge; this one was 30)
+part = "mk2Cockpit.Inline"
+dry_mass_kg = 2000         # stock's mass: the patch leaves it alone
+command = true
+crew_capacity = 2
+
+[load]
+power_w = 75               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 1350000       # stock: 150 units of ElectricCharge (9 kJ each)
+max_rate_w = 375           # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 15000
+yaw_torque_nm = 15000
+roll_torque_nm = 15000
+power_w = 750              # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

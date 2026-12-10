@@ -1,0 +1,15 @@
+# Advanced Reaction Wheel Module, Large (stock `asasmodule1-2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/asasmodule1-2.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleReactionWheel. It left the part's
+# ModuleCargoPart in place.
+part = "asasmodule1-2"
+dry_mass_kg = 200          # stock's mass: the patch leaves it alone
+
+[reaction_wheel]
+pitch_torque_nm = 30000
+yaw_torque_nm = 30000
+roll_torque_nm = 30000
+power_w = 1500             # with one axis at full torque

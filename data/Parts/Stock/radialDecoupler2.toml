@@ -1,0 +1,21 @@
+# TT-70 Radial Decoupler (stock `radialDecoupler2`).
+# Nova's design for it, ported from
+# configs/overrides/structural/decouplerRadialTT-70.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleAnchoredDecoupler. It left the part's
+# ModuleCargoPart, ModuleTestSubject, ModuleToggleCrossfeed in place.
+part = "radialDecoupler2"
+dry_mass_kg = 50           # stock's mass: the patch leaves it alone
+
+[decoupler]
+ejection_impulse_ns = 2600 # to each side: ejectionForce = 260 kN, halved, for one 0.02 s frame
+explosive_node = "srf"
+
+[[decoupler.crossfeed]]
+resource = "RP-1"
+direction = "up"
+
+[[decoupler.crossfeed]]
+resource = "Liquid Oxygen"
+direction = "up"

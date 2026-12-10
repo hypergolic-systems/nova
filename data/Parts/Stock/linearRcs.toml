@@ -1,0 +1,17 @@
+# Place-Anywhere 7 Linear RCS Port (stock `linearRcs`).
+# Nova's design for it, ported from configs/overrides/propulsion/rcsLinear.cfg
+# by `stock-census port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's FXModuleAnimateRCS, ModuleRCSFX. It left the part's
+# ModuleCargoPart in place.
+part = "linearRcs"
+dry_mass_kg = 20           # stock's mass: the patch leaves it alone
+
+[rcs]
+thrust_n = 2000            # per nozzle, vacuum
+isp_s = 230                # vacuum
+thruster_transform = "RCSthruster"
+
+[[rcs.propellant]]
+resource = "Hydrazine"
+ratio = 1                  # by volume

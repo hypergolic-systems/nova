@@ -1,0 +1,29 @@
+# S3 KS-25 "Vector" Liquid Fuel Engine (stock `SSME`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineSSME.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleAlternator, ModuleEnginesFX. It left the part's
+# FXModuleAnimateThrottle, ModuleGimbal, ModuleJettison, ModuleSurfaceFX,
+# ModuleTestSubject in place.
+part = "SSME"
+dry_mass_kg = 4000         # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 1000000         # vacuum
+isp_s = 452                # vacuum
+class = "vacuum"
+chemistry = "hydrolox"     # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 3                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 1                  # by volume
+
+[engine.gimbal]
+range_deg = 10.5           # as stock
+transform = "Nozzle"       # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

@@ -1,0 +1,18 @@
+# RV-1X-A RCS Thruster Block (ReStock Plus `restock-rcs-block-multi-mini-2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-rcs-block-multi-mini-2.cfg by
+# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleRCSFX. It left the part's ModuleCargoPart,
+# ModulePartVariants, ModuleRestockDepthMask, ModuleRestockRCSGlow in place.
+part = "restock-rcs-block-multi-mini-2"
+dry_mass_kg = 5            # ReStock Plus's mass: the patch leaves it alone
+
+[rcs]
+thrust_n = 100             # per nozzle, vacuum
+isp_s = 240                # vacuum
+thruster_transform = "RCSthruster"
+
+[[rcs.propellant]]
+resource = "Hydrazine"
+ratio = 1                  # by volume

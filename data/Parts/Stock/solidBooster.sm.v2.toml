@@ -1,0 +1,33 @@
+# RT-5 "Flea" Solid Fuel Booster (stock `solidBooster.sm.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/solidBoosterRT-5.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleEngines. It left the part's ModuleCargoPart,
+# ModuleJettison, ModulePartVariants, ModuleSurfaceFX, ModuleTestSubject in
+# place.
+part = "solidBooster.sm.v2"
+dry_mass_kg = 450          # stock's mass: the patch leaves it alone
+
+# Stock: 140u × 7.5 kg/u = 1050 kg. Nova: 1050/1.8 ≈ 583 L → 585.
+# Stock holds 140 units of SolidFuel (1050 kg); this holds 585 L of Solid
+# Propellant (1053 kg).
+[tank_volume]
+volume_l = 585
+max_rate_l_per_s = 100     # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 585
+
+[engine]
+thrust_n = 192000          # vacuum
+isp_s = 225                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume

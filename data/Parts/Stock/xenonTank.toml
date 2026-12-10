@@ -1,0 +1,16 @@
+# PB-X150 Xenon Container (stock `xenonTank`).
+# Nova's design for it, ported from configs/overrides/propulsion/xenonTank.cfg
+# by `stock-census port`. The format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModuleCargoPart in place.
+part = "xenonTank"
+dry_mass_kg = 24           # stock's mass: the patch leaves it alone
+
+# Stock holds 720 units of XenonGas (72 kg); this holds 36 L of Xenon (72 kg).
+[tank_volume]
+volume_l = 36
+max_rate_l_per_s = 10      # in or out, shared by the slices
+
+[[tank]]
+resource = "Xenon"
+capacity_l = 36

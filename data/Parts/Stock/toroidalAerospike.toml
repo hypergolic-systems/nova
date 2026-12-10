@@ -1,0 +1,25 @@
+# T-1 Toroidal Aerospike "Dart" Liquid Fuel Engine (stock `toroidalAerospike`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineAerospike.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleAlternator, ModuleEngines. It left the part's
+# FXModuleAnimateThrottle, ModuleCargoPart, ModuleJettison, ModuleSurfaceFX,
+# ModuleTestSubject in place.
+part = "toroidalAerospike"
+dry_mass_kg = 1000         # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 180000          # vacuum
+isp_s = 436                # vacuum
+class = "vacuum"
+chemistry = "hydrolox"     # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 3                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 1                  # by volume

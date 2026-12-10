@@ -19,7 +19,7 @@
 //! dry_mass_kg = 350          # the part with nothing in it
 //! command = true             # optional: the vessel can be controlled from it
 //!
-//! [[tank]]                   # any number; all start full
+//! [[tank]]                   # the default loadout; any number; all start full
 //! resource = "Liquid Hydrogen"
 //! capacity_l = 2000
 //! insulation = "bac"         # optional: mli (default), heavy_mli, bac, zbo
@@ -27,7 +27,7 @@
 //! [battery]
 //! capacity_j = 18000
 //!
-//! [load]                     # constant electrical draw
+//! [load]                     # constant electrical draw (avionics)
 //! power_w = 30
 //!
 //! [generator]                # constant electrical output
@@ -62,13 +62,162 @@
 //! seconds. Everything but `part` and `dry_mass_kg` is optional; a part
 //! with only those two is structural.
 //!
+//! ## Declared, not yet simulated
+//!
+//! A definition says everything that is designed about a part, whether or
+//! not the server acts on it yet. What it does not act on is still read
+//! and checked as strictly as the rest, and kept:
+//!
+//! - a whole component the server does not simulate is *inert*: the part
+//!   loads and flies without it ([`PartDef::inert`], by table name);
+//! - an attribute of a simulated component that nothing reads yet is
+//!   *unused* ([`PartDef::unused`], by path, such as `engine.gimbal`).
+//!
+//! Both hold the tables as written. [`INERT_COMPONENTS`] and
+//! [`UNUSED_ATTRIBUTES`] list them; when the server learns one, it leaves
+//! the list and nothing else about the files changes.
+//!
+//! ```toml
+//! crew_capacity = 3          # unused: seats
+//!
+//! [tank_volume]              # unused, but checked against the [[tank]]s:
+//! volume_l = 2000            # what the part holds, however it is divided.
+//! max_rate_l_per_s = 1000    # Pipe capacity in and out, shared by the
+//!                            # slices in proportion to their capacity.
+//! holds = ["Solid Propellant"]   # optional: the only resources it may be
+//!                            # configured to hold; absent, any fluid.
+//! # Σ capacity_l × (1 + the insulation's volume penalty) ≤ volume_l:
+//! # heavy_mli and bac take 5 % of a slice, zbo 10 %.
+//!
+//! [battery]
+//! capacity_j = 18000
+//! max_rate_w = 100           # unused: charge and discharge limit
+//!
+//! [load]
+//! power_w = 30
+//! test_power_w = 1000        # unused: a switchable load for exercising the bus
+//!
+//! [solar]
+//! power_w = 60
+//! tracking = true            # unused
+//! sun_transform = "suncatcher"   # unused: what must see the sun
+//! deploy_animation = "solarpanels"   # a panel that unfolds is inert whole,
+//! retractable = false        # folded panels making power being worse than none
+//!
+//! [engine]
+//! class = "booster"          # unused: booster, sustainer or vacuum
+//! chemistry = "kerolox"      # unused: the name of the propellant mixture
+//! [engine.gimbal]            # unused
+//! range_deg = 3
+//! transform = "Gimbal"       # optional
+//!
+//! [fuel_cell]
+//! manifold_l = 1.466         # unused: reactants held inside, both together,
+//! manifold_refill_l_per_s = 0.1466   # and how fast the tanks refill them
+//!
+//! [decoupler]
+//! explosive_node = "top"     # unused: top (default), bottom, srf
+//! [[decoupler.crossfeed]]    # unused: resources allowed across it
+//! resource = "RP-1"
+//! direction = "up"           # optional: up, or both (default)
+//!
+//! [rtg]                      # in place of [generator]: simulated as a
+//! power_w = 125              # constant generator; the rest is unused
+//! half_life_days = 32032
+//! thermal_output_w = 2000
+//! max_operating_temp_c = 525
+//! thermal_mass_j_per_k = 2000
+//! max_heat_out_w = 3000
+//! vacuum_rejection_w = 1800
+//! atm_rejection_w = 2200
+//!
+//! # Inert components, each one table:
+//!
+//! [probe]                    # an uncrewed core's control over a link
+//! sas_level = 2
+//! command_capacity_bytes = 2000
+//! command_decay_bytes_per_s = 0.1667
+//! command_receive_bytes_per_s = 100
+//! input_cost_bytes_per_s = 50
+//!
+//! [reaction_wheel]
+//! pitch_torque_nm = 5000
+//! yaw_torque_nm = 5000
+//! roll_torque_nm = 5000
+//! power_w = 250              # with one axis at full torque
+//!
+//! [rcs]
+//! thrust_n = 1000            # per nozzle, vacuum
+//! isp_s = 230
+//! thruster_transform = "RCSthruster"
+//! [[rcs.propellant]]
+//! resource = "Hydrazine"
+//! ratio = 1
+//!
+//! [ion_engine]               # thrust_n, isp_s, class, [[ion_engine.propellant]],
+//! ...                        # power and heat: see `IonEngineDoc`
+//!
+//! [antenna]
+//! tx_power_w = 5
+//! gain = 1
+//! max_rate_bps = 50          # between two of these at ref_distance_m
+//! ref_distance_m = 1000
+//! deploy_animation = "antenna"   # optional
+//!
+//! [docking_port]
+//! node_type = "size1"
+//! node_transform = "dockingNode"     # optional
+//! reference_node = "top"             # optional
+//! control_transform = "controlNode"  # optional
+//! undock_impulse_ns = 150            # optional, to each side
+//!
+//! [data_storage]
+//! capacity_bytes = 102400
+//!
+//! [light]
+//! power_w = 50
+//!
+//! [thermometer]
+//! power_w = 10
+//!
+//! [mystery_goo]
+//! capacity = 3
+//! deploy_animation = "Deploy"
+//! allowed_samples = ["mystery-goo-prime", "mystery-goo-dark"]
+//! initial_samples = ["mystery-goo-prime", "mystery-goo-prime", "mystery-goo-dark"]
+//!
+//! [landing_leg]
+//! deploy_animation = "Deploy"
+//! motor_power_w = 30
+//! deploy_s = 2
+//! deploy_threshold = 1.0
+//! requires_staging = true
+//! starts_deployed = false
+//!
+//! [radiator]
+//! vacuum_cooling_w = 5000
+//! atm_cooling_w = 7000
+//! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
+//! deploy_animation = "Deploy"    # optional
+//!
+//! [effects]                  # the engine's plume, for Waterfall
+//! waterfall_template = "waterfall-kerolox-sustainer-1"
+//! waterfall_module_id = "novaSkipperFX"              # optional
+//! waterfall_controllers = ["atmosphereDepth", "random"]   # optional
+//! ```
+//!
 //! # Resources: `[[resource]]`
 //!
 //! ```toml
 //! [[resource]]
 //! name = "Liquid Hydrogen"
-//! density_kg_per_l = 0.07    # 0 for electric charge, which is joules
-//! boiloff_per_s = 5.0e-6     # optional: fraction of capacity, uncooled
+//! abbreviation = "LH2"       # optional
+//! density_kg_per_l = 0.07    # 0 for electric charge and heat, which are joules
+//! boiloff_per_day = 0.03     # optional: fraction of capacity a day (86 400 s)
+//!                            # under plain insulation, uncooled. Or, not
+//!                            # both, `boiloff_per_s`.
+//! boiling_point_k = 20.3     # optional, unused: what a cryocooler works against
+//! latent_heat_j_per_kg = 446000  # optional, unused
 //! ```
 //!
 //! # Attach nodes: `[[attach_nodes]]`
@@ -106,9 +255,59 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, DecouplerDef, EngineDef, FuelCellDef, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TIER_BAC,
-    TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
+    AttachNode, DecouplerDef, EngineDef, FuelCellDef, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TankVolumeDef,
+    TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
+
+/// Components a definition can declare that the server does not simulate
+/// yet. A part carrying one loads with it inert ([`PartDef::inert`]). A
+/// `[solar]` with a `deploy_animation` is inert too.
+pub const INERT_COMPONENTS: &[&str] = &[
+    "probe",
+    "reaction_wheel",
+    "rcs",
+    "ion_engine",
+    "antenna",
+    "docking_port",
+    "data_storage",
+    "light",
+    "thermometer",
+    "mystery_goo",
+    "landing_leg",
+    "radiator",
+    "effects",
+];
+
+/// Attributes that are read and checked but that nothing acts on yet
+/// ([`PartDef::unused`]). Of an `[rtg]`, everything but `power_w`.
+pub const UNUSED_ATTRIBUTES: &[&str] = &[
+    "crew_capacity",
+    "tank_volume",
+    "battery.max_rate_w",
+    "load.test_power_w",
+    "solar.tracking",
+    "solar.sun_transform",
+    "engine.class",
+    "engine.chemistry",
+    "engine.gimbal",
+    "fuel_cell.manifold_l",
+    "fuel_cell.manifold_refill_l_per_s",
+    "decoupler.explosive_node",
+    "decoupler.crossfeed",
+];
+
+/// Fraction of a slice's capacity its insulation takes up
+/// (`mod/Nova.Core/Components/Propulsion/InsulationTier.cs`).
+pub fn insulation_volume_penalty(tier: i32) -> f64 {
+    match tier {
+        TIER_HEAVY_MLI | TIER_BAC => 0.05,
+        TIER_ZBO => 0.10,
+        _ => 0.0,
+    }
+}
+
+/// The length of the day `boiloff_per_day` is a fraction per, seconds.
+pub const SECONDS_PER_DAY: f64 = 86_400.0;
 
 /// One definition file as read.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,15 +351,40 @@ struct PartDoc {
     dry_mass_kg: Spanned<f64>,
     #[serde(default)]
     command: bool,
+    crew_capacity: Option<Spanned<i64>>,
+    tank_volume: Option<Spanned<TankVolumeDoc>>,
     #[serde(default)]
     tank: Vec<TankDoc>,
     battery: Option<BatteryDoc>,
-    load: Option<PowerDoc>,
-    generator: Option<PowerDoc>,
-    solar: Option<PowerDoc>,
+    load: Option<LoadDoc>,
+    generator: Option<Spanned<PowerDoc>>,
+    solar: Option<SolarDoc>,
     engine: Option<Spanned<EngineDoc>>,
     fuel_cell: Option<Spanned<FuelCellDoc>>,
     decoupler: Option<DecouplerDoc>,
+    rtg: Option<Spanned<RtgDoc>>,
+    // Inert components: read and checked, not simulated.
+    probe: Option<Spanned<ProbeDoc>>,
+    reaction_wheel: Option<Spanned<ReactionWheelDoc>>,
+    rcs: Option<Spanned<RcsDoc>>,
+    ion_engine: Option<Spanned<IonEngineDoc>>,
+    antenna: Option<Spanned<AntennaDoc>>,
+    docking_port: Option<Spanned<DockingPortDoc>>,
+    data_storage: Option<Spanned<DataStorageDoc>>,
+    light: Option<Spanned<PlainPowerDoc>>,
+    thermometer: Option<Spanned<PlainPowerDoc>>,
+    mystery_goo: Option<Spanned<MysteryGooDoc>>,
+    landing_leg: Option<Spanned<LandingLegDoc>>,
+    radiator: Option<Spanned<RadiatorDoc>>,
+    effects: Option<Spanned<EffectsDoc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TankVolumeDoc {
+    volume_l: Spanned<f64>,
+    max_rate_l_per_s: Spanned<f64>,
+    holds: Option<Vec<Spanned<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +410,7 @@ enum Insulation {
 #[serde(deny_unknown_fields)]
 struct BatteryDoc {
     capacity_j: Spanned<f64>,
+    max_rate_w: Option<Spanned<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -196,12 +421,55 @@ struct PowerDoc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LoadDoc {
+    power_w: Spanned<f64>,
+    test_power_w: Option<Spanned<f64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolarDoc {
+    power_w: Spanned<f64>,
+    #[allow(dead_code)]
+    tracking: Option<bool>,
+    #[allow(dead_code)]
+    sun_transform: Option<String>,
+    deploy_animation: Option<String>,
+    retractable: Option<Spanned<bool>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EngineDoc {
     thrust_n: Spanned<f64>,
     isp_s: Spanned<f64>,
     thrust_transform: Option<String>,
+    #[allow(dead_code)]
+    class: Option<EngineClass>,
+    #[allow(dead_code)]
+    chemistry: Option<String>,
+    gimbal: Option<GimbalDoc>,
     #[serde(default)]
     propellant: Vec<PropellantDoc>,
+}
+
+/// What an engine is for, as the part list shows it. The old design's
+/// `engineClass`; ion engines were `Ionic`.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum EngineClass {
+    Booster,
+    Sustainer,
+    Vacuum,
+    Ionic,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GimbalDoc {
+    range_deg: Spanned<f64>,
+    #[allow(dead_code)]
+    transform: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -217,6 +485,8 @@ struct FuelCellDoc {
     power_w: Spanned<f64>,
     start_below: Spanned<f64>,
     stop_above: Spanned<f64>,
+    manifold_l: Option<Spanned<f64>>,
+    manifold_refill_l_per_s: Option<Spanned<f64>>,
     #[serde(default)]
     reactant: Vec<ReactantDoc>,
 }
@@ -232,6 +502,200 @@ struct ReactantDoc {
 #[serde(deny_unknown_fields)]
 struct DecouplerDoc {
     ejection_impulse_ns: Option<Spanned<f64>>,
+    #[allow(dead_code)]
+    explosive_node: Option<ExplosiveNode>,
+    #[serde(default)]
+    crossfeed: Vec<CrossfeedDoc>,
+}
+
+/// Which of a decoupler's joints goes: stock's `explosiveNodeID`.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ExplosiveNode {
+    Top,
+    Bottom,
+    Srf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrossfeedDoc {
+    resource: Spanned<String>,
+    #[allow(dead_code)]
+    direction: Option<CrossfeedDirection>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum CrossfeedDirection {
+    Up,
+    Both,
+}
+
+// The components below are not simulated. Their numbers are checked as a
+// whole (`Place::declared`): every one finite and not negative.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RtgDoc {
+    /// Electrical output when new. This much is simulated.
+    power_w: f64,
+    half_life_days: f64,
+    /// Decay heat when new.
+    thermal_output_w: f64,
+    max_operating_temp_c: f64,
+    thermal_mass_j_per_k: f64,
+    /// Conduction limit from the device to the vessel's heat bus.
+    max_heat_out_w: f64,
+    /// Passive rejection when hot, in vacuum and at one atmosphere.
+    vacuum_rejection_w: f64,
+    atm_rejection_w: f64,
+}
+
+/// An uncrewed core: SAS, and control inputs paid for from a ledger of
+/// stored commands that a link refills.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct ProbeDoc {
+    sas_level: i64,
+    command_capacity_bytes: f64,
+    command_decay_bytes_per_s: f64,
+    command_receive_bytes_per_s: f64,
+    /// Per unit of control input magnitude.
+    input_cost_bytes_per_s: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct ReactionWheelDoc {
+    pitch_torque_nm: f64,
+    yaw_torque_nm: f64,
+    roll_torque_nm: f64,
+    /// Electrical draw with one axis at full torque.
+    power_w: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RcsDoc {
+    /// Per nozzle, vacuum.
+    thrust_n: f64,
+    isp_s: f64,
+    thruster_transform: Option<String>,
+    #[serde(default)]
+    propellant: Vec<PropellantDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct IonEngineDoc {
+    thrust_n: f64,
+    isp_s: f64,
+    class: Option<EngineClass>,
+    chemistry: Option<String>,
+    /// Electrical input at full throttle.
+    rated_power_w: f64,
+    /// Fraction of it that becomes thrust power; the rest is heat.
+    jet_efficiency: f64,
+    thermal_mass_j_per_k: f64,
+    ambient_k: f64,
+    /// It trips above this.
+    max_operating_temp_k: f64,
+    max_heat_rejection_w: f64,
+    /// It trips when propellant supply falls this far short of demand.
+    trip_propellant_shortfall: f64,
+    #[serde(default)]
+    propellant: Vec<PropellantDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct AntennaDoc {
+    tx_power_w: f64,
+    gain: f64,
+    /// Bits per second between two of these `ref_distance_m` apart.
+    max_rate_bps: f64,
+    ref_distance_m: f64,
+    deploy_animation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct DockingPortDoc {
+    node_type: String,
+    node_transform: Option<String>,
+    reference_node: Option<String>,
+    control_transform: Option<String>,
+    undock_impulse_ns: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct DataStorageDoc {
+    capacity_bytes: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct PlainPowerDoc {
+    power_w: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct MysteryGooDoc {
+    capacity: i64,
+    deploy_animation: Option<String>,
+    #[serde(default)]
+    allowed_samples: Vec<String>,
+    #[serde(default)]
+    initial_samples: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LandingLegDoc {
+    deploy_animation: String,
+    motor_power_w: f64,
+    deploy_s: f64,
+    /// Fraction deployed at which the foot takes load.
+    deploy_threshold: f64,
+    requires_staging: bool,
+    starts_deployed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RadiatorDoc {
+    vacuum_cooling_w: f64,
+    atm_cooling_w: f64,
+    /// Watts of electricity per watt rejected.
+    power_per_cooling_w: f64,
+    deploy_animation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct EffectsDoc {
+    /// The Waterfall plume template the part's engine uses.
+    waterfall_template: String,
+    waterfall_module_id: Option<String>,
+    /// Stock Waterfall controllers the template reads, by name.
+    #[serde(default)]
+    waterfall_controllers: Vec<String>,
 }
 
 /// A file of resources and extracted attach nodes.
@@ -248,8 +712,12 @@ struct DataDoc {
 #[serde(deny_unknown_fields)]
 struct ResourceDoc {
     name: Spanned<String>,
+    abbreviation: Option<Spanned<String>>,
     density_kg_per_l: Spanned<f64>,
     boiloff_per_s: Option<Spanned<f64>>,
+    boiloff_per_day: Option<Spanned<f64>>,
+    boiling_point_k: Option<Spanned<f64>>,
+    latent_heat_j_per_kg: Option<Spanned<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -363,8 +831,31 @@ fn tier(insulation: Insulation) -> i32 {
     }
 }
 
-/// A part file, checked. `resources` are the ones defined.
-fn part(place: &Place, doc: PartDoc, resources: &BTreeMap<String, ResourceDef>) -> Result<PartDef, String> {
+/// What is wrong with a number in a declared table, if anything: every
+/// number below `value` is to be finite and not negative.
+fn bad_number(path: &str, value: &toml::Value) -> Option<String> {
+    match value {
+        toml::Value::Float(x) if !(x.is_finite() && *x >= 0.0) => Some(format!("`{path} = {x}` is not a number of at least 0")),
+        toml::Value::Integer(x) if *x < 0 => Some(format!("`{path} = {x}` is not a number of at least 0")),
+        toml::Value::Table(t) => t.iter().find_map(|(k, v)| bad_number(&format!("{path}.{k}"), v)),
+        toml::Value::Array(a) => a.iter().find_map(|v| bad_number(path, v)),
+        _ => None,
+    }
+}
+
+/// The value at a dotted path of a file's table.
+fn at_path<'a>(raw: &'a toml::Table, path: &str) -> Option<&'a toml::Value> {
+    let mut pieces = path.split('.');
+    let mut value = raw.get(pieces.next()?)?;
+    for piece in pieces {
+        value = value.as_table()?.get(piece)?;
+    }
+    Some(value)
+}
+
+/// A part file, checked. `resources` are the ones defined; `raw` is the
+/// file as a table, for what is kept as written.
+fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<String, ResourceDef>) -> Result<PartDef, String> {
     let known = |name: &Spanned<String>| -> Result<&ResourceDef, String> {
         resources
             .get(name.get_ref())
@@ -380,6 +871,13 @@ fn part(place: &Place, doc: PartDoc, resources: &BTreeMap<String, ResourceDef>) 
     };
     // What the server will show until KSP's config gives a title.
     def.title = def.name.clone();
+    if let Some(crew) = &doc.crew_capacity {
+        let seats = *crew.get_ref();
+        if !(0..=1000).contains(&seats) {
+            return Err(place.problem(crew.span(), format!("`crew_capacity = {seats}` is not a number of seats")));
+        }
+        def.crew_capacity = seats as u32;
+    }
     for tank in &doc.tank {
         def.tanks.push(TankDef {
             resource: known(&tank.resource)?.name.clone(),
@@ -387,20 +885,63 @@ fn part(place: &Place, doc: PartDoc, resources: &BTreeMap<String, ResourceDef>) 
             tier: tier(tank.insulation),
         });
     }
+    if let Some(volume) = &doc.tank_volume {
+        let span = volume.span();
+        let volume = volume.get_ref();
+        let mut holds = Vec::new();
+        for name in volume.holds.iter().flatten() {
+            holds.push(known(name)?.name.clone());
+        }
+        let total = place.positive(&volume.volume_l, "volume_l")?;
+        let footprint: f64 = def.tanks.iter().map(|t| t.capacity * (1.0 + insulation_volume_penalty(t.tier))).sum();
+        if footprint > total + 1e-6 {
+            return Err(place.problem(
+                span,
+                format!("the tanks and their insulation take {footprint} L, more than the tank volume's {total} L"),
+            ));
+        }
+        if volume.holds.is_some() {
+            if let Some(tank) = doc.tank.iter().find(|t| !holds.contains(t.resource.get_ref())) {
+                return Err(place.problem(tank.resource.span(), format!("the tank volume does not hold {:?}", tank.resource.get_ref())));
+            }
+        }
+        def.tank_volume = Some(TankVolumeDef {
+            volume: total,
+            max_rate: place.positive(&volume.max_rate_l_per_s, "max_rate_l_per_s")?,
+            holds: volume.holds.as_ref().map(|_| holds),
+        });
+    }
     if let Some(battery) = &doc.battery {
         def.battery = Some(place.positive(&battery.capacity_j, "capacity_j")?);
+        if let Some(rate) = &battery.max_rate_w {
+            place.positive(rate, "max_rate_w")?;
+        }
     }
-    let watts = |power: &Option<PowerDoc>| -> Result<f64, String> {
-        power.as_ref().map_or(Ok(0.0), |p| place.finite_at_least(&p.power_w, 0.0, "power_w"))
-    };
-    def.load_watts = watts(&doc.load)?;
-    def.generator_watts = watts(&doc.generator)?;
-    def.solar_watts = watts(&doc.solar)?;
-    if let Some(engine) = &doc.engine {
-        let span = engine.span();
-        let engine = engine.get_ref();
+    if let Some(load) = &doc.load {
+        def.load_watts = place.finite_at_least(&load.power_w, 0.0, "power_w")?;
+        if let Some(test) = &load.test_power_w {
+            place.finite_at_least(test, 0.0, "test_power_w")?;
+        }
+    }
+    if let Some(generator) = &doc.generator {
+        def.generator_watts = place.finite_at_least(&generator.get_ref().power_w, 0.0, "power_w")?;
+    }
+    if let Some(solar) = &doc.solar {
+        let watts = place.finite_at_least(&solar.power_w, 0.0, "power_w")?;
+        match (&solar.deploy_animation, &solar.retractable) {
+            // A panel that unfolds is not simulated: see the module documentation.
+            (Some(_), _) => {
+                def.inert.insert("solar".to_string(), raw["solar"].clone());
+            }
+            (None, Some(retractable)) => {
+                return Err(place.problem(retractable.span(), "`retractable` is for a panel with a `deploy_animation`"));
+            }
+            (None, None) => def.solar_watts = watts,
+        }
+    }
+    let propellants = |list: &[PropellantDoc], span: Range<usize>, what: &str| -> Result<Vec<Propellant>, String> {
         let mut propellants = Vec::new();
-        for p in &engine.propellant {
+        for p in list {
             let resource = known(&p.resource)?;
             propellants.push(Propellant {
                 resource: resource.name.clone(),
@@ -411,7 +952,16 @@ fn part(place: &Place, doc: PartDoc, resources: &BTreeMap<String, ResourceDef>) 
         // An engine must burn something that has mass, or its volume flow
         // is undefined.
         if !propellants.iter().any(|p| p.density > 0.0) {
-            return Err(place.problem(span, "the engine has no propellant with mass"));
+            return Err(place.problem(span, format!("the {what} has no propellant with mass")));
+        }
+        Ok(propellants)
+    };
+    if let Some(engine) = &doc.engine {
+        let span = engine.span();
+        let engine = engine.get_ref();
+        let propellants = propellants(&engine.propellant, span, "engine")?;
+        if let Some(gimbal) = &engine.gimbal {
+            place.finite_at_least(&gimbal.range_deg, 0.0, "range_deg")?;
         }
         def.engine = Some(EngineDef {
             max_thrust: place.positive(&engine.thrust_n, "thrust_n")?,
@@ -432,16 +982,81 @@ fn part(place: &Place, doc: PartDoc, resources: &BTreeMap<String, ResourceDef>) 
         if !(start_below < stop_above && stop_above <= 1.0) {
             return Err(place.problem(span, "the fuel cell must start below where it stops, within 0..1"));
         }
+        if let Some(manifold) = &cell.manifold_l {
+            place.positive(manifold, "manifold_l")?;
+        }
+        if let Some(refill) = &cell.manifold_refill_l_per_s {
+            place.positive(refill, "manifold_refill_l_per_s")?;
+        }
         def.fuel_cell =
             Some(FuelCellDef { watts: place.positive(&cell.power_w, "power_w")?, reactants, start_below, stop_above });
     }
     if let Some(decoupler) = &doc.decoupler {
+        for feed in &decoupler.crossfeed {
+            known(&feed.resource)?;
+        }
         def.decoupler = Some(DecouplerDef {
             ejection_impulse: match &decoupler.ejection_impulse_ns {
                 Some(impulse) => place.finite_at_least(impulse, 0.0, "ejection_impulse_ns")?,
                 None => 0.0,
             },
         });
+    }
+
+    // Declared, not simulated: checked, and kept as written.
+    let declared = |name: &str, span: Range<usize>| -> Result<toml::Value, String> {
+        let value = raw[name].clone();
+        match bad_number(name, &value) {
+            Some(why) => Err(place.problem(span, why)),
+            None => Ok(value),
+        }
+    };
+    if let Some(rtg) = &doc.rtg {
+        let table = declared("rtg", rtg.span())?;
+        if let Some(generator) = &doc.generator {
+            return Err(place.problem(generator.span(), "a part has a [generator] or an [rtg], not both"));
+        }
+        // Simulated as far as the server can: a constant generator.
+        def.generator_watts = rtg.get_ref().power_w;
+        for (key, value) in table.as_table().into_iter().flatten().filter(|(key, _)| *key != "power_w") {
+            def.unused.insert(format!("rtg.{key}"), value.clone());
+        }
+    }
+    if let Some(rcs) = &doc.rcs {
+        propellants(&rcs.get_ref().propellant, rcs.span(), "RCS")?;
+    }
+    if let Some(engine) = &doc.ion_engine {
+        propellants(&engine.get_ref().propellant, engine.span(), "ion engine")?;
+    }
+    let spans: [(&str, Option<Range<usize>>); 13] = [
+        ("probe", doc.probe.as_ref().map(Spanned::span)),
+        ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
+        ("rcs", doc.rcs.as_ref().map(Spanned::span)),
+        ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
+        ("antenna", doc.antenna.as_ref().map(Spanned::span)),
+        ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
+        ("data_storage", doc.data_storage.as_ref().map(Spanned::span)),
+        ("light", doc.light.as_ref().map(Spanned::span)),
+        ("thermometer", doc.thermometer.as_ref().map(Spanned::span)),
+        ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
+        ("landing_leg", doc.landing_leg.as_ref().map(Spanned::span)),
+        ("radiator", doc.radiator.as_ref().map(Spanned::span)),
+        ("effects", doc.effects.as_ref().map(Spanned::span)),
+    ];
+    debug_assert!(spans.iter().map(|(name, _)| *name).eq(INERT_COMPONENTS.iter().copied()));
+    for (name, span) in spans {
+        if let Some(span) = span {
+            def.inert.insert(name.to_string(), declared(name, span)?);
+        }
+    }
+    for path in UNUSED_ATTRIBUTES {
+        // Of an inert component nothing is used: it is kept whole.
+        if def.inert.contains_key(path.split('.').next().unwrap_or(path)) {
+            continue;
+        }
+        if let Some(value) = at_path(raw, path) {
+            def.unused.insert(path.to_string(), value.clone());
+        }
     }
     Ok(def)
 }
@@ -520,9 +1135,25 @@ pub fn read(files: &[SourceFile]) -> Definitions {
             let read = || -> Result<ResourceDef, String> {
                 Ok(ResourceDef {
                     name: place.name(&r.name, "name")?,
+                    abbreviation: match &r.abbreviation {
+                        Some(short) => place.name(short, "abbreviation")?,
+                        None => String::new(),
+                    },
                     density: place.finite_at_least(&r.density_kg_per_l, 0.0, "density_kg_per_l")?,
-                    boiloff_per_second: match &r.boiloff_per_s {
-                        Some(rate) => place.finite_at_least(rate, 0.0, "boiloff_per_s")?,
+                    boiloff_per_second: match (&r.boiloff_per_s, &r.boiloff_per_day) {
+                        (Some(_), Some(day)) => {
+                            return Err(place.problem(day.span(), "a resource has `boiloff_per_s` or `boiloff_per_day`, not both"))
+                        }
+                        (Some(rate), None) => place.finite_at_least(rate, 0.0, "boiloff_per_s")?,
+                        (None, Some(day)) => place.finite_at_least(day, 0.0, "boiloff_per_day")? / SECONDS_PER_DAY,
+                        (None, None) => 0.0,
+                    },
+                    boiling_point_k: match &r.boiling_point_k {
+                        Some(k) => place.finite_at_least(k, 0.0, "boiling_point_k")?,
+                        None => 0.0,
+                    },
+                    latent_heat_j_per_kg: match &r.latent_heat_j_per_kg {
+                        Some(j) => place.finite_at_least(j, 0.0, "latent_heat_j_per_kg")?,
                         None => 0.0,
                     },
                 })
@@ -555,15 +1186,15 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for file in part_files {
         let place = Place { file };
-        let doc: PartDoc = match toml::from_str(&file.text) {
-            Ok(doc) => doc,
-            Err(e) => {
+        let (doc, raw): (PartDoc, toml::Table) = match (toml::from_str(&file.text), toml::from_str(&file.text)) {
+            (Ok(doc), Ok(raw)) => (doc, raw),
+            (Err(e), _) | (_, Err(e)) => {
                 out.problems.push(place.toml(&e));
                 continue;
             }
         };
         let span = doc.part.span();
-        match part(&place, doc, &resources) {
+        match part(&place, doc, &raw, &resources) {
             Ok(def) => match seen.get(&def.name) {
                 // One definition per part: there is no telling which is meant.
                 Some(first) => out.problems.push(place.problem(span, format!("part {:?} is already defined in {first}", def.name))),
@@ -744,6 +1375,228 @@ mod tests {
     }
 
     #[test]
+    fn a_tank_volume_is_divided_by_its_tanks_and_holds_what_it_says() {
+        let d = part_with("[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 60\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 40");
+        assert_eq!(d.problems, Vec::<String>::new());
+        let p = &d.parts[0];
+        assert_eq!(p.tank_volume, Some(TankVolumeDef { volume: 100.0, max_rate: 10.0, holds: None }));
+        assert_eq!(p.tanks.iter().map(|t| t.capacity).collect::<Vec<_>>(), vec![60.0, 40.0], "the tanks are the default loadout, as before");
+        assert!(p.unused.contains_key("tank_volume") && p.inert.is_empty());
+        // A volume with nothing in it by default, and one that holds one thing only.
+        let d = part_with("[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Fuel\"]");
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.parts[0].tank_volume.as_ref().unwrap().holds, Some(vec!["Fuel".to_string()]));
+        assert!(d.parts[0].tanks.is_empty());
+
+        let wrong: &[(&str, &str, &str, &str)] = &[
+            ("tanks that overflow it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 101", "Parts/p.toml:3:1", "take 101 L, more than the tank volume's 100 L"),
+            // Insulation takes room: 96 L under zbo is 105.6 L of the volume.
+            ("insulation that overflows it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 96\ninsulation = \"zbo\"", "Parts/p.toml:3:1", "more than the tank volume's 100 L"),
+            ("a tank of what it does not hold", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Charge\"]\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1", "Parts/p.toml:8:12", "the tank volume does not hold \"Fuel\""),
+            ("holding an unknown resource", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Unobtainium\"]", "Parts/p.toml:6:10", "resource \"Unobtainium\" is not defined"),
+            ("no volume", "[tank_volume]\nmax_rate_l_per_s = 10", "Parts/p.toml:3:1", "missing field `volume_l`"),
+            ("no rate", "[tank_volume]\nvolume_l = 10", "Parts/p.toml:3:1", "missing field `max_rate_l_per_s`"),
+            ("a volume of nothing", "[tank_volume]\nvolume_l = 0\nmax_rate_l_per_s = 10", "Parts/p.toml:4:12", "`volume_l = 0` is not a number above zero"),
+        ];
+        for (what, body, place, words) in wrong {
+            let d = part_with(body);
+            assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+            assert!(d.problems[0].starts_with(&format!("{place}: ")) && d.problems[0].contains(words), "{what}: {}", d.problems[0]);
+            assert!(d.parts.is_empty(), "{what}");
+        }
+        // 95 L under zbo is 104.5 L; 90 L is 99 L and fits.
+        assert_eq!(part_with("[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 90\ninsulation = \"zbo\"").problems, Vec::<String>::new());
+        assert_eq!((insulation_volume_penalty(TIER_MLI), insulation_volume_penalty(TIER_HEAVY_MLI), insulation_volume_penalty(TIER_BAC), insulation_volume_penalty(TIER_ZBO)), (0.0, 0.05, 0.05, 0.10));
+    }
+
+    /// One of every component the server does not simulate, as a part
+    /// might carry them.
+    const DECLARED: &str = r#"crew_capacity = 2
+[load]
+power_w = 5
+test_power_w = 1000
+[battery]
+capacity_j = 100
+max_rate_w = 10
+[engine]
+thrust_n = 1000
+isp_s = 300
+class = "vacuum"
+chemistry = "fuelox"
+[engine.gimbal]
+range_deg = 3
+transform = "Gimbal"
+[[engine.propellant]]
+resource = "Fuel"
+ratio = 1
+[decoupler]
+ejection_impulse_ns = 10
+explosive_node = "srf"
+[[decoupler.crossfeed]]
+resource = "Fuel"
+direction = "up"
+[fuel_cell]
+power_w = 50
+start_below = 0.2
+stop_above = 0.8
+manifold_l = 1.5
+manifold_refill_l_per_s = 0.1
+[rtg]
+power_w = 125
+half_life_days = 32032
+thermal_output_w = 2000
+max_operating_temp_c = 525
+thermal_mass_j_per_k = 2000
+max_heat_out_w = 3000
+vacuum_rejection_w = 1800
+atm_rejection_w = 2200
+[solar]
+power_w = 60
+tracking = true
+sun_transform = "suncatcher"
+deploy_animation = "solarpanels"
+retractable = false
+[probe]
+sas_level = 2
+command_capacity_bytes = 2000
+command_decay_bytes_per_s = 0.1667
+command_receive_bytes_per_s = 100
+input_cost_bytes_per_s = 50
+[reaction_wheel]
+pitch_torque_nm = 5000
+yaw_torque_nm = 5000
+roll_torque_nm = 5000
+power_w = 250
+[rcs]
+thrust_n = 1000
+isp_s = 230
+thruster_transform = "RCSthruster"
+[[rcs.propellant]]
+resource = "Fuel"
+ratio = 1
+[ion_engine]
+thrust_n = 90
+isp_s = 3100
+class = "ionic"
+rated_power_w = 2300
+jet_efficiency = 0.66
+thermal_mass_j_per_k = 5000
+ambient_k = 290
+max_operating_temp_k = 1500
+max_heat_rejection_w = 1500
+trip_propellant_shortfall = 0.05
+[[ion_engine.propellant]]
+resource = "Fuel"
+ratio = 1
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50
+ref_distance_m = 1000
+deploy_animation = "antenna"
+[docking_port]
+node_type = "size1"
+node_transform = "dockingNode"
+reference_node = "top"
+control_transform = "controlNode"
+undock_impulse_ns = 150
+[data_storage]
+capacity_bytes = 102400
+[light]
+power_w = 50
+[thermometer]
+power_w = 10
+[mystery_goo]
+capacity = 3
+deploy_animation = "Deploy"
+allowed_samples = ["prime", "dark"]
+initial_samples = ["prime", "prime", "dark"]
+[landing_leg]
+deploy_animation = "Deploy"
+motor_power_w = 30
+deploy_s = 2
+deploy_threshold = 1.0
+requires_staging = true
+starts_deployed = false
+[radiator]
+vacuum_cooling_w = 5000
+atm_cooling_w = 7000
+power_per_cooling_w = 2.5e-6
+deploy_animation = "Deploy"
+[effects]
+waterfall_template = "waterfall-kerolox-sustainer-1"
+waterfall_module_id = "novaSkipperFX"
+waterfall_controllers = ["atmosphereDepth", "random"]"#;
+
+    #[test]
+    fn what_is_declared_and_not_simulated_is_read_strictly_kept_as_written_and_leaves_the_part_usable() {
+        let d = part_with(DECLARED);
+        assert_eq!(d.problems, Vec::<String>::new());
+        let p = &d.parts[0];
+        // Every component the format lists as inert is here, and a panel
+        // that unfolds with them: kept whole, as the file has them.
+        let mut inert: Vec<&str> = INERT_COMPONENTS.to_vec();
+        inert.push("solar");
+        inert.sort_unstable();
+        assert_eq!(p.inert.keys().map(String::as_str).collect::<Vec<_>>(), inert);
+        assert_eq!(p.inert["reaction_wheel"]["power_w"].as_integer(), Some(250));
+        assert_eq!(p.inert["rcs"]["propellant"][0]["resource"].as_str(), Some("Fuel"));
+        assert_eq!(p.inert["radiator"]["power_per_cooling_w"].as_float(), Some(2.5e-6));
+        assert_eq!(p.inert["mystery_goo"]["initial_samples"].as_array().map(Vec::len), Some(3));
+        assert_eq!(p.inert["solar"]["deploy_animation"].as_str(), Some("solarpanels"));
+        // Every attribute the format lists as unused is here too.
+        let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| !a.starts_with("solar.") && a != "tank_volume").collect();
+        unused.extend(["half_life_days", "thermal_output_w", "max_operating_temp_c", "thermal_mass_j_per_k", "max_heat_out_w", "vacuum_rejection_w", "atm_rejection_w"].map(|k| format!("rtg.{k}")));
+        unused.sort_unstable();
+        assert_eq!(p.unused.keys().cloned().collect::<Vec<_>>(), unused);
+        assert_eq!(p.unused["engine.gimbal"]["range_deg"].as_integer(), Some(3));
+        assert_eq!(p.unused["decoupler.crossfeed"][0]["direction"].as_str(), Some("up"));
+        // What the server does simulate of the part is as if the rest were
+        // not there. A panel that unfolds makes no power; an RTG is a
+        // constant generator.
+        assert_eq!((p.crew_capacity, p.battery, p.load_watts, p.solar_watts, p.generator_watts), (2, Some(100.0), 5.0, 0.0, 125.0));
+        assert_eq!(p.engine.as_ref().map(|e| (e.max_thrust, e.isp)), Some((1000.0, 300.0)));
+        assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 10.0 }));
+        assert_eq!(p.fuel_cell.as_ref().map(|c| c.watts), Some(50.0));
+        // A fixed panel with the same attributes is simulated, and they are unused.
+        let d = part_with("[solar]\npower_w = 60\ntracking = false\nsun_transform = \"suncatcher\"");
+        let p = &d.parts[0];
+        assert_eq!((p.solar_watts, p.inert.is_empty()), (60.0, true));
+        assert_eq!(p.unused.keys().map(String::as_str).collect::<Vec<_>>(), vec!["solar.sun_transform", "solar.tracking"]);
+    }
+
+    #[test]
+    fn a_wrong_declared_component_is_a_problem_like_any_other() {
+        // Each case changes one line of the part above.
+        let wrong: &[(&str, &str, &str, &str)] = &[
+            ("an unknown key in an inert component", "gain = 1", "gain = 1\ncolour = 2", "unknown field `colour`"),
+            ("a missing key", "sas_level = 2\n", "", "missing field `sas_level`"),
+            ("a negative torque", "yaw_torque_nm = 5000", "yaw_torque_nm = -1", "`reaction_wheel.yaw_torque_nm = -1` is not a number of at least 0"),
+            ("a number that is not one", "deploy_s = 2", "deploy_s = nan", "`landing_leg.deploy_s = NaN` is not a number of at least 0"),
+            ("text for a number", "gain = 1", "gain = \"high\"", "invalid type: string \"high\""),
+            ("RCS burning what nobody defines", "thruster_transform = \"RCSthruster\"\n[[rcs.propellant]]\nresource = \"Fuel\"", "[[rcs.propellant]]\nresource = \"Unobtainium\"", "resource \"Unobtainium\" is not defined"),
+            ("RCS burning nothing", "thruster_transform = \"RCSthruster\"\n[[rcs.propellant]]\nresource = \"Fuel\"\nratio = 1", "", "the RCS has no propellant with mass"),
+            ("an ion engine burning only charge", "[[ion_engine.propellant]]\nresource = \"Fuel\"", "[[ion_engine.propellant]]\nresource = \"Charge\"", "the ion engine has no propellant with mass"),
+            ("an unknown engine class", "class = \"vacuum\"", "class = \"orbital\"", "unknown variant `orbital`"),
+            ("an unknown explosive node", "explosive_node = \"srf\"", "explosive_node = \"side\"", "unknown variant `side`"),
+            ("crossfeed of what nobody defines", "[[decoupler.crossfeed]]\nresource = \"Fuel\"", "[[decoupler.crossfeed]]\nresource = \"Unobtainium\"", "resource \"Unobtainium\" is not defined"),
+            ("a negative gimbal", "range_deg = 3", "range_deg = -3", "`range_deg = -3`"),
+            ("a battery that charges at nothing", "max_rate_w = 10", "max_rate_w = 0", "`max_rate_w = 0` is not a number above zero"),
+            ("seats that are not a count", "crew_capacity = 2", "crew_capacity = -1", "`crew_capacity = -1` is not a number of seats"),
+            ("a fixed panel that retracts", "deploy_animation = \"solarpanels\"\nretractable = false", "retractable = false", "`retractable` is for a panel with a `deploy_animation`"),
+            ("a generator beside an RTG", "[probe]", "[generator]\npower_w = 1\n[probe]", "a part has a [generator] or an [rtg], not both"),
+            ("an RTG with a negative half-life", "half_life_days = 32032", "half_life_days = -1", "`rtg.half_life_days = -1`"),
+        ];
+        for (what, from, to, words) in wrong {
+            assert!(DECLARED.contains(from), "{what}: the case changes the file");
+            let d = part_with(&DECLARED.replacen(from, to, 1));
+            assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+            assert!(d.problems[0].starts_with("Parts/p.toml:") && d.problems[0].contains(words), "{what}: {}", d.problems[0]);
+            assert!(d.parts.is_empty(), "{what}: a wrong definition is not used");
+        }
+    }
+
+    #[test]
     fn the_part_and_its_mass_are_required_and_checked() {
         let one = |text: &str| read(&files(&[("p.toml", text)])).problems;
         let cases = [
@@ -786,7 +1639,16 @@ mod tests {
                 "r.toml:13:17: `boiloff_per_s = -0.5` is not a number of at least 0".to_string(),
             ]
         );
-        assert_eq!(d.resources, vec![ResourceDef { name: "A".into(), density: 1.0, boiloff_per_second: 0.0 }]);
+        assert_eq!(d.resources, vec![ResourceDef { name: "A".into(), density: 1.0, ..Default::default() }]);
+        // Boil-off is given a second or a day; the rest of what is known of
+        // a resource is kept.
+        let text = "[[resource]]\nname = \"H\"\nabbreviation = \"LH2\"\ndensity_kg_per_l = 0.07\nboiloff_per_day = 0.0864\nboiling_point_k = 20.3\nlatent_heat_j_per_kg = 446000\n[[resource]]\nname = \"S\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\n";
+        let d = read(&files(&[("r.toml", text)]));
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0 });
+        assert_eq!(d.resources[1].boiloff_per_second, 1e-6);
+        let d = read(&files(&[("r.toml", "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\nboiloff_per_day = 0.1\n")]));
+        assert_eq!(d.problems, vec!["r.toml:5:19: a resource has `boiloff_per_s` or `boiloff_per_day`, not both".to_string()]);
         // A whole file that does not parse gives one problem and no resources.
         let d = read(&files(&[("r.toml", "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\ncolour = \"red\"\n")]));
         assert_eq!(d.problems.len(), 1);

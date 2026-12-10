@@ -1,0 +1,19 @@
+# Communotron 16 (stock `longAntenna`).
+# Nova's design for it, ported from
+# configs/overrides/communications/longAntenna.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# Communotron 16 — direct, tier 2. Knee ≈ 316 km vs KSC, link
+# at full rate for two-of-itself out to 10 km.
+#
+# It removed the part's ModuleDataTransmitter, ModuleDeployableAntenna. It
+# left the part's ModuleCargoPart in place.
+part = "longAntenna"
+dry_mass_kg = 5            # stock's mass: the patch leaves it alone
+
+[antenna]
+tx_power_w = 1
+gain = 1
+max_rate_bps = 200         # between two of these at ref_distance_m
+ref_distance_m = 10000
+deploy_animation = "antenna"

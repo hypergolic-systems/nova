@@ -1,0 +1,15 @@
+# SP-L 1x6 Photovoltaic Panels (stock `solarPanels2`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/solarPanelSp100Shroud.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDeployableSolarPanel. It left the part's
+# ModuleCargoPart in place.
+part = "solarPanels2"
+dry_mass_kg = 25           # stock's mass: the patch leaves it alone
+
+[solar]
+power_w = 150              # in full sun
+tracking = true
+sun_transform = "panel06"  # what must see the sun
+deploy_animation = "solarpanels2"

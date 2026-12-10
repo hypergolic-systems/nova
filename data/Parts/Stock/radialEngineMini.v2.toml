@@ -1,0 +1,29 @@
+# LV-1R "Spider" Liquid Fuel Engine (stock `radialEngineMini.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineLV-1R.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleEnginesFX. It left the part's FXModuleAnimateThrottle,
+# FXModuleLookAtConstraint, ModuleCargoPart, ModuleGimbal, ModulePartVariants,
+# ModuleTestSubject in place.
+part = "radialEngineMini.v2"
+dry_mass_kg = 20           # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 2000            # vacuum
+isp_s = 304                # vacuum
+class = "booster"
+chemistry = "hypergolic"   # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Hydrazine"
+ratio = 1                  # by volume
+
+[[engine.propellant]]
+resource = "NTO"
+ratio = 1                  # by volume
+
+[engine.gimbal]
+range_deg = 10             # as stock
+transform = "Gimbal"       # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

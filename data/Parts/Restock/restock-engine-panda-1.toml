@@ -1,0 +1,35 @@
+# RK-1 'Trash Panda' Vernier Engine (ReStock Plus `restock-engine-panda-1`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-engine-trashpanda.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# ReStockPlus — Radial kerolox vernier.
+# Waterfall plume comes from WaterfallRestock's own MM patch.
+# gimbalTransformName auto-inherited at :LAST[Nova] from the
+# surviving ModuleGimbal; chemistry tag expands to PROPELLANT
+# blocks at :LAST[Nova] via _finalize/chemistry.cfg.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleEnginesFX. It left the part's FXModuleThrottleEffects,
+# ModuleCargoPart, ModuleColorChanger, ModuleGimbal, ModulePartVariants,
+# ModuleRestockDepthMask, ModuleTestSubject in place.
+part = "restock-engine-panda-1"
+dry_mass_kg = 180          # ReStock Plus's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 32000           # vacuum
+isp_s = 300                # vacuum
+class = "booster"
+chemistry = "kerolox"      # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "RP-1"
+ratio = 2                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 3                  # by volume
+
+[engine.gimbal]
+range_deg = 22.5           # as stock
+transform = "B_GimbalCub"  # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

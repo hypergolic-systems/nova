@@ -174,6 +174,30 @@ save-cli-build:
 save-cli *args: save-cli-build
     target/release/nova-save-cli "$@"
 
+# The census of stock parts behind docs/stock-parts.md: what every stock
+# part is made of, what Nova must do about each stock module, which parts
+# have a Nova design (data/Parts) and how much of it is simulated, and the
+# delta-v of stock stacks against Nova's. Draft definitions for other parts
+# are written to target/ as an analysis aid only: nothing generated goes
+# into data/.
+# Writes target/stock-census/ and refreshes the tables in the document.
+# Needs a KSP install: $KSP_GAMEDATA, or ./game/GameData.
+# `just stock-census --with keep,defs,srb` instead answers "how many parts
+# work if these are built".
+stock-census *args:
+    cargo run --release -q -p stock-census -- --doc docs/stock-parts.md "$@"
+
+# Port the old design's part data (configs/overrides) into Nova's
+# definition files (data/Parts/Stock, data/Parts/Restock). The files are
+# checked in and hand-owned; this is how they were first written, and a
+# test holds them to it until a file is marked `# Hand-ported`.
+# `just port-parts --check` only compares. Needs a KSP install, as above.
+# ReStock Plus's parts are read from an install that has it:
+#   RESTOCK_GAMEDATA=~/games/KSP-restock/GameData just port-parts
+# Without one, data/Parts/Restock is neither rewritten nor checked.
+port-parts *args:
+    cargo run --release -q -p stock-census -- port "$@"
+
 # --- nova-server (crates/nova-server, crates/scripted-client) ---
 
 # Build the server and the scripted client that stands in for KSP.
@@ -186,10 +210,12 @@ server-build:
 server-dev *args: server-build
     target/debug/nova-server --dev --log-stderr "$@"
 
-# The same on stock's parts, with no KSP: the stand-in definitions Nova
-# ships (data/), stock-shaped PART configs for the titles, and the attach
-# nodes extracted from a real KSP (`just extract-attach-nodes`). This is the
-# catalogue that has the `slice` craft.
+# The same on stock's parts, with no KSP: the definitions Nova ships
+# (data/), stock-shaped PART configs for the titles, and the attach nodes
+# extracted from a real KSP (`just extract-attach-nodes`). This is the
+# catalogue that has the `slice` craft. The stock-shaped fixture has the
+# slice's seven parts only, so the server warns once for every other
+# definition in data/ and does not use it.
 server-dev-stock *args: server-build
     target/debug/nova-server --dev --log-stderr \
         --gamedata crates/nova-server/fixtures/stock-shaped/GameData \
@@ -327,17 +353,29 @@ client-install ksp_path: client-build
     fi
     echo "Installed → $ksp/GameData/Nova"
 
-# The stock parts Nova has stand-in definitions for (data/Parts/Stock):
-# what a pruned test install must keep.
+# The stock parts of the slice craft: what a pruned test install keeps, and
+# so the only parts it is given definitions for. Nova defines many more
+# (data/Parts); a definition for a part KSP did not load is a warning, and
+# the scenarios check that there are none.
 nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liquidEngine3.v2,liquidEngine2.v2,Decoupler.1"
 # The test install for the client: a clone of the base install with those
 # parts only, plus Nova.Client. The base install is not touched.
 harness_nova_dir := env_var_or_default('KSP_HARNESS_NOVA_DIR', justfile_directory() / 'target/ksp-nova')
 
 harness-nova-install: test-driver-install harness-build
+    #!/usr/bin/env bash
+    set -euo pipefail
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_dir}}" --force \
         --no-expansions --no-kspedia --keep-parts "{{nova_parts}}"
     just client-install "{{harness_nova_dir}}"
+    # Definitions for the kept parts only, and the resources.
+    parts="{{harness_nova_dir}}/GameData/Nova/Data/Parts"
+    rm -rf "$parts"
+    mkdir -p "$parts/Stock"
+    IFS=, read -ra kept <<< "{{nova_parts}}"
+    for part in "${kept[@]}"; do
+        cp "data/Parts/Stock/$part.toml" "$parts/Stock/"
+    done
 
 # KSP-in-the-loop scenarios for Nova.Client (crates/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
@@ -369,7 +407,7 @@ harness_missing_part_dir := justfile_directory() / 'target/nova-missing-part-def
 harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
-    rm -rf "{{harness_missing_part_dir}}" && cp -R data "{{harness_missing_part_dir}}"
+    rm -rf "{{harness_missing_part_dir}}" && cp -R "{{harness_nova_dir}}/GameData/Nova/Data" "{{harness_missing_part_dir}}"
     printf 'part = "novaHarnessNoSuchPart"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run nova-missing-part

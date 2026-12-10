@@ -1,0 +1,18 @@
+# RA-15 Relay Antenna (stock `RelayAntenna50`).
+# Nova's design for it, ported from
+# configs/overrides/communications/RelayAntenna50.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# RA-15 — relay-role, tier 5. Knee ≈ 63 Mm vs KSC (past Mun
+# SOI), two-of-itself at 11 Mm.
+#
+# It removed the part's ModuleDataTransmitter. It left the part's
+# ModuleCargoPart in place.
+part = "RelayAntenna50"
+dry_mass_kg = 300          # stock's mass: the patch leaves it alone
+
+[antenna]
+tx_power_w = 300
+gain = 30
+max_rate_bps = 20000       # between two of these at ref_distance_m
+ref_distance_m = 11000000

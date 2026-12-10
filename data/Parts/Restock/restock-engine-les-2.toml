@@ -1,0 +1,43 @@
+# Launch Escape System Jr. (ReStock Plus `restock-engine-les-2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-engine-les-2.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# ReStockPlus — 0.625m Launch Escape System (LES-2).
+# Combines a solid-propellant escape motor with a bottom decoupler.
+# Solid Propellant volume ≈ stockSF(u) × 7.5(kg/u) / 1.8(kg/L) = 25 × 4.167 ≈ 104 L → 105.
+# maxRate ≈ 2 × physical mdot = 2 × (200×1000 / (180×9.81)) / 1.8 ≈ 126 L/s.
+# chemistry = srb expands to a single PROPELLANT (Solid Propellant) block
+# at :LAST[Nova] via _finalize/chemistry.cfg.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleDecouple, ModuleEnginesFX. It left the part's
+# FXModuleAnimateThrottle, ModuleCargoPart, ModulePartVariants in place.
+part = "restock-engine-les-2"
+dry_mass_kg = 500          # ReStock Plus's mass: the patch leaves it alone
+
+# Stock: 25u SolidFuel @ 7.5 kg/u = 187.5 kg. Nova: 187.5/1.8 ≈ 104 L → 105.
+# The part as ReStock Plus has it holds 25 units of SolidFuel (187.5 kg); this
+# holds 105 L of Solid Propellant (189 kg).
+[tank_volume]
+volume_l = 105
+max_rate_l_per_s = 126     # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 105
+
+[engine]
+thrust_n = 200000          # vacuum
+isp_s = 180                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume
+
+[decoupler]
+ejection_impulse_ns = 400  # to each side: ejectionForce = 40 kN, halved, for one 0.02 s frame
+explosive_node = "bottom"

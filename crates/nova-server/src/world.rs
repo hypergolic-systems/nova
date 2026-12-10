@@ -533,8 +533,10 @@ impl World {
                 name: pd.name.to_string(),
                 def: Some(pd.clone()),
                 placement: cp.placement.clone(),
-                tanks: pd
+                tanks: cp
                     .tanks
+                    .as_ref()
+                    .unwrap_or(&pd.tanks)
                     .iter()
                     .map(|t| {
                         let resource = catalog.resource(&t.resource);
