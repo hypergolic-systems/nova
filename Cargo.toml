@@ -10,7 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 prost = "0.13"
 prost-build = "0.13"

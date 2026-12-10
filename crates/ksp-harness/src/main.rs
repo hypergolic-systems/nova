@@ -2,10 +2,12 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ksp_harness::cond::Cond;
 use ksp_harness::driver::Driver;
-use ksp_harness::process::{ksp_log_problems, running_ksp_pids, tail, Ksp, LaunchOptions};
+use ksp_harness::process::{FASTBOOT_ENV, ksp_log_problems, running_ksp_pids, tail, Ksp, LaunchOptions};
 use ksp_harness::scenario::{self, RunOptions};
-use ksp_harness::{scenarios, DEFAULT_PORT};
+use ksp_harness::{scenarios, AUTO_PORT};
 use serde_json::{json, Map, Value};
+use ksp_harness::clone::{clone_install, parts_in_craft, CloneOptions};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -18,33 +20,76 @@ use std::time::{Duration, Instant};
 #[derive(Parser)]
 #[command(name = "ksp-harness", version)]
 struct Cli {
-    /// KSP install directory.
-    #[arg(long, global = true, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../game"))]
+    /// KSP install directory. One instance per install; instances of
+    /// different installs run side by side.
+    #[arg(long, global = true, env = "KSP_HARNESS_KSP_DIR", default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../game"))]
     ksp_dir: PathBuf,
     /// Directory for Player.log, KSP's stdout and the instance record.
-    #[arg(long, global = true, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ksp-harness"))]
+    /// Each concurrently running instance needs its own.
+    #[arg(long, global = true, env = "KSP_HARNESS_RUN_DIR", default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ksp-harness"))]
     run_dir: PathBuf,
-    /// Driver TCP port on 127.0.0.1.
-    #[arg(long, global = true, default_value_t = DEFAULT_PORT)]
+    /// Driver TCP port on 127.0.0.1 for a new instance; 0 picks a free one.
+    /// Commands addressing a running instance read its port from the run directory.
+    #[arg(long, global = true, env = "KSP_HARNESS_PORT", default_value_t = AUTO_PORT)]
     port: u16,
+    /// Test-only start-up shortcuts for a new instance, comma-separated:
+    /// stub-textures, frame-budget=<s>, bg-priority. Each trades fidelity
+    /// for boot time; see mod/Nova.TestDriver/FastBoot.cs.
+    #[arg(long, global = true, env = "KSP_HARNESS_FAST_BOOT", default_value = "")]
+    fast_boot: String,
+    /// Extra environment for a new instance, NAME=VALUE (repeatable).
+    #[arg(long = "ksp-env", global = true, value_name = "NAME=VALUE")]
+    ksp_env: Vec<String>,
+    /// Extra command-line argument for a new instance (repeatable).
+    #[arg(long = "ksp-arg", global = true, allow_hyphen_values = true)]
+    ksp_arg: Vec<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Boot KSP, run a scenario, quit KSP. Exit code 0 on pass, 1 on fail.
+    /// Boot KSP, run the scenarios in it one after another (back to the main
+    /// menu in between), quit KSP. Exit code 0 if all pass, 1 otherwise.
     Run {
-        scenario: String,
+        #[arg(required = true)]
+        scenarios: Vec<String>,
         /// Use the instance from `start` instead of booting, and leave it running.
         #[arg(long)]
         attach: bool,
         /// Do not fail on errors/exceptions logged during the scenario.
         #[arg(long)]
         allow_log_errors: bool,
+        /// Print the phase-by-phase boot profile (wall, frames, CPU).
+        #[arg(long)]
+        boot_profile: bool,
     },
     /// List scenarios.
     List,
+    /// Make a derived install at DIR: symlinks into --ksp-dir plus its own
+    /// logs, settings and saves. Clones run side by side with the base and
+    /// each other, and can leave out content to boot faster.
+    Clone {
+        dir: PathBuf,
+        /// Leave out the expansions (GameData/SquadExpansion).
+        #[arg(long)]
+        no_expansions: bool,
+        /// Leave out the in-game manual (GameData/Squad/KSPedia).
+        #[arg(long)]
+        no_kspedia: bool,
+        /// Keep only these stock parts (comma-separated names), plus the
+        /// ones KSP needs itself (kerbals, flag, asteroids).
+        #[arg(long, value_delimiter = ',')]
+        keep_parts: Vec<String>,
+        /// Keep only the parts these craft files use (comma-separated or
+        /// repeated; a stock craft name under Ships/VAB or Ships/SPH, or a
+        /// path to a .craft). Adds to --keep-parts.
+        #[arg(long, value_delimiter = ',')]
+        keep_craft: Vec<String>,
+        /// Replace an existing clone at DIR.
+        #[arg(long)]
+        force: bool,
+    },
     /// Boot a detached headless KSP and wait for the main menu.
     Start {
         /// Return as soon as the driver answers, without waiting for the main menu.
@@ -116,10 +161,28 @@ fn main() -> ExitCode {
 /// harness itself could not do what was asked (exit 2).
 fn real_main() -> Result<bool> {
     let cli = Cli::parse();
-    let launch = |detach| LaunchOptions { ksp_dir: cli.ksp_dir.clone(), run_dir: cli.run_dir.clone(), port: cli.port, detach };
+    let mut env = Vec::new();
+    if !cli.fast_boot.is_empty() {
+        env.push((FASTBOOT_ENV.to_string(), cli.fast_boot.clone()));
+    }
+    for pair in &cli.ksp_env {
+        let Some((name, value)) = pair.split_once('=') else { bail!("--ksp-env '{pair}' is not NAME=VALUE") };
+        env.push((name.to_string(), value.to_string()));
+    }
+    let launch = |detach| LaunchOptions {
+        ksp_dir: cli.ksp_dir.clone(),
+        run_dir: cli.run_dir.clone(),
+        port: cli.port,
+        env: env.clone(),
+        args: cli.ksp_arg.clone(),
+        detach,
+    };
     let connect = || -> Result<Driver> {
-        let port = Ksp::attach(&cli.run_dir).map(|k| k.port).unwrap_or(cli.port);
-        Driver::connect(port)
+        match Ksp::attach(&cli.run_dir) {
+            Ok(ksp) => Driver::connect(ksp.port),
+            Err(_) if cli.port != AUTO_PORT => Driver::connect(cli.port),
+            Err(e) => Err(e),
+        }
     };
     match cli.command {
         Command::List => {
@@ -128,11 +191,45 @@ fn real_main() -> Result<bool> {
             }
             Ok(true)
         }
-        Command::Run { scenario, attach, allow_log_errors } => {
-            let Some(scn) = scenarios::find(&scenario) else {
-                bail!("unknown scenario '{scenario}' (see `ksp-harness list`)");
-            };
-            scenario::run(scn, &RunOptions { launch: launch(false), attach, allow_log_errors })
+        Command::Clone { dir, no_expansions, no_kspedia, keep_parts, keep_craft, force } => {
+            let mut keep: BTreeSet<String> = keep_parts.into_iter().collect();
+            for craft in &keep_craft {
+                let path = if craft.ends_with(".craft") {
+                    PathBuf::from(craft)
+                } else {
+                    let stock = |facility: &str| cli.ksp_dir.join("Ships").join(facility).join(format!("{craft}.craft"));
+                    if stock("VAB").is_file() { stock("VAB") } else { stock("SPH") }
+                };
+                keep.extend(parts_in_craft(&path)?);
+            }
+            let pruned = !keep.is_empty();
+            let report = clone_install(&CloneOptions {
+                from: cli.ksp_dir.clone(),
+                to: dir.clone(),
+                no_expansions,
+                no_kspedia,
+                keep_parts: pruned.then_some(keep),
+                force,
+            })?;
+            println!("cloned {} -> {}", cli.ksp_dir.display(), dir.display());
+            println!("  {} symlinks, {:.1} MB copied", report.symlinks, report.copied_bytes as f64 / 1e6);
+            if pruned {
+                println!(
+                    "  parts: kept {}, dropped {} ({} directories left out)",
+                    report.parts_kept, report.parts_dropped, report.part_dirs_dropped
+                );
+            }
+            Ok(true)
+        }
+        Command::Run { scenarios: names, attach, allow_log_errors, boot_profile } => {
+            let mut list = Vec::new();
+            for name in &names {
+                let Some(scn) = scenarios::find(name) else {
+                    bail!("unknown scenario '{name}' (see `ksp-harness list`)");
+                };
+                list.push(scn);
+            }
+            scenario::run(&list, &RunOptions { launch: launch(false), attach, allow_log_errors, boot_profile })
         }
         Command::Start { no_wait } => {
             let started = Instant::now();
@@ -165,9 +262,10 @@ fn real_main() -> Result<bool> {
                 }
                 Err(e) => println!("{e:#}"),
             }
-            let stray = running_ksp_pids();
+            let ksp_dir = cli.ksp_dir.canonicalize().unwrap_or(cli.ksp_dir.clone());
+            let stray = running_ksp_pids(&ksp_dir);
             if !stray.is_empty() {
-                bail!("KSP processes not started by this harness are still running: {stray:?}");
+                bail!("KSP processes not recorded in {} are still running from {}: {stray:?}", cli.run_dir.display(), ksp_dir.display());
             }
             Ok(true)
         }

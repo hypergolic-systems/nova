@@ -1,9 +1,11 @@
 //! Launching and reaping a headless KSP.
 //!
 //! KSP is started as `./KSP.x86_64 -batchmode -nographics` from its install
-//! directory (Unity's null graphics device; no display needed). Only one
-//! instance may run at a time: a second would fight over KSP.log, the
-//! saves and the driver port.
+//! directory (Unity's null graphics device; no display needed). Instances
+//! are isolated per install directory: one install runs at most one KSP
+//! (a second would fight over KSP.log, settings.cfg and the saves), but
+//! several installs can run side by side, each with its own run directory
+//! and driver port. KSP processes of other installs are never touched.
 
 use crate::driver::Driver;
 use anyhow::{anyhow, bail, Context, Result};
@@ -16,6 +18,11 @@ use std::time::{Duration, Instant};
 
 pub const KSP_BINARY: &str = "KSP.x86_64";
 pub const PORT_ENV: &str = "NOVA_TESTDRIVER_PORT";
+/// Launch instant (Unix seconds), so the driver's boot profile can account
+/// for the time before the first addon runs.
+pub const LAUNCHED_ENV: &str = "NOVA_TESTDRIVER_LAUNCHED_UNIX";
+/// Comma-separated test-only start-up shortcuts; see mod/Nova.TestDriver/FastBoot.cs.
+pub const FASTBOOT_ENV: &str = "NOVA_TESTDRIVER_FASTBOOT";
 /// Where `just test-driver-install` puts the addon, relative to the KSP dir.
 pub const DRIVER_DLL: &str = "GameData/NovaTestDriver/Nova.TestDriver.dll";
 
@@ -24,7 +31,12 @@ pub struct LaunchOptions {
     pub ksp_dir: PathBuf,
     /// Receives Player.log, KSP's stdout and instance.json.
     pub run_dir: PathBuf,
+    /// Driver port; 0 picks a free one.
     pub port: u16,
+    /// Extra environment for KSP (fast-boot switches read by the driver).
+    pub env: Vec<(String, String)>,
+    /// Extra command-line arguments for KSP.
+    pub args: Vec<String>,
     /// Detached instances outlive the harness process (`ksp-harness start`).
     /// Attached ones are killed when the harness exits, however it exits.
     pub detach: bool,
@@ -39,8 +51,26 @@ pub struct Ksp {
     kill_on_drop: bool,
 }
 
+/// PIDs of the KSP players running out of `ksp_dir` (a canonical path).
+/// Other installs' processes are not ours to see or stop.
+pub fn running_ksp_pids(ksp_dir: &Path) -> Vec<u32> {
+    all_ksp_pids()
+        .into_iter()
+        .filter(|pid| {
+            let link = |name: &str| fs::read_link(format!("/proc/{pid}/{name}")).ok();
+            link("cwd").as_deref() == Some(ksp_dir) || link("exe").as_deref() == Some(&ksp_dir.join(KSP_BINARY))
+        })
+        .collect()
+}
+
+/// A free TCP port on 127.0.0.1 (racy by nature, but the window is small
+/// and a clash fails loudly: the driver logs that it could not listen).
+pub fn free_port() -> Result<u16> {
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+}
+
 /// PIDs of every running KSP player on this machine.
-pub fn running_ksp_pids() -> Vec<u32> {
+pub fn all_ksp_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else { return pids };
     for entry in entries.flatten() {
@@ -96,12 +126,24 @@ impl Ksp {
                 ksp_dir.join(DRIVER_DLL).display()
             );
         }
-        let running = running_ksp_pids();
+        let running = running_ksp_pids(&ksp_dir);
         if !running.is_empty() {
-            bail!("KSP is already running (pid {running:?}); only one instance at a time. Use `ksp-harness stop`.");
+            bail!(
+                "KSP is already running from {} (pid {running:?}); one instance per install. Use `ksp-harness stop`, or another install (see `ksp-harness clone`).",
+                ksp_dir.display()
+            );
         }
         fs::create_dir_all(&opts.run_dir)?;
         let run_dir = opts.run_dir.canonicalize()?;
+        if let Ok(other) = Self::attach(&run_dir) {
+            bail!(
+                "run directory {} belongs to a running instance (pid {}, install {}); give each instance its own --run-dir",
+                run_dir.display(),
+                other.pid,
+                other.ksp_dir.display()
+            );
+        }
+        let port = if opts.port == 0 { free_port()? } else { opts.port };
         let player_log = run_dir.join("Player.log");
         let _ = fs::remove_file(&player_log);
         let stdout = fs::File::create(run_dir.join("ksp.stdout.log"))?;
@@ -112,7 +154,10 @@ impl Ksp {
             .current_dir(&ksp_dir)
             .args(["-batchmode", "-nographics", "-logFile"])
             .arg(&player_log)
-            .env(PORT_ENV, opts.port.to_string())
+            .args(&opts.args)
+            .env(PORT_ENV, port.to_string())
+            .env(LAUNCHED_ENV, format!("{:.3}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64()))
+            .envs(opts.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr);
@@ -134,7 +179,7 @@ impl Ksp {
         let child = command.spawn().with_context(|| format!("starting {}", binary.display()))?;
         let ksp = Ksp {
             pid: child.id(),
-            port: opts.port,
+            port,
             ksp_dir,
             run_dir: run_dir.clone(),
             child: Some(child),
@@ -159,13 +204,13 @@ impl Ksp {
             .with_context(|| format!("no running instance recorded ({} missing); use `ksp-harness start`", file.display()))?;
         let v: Value = serde_json::from_str(&text)?;
         let pid = v["pid"].as_u64().ok_or_else(|| anyhow!("bad instance file"))? as u32;
-        if !running_ksp_pids().contains(&pid) {
+        if !all_ksp_pids().contains(&pid) {
             let _ = fs::remove_file(&file);
             bail!("recorded KSP instance (pid {pid}) is no longer running");
         }
         Ok(Ksp {
             pid,
-            port: v["port"].as_u64().unwrap_or(crate::DEFAULT_PORT as u64) as u16,
+            port: v["port"].as_u64().ok_or_else(|| anyhow!("bad instance file"))? as u16,
             ksp_dir: PathBuf::from(v["ksp_dir"].as_str().unwrap_or_default()),
             run_dir: run_dir.to_path_buf(),
             child: None,

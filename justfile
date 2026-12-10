@@ -147,13 +147,19 @@ save-cli-install:
 # headless (-batchmode -nographics), drives it, and runs scripted scenarios.
 # Neither depends on Nova, Waterfall, Dragonglass or ModuleManager.
 
+# The KSP install the harness boots (and the base for fast-profile clones).
+# One KSP runs per install; other installs' processes are never touched.
+harness_ksp_dir := env_var_or_default('KSP_HARNESS_KSP_DIR', justfile_directory() / 'game')
+# The fast-boot test install: a symlink clone of harness_ksp_dir (~40 MB).
+harness_fast_dir := env_var_or_default('KSP_HARNESS_FAST_DIR', justfile_directory() / 'target/ksp-fast')
+
 # Build the in-game test driver.
 test-driver-build config="Release":
     dotnet build mod/Nova.TestDriver/Nova.TestDriver.csproj -c {{config}}
 
 # Install the test driver into a KSP directory (default ./game). It is
 # inert unless KSP is started with NOVA_TESTDRIVER_PORT set.
-test-driver-install ksp_path="./game": test-driver-build
+test-driver-install ksp_path=harness_ksp_dir: test-driver-build
     mkdir -p "{{ksp_path}}/GameData/NovaTestDriver"
     cp mod/Nova.TestDriver/build/Nova.TestDriver.dll "{{ksp_path}}/GameData/NovaTestDriver/"
     @echo "Installed → {{ksp_path}}/GameData/NovaTestDriver"
@@ -167,14 +173,31 @@ harness-build:
 #   just harness cmd launch craft="Kerbal X"
 #   just harness wait scene==FLIGHT flight_ready==true
 harness *args: harness-build
-    target/release/ksp-harness "$@"
+    KSP_HARNESS_KSP_DIR="{{harness_ksp_dir}}" target/release/ksp-harness "$@"
 
 # Boot KSP headless, run one scenario, quit KSP. Exit code 0 = pass.
 harness-run scenario="smoke": test-driver-install harness-build
-    target/release/ksp-harness run {{scenario}}
+    target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" run {{scenario}}
 
 # The milestone-1 check: stock craft to the pad, warp, launch.
 harness-smoke: (harness-run "smoke")
+
+# Build the fast-boot test install: a clone of the base install without the
+# expansions and KSPedia, and with only the parts the given stock craft
+# (comma-separated names or .craft paths) use. Boots in about a quarter of
+# the time. Stock content only: re-think the part list once Nova's own parts
+# are installed.
+harness-fast-install crafts="Jumping Flea": test-driver-install harness-build
+    target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_fast_dir}}" --force \
+        --no-expansions --no-kspedia --keep-craft "{{crafts}}"
+
+# harness-run on the fast-boot install, with texture loading stubbed out.
+# Not for anything that looks at pixels, expansion content or other parts.
+harness-run-fast scenario="smoke" crafts="Jumping Flea": (harness-fast-install crafts)
+    target/release/ksp-harness --ksp-dir "{{harness_fast_dir}}" --run-dir target/ksp-harness-fast \
+        --fast-boot stub-textures run {{scenario}}
+
+harness-smoke-fast: (harness-run-fast "smoke")
 
 # --- Release packaging ---
 

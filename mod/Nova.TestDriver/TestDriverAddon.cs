@@ -57,7 +57,9 @@ namespace Nova.TestDriver {
         return;
       }
       LogCapture.Install();
+      FastBoot.Parse();
       SceneState.Install();
+      BootProfile.Install(gameObject);
       RegisterCommands();
       try {
         int port = int.Parse(portText);
@@ -126,6 +128,8 @@ namespace Nova.TestDriver {
     }
 
     void Update() {
+      if (HighLogic.LoadedScene == GameScenes.LOADING) FastBoot.LoadingFrame();
+      SceneState.Tick();
       while (true) {
         Request request;
         lock (pending) {
@@ -197,20 +201,63 @@ namespace Nova.TestDriver {
 
   // Tracks scene transitions so "scene == FLIGHT" can be distinguished
   // from "FLIGHT has been requested but is still loading".
+  //
+  // A scene counts as loaded only once it has settled. Stock KSP finishes
+  // setting a scene up over the frames after onLevelWasLoadedGUIReady
+  // (SurfaceObject pops the space centre scenery after a frame delay; every
+  // UIApp registers with the app launcher after five frames and then runs
+  // delayed callbacks). A player cannot act inside that window; a script
+  // does every time, and leaving the scene mid-setup logs errors such as
+  // "[AlarmClockUIAddPane]: There are no alarm types loaded" and
+  // "[SurfaceObject]: Cannot return to original parent". So Transitioning
+  // stays true until the frame delays have run out.
   public static class SceneState {
+    // Longer than any stock start-up frame delay, short in wall time.
+    const int SettleFrames = 30;
+    // Give up waiting for app launcher buttons after this many more frames.
+    const int AppWaitFrames = 240;
+
     public static bool Transitioning;
     public static string Requested = "";
     public static int LoadCount;
+    public static bool SpaceCenterVisited;
+    // new_game start=false made a game current that no scene has run yet.
+    public static bool UnstartedGame;
+
+    static int settleFrame = -1;
 
     public static void Install() {
       GameEvents.onGameSceneLoadRequested.Add(scene => {
         Transitioning = true;
+        settleFrame = -1;
         Requested = scene.ToString();
       });
       GameEvents.onLevelWasLoadedGUIReady.Add(scene => {
-        Transitioning = false;
+        settleFrame = Time.frameCount;
         LoadCount++;
+        if (scene == GameScenes.SPACECENTER) SpaceCenterVisited = true;
+        if (scene != GameScenes.MAINMENU) UnstartedGame = false;
       });
+    }
+
+    // Called once per frame by the driver.
+    public static void Tick() {
+      if (settleFrame < 0) return;
+      int waited = Time.frameCount - settleFrame;
+      if (waited < SettleFrames) return;
+      if (waited < SettleFrames + AppWaitFrames && AppsPending()) return;
+      settleFrame = -1;
+      Transitioning = false;
+    }
+
+    // An app that will get a launcher button but does not have it yet.
+    // Apps that do not run in this game mode destroy themselves instead.
+    static bool AppsPending() {
+      if (!KSP.UI.Screens.ApplicationLauncher.Ready) return false;
+      foreach (var app in UnityEngine.Object.FindObjectsOfType<KSP.UI.Screens.UIApp>()) {
+        if (app != null && app.isActiveAndEnabled && app.appLauncherButton == null) return true;
+      }
+      return false;
     }
   }
 }
