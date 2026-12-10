@@ -6,6 +6,11 @@
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleReactionWheel. It left the part's ModuleKerbNetAccess, ModuleSAS in
 # place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 18000000 J → 36000000 J, and its rate 5000 W → 10000 W (a
+#     battery is 9 kJ per stock unit of ElectricCharge; this one was 4.5)
 part = "MtmStage"
 dry_mass_kg = 415          # stock's mass: the patch leaves it alone
 command = true
@@ -15,8 +20,8 @@ power_w = 40               # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 18000000      # stock: 4000 units of ElectricCharge (4.5 kJ each)
-max_rate_w = 5000          # in or out
+capacity_j = 36000000      # stock: 4000 units of ElectricCharge (9 kJ each)
+max_rate_w = 10000         # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 12000

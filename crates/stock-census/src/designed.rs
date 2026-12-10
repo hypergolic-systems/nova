@@ -145,6 +145,16 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
     out.insert("removed", s);
 
     out.insert("port-notes", crate::port::report(port));
+    out.insert("corrections", crate::port::report_corrections(port));
+
+    // ---- designs not carried over ---------------------------------------------------
+    let mut s = String::new();
+    let _ = writeln!(s, "| Part | Title | Old patch | Why it has no definition |\n|---|---|---|---|");
+    for (name, file, why) in &port.dropped {
+        let title = by_name.get(name.as_str()).map_or("(ReStock Plus)", |e| e.part.title.as_str());
+        let _ = writeln!(s, "| `{name}` | {title} | `{file}` | {why} |");
+    }
+    out.insert("dropped", s);
 
     // ---- how stock's tanks were converted --------------------------------------------
     // By what the part holds in stock: litres of Nova tank volume per stock
@@ -201,7 +211,7 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
         let found: Option<(String, Vec<(String, f64, f64)>)> = if let Some(engine) = &d.engine {
             d.unused.get("engine.chemistry").and_then(|c| c.as_str()).map(|c| (c.to_string(), engine.propellants.iter().map(|p| (p.resource.clone(), p.ratio, p.density)).collect()))
         } else {
-            d.inert.get("nuclear_engine").or(d.inert.get("ion_engine")).and_then(|t| {
+            d.inert.get("ion_engine").and_then(|t| {
                 let list = t.get("propellant")?.as_array()?;
                 let propellants = list
                     .iter()

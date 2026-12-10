@@ -192,6 +192,9 @@ stock-census *args:
 # checked in and hand-owned; this is how they were first written, and a
 # test holds them to it until a file is marked `# Hand-ported`.
 # `just port-parts --check` only compares. Needs a KSP install, as above.
+# ReStock Plus's parts are read from an install that has it:
+#   RESTOCK_GAMEDATA=~/games/KSP-restock/GameData just port-parts
+# Without one, data/Parts/Restock is neither rewritten nor checked.
 port-parts *args:
     cargo run --release -q -p stock-census -- port "$@"
 

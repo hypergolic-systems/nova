@@ -2,15 +2,22 @@
 # Nova's design for it, ported from
 # configs/overrides/propulsion/mk3FuselageMONO.cfg by `stock-census port`. The
 # format: crates/nova-server/src/defs.rs.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - tank volume 10500 L → 8400 L (a monopropellant tank is 4 L per stock
+#     unit; this one was 5)
+#   - Hydrazine 10500 L → 8400 L (a monopropellant tank is 4 L per stock
+#     unit; this one was 5)
 part = "mk3FuselageMONO"
 dry_mass_kg = 1400         # stock's mass: the patch leaves it alone
 
-# Stock holds 2100 units of MonoPropellant (8400 kg); this holds 10500 L of
-# Hydrazine (10500 kg).
+# Stock holds 2100 units of MonoPropellant (8400 kg); this holds 8400 L of
+# Hydrazine (8400 kg).
 [tank_volume]
-volume_l = 10500
+volume_l = 8400
 max_rate_l_per_s = 100     # in or out, shared by the slices
 
 [[tank]]
 resource = "Hydrazine"
-capacity_l = 10500
+capacity_l = 8400

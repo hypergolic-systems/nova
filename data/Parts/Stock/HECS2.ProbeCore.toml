@@ -8,6 +8,11 @@
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleReactionWheel, ModuleScienceContainer. It left the part's
 # ModuleKerbNetAccess, ModuleSAS in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 900000 J → 9000000 J, and its rate 250 W → 2500 W (a battery
+#     is 9 kJ per stock unit of ElectricCharge; this one was 0.9)
 part = "HECS2.ProbeCore"
 dry_mass_kg = 200          # stock's mass: the patch leaves it alone
 command = true
@@ -17,8 +22,8 @@ power_w = 15               # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 900000        # stock: 1000 units of ElectricCharge (0.9 kJ each)
-max_rate_w = 250           # in or out
+capacity_j = 9000000       # stock: 1000 units of ElectricCharge (9 kJ each)
+max_rate_w = 2500          # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 10000

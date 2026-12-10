@@ -7,6 +7,13 @@
 # It removed the part's ModuleCommand, ModuleDataTransmitter,
 # ModuleProbeControlPoint, ModuleReactionWheel, ModuleSAS,
 # ModuleScienceContainer. It left the part's ModuleKerbNetAccess in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 1800000 J → 720000 J, and its rate 500 W → 200 W (a battery
+#     is 9 kJ per stock unit of ElectricCharge; this one was 22.5)
+#   - reaction wheel power 600 W → 1500 W (a reaction wheel draws 50 W per
+#     kN·m; this one drew 20)
 part = "restock-drone-core-375-1"
 dry_mass_kg = 850          # ReStock Plus's mass: the patch leaves it alone
 command = true
@@ -16,14 +23,14 @@ power_w = 40               # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 1800000       # stock: 80 units of ElectricCharge (22.5 kJ each)
-max_rate_w = 500           # in or out
+capacity_j = 720000        # stock: 80 units of ElectricCharge (9 kJ each)
+max_rate_w = 200           # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 30000
 yaw_torque_nm = 30000
 roll_torque_nm = 30000
-power_w = 600              # with one axis at full torque
+power_w = 1500             # with one axis at full torque
 
 # _finalize/internal-antennas.cfg: every command part with no antenna of
 # its own has this one built in.

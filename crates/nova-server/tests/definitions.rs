@@ -235,7 +235,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     // One file per part, in the directory of where the part comes from.
     let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();
     let restock = shipped.parts().filter(|p| p.file.contains("/Parts/Restock/")).count();
-    assert_eq!((stock, restock, shipped.parts().count()), (147, 78, 225));
+    assert_eq!((stock, restock, shipped.parts().count()), (146, 77, 223));
     for p in shipped.parts() {
         assert!(p.file.ends_with(&format!("/{}.toml", p.name)), "{} is in {}", p.name, p.file);
         assert_eq!(p.name.starts_with("restock-"), p.file.contains("/Parts/Restock/"), "{}", p.file);
@@ -279,7 +279,6 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("probe", 1),
             ("reaction_wheel", 27),
             ("rcs", 18),
-            ("nuclear_engine", 2),
             ("ion_engine", 1),
             ("antenna", 42),
             ("docking_port", 8),
@@ -289,7 +288,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("mystery_goo", 1),
             ("landing_leg", 3),
             ("radiator", 6),
-            ("effects", 4),
+            ("effects", 2),
             ("solar", 7),
         ]
     );
@@ -309,7 +308,7 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     assert_eq!(dry, vec![100.0, 10.0, 62.5, 500.0, 40.0, 250.0, 1500.0]);
     assert_eq!(dry.iter().sum::<f64>(), SLICE_DRY);
     let core = part("probeCoreOcto.v2");
-    assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
+    assert_eq!((core.battery, core.load_watts, core.command), (Some(90_000.0), 5.0, true));
     // Declared and kept, not simulated yet.
     assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["antenna", "data_storage", "reaction_wheel"]);
     assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));
@@ -388,8 +387,8 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
     for w in c.warnings() {
         assert!(!restock && w.contains("/Parts/Restock/") && w.contains("which no PART config defines"), "{w}");
     }
-    assert_eq!(c.warnings().len(), if restock { 0 } else { 78 });
-    assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), 147);
+    assert_eq!(c.warnings().len(), if restock { 0 } else { 77 });
+    assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), 146);
     // The real configs give the titles the stock-shaped fixture was written
     // with, and nothing else is taken from them: the slice's seven parts
     // are the same in both catalogues, but for where their files were read.

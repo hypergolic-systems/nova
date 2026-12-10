@@ -8,6 +8,11 @@
 # ModuleInventoryPart, ModuleReactionWheel, ModuleScienceContainer,
 # ModuleScienceExperiment. It left the part's FlagDecal, ModuleAnimateGeneric,
 # ModuleColorChanger, ModulePartVariants, ModuleProbeControlPoint in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 3600000 J → 900000 J, and its rate 1000 W → 250 W (a battery
+#     is 9 kJ per stock unit of ElectricCharge; this one was 36)
 part = "mk2LanderCabin.v2"
 dry_mass_kg = 1355         # stock's mass: the patch leaves it alone
 command = true
@@ -18,8 +23,8 @@ power_w = 75               # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 3600000       # stock: 100 units of ElectricCharge (36 kJ each)
-max_rate_w = 1000          # in or out
+capacity_j = 900000        # stock: 100 units of ElectricCharge (9 kJ each)
+max_rate_w = 250           # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 15000

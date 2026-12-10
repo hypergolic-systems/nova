@@ -136,6 +136,7 @@ pub const ITEMS: &[Item] = &[
     Item { id: "life-support", title: "Life support (Nova's own; no stock module)", size: "L", why: "decision D10; cabin atmosphere, regulators, scrubbers (solver §3.4)", needs: &["crew"] },
     Item { id: "none", title: "Nothing to build", size: "-", why: "the function is gone or replaced by a decision already taken", needs: &[] },
     Item { id: RETIRED, title: "Retired by decision D8", size: "-", why: "no fuel lines", needs: &[] },
+    Item { id: "unclassified", title: "A module this matrix has no row for (another mod's)", size: "-", why: "only on an install with other mods: stock has none", needs: &[] },
 ];
 
 pub fn item(id: &str) -> &'static Item {
@@ -520,8 +521,9 @@ mod tests {
             }
             assert_eq!(ITEMS.iter().filter(|x| x.id == i.id).count(), 1, "{} is listed twice", i.id);
         }
-        // Every item is built in exactly one milestone, bar the two that
-        // are never built, and none before what it needs.
+        // Every item is built in exactly one milestone, bar the ones that
+        // are never built (the third is other mods' modules, which only a
+        // modded install has), and none before what it needs.
         for (index, m) in MILESTONES.iter().enumerate() {
             let built = built_through(index);
             for id in m.items {
@@ -530,7 +532,7 @@ mod tests {
                 }
             }
         }
-        for i in ITEMS.iter().filter(|i| i.id != "none" && i.id != RETIRED) {
+        for i in ITEMS.iter().filter(|i| i.id != "none" && i.id != RETIRED && i.id != "unclassified") {
             assert_eq!(MILESTONES.iter().filter(|m| m.items.contains(&i.id)).count(), 1, "{} is in no milestone, or two", i.id);
         }
     }

@@ -154,8 +154,6 @@
 //! resource = "Hydrazine"
 //! ratio = 1
 //!
-//! [nuclear_engine]           # thrust_n, isp_s, [[nuclear_engine.propellant]],
-//! ...                        # and its reactor: see `NuclearEngineDoc`
 //! [ion_engine]               # thrust_n, isp_s, class, [[ion_engine.propellant]],
 //! ...                        # power and heat: see `IonEngineDoc`
 //!
@@ -268,7 +266,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
     "probe",
     "reaction_wheel",
     "rcs",
-    "nuclear_engine",
     "ion_engine",
     "antenna",
     "docking_port",
@@ -370,7 +367,6 @@ struct PartDoc {
     probe: Option<Spanned<ProbeDoc>>,
     reaction_wheel: Option<Spanned<ReactionWheelDoc>>,
     rcs: Option<Spanned<RcsDoc>>,
-    nuclear_engine: Option<Spanned<NuclearEngineDoc>>,
     ion_engine: Option<Spanned<IonEngineDoc>>,
     antenna: Option<Spanned<AntennaDoc>>,
     docking_port: Option<Spanned<DockingPortDoc>>,
@@ -590,37 +586,6 @@ struct RcsDoc {
     thrust_n: f64,
     isp_s: f64,
     thruster_transform: Option<String>,
-    #[serde(default)]
-    propellant: Vec<PropellantDoc>,
-}
-
-/// A nuclear thermal engine: an engine and its reactor.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct NuclearEngineDoc {
-    thrust_n: f64,
-    isp_s: f64,
-    chemistry: Option<String>,
-    gimbal: Option<GimbalDoc>,
-    thermal_mass_j_per_k: f64,
-    ambient_k: f64,
-    /// Below this the core is cold and must warm up before it can idle.
-    cold_threshold_k: f64,
-    warmup_s: f64,
-    idle_temp_k: f64,
-    operating_temp_k: f64,
-    /// Throttle at which the core has reached operating temperature.
-    spool_end_throttle: f64,
-    idle_power_w: f64,
-    max_power_w: f64,
-    cooling_w_per_k: f64,
-    inlet_temp_k: f64,
-    propellant_heat_capacity_j_per_kg_k: f64,
-    /// Throttle slew, fraction per second.
-    slew_per_s: f64,
-    /// Time constant of decay heat after shutdown.
-    decay_tau_s: f64,
     #[serde(default)]
     propellant: Vec<PropellantDoc>,
 }
@@ -1060,17 +1025,13 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
     if let Some(rcs) = &doc.rcs {
         propellants(&rcs.get_ref().propellant, rcs.span(), "RCS")?;
     }
-    if let Some(engine) = &doc.nuclear_engine {
-        propellants(&engine.get_ref().propellant, engine.span(), "nuclear engine")?;
-    }
     if let Some(engine) = &doc.ion_engine {
         propellants(&engine.get_ref().propellant, engine.span(), "ion engine")?;
     }
-    let spans: [(&str, Option<Range<usize>>); 14] = [
+    let spans: [(&str, Option<Range<usize>>); 13] = [
         ("probe", doc.probe.as_ref().map(Spanned::span)),
         ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
         ("rcs", doc.rcs.as_ref().map(Spanned::span)),
-        ("nuclear_engine", doc.nuclear_engine.as_ref().map(Spanned::span)),
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
         ("antenna", doc.antenna.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
@@ -1511,27 +1472,6 @@ thrust_n = 1000
 isp_s = 230
 thruster_transform = "RCSthruster"
 [[rcs.propellant]]
-resource = "Fuel"
-ratio = 1
-[nuclear_engine]
-thrust_n = 60000
-isp_s = 800
-chemistry = "ntr"
-thermal_mass_j_per_k = 125000
-ambient_k = 290
-cold_threshold_k = 320
-warmup_s = 45
-idle_temp_k = 1500
-operating_temp_k = 2700
-spool_end_throttle = 0.25
-idle_power_w = 14575000
-max_power_w = 300000000
-cooling_w_per_k = 3300
-inlet_temp_k = 20
-propellant_heat_capacity_j_per_kg_k = 14300
-slew_per_s = 0.1
-decay_tau_s = 30
-[[nuclear_engine.propellant]]
 resource = "Fuel"
 ratio = 1
 [ion_engine]

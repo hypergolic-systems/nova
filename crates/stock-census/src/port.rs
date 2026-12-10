@@ -8,9 +8,16 @@
 //!
 //! What a patch does not say comes from the part it patches: its dry mass
 //! and title, and (as `_finalize/gimbal-inherit.cfg` did at load) the name
-//! of its gimbal transform. Stock's parts are read from a KSP install;
-//! ReStock Plus's from `restock/ReStockPlus.cfg`, a cut of its configs
-//! made by `stock-census restock-facts`.
+//! of its gimbal transform. Stock's parts are read from a KSP install, and
+//! ReStock Plus's from an install that has it (`--restock`, or
+//! `$RESTOCK_GAMEDATA`: a GameData directory holding `ReStockPlus`).
+//! Without one the ReStock Plus definitions are left as they are, neither
+//! rewritten nor checked.
+//!
+//! Two tables below are where the port departs from the old patches, each
+//! entry with its reason: [`DROPPED`] (parts whose old design is not
+//! carried over) and [`CORRECTIONS`] (values that broke a conversion rule
+//! the rest of the old data follows).
 //!
 //! The three `_finalize` patches ran after everything else; here:
 //!
@@ -230,6 +237,10 @@ pub fn read_overrides(dir: &Path) -> Result<Overrides> {
                     finalize[2] = true;
                     let edit = node.nodes().find(|n| n.head.starts_with("@MODULE[")).with_context(|| format!("chemistry {tag}: no @MODULE"))?;
                     let module = names_in(&edit.head).context("chemistry: @MODULE[?]")?.remove(0);
+                    if module == "NovaNuclearEngineModule" {
+                        // The old nuclear engine is not carried over: see DROPPED.
+                        continue;
+                    }
                     let propellants = edit
                         .nodes()
                         .filter(|n| n.head == "PROPELLANT")
@@ -386,6 +397,8 @@ pub struct Ported {
     pub removed_modules: Vec<String>,
     /// The battery's kilojoules per unit of the ElectricCharge it replaces.
     pub kj_per_ec: Option<f64>,
+    /// Values changed against the old patch ([`CORRECTIONS`]): what, old → new, why.
+    pub corrections: Vec<String>,
 }
 
 pub struct Port {
@@ -396,13 +409,183 @@ pub struct Port {
     /// Patches for parts that exist neither in the install nor in the
     /// ReStock Plus cut: not ported.
     pub orphans: Vec<(String, String)>,
+    /// Patched parts whose old design is not carried over ([`DROPPED`]):
+    /// KSP's name, the patch file, why.
+    pub dropped: Vec<(String, String, &'static str)>,
+    /// Whether ReStock Plus's parts were among the parts read. Without
+    /// them its patches are orphans and its definitions are left alone.
+    pub restock: bool,
     pub files: usize,
+}
+
+/// Parts the old design patched whose design is **not carried over**, and
+/// why. They get no definition; `docs/stock-parts.md` lists them with the
+/// backlog. By the config's part name.
+pub const DROPPED: &[(&str, &str)] = &[
+    (
+        "nuclearEngine",
+        "Nova will design its own nuclear thruster, more immersive and technically founded than a reactor that throws hydrogen out of the back for high delta-v. Nothing models a nuclear thermal rocket until then (owner, 2026-12-10).",
+    ),
+    ("restock-engine-cherenkov", "As the LV-N: the old nuclear thermal engine is not carried over."),
+];
+
+/// A conversion rule of the old design, applied to a part that broke it.
+#[derive(Copy, Clone)]
+pub enum Rule {
+    /// The tank's volume and every slice of it are multiplied by this.
+    /// Rules: an LF/Ox tank is 5 L per stock unit (53 of the 55 such tanks
+    /// in the old data); a monopropellant tank is 4 L of hydrazine per
+    /// stock unit, which is stock's mass exactly (7 of 13).
+    TankScale(f64),
+    /// The battery holds 9 kJ per unit of the stock ElectricCharge it
+    /// replaces, as all five battery parts and the MPO probe do (6 of 33;
+    /// the other 27 follow eleven different rates from 0.9 to 60 kJ with
+    /// no comment saying why), and charges or discharges in an hour
+    /// (`maxRate` = capacity / 3600 s, which all 33 follow).
+    BatteryPerCharge,
+    /// The reaction wheel draws 50 W per kN·m of torque, averaged over its
+    /// three axes (24 of 27).
+    WheelPower,
+}
+
+/// Values of the old patches that are **corrected** in porting: scaling
+/// errors against the old design's own rules, never design choices
+/// (mixture ratios, Isp, thrust and what a part holds by default are left
+/// exactly as they were). By the config's part name. Each correction is
+/// also written into the head of the definition it changes, old value and
+/// new, and listed in `docs/stock-parts.md` §10.1.
+pub const CORRECTIONS: &[(&str, Rule, &str)] = &[
+    // The Twin-Boar's built-in tank: 6400 L for stock's 6400 *units*. Its
+    // own comment ("sized to the same 6400 L total volume (2880 LF + 3520
+    // Ox stock)") shows units were read as litres.
+    ("Size2LFB", Rule::TankScale(5.0), "an LF/Ox tank is 5 L per stock unit; this one was 1"),
+    ("Size2LFB_v2", Rule::TankScale(5.0), "an LF/Ox tank is 5 L per stock unit; this one was 1"),
+    // Monopropellant at 5 L per unit (stock's cargo volume, the LF/Ox rule)
+    // where the RCS tanks and the converted pods are mass-matched at 4.
+    ("mk2FuselageShortMono", Rule::TankScale(0.8), "a monopropellant tank is 4 L per stock unit; this one was 5"),
+    ("mk3FuselageMONO", Rule::TankScale(0.8), "a monopropellant tank is 4 L per stock unit; this one was 5"),
+    ("restock-fuel-tank-rcs-1875-1", Rule::TankScale(0.8), "a monopropellant tank is 4 L per stock unit; this one was 5"),
+    ("restock-fuel-tank-rcs-375-1", Rule::TankScale(0.8), "a monopropellant tank is 4 L per stock unit; this one was 5"),
+    ("restock-fuel-tank-rcs-radial-tiny-1", Rule::TankScale(0.8), "a monopropellant tank is 4 L per stock unit; this one was 5"),
+    // 20 L for 20 units: units read as litres, as on the Twin-Boar.
+    ("restock-mk2-pod", Rule::TankScale(4.0), "a monopropellant tank is 4 L per stock unit; this one was 1"),
+    // Batteries of pods and cores. No patch comments on its battery, so
+    // none is taken to be deliberate.
+    ("HECS2_ProbeCore", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 0.9"),
+    ("mk2DroneCore", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 3.6"),
+    ("MtmStage", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 4.5"),
+    ("roverBody_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 7.5"),
+    ("probeStackLarge", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 12"),
+    ("probeStackSmall", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 12"),
+    ("mk1pod_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
+    ("mk3Cockpit_Shuttle", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
+    ("restock-drone-core-0625-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
+    ("restock-drone-core-1875-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
+    ("restock-pod-sphere-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
+    ("restock-drone-core-375-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 22.5"),
+    ("mk2Cockpit_Standard", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 24"),
+    ("cupola", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 27"),
+    ("mk2Cockpit_Inline", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 30"),
+    ("Mark1Cockpit", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("Mark2Cockpit", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("mk2LanderCabin_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("probeCoreCube", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("probeCoreHex_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("probeCoreOcto_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("probeCoreSphere_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("restock-mk2-pod", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("restock-pod-sphere-2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
+    ("landerCabinSmall", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 54"),
+    ("restock-pod-sphere-3", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 54"),
+    ("mk1-3pod", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 60"),
+    // Wheel power taken from ReStock Plus's ElectricCharge rate at 1 kW per
+    // unit a second, where every other wheel is sized from its torque.
+    ("restock-drone-core-0625-1", Rule::WheelPower, "a reaction wheel draws 50 W per kN·m; this one drew 100"),
+    ("restock-drone-core-1875-1", Rule::WheelPower, "a reaction wheel draws 50 W per kN·m; this one drew 100"),
+    ("restock-drone-core-375-1", Rule::WheelPower, "a reaction wheel draws 50 W per kN·m; this one drew 20"),
+];
+
+/// Set a value of a patch node, giving what it was.
+fn set(node: &mut PNode, key: &str, new: String) -> Result<String> {
+    for item in &mut node.items {
+        if let Item::Value { key: k, value, .. } = item {
+            if k == key {
+                return Ok(std::mem::replace(value, new));
+            }
+        }
+    }
+    bail!("{}: no `{key}` to correct", node.get("name").unwrap_or(&node.head))
+}
+
+fn number_of(node: &PNode, key: &str) -> Result<f64> {
+    node.get(key).and_then(ksp_cfg::number).with_context(|| format!("{}: no number `{key}`", node.get("name").unwrap_or(&node.head)))
+}
+
+/// Apply the part's corrections to its modules. Returns one line per
+/// value changed: what, old and new, and the rule.
+fn correct(cfg_name: &str, modules: &mut [PNode], base: &Part) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for (_, rule, why) in CORRECTIONS.iter().filter(|c| c.0 == cfg_name) {
+        let find = |name: &str, modules: &[PNode]| -> Result<usize> {
+            modules.iter().position(|m| m.get("name") == Some(name)).with_context(|| format!("a correction for {cfg_name} needs its {name}"))
+        };
+        let before = changed.len();
+        match rule {
+            Rule::TankScale(factor) => {
+                let m = &mut modules[find("NovaTankModule", modules)?];
+                let volume = num(number_of(m, "volume")? * factor);
+                let old = set(m, "volume", volume.clone())?;
+                changed.push(format!("tank volume {old} L → {volume} L"));
+                for item in &mut m.items {
+                    let Item::Node(tank) = item else { continue };
+                    let capacity = num(number_of(tank, "capacity")? * factor);
+                    let old = set(tank, "capacity", capacity.clone())?;
+                    if tank.get("value").is_some() {
+                        set(tank, "value", capacity.clone())?;
+                    }
+                    changed.push(format!("{} {old} L → {capacity} L", tank.get("resource").unwrap_or("?")));
+                }
+            }
+            Rule::BatteryPerCharge => {
+                let units = base
+                    .resources
+                    .iter()
+                    .find(|r| r.name == "ElectricCharge")
+                    .map(|r| r.max_amount)
+                    .with_context(|| format!("{cfg_name} holds no stock ElectricCharge to size a battery from"))?;
+                let m = &mut modules[find("NovaBatteryModule", modules)?];
+                let (capacity, rate) = (num(units * 9000.0), num(units * 9000.0 / 3600.0));
+                let old = set(m, "capacity", capacity.clone())?;
+                set(m, "value", capacity.clone())?;
+                let old_rate = set(m, "maxRate", rate.clone())?;
+                if old != capacity {
+                    changed.push(format!("battery {old} J → {capacity} J, and its rate {old_rate} W → {rate} W"));
+                }
+            }
+            Rule::WheelPower => {
+                let m = &mut modules[find("NovaReactionWheelModule", modules)?];
+                let mean = (number_of(m, "pitchTorque")? + number_of(m, "yawTorque")? + number_of(m, "rollTorque")?) / 3.0;
+                let power = num(mean * 50.0);
+                let old = set(m, "electricRate", power.clone())?;
+                if old != power {
+                    changed.push(format!("reaction wheel power {old} W → {power} W"));
+                }
+            }
+        }
+        if changed.len() == before {
+            bail!("the correction for {cfg_name} ({why}) changes nothing: the old data already follows the rule");
+        }
+        for line in &mut changed[before..] {
+            line.push_str(&format!(" ({why})"));
+        }
+    }
+    Ok(changed)
 }
 
 /// Stock modules each `Nova*Module` stands in for.
 fn replaces(module: &str) -> &'static [&'static str] {
     match module {
-        "NovaEngineModule" | "NovaNuclearEngineModule" | "NovaIonEngineModule" => &["ModuleEngines", "ModuleEnginesFX"],
+        "NovaEngineModule" | "NovaIonEngineModule" => &["ModuleEngines", "ModuleEnginesFX"],
         "NovaRcsModule" => &["ModuleRCS", "ModuleRCSFX"],
         "NovaReactionWheelModule" => &["ModuleReactionWheel"],
         "NovaCommandModule" | "NovaProbeModule" => &["ModuleCommand"],
@@ -459,7 +642,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
     let mut removed_modules: BTreeSet<String> = BTreeSet::new();
     let mut removed_resources: BTreeSet<String> = BTreeSet::new();
     let mut chemistry: Option<String> = None;
-    let mut modules: Vec<&PNode> = Vec::new();
+    let mut patched: Vec<PNode> = Vec::new();
     let mut header: Vec<String> = Vec::new();
     let mut sources: Vec<String> = Vec::new();
     let mut kj_per_ec = None;
@@ -500,7 +683,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
                     } else if node.head == "!EFFECTS" {
                         notes.push("removed the part's `EFFECTS`".to_string());
                     } else if node.head == "MODULE" {
-                        modules.push(node);
+                        patched.push(node.clone());
                         continue;
                     } else {
                         bail!("{}: no rule for `{}`", block.file, node.head);
@@ -514,6 +697,8 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
             }
         }
     }
+    let corrections = correct(cfg_name, &mut patched, base)?;
+    let modules: Vec<&PNode> = patched.iter().collect();
     let module_name = |m: &PNode| m.get("name").unwrap_or("").to_string();
     let named = |name: &str| modules.iter().copied().find(|m| module_name(m) == name);
     let names: Vec<String> = modules.iter().map(|m| module_name(m)).collect();
@@ -592,6 +777,16 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
         out.comment("");
         for line in wrap(&about.join(" "), 76) {
             out.comment(&line);
+        }
+    }
+    if !corrections.is_empty() {
+        out.comment("");
+        out.comment("CORRECTED in porting (the table CORRECTIONS in");
+        out.comment("crates/stock-census/src/port.rs), against the old design's own rules:");
+        for c in &corrections {
+            for (i, line) in wrap(c, 72).iter().enumerate() {
+                out.comment(&format!("{}{line}", if i == 0 { "  - " } else { "    " }));
+            }
         }
     }
     out.key("part", &quoted(&base.name), None);
@@ -806,48 +1001,6 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
                 stock_gimbals.first().and_then(|g| g.get("gimbalRange")).unwrap_or("?")
             )),
             (None, false) => {}
-        }
-    }
-    const REACTOR: &[(&str, As, Option<&str>)] = &[
-        ("thrust", As::Number("thrust_n", 1000.0), Some("vacuum")),
-        ("isp", As::Number("isp_s", 1.0), Some("vacuum")),
-        ("thermalMassJK", As::Number("thermal_mass_j_per_k", 1.0), None),
-        ("ambientK", As::Number("ambient_k", 1.0), None),
-        ("coldThresholdK", As::Number("cold_threshold_k", 1.0), None),
-        ("warmupDurationSec", As::Number("warmup_s", 1.0), None),
-        ("idleTempK", As::Number("idle_temp_k", 1.0), None),
-        ("operatingTempK", As::Number("operating_temp_k", 1.0), None),
-        ("spoolEndThrottle", As::Number("spool_end_throttle", 1.0), None),
-        ("idlePowerW", As::Number("idle_power_w", 1.0), None),
-        ("maxPowerW", As::Number("max_power_w", 1.0), None),
-        ("coolingCoeffWK", As::Number("cooling_w_per_k", 1.0), None),
-        ("inletTempK", As::Number("inlet_temp_k", 1.0), None),
-        ("cpH2JKgK", As::Number("propellant_heat_capacity_j_per_kg_k", 1.0), None),
-        ("slewRatePerSec", As::Number("slew_per_s", 1.0), None),
-        ("decayTauSeconds", As::Number("decay_tau_s", 1.0), None),
-    ];
-    if let Some(m) = named("NovaNuclearEngineModule") {
-        out.blank();
-        out.comments(&m.before);
-        out.table("nuclear_engine");
-        keys(&mut out, m, REACTOR, &["gimbalRange"])?;
-        if let Some((tag, _)) = mix("NovaNuclearEngineModule")? {
-            out.key("chemistry", &quoted(tag), Some("_finalize/chemistry.cfg: the propellant below"));
-        }
-        if let Some(range) = m.get("gimbalRange") {
-            out.blank();
-            out.table("nuclear_engine.gimbal");
-            out.key("range_deg", &scaled(range, 1.0)?, None);
-            flags.push("`gimbalRange` on a nuclear engine: `_finalize/gimbal-inherit.cfg` matches `NovaEngineModule` only, so no transform is inherited".to_string());
-        } else if !stock_gimbals.is_empty() && !removed_modules.contains("ModuleGimbal") {
-            flags.push("the nuclear engine leaves stock's `ModuleGimbal` on the part with nothing driving it".to_string());
-        }
-        match mix("NovaNuclearEngineModule")? {
-            Some((_, c)) => {
-                chemistry_used = true;
-                propellants(&mut out, "nuclear_engine", &c.propellants);
-            }
-            None => flags.push("the nuclear engine has no `novaChemistry` tag for its module".to_string()),
         }
     }
     if let Some(m) = named("NovaIonEngineModule") {
@@ -1134,7 +1287,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
         }
     }
     const KNOWN: &[&str] = &[
-        "NovaTankModule", "NovaEngineModule", "NovaNuclearEngineModule", "NovaIonEngineModule", "NovaBatteryModule", "NovaCommandModule",
+        "NovaTankModule", "NovaEngineModule", "NovaIonEngineModule", "NovaBatteryModule", "NovaCommandModule",
         "NovaProbeModule", "NovaCrewModule", "NovaReactionWheelModule", "NovaRcsModule", "NovaDecouplerModule", "NovaDockingModule",
         "NovaLandingLegModule", "NovaSolarModule", "NovaDeployableSolarModule", "NovaRtgModule", "NovaFuelCellModule", "NovaLightModule",
         "NovaAntennaModule", "NovaDataStorageModule", "NovaThermometerModule", "NovaMysteryGooModule", "NovaRadiatorModule", "ModuleWaterfallFX",
@@ -1145,7 +1298,6 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
     if names.is_empty() {
         flags.push("the patch only removes stock modules and resources; the part is structural to Nova".to_string());
     }
-    let _ = cfg_name;
     let dir = if restock { "Parts/Restock" } else { "Parts/Stock" };
     Ok(Ported {
         part: base.name.clone(),
@@ -1156,6 +1308,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
         modules: names,
         removed_modules: gone,
         kj_per_ec,
+        corrections,
     })
 }
 
@@ -1183,9 +1336,19 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 /// error naming it: port it by hand (`# Hand-ported`) and say why.
 pub fn port(o: &Overrides, parts: &[Part]) -> Result<Port> {
     let by_name: BTreeMap<&str, &Part> = parts.iter().map(|p| (p.name.as_str(), p)).collect();
-    let mut out = Port { parts: Vec::new(), removed: Vec::new(), orphans: Vec::new(), files: o.files };
+    let restock = parts.iter().any(|p| p.expansion == "ReStockPlus");
+    let mut out = Port { parts: Vec::new(), removed: Vec::new(), orphans: Vec::new(), dropped: Vec::new(), restock, files: o.files };
+    for cfg_name in DROPPED.iter().map(|d| d.0).chain(CORRECTIONS.iter().map(|c| c.0)) {
+        if !o.blocks.contains_key(cfg_name) {
+            bail!("DROPPED or CORRECTIONS names {cfg_name}, which no patch is for");
+        }
+    }
     for (cfg_name, blocks) in &o.blocks {
         let name = cfg_name.replace('_', ".");
+        if let Some((_, why)) = DROPPED.iter().find(|d| d.0 == cfg_name) {
+            out.dropped.push((name, blocks[0].file.clone(), why));
+            continue;
+        }
         match by_name.get(name.as_str()) {
             Some(base) => out.parts.push(port_part(o, cfg_name, blocks, base).with_context(|| format!("porting {cfg_name} ({})", blocks[0].file))?),
             None => out.orphans.push((name, blocks.iter().map(|b| b.file.clone()).collect::<Vec<_>>().join(", "))),
@@ -1216,7 +1379,8 @@ pub fn stale(port: &Port, data: &Path) -> Result<Vec<String>> {
             Err(_) => wrong.push(format!("{}: missing", p.path)),
         }
     }
-    for dir in ["Parts/Stock", "Parts/Restock"] {
+    // With no ReStock Plus to port from, its definitions are not judged.
+    for dir in ["Parts/Stock", "Parts/Restock"].into_iter().filter(|d| port.restock || *d == "Parts/Stock") {
         let Ok(entries) = std::fs::read_dir(data.join(dir)) else { continue };
         for entry in entries {
             let path = format!("{dir}/{}", entry?.file_name().to_string_lossy());
@@ -1235,7 +1399,7 @@ pub fn stale(port: &Port, data: &Path) -> Result<Vec<String>> {
 /// patch is behind any more. Hand-ported files are left alone.
 pub fn write(port: &Port, data: &Path) -> Result<usize> {
     let mut written = 0;
-    for dir in ["Parts/Stock", "Parts/Restock"] {
+    for dir in ["Parts/Stock", "Parts/Restock"].into_iter().filter(|d| port.restock || *d == "Parts/Stock") {
         std::fs::create_dir_all(data.join(dir))?;
         for entry in std::fs::read_dir(data.join(dir))? {
             let path = entry?.path();
@@ -1275,6 +1439,19 @@ pub fn report(port: &Port) -> String {
     s
 }
 
+/// Every value corrected against the old patches, as Markdown.
+pub fn report_corrections(port: &Port) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "| Part | Corrected: old → new (the rule) |\n|---|---|");
+    for p in port.parts.iter().filter(|p| !p.corrections.is_empty()) {
+        let _ = writeln!(s, "| `{}` | {} |", p.part, p.corrections.join("; "));
+    }
+    if !port.restock {
+        let _ = writeln!(s, "\nReStock Plus was not installed where this was written: its parts' corrections are not listed.");
+    }
+    s
+}
+
 /// Stock modules the patches removed with nothing of Nova's in their
 /// place, and the battery conversions, as Markdown.
 pub fn report_modules(port: &Port) -> String {
@@ -1303,58 +1480,6 @@ pub fn report_modules(port: &Port) -> String {
     for (kj, parts) in &rates {
         let kj = kj.trim().parse::<f64>().map_or(kj.clone(), num);
         let _ = writeln!(s, "| {kj} | {} | {} |", parts.len(), parts.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", "));
-    }
-    s
-}
-
-// ---- The ReStock Plus cut -----------------------------------------------------
-
-/// Keys of a module that the porting or the census reads.
-const MODULE_KEYS: &[&str] = &["name", "gimbalTransformName", "gimbalRange", "thrustVectorTransformName", "maxThrust", "ejectionForce", "explosiveNodeID", "engineID"];
-
-/// The parts of ReStock Plus that the patches name, cut down to what the
-/// porting reads: name, title, mass, crew, resources, and module names
-/// with their transform names.
-pub fn restock_cut(o: &Overrides, restock: &[Part], source: &str) -> String {
-    let mut s = String::new();
-    let _ = writeln!(s, "// A cut of ReStock Plus's part configs: only the parts Nova's old design");
-    let _ = writeln!(s, "// patched (configs/overrides), and of each only what `stock-census port`");
-    let _ = writeln!(s, "// reads. Written by `stock-census restock-facts`; do not edit.");
-    let _ = writeln!(s, "// Source: {source}");
-    let _ = writeln!(s, "//");
-    let _ = writeln!(s, "// ReStock Plus's configs are distributed under the MIT license:");
-    let _ = writeln!(s, "// Copyright (c) 2019 the ReStock team. Permission is hereby granted, free of");
-    let _ = writeln!(s, "// charge, to any person obtaining a copy of this software and associated");
-    let _ = writeln!(s, "// documentation files (the \"Software\"), to deal in the Software without");
-    let _ = writeln!(s, "// restriction, including without limitation the rights to use, copy, modify,");
-    let _ = writeln!(s, "// merge, publish, distribute, sublicense, and/or sell copies of the Software,");
-    let _ = writeln!(s, "// and to permit persons to whom the Software is furnished to do so, subject to");
-    let _ = writeln!(s, "// the following conditions: The above copyright notice and this permission");
-    let _ = writeln!(s, "// notice shall be included in all copies or substantial portions of the");
-    let _ = writeln!(s, "// Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.");
-    let wanted: BTreeSet<String> = o.blocks.keys().chain(o.removed.keys()).map(|n| n.replace('_', ".")).collect();
-    for p in restock.iter().filter(|p| wanted.contains(&p.name)) {
-        let _ = writeln!(s, "\nPART\n{{");
-        let _ = writeln!(s, "\tname = {}", p.node.get("name").unwrap_or(""));
-        let _ = writeln!(s, "\ttitle = {}", p.title);
-        let _ = writeln!(s, "\tcategory = {}", p.category);
-        if let Some(mass) = p.node.get("mass") {
-            let _ = writeln!(s, "\tmass = {mass}");
-        }
-        if p.crew > 0 {
-            let _ = writeln!(s, "\tCrewCapacity = {}", p.crew);
-        }
-        for r in &p.resources {
-            let _ = writeln!(s, "\tRESOURCE\n\t{{\n\t\tname = {}\n\t\tamount = {}\n\t\tmaxAmount = {}\n\t}}", r.name, num(r.amount), num(r.max_amount));
-        }
-        for m in &p.modules {
-            let _ = writeln!(s, "\tMODULE\n\t{{");
-            for (k, v) in m.node.values.iter().filter(|(k, _)| MODULE_KEYS.contains(&k.as_str())) {
-                let _ = writeln!(s, "\t\t{k} = {v}");
-            }
-            let _ = writeln!(s, "\t}}");
-        }
-        let _ = writeln!(s, "}}");
     }
     s
 }

@@ -7,8 +7,8 @@
 //!
 //! Both sides use the same dry masses (the old design left stock's alone),
 //! the same payload, full tanks and vacuum Isp. Stock burns what of the
-//! tank's contents its engine can (a Nerv on an LF/Ox tank burns the
-//! LiquidFuel; the Oxidizer is taken to be drained). Nova is given twice:
+//! tank's contents its engine can, at its mixture; what is left over is
+//! taken not to be carried. Nova is given twice:
 //! with each tank's default loadout, where the engine can burn it, and
 //! with the tank volume filled for the engine at its mixture ratio, which
 //! is what the editor's tank configuration is for.
@@ -37,7 +37,6 @@ const STACKS: &[(&str, &str, Option<&str>, usize, f64)] = &[
     ("S3-14400 + KS-25x4 \"Mammoth\"", "Size3EngineCluster", Some("Size3LargeTank"), 1, 50000.0),
     ("LFB KR-1x2 \"Twin-Boar\" (its own tank)", "Size2LFB.v2", None, 1, 20000.0),
     ("FL-T800 + T-1 \"Dart\"", "toroidalAerospike", Some("fuelTank.long"), 1, 2000.0),
-    ("FL-T400 + LV-N \"Nerv\"", "nuclearEngine", Some("fuelTank"), 1, 2000.0),
     ("RT-5 \"Flea\"", "solidBooster.sm.v2", None, 1, 1000.0),
     ("RT-10 \"Hammer\"", "solidBooster.v2", None, 1, 2000.0),
     ("BACC \"Thumper\"", "solidBooster1-1", None, 1, 5000.0),
@@ -88,7 +87,7 @@ fn nova_burner(def: &PartDef, defs: &Definitions) -> Option<Burner> {
         return Some(Burner { isp: engine.isp, chemistry, propellants: engine.propellants.iter().map(|p| (p.resource.clone(), p.ratio, p.density)).collect() });
     }
     // Declared, not simulated: read as written.
-    let table = def.inert.get("nuclear_engine").or(def.inert.get("ion_engine"))?;
+    let table = def.inert.get("ion_engine")?;
     let number = |v: &toml::Value| v.as_float().or(v.as_integer().map(|i| i as f64));
     let propellants = table
         .get("propellant")?

@@ -13,22 +13,31 @@
 # On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
 # the part's ModuleEnginesFX. It left the part's FXModuleAnimateThrottle,
 # FlagDecal, ModuleGimbal, ModuleSurfaceFX, ModuleTestSubject in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - tank volume 6400 L → 32000 L (an LF/Ox tank is 5 L per stock unit;
+#     this one was 1)
+#   - RP-1 2560 L → 12800 L (an LF/Ox tank is 5 L per stock unit; this one
+#     was 1)
+#   - Liquid Oxygen 3840 L → 19200 L (an LF/Ox tank is 5 L per stock unit;
+#     this one was 1)
 part = "Size2LFB"
 dry_mass_kg = 10500        # stock's mass: the patch leaves it alone
 
 # Stock holds 2880 units of LiquidFuel and 3520 units of Oxidizer (32000 kg);
-# this holds 2560 L of RP-1 and 3840 L of Liquid Oxygen (6656 kg).
+# this holds 12800 L of RP-1 and 19200 L of Liquid Oxygen (33280 kg).
 [tank_volume]
-volume_l = 6400
+volume_l = 32000
 max_rate_l_per_s = 1500    # in or out, shared by the slices
 
 [[tank]]
 resource = "RP-1"
-capacity_l = 2560
+capacity_l = 12800
 
 [[tank]]
 resource = "Liquid Oxygen"
-capacity_l = 3840
+capacity_l = 19200
 
 [engine]
 thrust_n = 2000000         # vacuum

@@ -8,6 +8,11 @@
 # ModuleInventoryPart, ModuleReactionWheel, ModuleScienceContainer,
 # ModuleScienceExperiment. It left the part's FlagDecal, ModuleColorChanger in
 # place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 1800000 J → 450000 J, and its rate 500 W → 125 W (a battery
+#     is 9 kJ per stock unit of ElectricCharge; this one was 36)
 part = "Mark1Cockpit"
 dry_mass_kg = 1250         # stock's mass: the patch leaves it alone
 command = true
@@ -18,8 +23,8 @@ power_w = 50               # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 1800000       # stock: 50 units of ElectricCharge (36 kJ each)
-max_rate_w = 500           # in or out
+capacity_j = 450000        # stock: 50 units of ElectricCharge (9 kJ each)
+max_rate_w = 125           # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 10000
