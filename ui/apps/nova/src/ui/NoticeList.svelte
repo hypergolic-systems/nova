@@ -95,6 +95,7 @@
   .nl__vessel { font-weight: 700; margin-right: 6px; color: var(--nv-fg); }
   .nl__detail { color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
   .nl__more {
+    align-self: flex-start;
     margin: 2px 0 0 18px;
     padding: 0;
     border: 0;

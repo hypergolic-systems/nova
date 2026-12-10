@@ -4,7 +4,7 @@
   //
   // Tabbed shell: the Science archive ships first; Tech tree is a
   // disabled placeholder while that work is under way. Tab chrome
-  // mirrors VesselPanel's chip pattern so the visual rhythm matches
+  // mirrors the old vessel panel's chip pattern so the visual rhythm matches
   // the rest of Nova's UI.
   //
   // Exiting back to the KSC: the title bar's Exit button (or Esc)
@@ -168,7 +168,7 @@
 
   /* Tab chips. Pinned beneath the title bar — when content scrolls,
      the chips stay visible so the player can pivot tabs without
-     scrolling back. Visual language mirrors VesselPanel's `.vp__chip`
+     scrolling back. Visual language mirrors the old vessel panel's chip
      so the two surfaces read as the same Nova grammar. */
   .rnd__tabs {
     flex: 0 0 auto;

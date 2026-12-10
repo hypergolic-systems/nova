@@ -17,8 +17,10 @@
     /** The other side's total. A demand above supply is hatched. */
     against?: number;
     oncontrol?: (controlId: string) => void;
+    /** Pointer over a row (its unit id), or off it (null). */
+    onhover?: (unitId: string | null) => void;
   }
-  let { flow, scale, capacity, against, oncontrol }: Props = $props();
+  let { flow, scale, capacity, against, oncontrol, onhover }: Props = $props();
 
   const PAGE = 8;
   let open = $state<Record<string, boolean>>({});
@@ -45,7 +47,9 @@
         ></span>
       </span>
     {/if}
-    <span class="fl__total">{q.text}<span class="nv-unit"> {q.unit}</span></span>
+    {#if flow.unit !== ''}
+      <span class="fl__total">{q.text}<span class="nv-unit"> {q.unit}</span></span>
+    {/if}
   </div>
   {#each units as u (u.id)}
     {@const expandable = (u.children?.length ?? 0) > 1}
@@ -55,13 +59,22 @@
       open={expandable ? !!open[u.id] : undefined}
       ontoggle={() => (open[u.id] = !open[u.id])}
       {oncontrol}
+      onenter={onhover ? () => onhover(u.id) : undefined}
+      onleave={onhover ? () => onhover(null) : undefined}
     />
     {#if expandable && open[u.id]}
       {@const all = [...u.children!].sort((a, b) => Number(b.state === 'fault') - Number(a.state === 'fault'))}
       {@const n = shown[u.id] ?? PAGE}
       <div class="fl__members">
         {#each all.slice(0, n) as c (c.id)}
-          <UnitRow unit={c} flowUnit={flow.unit} member {oncontrol} />
+          <UnitRow
+            unit={c}
+            flowUnit={flow.unit}
+            member
+            {oncontrol}
+            onenter={onhover ? () => onhover(c.id) : undefined}
+            onleave={onhover ? () => onhover(null) : undefined}
+          />
         {/each}
         {#if all.length > n}
           <button type="button" class="fl__more" onclick={() => (shown[u.id] = all.length)}>Show all {all.length}</button>

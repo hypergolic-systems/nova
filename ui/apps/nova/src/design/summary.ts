@@ -1,6 +1,6 @@
-// What a vessel summary says at a glance, computed once for every place
-// that shows it: the rack's tiles and the hover card's tiles are the same
-// seven answers, and the card's stores are the rack's stores, fewer.
+// What a vessel says at a glance, computed once: the seven tiles and the
+// few stores that matter. The vessel view (components/vessel/VesselView)
+// draws them at every depth, so a hover and a rack cannot disagree.
 
 import {
   SEVERITY_RANK,

@@ -81,6 +81,8 @@ function digits(v: number): string {
  */
 export function fmtQty(value: number, unit: string, reference?: number): Quantity {
   if (!Number.isFinite(value)) return { text: '—', unit };
+  // A temperature takes no prefix: nobody reads 1.47 kK.
+  if (unit === 'K' || unit === '°C') return { text: Math.abs(value) >= 100 ? value.toFixed(0) : digits(value), unit };
   const ref = Math.abs(reference ?? value);
   // Mass has its own ladder: a thousand kilograms is a tonne, not a "kkg".
   if (unit === 'kg') return ref >= 1000 ? { text: digits(value / 1000), unit: 't' } : { text: digits(value), unit };

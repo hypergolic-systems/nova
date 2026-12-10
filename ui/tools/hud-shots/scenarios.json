@@ -233,18 +233,14 @@
   "url": "http://localhost:5273/?fixture=off",
   "bg": "kerbin",
   "ls": {
-   "nova.rack.sections": {
-    "system": true,
-    "power": true,
-    "thermal": true,
+   "nova.rack.open": {
+    "pwr": true,
     "prp": true,
-    "tank": true,
-    "science": true,
-    "crew": true
+    "sci": true
    }
   },
   "eval": [
-   "(()=>{const b=[...document.querySelectorAll('.tnk button')].find(b=>/LH2/.test(b.innerText)); b&&b.click(); return !!b})()",
+   "(()=>{const b=[...document.querySelectorAll('.sr--expandable')].find(b=>/LH/.test(b.innerText)); b&&b.click(); return !!b})()",
    500
   ]
  },
@@ -253,18 +249,14 @@
   "url": "http://localhost:5273/?fixture=off",
   "bg": "pad",
   "ls": {
-   "nova.rack.sections": {
-    "system": true,
-    "power": true,
-    "thermal": true,
+   "nova.rack.open": {
+    "pwr": true,
     "prp": true,
-    "tank": true,
-    "science": true,
-    "crew": true
+    "sci": true
    }
   },
   "eval": [
-   "(()=>{const b=[...document.querySelectorAll('.tnk button')].find(b=>/LH2/.test(b.innerText)); b&&b.click(); return !!b})()",
+   "(()=>{const b=[...document.querySelectorAll('.sr--expandable')].find(b=>/LH/.test(b.innerText)); b&&b.click(); return !!b})()",
    500
   ]
  },
@@ -273,9 +265,9 @@
   "url": "http://localhost:5273/?scene=editor",
   "bg": "grey",
   "ls": {
-   "nova.editor.rack.sections": {
-    "tanks": true,
-    "power": true,
+   "nova.editor.rack.open": {
+    "prp": true,
+    "pwr": true,
     "staging": true
    }
   },

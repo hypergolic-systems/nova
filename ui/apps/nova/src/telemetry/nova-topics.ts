@@ -669,7 +669,7 @@ export interface ScienceFile {
 }
 
 export interface AtmExperimentState {
-  /** "atm-profile". Used by ScienceView to match this state to the
+  /** "atm-profile". Used by the legacy adapter to match this state to the
    *  matching experiment-id from the instrument's capability list. */
   experimentId: string;
   /** True iff the instrument is observing right now (drives orange

@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Rect } from './model';
-import { placeBeside, placeDocked } from './place';
+import { placeBeside, placeDockSlot, placeDocked } from './place';
 
 const VIEW = { w: 1920, h: 1080 };
 const CARD = { w: 360, h: 320 };
@@ -73,5 +73,77 @@ describe('placeDocked', () => {
       expect(inside(r)).toBe(true);
       expect(STOCK.some((k) => hit(k, r)), `height ${h}`).toBe(false);
     }
+  });
+});
+
+describe('placeDocked beside the flight rack', () => {
+  it('sits beside a tall rack, not over it and not over the middle of the screen', () => {
+    const rack: Rect = { x: 1510, y: 44, w: 402, h: 1000 };
+    const r = placeDocked({ w: 404, h: 440 }, VIEW, [rack]);
+    expect(hit(r, rack)).toBe(false);
+    expect(inside(r)).toBe(true);
+    expect(r.x + r.w).toBeLessThanOrEqual(rack.x);
+    expect(r.x).toBeGreaterThan(VIEW.w / 2);
+  });
+
+  it('uses the edge under a short rack when there is room', () => {
+    const rack: Rect = { x: 1510, y: 44, w: 402, h: 300 };
+    const r = placeDocked({ w: 404, h: 440 }, VIEW, [rack]);
+    expect(hit(r, rack)).toBe(false);
+    expect(r.x + r.w).toBeGreaterThan(VIEW.w - 20);
+  });
+});
+
+describe('placeDockSlot', () => {
+  const W = 400;
+  const column = (s: { x: number; y: number; w: number; maxH: number }): Rect => ({ x: s.x, y: s.y, w: s.w, h: s.maxH });
+
+  it('is a column on the right, on screen, clear of every stock widget', () => {
+    const s = placeDockSlot(W, VIEW, STOCK);
+    expect(inside(column(s))).toBe(true);
+    expect(STOCK.some((k) => hit(k, column(s)))).toBe(false);
+    expect(s.x + s.w).toBeGreaterThan(VIEW.w - 120);
+  });
+
+  it('steps beside a narrow widget on the edge to gain height', () => {
+    // Flush right, the tabs at y 250 cut the column in two; beside them
+    // it runs from the launcher to the action buttons.
+    const s = placeDockSlot(W, VIEW, STOCK);
+    expect(s.x + s.w).toBeLessThanOrEqual(1882);
+    expect(s.maxH).toBeGreaterThan(800);
+  });
+
+  it('does not depend on what is shown: the same screen gives the same slot', () => {
+    expect(placeDockSlot(W, VIEW, STOCK)).toEqual(placeDockSlot(W, VIEW, [...STOCK].reverse()));
+  });
+
+  it('with nothing reported, hugs the edge below where the launcher is', () => {
+    const s = placeDockSlot(W, VIEW, []);
+    expect(s).toMatchObject({ x: VIEW.w - W - 8, y: 96 });
+    expect(s.y + s.maxH).toBe(VIEW.h - 8);
+  });
+
+  it('shrinks under a panel that opens in its column, and stays clear of it', () => {
+    // A KnowledgeBase panel opened beside the tabs.
+    const panel: Rect = { x: 1560, y: 250, w: 322, h: 400 };
+    const s = placeDockSlot(W, VIEW, [...STOCK, panel]);
+    expect(hit(panel, column(s))).toBe(false);
+    expect(STOCK.some((k) => hit(k, column(s)))).toBe(false);
+    expect(s.maxH).toBeGreaterThanOrEqual(240);
+  });
+
+  it('on a window too small for any clear span, still gives a usable column', () => {
+    const tiny = { w: 640, h: 360 };
+    const s = placeDockSlot(W, tiny, [{ x: 0, y: 0, w: 640, h: 360 }]);
+    expect(s.maxH).toBeGreaterThanOrEqual(240);
+    expect(s.x).toBeGreaterThanOrEqual(8);
+  });
+
+  it('scales: a wider view at a larger UI scale is still clear', () => {
+    const view = { w: 2560, h: 1440 };
+    const stock = STOCK.map((k) => ({ x: (k.x * 2560) / 1920, y: (k.y * 1440) / 1080, w: (k.w * 2560) / 1920, h: (k.h * 1440) / 1080 }));
+    const s = placeDockSlot(540, view, stock);
+    expect(stock.some((k) => hit(k, column(s)))).toBe(false);
+    expect(s.x + s.w).toBeLessThanOrEqual(view.w);
   });
 });

@@ -19,15 +19,25 @@
     open?: boolean;
     ontoggle?: () => void;
     oncontrol?: (controlId: string) => void;
+    onenter?: () => void;
+    onleave?: () => void;
   }
-  let { unit, flowUnit, member = false, open, ontoggle, oncontrol }: Props = $props();
+  let { unit, flowUnit, member = false, open, ontoggle, oncontrol, onenter, onleave }: Props = $props();
 
   const expandable = $derived(open !== undefined);
   const q = $derived(fmtQty(unit.value, flowUnit));
   const partial = $derived(unit.count > 1 && unit.active > 0 && unit.active < unit.count);
 </script>
 
-<div class="ur ur--{unit.state}" class:ur--member={member} class:ur--switched={!!unit.control}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="ur ur--{unit.state}"
+  class:ur--member={member}
+  class:ur--switched={!!unit.control}
+  class:ur--bare={flowUnit === ''}
+  onmouseenter={onenter}
+  onmouseleave={onleave}
+>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <svelte:element
     this={expandable ? 'button' : 'span'}
@@ -49,7 +59,11 @@
     {/if}
     {#if unit.note}<span class="ur__note">{unit.note}</span>{/if}
   </svelte:element>
-  {#if unit.state === 'on' || unit.value > 0}
+  {#if flowUnit === ''}
+    <!-- A flow with no unit has rows and no figures: the lamp and the
+         note say it all, and only a unit that is not running is worded. -->
+    {#if unit.state !== 'on'}<span class="ur__value ur__value--idle">{unit.state}</span>{/if}
+  {:else if unit.state === 'on' || unit.value > 0}
     <span class="ur__value">{q.text}<span class="nv-unit"> {q.unit}</span></span>
   {:else}
     <span class="ur__value ur__value--idle">{unit.state === 'fault' ? 'fault' : unit.state}</span>
@@ -119,4 +133,5 @@
   .ur--fault .ur__note, .ur--fault .ur__name { color: var(--nv-caution); }
   .ur__value { flex: 0 0 auto; min-width: 62px; text-align: right; white-space: nowrap; }
   .ur__value--idle { color: var(--nv-fg-3); }
+  .ur--bare .ur__value { min-width: 0; }
 </style>

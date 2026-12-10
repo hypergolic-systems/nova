@@ -43,11 +43,15 @@ if (nova !== 'off') {
 // serves yet. On by default for the flight scene; `?fixture=off` shows
 // what the game shows today (the mod's topics only).
 //   ?fixture=station|probe|ascent|calm   which vessel is flown / fleet mood
-//   ?scene=tracking                      the vessel card over a mock of the
+//   ?scene=tracking                      the vessel view over a mock of the
 //                                        stock tracking station (design/
-//                                        sandbox); &stock=off for the card
-//                                        layer alone. Hover and click the
-//                                        mock's rows and icons.
+//                                        sandbox); &stock=off for the view
+//                                        layer alone. Hover the mock's rows
+//                                        and icons for a glance; click one
+//                                        for the full view.
+//   ?fixture=off&craft=full              the mod's topics for a craft with
+//                                        one of everything (sim/nova-sim)
+//   ?scene=editor&craft=pelican          the Pelican lander in the editor
 //     &fixture=programme|quiet|urgent|many|empty   which world
 //   ?scene=mission-control               the parked full tracking station
 //     &select=<vessel id>                its selected vessel
@@ -71,6 +75,13 @@ if ((scene === 'flight' || programme) && fixture !== 'off') {
   const show = params.get('show') ?? params.get('select');
   if (show) selectVessel(show);
 }
+
+// What the mod's `NovaVesselPointer` topic would say, settable by hand
+// (and by the screenshot driver) in scenes that have no stock mock: the
+// flight map view.  __nova.setPointer({ selectedId: 'pelican' })
+import('./design/pointer.svelte').then(({ setPointer }) => {
+  (window as unknown as { __nova: unknown }).__nova = { setPointer };
+});
 
 const loader: Record<string, () => Promise<{ default: any }>> = {
   flight: () => import('./flight'),

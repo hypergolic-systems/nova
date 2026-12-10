@@ -86,7 +86,7 @@ export type SubsystemId = (typeof SUBSYSTEMS)[number];
 
 export const SUBSYSTEM_TITLE: Record<SubsystemId, string> = {
   pwr: 'Power',
-  prp: 'Propellant',
+  prp: 'Propulsion',
   thm: 'Thermal',
   lss: 'Life support',
   com: 'Comms',

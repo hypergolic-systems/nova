@@ -114,9 +114,68 @@ export function placeDocked(card: Size, view: Size, keepOut: Rect[]): Rect {
     fit(r, 96, card, view),
     fit(r, (view.h - card.h) / 2, card, view),
     fit(r, b, card, view),
-    fit(cx, b, card, view),
-    fit(cx, MARGIN, card, view),
-    fit(r, MARGIN, card, view),
   ];
+  // Beside a panel that owns the right edge (the flight rack), before
+  // giving the edge up altogether.
+  for (const k of keepOut) {
+    if (k.x + k.w < view.w - MARGIN || k.w <= 96) continue;
+    const x = k.x - GAP - card.w;
+    candidates.push(fit(x, Math.max(MARGIN, k.y), card, view), fit(x, (view.h - card.h) / 2, card, view), fit(x, b, card, view));
+  }
+  candidates.push(fit(cx, b, card, view), fit(cx, MARGIN, card, view), fit(r, MARGIN, card, view));
   return best(candidates, null, keepOut);
+}
+
+/** Where the selected vessel's full view docks, and how tall it may be. */
+export interface Slot {
+  x: number;
+  y: number;
+  w: number;
+  maxH: number;
+}
+
+/** Below the application launcher even when the mod has not reported it. */
+const DOCK_TOP = 96;
+/** A widget this narrow on the right edge is stepped beside, not under. */
+const NARROW = 96;
+
+/**
+ * The fixed slot for the selected vessel's full view: a column on the
+ * right edge, clear of every stock widget. It depends on the screen and
+ * on stock's widgets only, never on the vessel, so the view does not move
+ * from one selection to the next and may grow and scroll inside it.
+ *
+ * Two columns are tried: flush with the right edge, and stepped left of
+ * a narrow widget on that edge (the KnowledgeBase tabs). The one with the
+ * taller free span wins; the edge wins a tie.
+ */
+export function placeDockSlot(width: number, view: Size, keepOut: Rect[], minH = 240): Slot {
+  const flush = Math.max(MARGIN, view.w - width - MARGIN);
+  const columns = [flush];
+  for (const k of keepOut) {
+    if (k.w > 0 && k.w <= NARROW && k.x + k.w >= view.w - MARGIN) columns.push(Math.max(MARGIN, k.x - GAP - width));
+  }
+  let pick: Slot | null = null;
+  for (const x of columns) {
+    const blocks = keepOut
+      .filter((k) => k.w > 0 && k.h > 0 && k.x < x + width && k.x + k.w > x)
+      .map((k) => [k.y - GAP, k.y + k.h + GAP] as const)
+      .sort((a, b) => a[0] - b[0]);
+    let top = DOCK_TOP;
+    const spans: [number, number][] = [];
+    for (const [a, b] of blocks) {
+      if (a > top) spans.push([top, a]);
+      top = Math.max(top, b);
+    }
+    if (view.h - MARGIN > top) spans.push([top, view.h - MARGIN]);
+    for (const [a, b] of spans) {
+      if (!pick || b - a > pick.maxH) pick = { x: Math.round(x), y: Math.round(a), w: width, maxH: Math.floor(b - a) };
+    }
+  }
+  // Nowhere clear and tall enough (a tiny window): the top of the edge,
+  // whatever it covers. The view scrolls inside what there is.
+  if (!pick || pick.maxH < minH) {
+    return { x: Math.round(flush), y: DOCK_TOP, w: width, maxH: Math.max(minH, view.h - DOCK_TOP - MARGIN) };
+  }
+  return pick;
 }

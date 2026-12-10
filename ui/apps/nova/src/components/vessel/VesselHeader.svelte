@@ -1,19 +1,18 @@
 <script lang="ts">
-  // The top of the rack: which vessel this is, where it is, and its
-  // orbit. Presentation only; the caller supplies the values from
-  // whichever source it has (server summary, or the mod's topics).
+  // The top of the vessel view: which vessel this is, where it is, and
+  // its orbit. The same three lines at every depth and in every scene.
   //
-  // Orbit lives here, not in the top bar, because it belongs to the
-  // vessel: when the rack shows a vessel other than the one being flown,
-  // this is that vessel's orbit.
+  // Orbit lives here, not in a top bar, because it belongs to the vessel:
+  // when the view shows a vessel other than the one being flown, this is
+  // that vessel's orbit.
 
   import type { Snippet } from 'svelte';
   import { fmtDistance, fmtEta } from '../../ui/format';
 
   interface Props {
     name: string;
-    /** "Station", "Probe". */
-    kind?: string;
+    /** "Station, 9 crew", "Probe", "Design". */
+    who?: string;
     /** "Low Kerbin orbit". */
     situation?: string;
     /** Mission elapsed time, formatted. */
@@ -24,10 +23,11 @@
       period: number | null;
       inclination: number | null;
     };
-    /** Under the identity block: the "not flying this" bar. */
+    /** Under the identity block: "not flying this", or what can be done
+     *  with the vessel. */
     banner?: Snippet;
   }
-  let { name, kind, situation, met, orbit, banner }: Props = $props();
+  let { name, who, situation, met, orbit, banner }: Props = $props();
 
   const ap = $derived(orbit && orbit.ap !== null ? fmtDistance(orbit.ap) : null);
   const pe = $derived(orbit && orbit.pe !== null ? fmtDistance(orbit.pe) : null);
@@ -36,7 +36,7 @@
 <header class="vh">
   <div class="vh__row">
     <h2 class="vh__name" title={name}>{name || 'No vessel'}</h2>
-    {#if kind}<span class="vh__kind">{kind}</span>{/if}
+    {#if who}<span class="vh__who">{who}</span>{/if}
   </div>
   {#if situation || met}
     <div class="vh__row vh__row--sub">
@@ -63,7 +63,7 @@
 
 <style>
   .vh { padding: 10px var(--nv-s3) var(--nv-s2); display: flex; flex-direction: column; gap: 2px; }
-  .vh__row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--nv-s2); }
+  .vh__row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--nv-s2); min-width: 0; }
   .vh__name {
     margin: 0;
     font-size: var(--nv-t-name);
@@ -73,11 +73,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .vh__kind { flex: 0 0 auto; color: var(--nv-fg-2); }
+  .vh__who { flex: 0 0 auto; color: var(--nv-fg-2); white-space: nowrap; }
   .vh__row--sub { color: var(--nv-fg-2); }
   .vh__situation { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .vh__met { flex: 0 0 auto; }
-  .vh__orbit { display: flex; gap: var(--nv-s3); margin: 3px 0 0; }
+  .vh__met { flex: 0 0 auto; white-space: nowrap; }
+  .vh__orbit { display: flex; gap: var(--nv-s3); margin: 3px 0 0; white-space: nowrap; }
   .vh__orbit div { display: flex; align-items: baseline; gap: 4px; }
   .vh__orbit dt { color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
   .vh__orbit dd { margin: 0; }
