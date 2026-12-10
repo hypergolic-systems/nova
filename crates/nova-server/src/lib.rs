@@ -14,7 +14,8 @@
 //! - [`defs`]: Nova's definition files (TOML): parts, resources, extracted
 //!   attach nodes.
 //! - [`crafts`]: STAND-IN fixture crafts, until the editor exists.
-//! - [`resources`]: TEMPORARY seam to `nova_solver`.
+//! - [`resources`]: TEMPORARY seam to `nova_solver`: one simulation per resource group.
+//! - [`pool`]: the worker threads the resource groups are advanced on.
 //! - [`orbit`]: Kepler orbits: state vectors to elements and back, at any time.
 //! - [`trajectory`]: patched conics: where a vessel on rails goes, and what ends each patch.
 //! - [`save`]: the world to and from `.nvs`.
@@ -29,6 +30,7 @@ pub mod defs;
 pub mod logging;
 pub mod net;
 pub mod orbit;
+pub mod pool;
 pub mod resources;
 pub mod save;
 pub mod topics;

@@ -100,6 +100,11 @@ struct Args {
     /// Also write the announcement to this file (atomically).
     #[arg(long)]
     announce_file: Option<PathBuf>,
+    /// Worker threads for the resource simulations: 0 for one per core, 1
+    /// to simulate on the main thread alone. Results are the same for any
+    /// number.
+    #[arg(long, default_value_t = 0, env = "NOVA_SIM_THREADS")]
+    sim_threads: usize,
 }
 
 /// 128 random bits as hex. `RandomState` is seeded by the operating system.
@@ -128,6 +133,10 @@ fn main() -> ExitCode {
         log::error!(target: "server", "panic: {info}");
     }));
 
+    // The sockets and the core share this one thread. The core's resource
+    // simulations fan out from it to worker threads of their own
+    // (`nova_server::pool`) and it waits for them: nothing else is
+    // concurrent, and the core stays a deterministic function of its inputs.
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -226,7 +235,7 @@ fn main() -> ExitCode {
             }
             catalog
         };
-        let core = Core::with_catalog(
+        let mut core = Core::with_catalog(
             Config {
                 data_dir: args.data_dir.clone(),
                 dev: args.dev,
@@ -239,6 +248,8 @@ fn main() -> ExitCode {
             },
             catalog,
         );
+        core.set_sim_workers(args.sim_threads);
+        log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
         let opts = Options {
             dev: args.dev,
             allowed_origins: args.allow_origin.clone(),

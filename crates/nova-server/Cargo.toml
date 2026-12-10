@@ -24,6 +24,7 @@ nova-proto = { path = "../nova-proto" }
 nova-sim = { path = "../nova-sim" }
 nova-solver = { path = "../nova-solver" }
 prost.workspace = true
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -1,0 +1,158 @@
+//! The worker pool the resource simulations are fanned out on
+//! (architecture §6, decision D25).
+//!
+//! A fixed number of threads, one per core unless told otherwise, kept for
+//! the life of the server. [`Pool::map`] is a fork-join: the caller hands
+//! over a slice of tasks, waits, and gets the results back in the order of
+//! the slice, whichever worker ran which and in whatever order they
+//! finished. Nothing else is shared with the workers: each task is reached
+//! through its own `&mut`, and the function may only borrow what is `Sync`.
+//!
+//! ## Why rayon, and how it is used
+//!
+//! The tasks borrow (a group's simulation, its vessels in the world, the
+//! body table). Running borrowed work on threads that outlive the call
+//! needs a scoped pool, which is unsafe code to write and easy to get
+//! wrong; `std::thread::scope` is safe but starts and joins every thread on
+//! every call (about 1.5 ms for 42 threads on the development machine,
+//! against a fan-out that happens once a second at high warp and every
+//! frame below it). `rayon-core` is that scoped pool, already written and
+//! widely exercised, and its work stealing suits tasks of very unequal
+//! length: one group's catch-up can take seconds where the rest take
+//! milliseconds, and an idle worker takes the next task rather than a
+//! pre-assigned share.
+//!
+//! Only rayon's pool is used, with one task per item (`with_max_len(1)`:
+//! no batching, since one item may be thousands of times dearer than its
+//! neighbour). The pool is the server's own, not rayon's global one, so its
+//! size is the server's decision and nothing else in the process shares it.
+//!
+//! Threads are started at the first call that has something to hand out,
+//! so a server (or a test) that never has two busy groups at once never
+//! starts them.
+
+use std::sync::OnceLock;
+
+use rayon::prelude::*;
+
+pub struct Pool {
+    workers: usize,
+    threads: OnceLock<Option<rayon::ThreadPool>>,
+}
+
+impl std::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pool").field("workers", &self.workers).field("started", &self.threads.get().is_some()).finish()
+    }
+}
+
+/// One worker per core the process may use.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+impl Pool {
+    /// A pool of `workers` threads; 0 for one per core. With one worker
+    /// everything runs on the calling thread and no thread is started.
+    pub fn new(workers: usize) -> Pool {
+        Pool { workers: if workers == 0 { cores() } else { workers }, threads: OnceLock::new() }
+    }
+
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
+
+    /// Whether [`Pool::map`] on `tasks` tasks would leave the calling thread.
+    pub fn fans_out(&self, tasks: usize) -> bool {
+        self.workers > 1 && tasks > 1
+    }
+
+    /// `f` on every task; the results in the order of `tasks`.
+    ///
+    /// With one worker, or fewer than two tasks, this is a loop on the
+    /// calling thread. Otherwise the tasks are handed to the workers one at
+    /// a time and the caller waits for all of them. A panic in `f` is
+    /// raised again here once the other tasks have finished.
+    pub fn map<T, R, F>(&self, tasks: &mut [T], f: F) -> Vec<R>
+    where
+        T: Send,
+        R: Send,
+        F: Fn(&mut T) -> R + Sync + Send,
+    {
+        if !self.fans_out(tasks.len()) {
+            return tasks.iter_mut().map(f).collect();
+        }
+        let threads = self.threads.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(self.workers)
+                .thread_name(|i| format!("nova-sim-{i}"))
+                .build()
+                .map_err(|e| log::error!(target: "resources", "no worker threads ({e}); simulating on one thread"))
+                .ok()
+        });
+        match threads {
+            Some(threads) => threads.install(|| tasks.par_iter_mut().with_max_len(1).map(f).collect()),
+            None => tasks.iter_mut().map(f).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    #[test]
+    fn results_come_back_in_task_order_whatever_order_the_tasks_finish_in() {
+        let pool = Pool::new(8);
+        // Earlier tasks take longer, so they finish last.
+        let mut tasks: Vec<u64> = (0..200).collect();
+        let out = pool.map(&mut tasks, |t| {
+            std::thread::sleep(std::time::Duration::from_micros(200 - *t));
+            *t += 1000;
+            *t * 2
+        });
+        assert_eq!(tasks, (1000..1200).collect::<Vec<u64>>());
+        assert_eq!(out, (1000..1200).map(|t| t * 2).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn many_more_tasks_than_workers_all_run_once_on_no_more_threads_than_the_pool_has() {
+        let pool = Pool::new(3);
+        let seen = Mutex::new(HashSet::new());
+        let mut tasks = vec![0u32; 5_000];
+        let out = pool.map(&mut tasks, |t| {
+            *t += 1;
+            seen.lock().unwrap().insert(std::thread::current().id());
+            *t
+        });
+        assert!(tasks.iter().all(|t| *t == 1));
+        assert_eq!(out.len(), 5_000);
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.len() <= 3, "{seen:?}");
+        assert!(!seen.contains(&std::thread::current().id()), "the caller waits; the workers work");
+    }
+
+    #[test]
+    fn one_worker_or_one_task_stays_on_the_calling_thread_and_starts_no_threads() {
+        let here = std::thread::current().id();
+        let serial = Pool::new(1);
+        let mut tasks = vec![(); 10];
+        assert!(serial.map(&mut tasks, |_| std::thread::current().id()).iter().all(|id| *id == here));
+        assert!(serial.threads.get().is_none());
+
+        let pool = Pool::new(4);
+        let mut one = vec![()];
+        assert_eq!(pool.map(&mut one, |_| std::thread::current().id()), vec![here]);
+        let mut none: Vec<()> = vec![];
+        assert!(pool.map(&mut none, |_| ()).is_empty());
+        assert!(pool.threads.get().is_none(), "nothing was handed out, so no thread was started");
+    }
+
+    #[test]
+    fn a_pool_sized_to_the_cores_has_at_least_one_worker() {
+        assert!(Pool::new(0).workers() >= 1);
+        assert_eq!(Pool::new(0).workers(), cores());
+    }
+}

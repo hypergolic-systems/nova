@@ -339,7 +339,8 @@ pub struct Core {
     /// client's last report could not be used (its body table, a site).
     install_failure: Option<String>,
     world: World,
-    /// The resource simulations of `world`'s vessels.
+    /// The resource simulations of `world`'s vessels, one per resource
+    /// group, and the worker threads they are advanced on.
     sims: Sims,
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
@@ -491,9 +492,26 @@ impl Core {
     }
 
     /// Events processed, periods skipped and solver calls, over every
-    /// vessel's resource simulation.
+    /// resource simulation.
     pub fn sim_stats(&self) -> (u64, u64, u64) {
         self.sims.stats()
+    }
+
+    /// Advance the resource simulations on `workers` threads: 0 for one
+    /// per core (the default), 1 for this thread alone. What the server
+    /// computes does not depend on the number (architecture §6).
+    pub fn set_sim_workers(&mut self, workers: usize) {
+        self.sims.set_workers(workers);
+    }
+
+    pub fn sim_workers(&self) -> usize {
+        self.sims.workers()
+    }
+
+    /// How many advances handed resource groups to the worker threads.
+    #[doc(hidden)]
+    pub fn sim_fan_outs(&self) -> u64 {
+        self.sims.fan_outs()
     }
 
     /// Separate directives the client has not yet said it carried out.
@@ -1472,9 +1490,11 @@ impl Core {
     }
 
     /// Advance the resource simulations to `ut` and move the clock there.
-    /// Materialised and watched vessels every frame; the rest every frame
-    /// too at ordinary rates, and at high warp once a second of real time,
-    /// in one span each, so that whole orbits are skipped (architecture §6).
+    /// The groups of materialised and watched vessels every frame; the rest
+    /// every frame too at ordinary rates, and at high warp once a second of
+    /// real time, in one span each, so that whole orbits are skipped
+    /// (architecture §6). Groups with events to process are advanced on the
+    /// worker threads, and this waits for them.
     fn advance_to(&mut self, ut: f64) {
         let lazy = self.clock.nominal > LAZY_ABOVE_RATE && self.now - self.background_advanced < LAZY_INTERVAL;
         let changes = if lazy {

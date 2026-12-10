@@ -108,6 +108,7 @@ use nova_solver::sim::{
 use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Store, StoreId};
 
 use crate::catalog::{self, ELECTRIC_CHARGE};
+use crate::pool::Pool;
 use crate::trajectory;
 use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
 
@@ -1002,6 +1003,18 @@ struct Outcome {
 }
 
 impl GroupSim {
+    /// Whether advancing to `ut` has anything to process: an event of the
+    /// simulation's, or the end of the sunlight window. If not, advancing
+    /// only moves the clock.
+    fn busy_before(&self, ut: f64) -> bool {
+        let now = self.sim.time();
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(ut > now) {
+            return false;
+        }
+        self.sun_until < ut || self.sim.next_event_time().is_some_and(|t| t <= ut)
+    }
+
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
     /// but the group's own simulation and vessel: this is what a worker
     /// thread runs.
@@ -1057,7 +1070,23 @@ pub struct Sims {
     /// are tried again when their structure changes.
     failed: BTreeMap<VesselId, u64>,
     options: Options,
+    /// The workers groups are advanced on.
+    pool: Pool,
+    /// Advances that handed groups to the workers, for tests and
+    /// diagnostics.
+    fan_outs: u64,
 }
+
+/// What crosses to a worker thread: a group's simulation (which owns its
+/// solver), a vessel, the body table by reference, and the outcome back.
+const _: () = {
+    const fn send<T: Send>() {}
+    const fn sync<T: Sync>() {}
+    send::<GroupSim>();
+    send::<Vessel>();
+    send::<Outcome>();
+    sync::<Ephemeris>();
+};
 
 impl Default for Sims {
     fn default() -> Self {
@@ -1066,8 +1095,37 @@ impl Default for Sims {
 }
 
 impl Sims {
+    /// Simulations advanced on one worker thread per core.
     pub fn new() -> Self {
-        Sims { groups: BTreeMap::new(), group_of: BTreeMap::new(), failed: BTreeMap::new(), options: options() }
+        Sims::with_workers(0)
+    }
+
+    /// Simulations advanced on `workers` threads; 0 for one per core, 1 for
+    /// the calling thread alone. The results do not depend on the number.
+    pub fn with_workers(workers: usize) -> Self {
+        Sims {
+            groups: BTreeMap::new(),
+            group_of: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            options: options(),
+            pool: Pool::new(workers),
+            fan_outs: 0,
+        }
+    }
+
+    /// Change the number of worker threads (as [`Sims::with_workers`]).
+    /// Threads already started for the old number are stopped.
+    pub fn set_workers(&mut self, workers: usize) {
+        self.pool = Pool::new(workers);
+    }
+
+    pub fn workers(&self) -> usize {
+        self.pool.workers()
+    }
+
+    /// How many advances have handed groups to the worker threads.
+    pub fn fan_outs(&self) -> u64 {
+        self.fan_outs
     }
 
     /// Forget every simulation: the world was replaced. The next
@@ -1255,7 +1313,23 @@ impl Sims {
             .filter(|(id, _)| ids.contains(id))
             .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel }))
             .collect();
-        let outcomes: Vec<Outcome> = tasks.iter_mut().map(|t| t.group.advance(t.vessel, bodies, ut)).collect();
+        // Groups with events to process go to the workers, if there are at
+        // least two of them; the rest only have their clocks moved, here.
+        // Which thread runs a task makes no difference to what it computes.
+        let run = |t: &mut Task| t.group.advance(t.vessel, bodies, ut);
+        let busy = tasks.iter().filter(|t| t.group.busy_before(ut)).count();
+        let outcomes: Vec<Outcome> = if self.pool.fans_out(busy) {
+            self.fan_outs += 1;
+            let (mut busy, mut idle): (Vec<(usize, &mut Task)>, Vec<(usize, &mut Task)>) =
+                tasks.iter_mut().enumerate().partition(|(_, t)| t.group.busy_before(ut));
+            let mut done: Vec<(usize, Outcome)> = idle.iter_mut().map(|(i, t)| (*i, run(t))).collect();
+            let worked = self.pool.map(&mut busy, |(_, t)| run(t));
+            done.extend(busy.iter().map(|(i, _)| *i).zip(worked));
+            done.sort_by_key(|(i, _)| *i);
+            done.into_iter().map(|(_, o)| o).collect()
+        } else {
+            tasks.iter_mut().map(run).collect()
+        };
         drop(tasks);
         // Merge, in group-id order (the order of the tasks).
         for Outcome { vessel, mut changes, failure, out_of_budget } in outcomes {
@@ -1459,6 +1533,188 @@ mod tests {
         // Everything catches up, each group in one span.
         sims.advance(&mut w, &bodies(), 5_000.0);
         assert_eq!(sims.simulated_through(), Some(5_000.0));
+    }
+
+    // ---- Threads: the same result on any number of workers ------------------
+
+    /// Everything a run leaves that anyone could observe, as exact text and
+    /// bytes: after every step the change set, the encoded world (the save)
+    /// and the world in full (floats print exactly), each group's clock, and
+    /// the simulations' counters.
+    #[derive(PartialEq)]
+    struct Trace(Vec<(String, ChangeSet, Vec<u8>, String, Vec<(GroupId, u64)>, (u64, u64, u64))>);
+
+    impl Trace {
+        fn note(&mut self, label: &str, changes: ChangeSet, w: &World, sims: &Sims) {
+            let clocks = sims.groups().into_iter().map(|g| (g, sims.groups[&g].sim.time().to_bits())).collect();
+            self.0.push((label.to_string(), changes, crate::save::encode(w), format!("{w:?}"), clocks, sims.stats()));
+        }
+
+        /// The first step at which two traces differ, for the message.
+        fn first_difference(&self, other: &Trace) -> Option<String> {
+            if self.0.len() != other.0.len() {
+                return Some(format!("{} steps against {}", self.0.len(), other.0.len()));
+            }
+            self.0.iter().zip(&other.0).find(|(a, b)| a != b).map(|(a, b)| {
+                let what = if a.1 != b.1 {
+                    "change sets"
+                } else if a.2 != b.2 {
+                    "saves"
+                } else if a.3 != b.3 {
+                    "worlds"
+                } else if a.4 != b.4 {
+                    "clocks"
+                } else {
+                    "counters"
+                };
+                format!("step {:?}: {what} differ", a.0)
+            })
+        }
+    }
+
+    /// A fleet of `n` put through everything the server does to its
+    /// simulations, on `workers` threads:
+    /// frames at ordinary rates; a player's change; spans long enough to
+    /// skip cycles and to cross sunlight windows; some groups kept at the
+    /// clock while the rest lag, then a change on a lagging vessel and a
+    /// catch-up of everything (as before a save); an event budget too small
+    /// for the span (backpressure) and the catch-up after it; failed solves.
+    fn drive(n: usize, workers: usize, days: f64) -> (Trace, u64) {
+        let (mut w, mut sims, ids) = fleet(n, Sims { pool: Pool::new(workers), ..Sims::strict() });
+        let bodies = bodies();
+        let mut trace = Trace(Vec::new());
+        trace.note("start", ChangeSet::new(), &w, &sims);
+        let mut ut = 0.0;
+        // Frames.
+        for _ in 0..30 {
+            ut += 40.0;
+            let c = sims.advance(&mut w, &bodies, ut);
+            trace.note("frame", c, &w, &sims);
+        }
+        // The player lights the engines of the rockets among them.
+        for id in &ids {
+            if w.vessels[id].parts.iter().any(|p| p.name == "boosterEngine") {
+                ignite(&mut w, *id, "boosterEngine", 0.3 + 0.05 * (*id % 7) as f64);
+            }
+        }
+        let c = sims.sync(&mut w, &bodies);
+        trace.note("ignite", c, &w, &sims);
+        // Long spans: whole cycles skipped, sunlight windows crossed.
+        for _ in 0..4 {
+            ut += days * 21_600.0 / 8.0;
+            let c = sims.advance(&mut w, &bodies, ut);
+            trace.note("span", c, &w, &sims);
+        }
+        // Every third vessel is watched; the rest lag.
+        let watched: BTreeSet<VesselId> = ids.iter().copied().step_by(3).collect();
+        for _ in 0..3 {
+            ut += days * 21_600.0 / 12.0;
+            let c = sims.advance_some(&mut w, &bodies, ut, &watched);
+            trace.note("watched", c, &w, &sims);
+        }
+        // A change to vessels that are behind brings them to the clock first.
+        for id in ids.iter().skip(1).step_by(4) {
+            w.vessels.get_mut(id).unwrap().dirty = true;
+        }
+        let c = sims.sync(&mut w, &bodies);
+        trace.note("change behind", c, &w, &sims);
+        // A catch-up of everything, as before a save.
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("catch up", c, &w, &sims);
+        assert_eq!(sims.simulated_through(), Some(ut));
+        // Too few events allowed for the span: groups fall behind, each as
+        // far as its own budget takes it.
+        sims.set_event_budget(3);
+        for _ in 0..3 {
+            ut += 40_000.0;
+            let c = sims.advance(&mut w, &bodies, ut);
+            trace.note("out of budget", c, &w, &sims);
+        }
+        assert!(sims.simulated_through().unwrap() < ut, "the budget was meant to be too small");
+        sims.set_event_budget(MAX_EVENTS);
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("budget restored", c, &w, &sims);
+        // Solves fail on some groups while the others carry on.
+        for id in ids.iter().skip(2).step_by(5) {
+            sims.fail_next_solve(*id);
+        }
+        ut += 30_000.0;
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("failures", c, &w, &sims);
+        assert!(n < 3 || w.vessels.values().any(|v| v.fault.is_some()), "a solve was meant to fail");
+        ut += 30_000.0;
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("after failures", c, &w, &sims);
+        assert!(sims.stats().1 > 0, "cycles were meant to be skipped");
+        (trace, sims.fan_outs())
+    }
+
+    fn assert_same(a: &Trace, b: &Trace, what: &str) {
+        if let Some(d) = a.first_difference(b) {
+            panic!("{what}: {d}");
+        }
+    }
+
+    #[test]
+    fn any_number_of_workers_leaves_the_same_stores_changes_and_clocks_as_one_thread_bit_for_bit() {
+        let (serial, fan_outs) = drive(23, 1, 40.0);
+        assert_eq!(fan_outs, 0, "one worker is the calling thread");
+        for workers in [2, 5, 0] {
+            let (parallel, fan_outs) = drive(23, workers, 40.0);
+            assert!(fan_outs > 10, "{workers} workers: the groups were meant to be fanned out ({fan_outs})");
+            assert_same(&serial, &parallel, &format!("1 worker against {workers}"));
+        }
+    }
+
+    #[test]
+    fn a_run_on_many_workers_is_the_same_every_time() {
+        let (first, _) = drive(17, 6, 25.0);
+        for again in 0..3 {
+            let (next, _) = drive(17, 6, 25.0);
+            assert_same(&first, &next, &format!("run {again}"));
+        }
+    }
+
+    #[test]
+    fn many_more_groups_than_workers_are_all_advanced_and_match_one_thread() {
+        let n = 300;
+        let (serial, _) = drive(n, 1, 6.0);
+        let (few, fan_outs) = drive(n, 3, 6.0);
+        assert!(fan_outs > 10);
+        assert_same(&serial, &few, "1 worker against 3");
+        let (many, _) = drive(n, 0, 6.0);
+        assert_same(&serial, &many, "1 worker against one per core");
+        // Nothing was left out: every group reached the clock at the
+        // catch-up, on any number of workers (asserted in `drive`), and the
+        // traces hold every group's clock at every step.
+        assert_eq!(serial.0.last().unwrap().4.len() + serial.0.last().unwrap().3.matches("fault: Some").count(), n);
+    }
+
+    #[test]
+    fn a_frame_in_which_fewer_than_two_groups_have_events_stays_on_the_calling_thread() {
+        // Probes that KSP's physics holds run their batteries down and then
+        // have no events at all (their sunlight is looked at by the core,
+        // every frame); one power satellite on rails has its day and night.
+        let mut w = World::new("quiet");
+        let mut sims = Sims::with_workers(8);
+        for i in 0..40 {
+            let id = w.launch(if i == 7 { "power-sat" } else { "probe" }, kin()).unwrap();
+            if i == 7 {
+                put_on_rails(&mut w, id);
+            }
+        }
+        sims.sync(&mut w, &bodies());
+        let mut ut = 5_000.0;
+        sims.advance(&mut w, &bodies(), ut);
+        assert_eq!(sims.fan_outs(), 1, "the probes' batteries all ran down in that span: work for the pool");
+        let before = sims.stats().0;
+        for _ in 0..200 {
+            ut += 500.0;
+            sims.advance(&mut w, &bodies(), ut);
+        }
+        assert!(sims.stats().0 > before + 50, "the satellite had its events: {:?}", sims.stats());
+        assert_eq!(sims.fan_outs(), 1, "one busy group is not handed out");
+        assert_eq!(sims.simulated_through(), Some(ut));
     }
 
     #[test]
