@@ -43,6 +43,19 @@ A process may mix resources of any kind. The current rule that one device belong
 
 **Drain rank.** An integer on each store: higher ranks are drawn first. It is derived from staging: a tank discarded earlier outranks a tank discarded later (§9 question 2).
 
+### 3.4 Cabin atmosphere and discardable outputs
+
+(Placed here for reading order; numbering to be tidied when §3 is rewritten on the graph model.)
+
+**Cabin atmosphere is a store, distinct from tanks.** Each pressurised volume holds cabin O₂ and cabin CO₂ as their own resources, sized by the volume. "Cabin CO₂" and "tanked CO₂" are different resources even though they are the same substance: one is mixed into the air the crew breathe, the other is high-pressure gas in a vessel.
+
+- Crew draw cabin O₂ and exhale cabin CO₂. They never interact with tanks directly.
+- A regulator is a process that moves tanked O₂ into the cabin. A scrubber is a process that removes cabin CO₂, delivering tanked CO₂ or feeding a converter.
+- Cabin CO₂ cannot be vented selectively: there is no way to dump it while keeping the O₂ and N₂. Its level is a hazard, not a capacity. Thresholds on it (and on low cabin O₂) are events with consequences for the crew.
+- Crew metabolism is therefore never throttled by the solver. Its demand is fixed, its outputs always have somewhere to go (the cabin), and a shortage of its inputs is a failure event, not a reduced activity.
+
+**Discardable outputs.** A process output is either *must be absorbed* (the process is throttled when nothing can take it: heat from a lab, for example) or *may be discarded* (the surplus is vented overboard: tanked CO₂ from a scrubber whose tank is full, waste water). The flag is per output and set by component type. Surplus solar power is the same case and needs no special rule.
+
 ### 3.2 Variables
 
 For each process, activity `a_p`. For each reachable pair and resource, a flow `f[s,p] ≥ 0` out of the store and a flow `g[p,s] ≥ 0` into it.
@@ -187,7 +200,7 @@ Regression cases to include from the current solvers:
 
 8. **Loads and producers.** The reference implementation needed every process to be declared either a *load* (priority class; R1, R2) or a *producer* (curtail rank; R3). A fuel cell is a producer: it gets the propellant that loads leave. *Decided:* yes, a fuel cell is a producer and yields propellant to loads. Whether the role is fixed per component type is still open.
 9. **R3 restated.** Proposed: "after all loads, producers run as hard as their outputs can be absorbed, in ascending curtail rank, max-min fair in satisfaction within a rank." The sentence "supply from producers is used before stores" then follows from this plus R4 and need not be a rule.
-10. **Venting.** With exact balance (§3.3 item 7), a producer of a resource nothing can absorb is throttled: a lab runs only as hard as radiators reject its heat, and crew exhaling CO₂ into a full tank with no scrubber are throttled to zero. The model needs an output that may be discarded, and a rule for when.
+10. **Venting.** *Decided in outline (2026-12-09); see §3.4.* Cabin atmosphere and tanked gas are different things. Tanked gas can be vented; cabin CO₂ cannot be vented selectively and its build-up is a hazard. Still open: which tank outputs are discardable by default, and whether venting is automatic or a player-controlled valve.
 11. **Charging and drain rank.** *Decided:* the store that is drained first is refilled last.
 12. **Reach as a graph.** *Decided:* adopt the graph model. The implementation models reach as nodes, ports and one-way edges, not a process–store relation: the relation cannot express a resource with no store, and is quadratic for vessel-wide resources. Edge capacities (question 7) are then one bound each. §3 should be rewritten on that model once agreed.
 13. **Dynamic range.** Scale invariance holds per resource, but a process a millionth the size of the largest on the same bus is resolved only coarsely. State a supported range.
