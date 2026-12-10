@@ -41,7 +41,7 @@ A process may mix resources of any kind. The current rule that one device belong
 - For vessel-wide resources (power, life support), every process on a vessel reaches every store of that resource on the vessel.
 - For propellants, reach comes from staging structure and from tanks marked as feeding particular stages (decision D8). A decoupler's allowed and one-way resources are inputs to building the relation.
 
-**Drain rank.** An integer on each store: higher ranks are drawn first. Its source is to be defined (see §9); it must come from data the player can see.
+**Drain rank.** An integer on each store: higher ranks are drawn first. It is derived from staging: a tank discarded earlier outranks a tank discarded later (§9 question 2).
 
 ### 3.2 Variables
 
@@ -178,18 +178,18 @@ Regression cases to include from the current solvers:
 ## 9. Open questions
 
 1. **Fairness measure.** R2 is fair in satisfaction (`a/d`). The alternative is fairness in absolute rate. Satisfaction is proposed because it treats a small and a large consumer alike.
-2. **Drain rank source.** Staging order, a configuration value, a player control, or derived from the tank-to-stage marks?
+2. **Drain rank source.** *Decided:* derived from staging. A tank that staging discards earlier drains before a tank discarded later, wherever the feed configuration lets the consumer reach both. Rank is the stage at which the tank leaves the vessel; tanks never discarded rank last.
 3. **Producer preference.** Fixed rule (free before fuelled) or a per-process rank the player can set?
 4. **Priority classes.** How many, and are they fixed per component type or adjustable by the player?
 5. **Split rule.** Is proportional-to-level the right requirement for propellant tanks, or should it be equal fraction of capacity? They differ when tanks start at different fill fractions.
 6. **Trajectory tolerance.** What drift in a coupled value justifies a re-solve (§6.3)?
 7. **Rate limits.** Per tank is specified. Is a limit per connection (pipe between stages) also wanted?
 
-8. **Loads and producers.** The reference implementation needed every process to be declared either a *load* (priority class; R1, R2) or a *producer* (curtail rank; R3). A fuel cell is a producer: it gets the propellant that loads leave. Is that the intended behaviour, and is the role fixed per component type?
+8. **Loads and producers.** The reference implementation needed every process to be declared either a *load* (priority class; R1, R2) or a *producer* (curtail rank; R3). A fuel cell is a producer: it gets the propellant that loads leave. *Decided:* yes, a fuel cell is a producer and yields propellant to loads. Whether the role is fixed per component type is still open.
 9. **R3 restated.** Proposed: "after all loads, producers run as hard as their outputs can be absorbed, in ascending curtail rank, max-min fair in satisfaction within a rank." The sentence "supply from producers is used before stores" then follows from this plus R4 and need not be a rule.
 10. **Venting.** With exact balance (§3.3 item 7), a producer of a resource nothing can absorb is throttled: a lab runs only as hard as radiators reject its heat, and crew exhaling CO₂ into a full tank with no scrubber are throttled to zero. The model needs an output that may be discarded, and a rule for when.
-11. **Charging and drain rank.** Is the store that is drained first refilled first or last? The reference implementation chose last.
-12. **Reach as a graph.** The implementation models reach as nodes, ports and one-way edges, not a process–store relation: the relation cannot express a resource with no store, and is quadratic for vessel-wide resources. Edge capacities (question 7) are then one bound each. §3 should be rewritten on that model once agreed.
+11. **Charging and drain rank.** *Decided:* the store that is drained first is refilled last.
+12. **Reach as a graph.** *Decided:* adopt the graph model. The implementation models reach as nodes, ports and one-way edges, not a process–store relation: the relation cannot express a resource with no store, and is quadratic for vessel-wide resources. Edge capacities (question 7) are then one bound each. §3 should be rewritten on that model once agreed.
 13. **Dynamic range.** Scale invariance holds per resource, but a process a millionth the size of the largest on the same bus is resolved only coarsely. State a supported range.
 14. **Missing invariants.** §8 has none for producer curtail order, drain rank, or split optimality. The implementation checks all three.
 
