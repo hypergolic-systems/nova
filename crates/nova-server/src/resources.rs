@@ -156,6 +156,14 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.tanks.is_empty() && self.power.is_empty() && self.output.is_empty() && !self.summary
     }
+
+    /// Add what `other` names.
+    pub fn merge(&mut self, other: Changes) {
+        self.tanks.extend(other.tanks);
+        self.power.extend(other.power);
+        self.output.extend(other.output);
+        self.summary |= other.summary;
+    }
 }
 
 pub type ChangeSet = BTreeMap<VesselId, Changes>;
@@ -1248,7 +1256,8 @@ impl Sims {
                 Err(e) => self.fail(vessel, ut, &e, &mut changes),
             }
             if !changes.is_empty() {
-                out.insert(vessel.id, changes);
+                // Added to what catching up changed, not in place of it.
+                out.entry(vessel.id).or_default().merge(changes);
             }
         }
         out
@@ -1715,6 +1724,37 @@ mod tests {
         assert!(sims.stats().0 > before + 50, "the satellite had its events: {:?}", sims.stats());
         assert_eq!(sims.fan_outs(), 1, "one busy group is not handed out");
         assert_eq!(sims.simulated_through(), Some(ut));
+    }
+
+    #[test]
+    fn a_change_to_a_vessel_that_is_behind_reports_what_catching_up_changed_as_well() {
+        let (mut w, mut sims, v) = running("power-sat");
+        put_on_rails(&mut w, v);
+        sims.sync(&mut w, &bodies());
+        // The clock moves on without this vessel, through a night.
+        let nobody = BTreeSet::new();
+        sims.advance_some(&mut w, &bodies(), 4_000.0, &nobody);
+        assert_eq!(sims.time_of(v), Some(0.0));
+        // What catching up alone reports.
+        let caught_up = {
+            let (mut w, mut sims, v2) = running("power-sat");
+            put_on_rails(&mut w, v2);
+            sims.sync(&mut w, &bodies());
+            sims.advance(&mut w, &bodies(), 4_000.0).remove(&v2).unwrap_or_default()
+        };
+        assert!(!caught_up.power.is_empty(), "day and night changed the power parts");
+        // The player changes the tank's cooling: the simulation is brought
+        // to the clock, then changed.
+        let tank = part_mut(&mut w, v, "cryoTank");
+        tank.tanks[0].cooling_stage = 1;
+        let tank = tank.id;
+        w.vessels.get_mut(&v).unwrap().dirty = true;
+        let changes = sims.sync(&mut w, &bodies());
+        assert_eq!(sims.time_of(v), Some(4_000.0));
+        assert!(changes[&v].tanks.contains(&tank));
+        assert!(caught_up.power.is_subset(&changes[&v].power), "{:?} of {:?}", changes[&v].power, caught_up.power);
+        assert!(caught_up.tanks.is_subset(&changes[&v].tanks));
+        assert!(caught_up.output.is_subset(&changes[&v].output));
     }
 
     #[test]
