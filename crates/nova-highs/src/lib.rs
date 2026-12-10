@@ -194,7 +194,10 @@ impl Highs {
     /// Overwrite the coefficient of a single (row, col) entry.
     pub fn set_coefficient(&mut self, row: RowIdx, col: ColIdx, value: f64) {
         let res = unsafe { Highs_changeCoeff(self.handle, row.0, col.0, value) };
-        assert_eq!(res, STATUS_OK, "Highs_changeCoeff failed");
+        // HiGHS >= 1.16 returns kWarning (1), not kOk, when `value` is below
+        // its small-matrix-value threshold and is stored as zero. That is the
+        // result we want for a zero coefficient; only kError (-1) is a failure.
+        assert_ne!(res, -1, "Highs_changeCoeff failed (row {}, col {}, value {value})", row.0, col.0);
     }
 
     /// Solve. Returns the column-value vector in column-add order on

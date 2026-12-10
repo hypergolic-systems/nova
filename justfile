@@ -103,7 +103,7 @@ mod-clean:
     rm -rf mod/Nova.Core/build mod/Nova/build mod/Nova.Tests/bin mod/Nova.Tests/obj
 
 # Run all test suites — C# (mod/) + Rust (crates/).
-test config="Release": (mod-build config) save-cli-test
+test config="Release": (mod-build config) rust-test
     cd mod && dotnet test Nova.sln -c {{config}} --no-build
 
 # C#-only tests.
@@ -131,6 +131,10 @@ save-cli-build:
 # Run save-cli (forward args, e.g. `just save-cli dump some.nvs`).
 save-cli *args: save-cli-build
     target/release/nova-save-cli "$@"
+
+# Run every Rust crate's tests. Building HiGHS needs cmake and libclang.
+rust-test:
+    cargo test --workspace
 
 # Run save-cli's Rust tests (smoke tests for the dump pipeline).
 save-cli-test:

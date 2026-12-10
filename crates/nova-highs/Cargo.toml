@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # 1.16 rejects a Highs_changeCoeff call the wrapper relies on; pinned until that is understood.
-highs-sys = "=1.14.2"
+highs-sys = "1"
 
 [dev-dependencies]
 approx = "0.5"
