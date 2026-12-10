@@ -14,6 +14,7 @@
 pub mod clone;
 pub mod cond;
 pub mod driver;
+pub mod nova;
 pub mod process;
 pub mod scenario;
 pub mod scenarios;

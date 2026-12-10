@@ -329,6 +329,11 @@ impl ScriptedClient {
             if d.vessel == r.active_vessel {
                 self.throttle = d.throttle;
             }
+            // The outputs as of the Reconcile's UT: mass and thrust are known
+            // from the frame the vessel is placed in.
+            for o in &d.outputs {
+                self.outputs.insert(o.part, o.clone());
+            }
         }
         self.reconciles.push(r);
     }

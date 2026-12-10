@@ -17,7 +17,7 @@ The project is moving from a simulation embedded in KSP to a simulation server w
 | | Old (what `mod/` contains) | New |
 |---|---|---|
 | Simulation | `Nova.Core`, a C# engine loaded inside KSP | `nova-server`, a standalone Rust process (`crates/nova-server`, `crates/nova-solver`) |
-| KSP mod | Owns vessels, saves, ticking, component state | A client: rendering, rigid-body physics, input, editor assembly. Not started; `crates/scripted-client` stands in |
+| KSP mod | Owns vessels, saves, ticking, component state | A client: rendering, rigid-body physics, input, editor assembly. `mod/Nova.Client` does this for a vertical slice (one craft: launch, burn, stage, quicksave, quickload, revert); `crates/scripted-client` stands in for it in server tests |
 | Saves, vessel construction, quickload, revert | Harmony surgery on stock KSP | Owned by the server; KSP's save path is a no-op |
 | UI data | Topics published by the mod through Dragonglass | Topics served by the server, event-driven (`ui/packages/topic-client`; the flight Tanks panel uses it) |
 
@@ -102,6 +102,21 @@ Fast boot (test-only; each switch gives something up):
 - **Parts that are not in `PartDatabase.cfg` get their drag cubes rendered at boot, which the headless null graphics device cannot do properly.** That file is copied from the base install; for new parts (Nova's own), generate it on a machine with a GPU or give the parts explicit `DRAG_CUBE` nodes.
 - Reuse beats restart: keep one KSP and reset between tests. `ksp-harness run a b c` does that (main menu between scenarios). `scene name=MAINMENU`, then `new_game start=false` + `launch`, gives a clean vessel on the pad in ~10 s; `revert` gives one in ~6 s. Both are exercised by the `cycle` scenario. The first launch of a process must go through the space centre (it instantiates the launch sites), and a new game cannot be launched into from inside a flight (the old flight leaks into it); the driver refuses both.
 
+The mod as a client of the server (`mod/Nova.Client`; replaces `mod/Nova`, never install both):
+
+```
+just client-build           # C# bindings for nova.proto + nova_control.proto, then Nova.Client.dll
+just client-install <ksp>   # GameData/Nova: the mod, Harmony, protobuf-net, bin/nova-server (release build)
+just harness-nova [scenarios]  # clone ./game with only the mapped stock parts + Nova.Client, run the nova-* scenarios in one KSP (~2.5 min)
+just harness-nova-failures  # the server cannot start; the server dies in flight (one KSP each)
+```
+
+- Scenarios are in `crates/ksp-harness/src/nova.rs`. They assert on KSP through the driver's `nova` command (`mod/Nova.Client/TestHooks.cs`: `just harness cmd nova op=status`, `op=vessels`) and on the server through the topic channel and the save file. `crates/nova-server/tests/catalogue.rs` covers the same protocol additions without KSP.
+- Nova.Client is installed into the clone (`target/ksp-nova`) only; `./game` keeps NovaTestDriver + Squad + SquadExpansion.
+- The mapping from stock part configs to the server's catalogue is `mod/Nova.Client/StockMapping.cs`: seven stock parts, every provisional choice marked STAND-IN. A part not listed there keeps its stock modules and cannot be launched. The parts list is repeated in the justfile (`nova_parts`) for the pruned clone.
+- `NOVA_SERVER_BIN` and `NOVA_DATA_DIR` override where the mod finds the server binary and where the server keeps saves and its log (default `<KSP>/NovaData`).
+- Things learned the hard way, all commented where they are handled: a live reconcile happens at the start of a physics frame (before stock computes forces) and a scene is only left from `Update`; stock carries a vessel's velocity in the world frame's own motion above 5 m/s (Krakensbane), so a position read at the end of a physics frame is one step of that motion ahead; the space centre, tracking station and editor re-read `persistent.sfs` on entry (answered with the in-memory `Game`); a library DLL must sort before the mod's in its GameData folder, and protobuf-net must be its `net20` build.
+
 Requirements:
 - `$DRAGONGLASS_PATH` set to a Dragonglass checkout, for anything touching stubs or the UI.
 - The Waterfall submodule initialised (`git submodule update --init external/waterfall`). `mod-build` fails without it.
@@ -125,19 +140,26 @@ crates/                 # Cargo workspace
   nova-proto/           # generated Rust bindings for the three schemas, and control-channel framing
   nova-solver/          # the resource solver: model, invariant checkers, oracle, fast solver, sim (time layer)
   nova-server/          # the server: core.rs (both protocols, no IO), world.rs, resources.rs (one Sim per
-                        #   vessel), topics.rs, save.rs, catalog.rs (stub parts and crafts), net.rs, main.rs
+                        #   vessel), topics.rs, save.rs, catalog.rs (the catalogue: a built-in fixture until
+                        #   the client uploads KSP's with SetCatalogue), net.rs, main.rs
   scripted-client/      # stands in for KSP: point-mass physics, the control protocol, a topic probe for tests
   nova-sim/             # imported spike: ephemeris, orbits, comms. Its staging/process solvers are superseded
   nova-highs/           # HiGHS wrapper used by nova-solver
   nova-telemetry/       # imported spike; unused by the server
   save-cli/             # nova-save-cli: inspector for .nvs / .nvc (prints a subset of part state)
-  ksp-harness/          # launches headless KSP and drives it: CLI + scripted scenarios + install clones
+  ksp-harness/          # launches headless KSP and drives it: CLI + scripted scenarios + install clones;
+                        #   nova.rs holds the scenarios for Nova.Client
 mod/
   Nova.Core/            # old C# engine, no KSP references. Porting reference.
   Nova/                 # KSP integration: KSPAddons, Harmony patches, PartModules, telemetry topics
   Nova.Tests/           # MSTest, references Nova.Core only
   Nova.Sim/             # old headless host for Nova.Core, used as a UI fixture server
   Nova.TestDriver/      # in-game test driver addon for the headless harness (stock KSP only)
+  Nova.Client/          # the new mod: KSP as a client of nova-server. NovaClient.cs (lifecycle, messages,
+                        #   scenes), FrameExchange.cs (per-frame exchange, structure events), Reconciler.cs (§7),
+                        #   Materialiser.cs (definition -> stock VESSEL node), Frames.cs (frame conversions),
+                        #   StockMapping.cs (catalogue from stock configs; prefab stripping), Patches.cs (all
+                        #   Harmony patches, with reasons), NovaPartModule.cs, TestHooks.cs. Not in Nova.sln
 ui/apps/nova/           # Svelte UI. Vite library build with one entry per scene
 ui/packages/topic-client/  # TypeScript client for the topic channel (core + Svelte bindings), its tests,
                         #   and mock/: a temporary TypeScript stand-in for the server

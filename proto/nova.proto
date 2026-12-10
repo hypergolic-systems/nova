@@ -102,8 +102,13 @@ message PartStructure {
   uint32 id = 1;              // index in craft, persistentId in save
   string part_name = 2;       // prefab lookup key
   int32  parent_index = 3;    // -1 for root
-  Vec3   org_pos = 4;         // canonical root-relative position (== stock Part.orgPos)
-  Quat   org_rot = 5;         // canonical root-relative rotation (== stock Part.orgRot)
+  // Canonical rest pose (stock Part.orgPos / orgRot), in KSP part axes. In a
+  // craft file it is relative to the root. nova-server keeps the pose a part
+  // was launched with, so in a vessel that split off another the poses are
+  // relative to the original craft's root and this vessel's root part is not
+  // at the identity: a reader takes them relative to the first part.
+  Vec3   org_pos = 4;
+  Quat   org_rot = 5;
   Attachment attachment = 6;  // null for root part
   Symmetry   symmetry = 7;    // null for non-symmetric parts
   // Only components with editor-configurable structure.

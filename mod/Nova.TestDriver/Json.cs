@@ -181,6 +181,8 @@ namespace Nova.TestDriver {
       this.map = map ?? new Dictionary<string, object>();
     }
 
+    public Dictionary<string, object> Raw => map;
+
     public bool Has(string key) => map.TryGetValue(key, out var v) && v != null;
 
     public string Str(string key, string fallback = null) {

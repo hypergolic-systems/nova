@@ -22,7 +22,8 @@ use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::world::{
     self, Kinematics, Orbit, PartId, PartKinematics, Scene, Situation, VesselId, World, WorldError,
 };
-use crate::{catalog, orbit};
+use crate::catalog::Catalog;
+use crate::orbit;
 
 /// Clock drift, in seconds of real time, tolerated before a correction is
 /// sent (docs/topic-protocol.md §12, question 2).
@@ -201,6 +202,19 @@ fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kine
     })
 }
 
+/// What the client applies to a part: its mass ramp anchored at `ut`, and
+/// its thrust.
+fn part_output(p: &world::Part, ut: f64) -> cp::PartOutput {
+    let mass = p.mass(ut);
+    cp::PartOutput {
+        part: p.id,
+        mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
+        thrust_fraction: p.thrust_fraction,
+        thrust: p.thrust(),
+        ..Default::default()
+    }
+}
+
 fn orbit_to_proto(o: &Orbit) -> cp::Orbit {
     cp::Orbit {
         body: o.body,
@@ -237,6 +251,9 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 
 pub struct Core {
     cfg: Config,
+    /// Part, resource, craft and launch-site definitions, and the bodies:
+    /// the built-in fixtures until the client uploads KSP's (SetCatalogue).
+    catalog: Catalog,
     bodies: nova_sim::Ephemeris,
     world: World,
     /// The resource simulations of `world`'s vessels.
@@ -277,10 +294,15 @@ pub struct Core {
 
 impl Core {
     pub fn new(cfg: Config) -> Self {
+        // No game yet: the client is at its main menu, and stays there until
+        // a game is started or loaded.
+        let mut world = World::new("Nova");
+        world.scene = Scene::MainMenu;
         Core {
             cfg,
+            catalog: Catalog::builtin().clone(),
             bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
-            world: World::new("Nova"),
+            world,
             sims: Sims::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
@@ -456,6 +478,7 @@ impl Core {
                     kinematics: Some(kinematics_to_proto(&v.kinematics)),
                     orbit: v.orbit.as_ref().map(orbit_to_proto),
                     throttle: v.throttle,
+                    outputs: v.parts.iter().map(|p| part_output(p, ut)).collect(),
                 });
                 self.out_full.insert(v.id);
             } else {
@@ -534,7 +557,7 @@ impl Core {
             return Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _");
         }
         let path = self.save_path(name);
-        match save::read(&path) {
+        match save::read_with(&self.catalog, &path) {
             Ok(world) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
                 self.replace_world(world);
@@ -554,7 +577,7 @@ impl Core {
         let Some(bytes) = snapshot else {
             return Outcome::new(cp::Status::Unavailable, format!("there is no {what} to revert to"));
         };
-        match save::decode(&bytes) {
+        match save::decode_with(&self.catalog, &bytes) {
             Ok(mut world) => {
                 if let Some(scene) = scene {
                     world.scene = scene;
@@ -822,16 +845,7 @@ impl Core {
                     .parts
                     .iter()
                     .filter(|p| is_full || changed.is_some_and(|c| c.contains(&p.id)))
-                    .map(|p| {
-                        let mass = p.mass(ut);
-                        cp::PartOutput {
-                            part: p.id,
-                            mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
-                            thrust_fraction: p.thrust_fraction,
-                            thrust: p.thrust(),
-                            ..Default::default()
-                        }
-                    })
+                    .map(|p| part_output(p, ut))
                     .collect(),
             });
         }
@@ -1076,6 +1090,7 @@ impl Core {
             Op::Terminate(t) => self.op_remove_vessel(t.vessel),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
+            Op::SetCatalogue(c) => self.op_set_catalogue(c),
             Op::OpenCraft(_)
             | Op::NewCraft(_)
             | Op::StructureChanged(_)
@@ -1088,12 +1103,18 @@ impl Core {
     }
 
     fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
-        if catalog::craft(&launch.craft).is_none() {
+        let Some(craft) = self.catalog.craft(&launch.craft) else {
             return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft));
-        }
+        };
+        let kinematics = self
+            .catalog
+            .site(&launch.site)
+            .and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
+        let Some(kinematics) = kinematics else {
+            return Outcome::new(cp::Status::Unavailable, "the catalogue has no launch site");
+        };
         let prelaunch = save::encode(&self.world);
-        let kinematics = world::launch_site(&self.bodies, &launch.site, self.world.ut);
-        let id = match self.world.launch(&launch.craft, kinematics) {
+        let id = match self.world.launch_from(&self.catalog, &launch.craft, kinematics) {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
@@ -1105,6 +1126,37 @@ impl Core {
         self.pending.session = true;
         self.send_desired_world(false);
         Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    /// Replace the catalogue and the body table with the client's.
+    fn op_set_catalogue(&mut self, msg: cp::SetCatalogue) -> Outcome {
+        if !self.world.vessels.is_empty() {
+            return Outcome::new(cp::Status::Refused, "the catalogue cannot change while the world holds vessels");
+        }
+        let Some(catalogue) = msg.catalogue else {
+            return Outcome::new(cp::Status::InvalidArgument, "SetCatalogue without a catalogue");
+        };
+        match Catalog::from_proto(&catalogue) {
+            Ok((catalog, bodies)) => {
+                log::info!(
+                    target: "control",
+                    "catalogue from the client: {} parts, {} crafts, {} bodies",
+                    catalog.parts().count(),
+                    catalog.crafts().count(),
+                    bodies.len()
+                );
+                self.catalog = catalog;
+                self.bodies = nova_sim::Ephemeris::new(bodies);
+                // Snapshots to revert to were built from the old one.
+                self.launch_snapshot = None;
+                self.prelaunch_snapshot = None;
+                Outcome::ok()
+            }
+            Err(why) => {
+                log::warn!(target: "control", "catalogue refused: {why}");
+                Outcome::new(cp::Status::InvalidArgument, why)
+            }
+        }
     }
 
     fn op_stage(&mut self) -> Outcome {

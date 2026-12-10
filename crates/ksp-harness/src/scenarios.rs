@@ -26,8 +26,13 @@ pub const ALL: &[Scenario] = &[
     },
 ];
 
+/// Stock scenarios, then Nova.Client's (which need the client installed).
+pub fn all() -> impl Iterator<Item = &'static Scenario> {
+    ALL.iter().chain(crate::nova::ALL.iter())
+}
+
 pub fn find(name: &str) -> Option<&'static Scenario> {
-    ALL.iter().find(|s| s.name == name)
+    all().find(|s| s.name == name)
 }
 
 /// (game seconds per wall second, FixedUpdate seconds per wall second,

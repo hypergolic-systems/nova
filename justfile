@@ -267,6 +267,70 @@ harness-run-fast scenario="smoke" crafts="Jumping Flea": (harness-fast-install c
 
 harness-smoke-fast: (harness-run-fast "smoke")
 
+# --- Nova.Client: the KSP mod as a client of nova-server (mod/Nova.Client) ---
+#
+# Replaces mod/Nova (the old design); never install the two together.
+
+# Regenerate the client's C# bindings for the persistence and control
+# schemas (output is gitignored).
+client-proto:
+    mkdir -p mod/Nova.Client/Generated
+    rm -f mod/Nova.Client/Generated/*.cs
+    dotnet tool restore
+    dotnet protogen --csharp_out=mod/Nova.Client/Generated --proto_path=proto '+oneof=enum' nova.proto nova_control.proto
+
+client-build config="Release": client-proto
+    dotnet build mod/Nova.Client/Nova.Client.csproj -c {{config}}
+
+# Install Nova.Client and a release nova-server into a KSP directory as
+# GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server).
+client-install ksp_path: client-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release -p nova-server
+    ksp="{{ksp_path}}"
+    [ -d "$ksp/GameData" ] || { echo "error: no GameData in $ksp" >&2; exit 1; }
+    if [ -e "$ksp/GameData/Nova/Nova.dll" ]; then
+        echo "error: the old Nova mod is installed in $ksp; remove GameData/Nova first" >&2; exit 1
+    fi
+    rm -rf "$ksp/GameData/Nova"
+    mkdir -p "$ksp/GameData/Nova/bin"
+    cp mod/Nova.Client/build/Nova.Client.dll mod/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
+    # KSP loads a folder's assemblies in name order and logs an error for one
+    # whose reference is not loaded yet; the library has to sort first.
+    cp mod/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
+    cp target/release/nova-server "$ksp/GameData/Nova/bin/"
+    echo "Installed → $ksp/GameData/Nova"
+
+# The stock parts Nova.Client maps (mod/Nova.Client/StockMapping.cs): what a
+# pruned test install must keep.
+nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liquidEngine3.v2,liquidEngine2.v2,Decoupler.1"
+# The test install for the client: a clone of the base install with those
+# parts only, plus Nova.Client. The base install is not touched.
+harness_nova_dir := env_var_or_default('KSP_HARNESS_NOVA_DIR', justfile_directory() / 'target/ksp-nova')
+
+harness-nova-install: test-driver-install harness-build
+    target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_dir}}" --force \
+        --no-expansions --no-kspedia --keep-parts "{{nova_parts}}"
+    just client-install "{{harness_nova_dir}}"
+
+# KSP-in-the-loop scenarios for Nova.Client (crates/ksp-harness/src/nova.rs):
+#   just harness-nova                     the whole slice, one KSP
+#   just harness-nova nova-connect        one scenario
+harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-crash nova-saves": harness-nova-install
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures run {{scenarios}}
+
+# The two ways the link to the server can fail, each in its own KSP: the
+# server cannot be started, and the server dies in flight. Both log the one
+# error they are about, hence --allow-log-errors; the scenarios check that
+# it is the only one.
+harness-nova-failures: harness-nova-install
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures run nova-server-lost --allow-log-errors
+
 # --- Release packaging ---
 
 # Stage GameData/Nova/ into a zip for distribution. Includes:

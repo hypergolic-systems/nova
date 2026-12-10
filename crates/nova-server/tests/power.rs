@@ -368,7 +368,13 @@ fn a_battery_alarm_is_raised_at_its_threshold_and_cleared_above_it() {
     // Clearing, from a save made by hand: a craft with a generator (10 W
     // to spare) whose battery is at 5% with the alarm up. It clears at 15%.
     let mut world = nova_server::world::World::new("alarm");
-    let kinematics = nova_server::world::launch_site(&nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()), "", 0.0);
+    let kinematics = nova_server::world::launch_site(
+        &nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
+        nova_server::catalog::Catalog::builtin().site("").unwrap(),
+        0.0,
+        0.0,
+    )
+    .unwrap();
     let w = world.launch("two-stage", kinematics).unwrap();
     world.scene = nova_server::world::Scene::Flight;
     world.active_vessel = w;

@@ -49,7 +49,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 1;
+  PROTOCOL_VERSION_CURRENT = 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -170,12 +170,19 @@ message Ramp {
 }
 
 // Where a vessel is and how it is moving, as a whole.
+//
+// A part's local axes are swapped like the world's: in this protocol a
+// part's stack axis (KSP +Y) is its local +Z, and KSP +Z is local +Y.
 message Kinematics {
   uint32 body = 1;
-  Vec3d position = 2;          // of the root part's centre of mass frame origin
+  Vec3d position = 2;  // of the root part's origin
+  // Of the vessel's centre of mass. CHOICE: not the root part's. A vessel is
+  // restored as a rigid body with this velocity, so it must be the one that
+  // carries the vessel's momentum; a flexing vessel's root part can differ
+  // from it by a metre a second.
   Vec3d velocity = 3;
-  Quatd rotation = 4;          // root part, body inertial frame
-  Vec3d angular_velocity = 5;  // rad/s
+  Quatd rotation = 4;          // of the root part: its local axes in the inertial frame
+  Vec3d angular_velocity = 5;  // of the root part, rad/s, right-handed
   Situation situation = 6;
 }
 
@@ -418,6 +425,8 @@ message Command {
     Terminate terminate = 24;
     SwitchTo switch_to = 25;
     Stage stage = 26;
+    // Definitions (see Catalogue)
+    SetCatalogue set_catalogue = 30;
     // Editor: defined for shape only; the server answers UNIMPLEMENTED.
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
@@ -490,6 +499,136 @@ message CommandResult {
 }
 
 // ---------------------------------------------------------------------------
+// Catalogue: what a part is, and where the bodies are
+// ---------------------------------------------------------------------------
+//
+// CHOICE (provisional; architecture §13 question 5): KSP's loaded part
+// configs and its body list stay the single source. The mod derives the
+// definitions from them and sends them once, after Welcome and before
+// anything that needs them. Until it does, the server uses the fixtures
+// compiled into it (crates/nova-server/src/catalog.rs), which is what the
+// scripted client and `--dev` run on.
+//
+// The catalogue is replaced as a whole. It is refused (STATUS_REFUSED) while
+// the world holds vessels, since they were built from the old one, and
+// (STATUS_INVALID_ARGUMENT) if it is not self-consistent; then nothing
+// changes. Saves name parts and resources; loading one that names something
+// the current catalogue lacks fails.
+
+message SetCatalogue {
+  Catalogue catalogue = 1;
+}
+
+message Catalogue {
+  repeated ResourceDef resources = 1;
+  repeated PartDef parts = 2;
+  // Every body, indexed as FlightGlobals.Bodies. Exactly one has no parent.
+  repeated BodyDef bodies = 3;
+  repeated LaunchSite launch_sites = 4;
+  // STAND-IN for server-side craft documents (architecture §9): until the
+  // editor exists, the crafts that can be launched are supplied here.
+  repeated CraftDef crafts = 5;
+}
+
+message ResourceDef {
+  string name = 1;
+  double density = 2;             // kg per litre; 0 for electric charge (joules)
+  double boiloff_per_second = 3;  // fraction of capacity per second, uncooled
+}
+
+message PartDef {
+  string name = 1;      // prefab lookup key: AvailablePart.name
+  string title = 2;
+  double dry_mass = 3;  // kg
+  EngineDef engine = 4;
+  // Default loadout: one tank volume, these slices, all full.
+  repeated TankDef tanks = 5;
+  double battery = 6;          // joules; 0 for none
+  double load_watts = 7;       // constant electrical load
+  double generator_watts = 8;  // constant generation
+  double solar_watts = 9;      // generation in sunlight
+  FuelCellDef fuel_cell = 10;
+  bool decoupler = 11;
+}
+
+message EngineDef {
+  double max_thrust = 1;  // newtons at full throttle
+  double isp = 2;         // seconds, vacuum
+  repeated Propellant propellants = 3;
+}
+
+message Propellant {
+  string resource = 1;
+  double ratio = 2;  // by volume
+}
+
+message TankDef {
+  string resource = 1;
+  double capacity = 2;  // litres
+  nova.v1.InsulationTier tier = 3;
+}
+
+message FuelCellDef {
+  double watts = 1;
+  repeated Reactant reactants = 2;
+  double start_below = 3;  // fraction of a battery's capacity
+  double stop_above = 4;
+}
+
+message Reactant {
+  string resource = 1;
+  double litres_per_second = 2;  // at full activity
+}
+
+message BodyDef {
+  uint32 index = 1;   // FlightGlobals.Bodies index
+  string name = 2;
+  sint32 parent = 3;  // index, or -1 for the root
+  double mu = 4;      // m^3/s^2
+  double radius = 5;  // m
+  double soi_radius = 6;  // m; ignored for the root
+  bool rotates = 7;
+  double rotation_period = 8;  // seconds
+  // Angle of the body's prime meridian from the inertial +X axis at UT 0,
+  // radians: a point at latitude `lat`, longitude `lon` is at inertial
+  // longitude `lon + initial_rotation + 2*pi*ut/rotation_period`.
+  double initial_rotation = 9;
+  bool tidally_locked = 10;
+  Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
+}
+
+// Where a craft is put by Launch. A craft stands on a site with its root
+// part's local axes (x, y, z) along east, north and up: in KSP's terms, part
+// +Y up and part +Z north, which is how stock orients a VAB craft on the pad.
+message LaunchSite {
+  string name = 1;       // Launch.site
+  uint32 body = 2;
+  double latitude = 3;   // radians
+  double longitude = 4;  // radians
+  double altitude = 5;   // of the ground at the site, metres above the body's radius
+}
+
+message CraftDef {
+  string name = 1;   // Launch.craft
+  string title = 2;  // the launched vessel's name
+  // Root first, parents before children.
+  repeated CraftPart parts = 3;
+  // Height of the root part's origin above the craft's lowest point, metres:
+  // what Launch adds to the site's altitude.
+  double root_height = 4;
+}
+
+message CraftPart {
+  // part_name, parent_index, org_pos, org_rot and attachment are used; the
+  // server mints the id and takes tanks and battery from the PartDef.
+  nova.v1.PartStructure structure = 1;
+  // Position in the firing order, 0 first; -1 if not staged.
+  sint32 stage = 2;
+  // Stages this part's tanks also feed (TankVolumeStructure.feeds_stages).
+  repeated sint32 feeds_stages = 3;
+}
+
+// ---------------------------------------------------------------------------
 // Directives (architecture §5.4)
 // ---------------------------------------------------------------------------
 
@@ -520,6 +659,12 @@ message DesiredVessel {
   // Set when the vessel is on rails; then authoritative over `kinematics`.
   Orbit orbit = 5;
   double throttle = 6;  // restored control state
+  // CHOICE: every part's output as of Reconcile.ut, so that the client has
+  // the vessel's mass and thrust from the frame it places the vessel in. A
+  // quickload mid-burn would otherwise fly one frame with no thrust and dry
+  // masses, until the first FrameOutput of the new timeline. That
+  // FrameOutput restates the vessel in full all the same.
+  repeated PartOutput outputs = 7;
 }
 
 message GhostVessel {

@@ -19,6 +19,7 @@ use nova_sim::OrbitalElements;
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+use crate::catalog::{Catalog, Placement};
 use crate::world::{
     Battery, Devices, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, Tank, Vessel, World,
 };
@@ -143,6 +144,9 @@ pub fn structure_to_proto(v: &Vessel) -> pb::VesselStructure {
                 id: p.id,
                 part_name: p.name.clone(),
                 parent_index: if p.parent == 0 { -1 } else { index_of(p.parent) },
+                org_pos: p.placement.org_pos.clone(),
+                org_rot: p.placement.org_rot.clone(),
+                attachment: p.placement.attachment.clone(),
                 tank_volume: (!p.tanks.is_empty()).then(|| pb::TankVolumeStructure {
                     volume: p.tanks.iter().map(|t| t.capacity).sum(),
                     max_rate: 0.0,
@@ -272,7 +276,7 @@ pub fn encode(world: &World) -> Vec<u8> {
     to_proto(world).encode_to_vec()
 }
 
-fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
+fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
     let structure = pv.structure.as_ref().ok_or_else(|| SaveError::Invalid("vessel without structure".into()))?;
     let id = structure.persistent_id;
     if id == 0 {
@@ -312,6 +316,7 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
                 }
                 let ts = tank_state.and_then(|s| s.tanks.get(ti));
                 let amount = finite(ts.map_or(capacity, |s| s.amount), "tank amount")?.clamp(0.0, capacity);
+                let resource = catalog.resource(&t.resource);
                 let mut tank = Tank {
                     resource: t.resource.clone(),
                     capacity,
@@ -319,6 +324,8 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
                     cooling_stage: 0,
                     level: level_from(ts.and_then(|s| s.segment.as_ref()), amount, capacity, ut),
                     boiloff_rate: 0.0,
+                    density: resource.map_or(0.0, |r| r.density),
+                    boiloff_per_second: resource.map_or(0.0, |r| r.boiloff_per_second),
                 };
                 tank.cooling_stage = (ts.map_or(0, |s| s.cooler_stage).max(0) as u32).min(tank.cooling_max_stage());
                 tanks.push(tank);
@@ -340,11 +347,18 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
             }
             None => None,
         };
-        let is_decoupler = crate::catalog::part_def(&ps.part_name).is_some_and(|d| d.decoupler);
+        let def = catalog.part(&ps.part_name).cloned();
+        let is_decoupler = def.as_ref().is_some_and(|d| d.decoupler);
         parts.push(Part {
             id: ps.id,
             parent,
             name: ps.part_name.clone(),
+            def,
+            placement: Placement {
+                org_pos: ps.org_pos.clone(),
+                org_rot: ps.org_rot.clone(),
+                attachment: ps.attachment.clone(),
+            },
             tanks,
             battery,
             feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
@@ -428,7 +442,14 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
     })
 }
 
+/// [`from_proto_with`] the built-in fixture catalogue.
 pub fn from_proto(file: &pb::SaveFile) -> Result<World, SaveError> {
+    from_proto_with(Catalog::builtin(), file)
+}
+
+/// The world a save holds. Parts and resources are resolved against
+/// `catalog`; a part it does not know is kept, inert and massless.
+pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, SaveError> {
     let ut = file.universal_time;
     if !(0.0..=crate::core::MAX_UT).contains(&ut) {
         return invalid(format!("universal time is {ut}"));
@@ -439,7 +460,7 @@ pub fn from_proto(file: &pb::SaveFile) -> Result<World, SaveError> {
     world.scene = scene_from_i32(game.scene);
     let mut part_ids = BTreeSet::new();
     for pv in &file.vessels {
-        let v = vessel_from_proto(pv, ut)?;
+        let v = vessel_from_proto(catalog, pv, ut)?;
         for p in &v.parts {
             if !part_ids.insert(p.id) {
                 return invalid(format!("part id {} is used twice", p.id));
@@ -463,7 +484,11 @@ pub fn from_proto(file: &pb::SaveFile) -> Result<World, SaveError> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<World, SaveError> {
-    from_proto(&pb::SaveFile::decode(bytes).map_err(SaveError::Decode)?)
+    decode_with(Catalog::builtin(), bytes)
+}
+
+pub fn decode_with(catalog: &Catalog, bytes: &[u8]) -> Result<World, SaveError> {
+    from_proto_with(catalog, &pb::SaveFile::decode(bytes).map_err(SaveError::Decode)?)
 }
 
 /// Save names become file names: keep them to something safe on every
@@ -496,7 +521,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
 }
 
 pub fn read(path: &Path) -> Result<World, SaveError> {
-    decode(&fs::read(path).map_err(SaveError::Io)?)
+    read_with(Catalog::builtin(), path)
+}
+
+pub fn read_with(catalog: &Catalog, path: &Path) -> Result<World, SaveError> {
+    decode_with(catalog, &fs::read(path).map_err(SaveError::Io)?)
 }
 
 #[cfg(test)]

@@ -1,0 +1,119 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading;
+using Nova.Protocol.Control;
+using ProtoBuf;
+
+namespace Nova.Client {
+
+  // The control channel: TCP on loopback, each message a 4-byte
+  // little-endian length and that many bytes of protobuf.
+  //
+  // The main thread never touches the socket. Send puts a message on a
+  // queue that a writer thread encodes and writes; a reader thread decodes
+  // what arrives onto another queue that the main thread drains. A message
+  // handed to Send must not be changed afterwards.
+  sealed class Connection {
+    readonly TcpClient tcp;
+    readonly Stream stream;
+    readonly ConcurrentQueue<ServerToClient> inbox = new ConcurrentQueue<ServerToClient>();
+    readonly BlockingCollection<ClientToServer> outbox = new BlockingCollection<ClientToServer>(new ConcurrentQueue<ClientToServer>());
+    readonly Thread reader;
+    readonly Thread writer;
+    volatile bool closing;
+    volatile string failure;
+
+    // Null while the connection is up; otherwise why it is not.
+    public string Failure => failure;
+    public long BytesSent;
+    public long BytesReceived;
+
+    public Connection(string address) {
+      int colon = address.LastIndexOf(':');
+      if (colon < 0) throw new FormatException("control address '" + address + "' is not host:port");
+      tcp = new TcpClient();
+      tcp.NoDelay = true;
+      tcp.Connect(address.Substring(0, colon), int.Parse(address.Substring(colon + 1)));
+      stream = tcp.GetStream();
+      reader = new Thread(ReadLoop) { IsBackground = true, Name = "Nova.ControlRead" };
+      writer = new Thread(WriteLoop) { IsBackground = true, Name = "Nova.ControlWrite" };
+      reader.Start();
+      writer.Start();
+    }
+
+    public void Send(ClientToServer message) {
+      if (failure != null || closing) return;
+      try { outbox.Add(message); } catch (InvalidOperationException) { }
+    }
+
+    public bool TryReceive(out ServerToClient message) => inbox.TryDequeue(out message);
+
+    void Fail(string why) {
+      if (closing) return;
+      if (failure == null) failure = why;
+    }
+
+    void ReadLoop() {
+      try {
+        var counted = new CountingStream(stream, n => Interlocked.Add(ref BytesReceived, n));
+        while (!closing) {
+          var message = Serializer.DeserializeWithLengthPrefix<ServerToClient>(counted, PrefixStyle.Fixed32);
+          if (message == null) {
+            Fail("nova-server closed the control connection");
+            return;
+          }
+          inbox.Enqueue(message);
+        }
+      } catch (Exception e) {
+        Fail("reading from nova-server failed: " + e.Message);
+      }
+    }
+
+    void WriteLoop() {
+      try {
+        var buffer = new MemoryStream(4096);
+        foreach (var message in outbox.GetConsumingEnumerable()) {
+          buffer.SetLength(0);
+          Serializer.SerializeWithLengthPrefix(buffer, message, PrefixStyle.Fixed32);
+          // Whatever else is already queued goes out in the same write.
+          while (outbox.TryTake(out var more)) Serializer.SerializeWithLengthPrefix(buffer, more, PrefixStyle.Fixed32);
+          stream.Write(buffer.GetBuffer(), 0, (int)buffer.Length);
+          Interlocked.Add(ref BytesSent, buffer.Length);
+        }
+      } catch (Exception e) {
+        Fail("writing to nova-server failed: " + e.Message);
+      }
+    }
+
+    // Sends what is queued (a Goodbye, typically) and closes.
+    public void Close() {
+      if (closing) return;
+      outbox.CompleteAdding();
+      writer.Join(1000);
+      closing = true;
+      try { tcp.Close(); } catch (Exception) { }
+    }
+
+    sealed class CountingStream : Stream {
+      readonly Stream inner;
+      readonly Action<int> count;
+      public CountingStream(Stream inner, Action<int> count) { this.inner = inner; this.count = count; }
+      public override int Read(byte[] buffer, int offset, int size) {
+        int n = inner.Read(buffer, offset, size);
+        if (n > 0) count(n);
+        return n;
+      }
+      public override bool CanRead => true;
+      public override bool CanSeek => false;
+      public override bool CanWrite => false;
+      public override long Length => throw new NotSupportedException();
+      public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+      public override void Flush() { }
+      public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+      public override void SetLength(long value) => throw new NotSupportedException();
+      public override void Write(byte[] buffer, int offset, int size) => throw new NotSupportedException();
+    }
+  }
+}

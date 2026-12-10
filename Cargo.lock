@@ -461,6 +461,9 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "nova-proto",
+ "nova-scripted-client",
+ "prost",
  "serde_json",
 ]
 

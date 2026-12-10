@@ -364,6 +364,26 @@ namespace Nova.TestDriver {
       };
     }
 
+    // The driver stays independent of Nova: it finds the client's hooks by
+    // name at run time, and says so if the client is not installed.
+    static System.Reflection.MethodInfo novaHooks;
+
+    [Command("nova", "Call Nova.Client's test hooks (mod/Nova.Client/TestHooks.cs). Args: op (status|vessels|new_game|launch|stage|quicksave|quickload|revert|...), plus the op's own.")]
+    static object Nova(Args a) {
+      if (novaHooks == null) {
+        foreach (var la in AssemblyLoader.loadedAssemblies) {
+          var type = la.assembly.GetType("Nova.Client.TestHooks");
+          if (type != null) novaHooks = type.GetMethod("Call", new[] { typeof(string), typeof(Dictionary<string, object>) });
+        }
+      }
+      if (novaHooks == null) throw new CommandException("Nova.Client is not installed in this KSP");
+      try {
+        return novaHooks.Invoke(null, new object[] { a.RequireStr("op"), a.Raw });
+      } catch (System.Reflection.TargetInvocationException e) when (e.InnerException is ArgumentException || e.InnerException is InvalidOperationException) {
+        throw new CommandException(e.InnerException.Message);
+      }
+    }
+
     [Command("quit", "Quit KSP. Args: code (process exit code, default 0).")]
     static object Quit(Args a) {
       TestDriverAddon.QuitRequested = a.Int("code", 0);

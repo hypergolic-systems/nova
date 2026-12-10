@@ -244,8 +244,7 @@ impl Layout {
                 let store = Store::new(tank.level.at(ut, tank.capacity), tank.capacity)
                     .named(&format!("tank {}/{ti}", part.id))
                     .rank(rank);
-                let per_second = catalog::resource(&tank.resource).map_or(0.0, |r| r.boiloff_per_second);
-                let boiloff = per_second * tank.capacity;
+                let boiloff = tank.boiloff_per_second * tank.capacity;
                 if boiloff > 0.0 {
                     let r = fluids.resource(&mut b, &tank.resource);
                     let own = b.node_named(r, &format!("tank {}/{ti}", part.id));
@@ -280,7 +279,7 @@ impl Layout {
             if let Some(cell) = &def.fuel_cell {
                 let demand = if part.fuel_cell_running { 1.0 } else { 0.0 };
                 let mut p = Process::producer(1).named("fuel cell").demand(demand).output(bus, cell.watts);
-                for (name, flow) in cell.reactants {
+                for (name, flow) in &cell.reactants {
                     p = p.input(fluids.stage(&mut b, stage, name), *flow);
                 }
                 b.process(p);

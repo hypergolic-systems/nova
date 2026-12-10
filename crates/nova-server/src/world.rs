@@ -10,8 +10,9 @@
 //! directly, so a world is plain comparable data.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use crate::catalog::{self, PartDef};
+use crate::catalog::{self, Catalog, LaunchSite, PartDef, Placement};
 
 pub type VesselId = u32;
 pub type PartId = u32;
@@ -50,6 +51,10 @@ pub struct Tank {
     pub level: Level,
     /// Part of `-level.rate` that is boil-off, litres per second.
     pub boiloff_rate: f64,
+    /// Of the resource, from the catalogue: kg per litre, and the fraction
+    /// of capacity that boils off per second uncooled.
+    pub density: f64,
+    pub boiloff_per_second: f64,
 }
 
 impl Tank {
@@ -84,6 +89,11 @@ pub struct Part {
     pub parent: PartId,
     /// Key into the part catalogue.
     pub name: String,
+    /// What the catalogue says this part is; `None` if it does not know the
+    /// name (then the part has no mass and does nothing).
+    pub def: Option<Arc<PartDef>>,
+    /// Rest pose and attachment, carried for the client.
+    pub placement: Placement,
     pub tanks: Vec<Tank>,
     pub battery: Option<Battery>,
     /// Stages this part's tanks are marked as feeding, besides their own
@@ -105,12 +115,12 @@ pub struct Part {
 }
 
 impl Part {
-    pub fn def(&self) -> Option<&'static PartDef> {
-        catalog::part_def(&self.name)
+    pub fn def(&self) -> Option<&PartDef> {
+        self.def.as_deref()
     }
 
     pub fn title(&self) -> &str {
-        self.def().map_or(self.name.as_str(), |d| d.title)
+        self.def().map_or(self.name.as_str(), |d| d.title.as_str())
     }
 
     pub fn is_decoupler(&self) -> bool {
@@ -127,9 +137,8 @@ impl Part {
         let mut value = self.def().map_or(0.0, |d| d.dry_mass);
         let mut rate = 0.0;
         for t in &self.tanks {
-            let density = catalog::resource(&t.resource).map_or(0.0, |r| r.density);
-            value += t.level.at(ut, t.capacity) * density;
-            rate += t.level.rate * density;
+            value += t.level.at(ut, t.capacity) * t.density;
+            rate += t.level.rate * t.density;
         }
         Level { ut, value, rate }
     }
@@ -362,30 +371,44 @@ impl World {
         id
     }
 
-    /// Creates a vessel from a built-in craft, tanks and batteries full.
+    /// [`Self::launch_from`] the built-in fixture catalogue.
     pub fn launch(&mut self, craft: &str, kinematics: Kinematics) -> Result<VesselId, WorldError> {
-        let def = catalog::craft(craft).ok_or_else(|| WorldError::UnknownCraft(craft.to_string()))?;
+        self.launch_from(Catalog::builtin(), craft, kinematics)
+    }
+
+    /// Creates a vessel from one of the catalogue's crafts, tanks and
+    /// batteries full.
+    pub fn launch_from(&mut self, catalog: &Catalog, craft: &str, kinematics: Kinematics) -> Result<VesselId, WorldError> {
+        let def = catalog.craft(craft).ok_or_else(|| WorldError::UnknownCraft(craft.to_string()))?.clone();
         let ut = self.ut;
         let ids: Vec<PartId> = def.parts.iter().map(|_| self.mint_part_id()).collect();
         let mut parts = Vec::new();
         let mut stages: Vec<Vec<PartId>> = Vec::new();
         for (i, cp) in def.parts.iter().enumerate() {
-            let pd = catalog::part_def(cp.part)
+            let pd = catalog
+                .part(&cp.part)
                 .ok_or_else(|| WorldError::Invalid(format!("craft {craft} uses unknown part {}", cp.part)))?;
             parts.push(Part {
                 id: ids[i],
                 parent: cp.parent.map_or(0, |p| ids[p]),
                 name: pd.name.to_string(),
+                def: Some(pd.clone()),
+                placement: cp.placement.clone(),
                 tanks: pd
                     .tanks
                     .iter()
-                    .map(|t| Tank {
-                        resource: t.resource.to_string(),
-                        capacity: t.capacity,
-                        tier: t.tier,
-                        cooling_stage: 0,
-                        level: Level::constant(ut, t.capacity),
-                        boiloff_rate: 0.0,
+                    .map(|t| {
+                        let resource = catalog.resource(&t.resource);
+                        Tank {
+                            resource: t.resource.to_string(),
+                            capacity: t.capacity,
+                            tier: t.tier,
+                            cooling_stage: 0,
+                            level: Level::constant(ut, t.capacity),
+                            boiloff_rate: 0.0,
+                            density: resource.map_or(0.0, |r| r.density),
+                            boiloff_per_second: resource.map_or(0.0, |r| r.boiloff_per_second),
+                        }
                     })
                     .collect(),
                 battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
@@ -628,35 +651,58 @@ pub fn subtree(v: &Vessel, root: PartId) -> Vec<PartId> {
     out
 }
 
-/// Where a craft sits on the pad at `ut`: on Kerbin's surface at the KSC,
-/// moving with the ground.
-pub fn launch_site(bodies: &nova_sim::Ephemeris, site: &str, ut: f64) -> Kinematics {
-    let body = nova_sim::fixtures::ids::KERBIN;
-    let b = bodies.body(body);
-    // Launch pad and runway, degrees. Stock KSC.
-    let (lat, lon, alt): (f64, f64, f64) = match site {
-        "Runway" => (-0.0486, -74.7244, 70.0),
-        _ => (-0.0972, -74.5577, 75.0),
+/// The quaternion (x, y, z, w) of the rotation whose matrix has these
+/// columns, which must be orthonormal and right-handed.
+fn quat_from_columns(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [f64; 4] {
+    let (m00, m10, m20) = (x[0], x[1], x[2]);
+    let (m01, m11, m21) = (y[0], y[1], y[2]);
+    let (m02, m12, m22) = (z[0], z[1], z[2]);
+    let trace = m00 + m11 + m22;
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s]
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]
     };
-    let omega = if b.rotation.rotates && b.rotation.period_seconds > 0.0 {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+}
+
+/// Where a craft whose root part is `root_height` above its lowest point
+/// stands on `site` at `ut`: on the surface, moving with the ground, its
+/// root part's axes along east, north and up (`LaunchSite` in
+/// proto/nova_control.proto). `None` if the site's body is not in `bodies`.
+pub fn launch_site(bodies: &nova_sim::Ephemeris, site: &LaunchSite, root_height: f64, ut: f64) -> Option<Kinematics> {
+    let b = bodies.bodies().iter().find(|b| b.id.0 == site.body)?;
+    let omega = if b.rotation.rotates && b.rotation.period_seconds != 0.0 {
         std::f64::consts::TAU / b.rotation.period_seconds
     } else {
         0.0
     };
-    let theta = b.rotation.initial_rotation_rad + omega * ut + lon.to_radians();
-    let lat = lat.to_radians();
-    let r = b.radius + alt;
-    let position = [r * lat.cos() * theta.cos(), r * lat.cos() * theta.sin(), r * lat.sin()];
+    let theta = b.rotation.initial_rotation_rad + omega * ut + site.longitude;
+    let lat = site.latitude;
+    let r = b.radius + site.altitude + root_height;
+    let up = [lat.cos() * theta.cos(), lat.cos() * theta.sin(), lat.sin()];
+    let east = [-theta.sin(), theta.cos(), 0.0];
+    let north = [-lat.sin() * theta.cos(), -lat.sin() * theta.sin(), lat.cos()];
+    let position = [r * up[0], r * up[1], r * up[2]];
     // omega × r, with omega along +Z.
     let velocity = [-omega * position[1], omega * position[0], 0.0];
-    Kinematics {
-        body: body.0,
+    Some(Kinematics {
+        body: site.body,
         position,
         velocity,
-        rotation: [0.0, 0.0, 0.0, 1.0],
+        rotation: quat_from_columns(east, north, up),
         angular_velocity: [0.0, 0.0, omega],
         situation: Situation::Prelaunch,
-    }
+    })
 }
 
 #[cfg(test)]
