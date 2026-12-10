@@ -7,3 +7,9 @@ declare module '*.css?inline' {
   const content: string;
   export default content;
 }
+
+// Binary assets inlined as data URLs (theme/fonts.ts).
+declare module '*.woff2?inline' {
+  const dataUrl: string;
+  export default dataUrl;
+}

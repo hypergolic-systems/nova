@@ -350,10 +350,10 @@
                    an info row (no chevrons, gray) — the comms-allocated
                    ceiling, distinct from RECEIVE (effective inflow). -->
               <ul class="ctrl__flows">
-                {@render infoLane('AVAILABLE', e.available)}
-                {@render flowLane('RECEIVE',   e.receive,   'in')}
-                {@render flowLane('CONSUME',   e.consume,   'out')}
-                {@render flowLane('DECAY',     e.decay,     'out')}
+                {@render infoLane('Available', e.available)}
+                {@render flowLane('Receive',   e.receive,   'in')}
+                {@render flowLane('Consume',   e.consume,   'out')}
+                {@render flowLane('Decay',     e.decay,     'out')}
               </ul>
             </div>
         {/each}
@@ -368,7 +368,7 @@
       <span class="sys__chip"
             class:sys__rate-pos={linkUp}
             class:sys__rate-neg={!linkUp}>
-        {linkUp ? 'LINKED' : 'DARK'}
+        {linkUp ? 'Linked' : 'Dark'}
       </span>
     {/snippet}
 
@@ -378,7 +378,7 @@
              the lamp colour drives the eye, the bars carry magnitude. -->
         <div class="link__status" class:link__status--up={linkUp}>
           <span class="link__lamp" aria-hidden="true"></span>
-          <span class="link__state">{linkUp ? 'LINKED' : 'DARK'}</span>
+          <span class="link__state">{linkUp ? 'Linked' : 'Dark'}</span>
           <span class="link__bars" aria-label={`${bars} of 5 bars`}>
             {#each [0, 1, 2, 3, 4] as i (i)}
               <span class="link__bar" class:link__bar--lit={bars > i}></span>
@@ -481,16 +481,16 @@
                   <span class="ant__ctl">
                     {#if !a.isDeployable}
                       <span class="ant__static"
-                            title="Integrated / non-deployable antenna">FIX</span>
+                            title="Integrated / non-deployable antenna">Fix</span>
                     {:else if a.isDeployed && !a.isRetractable}
                       <span class="ant__static ant__static--locked"
-                            title="Deployed (one-shot — cannot retract)">EXT</span>
+                            title="Deployed (one-shot — cannot retract)">Ext</span>
                     {:else}
                       <Chip
                         kind="latch"
                         intent={a.isDeployed ? 'ok' : 'idle'}
                         pressed={a.isDeployed}
-                        label={a.isDeployed ? 'RET' : 'EXT'}
+                        label={a.isDeployed ? 'Ret' : 'Ext'}
                         minWidth="46px"
                         aria-label={a.isDeployed
                           ? `Retract ${a.partTitle}`
@@ -530,8 +530,8 @@
     padding: 1px 5px;
     border: 1px solid var(--line);
     font-family: var(--font-mono);
-    font-size: 9.5px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     font-variant-numeric: tabular-nums;
   }
   .sys__chip em {
@@ -563,10 +563,10 @@
     border: 1px solid var(--line);
     background:
       linear-gradient(180deg,
-        rgba(126, 245, 184, 0.04) 0%,
-        rgba(126, 245, 184, 0.00) 22%,
+        rgba(255, 255, 255, 0.04) 0%,
+        rgba(255, 255, 255, 0.00) 22%,
         rgba(0, 0, 0, 0.18) 100%);
-    box-shadow: inset 0 1px 0 rgba(126, 245, 184, 0.06);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
   /* Pod identity. Title is body, percent is tertiary — the gauge below
@@ -577,7 +577,7 @@
     gap: 6px;
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
   }
   .ctrl__icon { flex: 0 0 auto; display: inline-flex; }
   .ctrl__name {
@@ -590,12 +590,12 @@
     flex: 0 0 auto;
     color: var(--fg-mute);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
   }
   .ctrl__pct--mid { color: var(--warn); }
   .ctrl__pct--low {
     color: var(--warn);
-    text-shadow: 0 0 4px var(--warn-glow);
+    text-shadow: none;
   }
 
   /* Buffer block: gauge + bytes line, no extras. The gauge takes the
@@ -608,8 +608,8 @@
     color: var(--fg-dim);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .ctrl__bytes-cur { color: var(--fg); }
   .ctrl__bytes-sep { color: var(--fg-mute); padding: 0 4px; }
@@ -633,7 +633,7 @@
     column-gap: 10px;
     padding: 2px 0;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
   }
   /* All three lanes left-anchor their chevrons in the 56px column so
      the lit-vs-unlit boundary sits at the same x across rows. Direction
@@ -644,7 +644,7 @@
     justify-content: flex-start;
     gap: 1px;
     line-height: 1;
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
   }
   .ctrl__chevron {
     color: rgba(255, 255, 255, 0.07);
@@ -652,12 +652,12 @@
   }
   .ctrl__flow--in  .ctrl__chevron--lit {
     color: var(--accent);
-    text-shadow: 0 0 4px var(--accent-glow);
+    text-shadow: none;
     animation: ctrlChevPulse 1.8s ease-in-out infinite;
   }
   .ctrl__flow--out .ctrl__chevron--lit {
     color: var(--warn);
-    text-shadow: 0 0 4px var(--warn-glow);
+    text-shadow: none;
     animation: ctrlChevPulse 2.4s ease-in-out infinite;
   }
   /* Stagger the pulse across chevrons so the lane reads as moving in
@@ -680,8 +680,8 @@
   .ctrl__flow-label {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    letter-spacing: 0.18em;
-    font-size: 10px;
+    letter-spacing: 0;
+    font-size: var(--nv-t-micro);
   }
   .ctrl__flow-rate {
     text-align: right;
@@ -694,12 +694,12 @@
     color: var(--fg-mute);
     padding-right: 2px;
   }
-  .ctrl__flow-mag { letter-spacing: 0.02em; }
+  .ctrl__flow-mag { letter-spacing: 0; }
   .ctrl__flow-unit {
     font-style: normal;
     color: var(--fg-mute);
     padding-left: 4px;
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
   }
   .ctrl__flow--in  .ctrl__flow-rate,
   .ctrl__flow--in  .ctrl__flow-sign { color: var(--accent); }
@@ -747,8 +747,8 @@
   }
   .link__state {
     font-family: var(--font-display);
-    font-size: 12px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     color: var(--warn);
   }
   .link__status--up .link__state { color: var(--accent); }
@@ -759,7 +759,7 @@
   }
   .link__bar {
     width: 4px; height: 12px;
-    background: rgba(126, 245, 184, 0.10);
+    background: rgba(255, 255, 255, 0.10);
     border: 1px solid var(--line);
   }
   .link__bar--lit {
@@ -771,7 +771,7 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
     color: var(--fg-dim);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     min-width: 32px;
     text-align: right;
   }
@@ -787,8 +787,8 @@
   .link__readout dt {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .link__readout dd {
     margin: 0;
@@ -796,8 +796,8 @@
     color: var(--fg);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
   }
 
   /* ── ANTENNAS — per-antenna roster ───────────────────────────
@@ -825,16 +825,16 @@
   .ant__head-title {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
   }
   .ant__head-count {
     color: var(--fg-dim);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .ant__head-of {
     font-style: normal;
@@ -846,7 +846,7 @@
     padding: 4px 2px;
     color: var(--fg-mute);
     font-style: italic;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
   }
 
   .ant__list {
@@ -868,7 +868,7 @@
     column-gap: 10px;
     align-items: center;
     padding: 5px 2px;
-    border-bottom: 1px solid var(--line-faint, rgba(126, 245, 184, 0.06));
+    border-bottom: 1px solid var(--line-faint, rgba(255, 255, 255, 0.06));
   }
   .ant__row:last-child { border-bottom: 0; }
   .ant__row-icon {
@@ -895,8 +895,8 @@
   .ant__row-name {
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.02em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -911,8 +911,8 @@
     color: var(--fg-dim);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    letter-spacing: 0.02em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -945,9 +945,9 @@
   .ant__static {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     opacity: 0.7;
   }
   /* "EXT" locked-open one-shot — keeps the accent colour so the eye

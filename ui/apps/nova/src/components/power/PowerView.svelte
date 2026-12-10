@@ -193,7 +193,7 @@
     switch (reason) {
       case IonTripReason.XeStarvation: return 'TRIP·XE';
       case IonTripReason.Overtemp:     return 'TRIP·HOT';
-      default:                          return 'TRIP';
+      default:                          return 'Trip';
     }
   }
   function ionTripTitle(reason: IonTripReason): string {
@@ -391,7 +391,7 @@
   }
 
   function tankStageLabel(stage: number, maxStage: number): string {
-    if (stage === 0) return 'OFF';
+    if (stage === 0) return 'Off';
     if (maxStage === 1) return 'ON';
     return 'S' + stage;
   }
@@ -793,7 +793,7 @@
         kind="latch"
         intent={tlActive ? 'warn' : 'idle'}
         pressed={tlActive}
-        label="LOAD"
+        label="Load"
         aria-label={tlActive ? 'Disable test load' : 'Enable test load'}
         title={`Toggle ${tlRate} W debug load`}
         onclick={(e) => { e.stopPropagation(); setCommandTestLoad(row.partId, !tlActive); }}
@@ -984,7 +984,7 @@
       <Chip
         kind="action"
         intent="ok"
-        label="EXT"
+        label="Ext"
         aria-label="Extend solar panel"
         title="Extend solar panel"
         onclick={(e) => { e.stopPropagation(); setSolarDeployed(p.struct.id, true); }}
@@ -993,7 +993,7 @@
       <Chip
         kind="action"
         intent="idle"
-        label="RET"
+        label="Ret"
         aria-label="Retract solar panel"
         title="Retract solar panel"
         onclick={(e) => { e.stopPropagation(); setSolarDeployed(p.struct.id, false); }}
@@ -1014,7 +1014,7 @@
     <Chip
       kind="action"
       intent="ok"
-      label="EXT ALL"
+      label="Ext all"
       minWidth="56px"
       aria-label="Extend all retracted solar panels"
       title="Extend all retracted solar panels"
@@ -1024,7 +1024,7 @@
     <Chip
       kind="action"
       intent="idle"
-      label="RET ALL"
+      label="Ret all"
       minWidth="56px"
       aria-label="Retract all retractable solar panels"
       title="Retract all retractable solar panels"
@@ -1036,7 +1036,7 @@
 <section class="pwr">
   <!-- Generation -------------------------------------------------- -->
   {#if generators.length > 0}
-  <Subheading title="GENERATION">
+  <Subheading title="Generation">
     {#snippet summary()}
       <span class="pwr__total"
             class:pwr__total--zero={totals.gen <= 0}
@@ -1178,7 +1178,7 @@
                             class:pwr__fc-tag--on={fc.isActive}
                             class:pwr__fc-tag--off={!fc.isActive}
                             title={fc.isActive ? 'Producing — battery SoC below 80%' : 'Standby — battery SoC above 20%'}>
-                        {fc.isActive ? 'ON' : 'OFF'}
+                        {fc.isActive ? 'ON' : 'Off'}
                       </span>
                       <span class="pwr__row-rate"
                             class:pwr__row-rate--zero={isZero(fco.current)}>
@@ -1236,7 +1236,7 @@
 
   <!-- Consumption ------------------------------------------------- -->
   {#if consumerRows.length > 0 || coolerRows.length > 0}
-  <Subheading title="CONSUMPTION">
+  <Subheading title="Consumption">
     {#snippet summary()}
       <span class="pwr__total"
             class:pwr__total--zero={totals.consume <= 0}
@@ -1272,7 +1272,7 @@
        the vessel-wide capacity as a single number — that's the design
        fact worth seeing while balancing sources vs loads. -->
   {#if storage.length > 0}
-  <Subheading title="STORAGE">
+  <Subheading title="Storage">
     {#snippet summary()}
       {#if isEditor}
         <span class="pwr__total"
@@ -1410,7 +1410,7 @@
 
   .pwr__total {
     flex: 0 0 auto;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
     transition: color 220ms cubic-bezier(0.4, 0, 0.2, 1),
@@ -1418,11 +1418,12 @@
   }
   .pwr__total--hot {
     color: var(--accent-soft);
-    text-shadow: 0 0 6px var(--accent-glow);
+    text-shadow: none;
   }
   .pwr__total--neg {
-    color: var(--warn);
-    text-shadow: 0 0 6px var(--warn-glow);
+    /* Drawing power is normal operation, not a caution. */
+    color: var(--fg);
+    text-shadow: none;
   }
   .pwr__total--zero {
     color: var(--fg-dim);
@@ -1430,10 +1431,10 @@
   }
   .pwr__total em {
     font-style: normal;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     margin-left: 3px;
-    letter-spacing: 0.14em;
+    letter-spacing: 0;
     text-shadow: none;
   }
 
@@ -1478,7 +1479,7 @@
       transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .pwr__row:hover {
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
   }
   .pwr__row:hover::before {
     opacity: 0.7;
@@ -1503,7 +1504,7 @@
     min-width: 0;
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1512,11 +1513,12 @@
     flex: 0 0 auto;
     color: var(--accent);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     font-variant-numeric: tabular-nums;
   }
   .pwr__row-rate--neg {
-    color: var(--warn);
+    /* Drawing power is normal operation, not a caution. */
+    color: var(--fg);
   }
   /* Zero rates render in the same dim tone we use for secondary
      metadata — readable, but visibly "off" against the active green
@@ -1526,10 +1528,10 @@
   }
   .pwr__row-rate em {
     font-style: normal;
-    font-size: 8px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     margin-left: 3px;
-    letter-spacing: 0.14em;
+    letter-spacing: 0;
   }
 
   /* Storage row rate is composed of three semantically different
@@ -1569,7 +1571,8 @@
     color: var(--accent);
   }
   .pwr__row-rate-net--neg {
-    color: var(--warn);
+    /* Drawing power is normal operation, not a caution. */
+    color: var(--fg);
   }
   .pwr__row-rate-net--zero {
     color: var(--fg-dim);
@@ -1621,9 +1624,9 @@
     border: 1px solid var(--accent-dim);
     color: var(--accent);
     font-family: var(--font-display);
-    font-size: 8px;
+    font-size: var(--nv-t-micro);
     line-height: 11px;
-    letter-spacing: 0.16em;
+    letter-spacing: 0;
     border-radius: 1px;
     user-select: none;
   }
@@ -1664,9 +1667,9 @@
   .pwr__rtg-decline {
     flex: 0 0 auto;
     color: var(--fg-dim);
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     line-height: 11px;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
     white-space: nowrap;
   }
 
@@ -1723,7 +1726,7 @@
     gap: 4px;
     padding: 2px 6px 0 30px;  /* 30px ≈ chev + icon + gap */
     margin-top: 2px;
-    border-top: 1px solid rgba(126, 245, 184, 0.06);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
   }
   .pwr__wheel-detail-line {
     display: flex;
@@ -1735,8 +1738,8 @@
     flex: 1 1 auto;
     color: var(--fg-dim);
     font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   /* Buffer gauge sub-row: gauge fills the slack, signed rate readout
      sits to the right. The gauge accent on `--refilling` matches the
@@ -1795,7 +1798,7 @@
       transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .pwr__subgroup-head:hover {
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
   }
   .pwr__subgroup-head:hover::before {
     opacity: 1;
@@ -1803,7 +1806,7 @@
   }
   .pwr__subgroup-head:focus-visible {
     outline: none;
-    background: rgba(126, 245, 184, 0.05);
+    background: rgba(255, 255, 255, 0.05);
   }
   /* SOLAR subgroup sits one register below the GENERATION Subheading
      (9.5px). 9px keeps it visibly subordinate without becoming
@@ -1812,8 +1815,8 @@
   .pwr__subgroup-title {
     flex: 1 1 auto;
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
     transition: color 220ms cubic-bezier(0.4, 0, 0.2, 1);
   }
@@ -1823,12 +1826,12 @@
   .pwr__subgroup-title em {
     font-style: normal;
     color: var(--fg-dim);
-    letter-spacing: 0.14em;
+    letter-spacing: 0;
     margin-left: 3px;
   }
   .pwr__rows--nested {
     padding-left: 16px;
-    border-left: 1px solid rgba(126, 245, 184, 0.10);
+    border-left: 1px solid rgba(255, 255, 255, 0.10);
     margin: 0 0 2px 7px;
   }
   .pwr__row--nested {
@@ -1846,7 +1849,7 @@
   .pwr__leg-moving {
     color: var(--warn);
     font-size: 0.85em;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
     margin-left: auto;
     margin-right: 0.6em;
     opacity: 0.85;
@@ -1857,8 +1860,8 @@
      style:color); this rule only carries the typographic frame. */
   .pwr__row-subname {
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     font-style: normal;
   }
 
@@ -1954,8 +1957,8 @@
     color: var(--alert);
     background: rgba(60, 12, 12, 0.42);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1.3;
     animation: pwr-ion-pulse 1.4s ease-in-out infinite;
   }

@@ -209,7 +209,7 @@
     ksp.send(NovaPartTopic(row.partId), 'setTankCooler', vector);
   }
   function tankStageLabel(stage: number, maxStage: number): string {
-    if (stage === 0) return 'OFF';
+    if (stage === 0) return 'Off';
     if (maxStage === 1) return 'ON';
     return 'S' + stage;
   }
@@ -350,7 +350,7 @@
       <Chip
         kind="action"
         intent="ok"
-        label="EXT"
+        label="Ext"
         aria-label="Extend radiator"
         title="Extend radiator"
         onclick={(e) => { e.stopPropagation(); setRadiatorDeployed(p.struct.id, true); }}
@@ -359,7 +359,7 @@
       <Chip
         kind="action"
         intent="idle"
-        label="RET"
+        label="Ret"
         aria-label="Retract radiator"
         title="Retract radiator"
         onclick={(e) => { e.stopPropagation(); setRadiatorDeployed(p.struct.id, false); }}
@@ -467,7 +467,7 @@
                               : 'Tripped — clear in PWR'}>
                       {t.tripReason === IonTripReason.XeStarvation ? 'TRIP·XE'
                         : t.tripReason === IonTripReason.Overtemp ? 'TRIP·HOT'
-                        : 'TRIP'}
+                        : 'Trip'}
                     </span>
                   {/if}
                   <span class="thr__rate thr__rate--load"
@@ -580,7 +580,7 @@
     align-items: center;
     gap: 8px;
     padding: 4px 10px;
-    border-bottom: 1px solid var(--line-faint, rgba(126, 245, 184, 0.06));
+    border-bottom: 1px solid var(--line-faint, rgba(255, 255, 255, 0.06));
   }
   .thr__row:last-child { border-bottom: 0; }
   .thr__row--closed { color: var(--fg-mute); }
@@ -698,8 +698,8 @@
      rule only sets the typographic frame (display font + tracking). */
   .thr__row-subname {
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     font-style: normal;
   }
   /* Cooler secondary line — EC + boiloff. Use a slightly less-dim
@@ -728,8 +728,8 @@
     color: var(--alert);
     background: rgba(60, 12, 12, 0.42);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1.3;
     animation: thr-ion-pulse 1.4s ease-in-out infinite;
   }

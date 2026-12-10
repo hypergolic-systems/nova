@@ -143,8 +143,8 @@
     color: var(--chip-fg);
     font-family: var(--font-display);
     font-weight: 500;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
     line-height: 1;
     text-align: center;
     cursor: pointer;
@@ -190,21 +190,21 @@
 
   /* ── Sizes ─────────────────────────────────────────────────── */
   .nv-chip--sm {
-    height: 16px;
+    height: 18px;
     min-width: 28px;
-    padding: 0 5px 0 7px;
-    font-size: 8.5px;
+    padding: 0 6px 0 8px;
+    font-size: var(--nv-t-micro);
   }
   .nv-chip--md {
     height: 20px;
     min-width: 40px;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
   }
   .nv-chip--lg {
     height: 24px;
     min-width: 56px;
     padding: 0 8px 0 10px;
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     gap: 5px;
   }
 
@@ -230,16 +230,16 @@
   /* OK — nominal operation. Solar deployed, radiator deployed,
      experiment observing, cooler running. Green stripe lit. */
   .nv-chip--intent-ok {
-    --chip-fg: var(--accent);
-    --chip-edge: var(--accent-dim);
-    --chip-fill: rgba(126, 245, 184, 0.06);
-    --chip-led: var(--accent);
+    --chip-fg: var(--nv-on);
+    --chip-edge: color-mix(in srgb, var(--nv-on) 55%, transparent);
+    --chip-fill: rgba(255, 255, 255, 0.06);
+    --chip-led: var(--nv-on);
     --chip-glow: var(--accent-glow);
   }
   .nv-chip--intent-ok:hover {
-    --chip-fg: var(--accent-soft, var(--accent));
-    --chip-edge: var(--accent);
-    --chip-fill: rgba(126, 245, 184, 0.14);
+    --chip-fg: var(--nv-on);
+    --chip-edge: var(--nv-on);
+    --chip-fill: rgba(255, 255, 255, 0.14);
   }
 
   /* WARN — intentional consumption. Reactor running, engine burning,
@@ -265,7 +265,7 @@
     --chip-fill: rgba(255, 82, 82, 0.08);
     --chip-led: var(--alert);
     --chip-glow: rgba(255, 82, 82, 0.55);
-    animation: nv-chip-alert-pulse 1.6s ease-in-out infinite;
+    animation: nv-chip-alert-pulse 0.5s steps(1) 3;
   }
   @keyframes nv-chip-alert-pulse {
     0%, 100% { opacity: 1; }

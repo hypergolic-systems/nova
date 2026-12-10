@@ -99,9 +99,9 @@
     border: 0;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 9.5px;
-    letter-spacing: 0.20em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     text-align: left;
     cursor: pointer;
     transition: color 160ms ease;
@@ -152,8 +152,8 @@
     min-width: 0;
     color: var(--fg-mute);
     font-family: var(--font-mono);
-    font-size: 9.5px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     text-transform: none;
     overflow: hidden;
     text-overflow: ellipsis;

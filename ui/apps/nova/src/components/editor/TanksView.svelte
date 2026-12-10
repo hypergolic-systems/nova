@@ -138,7 +138,7 @@
   {#if tankParts.length === 0}
     <p class="tv__empty">
       <span class="tv__empty-rule"></span>
-      <span class="tv__empty-text">NO TANKS</span>
+      <span class="tv__empty-text">No tanks</span>
       <span class="tv__empty-rule"></span>
     </p>
   {:else}
@@ -229,7 +229,7 @@
       opacity 220ms cubic-bezier(0.4, 0, 0.2, 1),
       transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .tv__row-head:hover { background: rgba(126, 245, 184, 0.04); }
+  .tv__row-head:hover { background: rgba(255, 255, 255, 0.04); }
   .tv__row-head:hover::before {
     opacity: 0.7;
     transform: scaleY(1);
@@ -268,8 +268,8 @@
   .tv__row-mix {
     flex: 0 0 auto;
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
   }
   .tv__row-fill {
@@ -282,10 +282,10 @@
   .tv__row-fill--low { color: var(--warn); }
   .tv__row-fill em {
     font-style: normal;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     margin-left: 2px;
-    letter-spacing: 0.14em;
+    letter-spacing: 0;
   }
 
   /* Empty state — same etched-rule pattern PowerView uses. */
@@ -296,8 +296,8 @@
     margin: 18px 0;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .tv__empty-rule {
     flex: 1 1 auto;

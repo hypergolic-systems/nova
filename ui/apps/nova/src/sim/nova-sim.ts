@@ -472,6 +472,76 @@ const FIXTURE_VESSEL_NAME = 'Probe Lab I';
 
 // ---------- The wrapper ---------------------------------------------
 
+// --- Science archive fixture ---------------------------------------
+// A programme a few years in: the home system well studied, the inner
+// planets started, the outer system untouched. Enough to judge the R&D
+// scene with real density (16 bodies, about 700 subjects).
+
+const SCIENCE_ARCHIVE_TOPIC = 'NovaScienceArchive';
+
+type ArchiveSubjectTuple = [variant: string, slice: number, fidelity: number, receivedAtUt: number, sourceVessel: string];
+
+function buildScienceArchive(): [unknown[], unknown[]] {
+  const LTS = ['SrfLanded', 'SrfSplashed', 'FlyingLow', 'FlyingHigh', 'InSpaceLow', 'InSpaceHigh'];
+  // [body, parent, atmosphere layers, how thoroughly studied 0..1, vessel]
+  const bodies: [string, string, string[], number, string][] = [
+    ['Sun', '', [], 0.05, 'Jool Explorer'],
+    ['Moho', 'Sun', [], 0, ''],
+    ['Eve', 'Sun', ['troposphere', 'stratosphere', 'mesosphere', 'thermosphere'], 0.12, 'Eve Atmospheric Probe'],
+    ['Gilly', 'Eve', [], 0, ''],
+    ['Kerbin', 'Sun', ['troposphere', 'stratosphere', 'mesosphere', 'thermosphere'], 0.92, 'KSS Meridian'],
+    ['Mun', 'Kerbin', [], 0.64, 'Pelican'],
+    ['Minmus', 'Kerbin', [], 0.48, 'Minmus Base Alpha'],
+    ['Duna', 'Sun', ['troposphere', 'stratosphere', 'mesosphere'], 0.27, 'Tumbleweed'],
+    ['Ike', 'Duna', [], 0.18, 'Ike Survey Sat'],
+    ['Dres', 'Sun', [], 0.09, 'Dres Surveyor 2'],
+    ['Jool', 'Sun', ['troposphere', 'stratosphere', 'mesosphere', 'thermosphere'], 0, ''],
+    ['Laythe', 'Jool', ['troposphere', 'stratosphere', 'mesosphere'], 0, ''],
+    ['Vall', 'Jool', [], 0, ''],
+    ['Tylo', 'Jool', [], 0, ''],
+    ['Bop', 'Jool', [], 0, ''],
+    ['Eeloo', 'Sun', [], 0, ''],
+  ];
+  // Deterministic pseudo-random in 0..1 so the fixture is stable.
+  const noise = (i: number): number => {
+    const x = Math.sin(i * 12.9898) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  const summaries: unknown[] = [];
+  const grids: unknown[] = [];
+  let seed = 1;
+  for (const [body, parent, layers, coverage, vessel] of bodies) {
+    let archived = 0;
+    let possible = 0;
+    const subject = (variant: string, slice: number, bias: number): ArchiveSubjectTuple => {
+      possible++;
+      const r = noise(seed++);
+      if (r > coverage * bias) return [variant, slice, 0, 0, ''];
+      archived++;
+      const fidelity = Math.min(1, 0.35 + noise(seed++) * 0.75);
+      return [variant, slice, fidelity, 9_201_600 * (1 + noise(seed++) * 1.2), vessel];
+    };
+    if (layers.length > 0) {
+      grids.push([body, 'atm-profile', layers.map((l, i) => subject(l, -1, 1.2 - i * 0.2))]);
+    }
+    const situations = LTS.filter((sit) => {
+      if (body === 'Sun' || body === 'Jool') return sit.startsWith('InSpace') || (body === 'Jool' && sit.startsWith('Flying'));
+      if (sit === 'SrfSplashed') return body === 'Kerbin' || body === 'Eve' || body === 'Laythe';
+      if (sit.startsWith('Flying')) return layers.length > 0;
+      return true;
+    });
+    const lts: ArchiveSubjectTuple[] = [];
+    situations.forEach((sit, si) => {
+      for (let slice = 0; slice < 12; slice++) lts.push(subject(sit, slice, sit.startsWith('InSpace') ? 1.25 : 0.8 - si * 0.05));
+    });
+    grids.push([body, 'lts', lts]);
+    summaries.push([body, parent, archived, possible]);
+  }
+  return [summaries, grids];
+}
+
+const SCIENCE_ARCHIVE_FRAME = buildScienceArchive();
+
 export class NovaSimulatedKsp implements Ksp {
   private inner = new SimulatedKsp();
 
@@ -589,6 +659,7 @@ export class NovaSimulatedKsp implements Ksp {
 
   private isNovaTopic(name: string): boolean {
     return name === EDITOR_STRUCT_TOPIC
+        || name === SCIENCE_ARCHIVE_TOPIC
         || name.startsWith(VESSEL_STRUCT_PREFIX)
         || name.startsWith(PART_PREFIX)
         || name.startsWith(SCIENCE_PREFIX)
@@ -630,6 +701,7 @@ export class NovaSimulatedKsp implements Ksp {
   }
 
   private frameFor(topicName: string): unknown | undefined {
+    if (topicName === SCIENCE_ARCHIVE_TOPIC) return SCIENCE_ARCHIVE_FRAME;
     if (topicName === VESSEL_STRUCT_PREFIX + SIM_VESSEL_ID) {
       return this.vesselStructureFrame();
     }

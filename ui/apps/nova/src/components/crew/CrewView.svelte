@@ -129,7 +129,7 @@
     border: 1px solid var(--line-accent);
     color: var(--fg-dim);
     font-family: var(--font-mono);
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     letter-spacing: 0;
     line-height: 1.4;
     border-radius: 1px;
@@ -158,7 +158,7 @@
     border-bottom: 0;
   }
   .crw__row:hover {
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
   }
 
   /* Trait glyph — single-letter caps in a tinted square. Each trait
@@ -173,7 +173,7 @@
     width: 18px;
     height: 14px;
     font-family: var(--font-display);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     letter-spacing: 0;
     border: 1px solid currentColor;
     border-radius: 1px;
@@ -198,7 +198,7 @@
     min-width: 0;
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -207,7 +207,7 @@
     font-style: normal;
     color: #e8b04a;
     margin-left: 4px;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     text-shadow: 0 0 4px rgba(232, 176, 74, 0.5);
   }
 
@@ -218,9 +218,9 @@
   .crw__trait-label {
     flex: 0 0 auto;
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     color: var(--fg-mute);
   }
 </style>

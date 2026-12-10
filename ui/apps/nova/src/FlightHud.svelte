@@ -12,7 +12,15 @@
     ALTITUDE_SCALE,
   } from '@dragonglass/instruments';
   import VesselPanel from './components/VesselPanel.svelte';
-  import FlightTopBar from './components/FlightTopBar.svelte';
+  import TopBar from './components/flight/TopBar.svelte';
+  import FleetButton from './components/flight/FleetButton.svelte';
+  import Annunciator from './components/flight/Annunciator.svelte';
+  import WatchPanel from './components/flight/WatchPanel.svelte';
+  import SummaryRack from './components/flight/SummaryRack.svelte';
+  import { hud } from './design/hud.svelte';
+  import { useTimewarp } from './telemetry/use-timewarp.svelte';
+  import { useOrbit } from './telemetry/use-orbit.svelte';
+  import { fmtMet } from './ui/format';
 
   // Layout classes (.hud, .navslot, .staging-stack, .navball-cluster)
   // and per-instrument SVG styling come from @dragonglass/instruments/
@@ -30,14 +38,39 @@
     : s.surfaceVelocity,
   );
   const speed = $derived(speedVector.length());
+  // Two data situations. With a world summary (today: the dev fixtures;
+  // later: nova-server) the HUD has the fleet, notices and a UT clock.
+  // Without one (today: in the game) it has what the mod publishes for
+  // the active vessel, and draws the same frame with less in it.
+  const tw = useTimewarp();
+  const orbit = useOrbit(() => s.vesselId);
+  const activeVessel = $derived(hud.world ? hud.world.vessels[hud.world.activeId] : undefined);
+
   const speedLabel = $derived(
-    s.speedDisplayMode === 'orbit' ? 'ORBIT'
-    : s.speedDisplayMode === 'target' ? 'TARGET'
-    : 'SURFACE',
+    s.speedDisplayMode === 'orbit' ? 'Orbit'
+    : s.speedDisplayMode === 'target' ? 'Target'
+    : 'Surface',
   );
 </script>
 
-<FlightTopBar />
+{#if hud.world}
+  <TopBar
+    ut={hud.ut}
+    rate={hud.rate}
+    paused={hud.paused}
+    met={activeVessel ? fmtMet(hud.ut - activeVessel.launchedUt) : undefined}
+  >
+    <FleetButton />
+  </TopBar>
+  <Annunciator />
+  <WatchPanel />
+{:else if s.vesselId}
+  <TopBar
+    rate={tw.current?.rate ?? 1}
+    physicsWarp={tw.current?.mode === 'physics'}
+    met={orbit.current ? fmtMet(orbit.current.missionTime) : undefined}
+  />
+{/if}
 
 <div class="hud hud--navball-only">
   <div class="navslot navslot--bottom-left">
@@ -57,7 +90,7 @@
       <CurvedTape
         side="right"
         value={s.altitudeAsl}
-        modeLabel="ALT"
+        modeLabel="Alt"
         scale={ALTITUDE_SCALE}
         formatReadout={formatAltitude}
       />
@@ -75,4 +108,8 @@
   </div>
 </div>
 
-<VesselPanel />
+{#if hud.world}
+  <SummaryRack />
+{:else}
+  <VesselPanel />
+{/if}

@@ -89,10 +89,10 @@
   // reserved; we render it as OFF for sanity.)
   type EngineZone = 'cool' | 'normal' | 'caution' | 'danger';
   function engineLabel(status: number, flameout: boolean): string {
-    if (status === 0) return 'BURN';
-    if (status === 1 || flameout) return 'FLAME';
-    if (status === 4) return 'IDLE';
-    return 'OFF';
+    if (status === 0) return 'Burn';
+    if (status === 1 || flameout) return 'Flame';
+    if (status === 4) return 'Idle';
+    return 'Off';
   }
   function engineZone(status: number, flameout: boolean): EngineZone {
     if (status === 0) return 'normal';
@@ -116,14 +116,14 @@
 
   function reactorStateLabel(state: ReactorState, throttleActual: number): string {
     switch (state) {
-      case ReactorState.Cold:    return 'COLD';
-      case ReactorState.Warming: return 'WARMING';
-      case ReactorState.Cooling: return 'COOLING';
+      case ReactorState.Cold:    return 'Cold';
+      case ReactorState.Warming: return 'Warming';
+      case ReactorState.Cooling: return 'Cooling';
       case ReactorState.Throttled:
-        if (throttleActual < IDLE_THROTTLE_THRESHOLD)     return 'IDLE';
-        if (throttleActual < SPOOL_END_THROTTLE)          return 'SPOOL';
-        return 'BURN';
-      case ReactorState.Idle:    return 'IDLE';
+        if (throttleActual < IDLE_THROTTLE_THRESHOLD)     return 'Idle';
+        if (throttleActual < SPOOL_END_THROTTLE)          return 'Spool';
+        return 'Burn';
+      case ReactorState.Idle:    return 'Idle';
       default: return '';
     }
   }
@@ -207,14 +207,14 @@
       switch (s.tripReason) {
         case IonTripReason.XeStarvation: return 'TRIP·XE';
         case IonTripReason.Overtemp:     return 'TRIP·HOT';
-        default:                          return 'TRIP';
+        default:                          return 'Trip';
       }
     }
-    if (!s.active) return 'OFF';
+    if (!s.active) return 'Off';
     const tf = ionTempFrac(s.coreTempK, s.maxOperatingTempK);
-    if (tf >= ION_CAUTION_FRAC) return 'HOT';
-    if (s.throttle >= 0.005) return 'BURN';
-    return 'STBY';
+    if (tf >= ION_CAUTION_FRAC) return 'Hot';
+    if (s.throttle >= 0.005) return 'Burn';
+    return 'Stby';
   }
   function resetIonTrip(partId: string): void {
     ksp.send(NovaPartTopic(partId), 'setIonResetTrip');
@@ -295,7 +295,7 @@
                   intent={e.active ? 'warn' : 'idle'}
                   pressed={e.active}
                   glyph={e.active ? '■' : '▸'}
-                  label={e.active ? 'STOP' : 'START'}
+                  label={e.active ? 'Stop' : 'Start'}
                   aria-label={e.active ? 'Shut down engine' : 'Start engine'}
                   title={e.active
                     ? 'Shut down without un-staging'
@@ -362,7 +362,7 @@
                     size="lg"
                     pressed={running}
                     glyph={running ? '■' : '▸'}
-                    label={running ? 'STOP' : 'START'}
+                    label={running ? 'Stop' : 'Start'}
                     aria-label={running ? 'Shut down reactor' : 'Start reactor'}
                     title={running
                       ? 'SHUTDOWN — auto-sequences from BURN through IDLE'
@@ -373,7 +373,7 @@
 
                 <div class="rx__meter">
                   <div class="rx__meter-row">
-                    <span class="rx__meter-label">CORE TEMP</span>
+                    <span class="rx__meter-label">Core temp</span>
                     <span class="rx__meter-value rx__meter-value--{zone}">
                       {fmtTempK(r.coreTempK)}<em>K</em>
                     </span>
@@ -406,24 +406,24 @@
                     <span class="rx__tick" style:left="{IDLE_FRAC * 100}%">
                       <span class="rx__tick-rule"></span>
                       <span class="rx__tick-num">{IDLE_TEMP_K}</span>
-                      <span class="rx__tick-text">IDLE</span>
+                      <span class="rx__tick-text">Idle</span>
                     </span>
                     <span class="rx__tick" style:left="{OPERATING_FRAC * 100}%">
                       <span class="rx__tick-rule"></span>
                       <span class="rx__tick-num">{OPERATING_TEMP_K}</span>
-                      <span class="rx__tick-text">OPER</span>
+                      <span class="rx__tick-text">Oper</span>
                     </span>
                     <span class="rx__tick rx__tick--danger" style:left="{MELTDOWN_FRAC * 100}%">
                       <span class="rx__tick-rule"></span>
                       <span class="rx__tick-num">{MELTDOWN_TEMP_K}</span>
-                      <span class="rx__tick-text">MELT</span>
+                      <span class="rx__tick-text">Melt</span>
                     </span>
                   </div>
                 </div>
 
                 <div class="rx__meter">
                   <div class="rx__meter-row">
-                    <span class="rx__meter-label">THROTTLE</span>
+                    <span class="rx__meter-label">Throttle</span>
                     <span class="rx__meter-row-pair">
                       <span class="rx__throttle-tgt">
                         TGT&nbsp;<b>{fmtPct01(tgtFrac)}</b><em>%</em>
@@ -465,7 +465,7 @@
                 <div class="rx__tiles">
                   <div class="rx__tile rx__tile--thermal"
                        class:rx__tile--zero={r.thermalPowerW < 1}>
-                    <span class="rx__tile-label">THERMAL</span>
+                    <span class="rx__tile-label">Thermal</span>
                     <span class="rx__tile-value">
                       <span class="rx__tile-num">{powerFmt.mag}</span><span
                         class="rx__tile-unit">{powerFmt.unit}</span>
@@ -481,7 +481,7 @@
                   </div>
                   <div class="rx__tile rx__tile--thrust"
                        class:rx__tile--zero={r.currentThrustKn < 0.05}>
-                    <span class="rx__tile-label">THRUST</span>
+                    <span class="rx__tile-label">Thrust</span>
                     <span class="rx__tile-value">
                       <span class="rx__tile-num">{fmtThrust(r.currentThrustKn)}</span><span
                         class="rx__tile-unit">kN</span>
@@ -544,7 +544,7 @@
                       kind="action"
                       intent="alert"
                       glyph="↺"
-                      label="RESET"
+                      label="Reset"
                       aria-label="Clear trip latch"
                       title="Clear trip latch. Engine stays unstaged — re-stage to relight."
                       onclick={() => resetIonTrip(p.struct.id)}
@@ -554,7 +554,7 @@
 
                 <div class="ir__meter">
                   <div class="ir__meter-row">
-                    <span class="ir__meter-label">CORE TEMP</span>
+                    <span class="ir__meter-label">Core temp</span>
                     <span class="ir__meter-value ir__meter-value--{zone}">
                       {fmtTempK(d.coreTempK)}<em>K</em>
                       <span class="ir__meter-sep">/</span>
@@ -579,7 +579,7 @@
                     </div>
                   </div>
                   <div class="ir__tempbar-foot" aria-hidden="true">
-                    <span class="ir__tempbar-trip-label">TRIP</span>
+                    <span class="ir__tempbar-trip-label">Trip</span>
                   </div>
                 </div>
 
@@ -616,7 +616,7 @@
                 <div class="ir__tiles">
                   <div class="ir__tile ir__tile--power"
                        class:ir__tile--zero={d.currentEcW < 1}>
-                    <span class="ir__tile-label">POWER</span>
+                    <span class="ir__tile-label">Power</span>
                     <span class="ir__tile-value">
                       <span class="ir__tile-num">{powerFmt.mag}</span><span
                         class="ir__tile-unit">{powerFmt.unit}</span>
@@ -624,7 +624,7 @@
                   </div>
                   <div class="ir__tile ir__tile--throttle"
                        class:ir__tile--zero={d.throttle < 0.005}>
-                    <span class="ir__tile-label">THROTTLE</span>
+                    <span class="ir__tile-label">Throttle</span>
                     <span class="ir__tile-value">
                       <span class="ir__tile-num">{throttlePct}</span><span
                         class="ir__tile-unit">%</span>
@@ -669,7 +669,7 @@
     padding: 0 5px;
     color: var(--fg-mute);
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     border: 1px solid var(--line);
     line-height: 1.4;
   }
@@ -720,8 +720,8 @@
     min-width: 0;
     color: var(--fg);
     font-family: var(--font-display);
-    font-size: 11px;
-    letter-spacing: 0.08em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -736,8 +736,8 @@
     border: 1px solid currentColor;
     background: rgba(0, 0, 0, 0.28);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1.3;
   }
   .ce__state--cool    { color: var(--fg-mute); }
@@ -749,7 +749,7 @@
     flex: 0 0 auto;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--fg-dim);
     white-space: nowrap;
   }
@@ -769,7 +769,7 @@
   }
   .ce[data-zone="normal"] .ce__thrust b {
     color: var(--accent);
-    text-shadow: 0 0 3px var(--accent-glow);
+    text-shadow: none;
   }
   .ce__thrust--zero b { color: var(--fg-mute); text-shadow: none; }
 
@@ -809,7 +809,7 @@
   .rx__head-mark {
     flex: 0 0 auto;
     color: var(--rx-zone);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     line-height: 1;
     text-shadow: 0 0 5px var(--rx-zone-glow);
     transition: color 280ms ease, text-shadow 280ms ease;
@@ -819,8 +819,8 @@
     min-width: 0;
     color: var(--fg);
     font-family: var(--font-display);
-    font-size: 12px;
-    letter-spacing: 0.10em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -832,8 +832,8 @@
     color: var(--fg-mute);
     background: rgba(0, 0, 0, 0.28);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1.3;
     transition: color 220ms ease, border-color 220ms ease;
   }
@@ -861,14 +861,14 @@
     flex: 0 0 auto;
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .rx__meter-value {
     flex: 0 1 auto;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     color: var(--fg);
     white-space: nowrap;
     transition: color 220ms ease, text-shadow 220ms ease;
@@ -880,8 +880,8 @@
     font-size: 0.82em;
   }
   .rx__meter-value--cool    { color: var(--fg-dim); }
-  .rx__meter-value--normal  { color: var(--accent); text-shadow: 0 0 4px var(--accent-glow); }
-  .rx__meter-value--caution { color: var(--warn);   text-shadow: 0 0 4px var(--warn-glow); }
+  .rx__meter-value--normal  { color: var(--accent); text-shadow: none; }
+  .rx__meter-value--caution { color: var(--warn);   text-shadow: none; }
   .rx__meter-value--danger  { color: var(--alert); animation: prp-pulse 1.6s ease-in-out infinite; }
   .rx__meter-row-pair {
     flex: 0 0 auto;
@@ -889,7 +889,7 @@
     align-items: baseline;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     white-space: nowrap;
   }
   .rx__meter-row-pair b { font-weight: 500; }
@@ -1000,14 +1000,14 @@
   }
   .rx__tick-num {
     font-family: var(--font-mono);
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     font-variant-numeric: tabular-nums;
   }
   .rx__tick-text {
     font-family: var(--font-display);
-    font-size: 8px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-mute);
     margin-top: 1px;
   }
@@ -1133,8 +1133,8 @@
   .rx__tile-label {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 8px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1;
   }
   .rx__tile-value {
@@ -1148,7 +1148,7 @@
   .rx__tile-num {
     flex: 0 1 auto;
     font-family: var(--font-mono);
-    font-size: 15px;
+    font-size: var(--nv-t-name);
     font-weight: 500;
     color: var(--fg);
     font-variant-numeric: tabular-nums;
@@ -1159,7 +1159,7 @@
   .rx__tile-unit {
     flex: 0 0 auto;
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     line-height: 1;
   }
@@ -1167,7 +1167,7 @@
   .rx__tile--flow .rx__tile-num    { color: var(--fg); }
   .rx__tile--thrust .rx__tile-num  {
     color: var(--warn);
-    text-shadow: 0 0 4px var(--warn-glow);
+    text-shadow: none;
   }
   .rx__tile--zero .rx__tile-num    {
     color: var(--fg-mute);
@@ -1225,8 +1225,8 @@
     min-width: 0;
     color: var(--fg);
     font-family: var(--font-display);
-    font-size: 12px;
-    letter-spacing: 0.10em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1238,8 +1238,8 @@
     color: var(--fg-mute);
     background: rgba(0, 0, 0, 0.28);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1.3;
     transition: color 220ms ease, border-color 220ms ease;
   }
@@ -1268,14 +1268,14 @@
     flex: 0 0 auto;
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .ir__meter-value {
     flex: 0 1 auto;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     color: var(--fg);
     white-space: nowrap;
     transition: color 220ms ease, text-shadow 220ms ease;
@@ -1289,8 +1289,8 @@
   .ir__meter-sep { color: var(--fg-mute); margin: 0 4px; }
   .ir__meter-cap { color: var(--fg-dim); }
   .ir__meter-value--cool    { color: var(--fg-dim); }
-  .ir__meter-value--normal  { color: var(--accent); text-shadow: 0 0 4px var(--accent-glow); }
-  .ir__meter-value--caution { color: var(--warn);   text-shadow: 0 0 4px var(--warn-glow); }
+  .ir__meter-value--normal  { color: var(--accent); text-shadow: none; }
+  .ir__meter-value--caution { color: var(--warn);   text-shadow: none; }
   .ir__meter-value--danger  { color: var(--alert); animation: prp-pulse 1.6s ease-in-out infinite; }
   .ir__tempbar {
     position: relative;
@@ -1379,8 +1379,8 @@
     top: 0;
     transform: translateX(50%);
     font-family: var(--font-display);
-    font-size: 8px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--alert);
     line-height: 1;
   }
@@ -1399,8 +1399,8 @@
     flex: 0 0 16px;
     text-align: right;
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1;
   }
   .ir__couple-tag--ec { color: var(--info, #8ad4ff); }
@@ -1454,7 +1454,7 @@
     text-align: right;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     line-height: 1;
   }
@@ -1489,8 +1489,8 @@
   .ir__tile-label {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 8px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1;
   }
   .ir__tile-value {
@@ -1504,7 +1504,7 @@
   .ir__tile-num {
     flex: 0 1 auto;
     font-family: var(--font-mono);
-    font-size: 15px;
+    font-size: var(--nv-t-name);
     font-weight: 500;
     color: var(--fg);
     font-variant-numeric: tabular-nums;
@@ -1515,13 +1515,13 @@
   .ir__tile-unit {
     flex: 0 0 auto;
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     line-height: 1;
   }
   .ir__tile-arrow {
     flex: 0 0 auto;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-mute);
     margin: 0 1px;
   }
@@ -1532,12 +1532,12 @@
   .ir__tile--throttle .ir__tile-num { color: var(--fg); }
   .ir__tile--thermal .ir__tile-num  {
     color: var(--warn);
-    text-shadow: 0 0 4px var(--warn-glow);
-    font-size: 13px;
+    text-shadow: none;
+    font-size: var(--nv-t-title);
   }
   .ir__tile-num--export {
     color: var(--accent);
-    text-shadow: 0 0 4px var(--accent-glow);
+    text-shadow: none;
   }
   .ir__tile-num--export-short {
     color: var(--alert);

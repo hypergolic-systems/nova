@@ -226,7 +226,7 @@
   // slice + sealed-slice counter.
 
   function atmSummary(state: AtmExperimentState): string {
-    if (state.layers.length === 0) return 'NO ATMOSPHERE';
+    if (state.layers.length === 0) return 'No atmosphere';
     const sealed = [...state.savedLocal.values()].filter((f) => f >= 0.999).length;
     return `${sealed}/${state.layers.length} SEALED`;
   }
@@ -345,7 +345,7 @@
       <ul class="sci__exp-list">
         {#each experimentRows as row (row.key)}
           {@const expOpen = isExpOpen(row.partId, row.instrumentIndex, row.experimentId)}
-          {@const stateLabel = !row.enabled ? 'OFF' : row.active ? 'ON' : 'IDLE'}
+          {@const stateLabel = !row.enabled ? 'Off' : row.active ? 'ON' : 'Idle'}
           <li class="sci__exp">
             <div
               class="sci__exp-head"
@@ -400,29 +400,29 @@
                   <div class="sci__exp-detail">
                     {#if row.atm}
                       <div class="sci__exp-detail-line">
-                        <span class="sci__exp-detail-key">LIMITS</span>
+                        <span class="sci__exp-detail-key">Limits</span>
                         <span class="sci__exp-detail-val">{atmNow(row.atm)}</span>
                       </div>
                       <div class="sci__exp-detail-line">
-                        <span class="sci__exp-detail-key">SEEN</span>
+                        <span class="sci__exp-detail-key">Seen</span>
                         <span class="sci__exp-detail-val">{atmSeen(row.atm)}</span>
                       </div>
                     {:else if row.lts}
                       <div class="sci__exp-detail-line">
-                        <span class="sci__exp-detail-key">LIMITS</span>
+                        <span class="sci__exp-detail-key">Limits</span>
                         <span class="sci__exp-detail-val">{ltsNow(row.lts)}</span>
                       </div>
                       <div class="sci__exp-detail-line">
-                        <span class="sci__exp-detail-key">SEEN</span>
+                        <span class="sci__exp-detail-key">Seen</span>
                         <span class="sci__exp-detail-val">{ltsSeen(row.lts)}</span>
                       </div>
                     {/if}
                     <div class="sci__exp-detail-line">
-                      <span class="sci__exp-detail-key">STORAGE</span>
+                      <span class="sci__exp-detail-key">Storage</span>
                       <span
                         class="sci__exp-detail-val"
                         class:sci__exp-detail-val--missing={row.destStorage === ''}
-                      >{row.destStorage === '' ? 'NO STORAGE' : row.destStorage}</span>
+                      >{row.destStorage === '' ? 'No storage' : row.destStorage}</span>
                     </div>
                   </div>
                 {/if}
@@ -479,7 +479,7 @@
                   <Chip
                     kind="action"
                     intent="idle"
-                    label="VIEW"
+                    label="View"
                     aria-label={`View files in ${p.struct.title}`}
                     title={`View files in ${p.struct.title}`}
                     onclick={() => openFiles(p)}
@@ -518,15 +518,15 @@
   .sci__head-files {
     color: var(--fg-dim);
     font-family: var(--font-mono);
-    font-size: 9.5px;
-    letter-spacing: 0.06em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     font-variant-numeric: tabular-nums;
   }
   .sci__head-sep { color: var(--fg-mute); }
   .sci__head-bytes {
     font-family: var(--font-mono);
-    font-size: 9.5px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     font-variant-numeric: tabular-nums;
     color: var(--fg-dim);
   }
@@ -565,7 +565,7 @@
       border-left-color 160ms ease;
   }
   .sci__row:hover {
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
     border-left-color: var(--accent-dim);
   }
   .sci__row-icon {
@@ -606,7 +606,7 @@
     flex: 0 0 auto;
     color: var(--fg-dim);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     min-width: 24px;
     text-align: right;
   }
@@ -645,7 +645,7 @@
   }
   .sci__exp-head:hover,
   .sci__exp-head:focus-visible {
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
     outline: none;
   }
 
@@ -662,9 +662,9 @@
     min-width: 0;
     color: var(--fg);
     font-family: var(--font-display);
-    font-size: 10.5px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -682,7 +682,7 @@
     align-items: baseline;
     gap: 5px;
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-mute);
     font-variant-numeric: tabular-nums;
     overflow: hidden;
@@ -692,9 +692,9 @@
   .sci__exp-instr {
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 9.5px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     flex: 0 0 auto;
   }
   .sci__exp-dot {
@@ -714,10 +714,10 @@
   .sci__exp-pct {
     flex: 0 0 auto;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
+    letter-spacing: 0;
   }
 
   /* Indicator(s) sit in a top row; LIMITS/SEEN/destination lives
@@ -757,14 +757,14 @@
   .sci__exp-detail-key {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 8.5px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .sci__exp-detail-val {
     color: var(--fg-dim);
     font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.02em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     min-width: 0;
     line-height: 1.35;
     word-spacing: -0.05em;

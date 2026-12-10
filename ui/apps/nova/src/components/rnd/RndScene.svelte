@@ -26,8 +26,8 @@
   }
 
   const tabs: Tab[] = [
-    { id: 'science', short: 'SCI',  label: 'Science',   enabled: true  },
-    { id: 'tech',    short: 'TECH', label: 'Tech tree', enabled: false },
+    { id: 'science', short: 'Sci',  label: 'Science',   enabled: true  },
+    { id: 'tech',    short: 'Tech', label: 'Tech tree', enabled: false },
   ];
 
   let activeTab = $state<TabId>('science');
@@ -51,7 +51,7 @@
   });
 </script>
 
-<div class="rnd" role="document">
+<div class="rnd nv" role="document">
   <header class="rnd__head">
     <div class="rnd__head-text">
       <span class="rnd__title">Research &amp; Development</span>
@@ -62,7 +62,7 @@
       class="rnd__exit"
       aria-label="Exit"
       onclick={exit}
-    >EXIT</button>
+    >Exit</button>
   </header>
 
   <nav class="rnd__tabs" aria-label="R&amp;D sections">
@@ -76,7 +76,6 @@
         title={t.label}
         onclick={() => t.enabled && (activeTab = t.id)}
       >
-        <span class="rnd__chip-short">{t.short}</span>
         <span class="rnd__chip-label">{t.label}</span>
       </button>
     {/each}
@@ -103,8 +102,8 @@
     background: var(--bg-panel-strong);
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.02em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     backdrop-filter: blur(14px) saturate(125%);
     -webkit-backdrop-filter: blur(14px) saturate(125%);
     animation: rnd-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -128,18 +127,18 @@
   }
   .rnd__title {
     font-family: var(--font-display);
-    font-size: 14px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-title);
+    letter-spacing: 0;
     color: var(--accent);
-    text-shadow: 0 0 6px var(--accent-glow);
-    text-transform: uppercase;
+    text-shadow: none;
+    text-transform: none;
   }
   .rnd__subtitle {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-mute);
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
     white-space: nowrap;
   }
   .rnd__exit {
@@ -149,8 +148,8 @@
     border: 1px solid var(--accent-dim);
     color: var(--accent);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     line-height: 1;
     padding: 6px 12px;
     cursor: pointer;
@@ -189,8 +188,8 @@
     border: 1px solid var(--line);
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 11px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     cursor: pointer;
     transition: color 160ms ease, border-color 160ms ease, background 160ms ease;
   }
@@ -201,22 +200,19 @@
   .rnd__chip--active {
     color: var(--accent);
     border-color: var(--accent);
-    background: rgba(126, 245, 184, 0.08);
-    text-shadow: 0 0 6px var(--accent-glow);
+    background: rgba(255, 255, 255, 0.08);
+    text-shadow: none;
   }
   .rnd__chip--disabled {
     color: var(--fg-mute);
     cursor: not-allowed;
     opacity: 0.5;
   }
-  .rnd__chip-short {
-    font-variant-numeric: tabular-nums;
-  }
   .rnd__chip-label {
-    font-size: 9.5px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-mute);
-    letter-spacing: 0.20em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
   }
   .rnd__chip--active .rnd__chip-label {
     color: var(--accent-soft);
@@ -241,9 +237,9 @@
     margin: 0;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 13px;
-    letter-spacing: 0.20em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-title);
+    letter-spacing: 0;
+    text-transform: none;
   }
 
   @keyframes rnd-in {

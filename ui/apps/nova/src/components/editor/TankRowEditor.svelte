@@ -117,24 +117,24 @@
   }
   const TIER_META: Record<InsulationTier, TierMeta> = {
     [InsulationTier.MLI]: {
-      label: 'MLI', name: 'MULTI-LAYER INSULATION', stages: 0, isActive: false,
+      label: 'MLI', name: 'Multi-layer insulation', stages: 0, isActive: false,
       hint: 'Multi-Layer Insulation — passive, design baseline.',
-      descriptor: 'PASSIVE · BASELINE',
+      descriptor: 'Passive · baseline',
     },
     [InsulationTier.HeavyMLI]: {
-      label: 'HVY', name: 'HEAVY MLI', stages: 0, isActive: false,
+      label: 'HVY', name: 'Heavy MLI', stages: 0, isActive: false,
       hint: 'Heavy MLI — thicker blanket, ~10% of baseline loss. Surface-area penalty.',
-      descriptor: 'PASSIVE · THICKENED',
+      descriptor: 'Passive · thickened',
     },
     [InsulationTier.BAC]: {
-      label: 'BAC', name: 'BROAD-AREA COOLING', stages: 1, isActive: true,
+      label: 'BAC', name: 'Broad-area cooling', stages: 1, isActive: true,
       hint: 'Broad-Area Cooling — single-stage cryocooler. Draws EC, emits waste heat.',
-      descriptor: 'ACTIVE · 1-STAGE',
+      descriptor: 'Active · 1-stage',
     },
     [InsulationTier.ZBO]: {
-      label: 'ZBO', name: 'ZERO BOIL-OFF', stages: 2, isActive: true,
+      label: 'ZBO', name: 'Zero boil-off', stages: 2, isActive: true,
       hint: 'Zero Boil-Off — two-stage with cold finger. Higher EC + heat cost; closed system.',
-      descriptor: 'CLOSED · 2-STAGE',
+      descriptor: 'Closed · 2-stage',
     },
   };
   // Stable left-to-right order for the blade row. Visual narrative
@@ -732,7 +732,7 @@
   <div class="tre__section">
     <div class="tre__section-head">
       <span class="tre__rule"></span>
-      <span class="tre__section-title">CAPACITY</span>
+      <span class="tre__section-title">Capacity</span>
       <!-- Total committed footprint vs gross volume. The numerator is
            sumFootprint (storable + hardware), which is invariant under
            tier swaps — that's the player's promise: "the tank's gross
@@ -778,7 +778,7 @@
         <div class="tre__slice tre__slice--unused"
              style:width="{(unused / volume) * 100}%"
              title="Right-click to add a resource">
-          <span class="tre__slice-code">FREE</span>
+          <span class="tre__slice-code">Free</span>
           <span class="tre__slice-cap">{fmtL(unused)}<em>L</em></span>
         </div>
       {/if}
@@ -790,7 +790,7 @@
     <div class="tre__section">
       <div class="tre__section-head">
         <span class="tre__rule"></span>
-        <span class="tre__section-title">STARTING AMOUNT</span>
+        <span class="tre__section-title">Starting amount</span>
       </div>
 
       <ul class="tre__contents">
@@ -842,7 +842,7 @@
     <div class="tre__section">
       <div class="tre__section-head">
         <span class="tre__rule"></span>
-        <span class="tre__section-title">THERMAL</span>
+        <span class="tre__section-title">Thermal</span>
         <span class="tre__section-sub">insulation · cryocooling</span>
       </div>
 
@@ -972,7 +972,7 @@
     </span>
     <button type="button" class="tre__revert"
             disabled={JSON.stringify(slices) === propsKey}
-            onclick={revert}>REVERT</button>
+            onclick={revert}>Revert</button>
   </div>
 </div>
 
@@ -995,7 +995,7 @@
     border-left: 1px solid var(--line);
     margin-left: 6px;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--fg);
   }
 
@@ -1010,8 +1010,8 @@
     align-items: center;
     gap: 8px;
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
   }
   .tre__rule {
@@ -1023,14 +1023,14 @@
   .tre__section-meta {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     letter-spacing: 0;
     color: var(--accent);
     font-variant-numeric: tabular-nums;
   }
   .tre__section-meta em {
-    font-style: normal; font-size: 9px;
-    color: var(--fg-dim); margin-left: 3px; letter-spacing: 0.14em;
+    font-style: normal; font-size: var(--nv-t-micro);
+    color: var(--fg-dim); margin-left: 3px; letter-spacing: 0;
   }
 
   /* Stacked capacity bar. Slices are positioned via flex-basis on
@@ -1079,27 +1079,27 @@
   }
   .tre__slice:first-child { box-shadow: none; }
   .tre__slice--narrow .tre__slice-cap { display: none; }
-  .tre__slice--narrow .tre__slice-code { font-size: 9px; }
+  .tre__slice--narrow .tre__slice-code { font-size: var(--nv-t-micro); }
   .tre__slice-code {
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--slice-color);
     text-shadow: 0 0 6px color-mix(in srgb, var(--slice-color) 35%, transparent);
     line-height: 1.1;
   }
   .tre__slice-cap {
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg);
     font-variant-numeric: tabular-nums;
     line-height: 1.1;
   }
   .tre__slice-cap em {
     font-style: normal;
-    font-size: 8px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     margin-left: 2px;
-    letter-spacing: 0.14em;
+    letter-spacing: 0;
   }
   .tre__slice-x {
     position: absolute;
@@ -1110,7 +1110,7 @@
     line-height: 11px;
     text-align: center;
     color: var(--fg-mute);
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     background: rgba(0, 0, 0, 0.35);
     border: 1px solid transparent;
     opacity: 0;
@@ -1189,14 +1189,14 @@
     background:
       repeating-linear-gradient(
         45deg,
-        rgba(126, 245, 184, 0.10) 0 4px,
+        rgba(255, 255, 255, 0.10) 0 4px,
         transparent 4px 8px),
-      rgba(126, 245, 184, 0.05);
+      rgba(255, 255, 255, 0.05);
     color: var(--accent);
   }
   .tre__slice--unused:hover .tre__slice-code {
     color: var(--accent);
-    text-shadow: 0 0 5px var(--accent-glow);
+    text-shadow: none;
   }
   .tre__slice--unused:hover .tre__slice-cap { color: var(--fg); }
   .tre__slice--unused .tre__slice-code {
@@ -1227,8 +1227,8 @@
   .tre__row-code {
     flex: 0 0 36px;
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.14em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--slice-color);
     text-shadow: 0 0 5px color-mix(in srgb, var(--slice-color) 30%, transparent);
     padding: 1px 4px;
@@ -1256,9 +1256,9 @@
     border: 1px solid var(--line);
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     line-height: 1;
-    letter-spacing: 0.06em;
+    letter-spacing: 0;
     cursor: pointer;
     transition: color 160ms ease, border-color 160ms ease;
   }
@@ -1274,8 +1274,8 @@
     font-variant-numeric: tabular-nums;
   }
   .tre__row-amount em {
-    font-style: normal; font-size: 9px;
-    color: var(--fg-dim); margin-left: 3px; letter-spacing: 0.14em;
+    font-style: normal; font-size: var(--nv-t-micro);
+    color: var(--fg-dim); margin-left: 3px; letter-spacing: 0;
   }
   .tre__row-mass {
     flex: 0 0 auto;
@@ -1286,8 +1286,8 @@
   }
   .tre__row-mass--zero { color: var(--fg-mute); }
   .tre__row-mass em {
-    font-style: normal; font-size: 9px;
-    color: var(--fg-dim); margin-left: 2px; letter-spacing: 0.14em;
+    font-style: normal; font-size: var(--nv-t-micro);
+    color: var(--fg-dim); margin-left: 2px; letter-spacing: 0;
   }
 
   /* ----- THERMAL section ------------------------------------------
@@ -1299,8 +1299,8 @@
   .tre__section-sub {
     margin-left: auto;
     font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-mute);
     text-transform: lowercase;
   }
@@ -1370,10 +1370,10 @@
     color: var(--fg-dim);
     font-family: var(--font-mono);
     font-weight: 500;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     line-height: 1;
-    letter-spacing: 0.10em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
     text-align: center;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -1423,7 +1423,7 @@
     font-family: var(--font-mono);
     font-weight: 500;
     letter-spacing: inherit;
-    text-transform: uppercase;
+    text-transform: none;
     margin-top: 9px;
     line-height: 1;
     color: inherit;
@@ -1454,7 +1454,7 @@
      tappable" without competing with the active highlight. */
   .tre__tier:hover:not(:disabled):not(.tre__tier--active) {
     color: var(--fg);
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
   }
 
   /* Active blade. Fills in the slice's resource colour at low alpha;
@@ -1522,7 +1522,7 @@
     padding-right: 4px;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     line-height: 1.15;
     color: var(--fg-dim);
     -webkit-font-smoothing: antialiased;
@@ -1532,9 +1532,9 @@
     grid-area: tier;
     font-family: var(--font-mono);
     font-weight: 500;
-    font-size: 10px;
-    letter-spacing: 0.10em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     color: var(--slice-color, var(--fg-dim));
     text-shadow: 0 0 5px color-mix(in srgb, var(--slice-color, var(--accent)) 22%, transparent);
     transition: color 180ms cubic-bezier(0.4, 0, 0.2, 1),
@@ -1548,7 +1548,7 @@
      glance that this isn't the committed state. */
   .tre__therm-sub--preview .tre__sub-tier {
     color: var(--accent);
-    text-shadow: 0 0 6px var(--accent-glow);
+    text-shadow: none;
   }
   /* Each stat is one field: "LABEL value <unit>". Inline-block + a
      min-width keeps the field's slot constant regardless of which
@@ -1578,10 +1578,10 @@
     text-align: right;
     font-family: var(--font-mono);
     font-weight: 500;
-    font-size: 9px;
-    letter-spacing: 0.08em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-mute);
-    text-transform: uppercase;
+    text-transform: none;
   }
   .tre__sub-pct,
   .tre__sub-ec,
@@ -1592,16 +1592,16 @@
     min-width: 0;
     white-space: nowrap;
   }
-  .tre__sub-pct  { color: var(--warn); }
+  .tre__sub-pct  { color: var(--fg); }
   .tre__sub-ec   { color: var(--accent); }
-  .tre__sub-heat { color: color-mix(in srgb, var(--alert) 70%, var(--warn) 30%); }
+  .tre__sub-heat { color: var(--fg); }
   .tre__sub-vol  { color: var(--fg); }
   /* Warn-tint the hardware-cost value when the tier carries a
      non-zero penalty, so it reads as a cost at a glance. */
   .tre__sub-vol--warn { color: var(--warn); }
   .tre__therm-sub em {
-    font-style: normal; font-size: 8px;
-    color: var(--fg-mute); margin-left: 1px; letter-spacing: 0.12em;
+    font-style: normal; font-size: var(--nv-t-micro);
+    color: var(--fg-mute); margin-left: 1px; letter-spacing: 0;
   }
 
   /* Footer: cumulative mass on the left, REVERT on the right.
@@ -1620,20 +1620,20 @@
     flex: 1 1 auto;
   }
   .tre__footer-mass-value {
-    font-size: 14px;
+    font-size: var(--nv-t-title);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
-    text-shadow: 0 0 6px var(--accent-glow);
+    text-shadow: none;
   }
   .tre__footer-mass-value em {
-    font-style: normal; font-size: 10px;
-    color: var(--fg-dim); margin-left: 3px; letter-spacing: 0.14em;
+    font-style: normal; font-size: var(--nv-t-micro);
+    color: var(--fg-dim); margin-left: 3px; letter-spacing: 0;
     text-shadow: none;
   }
   .tre__saving {
     color: var(--accent-dim);
-    font-size: 12px;
-    letter-spacing: 0.4em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     animation: tre-saving 1.2s ease-in-out infinite;
   }
   @keyframes tre-saving {
@@ -1645,8 +1645,8 @@
     border: 1px solid var(--line);
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     padding: 3px 8px;
     cursor: pointer;
     transition: color 160ms ease, border-color 160ms ease, background 160ms ease;

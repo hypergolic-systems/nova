@@ -23,6 +23,7 @@
   import { useNovaEditorShipStructure } from '../../telemetry/use-nova-editor-ship-structure.svelte';
   import { useNovaEditorParts } from '../../telemetry/use-nova-parts.svelte';
   import SideRack from '../SideRack.svelte';
+  import VesselHeader from '../vessel/VesselHeader.svelte';
   import Accordion from '../common/Accordion.svelte';
   import AccordionSection from '../common/AccordionSection.svelte';
   import TanksView from './TanksView.svelte';
@@ -98,16 +99,9 @@
 </script>
 
 <SideRack top={EDITOR_RACK_TOP} storageKey="nova.editor.rack">
-  <!-- IDENTITY — always-visible anchor above the accordion stack.
-       Brand differs from flight (`◇ VESSEL · EDIT`) so the rack
-       announces its scene context; the ship name comes from the
-       editor ship-structure topic, not per-vessel flight state. -->
-  <header class="evh">
-    <span class="evh__brand">◇ VESSEL · EDIT</span>
-    <span class="evh__name" title={shipName || 'Unnamed craft'}>
-      {shipName || '—'}
-    </span>
-  </header>
+  <!-- Identity: the same header the flight rack uses. "Design" sits
+       where a vessel's kind does, which is what tells the scenes apart. -->
+  <VesselHeader name={shipName || 'Unnamed craft'} kind="Design" />
 
   <Accordion>
     <!-- TANKS — per-tank loadout editing. Auto-hides until the ship
@@ -148,52 +142,6 @@
 </SideRack>
 
 <style>
-  /* Ship-identity header — mirrors the flight VesselHeader's etched
-     chassis-bay treatment, with an added brand line announcing the
-     editor scene. */
-  .evh {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 11px 14px 10px 14px;
-    background:
-      linear-gradient(
-        to bottom,
-        rgba(126, 245, 184, 0.05) 0%,
-        rgba(126, 245, 184, 0.00) 100%
-      ),
-      linear-gradient(
-        to right,
-        transparent 0%,
-        var(--line-accent) 18%,
-        var(--line-accent) 82%,
-        transparent 100%
-      );
-    background-position: top left, bottom left;
-    background-size: 100% 100%, 100% 1px;
-    background-repeat: no-repeat;
-  }
-
-  .evh__brand {
-    font-family: var(--font-display);
-    font-size: 11px;
-    letter-spacing: 0.18em;
-    color: var(--accent);
-    text-shadow: 0 0 6px var(--accent-glow);
-  }
-
-  .evh__name {
-    font-family: var(--font-display);
-    font-size: 16px;
-    line-height: 1.05;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--fg-dim);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   /* StagingStack authors at 120px @ zoom 0.67 (~80px effective) and
      left-aligns inside the rack body. The flex wrapper keeps it from
      stretching and gives the cards a little breathing room from the

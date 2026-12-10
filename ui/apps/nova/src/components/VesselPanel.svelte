@@ -32,6 +32,8 @@
   import { useNovaConnection } from '@nova/topic-client/svelte';
   import ScienceView from './science/ScienceView.svelte';
   import CrewView from './crew/CrewView.svelte';
+  import { useNovaVesselState } from '../telemetry/use-nova-vessel-state.svelte';
+  import { useOrbit } from '../telemetry/use-orbit.svelte';
 
   type SectionId =
     | 'system'
@@ -107,6 +109,8 @@
   });
 
   const flight = useFlightData();
+  const vesselState = useNovaVesselState(() => flight.vesselId);
+  const orbit = useOrbit(() => flight.vesselId);
 
   // Views ported to nova-server's topic channel use it whenever a server
   // address is known, and fall back to the old Dragonglass-published
@@ -117,7 +121,18 @@
 
 <SideRack>
   <!-- IDENTITY — always-visible anchor above the accordion stack. -->
-  <VesselHeader vesselId={() => flight.vesselId} />
+  <VesselHeader
+    name={vesselState.current?.name ?? ''}
+    situation={vesselState.current?.bodyName}
+    orbit={orbit.current
+      ? {
+          ap: orbit.current.apA,
+          pe: orbit.current.peA,
+          period: orbit.current.period > 0 ? orbit.current.period : null,
+          inclination: orbit.current.inclination,
+        }
+      : undefined}
+  />
 
   <Accordion>
     <!-- SYSTEM — vessel-wide power/comms/staging overview. -->

@@ -76,7 +76,7 @@
   .sg--ok {
     --sg-color: var(--sg-color-tint, var(--accent));
     --sg-glow:  var(--sg-glow-tint,  var(--accent-glow));
-    --sg-tint:  var(--sg-tint-tint,  rgba(126, 245, 184, 0.05));
+    --sg-tint:  var(--sg-tint-tint,  rgba(255, 255, 255, 0.05));
   }
   .sg--warn {
     --sg-color: var(--warn);
@@ -142,10 +142,10 @@
      reading isn't flickering, just calling for attention. The partial
      cell pulses on its `::before` since that's where its glow lives. */
   .sg--alert .sg__seg--lit {
-    animation: sg-pulse 1.6s ease-in-out infinite;
+    animation: sg-pulse 1.6s ease-in-out 3;
   }
   .sg--alert .sg__seg--partial::before {
-    animation: sg-pulse 1.6s ease-in-out infinite;
+    animation: sg-pulse 1.6s ease-in-out 3;
   }
   @keyframes sg-pulse {
     0%, 100% {
