@@ -72,6 +72,7 @@
       scale={balanced && i < 2 ? scale : undefined}
       capacity={balanced && i === 0 ? subsystem.supplyCapacity : undefined}
       against={balanced && i === 1 ? total(0) : undefined}
+      peer={balanced && i < 2 ? subsystem.flows[1 - i].label : undefined}
       {oncontrol}
       onhover={parts ? light : undefined}
     />

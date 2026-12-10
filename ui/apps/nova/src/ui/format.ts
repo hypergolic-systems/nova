@@ -103,10 +103,12 @@ export function fmtSigned(q: Quantity): string {
 export function fmtDistance(m: number): Quantity {
   if (!Number.isFinite(m)) return { text: '—', unit: 'km' };
   const a = Math.abs(m);
-  if (a >= 1e9) return { text: digits(m / 1e9), unit: 'Gm' };
-  if (a >= 1e6) return { text: digits(m / 1e6), unit: 'Mm' };
-  if (a >= 1e3) return { text: digits(m / 1e3), unit: 'km' };
-  return { text: m.toFixed(0), unit: 'm' };
+  // A periapsis under the surface is negative: a true minus, like rates.
+  const sign = m < 0 ? '−' : '';
+  if (a >= 1e9) return { text: sign + digits(a / 1e9), unit: 'Gm' };
+  if (a >= 1e6) return { text: sign + digits(a / 1e6), unit: 'Mm' };
+  if (a >= 1e3) return { text: sign + digits(a / 1e3), unit: 'km' };
+  return { text: sign + a.toFixed(0), unit: 'm' };
 }
 
 export function fmtPercent(fraction: number): string {

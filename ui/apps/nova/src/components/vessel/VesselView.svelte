@@ -223,7 +223,9 @@
      nothing in it can be clicked, nothing in it is cyan. */
   .vv--inert { pointer-events: none; }
   .vv--inert :global(.nl__more) { color: var(--nv-fg-3); }
-  .vv--inert :global(.acs__chev) { visibility: hidden; }
+  /* Nothing opens, so there is no chevron, and the titles stand on the
+     same left edge as everything above them. */
+  .vv--inert :global(.acs__chev) { display: none; }
 
   .vv__block { padding: 0 var(--nv-s3) var(--nv-s2); display: flex; flex-direction: column; }
   .vv__next { gap: 2px; padding-top: 2px; }

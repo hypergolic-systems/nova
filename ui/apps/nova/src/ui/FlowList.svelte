@@ -14,13 +14,18 @@
     scale?: number;
     /** What this side could reach: drawn as the track behind the bar. */
     capacity?: number;
-    /** The other side's total. A demand above supply is hatched. */
+    /** The other side's total. The part of a demand that supply does not
+     *  cover is hatched; the part it does cover is solid. */
     against?: number;
+    /** The label of the flow this one is compared with. Both heads give
+     *  their label the width of the longer, so the two bars start at the
+     *  same place and their lengths can be compared. */
+    peer?: string;
     oncontrol?: (controlId: string) => void;
     /** Pointer over a row (its unit id), or off it (null). */
     onhover?: (unitId: string | null) => void;
   }
-  let { flow, scale, capacity, against, oncontrol, onhover }: Props = $props();
+  let { flow, scale, capacity, against, peer, oncontrol, onhover }: Props = $props();
 
   const PAGE = 8;
   let open = $state<Record<string, boolean>>({});
@@ -28,6 +33,7 @@
 
   const total = $derived(flow.units.reduce((a, u) => a + u.value, 0));
   const q = $derived(fmtQty(total, flow.unit));
+  const covered = $derived(against !== undefined && total > against * 1.0001 ? against : total);
   // Faults first, then by size: what matters floats to the top.
   const units = $derived(
     [...flow.units].sort((a, b) => Number(b.state === 'fault') - Number(a.state === 'fault') || b.value - a.value),
@@ -36,15 +42,21 @@
 
 <div class="fl">
   <div class="fl__head">
-    <span class="fl__label">{flow.label}</span>
+    <span class="fl__label">
+      <span>{flow.label}</span>
+      {#if peer}<span class="fl__sizer" aria-hidden="true">{peer}</span>{/if}
+    </span>
     {#if scale}
       <span class="fl__track">
         {#if capacity}<span class="fl__cap" style:width="{(capacity / scale) * 100}%"></span>{/if}
-        <span
-          class="fl__bar"
-          class:fl__bar--short={against !== undefined && total > against * 1.0001}
-          style:width="{(total / scale) * 100}%"
-        ></span>
+        <span class="fl__bar" style:width="{(covered / scale) * 100}%"></span>
+        {#if total > covered}
+          <span
+            class="fl__bar fl__bar--short"
+            style:left="{(covered / scale) * 100}%"
+            style:width="{((total - covered) / scale) * 100}%"
+          ></span>
+        {/if}
       </span>
     {/if}
     {#if flow.unit !== ''}
@@ -95,13 +107,15 @@
     border-bottom: 1px solid var(--nv-rule);
     margin-bottom: 2px;
   }
-  .fl__label { color: var(--nv-fg-2); white-space: nowrap; }
+  .fl__label { display: inline-grid; color: var(--nv-fg-2); white-space: nowrap; }
+  .fl__label > span { grid-area: 1 / 1; }
+  .fl__sizer { visibility: hidden; }
   .fl__total { grid-column: 3; font-weight: 700; text-align: right; }
   .fl__track { position: relative; height: 8px; }
   .fl__cap { position: absolute; left: 0; top: 0; bottom: 0; background: var(--nv-well); }
   .fl__bar { position: absolute; left: 0; top: 0; bottom: 0; background: var(--nv-fg); }
   /* Demand above supply is not a fault by itself (a battery may be
-     covering it), so the bar is hatched, not amber. */
+     covering it), so the uncovered part is hatched, not amber. */
   .fl__bar--short { background: repeating-linear-gradient(135deg, var(--nv-fg) 0 3px, transparent 3px 5px); }
   .fl__members { display: flex; flex-direction: column; margin: 0 0 var(--nv-s1) 3px; border-left: 1px solid var(--nv-rule-strong); }
   .fl__more {

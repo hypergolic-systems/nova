@@ -116,12 +116,13 @@
   .ur--on.ur--switched .ur__lamp { background: var(--nv-on); border-color: var(--nv-on); }
   .ur--fault .ur__lamp { background: var(--nv-caution); border-color: var(--nv-caution); border-radius: 0; }
 
-  .ur__name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Short of room, the note gives way before the name does. */
+  .ur__name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ur__count { flex: 0 0 auto; color: var(--nv-fg-2); font-size: var(--nv-t-micro); white-space: nowrap; }
   .ur__chev { flex: 0 0 8px; width: 8px; height: 8px; color: var(--nv-fg-3); transition: transform var(--nv-fast) var(--nv-ease); }
   .ur__chev--open { transform: rotate(90deg); }
   .ur__note {
-    flex: 0 1 auto;
+    flex: 0 1000 auto;
     min-width: 0;
     margin-left: auto;
     color: var(--nv-fg-2);

@@ -58,6 +58,9 @@
   function members(s: Store): Store[] {
     return [...(s.children ?? [])].sort((a, b) => (s.hazard ? fraction(b) - fraction(a) : fraction(a) - fraction(b)));
   }
+  // A caption over a column with nothing in it is noise: tanks at rest
+  // have no rate and no time left.
+  const flowing = $derived(stores.some((s) => rate(s) !== null || eta(s) !== null));
   // A group of one still opens when its one member has something to say.
   const hasAction = (s: Store): boolean => !!actions && (s.children ?? []).some((c) => actions[c.id]);
 </script>
@@ -79,7 +82,7 @@
   {#if captions && stores.length > 0}
     <div class="sl__captions" aria-hidden="true">
       <span></span><span></span><span>amount</span>
-      {#if captions === true}<span>rate</span><span>time left</span>{/if}
+      {#if captions === true && flowing}<span>rate</span><span>time left</span>{/if}
     </div>
   {/if}
   {#each stores as s, i (s.id)}
