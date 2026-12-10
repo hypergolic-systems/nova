@@ -102,6 +102,12 @@ pub struct Store {
     pub max_charge: f64,
     /// Higher ranks are discharged first, and charged last.
     pub drain_rank: i32,
+    /// A vent: somewhere a discardable output can always go (spec §3.4).
+    /// Statically it is an empty store that cannot discharge and is charged
+    /// after every other store ([`Store::vent`]); the solvers need no special
+    /// case. The flag tells the time layer ([`crate::sim`]) that what it
+    /// takes is gone: its level stays at zero and it never fills.
+    pub vent: bool,
 }
 
 impl Store {
@@ -116,6 +122,22 @@ impl Store {
             max_discharge: f64::INFINITY,
             max_charge: f64::INFINITY,
             drain_rank: 0,
+            vent: false,
+        }
+    }
+    /// A vent (spec §3.4, "may be discarded"): takes any amount, gives
+    /// nothing back, and is used only for what no other store or consumer
+    /// can take (drain rank `i32::MAX`, so it is charged last).
+    pub fn vent() -> Self {
+        Store {
+            name: String::new(),
+            node: NodeId(usize::MAX),
+            level: 0.0,
+            capacity: 1.0,
+            max_discharge: 0.0,
+            max_charge: f64::INFINITY,
+            drain_rank: i32::MAX,
+            vent: true,
         }
     }
     pub fn named(mut self, name: &str) -> Self {
@@ -349,6 +371,27 @@ impl Builder {
         self.p.limits.push(Limit { name: name.to_string(), terms: terms.to_vec(), max });
         LimitId(self.p.limits.len() - 1)
     }
+    /// A vent on `node`: every output delivered to `node` (or to a node that
+    /// can send to it) becomes discardable. Cheap: the node stays a single
+    /// junction. Use [`Builder::vented_port`] when only one output of several
+    /// on a node may be discarded.
+    pub fn vent(&mut self, node: NodeId) -> StoreId {
+        let name = format!("vent@{}", self.p.nodes[node.0].name);
+        self.store(node, Store::vent().named(&name))
+    }
+    /// A private junction that feeds `node` one way and has its own vent.
+    /// An output attached to the returned node is "may be discarded" (spec
+    /// §3.4): it goes to `node` as far as anything there can take it and
+    /// overboard otherwise, and never throttles its process. Other outputs
+    /// on `node` are unaffected (they still "must be absorbed").
+    pub fn vented_port(&mut self, node: NodeId) -> NodeId {
+        let resource = self.p.nodes[node.0].resource;
+        let name = format!("{} (discardable)", self.p.nodes[node.0].name);
+        let private = self.node_named(resource, &name);
+        self.edge(private, node);
+        self.vent(private);
+        private
+    }
     /// Access to what has been built so far.
     pub fn problem(&self) -> &Problem {
         &self.p
@@ -408,6 +451,11 @@ impl Problem {
             }
             if !(s.max_discharge >= 0.0) || !(s.max_charge >= 0.0) {
                 return err(format!("store {i} ({name}) has a negative or NaN rate limit"));
+            }
+            if s.vent && !(s.level == 0.0 && s.capacity > 0.0 && s.max_discharge == 0.0) {
+                return err(format!(
+                    "store {i} ({name}) is a vent but is not empty with no discharge"
+                ));
             }
         }
         for (i, p) in self.processes.iter().enumerate() {

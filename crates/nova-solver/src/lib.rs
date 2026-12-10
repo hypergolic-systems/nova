@@ -1,8 +1,10 @@
-//! Nova resource-flow solver, stage one: the static problem.
+//! Nova resource-flow solver: the static problem, and its advance through
+//! time.
 //!
 //! This crate implements `docs/solver-spec.md` §3 to §5 — given levels,
 //! demands, reach, rates and limits at one instant, compute every process's
-//! activity and every store's rate. Time stepping (§6) is not here.
+//! activity and every store's rate — and §6, time: [`sim`] advances a
+//! problem from event to event on the fast solver.
 //!
 //! - [`model`]: the problem as data, with a [`Builder`], and the [`Solution`]
 //!   type.
@@ -11,8 +13,15 @@
 //! - [`oracle`]: the reference solver, a lexicographic sequence of LPs
 //!   solved by HiGHS. It is the yardstick for faster algorithms, not the
 //!   production solver.
+//! - [`fast`]: the production-candidate solver. Same result as the oracle,
+//!   from independent blocks, a reduced LP for activities, and flow
+//!   computations for store rates; cheap re-solve after a small change.
+//! - [`sim`]: time (§6). Exact events, watches (thresholds and hysteresis),
+//!   schedules, closed-form local trajectories, and cycle skipping.
+//! - [`compare`]: direct comparison of two solutions, with the tolerance at
+//!   which the fast solver is required to match the oracle.
 //! - [`gen`]: deterministic generators — small adversarial problems, a staged
-//!   rocket, a large station, a comms network.
+//!   rocket, a large station, a comms network, small graph-heavy networks.
 //!
 //! ## Where this crate departs from the letter of the spec
 //!
@@ -39,9 +48,12 @@
 // Parallel arrays indexed by entity id are the natural form here.
 #![allow(clippy::needless_range_loop)]
 
+pub mod compare;
+pub mod fast;
 pub mod gen;
 pub mod model;
 pub mod oracle;
+pub mod sim;
 pub mod split;
 pub mod verify;
 

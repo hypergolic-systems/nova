@@ -2,7 +2,7 @@
 
 Status: **accepted in outline** (2026-12-10). The owner accepted protobuf (D17), ids set from the server's (D18), per-subsystem topics, and game-level commands on this channel. Remaining open questions are in §12.
 
-This document specifies the WebSocket protocol between the UI and `nova-server`. The schema is [`proto/nova_topics.proto`](../proto/nova_topics.proto); where this text and the schema disagree, fix one of them. A TypeScript client (`ui/packages/topic-client`) and a temporary mock server (`ui/packages/topic-client/mock`) implement this draft, and the flight Tanks panel runs on it.
+This document specifies the WebSocket protocol between the UI and `nova-server`. The schema is [`proto/nova_topics.proto`](../proto/nova_topics.proto); where this text and the schema disagree, fix one of them. `nova-server` (`crates/nova-server`) implements it, as does the TypeScript client (`ui/packages/topic-client`); the flight Tanks panel runs on it. A temporary mock server (`ui/packages/topic-client/mock`) predates the real one and is still what `just ui-dev` uses (§11).
 
 It departs from `architecture.md` §4 in one respect: that section says the existing positional-JSON frames "stay for now". This proposal replaces them, because the task that produced it asked for a single shared schema and no compatibility is owed to the old format.
 
@@ -26,11 +26,18 @@ The Nova mod starts the server (D14) and tells the UI where it is by publishing 
 
 For development in a browser the address comes from the page URL instead: `?nova=ws://host:port/path`.
 
-The server listens on the loopback interface only. Any web page open in a browser on the same machine can reach a loopback WebSocket, so the server requires the `token` in `Hello` and should also check the `Origin` header. A server started with a development flag accepts an empty token.
+The server listens on the loopback interface only, at the path `/topics` (any other path is answered 404). Any web page open in a browser on the same machine can reach a loopback WebSocket, so the server requires the `token` in `Hello` and also checks the `Origin` header of the WebSocket handshake, refusing with 403:
+
+- no `Origin` header: allowed (not a browser);
+- `http://` or `https://` on `localhost`, `127.0.0.1` or `[::1]`, any port: allowed (a page served from this machine);
+- anything else: refused, unless the mod named it when starting the server (`nova-server --allow-origin <origin>`, repeatable). The origin of Dragonglass's page in CEF has to be passed this way if it is not a loopback HTTP origin.
+
+A server started with `--dev` accepts any token and any origin.
 
 ## 3. Transport and framing
 
 - One WebSocket. Binary messages only; a text message is a protocol error.
+- **Protocol errors close the connection.** A text message, a message that does not decode, an empty `ClientMessage`, anything before `Hello`, a second `Hello`, `Subscribe` with `sub = 0` or no topic: the server closes the socket and logs why. It does not answer. The client reconnects by §4.3. A client message larger than 1 MiB is a protocol error.
 - Each message from the UI is exactly one `ClientMessage`. Each message from the server is exactly one `ServerMessage`, which holds an ordered list of `ServerEvent`.
 - **A `ServerMessage` is atomic.** The client applies all its events in order before any view observes the result. The server puts everything that follows from one cause (one solver result, one command, one timeline reset) in one message, so a view never sees half of it.
 - Encoding is protobuf (§10). No length prefix is needed: WebSocket messages are already delimited.
@@ -48,9 +55,11 @@ The version is compared for equality on both sides. There is no negotiation. The
 
 `instance` is unique per server process start. It is informational.
 
+After `Reject` the server closes the socket.
+
 ### 4.2 Server-clock offset
 
-All server timestamps (`server_time`) are seconds on the server's monotonic clock, not wall-clock time. The client estimates `offset = server_now − local_now`:
+All server timestamps (`server_time`) are seconds on the server's monotonic clock (it counts from process start), not wall-clock time. The client estimates `offset = server_now − local_now`:
 
 - `Welcome.server_time` gives the first sample, using the time `Hello` was sent.
 - The client sends `Ping { nonce }` immediately after `Welcome` and then every 5 s. The server answers `Pong { nonce, server_time }`.
@@ -70,29 +79,33 @@ A connection has no resumable state. When the socket closes:
 
 If the address changes (§2) the client drops the old socket and connects to the new one without waiting.
 
-The server should treat a client that stops answering as gone; the client should close a socket on which three consecutive pings went unanswered. (The client in this repository does not implement the second yet.)
+The server treats a client it has heard nothing from for 30 s as gone and closes the socket (the client pings every 5 s). It also drops a client that is not reading: each connection has a bounded send queue. The client should close a socket on which three consecutive pings went unanswered. (The client in this repository does not implement that yet.)
 
 ## 5. Topics
 
 ### 5.1 Addressing
 
-A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fixed **scope** that says what `id` is:
+A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fixed **scope** that says what `id` is (a `uint32`):
 
 | Scope | `id` | Defined now | Planned (indicative) |
 |---|---|---|---|
-| World | empty | `CLOCK`, `SESSION`, `VESSELS` | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_CRAFT`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS` | `VESSEL_SUMMARY`, `VESSEL_POWER`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_ORBIT`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS` | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_CRAFT`, `EDITOR_PREVIEW` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_ORBIT`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
-Ids are opaque strings minted by the server. They are never reused within a save.
+Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
 
 **Granularity.** Vessel topics are cut by subsystem, not by part. A panel subscribes to one topic for the vessel, and the topic lists only the parts that have that subsystem. This is the fix for issue #19, where each of six panels subscribed to three topics for every part. Subsystem topics are *keyed* by part id and send deltas (§5.3), so a change to one part costs one entry, not the vessel.
+
+`VESSEL_POWER` lists, per part, its battery (charge as a ramp, capacity, and a low-charge alarm with the levels at which it is raised and cleared) and its electrical devices (kind, power now, rated power, whether it is wanted to run, and for a fuel cell the battery fractions at which its controller starts and stops it). A device's power is constant between events, and on a vessel the batteries' rates sum to the devices' powers.
+
+A vessel whose resource simulation has stopped (solver-spec §6.6) says so in its `VESSELS` entry (`VesselSummary.fault`); its topics then show nothing flowing.
 
 Static data does not ride on dynamic topics. Display names, units, densities and tier tables belong in `CATALOG`, sent once, which is what removes the tables duplicated in the UI (issue #22).
 
 ### 5.2 Subscribing
 
-- `Subscribe { sub, topic }`. `sub` is a non-zero number chosen by the client, unique among its live subscriptions on this connection.
+- `Subscribe { sub, topic }`. `sub` is a non-zero number chosen by the client, unique among its live subscriptions on this connection. (A `Subscribe` that reuses a live `sub` replaces that subscription. A connection may hold at most 4096.)
 - The server answers every `Subscribe` promptly with either `TopicData { sub, delta: false, … }` (the topic's full state) or `TopicAbsent { sub, reason, successor }`.
 - `Unsubscribe { sub }`. The server sends nothing further for `sub`. The client ignores anything already in flight for a `sub` it has released, which is why ids are not reused for a different topic.
 - The server sends nothing for topics with no subscription, and never sends unsolicited state.
@@ -126,6 +139,7 @@ ut(now)    = ut + (paused ? 0 : rate) × max(0, server_now − server_time)
 ```
 
 - `rate` is UT seconds per real second: 1 at normal speed, the warp factor under warp. `paused` overrides it. `rate` is kept while paused so the UI can show the warp setting.
+- `paused` is true whenever UT is not advancing, whatever the reason: the game is paused; no KSP client is connected to the server; or the timeline has just been replaced (§6.5) and KSP has not yet sent a frame on the new one. In the last case `ut` is the UT of the restored world, so the UI shows the loaded time at once and holds it while KSP rebuilds the scene.
 - The server sends a `Clock` frame when `rate`, `paused` or `epoch` changes, and whenever the UT this formula would give has drifted from the true UT by more than a tolerance. KSP is the time master (architecture §6) and does not hold its nominal rate under load, so `rate` should be the rate actually observed, and drift corrections are expected. Tolerance: §12, Q4.
 - On a new `Clock` frame the client simply uses it. UT may step slightly; it is not slewed.
 - `max(0, …)`: a frame stamped slightly in the client's future (offset error) holds its `ut` until the client catches up, instead of running UT backwards.
@@ -168,7 +182,7 @@ Throttle, attitude demand and live thrust change frame to frame and have no law 
 
 `Clock.epoch` identifies a timeline. Any operation after which UT is not a continuation of what came before (load, quickload, revert to launch, revert to editor) changes it.
 
-Server: in **one** `ServerMessage`, send the `Clock` frame with the new epoch first, followed by a fresh answer (`TopicData` with `delta = false`, or `TopicAbsent`) for every live subscription of that connection.
+Server: in **one** `ServerMessage`, send the `Clock` frame with the new epoch first, followed by a fresh answer (`TopicData` with `delta = false`, or `TopicAbsent`) for every live subscription of that connection. If a command on this connection caused the reset, its `CommandResult` is the last event of the same message.
 
 Client: on a `Clock` frame whose epoch differs from the one it holds, discard the data of every other topic (they become *pending*), then continue applying the message. Because the replacements are in the same message, views go from the old timeline to the new one in a single step with nothing in between. A subscription the server has not re-answered stays pending; it never shows old-timeline data.
 
@@ -182,8 +196,8 @@ Structure is server state (architecture §3). The UI learns of changes only thro
 
 | Event | What subscribers see |
 |---|---|
-| Vessel created (launch, split) | `VESSELS`: delta adding it. Subscriptions already registered for its id receive `TopicData`. |
-| Vessel split (decouple, undock, breakage) | The original id keeps the part set containing the root. Its `VESSEL_STRUCTURE` is resent in full with a new `revision`; each of its subsystem topics sends a delta whose `removed` lists the departed parts. The new vessel appears as above. All in one message. |
+| Vessel created (launch, split) | `VESSELS`: delta adding it. Subscriptions already registered for its id receive `TopicData`. A launch also makes it the active vessel: `SESSION` is resent. |
+| Vessel split (decouple, undock, breakage) | The original id keeps the part set containing the root. Its `VESSEL_STRUCTURE` is resent in full with a new `revision`; each of its subsystem topics sends a delta whose `removed` lists the departed parts (all of them, whether or not they had that subsystem: removing a key that is absent does nothing). The new vessel appears as above. All in one message. |
 | Vessels docked | The surviving vessel's `VESSEL_STRUCTURE` is resent and its subsystem topics send deltas adding the arriving parts. Every topic of the absorbed vessel sends `TopicAbsent { MERGED, successor }`. `VESSELS` removes it. `SESSION.active_vessel` changes if it was the active one. |
 | Part destroyed | `VESSEL_STRUCTURE` resent; subsystem topics send deltas with the part in `removed`; a part-scoped subscription receives `TopicAbsent { DESTROYED }`. |
 | Vessel destroyed, recovered, terminated | Every topic of the vessel sends `TopicAbsent { DESTROYED }`. `VESSELS` removes it. |
@@ -201,6 +215,7 @@ Player operations from the UI go to the server on this socket (architecture §3)
 - The server answers every command with exactly one `CommandResult { id, status, message }`.
 - **Ordering guarantee.** Topic frames describing the command's immediate effect are sent before its result, in the same `ServerMessage`. When the client's promise resolves, the views already show the effect. The UI therefore needs no optimistic state and no timers to bridge the gap (compare the pending map in the old `PowerView`, issue #23).
 - `OK` means the operation was applied to the world. It does not mean a consequence has finished (a panel commanded to extend is extending).
+- **A result may be late.** `Quicksave` needs KSP's kinematic snapshot (architecture §8), so with a KSP client connected and in flight its result is sent only after KSP's next frame, and `OK` means the file is on disk. With no KSP client it is immediate. Two consequences are not settled: KSP must keep answering snapshot requests while the game is paused, or a quicksave from the UI while paused will hit the client's 5 s timeout; and if the timeline is replaced or KSP disconnects first, the result is `UNAVAILABLE`.
 
 | Status | Meaning | Client behaviour |
 |---|---|---|
@@ -215,7 +230,7 @@ Local failures, with no `CommandResult`: `disconnected` (not connected, or the c
 
 A control that produces a stream of values (a slider being dragged) must not send one command per pointer event. It should keep at most one command in flight per control and send the latest value when that one returns.
 
-Commands on this channel are operations on world state. Which of the game-level commands in architecture §5.3 the UI may also send here is Q5.
+Commands on this channel are operations on world state. The game-level commands the UI may send are `Quicksave`, `Quickload`, `LoadGame`, `RevertToLaunch`, `RevertToEditor` and `SwitchVessel`. The four that replace the timeline are answered as §6.5 describes; the server tells KSP separately (a `Reconcile` on the control channel), and `OK` does not wait for KSP to have rebuilt the scene. `UNAVAILABLE` covers "there is no quicksave", "there is no save of that name" and "there is no launch to revert to".
 
 ## 9. Client behaviour (reference implementation)
 
@@ -245,7 +260,7 @@ The requirement: one definition of every message, from which both the Rust serve
 Conventions adopted in the schema:
 
 - Topic messages live in their own file, `proto/nova_topics.proto`, package `nova.topics`, separate from the persistence schema. A save file's shape and a display frame's shape change for different reasons.
-- Ids are `string`.
+- Vessel and part ids are `uint32` (D18); zero means none. They are `number` in TypeScript, and keyed topics are held as `Map<number, …>`.
 - Bounds and other "may be absent" scalars use `optional`.
 - Generated TypeScript is not committed (`ui/packages/topic-client/src/gen/`, rebuilt by `just ui-proto`), matching the C# bindings.
 - The protocol version is an enum value in the schema, so both sides get the same constant from the same file.
@@ -254,11 +269,15 @@ Conventions adopted in the schema:
 
 `just ui-dev` starts the Vite dev server, which also runs the mock topic server on the same port (`ws://<dev host>/nova-topics`). The mock plays a fixed script on a loop (first-stage burn, burn-out as an exact event, staging, upper-stage burn, coast with boil-off, revert) and accepts the one command defined so far. HTTP controls under `/nova-mock/` set warp, pause, force a revert, and drop connections.
 
-The mock is temporary. When `nova-server` serves this protocol, `?nova=ws://…` points the same page at it and the mock is deleted. UI tests against the real server (architecture §11) then replace the mock-backed test.
+The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
+
+The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
+
+The mock is temporary. What it still has that the real-server path does not: it needs no Rust toolchain; it can force a revert and drop connections on demand; and `test/mock-e2e.test.ts` compares the client against the mock's world in the same process, frame by frame, which a separate server process does not allow. When those stop mattering, the mock and its test are deleted and `just ui-dev` becomes `just ui-dev-server`.
 
 ## 12. Open questions
 
-Resolved 2026-12-10: protobuf is accepted (architecture D17). The Nova mod sets KSP's part and vessel ids from the server's (D18), so part ids are 32-bit and the `string` ids in the schema should become integers. Vessel topics are per subsystem. The UI may send quicksave, load, revert and switch-vessel as `Command` ops.
+Resolved 2026-12-10: protobuf is accepted (architecture D17). The Nova mod sets KSP's part and vessel ids from the server's (D18), so part and vessel ids are `uint32` in the schema. Vessel topics are per subsystem. The UI may send quicksave, load, revert and switch-vessel as `Command` ops.
 
 Still open:
 

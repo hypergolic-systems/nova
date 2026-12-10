@@ -1,0 +1,13 @@
+# STAND-IN: stock KSP's propellants, for the stock parts Nova simulates
+# until it has parts of its own (Parts/Stock). A stock unit of either
+# stands for a litre, so the density is stock's 0.005 t per unit as kg/L.
+# Neither boils off. Stock's ElectricCharge is not a resource here: a part
+# that holds it has a battery, at 1 kJ per unit.
+
+[[resource]]
+name = "LiquidFuel"
+density_kg_per_l = 5
+
+[[resource]]
+name = "Oxidizer"
+density_kg_per_l = 5

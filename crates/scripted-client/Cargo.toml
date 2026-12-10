@@ -1,0 +1,23 @@
+[package]
+name = "nova-scripted-client"
+description = "A scripted client for nova-server that speaks the control channel exactly as the KSP mod will, with a point-mass stand-in for KSP's physics (docs/architecture.md §11). Used by end-to-end tests and to drive `nova-server --dev` for UI development."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "nova_scripted_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nova-scripted-client"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+nova-proto = { path = "../nova-proto" }
+prost.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true

@@ -1,0 +1,339 @@
+//! The topic channel's server side, without the transport: what each topic's
+//! payload is, which subscriptions a connection holds, and how a set of
+//! world changes becomes the events of one `ServerMessage`
+//! (docs/topic-protocol.md).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use nova_proto::topics as pb;
+use pb::server_event::Kind as Ev;
+use pb::topic_data::Payload;
+use pb::{AbsentReason, TopicKind};
+
+use crate::world::{PartId, Scene, Vessel, VesselId, World};
+
+pub type ConnId = u64;
+
+/// Most subscriptions one connection may hold. A UI holds a few dozen.
+pub const MAX_SUBSCRIPTIONS: usize = 4096;
+
+/// The clock as the topic reports it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ClockFrame {
+    pub ut: f64,
+    pub rate: f64,
+    pub paused: bool,
+    pub server_time: f64,
+    pub epoch: u32,
+}
+
+/// One connection's protocol state.
+#[derive(Debug, Default)]
+pub struct TopicConn {
+    pub welcomed: bool,
+    /// Wire subscription id to topic.
+    pub subs: BTreeMap<u32, (TopicKind, u32)>,
+}
+
+/// World changes since the last flush, from one cause. Everything here goes
+/// out in one `ServerMessage` per connection.
+#[derive(Debug, Default)]
+pub struct Pending {
+    /// The timeline was replaced: re-answer everything, clock first.
+    pub reset: bool,
+    pub clock: bool,
+    pub session: bool,
+    /// Vessels created or renamed.
+    pub upserted: BTreeSet<VesselId>,
+    /// Vessels that ceased to exist: why, and what they merged into.
+    pub removed: BTreeMap<VesselId, (AbsentReason, VesselId)>,
+    /// Vessels whose part set or tree changed.
+    pub structure: BTreeSet<VesselId>,
+    /// Vessels whose summary changed (a fault raised or cleared).
+    pub summary: BTreeSet<VesselId>,
+    /// Per vessel: parts whose tank state changed, and parts that left.
+    pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
+    /// Per vessel: parts whose electrical state changed, and parts that left.
+    pub power: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
+}
+
+impl Pending {
+    pub fn is_empty(&self) -> bool {
+        !self.reset
+            && !self.clock
+            && !self.session
+            && self.upserted.is_empty()
+            && self.removed.is_empty()
+            && self.structure.is_empty()
+            && self.summary.is_empty()
+            && self.tanks.is_empty()
+            && self.power.is_empty()
+    }
+
+    pub fn power_changed(&mut self, vessel: VesselId, parts: impl IntoIterator<Item = PartId>) {
+        self.power.entry(vessel).or_default().0.extend(parts);
+    }
+
+    /// Parts that left a vessel leave every keyed topic of it.
+    pub fn parts_removed(&mut self, vessel: VesselId, parts: &[PartId]) {
+        self.tanks.entry(vessel).or_default().1.extend(parts.iter().copied());
+        self.power.entry(vessel).or_default().1.extend(parts.iter().copied());
+    }
+
+    pub fn tanks_changed(&mut self, vessel: VesselId, parts: impl IntoIterator<Item = PartId>) {
+        self.tanks.entry(vessel).or_default().0.extend(parts);
+    }
+
+}
+
+pub fn scene_to_proto(scene: Scene) -> pb::Scene {
+    match scene {
+        Scene::MainMenu => pb::Scene::MainMenu,
+        Scene::SpaceCenter => pb::Scene::SpaceCenter,
+        Scene::Editor => pb::Scene::Editor,
+        Scene::Flight => pb::Scene::Flight,
+        Scene::TrackingStation => pb::Scene::TrackingStation,
+    }
+}
+
+fn data(sub: u32, delta: bool, payload: Payload) -> pb::ServerEvent {
+    pb::ServerEvent { kind: Some(Ev::Data(pb::TopicData { sub, delta, payload: Some(payload) })) }
+}
+
+fn absent(sub: u32, reason: AbsentReason, successor: u32) -> pb::ServerEvent {
+    pb::ServerEvent { kind: Some(Ev::Absent(pb::TopicAbsent { sub, reason: reason as i32, successor })) }
+}
+
+fn clock_payload(c: &ClockFrame) -> Payload {
+    Payload::Clock(pb::Clock { ut: c.ut, rate: c.rate, paused: c.paused, server_time: c.server_time, epoch: c.epoch })
+}
+
+fn summary(v: &Vessel) -> pb::VesselSummary {
+    pb::VesselSummary { id: v.id, name: v.name.clone(), fault: v.fault.clone().unwrap_or_default() }
+}
+
+fn structure_payload(v: &Vessel) -> Payload {
+    Payload::Structure(pb::VesselStructure {
+        vessel: v.id,
+        name: v.name.clone(),
+        revision: v.revision,
+        parts: v
+            .parts
+            .iter()
+            .map(|p| pb::PartNode { id: p.id, parent: p.parent, name: p.name.clone(), title: p.title().to_string() })
+            .collect(),
+    })
+}
+
+fn part_tanks(p: &crate::world::Part) -> pb::PartTanks {
+    pb::PartTanks {
+        part: p.id,
+        slices: p
+            .tanks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| pb::TankSlice {
+                tank: 0,
+                slice: i as u32,
+                resource: t.resource.clone(),
+                amount: Some(pb::Ramp {
+                    ut: t.level.ut,
+                    value: t.level.value,
+                    rate: t.level.rate,
+                    min: Some(0.0),
+                    max: Some(t.capacity),
+                }),
+                capacity: t.capacity,
+                tier: t.tier,
+                cooling_stage: t.cooling_stage,
+                cooling_max_stage: t.cooling_max_stage(),
+                boiloff_rate: t.boiloff_rate,
+            })
+            .collect(),
+    }
+}
+
+fn has_power(p: &crate::world::Part) -> bool {
+    p.battery.is_some()
+        || p.def().is_some_and(|d| {
+            d.load_watts > 0.0 || d.generator_watts > 0.0 || d.solar_watts > 0.0 || d.fuel_cell.is_some()
+        })
+}
+
+fn part_power(v: &Vessel, p: &crate::world::Part) -> pb::PartPower {
+    use pb::PowerDeviceKind as Kind;
+    let device = |kind: Kind, rated: f64, activity: f64, sign: f64, on: bool| pb::PowerDevice {
+        kind: kind as i32,
+        power: if activity == 0.0 { 0.0 } else { sign * rated * activity },
+        rated_power: rated,
+        on,
+        start_below: 0.0,
+        stop_above: 0.0,
+    };
+    let mut devices = Vec::new();
+    if let Some(d) = p.def() {
+        let running = v.fault.is_none();
+        if d.load_watts > 0.0 {
+            devices.push(device(Kind::Load, d.load_watts, p.devices.load, -1.0, running));
+        }
+        if d.generator_watts > 0.0 {
+            devices.push(device(Kind::Generator, d.generator_watts, p.devices.generator, 1.0, running));
+        }
+        if d.solar_watts > 0.0 {
+            devices.push(device(Kind::SolarPanel, d.solar_watts, p.devices.solar, 1.0, running && v.sunlit));
+        }
+        if let Some(cell) = &d.fuel_cell {
+            devices.push(pb::PowerDevice {
+                start_below: cell.start_below,
+                stop_above: cell.stop_above,
+                ..device(Kind::FuelCell, cell.watts, p.devices.fuel_cell, 1.0, running && p.fuel_cell_running)
+            });
+        }
+    }
+    pb::PartPower {
+        part: p.id,
+        battery: p.battery.as_ref().map(|b| pb::BatteryCharge {
+            charge: Some(pb::Ramp {
+                ut: b.level.ut,
+                value: b.level.value,
+                rate: b.level.rate,
+                min: Some(0.0),
+                max: Some(b.capacity),
+            }),
+            capacity: b.capacity,
+            low: b.low,
+            low_below: crate::catalog::BATTERY_LOW * b.capacity,
+            ok_above: crate::catalog::BATTERY_OK * b.capacity,
+        }),
+        devices,
+    }
+}
+
+/// The full state of one topic, or its absence.
+pub fn snapshot(world: &World, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
+    match kind {
+        TopicKind::Clock => data(sub, false, clock_payload(clock)),
+        TopicKind::Session => data(
+            sub,
+            false,
+            Payload::Session(pb::Session {
+                scene: scene_to_proto(world.scene) as i32,
+                active_vessel: world.active_vessel,
+            }),
+        ),
+        TopicKind::Vessels => data(
+            sub,
+            false,
+            Payload::Vessels(pb::VesselList { vessels: world.vessels.values().map(summary).collect(), removed: vec![] }),
+        ),
+        TopicKind::VesselStructure => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, structure_payload(v)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselTanks => match world.vessels.get(&id) {
+            Some(v) => data(
+                sub,
+                false,
+                Payload::Tanks(pb::VesselTanks {
+                    parts: v.parts.iter().filter(|p| !p.tanks.is_empty()).map(part_tanks).collect(),
+                    removed: vec![],
+                }),
+            ),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselPower => match world.vessels.get(&id) {
+            Some(v) => data(
+                sub,
+                false,
+                Payload::Power(pb::VesselPower {
+                    parts: v.parts.iter().filter(|p| has_power(p)).map(|p| part_power(v, p)).collect(),
+                    removed: vec![],
+                }),
+            ),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
+    }
+}
+
+/// The events one connection is owed for `pending`, in the order the
+/// protocol requires.
+pub fn frames(world: &World, clock: &ClockFrame, conn: &TopicConn, pending: &Pending) -> Vec<pb::ServerEvent> {
+    let mut out = Vec::new();
+    if !conn.welcomed {
+        return out;
+    }
+    if pending.reset {
+        // §6.5: the Clock frame with the new epoch first, then a fresh answer
+        // for every other live subscription.
+        for (&sub, &(kind, id)) in conn.subs.iter().filter(|(_, (k, _))| *k == TopicKind::Clock) {
+            out.push(snapshot(world, clock, sub, kind, id));
+        }
+        for (&sub, &(kind, id)) in conn.subs.iter().filter(|(_, (k, _))| *k != TopicKind::Clock) {
+            out.push(snapshot(world, clock, sub, kind, id));
+        }
+        return out;
+    }
+    for (&sub, &(kind, id)) in &conn.subs {
+        match kind {
+            TopicKind::Clock if pending.clock => out.push(snapshot(world, clock, sub, kind, id)),
+            TopicKind::Session if pending.session => out.push(snapshot(world, clock, sub, kind, id)),
+            TopicKind::Vessels
+                if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
+            {
+                let changed: BTreeSet<VesselId> = pending.upserted.union(&pending.summary).copied().collect();
+                out.push(data(
+                    sub,
+                    true,
+                    Payload::Vessels(pb::VesselList {
+                        vessels: changed.iter().filter_map(|v| world.vessels.get(v)).map(summary).collect(),
+                        removed: pending.removed.keys().copied().collect(),
+                    }),
+                ));
+            }
+            TopicKind::VesselStructure | TopicKind::VesselTanks | TopicKind::VesselPower => {
+                if let Some(&(reason, successor)) = pending.removed.get(&id) {
+                    out.push(absent(sub, reason, successor));
+                } else if pending.upserted.contains(&id) {
+                    // It came into existence: the subscription was absent.
+                    out.push(snapshot(world, clock, sub, kind, id));
+                } else if kind == TopicKind::VesselStructure {
+                    if pending.structure.contains(&id) {
+                        out.push(snapshot(world, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselTanks {
+                    let (Some((parts, removed)), Some(v)) = (pending.tanks.get(&id), world.vessels.get(&id)) else {
+                        continue;
+                    };
+                    let entries: Vec<pb::PartTanks> = v
+                        .parts
+                        .iter()
+                        .filter(|p| parts.contains(&p.id) && !p.tanks.is_empty())
+                        .map(part_tanks)
+                        .collect();
+                    // A part cannot be both present and removed.
+                    let removed: Vec<u32> = removed.iter().copied().filter(|p| v.part(*p).is_none()).collect();
+                    if !entries.is_empty() || !removed.is_empty() {
+                        out.push(data(sub, true, Payload::Tanks(pb::VesselTanks { parts: entries, removed })));
+                    }
+                } else {
+                    let (Some((parts, removed)), Some(v)) = (pending.power.get(&id), world.vessels.get(&id)) else {
+                        continue;
+                    };
+                    let entries: Vec<pb::PartPower> = v
+                        .parts
+                        .iter()
+                        .filter(|p| parts.contains(&p.id) && has_power(p))
+                        .map(|p| part_power(v, p))
+                        .collect();
+                    let removed: Vec<u32> = removed.iter().copied().filter(|p| v.part(*p).is_none()).collect();
+                    if !entries.is_empty() || !removed.is_empty() {
+                        out.push(data(sub, true, Payload::Power(pb::VesselPower { parts: entries, removed })));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}

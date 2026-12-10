@@ -4,10 +4,12 @@
 // The wire types are the generated protobuf messages; nothing is re-declared
 // here. Keyed topics are kept as an immutable Map so a delta produces a new
 // Map (Svelte sees the change) while untouched entries keep their identity.
+// Keys are vessel or part ids: the server's 32-bit ids, which are also KSP's.
 
 import {
   TopicKind,
   type Clock,
+  type PartPower,
   type PartTanks,
   type Session,
   type TopicData,
@@ -42,15 +44,15 @@ function keyed<C extends PayloadCase, E>(
   scope: TopicScope,
   payload: C,
   entries: (p: PayloadOf<C>) => readonly E[],
-  removed: (p: PayloadOf<C>) => readonly string[],
-  keyOf: (e: E) => string,
-): TopicDef<ReadonlyMap<string, E>, C> {
+  removed: (p: PayloadOf<C>) => readonly number[],
+  keyOf: (e: E) => number,
+): TopicDef<ReadonlyMap<number, E>, C> {
   return {
     kind,
     scope,
     payload,
     reduce(prev, p, delta) {
-      const next = new Map<string, E>(delta && prev ? prev : undefined);
+      const next = new Map<number, E>(delta && prev ? prev : undefined);
       if (delta) for (const k of removed(p)) next.delete(k);
       for (const e of entries(p)) next.set(keyOf(e), e);
       return next;
@@ -64,11 +66,14 @@ export const ClockTopic: TopicDef<Clock, 'clock'> =
 export const SessionTopic: TopicDef<Session, 'session'> =
   plain(TopicKind.SESSION, 'world', 'session');
 
-export const VesselsTopic: TopicDef<ReadonlyMap<string, VesselSummary>, 'vessels'> =
+export const VesselsTopic: TopicDef<ReadonlyMap<number, VesselSummary>, 'vessels'> =
   keyed(TopicKind.VESSELS, 'world', 'vessels', (p) => p.vessels, (p) => p.removed, (v) => v.id);
 
 export const VesselStructureTopic: TopicDef<VesselStructure, 'structure'> =
   plain(TopicKind.VESSEL_STRUCTURE, 'vessel', 'structure');
 
-export const VesselTanksTopic: TopicDef<ReadonlyMap<string, PartTanks>, 'tanks'> =
+export const VesselTanksTopic: TopicDef<ReadonlyMap<number, PartTanks>, 'tanks'> =
   keyed(TopicKind.VESSEL_TANKS, 'vessel', 'tanks', (p) => p.parts, (p) => p.removed, (e) => e.part);
+
+export const VesselPowerTopic: TopicDef<ReadonlyMap<number, PartPower>, 'power'> =
+  keyed(TopicKind.VESSEL_POWER, 'vessel', 'power', (p) => p.parts, (p) => p.removed, (e) => e.part);

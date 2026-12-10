@@ -189,3 +189,25 @@ fn issue_3_rate_limit_is_per_store() {
     };
     assert!(has(&verify::store_limits(&p, &old), Invariant::StoreLimits));
 }
+
+/// Found by the time layer (stage 3): a tank a moment before it runs dry,
+/// beside a tank of the same rank that is not. The oracle panicked inside
+/// HiGHS (`Highs_addRow failed`) for any level below 1e-12 of its
+/// neighbour's, because the weight it clamped to was exactly the threshold
+/// at which HiGHS drops a coefficient. First seen at `random_network` seed
+/// 1595 with a store at 8.5e-14 of 100.
+#[test]
+fn a_store_a_moment_before_empty_beside_a_fuller_one() {
+    for level in [1e-9, 1e-11, 1e-12, 8.5e-14] {
+        let mut b = Builder::new();
+        let r = b.resource("R");
+        let n = b.node(r);
+        let nearly = b.store(n, Store::new(level, 100.0).max_rate(0.5));
+        let other = b.store(n, Store::new(41.0, 100.0).max_discharge(2.0));
+        let load = b.process(Process::load(0).demand(0.5).input(n, 0.5));
+        let s = solve_checked(&b.build());
+        close(s.activity[load.0], 0.5);
+        close(s.discharge[other.0], 0.25);
+        assert!(s.discharge[nearly.0] <= 1e-9);
+    }
+}

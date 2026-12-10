@@ -40,7 +40,8 @@ export interface TopicState<T> {
   readonly status: 'pending' | 'live' | 'absent';
   readonly data: T | undefined;
   readonly stale: boolean;
-  readonly absent?: { readonly reason: AbsentReason; readonly successor: string };
+  /** `successor` is a vessel id, or 0 when there is none. */
+  readonly absent?: { readonly reason: AbsentReason; readonly successor: number };
 }
 
 export interface Subscription<T> {
@@ -112,7 +113,8 @@ const PENDING: TopicState<never> = { status: 'pending', data: undefined, stale: 
 interface Shared {
   readonly key: string;
   readonly def: TopicDef<unknown>;
-  readonly id: string;
+  /** Vessel or part id; 0 for world-scope topics. */
+  readonly id: number;
   readonly listeners: Set<(s: TopicState<unknown>) => void>;
   /** Wire subscription id on the current connection; 0 when not subscribed. */
   wireId: number;
@@ -132,7 +134,7 @@ interface OffsetSample {
 
 const OFFSET_WINDOW = 8;
 
-function topicKey(def: TopicDef<unknown>, id: string): string {
+function topicKey(def: TopicDef<unknown>, id: number): string {
   return def.kind + '/' + id;
 }
 
@@ -181,7 +183,7 @@ export class TopicClient {
     this.clock = new SimClock(this.opts.now);
     // The clock is subscribed for the life of the client: every interpolated
     // value depends on it, and its epoch drives timeline resets.
-    this.acquire(ClockTopic as TopicDef<unknown>, '');
+    this.acquire(ClockTopic as TopicDef<unknown>, 0);
   }
 
   // ---- Connection ----------------------------------------------------------
@@ -227,16 +229,17 @@ export class TopicClient {
   // ---- Subscriptions -------------------------------------------------------
 
   /**
-   * Subscribe to a topic. `id` is the vessel or part id for scoped topics and
-   * omitted for world topics. Subscribers to the same topic share one wire
+   * Subscribe to a topic. `id` is the vessel or part id (the server's, which
+   * are also KSP's: architecture D18) for scoped topics and omitted for world
+   * topics. Subscribers to the same topic share one wire
    * subscription; the last `unsubscribe()` releases it and discards its state.
    */
   subscribe<T>(
     def: TopicDef<T, any>,
-    id: string | undefined,
+    id: number | undefined,
     listener: (state: TopicState<T>) => void,
   ): Subscription<T> {
-    const shared = this.acquire(def as TopicDef<unknown>, id ?? '');
+    const shared = this.acquire(def as TopicDef<unknown>, id ?? 0);
     // A wrapper per subscription: the count of holders must not depend on
     // whether two callers happened to pass the same function.
     const fn = (s: TopicState<unknown>) => listener(s as TopicState<T>);
@@ -260,7 +263,7 @@ export class TopicClient {
     return this.byWireId.size;
   }
 
-  private acquire(def: TopicDef<unknown>, id: string): Shared {
+  private acquire(def: TopicDef<unknown>, id: number): Shared {
     const key = topicKey(def, id);
     let shared = this.byKey.get(key);
     if (!shared) {

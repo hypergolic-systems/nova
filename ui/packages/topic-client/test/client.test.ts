@@ -76,11 +76,11 @@ describe('subscription ref-counting', () => {
     r.client.connect('ws://x');
     const s = r.handshake();
 
-    const a = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    const b = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const a = r.client.subscribe(VesselTanksTopic, 1, noop);
+    const b = r.client.subscribe(VesselTanksTopic, 1, noop);
     const subscribes = () => s.of('subscribe').filter((x) => x.topic?.kind === TopicKind.VESSEL_TANKS);
     expect(subscribes()).toHaveLength(1);
-    expect(subscribes()[0].topic?.id).toBe('v-1');
+    expect(subscribes()[0].topic?.id).toBe(1);
 
     a.unsubscribe();
     expect(s.of('unsubscribe')).toHaveLength(0);
@@ -94,10 +94,10 @@ describe('subscription ref-counting', () => {
     r.handshake();
     const base = r.client.wireSubscriptionCount; // the clock
     const subs = [
-      r.client.subscribe(VesselTanksTopic, 'v-1', noop),
-      r.client.subscribe(VesselTanksTopic, 'v-1', noop),
-      r.client.subscribe(VesselTanksTopic, 'v-2', noop),
-      r.client.subscribe(VesselStructureTopic, 'v-1', noop),
+      r.client.subscribe(VesselTanksTopic, 1, noop),
+      r.client.subscribe(VesselTanksTopic, 1, noop),
+      r.client.subscribe(VesselTanksTopic, 2, noop),
+      r.client.subscribe(VesselStructureTopic, 1, noop),
       r.client.subscribe(SessionTopic, undefined, noop),
       r.client.subscribe(SessionTopic, undefined, noop),
     ];
@@ -110,8 +110,8 @@ describe('subscription ref-counting', () => {
     const r = rig();
     r.client.connect('ws://x');
     const s = r.handshake();
-    const a = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    const b = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const a = r.client.subscribe(VesselTanksTopic, 1, noop);
+    const b = r.client.subscribe(VesselTanksTopic, 1, noop);
     a.unsubscribe();
     a.unsubscribe();
     expect(s.of('unsubscribe')).toHaveLength(0);
@@ -123,39 +123,39 @@ describe('subscription ref-counting', () => {
     const r = rig();
     r.client.connect('ws://x');
     const s = r.handshake();
-    r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { 'p-1': { ut: 0, value: 10, rate: 0 } }));
+    r.client.subscribe(VesselTanksTopic, 1, noop);
+    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 0, value: 10, rate: 0 } }));
 
     const calls: unknown[] = [];
-    const late = r.client.subscribe(VesselTanksTopic, 'v-1', (st) => calls.push(st));
+    const late = r.client.subscribe(VesselTanksTopic, 1, (st) => calls.push(st));
     expect(calls).toHaveLength(0);
     expect(late.state.status).toBe('live');
-    expect(late.state.data?.get('p-1')?.slices[0].amount?.value).toBe(10);
+    expect(late.state.data?.get(1)?.slices[0].amount?.value).toBe(10);
   });
 
   it('discards a topic\'s state with its last subscriber and uses a new wire id next time', () => {
     const r = rig();
     r.client.connect('ws://x');
     const s = r.handshake();
-    const first = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    const firstId = s.subId(TopicKind.VESSEL_TANKS, 'v-1');
-    s.push(tanks(firstId, { 'p-1': { ut: 0, value: 10, rate: 0 } }));
+    const first = r.client.subscribe(VesselTanksTopic, 1, noop);
+    const firstId = s.subId(TopicKind.VESSEL_TANKS, 1);
+    s.push(tanks(firstId, { 1: { ut: 0, value: 10, rate: 0 } }));
     first.unsubscribe();
 
-    const second = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const second = r.client.subscribe(VesselTanksTopic, 1, noop);
     expect(second.state.status).toBe('pending');
     expect(second.state.data).toBeUndefined();
-    const secondId = s.subId(TopicKind.VESSEL_TANKS, 'v-1');
+    const secondId = s.subId(TopicKind.VESSEL_TANKS, 1);
     expect(secondId).not.toBe(firstId);
 
     // A frame still in flight for the released subscription changes nothing.
-    s.push(tanks(firstId, { 'p-1': { ut: 0, value: 99, rate: 0 } }));
+    s.push(tanks(firstId, { 1: { ut: 0, value: 99, rate: 0 } }));
     expect(second.state.status).toBe('pending');
   });
 
   it('registers subscriptions made before the connection is open and sends them on Welcome', () => {
     const r = rig();
-    r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    r.client.subscribe(VesselTanksTopic, 1, noop);
     r.client.connect('ws://x');
     r.socket.onopen?.({});
     expect(r.socket.of('subscribe')).toHaveLength(0);
@@ -171,44 +171,44 @@ describe('topic state', () => {
     const r = rig();
     r.client.connect('ws://x');
     const s = r.handshake();
-    const states: TopicState<ReadonlyMap<string, any>>[] = [];
-    const sub = r.client.subscribe(VesselTanksTopic, 'v-1', (st) => states.push(st));
-    return { r, s, sub, states, id: s.subId(TopicKind.VESSEL_TANKS, 'v-1') };
+    const states: TopicState<ReadonlyMap<number, any>>[] = [];
+    const sub = r.client.subscribe(VesselTanksTopic, 1, (st) => states.push(st));
+    return { r, s, sub, states, id: s.subId(TopicKind.VESSEL_TANKS, 1) };
   }
 
   it('a delta replaces the entries it names, removes the ones it lists, and leaves the rest untouched', () => {
     const { s, sub, id } = live();
     s.push(tanks(id, {
-      a: { ut: 0, value: 1, rate: 0 },
-      b: { ut: 0, value: 2, rate: 0 },
-      c: { ut: 0, value: 3, rate: 0 },
+      1: { ut: 0, value: 1, rate: 0 },
+      2: { ut: 0, value: 2, rate: 0 },
+      3: { ut: 0, value: 3, rate: 0 },
     }));
     const before = sub.state.data!;
-    s.push(tanks(id, { b: { ut: 5, value: 20, rate: -1 } }, { delta: true, removed: ['c'] }));
+    s.push(tanks(id, { 2: { ut: 5, value: 20, rate: -1 } }, { delta: true, removed: [3] }));
     const after = sub.state.data!;
 
     expect(after).not.toBe(before);                 // a new map: Svelte sees the change
-    expect([...after.keys()].sort()).toEqual(['a', 'b']);
-    expect(after.get('a')).toBe(before.get('a'));   // untouched entry keeps identity
-    expect(after.get('b')?.slices[0].amount?.value).toBe(20);
+    expect([...after.keys()].sort()).toEqual([1, 2]);
+    expect(after.get(1)).toBe(before.get(1));   // untouched entry keeps identity
+    expect(after.get(2)?.slices[0].amount?.value).toBe(20);
   });
 
   it('a non-delta frame replaces everything', () => {
     const { s, sub, id } = live();
-    s.push(tanks(id, { a: { ut: 0, value: 1, rate: 0 }, b: { ut: 0, value: 2, rate: 0 } }));
-    s.push(tanks(id, { z: { ut: 0, value: 9, rate: 0 } }));
-    expect([...sub.state.data!.keys()]).toEqual(['z']);
+    s.push(tanks(id, { 1: { ut: 0, value: 1, rate: 0 }, 2: { ut: 0, value: 2, rate: 0 } }));
+    s.push(tanks(id, { 26: { ut: 0, value: 9, rate: 0 } }));
+    expect([...sub.state.data!.keys()]).toEqual([26]);
   });
 
   it('reports an absent entity with its reason and successor, and recovers if data follows', () => {
     const { s, sub, id } = live();
     s.push({
-      kind: { case: 'absent', value: { sub: id, reason: AbsentReason.MERGED, successor: 'v-9' } },
+      kind: { case: 'absent', value: { sub: id, reason: AbsentReason.MERGED, successor: 9 } },
     });
     expect(sub.state).toMatchObject({
-      status: 'absent', data: undefined, absent: { reason: AbsentReason.MERGED, successor: 'v-9' },
+      status: 'absent', data: undefined, absent: { reason: AbsentReason.MERGED, successor: 9 },
     });
-    s.push(tanks(id, { a: { ut: 0, value: 1, rate: 0 } }));
+    s.push(tanks(id, { 1: { ut: 0, value: 1, rate: 0 } }));
     expect(sub.state.status).toBe('live');
     expect(sub.state.absent).toBeUndefined();
   });
@@ -216,12 +216,12 @@ describe('topic state', () => {
   it('applies one ServerMessage atomically: each listener runs once, after every event', () => {
     const { s, sub, states, id } = live();
     s.push(
-      tanks(id, { a: { ut: 0, value: 1, rate: 0 } }),
-      tanks(id, { a: { ut: 1, value: 2, rate: 0 } }, { delta: true }),
-      tanks(id, { b: { ut: 1, value: 3, rate: 0 } }, { delta: true }),
+      tanks(id, { 1: { ut: 0, value: 1, rate: 0 } }),
+      tanks(id, { 1: { ut: 1, value: 2, rate: 0 } }, { delta: true }),
+      tanks(id, { 2: { ut: 1, value: 3, rate: 0 } }, { delta: true }),
     );
     expect(states).toHaveLength(1);
-    expect([...states[0].data!.keys()]).toEqual(['a', 'b']);
+    expect([...states[0].data!.keys()]).toEqual([1, 2]);
     expect(sub.state).toBe(states[0]);
   });
 
@@ -241,29 +241,29 @@ describe('timeline epoch (quickload, revert)', () => {
     r.client.connect('ws://x');
     const s = r.handshake();
     const seen: TopicState<unknown>[] = [];
-    const tk = r.client.subscribe(VesselTanksTopic, 'v-1', (st) => seen.push(st));
-    const gone = r.client.subscribe(VesselTanksTopic, 'v-2', noop);
+    const tk = r.client.subscribe(VesselTanksTopic, 1, (st) => seen.push(st));
+    const gone = r.client.subscribe(VesselTanksTopic, 2, noop);
     const clockId = s.subId(TopicKind.CLOCK);
-    const v1 = s.subId(TopicKind.VESSEL_TANKS, 'v-1');
-    const v2 = s.subId(TopicKind.VESSEL_TANKS, 'v-2');
+    const v1 = s.subId(TopicKind.VESSEL_TANKS, 1);
+    const v2 = s.subId(TopicKind.VESSEL_TANKS, 2);
 
     s.push(
       clock(clockId, { ut: 5000, serverTime: 0, epoch: 1 }),
-      tanks(v1, { a: { ut: 5000, value: 10, rate: -1 } }),
-      tanks(v2, { b: { ut: 5000, value: 10, rate: 0 } }),
+      tanks(v1, { 1: { ut: 5000, value: 10, rate: -1 } }),
+      tanks(v2, { 2: { ut: 5000, value: 10, rate: 0 } }),
     );
     seen.length = 0;
 
-    // Quickload: UT rewinds; v-1 is re-sent in the same message, v-2 is not
+    // Quickload: UT rewinds; vessel 1 is re-sent in the same message, vessel 2 is not
     // (the server answers it a moment later).
     s.push(
       clock(clockId, { ut: 1000, serverTime: 0, epoch: 2 }),
-      tanks(v1, { a: { ut: 1000, value: 80, rate: -1 } }),
+      tanks(v1, { 1: { ut: 1000, value: 80, rate: -1 } }),
     );
     expect(r.client.clock.epoch).toBe(2);
     expect(seen).toHaveLength(1);
     expect(seen[0].status).toBe('live');
-    expect(tk.state.data?.get('a')?.slices[0].amount?.value).toBe(80);
+    expect(tk.state.data?.get(1)?.slices[0].amount?.value).toBe(80);
     // Nothing from the old timeline survives for the topic not yet re-sent.
     expect(gone.state).toMatchObject({ status: 'pending', data: undefined });
 
@@ -275,10 +275,10 @@ describe('timeline epoch (quickload, revert)', () => {
     const r = rig();
     r.client.connect('ws://x');
     const s = r.handshake();
-    const tk = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const tk = r.client.subscribe(VesselTanksTopic, 1, noop);
     const clockId = s.subId(TopicKind.CLOCK);
     s.push(clock(clockId, { ut: 0, serverTime: 0 }));
-    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { a: { ut: 0, value: 10, rate: 0 } }));
+    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 0, value: 10, rate: 0 } }));
     s.push(clock(clockId, { ut: 50, rate: 100, serverTime: 0 }));
     expect(tk.state.status).toBe('live');
   });
@@ -289,14 +289,14 @@ describe('interpolation through the client clock', () => {
     const r = rig();
     r.client.connect('ws://x');
     const s = r.handshake();
-    const tk = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const tk = r.client.subscribe(VesselTanksTopic, 1, noop);
     const clockId = s.subId(TopicKind.CLOCK);
-    const tanksId = s.subId(TopicKind.VESSEL_TANKS, 'v-1');
-    const read = () => sampleRamp(tk.state.data!.get('a')!.slices[0].amount!, r.client.clock.ut());
+    const tanksId = s.subId(TopicKind.VESSEL_TANKS, 1);
+    const read = () => sampleRamp(tk.state.data!.get(1)!.slices[0].amount!, r.client.clock.ut());
 
     s.push(
       clock(clockId, { ut: 1000, rate: 1, serverTime: 0 }),
-      tanks(tanksId, { a: { ut: 1000, value: 100, rate: -1, capacity: 100 } }),
+      tanks(tanksId, { 1: { ut: 1000, value: 100, rate: -1, capacity: 100 } }),
     );
     r.now = 10;
     expect(read()).toBe(90);                        // 10 s at 1x
@@ -315,7 +315,7 @@ describe('interpolation through the client clock', () => {
 
     s.push(
       clock(clockId, { ut: 1000, rate: 1, serverTime: 101, epoch: 2 }),
-      tanks(tanksId, { a: { ut: 1000, value: 100, rate: -1, capacity: 100 } }),
+      tanks(tanksId, { 1: { ut: 1000, value: 100, rate: -1, capacity: 100 } }),
     );
     r.now = 104;
     expect(read()).toBe(97);                        // rewound and running again
@@ -356,16 +356,16 @@ describe('reconnect', () => {
 
   it('keeps the last data, marked stale, and freezes the clock while the connection is down', () => {
     const { r, s } = connected();
-    const tk = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const tk = r.client.subscribe(VesselTanksTopic, 1, noop);
     s.push(
       clock(s.subId(TopicKind.CLOCK), { ut: 100, rate: 10, serverTime: 0 }),
-      tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { a: { ut: 100, value: 50, rate: -1 } }),
+      tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 100, value: 50, rate: -1 } }),
     );
     r.now = 1;
     s.drop();
     expect(r.client.connection.status).toBe('waiting');
     expect(tk.state).toMatchObject({ status: 'live', stale: true });
-    expect(tk.state.data?.get('a')).toBeDefined();
+    expect(tk.state.data?.get(1)).toBeDefined();
     r.now = 50;
     expect(r.client.clock.frozen).toBe(true);
     expect(r.client.clock.ut()).toBe(110);
@@ -373,9 +373,9 @@ describe('reconnect', () => {
 
   it('resubscribes exactly the topics still held, and the new snapshot clears stale', () => {
     const { r, s } = connected();
-    const tk = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    const released = r.client.subscribe(VesselStructureTopic, 'v-1', noop);
-    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { a: { ut: 0, value: 50, rate: 0 } }));
+    const tk = r.client.subscribe(VesselTanksTopic, 1, noop);
+    const released = r.client.subscribe(VesselStructureTopic, 1, noop);
+    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 0, value: 50, rate: 0 } }));
     released.unsubscribe();
 
     s.drop();
@@ -384,36 +384,36 @@ describe('reconnect', () => {
     const s2 = r.handshake();
     expect(s2.of('hello')).toHaveLength(1);
     expect(s2.of('subscribe').map((x) => `${x.topic?.kind}/${x.topic?.id}`).sort()).toEqual(
-      [`${TopicKind.CLOCK}/`, `${TopicKind.VESSEL_TANKS}/v-1`].sort(),
+      [`${TopicKind.CLOCK}/0`, `${TopicKind.VESSEL_TANKS}/1`].sort(),
     );
 
     expect(tk.state.stale).toBe(true);
-    s2.push(tanks(s2.subId(TopicKind.VESSEL_TANKS, 'v-1'), { b: { ut: 0, value: 7, rate: 0 } }));
+    s2.push(tanks(s2.subId(TopicKind.VESSEL_TANKS, 1), { 2: { ut: 0, value: 7, rate: 0 } }));
     expect(tk.state).toMatchObject({ status: 'live', stale: false });
-    expect([...tk.state.data!.keys()]).toEqual(['b']);   // replaced, not merged with stale data
+    expect([...tk.state.data!.keys()]).toEqual([2]);   // replaced, not merged with stale data
   });
 
   it('does not merge a delta into stale data', () => {
     const { r, s } = connected();
-    const tk = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { a: { ut: 0, value: 50, rate: 0 } }));
+    const tk = r.client.subscribe(VesselTanksTopic, 1, noop);
+    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 0, value: 50, rate: 0 } }));
     s.drop();
     vi.advanceTimersByTime(100);
     const s2 = r.handshake();
-    s2.push(tanks(s2.subId(TopicKind.VESSEL_TANKS, 'v-1'), { b: { ut: 0, value: 7, rate: 0 } }, { delta: true }));
-    expect([...tk.state.data!.keys()]).toEqual(['b']);
+    s2.push(tanks(s2.subId(TopicKind.VESSEL_TANKS, 1), { 2: { ut: 0, value: 7, rate: 0 } }, { delta: true }));
+    expect([...tk.state.data!.keys()]).toEqual([2]);
   });
 
   it('ignores frames addressed with wire ids of the previous connection', () => {
     const { r, s } = connected();
-    const a = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
-    const oldId = s.subId(TopicKind.VESSEL_TANKS, 'v-1');
+    const a = r.client.subscribe(VesselTanksTopic, 1, noop);
+    const oldId = s.subId(TopicKind.VESSEL_TANKS, 1);
     s.drop();
     vi.advanceTimersByTime(100);
     const s2 = r.handshake();
-    const newId = s2.subId(TopicKind.VESSEL_TANKS, 'v-1');
+    const newId = s2.subId(TopicKind.VESSEL_TANKS, 1);
     expect(newId).not.toBe(oldId);
-    s2.push(tanks(oldId, { x: { ut: 0, value: 1, rate: 0 } }));
+    s2.push(tanks(oldId, { 24: { ut: 0, value: 1, rate: 0 } }));
     expect(a.state.status).toBe('pending');
   });
 
@@ -442,7 +442,7 @@ describe('reconnect', () => {
 
   it('moves to a new address when told to, without waiting for the old one', () => {
     const { r, s } = connected();
-    r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    r.client.subscribe(VesselTanksTopic, 1, noop);
     r.client.connect('ws://y');
     expect(s.closedByClient).toBe(true);
     expect(r.socket.url).toBe('ws://y');
@@ -455,7 +455,7 @@ describe('reconnect', () => {
 
   it('unsubscribing while disconnected sends nothing and is not resubscribed', () => {
     const { r, s } = connected();
-    const a = r.client.subscribe(VesselTanksTopic, 'v-1', noop);
+    const a = r.client.subscribe(VesselTanksTopic, 1, noop);
     s.drop();
     a.unsubscribe();
     vi.advanceTimersByTime(100);
@@ -468,7 +468,7 @@ describe('reconnect', () => {
 describe('commands', () => {
   const op = {
     case: 'setTankCooling' as const,
-    value: { part: 'p-1', tank: 0, slice: 0, stage: 1 },
+    value: { part: 1, tank: 0, slice: 0, stage: 1 },
   };
 
   function connected() {
@@ -484,7 +484,7 @@ describe('commands', () => {
     const sent = s.of('command');
     expect(sent).toHaveLength(2);
     expect(sent[0].id).not.toBe(sent[1].id);
-    expect(sent[0].op).toMatchObject({ case: 'setTankCooling', value: { part: 'p-1', stage: 1 } });
+    expect(sent[0].op).toMatchObject({ case: 'setTankCooling', value: { part: 1, stage: 1 } });
     s.push({ kind: { case: 'result', value: { id: sent[1].id, status: CommandStatus.OK } } });
     s.push({ kind: { case: 'result', value: { id: sent[0].id, status: CommandStatus.OK } } });
     await expect(Promise.all([p1, p2])).resolves.toBeDefined();
@@ -507,10 +507,10 @@ describe('commands', () => {
   it('has applied the effect, and told the views, before the promise settles', async () => {
     const { r, s } = connected();
     const order: string[] = [];
-    r.client.subscribe(VesselTanksTopic, 'v-1', () => order.push('view'));
+    r.client.subscribe(VesselTanksTopic, 1, () => order.push('view'));
     const p = r.client.command(op).then(() => order.push('command'));
     s.push(
-      tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { a: { ut: 0, value: 1, rate: 0 } }),
+      tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 0, value: 1, rate: 0 } }),
       { kind: { case: 'result', value: { id: s.of('command')[0].id, status: CommandStatus.OK } } },
     );
     await p;

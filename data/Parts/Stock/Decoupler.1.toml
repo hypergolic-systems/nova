@@ -1,0 +1,10 @@
+# STAND-IN: stock's TD-12 Decoupler, simulated until Nova has a part of its own.
+# The values are stock's, converted: tonnes to kg, a unit of propellant to a
+# litre, a unit of ElectricCharge to 1 kJ, kN to N.
+part = "Decoupler.1"
+stand_in = true
+dry_mass_kg = 40
+
+[decoupler]
+ejection_impulse_ns = 1000 # stock's ejectionForce of 100 kN, half to each
+                           # side, for one 20 ms physics frame

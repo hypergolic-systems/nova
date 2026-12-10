@@ -1,7 +1,7 @@
 // Subscribe a component to a topic for as long as it is mounted.
 //
 //   const tanks = useTopic(VesselTanksTopic, () => vesselId);
-//   tanks.data      // ReadonlyMap<string, PartTanks> | undefined
+//   tanks.data      // ReadonlyMap<number, PartTanks> | undefined
 //   tanks.status    // 'pending' | 'live' | 'absent'
 //
 // The subscription follows the id: when the getter's value changes, the old
@@ -25,7 +25,7 @@ export interface TopicRefState<T> {
 
 export function useTopic<T>(
   def: TopicDef<T, any>,
-  id?: string | (() => string | undefined),
+  id?: number | (() => number | undefined),
 ): TopicRefState<T> {
   const client = getNovaClient();
   let state = $state.raw<TopicState<T>>(PENDING);

@@ -1,0 +1,1087 @@
+//! The world the server owns: a clock, vessels, parts, their stores.
+//!
+//! Plain data and structural operations (launch, split, dock, destroy). No
+//! IO, no wall clock.
+//!
+//! Everything the resource simulation computes is mirrored here by
+//! [`crate::resources`]: store segments ([`Level`]), thrust fractions,
+//! device activities, controller and alarm states. Topics, frame outputs
+//! and saves are built from this mirror, never from the simulation
+//! directly, so a world is plain comparable data.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::catalog::{self, Catalog, LaunchSite, PartDef, Placement};
+
+pub type VesselId = u32;
+pub type PartId = u32;
+
+/// The stage number of the part of a vessel that staging never discards.
+pub const NEVER_DISCARDED: i32 = -1;
+
+/// A quantity linear in UT between solver events: `value` at `ut`, changing
+/// at `rate` per second. For a store this is exactly the simulation's
+/// segment.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Level {
+    pub ut: f64,
+    pub value: f64,
+    pub rate: f64,
+}
+
+impl Level {
+    pub fn constant(ut: f64, value: f64) -> Self {
+        Level { ut, value, rate: 0.0 }
+    }
+
+    /// Value at `ut`, clamped to `[0, capacity]`.
+    pub fn at(&self, ut: f64, capacity: f64) -> f64 {
+        (self.value + self.rate * (ut - self.ut)).clamp(0.0, capacity)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tank {
+    pub resource: String,
+    /// Litres.
+    pub capacity: f64,
+    pub tier: i32,
+    pub cooling_stage: u32,
+    pub level: Level,
+    /// Part of `-level.rate` that is boil-off, litres per second.
+    pub boiloff_rate: f64,
+    /// Of the resource, from the catalogue: kg per litre, and the fraction
+    /// of capacity that boils off per second uncooled.
+    pub density: f64,
+    pub boiloff_per_second: f64,
+}
+
+impl Tank {
+    pub fn cooling_max_stage(&self) -> u32 {
+        catalog::cooling_max_stage(self.tier)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Battery {
+    /// Joules.
+    pub capacity: f64,
+    pub level: Level,
+    /// The low-charge alarm is raised (see [`catalog::BATTERY_LOW`]).
+    pub low: bool,
+}
+
+/// What a part's electrical devices are doing: fraction of rated power,
+/// from the solver. Zero for a device the part does not have.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Devices {
+    pub load: f64,
+    pub generator: f64,
+    pub solar: f64,
+    pub fuel_cell: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub id: PartId,
+    /// Zero for the root.
+    pub parent: PartId,
+    /// Key into the part catalogue.
+    pub name: String,
+    /// What the catalogue says this part is; `None` if it does not know the
+    /// name (then the part has no mass and does nothing).
+    pub def: Option<Arc<PartDef>>,
+    /// Rest pose and attachment, carried for the client.
+    pub placement: Placement,
+    pub tanks: Vec<Tank>,
+    pub battery: Option<Battery>,
+    /// Stages this part's tanks are marked as feeding, besides their own
+    /// (decision D8). A stage is named by the number of the staging event
+    /// that discards it: the number of stages still to fire after that
+    /// event, so the last stage is 0, and [`NEVER_DISCARDED`] names what is
+    /// left at the end. See [`Vessel::discard_stages`]. Configuration: part
+    /// of the structure hash.
+    pub feeds: Vec<i32>,
+    /// Engines: staged, so the throttle applies.
+    pub ignited: bool,
+    /// Fuel cells: switched on by the controller.
+    pub fuel_cell_running: bool,
+    /// Engines: fraction of maximum thrust being delivered, from the solver.
+    pub thrust_fraction: f64,
+    pub devices: Devices,
+}
+
+impl Part {
+    pub fn def(&self) -> Option<&PartDef> {
+        self.def.as_deref()
+    }
+
+    pub fn title(&self) -> &str {
+        self.def().map_or(self.name.as_str(), |d| d.title.as_str())
+    }
+
+    pub fn is_decoupler(&self) -> bool {
+        self.def().is_some_and(|d| d.decoupler.is_some())
+    }
+
+    /// Thrust in newtons.
+    pub fn thrust(&self) -> f64 {
+        self.def().and_then(|d| d.engine.as_ref()).map_or(0.0, |e| e.max_thrust * self.thrust_fraction)
+    }
+
+    /// Wet mass in kg as a ramp anchored at `ut`.
+    pub fn mass(&self, ut: f64) -> Level {
+        let mut value = self.def().map_or(0.0, |d| d.dry_mass);
+        let mut rate = 0.0;
+        for t in &self.tanks {
+            value += t.level.at(ut, t.capacity) * t.density;
+            rate += t.level.rate * t.density;
+        }
+        Level { ut, value, rate }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Situation {
+    Prelaunch,
+    Landed,
+    Splashed,
+    Flying,
+    SubOrbital,
+    Orbiting,
+    Escaping,
+}
+
+/// Position and motion of a vessel as a whole: body-centred inertial frame,
+/// +Z north (see `proto/nova_control.proto`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Kinematics {
+    pub body: u32,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub rotation: [f64; 4],
+    pub angular_velocity: [f64; 3],
+    pub situation: Situation,
+}
+
+/// Keplerian elements about `body`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Orbit {
+    pub body: u32,
+    pub elements: nova_sim::OrbitalElements,
+}
+
+/// Per-part kinematic detail from a client snapshot. The server stores it
+/// and hands it back; it does not interpret it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartKinematics {
+    pub part: PartId,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Vessel {
+    pub id: VesselId,
+    pub name: String,
+    /// Changes exactly when the part set or tree changes.
+    pub revision: u64,
+    /// Root first, parents before children.
+    pub parts: Vec<Part>,
+    /// Remaining stages in firing order; the first fires next.
+    pub stages: Vec<Vec<PartId>>,
+    /// 0..1, from the client's controls.
+    pub throttle: f64,
+    pub kinematics: Kinematics,
+    pub part_kinematics: Vec<PartKinematics>,
+    /// Set while the vessel is on rails.
+    pub orbit: Option<Orbit>,
+    pub static_pressure_kpa: f64,
+    /// Something the simulation depends on changed (a demand, the orbit);
+    /// bring it in line before reporting. Structure changes are detected by
+    /// `revision`.
+    pub dirty: bool,
+    /// Solar arrays are lit. From the simulation.
+    pub sunlit: bool,
+    /// Why the resource simulation of this vessel has stopped, if it has
+    /// (solver-spec §6.6). Nothing flows on a vessel in this state.
+    pub fault: Option<String>,
+}
+
+impl Vessel {
+    pub fn part(&self, id: PartId) -> Option<&Part> {
+        self.parts.iter().find(|p| p.id == id)
+    }
+
+    pub fn part_mut(&mut self, id: PartId) -> Option<&mut Part> {
+        self.parts.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Whether it has a command part: the player can fly it.
+    pub fn controllable(&self) -> bool {
+        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command))
+    }
+
+    pub fn root(&self) -> PartId {
+        self.parts.first().map_or(0, |p| p.id)
+    }
+
+    pub fn part_ids(&self) -> Vec<PartId> {
+        self.parts.iter().map(|p| p.id).collect()
+    }
+
+    /// Total wet mass at `ut`, kg.
+    pub fn mass(&self, ut: f64) -> f64 {
+        self.parts.iter().map(|p| p.mass(ut).value).sum()
+    }
+
+    /// The number of a remaining stage: how many stages are still to fire
+    /// after it. Stable while earlier stages fire.
+    pub fn stage_number(&self, index: usize) -> i32 {
+        self.stages.len().saturating_sub(1).saturating_sub(index) as i32
+    }
+
+    /// For every part, the number of the stage whose firing separates it
+    /// from the root, or [`NEVER_DISCARDED`]. Parts with the same number
+    /// leave together and are one *stage* for propellant reach and drain
+    /// order (decision D8, solver-spec §3.5).
+    ///
+    /// A decoupler takes everything below it. A decoupler in no stage never
+    /// fires. (One that has fired is not here to ask about: the server
+    /// separates the vessel in the same step as it fires the stage.)
+    pub fn discard_stages(&self) -> BTreeMap<PartId, i32> {
+        let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
+        for (i, stage) in self.stages.iter().enumerate() {
+            for id in stage {
+                own.insert(*id, self.stage_number(i));
+            }
+        }
+        let mut out: BTreeMap<PartId, i32> = BTreeMap::new();
+        // Parts are ordered parents-first.
+        for part in &self.parts {
+            let inherited = out.get(&part.parent).copied().unwrap_or(NEVER_DISCARDED);
+            let separates = part.parent != 0 && part.is_decoupler();
+            let here = match (separates, own.get(&part.id)) {
+                (true, Some(n)) => *n,
+                _ => NEVER_DISCARDED,
+            };
+            out.insert(part.id, inherited.max(here));
+        }
+        out
+    }
+
+    /// Restores the "root first, parents before children" order, keeping
+    /// siblings in their current relative order, and drops stage entries for
+    /// parts that are gone.
+    fn normalise(&mut self) {
+        let ids: BTreeSet<PartId> = self.parts.iter().map(|p| p.id).collect();
+        let mut placed: BTreeSet<PartId> = BTreeSet::new();
+        let mut rest = std::mem::take(&mut self.parts);
+        while !rest.is_empty() {
+            let before = rest.len();
+            let mut later = Vec::new();
+            for p in rest {
+                if p.parent == 0 || !ids.contains(&p.parent) || placed.contains(&p.parent) {
+                    placed.insert(p.id);
+                    self.parts.push(p);
+                } else {
+                    later.push(p);
+                }
+            }
+            rest = later;
+            if rest.len() == before {
+                // A cycle; cannot happen with the operations below, but do not
+                // loop forever if it does.
+                self.parts.append(&mut rest);
+            }
+        }
+        for stage in &mut self.stages {
+            stage.retain(|id| ids.contains(id));
+        }
+        self.stages.retain(|s| !s.is_empty());
+        self.part_kinematics.retain(|k| ids.contains(&k.part));
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Scene {
+    MainMenu,
+    SpaceCenter,
+    Editor,
+    Flight,
+    TrackingStation,
+}
+
+/// Why a structural operation was refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorldError {
+    UnknownVessel(VesselId),
+    UnknownPart(PartId),
+    UnknownCraft(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for WorldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorldError::UnknownVessel(v) => write!(f, "no vessel {v}"),
+            WorldError::UnknownPart(p) => write!(f, "no part {p}"),
+            WorldError::UnknownCraft(c) => write!(f, "no craft named {c:?}"),
+            WorldError::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct World {
+    pub title: String,
+    pub ut: f64,
+    pub scene: Scene,
+    pub vessels: BTreeMap<VesselId, Vessel>,
+    /// Zero for none.
+    pub active_vessel: VesselId,
+    pub next_vessel_id: u32,
+    pub next_part_id: u32,
+}
+
+impl World {
+    pub fn new(title: &str) -> Self {
+        World {
+            title: title.to_string(),
+            ut: 0.0,
+            scene: Scene::SpaceCenter,
+            vessels: BTreeMap::new(),
+            active_vessel: 0,
+            next_vessel_id: 1,
+            next_part_id: 1,
+        }
+    }
+
+    fn mint_vessel_id(&mut self) -> VesselId {
+        let id = self.next_vessel_id;
+        self.next_vessel_id += 1;
+        id
+    }
+
+    fn mint_part_id(&mut self) -> PartId {
+        let id = self.next_part_id;
+        self.next_part_id += 1;
+        id
+    }
+
+    /// [`Self::launch_from`] the built-in fixture catalogue.
+    pub fn launch(&mut self, craft: &str, kinematics: Kinematics) -> Result<VesselId, WorldError> {
+        self.launch_from(Catalog::builtin(), craft, kinematics)
+    }
+
+    /// Creates a vessel from one of the catalogue's crafts, tanks and
+    /// batteries full.
+    pub fn launch_from(&mut self, catalog: &Catalog, craft: &str, kinematics: Kinematics) -> Result<VesselId, WorldError> {
+        let def = catalog.craft(craft).ok_or_else(|| WorldError::UnknownCraft(craft.to_string()))?.clone();
+        let ut = self.ut;
+        let ids: Vec<PartId> = def.parts.iter().map(|_| self.mint_part_id()).collect();
+        let mut parts = Vec::new();
+        let mut stages: Vec<Vec<PartId>> = Vec::new();
+        for (i, cp) in def.parts.iter().enumerate() {
+            let pd = catalog
+                .part(&cp.part)
+                .ok_or_else(|| WorldError::Invalid(format!("craft {craft} uses part {}, which has no Nova definition", cp.part)))?;
+            parts.push(Part {
+                id: ids[i],
+                parent: cp.parent.map_or(0, |p| ids[p]),
+                name: pd.name.to_string(),
+                def: Some(pd.clone()),
+                placement: cp.placement.clone(),
+                tanks: pd
+                    .tanks
+                    .iter()
+                    .map(|t| {
+                        let resource = catalog.resource(&t.resource);
+                        Tank {
+                            resource: t.resource.to_string(),
+                            capacity: t.capacity,
+                            tier: t.tier,
+                            cooling_stage: 0,
+                            level: Level::constant(ut, t.capacity),
+                            boiloff_rate: 0.0,
+                            density: resource.map_or(0.0, |r| r.density),
+                            boiloff_per_second: resource.map_or(0.0, |r| r.boiloff_per_second),
+                        }
+                    })
+                    .collect(),
+                battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
+                feeds: cp.feeds.to_vec(),
+                ignited: false,
+                fuel_cell_running: false,
+                thrust_fraction: 0.0,
+                devices: Devices::default(),
+            });
+            if let Some(stage) = cp.stage {
+                if stages.len() <= stage {
+                    stages.resize(stage + 1, Vec::new());
+                }
+                stages[stage].push(ids[i]);
+            }
+        }
+        let id = self.mint_vessel_id();
+        self.vessels.insert(
+            id,
+            Vessel {
+                id,
+                name: def.title.to_string(),
+                revision: 1,
+                parts,
+                stages,
+                throttle: 0.0,
+                kinematics,
+                part_kinematics: Vec::new(),
+                orbit: None,
+                static_pressure_kpa: 0.0,
+                dirty: true,
+                sunlit: true,
+                fault: None,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Splits `sets` off `vessel` into new vessels, one per set. Each set
+    /// must be a connected subtree that does not contain the vessel's root.
+    /// Returns the new vessel ids, in the order of `sets`.
+    pub fn split(
+        &mut self,
+        vessel: VesselId,
+        sets: &[(Vec<PartId>, Option<Kinematics>)],
+    ) -> Result<Vec<VesselId>, WorldError> {
+        let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        // Validate everything before changing anything.
+        let mut taken: BTreeSet<PartId> = BTreeSet::new();
+        for (set, _) in sets {
+            if set.is_empty() {
+                return Err(WorldError::Invalid("empty part set".into()));
+            }
+            let members: BTreeSet<PartId> = set.iter().copied().collect();
+            if members.len() != set.len() {
+                return Err(WorldError::Invalid("a part is listed twice in one set".into()));
+            }
+            let mut roots = 0;
+            for id in set {
+                let part = v.part(*id).ok_or(WorldError::UnknownPart(*id))?;
+                if !taken.insert(*id) {
+                    return Err(WorldError::Invalid(format!("part {id} is in more than one set")));
+                }
+                if part.parent == 0 {
+                    return Err(WorldError::Invalid(format!("part {id} is the root of vessel {vessel}")));
+                }
+                if !members.contains(&part.parent) {
+                    roots += 1;
+                }
+            }
+            if roots != 1 {
+                return Err(WorldError::Invalid(format!(
+                    "a part set must be one connected subtree; this one has {roots} roots"
+                )));
+            }
+        }
+        // What is left must be connected too: no remaining part may hang
+        // below a departing one.
+        for p in &v.parts {
+            if !taken.contains(&p.id) && taken.contains(&p.parent) {
+                return Err(WorldError::Invalid(format!(
+                    "part {} would be left attached to departing part {}",
+                    p.id, p.parent
+                )));
+            }
+        }
+
+        let mut new_ids = Vec::new();
+        for (set, kin) in sets {
+            let id = self.mint_vessel_id();
+            new_ids.push(id);
+            let members: BTreeSet<PartId> = set.iter().copied().collect();
+            let Some(v) = self.vessels.get_mut(&vessel) else { continue };
+            let (mut gone, kept): (Vec<Part>, Vec<Part>) =
+                std::mem::take(&mut v.parts).into_iter().partition(|p| members.contains(&p.id));
+            v.parts = kept;
+            for p in &mut gone {
+                if !members.contains(&p.parent) {
+                    p.parent = 0;
+                }
+            }
+            let mut stages = v.stages.clone();
+            for s in &mut stages {
+                s.retain(|id| members.contains(id));
+            }
+            let mut new = Vessel {
+                id,
+                name: format!("{} Debris", v.name),
+                revision: 1,
+                parts: gone,
+                stages,
+                throttle: 0.0,
+                kinematics: kin.unwrap_or(v.kinematics),
+                part_kinematics: v.part_kinematics.iter().filter(|k| members.contains(&k.part)).cloned().collect(),
+                orbit: None,
+                static_pressure_kpa: v.static_pressure_kpa,
+                dirty: true,
+                sunlit: v.sunlit,
+                fault: None,
+            };
+            new.normalise();
+            self.vessels.insert(id, new);
+        }
+        if let Some(v) = self.vessels.get_mut(&vessel) {
+            v.revision += 1;
+            v.dirty = true;
+            v.normalise();
+        }
+        Ok(new_ids)
+    }
+
+    /// Separates `vessel` at the joint between `part` and its parent: `part`
+    /// and everything below it become a new vessel, placed where they
+    /// rigidly are ([`separated_kinematics`]). The server's own decision
+    /// (staging a decoupler; undocking later). Returns the new vessel's id.
+    pub fn separate(&mut self, vessel: VesselId, part: PartId) -> Result<VesselId, WorldError> {
+        let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        let kinematics = separated_kinematics(v, part).ok_or(WorldError::UnknownPart(part))?;
+        let set = subtree(v, part);
+        let new = self.split(vessel, &[(set, Some(kinematics))])?;
+        new.first().copied().ok_or_else(|| WorldError::Invalid("the separation made no vessel".into()))
+    }
+
+    /// Removes one part that has nothing attached beyond it. Returns
+    /// whether `vessel` still exists: removing its last part ends it.
+    ///
+    /// A part with children is refused. Which piece of a broken vessel is
+    /// which is for whoever saw it break to say (the client, with a split),
+    /// never for the server to work out; in particular nothing inherits the
+    /// identity of a vessel whose root part is destroyed.
+    pub fn destroy_part(&mut self, vessel: VesselId, part: PartId) -> Result<bool, WorldError> {
+        let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        v.part(part).ok_or(WorldError::UnknownPart(part))?;
+        if let Some(child) = v.parts.iter().find(|p| p.parent == part) {
+            return Err(WorldError::Invalid(format!(
+                "part {part} still has part {} attached to it; say where that went first",
+                child.id
+            )));
+        }
+        if v.parts.len() == 1 {
+            self.vessels.remove(&vessel);
+            if self.active_vessel == vessel {
+                self.active_vessel = 0;
+            }
+            return Ok(false);
+        }
+        v.parts.retain(|p| p.id != part);
+        v.revision += 1;
+        v.dirty = true;
+        v.normalise();
+        Ok(true)
+    }
+
+    /// Merges `b` into `a`: `b`'s tree is re-rooted at `port_b` and attached
+    /// under `port_a`. `a` survives.
+    pub fn dock(&mut self, a: VesselId, port_a: PartId, b: VesselId, port_b: PartId) -> Result<(), WorldError> {
+        if a == b {
+            return Err(WorldError::Invalid("a vessel cannot dock with itself".into()));
+        }
+        let va = self.vessels.get(&a).ok_or(WorldError::UnknownVessel(a))?;
+        va.part(port_a).ok_or(WorldError::UnknownPart(port_a))?;
+        let vb = self.vessels.get(&b).ok_or(WorldError::UnknownVessel(b))?;
+        vb.part(port_b).ok_or(WorldError::UnknownPart(port_b))?;
+
+        let Some(mut vb) = self.vessels.remove(&b) else { return Err(WorldError::UnknownVessel(b)) };
+        // Re-root: reverse every parent link on the path from port_b up to
+        // b's old root.
+        let mut path = vec![port_b];
+        while let Some(parent) = vb.part(path[path.len() - 1]).map(|p| p.parent).filter(|p| *p != 0) {
+            path.push(parent);
+        }
+        for pair in path.windows(2) {
+            if let Some(p) = vb.part_mut(pair[1]) {
+                p.parent = pair[0];
+            }
+        }
+        if let Some(p) = vb.part_mut(port_b) {
+            p.parent = port_a;
+        }
+        let Some(va) = self.vessels.get_mut(&a) else { return Err(WorldError::UnknownVessel(a)) };
+        va.parts.append(&mut vb.parts);
+        va.stages.append(&mut vb.stages);
+        va.part_kinematics.append(&mut vb.part_kinematics);
+        va.revision += 1;
+        va.dirty = true;
+        va.normalise();
+        if self.active_vessel == b {
+            self.active_vessel = a;
+        }
+        Ok(())
+    }
+
+    pub fn remove_vessel(&mut self, vessel: VesselId) -> Result<Vessel, WorldError> {
+        let v = self.vessels.remove(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        if self.active_vessel == vessel {
+            self.active_vessel = 0;
+        }
+        Ok(v)
+    }
+
+    /// The vessel and index of the part with this id.
+    pub fn find_part(&self, part: PartId) -> Option<VesselId> {
+        self.vessels.values().find(|v| v.part(part).is_some()).map(|v| v.id)
+    }
+}
+
+/// The vessel the player flies once the active one has ended (its root
+/// part was destroyed, or it was recovered or terminated). The server's
+/// choice, never KSP's (proto/nova_control.proto, SetActiveVessel).
+///
+/// `pieces` are the vessels the ended one broke into. They come before
+/// every other vessel: the player stays with what is left of the craft.
+/// Among equals, a vessel that can be controlled (it has a command part)
+/// comes first, then the most massive, then the lowest id. If nothing
+/// controllable is left the player is given the largest piece of wreckage
+/// to watch; with no vessel at all the answer is 0, and nothing is flown.
+pub fn choose_active(world: &World, pieces: &BTreeSet<VesselId>) -> VesselId {
+    let ut = world.ut;
+    world
+        .vessels
+        .values()
+        .max_by(|a, b| {
+            let key = |v: &Vessel| (pieces.contains(&v.id), v.controllable());
+            key(a)
+                .cmp(&key(b))
+                .then(a.mass(ut).total_cmp(&b.mass(ut)))
+                // max_by keeps the last of equals: the lower id is the greater.
+                .then(b.id.cmp(&a.id))
+        })
+        .map_or(0, |v| v.id)
+}
+
+/// `root` and everything below it.
+pub fn subtree(v: &Vessel, root: PartId) -> Vec<PartId> {
+    let mut out = vec![root];
+    let mut members: BTreeSet<PartId> = BTreeSet::from([root]);
+    // Parts are ordered parents-first, so one pass finds every descendant.
+    for p in &v.parts {
+        if members.contains(&p.parent) && members.insert(p.id) {
+            out.push(p.id);
+        }
+    }
+    out
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_conj(q: [f64; 4]) -> [f64; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let r = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), quat_conj(q));
+    [r[0], r[1], r[2]]
+}
+
+fn quat_unit(q: [f64; 4]) -> [f64; 4] {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 0.0 && n.is_finite() {
+        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// A part's rest pose, in KSP's part axes: position, and rotation as a
+/// Unity quaternion. The identity where the craft gave none.
+fn rest_pose(p: &Part) -> ([f64; 3], [f64; 4]) {
+    let position = p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+    let rotation = match &p.placement.org_rot {
+        Some(q) if [q.x, q.y, q.z, q.w].iter().any(|x| *x != 0.0) => quat_unit([q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
+        _ => [0.0, 0.0, 0.0, 1.0],
+    };
+    (position, rotation)
+}
+
+/// Where a part is relative to its vessel's root part, from the two rest
+/// poses: `offset` in the root's own axes (the protocol's), metres, and the
+/// part's attitude relative to the root's.
+///
+/// Rest poses are in KSP's part axes and the craft's frame; the protocol's
+/// part axes have Y and Z swapped, which also turns a Unity quaternion
+/// `(x, y, z, w)` into `(-x, -z, -y, w)`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RelativePose {
+    pub offset: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+pub fn relative_pose(v: &Vessel, part: PartId) -> Option<RelativePose> {
+    let root = v.parts.first()?;
+    let part = v.part(part)?;
+    let (root_position, root_rotation) = rest_pose(root);
+    let (position, rotation) = rest_pose(part);
+    let in_craft = [position[0] - root_position[0], position[1] - root_position[1], position[2] - root_position[2]];
+    let in_root = quat_rotate(quat_conj(root_rotation), in_craft);
+    let relative = quat_mul(quat_conj(root_rotation), rotation);
+    Some(RelativePose {
+        offset: [in_root[0], in_root[2], in_root[1]],
+        rotation: [-relative[0], -relative[2], -relative[1], relative[3]],
+    })
+}
+
+/// The kinematics of something held rigidly at `pose` from a vessel root
+/// that is at `k`: the position and attitude exactly; the velocity and
+/// rotation rate of the whole, which for a vessel that is turning differs
+/// from the piece's own by the rate times its distance from the centre of
+/// mass.
+pub fn carried(k: &Kinematics, pose: &RelativePose) -> Kinematics {
+    let offset = quat_rotate(k.rotation, pose.offset);
+    Kinematics {
+        position: [k.position[0] + offset[0], k.position[1] + offset[1], k.position[2] + offset[2]],
+        rotation: quat_unit(quat_mul(k.rotation, pose.rotation)),
+        ..*k
+    }
+}
+
+/// Where the vessel that `part` and everything below it would form is,
+/// while it is still rigidly part of `v`. This is what the server holds for
+/// a vessel it has separated until the client's frames describe it
+/// (proto/nova_control.proto, Separate).
+pub fn separated_kinematics(v: &Vessel, part: PartId) -> Option<Kinematics> {
+    Some(carried(&v.kinematics, &relative_pose(v, part)?))
+}
+
+/// The quaternion (x, y, z, w) of the rotation whose matrix has these
+/// columns, which must be orthonormal and right-handed.
+fn quat_from_columns(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [f64; 4] {
+    let (m00, m10, m20) = (x[0], x[1], x[2]);
+    let (m01, m11, m21) = (y[0], y[1], y[2]);
+    let (m02, m12, m22) = (z[0], z[1], z[2]);
+    let trace = m00 + m11 + m22;
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s]
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]
+    };
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+}
+
+/// Where a craft whose root part is `root_height` above its lowest point
+/// stands on `site` at `ut`: on the surface, moving with the ground, its
+/// root part's axes along east, north and up (`LaunchSite` in
+/// proto/nova_control.proto). `None` if the site's body is not in `bodies`.
+pub fn launch_site(bodies: &nova_sim::Ephemeris, site: &LaunchSite, root_height: f64, ut: f64) -> Option<Kinematics> {
+    let b = bodies.bodies().iter().find(|b| b.id.0 == site.body)?;
+    let omega = if b.rotation.rotates && b.rotation.period_seconds != 0.0 {
+        std::f64::consts::TAU / b.rotation.period_seconds
+    } else {
+        0.0
+    };
+    let theta = b.rotation.initial_rotation_rad + omega * ut + site.longitude;
+    let lat = site.latitude;
+    let r = b.radius + site.altitude + root_height;
+    let up = [lat.cos() * theta.cos(), lat.cos() * theta.sin(), lat.sin()];
+    let east = [-theta.sin(), theta.cos(), 0.0];
+    let north = [-lat.sin() * theta.cos(), -lat.sin() * theta.sin(), lat.cos()];
+    let position = [r * up[0], r * up[1], r * up[2]];
+    // omega × r, with omega along +Z.
+    let velocity = [-omega * position[1], omega * position[0], 0.0];
+    Some(Kinematics {
+        body: site.body,
+        position,
+        velocity,
+        rotation: quat_from_columns(east, north, up),
+        angular_velocity: [0.0, 0.0, omega],
+        situation: Situation::Prelaunch,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kin() -> Kinematics {
+        Kinematics {
+            body: 1,
+            position: [700_000.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angular_velocity: [0.0; 3],
+            situation: Situation::Prelaunch,
+        }
+    }
+
+    fn launched() -> (World, VesselId) {
+        let mut w = World::new("t");
+        let v = w.launch("two-stage", kin()).unwrap();
+        (w, v)
+    }
+
+    /// Every part has a unique id, exactly one root per vessel, and parents
+    /// come before children.
+    fn assert_well_formed(w: &World) {
+        let mut seen = BTreeSet::new();
+        for v in w.vessels.values() {
+            assert!(!v.parts.is_empty());
+            let mut placed = BTreeSet::new();
+            for (i, p) in v.parts.iter().enumerate() {
+                assert!(seen.insert(p.id), "part {} appears twice", p.id);
+                assert_eq!(p.parent == 0, i == 0, "vessel {} part {}", v.id, p.id);
+                if p.parent != 0 {
+                    assert!(placed.contains(&p.parent), "part {} before its parent", p.id);
+                }
+                placed.insert(p.id);
+            }
+            for s in &v.stages {
+                for id in s {
+                    assert!(placed.contains(id));
+                }
+            }
+        }
+    }
+
+    fn all_parts(w: &World) -> BTreeSet<PartId> {
+        w.vessels.values().flat_map(|v| v.part_ids()).collect()
+    }
+
+    #[test]
+    fn the_next_active_vessel_is_a_piece_first_then_controllable_then_massive_then_the_lowest_id() {
+        let k = Kinematics { body: 1, position: [700_000.0, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Orbiting };
+        let mut w = World::new("t");
+        assert_eq!(choose_active(&w, &BTreeSet::new()), 0, "no vessel: none is active");
+
+        // A two-stage craft broken in two: the core with its RTG (it can be
+        // controlled, and is light) and everything else (heavy, and not).
+        let core = w.launch("two-stage", k).unwrap();
+        let ids = w.vessels[&core].part_ids();
+        let wreck = w.split(core, &[(ids[2..].to_vec(), None)]).unwrap()[0];
+        let (a, b) = (w.launch("probe", k).unwrap(), w.launch("probe", k).unwrap());
+        let mass = |w: &World, id: VesselId| w.vessels[&id].mass(w.ut);
+        assert!(w.vessels[&core].controllable() && !w.vessels[&wreck].controllable());
+        assert!(mass(&w, wreck) > mass(&w, core) && mass(&w, core) > mass(&w, a) && mass(&w, a) == mass(&w, b));
+
+        let pieces = |ids: &[VesselId]| ids.iter().copied().collect::<BTreeSet<_>>();
+        assert_eq!(choose_active(&w, &pieces(&[core, wreck])), core, "among the pieces, the one that can be controlled, light as it is");
+        assert_eq!(choose_active(&w, &pieces(&[wreck])), wreck, "a piece before any other vessel, controllable or not");
+        assert_eq!(choose_active(&w, &pieces(&[])), core, "no piece: the controllable vessels, the most massive first");
+        assert_eq!(choose_active(&w, &pieces(&[a, b])), a, "equal in everything: the lowest id");
+        assert_eq!(choose_active(&w, &pieces(&[9999])), core, "a piece that no longer exists is not chosen");
+        w.remove_vessel(core).unwrap();
+        w.remove_vessel(a).unwrap();
+        w.remove_vessel(b).unwrap();
+        assert_eq!(choose_active(&w, &pieces(&[])), wreck, "nothing controllable is left: the wreckage is what there is to watch");
+        // It only answers; setting the active vessel is the core's.
+        assert_eq!(w.active_vessel, 0);
+    }
+
+    #[test]
+    fn split_conserves_parts_and_mass_and_keeps_the_root_side_identity() {
+        let (mut w, v) = launched();
+        let before_parts = all_parts(&w);
+        let before_mass = w.vessels[&v].mass(0.0);
+        let root = w.vessels[&v].root();
+        let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
+        let set = subtree(&w.vessels[&v], decoupler);
+        assert_eq!(set.len(), 3);
+
+        let new = w.split(v, &[(set.clone(), None)]).unwrap();
+        assert_well_formed(&w);
+        assert_eq!(all_parts(&w), before_parts);
+        assert_eq!(w.vessels[&v].root(), root);
+        assert_eq!(w.vessels[&v].revision, 2);
+        assert_eq!(w.vessels[&new[0]].root(), decoupler);
+        let after_mass: f64 = w.vessels.values().map(|x| x.mass(0.0)).sum();
+        assert!((after_mass - before_mass).abs() < 1e-9);
+        // Stages follow their parts.
+        assert_eq!(w.vessels[&v].stages.len(), 1);
+        assert_eq!(w.vessels[&new[0]].stages.len(), 2);
+    }
+
+    #[test]
+    fn split_refuses_sets_that_are_not_a_subtree_and_changes_nothing() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        let before = w.clone();
+        // The root.
+        assert!(w.split(v, &[(vec![ids[0]], None)]).is_err());
+        // Two unconnected parts.
+        assert!(w.split(v, &[(vec![ids[1], ids[7]], None)]).is_err());
+        // A part with its child left behind.
+        assert!(w.split(v, &[(vec![ids[5]], None)]).is_err());
+        // The same part in two sets.
+        assert!(w.split(v, &[(vec![ids[7]], None), (vec![ids[7]], None)]).is_err());
+        // Unknown part, empty set, unknown vessel.
+        assert!(w.split(v, &[(vec![999], None)]).is_err());
+        assert!(w.split(v, &[(vec![], None)]).is_err());
+        assert!(w.split(99, &[(vec![ids[7]], None)]).is_err());
+        assert_eq!(w, before);
+    }
+
+    #[test]
+    fn dock_is_the_inverse_of_split_for_the_part_set() {
+        let (mut w, v) = launched();
+        let before_parts = all_parts(&w);
+        let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
+        let engine = w.vessels[&v].part(decoupler).unwrap().parent;
+        let set = subtree(&w.vessels[&v], decoupler);
+        let booster_engine = *set.last().unwrap();
+        let new = w.split(v, &[(set, None)]).unwrap()[0];
+
+        // Dock the debris back on by its far end: the tree is re-rooted.
+        w.dock(v, engine, new, booster_engine).unwrap();
+        assert_well_formed(&w);
+        assert_eq!(w.vessels.len(), 1);
+        assert_eq!(all_parts(&w), before_parts);
+        let merged = &w.vessels[&v];
+        assert_eq!(merged.part(booster_engine).unwrap().parent, engine);
+        assert_eq!(merged.part(decoupler).unwrap().parent, merged.parts[6].id);
+        assert_eq!(merged.stages.iter().map(Vec::len).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn a_part_with_parts_beyond_it_cannot_be_destroyed_and_nothing_changes() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        let before = w.clone();
+        // ids[2] is the cryo tank: the mono tank and the engine (which
+        // carries the whole booster) hang from it.
+        assert!(matches!(w.destroy_part(v, ids[2]), Err(WorldError::Invalid(_))));
+        // The root, with everything hanging from it: nothing inherits.
+        assert!(matches!(w.destroy_part(v, ids[0]), Err(WorldError::Invalid(_))));
+        assert!(matches!(w.destroy_part(v, 999), Err(WorldError::UnknownPart(999))));
+        assert!(matches!(w.destroy_part(99, ids[1]), Err(WorldError::UnknownVessel(99))));
+        assert_eq!(w, before);
+    }
+
+    #[test]
+    fn destroying_leaves_children_first_takes_a_vessel_apart_and_its_last_part_ends_it() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        w.active_vessel = v;
+        // The RTG is a leaf.
+        assert_eq!(w.destroy_part(v, ids[1]), Ok(true));
+        assert_well_formed(&w);
+        assert_eq!(w.vessels[&v].revision, 2);
+        assert!(!all_parts(&w).contains(&ids[1]));
+        // Everything else, from the far end in.
+        for id in ids[2..].iter().rev() {
+            assert_eq!(w.destroy_part(v, *id), Ok(true), "part {id}");
+            assert_well_formed(&w);
+        }
+        assert_eq!(w.vessels[&v].part_ids(), vec![ids[0]]);
+        assert_eq!(w.destroy_part(v, ids[0]), Ok(false));
+        assert!(!w.vessels.contains_key(&v));
+        assert_eq!(w.active_vessel, 0);
+    }
+
+    #[test]
+    fn a_destroyed_root_is_reported_as_a_split_of_every_survivor_then_the_root_alone() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        // The probe core's children: the RTG and the cryo tank's subtree.
+        let survivors = vec![(vec![ids[1]], None), (subtree(&w.vessels[&v], ids[2]), None)];
+        let new = w.split(v, &survivors).unwrap();
+        assert_eq!(w.destroy_part(v, ids[0]), Ok(false));
+        assert_well_formed(&w);
+        assert!(!w.vessels.contains_key(&v), "the vessel ends with its root");
+        assert_eq!(w.vessels[&new[0]].part_ids(), vec![ids[1]]);
+        assert_eq!(w.vessels[&new[1]].root(), ids[2]);
+        assert_eq!(all_parts(&w), ids[1..].iter().copied().collect());
+    }
+
+    fn close3(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    #[test]
+    fn a_separated_vessel_is_where_its_root_part_rigidly_was() {
+        let mut w = World::new("t");
+        let catalog = Catalog::builtin();
+        let v = w.launch_from(catalog, "two-stage", kin()).unwrap();
+        // Give the stack rest poses: 1 m apart down KSP's -Y.
+        let ids = w.vessels[&v].part_ids();
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            for (i, p) in vessel.parts.iter_mut().enumerate() {
+                p.placement.org_pos = Some(nova_proto::save::Vec3 { x: 0.0, y: -(i as f32), z: 0.0 });
+            }
+            // Root axes: protocol +Z (KSP +Y, the stack axis) along inertial
+            // +X, by a quarter turn about +Y.
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            vessel.kinematics.rotation = [0.0, h, 0.0, h];
+            vessel.kinematics.velocity = [1.0, 2.0, 3.0];
+        }
+        let decoupler = ids[5];
+        let k = separated_kinematics(&w.vessels[&v], decoupler).unwrap();
+        // 5 m down the stack is 5 m along inertial -X.
+        assert!(close3(k.position, [700_000.0 - 5.0, 0.0, 0.0]), "{:?}", k.position);
+        assert_eq!(k.velocity, [1.0, 2.0, 3.0]);
+        assert_eq!(k.rotation, w.vessels[&v].kinematics.rotation);
+
+        // The root itself is where the vessel is.
+        let k0 = separated_kinematics(&w.vessels[&v], ids[0]).unwrap();
+        assert!(close3(k0.position, w.vessels[&v].kinematics.position));
+
+        let new = w.separate(v, decoupler).unwrap();
+        assert_well_formed(&w);
+        assert_eq!(w.vessels[&new].root(), decoupler);
+        assert_eq!(w.vessels[&new].part_ids(), ids[5..].to_vec());
+        assert!(close3(w.vessels[&new].kinematics.position, k.position));
+        // Rest poses are kept as launched, so a piece of the piece is placed
+        // relative to the piece's own root: 2 m further down.
+        let k2 = separated_kinematics(&w.vessels[&new], ids[7]).unwrap();
+        assert!(close3(k2.position, [700_000.0 - 7.0, 0.0, 0.0]), "{:?}", k2.position);
+        assert!(w.separate(v, ids[0]).is_err(), "a vessel is not separated from its own root");
+    }
+
+    #[test]
+    fn a_separated_vessels_attitude_follows_rest_rotations() {
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            // The decoupler is mounted turned a quarter about KSP's +X.
+            vessel.part_mut(ids[5]).unwrap().placement.org_rot = Some(nova_proto::save::Quat { x: h, y: 0.0, z: 0.0, w: h });
+            // The root is mounted turned the same way, and the part hangs
+            // 1 m along the craft's +Z.
+            vessel.parts[0].placement.org_rot = Some(nova_proto::save::Quat { x: h, y: 0.0, z: 0.0, w: h });
+            vessel.part_mut(ids[5]).unwrap().placement.org_pos = Some(nova_proto::save::Vec3 { x: 0.0, y: 0.0, z: 1.0 });
+        }
+        let k = separated_kinematics(&w.vessels[&v], ids[5]).unwrap();
+        // Same rest rotation as the root: the same attitude as the vessel.
+        assert!(k.rotation.iter().zip(&[0.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{:?}", k.rotation);
+        // Craft +Z seen from a root turned a quarter about +X (Unity:
+        // +Y goes to +Z) is the root's own +Y, which is the protocol's +Z.
+        assert!(close3([k.position[0] - 700_000.0, k.position[1], k.position[2]], [0.0, 0.0, 1.0]), "{:?}", k.position);
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let (mut w, v) = launched();
+        let first = all_parts(&w);
+        w.remove_vessel(v).unwrap();
+        let v2 = w.launch("two-stage", kin()).unwrap();
+        assert_ne!(v, v2);
+        assert!(all_parts(&w).is_disjoint(&first));
+    }
+}

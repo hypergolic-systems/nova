@@ -1,0 +1,23 @@
+# Nova's fixture resources. Names and densities follow
+# mod/Nova.Core/Resources/Resource.cs.
+
+[[resource]]
+name = "Electric Charge"
+density_kg_per_l = 0       # joules, not litres: it has no mass
+
+[[resource]]
+name = "Liquid Hydrogen"
+density_kg_per_l = 0.07
+boiloff_per_s = 5.0e-6     # fraction of capacity, uncooled
+
+[[resource]]
+name = "Liquid Oxygen"
+density_kg_per_l = 1.2
+
+[[resource]]
+name = "RP-1"
+density_kg_per_l = 0.8
+
+[[resource]]
+name = "Hydrazine"
+density_kg_per_l = 1.0

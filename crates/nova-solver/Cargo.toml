@@ -1,6 +1,6 @@
 [package]
 name = "nova-solver"
-description = "Nova resource-flow solver: problem model, invariant checkers for docs/solver-spec.md, and a reference (oracle) solver built from a lexicographic sequence of LPs."
+description = "Nova resource-flow solver: problem model, invariant checkers for docs/solver-spec.md, a reference (oracle) solver built from a lexicographic sequence of LPs, the fast solver that matches it, and the time layer (events, watches, trajectories, cycle skipping) built on it."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -15,4 +15,12 @@ nova-highs = { path = "../nova-highs" }
 
 [[bench]]
 name = "oracle"
+harness = false
+
+[[bench]]
+name = "fast"
+harness = false
+
+[[bench]]
+name = "sim"
 harness = false

@@ -60,7 +60,7 @@
 //! variable: it cannot move. The LP's variables are the fractional rates
 //! themselves, so a nearly empty store is a small coefficient in the balance
 //! rows and the fairness rows are well scaled whatever the spread of levels.
-//! Levels below 1e-12 of the largest in the resource are treated as 1e-12
+//! Levels below 4e-12 of the largest in the resource are treated as 4e-12
 //! of it (`MIN_WEIGHT`).
 
 use nova_highs::{ColIdx, Highs, RowIdx, Sense, INFINITY};
@@ -90,12 +90,21 @@ struct Var {
     fair: Option<(ColIdx, RowIdx)>,
 }
 
-/// Smallest weight a store is given, and the smallest matrix coefficient
-/// HiGHS is told to keep (its default threshold is 1e-9, its minimum 1e-12).
-/// A store emptier than this fraction of the fullest in its resource is
-/// split as if it held this fraction; its rate is then wrong by at most this
-/// fraction of the common fractional rate.
-const MIN_WEIGHT: f64 = 1e-12;
+/// The smallest matrix coefficient HiGHS is told to keep (its default
+/// threshold is 1e-9, its minimum 1e-12).
+const SMALL_MATRIX: f64 = 1e-12;
+
+/// Smallest weight a store is given. A store emptier than this fraction of
+/// the fullest in its resource is split as if it held this fraction; its
+/// rate is then wrong by at most this fraction of the common fractional
+/// rate.
+///
+/// It must be strictly above [`SMALL_MATRIX`]: HiGHS drops a coefficient
+/// *at* its threshold with a warning, which the wrapper treats as an error.
+/// (It used to equal it, and the oracle panicked on any problem with a store
+/// below 1e-12 of its neighbour — a tank a moment before it runs dry. Found
+/// by the time layer; see `tests/regressions.rs`.)
+const MIN_WEIGHT: f64 = 4e-12;
 
 /// Replace the LP's store rates for one resource by the R5 split. All rates
 /// are in units of `scale`. Returns what it cost, or `None` if the split was
@@ -213,7 +222,7 @@ fn split_part(
     h.set_option_str("parallel", "off");
     h.set_option_int("threads", 1);
     h.set_option_int("simplex_strategy", 4);
-    h.set_option_f64("small_matrix_value", MIN_WEIGHT);
+    h.set_option_f64("small_matrix_value", SMALL_MATRIX);
 
     // What a store's rate is proportional to, and its limit.
     let basis_of = |charge: bool, s: usize| {

@@ -1,0 +1,14 @@
+# STAND-IN: stock's FL-T100 Fuel Tank, simulated until Nova has a part of its own.
+# The values are stock's, converted: tonnes to kg, a unit of propellant to a
+# litre, a unit of ElectricCharge to 1 kJ, kN to N.
+part = "fuelTankSmallFlat"
+stand_in = true
+dry_mass_kg = 62.5
+
+[[tank]]
+resource = "LiquidFuel"
+capacity_l = 45
+
+[[tank]]
+resource = "Oxidizer"
+capacity_l = 55

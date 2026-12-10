@@ -2,7 +2,7 @@
 //!
 //! Three layers:
 //! - [`process`]: launch and reap a headless KSP (`-batchmode -nographics`),
-//!   one instance at a time, with its logs captured.
+//!   one instance per install directory, with its logs captured.
 //! - [`driver`]: client for the in-game `Nova.TestDriver` addon
 //!   (line-delimited JSON over TCP on 127.0.0.1) plus client-side waits.
 //! - [`scenario`]: scripted checks built from the two, exiting non-zero on
@@ -11,11 +11,14 @@
 //! The in-game half lives in `mod/Nova.TestDriver` and depends on stock KSP
 //! only.
 
+pub mod clone;
 pub mod cond;
 pub mod driver;
+pub mod nova;
 pub mod process;
 pub mod scenario;
 pub mod scenarios;
 
-/// TCP port the driver listens on unless overridden.
-pub const DEFAULT_PORT: u16 = 47610;
+/// `--port` value meaning "pick a free port". The port actually used is
+/// recorded in the run directory's instance.json.
+pub const AUTO_PORT: u16 = 0;

@@ -18,3 +18,10 @@ anyhow.workspace = true
 clap.workspace = true
 libc.workspace = true
 serde_json.workspace = true
+# For the Nova.Client scenarios: the topic channel as the UI sees it, and
+# the save file as the server wrote it.
+nova-proto = { path = "../nova-proto" }
+nova-scripted-client = { path = "../scripted-client" }
+# The definition-file format, for the attach nodes the harness extracts.
+nova-server = { path = "../nova-server" }
+prost.workspace = true

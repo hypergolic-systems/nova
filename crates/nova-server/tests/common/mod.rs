@@ -1,0 +1,168 @@
+//! Shared by the end-to-end tests: a real `nova-server` process in a
+//! scratch data directory.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use nova_scripted_client::{ScriptedClient, ServerProcess, TopicProbe};
+
+pub struct TestServer {
+    pub process: ServerProcess,
+    pub data_dir: PathBuf,
+}
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+impl TestServer {
+    /// Start the server as the mod would: no `--dev`, random token, random
+    /// ports, a pipe on stdin.
+    pub fn start(extra_args: &[&str]) -> Self {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let data_dir = std::env::temp_dir().join(format!("nova-server-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let mut args = vec!["--data-dir", data_dir.to_str().expect("utf-8 temp dir")];
+        args.extend_from_slice(extra_args);
+        let process = ServerProcess::spawn(Path::new(env!("CARGO_BIN_EXE_nova-server")), &args).expect("start nova-server");
+        TestServer { process, data_dir }
+    }
+
+    pub fn client(&self) -> ScriptedClient {
+        let a = &self.process.announcement;
+        ScriptedClient::connect(&a.control, &a.token).expect("control connection")
+    }
+
+    pub fn probe(&self) -> TopicProbe {
+        let a = &self.process.announcement;
+        TopicProbe::connect(&a.topics, &a.token).expect("topic connection")
+    }
+
+    pub fn quicksave_path(&self) -> PathBuf {
+        self.data_dir.join("saves").join("quicksave.nvs")
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.process.close_stdin();
+        let _ = self.process.wait_exit(std::time::Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+/// The fixture GameData the server has compiled in, on disk: `PART`
+/// configs under `NovaFixture`, Nova's definitions under `Nova/Data`.
+pub fn fixture_gamedata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/GameData")
+}
+
+/// A GameData directory shaped like stock's: the slice craft's seven parts
+/// in stock's format (fixtures/stock-shaped/README.txt).
+pub fn stock_shaped_gamedata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/stock-shaped/GameData")
+}
+
+/// The definitions Nova ships (`data/`: the stock stand-ins).
+pub fn shipped_definitions() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+/// Attach nodes extracted from a real KSP (`just extract-attach-nodes`).
+pub fn extracted_definitions() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/extracted")
+}
+
+/// What a server with no KSP runs the stock parts on.
+pub fn stock_definitions() -> Vec<PathBuf> {
+    vec![shipped_definitions(), extracted_definitions()]
+}
+
+/// The catalogue of the stock-shaped install, with no KSP connected.
+pub fn stock_catalog() -> nova_server::catalog::Catalog {
+    nova_server::catalog::Catalog::from_dirs(Some(&stock_shaped_gamedata()), &stock_definitions())
+}
+
+/// Server arguments for `gamedata` with these definitions.
+pub fn server_args(gamedata: &Path, definitions: &[PathBuf]) -> Vec<String> {
+    let mut args = vec!["--gamedata".to_string(), gamedata.to_str().unwrap().to_string()];
+    for dir in definitions {
+        args.extend(["--definitions".to_string(), dir.to_str().unwrap().to_string()]);
+    }
+    args
+}
+
+/// A scratch copy of a directory, to spoil.
+pub fn copy_dir(from: &Path, name: &str) -> PathBuf {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let to = std::env::temp_dir().join(format!("nova-scratch-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&to);
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let (src, dst) = (entry.path(), to.join(entry.file_name()));
+            if src.is_dir() {
+                copy(&src, &dst);
+            } else {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+    copy(from, &to);
+    to
+}
+
+/// The attach nodes a real KSP compiled, as the mod reports them: the
+/// extracted file stands for KSP's prefabs.
+pub fn ksp_nodes() -> std::collections::BTreeMap<String, nova_server::defs::NodeSet> {
+    let files = nova_server::defs::read_dir(&extracted_definitions(), "extracted").expect("reading the extracted nodes");
+    let read = nova_server::defs::read(&files);
+    assert_eq!(read.problems, Vec::<String>::new());
+    read.attach_nodes
+}
+
+pub fn node_to_proto(n: &nova_server::catalog::AttachNode) -> nova_proto::control::AttachNode {
+    use nova_proto::control as cp;
+    use nova_server::catalog::NodeKind;
+    let v = |v: [f64; 3]| Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] });
+    cp::AttachNode {
+        id: n.id.clone(),
+        kind: match n.kind {
+            NodeKind::Stack => cp::NodeKind::Stack,
+            NodeKind::Dock => cp::NodeKind::Dock,
+            NodeKind::Surface => cp::NodeKind::Surface,
+        } as i32,
+        position: v(n.position),
+        orientation: v(n.orientation),
+        size: n.size,
+    }
+}
+
+/// What a KSP that loaded `gamedata` would report: every part by name, as
+/// mod/Nova.Client does, with the attach nodes of its prefab.
+pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
+    let nodes = ksp_nodes();
+    let mut parts = Vec::new();
+    for file in ksp_cfg::read_gamedata(gamedata).expect("reading GameData") {
+        for node in file.parsed.root.nodes_named("PART") {
+            let Some(name) = node.get("name") else { continue };
+            let name = name.replace('_', ".");
+            let set = nodes.get(&name).cloned().unwrap_or_default();
+            parts.push(nova_proto::control::LoadedPart {
+                name,
+                attach_nodes: set.nodes.iter().map(node_to_proto).collect(),
+                surface_node: set.surface.as_ref().map(node_to_proto),
+                variants: set
+                    .variants
+                    .iter()
+                    .map(|(variant, nodes)| nova_proto::control::VariantNodes { variant: variant.clone(), attach_nodes: nodes.iter().map(node_to_proto).collect() })
+                    .collect(),
+            });
+        }
+    }
+    parts
+}
+
+pub fn close(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}

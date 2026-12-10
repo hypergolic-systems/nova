@@ -1,14 +1,14 @@
 // Nova topic channel: UI <-> nova-server, over WebSocket.
 //
-// STATUS: PROPOSAL (2026-12-09). See docs/topic-protocol.md, which is the
+// STATUS: accepted in outline; implemented by crates/nova-server. See docs/topic-protocol.md, which is the
 // normative description; this file is the schema it refers to. Both ends are
 // generated from this file (prost on the server, protobuf-es in the UI).
 //
 // One binary WebSocket message carries exactly one ClientMessage (UI ->
 // server) or one ServerMessage (server -> UI).
 //
-// Only the topics and commands needed by the first vertical slice (tanks)
-// are defined. The planned catalogue is listed in docs/topic-protocol.md §5.
+// Only the topics and commands needed so far (tanks, electrical power) are
+// defined. The planned catalogue is listed in docs/topic-protocol.md §5.
 
 syntax = "proto3";
 package nova.topics;
@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 1;
+  PROTOCOL_VERSION_CURRENT = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -97,22 +97,26 @@ message Pong {
 // Topics
 // ---------------------------------------------------------------------------
 
+// Vessel and part ids are the server's, and KSP's own (architecture D18):
+// 32-bit, never zero. Zero means "none".
+//
 // The scope of each kind (world, vessel or part) fixes what TopicRef.id means.
 enum TopicKind {
   TOPIC_KIND_UNSPECIFIED = 0;
-  // World scope: id is empty.
+  // World scope: id is zero.
   TOPIC_KIND_CLOCK = 1;     // payload: Clock
   TOPIC_KIND_SESSION = 2;   // payload: Session
   TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
+  TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
   // Part scope (id is a part id): none defined yet.
 }
 
 message TopicRef {
   TopicKind kind = 1;
-  string id = 2;  // vessel id or part id according to the kind's scope
+  uint32 id = 2;  // vessel id or part id according to the kind's scope
 }
 
 message Subscribe {
@@ -137,6 +141,7 @@ message TopicData {
     VesselList vessels = 12;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
+    VesselPower power = 22;
   }
 }
 
@@ -153,7 +158,7 @@ enum AbsentReason {
 message TopicAbsent {
   uint32 sub = 1;
   AbsentReason reason = 2;
-  string successor = 3;  // vessel id, for MERGED and MOVED
+  uint32 successor = 3;  // vessel id, for MERGED and MOVED; else zero
 }
 
 // ---------------------------------------------------------------------------
@@ -210,19 +215,23 @@ enum Scene {
 
 message Session {
   Scene scene = 1;
-  string active_vessel = 2;  // empty when there is none
+  uint32 active_vessel = 2;  // zero when there is none
 }
 
 // Keyed by vessel id. Delta merge: each entry in `vessels` replaces the entry
 // with the same id (or is added); each id in `removed` is deleted.
 message VesselList {
   repeated VesselSummary vessels = 1;
-  repeated string removed = 2;
+  repeated uint32 removed = 2;
 }
 
 message VesselSummary {
-  string id = 1;
+  uint32 id = 1;
   string name = 2;
+  // Not empty when the vessel's resource simulation has stopped
+  // (solver-spec §6.6): the reason, for display. Nothing flows on the vessel
+  // while this is set.
+  string fault = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +240,7 @@ message VesselSummary {
 
 // Never sent as a delta: a structure change resends the whole structure.
 message VesselStructure {
-  string vessel = 1;
+  uint32 vessel = 1;
   string name = 2;
   // Changes exactly when the part set or the tree changes.
   uint64 revision = 3;
@@ -239,8 +248,8 @@ message VesselStructure {
 }
 
 message PartNode {
-  string id = 1;
-  string parent = 2;  // empty for the root
+  uint32 id = 1;
+  uint32 parent = 2;  // zero for the root
   string name = 3;    // part definition name
   string title = 4;   // display title
 }
@@ -250,11 +259,11 @@ message PartNode {
 // that have tanks appear.
 message VesselTanks {
   repeated PartTanks parts = 1;
-  repeated string removed = 2;
+  repeated uint32 removed = 2;
 }
 
 message PartTanks {
-  string part = 1;
+  uint32 part = 1;
   repeated TankSlice slices = 2;
 }
 
@@ -279,6 +288,56 @@ message TankSlice {
   double boiloff_rate = 9;
 }
 
+// Keyed by part id. Delta merge: as VesselTanks. Only parts that have a
+// battery or an electrical device appear.
+message VesselPower {
+  repeated PartPower parts = 1;
+  repeated uint32 removed = 2;
+}
+
+message PartPower {
+  uint32 part = 1;
+  BatteryCharge battery = 2;  // absent when the part has no battery
+  repeated PowerDevice devices = 3;
+}
+
+message BatteryCharge {
+  Ramp charge = 1;      // joules; min = 0, max = capacity
+  double capacity = 2;  // joules
+  // The low-charge alarm: raised when the charge falls to `low_below`
+  // joules, cleared when it has risen back to `ok_above`.
+  bool low = 3;
+  double low_below = 4;
+  double ok_above = 5;
+}
+
+enum PowerDeviceKind {
+  POWER_DEVICE_KIND_UNSPECIFIED = 0;
+  POWER_DEVICE_KIND_LOAD = 1;         // a constant consumer (avionics)
+  POWER_DEVICE_KIND_GENERATOR = 2;    // constant output (RTG)
+  POWER_DEVICE_KIND_SOLAR_PANEL = 3;
+  POWER_DEVICE_KIND_FUEL_CELL = 4;
+}
+
+// One consumer or producer of electric charge. Its power is constant
+// between events.
+message PowerDevice {
+  PowerDeviceKind kind = 1;
+  // Watts now: positive for production, negative for consumption.
+  double power = 2;
+  // Watts at full activity, always positive.
+  double rated_power = 3;
+  // Wanted to run: a load or generator that is on, a solar panel in
+  // sunlight, a fuel cell its controller has switched on. A device that is
+  // wanted may still deliver less than its rating (no reactants, or nowhere
+  // for the power to go).
+  bool on = 4;
+  // Fuel cells: the controller switches the cell on when a battery falls to
+  // `start_below` of its capacity and off when one rises to `stop_above`.
+  double start_below = 5;
+  double stop_above = 6;
+}
+
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -287,11 +346,39 @@ message Command {
   uint32 id = 1;  // chosen by the client, unique among its unanswered commands
   oneof op {
     SetTankCooling set_tank_cooling = 10;
+    // Game-level operations (architecture §4, §5.3).
+    Quicksave quicksave = 30;
+    Quickload quickload = 31;
+    LoadGame load_game = 32;
+    RevertToLaunch revert_to_launch = 33;
+    RevertToEditor revert_to_editor = 34;
+    SwitchVessel switch_vessel = 35;
   }
 }
 
+// The result arrives once the save is on disk. With a KSP client connected
+// that is after its next frame, which supplies the kinematic snapshot.
+message Quicksave {}
+
+// Quickload, LoadGame and both reverts replace the timeline: the result is
+// preceded, in the same ServerMessage, by the Clock frame with the new epoch
+// and a fresh answer for every subscription (docs/topic-protocol.md §6.5).
+message Quickload {}
+
+message LoadGame {
+  string name = 1;
+}
+
+message RevertToLaunch {}
+
+message RevertToEditor {}
+
+message SwitchVessel {
+  uint32 vessel = 1;
+}
+
 message SetTankCooling {
-  string part = 1;
+  uint32 part = 1;
   uint32 tank = 2;
   uint32 slice = 3;
   uint32 stage = 4;  // 0..cooling_max_stage

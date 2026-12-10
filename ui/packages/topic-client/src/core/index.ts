@@ -24,6 +24,7 @@ export {
   VesselsTopic,
   VesselStructureTopic,
   VesselTanksTopic,
+  VesselPowerTopic,
   type TopicDef,
   type TopicScope,
 } from './topics';
