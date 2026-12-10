@@ -1,6 +1,6 @@
 # Nova topic channel: UI ↔ nova-server
 
-Status: **proposal for review** (2026-12-09). Nothing here is decided except what `architecture.md` already decides (D14, D15, §4). Open questions are collected in §12.
+Status: **accepted in outline** (2026-12-10). The owner accepted protobuf (D17), ids set from the server's (D18), per-subsystem topics, and game-level commands on this channel. Remaining open questions are in §12.
 
 This document specifies the WebSocket protocol between the UI and `nova-server`. The schema is [`proto/nova_topics.proto`](../proto/nova_topics.proto); where this text and the schema disagree, fix one of them. A TypeScript client (`ui/packages/topic-client`) and a temporary mock server (`ui/packages/topic-client/mock`) implement this draft, and the flight Tanks panel runs on it.
 
@@ -258,13 +258,13 @@ The mock is temporary. When `nova-server` serves this protocol, `?nova=ws://…`
 
 ## 12. Open questions
 
-1. **Id agreement between the two sources.** Dragonglass's topics identify vessels and parts by KSP's own ids (`flight.vesselId`, `persistentId`), and its operations (part highlighting, staging) take them. The server mints its own ids (D13). For a view to combine the two, either the Nova mod sets KSP's ids from the server's when it materialises a vessel (which constrains part ids to 32 bits), or Dragonglass needs a way for a mod to supply the id it reports. Which?
-2. **Who is told the active vessel first?** The proposal has the UI take the active vessel from the server's `SESSION` topic. KSP knows a frame earlier. Is one frame of disagreement between the navball (KSP) and the panels (server) acceptable? It is assumed so.
-3. **Subsystem topics versus part topics.** §5.1 proposes one keyed topic per vessel per subsystem. The alternative is one topic per part with a `kinds` list on the structure so panels subscribe selectively. The first is one subscription per panel and scales to a thousand-part station; the second gives finer delivery. Confirm the first.
-4. **Clock drift tolerance.** How far may the UI's extrapolated UT drift from KSP's before the server sends a correction? Proposed: 20 ms of real time (so `0.02 × rate` seconds of UT).
-5. **Game-level commands from the UI.** Quicksave, load, revert, switch vessel and stage are listed in architecture §5.3 as KSP-client commands. Should the UI be able to send them on this channel (a save dialog in the UI, a vessel list)? If so they are `Command` ops here and the server relays the consequences to KSP.
-6. **Catalogue contents.** How much static data moves to `CATALOG`: resources only, or part definitions and the tier tables too? This decides how much of the editor's duplicated physics disappears from the UI.
-7. **Editor.** The craft document, its configuration ops and the server-computed previews (architecture §9) fit this protocol as world-scope topics and commands, but are not designed here.
-8. **Rate of change shown to the player.** Under warp, should a readout show the rate per UT second (as now) or per real second?
-9. **More than one UI client.** The protocol allows several connections (a browser beside the game). Is that a supported configuration, and may a second client send commands?
-10. **`architecture.md` §4** says the positional-JSON frames stay for now. If this proposal is accepted that sentence should change.
+Resolved 2026-12-10: protobuf is accepted (architecture D17). The Nova mod sets KSP's part and vessel ids from the server's (D18), so part ids are 32-bit and the `string` ids in the schema should become integers. Vessel topics are per subsystem. The UI may send quicksave, load, revert and switch-vessel as `Command` ops.
+
+Still open:
+
+1. **Who is told the active vessel first?** The UI takes the active vessel from the server's `SESSION` topic; KSP knows a frame earlier. One frame of disagreement between the navball (KSP) and the panels (server) is assumed acceptable.
+2. **Clock drift tolerance.** Proposed: 20 ms of real time (so `0.02 × rate` seconds of UT) before the server sends a correction.
+3. **Catalogue contents.** Resources only, or part definitions and tier tables too? Proposed: all of it, so the editor's duplicated physics leaves the UI.
+4. **Editor.** The craft document, its configuration ops and server-computed previews fit this protocol but are not designed here.
+5. **Rate shown to the player under warp.** Per UT second (as now) or per real second? Proposed: per UT second.
+6. **More than one UI client.** Proposed: supported, and any authenticated client may send commands; a browser beside the game is useful for development and tests.
