@@ -185,13 +185,30 @@ pub fn random_consumers(seed: u64) -> Problem {
     b.build()
 }
 
+/// Drain rank from staging (spec §9 question 2): a tank that staging
+/// discards earlier outranks a tank discarded later, and a tank that is
+/// never discarded ranks last.
+///
+/// `event` is the position, in firing order, of the staging event at which
+/// the tank leaves the vessel (0 is the first), or `None` if it never does;
+/// `events` is the number of staging events.
+pub fn drain_rank_from_staging(event: Option<usize>, events: usize) -> i32 {
+    match event {
+        Some(k) => -(k as i32),
+        None => -(events as i32),
+    }
+}
+
 /// A staged rocket of roughly `parts` parts.
 ///
 /// - Propellants `LF` and `OX` have one node per stage core and one per
 ///   radial booster. Boosters feed their core one way (asparagus); with
 ///   probability one half an upper stage is marked as also feeding the stage
-///   below (one-way edge across the decoupler). Outer tanks have higher
-///   drain rank.
+///   below (one-way edge across the decoupler).
+/// - Staging fires from the bottom: stage `s` drops its boosters (event
+///   `2s`), then its core (event `2s + 1`); the top core is never dropped.
+///   Every tank's drain rank is [`drain_rank_from_staging`] of the event at
+///   which it leaves.
 /// - The two lowest stages are burning; upper engines have zero demand.
 /// - `EC` and `MP` are vessel-wide: batteries, a probe core, reaction
 ///   wheels, lights, solar panels, a fuel cell fed from the top stage, and
@@ -212,8 +229,12 @@ pub fn staged_rocket(parts: usize, seed: u64) -> Problem {
     // Stage 0 is the lowest (burning first).
     let mut core_nodes: Vec<(NodeId, NodeId)> = Vec::new();
     let per_stage = (budget * 7 / 10) / stages;
+    let events = 2 * (stages - 1);
     for st in 0..stages {
         let burning = st < 2;
+        let core_rank =
+            drain_rank_from_staging(if st + 1 < stages { Some(2 * st + 1) } else { None }, events);
+        let booster_rank = drain_rank_from_staging(Some(2 * st), events);
         let nlf = b.node_named(lf, &format!("stage{st} core LF"));
         let nox = b.node_named(ox, &format!("stage{st} core OX"));
         core_nodes.push((nlf, nox));
@@ -222,8 +243,8 @@ pub fn staged_rocket(parts: usize, seed: u64) -> Problem {
         for t in 0..tanks {
             let cap = 400.0 * size * rng.pick(&[0.5, 1.0, 1.0, 2.0]);
             let fill = if burning { rng.uniform(0.2, 1.0) } else { 1.0 };
-            b.store(nlf, Store::new(cap * 0.45 * fill, cap * 0.45).rank(st as i32 * -2).named(&format!("s{st}t{t}LF")));
-            b.store(nox, Store::new(cap * 0.55 * fill, cap * 0.55).rank(st as i32 * -2).named(&format!("s{st}t{t}OX")));
+            b.store(nlf, Store::new(cap * 0.45 * fill, cap * 0.45).rank(core_rank).named(&format!("s{st}t{t}LF")));
+            b.store(nox, Store::new(cap * 0.55 * fill, cap * 0.55).rank(core_rank).named(&format!("s{st}t{t}OX")));
             used += 1;
         }
         let engines = (per_stage / 8).clamp(1, 5);
@@ -250,8 +271,8 @@ pub fn staged_rocket(parts: usize, seed: u64) -> Problem {
             let cap = 300.0 * size;
             let fill = if burning { rng.uniform(0.0, 1.0) } else { 1.0 };
             let fill = if fill < 0.15 { 0.0 } else { fill };
-            b.store(blf, Store::new(cap * 0.45 * fill, cap * 0.45).rank(1 - 2 * st as i32).max_discharge(40.0 * size));
-            b.store(box_, Store::new(cap * 0.55 * fill, cap * 0.55).rank(1 - 2 * st as i32).max_discharge(50.0 * size));
+            b.store(blf, Store::new(cap * 0.45 * fill, cap * 0.45).rank(booster_rank).max_discharge(40.0 * size));
+            b.store(box_, Store::new(cap * 0.55 * fill, cap * 0.55).rank(booster_rank).max_discharge(50.0 * size));
             let flow = 8.0 * size;
             b.process(
                 Process::load(1)
@@ -546,6 +567,91 @@ pub fn comms_network(vessels: usize, seed: u64) -> Problem {
         let load: f64 = on_link[v].iter().map(|t| t.1).sum();
         let capacity = if rng.chance(0.4) { load * rng.uniform(0.3, 0.9) } else { load * 2.0 };
         b.limit(&format!("link {v}->{}", parent[v]), &on_link[v], capacity);
+    }
+    b.build()
+}
+
+/// A small problem that is mostly graph: one or two resources of three to
+/// seven nodes each with many one-way and capacitated edges, several stores
+/// per node in up to four ranks with rate limits, and loads and producers
+/// scattered over the nodes. Where [`random_problem`] stresses every feature
+/// a little, this stresses routing, drain rank and the split across nodes.
+pub fn random_network(seed: u64) -> Problem {
+    let mut rng = Rng::new(seed ^ 0x6E65_7477);
+    let mut b = Builder::new();
+    let round = rng.chance(0.5);
+    let mut all_nodes: Vec<NodeId> = Vec::new();
+    for r in 0..rng.range(1, 2) {
+        let res = b.resource(&format!("R{r}"));
+        let nodes: Vec<NodeId> = (0..rng.range(3, 7)).map(|_| b.node(res)).collect();
+        // A forest (as staging gives) or an arbitrary graph.
+        let forest = rng.chance(0.5);
+        for (i, &from) in nodes.iter().enumerate() {
+            if forest {
+                if i > 0 && rng.chance(0.85) {
+                    let to = nodes[rng.range(0, i - 1)];
+                    if rng.chance(0.8) {
+                        b.edge(from, to);
+                    } else {
+                        b.edge_limited(from, to, rng.nice(round, &[0.5, 1.0, 3.0]));
+                    }
+                }
+            } else {
+                for &to in &nodes {
+                    if from != to && rng.chance(0.3) {
+                        if rng.chance(0.7) {
+                            b.edge(from, to);
+                        } else {
+                            b.edge_limited(from, to, rng.nice(round, &[0.5, 1.0, 3.0]));
+                        }
+                    }
+                }
+            }
+        }
+        for &node in &nodes {
+            for _ in 0..rng.range(0, 3) {
+                let capacity = rng.nice(round, &[10.0, 100.0, 1000.0]);
+                let fill = match rng.range(0, 7) {
+                    0 | 1 => 0.0,
+                    2 => 1.0,
+                    3 => 0.5,
+                    _ => rng.unit(),
+                };
+                let mut store =
+                    Store::new(capacity * fill, capacity).rank(rng.pick(&[0, 0, 1, 2, 3]));
+                if rng.chance(0.7) {
+                    store = store.max_discharge(rng.nice(round, &[0.5, 1.0, 2.0, 5.0]));
+                }
+                if rng.chance(0.7) {
+                    store = store.max_charge(rng.nice(round, &[0.5, 1.0, 2.0, 5.0]));
+                }
+                b.store(node, store);
+            }
+        }
+        all_nodes.extend(nodes);
+    }
+    for _ in 0..rng.range(2, 9) {
+        let producer = rng.chance(0.3);
+        let mut p = if producer {
+            Process::producer(rng.range(0, 1) as i32)
+        } else {
+            Process::load(rng.range(0, 1) as i32)
+        };
+        p = p.demand(rng.nice(round, &[0.5, 1.0, 2.0]));
+        let ports = if rng.chance(0.25) { 2 } else { 1 };
+        let mut used: Vec<NodeId> = Vec::new();
+        for k in 0..ports {
+            let node = rng.pick(&all_nodes);
+            if used.contains(&node) {
+                continue;
+            }
+            used.push(node);
+            let rate = rng.nice(round, &[0.5, 1.0, 2.0, 3.0, 10.0]);
+            // A producer's first port is an output, a load's an input; a
+            // second port goes the other way (a converter).
+            p = if (k == 0) == producer { p.output(node, rate) } else { p.input(node, rate) };
+        }
+        b.process(p);
     }
     b.build()
 }

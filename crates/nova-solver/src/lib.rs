@@ -1,4 +1,4 @@
-//! Nova resource-flow solver, stage one: the static problem.
+//! Nova resource-flow solver: the static problem.
 //!
 //! This crate implements `docs/solver-spec.md` §3 to §5 — given levels,
 //! demands, reach, rates and limits at one instant, compute every process's
@@ -11,8 +11,13 @@
 //! - [`oracle`]: the reference solver, a lexicographic sequence of LPs
 //!   solved by HiGHS. It is the yardstick for faster algorithms, not the
 //!   production solver.
+//! - [`fast`]: the production-candidate solver. Same result as the oracle,
+//!   from independent blocks, a reduced LP for activities, and flow
+//!   computations for store rates; cheap re-solve after a small change.
+//! - [`compare`]: direct comparison of two solutions, with the tolerance at
+//!   which the fast solver is required to match the oracle.
 //! - [`gen`]: deterministic generators — small adversarial problems, a staged
-//!   rocket, a large station, a comms network.
+//!   rocket, a large station, a comms network, small graph-heavy networks.
 //!
 //! ## Where this crate departs from the letter of the spec
 //!
@@ -39,6 +44,8 @@
 // Parallel arrays indexed by entity id are the natural form here.
 #![allow(clippy::needless_range_loop)]
 
+pub mod compare;
+pub mod fast;
 pub mod gen;
 pub mod model;
 pub mod oracle;

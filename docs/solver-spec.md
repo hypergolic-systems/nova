@@ -235,3 +235,24 @@ This misses the §2 targets (1 ms and 10 ms) by about 3x. Findings that shape th
 - The split (R5) needs no QP. Two QP solvers (Clarabel, HiGHS QP) gave wrong or non-converging answers on tiny instances; the lexicographic form is solved with LPs.
 - Imposing each stage's optimum with a tolerance made later LPs spuriously infeasible. Optima must be carried exactly.
 - Cost follows the number of distinct fairness levels, and each LP call has a fixed cost, so the gains are in structure: aggregating interchangeable processes and stores (exact; about 1,600 columns to under 100 on the station), closed-form water-filling for single-node resources, and max-flow for propellant.
+
+### Fast solver (same day)
+
+`nova_solver::fast` returns the oracle's activities and store rates and meets the targets. It splits the problem into independent blocks, skips the LP when everything can run at demand, solves activities on a much smaller merged LP (station: 1,578×396 down to 25×30), and computes store rates with water-filling and max-flow, no LP.
+
+| Case | Oracle cold | Fast cold (LP path forced) | Fast re-solve after a demand change |
+|---|---|---|---|
+| Rocket, 50 parts | 4.1 ms | 0.6 ms | 0.03 ms |
+| Rocket, 300 parts | 16.6 ms | 2.0 ms | 0.8 ms |
+| Station, 1,000 parts | 26 ms | 0.9 ms | 0.4 ms |
+| Station, 4,000 parts | 152 ms | 1.4 ms | 0.5 ms |
+| Comms, 100 vessels | 84 ms | 25 ms | 21 ms in the coupled block |
+
+Agreement with the oracle: largest difference 1.2e-11 over 72,000 random problems and 96,000 re-solves, against a tolerance of 1e-6. No solve fell back to the oracle.
+
+Open after this stage:
+- **Comms** is the weak case: many fairness levels in one large coupled block, each an LP. Needs a method specialised to that shape.
+- **R5 on a graph** is under-specified: how ranks interact when routing couples them. Both solvers use one joint lexicographic order over all ranks in a connected part.
+- **§6.1** should list a store *leaving* empty or full as an event. Activities depend only on each node's aggregate limits; any other level change affects only the split, which is far cheaper.
+- **R5.2** says unequal tanks "converge in ratio". Proportional discharge keeps the ratio constant; the tanks empty together.
+- HiGHS without presolve occasionally returns "unknown" on a tiny LP; the solver retries with presolve and has not needed the oracle fallback.
