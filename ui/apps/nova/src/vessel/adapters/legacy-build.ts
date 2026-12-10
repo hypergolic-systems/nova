@@ -713,7 +713,7 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
         const u: Unit = { id, name: title, count: 1, active: 1, state: 'on', value: 0, note: reach };
         if (live && a.isDeployable) {
           if (!a.isDeployed) {
-            Object.assign(u, { state: 'off', active: 0, note: `retracted, ${reach}` });
+            Object.assign(u, { state: 'off', active: 0, note: 'retracted' });
             u.control = control(`${id}/extend`, 'Extend', () => [partOp(pid, 'setAntennaDeployed', true)], false);
           } else if (a.isRetractable) {
             u.control = control(`${id}/retract`, 'Retract', () => [partOp(pid, 'setAntennaDeployed', false)], true);
@@ -746,14 +746,18 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
         for (const u of antennas) tag('com', u.id, [partOf.get(u.id)!]);
         flows.push({ label: 'Antennas', unit: '', units: antennas });
       }
-      const facts: Fact[] = live
-        ? [
-            { label: 'Link', value: up ? c?.peerLabel || 'Connected' : 'None' },
-            { label: 'Link rate', value: up && c ? `${qty(c.linkRateBps, 'bit/s')} of ${qty(c.linkMaxRateBps, 'bit/s')}` : '—' },
-            { label: 'Slowest hop to KSC', value: up && c ? qty(c.bottleneckBps, 'bit/s') : '—' },
-            { label: 'Signal to noise', value: c ? `${db(c.linkSnr)}, lost below ${db(c.linkSnrFloor)}` : '—' },
-          ]
-        : [];
+      // With no link there is no rate, hop or signal to report: one line
+      // says so, in place of three rows of dashes.
+      const facts: Fact[] = !live
+        ? []
+        : up && c
+          ? [
+              { label: 'Link', value: c.peerLabel || 'Connected' },
+              { label: 'Link rate', value: `${qty(c.linkRateBps, 'bit/s')} of ${qty(c.linkMaxRateBps, 'bit/s')}` },
+              { label: 'Slowest hop to KSC', value: qty(c.bottleneckBps, 'bit/s') },
+              { label: 'Signal to noise', value: `${db(c.linkSnr)}, lost below ${db(c.linkSnrFloor)}` },
+            ]
+          : [{ label: 'Link', value: 'None' }];
       const ledger: Store[] =
         ledgers.length > 1
           ? [{ id: 'com/cmd', code: 'CMD', name: 'Stored commands', unit: 'B', count: ledgers.length, amount: sumOf(ledgers, ut), children: ledgers }]

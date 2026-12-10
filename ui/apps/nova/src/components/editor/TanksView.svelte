@@ -272,7 +272,9 @@
     font-variant-numeric: tabular-nums;
     color: var(--accent);
   }
-  .tv__row-fill--low { color: var(--warn); }
+  /* A tank loaded empty is a choice, not a fault: dim, not amber. Amber
+     is for what the simulation says needs action (docs/ui-design.md §2). */
+  .tv__row-fill--low { color: var(--nv-fg-3); }
   .tv__row-fill em {
     font-style: normal;
     font-size: var(--nv-t-micro);
