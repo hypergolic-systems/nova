@@ -41,7 +41,7 @@ function setup() {
   return { t, host, client, messages: () => messages };
 }
 
-function truth(world: MockWorld, vesselId: string): Map<string, number> {
+function truth(world: MockWorld, vesselId: number): Map<string, number> {
   const out = new Map<string, number>();
   for (const p of world.vessels.get(vesselId)?.parts ?? []) {
     for (const s of p.slices) {
@@ -57,12 +57,12 @@ describe('client against the mock server', () => {
     const { t, host, client, messages } = setup();
     await Promise.resolve();
 
-    let vesselId: string | undefined;
+    let vesselId: number | undefined;
     const session = client.subscribe(SessionTopic, undefined, (s) => {
       vesselId = s.data?.activeVessel;
     });
     vesselId = session.state.data?.activeVessel;
-    expect(vesselId).toBe('v-1');
+    expect(vesselId).toBe(1);
 
     const tanks = client.subscribe(VesselTanksTopic, vesselId, () => {});
     const structure = client.subscribe(VesselStructureTopic, vesselId, () => {});
@@ -85,7 +85,7 @@ describe('client against the mock server', () => {
       epochs.add(client.clock.epoch!);
 
       // Every tank the server has, the client has, at the same level.
-      const want = truth(world, 'v-1');
+      const want = truth(world, 1);
       const got = new Map<string, number>();
       for (const [part, entry] of tanks.state.data!) {
         for (const s of entry.slices) {
@@ -100,12 +100,12 @@ describe('client against the mock server', () => {
 
       // Structure and the vessel index agree with the world too.
       expect(structure.state.data!.parts.map((p) => p.id)).toEqual(
-        world.vessels.get('v-1')!.parts.map((p) => p.id),
+        world.vessels.get(1)!.parts.map((p) => p.id),
       );
       expect([...vessels.state.data!.keys()].sort()).toEqual([...world.vessels.keys()].sort());
 
-      if (want.get('p-6/0/0') === 0) sawEmptyBooster = true;
-      if (!want.has('p-6/0/0')) sawStaged = true;
+      if (want.get('6/0/0') === 0) sawEmptyBooster = true;
+      if (!want.has('6/0/0')) sawStaged = true;
     }
 
     // The run covered what it claims to cover.
@@ -121,7 +121,7 @@ describe('client against the mock server', () => {
   it('sends nothing at all while nothing changes', async () => {
     const { t, host, client, messages } = setup();
     await Promise.resolve();
-    client.subscribe(VesselTanksTopic, 'v-1', () => {});
+    client.subscribe(VesselTanksTopic, 1, () => {});
     host.control((w) => w.setPaused(true));
     const before = messages();
     for (let i = 0; i < 1000; i++) {
@@ -134,8 +134,8 @@ describe('client against the mock server', () => {
   it('a cryocooler command changes the boil-off rate, and the effect is visible when the command resolves', async () => {
     const { t, host, client } = setup();
     await Promise.resolve();
-    const tanks = client.subscribe(VesselTanksTopic, 'v-1', () => {});
-    const lh2 = () => tanks.state.data!.get('p-2')!.slices[0];
+    const tanks = client.subscribe(VesselTanksTopic, 1, () => {});
+    const lh2 = () => tanks.state.data!.get(2)!.slices[0];
 
     // Coast phase: first-stage and upper-stage burns are over.
     t.now = 70;
@@ -145,7 +145,7 @@ describe('client against the mock server', () => {
     expect(lh2().amount!.rate).toBeLessThan(0);
     expect(lh2().boiloffRate).toBeGreaterThan(0);
 
-    await client.command({ case: 'setTankCooling', value: { part: 'p-2', tank: 0, slice: 0, stage: 2 } });
+    await client.command({ case: 'setTankCooling', value: { part: 2, tank: 0, slice: 0, stage: 2 } });
     expect(lh2().coolingStage).toBe(2);
     expect(lh2().amount!.rate).toBe(0);
     expect(lh2().boiloffRate).toBe(0);
@@ -161,22 +161,22 @@ describe('client against the mock server', () => {
     const { client } = setup();
     await Promise.resolve();
     await expect(
-      client.command({ case: 'setTankCooling', value: { part: 'nope', tank: 0, slice: 0, stage: 1 } }),
+      client.command({ case: 'setTankCooling', value: { part: 999, tank: 0, slice: 0, stage: 1 } }),
     ).rejects.toMatchObject({ status: CommandStatus.UNKNOWN_TARGET });
     await expect(
-      client.command({ case: 'setTankCooling', value: { part: 'p-2', tank: 0, slice: 0, stage: 9 } }),
+      client.command({ case: 'setTankCooling', value: { part: 2, tank: 0, slice: 0, stage: 9 } }),
     ).rejects.toMatchObject({ status: CommandStatus.INVALID_ARGUMENT });
   });
 
   it('answers a subscription to a vessel that does not exist with absent, and with data once it does', async () => {
     const { t, host, client } = setup();
     await Promise.resolve();
-    const debris = client.subscribe(VesselTanksTopic, 'v-2', () => {});
+    const debris = client.subscribe(VesselTanksTopic, 2, () => {});
     expect(debris.state.status).toBe('absent');
     t.now = 35; // staging at T+34 creates v-2
     host.tick();
-    expect(host.world.vessels.has('v-2')).toBe(true);
+    expect(host.world.vessels.has(2)).toBe(true);
     expect(debris.state.status).toBe('live');
-    expect([...debris.state.data!.keys()]).toEqual(['p-6']);
+    expect([...debris.state.data!.keys()]).toEqual([6]);
   });
 });

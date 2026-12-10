@@ -1,0 +1,35 @@
+//! nova-server: the simulation server at the centre of Nova
+//! (docs/architecture.md).
+//!
+//! The simulation core is synchronous and deterministic: [`core::Core`]
+//! takes one input at a time (a control-channel message, a topic-channel
+//! message, a connection opening or closing) together with the server's
+//! monotonic time, and returns the messages to send. It never touches a
+//! socket or a clock. [`net`] is the IO at the edge: it owns the sockets and
+//! feeds the core from one task.
+//!
+//! - [`world`]: vessels, parts, stores; structural operations.
+//! - [`catalog`]: STUB part and resource definitions, built-in crafts.
+//! - [`resources`]: TEMPORARY seam to `nova_solver`.
+//! - [`orbit`]: state vectors to Keplerian elements.
+//! - [`save`]: the world to and from `.nvs`.
+//! - [`topics`]: topic-channel payloads and per-connection subscriptions.
+//! - [`core`]: the two protocols.
+//! - [`net`], [`logging`]: sockets, process lifecycle, the log file.
+
+pub mod catalog;
+pub mod core;
+pub mod logging;
+pub mod net;
+pub mod orbit;
+pub mod resources;
+pub mod save;
+pub mod topics;
+pub mod world;
+
+/// Build id: stamped by the release process through `NOVA_BUILD_ID` at
+/// compile time, otherwise the crate version marked as a development build.
+pub const BUILD: &str = match option_env!("NOVA_BUILD_ID") {
+    Some(id) => id,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};

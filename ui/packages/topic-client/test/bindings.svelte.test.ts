@@ -26,7 +26,7 @@ describe('useTopic', () => {
   it('holds the subscription exactly as long as the owning effect scope lives', () => {
     const { s } = connected();
     const dispose = $effect.root(() => {
-      useTopic(VesselTanksTopic, 'v-1');
+      useTopic(VesselTanksTopic, 1);
     });
     flushSync();
     expect(tankSubs(s)).toHaveLength(1);
@@ -37,8 +37,8 @@ describe('useTopic', () => {
 
   it('shares one wire subscription between components', () => {
     const { s } = connected();
-    const a = $effect.root(() => { useTopic(VesselTanksTopic, 'v-1'); });
-    const b = $effect.root(() => { useTopic(VesselTanksTopic, 'v-1'); });
+    const a = $effect.root(() => { useTopic(VesselTanksTopic, 1); });
+    const b = $effect.root(() => { useTopic(VesselTanksTopic, 1); });
     flushSync();
     expect(tankSubs(s)).toHaveLength(1);
     a();
@@ -49,22 +49,22 @@ describe('useTopic', () => {
 
   it('follows a reactive id and never shows the previous id\'s data', () => {
     const { s } = connected();
-    let id = $state<string | undefined>('v-1');
-    let topic!: TopicRefState<ReadonlyMap<string, unknown>>;
+    let id = $state<number | undefined>(1);
+    let topic!: TopicRefState<ReadonlyMap<number, unknown>>;
     const dispose = $effect.root(() => {
       topic = useTopic(VesselTanksTopic, () => id);
     });
     flushSync();
-    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 'v-1'), { a: { ut: 0, value: 1, rate: 0 } }));
+    s.push(tanks(s.subId(TopicKind.VESSEL_TANKS, 1), { 1: { ut: 0, value: 1, rate: 0 } }));
     expect(topic.status).toBe('live');
-    expect([...topic.data!.keys()]).toEqual(['a']);
+    expect([...topic.data!.keys()]).toEqual([1]);
 
-    id = 'v-2';
+    id = 2;
     flushSync();
     expect(topic.status).toBe('pending');
     expect(topic.data).toBeUndefined();
-    expect(s.of('unsubscribe').map((u) => u.sub)).toEqual([s.subId(TopicKind.VESSEL_TANKS, 'v-1')]);
-    expect(tankSubs(s).map((x) => x.topic?.id)).toEqual(['v-1', 'v-2']);
+    expect(s.of('unsubscribe').map((u) => u.sub)).toEqual([s.subId(TopicKind.VESSEL_TANKS, 1)]);
+    expect(tankSubs(s).map((x) => x.topic?.id)).toEqual([1, 2]);
 
     // No id: no subscription at all.
     id = undefined;
@@ -79,16 +79,16 @@ describe('useTopic', () => {
     const { s } = connected();
     const seen: number[] = [];
     const dispose = $effect.root(() => {
-      const topic = useTopic(VesselTanksTopic, 'v-1');
+      const topic = useTopic(VesselTanksTopic, 1);
       $effect(() => {
         seen.push(topic.data?.size ?? -1);
       });
     });
     flushSync();
-    const id = s.subId(TopicKind.VESSEL_TANKS, 'v-1');
-    s.push(tanks(id, { a: { ut: 0, value: 1, rate: 0 } }));
+    const id = s.subId(TopicKind.VESSEL_TANKS, 1);
+    s.push(tanks(id, { 1: { ut: 0, value: 1, rate: 0 } }));
     flushSync();
-    s.push(tanks(id, { b: { ut: 0, value: 1, rate: 0 } }, { delta: true }));
+    s.push(tanks(id, { 2: { ut: 0, value: 1, rate: 0 } }, { delta: true }));
     flushSync();
     expect(seen).toEqual([-1, 1, 2]);
     dispose();

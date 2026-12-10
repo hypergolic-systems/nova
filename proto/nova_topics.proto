@@ -1,6 +1,6 @@
 // Nova topic channel: UI <-> nova-server, over WebSocket.
 //
-// STATUS: PROPOSAL (2026-12-09). See docs/topic-protocol.md, which is the
+// STATUS: accepted in outline; implemented by crates/nova-server. See docs/topic-protocol.md, which is the
 // normative description; this file is the schema it refers to. Both ends are
 // generated from this file (prost on the server, protobuf-es in the UI).
 //
@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 1;
+  PROTOCOL_VERSION_CURRENT = 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -97,10 +97,13 @@ message Pong {
 // Topics
 // ---------------------------------------------------------------------------
 
+// Vessel and part ids are the server's, and KSP's own (architecture D18):
+// 32-bit, never zero. Zero means "none".
+//
 // The scope of each kind (world, vessel or part) fixes what TopicRef.id means.
 enum TopicKind {
   TOPIC_KIND_UNSPECIFIED = 0;
-  // World scope: id is empty.
+  // World scope: id is zero.
   TOPIC_KIND_CLOCK = 1;     // payload: Clock
   TOPIC_KIND_SESSION = 2;   // payload: Session
   TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
@@ -112,7 +115,7 @@ enum TopicKind {
 
 message TopicRef {
   TopicKind kind = 1;
-  string id = 2;  // vessel id or part id according to the kind's scope
+  uint32 id = 2;  // vessel id or part id according to the kind's scope
 }
 
 message Subscribe {
@@ -153,7 +156,7 @@ enum AbsentReason {
 message TopicAbsent {
   uint32 sub = 1;
   AbsentReason reason = 2;
-  string successor = 3;  // vessel id, for MERGED and MOVED
+  uint32 successor = 3;  // vessel id, for MERGED and MOVED; else zero
 }
 
 // ---------------------------------------------------------------------------
@@ -210,18 +213,18 @@ enum Scene {
 
 message Session {
   Scene scene = 1;
-  string active_vessel = 2;  // empty when there is none
+  uint32 active_vessel = 2;  // zero when there is none
 }
 
 // Keyed by vessel id. Delta merge: each entry in `vessels` replaces the entry
 // with the same id (or is added); each id in `removed` is deleted.
 message VesselList {
   repeated VesselSummary vessels = 1;
-  repeated string removed = 2;
+  repeated uint32 removed = 2;
 }
 
 message VesselSummary {
-  string id = 1;
+  uint32 id = 1;
   string name = 2;
 }
 
@@ -231,7 +234,7 @@ message VesselSummary {
 
 // Never sent as a delta: a structure change resends the whole structure.
 message VesselStructure {
-  string vessel = 1;
+  uint32 vessel = 1;
   string name = 2;
   // Changes exactly when the part set or the tree changes.
   uint64 revision = 3;
@@ -239,8 +242,8 @@ message VesselStructure {
 }
 
 message PartNode {
-  string id = 1;
-  string parent = 2;  // empty for the root
+  uint32 id = 1;
+  uint32 parent = 2;  // zero for the root
   string name = 3;    // part definition name
   string title = 4;   // display title
 }
@@ -250,11 +253,11 @@ message PartNode {
 // that have tanks appear.
 message VesselTanks {
   repeated PartTanks parts = 1;
-  repeated string removed = 2;
+  repeated uint32 removed = 2;
 }
 
 message PartTanks {
-  string part = 1;
+  uint32 part = 1;
   repeated TankSlice slices = 2;
 }
 
@@ -287,11 +290,39 @@ message Command {
   uint32 id = 1;  // chosen by the client, unique among its unanswered commands
   oneof op {
     SetTankCooling set_tank_cooling = 10;
+    // Game-level operations (architecture §4, §5.3).
+    Quicksave quicksave = 30;
+    Quickload quickload = 31;
+    LoadGame load_game = 32;
+    RevertToLaunch revert_to_launch = 33;
+    RevertToEditor revert_to_editor = 34;
+    SwitchVessel switch_vessel = 35;
   }
 }
 
+// The result arrives once the save is on disk. With a KSP client connected
+// that is after its next frame, which supplies the kinematic snapshot.
+message Quicksave {}
+
+// Quickload, LoadGame and both reverts replace the timeline: the result is
+// preceded, in the same ServerMessage, by the Clock frame with the new epoch
+// and a fresh answer for every subscription (docs/topic-protocol.md §6.5).
+message Quickload {}
+
+message LoadGame {
+  string name = 1;
+}
+
+message RevertToLaunch {}
+
+message RevertToEditor {}
+
+message SwitchVessel {
+  uint32 vessel = 1;
+}
+
 message SetTankCooling {
-  string part = 1;
+  uint32 part = 1;
   uint32 tank = 2;
   uint32 slice = 3;
   uint32 stage = 4;  // 0..cooling_max_stage

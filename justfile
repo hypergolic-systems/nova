@@ -88,6 +88,22 @@ ui-build: ui-typecheck
 ui-dev *args: ui-proto
     cd ui && npm run dev -- "$@"
 
+# The browser UI against the real server instead of the mock: starts
+# `nova-server --dev`, flies the scripted demonstration flight against it on
+# a loop (standing in for KSP), and runs the Vite dev server. Open
+#   http://localhost:5173/?nova=ws://127.0.0.1:47601/topics
+# Ctrl-C stops all three.
+ui-dev-server *args: ui-proto server-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    data=$(mktemp -d)
+    trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$data"' EXIT
+    target/debug/nova-server --dev --data-dir "$data" --log-stderr > /dev/null &
+    sleep 0.5
+    target/debug/nova-scripted-client --control 127.0.0.1:47600 &
+    echo "UI: http://localhost:5173/?nova=ws://127.0.0.1:47601/topics"
+    cd ui && npm run dev -- "$@"
+
 # Project-graph TS check (root `npm run typecheck` is `tsc -b`) plus the
 # per-workspace check of Nova's own workspaces — svelte-check catches
 # Svelte template errors that `tsc -b` skips. Dragonglass sources that
@@ -97,9 +113,16 @@ ui-dev *args: ui-proto
 ui-typecheck: ui-proto
     cd ui && npm run typecheck && npm run typecheck -w @nova/app -w @nova/topic-client
 
-# Unit tests for the topic-channel client (vitest).
+# Tests for the topic-channel client (vitest): unit tests, the client against
+# the TypeScript mock, and — when target/debug holds the nova-server binaries
+# — the client against the real server. `just ui-test-server` builds them.
 ui-test: ui-proto
     cd ui && npm -w @nova/topic-client run test
+
+# The TypeScript client against a real nova-server process flown by the
+# scripted client. Fails, rather than skips, if the binaries are missing.
+ui-test-server: ui-proto server-build
+    cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/topic-client run test -- test/server-e2e.test.ts
 
 # --- Proto (proto/ → mod/Nova.Core/Persistence/Protos/Generated/) ---
 
@@ -149,6 +172,28 @@ save-cli-build:
 # Run save-cli (forward args, e.g. `just save-cli dump some.nvs`).
 save-cli *args: save-cli-build
     target/release/nova-save-cli "$@"
+
+# --- nova-server (crates/nova-server, crates/scripted-client) ---
+
+# Build the server and the scripted client that stands in for KSP.
+server-build:
+    cargo build -p nova-server -p nova-scripted-client
+
+# Run the server standalone (forward args). With no KSP it holds an empty
+# world; `just server-demo` in another terminal gives it something to do.
+#   just server-dev                 control 127.0.0.1:47600, topics ws://127.0.0.1:47601/topics
+server-dev *args: server-build
+    target/debug/nova-server --dev --log-stderr "$@"
+
+# Fly the scripted demonstration flight against a running `just server-dev`,
+# on a loop (forward args, e.g. `--speed 10 --passes 1`).
+server-demo *args: server-build
+    target/debug/nova-scripted-client "$@"
+
+# The server's tests: unit tests, the core driven in-process, and the
+# end-to-end scripted flights against a real server process.
+server-test:
+    cargo test -p nova-proto -p nova-server -p nova-scripted-client
 
 # Run every Rust crate's tests. Building HiGHS needs cmake and libclang.
 rust-test:

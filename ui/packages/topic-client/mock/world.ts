@@ -36,8 +36,9 @@ export interface MockSlice {
 }
 
 export interface MockPart {
-  id: string;
-  parent: string;
+  id: number;
+  /** 0 for the root. */
+  parent: number;
   name: string;
   title: string;
   stage: number;
@@ -45,7 +46,7 @@ export interface MockPart {
 }
 
 export interface MockVessel {
-  id: string;
+  id: number;
   name: string;
   revision: number;
   parts: MockPart[];
@@ -56,9 +57,9 @@ export type Change =
   | { kind: 'reset' }
   | { kind: 'clock' }
   | { kind: 'session' }
-  | { kind: 'vessels'; upserted: string[]; removed: string[] }
-  | { kind: 'structure'; vessel: string }
-  | { kind: 'tanks'; vessel: string; parts: string[]; removed: string[] };
+  | { kind: 'vessels'; upserted: number[]; removed: number[] }
+  | { kind: 'structure'; vessel: number }
+  | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] };
 
 function slice(
   tank: number, index: number, resource: string, capacity: number,
@@ -74,32 +75,32 @@ function slice(
 
 function launchVessel(): MockVessel {
   return {
-    id: 'v-1',
+    id: 1,
     name: 'Mock Explorer',
     revision: 1,
     parts: [
-      { id: 'p-1', parent: '', name: 'probeCore', title: 'OKTO Probe Core', stage: 2, slices: [] },
+      { id: 1, parent: 0, name: 'probeCore', title: 'OKTO Probe Core', stage: 2, slices: [] },
       {
-        id: 'p-2', parent: 'p-1', name: 'cryoTank', title: 'CT-2 Cryogenic Tank', stage: 2,
+        id: 2, parent: 1, name: 'cryoTank', title: 'CT-2 Cryogenic Tank', stage: 2,
         slices: [
           slice(0, 0, 'Liquid Hydrogen', 2000, 60, { boiloff: 0.01, tier: 2, coolingMaxStage: 2 }),
           slice(0, 1, 'Liquid Oxygen', 700, 21),
         ],
       },
       {
-        id: 'p-3', parent: 'p-2', name: 'monoTank', title: 'FL-R25 RCS Tank', stage: 2,
+        id: 3, parent: 2, name: 'monoTank', title: 'FL-R25 RCS Tank', stage: 2,
         slices: [slice(0, 0, 'Hydrazine', 250, 0)],
       },
-      { id: 'p-4', parent: 'p-2', name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, slices: [] },
-      { id: 'p-5', parent: 'p-4', name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, slices: [] },
+      { id: 4, parent: 2, name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, slices: [] },
+      { id: 5, parent: 4, name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, slices: [] },
       {
-        id: 'p-6', parent: 'p-5', name: 'boosterTank', title: 'FL-T800 Booster Tank', stage: 1,
+        id: 6, parent: 5, name: 'boosterTank', title: 'FL-T800 Booster Tank', stage: 1,
         slices: [
           slice(0, 0, 'Liquid Fuel', 1350, 45),
           slice(0, 1, 'Oxidizer', 1650, 55),
         ],
       },
-      { id: 'p-7', parent: 'p-6', name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, slices: [] },
+      { id: 7, parent: 6, name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, slices: [] },
     ],
   };
 }
@@ -122,8 +123,8 @@ export class MockWorld {
   epoch = 1;
   rate = 1;
   paused = false;
-  activeVessel = 'v-1';
-  vessels = new Map<string, MockVessel>();
+  activeVessel = 1;
+  vessels = new Map<number, MockVessel>();
 
   private burning = 0;
   private step = 0;
@@ -177,7 +178,7 @@ export class MockWorld {
   }
 
   /** Returns an error string, or undefined on success. */
-  setTankCooling(partId: string, tank: number, sliceIndex: number, stage: number):
+  setTankCooling(partId: number, tank: number, sliceIndex: number, stage: number):
       'unknown-target' | 'invalid-argument' | undefined {
     for (const v of this.vessels.values()) {
       const part = v.parts.find((p) => p.id === partId);
@@ -198,7 +199,7 @@ export class MockWorld {
   setBurning(stage: number): void {
     this.burning = stage;
     for (const v of this.vessels.values()) {
-      const touched: string[] = [];
+      const touched: number[] = [];
       for (const p of v.parts) {
         for (const s of p.slices) {
           this.settle(s);
@@ -222,10 +223,10 @@ export class MockWorld {
     v.revision++;
     const droppedIds = new Set(dropped.map((p) => p.id));
     const debris: MockVessel = {
-      id: 'v-' + this.nextVesselId++,
+      id: this.nextVesselId++,
       name: v.name + ' Debris',
       revision: 1,
-      parts: dropped.map((p) => ({ ...p, parent: droppedIds.has(p.parent) ? p.parent : '' })),
+      parts: dropped.map((p) => ({ ...p, parent: droppedIds.has(p.parent) ? p.parent : 0 })),
     };
     for (const p of debris.parts) for (const s of p.slices) { this.settle(s); this.setRate(s, p); }
     this.vessels.set(debris.id, debris);
@@ -247,8 +248,8 @@ export class MockWorld {
   // ---- Internals -----------------------------------------------------------
 
   private load(): void {
-    this.vessels = new Map([['v-1', launchVessel()]]);
-    this.activeVessel = 'v-1';
+    this.vessels = new Map([[1, launchVessel()]]);
+    this.activeVessel = 1;
     this.burning = 0;
     this.step = 0;
     this.nextVesselId = 2;
@@ -281,7 +282,7 @@ export class MockWorld {
   // and stop every flow that depended on it (its stage flames out).
   private settleDry(): void {
     for (const v of this.vessels.values()) {
-      const touched: string[] = [];
+      const touched: number[] = [];
       let flameout = false;
       for (const p of v.parts) {
         for (const s of p.slices) {

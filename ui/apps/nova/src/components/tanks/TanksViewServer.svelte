@@ -40,7 +40,7 @@
   const structure = useTopic(VesselStructureTopic, () => vesselId);
   const tanks = useTopic(VesselTanksTopic, () => vesselId);
 
-  function cycleCooling(part: string, s: TankSlice): void {
+  function cycleCooling(part: number, s: TankSlice): void {
     const stage = (s.coolingStage + 1) % (s.coolingMaxStage + 1);
     client
       .command({ case: 'setTankCooling', value: { part, tank: s.tank, slice: s.slice, stage } })
@@ -94,9 +94,11 @@
     const nodes = structure.data?.parts;
     const order = nodes ? nodes.map((n) => n.id).filter((id) => byPart.has(id)) : [...byPart.keys()];
     const titles = new Map(nodes?.map((n) => [n.id, n.title]));
+    // Part ids are the server's 32-bit ids, which are also KSP's (D18). The
+    // panel's model keys rows by string, as the legacy path does.
     return order.map((id) => ({
-      id,
-      title: titles.get(id) ?? id,
+      id: String(id),
+      title: titles.get(id) ?? String(id),
       resources: rowsFor(byPart.get(id)!, ut),
     }));
   });

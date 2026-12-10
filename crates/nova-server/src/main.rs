@@ -1,0 +1,194 @@
+//! `nova-server`: process lifecycle (docs/architecture.md §4).
+//!
+//! Started by the Nova mod as a child process:
+//!
+//! ```text
+//! nova-server --data-dir <dir>
+//! ```
+//!
+//! - It binds two loopback ports of its own choosing and **announces** them
+//!   as one line of JSON on standard output, which the parent reads:
+//!   `{"nova_server":{"control":"127.0.0.1:41873","topics":"ws://127.0.0.1:38211/topics","token":"…","log":"…",…}}`
+//! - It exits when the parent dies (standard input reaches end of file: the
+//!   parent must start it with a pipe on stdin and keep it open), when the
+//!   control client says Goodbye, when the control connection has been gone
+//!   for `--linger-secs`, or on SIGTERM / SIGINT. The exit code is 0 for all
+//!   of these.
+//! - It logs JSON lines to `--log-file` (default `<data-dir>/nova-server.log`).
+//!
+//! Standalone, for UI development and tests:
+//!
+//! ```text
+//! nova-server --dev
+//! ```
+//!
+//! Development mode uses fixed ports unless told otherwise, accepts any
+//! token, build id and Origin, and runs until killed.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use nova_server::core::{Config, Core};
+use nova_server::net::{self, Listeners, Options, TOPICS_PATH};
+
+const DEV_CONTROL_PORT: u16 = 47600;
+const DEV_TOPICS_PORT: u16 = 47601;
+
+#[derive(Parser, Debug)]
+#[command(name = "nova-server", about = "Nova's simulation server", version = nova_server::BUILD)]
+struct Args {
+    /// Run standalone: fixed ports, no token or Origin checks, never exits on
+    /// its own.
+    #[arg(long)]
+    dev: bool,
+    /// Where saves and the log live.
+    #[arg(long, default_value = "nova-data")]
+    data_dir: PathBuf,
+    /// Control-channel port on 127.0.0.1. Default: any free port (47600 with --dev).
+    #[arg(long)]
+    control_port: Option<u16>,
+    /// Topic-channel port on 127.0.0.1. Default: any free port (47601 with --dev).
+    #[arg(long)]
+    topics_port: Option<u16>,
+    /// Token both channels require. Default: random.
+    #[arg(long)]
+    token: Option<String>,
+    /// Log file. Default: <data-dir>/nova-server.log.
+    #[arg(long)]
+    log_file: Option<PathBuf>,
+    /// error, warn, info, debug or trace.
+    #[arg(long, default_value = "info")]
+    log_level: log::LevelFilter,
+    /// Also write log lines to standard error.
+    #[arg(long)]
+    log_stderr: bool,
+    /// An Origin allowed to open the topic channel, besides pages served from
+    /// this machine. Repeatable.
+    #[arg(long = "allow-origin")]
+    allow_origin: Vec<String>,
+    /// Seconds to wait for the control client to reconnect before exiting.
+    #[arg(long, default_value_t = 10.0)]
+    linger_secs: f64,
+    /// Do not treat end of file on standard input as the parent dying.
+    #[arg(long)]
+    no_parent_watch: bool,
+    /// Also write the announcement to this file (atomically).
+    #[arg(long)]
+    announce_file: Option<PathBuf>,
+}
+
+/// 128 random bits as hex. `RandomState` is seeded by the operating system.
+fn random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let word = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(std::process::id() as u64);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", word(), word())
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let start = Instant::now();
+
+    let log_path = args.log_file.clone().unwrap_or_else(|| args.data_dir.join("nova-server.log"));
+    let log_path = std::path::absolute(&log_path).unwrap_or(log_path);
+    if let Err(e) = nova_server::logging::init(&log_path, args.log_level, args.log_stderr, start) {
+        eprintln!("nova-server: cannot open log file {}: {e}", log_path.display());
+        return ExitCode::from(2);
+    }
+    // A panic is a bug; make sure it reaches the log the player is shown.
+    std::panic::set_hook(Box::new(|info| {
+        log::error!(target: "server", "panic: {info}");
+    }));
+
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            log::error!(target: "server", "cannot start the runtime: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    runtime.block_on(async move {
+        let control_port = args.control_port.unwrap_or(if args.dev { DEV_CONTROL_PORT } else { 0 });
+        let topics_port = args.topics_port.unwrap_or(if args.dev { DEV_TOPICS_PORT } else { 0 });
+        let listeners = match Listeners::bind(control_port, topics_port).await {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!(target: "server", "cannot bind 127.0.0.1:{control_port} / :{topics_port}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let (control_addr, topics_addr) = match (listeners.control.local_addr(), listeners.topics.local_addr()) {
+            (Ok(c), Ok(t)) => (c, t),
+            _ => return ExitCode::from(2),
+        };
+
+        let token = args.token.clone().unwrap_or_else(|| if args.dev { String::new() } else { random_hex() });
+        let instance = random_hex();
+        let topics_url = format!("ws://{topics_addr}{TOPICS_PATH}");
+        let announcement = serde_json::json!({
+            "nova_server": {
+                "control": control_addr.to_string(),
+                "topics": topics_url,
+                "token": token,
+                "pid": std::process::id(),
+                "log": log_path.display().to_string(),
+                "build": nova_server::BUILD,
+                "instance": instance,
+                "dev": args.dev,
+                "protocol": {
+                    "control": nova_proto::control::PROTOCOL,
+                    "topics": nova_proto::topics::PROTOCOL,
+                },
+            }
+        })
+        .to_string();
+
+        log::info!(
+            target: "server",
+            "nova-server {} started: control {control_addr}, topics {topics_url}, data {}, dev {}",
+            nova_server::BUILD,
+            args.data_dir.display(),
+            args.dev
+        );
+        {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{announcement}");
+            let _ = out.flush();
+        }
+        if let Some(path) = &args.announce_file {
+            if let Err(e) = nova_server::save::write_atomic(path, announcement.as_bytes()) {
+                log::error!(target: "server", "cannot write {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+
+        let core = Core::new(Config {
+            data_dir: args.data_dir.clone(),
+            dev: args.dev,
+            token,
+            build: nova_server::BUILD.to_string(),
+            instance,
+            topics_url,
+            log_path: log_path.display().to_string(),
+        });
+        let opts = Options {
+            dev: args.dev,
+            allowed_origins: args.allow_origin.clone(),
+            linger: Duration::from_secs_f64(args.linger_secs.clamp(0.0, 86_400.0)),
+            watch_stdin: !args.dev && !args.no_parent_watch,
+        };
+        let reason = net::run(core, listeners, opts, start).await;
+        log::info!(target: "server", "stopping: {reason}");
+        if let Some(path) = &args.announce_file {
+            let _ = std::fs::remove_file(path);
+        }
+        ExitCode::SUCCESS
+    })
+}

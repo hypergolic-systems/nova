@@ -22,6 +22,9 @@ ui/packages/topic-client/src/gen/
 
 # Rust
 target/
+
+# nova-server's default data directory (saves, log) when run from the repo
+nova-data/
 **/*.rs.bk
 
 # macOS

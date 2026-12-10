@@ -48,7 +48,7 @@ export class FakeSocket implements SocketLike {
     this.onclose?.({});
   }
   /** Wire id the client chose for a topic on this connection. */
-  subId(kind: TopicKind, id = ''): number {
+  subId(kind: TopicKind, id = 0): number {
     const subs = this.of('subscribe').filter((s) => s.topic?.kind === kind && s.topic.id === id);
     if (subs.length === 0) throw new Error(`no subscribe for ${TopicKind[kind]}/${id}`);
     return subs[subs.length - 1].sub;
@@ -125,8 +125,8 @@ export interface SliceInit {
 
 export function tanks(
   sub: number,
-  parts: Record<string, SliceInit>,
-  opts: { delta?: boolean; removed?: string[] } = {},
+  parts: Record<number, SliceInit>,
+  opts: { delta?: boolean; removed?: number[] } = {},
 ): EventInit {
   return {
     kind: {
@@ -139,7 +139,7 @@ export function tanks(
           value: {
             removed: opts.removed ?? [],
             parts: Object.entries(parts).map(([part, s]) => ({
-              part,
+              part: Number(part),
               slices: [{
                 resource: 'Liquid Fuel',
                 capacity: s.capacity ?? 100,
