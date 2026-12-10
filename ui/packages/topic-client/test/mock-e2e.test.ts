@@ -1,0 +1,182 @@
+// The client against the mock server, joined in memory with a shared manual
+// clock. The mock world is the ground truth; the invariant under test is
+// that the client reproduces it from event-driven frames alone.
+
+import { describe, expect, it } from 'vitest';
+import { CommandStatus } from '../src/gen/nova_topics_pb';
+import {
+  SessionTopic,
+  TopicClient,
+  VesselStructureTopic,
+  VesselTanksTopic,
+  VesselsTopic,
+  sampleRamp,
+  type SocketLike,
+} from '../src/core';
+import { MockHost } from '../mock/session';
+import { SCRIPT_START_UT, type MockWorld } from '../mock/world';
+
+function setup() {
+  const t = { now: 0 };
+  const host = new MockHost(() => t.now);
+  let messages = 0;
+  const client = new TopicClient({
+    now: () => t.now,
+    createSocket: () => {
+      const socket: SocketLike = {
+        binaryType: '',
+        onopen: null, onmessage: null, onclose: null, onerror: null,
+        send: (bytes) => session.receive(bytes),
+        close: () => host.disconnect(session),
+      };
+      const session = host.connect(
+        (bytes) => { messages++; socket.onmessage?.({ data: bytes }); },
+        () => socket.onclose?.({}),
+      );
+      queueMicrotask(() => socket.onopen?.({}));
+      return socket;
+    },
+  });
+  client.connect('mem://mock');
+  return { t, host, client, messages: () => messages };
+}
+
+function truth(world: MockWorld, vesselId: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of world.vessels.get(vesselId)?.parts ?? []) {
+    for (const s of p.slices) {
+      const v = Math.max(0, Math.min(s.capacity, s.value + s.rate * (world.ut - s.ut)));
+      out.set(`${p.id}/${s.tank}/${s.slice}`, v);
+    }
+  }
+  return out;
+}
+
+describe('client against the mock server', () => {
+  it('reproduces every tank level at every instant from event-driven frames, across burn-out, staging and a revert', async () => {
+    const { t, host, client, messages } = setup();
+    await Promise.resolve();
+
+    let vesselId: string | undefined;
+    const session = client.subscribe(SessionTopic, undefined, (s) => {
+      vesselId = s.data?.activeVessel;
+    });
+    vesselId = session.state.data?.activeVessel;
+    expect(vesselId).toBe('v-1');
+
+    const tanks = client.subscribe(VesselTanksTopic, vesselId, () => {});
+    const structure = client.subscribe(VesselStructureTopic, vesselId, () => {});
+    const vessels = client.subscribe(VesselsTopic, undefined, () => {});
+
+    const epochs = new Set<number>();
+    let sawEmptyBooster = false;
+    let sawStaged = false;
+    let checks = 0;
+    const baseline = messages();
+
+    // 0.37 s steps: deliberately not aligned with any event in the script.
+    for (let i = 0; i < 300; i++) {
+      t.now += 0.37;
+      host.tick();
+      const world = host.world;
+
+      // The client's clock is the server's clock.
+      expect(client.clock.ut()).toBeCloseTo(world.ut, 9);
+      epochs.add(client.clock.epoch!);
+
+      // Every tank the server has, the client has, at the same level.
+      const want = truth(world, 'v-1');
+      const got = new Map<string, number>();
+      for (const [part, entry] of tanks.state.data!) {
+        for (const s of entry.slices) {
+          got.set(`${part}/${s.tank}/${s.slice}`, sampleRamp(s.amount!, client.clock.ut()));
+        }
+      }
+      expect([...got.keys()].sort()).toEqual([...want.keys()].sort());
+      for (const [key, v] of want) {
+        expect(got.get(key)).toBeCloseTo(v, 6);
+        checks++;
+      }
+
+      // Structure and the vessel index agree with the world too.
+      expect(structure.state.data!.parts.map((p) => p.id)).toEqual(
+        world.vessels.get('v-1')!.parts.map((p) => p.id),
+      );
+      expect([...vessels.state.data!.keys()].sort()).toEqual([...world.vessels.keys()].sort());
+
+      if (want.get('p-6/0/0') === 0) sawEmptyBooster = true;
+      if (!want.has('p-6/0/0')) sawStaged = true;
+    }
+
+    // The run covered what it claims to cover.
+    expect(checks).toBeGreaterThan(1000);
+    expect(sawEmptyBooster).toBe(true);
+    expect(sawStaged).toBe(true);
+    expect(epochs.size).toBeGreaterThan(1);
+
+    // Event-driven: 300 ticks produced a handful of messages, not 300.
+    expect(messages() - baseline).toBeLessThan(40);
+  });
+
+  it('sends nothing at all while nothing changes', async () => {
+    const { t, host, client, messages } = setup();
+    await Promise.resolve();
+    client.subscribe(VesselTanksTopic, 'v-1', () => {});
+    host.control((w) => w.setPaused(true));
+    const before = messages();
+    for (let i = 0; i < 1000; i++) {
+      t.now += 0.05;
+      host.tick();
+    }
+    expect(messages()).toBe(before);
+  });
+
+  it('a cryocooler command changes the boil-off rate, and the effect is visible when the command resolves', async () => {
+    const { t, host, client } = setup();
+    await Promise.resolve();
+    const tanks = client.subscribe(VesselTanksTopic, 'v-1', () => {});
+    const lh2 = () => tanks.state.data!.get('p-2')!.slices[0];
+
+    // Coast phase: first-stage and upper-stage burns are over.
+    t.now = 70;
+    host.tick();
+    expect(host.world.ut).toBe(SCRIPT_START_UT + 70);
+    expect(lh2().coolingStage).toBe(0);
+    expect(lh2().amount!.rate).toBeLessThan(0);
+    expect(lh2().boiloffRate).toBeGreaterThan(0);
+
+    await client.command({ case: 'setTankCooling', value: { part: 'p-2', tank: 0, slice: 0, stage: 2 } });
+    expect(lh2().coolingStage).toBe(2);
+    expect(lh2().amount!.rate).toBe(0);
+    expect(lh2().boiloffRate).toBe(0);
+
+    // The level is continuous across the change.
+    const level = sampleRamp(lh2().amount!, client.clock.ut());
+    t.now += 10;
+    host.tick();
+    expect(sampleRamp(lh2().amount!, client.clock.ut())).toBe(level);
+  });
+
+  it('refuses a command for something that does not exist, or out of range', async () => {
+    const { client } = setup();
+    await Promise.resolve();
+    await expect(
+      client.command({ case: 'setTankCooling', value: { part: 'nope', tank: 0, slice: 0, stage: 1 } }),
+    ).rejects.toMatchObject({ status: CommandStatus.UNKNOWN_TARGET });
+    await expect(
+      client.command({ case: 'setTankCooling', value: { part: 'p-2', tank: 0, slice: 0, stage: 9 } }),
+    ).rejects.toMatchObject({ status: CommandStatus.INVALID_ARGUMENT });
+  });
+
+  it('answers a subscription to a vessel that does not exist with absent, and with data once it does', async () => {
+    const { t, host, client } = setup();
+    await Promise.resolve();
+    const debris = client.subscribe(VesselTanksTopic, 'v-2', () => {});
+    expect(debris.state.status).toBe('absent');
+    t.now = 35; // staging at T+34 creates v-2
+    host.tick();
+    expect(host.world.vessels.has('v-2')).toBe(true);
+    expect(debris.state.status).toBe('live');
+    expect([...debris.state.data!.keys()]).toEqual(['p-6']);
+  });
+});

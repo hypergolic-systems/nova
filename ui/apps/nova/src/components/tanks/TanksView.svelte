@@ -19,18 +19,12 @@
   // (low fill) flips to warn/alert across all resources — identity hues
   // never override safety tints.
   //
-  // Per-part rate is the LP's per-resource result on that part — there
-  // can be multiple slices of the same resource on a part (mixed
-  // loadouts), but the LP solves at node level via crossfeed, so the
-  // rate is attached at the resource level, not the slice. We aggregate
-  // slices of the same resource within a part and show one row per
-  // resource per part with the LP's rate.
+  // Presentation only. The rows arrive as a TankPartModel[] (see
+  // tanks-model.ts) from one of two adapters: TanksViewLegacy (topics
+  // published by the KSP mod) or TanksViewServer (nova-server).
 
-  import { useNovaParts } from '../../telemetry/use-nova-parts.svelte';
-  import type { NovaPartHandle } from '../../telemetry/use-nova-parts.svelte';
-  import type { TankSlice } from '../../telemetry/nova-topics';
-  import { NovaPartTopic } from '../../telemetry/nova-topics';
-  import { useStageOps, getKsp } from '@dragonglass/telemetry/svelte';
+  import type { TankPartModel, TankResourceRow } from './tanks-model';
+  import { useStageOps } from '@dragonglass/telemetry/svelte';
   import { onDestroy } from 'svelte';
   import SegmentGauge from '../SegmentGauge.svelte';
   import ComponentIcon from '../ComponentIcon.svelte';
@@ -38,10 +32,8 @@
   import { resourceMeta, resourceSortKey } from '../resource/resource-codes';
   import { siPrefix, fmtMag } from '../../util/units';
 
-  const ksp = getKsp();
-
-  // Tier int → short label. Mirrors `InsulationTier` C# enum order;
-  // matches the codes used in TankRowEditor and the THM/PWR views.
+  // Tier index → short label; matches the codes used in TankRowEditor
+  // and the THM/PWR views.
   const TIER_LABELS = ['MLI', 'HVY', 'BAC', 'ZBO'] as const;
   function tierLabel(tier: number): string {
     return TIER_LABELS[tier] ?? '?';
@@ -52,48 +44,18 @@
     return 'S' + stage;
   }
 
-  // Find the first slice on a part holding the given resource. Returns
-  // the tank index too so the cycle handler can rebuild the right
-  // stage vector. With multiple tanks holding the same resource (rare
-  // — mixed loadouts), the first one wins; the cooling sub-line and
-  // its toggle only reflect that slice.
-  function partSlice(p: NovaPartHandle, resourceId: string):
-      { tankIdx: number; sliceIdx: number; slice: TankSlice } | undefined {
-    if (!p.state) return undefined;
-    for (let t = 0; t < p.state.tank.length; t++) {
-      const tank = p.state.tank[t];
-      for (let i = 0; i < tank.slices.length; i++) {
-        if (tank.slices[i].resource === resourceId)
-          return { tankIdx: t, sliceIdx: i, slice: tank.slices[i] };
-      }
-    }
-    return undefined;
-  }
-
-  // Cycle the cooling stage for a specific (part, resource) slice.
-  // Reads the current per-slice stage vector for the slice's tank,
-  // bumps the matching slot, and ships the whole vector via the topic
-  // op (matches the wire contract — full vector, single slot mutated).
-  function cycleCoolingFor(p: NovaPartHandle, resourceId: string): void {
-    const hit = partSlice(p, resourceId);
-    if (!hit || !p.state) return;
-    const tank = p.state.tank[hit.tankIdx];
-    const next = (hit.slice.stage + 1) % (hit.slice.maxStage + 1);
-    const vector = tank.slices.map((s, i) => i === hit.sliceIdx ? next : s.stage);
-    ksp.send(NovaPartTopic(p.struct.id), 'setTankCooler', vector);
-  }
-
   const RATE_EPSILON = 0.005;
   const isZero = (v: number): boolean => Math.abs(v) < RATE_EPSILON;
 
   interface Props {
-    vesselId: string;
+    /** Tank-bearing parts, in display order. Data source is the caller's concern. */
+    parts: TankPartModel[];
+    /** The numbers are from a lost connection and are not advancing. */
+    stale?: boolean;
     /** Bound out: true when the vessel has at least one tank. */
     hasContent?: boolean;
   }
-  let { vesselId, hasContent = $bindable(true) }: Props = $props();
-
-  const parts = useNovaParts(() => vesselId);
+  let { parts, stale = false, hasContent = $bindable(true) }: Props = $props();
 
   let byResource = $state(false);
 
@@ -111,46 +73,8 @@
     resCollapsed[id] = !resCollapsed[id];
   };
 
-  const partsWithTanks = $derived.by<NovaPartHandle[]>(() =>
-    parts.current.filter((p) => (p.state?.tank.length ?? 0) > 0),
-  );
-
-  // Per-part rate lookup. The wire's `resources` array carries the
-  // LP's per-resource rate at part level; we cross-reference by
-  // resource id rather than re-deriving the rate from slice deltas
-  // (which would lose the LP's node-level crossfeed semantics).
-  function partResourceRate(p: NovaPartHandle, resourceId: string): number {
-    const flow = p.state?.resources.find((r) => r.resourceId === resourceId);
-    return flow?.rate ?? 0;
-  }
-
-  interface PartTankResource {
-    resourceId: string;
-    contents: number;
-    capacity: number;
-    rate: number;
-  }
-
-  // Aggregate a part's tank slices by resource. A part with two LH2
-  // tanks shows one LH2 row whose stored/cap sums both, and whose rate
-  // is the LP's per-resource rate (one rate per resource per part).
-  function partTankResources(p: NovaPartHandle): PartTankResource[] {
-    const map = new Map<string, PartTankResource>();
-    for (const tank of p.state?.tank ?? []) {
-      for (const slice of tank.slices) {
-        let agg = map.get(slice.resource);
-        if (!agg) {
-          agg = { resourceId: slice.resource, contents: 0, capacity: 0, rate: 0 };
-          map.set(slice.resource, agg);
-        }
-        agg.contents += slice.contents;
-        agg.capacity += slice.capacity;
-      }
-    }
-    for (const agg of map.values()) {
-      agg.rate = partResourceRate(p, agg.resourceId);
-    }
-    return Array.from(map.values()).sort((a, b) => {
+  function sortedRows(p: TankPartModel): TankResourceRow[] {
+    return [...p.resources].sort((a, b) => {
       const [ka, na] = resourceSortKey(a.resourceId);
       const [kb, nb] = resourceSortKey(b.resourceId);
       return ka !== kb ? ka - kb : na.localeCompare(nb);
@@ -158,10 +82,8 @@
   }
 
   interface ResourceGroupEntry {
-    part: NovaPartHandle;
-    contents: number;
-    capacity: number;
-    rate: number;
+    part: TankPartModel;
+    row: TankResourceRow;
   }
   interface ResourceGroup {
     resourceId: string;
@@ -169,31 +91,32 @@
     totalAmount: number;
     totalCapacity: number;
     totalRate: number;
+    boiloffLitresPerDay: number;
+    boiloffCapacity: number;
   }
   const resourceGroups = $derived.by<ResourceGroup[]>(() => {
     const groups = new Map<string, ResourceGroup>();
-    for (const p of partsWithTanks) {
-      for (const agg of partTankResources(p)) {
-        let g = groups.get(agg.resourceId);
+    for (const p of parts) {
+      for (const row of p.resources) {
+        let g = groups.get(row.resourceId);
         if (!g) {
           g = {
-            resourceId: agg.resourceId,
+            resourceId: row.resourceId,
             entries: [],
             totalAmount: 0,
             totalCapacity: 0,
             totalRate: 0,
+            boiloffLitresPerDay: 0,
+            boiloffCapacity: 0,
           };
-          groups.set(agg.resourceId, g);
+          groups.set(row.resourceId, g);
         }
-        g.entries.push({
-          part: p,
-          contents: agg.contents,
-          capacity: agg.capacity,
-          rate: agg.rate,
-        });
-        g.totalAmount += agg.contents;
-        g.totalCapacity += agg.capacity;
-        g.totalRate += agg.rate;
+        g.entries.push({ part: p, row });
+        g.totalAmount += row.contents;
+        g.totalCapacity += row.capacity;
+        g.totalRate += row.rate;
+        g.boiloffLitresPerDay += row.boiloffLitresPerDay;
+        g.boiloffCapacity += row.boiloffCapacity;
       }
     }
     return Array.from(groups.values()).sort((a, b) => {
@@ -204,7 +127,7 @@
   });
 
   $effect(() => {
-    hasContent = partsWithTanks.length > 0;
+    hasContent = parts.length > 0;
   });
 
   // Stored / capacity pair, in the resource's SI-prefixed base unit.
@@ -229,66 +152,17 @@
     return { mag: fmtMag(Math.abs(value) / p.div), unit: p.letter + baseUnit };
   }
 
-  // Aggregate this part's boiloff for a resource across every tank
-  // slice it owns. Returns L/d (absolute drain — capacity-weighted) and
-  // %/d (capacity-weighted average fraction). The two are independent
+  // Boiloff formatting: L/d (absolute drain) and %/d (drain as a
+  // fraction of the capacity it comes from). The two are independent
   // observables: a small tank with bad insulation can have a high %/d
-  // but low absolute L/d, and the user wants both — %/d says "how
-  // quickly", L/d says "how much you'll miss".
-  function partBoiloff(p: NovaPartHandle, resourceId: string):
-      { litresPerDay: number; fractionPerDay: number } {
-    let litresPerDay = 0;
-    let weightedSum = 0;
-    let totalCap = 0;
-    for (const tank of p.state?.tank ?? []) {
-      for (const slice of tank.slices) {
-        if (slice.resource !== resourceId) continue;
-        if (slice.boiloffFractionPerDay <= 0) continue;
-        const drain = slice.capacity * slice.boiloffFractionPerDay;
-        litresPerDay += drain;
-        weightedSum += slice.boiloffFractionPerDay * slice.capacity;
-        totalCap += slice.capacity;
-      }
-    }
-    return {
-      litresPerDay,
-      fractionPerDay: totalCap > 0 ? weightedSum / totalCap : 0,
-    };
-  }
-
-  function groupBoiloff(g: ResourceGroup): { litresPerDay: number; fractionPerDay: number } {
-    let litresPerDay = 0;
-    let weightedSum = 0;
-    let totalCap = 0;
-    for (const e of g.entries) {
-      const b = partBoiloff(e.part, g.resourceId);
-      litresPerDay += b.litresPerDay;
-      // Re-weight by the parts' aggregated capacity so the group %/d
-      // tracks the actual mass-weighted average across tanks of
-      // different sizes.
-      for (const tank of e.part.state?.tank ?? []) {
-        for (const slice of tank.slices) {
-          if (slice.resource !== g.resourceId) continue;
-          if (slice.boiloffFractionPerDay <= 0) continue;
-          weightedSum += slice.boiloffFractionPerDay * slice.capacity;
-          totalCap += slice.capacity;
-        }
-      }
-    }
-    return {
-      litresPerDay,
-      fractionPerDay: totalCap > 0 ? weightedSum / totalCap : 0,
-    };
-  }
-
-  // Boiloff formatting. The L/d magnitude uses the same SI-prefix
-  // ladder as everything else (mL/d for slow drains, L/d for typical
-  // cryo, kL/d for cartoonishly large tanks). The %/d is rounded to
-  // three decimals so 3 %/d, 0.300 %/d, and 0.030 %/d sit on the same
-  // visual column.
-  function fmtBoiloff(litresPerDay: number, fractionPerDay: number, baseUnit: string):
+  // but low absolute L/d, and the user wants both. The L/d magnitude
+  // uses the same SI-prefix ladder as everything else; the %/d is
+  // rounded to three decimals so 3 %/d, 0.300 %/d, and 0.030 %/d sit
+  // on the same visual column.
+  function fmtBoiloff(litresPerDay: number, capacity: number, baseUnit: string):
       { mag: string; unit: string; pct: string } {
     const p = siPrefix(litresPerDay);
+    const fractionPerDay = capacity > 0 ? litresPerDay / capacity : 0;
     return {
       mag: fmtMag(litresPerDay / p.div),
       unit: p.letter + baseUnit + '/d',
@@ -310,6 +184,8 @@
   }
 
   // Hover highlight forwards to the same StageTopic channel Power uses.
+  // This one goes to KSP through Dragonglass whatever the data source:
+  // highlighting a part in the scene is the game's job.
   const stageOps = useStageOps();
   const highlightOn = (ids: readonly string[]): void =>
     stageOps.setHighlightParts(ids);
@@ -330,27 +206,26 @@
      installed worth telling the player about). For BAC/ZBO it
      additionally exposes the stage cycle button so the player can
      toggle from this view without flipping to PWR or THM. -->
-{#snippet coolingSubLine(p: NovaPartHandle, resourceId: string, nested: boolean)}
-  {@const hit = partSlice(p, resourceId)}
-  {#if hit && hit.slice.tier > 0}
-    {@const slice = hit.slice}
+{#snippet coolingSubLine(row: TankResourceRow, nested: boolean)}
+  {@const cooling = row.cooling}
+  {#if cooling}
     <li class="tnk__sub" class:tnk__sub--nested={nested}
         aria-label="cryocooler stage">
       <span class="tnk__sub-label">cooling</span>
       <span class="tnk__sub-sep">·</span>
-      <span class="tnk__cool-tier">{tierLabel(slice.tier)}</span>
-      {#if slice.maxStage > 0}
+      <span class="tnk__cool-tier">{tierLabel(cooling.tier)}</span>
+      {#if cooling.maxStage > 0}
         <Chip
           kind="stepper"
-          intent={slice.stage > 0 ? 'ok' : 'idle'}
+          intent={cooling.stage > 0 ? 'ok' : 'idle'}
           size="sm"
-          label={tankStageLabel(slice.stage, slice.maxStage)}
+          label={tankStageLabel(cooling.stage, cooling.maxStage)}
           minWidth="38px"
           aria-label="Cycle cryocooler stage"
-          title={slice.maxStage === 1
+          title={cooling.maxStage === 1
             ? 'Toggle cryocooler (OFF / ON)'
             : 'Cycle cryocooler (OFF / S1 / S2)'}
-          onclick={(e) => { e.stopPropagation(); cycleCoolingFor(p, resourceId); }}
+          onclick={(e) => { e.stopPropagation(); cooling.cycle(); }}
         />
       {/if}
     </li>
@@ -376,7 +251,7 @@
   </span>
 {/snippet}
 
-<section class="tnk">
+<section class="tnk" class:tnk--stale={stale}>
   <!-- Mode toggle. A single click target — the LED indicator and the
        label both flip together. -->
   <button
@@ -392,23 +267,23 @@
 
   {#if !byResource}
     <!-- ===== BY PART ============================================== -->
-      {#each partsWithTanks as p (p.struct.id)}
-        {@const open = isPartExpanded(p.struct.id)}
-        {@const aggs = partTankResources(p)}
+      {#each parts as p (p.id)}
+        {@const open = isPartExpanded(p.id)}
+        {@const aggs = sortedRows(p)}
         <div class="tnk__node">
           <button
             type="button"
             class="tnk__node-head"
             aria-expanded={open}
-            onclick={() => togglePart(p.struct.id)}
-            onmouseenter={() => highlightOn([p.struct.id])}
+            onclick={() => togglePart(p.id)}
+            onmouseenter={() => highlightOn([p.id])}
             onmouseleave={highlightOff}
           >
             {@render chev(open)}
             <span class="tnk__node-icon">
               <ComponentIcon kind="tank" />
             </span>
-            <span class="tnk__node-title">{p.struct.title}</span>
+            <span class="tnk__node-title">{p.title}</span>
             <span class="tnk__node-summary">
               {#each aggs as a, i (a.resourceId)}
                 {#if i > 0}<span class="tnk__node-summary-sep">·</span>{/if}
@@ -426,7 +301,6 @@
                 {@const frac = fillFraction(a.contents, a.capacity)}
                 {@const ap = fmtAmountPair(a.contents, a.capacity, m.unit)}
                 {@const rp = fmtRate(a.rate, m.rateUnit)}
-                {@const bo = partBoiloff(p, a.resourceId)}
                 <li class="tnk__row"
                     style:--tnk-fill={frac}
                     style:--tnk-fill-color={fillColor(frac, m.color)}>
@@ -447,9 +321,9 @@
                     </span>
                   </span>
                 </li>
-                {@render coolingSubLine(p, a.resourceId, false)}
-                {#if bo.litresPerDay > 0}
-                  {@const bp = fmtBoiloff(bo.litresPerDay, bo.fractionPerDay, m.unit)}
+                {@render coolingSubLine(a, false)}
+                {#if a.boiloffLitresPerDay > 0}
+                  {@const bp = fmtBoiloff(a.boiloffLitresPerDay, a.boiloffCapacity, m.unit)}
                   <li class="tnk__sub" aria-label="boil-off rate">
                     <span class="tnk__sub-label">boil-off</span>
                     <span class="tnk__sub-sep">·</span>
@@ -469,9 +343,8 @@
         {@const open = isResExpanded(g.resourceId)}
         {@const m = resourceMeta(g.resourceId)}
         {@const frac = fillFraction(g.totalAmount, g.totalCapacity)}
-        {@const groupIds = g.entries.map((e) => e.part.struct.id)}
+        {@const groupIds = g.entries.map((e) => e.part.id)}
         {@const grp = fmtRate(g.totalRate, m.rateUnit)}
-        {@const gbo = groupBoiloff(g)}
         <div class="tnk__node">
           <button
             type="button"
@@ -504,8 +377,8 @@
               {grp.mag}<em>{grp.unit}</em>
             </span>
           </div>
-          {#if gbo.litresPerDay > 0}
-            {@const gbp = fmtBoiloff(gbo.litresPerDay, gbo.fractionPerDay, m.unit)}
+          {#if g.boiloffLitresPerDay > 0}
+            {@const gbp = fmtBoiloff(g.boiloffLitresPerDay, g.boiloffCapacity, m.unit)}
             <div class="tnk__sub tnk__sub--group" aria-label="boil-off rate">
               <span class="tnk__sub-label">boil-off</span>
               <span class="tnk__sub-sep">·</span>
@@ -516,20 +389,19 @@
           {/if}
           {#if open}
             <ul class="tnk__rows tnk__rows--nested">
-              {#each g.entries as e (e.part.struct.id)}
-                {@const efrac = fillFraction(e.contents, e.capacity)}
-                {@const eap = fmtAmountPair(e.contents, e.capacity, m.unit)}
-                {@const erp = fmtRate(e.rate, m.rateUnit)}
-                {@const ebo = partBoiloff(e.part, g.resourceId)}
+              {#each g.entries as e (e.part.id)}
+                {@const efrac = fillFraction(e.row.contents, e.row.capacity)}
+                {@const eap = fmtAmountPair(e.row.contents, e.row.capacity, m.unit)}
+                {@const erp = fmtRate(e.row.rate, m.rateUnit)}
                 <li class="tnk__row tnk__row--nested"
                     style:--tnk-fill={efrac}
                     style:--tnk-fill-color={fillColor(efrac, m.color)}
-                    onmouseenter={() => highlightOn([e.part.struct.id])}
+                    onmouseenter={() => highlightOn([e.part.id])}
                     onmouseleave={highlightOff}>
                   <span class="tnk__row-icon">
                     <ComponentIcon kind="tank" />
                   </span>
-                  <span class="tnk__row-name">{e.part.struct.title}</span>
+                  <span class="tnk__row-name">{e.part.title}</span>
                   <!-- Unit is implicit from the parent resource header
                        (already shows "LIQUID HYDROGEN 250/250 L · 0.00 L/s")
                        so per-part rows omit it. -->
@@ -537,15 +409,15 @@
                     <span class="tnk__row-readout-val">{eap.sMag}</span><span
                       class="tnk__row-readout-cap">/{eap.cMag}</span>
                     <span class="tnk__row-readout-rate"
-                          class:tnk__row-readout-rate--neg={e.rate < -RATE_EPSILON}
-                          class:tnk__row-readout-rate--zero={isZero(e.rate)}>
+                          class:tnk__row-readout-rate--neg={e.row.rate < -RATE_EPSILON}
+                          class:tnk__row-readout-rate--zero={isZero(e.row.rate)}>
                       <span class="tnk__row-readout-sep">·</span>{erp.mag}
                     </span>
                   </span>
                 </li>
-                {@render coolingSubLine(e.part, g.resourceId, true)}
-                {#if ebo.litresPerDay > 0}
-                  {@const ebp = fmtBoiloff(ebo.litresPerDay, ebo.fractionPerDay, m.unit)}
+                {@render coolingSubLine(e.row, true)}
+                {#if e.row.boiloffLitresPerDay > 0}
+                  {@const ebp = fmtBoiloff(e.row.boiloffLitresPerDay, e.row.boiloffCapacity, m.unit)}
                   <li class="tnk__sub tnk__sub--nested" aria-label="boil-off rate">
                     <span class="tnk__sub-label">boil-off</span>
                     <span class="tnk__sub-sep">·</span>
@@ -563,6 +435,9 @@
 </section>
 
 <style>
+  /* Numbers held over from a lost connection. */
+  .tnk--stale { opacity: 0.55; }
+
   .tnk {
     display: flex;
     flex-direction: column;

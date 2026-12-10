@@ -1,6 +1,10 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
+// Dev-only, and temporary: a scripted stand-in for nova-server's topic
+// channel, served by `vite dev` itself. Relative import so it compiles with
+// this config and can never be pulled into the UI bundle.
+import { novaMockTopicServer } from '../../packages/topic-client/mock/vite-plugin';
 
 // Multi-entry library build emitting ESM modules into dist/, deployed
 // by `just install` to GameData/Nova/UI/. One entry per scene Nova
@@ -38,7 +42,27 @@ export default defineConfig({
   // still go through Vite's CSS pipeline — they become CSSStyleSheet
   // objects via the `with { type: 'css' }` import attribute and the
   // mod adopts them into `document.adoptedStyleSheets` directly.
-  plugins: [svelte({ emitCss: false })],
+  plugins: [svelte({ emitCss: false }), novaMockTopicServer()],
+  // @dragonglass/* are symlinked workspaces whose real path is outside
+  // this tree (ui/external/dragonglass -> $DRAGONGLASS_PATH). Resolving
+  // from the symlinked location keeps every import they make
+  // (svelte, three, each other) inside ui/node_modules, so the dev server
+  // works without an `npm install` in the Dragonglass checkout.
+  resolve: {
+    preserveSymlinks: true,
+    dedupe: ['svelte', 'three', '@threlte/core'],
+  },
+  // With preserveSymlinks the workspace packages sit under node_modules,
+  // where the dev server would try to pre-bundle them as dependencies.
+  // They are TypeScript and Svelte source: serve them as source.
+  optimizeDeps: {
+    exclude: [
+      '@dragonglass/telemetry',
+      '@dragonglass/instruments',
+      '@dragonglass/windows',
+      '@nova/topic-client',
+    ],
+  },
   build: {
     lib: {
       entry: {

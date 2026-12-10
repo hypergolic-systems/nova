@@ -66,22 +66,40 @@ ui-bootstrap: _dragonglass-check
     ln -sfn "{{dragonglass_path}}" ui/external/dragonglass
     cd ui && npm install
 
+# Regenerate the TypeScript bindings for the topic channel from
+# proto/nova_topics.proto (protobuf-es, via the `buf` binary that npm
+# installs; no system protoc needed). Output is gitignored:
+# ui/packages/topic-client/src/gen/.
+ui-proto: ui-bootstrap
+    cd ui && npm -w @nova/topic-client run proto
+
 # Vite library-mode build → ui/apps/nova/dist/hud.js (deployed to
 # GameData/Nova/UI/ by `just dist`). Typechecks first so build never
 # ships a bundle that wouldn't pass CI.
-ui-build: ui-bootstrap ui-typecheck
+ui-build: ui-typecheck
     cd ui && npm run build
 
-# Vite dev server (handy for iterating on Hud.svelte standalone;
-# real integration test still requires `just install` + KSP launch).
-ui-dev: ui-bootstrap
-    cd ui && npm run dev
+# Vite dev server for developing the UI in a plain browser. It also runs
+# the mock topic server (ui/packages/topic-client/mock) on the same port,
+# so server-backed views have live data with no game and no nova-server.
+#   http://localhost:5173/                  flight scene against the mock
+#   http://localhost:5173/?nova=off         old data path only
+#   http://localhost:5173/?nova=ws://...    a real nova-server
+ui-dev *args: ui-proto
+    cd ui && npm run dev -- "$@"
 
-# Project-graph TS check (root `npm run typecheck` is `tsc -b`) plus
-# svelte-check on each workspace — the latter catches Svelte template
-# errors and unused-class-field-style checks that `tsc -b` skips.
-ui-typecheck: ui-bootstrap
-    cd ui && npm run typecheck && npm run typecheck --workspaces --if-present
+# Project-graph TS check (root `npm run typecheck` is `tsc -b`) plus the
+# per-workspace check of Nova's own workspaces — svelte-check catches
+# Svelte template errors that `tsc -b` skips. Dragonglass sources that
+# Nova imports are checked as part of Nova's program; Dragonglass's own
+# per-package typecheck is left to the Dragonglass repo (it needs an
+# `npm install` inside that checkout).
+ui-typecheck: ui-proto
+    cd ui && npm run typecheck && npm run typecheck -w @nova/app -w @nova/topic-client
+
+# Unit tests for the topic-channel client (vitest).
+ui-test: ui-proto
+    cd ui && npm -w @nova/topic-client run test
 
 # --- Proto (proto/ → mod/Nova.Core/Persistence/Protos/Generated/) ---
 

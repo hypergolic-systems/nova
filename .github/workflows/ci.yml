@@ -126,6 +126,9 @@ jobs:
       - name: Typecheck
         run: just ui-typecheck
 
+      - name: Test
+        run: just ui-test
+
       - name: Build
         run: just ui-build
 

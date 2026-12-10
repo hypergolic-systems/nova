@@ -16,6 +16,7 @@ import {
   CAP_EDITOR_TOOLBAR,
 } from '@dragonglass/telemetry/core';
 import novaOverridesCss from './theme/nova-overrides.css?inline';
+import { connectNovaServer } from './server/connect';
 
 // Load Nova's typeface family (IBM Plex Sans + IBM Plex Mono) via a
 // regular <link> in document.head — NOT @import inside the override
@@ -64,3 +65,7 @@ ksp.connect().then(() => {
     CAP_EDITOR_TOOLBAR,
   ]);
 });
+
+// Second data source: nova-server's topic channel. Idle until an address
+// is known (see server/connect.ts).
+connectNovaServer();
