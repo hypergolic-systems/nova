@@ -1,4 +1,4 @@
-//! Resource simulation: one [`nova_solver::sim::Sim`] per vessel.
+//! Resource simulation: one [`nova_solver::sim::Sim`] per resource group.
 //!
 //! This is the only module that knows about `nova_solver`. It does three
 //! things:
@@ -12,16 +12,46 @@
 //!   which parts changed ([`Changes`]) so that the server sends frames for
 //!   those and nothing else.
 //!
-//! ## One simulation per vessel
+//! ## One simulation per resource group
 //!
-//! Vessels with no resource flow between them are independent (solver-spec
-//! §5), so each has its own simulation and its own clock. That keeps a
-//! structure change on one vessel from rebuilding the others, lets vessels
-//! outside the physics bubble lag behind (architecture §6), and is what
-//! lets cycle skipping work at all: it needs every periodic input of a
-//! simulation to share one period, and two vessels in different orbits do
-//! not. When comms couples vessels, the coupled ones will have to share a
-//! simulation for as long as the coupling is active.
+//! A *resource group* ([`GroupId`]) is the set of vessels joined by
+//! logistics links: anything that lets a resource flow from one vessel to
+//! another. A group is one solver problem, one simulation and one clock.
+//! Being near each other does not make vessels a group: the physics bubble
+//! couples rigid bodies, not resources.
+//!
+//! **There are no links yet, so every group has exactly one vessel**, and a
+//! group's id is its vessel's. What exists is the indirection: simulations
+//! are kept by group ([`Sims::group_of`] says which group a vessel is in),
+//! are advanced by group, and fail by group. Linking two vessels will then
+//! be a merge of two simulations into one, the same kind of rebuild as
+//! docking ([`Sim::rebuild`] with a remap, the stores put back on the
+//! segments the mirror holds), and unlinking a split; neither is built.
+//!
+//! Groups with no resource flow between them are independent (solver-spec
+//! §5). That keeps a structure change in one group from rebuilding the
+//! others, lets groups outside the physics bubble lag behind (architecture
+//! §6), is what lets cycle skipping work at all (it needs every periodic
+//! input of a simulation to share one period, and two vessels in different
+//! orbits do not), and is what lets groups be advanced on different threads.
+//!
+//! ## Threads
+//!
+//! Advancing is a fork-join over groups ([`Sims::advance`]). The calling
+//! thread gives each group that has events to process to a worker of a
+//! fixed pool ([`crate::pool`]), waits, and then merges what the groups
+//! report in group-id order. A task has exclusive use of its group's
+//! simulation and of its member vessels in the world, and reads the body
+//! table; nothing mutable is shared, and no group reads another's vessels.
+//! The result is therefore the same, bit for bit, as advancing the groups
+//! one after another, whatever the number of workers and however the tasks
+//! are scheduled: the serial path is the same code run in a loop.
+//!
+//! The simulations stay owned by [`Sims`] on the calling thread; a worker
+//! borrows one for the length of a task. A group with nothing due before
+//! the target time only has its clock moved, and that is done on the
+//! calling thread, so a frame in which fewer than two groups have events
+//! starts no task at all.
 //!
 //! ## The mirror
 //!
@@ -128,6 +158,14 @@ impl Changes {
 }
 
 pub type ChangeSet = BTreeMap<VesselId, Changes>;
+
+/// A resource group: the vessels joined by logistics links, simulated as
+/// one problem on one clock (see the module notes).
+///
+/// The id is that of the group's lowest-numbered vessel. Today that is its
+/// only vessel. It is not saved: groups are derived from the world.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupId(pub VesselId);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum StoreKey {
@@ -588,8 +626,14 @@ impl Touched {
     }
 }
 
-/// One vessel's simulation and the bookkeeping that ties it to the world.
-struct VesselSim {
+/// One group's simulation and the bookkeeping that ties it to the world.
+///
+/// Everything in here is the group's own, so a `&mut GroupSim` can be given
+/// to a worker thread (it is `Send`: see `nova_highs` for the solver handle).
+struct GroupSim {
+    /// The group's one member. With links this becomes the member list, and
+    /// the layout below is built from all of them.
+    vessel: VesselId,
     sim: Sim,
     /// The vessel revision the layout was built from.
     revision: u64,
@@ -605,18 +649,19 @@ struct VesselSim {
     sun_set_up: bool,
 }
 
-impl VesselSim {
+impl GroupSim {
     fn start(
         vessel: &Vessel,
         ut: f64,
         bodies: &Ephemeris,
         options: Options,
         touched: &mut Touched,
-    ) -> Result<VesselSim, SimError> {
+    ) -> Result<GroupSim, SimError> {
         let layout = Layout::build(vessel, ut);
         let mut sim = Sim::with_options(&layout.problem, ut, options)?;
         let sun = sim.add_condition(1.0);
-        let mut vs = VesselSim {
+        let mut vs = GroupSim {
+            vessel: vessel.id,
             sim,
             revision: vessel.revision,
             layout,
@@ -944,9 +989,70 @@ fn freeze(vessel: &mut Vessel, ut: f64, reason: String, changes: &mut Changes) {
     changes.summary = true;
 }
 
-/// Every vessel's simulation.
+/// What advancing one group reported, for the calling thread to merge.
+struct Outcome {
+    /// The group's member, and its parts whose mirrored state changed.
+    vessel: VesselId,
+    changes: Changes,
+    /// The simulation stopped: at what time, and why. The group is to be
+    /// dropped and its vessels frozen.
+    failure: Option<(f64, SimError)>,
+    /// The event budget ran out: the time reached and the events processed.
+    out_of_budget: Option<(f64, u64)>,
+}
+
+impl GroupSim {
+    /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
+    /// but the group's own simulation and vessel: this is what a worker
+    /// thread runs.
+    fn advance(&mut self, vessel: &mut Vessel, bodies: &Ephemeris, ut: f64) -> Outcome {
+        let mut touched = Touched::default();
+        let mut out = Outcome { vessel: vessel.id, changes: Changes::default(), failure: None, out_of_budget: None };
+        // One sunlight window at a time: at the end of each the schedule is
+        // worked out again for the next.
+        for _ in 0..100_000 {
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            if !(ut > self.sim.time()) {
+                break;
+            }
+            let target = ut.min(self.sun_until.max(self.sim.time()));
+            let skips = self.sim.stats().skips;
+            let result = self.sim.advance_with(target, &mut |e| touched.note(e));
+            if self.sim.stats().skips != skips {
+                // Whole cycles were skipped: every store is on a segment
+                // anchored after the skip, and no event said so.
+                touched = Touched::everything();
+            }
+            let result = match result {
+                Ok(_) if target < ut => self.sync_sun(vessel, bodies, &mut touched).map(|()| true),
+                Ok(_) => Ok(false),
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(true) => continue,
+                Ok(false) => break,
+                Err(SimError::EventLimit { time, events }) => {
+                    // The state is valid at `time`; the group lags and
+                    // carries on at the next frame.
+                    out.out_of_budget = Some((time, events));
+                    break;
+                }
+                Err(e) => {
+                    out.failure = Some((self.sim.time(), e));
+                    break;
+                }
+            }
+        }
+        self.refresh(vessel, &touched, &mut out.changes);
+        out
+    }
+}
+
+/// Every resource group's simulation.
 pub struct Sims {
-    sims: BTreeMap<VesselId, VesselSim>,
+    groups: BTreeMap<GroupId, GroupSim>,
+    /// The group each simulated vessel is in.
+    group_of: BTreeMap<VesselId, GroupId>,
     /// Vessels whose simulation failed, with the revision it failed at. They
     /// are tried again when their structure changes.
     failed: BTreeMap<VesselId, u64>,
@@ -961,38 +1067,77 @@ impl Default for Sims {
 
 impl Sims {
     pub fn new() -> Self {
-        Sims { sims: BTreeMap::new(), failed: BTreeMap::new(), options: options() }
+        Sims { groups: BTreeMap::new(), group_of: BTreeMap::new(), failed: BTreeMap::new(), options: options() }
     }
 
     /// Forget every simulation: the world was replaced. The next
     /// [`Sims::sync`] builds them again from the world.
     pub fn clear(&mut self) {
-        self.sims.clear();
+        self.groups.clear();
+        self.group_of.clear();
         self.failed.clear();
+    }
+
+    /// The group `vessel` is simulated in, if it is simulated.
+    pub fn group_of(&self, vessel: VesselId) -> Option<GroupId> {
+        self.group_of.get(&vessel).copied()
+    }
+
+    /// The vessels of `group`, in id order.
+    pub fn members(&self, group: GroupId) -> Vec<VesselId> {
+        self.groups.get(&group).map(|g| vec![g.vessel]).unwrap_or_default()
+    }
+
+    /// The groups that are simulated now, in id order.
+    pub fn groups(&self) -> Vec<GroupId> {
+        self.groups.keys().copied().collect()
+    }
+
+    fn sim_of(&self, vessel: VesselId) -> Option<&GroupSim> {
+        self.groups.get(self.group_of.get(&vessel)?)
+    }
+
+    fn sim_of_mut(&mut self, vessel: VesselId) -> Option<&mut GroupSim> {
+        self.groups.get_mut(self.group_of.get(&vessel)?)
+    }
+
+    /// A new group for a vessel that is in none: the vessel alone.
+    fn found(&mut self, vessel: VesselId, group: GroupSim) {
+        let id = GroupId(vessel);
+        self.groups.insert(id, group);
+        self.group_of.insert(vessel, id);
+    }
+
+    /// Drop the group `vessel` is in.
+    fn disband(&mut self, vessel: VesselId) {
+        if let Some(id) = self.group_of.remove(&vessel) {
+            self.groups.remove(&id);
+            self.group_of.retain(|_, g| *g != id);
+        }
     }
 
     /// The UT every running simulation has reached, if any is running.
     pub fn simulated_through(&self) -> Option<f64> {
-        self.sims.values().map(|s| s.sim.time()).min_by(f64::total_cmp)
+        self.groups.values().map(|s| s.sim.time()).min_by(f64::total_cmp)
     }
 
-    /// The time of the next resource event on any vessel, for tests and
-    /// diagnostics.
+    /// The time of the next resource event in `vessel`'s group, for tests
+    /// and diagnostics.
     pub fn next_event(&self, vessel: VesselId) -> Option<f64> {
-        self.sims.get(&vessel)?.sim.next_event_time()
+        self.sim_of(vessel)?.sim.next_event_time()
     }
 
     /// Events processed, periods skipped and solver calls, summed over the
     /// simulations that exist now.
     pub fn stats(&self) -> (u64, u64, u64) {
-        self.sims.values().fold((0, 0, 0), |a, s| {
+        self.groups.values().fold((0, 0, 0), |a, s| {
             let st = s.sim.stats();
             (a.0 + st.events, a.1 + st.skipped_periods, a.2 + st.solves)
         })
     }
 
     fn fail(&mut self, vessel: &mut Vessel, ut: f64, error: &SimError, changes: &mut Changes) {
-        self.sims.remove(&vessel.id);
+        self.disband(vessel.id);
         self.failed.insert(vessel.id, vessel.revision);
         freeze(vessel, ut, format!("resource simulation stopped: {error}"), changes);
     }
@@ -1003,28 +1148,28 @@ impl Sims {
     /// `dirty`.
     pub fn sync(&mut self, world: &mut World, bodies: &Ephemeris) -> ChangeSet {
         let ut = world.ut;
-        self.sims.retain(|id, _| world.vessels.contains_key(id));
+        self.groups.retain(|_, g| world.vessels.contains_key(&g.vessel));
+        let groups = &self.groups;
+        self.group_of.retain(|_, g| groups.contains_key(g));
         self.failed.retain(|id, _| world.vessels.contains_key(id));
-        let mut out = ChangeSet::new();
         // A change is made at the world's UT: a simulation that is behind
         // (architecture §6) is brought there first.
-        let behind: Vec<VesselId> = world
+        let behind: BTreeSet<GroupId> = world
             .vessels
             .values()
-            .filter(|v| self.sims.get(&v.id).is_some_and(|vs| (v.dirty || vs.revision != v.revision) && vs.sim.time() < ut))
-            .map(|v| v.id)
+            .filter(|v| self.sim_of(v.id).is_some_and(|vs| (v.dirty || vs.revision != v.revision) && vs.sim.time() < ut))
+            .filter_map(|v| self.group_of(v.id))
             .collect();
-        for id in behind {
-            self.advance_vessel(world, bodies, id, ut, &mut out);
-        }
+        let mut out = self.advance_groups(world, bodies, &behind, ut);
         for vessel in world.vessels.values_mut() {
             let mut changes = Changes::default();
             let mut touched = Touched::default();
             let dirty = std::mem::take(&mut vessel.dirty);
-            let result = match self.sims.get_mut(&vessel.id) {
+            let group = self.group_of.get(&vessel.id).copied();
+            let result = match group.and_then(|g| self.groups.get_mut(&g)) {
                 None if self.failed.get(&vessel.id) == Some(&vessel.revision) => continue,
-                None => VesselSim::start(vessel, ut, bodies, self.options, &mut touched).map(|vs| {
-                    self.sims.insert(vessel.id, vs);
+                None => GroupSim::start(vessel, ut, bodies, self.options, &mut touched).map(|vs| {
+                    self.found(vessel.id, vs);
                     self.failed.remove(&vessel.id);
                     if vessel.fault.take().is_some() {
                         changes.summary = true;
@@ -1038,7 +1183,7 @@ impl Sims {
             };
             match result {
                 Ok(()) => {
-                    if let Some(vs) = self.sims.get(&vessel.id) {
+                    if let Some(vs) = self.sim_of(vessel.id) {
                         vs.refresh(vessel, &touched, &mut changes);
                     }
                 }
@@ -1053,23 +1198,19 @@ impl Sims {
 
     /// Advance every simulation to `ut` and move the world's clock there.
     pub fn advance(&mut self, world: &mut World, bodies: &Ephemeris, ut: f64) -> ChangeSet {
-        let mut out = ChangeSet::new();
-        let ids: Vec<VesselId> = self.sims.keys().copied().collect();
-        for id in ids {
-            self.advance_vessel(world, bodies, id, ut, &mut out);
-        }
+        let all: BTreeSet<GroupId> = self.groups.keys().copied().collect();
+        let out = self.advance_groups(world, bodies, &all, ut);
         world.ut = ut;
         out
     }
 
-    /// Advance the simulations of `only` to `ut`, leaving the others where
-    /// they are, and move the world's clock there. The others catch up
-    /// when they are next advanced: each has its own clock.
+    /// Advance to `ut` the simulations of the groups that have a vessel in
+    /// `only`, each group as a whole, leaving the others where they are,
+    /// and move the world's clock there. The others catch up when they are
+    /// next advanced: each group has its own clock.
     pub fn advance_some(&mut self, world: &mut World, bodies: &Ephemeris, ut: f64, only: &BTreeSet<VesselId>) -> ChangeSet {
-        let mut out = ChangeSet::new();
-        for id in only {
-            self.advance_vessel(world, bodies, *id, ut, &mut out);
-        }
+        let some: BTreeSet<GroupId> = only.iter().filter_map(|v| self.group_of(*v)).collect();
+        let out = self.advance_groups(world, bodies, &some, ut);
         world.ut = ut;
         out
     }
@@ -1077,73 +1218,64 @@ impl Sims {
     /// Bound the events one simulation may process in one advance.
     pub fn set_event_budget(&mut self, events: u64) {
         self.options.max_events = Some(events);
-        for vs in self.sims.values_mut() {
+        for vs in self.groups.values_mut() {
             let o = Options { max_events: Some(events), ..*vs.sim.options() };
             vs.sim.set_options(o);
         }
     }
 
-    /// The UT `vessel`'s simulation has reached.
+    /// The UT the simulation of `vessel`'s group has reached.
     pub fn time_of(&self, vessel: VesselId) -> Option<f64> {
-        self.sims.get(&vessel).map(|s| s.sim.time())
+        self.sim_of(vessel).map(|s| s.sim.time())
     }
 
-    fn advance_vessel(&mut self, world: &mut World, bodies: &Ephemeris, id: VesselId, ut: f64, out: &mut ChangeSet) {
-        let mut touched = Touched::default();
-        let mut changes = Changes::default();
-        // One sunlight window at a time: at the end of each the schedule is
-        // worked out again for the next.
-        for _ in 0..100_000 {
-            let (Some(vs), Some(vessel)) = (self.sims.get_mut(&id), world.vessels.get_mut(&id)) else { return };
-            #[allow(clippy::neg_cmp_op_on_partial_ord)]
-            if !(ut > vs.sim.time()) {
-                break;
+    /// Advance the groups in `ids` to `ut`: fork, join, merge.
+    fn advance_groups(&mut self, world: &mut World, bodies: &Ephemeris, ids: &BTreeSet<GroupId>, ut: f64) -> ChangeSet {
+        let mut out = ChangeSet::new();
+        if ids.is_empty() {
+            return out;
+        }
+        // Fork. One task per group, in group-id order, each with exclusive
+        // use of its simulation and of its vessel in the world. A group
+        // whose vessel is gone is left for the next `sync` to drop.
+        struct Task<'a> {
+            group: &'a mut GroupSim,
+            vessel: &'a mut Vessel,
+        }
+        let mut vessels: BTreeMap<VesselId, &mut Vessel> = if ids.len() == 1 {
+            let only = ids.iter().next().and_then(|id| self.groups.get(id)).map(|g| g.vessel);
+            only.and_then(|v| world.vessels.get_mut(&v)).map(|v| (v.id, v)).into_iter().collect()
+        } else {
+            let wanted: BTreeSet<VesselId> = ids.iter().filter_map(|id| self.groups.get(id)).map(|g| g.vessel).collect();
+            world.vessels.iter_mut().filter(|(id, _)| wanted.contains(id)).map(|(id, v)| (*id, v)).collect()
+        };
+        let mut tasks: Vec<Task> = self
+            .groups
+            .iter_mut()
+            .filter(|(id, _)| ids.contains(id))
+            .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel }))
+            .collect();
+        let outcomes: Vec<Outcome> = tasks.iter_mut().map(|t| t.group.advance(t.vessel, bodies, ut)).collect();
+        drop(tasks);
+        // Merge, in group-id order (the order of the tasks).
+        for Outcome { vessel, mut changes, failure, out_of_budget } in outcomes {
+            if let Some((time, events)) = out_of_budget {
+                log::debug!(target: "resources", "vessel {vessel}: {events} resource events in one advance; simulated to UT {time} of {ut}");
             }
-            let target = ut.min(vs.sun_until.max(vs.sim.time()));
-            let skips = vs.sim.stats().skips;
-            let result = vs.sim.advance_with(target, &mut |e| touched.note(e));
-            if vs.sim.stats().skips != skips {
-                // Whole cycles were skipped: every store is on a segment
-                // anchored after the skip, and no event said so.
-                touched = Touched::everything();
+            if let (Some((at, error)), Some(v)) = (failure, world.vessels.get_mut(&vessel)) {
+                self.fail(v, at, &error, &mut changes);
             }
-            let result = match result {
-                Ok(_) if target < ut => vs.sync_sun(vessel, bodies, &mut touched).map(|()| true),
-                Ok(_) => Ok(false),
-                Err(e) => Err(e),
-            };
-            match result {
-                Ok(true) => continue,
-                Ok(false) => break,
-                Err(SimError::EventLimit { time, events }) => {
-                    // The state is valid at `time`; the vessel lags and
-                    // carries on at the next frame.
-                    log::debug!(target: "resources", "vessel {id}: {events} resource events in one advance; simulated to UT {time} of {ut}");
-                    break;
-                }
-                Err(e) => {
-                    let at = vs.sim.time();
-                    vs.refresh(vessel, &touched, &mut changes);
-                    self.fail(vessel, at, &e, &mut changes);
-                    if !changes.is_empty() {
-                        out.insert(id, changes);
-                    }
-                    return;
-                }
+            if !changes.is_empty() {
+                out.insert(vessel, changes);
             }
         }
-        if let (Some(vs), Some(vessel)) = (self.sims.get(&id), world.vessels.get_mut(&id)) {
-            vs.refresh(vessel, &touched, &mut changes);
-        }
-        if !changes.is_empty() {
-            out.insert(id, changes);
-        }
+        out
     }
 
     /// Make the next solve on `vessel` fail, to exercise the failure path.
     #[doc(hidden)]
     pub fn fail_next_solve(&mut self, vessel: VesselId) {
-        if let Some(vs) = self.sims.get_mut(&vessel) {
+        if let Some(vs) = self.sim_of_mut(vessel) {
             vs.sim.fail_next_solve();
         }
     }
@@ -1153,7 +1285,7 @@ impl Sims {
 impl Sims {
     /// Switch cycle skipping on or off for the simulations that exist now.
     fn set_cycle_skipping(&mut self, on: bool) {
-        for vs in self.sims.values_mut() {
+        for vs in self.groups.values_mut() {
             let o = Options { cycle_skipping: on, ..*vs.sim.options() };
             vs.sim.set_options(o);
         }
@@ -1244,6 +1376,89 @@ mod tests {
         let vessel = w.vessels.get_mut(&v).unwrap();
         vessel.orbit = Some(low_orbit());
         vessel.dirty = true;
+    }
+
+    /// A world of `n` vessels of mixed crafts, each on rails in its own
+    /// orbit, simulated from UT 0.
+    fn fleet(n: usize, mut sims: Sims) -> (World, Sims, Vec<VesselId>) {
+        let mut w = World::new("fleet");
+        let crafts = ["power-sat", "probe", "power-sat", "two-stage", "power-sat"];
+        let mut ids = Vec::new();
+        for i in 0..n {
+            let id = w.launch(crafts[i % crafts.len()], kin()).unwrap();
+            let vessel = w.vessels.get_mut(&id).unwrap();
+            let mut elements = OrbitalElements::circular(680_000.0 + 9_000.0 * (i % 37) as f64);
+            elements.inclination = 0.04 * (i % 11) as f64;
+            elements.lan = 0.3 * (i % 17) as f64;
+            elements.mean_anomaly_at_epoch = 0.5 * i as f64;
+            vessel.orbit = Some(Orbit { body: KERBIN, elements });
+            vessel.dirty = true;
+            ids.push(id);
+        }
+        sims.sync(&mut w, &bodies());
+        (w, sims, ids)
+    }
+
+    #[test]
+    fn every_simulated_vessel_is_in_exactly_one_group_and_a_group_is_one_vessel() {
+        // Strict: without the oracle to fall back on, a failed solve is a
+        // failed simulation.
+        let (mut w, mut sims, ids) = fleet(7, Sims::strict());
+        let groups = sims.groups();
+        assert_eq!(groups.len(), ids.len());
+        let mut seen = BTreeSet::new();
+        for g in &groups {
+            let members = sims.members(*g);
+            assert_eq!(members.len(), 1, "no links yet: {g:?}");
+            for m in members {
+                assert_eq!(sims.group_of(m), Some(*g));
+                assert!(seen.insert(m), "vessel {m} is in two groups");
+            }
+        }
+        assert_eq!(seen, ids.iter().copied().collect());
+        // A vessel that is gone takes its group with it; the rest keep theirs.
+        let gone = ids[0];
+        let kept: Vec<Option<GroupId>> = ids.iter().filter(|v| **v != gone).map(|v| sims.group_of(*v)).collect();
+        w.vessels.remove(&gone);
+        sims.sync(&mut w, &bodies());
+        assert_eq!(sims.group_of(gone), None);
+        assert_eq!(sims.groups().len(), ids.len() - 1);
+        assert_eq!(ids.iter().filter(|v| **v != gone).map(|v| sims.group_of(*v)).collect::<Vec<_>>(), kept);
+        // A group whose simulation failed is no group, until its vessel is
+        // simulated again.
+        let failing = ids[3];
+        let group = sims.group_of(failing).unwrap();
+        ignite(&mut w, failing, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        sims.fail_next_solve(failing);
+        ignite(&mut w, failing, "boosterEngine", 0.5);
+        sims.sync(&mut w, &bodies());
+        assert!(w.vessels[&failing].fault.is_some());
+        assert_eq!(sims.group_of(failing), None);
+        assert!(!sims.groups().contains(&group));
+        assert_eq!(sims.groups().len(), ids.len() - 2);
+        sims.clear();
+        assert!(sims.groups().is_empty());
+        assert!(ids.iter().all(|v| sims.group_of(*v).is_none()));
+    }
+
+    #[test]
+    fn advancing_some_vessels_advances_their_groups_whole_and_leaves_the_other_clocks_alone() {
+        let (mut w, mut sims, ids) = fleet(6, Sims::new());
+        let some: BTreeSet<VesselId> = [ids[1], ids[4]].into_iter().collect();
+        sims.advance_some(&mut w, &bodies(), 5_000.0, &some);
+        assert_eq!(w.ut, 5_000.0);
+        for id in &ids {
+            let group = sims.group_of(*id).unwrap();
+            let expected = if some.contains(id) { 5_000.0 } else { 0.0 };
+            for member in sims.members(group) {
+                assert_eq!(sims.time_of(member), Some(expected), "vessel {member} of {group:?}");
+            }
+        }
+        assert_eq!(sims.simulated_through(), Some(0.0));
+        // Everything catches up, each group in one span.
+        sims.advance(&mut w, &bodies(), 5_000.0);
+        assert_eq!(sims.simulated_through(), Some(5_000.0));
     }
 
     #[test]
