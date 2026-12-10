@@ -174,6 +174,16 @@ save-cli-build:
 save-cli *args: save-cli-build
     target/release/nova-save-cli "$@"
 
+# The census of stock parts behind docs/stock-parts.md: what every stock
+# part is made of, what Nova must do about each stock module, draft
+# definitions, and the check of data/Parts/Stock against the configs.
+# Writes target/stock-census/ and refreshes the tables in the document.
+# Needs a KSP install: $KSP_GAMEDATA, or ./game/GameData.
+# `just stock-census --with keep,defs,srb` instead answers "how many parts
+# work if these are built".
+stock-census *args:
+    cargo run --release -q -p stock-census -- --doc docs/stock-parts.md "$@"
+
 # --- nova-server (crates/nova-server, crates/scripted-client) ---
 
 # Build the server and the scripted client that stands in for KSP.

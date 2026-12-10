@@ -1,0 +1,17 @@
+[package]
+name = "stock-census"
+description = "Census of the stock KSP parts (modules, resources, attach nodes) against what Nova simulates: the tables of docs/stock-parts.md, and first-draft part definitions."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "stock-census"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ksp-cfg = { path = "../ksp-cfg" }
+nova-server = { path = "../nova-server" }
+serde_json.workspace = true
