@@ -1,6 +1,6 @@
 # Nova resource solver specification
 
-Status: **draft for review** (2026-12-09). This states what the solver must compute, independent of algorithm and language. The algorithm is chosen afterwards by prototyping against the invariants in §8.
+Status: **draft for review** (2026-12-09; revised the same day after the reference implementation in `crates/nova-solver`, see §11). This states what the solver must compute, independent of algorithm and language. The algorithm is chosen afterwards by prototyping against the invariants in §8.
 
 Companion to [`architecture.md`](architecture.md).
 
@@ -31,7 +31,7 @@ Performance targets are to be set from measurement. Proposed starting points: a 
 - a demand `d ≥ 0`: the activity it wants now (throttle, on/off, available sunlight);
 - per-unit input rates and output rates, each for one resource;
 - a priority class;
-- `0 ≤ a ≤ d`.
+- `0 ≤ a ≤ d`. A process with `d = 0` has `a = 0` and takes no part in R2.
 
 Inputs and outputs are in fixed proportion. An engine starved of one propellant runs at the activity its scarcest input allows and consumes all inputs at that activity.
 
@@ -55,6 +55,7 @@ For each process, activity `a_p`. For each reachable pair and resource, a flow `
 4. **Store state.** An empty store cannot discharge. A full store cannot charge.
 5. **Reach.** Flows exist only between pairs in the reach relation.
 6. **Conservation.** Every unit leaving a store or producer arrives at exactly one consumer or store.
+8. **Link capacities.** A cross-vessel process (§5) is also bounded by the capacity of each link it uses.
 7. **Resources with no store.** A resource that no reachable store can absorb (for example heat with no sink) must balance exactly among processes.
 
 These are all linear. Call the set of solutions the **feasible set**.
@@ -85,18 +86,22 @@ No resource is discharged from one store while being charged into another store 
 
 ### R5. Split across stores
 
-Given the total each process draws, the division across reachable stores is:
+Given every process's activity, the division across reachable stores is:
 1. Stores of higher drain rank are used first, as far as rate limits and reach allow.
 2. Among stores of equal rank, discharge is proportional to current level, so that equal tanks stay equal and unequal tanks converge in ratio.
 3. Where rate limits or differing reach prevent an exactly proportional split, the split is the feasible one closest to proportional.
 
-"Closest" is defined as minimising the sum over stores of `(discharge / level)²`. This has a unique solution and reduces to the proportional split when nothing binds.
+"Closest" is defined as follows: among stores of equal rank, the fractional rates `discharge / level`, sorted from largest down, are lexicographically smallest. No store drains a larger fraction of itself per second than reach and limits force. This is the same kind of rule as R2, has a unique solution, and reduces to the proportional split when nothing binds. (Equivalently it minimises the sum of `discharge² / level`. An earlier draft said `(discharge / level)²`, which is wrong: it gives discharge proportional to level squared.)
 
-Charging uses the same rule with free capacity in place of level.
+An empty store is excluded from discharge, and a full store from charge.
+
+Charging uses the same rule with free capacity in place of level. Whether drain rank applies to charging in the same or the reverse order is open (§9).
+
+Consequence for §6: equal-rank stores with the same reach empty at the same instant, so simultaneous events are the normal case, not an edge case.
 
 ### Uniqueness
 
-R1 to R5 together determine a unique set of activities and a unique rate for every store. This is the property the current solvers lack and the reason results have depended on solver internals.
+R1 to R5 together determine a unique set of activities and a unique rate for every store (confirmed on 60,000 randomised problems, each re-solved shuffled and rescaled). The individual store-to-process flows are not unique and are not part of the result. This is the property the current solvers lack and the reason results have depended on solver internals.
 
 ## 5. Coupling across vessels
 
@@ -155,9 +160,9 @@ Each is checked on hand-written cases and on randomised problems.
 2. **Conservation.** For every resource, total discharge plus production equals total charge plus consumption.
 3. **Reach.** Every flow is between a pair in the reach relation. In particular a store's discharge never exceeds the total draw of the processes that reach it.
 4. **Per-store limits.** No store exceeds its own rate limit.
-5. **Priority.** Lowering every lower-class demand to zero does not change any higher-class activity.
+5. **Priority.** No process can gain activity while every process of its own or a higher class keeps at least what it has. (The earlier wording, "zeroing lower-class demand changes nothing above", is false when a lower-class process supplies a higher-class one.)
 6. **Fairness.** No process's satisfaction can be raised without lowering that of a process whose satisfaction is equal or lower.
-7. **Work conservation.** If any process is below demand, at least one of its inputs has no spare feasible supply.
+7. **Work conservation.** No process below demand can run harder while every other process keeps at least what it has. (A process can be held back by its outputs or by a link, not only by its inputs.)
 8. **No circulation.** Removing any simultaneous discharge-and-charge pair would violate R1 to R3.
 9. **Symmetry.** Identical stores with identical reach receive identical rates.
 10. **Determinism.** The same problem gives the same result regardless of the order entities were added.
@@ -180,6 +185,14 @@ Regression cases to include from the current solvers:
 6. **Trajectory tolerance.** What drift in a coupled value justifies a re-solve (§6.3)?
 7. **Rate limits.** Per tank is specified. Is a limit per connection (pipe between stages) also wanted?
 
+8. **Loads and producers.** The reference implementation needed every process to be declared either a *load* (priority class; R1, R2) or a *producer* (curtail rank; R3). A fuel cell is a producer: it gets the propellant that loads leave. Is that the intended behaviour, and is the role fixed per component type?
+9. **R3 restated.** Proposed: "after all loads, producers run as hard as their outputs can be absorbed, in ascending curtail rank, max-min fair in satisfaction within a rank." The sentence "supply from producers is used before stores" then follows from this plus R4 and need not be a rule.
+10. **Venting.** With exact balance (§3.3 item 7), a producer of a resource nothing can absorb is throttled: a lab runs only as hard as radiators reject its heat, and crew exhaling CO₂ into a full tank with no scrubber are throttled to zero. The model needs an output that may be discarded, and a rule for when.
+11. **Charging and drain rank.** Is the store that is drained first refilled first or last? The reference implementation chose last.
+12. **Reach as a graph.** The implementation models reach as nodes, ports and one-way edges, not a process–store relation: the relation cannot express a resource with no store, and is quadratic for vessel-wide resources. Edge capacities (question 7) are then one bound each. §3 should be rewritten on that model once agreed.
+13. **Dynamic range.** Scale invariance holds per resource, but a process a millionth the size of the largest on the same bus is resolved only coarsely. State a supported range.
+14. **Missing invariants.** §8 has none for producer curtail order, drain rank, or split optimality. The implementation checks all three.
+
 ## 10. Algorithm candidates
 
 Not part of the specification; listed so the prototype has a starting point.
@@ -191,3 +204,21 @@ Not part of the specification; listed so the prototype has a starting point.
 - **Structure to exploit:** few resources against many processes for vessel-wide resources; bipartite flow for propellants; independent blocks per vessel.
 
 The prototype is judged on the invariants in §8, on solve time at the §2 scale, and on how much of it is general-purpose library versus problem-specific code.
+
+## 11. Reference implementation (2026-12-09)
+
+`crates/nova-solver` holds the model, one independent checker per invariant 1–11, and a correctness-first reference solver (the "oracle") built from a sequence of LPs on HiGHS. It is the yardstick for faster candidates, not the production solver.
+
+Measured on the development machine, release build:
+
+| Case | Cold solve | Re-solve after one demand change |
+|---|---|---|
+| Rocket, 50 parts | 3.7 ms | 3.0 ms |
+| Rocket, 300 parts | 14.6 ms | 9.9 ms |
+| Station, 1,000 parts | 25 ms | 16–18 ms |
+| Comms, 100 vessels | 77 ms | 48 ms |
+
+This misses the §2 targets (1 ms and 10 ms) by about 3x. Findings that shape the next step:
+- The split (R5) needs no QP. Two QP solvers (Clarabel, HiGHS QP) gave wrong or non-converging answers on tiny instances; the lexicographic form is solved with LPs.
+- Imposing each stage's optimum with a tolerance made later LPs spuriously infeasible. Optima must be carried exactly.
+- Cost follows the number of distinct fairness levels, and each LP call has a fixed cost, so the gains are in structure: aggregating interchangeable processes and stores (exact; about 1,600 columns to under 100 on the station), closed-form water-filling for single-node resources, and max-flow for propellant.

@@ -41,8 +41,12 @@ use std::ptr;
 use highs_sys::{
     HighsInt, Highs_addCol, Highs_addRow, Highs_changeCoeff, Highs_changeColBounds,
     Highs_changeColCost, Highs_changeObjectiveSense, Highs_changeRowBounds, Highs_create,
-    Highs_destroy, Highs_getIntInfoValue, Highs_getModelStatus, Highs_getNumCol,
-    Highs_getSolution, Highs_run, Highs_setBoolOptionValue, MODEL_STATUS_INFEASIBLE,
+    Highs_destroy, Highs_getBasis, Highs_getIntInfoValue, Highs_getModelStatus, Highs_getNumCol,
+    Highs_getNumNz, Highs_getNumRow, Highs_getObjectiveValue, Highs_getSolution, Highs_passHessian,
+    Highs_run, Highs_setBasis,
+    Highs_setBoolOptionValue, Highs_setDoubleOptionValue, Highs_setIntOptionValue,
+    Highs_setStringOptionValue,
+    MODEL_STATUS_INFEASIBLE,
     MODEL_STATUS_OPTIMAL, MODEL_STATUS_UNBOUNDED, OBJECTIVE_SENSE_MAXIMIZE,
     OBJECTIVE_SENSE_MINIMIZE, STATUS_OK,
 };
@@ -99,6 +103,15 @@ impl SolveError {
             other => SolveError::Other(other),
         }
     }
+}
+
+/// A simplex basis: the status of every column and row, in HiGHS's own
+/// encoding. Opaque to callers; obtained from [`Highs::basis`] and given
+/// back through [`Highs::set_basis`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basis {
+    col_status: Vec<HighsInt>,
+    row_status: Vec<HighsInt>,
 }
 
 /// RAII handle around the underlying HiGHS C++ object. Owns the
@@ -231,10 +244,155 @@ impl Highs {
         Ok(col_values)
     }
 
+    /// As [`Highs::solve`], but a HiGHS run that ends in an internal error is
+    /// returned as `Err(SolveError::Other(model_status))` instead of a panic.
+    /// For callers that must report a failed solve and carry on.
+    pub fn try_solve(&mut self) -> Result<Vec<f64>, SolveError> {
+        let status = unsafe { Highs_run(self.handle) };
+        let model_status = unsafe { Highs_getModelStatus(self.handle) };
+        if model_status != MODEL_STATUS_OPTIMAL || status == -1 {
+            return Err(SolveError::from_status(model_status));
+        }
+        let n = self.num_cols();
+        let mut col_values = vec![0.0; n];
+        let res = unsafe {
+            Highs_getSolution(
+                self.handle,
+                col_values.as_mut_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if res != STATUS_OK {
+            return Err(SolveError::Other(model_status));
+        }
+        Ok(col_values)
+    }
+
     /// Number of columns currently in the model.
     pub fn num_cols(&self) -> usize {
         let n = unsafe { Highs_getNumCol(self.handle) };
         n as usize
+    }
+
+    /// Give the objective a separable quadratic term `½ Σ d_j x_j²` over the
+    /// listed columns (`d_j ≥ 0`), replacing any earlier one. `solve()` then
+    /// runs HiGHS's active-set QP solver. An empty list makes the model an
+    /// LP again.
+    pub fn set_diagonal_hessian(&mut self, diagonal: &[(ColIdx, f64)]) {
+        let dim = self.num_cols();
+        let mut d = vec![0.0f64; dim];
+        for &(c, v) in diagonal {
+            assert!(v >= 0.0, "Hessian diagonal must be non-negative, got {v}");
+            d[c.0 as usize] = v;
+        }
+        let mut start: Vec<HighsInt> = Vec::with_capacity(dim);
+        let mut index: Vec<HighsInt> = Vec::new();
+        let mut value: Vec<f64> = Vec::new();
+        for (j, &v) in d.iter().enumerate() {
+            start.push(index.len() as HighsInt);
+            if v > 0.0 {
+                index.push(j as HighsInt);
+                value.push(v);
+            }
+        }
+        // Format 1 is HiGHS's "triangular" Hessian; a diagonal is both triangles.
+        let res = unsafe {
+            Highs_passHessian(
+                self.handle,
+                dim as HighsInt,
+                index.len() as HighsInt,
+                1,
+                start.as_ptr(),
+                index.as_ptr(),
+                value.as_ptr(),
+            )
+        };
+        assert_ne!(res, -1, "Highs_passHessian failed");
+    }
+
+    /// The simplex basis left by the most recent `solve()`, or `None` if
+    /// HiGHS has no valid basis.
+    pub fn basis(&self) -> Option<Basis> {
+        let mut basis = Basis {
+            col_status: vec![0; self.num_cols()],
+            row_status: vec![0; self.num_rows()],
+        };
+        let res = unsafe {
+            Highs_getBasis(self.handle, basis.col_status.as_mut_ptr(), basis.row_status.as_mut_ptr())
+        };
+        (res == STATUS_OK).then_some(basis)
+    }
+
+    /// Start the next `solve()` from `basis` instead of from the basis the
+    /// previous solve left. Returns `false`, leaving the model untouched, if
+    /// the basis does not fit the model or HiGHS rejects it.
+    pub fn set_basis(&mut self, basis: &Basis) -> bool {
+        if basis.col_status.len() != self.num_cols() || basis.row_status.len() != self.num_rows() {
+            return false;
+        }
+        let res = unsafe {
+            Highs_setBasis(self.handle, basis.col_status.as_ptr(), basis.row_status.as_ptr())
+        };
+        res == STATUS_OK
+    }
+
+    /// Number of rows currently in the model.
+    pub fn num_rows(&self) -> usize {
+        (unsafe { Highs_getNumRow(self.handle) }) as usize
+    }
+
+    /// Number of non-zero matrix coefficients currently in the model.
+    pub fn num_nonzeros(&self) -> usize {
+        (unsafe { Highs_getNumNz(self.handle) }) as usize
+    }
+
+    /// Objective value of the most recent `solve()`.
+    pub fn objective_value(&self) -> f64 {
+        unsafe { Highs_getObjectiveValue(self.handle) }
+    }
+
+    /// Set a floating-point HiGHS option (for example
+    /// `primal_feasibility_tolerance`). Panics if HiGHS rejects the name or
+    /// value: that is a programming error, not a model condition.
+    pub fn set_option_f64(&mut self, name: &str, value: f64) {
+        let opt = CString::new(name).expect("option name has no NUL");
+        let res = unsafe { Highs_setDoubleOptionValue(self.handle, opt.as_ptr(), value) };
+        assert_eq!(res, STATUS_OK, "Highs_setDoubleOptionValue({name}, {value}) failed");
+    }
+
+    /// Set a boolean HiGHS option (for example `output_flag`).
+    pub fn set_option_bool(&mut self, name: &str, value: bool) {
+        let opt = CString::new(name).expect("option name has no NUL");
+        let res =
+            unsafe { Highs_setBoolOptionValue(self.handle, opt.as_ptr(), value as HighsInt) };
+        assert_eq!(res, STATUS_OK, "Highs_setBoolOptionValue({name}, {value}) failed");
+    }
+
+    /// Set an integer HiGHS option (for example `threads`).
+    pub fn set_option_int(&mut self, name: &str, value: i32) {
+        let opt = CString::new(name).expect("option name has no NUL");
+        let res =
+            unsafe { Highs_setIntOptionValue(self.handle, opt.as_ptr(), value as HighsInt) };
+        assert_eq!(res, STATUS_OK, "Highs_setIntOptionValue({name}, {value}) failed");
+    }
+
+    /// Set a string HiGHS option (for example `presolve` = `off`).
+    pub fn set_option_str(&mut self, name: &str, value: &str) {
+        let opt = CString::new(name).expect("option name has no NUL");
+        let val = CString::new(value).expect("option value has no NUL");
+        let res = unsafe { Highs_setStringOptionValue(self.handle, opt.as_ptr(), val.as_ptr()) };
+        assert_eq!(res, STATUS_OK, "Highs_setStringOptionValue({name}, {value}) failed");
+    }
+
+    /// An integer from HiGHS's run information (for example
+    /// `qp_iteration_count`), or `None` if the name is not known.
+    pub fn info_int(&self, name: &str) -> Option<i64> {
+        let key = CString::new(name).ok()?;
+        let mut value: HighsInt = 0;
+        let res = unsafe { Highs_getIntInfoValue(self.handle, key.as_ptr(), &mut value) };
+        (res == STATUS_OK).then_some(value as i64)
     }
 
     /// Number of simplex iterations the most recent `solve()` took.
@@ -364,6 +522,42 @@ mod tests {
         let cols2 = h.solve().unwrap();
         approx::assert_relative_eq!(cols2[x.raw() as usize], 10.0, max_relative = 1e-6);
         approx::assert_relative_eq!(cols2[y.raw() as usize], 0.0, epsilon = 1e-6);
+    }
+
+    /// minimise x² + y² subject to x + y = 2, x ≤ 0.5: the bound binds,
+    /// so x = 0.5, y = 1.5.
+    #[test]
+    fn solves_a_separable_qp_with_an_active_bound() {
+        let mut h = Highs::new();
+        let x = h.add_column(0.0, 0.0, 0.5);
+        let y = h.add_column(0.0, 0.0, INFINITY);
+        let _r = h.add_row(2.0, 2.0, &[(x, 1.0), (y, 1.0)]);
+        h.set_diagonal_hessian(&[(x, 2.0), (y, 2.0)]);
+        h.set_sense(Sense::Minimize);
+        let cols = h.solve().expect("QP should be optimal");
+        approx::assert_relative_eq!(cols[x.raw() as usize], 0.5, max_relative = 1e-6);
+        approx::assert_relative_eq!(cols[y.raw() as usize], 1.5, max_relative = 1e-6);
+    }
+
+    #[test]
+    fn basis_round_trips_and_restarts_at_the_optimum() {
+        let mut h = Highs::new();
+        let x = h.add_column(3.0, 0.0, INFINITY);
+        let y = h.add_column(5.0, 0.0, INFINITY);
+        let _r1 = h.add_row(-INFINITY, 14.0, &[(x, 1.0), (y, 2.0)]);
+        let _r2 = h.add_row(0.0, INFINITY, &[(x, 3.0), (y, -1.0)]);
+        let _r3 = h.add_row(-INFINITY, 2.0, &[(x, 1.0), (y, -1.0)]);
+        h.set_sense(Sense::Maximize);
+        let first = h.solve().unwrap();
+        let basis = h.basis().expect("optimal solve leaves a basis");
+        // Move away, then come back by basis rather than by iterating.
+        h.set_col_cost(x, -3.0);
+        let _ = h.solve().unwrap();
+        h.set_col_cost(x, 3.0);
+        assert!(h.set_basis(&basis));
+        let again = h.solve().unwrap();
+        assert_eq!(h.last_simplex_iterations(), Some(0));
+        approx::assert_relative_eq!(first[0], again[0], max_relative = 1e-9);
     }
 
     #[test]
