@@ -108,8 +108,15 @@ pub struct ScriptedClient {
     pub scene: cp::Scene,
     pub active_vessel: u32,
     pub throttle: f64,
-    /// Reported in every frame; the binary sets it when running fast.
+    /// Reported in every frame as the rate being attempted (UT seconds per
+    /// real second); the binary sets it from its pace and `warp`.
     pub warp_rate: f64,
+    /// Physics warp: this many physics steps, and so this many [`DT`] of UT,
+    /// per frame. At least 1.
+    pub warp: u32,
+    /// The game is paused: frames are still sent, reporting it, and UT and
+    /// the physics hold.
+    pub paused: bool,
     /// Materialised vessels by server id.
     pub vessels: BTreeMap<u32, SimVessel>,
     /// Vessels created by a split the server has not answered yet.
@@ -159,6 +166,8 @@ impl ScriptedClient {
             active_vessel: 0,
             throttle: 0.0,
             warp_rate: 1.0,
+            warp: 1,
+            paused: false,
             vessels: BTreeMap::new(),
             limbo: Vec::new(),
             outputs: BTreeMap::new(),
@@ -421,9 +430,11 @@ impl ScriptedClient {
     pub fn step(&mut self) -> Result<()> {
         if self.needs_sync {
             self.needs_sync = false;
-        } else {
-            self.integrate(DT);
-            self.ut += DT;
+        } else if !self.paused {
+            for _ in 0..self.warp.max(1) {
+                self.integrate(DT);
+                self.ut += DT;
+            }
         }
         let body = self.body;
         self.seq += 1;
@@ -445,7 +456,7 @@ impl ScriptedClient {
             epoch: self.epoch,
             ut: self.ut,
             warp_rate: self.warp_rate,
-            paused: false,
+            paused: self.paused,
             vessels: self
                 .vessels
                 .values()

@@ -36,6 +36,10 @@ struct Args {
     /// Length of the final coast, seconds of UT.
     #[arg(long, default_value_t = 30.0)]
     coast: f64,
+    /// Listen here for `pause`, `resume` and `warp <n>`, one per line
+    /// (for example `echo "warp 10" | nc 127.0.0.1 47602`).
+    #[arg(long)]
+    commands: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -50,5 +54,12 @@ fn main() -> Result<()> {
     };
     let mut client = ScriptedClient::connect(&control, &token)?;
     eprintln!("connected to nova-server {} at {control}; topics at {}", client.welcome.build, client.welcome.topics_url);
-    scenario::demo(&mut client, args.speed, args.passes, args.upper_burn, args.coast)
+    let remote = match args.commands.as_deref().map(scenario::Remote::listen).transpose()? {
+        Some((addr, rx)) => {
+            eprintln!("commands (pause | resume | warp <n>) on {addr}");
+            Some(rx)
+        }
+        None => None,
+    };
+    scenario::demo(&mut client, args.speed, args.passes, args.upper_burn, args.coast, remote)
 }

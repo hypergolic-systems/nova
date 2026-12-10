@@ -90,12 +90,16 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined now | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS` | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_CRAFT`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS` | `VESSEL_SUMMARY`, `VESSEL_POWER`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_ORBIT`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_ORBIT`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
 
 **Granularity.** Vessel topics are cut by subsystem, not by part. A panel subscribes to one topic for the vessel, and the topic lists only the parts that have that subsystem. This is the fix for issue #19, where each of six panels subscribed to three topics for every part. Subsystem topics are *keyed* by part id and send deltas (§5.3), so a change to one part costs one entry, not the vessel.
+
+`VESSEL_POWER` lists, per part, its battery (charge as a ramp, capacity, and a low-charge alarm with the levels at which it is raised and cleared) and its electrical devices (kind, power now, rated power, whether it is wanted to run, and for a fuel cell the battery fractions at which its controller starts and stops it). A device's power is constant between events, and on a vessel the batteries' rates sum to the devices' powers.
+
+A vessel whose resource simulation has stopped (solver-spec §6.6) says so in its `VESSELS` entry (`VesselSummary.fault`); its topics then show nothing flowing.
 
 Static data does not ride on dynamic topics. Display names, units, densities and tier tables belong in `CATALOG`, sent once, which is what removes the tables duplicated in the UI (issue #22).
 
@@ -267,7 +271,9 @@ Conventions adopted in the schema:
 
 The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
 
-The mock is temporary. It has two things the real-server path does not: it needs no Rust toolchain, and its HTTP controls set warp, pause and drop connections on demand. Once the scripted client can do those (or nobody misses them), the mock and its test are deleted and `just ui-dev` becomes `just ui-dev-server`.
+The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
+
+The mock is temporary. What it still has that the real-server path does not: it needs no Rust toolchain; it can force a revert and drop connections on demand; and `test/mock-e2e.test.ts` compares the client against the mock's world in the same process, frame by frame, which a separate server process does not allow. When those stop mattering, the mock and its test are deleted and `just ui-dev` becomes `just ui-dev-server`.
 
 ## 12. Open questions
 

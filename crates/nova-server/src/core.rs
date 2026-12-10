@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
 
-use crate::resources;
+use crate::resources::{self, Sims};
 use crate::save;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::world::{
@@ -29,6 +29,11 @@ use crate::{catalog, orbit};
 const CLOCK_TOLERANCE: f64 = 0.02;
 
 pub const QUICKSAVE: &str = "quicksave";
+
+/// The latest UT a frame may report, seconds: about 3,000 years. Beyond it
+/// absolute times are too coarse to place events, and a frame claiming it is
+/// a fault in the client, not a long warp.
+pub const MAX_UT: f64 = 1.0e11;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -234,6 +239,8 @@ pub struct Core {
     cfg: Config,
     bodies: nova_sim::Ephemeris,
     world: World,
+    /// The resource simulations of `world`'s vessels.
+    sims: Sims,
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
     clock: Clock,
@@ -274,6 +281,7 @@ impl Core {
             cfg,
             bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
             world: World::new("Nova"),
+            sims: Sims::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
             awaiting_frame: false,
@@ -347,24 +355,29 @@ impl Core {
         self.pending.clock = true;
     }
 
-    /// Record that these parts' rates or thrust changed, for both channels.
-    fn note_changed(&mut self, vessel: VesselId, parts: BTreeSet<PartId>) {
-        if parts.is_empty() {
-            return;
-        }
-        self.pending.tanks_changed(vessel, parts.iter().copied());
-        self.out_parts.entry(vessel).or_default().extend(parts);
-    }
-
-    fn solve_dirty(&mut self) {
-        let ut = self.world.ut;
-        let dirty: Vec<VesselId> = self.world.vessels.values().filter(|v| v.dirty).map(|v| v.id).collect();
-        for id in dirty {
-            if let Some(v) = self.world.vessels.get_mut(&id) {
-                let changed = resources::solve(v, ut);
-                self.note_changed(id, changed);
+    /// Record what the resource simulation changed, for both channels.
+    fn note_changed(&mut self, changes: resources::ChangeSet) {
+        for (vessel, c) in changes {
+            if !c.tanks.is_empty() {
+                self.pending.tanks_changed(vessel, c.tanks);
+            }
+            if !c.power.is_empty() {
+                self.pending.power_changed(vessel, c.power);
+            }
+            if !c.output.is_empty() {
+                self.out_parts.entry(vessel).or_default().extend(c.output);
+            }
+            if c.summary {
+                self.pending.summary.insert(vessel);
             }
         }
+    }
+
+    /// Bring the resource simulations in line with the world: new and
+    /// restructured vessels, changed demands and orbits.
+    fn solve_dirty(&mut self) {
+        let changes = self.sims.sync(&mut self.world, &self.bodies);
+        self.note_changed(changes);
     }
 
     fn flush_topics(&mut self) {
@@ -460,6 +473,7 @@ impl Core {
     /// revert, new game.
     fn replace_world(&mut self, world: World) {
         self.world = world;
+        self.sims.clear();
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
@@ -748,15 +762,9 @@ impl Core {
 
         // KSP is the time master: advance the world to the frame's UT.
         let from = self.world.ut;
-        if frame.ut.is_finite() && frame.ut >= from {
-            let ids: Vec<VesselId> = self.world.vessels.keys().copied().collect();
-            for id in ids {
-                if let Some(v) = self.world.vessels.get_mut(&id) {
-                    let changed = resources::advance(v, from, frame.ut);
-                    self.note_changed(id, changed);
-                }
-            }
-            self.world.ut = frame.ut;
+        if frame.ut.is_finite() && frame.ut >= from && frame.ut <= MAX_UT {
+            let changes = self.sims.advance(&mut self.world, frame.ut);
+            self.note_changed(changes);
         } else {
             log::warn!(target: "control", "frame {} has UT {} but the world is at {from}; not advancing", frame.seq, frame.ut);
         }
@@ -833,7 +841,7 @@ impl Core {
                 seq: frame.seq,
                 epoch: self.epoch,
                 stale: false,
-                simulated_through_ut: ut,
+                simulated_through_ut: self.sims.simulated_through().map_or(ut, |t| t.min(ut)),
                 vessels,
                 event_results,
             })),
@@ -856,7 +864,7 @@ impl Core {
         if let Some(v) = self.world.vessels.get(&original) {
             let departed: Vec<PartId> = before.iter().copied().filter(|p| v.part(*p).is_none()).collect();
             self.pending.structure.insert(original);
-            self.pending.tanks_removed(original, departed);
+            self.pending.parts_removed(original, &departed);
             self.out_full.insert(original);
             identities.extend(self.identity(original));
         }
@@ -919,7 +927,8 @@ impl Core {
                     Ok(()) => {
                         self.forget_vessel(e.b, tp::AbsentReason::Merged, e.a);
                         self.pending.structure.insert(e.a);
-                        self.pending.tanks_changed(e.a, arriving);
+                        self.pending.tanks_changed(e.a, arriving.iter().copied());
+                        self.pending.power_changed(e.a, arriving);
                         self.out_full.insert(e.a);
                         if self.world.active_vessel != active_before {
                             self.pending.session = true;
@@ -950,6 +959,7 @@ impl Core {
                 };
                 let o = Orbit { body: k.body, elements };
                 v.orbit = Some(o);
+                v.dirty = true;
                 let msg = cp::SetOrbit { vessel: e.vessel, orbit: Some(orbit_to_proto(&o)) };
                 self.send_control(cp::server_to_client::Kind::SetOrbit(msg));
                 ok(vec![])
@@ -957,6 +967,7 @@ impl Core {
             Kind::OffRails(e) => match self.world.vessels.get_mut(&e.vessel) {
                 Some(v) => {
                     v.orbit = None;
+                    v.dirty = true;
                     ok(vec![])
                 }
                 None => fail(WorldError::UnknownVessel(e.vessel).into()),
@@ -1109,6 +1120,9 @@ impl Core {
         for part_id in stage {
             let Some(part) = v.part_mut(part_id) else { continue };
             if part.is_decoupler() {
+                // Its stage is no longer in the list, but until the client
+                // reports the separation it still divides the vessel.
+                part.fired = true;
                 decouple.push(part_id);
             }
             if part.def().is_some_and(|d| d.engine.is_some()) && !part.ignited {

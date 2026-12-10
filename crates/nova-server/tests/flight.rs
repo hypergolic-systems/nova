@@ -442,3 +442,81 @@ fn a_short_hop_ends_in_a_crash_and_the_vessel_is_gone_everywhere() {
     c.revert_to_launch().unwrap();
     assert_eq!(c.vessels.keys().copied().collect::<Vec<_>>(), vec![v]);
 }
+
+/// Decision D8 flown end to end: drop tanks marked as feeding the core's
+/// stage drain first, the core takes over without a gap when they run dry,
+/// and staging them away changes nothing for the engine.
+#[test]
+fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    let mut ui = server.probe();
+    c.new_game().unwrap();
+    let v = c.launch("drop-tanks").unwrap();
+    let tanks_sub = ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    ui.subscribe(TopicKind::Vessels, 0).unwrap();
+    ui.subscribe(TopicKind::VesselPower, v).unwrap();
+    let engine = part_named(&c, v, "boosterEngine");
+    let tanks: Vec<u32> = c.vessels[&v].parts.iter().filter(|p| p.name == "boosterTank").map(|p| p.id).collect();
+    let (core, drops) = (tanks[0], [tanks[1], tanks[2]]);
+    let flows = catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows();
+    let rp1 = flows[0].1;
+
+    // The other topic of this vessel: a full battery, held by the RTG.
+    let battery = ui.battery(v).unwrap().clone();
+    assert_eq!((battery.charge.unwrap().value, battery.charge.unwrap().rate, battery.low), (18_000.0, 0.0, false));
+    assert_eq!(ui.device(v, tp::PowerDeviceKind::Generator).unwrap().power, 30.0, "curtailed to the avionics' 30 W");
+
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(1.0).unwrap();
+    ui.sync().unwrap();
+    let rate = |ui: &TopicProbe, part: u32| ui.slice(v, part, 0).unwrap().amount.unwrap().rate;
+    assert_eq!(rate(&ui, core), 0.0, "the core tank waits");
+    for d in drops {
+        assert!(close(rate(&ui, d), -rp1 / 2.0, 1e-9));
+    }
+    let ignition = ui.slice(v, drops[0], 0).unwrap().amount.unwrap().ut;
+    let mass0 = total_mass(&c) + mass_flow("boosterEngine") * (c.ut - ignition);
+
+    // Burn until the drop tanks are dry. The engine never notices.
+    let messages_before = ui.messages.len();
+    let dry_ut = ignition + 2.0 * 1350.0 / rp1;
+    let mut min_thrust = f64::INFINITY;
+    while c.ut < dry_ut + 1.0 {
+        c.step().unwrap();
+        min_thrust = min_thrust.min(c.outputs[&engine].thrust);
+    }
+    ui.sync().unwrap();
+    assert_eq!(min_thrust, 200_000.0);
+    assert_eq!(tank_messages(&ui, messages_before, tanks_sub), 1, "both drop tanks dry and the core taking over: one message");
+    for d in drops {
+        let r = ui.slice(v, d, 0).unwrap().amount.unwrap();
+        assert_eq!((r.value, r.rate), (0.0, 0.0));
+        assert!(close(r.ut, dry_ut, 1e-9));
+    }
+    let r = ui.slice(v, core, 0).unwrap().amount.unwrap();
+    assert!(close(r.ut, dry_ut, 1e-9) && close(r.rate, -rp1, 1e-9) && r.value == 1350.0, "{r:?}");
+    assert!(close(mass0 - total_mass(&c), mass_flow("boosterEngine") * (c.ut - ignition), 1e-6), "mass left at the engine's flow throughout");
+
+    // Stage: two decouplers, two new vessels, and the burn goes on from the
+    // core tank across the frames in which the server and KSP disagree
+    // about the structure.
+    let before = total_mass(&c);
+    let split_ut = c.ut;
+    c.stage().unwrap();
+    for _ in 0..5 {
+        c.step().unwrap();
+        assert_eq!(c.outputs[&engine].thrust, 200_000.0);
+    }
+    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
+    assert_eq!(c.vessels.len(), 3);
+    assert_eq!(c.vessels[&v].parts.len(), 4);
+    assert!(close(before - total_mass(&c), mass_flow("boosterEngine") * (c.ut - split_ut), 1e-6), "a split conserves mass");
+    ui.sync().unwrap();
+    assert_eq!(ui.vessels.len(), 3);
+    assert_eq!(ui.tanks[&v].keys().copied().collect::<Vec<_>>(), vec![core]);
+    assert!(close(ui.amount(v, "RP-1", c.ut), 1350.0 - rp1 * (c.ut - dry_ut), 1e-6));
+    let log = server.process.log_text();
+    assert!(!log.contains("\"level\":\"ERROR\"") && !log.contains("\"level\":\"WARN\""), "{log}");
+}

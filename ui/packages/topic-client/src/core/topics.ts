@@ -9,6 +9,7 @@
 import {
   TopicKind,
   type Clock,
+  type PartPower,
   type PartTanks,
   type Session,
   type TopicData,
@@ -73,3 +74,6 @@ export const VesselStructureTopic: TopicDef<VesselStructure, 'structure'> =
 
 export const VesselTanksTopic: TopicDef<ReadonlyMap<number, PartTanks>, 'tanks'> =
   keyed(TopicKind.VESSEL_TANKS, 'vessel', 'tanks', (p) => p.parts, (p) => p.removed, (e) => e.part);
+
+export const VesselPowerTopic: TopicDef<ReadonlyMap<number, PartPower>, 'power'> =
+  keyed(TopicKind.VESSEL_POWER, 'vessel', 'power', (p) => p.parts, (p) => p.removed, (e) => e.part);

@@ -3,9 +3,9 @@
 //! The server needs to know what a part *is* (dry mass, engine performance,
 //! default tanks) to simulate it. In the finished design that comes from
 //! KSP's part configs; how it reaches the server is not decided
-//! (docs/architecture.md does not say). Until it is, the handful of parts
-//! needed by the vertical slice are defined here, keyed by the same
-//! `part_name` a save or craft file carries.
+//! (docs/architecture.md §13). Until it is, the handful of parts needed by
+//! the vertical slice are defined here, keyed by the same `part_name` a
+//! save or craft file carries.
 
 /// Standard gravity used to turn specific impulse into mass flow, m/s².
 pub const G0: f64 = 9.80665;
@@ -101,8 +101,28 @@ pub struct PartDef {
     pub load_watts: f64,
     /// Constant electrical generation, watts (an RTG).
     pub generator_watts: f64,
+    /// Electrical generation in sunlight, watts.
+    pub solar_watts: f64,
+    pub fuel_cell: Option<FuelCellDef>,
     pub decoupler: bool,
 }
+
+/// A fuel cell on a two-level controller: it starts when a battery falls to
+/// `start_below` of its capacity and stops when one rises to `stop_above`.
+#[derive(Debug)]
+pub struct FuelCellDef {
+    /// Electrical output at full activity, watts.
+    pub watts: f64,
+    /// Reactants and their consumption at full activity, litres per second.
+    pub reactants: &'static [(&'static str, f64)],
+    pub start_below: f64,
+    pub stop_above: f64,
+}
+
+/// A battery raises its low-charge alarm when it falls to this fraction of
+/// its capacity, and clears it when it has risen back to [`BATTERY_OK`].
+pub const BATTERY_LOW: f64 = 0.10;
+pub const BATTERY_OK: f64 = 0.15;
 
 const fn part(name: &'static str, title: &'static str, dry_mass: f64) -> PartDef {
     PartDef {
@@ -114,6 +134,8 @@ const fn part(name: &'static str, title: &'static str, dry_mass: f64) -> PartDef
         battery: None,
         load_watts: 0.0,
         generator_watts: 0.0,
+        solar_watts: 0.0,
+        fuel_cell: None,
         decoupler: false,
     }
 }
@@ -156,6 +178,18 @@ pub const PARTS: &[PartDef] = &[
         }),
         ..part("boosterEngine", "LV-T45 Engine", 600.0)
     },
+    PartDef { solar_watts: 60.0, ..part("solarPanel", "OX-STAT Solar Panel", 5.0) },
+    PartDef {
+        // Hydrogen and oxygen at 2:1 by moles; about 4 MJ of electricity
+        // per litre of liquid hydrogen.
+        fuel_cell: Some(FuelCellDef {
+            watts: 50.0,
+            reactants: &[("Liquid Hydrogen", 1.25e-5), ("Liquid Oxygen", 5.8e-6)],
+            start_below: 0.20,
+            stop_above: 0.80,
+        }),
+        ..part("fuelCell", "FC-50 Fuel Cell", 20.0)
+    },
 ];
 
 pub fn part_def(name: &str) -> Option<&'static PartDef> {
@@ -170,6 +204,9 @@ pub struct CraftPart {
     pub parent: Option<usize>,
     /// Index into the firing order (0 fires first); `None` if not staged.
     pub stage: Option<usize>,
+    /// Stages this part's tanks are marked as also feeding (see
+    /// [`crate::world::Part::feeds`]).
+    pub feeds: &'static [i32],
 }
 
 #[derive(Debug)]
@@ -180,13 +217,26 @@ pub struct CraftDef {
 }
 
 const fn cp(part: &'static str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part, parent, stage }
+    CraftPart { part, parent, stage, feeds: &[] }
+}
+
+const fn feeding(part: &'static str, parent: Option<usize>, feeds: &'static [i32]) -> CraftPart {
+    CraftPart { part, parent, stage: None, feeds }
 }
 
 /// Built-in crafts, standing in for server-side craft files.
 ///
 /// `two-stage`: a probe core with an RTG on a hydrolox upper stage, over a
 /// kerolox booster. Firing order: booster engine; decoupler; upper engine.
+///
+/// `probe`: a probe core alone, running its battery down.
+///
+/// `power-sat`: a probe core with a solar panel, a fuel cell and a cryogenic
+/// tank for it: the battery cycles with day and night, and the fuel cell
+/// carries it through the night.
+///
+/// `drop-tanks`: a kerolox core with two radial drop tanks marked as feeding
+/// the core. Firing order: engine; both decouplers.
 pub const CRAFTS: &[CraftDef] = &[
     CraftDef {
         name: "two-stage",
@@ -206,6 +256,30 @@ pub const CRAFTS: &[CraftDef] = &[
         name: "probe",
         title: "Nova Probe",
         parts: &[cp("probeCore", None, None)],
+    },
+    CraftDef {
+        name: "power-sat",
+        title: "Nova Relay",
+        parts: &[
+            cp("probeCore", None, None),
+            cp("solarPanel", Some(0), None),
+            cp("cryoTank", Some(0), None),
+            cp("fuelCell", Some(2), None),
+        ],
+    },
+    CraftDef {
+        name: "drop-tanks",
+        title: "Nova Hauler",
+        parts: &[
+            cp("probeCore", None, None),
+            cp("rtg", Some(0), None),
+            cp("boosterTank", Some(0), None),
+            cp("boosterEngine", Some(2), Some(0)),
+            cp("decoupler", Some(2), Some(1)),
+            feeding("boosterTank", Some(4), &[crate::world::NEVER_DISCARDED]),
+            cp("decoupler", Some(2), Some(1)),
+            feeding("boosterTank", Some(6), &[crate::world::NEVER_DISCARDED]),
+        ],
     },
 ];
 

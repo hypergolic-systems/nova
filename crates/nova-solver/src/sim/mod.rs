@@ -131,6 +131,11 @@ const SAME_RATE: f64 = 1e-12;
 /// size. Left in, it would lift an empty store off zero by rounding alone.
 pub const RATE_NOISE: f64 = 1e-9;
 
+/// How closely a saved segment must describe a store's current line for
+/// [`Sim::adopt`] to take it: relative for the rate, a fraction of capacity
+/// for the level. This is the solver's accuracy, not the time layer's.
+pub const ADOPT_MATCH: f64 = 1e-9;
+
 fn differs(a: f64, b: f64) -> bool {
     a != b && (a - b).abs() > SAME_RATE * a.abs().max(b.abs())
 }
@@ -848,7 +853,13 @@ impl Sim {
             return invalid(format!("periodic schedule with first {first}, period {period}"));
         }
         self.check_action(&action)?;
-        let k = if first >= self.now { 0 } else { ((self.now - first) / period).ceil() as u64 };
+        // Occurrences are counted in a u64 and placed as `first + k·period`:
+        // beyond 2^53 of them neither is exact.
+        let behind = ((self.now - first) / period).ceil();
+        if behind >= 9.0e15 {
+            return invalid(format!("periodic schedule with first {first}, period {period}: too far in the past"));
+        }
+        let k = if first >= self.now { 0 } else { behind as u64 };
         let mut s = Sched { action, when: When::Periodic { first, period, k }, alive: true };
         if s.time() < self.now {
             s.when = When::Periodic { first, period, k: k + 1 };
@@ -943,6 +954,67 @@ impl Sim {
         touched.stores.push(i);
         self.mark_block(self.block_of_store[i]);
         self.instant(self.now, touched)
+    }
+
+    /// Take up a store's segment where an earlier simulation left it.
+    ///
+    /// A new or rebuilt simulation anchors every store at the current time.
+    /// That is the same line the store was on before only up to rounding,
+    /// and to a client it looks like a change. `adopt` puts the earlier
+    /// anchor back: if `sample` describes the line the store is on now (its
+    /// rate is the store's net rate to [`ADOPT_MATCH`], and it gives the
+    /// store's current level to [`ADOPT_MATCH`] of capacity), the store's
+    /// segment becomes exactly `sample` and `true` is returned. Otherwise
+    /// nothing changes: a sample from a save is checked, not trusted.
+    ///
+    /// Used after loading a save (so that the loaded world's stores are on
+    /// bit-identical segments to the saved one's) and after
+    /// [`Sim::rebuild`] (so that stores a structural change did not affect
+    /// keep their segments).
+    pub fn adopt(&mut self, store: StoreId, sample: Sample) -> bool {
+        let i = store.0;
+        if self.failed.is_some() || i >= self.seg.len() || self.vent[i] {
+            return false;
+        }
+        let s = self.seg[i];
+        let finite = sample.value.is_finite() && sample.rate.is_finite() && sample.time.is_finite();
+        // One-sided segments only: a net rate cannot be split back into a
+        // discharge and a charge.
+        if !finite || !(sample.time <= self.now) || (s.discharge != 0.0 && s.charge != 0.0) {
+            return false;
+        }
+        if !(sample.value >= 0.0 && sample.value <= self.cap[i]) {
+            return false;
+        }
+        let net = s.net();
+        let same_rate =
+            sample.rate == net || (sample.rate - net).abs() <= ADOPT_MATCH * sample.rate.abs().max(net.abs());
+        let predicted = if sample.rate == 0.0 {
+            sample.value
+        } else {
+            (sample.value + sample.rate * (self.now - sample.time)).clamp(0.0, self.cap[i])
+        };
+        let level = self.level_at_unchecked(i, self.now);
+        if !same_rate || (predicted - level).abs() > ADOPT_MATCH * self.cap[i] {
+            return false;
+        }
+        // A store that has arrived at a boundary is anchored at its
+        // arrival; a sample that is still on its way there is stale.
+        if predicted != level && (level == 0.0 || level == self.cap[i]) {
+            return false;
+        }
+        let seg = &mut self.seg[i];
+        seg.t0 = sample.time;
+        seg.level = sample.value;
+        if sample.rate < 0.0 {
+            seg.discharge = -sample.rate;
+            seg.charge = 0.0;
+        } else {
+            seg.charge = sample.rate;
+            seg.discharge = 0.0;
+        }
+        self.refresh_due(i);
+        true
     }
 
     /// Replace the problem (staging, docking, part loss) at the current

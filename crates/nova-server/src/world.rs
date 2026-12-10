@@ -1,7 +1,13 @@
 //! The world the server owns: a clock, vessels, parts, their stores.
 //!
 //! Plain data and structural operations (launch, split, dock, destroy). No
-//! IO, no wall clock. Resource rates are written by [`crate::resources`].
+//! IO, no wall clock.
+//!
+//! Everything the resource simulation computes is mirrored here by
+//! [`crate::resources`]: store segments ([`Level`]), thrust fractions,
+//! device activities, controller and alarm states. Topics, frame outputs
+//! and saves are built from this mirror, never from the simulation
+//! directly, so a world is plain comparable data.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,8 +16,12 @@ use crate::catalog::{self, PartDef};
 pub type VesselId = u32;
 pub type PartId = u32;
 
+/// The stage number of the part of a vessel that staging never discards.
+pub const NEVER_DISCARDED: i32 = -1;
+
 /// A quantity linear in UT between solver events: `value` at `ut`, changing
-/// at `rate` per second.
+/// at `rate` per second. For a store this is exactly the simulation's
+/// segment.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Level {
     pub ut: f64,
@@ -53,6 +63,18 @@ pub struct Battery {
     /// Joules.
     pub capacity: f64,
     pub level: Level,
+    /// The low-charge alarm is raised (see [`catalog::BATTERY_LOW`]).
+    pub low: bool,
+}
+
+/// What a part's electrical devices are doing: fraction of rated power,
+/// from the solver. Zero for a device the part does not have.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Devices {
+    pub load: f64,
+    pub generator: f64,
+    pub solar: f64,
+    pub fuel_cell: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,10 +86,22 @@ pub struct Part {
     pub name: String,
     pub tanks: Vec<Tank>,
     pub battery: Option<Battery>,
+    /// Stages this part's tanks are marked as feeding, besides their own
+    /// (decision D8). A stage is named by the number of the staging event
+    /// that discards it: the number of stages still to fire after that
+    /// event, so the last stage is 0, and [`NEVER_DISCARDED`] names what is
+    /// left at the end. See [`Vessel::discard_stages`]. Configuration: part
+    /// of the structure hash.
+    pub feeds: Vec<i32>,
     /// Engines: staged, so the throttle applies.
     pub ignited: bool,
+    /// Decouplers: staged, and the separation has been asked of the client.
+    pub fired: bool,
+    /// Fuel cells: switched on by the controller.
+    pub fuel_cell_running: bool,
     /// Engines: fraction of maximum thrust being delivered, from the solver.
     pub thrust_fraction: f64,
+    pub devices: Devices,
 }
 
 impl Part {
@@ -158,8 +192,15 @@ pub struct Vessel {
     /// Set while the vessel is on rails.
     pub orbit: Option<Orbit>,
     pub static_pressure_kpa: f64,
-    /// Something the solver depends on changed; solve before reporting.
+    /// Something the simulation depends on changed (a demand, the orbit);
+    /// bring it in line before reporting. Structure changes are detected by
+    /// `revision`.
     pub dirty: bool,
+    /// Solar arrays are lit. From the simulation.
+    pub sunlit: bool,
+    /// Why the resource simulation of this vessel has stopped, if it has
+    /// (solver-spec §6.6). Nothing flows on a vessel in this state.
+    pub fault: Option<String>,
 }
 
 impl Vessel {
@@ -182,6 +223,44 @@ impl Vessel {
     /// Total wet mass at `ut`, kg.
     pub fn mass(&self, ut: f64) -> f64 {
         self.parts.iter().map(|p| p.mass(ut).value).sum()
+    }
+
+    /// The number of a remaining stage: how many stages are still to fire
+    /// after it. Stable while earlier stages fire.
+    pub fn stage_number(&self, index: usize) -> i32 {
+        self.stages.len().saturating_sub(1).saturating_sub(index) as i32
+    }
+
+    /// For every part, the number of the stage whose firing separates it
+    /// from the root, or [`NEVER_DISCARDED`]. Parts with the same number
+    /// leave together and are one *stage* for propellant reach and drain
+    /// order (decision D8, solver-spec §3.5).
+    ///
+    /// A decoupler takes everything below it. A decoupler that has fired
+    /// but whose separation the client has not reported yet counts as the
+    /// next to go (`stages.len()`), which is the number it had before it
+    /// fired. A decoupler in no stage never fires.
+    pub fn discard_stages(&self) -> BTreeMap<PartId, i32> {
+        let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
+        for (i, stage) in self.stages.iter().enumerate() {
+            for id in stage {
+                own.insert(*id, self.stage_number(i));
+            }
+        }
+        let mut out: BTreeMap<PartId, i32> = BTreeMap::new();
+        // Parts are ordered parents-first.
+        for part in &self.parts {
+            let inherited = out.get(&part.parent).copied().unwrap_or(NEVER_DISCARDED);
+            let separates = part.parent != 0 && part.is_decoupler();
+            let here = match (separates, part.fired, own.get(&part.id)) {
+                (false, _, _) => NEVER_DISCARDED,
+                (true, true, _) => self.stages.len() as i32,
+                (true, false, Some(n)) => *n,
+                (true, false, None) => NEVER_DISCARDED,
+            };
+            out.insert(part.id, inherited.max(here));
+        }
+        out
     }
 
     /// Restores the "root first, parents before children" order, keeping
@@ -309,9 +388,13 @@ impl World {
                         boiloff_rate: 0.0,
                     })
                     .collect(),
-                battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity) }),
+                battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
+                feeds: cp.feeds.to_vec(),
                 ignited: false,
+                fired: false,
+                fuel_cell_running: false,
                 thrust_fraction: 0.0,
+                devices: Devices::default(),
             });
             if let Some(stage) = cp.stage {
                 if stages.len() <= stage {
@@ -335,6 +418,8 @@ impl World {
                 orbit: None,
                 static_pressure_kpa: 0.0,
                 dirty: true,
+                sunlit: true,
+                fault: None,
             },
         );
         Ok(id)
@@ -419,6 +504,8 @@ impl World {
                 orbit: None,
                 static_pressure_kpa: v.static_pressure_kpa,
                 dirty: true,
+                sunlit: v.sunlit,
+                fault: None,
             };
             new.normalise();
             self.vessels.insert(id, new);

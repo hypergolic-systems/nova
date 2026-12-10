@@ -41,6 +41,8 @@ pub struct TopicProbe {
     pub structures: BTreeMap<u32, tp::VesselStructure>,
     /// Vessel id to part id to tanks.
     pub tanks: BTreeMap<u32, BTreeMap<u32, tp::PartTanks>>,
+    /// Vessel id to part id to electrical state.
+    pub power: BTreeMap<u32, BTreeMap<u32, tp::PartPower>>,
 
     results: BTreeMap<u32, tp::CommandResult>,
     /// Every ServerMessage received after the handshake, in order.
@@ -99,6 +101,7 @@ impl TopicProbe {
                 vessels: BTreeMap::new(),
                 structures: BTreeMap::new(),
                 tanks: BTreeMap::new(),
+                power: BTreeMap::new(),
                 results: BTreeMap::new(),
                 messages: Vec::new(),
             }))),
@@ -225,6 +228,9 @@ impl TopicProbe {
             TopicKind::VesselTanks => {
                 self.tanks.remove(&id);
             }
+            TopicKind::VesselPower => {
+                self.power.remove(&id);
+            }
             _ => {}
         }
     }
@@ -273,6 +279,19 @@ impl TopicProbe {
                     held.insert(p.part, p.clone());
                 }
             }
+            Some(topic_data::Payload::Power(t)) => {
+                let held = self.power.entry(id).or_default();
+                if !d.delta {
+                    held.clear();
+                } else {
+                    for r in &t.removed {
+                        held.remove(r);
+                    }
+                }
+                for p in &t.parts {
+                    held.insert(p.part, p.clone());
+                }
+            }
             None => return,
         }
         self.states.insert(key, TopicState::Live);
@@ -298,6 +317,16 @@ impl TopicProbe {
             .filter_map(|s| s.amount.as_ref())
             .map(|r| sample(r, ut))
             .sum()
+    }
+
+    /// The first battery on a vessel, in part id order.
+    pub fn battery(&self, vessel: u32) -> Option<&tp::BatteryCharge> {
+        self.power.get(&vessel)?.values().find_map(|p| p.battery.as_ref())
+    }
+
+    /// The first device of `kind` on a vessel, in part id order.
+    pub fn device(&self, vessel: u32, kind: tp::PowerDeviceKind) -> Option<&tp::PowerDevice> {
+        self.power.get(&vessel)?.values().flat_map(|p| &p.devices).find(|d| d.kind == kind as i32)
     }
 
     pub fn slice(&self, vessel: u32, part: u32, slice: u32) -> Option<&tp::TankSlice> {

@@ -6,8 +6,8 @@
 mod common;
 use common::strict_sim;
 use nova_solver::sim::{
-    Action, Cause, ChangeKind, Direction, Drive, Event, Options, Remap, Sim, SimError, Tolerance,
-    Trajectory,
+    Action, Cause, ChangeKind, Direction, Drive, Event, Options, Remap, Sample, Sim, SimError,
+    Tolerance, Trajectory,
 };
 use nova_solver::{Builder, LimitId, Process, ProcessId, Store, StoreId};
 
@@ -757,4 +757,81 @@ fn bad_requests_are_errors_and_change_nothing() {
     assert_eq!(sim.level(battery), 90.0);
     sim.set_level(battery, 20.0).unwrap();
     assert_eq!(sim.time_to_empty(battery), Some(2.0));
+}
+
+// ---------------------------------------------------------------------------
+// Taking up a saved segment
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_new_simulation_adopts_the_segments_an_earlier_one_was_on_and_then_runs_identically() {
+    // A battery charging through a fuel cell's hysteresis band and a tank
+    // draining: save at an arbitrary instant, build a new simulation from
+    // the levels, adopt the saved segments, and run both on.
+    let build = |battery: f64, hydrogen: f64, cell_on: bool| {
+        let mut b = Builder::new();
+        let (ec, h2) = (b.resource("EC"), b.resource("H2"));
+        let (bus, nh) = (b.node(ec), b.node(h2));
+        let bat = b.store(bus, Store::new(battery, 1000.0));
+        let tank = b.store(nh, Store::new(hydrogen, 10.0));
+        b.process(Process::load(0).input(bus, 7.0));
+        let cell = b.process(
+            Process::producer(1).demand(if cell_on { 1.0 } else { 0.0 }).input(nh, 0.003).output(bus, 31.0),
+        );
+        (b.build(), bat, tank, cell)
+    };
+    let (problem, bat, tank, cell) = build(431.0, 10.0, false);
+    let mut a = Sim::with_options(&problem, 0.0, strict_sim()).unwrap();
+    a.hysteresis(bat, 200.0, 800.0, cell, 1.0, 0.0).unwrap();
+    a.advance_to(47.25).unwrap();
+    assert!(a.setpoint(cell) > 0.0, "saved with the cell running");
+    let saved = [a.sample(bat), a.sample(tank)];
+    assert!(saved.iter().all(|s| s.time < 47.25 && s.rate != 0.0));
+
+    let (problem, ..) = build(a.level(bat), a.level(tank), true);
+    let mut b = Sim::with_options(&problem, 47.25, strict_sim()).unwrap();
+    b.hysteresis(bat, 200.0, 800.0, cell, 1.0, 0.0).unwrap();
+    // Before adoption the new simulation is on the same lines, anchored now.
+    assert_eq!(b.sample(bat).time, 47.25);
+    assert!(b.adopt(bat, saved[0]) && b.adopt(tank, saved[1]));
+    assert_eq!([b.sample(bat), b.sample(tank)], saved);
+    assert_eq!(b.next_event_time(), a.next_event_time());
+
+    let (mut ea, mut eb) = (Vec::new(), Vec::new());
+    a.advance_with(5000.0, &mut |e| ea.push(e.clone())).unwrap();
+    b.advance_with(5000.0, &mut |e| eb.push(e.clone())).unwrap();
+    assert!(ea.len() > 10);
+    assert_eq!(ea, eb, "the same events at the same instants, to the bit");
+    assert_eq!((a.level(bat), a.level(tank)), (b.level(bat), b.level(tank)));
+
+    // A sample that is not the line the store is on is refused and changes
+    // nothing: wrong rate, wrong level, from the future, out of range.
+    let now = b.sample(bat);
+    for bad in [
+        Sample { rate: now.rate * 1.01, ..now },
+        Sample { value: now.value + 1.0, ..now },
+        Sample { time: 6000.0, ..now },
+        Sample { value: -1.0, ..now },
+        Sample { value: f64::NAN, ..now },
+    ] {
+        assert!(!b.adopt(bat, bad), "{bad:?}");
+        assert_eq!(b.sample(bat), now);
+    }
+    assert!(!b.adopt(StoreId(99), now));
+}
+
+#[test]
+fn a_periodic_schedule_that_began_unrepresentably_long_ago_is_refused() {
+    let mut b = Builder::new();
+    let ec = b.resource("EC");
+    let bus = b.node(ec);
+    b.store(bus, Store::new(1.0, 1.0));
+    let lamp = b.process(Process::load(0).input(bus, 1.0));
+    let mut sim = sim(b);
+    let action = Action::SetDemand(lamp, 0.0);
+    assert!(matches!(sim.schedule_periodic(-1.0e300, 2000.0, action.clone()), Err(SimError::Invalid(_))));
+    assert!(matches!(sim.schedule_periodic(-1.0e20, 2000.0, action.clone()), Err(SimError::Invalid(_))));
+    // A long time ago is fine: the next occurrence is found directly.
+    sim.schedule_periodic(-1.0e12 + 0.5, 2000.0, action).unwrap();
+    assert_eq!(sim.next_event_time(), Some(0.5));
 }

@@ -129,6 +129,12 @@ message TankVolumeStructure {
   double volume = 1;
   repeated TankStructure tanks = 2;
   double max_rate = 3;            // shared in/out cap, proportioned across tanks
+  // nova-server: stages these tanks are marked as feeding, besides their own
+  // (architecture D8, solver-spec §3.5). A stage is named by the number of
+  // the staging event that discards it: the number of stages still to fire
+  // after that event, so the last stage to fire is 0. -1 names the part of
+  // the vessel that is never discarded.
+  repeated sint32 feeds_stages = 4;
 }
 
 message TankStructure {
@@ -206,8 +212,20 @@ message TankVolumeState {
   repeated TankState tanks = 1;
 }
 
+// nova-server: a store's level as the resource simulation holds it between
+// events: `value` at `ut`, changing at `rate` per second. Saved as well as
+// the level at the save's UT so that a loaded world continues on exactly
+// the segment the saved one was on. A loader checks it against the level
+// and ignores it if the two disagree.
+message StoreSegment {
+  double ut = 1;
+  double value = 2;
+  double rate = 3;
+}
+
 message TankState {
-  // Currently-stored amount (litres for cryogens, units for storables).
+  // Stored amount at the save's UT (litres for cryogens, units for
+  // storables).
   double amount = 1;
   // Cryocooler stage for this slice.
   //   0 = off (passive insulation only).
@@ -219,10 +237,13 @@ message TankState {
   //                       the slice's tier is ZBO).
   // Passive tiers ignore this — they have no cooler hardware to run.
   int32 cooler_stage = 2;
+  StoreSegment segment = 3;
 }
 
 message BatteryState {
-  double value = 1;
+  double value = 1;       // joules at the save's UT
+  StoreSegment segment = 2;
+  bool low_alarm = 3;     // nova-server: the low-charge alarm is raised
 }
 
 // Off-LP accumulator state — see Nova.Core/Components/Accumulator.cs.
@@ -503,6 +524,9 @@ message FlightState {
   KinematicState kinematics = 6;
   // True when `orbit` is authoritative (the vessel is on rails).
   bool on_rails = 7;
+  // nova-server: the throttle setpoint in double precision. `main_throttle`
+  // holds the same value rounded; a loader uses this one when the two agree.
+  double throttle = 8;
 }
 
 message Vec3D {

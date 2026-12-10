@@ -100,7 +100,8 @@ ui-dev-server *args: ui-proto server-build
     trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$data"' EXIT
     target/debug/nova-server --dev --data-dir "$data" --log-stderr > /dev/null &
     sleep 0.5
-    target/debug/nova-scripted-client --control 127.0.0.1:47600 &
+    target/debug/nova-scripted-client --control 127.0.0.1:47600 --commands 127.0.0.1:47602 &
+    echo "Pause and warp: echo \"pause\" | nc 127.0.0.1 47602   (pause | resume | warp <n>)"
     echo "UI: http://localhost:5173/?nova=ws://127.0.0.1:47601/topics"
     cd ui && npm run dev -- "$@"
 

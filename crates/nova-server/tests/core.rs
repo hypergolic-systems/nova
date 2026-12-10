@@ -323,3 +323,22 @@ fn going_on_rails_hands_the_trajectory_to_the_server_which_answers_with_the_orbi
     assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
     assert!(c.world().vessels[&v].orbit.is_none());
 }
+
+#[test]
+fn a_frame_claiming_an_impossible_time_is_answered_and_not_followed() {
+    let (mut c, _, v) = session("time", &["two-stage"]);
+    let v = v[0];
+    let epoch = c.epoch();
+    c.handle(2.0, frame(1, epoch, 5.0, vec![]));
+    let lh2 = c.world().vessels[&v].parts[2].tanks[0].level;
+    for (seq, ut) in [(2, f64::NAN), (3, f64::INFINITY), (4, 1.0e300), (5, -4.0), (6, 4.0)] {
+        let out = c.handle(2.0 + seq as f64, frame(seq, epoch, ut, vec![]));
+        let f = frame_output(&out);
+        assert_eq!((f.seq, f.stale, f.simulated_through_ut), (seq, false, 5.0), "UT {ut}");
+        assert_eq!(c.world().ut, 5.0);
+        assert_eq!(c.world().vessels[&v].parts[2].tanks[0].level, lh2);
+    }
+    // And time goes on from where it was.
+    let out = c.handle(9.0, frame(7, epoch, 6.0, vec![]));
+    assert_eq!(frame_output(&out).simulated_through_ut, 6.0);
+}

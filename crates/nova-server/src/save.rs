@@ -1,10 +1,13 @@
 //! The world to and from the persistence schema (`proto/nova.proto`), and
 //! save files on disk.
 //!
-//! A save is the world at one UT. Store levels are written as their values
-//! at that UT; rates are not saved, they are recomputed by solving after a
-//! load. Loading validates everything it reads: a damaged file is an error,
-//! never a panic.
+//! A save is the world at one UT, including the state of the resource
+//! simulation as the world mirrors it: every store's segment (anchor UT,
+//! value, rate), controller states (a fuel cell switched on) and alarms.
+//! Activities and thrust are not saved; the simulation that is built from
+//! the loaded world computes them, and takes up the saved segments where
+//! they agree with it (`crate::resources`). Loading validates everything it
+//! reads: a damaged file is an error, never a panic.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,7 +20,7 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 
 use crate::world::{
-    Battery, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, Tank, Vessel, World,
+    Battery, Devices, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, Tank, Vessel, World,
 };
 
 #[derive(Debug)]
@@ -105,6 +108,28 @@ fn from_q4(q: &Option<pb::QuatD>) -> [f64; 4] {
     q.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w])
 }
 
+fn segment(level: &Level) -> Option<pb::StoreSegment> {
+    Some(pb::StoreSegment { ut: level.ut, value: level.value, rate: level.rate })
+}
+
+/// A store's level from a save: the saved segment if it is sound and gives
+/// `amount` at `ut`, else a constant `amount`.
+fn level_from(seg: Option<&pb::StoreSegment>, amount: f64, capacity: f64, ut: f64) -> Level {
+    if let Some(s) = seg {
+        let level = Level { ut: s.ut, value: s.value, rate: s.rate };
+        let sound = s.ut.is_finite()
+            && s.rate.is_finite()
+            && s.ut <= ut
+            && s.value >= 0.0
+            && s.value <= capacity
+            && (level.at(ut, capacity) - amount).abs() <= 1e-9 * capacity;
+        if sound {
+            return level;
+        }
+    }
+    Level::constant(ut, amount)
+}
+
 /// The static half of a vessel: what the structure hash covers.
 pub fn structure_to_proto(v: &Vessel) -> pb::VesselStructure {
     let index_of = |id: u32| v.parts.iter().position(|p| p.id == id).map_or(-1, |i| i as i32);
@@ -121,6 +146,7 @@ pub fn structure_to_proto(v: &Vessel) -> pb::VesselStructure {
                 tank_volume: (!p.tanks.is_empty()).then(|| pb::TankVolumeStructure {
                     volume: p.tanks.iter().map(|t| t.capacity).sum(),
                     max_rate: 0.0,
+                    feeds_stages: p.feeds.clone(),
                     tanks: p
                         .tanks
                         .iter()
@@ -165,20 +191,30 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                         .map(|t| pb::TankState {
                             amount: t.level.at(ut, t.capacity),
                             cooler_stage: t.cooling_stage as i32,
+                            segment: segment(&t.level),
                         })
                         .collect(),
                 }),
-                battery: p.battery.as_ref().map(|b| pb::BatteryState { value: b.level.at(ut, b.capacity) }),
+                battery: p.battery.as_ref().map(|b| pb::BatteryState {
+                    value: b.level.at(ut, b.capacity),
+                    segment: segment(&b.level),
+                    low_alarm: b.low,
+                }),
+                fuel_cell: p
+                    .def()
+                    .is_some_and(|d| d.fuel_cell.is_some())
+                    .then(|| pb::FuelCellState { is_active: p.fuel_cell_running, ..Default::default() }),
                 engine: p
                     .def()
                     .is_some_and(|d| d.engine.is_some())
                     .then_some(pb::EngineState { active: p.ignited }),
-                activated: p.ignited,
+                activated: p.ignited || p.fired,
                 ..Default::default()
             })
             .collect(),
         flight: Some(pb::FlightState {
             main_throttle: v.throttle as f32,
+            throttle: v.throttle,
             current_stage: v.stages.len() as i32,
             on_rails: v.orbit.is_some(),
             orbit: v.orbit.map(|o| pb::OrbitalState {
@@ -281,7 +317,7 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
                     capacity,
                     tier: t.insulation,
                     cooling_stage: 0,
-                    level: Level::constant(ut, amount),
+                    level: level_from(ts.and_then(|s| s.segment.as_ref()), amount, capacity, ut),
                     boiloff_rate: 0.0,
                 };
                 tank.cooling_stage = (ts.map_or(0, |s| s.cooler_stage).max(0) as u32).min(tank.cooling_max_stage());
@@ -294,19 +330,29 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
                 if capacity < 0.0 {
                     return invalid(format!("vessel {id}: part {} has a battery of capacity {capacity}", ps.id));
                 }
-                let value = st.and_then(|s| s.battery.as_ref()).map_or(capacity, |s| s.value);
-                Some(Battery { capacity, level: Level::constant(ut, finite(value, "battery level")?.clamp(0.0, capacity)) })
+                let bs = st.and_then(|s| s.battery.as_ref());
+                let value = finite(bs.map_or(capacity, |s| s.value), "battery level")?.clamp(0.0, capacity);
+                Some(Battery {
+                    capacity,
+                    level: level_from(bs.and_then(|s| s.segment.as_ref()), value, capacity, ut),
+                    low: bs.is_some_and(|s| s.low_alarm),
+                })
             }
             None => None,
         };
+        let is_decoupler = crate::catalog::part_def(&ps.part_name).is_some_and(|d| d.decoupler);
         parts.push(Part {
             id: ps.id,
             parent,
             name: ps.part_name.clone(),
             tanks,
             battery,
+            feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
             ignited: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.active)),
+            fired: is_decoupler && st.is_some_and(|s| s.activated),
+            fuel_cell_running: st.is_some_and(|s| s.fuel_cell.as_ref().is_some_and(|f| f.is_active)),
             thrust_fraction: 0.0,
+            devices: Devices::default(),
         });
     }
     let ids: BTreeSet<u32> = parts.iter().map(|p| p.id).collect();
@@ -337,7 +383,10 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
                 lan: finite(o.lan, "orbit")?,
                 arg_periapsis: finite(o.argument_of_periapsis, "orbit")?,
                 mean_anomaly_at_epoch: finite(o.mean_anomaly_at_epoch, "orbit")?,
-                epoch: finite(o.epoch, "orbit")?,
+                epoch: match finite(o.epoch, "orbit")? {
+                    e if e.abs() <= crate::core::MAX_UT => e,
+                    e => return invalid(format!("vessel {id}: orbit epoch is {e}")),
+                },
             },
         }),
         _ => None,
@@ -354,7 +403,11 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
             .filter(|s| !s.is_empty())
             .collect(),
         parts,
-        throttle: finite(flight.main_throttle as f64, "throttle")?.clamp(0.0, 1.0),
+        throttle: finite(
+            if flight.throttle as f32 == flight.main_throttle { flight.throttle } else { flight.main_throttle as f64 },
+            "throttle",
+        )?
+        .clamp(0.0, 1.0),
         kinematics,
         part_kinematics: k
             .parts
@@ -370,12 +423,14 @@ fn vessel_from_proto(pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
         orbit,
         static_pressure_kpa: 0.0,
         dirty: true,
+        sunlit: true,
+        fault: None,
     })
 }
 
 pub fn from_proto(file: &pb::SaveFile) -> Result<World, SaveError> {
     let ut = file.universal_time;
-    if !ut.is_finite() {
+    if !(0.0..=crate::core::MAX_UT).contains(&ut) {
         return invalid(format!("universal time is {ut}"));
     }
     let game = file.game.clone().unwrap_or_default();
@@ -447,8 +502,12 @@ pub fn read(path: &Path) -> Result<World, SaveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources;
+    use crate::resources::Sims;
     use crate::world::subtree;
+
+    fn bodies() -> nova_sim::Ephemeris {
+        nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies())
+    }
 
     fn kin() -> Kinematics {
         Kinematics {
@@ -473,10 +532,10 @@ mod tests {
             vessel.parts.iter_mut().find(|p| p.name == "boosterEngine").unwrap().ignited = true;
             vessel.throttle = 0.5;
             vessel.stages.remove(0);
-            resources::solve(vessel, 500.0);
-            resources::advance(vessel, 500.0, 520.0);
         }
-        w.ut = 520.0;
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, 520.0);
         let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
         let set = subtree(&w.vessels[&v], decoupler);
         let debris = w.split(v, &[(set, None)]).unwrap()[0];
@@ -491,21 +550,19 @@ mod tests {
         w
     }
 
-    /// What a save must preserve: everything except rates (recomputed) and
-    /// the structure revision (per session).
+    /// What a save must preserve: everything except what the simulation
+    /// recomputes from it (activities, thrust, sunlight) and the structure
+    /// revision (per session). Store segments are preserved to the bit.
     fn comparable(mut w: World) -> World {
-        let ut = w.ut;
         for v in w.vessels.values_mut() {
             v.revision = 1;
             v.dirty = true;
+            v.sunlit = true;
             for p in &mut v.parts {
                 p.thrust_fraction = 0.0;
+                p.devices = Devices::default();
                 for t in &mut p.tanks {
-                    t.level = Level::constant(ut, t.level.at(ut, t.capacity));
                     t.boiloff_rate = 0.0;
-                }
-                if let Some(b) = &mut p.battery {
-                    b.level = Level::constant(ut, b.level.at(ut, b.capacity));
                 }
             }
         }
@@ -530,8 +587,11 @@ mod tests {
             let vessel = w.vessels.get_mut(&v).unwrap();
             vessel.throttle = 1.0;
             vessel.kinematics.position[0] += 100.0;
-            resources::advance(vessel, 520.0, 600.0);
+            vessel.dirty = true;
         }
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, 600.0);
         assert_eq!(structure_hash(&w.vessels[&v]), h0, "state is not structure");
 
         let last = *w.vessels[&v].part_ids().last().unwrap();
@@ -560,9 +620,27 @@ mod tests {
         f.active_vessel_id = 999;
         assert!(from_proto(&f).is_err(), "active vessel missing");
 
+        for ut in [f64::NAN, f64::INFINITY, -1.0, 1.0e300] {
+            let mut f = good.clone();
+            f.universal_time = ut;
+            assert!(from_proto(&f).is_err(), "UT {ut}");
+        }
+
         let mut f = good.clone();
-        f.universal_time = f64::NAN;
-        assert!(from_proto(&f).is_err());
+        f.vessels[1].state.as_mut().unwrap().flight.as_mut().unwrap().orbit.as_mut().unwrap().epoch = -1.0e300;
+        assert!(from_proto(&f).is_err(), "an orbit from before time");
+
+        // A segment that does not give the saved amount is ignored, not
+        // believed: the store starts from the amount.
+        let amount = good.vessels[0].state.as_ref().unwrap().parts[2].tank_volume.as_ref().unwrap().tanks[0].amount;
+        for bad in [(f64::NAN, 1.0, 0.0), (0.0, amount + 5.0, 0.0), (1.0e9, amount, -1.0), (0.0, -3.0, 0.001), (0.0, amount, f64::NAN)] {
+            let mut f = good.clone();
+            f.vessels[0].state.as_mut().unwrap().parts[2].tank_volume.as_mut().unwrap().tanks[0].segment =
+                Some(pb::StoreSegment { ut: bad.0, value: bad.1, rate: bad.2 });
+            let w = from_proto(&f).unwrap();
+            let level = w.vessels.values().next().unwrap().parts[2].tanks[0].level;
+            assert_eq!(level, Level::constant(w.ut, amount), "{bad:?}");
+        }
 
         let mut f = good.clone();
         f.vessels[0].state.as_mut().unwrap().parts[2].tank_volume.as_mut().unwrap().tanks[0].amount = f64::INFINITY;

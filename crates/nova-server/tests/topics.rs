@@ -264,3 +264,48 @@ fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
     assert_eq!(ui.states[&(TopicKind::Clock, 0)], TopicState::Live);
     let _ = server;
 }
+
+#[test]
+fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_exact() {
+    let (server, mut c, v) = on_the_pad();
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Clock, 0).unwrap();
+    ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(1.0).unwrap();
+    ui.sync().unwrap();
+    assert!(!ui.clock.unwrap().paused);
+    let flows = nova_server::catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows();
+    let ignition = ui.slice(v, part_named(&c, v, "boosterTank"), 0).unwrap().amount.unwrap().ut;
+    let expect = |ut: f64| 1350.0 - flows[0].1 * (ut - ignition);
+
+    // Paused: frames keep coming, UT holds, and the UI is told once.
+    c.paused = true;
+    let ut = c.ut;
+    c.step().unwrap();
+    ui.sync().unwrap();
+    let before = ui.messages.len();
+    for _ in 0..50 {
+        c.step().unwrap();
+    }
+    ui.sync().unwrap();
+    let clock = ui.clock.unwrap();
+    assert_eq!((c.ut, clock.ut, clock.paused), (ut, ut, true));
+    assert_eq!(ui.messages.len() - before, 1, "only the Pong: {:?}", &ui.messages[before..]);
+    assert!(close(ui.amount(v, "RP-1", ui.ut_at(clock.server_time + 5.0).unwrap()), expect(ut), 1e-6), "nothing drains while paused");
+
+    // Warp 4: four physics steps a frame. The burn is the same burn.
+    c.paused = false;
+    c.warp = 4;
+    c.warp_rate = 4.0;
+    let frames = c.frames;
+    c.run_for(8.0).unwrap();
+    assert_eq!(c.frames - frames, 100);
+    ui.sync().unwrap();
+    let clock = ui.clock.unwrap();
+    assert!(!clock.paused && clock.rate > 0.0);
+    assert!(clock.ut <= c.ut && clock.ut > c.ut - 3.0 * 4.0 * DT, "{clock:?} vs {}", c.ut);
+    assert!(close(ui.amount(v, "RP-1", c.ut), expect(c.ut), 1e-6));
+    assert!(c.event_failures.is_empty());
+}

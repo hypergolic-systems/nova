@@ -7,8 +7,8 @@
 // One binary WebSocket message carries exactly one ClientMessage (UI ->
 // server) or one ServerMessage (server -> UI).
 //
-// Only the topics and commands needed by the first vertical slice (tanks)
-// are defined. The planned catalogue is listed in docs/topic-protocol.md §5.
+// Only the topics and commands needed so far (tanks, electrical power) are
+// defined. The planned catalogue is listed in docs/topic-protocol.md §5.
 
 syntax = "proto3";
 package nova.topics;
@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 2;
+  PROTOCOL_VERSION_CURRENT = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,6 +110,7 @@ enum TopicKind {
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
+  TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -140,6 +141,7 @@ message TopicData {
     VesselList vessels = 12;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
+    VesselPower power = 22;
   }
 }
 
@@ -226,6 +228,10 @@ message VesselList {
 message VesselSummary {
   uint32 id = 1;
   string name = 2;
+  // Not empty when the vessel's resource simulation has stopped
+  // (solver-spec §6.6): the reason, for display. Nothing flows on the vessel
+  // while this is set.
+  string fault = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +286,56 @@ message TankSlice {
   uint32 cooling_max_stage = 8;  // 0 = no cryocooler fitted
   // Part of amount.rate that is boil-off, litres per second, >= 0.
   double boiloff_rate = 9;
+}
+
+// Keyed by part id. Delta merge: as VesselTanks. Only parts that have a
+// battery or an electrical device appear.
+message VesselPower {
+  repeated PartPower parts = 1;
+  repeated uint32 removed = 2;
+}
+
+message PartPower {
+  uint32 part = 1;
+  BatteryCharge battery = 2;  // absent when the part has no battery
+  repeated PowerDevice devices = 3;
+}
+
+message BatteryCharge {
+  Ramp charge = 1;      // joules; min = 0, max = capacity
+  double capacity = 2;  // joules
+  // The low-charge alarm: raised when the charge falls to `low_below`
+  // joules, cleared when it has risen back to `ok_above`.
+  bool low = 3;
+  double low_below = 4;
+  double ok_above = 5;
+}
+
+enum PowerDeviceKind {
+  POWER_DEVICE_KIND_UNSPECIFIED = 0;
+  POWER_DEVICE_KIND_LOAD = 1;         // a constant consumer (avionics)
+  POWER_DEVICE_KIND_GENERATOR = 2;    // constant output (RTG)
+  POWER_DEVICE_KIND_SOLAR_PANEL = 3;
+  POWER_DEVICE_KIND_FUEL_CELL = 4;
+}
+
+// One consumer or producer of electric charge. Its power is constant
+// between events.
+message PowerDevice {
+  PowerDeviceKind kind = 1;
+  // Watts now: positive for production, negative for consumption.
+  double power = 2;
+  // Watts at full activity, always positive.
+  double rated_power = 3;
+  // Wanted to run: a load or generator that is on, a solar panel in
+  // sunlight, a fuel cell its controller has switched on. A device that is
+  // wanted may still deliver less than its rating (no reactants, or nowhere
+  // for the power to go).
+  bool on = 4;
+  // Fuel cells: the controller switches the cell on when a battery falls to
+  // `start_below` of its capacity and off when one rises to `stop_above`.
+  double start_below = 5;
+  double stop_above = 6;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,9 @@
 // Nova control channel: KSP mod (client) <-> nova-server.
 //
-// STATUS: PROPOSAL (2026-12-10), implemented by crates/nova-server and
-// crates/scripted-client. It makes docs/architecture.md §5 concrete; the
-// places where it had to choose are marked CHOICE.
+// STATUS: the normative definition of the control channel, implemented by
+// crates/nova-server and crates/scripted-client. docs/architecture.md §5
+// summarises it. The places where it had to choose beyond what the
+// architecture review agreed are marked CHOICE.
 //
 // Transport
 // ---------
