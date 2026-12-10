@@ -193,6 +193,7 @@ fn launch(common: CommonArgs, mk_orbit: impl FnOnce(f64) -> OrbitalState) -> Res
         action_groups: 0,
         main_throttle: 0.0,
         current_stage,
+        ..Default::default()
     });
 
     // Mirrors NovaVesselBuilder.ComputeStructureHash.

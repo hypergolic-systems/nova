@@ -1,0 +1,301 @@
+// TEMPORARY. A scripted stand-in for nova-server's world, for developing the
+// UI in a browser before the Rust server exists. Delete with the rest of
+// this directory once `nova-server` serves the topic channel.
+//
+// It is not a simulation. It keeps tank levels as (value, rate, ut), finds
+// the exact UT at which a tank runs dry, and plays a fixed script on a loop:
+//
+//   T+0    first stage burning (LF/OX draining)
+//   T+30   first stage runs dry: an exact event, rates go to zero
+//   T+34   staging: the first stage becomes a new vessel
+//   T+36   upper stage burning (LH2/LOX draining)
+//   T+60   cutoff; LH2 boils off unless the cryocooler is on
+//   T+90   revert to launch: UT jumps back, the epoch changes
+//
+// The only thing the player can change is a cryocooler stage.
+
+export const SCRIPT_START_UT = 1000;
+const SCRIPT_LENGTH = 90;
+
+export interface MockSlice {
+  tank: number;
+  slice: number;
+  resource: string;
+  capacity: number;
+  /** (value, rate, ut): litres, litres per UT second. */
+  value: number;
+  rate: number;
+  ut: number;
+  /** Draw while this part's stage is burning, L/s. */
+  burn: number;
+  /** Boil-off with the cooler off, L/s. */
+  boiloff: number;
+  tier: number;
+  coolingStage: number;
+  coolingMaxStage: number;
+}
+
+export interface MockPart {
+  id: number;
+  /** 0 for the root. */
+  parent: number;
+  name: string;
+  title: string;
+  stage: number;
+  slices: MockSlice[];
+}
+
+export interface MockVessel {
+  id: number;
+  name: string;
+  revision: number;
+  parts: MockPart[];
+}
+
+/** What changed during one step, for the transport to turn into frames. */
+export type Change =
+  | { kind: 'reset' }
+  | { kind: 'clock' }
+  | { kind: 'session' }
+  | { kind: 'vessels'; upserted: number[]; removed: number[] }
+  | { kind: 'structure'; vessel: number }
+  | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] };
+
+function slice(
+  tank: number, index: number, resource: string, capacity: number,
+  burn: number, extra: Partial<MockSlice> = {},
+): MockSlice {
+  return {
+    tank, slice: index, resource, capacity,
+    value: capacity, rate: 0, ut: SCRIPT_START_UT,
+    burn, boiloff: 0, tier: 0, coolingStage: 0, coolingMaxStage: 0,
+    ...extra,
+  };
+}
+
+function launchVessel(): MockVessel {
+  return {
+    id: 1,
+    name: 'Mock Explorer',
+    revision: 1,
+    parts: [
+      { id: 1, parent: 0, name: 'probeCore', title: 'OKTO Probe Core', stage: 2, slices: [] },
+      {
+        id: 2, parent: 1, name: 'cryoTank', title: 'CT-2 Cryogenic Tank', stage: 2,
+        slices: [
+          slice(0, 0, 'Liquid Hydrogen', 2000, 60, { boiloff: 0.01, tier: 2, coolingMaxStage: 2 }),
+          slice(0, 1, 'Liquid Oxygen', 700, 21),
+        ],
+      },
+      {
+        id: 3, parent: 2, name: 'monoTank', title: 'FL-R25 RCS Tank', stage: 2,
+        slices: [slice(0, 0, 'Hydrazine', 250, 0)],
+      },
+      { id: 4, parent: 2, name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, slices: [] },
+      { id: 5, parent: 4, name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, slices: [] },
+      {
+        id: 6, parent: 5, name: 'boosterTank', title: 'FL-T800 Booster Tank', stage: 1,
+        slices: [
+          slice(0, 0, 'Liquid Fuel', 1350, 45),
+          slice(0, 1, 'Oxidizer', 1650, 55),
+        ],
+      },
+      { id: 7, parent: 6, name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, slices: [] },
+    ],
+  };
+}
+
+interface ScriptStep {
+  at: number;
+  run(world: MockWorld): void;
+}
+
+const SCRIPT: ScriptStep[] = [
+  { at: 0, run: (w) => w.setBurning(1) },
+  { at: 34, run: (w) => w.stage() },
+  { at: 36, run: (w) => w.setBurning(2) },
+  { at: 60, run: (w) => w.setBurning(0) },
+  { at: SCRIPT_LENGTH, run: (w) => w.revert() },
+];
+
+export class MockWorld {
+  ut = SCRIPT_START_UT;
+  epoch = 1;
+  rate = 1;
+  paused = false;
+  activeVessel = 1;
+  vessels = new Map<number, MockVessel>();
+
+  private burning = 0;
+  private step = 0;
+  private nextVesselId = 2;
+  private changes: Change[] = [];
+
+  constructor() {
+    this.load();
+  }
+
+  /** Changes since the last call. */
+  drain(): Change[] {
+    const out = this.changes;
+    this.changes = [];
+    return out;
+  }
+
+  /** Advance by `realSeconds` of wall time at the current warp rate. */
+  advance(realSeconds: number): void {
+    if (this.paused) return;
+    let target = this.ut + realSeconds * this.rate;
+    for (let guard = 0; guard < 10_000; guard++) {
+      const script = this.step < SCRIPT.length ? SCRIPT_START_UT + SCRIPT[this.step].at : Infinity;
+      const dry = this.nextDryUt();
+      const next = Math.min(script, dry);
+      if (next > target) break;
+      this.ut = next;
+      if (dry <= script) {
+        this.settleDry();
+      } else {
+        const epoch = this.epoch;
+        SCRIPT[this.step++].run(this);
+        if (this.epoch !== epoch) {
+          // UT was rewound; whatever real time was left over is dropped.
+          target = this.ut;
+          break;
+        }
+      }
+    }
+    this.ut = target;
+  }
+
+  setWarp(rate: number): void {
+    this.rate = rate;
+    this.changes.push({ kind: 'clock' });
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.changes.push({ kind: 'clock' });
+  }
+
+  /** Returns an error string, or undefined on success. */
+  setTankCooling(partId: number, tank: number, sliceIndex: number, stage: number):
+      'unknown-target' | 'invalid-argument' | undefined {
+    for (const v of this.vessels.values()) {
+      const part = v.parts.find((p) => p.id === partId);
+      const s = part?.slices.find((x) => x.tank === tank && x.slice === sliceIndex);
+      if (!part || !s) continue;
+      if (!Number.isInteger(stage) || stage < 0 || stage > s.coolingMaxStage) return 'invalid-argument';
+      this.settle(s);
+      s.coolingStage = stage;
+      this.setRate(s, part);
+      this.changes.push({ kind: 'tanks', vessel: v.id, parts: [part.id], removed: [] });
+      return undefined;
+    }
+    return 'unknown-target';
+  }
+
+  // ---- Script actions ------------------------------------------------------
+
+  setBurning(stage: number): void {
+    this.burning = stage;
+    for (const v of this.vessels.values()) {
+      const touched: number[] = [];
+      for (const p of v.parts) {
+        for (const s of p.slices) {
+          this.settle(s);
+          const before = s.rate;
+          this.setRate(s, p);
+          if (s.rate !== before && !touched.includes(p.id)) touched.push(p.id);
+        }
+      }
+      if (touched.length) this.changes.push({ kind: 'tanks', vessel: v.id, parts: touched, removed: [] });
+    }
+  }
+
+  /** Split the first stage off the active vessel into a vessel of its own. */
+  stage(): void {
+    const v = this.vessels.get(this.activeVessel);
+    if (!v) return;
+    const dropped = v.parts.filter((p) => p.stage === 1);
+    if (!dropped.length) return;
+    this.burning = 0;
+    v.parts = v.parts.filter((p) => p.stage !== 1);
+    v.revision++;
+    const droppedIds = new Set(dropped.map((p) => p.id));
+    const debris: MockVessel = {
+      id: this.nextVesselId++,
+      name: v.name + ' Debris',
+      revision: 1,
+      parts: dropped.map((p) => ({ ...p, parent: droppedIds.has(p.parent) ? p.parent : 0 })),
+    };
+    for (const p of debris.parts) for (const s of p.slices) { this.settle(s); this.setRate(s, p); }
+    this.vessels.set(debris.id, debris);
+    this.changes.push(
+      { kind: 'vessels', upserted: [debris.id], removed: [] },
+      { kind: 'structure', vessel: v.id },
+      { kind: 'tanks', vessel: v.id, parts: [], removed: dropped.filter((p) => p.slices.length).map((p) => p.id) },
+    );
+  }
+
+  /** Revert to launch: a new timeline starting at the script's first UT. */
+  revert(): void {
+    this.epoch++;
+    this.ut = SCRIPT_START_UT;
+    this.load();
+    this.changes = [{ kind: 'reset' }];
+  }
+
+  // ---- Internals -----------------------------------------------------------
+
+  private load(): void {
+    this.vessels = new Map([[1, launchVessel()]]);
+    this.activeVessel = 1;
+    this.burning = 0;
+    this.step = 0;
+    this.nextVesselId = 2;
+  }
+
+  /** Bring (value, ut) up to now at the old rate. */
+  private settle(s: MockSlice): void {
+    s.value = Math.max(0, Math.min(s.capacity, s.value + s.rate * (this.ut - s.ut)));
+    s.ut = this.ut;
+  }
+
+  private setRate(s: MockSlice, part: MockPart): void {
+    const burn = this.burning === part.stage ? s.burn : 0;
+    const boiloff = s.coolingStage === 0 ? s.boiloff : s.coolingStage === 1 ? s.boiloff / 4 : 0;
+    s.rate = s.value > 0 && burn + boiloff > 0 ? -(burn + boiloff) : 0;
+  }
+
+  private dryUt(s: MockSlice): number {
+    return s.rate < 0 ? s.ut + s.value / -s.rate : Infinity;
+  }
+
+  private nextDryUt(): number {
+    let t = Infinity;
+    for (const v of this.vessels.values())
+      for (const p of v.parts) for (const s of p.slices) t = Math.min(t, this.dryUt(s));
+    return t;
+  }
+
+  // A tank ran dry at exactly this.ut: set it to zero, not "close to zero",
+  // and stop every flow that depended on it (its stage flames out).
+  private settleDry(): void {
+    for (const v of this.vessels.values()) {
+      const touched: number[] = [];
+      let flameout = false;
+      for (const p of v.parts) {
+        for (const s of p.slices) {
+          if (this.dryUt(s) > this.ut) continue;
+          s.value = 0;
+          s.rate = 0;
+          s.ut = this.ut;
+          if (!touched.includes(p.id)) touched.push(p.id);
+          if (s.burn > 0 && this.burning === p.stage) flameout = true;
+        }
+      }
+      if (touched.length) this.changes.push({ kind: 'tanks', vessel: v.id, parts: touched, removed: [] });
+      if (flameout) this.setBurning(0);
+    }
+  }
+}

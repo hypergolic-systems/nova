@@ -1,0 +1,75 @@
+// Typed topic definitions: which TopicKind, what scope, which payload case
+// to expect, and how a payload folds into the state the client keeps.
+//
+// The wire types are the generated protobuf messages; nothing is re-declared
+// here. Keyed topics are kept as an immutable Map so a delta produces a new
+// Map (Svelte sees the change) while untouched entries keep their identity.
+// Keys are vessel or part ids: the server's 32-bit ids, which are also KSP's.
+
+import {
+  TopicKind,
+  type Clock,
+  type PartTanks,
+  type Session,
+  type TopicData,
+  type VesselStructure,
+  type VesselSummary,
+} from '../gen/nova_topics_pb';
+
+type Payload = Exclude<TopicData['payload'], { case: undefined }>;
+export type PayloadCase = Payload['case'];
+export type PayloadOf<C extends PayloadCase> = Extract<Payload, { case: C }>['value'];
+
+export type TopicScope = 'world' | 'vessel' | 'part';
+
+export interface TopicDef<T, C extends PayloadCase = PayloadCase> {
+  readonly kind: TopicKind;
+  readonly scope: TopicScope;
+  readonly payload: C;
+  /** Fold a payload into the previous state. `prev` is undefined for the first frame. */
+  reduce(prev: T | undefined, payload: PayloadOf<C>, delta: boolean): T;
+}
+
+function plain<C extends PayloadCase>(
+  kind: TopicKind,
+  scope: TopicScope,
+  payload: C,
+): TopicDef<PayloadOf<C>, C> {
+  return { kind, scope, payload, reduce: (_prev, p) => p };
+}
+
+function keyed<C extends PayloadCase, E>(
+  kind: TopicKind,
+  scope: TopicScope,
+  payload: C,
+  entries: (p: PayloadOf<C>) => readonly E[],
+  removed: (p: PayloadOf<C>) => readonly number[],
+  keyOf: (e: E) => number,
+): TopicDef<ReadonlyMap<number, E>, C> {
+  return {
+    kind,
+    scope,
+    payload,
+    reduce(prev, p, delta) {
+      const next = new Map<number, E>(delta && prev ? prev : undefined);
+      if (delta) for (const k of removed(p)) next.delete(k);
+      for (const e of entries(p)) next.set(keyOf(e), e);
+      return next;
+    },
+  };
+}
+
+export const ClockTopic: TopicDef<Clock, 'clock'> =
+  plain(TopicKind.CLOCK, 'world', 'clock');
+
+export const SessionTopic: TopicDef<Session, 'session'> =
+  plain(TopicKind.SESSION, 'world', 'session');
+
+export const VesselsTopic: TopicDef<ReadonlyMap<number, VesselSummary>, 'vessels'> =
+  keyed(TopicKind.VESSELS, 'world', 'vessels', (p) => p.vessels, (p) => p.removed, (v) => v.id);
+
+export const VesselStructureTopic: TopicDef<VesselStructure, 'structure'> =
+  plain(TopicKind.VESSEL_STRUCTURE, 'vessel', 'structure');
+
+export const VesselTanksTopic: TopicDef<ReadonlyMap<number, PartTanks>, 'tanks'> =
+  keyed(TopicKind.VESSEL_TANKS, 'vessel', 'tanks', (p) => p.parts, (p) => p.removed, (e) => e.part);

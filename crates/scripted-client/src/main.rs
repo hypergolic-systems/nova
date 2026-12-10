@@ -1,0 +1,54 @@
+//! `nova-scripted-client`: drive a running `nova-server` through the control
+//! channel with the demonstration flight, in real time, so the browser UI
+//! has something to show.
+//!
+//! ```text
+//! nova-server --dev &
+//! nova-scripted-client --control 127.0.0.1:47600
+//! ```
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use nova_scripted_client::{scenario, ScriptedClient};
+
+#[derive(Parser, Debug)]
+#[command(name = "nova-scripted-client", about = "Fly a scripted flight against nova-server")]
+struct Args {
+    /// The server's control address.
+    #[arg(long, default_value = "127.0.0.1:47600")]
+    control: String,
+    /// The server's token (not needed with `nova-server --dev`).
+    #[arg(long, default_value = "")]
+    token: String,
+    /// Read the address and token from a file written by
+    /// `nova-server --announce-file`.
+    #[arg(long)]
+    announce_file: Option<std::path::PathBuf>,
+    /// Seconds of UT per second of real time. 0: as fast as possible.
+    #[arg(long, default_value_t = 1.0)]
+    speed: f64,
+    /// Number of flights before exiting. 0: loop for ever.
+    #[arg(long, default_value_t = 0)]
+    passes: u32,
+    /// Length of the upper-stage burn, seconds of UT.
+    #[arg(long, default_value_t = 25.0)]
+    upper_burn: f64,
+    /// Length of the final coast, seconds of UT.
+    #[arg(long, default_value_t = 30.0)]
+    coast: f64,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let (control, token) = match &args.announce_file {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let a = nova_scripted_client::server::Announcement::parse(text.trim())?;
+            (a.control, a.token)
+        }
+        None => (args.control.clone(), args.token.clone()),
+    };
+    let mut client = ScriptedClient::connect(&control, &token)?;
+    eprintln!("connected to nova-server {} at {control}; topics at {}", client.welcome.build, client.welcome.topics_url);
+    scenario::demo(&mut client, args.speed, args.passes, args.upper_burn, args.coast)
+}

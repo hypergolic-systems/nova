@@ -1,0 +1,266 @@
+//! The topic channel against a real server (docs/topic-protocol.md):
+//! commands and their ordering guarantee, event-driven silence, several
+//! clients, game-level operations from the UI while KSP is flying.
+
+mod common;
+
+use common::{close, TestServer};
+use nova_proto::control as cp;
+use nova_proto::topics as tp;
+use nova_scripted_client::client::DT;
+use nova_scripted_client::topics::TopicState;
+use nova_scripted_client::ScriptedClient;
+use tp::server_event::Kind as Ev;
+use tp::TopicKind;
+
+fn part_named(c: &ScriptedClient, vessel: u32, name: &str) -> u32 {
+    c.vessels[&vessel].parts.iter().find(|p| p.name == name).unwrap().id
+}
+
+/// A server with a two-stage craft on the pad, and its KSP stand-in.
+fn on_the_pad() -> (TestServer, ScriptedClient, u32) {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    let v = c.launch("two-stage").unwrap();
+    c.run_for(0.5).unwrap();
+    (server, c, v)
+}
+
+#[test]
+fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
+    let (server, mut c, v) = on_the_pad();
+    let cryo = part_named(&c, v, "cryoTank");
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Clock, 0).unwrap();
+    let sub = ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    let mut other = server.probe();
+    other.subscribe(TopicKind::VesselTanks, v).unwrap();
+
+    let before = ui.slice(v, cryo, 0).unwrap().clone();
+    assert_eq!((before.cooling_stage, before.cooling_max_stage), (0, 1));
+    assert!(before.boiloff_rate > 0.0 && close(before.amount.unwrap().rate, -before.boiloff_rate, 1e-15));
+    let level_before = ui.amount(v, "Liquid Hydrogen", c.ut);
+
+    let (result, index) = ui
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 1 }))
+        .unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32);
+    // One message: the tank delta, then the result.
+    let message = &ui.messages[index];
+    let kinds: Vec<&str> = message
+        .events
+        .iter()
+        .map(|e| match &e.kind {
+            Some(Ev::Data(d)) if d.sub == sub && d.delta => "tanks-delta",
+            Some(Ev::Result(_)) => "result",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["tanks-delta", "result"]);
+    // So when the result is in hand the view already shows the effect,
+    // with no optimistic state.
+    let after = ui.slice(v, cryo, 0).unwrap().clone();
+    assert_eq!((after.cooling_stage, after.boiloff_rate, after.amount.unwrap().rate), (1, 0.0, 0.0));
+    assert!(close(ui.amount(v, "Liquid Hydrogen", c.ut), level_before, 1e-9), "the level is continuous across the change");
+    // Only the changed part was sent, not the vessel.
+    let Some(Ev::Data(d)) = &message.events[0].kind else { unreachable!() };
+    let Some(tp::topic_data::Payload::Tanks(t)) = &d.payload else { panic!("tanks payload") };
+    assert_eq!(t.parts.iter().map(|p| p.part).collect::<Vec<_>>(), vec![cryo]);
+
+    // The other UI saw the effect and no result.
+    other.sync().unwrap();
+    assert_eq!(other.slice(v, cryo, 0).unwrap().cooling_stage, 1);
+    assert!(other.messages.iter().all(|m| m.events.iter().all(|e| !matches!(e.kind, Some(Ev::Result(_))))));
+
+    // Out of range is refused and changes nothing.
+    let (result, _) = ui
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 2 }))
+        .unwrap();
+    assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32);
+    assert_eq!(ui.slice(v, cryo, 0).unwrap().cooling_stage, 1);
+    let (result, _) = ui
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 9, stage: 0 }))
+        .unwrap();
+    assert_eq!(result.status, tp::CommandStatus::UnknownTarget as i32);
+    c.run_for(0.1).unwrap();
+}
+
+#[test]
+fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches() {
+    let (server, mut c, v) = on_the_pad();
+    let cryo = part_named(&c, v, "cryoTank");
+    let mut ui = server.probe();
+    let tanks = ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    ui.subscribe(TopicKind::VesselStructure, v).unwrap();
+    ui.subscribe(TopicKind::Session, 0).unwrap();
+    ui.subscribe(TopicKind::Vessels, 0).unwrap();
+    // With the cooler on, nothing on this vessel has a rate.
+    ui.command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 1 })).unwrap();
+    ui.sync().unwrap();
+
+    // 500 frames (10 s of UT): only the Pong.
+    let before = ui.messages.len();
+    c.run_for(500.0 * DT).unwrap();
+    ui.sync().unwrap();
+    assert_eq!(ui.messages.len() - before, 1, "{:?}", &ui.messages[before..]);
+
+    // A burn changes rates once; an unsubscribed topic sends nothing at all.
+    ui.unsubscribe(tanks).unwrap();
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(1.0).unwrap();
+    ui.sync().unwrap();
+    assert_eq!(ui.messages.len() - before, 2, "tank rates changed but nobody is subscribed: {:?}", &ui.messages[before..]);
+    // No whole-world snapshots, ever: nothing arrived without a subscription.
+    for m in &ui.messages {
+        for e in &m.events {
+            if let Some(Ev::Data(d)) = &e.kind {
+                assert_ne!(d.sub, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
+    let (server, mut c, v) = on_the_pad();
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Clock, 0).unwrap();
+    ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(3.0).unwrap();
+
+    // Quicksave from the UI: the save needs KSP's kinematic snapshot, so the
+    // result comes only after KSP's next frame.
+    let id = ui.send_command(tp::command::Op::Quicksave(tp::Quicksave {})).unwrap();
+    ui.sync().unwrap();
+    assert!(!server.quicksave_path().exists(), "not saved before the snapshot");
+    // KSP reads the SnapshotRequest while waiting for a frame's output, and
+    // answers it with the frame after.
+    c.step().unwrap();
+    c.step().unwrap();
+    let (result, _) = ui.wait_result(id).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32, "{}", result.message);
+    let save_ut = c.ut;
+    let saved = nova_server::save::read(&server.quicksave_path()).unwrap();
+    assert_eq!(saved.ut, save_ut);
+    assert_eq!(saved.vessels[&v].kinematics.position, c.vessels[&v].position);
+    let saved_rp1 = ui.amount(v, "RP-1", save_ut);
+
+    c.run_for(3.0).unwrap();
+    let epoch = c.epoch;
+
+    // Quickload from the UI while KSP is flying. The result follows the new
+    // timeline in the same message.
+    let (result, index) = ui.command(tp::command::Op::Quickload(tp::Quickload {})).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32);
+    let message = &ui.messages[index];
+    assert!(matches!(&message.events[0].kind, Some(Ev::Data(d)) if matches!(&d.payload, Some(tp::topic_data::Payload::Clock(k)) if k.epoch == epoch + 1)));
+    assert!(matches!(message.events.last().unwrap().kind, Some(Ev::Result(_))));
+    assert_eq!(message.events.len(), 3, "clock, tanks, result");
+    let clock = ui.clock.unwrap();
+    assert!(clock.paused && clock.ut == save_ut, "UT is held at the save until KSP is on the new timeline: {clock:?}");
+    assert!(close(ui.amount(v, "RP-1", save_ut), saved_rp1, 1e-9));
+
+    // KSP learns of it at its next frame: it reconciles, and carries on from
+    // the save. Nothing it sent is applied to the wrong timeline.
+    c.step().unwrap();
+    assert_eq!((c.epoch, c.ut), (epoch + 1, save_ut));
+    assert_eq!(c.stale_frames, 1, "the frame that crossed the load was answered stale and ignored");
+    c.run_for(1.0).unwrap();
+    ui.sync().unwrap();
+    assert!(!ui.clock.unwrap().paused);
+    let flows = nova_server::catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows();
+    assert!(close(ui.amount(v, "RP-1", c.ut), saved_rp1 - flows[0].1 * (c.ut - save_ut), 1e-6));
+
+    // Revert from the UI.
+    let (result, _) = ui.command(tp::command::Op::RevertToLaunch(tp::RevertToLaunch {})).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32);
+    assert_eq!(ui.amount(v, "RP-1", 0.0), 1350.0);
+    c.step().unwrap();
+    assert_eq!((c.epoch, c.ut), (epoch + 2, 0.0));
+    assert!(c.vessels[&v].landed());
+}
+
+#[test]
+fn with_no_ksp_connected_a_save_is_immediate_and_a_load_works() {
+    let (server, mut c, v) = on_the_pad();
+    c.run_for(1.0).unwrap();
+    let ut = c.ut;
+    drop(c);
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Clock, 0).unwrap();
+    ui.subscribe(TopicKind::Vessels, 0).unwrap();
+    for _ in 0..200 {
+        ui.sync().unwrap();
+        if ui.clock.unwrap().paused {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (result, _) = ui.command(tp::command::Op::Quicksave(tp::Quicksave {})).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32, "{}", result.message);
+    assert_eq!(nova_server::save::read(&server.quicksave_path()).unwrap().ut, ut);
+    let epoch = ui.clock.unwrap().epoch;
+    let (result, _) = ui.command(tp::command::Op::LoadGame(tp::LoadGame { name: "quicksave".into() })).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32);
+    assert_eq!(ui.clock.unwrap().epoch, epoch + 1);
+    assert!(ui.vessels.contains_key(&v));
+}
+
+#[test]
+fn switching_vessel_from_the_ui_updates_the_session_and_tells_ksp() {
+    let (server, mut c, v) = on_the_pad();
+    let w = c.launch("probe").unwrap();
+    c.run_for(0.1).unwrap();
+    assert_eq!(c.active_vessel, w);
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Session, 0).unwrap();
+    assert_eq!(ui.session.unwrap().active_vessel, w);
+
+    let (result, index) = ui.command(tp::command::Op::SwitchVessel(tp::SwitchVessel { vessel: v })).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32);
+    assert_eq!(ui.session.unwrap().active_vessel, v);
+    assert_eq!(ui.messages[index].events.len(), 2, "session, then result");
+    c.step().unwrap();
+    assert_eq!(c.active_vessel, v);
+    assert_eq!(c.reconciles.last().unwrap().active_vessel, v);
+    // Both vessels stayed materialised and untouched.
+    assert_eq!(c.stats.torn_down + c.stats.rebuilt, 0);
+
+    // Leaving flight: nothing is materialised, everything is a ghost.
+    c.command_ok(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::TrackingStation as i32 })).unwrap();
+    assert_eq!(c.scene, cp::Scene::TrackingStation);
+    assert!(c.vessels.is_empty());
+    let last = c.reconciles.last().unwrap();
+    assert_eq!(last.ghosts.iter().map(|g| g.vessel).collect::<Vec<_>>(), vec![v, w]);
+    ui.sync().unwrap();
+    assert_eq!(ui.session.unwrap().scene, tp::Scene::TrackingStation as i32);
+}
+
+#[test]
+fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
+    let (server, mut c, _v) = on_the_pad();
+    let mut ui = server.probe();
+    let t0 = ui.welcome.server_time;
+    let t1 = ui.sync().unwrap();
+    let t2 = ui.sync().unwrap();
+    assert!(t0 > 0.0 && t0 <= t1 && t1 <= t2 && t2 - t0 < 5.0, "{t0} {t1} {t2}");
+
+    ui.subscribe(TopicKind::Clock, 0).unwrap();
+    // The scripted client runs far faster than real time while reporting
+    // rate 1, so the server has to keep correcting; each correction restates
+    // UT at a server time, and the formula gives KSP's UT back.
+    c.run_for(2.0).unwrap();
+    let now = ui.sync().unwrap();
+    let clock = ui.clock.unwrap();
+    assert!(!clock.paused);
+    assert!(clock.server_time <= now);
+    assert!(clock.ut <= c.ut && clock.ut > c.ut - 3.0 * DT, "{clock:?} vs {}", c.ut);
+    assert!(clock.rate > 0.0);
+
+    assert_eq!(ui.states[&(TopicKind::Clock, 0)], TopicState::Live);
+    let _ = server;
+}

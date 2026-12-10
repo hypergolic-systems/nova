@@ -1,0 +1,345 @@
+// Nova topic channel: UI <-> nova-server, over WebSocket.
+//
+// STATUS: accepted in outline; implemented by crates/nova-server. See docs/topic-protocol.md, which is the
+// normative description; this file is the schema it refers to. Both ends are
+// generated from this file (prost on the server, protobuf-es in the UI).
+//
+// One binary WebSocket message carries exactly one ClientMessage (UI ->
+// server) or one ServerMessage (server -> UI).
+//
+// Only the topics and commands needed by the first vertical slice (tanks)
+// are defined. The planned catalogue is listed in docs/topic-protocol.md §5.
+
+syntax = "proto3";
+package nova.topics;
+
+// The protocol version is the numeric value of PROTOCOL_VERSION_CURRENT.
+// Bump it on every change to this file. Hello and Welcome carry it and the
+// two ends require equality; there is no negotiation and no compatibility.
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_CURRENT = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Envelopes
+// ---------------------------------------------------------------------------
+
+message ClientMessage {
+  oneof kind {
+    Hello hello = 1;
+    Subscribe subscribe = 2;
+    Unsubscribe unsubscribe = 3;
+    Command command = 4;
+    Ping ping = 5;
+  }
+}
+
+// Everything in one ServerMessage is applied by the client atomically,
+// in order, before any view observes the result.
+message ServerMessage {
+  repeated ServerEvent events = 1;
+}
+
+message ServerEvent {
+  oneof kind {
+    Welcome welcome = 1;
+    Reject reject = 2;
+    TopicData data = 3;
+    TopicAbsent absent = 4;
+    CommandResult result = 5;
+    Pong pong = 6;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handshake and clock synchronisation
+// ---------------------------------------------------------------------------
+
+message Hello {
+  uint32 protocol = 1;  // ProtocolVersion.PROTOCOL_VERSION_CURRENT
+  string client = 2;    // free text for logs, e.g. "nova-ui/flight"
+  string token = 3;     // handed out with the address; empty in dev mode
+}
+
+message Welcome {
+  uint32 protocol = 1;
+  string build = 2;        // server build id, for display
+  string instance = 3;     // unique per server process start
+  double server_time = 4;  // seconds on the server's monotonic clock, now
+}
+
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  REJECT_REASON_PROTOCOL_MISMATCH = 1;
+  REJECT_REASON_BAD_TOKEN = 2;
+}
+
+// Sent instead of Welcome; the server then closes the socket. The client
+// does not reconnect until it is given a new address.
+message Reject {
+  RejectReason reason = 1;
+  string message = 2;
+  uint32 protocol = 3;  // the server's version
+  string build = 4;
+}
+
+message Ping {
+  uint32 nonce = 1;
+}
+
+message Pong {
+  uint32 nonce = 1;
+  double server_time = 2;  // server monotonic seconds when the Ping was handled
+}
+
+// ---------------------------------------------------------------------------
+// Topics
+// ---------------------------------------------------------------------------
+
+// Vessel and part ids are the server's, and KSP's own (architecture D18):
+// 32-bit, never zero. Zero means "none".
+//
+// The scope of each kind (world, vessel or part) fixes what TopicRef.id means.
+enum TopicKind {
+  TOPIC_KIND_UNSPECIFIED = 0;
+  // World scope: id is zero.
+  TOPIC_KIND_CLOCK = 1;     // payload: Clock
+  TOPIC_KIND_SESSION = 2;   // payload: Session
+  TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
+  // Vessel scope: id is a vessel id.
+  TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
+  TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
+  // Part scope (id is a part id): none defined yet.
+}
+
+message TopicRef {
+  TopicKind kind = 1;
+  uint32 id = 2;  // vessel id or part id according to the kind's scope
+}
+
+message Subscribe {
+  uint32 sub = 1;  // chosen by the client, unique among its live subscriptions
+  TopicRef topic = 2;
+}
+
+message Unsubscribe {
+  uint32 sub = 1;
+}
+
+message TopicData {
+  uint32 sub = 1;
+  // false: the payload is the topic's complete state and replaces whatever
+  //        the client holds.
+  // true:  the payload is merged into the state the client holds. Only keyed
+  //        topics send deltas; the merge rule is stated on each payload.
+  bool delta = 2;
+  oneof payload {
+    Clock clock = 10;
+    Session session = 11;
+    VesselList vessels = 12;
+    VesselStructure structure = 20;
+    VesselTanks tanks = 21;
+  }
+}
+
+enum AbsentReason {
+  ABSENT_REASON_UNSPECIFIED = 0;
+  ABSENT_REASON_UNKNOWN = 1;    // no such entity in the current world
+  ABSENT_REASON_DESTROYED = 2;  // destroyed, recovered or terminated
+  ABSENT_REASON_MERGED = 3;     // docked into `successor`
+  ABSENT_REASON_MOVED = 4;      // part scope: the part now belongs to another vessel
+}
+
+// The subscribed entity does not exist. The subscription stays registered:
+// if the entity comes (back) into existence the server sends TopicData.
+message TopicAbsent {
+  uint32 sub = 1;
+  AbsentReason reason = 2;
+  uint32 successor = 3;  // vessel id, for MERGED and MOVED; else zero
+}
+
+// ---------------------------------------------------------------------------
+// Time-varying values
+// ---------------------------------------------------------------------------
+
+// A quantity that is linear in universal time between events.
+//   v(t) = clamp(value + rate * max(0, t - ut), min, max)
+// An absent bound does not clamp.
+message Ramp {
+  double ut = 1;     // universal time, seconds, that `value` applies from
+  double value = 2;
+  double rate = 3;   // units per second of universal time
+  optional double min = 4;
+  optional double max = 5;
+}
+
+// First-order approach to a target (thermal lag); with target = 0 it is
+// exponential decay.
+//   v(t) = target + (value - target) * exp(-max(0, t - ut) / tau)
+// tau <= 0 means the value is constant.
+message Approach {
+  double ut = 1;
+  double value = 2;
+  double target = 3;
+  double tau = 4;  // time constant, seconds of universal time
+}
+
+// ---------------------------------------------------------------------------
+// World-scope payloads
+// ---------------------------------------------------------------------------
+
+// The simulation clock.
+//   server_now = local_now + offset            (offset from Welcome / Pong)
+//   ut(now)    = ut + (paused ? 0 : rate) * max(0, server_now - server_time)
+message Clock {
+  double ut = 1;           // universal time at `server_time`
+  double rate = 2;         // UT seconds per real second while not paused
+  bool paused = 3;
+  double server_time = 4;  // server monotonic seconds at which `ut` applies
+  // Timeline epoch. Changes whenever UT is discontinuous: load, quickload,
+  // revert. Everything the client holds from an earlier epoch is void.
+  uint32 epoch = 5;
+}
+
+enum Scene {
+  SCENE_UNSPECIFIED = 0;
+  SCENE_MAIN_MENU = 1;
+  SCENE_SPACE_CENTER = 2;
+  SCENE_EDITOR = 3;
+  SCENE_FLIGHT = 4;
+  SCENE_TRACKING_STATION = 5;
+}
+
+message Session {
+  Scene scene = 1;
+  uint32 active_vessel = 2;  // zero when there is none
+}
+
+// Keyed by vessel id. Delta merge: each entry in `vessels` replaces the entry
+// with the same id (or is added); each id in `removed` is deleted.
+message VesselList {
+  repeated VesselSummary vessels = 1;
+  repeated uint32 removed = 2;
+}
+
+message VesselSummary {
+  uint32 id = 1;
+  string name = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Vessel-scope payloads
+// ---------------------------------------------------------------------------
+
+// Never sent as a delta: a structure change resends the whole structure.
+message VesselStructure {
+  uint32 vessel = 1;
+  string name = 2;
+  // Changes exactly when the part set or the tree changes.
+  uint64 revision = 3;
+  repeated PartNode parts = 4;  // root first, parents before children
+}
+
+message PartNode {
+  uint32 id = 1;
+  uint32 parent = 2;  // zero for the root
+  string name = 3;    // part definition name
+  string title = 4;   // display title
+}
+
+// Keyed by part id. Delta merge: each entry in `parts` replaces the entry with
+// the same part id (or is added); each id in `removed` is deleted. Only parts
+// that have tanks appear.
+message VesselTanks {
+  repeated PartTanks parts = 1;
+  repeated uint32 removed = 2;
+}
+
+message PartTanks {
+  uint32 part = 1;
+  repeated TankSlice slices = 2;
+}
+
+enum InsulationTier {
+  INSULATION_TIER_MLI = 0;
+  INSULATION_TIER_HEAVY = 1;
+  INSULATION_TIER_ACTIVE = 2;
+  INSULATION_TIER_ZERO_BOILOFF = 3;
+}
+
+// One resource compartment of one tank volume.
+message TankSlice {
+  uint32 tank = 1;      // index of the tank volume within the part
+  uint32 slice = 2;     // index of the slice within the tank volume
+  string resource = 3;  // resource name, a key into the resource catalogue
+  Ramp amount = 4;      // litres; min = 0, max = capacity
+  double capacity = 5;  // litres
+  InsulationTier tier = 6;
+  uint32 cooling_stage = 7;      // 0 = off
+  uint32 cooling_max_stage = 8;  // 0 = no cryocooler fitted
+  // Part of amount.rate that is boil-off, litres per second, >= 0.
+  double boiloff_rate = 9;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+message Command {
+  uint32 id = 1;  // chosen by the client, unique among its unanswered commands
+  oneof op {
+    SetTankCooling set_tank_cooling = 10;
+    // Game-level operations (architecture §4, §5.3).
+    Quicksave quicksave = 30;
+    Quickload quickload = 31;
+    LoadGame load_game = 32;
+    RevertToLaunch revert_to_launch = 33;
+    RevertToEditor revert_to_editor = 34;
+    SwitchVessel switch_vessel = 35;
+  }
+}
+
+// The result arrives once the save is on disk. With a KSP client connected
+// that is after its next frame, which supplies the kinematic snapshot.
+message Quicksave {}
+
+// Quickload, LoadGame and both reverts replace the timeline: the result is
+// preceded, in the same ServerMessage, by the Clock frame with the new epoch
+// and a fresh answer for every subscription (docs/topic-protocol.md §6.5).
+message Quickload {}
+
+message LoadGame {
+  string name = 1;
+}
+
+message RevertToLaunch {}
+
+message RevertToEditor {}
+
+message SwitchVessel {
+  uint32 vessel = 1;
+}
+
+message SetTankCooling {
+  uint32 part = 1;
+  uint32 tank = 2;
+  uint32 slice = 3;
+  uint32 stage = 4;  // 0..cooling_max_stage
+}
+
+enum CommandStatus {
+  COMMAND_STATUS_UNSPECIFIED = 0;
+  COMMAND_STATUS_OK = 1;
+  COMMAND_STATUS_UNKNOWN_TARGET = 2;    // no such vessel/part/component
+  COMMAND_STATUS_INVALID_ARGUMENT = 3;  // malformed or out of range
+  COMMAND_STATUS_REFUSED = 4;           // well-formed, but the game rules say no
+  COMMAND_STATUS_UNAVAILABLE = 5;       // not now: loading, wrong scene
+  COMMAND_STATUS_INTERNAL = 6;
+}
+
+message CommandResult {
+  uint32 id = 1;
+  CommandStatus status = 2;
+  string message = 3;  // human-readable; for display on REFUSED, else for logs
+}

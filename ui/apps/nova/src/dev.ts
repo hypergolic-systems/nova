@@ -12,18 +12,30 @@
 //      URL, in which case `getKsp` auto-bootstraps a real
 //      `DragonglassTelemetry` against that endpoint (typically the
 //      headless `Nova.Sim` binary in mod/Nova.Sim/).
-//   3. Dynamic-import the per-scene entry that matches `?scene=...`
+//   3. Point the topic client at nova-server. By default that is the
+//      mock topic server the dev server itself runs (same origin, path
+//      /nova-topics; see packages/topic-client/mock). `?nova=ws://...`
+//      names a real server instead; `?nova=off` leaves the client idle,
+//      which shows the old-path fallback of every ported view.
+//   4. Dynamic-import the per-scene entry that matches `?scene=...`
 //      and mount its default export. Defaults to `flight`.
 
 import '@dragonglass/instruments/theme/tokens.css';
 import '@dragonglass/instruments/flight.css';
 import { mount } from 'svelte';
 import { setKsp } from '@dragonglass/telemetry/svelte';
+import { getNovaClient } from '@nova/topic-client/svelte';
 import { NovaSimulatedKsp } from './sim/nova-sim';
 
 const params = new URLSearchParams(location.search);
 if (!params.has('ws')) {
   setKsp(new NovaSimulatedKsp());
+}
+
+const nova = params.get('nova');
+if (nova !== 'off') {
+  const wsScheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  getNovaClient().connect(nova ?? `${wsScheme}//${location.host}/nova-topics`);
 }
 
 const scene = params.get('scene') ?? 'flight';

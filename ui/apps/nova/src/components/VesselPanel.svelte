@@ -27,7 +27,9 @@
   import PowerView from './power/PowerView.svelte';
   import ThermalView from './thermal/ThermalView.svelte';
   import PrpView from './prp/PrpView.svelte';
-  import TanksView from './tanks/TanksView.svelte';
+  import TanksViewLegacy from './tanks/TanksViewLegacy.svelte';
+  import TanksViewServer from './tanks/TanksViewServer.svelte';
+  import { useNovaConnection } from '@nova/topic-client/svelte';
   import ScienceView from './science/ScienceView.svelte';
   import CrewView from './crew/CrewView.svelte';
 
@@ -105,6 +107,12 @@
   });
 
   const flight = useFlightData();
+
+  // Views ported to nova-server's topic channel use it whenever a server
+  // address is known, and fall back to the old Dragonglass-published
+  // topics when there is none (which today means: always, in game).
+  const nova = useNovaConnection();
+  const hasNovaServer = $derived(nova.current.status !== 'idle');
 </script>
 
 <SideRack>
@@ -177,8 +185,10 @@
       bind:open={open.tank}
       vacant={!has.tank}
     >
-      {#if flight.vesselId}
-        <TanksView vesselId={flight.vesselId} bind:hasContent={has.tank} />
+      {#if hasNovaServer}
+        <TanksViewServer bind:hasContent={has.tank} />
+      {:else if flight.vesselId}
+        <TanksViewLegacy vesselId={flight.vesselId} bind:hasContent={has.tank} />
       {/if}
     </AccordionSection>
 
