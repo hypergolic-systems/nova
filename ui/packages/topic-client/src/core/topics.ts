@@ -8,11 +8,13 @@
 
 import {
   TopicKind,
+  type BodyList,
   type Clock,
   type PartPower,
   type PartTanks,
   type Session,
   type TopicData,
+  type VesselOrbit,
   type VesselStructure,
   type VesselSummary,
 } from '../gen/nova_topics_pb';
@@ -77,3 +79,15 @@ export const VesselTanksTopic: TopicDef<ReadonlyMap<number, PartTanks>, 'tanks'>
 
 export const VesselPowerTopic: TopicDef<ReadonlyMap<number, PartPower>, 'power'> =
   keyed(TopicKind.VESSEL_POWER, 'vessel', 'power', (p) => p.parts, (p) => p.removed, (e) => e.part);
+
+/** The celestial bodies, as KSP reported them. Never a delta. */
+export const BodiesTopic: TopicDef<BodyList, 'bodies'> =
+  plain(TopicKind.BODIES, 'world', 'bodies');
+
+/**
+ * Where a vessel is going: its patches and what is coming (core/orbit.ts
+ * evaluates them). A frame arrives when the trajectory changes, not as the
+ * vessel moves along it.
+ */
+export const VesselOrbitTopic: TopicDef<VesselOrbit, 'orbit'> =
+  plain(TopicKind.VESSEL_ORBIT, 'vessel', 'orbit');

@@ -707,7 +707,9 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             mu: positive(b.mu, &what("mu"))?,
             radius: positive(b.radius, &what("radius"))?,
             soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
-            atmosphere: None,
+            // The depth alone: the curves stay in KSP.
+            atmosphere: (num(b.atmosphere_depth, &what("atmosphere depth"), 0.0)? > 0.0)
+                .then(|| nova_sim::Atmosphere { depth_m: b.atmosphere_depth, ..Default::default() }),
             rotation: nova_sim::BodyRotation {
                 rotates,
                 period_seconds: if rotates { b.rotation_period } else { 0.0 },

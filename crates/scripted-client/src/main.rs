@@ -36,6 +36,12 @@ struct Args {
     /// Length of the final coast, seconds of UT.
     #[arg(long, default_value_t = 30.0)]
     coast: f64,
+    /// DEVELOPMENT ONLY: before the flight, put this many satellites straight
+    /// into assorted orbits about Kerbin and one about the Mun, with the
+    /// server's placement command (it must run with --dev or
+    /// --dev-commands), so that a fleet UI has vessels on rails to show.
+    #[arg(long, default_value_t = 0)]
+    fleet: u32,
     /// Listen here for `pause`, `resume` and `warp <n>`, one per line
     /// (for example `echo "warp 10" | nc 127.0.0.1 47602`).
     #[arg(long)]
@@ -61,5 +67,5 @@ fn main() -> Result<()> {
         }
         None => None,
     };
-    scenario::demo(&mut client, args.speed, args.passes, args.upper_burn, args.coast, remote)
+    scenario::demo(&mut client, args.speed, args.passes, args.upper_burn, args.coast, remote, args.fleet)
 }

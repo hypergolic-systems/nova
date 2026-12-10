@@ -131,29 +131,29 @@ fn booster_mass_flow() -> f64 {
 
 // ---- Helpers ---------------------------------------------------------------
 
-fn nova(ctx: &mut Ctx, op: &str, mut args: Value) -> Result<Value> {
+pub(crate) fn nova(ctx: &mut Ctx, op: &str, mut args: Value) -> Result<Value> {
     args["op"] = json!(op);
     ctx.call("nova", args)
 }
 
-fn status(ctx: &mut Ctx) -> Result<Value> {
+pub(crate) fn status(ctx: &mut Ctx) -> Result<Value> {
     nova(ctx, "status", json!({}))
 }
 
-fn f(v: &Value) -> f64 {
+pub(crate) fn f(v: &Value) -> f64 {
     v.as_f64().unwrap_or(f64::NAN)
 }
 
-fn vec3(v: &Value) -> [f64; 3] {
+pub(crate) fn vec3(v: &Value) -> [f64; 3] {
     [f(&v[0]), f(&v[1]), f(&v[2])]
 }
 
-fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
 /// Poll `nova status` until `done`.
-fn wait_status(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&Value) -> bool) -> Result<Value> {
+pub(crate) fn wait_status(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&Value) -> bool) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         ctx.ksp.check_alive()?;
@@ -188,7 +188,7 @@ fn wait_status_any(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&V
 }
 
 /// Poll `nova vessels` until `done`.
-fn wait_vessels(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&Value) -> bool) -> Result<Value> {
+pub(crate) fn wait_vessels(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&Value) -> bool) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         ctx.ksp.check_alive()?;
@@ -204,7 +204,7 @@ fn wait_vessels(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&Valu
 }
 
 /// Send a command through the hooks and wait for the server's result.
-fn command(ctx: &mut Ctx, op: &str, record: &str, args: Value) -> Result<Value> {
+pub(crate) fn command(ctx: &mut Ctx, op: &str, record: &str, args: Value) -> Result<Value> {
     let before = f(&status(ctx)?["commands"][record]["id"]);
     nova(ctx, op, args)?;
     let s = wait_status(ctx, &format!("the result of {record}"), 30, |s| {
@@ -214,7 +214,7 @@ fn command(ctx: &mut Ctx, op: &str, record: &str, args: Value) -> Result<Value> 
     Ok(s["commands"][record].clone())
 }
 
-fn command_ok(ctx: &mut Ctx, op: &str, record: &str, args: Value) -> Result<Value> {
+pub(crate) fn command_ok(ctx: &mut Ctx, op: &str, record: &str, args: Value) -> Result<Value> {
     let result = command(ctx, op, record, args)?;
     if result["ok"] != true {
         bail!("{record} was refused: {result}");
@@ -222,7 +222,7 @@ fn command_ok(ctx: &mut Ctx, op: &str, record: &str, args: Value) -> Result<Valu
     Ok(result)
 }
 
-fn probe(ctx: &mut Ctx) -> Result<TopicProbe> {
+pub(crate) fn probe(ctx: &mut Ctx) -> Result<TopicProbe> {
     let s = status(ctx)?;
     let url = s["topics_url"].as_str().ok_or_else(|| anyhow!("no topic URL in nova status"))?;
     let token = s["topics_token"].as_str().unwrap_or("");
@@ -232,7 +232,7 @@ fn probe(ctx: &mut Ctx) -> Result<TopicProbe> {
 /// A fresh connection to the topic channel with these topics subscribed and
 /// up to date. A probe is not kept across a long wait: the server drops a
 /// topic connection it has heard nothing from for 30 s.
-fn topics(ctx: &mut Ctx, subscriptions: &[(tp::TopicKind, u32)]) -> Result<TopicProbe> {
+pub(crate) fn topics(ctx: &mut Ctx, subscriptions: &[(tp::TopicKind, u32)]) -> Result<TopicProbe> {
     let mut ui = probe(ctx)?;
     for (kind, id) in subscriptions {
         ui.subscribe(*kind, *id)?;
@@ -259,7 +259,7 @@ fn files_under(dir: &std::path::Path) -> Vec<PathBuf> {
 }
 
 /// The server log's WARN and ERROR lines from `from_line` on.
-fn server_log_problems(ctx: &mut Ctx, from_line: usize) -> Result<Vec<String>> {
+pub(crate) fn server_log_problems(ctx: &mut Ctx, from_line: usize) -> Result<Vec<String>> {
     let s = status(ctx)?;
     let path = s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?;
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
@@ -273,14 +273,14 @@ fn server_log_problems(ctx: &mut Ctx, from_line: usize) -> Result<Vec<String>> {
         .collect())
 }
 
-fn server_log_lines(ctx: &mut Ctx) -> Result<usize> {
+pub(crate) fn server_log_lines(ctx: &mut Ctx) -> Result<usize> {
     let s = status(ctx)?;
     let path = s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?;
     Ok(std::fs::read_to_string(path).map(|t| t.lines().count()).unwrap_or(0))
 }
 
 /// What every scenario ends with: neither side complained.
-fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
+pub(crate) fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
     let s = status(ctx)?;
     ctx.check(s["errors"] == 0, "the mod logged no errors")?;
     let warnings = f(&s["warnings"]) - warnings_before;
@@ -295,12 +295,12 @@ fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
 }
 
 /// Main menu, Nova in charge.
-fn ready(ctx: &mut Ctx) -> Result<Value> {
+pub(crate) fn ready(ctx: &mut Ctx) -> Result<Value> {
     wait_status(ctx, "Nova to take charge (handshake and install check)", 60, |s| s["active"] == true)
 }
 
 /// A new game on the server, and KSP in the space centre it asks for.
-fn new_game(ctx: &mut Ctx) -> Result<()> {
+pub(crate) fn new_game(ctx: &mut Ctx) -> Result<()> {
     ready(ctx)?;
     command_ok(ctx, "new_game", "new_game", json!({"title": "Harness"}))?;
     ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
@@ -309,7 +309,7 @@ fn new_game(ctx: &mut Ctx) -> Result<()> {
 }
 
 /// The slice craft on the pad, under physics. Returns the server's vessel id.
-fn to_pad(ctx: &mut Ctx) -> Result<u32> {
+pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     new_game(ctx)?;
     let result = command_ok(ctx, "launch", "launch", json!({"craft": "slice"}))?;
     let id = f(&result["vessel"]) as u32;
@@ -321,7 +321,7 @@ fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     Ok(id)
 }
 
-fn vessel<'a>(vessels: &'a Value, id: u32) -> Result<&'a Value> {
+pub(crate) fn vessel<'a>(vessels: &'a Value, id: u32) -> Result<&'a Value> {
     vessels["vessels"]
         .as_array()
         .and_then(|a| a.iter().find(|v| v["id"] == id))
@@ -354,7 +354,7 @@ fn check_stock_off(ctx: &mut Ctx, v: &Value) -> Result<()> {
     ctx.check(clean, "every part has the Nova module and nothing else: no stock module, no stock resource, never activated by stock staging")
 }
 
-fn set_throttle(ctx: &mut Ctx, value: f64) -> Result<()> {
+pub(crate) fn set_throttle(ctx: &mut Ctx, value: f64) -> Result<()> {
     ctx.call("throttle", json!({"value": value}))?;
     Ok(())
 }
@@ -382,13 +382,13 @@ fn altitude_at_wanted(s: &Value) -> f64 {
     f(&s["altitude"]) - f(&s["vertical_speed"]) * (f(&s["ut"]) - f(&s["wanted_ut"]))
 }
 
-fn save_path(ctx: &mut Ctx, name: &str) -> Result<PathBuf> {
+pub(crate) fn save_path(ctx: &mut Ctx, name: &str) -> Result<PathBuf> {
     let s = status(ctx)?;
     let dir = s["data_dir"].as_str().ok_or_else(|| anyhow!("no data directory in nova status"))?;
     Ok(PathBuf::from(dir).join("saves").join(format!("{name}.nvs")))
 }
 
-fn read_save(ctx: &mut Ctx, name: &str) -> Result<pb::SaveFile> {
+pub(crate) fn read_save(ctx: &mut Ctx, name: &str) -> Result<pb::SaveFile> {
     let path = save_path(ctx, name)?;
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     pb::SaveFile::decode(bytes.as_slice()).context("decoding the save")
@@ -891,7 +891,7 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
         }
         let quiet = last.2.elapsed() > Duration::from_secs(4) && s["events_awaiting"] == 0 && v["limbo"] == 0;
         let changed = parts < ids.len() || alive.len() != 1;
-        if quiet && changed {
+        if (quiet && changed) || s["scene"] != "FLIGHT" {
             break v;
         }
         if Instant::now() > deadline {
@@ -903,7 +903,36 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("wreckage_vessels", settled["vessels"].as_array().map_or(0, |a| a.iter().filter(|x| x["exists"] == true).count()));
     ctx.metric("structure_events_splits", s["splits"].to_string());
 
-    ctx.step("both sides hold the same wreckage");
+    if status(ctx)?["scene"] == "TRACKSTATION" {
+        // The root part went, and nothing that was left could be
+        // controlled: the server does not fly wreckage. It ended the flight.
+        ctx.step("the vessel's root was destroyed: the server ended the flight at the tracking station");
+        ctx.wait(&["scene==TRACKSTATION", "transitioning==false"], 120)?;
+        let s = wait_status(ctx, "the tracking station's desired world", 30, |s| s["desired_applied"] == true)?;
+        ctx.check(s["server_scene"] == "SceneTrackingStation" && s["server_active"] == 0, "by the server's say, with no vessel active")?;
+        let mut ui = topics(ctx, &[(tp::TopicKind::Vessels, 0), (tp::TopicKind::Session, 0)])?;
+        ctx.check(ui.session.is_some_and(|x| x.active_vessel == 0 && x.scene == tp::Scene::TrackingStation as i32), "the server's session says so")?;
+        ctx.check(!ui.vessels.contains_key(&id) && ui.vessels.values().all(|v| v.kind == tp::VesselKind::Debris as i32 && v.on_rails), format!("vessel {id} is gone; what is left of it ({} piece(s)) is debris on rails", ui.vessels.len()))?;
+        let server_ids: Vec<u32> = ui.vessels.keys().copied().collect();
+        for v in &server_ids {
+            ui.subscribe(tp::TopicKind::VesselStructure, *v)?;
+        }
+        ui.sync()?;
+        let parts: Vec<u32> = server_ids.iter().flat_map(|v| ui.structures.get(v).map(|s| s.parts.iter().map(|p| p.id).collect::<Vec<_>>()).unwrap_or_default()).collect();
+        let distinct: BTreeSet<u32> = parts.iter().copied().collect();
+        ctx.check(distinct.len() == parts.len() && parts.len() < ids.len() && parts.iter().all(|p| ids.contains(p)), format!("parts were destroyed ({} of {} survive), none is in two vessels and none is new", parts.len(), ids.len()))?;
+        let all = nova(ctx, "ksp_vessels", json!({}))?;
+        let ksp: BTreeSet<u32> = all["vessels"].as_array().into_iter().flatten().map(|v| f(&v["id"]) as u32).collect();
+        ctx.check(ksp == server_ids.iter().copied().collect() && all["vessels"].as_array().is_some_and(|a| a.iter().all(|v| v["ghost"] == true && v["part_objects"] == 0)), format!("KSP holds exactly those, as ghosts under the server's ids: {ksp:?}"))?;
+        let notes = nova(ctx, "notices", json!({}))?;
+        let last = notes.as_array().and_then(|a| a.last()).and_then(|n| n["text"].as_str()).unwrap_or("").to_string();
+        ctx.check(last.contains("was destroyed") && last.contains("flight has ended"), format!("and the player was told why: {last}"))?;
+        let dialogs = ctx.call("dialogs", json!({}))?;
+        ctx.check(!dialogs.to_string().contains("Flight") || dialogs.as_array().is_some_and(|d| d.iter().all(|x| !x.to_string().contains("Flight Results"))), format!("stock's own end-of-flight dialog did not appear ({dialogs})"))?;
+        return finish(ctx, log_from, warnings);
+    }
+
+    ctx.step("the root part survived: both sides hold the same wreckage");
     let ksp: std::collections::BTreeMap<u32, Vec<u32>> = settled["vessels"]
         .as_array()
         .map(|a| a.iter().filter(|x| x["exists"] == true).map(|x| (f(&x["id"]) as u32, part_ids(x))).collect())
@@ -929,11 +958,7 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("and both fly the same vessel: the one the server says");
     let active = check_active(ctx)?;
-    if active != id {
-        ctx.check(!ksp.contains_key(&id) && ksp.contains_key(&active), format!("the launched vessel ended with its root, and the server chose vessel {active} from the wreckage"))?;
-    } else {
-        ctx.check(ksp.contains_key(&id), "the launched vessel's root survived, and it is still the one flown")?;
-    }
+    ctx.check(active == id && ksp.contains_key(&id), "the launched vessel's root survived, and it is still the one flown")?;
     finish(ctx, log_from, warnings)
 }
 
@@ -1068,23 +1093,35 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
     let flown = check_active(ctx)?;
     ctx.check(flown == id, "through all of that the probe core stayed the vessel flown: its root never went")?;
 
-    ctx.step("the active vessel's root: the vessel ends, and the server chooses which piece is flown");
+    ctx.step("the active vessel's root: the vessel ends, nothing left can be controlled, and the server ends the flight");
     let directives = f(&status(ctx)?["active_directives"]);
-    let pieces = destroy(ctx, ids[0], "after the active vessel's root")?;
-    ctx.check(pieces.len() == 2 && !pieces.contains_key(&id), format!("vessel {id} ended with its root; two pieces of wreckage are left"))?;
-    // Neither can be controlled, so the rule gives the most massive: the
-    // full FL-T400 (2250 kg) over the FL-T100 with the LV-909 (1062.5 kg).
-    let heavy = pieces.iter().find(|(_, p)| **p == set(&ids[5..6])).map(|(k, _)| *k).ok_or_else(|| anyhow!("the booster tank is not a vessel"))?;
-    let active = check_active(ctx)?;
-    ctx.check(active == heavy, format!("the server chose vessel {heavy}, the most massive piece, and KSP flies it"))?;
-    let s = status(ctx)?;
-    ctx.check(f(&s["active_directives"]) == directives + 1.0, "told by one SetActiveVessel directive")?;
-    // Stock would end the flight four seconds after the root went, if it
-    // were still flying the dead vessel.
+    nova(ctx, "explode", json!({"part": ids[0]}))?;
+    ctx.wait(&["scene==TRACKSTATION", "transitioning==false"], 120)?;
+    let s = wait_status(ctx, "the tracking station's desired world", 30, |s| s["desired_applied"] == true && s["scene"] == "TRACKSTATION")?;
+    ctx.check(s["server_scene"] == "SceneTrackingStation" && s["server_active"] == 0, "wreckage is not flown: KSP is at the tracking station, by the server's say, with no vessel active")?;
+    ctx.check(f(&s["active_directives"]) == directives, "no vessel was named in between: neither piece was ever made the active vessel")?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::Vessels, 0), (tp::TopicKind::Session, 0)])?;
+    let server_ids: Vec<u32> = ui.vessels.keys().copied().collect();
+    for v in &server_ids {
+        ui.subscribe(tp::TopicKind::VesselStructure, *v)?;
+    }
+    ui.sync()?;
+    let pieces: BTreeSet<BTreeSet<u32>> = server_ids.iter().map(|v| ui.structures.get(v).map(|s| s.parts.iter().map(|p| p.id).collect()).unwrap_or_default()).collect();
+    ctx.check(!ui.vessels.contains_key(&id) && pieces == [set(&ids[2..4]), set(&ids[5..6])].into_iter().collect(), format!("vessel {id} ended with its root; the two pieces of wreckage are still in the server's world: {pieces:?}"))?;
+    ctx.check(ui.vessels.values().all(|v| v.kind == tp::VesselKind::Debris as i32 && v.on_rails && !v.materialised), "as debris, on rails")?;
+    ctx.check(ui.session.is_some_and(|x| x.active_vessel == 0), "and the server's session has no active vessel")?;
+    let all = nova(ctx, "ksp_vessels", json!({}))?;
+    let ksp: BTreeSet<u32> = all["vessels"].as_array().into_iter().flatten().map(|v| f(&v["id"]) as u32).collect();
+    ctx.check(ksp == server_ids.iter().copied().collect(), format!("which KSP shows as ghosts under the same ids: {ksp:?}"))?;
+    let notes = nova(ctx, "notices", json!({}))?;
+    let last = notes.as_array().and_then(|a| a.last()).and_then(|n| n["text"].as_str()).unwrap_or("").to_string();
+    ctx.check(last.contains("was destroyed") && last.contains("flight has ended"), format!("the player was told why: {last}"))?;
+    // Stock would end the flight itself, with its own dialog, four seconds
+    // after the root went.
     std::thread::sleep(Duration::from_secs(5));
     let dialogs = ctx.call("dialogs", json!({}))?;
-    let flown = check_active(ctx)?;
-    ctx.check(flown == heavy && dialogs.as_array().is_some_and(Vec::is_empty), format!("and it stays so: stock neither picked a vessel of its own nor ended the flight ({dialogs})"))?;
+    let s2 = status(ctx)?;
+    ctx.check(s2["scene"] == "TRACKSTATION" && !dialogs.to_string().contains("Flight Results"), format!("and it stays so: stock did not end the flight in its own way ({dialogs})"))?;
 
     let s = status(ctx)?;
     ctx.check(s["superseded"] == 0, "none of it crossed a directive")?;

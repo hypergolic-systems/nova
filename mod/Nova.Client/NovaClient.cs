@@ -206,6 +206,11 @@ namespace Nova.Client {
           OnSetActiveVessel(message.SetActiveVessel);
           break;
         case P.ServerToClient.KindOneofCase.WarpLimit:
+          warpLimit = message.WarpLimit;
+          stats.WarpLimits++;
+          break;
+        case P.ServerToClient.KindOneofCase.Notice:
+          OnNotice(message.Notice);
           break;
       }
     }
@@ -266,6 +271,30 @@ namespace Nova.Client {
       Send("switch_to", new P.Command { SwitchTo = new P.SwitchTo { Vessel = vessel } },
         r => { if (r.Status != P.Status.StatusOk) Tell("Cannot switch vessel: " + r.Message); });
 
+    public void Recover(uint vessel) =>
+      Send("recover", new P.Command { Recover = new P.Recover { Vessel = vessel } },
+        r => Tell(r.Status == P.Status.StatusOk ? "Recovered" : "Cannot recover: " + r.Message));
+
+    public void Terminate(uint vessel) =>
+      Send("terminate", new P.Command { Terminate = new P.Terminate { Vessel = vessel } },
+        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot terminate: " + r.Message); });
+
+    // The tracking station's Recover or Terminate, confirmed by the player:
+    // the command goes to the server, and stock's dialog is closed as stock
+    // closes it. The vessel stays in the list until the server's world no
+    // longer has it.
+    internal void FromTrackingStation(KSP.UI.Screens.SpaceTracking station, bool recover) {
+      Vessel vessel = station.SelectedVessel;
+      uint id = vessel != null && Knows(vessel) ? vessel.persistentId : 0;
+      HarmonyLib.AccessTools.Method(typeof(KSP.UI.Screens.SpaceTracking), "OnDialogDismiss").Invoke(station, null);
+      if (id == 0) {
+        Log.Warn("the tracking station asked to " + (recover ? "recover" : "terminate") + " a vessel the server does not know");
+        return;
+      }
+      Log.Info((recover ? "recovery" : "termination") + " of vessel " + id + " asked for in the tracking station; requesting it from the server");
+      if (recover) Recover(id); else Terminate(id);
+    }
+
     public void RequestScene(P.Scene scene) =>
       Send("request_scene", new P.Command { RequestScene = new P.RequestScene { Scene = scene } });
 
@@ -304,6 +333,13 @@ namespace Nova.Client {
         string ships = Path.Combine(Path.Combine(KSPUtil.ApplicationRootPath, "saves"), Path.Combine(SaveFolder, "Ships"));
         Directory.CreateDirectory(Path.Combine(ships, "VAB"));
         Directory.CreateDirectory(Path.Combine(ships, "SPH"));
+        // Stock's delta-v readout works from stock engine modules, which
+        // the parts Nova simulates do not have, so it has nothing to say;
+        // and its recalculation, queued whenever a vessel changes, throws
+        // if the flight scene is left before it has run. Off for this
+        // session (the setting is stock's own; nothing here saves it).
+        GameSettings.DELTAV_CALCULATIONS_ENABLED = false;
+        GameSettings.DELTAV_APP_ENABLED = false;
         installAccepted = true;
       });
     }
@@ -318,6 +354,7 @@ namespace Nova.Client {
     bool desiredApplied = true;
     // The Reconcile the current flight scene was loaded from.
     P.Reconcile loadedFrom;
+    P.Reconcile freshAttempted;
     bool sceneLoading;
     GameScenes sceneAttempted = GameScenes.LOADING;
     // Set while this code calls HighLogic.LoadScene itself.
@@ -368,6 +405,19 @@ namespace Nova.Client {
       GameScenes want = ToKsp(desiredScene);
       if (want == GameScenes.LOADING) return;
       if (HighLogic.LoadedScene == GameScenes.LOADING || HighLogic.LoadedScene == GameScenes.LOADINGBUFFER) return;
+      // The flight scene anew, around a vessel that was not in it.
+      bool fresh = want == GameScenes.FLIGHT && desired.FreshScene && loadedFrom != desired && HighLogic.LoadedScene == want;
+      if (fresh) {
+        if (physicsFrame) return;
+        if (freshAttempted == desired) {
+          Log.Error("KSP did not load the flight scene anew; giving up on this desired world");
+          desiredApplied = true;
+          return;
+        }
+        freshAttempted = desired;
+        ChangeScene(want, desired);
+        return;
+      }
       if (HighLogic.LoadedScene != want) {
         // A scene is only ever left from Update. Asked for inside a physics
         // frame, the load would let the rest of that frame run, in which
@@ -399,8 +449,18 @@ namespace Nova.Client {
         serverActive = activeAfterWorld ?? desired.ActiveVessel;
         activeAfterWorld = null;
       } else {
-        if (desired.Epoch != epoch && HighLogic.LoadedSceneHasPlanetarium) Planetarium.SetUniversalTime(desired.Ut);
+        bool newTimeline = desired.Epoch != epoch;
+        if (newTimeline && HighLogic.LoadedSceneHasPlanetarium) Planetarium.SetUniversalTime(desired.Ut);
         ResetTimeline(desired.Epoch);
+        serverActive = desired.ActiveVessel;
+        activeAfterWorld = null;
+        if (want == GameScenes.TRACKSTATION) {
+          // The tracking station shows every vessel of the world, each a
+          // ghost. Stock's lists follow the vessels as they come and go.
+          if (FlightGlobals.fetch == null) return;
+          if (loadedFrom == desired) AdoptGhosts(desired);
+          else ReconcileGhosts(desired, newTimeline);
+        }
       }
       desiredApplied = true;
     }
@@ -411,6 +471,8 @@ namespace Nova.Client {
       sceneRequestedAt = Time.realtimeSinceStartup;
       live.Clear();
       limbo.Clear();
+      ghosts.Clear();
+      ghostsFrom = null;
       loadedFrom = null;
       LoadingByNova = true;
       try {
@@ -428,15 +490,18 @@ namespace Nova.Client {
         // KSP is the time master: the scene starts at KSP's own UT, unless
         // the world is on a timeline KSP has not been on yet.
         double ut = world.Epoch == epoch && HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : world.Ut;
-        Game game = Materialiser.BuildGame(world, want == GameScenes.FLIGHT, "Nova", ut);
+        // Stock does this before every scene it loads vessels into; it is
+        // internal to KSP's assembly. Before the Game is built: stock gives
+        // a vessel another id as it reads it if the id is in use, and the
+        // scene being left may hold these very vessels.
+        HarmonyLib.AccessTools.Method(typeof(FlightGlobals), "ClearpersistentIdDictionaries").Invoke(null, null);
+        Game game = Materialiser.BuildGame(world, want == GameScenes.FLIGHT, "Nova", ut,
+          want == GameScenes.FLIGHT || want == GameScenes.TRACKSTATION);
         game.startScene = want;
         game.editorFacility = EditorFacility.VAB;
-        // Stock does this before every scene it loads vessels into; it is
-        // internal to KSP's assembly.
-        HarmonyLib.AccessTools.Method(typeof(FlightGlobals), "ClearpersistentIdDictionaries").Invoke(null, null);
         HighLogic.CurrentGame = game;
         HighLogic.SaveFolder = SaveFolder;
-        if (want == GameScenes.FLIGHT) loadedFrom = world;
+        if (want == GameScenes.FLIGHT || want == GameScenes.TRACKSTATION) loadedFrom = world;
         game.Start();
       } catch (Exception e) {
         sceneLoading = false;
@@ -478,6 +543,8 @@ namespace Nova.Client {
       ReportInstall();
       RunSeparations();
       Converge(false);
+      EnforceWarpLimit();
+      Pointer.Watch(this);
       // A paused game has no physics frames; say so once, and answer any
       // snapshot request.
       if (Active && HighLogic.LoadedSceneIsFlight && FlightDriver.Pause && (!pauseReported || pendingSnapshots.Count > 0)) {

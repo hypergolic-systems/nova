@@ -532,6 +532,17 @@ message FlightState {
   // nova-server: the throttle setpoint in double precision. `main_throttle`
   // holds the same value rounded; a loader uses this one when the two agree.
   double throttle = 8;
+  // nova-server: set for a vessel on rails on the ground. Then it is where
+  // the vessel is, and `kinematics` is that place at the save's UT.
+  SurfaceState surface = 9;
+}
+
+// Where a vessel stands, in the frame that turns with its body: +X through
+// the prime meridian at the equator, +Z north.
+message SurfaceState {
+  int32  body_index = 1;
+  Vec3D  position = 2;  // of the root part, from the body's centre, metres
+  QuatD  rotation = 3;  // of the root part, relative to the body-fixed axes
 }
 
 message Vec3D {

@@ -39,6 +39,11 @@ pub struct SimVessel {
     pub situation: cp::Situation,
     /// The orbit the server last set for it (after `OnRails`).
     pub orbit: Option<cp::Orbit>,
+    /// The body its position is relative to.
+    pub body: u32,
+    /// On rails: where it is comes from `orbit` (or the ground), not from
+    /// the physics.
+    pub packed: bool,
 }
 
 impl SimVessel {
@@ -65,9 +70,9 @@ impl SimVessel {
         out
     }
 
-    fn kinematics(&self, body: &Body) -> cp::Kinematics {
+    fn kinematics(&self, _body: &Body) -> cp::Kinematics {
         cp::Kinematics {
-            body: body.index,
+            body: self.body,
             position: Some(v3(self.position)),
             velocity: Some(v3(self.velocity)),
             rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
@@ -167,6 +172,17 @@ pub struct ScriptedClient {
     pub simulated_through_ut: f64,
     /// Vessels that hit the ground (id, UT).
     pub crashes: Vec<(u32, f64)>,
+    /// The vessels of the last desired world that are not materialised.
+    pub ghosts: BTreeMap<u32, cp::GhostVessel>,
+    /// Every Notice, WarpLimit and SetOrbit received, in order.
+    pub notices: Vec<String>,
+    pub warp_limits: Vec<cp::WarpLimit>,
+    pub set_orbits: Vec<cp::SetOrbit>,
+    /// Time warp on rails: this many seconds of UT per frame, with every
+    /// vessel on rails. 0: off.
+    pub rails_warp: f64,
+    /// The bodies, as the server has them with no KSP: the fixture.
+    pub bodies: nova_sim::Ephemeris,
 }
 
 impl ScriptedClient {
@@ -210,6 +226,12 @@ impl ScriptedClient {
             impulse: BTreeMap::new(),
             simulated_through_ut: 0.0,
             crashes: Vec::new(),
+            ghosts: BTreeMap::new(),
+            notices: Vec::new(),
+            warp_limits: Vec::new(),
+            set_orbits: Vec::new(),
+            rails_warp: 0.0,
+            bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
         };
         // The server follows Welcome with the scene and the desired world.
         while client.reconciles.is_empty() {
@@ -264,13 +286,21 @@ impl ScriptedClient {
             Some(Kind::SetOrbit(s)) => {
                 if let Some(v) = self.vessels.get_mut(&s.vessel) {
                     v.orbit = s.orbit;
+                    if let Some(o) = &s.orbit {
+                        v.body = o.body;
+                    }
                 }
+                if let Some(g) = self.ghosts.get_mut(&s.vessel) {
+                    g.orbit = s.orbit;
+                }
+                self.set_orbits.push(s);
             }
+            Some(Kind::Notice(n)) => self.notices.push(n.text),
             Some(Kind::Separate(d)) => {
                 self.separations.push(d.clone());
                 self.pending_separations.push(d);
             }
-            Some(Kind::WarpLimit(_)) => {}
+            Some(Kind::WarpLimit(w)) => self.warp_limits.push(w),
             Some(Kind::SetActiveVessel(a)) => {
                 // The server's choice; the client follows.
                 self.active_vessel = a.vessel;
@@ -304,7 +334,9 @@ impl ScriptedClient {
                 self.separate(d);
             }
         }
+        let new_timeline = self.needs_sync;
         self.active_vessel = r.active_vessel;
+        self.ghosts = r.ghosts.iter().map(|g| (g.vessel, g.clone())).collect();
         let desired: BTreeSet<u32> = r.vessels.iter().map(|d| d.vessel).collect();
         let live: Vec<u32> = self.vessels.keys().copied().collect();
         for id in live {
@@ -318,11 +350,16 @@ impl ScriptedClient {
             let situation = cp::Situation::try_from(k.situation).unwrap_or(cp::Situation::Flying);
             match self.vessels.get_mut(&d.vessel) {
                 Some(live) if live.structure_hash == d.structure_hash => {
-                    // Keep the part tree; apply kinematic state.
-                    live.position = arr(&k.position);
-                    live.velocity = arr(&k.velocity);
-                    live.situation = situation;
-                    live.orbit = d.orbit;
+                    // Keep the part tree. On a new timeline it is placed;
+                    // on the same one it is where the physics has it.
+                    if new_timeline || r.fresh_scene {
+                        live.position = arr(&k.position);
+                        live.velocity = arr(&k.velocity);
+                        live.situation = situation;
+                        live.orbit = d.orbit;
+                        live.body = k.body;
+                        live.packed = true;
+                    }
                     self.stats.kept += 1;
                 }
                 existing => {
@@ -360,6 +397,10 @@ impl ScriptedClient {
                             velocity: arr(&k.velocity),
                             situation,
                             orbit: d.orbit,
+                            body: k.body,
+                            // Built on rails, as KSP builds a vessel; the
+                            // physics takes it at the next frame.
+                            packed: true,
                         },
                     );
                 }
@@ -416,6 +457,8 @@ impl ScriptedClient {
                 velocity: piece_velocity,
                 situation: v.situation,
                 orbit: None,
+                body: v.body,
+                packed: false,
             };
             let _ = body;
             self.adopt(&d, Some(piece));
@@ -517,6 +560,8 @@ impl ScriptedClient {
             velocity: v.velocity,
             situation: v.situation,
             orbit: None,
+                body: v.body,
+                packed: false,
         };
         self.pending_events.push(cp::Event {
             kind: Some(event::Kind::VesselSplit(cp::VesselSplit {
@@ -553,6 +598,8 @@ impl ScriptedClient {
                 velocity: v.velocity,
                 situation: v.situation,
                 orbit: None,
+                body: v.body,
+                packed: false,
             };
             sets.push(cp::PartSet { parts: set, kinematics: Some(new.kinematics(&body)) });
             self.limbo.push(new);
@@ -574,6 +621,9 @@ impl ScriptedClient {
         let mut new_events = Vec::new();
         for id in ids {
             let Some(v) = self.vessels.get(&id) else { continue };
+            if v.packed {
+                continue;
+            }
             // A vessel whose mass the server has not stated yet is held.
             let Some(mass) = self.mass(v) else { continue };
             let thrust = self.thrust(v);
@@ -616,7 +666,7 @@ impl ScriptedClient {
         let crashed: Vec<u32> = self
             .vessels
             .values()
-            .filter(|v| !v.landed() && physics::norm(v.position) < body.radius)
+            .filter(|v| !v.landed() && !v.packed && v.body == body.index && physics::norm(v.position) < body.radius)
             .map(|v| v.id)
             .collect();
         for id in crashed {
@@ -627,15 +677,81 @@ impl ScriptedClient {
         }
     }
 
+    /// Where the rails have a packed vessel at the client's UT: on the
+    /// orbit the server set, or carried round with the ground.
+    fn ride_rails(&mut self, dt: f64) {
+        let body = self.body;
+        let ut = self.ut;
+        for v in self.vessels.values_mut().filter(|v| v.packed) {
+            if v.landed() {
+                v.position = body.rotate_with_surface(v.position, dt);
+                v.velocity = body.surface_velocity(v.position);
+                continue;
+            }
+            let Some(o) = &v.orbit else { continue };
+            let Some(mu) = self.bodies.bodies().iter().find(|b| b.id.0 == o.body).map(|b| b.mu) else { continue };
+            let el = nova_sim::OrbitalElements {
+                semi_major_axis: o.semi_major_axis,
+                eccentricity: o.eccentricity,
+                inclination: o.inclination,
+                lan: o.lan,
+                arg_periapsis: o.argument_of_periapsis,
+                mean_anomaly_at_epoch: o.mean_anomaly_at_epoch,
+                epoch: o.epoch,
+            };
+            if let Some((r, vel)) = nova_server::orbit::state_at(mu, &el, ut) {
+                v.position = r;
+                v.velocity = vel;
+                v.body = o.body;
+            }
+        }
+    }
+
+    /// Vessels go on and off rails as KSP's do: all of them on while time
+    /// is warped on rails, and off again (placed from the server's orbit)
+    /// when it is not.
+    fn pack_and_unpack(&mut self) {
+        let body = self.body;
+        let warping = self.rails_warp > 0.0;
+        let mut events = Vec::new();
+        for v in self.vessels.values_mut() {
+            if warping && !v.packed {
+                v.packed = true;
+                let k = v.kinematics(&body);
+                let (position, velocity) = if v.landed() { (None, None) } else { (k.position, k.velocity) };
+                events.push(event::Kind::OnRails(cp::OnRails {
+                    vessel: v.id,
+                    kinematics: Some(k),
+                    orbit_position: position,
+                    orbit_velocity: velocity,
+                }));
+            } else if !warping && v.packed {
+                v.packed = false;
+                events.push(event::Kind::OffRails(cp::OffRails { vessel: v.id }));
+            }
+        }
+        for e in events {
+            self.push_event(e);
+        }
+    }
+
     /// One physics frame.
     pub fn step(&mut self) -> Result<()> {
         if self.needs_sync {
             self.needs_sync = false;
+        } else if !self.paused && self.rails_warp > 0.0 {
+            let dt = DT * self.rails_warp;
+            self.ut += dt;
+            self.ride_rails(dt);
         } else if !self.paused {
             for _ in 0..self.warp.max(1) {
                 self.integrate(DT);
                 self.ut += DT;
             }
+        }
+        if self.scene == cp::Scene::Flight {
+            self.ride_rails(0.0);
+            self.pack_and_unpack();
         }
         let body = self.body;
         self.seq += 1;
@@ -665,7 +781,7 @@ impl ScriptedClient {
                     vessel: v.id,
                     kinematics: Some(v.kinematics(&body)),
                     static_pressure_kpa: 0.0,
-                    packed: false,
+                    packed: v.packed,
                 })
                 .collect(),
             controls: Some(cp::Controls { vessel: self.active_vessel, throttle: self.throttle, ..Default::default() }),
@@ -865,6 +981,53 @@ impl ScriptedClient {
 
     pub fn revert_to_launch(&mut self) -> Result<()> {
         self.command_ok(command::Op::RevertToLaunch(cp::RevertToLaunch {})).map(drop)
+    }
+
+    pub fn request_scene(&mut self, scene: cp::Scene) -> Result<cp::CommandResult> {
+        self.command(command::Op::RequestScene(cp::RequestScene { scene: scene as i32 }))
+    }
+
+    pub fn switch_to(&mut self, vessel: u32) -> Result<cp::CommandResult> {
+        self.command(command::Op::SwitchTo(cp::SwitchTo { vessel }))
+    }
+
+    pub fn recover(&mut self, vessel: u32) -> Result<cp::CommandResult> {
+        self.command(command::Op::Recover(cp::Recover { vessel }))
+    }
+
+    pub fn terminate(&mut self, vessel: u32) -> Result<cp::CommandResult> {
+        self.command(command::Op::Terminate(cp::Terminate { vessel }))
+    }
+
+    /// DEVELOPMENT AND TESTS ONLY: a new vessel of `craft` straight into
+    /// `orbit` (cp::DevPlace). Returns its id.
+    pub fn place_in_orbit(&mut self, craft: &str, name: &str, orbit: cp::Orbit, activate: bool) -> Result<u32> {
+        let r = self.command_ok(command::Op::DevPlace(cp::DevPlace {
+            craft: craft.into(),
+            name: name.into(),
+            place: Some(cp::dev_place::Place::Orbit(orbit)),
+            activate,
+        }))?;
+        Ok(r.vessel)
+    }
+
+    /// DEVELOPMENT AND TESTS ONLY: a new vessel of `craft` standing on a
+    /// launch site.
+    pub fn place_on_site(&mut self, craft: &str, name: &str, site: &str, activate: bool) -> Result<u32> {
+        let r = self.command_ok(command::Op::DevPlace(cp::DevPlace {
+            craft: craft.into(),
+            name: name.into(),
+            place: Some(cp::dev_place::Place::Surface(cp::SurfacePlace { site: site.into(), ..Default::default() })),
+            activate,
+        }))?;
+        Ok(r.vessel)
+    }
+
+    /// Time warp on rails at `rate` seconds of UT per frame step of
+    /// [`DT`]; 0 ends it.
+    pub fn set_rails_warp(&mut self, rate: f64) {
+        self.rails_warp = rate.max(0.0);
+        self.warp_rate = if rate > 0.0 { rate } else { 1.0 };
     }
 
     pub fn goodbye(&mut self) -> Result<()> {

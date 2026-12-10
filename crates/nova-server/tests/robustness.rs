@@ -156,10 +156,11 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
         }),
         cp::event::Kind::VesselsDocked(cp::VesselsDocked { a: v, port_a: 1, b: v, port_b: 2 }),
         cp::event::Kind::VesselsDocked(cp::VesselsDocked { a: v, port_a: 1, b: 77, port_b: 2 }),
-        cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: None }),
+        cp::event::Kind::OnRails(cp::OnRails { vessel: v, ..Default::default() }),
         cp::event::Kind::OnRails(cp::OnRails {
             vessel: v,
             kinematics: Some(cp::Kinematics { body: 1, position: nan, velocity: nan, ..Default::default() }),
+            ..Default::default()
         }),
         cp::event::Kind::OffRails(cp::OffRails { vessel: 0 }),
         cp::event::Kind::SituationChanged(cp::SituationChanged { vessel: v, situation: 99 }),

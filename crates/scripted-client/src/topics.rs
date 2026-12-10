@@ -43,6 +43,10 @@ pub struct TopicProbe {
     pub tanks: BTreeMap<u32, BTreeMap<u32, tp::PartTanks>>,
     /// Vessel id to part id to electrical state.
     pub power: BTreeMap<u32, BTreeMap<u32, tp::PartPower>>,
+    pub orbits: BTreeMap<u32, tp::VesselOrbit>,
+    pub bodies: Vec<tp::Body>,
+    /// How many VesselOrbit frames have arrived for each vessel.
+    pub orbit_frames: BTreeMap<u32, u32>,
 
     results: BTreeMap<u32, tp::CommandResult>,
     /// Every ServerMessage received after the handshake, in order.
@@ -102,6 +106,9 @@ impl TopicProbe {
                 structures: BTreeMap::new(),
                 tanks: BTreeMap::new(),
                 power: BTreeMap::new(),
+                orbits: BTreeMap::new(),
+                bodies: Vec::new(),
+                orbit_frames: BTreeMap::new(),
                 results: BTreeMap::new(),
                 messages: Vec::new(),
             }))),
@@ -231,6 +238,9 @@ impl TopicProbe {
             TopicKind::VesselPower => {
                 self.power.remove(&id);
             }
+            TopicKind::VesselOrbit => {
+                self.orbits.remove(&id);
+            }
             _ => {}
         }
     }
@@ -292,6 +302,11 @@ impl TopicProbe {
                     held.insert(p.part, p.clone());
                 }
             }
+            Some(topic_data::Payload::Orbit(o)) => {
+                self.orbits.insert(id, o.clone());
+                *self.orbit_frames.entry(id).or_default() += 1;
+            }
+            Some(topic_data::Payload::Bodies(b)) => self.bodies = b.bodies.clone(),
             None => return,
         }
         self.states.insert(key, TopicState::Live);

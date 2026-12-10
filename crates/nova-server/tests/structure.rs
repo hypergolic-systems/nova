@@ -69,6 +69,7 @@ impl Rig {
             Config {
                 data_dir: data_dir.clone(),
                 dev: false,
+            dev_commands: true,
                 token: "t".into(),
                 build: "b".into(),
                 instance: "i".into(),
@@ -544,9 +545,41 @@ fn a_destroyed_root_is_refused_unless_the_client_says_where_every_survivor_went(
     assert_eq!(ids, vec![split.vessels[1].vessel, split.vessels[2].vessel], "survivors have new ids");
     assert!(ids.iter().all(|id| *id != v), "nothing inherits the identity");
     // Which of them the player flies now is the server's choice, by rule:
-    // neither can be controlled, so the more massive piece.
-    assert_eq!(rig.world().active_vessel, split.vessels[2].vessel);
-    assert_eq!(active_directives(&out), vec![split.vessels[2].vessel]);
+    // neither can be controlled, and wreckage is not flown. Nothing else is
+    // near: the flight ends, at the tracking station, and the player is
+    // told why. All of it after the FrameOutput that answers the events.
+    assert_eq!(rig.world().active_vessel, 0);
+    assert_eq!(rig.world().scene, nova_server::world::Scene::TrackingStation);
+    assert!(active_directives(&out).is_empty(), "no vessel is named: the scene is left");
+    let kinds: Vec<&str> = out
+        .control
+        .iter()
+        .map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Frame(_)) => "frame",
+            Some(cp::server_to_client::Kind::Notice(_)) => "notice",
+            Some(cp::server_to_client::Kind::EnterScene(_)) => "scene",
+            Some(cp::server_to_client::Kind::Reconcile(_)) => "world",
+            _ => "other",
+        })
+        .filter(|k| *k != "other")
+        .collect();
+    assert_eq!(kinds, vec!["frame", "notice", "scene", "world"]);
+    let notice = notices(&out).pop().unwrap();
+    assert!(notice.contains("was destroyed") && notice.contains("flight has ended"), "{notice}");
+    let world = reconciles(&out).pop().unwrap();
+    assert_eq!((world.active_vessel, world.vessels.len()), (0, 0));
+    assert_eq!(world.ghosts.iter().map(|g| g.vessel).collect::<Vec<_>>(), ids, "the wreckage is still in the world, on rails");
+    assert!(rig.world().vessels.values().all(|v| v.on_rails()));
+}
+
+fn notices(out: &Output) -> Vec<String> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Notice(n)) => Some(n.text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 // ---- The active vessel is the server's choice ----------------------------------
@@ -636,9 +669,10 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     assert_eq!(rig.world().active_vessel, a);
     assert!(active_directives(&out).is_empty());
 
-    // The active vessel's root is destroyed. Its pieces come first, though
-    // neither can be controlled and the probe elsewhere can: the player
-    // stays with the wreckage, on the more massive piece.
+    // The active vessel's root is destroyed. Neither piece can be
+    // controlled, so neither is flown, massive as one is: the nearest
+    // vessel that can be controlled and is stable is, which is the probe
+    // standing beside it.
     let (rtg, rest) = (vec![parts[1]], parts[2..].to_vec());
     let out = rig.frame(
         &[],
@@ -652,32 +686,25 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     );
     let split = frame_output(&out).event_results[0].clone();
     let (small, large) = (split.vessels[1].vessel, split.vessels[2].vessel);
-    assert!(rig.vessel(large).mass(rig.world().ut) > rig.vessel(small).mass(rig.world().ut));
-    assert!(!rig.vessel(large).controllable() && rig.vessel(probe).controllable());
-    assert_eq!(rig.world().active_vessel, large);
-    assert_eq!(active_directives(&out), vec![large], "one directive, after the results that introduce the vessel");
-    assert!(reconciles(&out).is_empty());
-
-    // That piece is destroyed whole. It broke into nothing, so every vessel
-    // is a candidate: the one that can be controlled, light as it is.
-    let out = rig.frame(&[], vec![cp::event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: large })]);
-    assert!(rig.vessel(small).mass(rig.world().ut) < rig.vessel(probe).mass(rig.world().ut) || rig.vessel(probe).controllable());
+    assert!(rig.vessel(large).mass(rig.world().ut) > rig.vessel(probe).mass(rig.world().ut));
+    assert!(!rig.vessel(large).controllable() && !rig.vessel(small).controllable() && rig.vessel(probe).controllable());
     assert_eq!(rig.world().active_vessel, probe);
-    assert_eq!(active_directives(&out), vec![probe]);
+    assert_eq!(active_directives(&out), vec![probe], "one directive, after the results");
+    assert!(reconciles(&out).is_empty());
+    assert_eq!(notices(&out).len(), 1, "the player is told which vessel is flown now");
+    assert_eq!(rig.world().scene, nova_server::world::Scene::Flight);
 
-    // The player terminates the vessel being flown: the choice is in the
-    // desired world that removes it.
+    // The player terminates the vessel being flown. Only wreckage is left:
+    // the flight ends at the tracking station, with the wreckage as ghosts.
     let out = rig.command(cp::command::Op::Terminate(cp::Terminate { vessel: probe }));
-    assert_eq!(rig.world().active_vessel, small, "the only vessel left");
-    let reconcile = reconciles(&out).pop().unwrap();
-    assert_eq!((reconcile.active_vessel, reconcile.vessels.len()), (small, 1));
-    assert!(active_directives(&out).is_empty(), "the desired world said it");
-
-    // The last vessel ends: none is active, and the client is told so.
-    let out = rig.frame(&[], vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: small, part: parts[1] })]);
-    assert!(rig.world().vessels.is_empty());
+    assert_eq!(result(&out).status, cp::Status::Ok as i32);
     assert_eq!(rig.world().active_vessel, 0);
-    assert_eq!(active_directives(&out), vec![0]);
+    assert_eq!(rig.world().scene, nova_server::world::Scene::TrackingStation);
+    let reconcile = reconciles(&out).pop().unwrap();
+    assert_eq!((reconcile.active_vessel, reconcile.vessels.len()), (0, 0));
+    assert_eq!(reconcile.ghosts.iter().map(|g| g.vessel).collect::<Vec<_>>(), vec![small, large]);
+    assert!(active_directives(&out).is_empty());
+    assert!(notices(&out).pop().unwrap().contains("was terminated"));
 }
 
 #[test]
@@ -716,12 +743,15 @@ fn the_choice_of_active_vessel_is_the_servers_on_every_timeline() {
     );
     let results = &frame_output(&out).event_results;
     assert!(results.iter().all(|r| r.status == cp::Status::Ok as i32), "{results:?}");
-    // The pieces of this break-up before the booster separated long ago,
-    // which is heavier than either.
+    // Nothing left can be controlled: not the pieces of this break-up, and
+    // not the booster separated long ago, which is no piece of it and is
+    // heavier than either. No wreckage is flown: the flight ends.
     let upper = results[0].vessels[2].vessel;
     assert!(rig.vessel(booster).mass(rig.world().ut) > rig.vessel(upper).mass(rig.world().ut));
-    assert_eq!(rig.world().active_vessel, upper);
-    assert_eq!(active_directives(&out), vec![upper]);
+    assert_eq!(rig.world().active_vessel, 0);
+    assert_eq!(rig.world().scene, nova_server::world::Scene::TrackingStation);
+    assert!(active_directives(&out).is_empty());
+    assert_eq!(reconciles(&out).pop().unwrap().ghosts.len(), 3);
 }
 
 // ---- End to end: the scripted client against a real server --------------------
@@ -920,19 +950,23 @@ fn physics_breakage_is_reported_by_the_client_and_applied_as_told() {
     assert!(c.separations.is_empty(), "none of it was the server's decision");
     let mut ui = server.probe();
     let on_server = server_parts(&mut ui);
-    assert_eq!(client_parts(&c), on_server);
     assert!(!on_server.contains_key(&v));
     let mut pieces: Vec<Vec<u32>> = on_server.values().cloned().collect();
     pieces.sort();
     assert_eq!(pieces, vec![vec![ids[1]], vec![ids[3]], vec![ids[4], ids[5]], vec![ids[6], ids[7]]]);
-    // The vessel ended with its root; the server chose which piece is
-    // flown (none can be controlled: the most massive, the booster), and
-    // the client followed.
-    let booster = *on_server.iter().find(|(_, parts)| **parts == vec![ids[6], ids[7]]).unwrap().0;
+    // The vessel ended with its root. None of the pieces can be controlled,
+    // and wreckage is not flown: the server ended the flight, the client
+    // followed it to the tracking station, and every piece is a ghost there
+    // under the server's id.
     ui.subscribe(tp::TopicKind::Session, 0).unwrap();
     ui.sync().unwrap();
-    assert_eq!(ui.session.unwrap().active_vessel, booster);
-    assert_eq!(c.active_vessel, booster);
-    assert_eq!(c.active_directives, vec![booster]);
+    let session = ui.session.unwrap();
+    assert_eq!((session.active_vessel, session.scene), (0, tp::Scene::TrackingStation as i32));
+    assert_eq!(c.active_vessel, 0);
+    assert_eq!(c.scene, cp::Scene::TrackingStation);
+    assert!(c.active_directives.is_empty());
+    assert!(c.vessels.is_empty(), "nothing is materialised at the tracking station");
+    assert_eq!(c.ghosts.keys().copied().collect::<Vec<_>>(), on_server.keys().copied().collect::<Vec<_>>());
+    assert_eq!(c.notices.len(), 1, "{:?}", c.notices);
     no_complaints(&server);
 }

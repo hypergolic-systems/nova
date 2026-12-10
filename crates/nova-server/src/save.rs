@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::catalog::{Catalog, Placement};
 use crate::world::{
-    Battery, Devices, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, Tank, Vessel, World,
+    Battery, Devices, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, SurfaceFix, Tank, Vessel,
+    VesselKind, World,
 };
 
 #[derive(Debug)]
@@ -168,6 +169,24 @@ pub fn structure_to_proto(v: &Vessel) -> pb::VesselStructure {
     }
 }
 
+// KSP's VesselType values, which is what VesselState.vessel_type holds.
+fn kind_to_i32(k: VesselKind) -> i32 {
+    match k {
+        VesselKind::Debris => 0,
+        VesselKind::Probe => 2,
+        VesselKind::Ship => 6,
+    }
+}
+
+fn kind_from_i32(v: i32) -> Option<VesselKind> {
+    match v {
+        0 => Some(VesselKind::Debris),
+        2 => Some(VesselKind::Probe),
+        6 => Some(VesselKind::Ship),
+        _ => None,
+    }
+}
+
 /// SHA-256 of the encoded structure. Two vessels with the same hash have the
 /// same parts, ids, tree and configuration (architecture §7).
 pub fn structure_hash(v: &Vessel) -> Vec<u8> {
@@ -181,6 +200,8 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
     let k = &v.kinematics;
     let state = pb::VesselState {
         name: v.name.clone(),
+        vessel_type: kind_to_i32(v.kind),
+        launch_time: v.launched_ut,
         situation: situation_to_i32(k.situation),
         stages: v.stages.iter().map(|s| pb::Stage { part_ids: s.clone() }).collect(),
         parts: v
@@ -220,7 +241,12 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
             main_throttle: v.throttle as f32,
             throttle: v.throttle,
             current_stage: v.stages.len() as i32,
-            on_rails: v.orbit.is_some(),
+            on_rails: v.on_rails(),
+            surface: v.surface.as_ref().map(|s| pb::SurfaceState {
+                body_index: s.body as i32,
+                position: v3(s.position),
+                rotation: q4(s.rotation),
+            }),
             orbit: v.orbit.map(|o| pb::OrbitalState {
                 inclination: o.elements.inclination,
                 eccentricity: o.elements.eccentricity,
@@ -404,7 +430,26 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         _ => None,
     };
 
-    Ok(Vessel {
+    let surface = match (&flight.surface, flight.on_rails, &orbit) {
+        (Some(s), true, None) => {
+            let position = from_v3(&s.position);
+            for x in &position {
+                finite(*x, "surface position")?;
+            }
+            Some(SurfaceFix {
+                body: s.body_index.max(0) as u32,
+                position,
+                rotation: from_q4(&s.rotation),
+                situation: match kinematics.situation {
+                    s @ (Situation::Prelaunch | Situation::Landed | Situation::Splashed) => s,
+                    _ => Situation::Landed,
+                },
+            })
+        }
+        _ => None,
+    };
+
+    let mut vessel = Vessel {
         id,
         name: state.name.clone(),
         revision: 1,
@@ -433,11 +478,19 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             })
             .collect(),
         orbit,
+        // Derived from the orbit and the bodies: the core works it out when
+        // it takes the world on.
+        trajectory: Default::default(),
+        surface,
+        kind: VesselKind::Debris,
+        launched_ut: finite(state.launch_time, "launch time")?,
         static_pressure_kpa: 0.0,
         dirty: true,
         sunlit: true,
         fault: None,
-    })
+    };
+    vessel.kind = kind_from_i32(state.vessel_type).unwrap_or_else(|| vessel.classify());
+    Ok(vessel)
 }
 
 /// [`from_proto_with`] the built-in fixture catalogue.
@@ -562,7 +615,7 @@ mod tests {
         }
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
-        sims.advance(&mut w, 520.0);
+        sims.advance(&mut w, &bodies(), 520.0);
         let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
         let set = subtree(&w.vessels[&v], decoupler);
         let debris = w.split(v, &[(set, None)]).unwrap()[0];
@@ -618,7 +671,7 @@ mod tests {
         }
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
-        sims.advance(&mut w, 600.0);
+        sims.advance(&mut w, &bodies(), 600.0);
         assert_eq!(structure_hash(&w.vessels[&v]), h0, "state is not structure");
 
         let last = *w.vessels[&v].part_ids().last().unwrap();

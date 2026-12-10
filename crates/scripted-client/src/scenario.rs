@@ -170,6 +170,30 @@ pub fn fly(c: &mut ScriptedClient, pacer: &mut Pacer, upper_burn: f64, coast: f6
     Ok(())
 }
 
+/// DEVELOPMENT ONLY: `count` satellites straight into assorted orbits about
+/// Kerbin, and one about the Mun, by the server's placement command.
+pub fn place_fleet(c: &mut ScriptedClient, count: u32) -> Result<()> {
+    for i in 0..count {
+        let k = i as f64;
+        let orbit = cp::Orbit {
+            body: 1,
+            semi_major_axis: 700_000.0 + 150_000.0 * k,
+            eccentricity: 0.02 * (k % 5.0),
+            inclination: 0.15 * (k % 7.0),
+            lan: 0.7 * k,
+            argument_of_periapsis: 0.3 * k,
+            mean_anomaly_at_epoch: 1.1 * k,
+            epoch: 0.0,
+        };
+        c.place_in_orbit("power-sat", &format!("Relay {}", i + 1), orbit, false)?;
+    }
+    if count > 0 {
+        let orbit = cp::Orbit { body: 2, semi_major_axis: 260_000.0, ..Default::default() };
+        c.place_in_orbit("probe", "Mun Scout", orbit, false)?;
+    }
+    Ok(())
+}
+
 /// Play the flight `passes` times (0: for ever), reverting to launch between
 /// passes. `remote` lets someone pause and warp it while it plays.
 pub fn demo(
@@ -179,9 +203,11 @@ pub fn demo(
     upper_burn: f64,
     coast: f64,
     remote: Option<mpsc::Receiver<Remote>>,
+    fleet: u32,
 ) -> Result<()> {
     c.warp_rate = if speed > 0.0 { speed } else { 1.0 };
     c.new_game()?;
+    place_fleet(c, fleet)?;
     c.launch("two-stage")?;
     let mut pacer = Pacer::new(c, speed);
     if let Some(remote) = remote {

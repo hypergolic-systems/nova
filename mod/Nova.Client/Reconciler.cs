@@ -54,8 +54,10 @@ namespace Nova.Client {
           Log.Error("vessel " + desired.Vessel + " was not materialised: KSP has no vessel with that id");
           continue;
         }
+        HoldAsMaterialised(vessel);
         live[desired.Vessel] = Describe(desired, vessel);
       }
+      AdoptGhosts(world);
       stats.Materialised += world.Vessels.Count;
       // Offer stock's revert buttons; they are routed to the server.
       FlightDriver.CanRevertToPostInit = true;
@@ -119,19 +121,29 @@ namespace Nova.Client {
         // Anything else in the scene belongs to the timeline that is gone:
         // pieces of a separation the server never got to answer.
         foreach (Vessel v in FlightGlobals.Vessels)
-          if (v != null && v.state != Vessel.State.DEAD && Find(v) == null && !doomed.Contains(v)) doomed.Add(v);
+          if (v != null && v.state != Vessel.State.DEAD && Find(v) == null && !IsGhost(v) && !doomed.Contains(v)) doomed.Add(v);
       }
       foreach (Vessel v in doomed) Release(v);
+      // A ghost that is to be materialised gives up its id first.
+      foreach (P.DesiredVessel desired in world.Vessels) {
+        if (!ghosts.TryGetValue(desired.Vessel, out Vessel ghost)) continue;
+        ghosts.Remove(desired.Vessel);
+        if (ghost != null && ghost.state != Vessel.State.DEAD) RemoveGhost(ghost);
+        stats.GhostsRemoved++;
+      }
 
       foreach (P.DesiredVessel desired in world.Vessels) {
         if (live.TryGetValue(desired.Vessel, out LiveVessel lv)) {
-          Place(lv, desired, world.Ut);
+          // On the same timeline a kept vessel is where KSP has it: its
+          // kinematics are KSP's. A new timeline places it.
+          if (newTimeline) Place(lv, desired, world.Ut);
           kept++;
           partsReused += lv.Parts.Count;
           continue;
         }
         try {
           Vessel vessel = Materialiser.Spawn(desired, world.Ut);
+          HoldAsMaterialised(vessel);
           lv = Describe(desired, vessel);
           live[lv.Id] = lv;
           partsBuilt += lv.Parts.Count;
@@ -155,6 +167,9 @@ namespace Nova.Client {
         Log.Warn("the desired world's active vessel " + world.ActiveVessel + " is not in it");
       }
       foreach (Vessel v in doomed) Destroy(v);
+      // After the tear-downs: a vessel that is a ghost from here on is made
+      // one once its materialised self has given up its id.
+      ReconcileGhosts(world, newTimeline);
       placed.Clear();
       foreach (LiveVessel lv in live.Values)
         if (lv.Vessel != null) placed.Add(Sample(lv.Id, lv.Vessel, false));

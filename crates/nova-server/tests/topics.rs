@@ -111,7 +111,18 @@ fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches()
     c.stage().unwrap();
     c.run_for(1.0).unwrap();
     ui.sync().unwrap();
-    assert_eq!(ui.messages.len() - before, 2, "tank rates changed but nobody is subscribed: {:?}", &ui.messages[before..]);
+    // What does arrive is the fleet list, which is subscribed: the vessel
+    // has left the pad and its orbit is changing under thrust, and that is
+    // shown at most once a second of real time (it lifts off; one look).
+    let since: Vec<_> = ui.messages[before + 1..].iter().flat_map(|m| &m.events).collect();
+    assert!(since.iter().all(|e| match &e.kind {
+        Some(Ev::Pong(_)) => true,
+        Some(Ev::Data(d)) => matches!(d.payload, Some(tp::topic_data::Payload::Vessels(_))) && d.delta,
+        _ => false,
+    }), "tank rates changed but nobody is subscribed: {:?}", &ui.messages[before..]);
+    assert!(ui.messages.len() - before <= 4, "{:?}", &ui.messages[before..]);
+    assert_eq!(ui.vessels[&v].situation, tp::Situation::Flying as i32);
+    assert!(ui.vessels[&v].orbit.is_some() && !ui.vessels[&v].on_rails && ui.vessels[&v].materialised);
     // No whole-world snapshots, ever: nothing arrived without a subscription.
     for m in &ui.messages {
         for e in &m.events {

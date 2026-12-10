@@ -46,9 +46,8 @@ namespace Nova.Client {
       // inertial frame of the protocol is the frame Orbit works in.
       var orbit = new Orbit();
       if (desired.Orbit != null) {
-        P.Orbit o = desired.Orbit;
-        orbit = new Orbit(o.Inclination * 180.0 / Math.PI, o.Eccentricity, o.SemiMajorAxis, o.Lan * 180.0 / Math.PI,
-          o.ArgumentOfPeriapsis * 180.0 / Math.PI, o.MeanAnomalyAtEpoch, o.Epoch, FlightGlobals.Bodies[(int)o.Body]);
+        orbit = OrbitOf(desired.Orbit);
+        body = orbit.referenceBody;
       } else {
         orbit.UpdateFromFixedVectors(position, velocity, body, ut);
       }
@@ -66,8 +65,7 @@ namespace Nova.Client {
       node.AddValue("pid", VesselGuid(desired.Vessel).ToString("N"));
       node.AddValue("persistentId", desired.Vessel);
       node.AddValue("name", string.IsNullOrEmpty(state.Name) ? "Vessel " + desired.Vessel : state.Name);
-      // STAND-IN: the server does not hold a vessel type yet.
-      node.AddValue("type", commandable ? "Probe" : "Debris");
+      node.AddValue("type", TypeOf(desired.Kind).ToString());
       node.AddValue("sit", situation.ToString());
       node.AddValue("landed", landed);
       node.AddValue("skipGroundPositioning", false);
@@ -188,6 +186,163 @@ namespace Nova.Client {
       return node;
     }
 
+    // The server's kind of vessel as stock's vessel type.
+    public static VesselType TypeOf(P.VesselKind kind) {
+      switch (kind) {
+        case P.VesselKind.VesselKindProbe: return VesselType.Probe;
+        case P.VesselKind.VesselKindShip: return VesselType.Ship;
+        default: return VesselType.Debris;
+      }
+    }
+
+    static Orbit OrbitOf(P.Orbit o) =>
+      new Orbit(o.Inclination * 180.0 / Math.PI, o.Eccentricity, o.SemiMajorAxis, o.Lan * 180.0 / Math.PI,
+        o.ArgumentOfPeriapsis * 180.0 / Math.PI, o.MeanAnomalyAtEpoch, o.Epoch, FlightGlobals.Bodies[(int)o.Body]);
+
+    // A ghost (docs/architecture.md §7, decision D12): a vessel of the
+    // server's world that is not materialised, as the stock object every
+    // stock display already knows how to show: an unloaded Vessel, which
+    // has an orbit (or a place on the ground), a name, a type and an id,
+    // and no Part objects. Its VESSEL node is the one stock saves for any
+    // vessel out of physics range, with one PART entry, which stock needs
+    // to tell a vessel from nothing (it is the vessel's root part by name,
+    // and is never built: a ghost is never loaded).
+    public static ConfigNode GhostNode(P.GhostVessel ghost, double ut) {
+      P.Kinematics k = ghost.Kinematics ?? new P.Kinematics();
+      CelestialBody body = FlightGlobals.Bodies[(int)(ghost.Orbit != null ? ghost.Orbit.Body : k.Body)];
+      Vessel.Situations situation = Frames.Situation(k.Situation);
+      bool landed = situation == Vessel.Situations.LANDED || situation == Vessel.Situations.PRELAUNCH;
+      bool splashed = situation == Vessel.Situations.SPLASHED;
+      Vector3d position = Frames.Vec(k.Position);
+      Vector3d velocity = Frames.Vec(k.Velocity);
+      Frames.Surface(body, position, ut, out double latitude, out double longitude, out double altitude);
+      Quaternion rotation = Frames.SurfaceRelativeRotation(body, Frames.FromProto(k.Rotation), ut);
+      Orbit orbit;
+      if (ghost.Orbit != null) {
+        orbit = OrbitOf(ghost.Orbit);
+      } else {
+        orbit = new Orbit();
+        orbit.UpdateFromFixedVectors(position, velocity, body, ut);
+      }
+
+      var node = new ConfigNode("VESSEL");
+      node.AddValue("pid", VesselGuid(ghost.Vessel).ToString("N"));
+      node.AddValue("persistentId", ghost.Vessel);
+      node.AddValue("name", string.IsNullOrEmpty(ghost.Name) ? "Vessel " + ghost.Vessel : ghost.Name);
+      node.AddValue("type", TypeOf(ghost.Kind).ToString());
+      node.AddValue("sit", situation.ToString());
+      node.AddValue("landed", landed);
+      node.AddValue("skipGroundPositioning", false);
+      node.AddValue("skipGroundPositioningForDroppedPart", false);
+      node.AddValue("vesselSpawning", false);
+      node.AddValue("launchedFrom", "LaunchPad");
+      node.AddValue("landedAt", "");
+      node.AddValue("displaylandedAt", "");
+      node.AddValue("splashed", splashed);
+      node.AddValue("met", 0);
+      node.AddValue("lct", Num(ut));
+      node.AddValue("lastUT", -1);
+      node.AddValue("distanceTraveled", 0);
+      node.AddValue("root", 0);
+      node.AddValue("lat", Num(latitude));
+      node.AddValue("lon", Num(longitude));
+      node.AddValue("alt", Num(altitude));
+      node.AddValue("hgt", -1);
+      node.AddValue("nrm", "0,1,0");
+      node.AddValue("rot", Quat(rotation));
+      node.AddValue("CoM", "0,0,0");
+      node.AddValue("stg", 0);
+      node.AddValue("prst", false);
+      node.AddValue("ref", 0);
+      node.AddValue("ctrl", ghost.Kind != P.VesselKind.VesselKindDebris);
+      node.AddValue("PQSMin", 0);
+      node.AddValue("PQSMax", 0);
+      node.AddValue("altDispState", "DEFAULT");
+
+      ConfigNode orbitNode = node.AddNode("ORBIT");
+      orbitNode.AddValue("SMA", Num(orbit.semiMajorAxis));
+      orbitNode.AddValue("ECC", Num(orbit.eccentricity));
+      orbitNode.AddValue("INC", Num(orbit.inclination));
+      orbitNode.AddValue("LPE", Num(orbit.argumentOfPeriapsis));
+      orbitNode.AddValue("LAN", Num(orbit.LAN));
+      orbitNode.AddValue("MNA", Num(orbit.meanAnomalyAtEpoch));
+      orbitNode.AddValue("EPH", Num(orbit.epoch));
+      orbitNode.AddValue("REF", body.flightGlobalsIndex);
+
+      AvailablePart info = string.IsNullOrEmpty(ghost.RootPart) ? null : PartLoader.getPartInfoByName(ghost.RootPart);
+      if (info != null && GhostParts) {
+        ConfigNode part = node.AddNode("PART");
+        part.AddValue("name", info.name);
+        part.AddValue("cid", 0);
+        part.AddValue("uid", 0);
+        part.AddValue("mid", 0);
+        // Not the server's part id: the part is not in the scene, and the
+        // id is free for the day the vessel is materialised beside it.
+        part.AddValue("persistentId", 0);
+        part.AddValue("launchID", 1);
+        part.AddValue("parent", 0);
+        part.AddValue("position", "0,0,0");
+        part.AddValue("rotation", "0,0,0,1");
+        part.AddValue("mirror", "1,1,1");
+        part.AddValue("symMethod", "Radial");
+        part.AddValue("istg", -1);
+        part.AddValue("resPri", 0);
+        part.AddValue("dstg", 0);
+        part.AddValue("sqor", -1);
+        part.AddValue("sepI", -1);
+        part.AddValue("sidx", -1);
+        part.AddValue("attm", 0);
+        part.AddValue("sameVesselCollision", false);
+        part.AddValue("srfN", ", -1");
+        part.AddValue("mass", Num(info.partPrefab.mass));
+        part.AddValue("shielded", false);
+        part.AddValue("temp", 300);
+        part.AddValue("tempExt", 300);
+        part.AddValue("tempExtUnexp", 300);
+        part.AddValue("staticPressureAtm", 0);
+        part.AddValue("expt", 0.5);
+        part.AddValue("state", 0);
+        part.AddValue("PreFailState", 0);
+        part.AddValue("attached", true);
+        part.AddValue("autostrutMode", "Off");
+        part.AddValue("rigidAttachment", false);
+        part.AddValue("flag", "Squad/Flags/default");
+        part.AddValue("rTrf", info.name);
+        part.AddValue("modCost", 0);
+        part.AddValue("modMass", 0);
+        part.AddNode("EVENTS");
+        part.AddNode("ACTIONS");
+        part.AddNode("PARTDATA");
+      }
+
+      node.AddNode("ACTIONGROUPS");
+      ConfigNode discovery = node.AddNode("DISCOVERY");
+      discovery.AddValue("state", -1);
+      discovery.AddValue("lastObservedTime", 0);
+      discovery.AddValue("lifetime", "Infinity");
+      discovery.AddValue("refTime", "Infinity");
+      discovery.AddValue("size", 2);
+      node.AddNode("FLIGHTPLAN");
+      node.AddNode("CTRLSTATE");
+      node.AddNode("VESSELMODULES");
+      return node;
+    }
+
+    // Whether a ghost's node names its root part (see GhostNode). The spike
+    // for decision D12 ran both ways; NOVA_GHOST_PARTS=0 is the other.
+    public static readonly bool GhostParts = Environment.GetEnvironmentVariable("NOVA_GHOST_PARTS") != "0";
+
+    // In a running scene: a ghost, now.
+    public static Vessel SpawnGhost(P.GhostVessel ghost, double ut) {
+      ConfigNode node = GhostNode(ghost, ut);
+      var proto = new ProtoVessel(node, HighLogic.CurrentGame);
+      proto.Load(HighLogic.CurrentGame.flightState);
+      Vessel vessel = proto.vesselRef;
+      if (vessel == null) throw new InvalidOperationException("stock did not create ghost vessel " + ghost.Vessel);
+      if (!HighLogic.CurrentGame.flightState.protoVessels.Contains(proto)) HighLogic.CurrentGame.flightState.protoVessels.Add(proto);
+      return vessel;
+    }
+
     static Vector3 Pos(S.PartStructure ps) => ps.OrgPos == null ? Vector3.zero : new Vector3(ps.OrgPos.X, ps.OrgPos.Y, ps.OrgPos.Z);
     static Quaternion Rot(S.PartStructure ps) =>
       ps.OrgRot == null || ps.OrgRot.X == 0 && ps.OrgRot.Y == 0 && ps.OrgRot.Z == 0 && ps.OrgRot.W == 0
@@ -201,7 +356,7 @@ namespace Nova.Client {
     // The vessels' kinematics are as of `world.Ut`; the scene starts at
     // `ut`, which is later when KSP's clock has moved on since the server
     // described the world.
-    public static Game BuildGame(P.Reconcile world, bool flight, string title, double ut) {
+    public static Game BuildGame(P.Reconcile world, bool flight, string title, double ut, bool ghosts) {
       var root = new ConfigNode("FLIGHTSTATE");
       root.AddValue("version", Versioning.GetVersionString());
       root.AddValue("UT", Num(ut));
@@ -212,6 +367,9 @@ namespace Nova.Client {
           if (world.Vessels[i].Vessel == world.ActiveVessel) active = i;
         }
       }
+      // Ghosts after the materialised vessels, so that the index of the
+      // active vessel is as counted above.
+      if (ghosts) foreach (P.GhostVessel ghost in world.Ghosts) root.AddNode(GhostNode(ghost, world.Ut));
       root.AddValue("activeVessel", active);
 
       var game = new Game();

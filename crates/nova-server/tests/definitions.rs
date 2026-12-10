@@ -46,6 +46,7 @@ fn body(index: u32, name: &str, parent: i32, mu: f64, radius: f64, period: f64, 
         initial_rotation: 1.5707963,
         tidally_locked: false,
         orbit: (parent >= 0).then(|| cp::Orbit { body: parent as u32, semi_major_axis: sma, ..Default::default() }),
+        atmosphere_depth: 0.0,
     }
 }
 

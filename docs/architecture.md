@@ -41,7 +41,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D9 | Eclipses are resolved for the current body and its daughter bodies. | Decided |
 | D10 | Closed-loop life support with many resources is in scope; scale target is a station of about a thousand parts. | Decided |
 | D11 | The server owns all orbital mechanics, including sphere-of-influence crossings. | Decided |
-| D12 | Vessels that are not materialised appear in KSP as ghost vessels with no parts, or by driving KSP's vessel and orbit display directly. | Decided (which of the two: spike) |
+| D12 | Vessels that are not materialised appear in KSP as ghost vessels: stock `Vessel` objects that are never loaded, with no part objects (§7, "Ghost vessels"). Stock's own map view and tracking station show them; Nova does not replace either. | Decided (spike done) |
 | D13 | The server mints part ids, in the editor as well as in flight; the client attaches them to the KSP parts it creates. | Decided |
 | D17 | The topic channel is protobuf from a single schema shared by Rust and TypeScript. | Decided |
 | D18 | The mod sets KSP's own part and vessel ids from the server's, so Dragonglass's in-game topics and the server's topics use the same ids. Part ids are therefore 32-bit. | Decided |
@@ -50,7 +50,10 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D16 | While a vessel is off rails, KSP's own recomputed orbit is suppressed in favour of the server's, which is derived in f64 from the reported state vectors. | Decided |
 | D19 | A vessel's structure is changed by whoever decides the change, and the result travels with it. What the server decides (staging, later undocking and action groups) goes to the client as a directive carrying the resulting vessels; what physics decides (breakage, destruction) comes from the client as events naming the resulting part sets. Neither side works out the other's result (§5.5). | Decided |
 | D20 | What a part is to the simulation is defined in Nova's own files, in Nova's own format (TOML), each naming the KSP part it is for: Nova's parts, stock's and third parties' alike. The server reads them. KSP sends no simulation data; it reports what only it has: which parts it loaded, their attach nodes, the bodies and launch sites (§5.6). There is no ModuleManager, and nothing of Nova's is written into KSP's `PART` configs. | Decided |
-| D21 | The server chooses the active vessel, always: when the player asks to switch, and when the active vessel ends. KSP follows and never keeps a choice of its own (§5.7). | Decided |
+| D21 | The server chooses the active vessel, always: when the player asks to switch, and when the active vessel ends. KSP follows and never keeps a choice of its own. Wreckage that cannot be controlled is never flown: with nothing controllable left nearby the server ends the flight (§5.7). | Decided (revised 2026-12-10) |
+| D22 | Which vessels are materialised is the server's decision, by distance from the active vessel; a change is a new desired world (§7). | Proposed (built this way) |
+| D23 | The client owns SAS and the fast attitude loop, for now; the server owns the attitude mode and targets and the resource accounting for what the loop spends. Not built. | Decided (2026-12-10) |
+| D24 | ModuleManager may be installed, for loading other mods. Nova does not use it for its own data (D20 stands). | Decided (2026-12-10) |
 
 ## 3. Ownership
 
@@ -65,7 +68,8 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | The active vessel | Server | Chosen by rule when the active vessel ends; a switch the player asks for is a command the server grants (D21, §5.7). |
 | Celestial bodies, launch sites | KSP, for now | Stock's are baked into game assets, not config files; the client reports them at start (§13). |
 | Craft definitions | Server | Fixtures until the editor exists (§9). |
-| Trajectory of every vessel on rails, including SOI crossings | Server | Patched-conic propagation; `nova-sim` already has the ephemeris. Applies to bubble vessels on rails too: the client sets their orbit from the server. |
+| Trajectory of every vessel on rails, including SOI crossings | Server | Patched conics in f64 (`crates/nova-server/src/trajectory.rs`), worked out ahead of the clock. Applies to bubble vessels on rails too: the client sets their orbit from the server (`SetOrbit`), and stock's own change of body is switched off for them. |
+| Which vessels are materialised | Server | By distance from the active vessel (D22, §7). |
 | Flight plan: maneuver nodes and predicted patches | Server | KSP's map view renders orbits supplied by the server. |
 | Position, velocity, attitude, joints of a vessel in the bubble | KSP | Reported to the server each frame in summary, and in full for saves. |
 | Aerodynamic and contact forces, collisions, breakage | KSP | Outcomes reach the server as events. |
@@ -123,7 +127,7 @@ Each physics frame the client sends one `FrameInput` and applies the most recent
 - per part, only where it changed since the last output: mass as a ramp in UT, thrust fraction and thrust. A vessel is restated in full after a reconcile, a split or a dock. A steady burn sends nothing;
 - one result per event, in order.
 
-Not computed yet: gimbal, RCS throttles and reaction-wheel torque. Attitude allocation will run on the server, since it depends on resource availability.
+Not computed yet: gimbal, RCS throttles and reaction-wheel torque. The fast attitude loop (SAS) stays in the client for now; the server holds the mode and targets and accounts for the resources it spends (D23). Nothing of that is built.
 
 **Epoch.** Every load, quickload, revert and new game puts the server's world on a new timeline with a new epoch, carried by `Reconcile` (and by the topic channel's clock). A `FrameInput` from an earlier epoch was in flight when the world was replaced: it is answered with an empty output marked `stale` and otherwise ignored. This is what makes a non-blocking exchange safe across a load.
 
@@ -136,8 +140,8 @@ Carried in `FrameInput`. Each is answered in the `FrameOutput` with a status and
 - `PartDestroyed(vessel, part)` — a part with nothing attached beyond it no longer exists. Destroying a vessel's last part ends the vessel. A part that still has parts on it is refused: the client says where those went first.
 - `VesselSplit(vessel, part sets)` — a joint broke. Each set is a new vessel; the server mints its id. The vessel's root stays with it.
 - `VesselsDocked(vessel a, port, vessel b, port)` — the server merges `b` into `a`.
-- `OnRails(vessel, state vector)` — trajectory handoff to the server, which derives the orbit and answers with `SetOrbit`.
-- `OffRails(vessel)` — KSP resumes ownership of kinematics. While off rails the client reports state vectors and the server derives the osculating orbit for display and prediction. KSP's own recomputed orbit for that vessel is suppressed (D16).
+- `OnRails(vessel, kinematics, state vector of the centre of mass)` — trajectory handoff to the server (time warp, a vessel out of stock's unpacking range). In flight the server derives the orbit in f64 and answers with `SetOrbit`, which the client gives KSP; on the ground it holds the vessel where it stands, turning with the body.
+- `OffRails(vessel)` — KSP resumes ownership of kinematics, from where the server's orbit had the vessel. While off rails the client reports state vectors and the server derives the osculating orbit for display (shown at most once a second while it changes). *Not done:* suppressing KSP's own recomputed orbit for a vessel under physics (D16); nothing reads it.
 - `SituationChanged(vessel, situation)` — landed, splashed, flying and so on.
 - `VesselDestroyed(vessel)` — the whole vessel is gone (a crash).
 - Crew: `CrewEva`, `CrewBoard`, `CrewTransfer`. Defined; not implemented.
@@ -150,6 +154,10 @@ Game: `NewGame`, `LoadGame(name)`, `Quicksave`, `Quickload`, `SaveAs(name)`, and
 
 Flight: `Launch(craft, site, crew)`, `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`.
 
+- `Recover` is, for now: the vessel must be standing (landed, splashed, on its launch site) on the body the launch sites are on; it is removed, and the answer says what came back (parts, dry mass, each resource). Nothing is credited: there is no career state. Anything else is refused. `Terminate` removes any vessel.
+
+Development and tests: `DevPlace(craft, orbit or place on a surface)` puts a new vessel straight onto rails. Refused unless the server runs with `--dev`, `--dev-commands` or `NOVA_DEV_COMMANDS=1`.
+
 Start-up: `ReportInstall(parts with their attach nodes, bodies, launch sites)`, once, at the first main menu (§5.6).
 
 Editor: `OpenCraft(name)`, `NewCraft`, `StructureChanged(structure)`, `Undo`, `Redo`, `SaveCraft(name)`, `ListCrafts`. Defined; not implemented.
@@ -159,10 +167,11 @@ Editor: `OpenCraft(name)`, `NewCraft`, `StructureChanged(structure)`, `Undo`, `R
 - `Reconcile(epoch, ut, desired world)` — see §7. When the epoch differs from the client's, the client sets KSP's UT from it.
 - `EnterScene(scene)` — after a load or revert, and when a requested scene change is granted.
 - `SnapshotRequest(id)` — see §8. It carries no UT: KSP is the time master, so the state wanted can only be that of a frame not yet sent. The client attaches the snapshot to its next `FrameInput`.
-- `SetOrbit(vessel, orbit)` — for a bubble vessel on rails, whenever its orbit changes (rails handoff, SOI crossing, background burn).
+- `SetOrbit(vessel, orbit)` — for a vessel the client holds, on rails in the bubble or a ghost, whenever its orbit changes (rails handoff, SOI crossing). The client replaces KSP's orbit for it, body included.
 - `Separate(id, vessel, part, impulse, resulting vessels)` — the server has separated a vessel at the joint above `part` (§5.5). The client breaks the joint, applies the impulse and gives the KSP vessels the identities listed.
 - `SetActiveVessel(vessel)` — the vessel the player flies has changed (§5.7).
-- `WarpLimit(ut, reason)` — an upcoming event the client must not warp through at full rate (SOI crossing, maneuver node, atmosphere entry). Defined; never sent yet.
+- `WarpLimit(ut, reason, max_rate)` — `ut`: the next event on the trajectory of a materialised vessel (SOI crossing, atmosphere entry, impact), which the client passes at no more than 50x; `max_rate`: the highest rate the server can keep up with, sent when background simulations fall behind and cleared when they have caught up (§6).
+- `Notice(text)` — something the player is told now (the flight ended and why; which vessel is flown after a break-up; a background vessel crashed). Shown on screen and logged.
 
 ### 5.5 Who changes a vessel's structure
 
@@ -224,7 +233,10 @@ Nova has no parts of its own yet. Seven stock parts have definitions (`data/Part
 Which vessel the player flies is the server's to say (D21). It is in every desired world (`Reconcile.active_vessel`), and between desired worlds it changes by `SetActiveVessel`: a directive of its own because a desired world restates every vessel, and one sent while a break-up is still being reported would be compared with a scene that does not yet have the pieces' ids. The directive is sent after the `FrameOutput` whose event results introduce the vessel it names.
 
 - **The player asks.** Stock's ways of switching (the vessel-switch keys, the map view, the tracking station's "fly") do not switch: the client turns them into `SwitchTo`, and KSP follows when the server grants it. The UI's switch is the same command.
-- **The active vessel ends** (its root part is destroyed; it is recovered or terminated). The server chooses, by this rule: the pieces the vessel broke into come before every other vessel; among equals a vessel with a command part comes first, then the most massive, then the lowest id. So the player stays with the wreckage even when nothing in it can be controlled. With no vessel left none is active, and the client leaves the scene as it is; what the player is then offered is not designed, and not exercised in the game.
+- **The active vessel ends** (its root part is destroyed; it is recovered or terminated). The server chooses, by this rule (`world::choose_active`):
+  1. a piece of *that break-up* that can be controlled (it has a command part): the most massive, then the lowest id. The break-up is the splits physics reported in the two seconds of UT before the vessel ended; what was staged or shed earlier in the flight is not a piece of it;
+  2. otherwise the nearest materialised vessel that can be controlled and is stable (standing on the ground, or on an orbit clear of the surface and the atmosphere);
+  3. otherwise nothing. Wreckage that cannot be controlled is never flown (KSP often throws it off at great speed, and there is nothing to do with it). The server ends the flight: a `Notice` saying why, then `EnterScene(TRACKING_STATION)` and its desired world, after the `FrameOutput` that answers the events. The wreckage stays in the world, on rails from where it was last reported.
 - **KSP never keeps a choice of its own.** Every physics frame the client makes KSP's active vessel the server's. Stock's own pick of the next vessel after a crash is switched off.
 
 Which vessels are pieces of which is known for the splits of the current timeline only; after a load the rule works from the vessels there are.
@@ -233,11 +245,13 @@ Which vessels are pieces of which is known for the splits of the current timelin
 
 KSP is the time master whenever the player is in a scene. The server advances the world to the UT in each `FrameInput`.
 
-- **Bubble vessels** are simulated synchronously with the frame stream.
-- **All other vessels** may lag. The server reports `simulated_through_ut`; at high warp the world catches up asynchronously instead of inside KSP's frame budget. Each vessel has its own resource simulation and clock, which is what allows this. Today every vessel is advanced inside the frame, up to a bound on the events one vessel may process in one frame; a vessel over the bound lags and catches up in the frames that follow.
-- **Backpressure.** If the server falls further behind than a threshold, the client lowers the warp rate. The threshold is a tuning value to be measured.
-- Long spans are made cheap by the solver's event model and cycle skipping (see `solver-spec.md`), not by coarser steps.
-- Because the server owns orbital mechanics, it also owns the events stock KSP uses to limit warp. It announces them with `WarpLimit`; the client enforces them.
+- **Trajectories are ahead of the clock.** A vessel on rails has its patches worked out in advance (`trajectory.rs`): where it is at a UT is evaluated from the patch that holds that UT, never stepped. A frame that moves the clock by a second and one that moves it by a year arrive at the same place, so KSP can warp at any rate and the server's orbits need no catching up. Sphere-of-influence changes and impacts that a frame passes are applied in that frame, at the instants they happened, and each is told to the client (`SetOrbit`; a new desired world when a vessel is gone).
+- **Bubble vessels' resources** are simulated synchronously with the frame stream, as are those of any vessel a topic subscription is watching.
+- **Other vessels' resources may lag.** Each vessel has its own resource simulation and clock. At ordinary rates all are advanced every frame. Above 50x the unwatched background is advanced once a second of real time, each vessel in one span, so that the solver's cycle skipping covers whole orbits (KSP reports time a frame at a time; a span of one frame is too short to skip in). Anything that reads the whole world (a save, a desired world) first brings every simulation to the clock, and a change to a lagging vessel is made after it has caught up. `simulated_through_ut` says where the slowest is.
+- **Not simulating ahead.** Running the background's resources *ahead* of KSP was the alternative. It was not taken: state anchored in the future cannot be shown, saved or materialised at KSP's UT without a rewind, and the player can leave warp at any frame. Lagging by a bounded span and catching up on demand has the same cost and no such state.
+- **Backpressure.** When a simulation is more than three seconds of real time behind the clock at the current rate, the server sends `WarpLimit` with a `max_rate` and the client lowers the warp; it is lifted when the background is within a second and a half. (A year at 100,000x for a dozen vessels with day/night power does not come near it.)
+- **Events stock uses to limit warp.** The server announces the next event on a materialised vessel's trajectory with `WarpLimit`; the client steps warp down as it nears, as stock's warp-to does, and passes it at no more than 50x. The orbits are exact without this; it is so that the player sees the event.
+- **Sunlight** follows the rails: the shadow of the body orbited (a cylinder) for a closed orbit, the horizon for a vessel on the ground, with the Sun's direction moving as the body goes round the star. The day/night schedule is periodic within a window of five degrees of that motion and is worked out again for each window, as a function of the orbit and the UT alone, so a loaded world gets the schedule the saved one had. A vessel under physics is tested every frame from its reported position. *Not modelled:* eclipses by daughter bodies (D9) or by the parent body; terrain.
 
 ## 7. Vessel lifecycle: reconcile
 
@@ -263,14 +277,23 @@ Every lifecycle path is the server changing the desired world:
 | Load game | Load the save; send `EnterScene` and the desired world. |
 | Quickload, revert to launch | Rewind to the snapshot; send the desired world. Unchanged vessels are reused. |
 | Revert to editor | Restore the pre-launch snapshot; send `EnterScene(editor)`. |
-| Vessel enters or leaves physics range | Add or remove it. The server decides proximity; it knows every trajectory and receives the active vessel's state each frame. |
-| Leaving flight | The desired world for KSC, tracking station and editor contains no materialised vessels. |
+| Vessel enters or leaves physics range | Add or remove it (below). |
+| Switch to a vessel out of physics range | The desired world around the new active vessel, marked to be loaded as a fresh flight scene. |
+| Leaving flight | The desired world for KSC, tracking station and editor contains no materialised vessels; what was materialised goes on rails from where it was last reported. |
 
 That last row removes the current behaviour of keeping every vessel's part objects alive in every scene.
 
 **Not in the first version:** reusing the unchanged portion of a vessel whose structure differs, and pooling part objects. Measure quickload on a large save first.
 
-**Ghost vessels.** Vessels in the world but outside the bubble still need orbit lines, map icons and targeting. The desired world lists them separately, with an orbit and no structure. The client represents each either as a stock vessel with no parts or by driving KSP's orbit and vessel display directly; which is cheaper is a spike (§13). Either way a ghost has no part objects and no modules.
+**Physics range (D22).** The server decides which vessels are materialised: the active vessel and those within 2.3 km of it; a materialised vessel stays until it is 2.5 km away (22.5 km while it flies in an atmosphere, where only KSP's physics knows its path). It is the server's decision, by the rule of §5.5 (the side that decides sends the result): the desired world is the server's, materialising needs the server's definition and state, and the server has every trajectory and the active vessel's state each frame. Each change is one `Reconcile`; on the same timeline the client leaves kept vessels exactly where KSP has them (their kinematics are KSP's) and only builds or tears down what changed. A vessel that leaves while under physics is put on rails from its last reported state. Stock's own loading and unloading by distance is switched off per vessel (its ranges), with no patch.
+
+**Ghost vessels (D12, resolved).** Every vessel of the world that is not materialised is, in the flight scene and the tracking station, a stock `Vessel` that is never loaded: built from the `VESSEL` node stock saves for any vessel out of range, with the server's id, name, type, situation and orbit (or place on the ground), and one `PART` entry naming its root part. It has no part objects and no modules.
+
+- *Why stock vessels.* Everything the player needs already works on an unloaded stock vessel with no patching: the tracking station's list and its filters, map icons and orbit lines, selection and focus, targeting, the Fly, Recover and Terminate buttons. Driving the displays directly would mean rebuilding each of those against private stock UI.
+- *Why one part entry.* A vessel with no part at all also works in the tracking station and the map, but stock's progress tracking indexes a vessel's root part when its situation changes and throws for an empty one. One entry (data, never built) removes that; it costs nothing in objects.
+- *What stock would do to a ghost by itself* is switched off: it is never loaded (its load range is zero; the server materialises it instead); stock does not change its body (the server's propagation does, `SetOrbit`) and does not destroy it in an atmosphere (patches 16 and 17 in `Patches.cs`).
+- *Patched conics on the map.* Stock draws a selected or active vessel's upcoming patches from its own solver, started from the orbit the server gave it. The two agree (§12 has the numbers), so the server's patches are not pushed into stock's renderer; the UI gets them from the server (`VESSEL_ORBIT`).
+- *What happens to a vessel in the background.* It follows its orbit. One that reaches the surface (the body's radius; the server has no terrain) is destroyed there and the player is told. Atmosphere entry is an event, not an end: drag on rails is not modelled (§13).
 
 **Identity.** The server mints vessel ids and part ids. The client writes them into KSP's own id fields (`Part.persistentId`, 32-bit; the vessel id) on the parts and vessels it creates, so KSP, Dragonglass, the server and the UI agree by construction (D18). A vessel KSP makes by itself (breakage) has an id of KSP's choosing until the server has answered the event; one the server makes (`Separate`) has the server's id from the frame it exists in.
 
@@ -307,7 +330,7 @@ The craft being edited is a document on the server.
 
 ## 10. What the KSP mod keeps, replaces and drops
 
-**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, aerodynamics, the part loader and prefabs, editor assembly, map view and cameras.
+**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, aerodynamics, the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova's own layer over it is hover cards drawn by the web UI; the mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (`mod/Nova.Client/Pointer.cs`; the Dragonglass topic `NovaVesselPointer`, in the shape `ui/apps/nova/src/design/model.ts` defines).
 
 **Replaces:** all behaviour modules (with presentation-only modules), staging data, action groups, crew management, R&D and career scenarios, save and load UI.
 
@@ -319,7 +342,7 @@ The craft being edited is a document on the server.
 - **Config parser tests** read every `.cfg` of a real install (`crates/ksp-cfg/tests/stock.rs`) where one is present.
 - **Scripted flights without KSP.** The scripted client includes a stand-in for KSP's physics role: it integrates each vessel as a point mass (or simple rigid body) under gravity and the thrust the server reports, with no collision and no aerodynamics, and sends the same per-frame state the KSP client would. A whole mission (launch, staging, burns, coast, SOI change) then runs in milliseconds against the real server. This is where flight-level behaviour is tested by default; KSP-in-the-loop tests are reserved for what only KSP can show.
 - **Solver tests** are invariant-based; see `solver-spec.md`.
-- **Adapter tests** run KSP headless through `crates/ksp-harness` (`just harness-smoke`; flight and physics confirmed working on the null graphics device) and assert on materialise, reconcile, events and the frame exchange.
+- **Adapter tests** run KSP headless through `crates/ksp-harness` (`just harness-smoke`; flight and physics confirmed working on the null graphics device) and assert on materialise, reconcile, events and the frame exchange (`just harness-nova`), and on the world beyond one flight: ghosts, the tracking station, warp, SOI changes, physics range (`just harness-nova-fleet`). Vessels are put where a test needs them by the server's development placement command (`DevPlace`), from the scripted client and from the harness alike.
 - **UI tests** run the UI against the server in a browser.
 
 ## 12. Milestones
@@ -328,21 +351,25 @@ The craft being edited is a document on the server.
 2. **Solver.** *Done, bar the open questions in `solver-spec.md` §9.* The spec, an invariant test suite, a reference solver, a fast solver that matches it and meets the scale targets, and the event-driven time layer with cycle skipping (`crates/nova-solver`). Comms-shaped problems are the known weak case.
 3. **Server skeleton.** *Done.* `crates/nova-server`: process lifecycle, handshake, both channels, world, save and load, quickload and revert by reconcile, one resource simulation per vessel on `nova_solver::sim`, propellant reach and drain rank from staging. `crates/scripted-client`: the stand-in for KSP with its point-mass physics, pause and physics warp. Stubbed in the server: proximity (every vessel is in the bubble while in flight), on-rails propagation and SOI crossings, `WarpLimit`, attitude allocation, crew, the editor, eclipses beyond a fixed cylinder shadow, and the body table when no KSP has reported one.
 4. **Vertical slice.** *Done, in the real game.* One craft with tanks, two engines, a decoupler, a battery and a probe core: launch, fly, stage, quicksave, quickload, revert, all through the server, with `mod/Nova.Client` as the client and headless KSP in the loop (`just harness-nova`). The server reads part definitions from Nova's own files and takes attach nodes from what KSP reports; it separates vessels itself and tells KSP the result; KSP reports breakage explicitly; the server chooses the active vessel and KSP follows. Stand-ins that remain: the seven stock parts' definitions hold stock's numbers, marked `stand_in`; the one craft is a fixture in the server; the launch site's coordinates are constants in the mod; a vessel's type and crew are not the server's yet. Not handled: separating a vessel that is on rails; part variants (the nodes of each are known to the server, but no craft chooses one, and the client takes the variant module off simulated parts); what the scene does when no vessel is left.
-5. **Lifecycle.** Staging, split and part destruction work in the game. Docking is server-side only (the slice has no docking ports); undocking is designed as `Separate` and not built. Rails handoff exists and is not reached by the slice. Background vessels do not exist.
+5. **Lifecycle.** Staging, split and part destruction work in the game. Docking is server-side only (the slice has no docking ports); undocking is designed as `Separate` and not built.
+5a. **The world beyond one flight.** *Done, in the real game* (`just harness-nova-fleet`). The server propagates every vessel on rails on patched conics against KSP's body table, with SOI changes and impacts as events; the rails handoff works both ways; background vessels are ghosts in KSP's tracking station and map view, where stock's own UI lists, selects, flies, recovers and terminates them; the server decides physics range; quicksave, quickload and revert work with several vessels; a destroyed root ends at a controllable vessel or at the tracking station. Measured against KSP: body positions over ten years agree to 1.5e-12 of their distance; a stock `Orbit` and the server's propagation agree to under a millimetre over a thousand orbits; the server's Mun flyby and stock's patched-conics solver put both crossings within a millisecond of each other; after a hundred orbits at 10,000x a vessel on rails is where the server's orbit says to within a centimetre, and off rails within 3 m (the root part against the centre of mass). No convention error was found in the ephemeris, the rotation or the Sun's direction. Stand-ins and gaps: a vessel's kind follows from its parts; Recover credits nothing; eclipses by daughter bodies are not modelled; a vessel left flying in an atmosphere is put on a Kepler orbit; the server's patches are not drawn by stock (stock draws its own, which agree); stock's flight-scene Recover button is not routed; there are no maneuver nodes.
 6. **Editor.** Server-side craft document, configuration, undo.
 7. **Component port.** The remaining component kinds from `Nova.Core`, each on the trajectory primitives where they have nonlinear dynamics.
 8. **Comms, science, crew, career.**
 
 ## 13. Open questions
 
-1. **Ghost vessel representation.** Stock vessels with no parts, or driving KSP's orbit and vessel display directly (D12). Needs a spike; the same spike should cover rendering server-supplied flight-plan patches in map view.
+1. **Ghost vessel representation.** *Answered: stock vessels that are never loaded, with one part entry* (D12, §7).
 2. **Minimal stock `Game`.** *Answered.* One `Game` built in memory for each scene entry: sandbox parameters, stock's default scenario modules, and a flight state holding only the vessels to materialise. Three hooks keep stock from needing a file: saving is a no-op, `Game.Updated` is a no-op, and the load the space centre, tracking station and editor do on entry is answered with that `Game` (`mod/Nova.Client/Patches.cs`).
 3. **Frame exchange.** *Answered: no same-frame answer is needed.* Non-blocking with a frame or two of lag holds for staging: the server decides and sends the result, and the frames in between are covered by §5.5. A live reconcile is applied at the start of a physics frame; kinematics are exchanged at the centre of mass with stock's frame motion taken off (§7). Docking is not yet tried in the game.
-4. **Atmospheric and landed background vessels.** A vessel on rails in orbit follows patched conics. What should the server do with a vessel left flying in atmosphere or parked on a surface when the player leaves?
+4. **Atmospheric and landed background vessels.** A landed vessel is held on the surface, turning with its body. For now a vessel left flying is put on the Kepler orbit of its last state: it has no drag, and is destroyed when that orbit reaches the body's radius (terrain is unknown to the server). Stock destroys a vessel on rails below about 1 kPa; whether Nova should do that, model drag, or refuse to leave such a vessel is undecided.
 5. **Bodies, and where part data ends up.** Parts are defined in Nova's files and read by the server (D20). Bodies are not: stock's are baked into game assets, so the client reports the body table and the launch site at start, and the server runs on a fixture until it does.
    - A Nova-owned body definition needs, per body: parent and orbital elements, gravitational parameter, radius, sphere of influence, rotation (period, initial angle, tidal lock), an atmosphere model (pressure and temperature curves, depth), terrain height for landed vessels and launch sites (which stock computes from PQS data the server cannot read), and the launch sites themselves. With that the server could check KSP's bodies as it checks parts.
    - Planet packs replace or add bodies inside KSP at start (Kopernicus builds them from its own configs). The report already follows whatever KSP ends up with; a server-side definition would have to read those configs too, or keep taking the table from KSP. Terrain is the hard part either way.
    - *Deferred:* the server as the source of part data *for KSP* (telling it which parts to load, or streaming part data to it lazily). KSP compiles every part prefab at boot from the files it finds; nothing is designed or built for changing that.
    - Whether a definition file that is wrong should refuse every game, as now, or only put that part out of use.
    - The per-file consistency check between what KSP loaded and what the server read was dropped for development; whether it returns before release.
-6. **Skipping at high warp.** KSP reports time one frame at a time, so the server never sees a span long enough to skip whole orbits in (`solver-spec.md` §9 question 18). Either cycle detection persists across frames or the server simulates ahead of KSP while on rails.
+6. **Skipping at high warp.** *Answered* (§6): trajectories are worked out ahead and evaluated, never stepped; background resource simulations lag by a bounded span and catch up in one advance, which is what lets whole cycles be skipped.
+7. **Eclipses by daughter bodies** (D9). Not periodic, so they do not fit the day/night schedule; they would be one-off events found within each sunlight window.
+8. **What Recover is worth**, once there is career state.
+9. **A break-up straight after a switch.** Leaving the flight scene in the same second as stock's vessel-switch animation logs one stock `NullReferenceException` (a UI tween on a destroyed object). Seen once, in a test that destroyed two root parts back to back; a short hold before a server-driven scene change would avoid it.

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::catalog::{self, Catalog, LaunchSite, PartDef, Placement};
+use crate::trajectory::{self, Trajectory};
 
 pub type VesselId = u32;
 pub type PartId = u32;
@@ -172,6 +173,34 @@ pub struct Orbit {
     pub elements: nova_sim::OrbitalElements,
 }
 
+/// What a vessel is, for the player: how it is listed and drawn. The
+/// server's to say (the client's vessel type follows it).
+///
+/// STAND-IN: decided by rule from the parts ([`Vessel::classify`]) until
+/// crew, docking ports and the player's own choice exist.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum VesselKind {
+    /// It has a command part and no crew.
+    Probe,
+    /// Crewed. Nothing makes one yet.
+    Ship,
+    /// Nothing on it can be commanded.
+    Debris,
+}
+
+/// Where a vessel that stands on the ground is, in the frame that turns
+/// with its body: fixed for as long as it stands there.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SurfaceFix {
+    pub body: u32,
+    /// Of the root part, from the body's centre, body-fixed axes (+X
+    /// through the prime meridian at the equator, +Z north), metres.
+    pub position: [f64; 3],
+    /// Of the root part, relative to the body-fixed axes.
+    pub rotation: [f64; 4],
+    pub situation: Situation,
+}
+
 /// Per-part kinematic detail from a client snapshot. The server stores it
 /// and hands it back; it does not interpret it.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,8 +225,18 @@ pub struct Vessel {
     pub throttle: f64,
     pub kinematics: Kinematics,
     pub part_kinematics: Vec<PartKinematics>,
-    /// Set while the vessel is on rails.
+    /// Set while the vessel is on rails in orbit: the patch it is on.
+    /// Then the server's orbit is where the vessel is, and `kinematics` is
+    /// only as fresh as the last [`World::settle`].
     pub orbit: Option<Orbit>,
+    /// The patch it is on and the ones that follow; empty unless `orbit`
+    /// is set. Derived from `orbit` and the bodies, never saved.
+    pub trajectory: Trajectory,
+    /// Set while the vessel is on rails on the ground.
+    pub surface: Option<SurfaceFix>,
+    pub kind: VesselKind,
+    /// UT at which it was launched; a piece keeps its parent's.
+    pub launched_ut: f64,
     pub static_pressure_kpa: f64,
     /// Something the simulation depends on changed (a demand, the orbit);
     /// bring it in line before reporting. Structure changes are detected by
@@ -226,6 +265,106 @@ impl Vessel {
 
     pub fn root(&self) -> PartId {
         self.parts.first().map_or(0, |p| p.id)
+    }
+
+    /// What kind of vessel its parts make it.
+    pub fn classify(&self) -> VesselKind {
+        if self.controllable() {
+            VesselKind::Probe
+        } else {
+            VesselKind::Debris
+        }
+    }
+
+    /// On rails: the server has its trajectory (an orbit, or a place on
+    /// the ground) and KSP's physics does not hold it.
+    pub fn on_rails(&self) -> bool {
+        self.orbit.is_some() || self.surface.is_some()
+    }
+
+    /// Put the vessel on rails on `orbit` from `ut`.
+    pub fn set_orbit(&mut self, bodies: &nova_sim::Ephemeris, orbit: Orbit, ut: f64) {
+        self.trajectory = Trajectory::new(bodies, orbit, ut);
+        self.orbit = Some(orbit);
+        self.surface = None;
+        self.kinematics.body = orbit.body;
+        self.kinematics.situation = orbit_situation(bodies, &orbit);
+        self.dirty = true;
+    }
+
+    /// Put the vessel on rails where it stands at `ut`, from its
+    /// kinematics. `None` if its body is unknown.
+    pub fn set_surface(&mut self, bodies: &nova_sim::Ephemeris, ut: f64) -> Option<()> {
+        let b = trajectory::body(bodies, self.kinematics.body)?;
+        let turn = quat_about_z(-meridian(b, ut));
+        let situation = match self.kinematics.situation {
+            s @ (Situation::Prelaunch | Situation::Landed | Situation::Splashed) => s,
+            _ => Situation::Landed,
+        };
+        self.surface = Some(SurfaceFix {
+            body: self.kinematics.body,
+            position: quat_rotate(turn, self.kinematics.position),
+            rotation: quat_unit(quat_mul(turn, quat_unit(self.kinematics.rotation))),
+            situation,
+        });
+        self.kinematics.situation = situation;
+        self.orbit = None;
+        self.trajectory = Trajectory::default();
+        self.dirty = true;
+        Some(())
+    }
+
+    /// KSP's physics has the vessel: the server holds no trajectory for it.
+    pub fn off_rails(&mut self) {
+        if self.on_rails() {
+            self.orbit = None;
+            self.surface = None;
+            self.trajectory = Trajectory::default();
+            self.dirty = true;
+        }
+    }
+
+    /// Where the rails have the vessel at `ut`; `None` if it is not on
+    /// rails (then `kinematics` is what KSP last reported).
+    pub fn rails_kinematics(&self, bodies: &nova_sim::Ephemeris, ut: f64) -> Option<Kinematics> {
+        if let Some(o) = &self.orbit {
+            let (position, velocity) = trajectory::state_at(bodies, o, ut)?;
+            return Some(Kinematics {
+                body: o.body,
+                position,
+                velocity,
+                rotation: self.kinematics.rotation,
+                angular_velocity: [0.0; 3],
+                situation: orbit_situation(bodies, o),
+            });
+        }
+        let s = self.surface.as_ref()?;
+        let b = trajectory::body(bodies, s.body)?;
+        let turn = quat_about_z(meridian(b, ut));
+        let omega = spin(b);
+        let position = quat_rotate(turn, s.position);
+        Some(Kinematics {
+            body: s.body,
+            position,
+            velocity: [-omega * position[1], omega * position[0], 0.0],
+            rotation: quat_unit(quat_mul(turn, s.rotation)),
+            angular_velocity: [0.0, 0.0, omega],
+            situation: s.situation,
+        })
+    }
+
+    /// Where the vessel is at `ut`, relative to its body: from its rails,
+    /// or as KSP last reported it.
+    pub fn position_at(&self, bodies: &nova_sim::Ephemeris, ut: f64) -> (u32, [f64; 3]) {
+        match self.rails_kinematics(bodies, ut) {
+            Some(k) => (k.body, k.position),
+            None => (self.kinematics.body, self.kinematics.position),
+        }
+    }
+
+    /// Standing on the ground.
+    pub fn landed(&self) -> bool {
+        matches!(self.kinematics.situation, Situation::Prelaunch | Situation::Landed | Situation::Splashed)
     }
 
     pub fn part_ids(&self) -> Vec<PartId> {
@@ -438,12 +577,19 @@ impl World {
                 kinematics,
                 part_kinematics: Vec::new(),
                 orbit: None,
+                trajectory: Trajectory::default(),
+                surface: None,
+                kind: VesselKind::Debris,
+                launched_ut: ut,
                 static_pressure_kpa: 0.0,
                 dirty: true,
                 sunlit: true,
                 fault: None,
             },
         );
+        if let Some(v) = self.vessels.get_mut(&id) {
+            v.kind = v.classify();
+        }
         Ok(id)
     }
 
@@ -523,19 +669,27 @@ impl World {
                 throttle: 0.0,
                 kinematics: kin.unwrap_or(v.kinematics),
                 part_kinematics: v.part_kinematics.iter().filter(|k| members.contains(&k.part)).cloned().collect(),
+                // A piece starts where physics has it; if the vessel was on
+                // rails the caller puts the piece on rails too.
                 orbit: None,
+                trajectory: Trajectory::default(),
+                surface: None,
+                kind: VesselKind::Debris,
+                launched_ut: v.launched_ut,
                 static_pressure_kpa: v.static_pressure_kpa,
                 dirty: true,
                 sunlit: v.sunlit,
                 fault: None,
             };
             new.normalise();
+            new.kind = new.classify();
             self.vessels.insert(id, new);
         }
         if let Some(v) = self.vessels.get_mut(&vessel) {
             v.revision += 1;
             v.dirty = true;
             v.normalise();
+            v.kind = v.classify();
         }
         Ok(new_ids)
     }
@@ -579,6 +733,7 @@ impl World {
         v.revision += 1;
         v.dirty = true;
         v.normalise();
+        v.kind = v.classify();
         Ok(true)
     }
 
@@ -615,6 +770,7 @@ impl World {
         va.revision += 1;
         va.dirty = true;
         va.normalise();
+        va.kind = va.classify();
         if self.active_vessel == b {
             self.active_vessel = a;
         }
@@ -629,7 +785,18 @@ impl World {
         Ok(v)
     }
 
-    /// The vessel and index of the part with this id.
+    /// Bring the kinematics of every vessel on rails to the world's UT:
+    /// what a desired world and a save are made from.
+    pub fn settle(&mut self, bodies: &nova_sim::Ephemeris) {
+        let ut = self.ut;
+        for v in self.vessels.values_mut() {
+            if let Some(k) = v.rails_kinematics(bodies, ut) {
+                v.kinematics = k;
+            }
+        }
+    }
+
+    /// The vessel holding the part with this id.
     pub fn find_part(&self, part: PartId) -> Option<VesselId> {
         self.vessels.values().find(|v| v.part(part).is_some()).map(|v| v.id)
     }
@@ -639,26 +806,70 @@ impl World {
 /// part was destroyed, or it was recovered or terminated). The server's
 /// choice, never KSP's (proto/nova_control.proto, SetActiveVessel).
 ///
-/// `pieces` are the vessels the ended one broke into. They come before
-/// every other vessel: the player stays with what is left of the craft.
-/// Among equals, a vessel that can be controlled (it has a command part)
-/// comes first, then the most massive, then the lowest id. If nothing
-/// controllable is left the player is given the largest piece of wreckage
-/// to watch; with no vessel at all the answer is 0, and nothing is flown.
-pub fn choose_active(world: &World, pieces: &BTreeSet<VesselId>) -> VesselId {
+/// 1. A piece of the break-up that ended it, if one can be controlled (it
+///    has a command part): the most massive, then the lowest id. `pieces`
+///    are the vessels that break-up made, and nothing shed earlier.
+/// 2. Otherwise the nearest of `nearby` that can be controlled: the caller
+///    lists the vessels that are materialised and stable, each with its
+///    distance from where the ended vessel was.
+/// 3. Otherwise none (0). Wreckage that cannot be controlled is never
+///    flown: the caller ends the flight.
+pub fn choose_active(world: &World, pieces: &BTreeSet<VesselId>, nearby: &BTreeMap<VesselId, f64>) -> VesselId {
     let ut = world.ut;
-    world
+    let piece = world
         .vessels
         .values()
-        .max_by(|a, b| {
-            let key = |v: &Vessel| (pieces.contains(&v.id), v.controllable());
-            key(a)
-                .cmp(&key(b))
-                .then(a.mass(ut).total_cmp(&b.mass(ut)))
-                // max_by keeps the last of equals: the lower id is the greater.
-                .then(b.id.cmp(&a.id))
-        })
-        .map_or(0, |v| v.id)
+        .filter(|v| pieces.contains(&v.id) && v.controllable())
+        // max_by keeps the last of equals: the lower id is the greater.
+        .max_by(|a, b| a.mass(ut).total_cmp(&b.mass(ut)).then(b.id.cmp(&a.id)));
+    if let Some(v) = piece {
+        return v.id;
+    }
+    nearby
+        .iter()
+        .filter(|(id, d)| d.is_finite() && world.vessels.get(id).is_some_and(|v| v.controllable()))
+        .min_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
+        .map_or(0, |(id, _)| *id)
+}
+
+/// Angle of a body's prime meridian from inertial +X at `ut`, radians.
+pub fn meridian(b: &nova_sim::Body, ut: f64) -> f64 {
+    b.rotation.initial_rotation_rad + spin(b) * ut
+}
+
+/// A body's rotation rate about +Z, rad/s.
+pub fn spin(b: &nova_sim::Body) -> f64 {
+    if b.rotation.rotates && b.rotation.period_seconds != 0.0 {
+        std::f64::consts::TAU / b.rotation.period_seconds
+    } else {
+        0.0
+    }
+}
+
+fn quat_about_z(angle: f64) -> [f64; 4] {
+    [0.0, 0.0, (0.5 * angle).sin(), (0.5 * angle).cos()]
+}
+
+/// The depth of a body's atmosphere, metres; 0 for none.
+pub fn atmosphere_depth(b: &nova_sim::Body) -> f64 {
+    b.atmosphere.as_ref().map_or(0.0, |a| a.depth_m.max(0.0))
+}
+
+/// The situation of a vessel on rails on `orbit`, in KSP's terms: escaping
+/// if the orbit leaves the body's sphere of influence, sub-orbital if it
+/// meets the surface or the atmosphere, orbiting otherwise.
+pub fn orbit_situation(bodies: &nova_sim::Ephemeris, orbit: &Orbit) -> Situation {
+    let Some(b) = trajectory::body(bodies, orbit.body) else { return Situation::Orbiting };
+    let el = &orbit.elements;
+    if crate::orbit::periapsis(el) < b.radius + atmosphere_depth(b) {
+        Situation::SubOrbital
+    } else if b.parent.is_some() && crate::orbit::apoapsis(el) > b.soi_radius {
+        Situation::Escaping
+    } else if b.parent.is_none() && !crate::orbit::closed(el) {
+        Situation::Escaping
+    } else {
+        Situation::Orbiting
+    }
 }
 
 /// `root` and everything below it.
@@ -791,12 +1002,8 @@ fn quat_from_columns(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [f64; 4] {
 /// proto/nova_control.proto). `None` if the site's body is not in `bodies`.
 pub fn launch_site(bodies: &nova_sim::Ephemeris, site: &LaunchSite, root_height: f64, ut: f64) -> Option<Kinematics> {
     let b = bodies.bodies().iter().find(|b| b.id.0 == site.body)?;
-    let omega = if b.rotation.rotates && b.rotation.period_seconds != 0.0 {
-        std::f64::consts::TAU / b.rotation.period_seconds
-    } else {
-        0.0
-    };
-    let theta = b.rotation.initial_rotation_rad + omega * ut + site.longitude;
+    let omega = spin(b);
+    let theta = meridian(b, ut) + site.longitude;
     let lat = site.latitude;
     let r = b.radius + site.altitude + root_height;
     let up = [lat.cos() * theta.cos(), lat.cos() * theta.sin(), lat.sin()];
@@ -864,10 +1071,11 @@ mod tests {
     }
 
     #[test]
-    fn the_next_active_vessel_is_a_piece_first_then_controllable_then_massive_then_the_lowest_id() {
+    fn the_next_active_vessel_is_a_controllable_piece_then_the_nearest_controllable_vessel_and_never_wreckage() {
         let k = Kinematics { body: 1, position: [700_000.0, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Orbiting };
         let mut w = World::new("t");
-        assert_eq!(choose_active(&w, &BTreeSet::new()), 0, "no vessel: none is active");
+        let none = BTreeMap::new();
+        assert_eq!(choose_active(&w, &BTreeSet::new(), &none), 0, "no vessel: none is active");
 
         // A two-stage craft broken in two: the core with its RTG (it can be
         // controlled, and is light) and everything else (heavy, and not).
@@ -878,17 +1086,21 @@ mod tests {
         let mass = |w: &World, id: VesselId| w.vessels[&id].mass(w.ut);
         assert!(w.vessels[&core].controllable() && !w.vessels[&wreck].controllable());
         assert!(mass(&w, wreck) > mass(&w, core) && mass(&w, core) > mass(&w, a) && mass(&w, a) == mass(&w, b));
+        assert_eq!((w.vessels[&core].kind, w.vessels[&wreck].kind), (VesselKind::Probe, VesselKind::Debris));
 
         let pieces = |ids: &[VesselId]| ids.iter().copied().collect::<BTreeSet<_>>();
-        assert_eq!(choose_active(&w, &pieces(&[core, wreck])), core, "among the pieces, the one that can be controlled, light as it is");
-        assert_eq!(choose_active(&w, &pieces(&[wreck])), wreck, "a piece before any other vessel, controllable or not");
-        assert_eq!(choose_active(&w, &pieces(&[])), core, "no piece: the controllable vessels, the most massive first");
-        assert_eq!(choose_active(&w, &pieces(&[a, b])), a, "equal in everything: the lowest id");
-        assert_eq!(choose_active(&w, &pieces(&[9999])), core, "a piece that no longer exists is not chosen");
-        w.remove_vessel(core).unwrap();
-        w.remove_vessel(a).unwrap();
-        w.remove_vessel(b).unwrap();
-        assert_eq!(choose_active(&w, &pieces(&[])), wreck, "nothing controllable is left: the wreckage is what there is to watch");
+        let near = |list: &[(VesselId, f64)]| list.iter().copied().collect::<BTreeMap<_, _>>();
+        assert_eq!(choose_active(&w, &pieces(&[core, wreck]), &none), core, "among the pieces, the one that can be controlled, light as it is");
+        assert_eq!(choose_active(&w, &pieces(&[wreck]), &none), 0, "wreckage is not flown: a piece that cannot be controlled is no choice");
+        assert_eq!(choose_active(&w, &pieces(&[wreck]), &near(&[(a, 900.0), (b, 20.0)])), b, "no controllable piece: the nearest controllable vessel");
+        assert_eq!(choose_active(&w, &pieces(&[]), &near(&[(wreck, 1.0), (a, 900.0)])), a, "the nearest that can be controlled, not the nearest");
+        assert_eq!(choose_active(&w, &pieces(&[a, b]), &none), a, "equal in everything: the lowest id");
+        assert_eq!(choose_active(&w, &pieces(&[]), &near(&[(a, 5.0), (b, 5.0)])), a, "equally near: the lowest id");
+        assert_eq!(choose_active(&w, &pieces(&[9999]), &near(&[(9998, 1.0)])), 0, "vessels that no longer exist are not chosen");
+        assert_eq!(choose_active(&w, &pieces(&[core]), &near(&[(a, 1.0)])), core, "a controllable piece before any other vessel, however near");
+        // Vessels that are neither pieces nor listed as near are not
+        // considered at all, controllable or not.
+        assert_eq!(choose_active(&w, &pieces(&[]), &none), 0);
         // It only answers; setting the active vessel is the core's.
         assert_eq!(w.active_vessel, 0);
     }

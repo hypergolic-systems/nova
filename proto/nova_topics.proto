@@ -7,8 +7,8 @@
 // One binary WebSocket message carries exactly one ClientMessage (UI ->
 // server) or one ServerMessage (server -> UI).
 //
-// Only the topics and commands needed so far (tanks, electrical power) are
-// defined. The planned catalogue is listed in docs/topic-protocol.md §5.
+// Only the topics and commands needed so far (the fleet and its orbits,
+// tanks, electrical power) are defined. The planned catalogue is listed in docs/topic-protocol.md §5.
 
 syntax = "proto3";
 package nova.topics;
@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 3;
+  PROTOCOL_VERSION_CURRENT = 4;
 }
 
 // ---------------------------------------------------------------------------
@@ -107,10 +107,12 @@ enum TopicKind {
   TOPIC_KIND_CLOCK = 1;     // payload: Clock
   TOPIC_KIND_SESSION = 2;   // payload: Session
   TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
+  TOPIC_KIND_BODIES = 4;    // payload: BodyList
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
   TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
+  TOPIC_KIND_VESSEL_ORBIT = 23;      // payload: VesselOrbit
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -139,9 +141,11 @@ message TopicData {
     Clock clock = 10;
     Session session = 11;
     VesselList vessels = 12;
+    BodyList bodies = 13;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
     VesselPower power = 22;
+    VesselOrbit orbit = 23;
   }
 }
 
@@ -225,6 +229,27 @@ message VesselList {
   repeated uint32 removed = 2;
 }
 
+// What a vessel is, for how it is listed. The server's to say; for now it
+// follows from the parts (a command part makes a probe).
+enum VesselKind {
+  VESSEL_KIND_UNSPECIFIED = 0;
+  VESSEL_KIND_DEBRIS = 1;
+  VESSEL_KIND_PROBE = 2;
+  VESSEL_KIND_SHIP = 3;
+}
+
+// KSP's Vessel.Situations, with the same meanings.
+enum Situation {
+  SITUATION_UNSPECIFIED = 0;
+  SITUATION_PRELAUNCH = 1;
+  SITUATION_LANDED = 2;
+  SITUATION_SPLASHED = 3;
+  SITUATION_FLYING = 4;
+  SITUATION_SUB_ORBITAL = 5;
+  SITUATION_ORBITING = 6;
+  SITUATION_ESCAPING = 7;
+}
+
 message VesselSummary {
   uint32 id = 1;
   string name = 2;
@@ -232,6 +257,65 @@ message VesselSummary {
   // (solver-spec §6.6): the reason, for display. Nothing flows on the vessel
   // while this is set.
   string fault = 3;
+  VesselKind kind = 4;
+  Situation situation = 5;
+  uint32 body = 6;       // index into BODIES
+  string body_name = 7;  // the same body, for a list that has not subscribed to BODIES
+  // Absent for a vessel standing on the ground.
+  OrbitSummary orbit = 8;
+  uint32 part_count = 9;
+  uint32 crew = 10;       // always 0: there is no crew yet
+  double launched_ut = 11;
+  // The server holds its trajectory (an orbit, or a place on the ground).
+  // False while KSP's physics has it; then `orbit` is the osculating one,
+  // refreshed at most once a second while it is changing.
+  bool on_rails = 12;
+  // The KSP client has its parts in the scene.
+  bool materialised = 13;
+}
+
+// The numbers a fleet list shows. Constant between orbit events for a
+// vessel on rails.
+message OrbitSummary {
+  // Metres above the body's radius. Absent for an orbit that does not
+  // come back (it leaves the sphere of influence, or is open).
+  optional double apoapsis = 1;
+  double periapsis = 2;
+  optional double period = 3;  // seconds
+  double inclination = 4;      // radians
+  double eccentricity = 5;
+}
+
+// The celestial bodies, as KSP reported them (fixtures until it has).
+// Never sent as a delta.
+message BodyList {
+  repeated Body bodies = 1;
+}
+
+message Body {
+  uint32 index = 1;
+  string name = 2;
+  sint32 parent = 3;  // index, or -1 for the star
+  double mu = 4;      // m^3/s^2
+  double radius = 5;  // m
+  double soi_radius = 6;         // m; 0 for the star
+  double atmosphere_depth = 7;   // m; 0 for none
+  double rotation_period = 8;    // seconds; 0 if it does not rotate
+  double initial_rotation = 9;   // radians, at UT 0
+  Elements orbit = 10;           // about `parent`; absent for the star
+}
+
+// Keplerian elements. Angles in radians; the reference plane is the XY
+// plane of the body's inertial frame, +Z north. A hyperbola has a negative
+// semi-major axis, and its mean anomaly is e·sinh H − H.
+message Elements {
+  double semi_major_axis = 1;
+  double eccentricity = 2;
+  double inclination = 3;
+  double lan = 4;
+  double argument_of_periapsis = 5;
+  double mean_anomaly_at_epoch = 6;
+  double epoch = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +336,90 @@ message PartNode {
   uint32 parent = 2;  // zero for the root
   string name = 3;    // part definition name
   string title = 4;   // display title
+}
+
+// Where a vessel is going. Never sent as a delta.
+//
+// Everything here is a function of universal time that the client
+// evaluates itself: a patch is exact from `start_ut` to `end_ut`, and the
+// position at any UT in between follows from its elements and the body's
+// `mu`. For a vessel on rails a frame is sent only when the trajectory
+// changes: it goes on or off rails, it crosses into another sphere of
+// influence (the first patch drops off the front), or a later patch
+// becomes known. A vessel in a parking orbit sends one frame and then
+// nothing, at any warp rate.
+//
+// For a vessel KSP's physics holds (`on_rails` false) the one patch is the
+// osculating orbit, from the state KSP last reported; it is resent at most
+// once a second while it is changing (a burn, drag) and not at all while
+// the vessel coasts.
+message VesselOrbit {
+  uint32 vessel = 1;
+  bool on_rails = 2;
+  // Set for a vessel standing on the ground; then there are no patches.
+  SurfacePosition surface = 3;
+  // The patch the vessel is on, then the ones that follow.
+  repeated OrbitPatch patches = 4;
+  // What is coming, in time order: the next periapsis and apoapsis of the
+  // current patch, atmosphere entry, and what ends each patch.
+  repeated OrbitEvent events = 5;
+}
+
+message SurfacePosition {
+  uint32 body = 1;
+  double latitude = 2;   // radians
+  double longitude = 3;  // radians
+  double altitude = 4;   // of the vessel's root part, metres above the body's radius
+}
+
+enum PatchEnd {
+  PATCH_END_UNSPECIFIED = 0;
+  PATCH_END_FINAL = 1;      // it does not end: a closed orbit nothing disturbs
+  PATCH_END_ESCAPE = 2;     // leaves the sphere of influence for the parent body's
+  PATCH_END_ENCOUNTER = 3;  // enters a daughter body's sphere of influence
+  PATCH_END_IMPACT = 4;     // reaches the surface
+  // Encounters have been searched for as far as `end_ut` and none found;
+  // the patch carries on, and a later frame says how.
+  PATCH_END_HORIZON = 5;
+}
+
+message OrbitPatch {
+  uint32 body = 1;
+  Elements elements = 2;
+  double mu = 3;        // of `body`, so the patch can be evaluated by itself
+  double start_ut = 4;
+  // Absent for PATCH_END_FINAL.
+  optional double end_ut = 5;
+  PatchEnd end = 6;
+  uint32 next_body = 7;  // ESCAPE, ENCOUNTER: the body of the next patch
+  // Metres above the body's radius; apoapsis and period are absent for an
+  // open orbit.
+  double periapsis = 8;
+  optional double apoapsis = 9;
+  optional double period = 10;
+}
+
+enum OrbitEventKind {
+  ORBIT_EVENT_KIND_UNSPECIFIED = 0;
+  ORBIT_EVENT_KIND_PERIAPSIS = 1;
+  ORBIT_EVENT_KIND_APOAPSIS = 2;
+  ORBIT_EVENT_KIND_ESCAPE = 3;
+  ORBIT_EVENT_KIND_ENCOUNTER = 4;
+  ORBIT_EVENT_KIND_ATMOSPHERE_ENTRY = 5;
+  ORBIT_EVENT_KIND_IMPACT = 6;
+}
+
+message OrbitEvent {
+  OrbitEventKind kind = 1;
+  // When it first happens after the frame was made.
+  double ut = 2;
+  uint32 body = 3;  // the body of the patch it is on; for ESCAPE and ENCOUNTER, the body entered
+  // Greater than zero for an event that comes round again (periapsis and
+  // apoapsis of a closed orbit): it recurs at `ut + k * period` for as long
+  // as the patch lasts (`until`). The client steps it forward by itself;
+  // no frame is sent when one passes.
+  double period = 4;
+  optional double until = 5;
 }
 
 // Keyed by part id. Delta merge: each entry in `parts` replaces the entry with
@@ -353,6 +521,9 @@ message Command {
     RevertToLaunch revert_to_launch = 33;
     RevertToEditor revert_to_editor = 34;
     SwitchVessel switch_vessel = 35;
+    FlyVessel fly_vessel = 36;
+    RecoverVessel recover_vessel = 37;
+    TerminateVessel terminate_vessel = 38;
   }
 }
 
@@ -374,6 +545,23 @@ message RevertToLaunch {}
 message RevertToEditor {}
 
 message SwitchVessel {
+  uint32 vessel = 1;
+}
+
+// Fly a vessel from outside the flight scene (the tracking station's
+// "Fly"): it becomes the active vessel and the game enters flight with it
+// materialised where the server has it.
+message FlyVessel {
+  uint32 vessel = 1;
+}
+
+// As the control channel's Recover and Terminate (nova_control.proto).
+// Recover is REFUSED unless the vessel stands on the home body.
+message RecoverVessel {
+  uint32 vessel = 1;
+}
+
+message TerminateVessel {
   uint32 vessel = 1;
 }
 

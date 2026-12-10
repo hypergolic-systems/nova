@@ -116,6 +116,7 @@ namespace Nova.Client {
           RotationPeriod = body.rotationPeriod,
           InitialRotation = body.initialRotation * Math.PI / 180.0,
           TidallyLocked = body.tidallyLocked,
+          AtmosphereDepth = body.atmosphere ? body.atmosphereDepth : 0.0,
         };
         if (def.Parent >= 0) {
           Orbit o = body.orbit;

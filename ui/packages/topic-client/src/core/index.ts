@@ -25,6 +25,19 @@ export {
   VesselStructureTopic,
   VesselTanksTopic,
   VesselPowerTopic,
+  BodiesTopic,
+  VesselOrbitTopic,
   type TopicDef,
   type TopicScope,
 } from './topics';
+export {
+  orbitState,
+  patchAt,
+  trajectoryState,
+  nextOccurrence,
+  upcomingEvents,
+  type ElementsLike,
+  type PatchLike,
+  type OrbitEventLike,
+  type OrbitState,
+} from './orbit';

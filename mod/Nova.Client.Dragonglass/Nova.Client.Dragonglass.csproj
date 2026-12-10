@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The one place Nova.Client meets Dragonglass: the NovaVesselPointer topic
+    (VesselPointerTopic.cs). A separate assembly, installed only where
+    Dragonglass is, so that Nova.Client itself has no reference to it.
+
+    Builds against Dragonglass.Telemetry.dll from $(DragonglassPath)
+    (DRAGONGLASS_PATH), and Nova.Client.dll from mod/Nova.Client/build.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Nova.Client.Dragonglass</RootNamespace>
+    <AssemblyName>Nova.Client.Dragonglass</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <OutputPath>build/</OutputPath>
+    <DebugType>portable</DebugType>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <KspStubs>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'stubs'))</KspStubs>
+    <DragonglassPath Condition="'$(DragonglassPath)' == ''">$(DRAGONGLASS_PATH)</DragonglassPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp"><HintPath>$(KspStubs)/Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(KspStubs)/UnityEngine.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System"><HintPath>$(KspStubs)/System.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(KspStubs)/System.Core.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="mscorlib"><HintPath>$(KspStubs)/mscorlib.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Dragonglass.Telemetry"><HintPath>$(DragonglassPath)/mod/Dragonglass.Telemetry/build/Dragonglass.Telemetry.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Nova.Client"><HintPath>../Nova.Client/build/Nova.Client.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+
+</Project>

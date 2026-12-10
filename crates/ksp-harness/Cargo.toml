@@ -24,4 +24,5 @@ nova-proto = { path = "../nova-proto" }
 nova-scripted-client = { path = "../scripted-client" }
 # The definition-file format, for the attach nodes the harness extracts.
 nova-server = { path = "../nova-server" }
+nova-sim = { path = "../nova-sim" }
 prost.workspace = true

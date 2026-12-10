@@ -291,6 +291,13 @@ client-proto:
 client-build config="Release": client-proto
     dotnet build mod/Nova.Client/Nova.Client.csproj -c {{config}}
 
+# The NovaVesselPointer topic on Dragonglass's in-game telemetry
+# (mod/Nova.Client.Dragonglass): needs $DRAGONGLASS_PATH with a built
+# Dragonglass.Telemetry.dll. Installed by client-install only where
+# Dragonglass is. Not exercised headless: Dragonglass does not run there.
+client-dragonglass-build config="Release": _dragonglass-check client-build
+    dotnet build mod/Nova.Client.Dragonglass/Nova.Client.Dragonglass.csproj -c {{config}}
+
 # Install Nova.Client and a release nova-server into a KSP directory as
 # GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server, and
 # Data/: Nova's definition files, from data/).
@@ -311,6 +318,13 @@ client-install ksp_path: client-build
     cp mod/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
+    # Where Dragonglass is installed, the bridge that publishes Nova's
+    # in-game topic on it (NovaVesselPointer). Nova.Client runs without.
+    if [ -d "$ksp/GameData/Dragonglass" ] && [ -n "{{dragonglass_path}}" ]; then
+        just client-dragonglass-build
+        cp mod/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
+        echo "Dragonglass is installed: added Nova.Client.Dragonglass.dll"
+    fi
     echo "Installed → $ksp/GameData/Nova"
 
 # The stock parts Nova has stand-in definitions for (data/Parts/Stock):
@@ -330,7 +344,18 @@ harness-nova-install: test-driver-install harness-build
 #   just harness-nova nova-connect        one scenario
 harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
-        --fast-boot stub-textures run {{scenarios}}
+        --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
+
+# The scenarios for the world beyond one flight (crates/ksp-harness/src/nova_fleet.rs):
+# ghosts, the tracking station, time warp on rails, sphere-of-influence
+# changes, physics range, saves with several vessels, the active-vessel
+# rule. Their vessels are put straight into orbit by the server's
+# development placement command, which NOVA_DEV_COMMANDS=1 switches on.
+#   just harness-nova-fleet               all of them, one KSP (~6 min)
+#   just harness-nova-fleet nova-warp     one scenario
+harness-nova-fleet scenarios="nova-ephemeris nova-tracking nova-warp nova-soi nova-rendezvous nova-fleet-saves nova-wreck": harness-nova-install
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
 # Nova's definitions with one more file, for a part KSP does not have: what
 # nova-missing-part starts the server on.

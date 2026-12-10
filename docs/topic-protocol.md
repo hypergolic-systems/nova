@@ -89,8 +89,8 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 
 | Scope | `id` | Defined now | Planned (indicative) |
 |---|---|---|---|
-| World | 0 | `CLOCK`, `SESSION`, `VESSELS` | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_CRAFT`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_ORBIT`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES` | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_CRAFT`, `EDITOR_PREVIEW` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -98,6 +98,10 @@ Ids are 32-bit unsigned integers minted by the server, and are also KSP's own id
 **Granularity.** Vessel topics are cut by subsystem, not by part. A panel subscribes to one topic for the vessel, and the topic lists only the parts that have that subsystem. This is the fix for issue #19, where each of six panels subscribed to three topics for every part. Subsystem topics are *keyed* by part id and send deltas (§5.3), so a change to one part costs one entry, not the vessel.
 
 `VESSEL_POWER` lists, per part, its battery (charge as a ramp, capacity, and a low-charge alarm with the levels at which it is raised and cleared) and its electrical devices (kind, power now, rated power, whether it is wanted to run, and for a fuel cell the battery fractions at which its controller starts and stops it). A device's power is constant between events, and on a vessel the batteries' rates sum to the devices' powers.
+
+**The fleet.** A `VESSELS` entry is what a fleet list shows of a vessel: its name, kind (probe, ship, debris: the server's to say, for now from the parts), situation (KSP's seven), the body it is at (index into `BODIES`, and the name), an orbit summary (apoapsis and periapsis above the body's radius, period, inclination, eccentricity; absent for a vessel on the ground; apoapsis and period absent for an orbit that does not come back), part count, crew (always 0 yet), launch UT, whether the server holds its trajectory (`on_rails`) and whether KSP has its parts in the scene (`materialised`). An entry is resent when one of these changes: for a vessel on rails that is at an orbit event (a handoff, a sphere-of-influence change), never as it goes round. `BODIES` is the body table KSP reported (fixtures until it has): static, sent once.
+
+`VESSEL_ORBIT` is where a vessel is going (§6.6).
 
 A vessel whose resource simulation has stopped (solver-spec §6.6) says so in its `VESSELS` entry (`VesselSummary.fault`); its topics then show nothing flowing.
 
@@ -178,6 +182,16 @@ v(t) = target + (value − target) × exp(−max(0, t − ut) / tau)
 
 Throttle, attitude demand and live thrust change frame to frame and have no law to extrapolate. They are sent as plain values on their topic, at no more than 20 Hz while changing and not at all while steady. The client may smooth them for display.
 
+### 6.6 Orbits
+
+`VESSEL_ORBIT` follows the same principle as a `Ramp`: the server sends the law, the client evaluates it.
+
+- A trajectory is a list of **patches**, the one the vessel is on first. A patch is Keplerian elements about a body, with the body's `mu` (so it can be evaluated by itself), the UT it starts and the UT and manner in which it ends: `FINAL` (it does not), `ESCAPE` to the parent body, `ENCOUNTER` with a daughter body, `IMPACT`, or `HORIZON` (encounters have been looked for this far and none found; the patch carries on). Position and velocity at any UT inside a patch follow from its elements in closed form (`orbitState` in the reference client).
+- **Events** are what is coming: the next periapsis and apoapsis of the current patch, atmosphere entry, and what ends each patch. An event that comes round again carries its `period` and the client steps it forward (`ut + k·period`, up to `until`); no frame is sent when a periapsis passes.
+- **When a frame is sent.** For a vessel on rails: when it goes on or off rails, when it crosses into another sphere of influence (the first patch drops off the front; until that frame arrives the client is already on the next patch, by its `start_ut`), when a later patch becomes known, when it lands or is placed. A vessel in a parking orbit sends one frame and then nothing, at any warp rate.
+- **Under physics** (`on_rails` false) the one patch is the osculating orbit from the state KSP last reported. It is a §6.4 quantity: resent at most once a second of real time while it is changing (a burn, drag), and not while the vessel coasts.
+- A vessel standing on the ground has no patches and a `surface` position (body, latitude, longitude, altitude).
+
 ### 6.5 Discontinuities: load, quickload, revert
 
 `Clock.epoch` identifies a timeline. Any operation after which UT is not a continuation of what came before (load, quickload, revert to launch, revert to editor) changes it.
@@ -230,7 +244,7 @@ Local failures, with no `CommandResult`: `disconnected` (not connected, or the c
 
 A control that produces a stream of values (a slider being dragged) must not send one command per pointer event. It should keep at most one command in flight per control and send the latest value when that one returns.
 
-Commands on this channel are operations on world state. The game-level commands the UI may send are `Quicksave`, `Quickload`, `LoadGame`, `RevertToLaunch`, `RevertToEditor` and `SwitchVessel`. The four that replace the timeline are answered as §6.5 describes; the server tells KSP separately (a `Reconcile` on the control channel), and `OK` does not wait for KSP to have rebuilt the scene. `UNAVAILABLE` covers "there is no quicksave", "there is no save of that name" and "there is no launch to revert to".
+Commands on this channel are operations on world state. The game-level commands the UI may send are `Quicksave`, `Quickload`, `LoadGame`, `RevertToLaunch`, `RevertToEditor`, `SwitchVessel`, and for a fleet view `FlyVessel` (the tracking station's Fly: the vessel becomes active and the game enters flight with it materialised where the server has it), `RecoverVessel` and `TerminateVessel` (as the control channel's; Recover is `REFUSED` unless the vessel stands on the home body). The four that replace the timeline are answered as §6.5 describes; the server tells KSP separately (a `Reconcile` on the control channel), and `OK` does not wait for KSP to have rebuilt the scene. `UNAVAILABLE` covers "there is no quicksave", "there is no save of that name" and "there is no launch to revert to".
 
 ## 9. Client behaviour (reference implementation)
 

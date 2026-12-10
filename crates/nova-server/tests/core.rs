@@ -23,6 +23,7 @@ fn core(name: &str) -> Core {
     Core::new(Config {
         data_dir: data_dir(name),
         dev: false,
+            dev_commands: true,
         token: "t".into(),
         build: "b".into(),
         instance: "i".into(),
@@ -323,7 +324,7 @@ fn going_on_rails_hands_the_trajectory_to_the_server_which_answers_with_the_orbi
     };
     let out = c.handle(
         2.0,
-        frame(1, c.epoch(), 100.0, vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics) })]),
+        frame(1, c.epoch(), 100.0, vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics), ..Default::default() })]),
     );
     assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
     let set = out

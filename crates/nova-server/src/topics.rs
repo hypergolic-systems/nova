@@ -10,7 +10,21 @@ use pb::server_event::Kind as Ev;
 use pb::topic_data::Payload;
 use pb::{AbsentReason, TopicKind};
 
-use crate::world::{PartId, Scene, Vessel, VesselId, World};
+use crate::orbit;
+use crate::trajectory::{self, EventKind, PatchEnd};
+use crate::world::{self, Orbit, PartId, Scene, Situation, Vessel, VesselId, VesselKind, World};
+use nova_sim::Ephemeris;
+
+/// What a topic's payload is made from, besides the clock.
+pub struct View<'a> {
+    pub world: &'a World,
+    pub bodies: &'a Ephemeris,
+    /// The vessels the KSP client has materialised.
+    pub bubble: &'a BTreeSet<VesselId>,
+    /// The osculating orbit of each vessel KSP's physics holds, as last
+    /// looked at.
+    pub osculating: &'a BTreeMap<VesselId, Orbit>,
+}
 
 pub type ConnId = u64;
 
@@ -49,8 +63,11 @@ pub struct Pending {
     pub removed: BTreeMap<VesselId, (AbsentReason, VesselId)>,
     /// Vessels whose part set or tree changed.
     pub structure: BTreeSet<VesselId>,
-    /// Vessels whose summary changed (a fault raised or cleared).
+    /// Vessels whose summary changed (a fault raised or cleared, its
+    /// situation, its orbit, whether it is materialised).
     pub summary: BTreeSet<VesselId>,
+    /// Vessels whose trajectory changed.
+    pub orbit: BTreeSet<VesselId>,
     /// Per vessel: parts whose tank state changed, and parts that left.
     pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
     /// Per vessel: parts whose electrical state changed, and parts that left.
@@ -66,6 +83,7 @@ impl Pending {
             && self.removed.is_empty()
             && self.structure.is_empty()
             && self.summary.is_empty()
+            && self.orbit.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -108,8 +126,187 @@ fn clock_payload(c: &ClockFrame) -> Payload {
     Payload::Clock(pb::Clock { ut: c.ut, rate: c.rate, paused: c.paused, server_time: c.server_time, epoch: c.epoch })
 }
 
-fn summary(v: &Vessel) -> pb::VesselSummary {
-    pb::VesselSummary { id: v.id, name: v.name.clone(), fault: v.fault.clone().unwrap_or_default() }
+fn situation(s: Situation) -> pb::Situation {
+    match s {
+        Situation::Prelaunch => pb::Situation::Prelaunch,
+        Situation::Landed => pb::Situation::Landed,
+        Situation::Splashed => pb::Situation::Splashed,
+        Situation::Flying => pb::Situation::Flying,
+        Situation::SubOrbital => pb::Situation::SubOrbital,
+        Situation::Orbiting => pb::Situation::Orbiting,
+        Situation::Escaping => pb::Situation::Escaping,
+    }
+}
+
+fn kind(k: VesselKind) -> pb::VesselKind {
+    match k {
+        VesselKind::Debris => pb::VesselKind::Debris,
+        VesselKind::Probe => pb::VesselKind::Probe,
+        VesselKind::Ship => pb::VesselKind::Ship,
+    }
+}
+
+fn elements(el: &nova_sim::OrbitalElements) -> pb::Elements {
+    pb::Elements {
+        semi_major_axis: el.semi_major_axis,
+        eccentricity: el.eccentricity,
+        inclination: el.inclination,
+        lan: el.lan,
+        argument_of_periapsis: el.arg_periapsis,
+        mean_anomaly_at_epoch: el.mean_anomaly_at_epoch,
+        epoch: el.epoch,
+    }
+}
+
+/// The orbit shown for a vessel: its rails', or the osculating one.
+fn shown_orbit(view: &View, v: &Vessel) -> Option<Orbit> {
+    v.orbit.or_else(|| view.osculating.get(&v.id).copied())
+}
+
+/// Apoapsis (if the orbit comes back within the sphere of influence),
+/// periapsis, both above the body's radius, and the period.
+fn extent(bodies: &Ephemeris, o: &Orbit) -> (Option<f64>, f64, Option<f64>) {
+    let Some(b) = trajectory::body(bodies, o.body) else { return (None, 0.0, None) };
+    let returns = orbit::closed(&o.elements) && orbit::apoapsis(&o.elements) <= b.soi_radius;
+    (
+        returns.then(|| orbit::apoapsis(&o.elements) - b.radius),
+        orbit::periapsis(&o.elements) - b.radius,
+        returns.then(|| orbit::period(b.mu, &o.elements)),
+    )
+}
+
+fn summary(view: &View, v: &Vessel) -> pb::VesselSummary {
+    let body = v.orbit.map(|o| o.body).or(v.surface.map(|s| s.body)).unwrap_or(v.kinematics.body);
+    pb::VesselSummary {
+        id: v.id,
+        name: v.name.clone(),
+        fault: v.fault.clone().unwrap_or_default(),
+        kind: kind(v.kind) as i32,
+        situation: situation(v.kinematics.situation) as i32,
+        body,
+        body_name: trajectory::body(view.bodies, body).map(|b| b.name.clone()).unwrap_or_default(),
+        orbit: shown_orbit(view, v).filter(|_| !v.landed()).map(|o| {
+            let (apoapsis, periapsis, period) = extent(view.bodies, &o);
+            pb::OrbitSummary {
+                apoapsis,
+                periapsis,
+                period,
+                inclination: o.elements.inclination,
+                eccentricity: o.elements.eccentricity,
+            }
+        }),
+        part_count: v.parts.len() as u32,
+        crew: 0,
+        launched_ut: v.launched_ut,
+        on_rails: v.on_rails(),
+        materialised: view.bubble.contains(&v.id),
+    }
+}
+
+fn bodies_payload(bodies: &Ephemeris) -> Payload {
+    Payload::Bodies(pb::BodyList {
+        bodies: bodies
+            .bodies()
+            .iter()
+            .map(|b| pb::Body {
+                index: b.id.0,
+                name: b.name.clone(),
+                parent: b.parent.map_or(-1, |p| p.0 as i32),
+                mu: b.mu,
+                radius: b.radius,
+                soi_radius: if b.soi_radius.is_finite() { b.soi_radius } else { 0.0 },
+                atmosphere_depth: world::atmosphere_depth(b),
+                rotation_period: if b.rotation.rotates { b.rotation.period_seconds } else { 0.0 },
+                initial_rotation: b.rotation.initial_rotation_rad,
+                orbit: b.orbit.as_ref().map(elements),
+            })
+            .collect(),
+    })
+}
+
+fn patch(bodies: &Ephemeris, p: &trajectory::Patch) -> pb::OrbitPatch {
+    let (apoapsis, periapsis, period) = extent(bodies, &p.orbit);
+    let (end, next_body) = match p.end_kind {
+        PatchEnd::Final => (pb::PatchEnd::Final, 0),
+        PatchEnd::Escape { to } => (pb::PatchEnd::Escape, to),
+        PatchEnd::Encounter { to } => (pb::PatchEnd::Encounter, to),
+        PatchEnd::Impact => (pb::PatchEnd::Impact, 0),
+        PatchEnd::Horizon => (pb::PatchEnd::Horizon, 0),
+    };
+    pb::OrbitPatch {
+        body: p.orbit.body,
+        elements: Some(elements(&p.orbit.elements)),
+        mu: trajectory::body(bodies, p.orbit.body).map_or(0.0, |b| b.mu),
+        start_ut: p.start,
+        end_ut: p.end.is_finite().then_some(p.end),
+        end: end as i32,
+        next_body,
+        periapsis,
+        apoapsis,
+        period,
+    }
+}
+
+fn orbit_payload(view: &View, v: &Vessel) -> Payload {
+    let bodies = view.bodies;
+    let ut = view.world.ut;
+    let mut out = pb::VesselOrbit { vessel: v.id, on_rails: v.on_rails(), ..Default::default() };
+    if v.landed() {
+        let (body, p) = v.position_at(bodies, ut);
+        if let Some(b) = trajectory::body(bodies, body) {
+            let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            if r > 0.0 {
+                out.surface = Some(pb::SurfacePosition {
+                    body,
+                    latitude: (p[2] / r).clamp(-1.0, 1.0).asin(),
+                    longitude: (p[1].atan2(p[0]) - world::meridian(b, ut)).rem_euclid(std::f64::consts::TAU),
+                    altitude: r - b.radius,
+                });
+            }
+        }
+        return Payload::Orbit(out);
+    }
+    // On rails: the patches worked out. Under physics: the osculating orbit
+    // alone, as a patch with no end in sight.
+    let patches: Vec<trajectory::Patch> = if v.orbit.is_some() {
+        v.trajectory.patches.clone()
+    } else {
+        view.osculating
+            .get(&v.id)
+            .map(|o| trajectory::Patch { orbit: *o, start: ut, end: f64::INFINITY, end_kind: PatchEnd::Final })
+            .into_iter()
+            .collect()
+    };
+    for (i, p) in patches.iter().enumerate() {
+        out.patches.push(patch(bodies, p));
+        let Some(b) = trajectory::body(bodies, p.orbit.body) else { continue };
+        for e in trajectory::events(bodies, p, ut, world::atmosphere_depth(b)) {
+            let recurring = matches!(e.kind, EventKind::Periapsis | EventKind::Apoapsis);
+            // Of later patches only what ends them, and their periapsis.
+            if i > 0 && e.kind == EventKind::Apoapsis {
+                continue;
+            }
+            let (kind, body) = match e.kind {
+                EventKind::Periapsis => (pb::OrbitEventKind::Periapsis, e.body),
+                EventKind::Apoapsis => (pb::OrbitEventKind::Apoapsis, e.body),
+                EventKind::Escape { to } => (pb::OrbitEventKind::Escape, to),
+                EventKind::Encounter { to } => (pb::OrbitEventKind::Encounter, to),
+                EventKind::AtmosphereEntry => (pb::OrbitEventKind::AtmosphereEntry, e.body),
+                EventKind::Impact => (pb::OrbitEventKind::Impact, e.body),
+            };
+            let period = orbit::period(b.mu, &p.orbit.elements);
+            let recurs = recurring && period.is_finite();
+            out.events.push(pb::OrbitEvent {
+                kind: kind as i32,
+                ut: e.ut,
+                body,
+                period: if recurs { period } else { 0.0 },
+                until: (recurs && p.end.is_finite() && p.end_kind != PatchEnd::Horizon).then_some(p.end),
+            });
+        }
+    }
+    out.events.sort_by(|a, b| a.ut.total_cmp(&b.ut));
+    Payload::Orbit(out)
 }
 
 fn structure_payload(v: &Vessel) -> Payload {
@@ -210,7 +407,8 @@ fn part_power(v: &Vessel, p: &crate::world::Part) -> pb::PartPower {
 }
 
 /// The full state of one topic, or its absence.
-pub fn snapshot(world: &World, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
+pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
+    let world = view.world;
     match kind {
         TopicKind::Clock => data(sub, false, clock_payload(clock)),
         TopicKind::Session => data(
@@ -224,8 +422,16 @@ pub fn snapshot(world: &World, clock: &ClockFrame, sub: u32, kind: TopicKind, id
         TopicKind::Vessels => data(
             sub,
             false,
-            Payload::Vessels(pb::VesselList { vessels: world.vessels.values().map(summary).collect(), removed: vec![] }),
+            Payload::Vessels(pb::VesselList {
+                vessels: world.vessels.values().map(|v| summary(view, v)).collect(),
+                removed: vec![],
+            }),
         ),
+        TopicKind::Bodies => data(sub, false, bodies_payload(view.bodies)),
+        TopicKind::VesselOrbit => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, orbit_payload(view, v)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
         TopicKind::VesselStructure => match world.vessels.get(&id) {
             Some(v) => data(sub, false, structure_payload(v)),
             None => absent(sub, AbsentReason::Unknown, 0),
@@ -258,7 +464,8 @@ pub fn snapshot(world: &World, clock: &ClockFrame, sub: u32, kind: TopicKind, id
 
 /// The events one connection is owed for `pending`, in the order the
 /// protocol requires.
-pub fn frames(world: &World, clock: &ClockFrame, conn: &TopicConn, pending: &Pending) -> Vec<pb::ServerEvent> {
+pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pending) -> Vec<pb::ServerEvent> {
+    let world = view.world;
     let mut out = Vec::new();
     if !conn.welcomed {
         return out;
@@ -267,17 +474,17 @@ pub fn frames(world: &World, clock: &ClockFrame, conn: &TopicConn, pending: &Pen
         // §6.5: the Clock frame with the new epoch first, then a fresh answer
         // for every other live subscription.
         for (&sub, &(kind, id)) in conn.subs.iter().filter(|(_, (k, _))| *k == TopicKind::Clock) {
-            out.push(snapshot(world, clock, sub, kind, id));
+            out.push(snapshot(view, clock, sub, kind, id));
         }
         for (&sub, &(kind, id)) in conn.subs.iter().filter(|(_, (k, _))| *k != TopicKind::Clock) {
-            out.push(snapshot(world, clock, sub, kind, id));
+            out.push(snapshot(view, clock, sub, kind, id));
         }
         return out;
     }
     for (&sub, &(kind, id)) in &conn.subs {
         match kind {
-            TopicKind::Clock if pending.clock => out.push(snapshot(world, clock, sub, kind, id)),
-            TopicKind::Session if pending.session => out.push(snapshot(world, clock, sub, kind, id)),
+            TopicKind::Clock if pending.clock => out.push(snapshot(view, clock, sub, kind, id)),
+            TopicKind::Session if pending.session => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Vessels
                 if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
             {
@@ -286,20 +493,24 @@ pub fn frames(world: &World, clock: &ClockFrame, conn: &TopicConn, pending: &Pen
                     sub,
                     true,
                     Payload::Vessels(pb::VesselList {
-                        vessels: changed.iter().filter_map(|v| world.vessels.get(v)).map(summary).collect(),
+                        vessels: changed.iter().filter_map(|v| world.vessels.get(v)).map(|v| summary(view, v)).collect(),
                         removed: pending.removed.keys().copied().collect(),
                     }),
                 ));
             }
-            TopicKind::VesselStructure | TopicKind::VesselTanks | TopicKind::VesselPower => {
+            TopicKind::VesselStructure | TopicKind::VesselTanks | TopicKind::VesselPower | TopicKind::VesselOrbit => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
                     // It came into existence: the subscription was absent.
-                    out.push(snapshot(world, clock, sub, kind, id));
+                    out.push(snapshot(view, clock, sub, kind, id));
                 } else if kind == TopicKind::VesselStructure {
                     if pending.structure.contains(&id) {
-                        out.push(snapshot(world, clock, sub, kind, id));
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselOrbit {
+                    if pending.orbit.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselTanks {
                     let (Some((parts, removed)), Some(v)) = (pending.tanks.get(&id), world.vessels.get(&id)) else {

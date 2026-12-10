@@ -58,9 +58,15 @@
 //!   time layer has no watch on a sum of stores); a battery's low-charge
 //!   alarm is a pair of watches.
 //!
+//! Sunlight follows the vessel's rails ([`sunlight`]): day and night in a
+//! cycle for a closed orbit (the shadow of the body orbited) and for a
+//! vessel on the ground (the horizon), with the Sun's direction moving as
+//! the body goes round the star; the schedule is worked out again every
+//! five degrees of that motion.
+//!
 //! Not modelled: cooler power draw, Isp against pressure, anything thermal,
 //! decoupler crossfeed rules, pipe rate limits, eclipses by daughter bodies
-//! (decision D9), the motion of the Sun's direction over a year.
+//! (decision D9) or by the parent body, terrain.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,7 +78,8 @@ use nova_solver::sim::{
 use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Store, StoreId};
 
 use crate::catalog::{self, ELECTRIC_CHARGE};
-use crate::world::{Level, Orbit, PartId, Vessel, VesselId, World, NEVER_DISCARDED};
+use crate::trajectory;
+use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
 
 /// A boil-off rate below this, litres per second, is solver noise.
 const RATE_EPS: f64 = 1e-9;
@@ -299,12 +306,19 @@ impl Layout {
 }
 
 /// When a vessel on rails is in shadow: from `sunset + k·period` to
-/// `sunrise + k·period`, with `sunset < sunrise < sunset + period`.
+/// `sunrise + k·period`, with `sunset < sunrise < sunset + period`, for
+/// UTs in `[from, until)`.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Daylight {
+    /// From one sunset to the next: the orbit's period as the Sun sees it
+    /// (the Sun's direction moves while the vessel goes round), or the
+    /// length of a day on the ground.
     pub period: f64,
     pub sunset: f64,
     pub sunrise: f64,
+    /// The window of UT this schedule was worked out for.
+    pub from: f64,
+    pub until: f64,
 }
 
 impl Daylight {
@@ -313,40 +327,79 @@ impl Daylight {
     }
 }
 
-/// Shadow entry and exit for a closed orbit, by the cylinder behind the
-/// body being orbited. `None` when the orbit is never in shadow, is not a
-/// closed orbit above the surface, or is about the star.
-///
-/// STUB: the direction to the star is taken at the orbit's epoch and held,
-/// so the shadow does not move round the orbit over a year, and daughter
-/// bodies do not occlude (decision D9). It depends on the orbit alone, so a
-/// loaded world gets the same schedule the saved one had.
-pub fn daylight(bodies: &Ephemeris, orbit: &Orbit) -> Option<Daylight> {
-    let body = bodies.bodies().iter().find(|b| b.id.0 == orbit.body)?;
-    body.parent?;
-    let e = &orbit.elements;
-    let period = e.period(body.mu);
-    let closed = e.eccentricity >= 0.0 && e.eccentricity < 1.0 && period.is_finite() && period > 1.0;
-    if !closed || !(e.periapsis() > body.radius) || !(e.epoch.abs() <= crate::core::MAX_UT) {
-        return None;
+/// What the sunlight on a vessel does over a window of UT.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Sunlight {
+    /// The same throughout.
+    Steady { lit: bool, until: f64 },
+    /// Day and night in a cycle.
+    Cycle(Daylight),
+    /// One change in the window (an open orbit passing behind its body).
+    Once { lit: bool, changes_at: f64, until: f64 },
+}
+
+impl Sunlight {
+    pub fn lit(&self, ut: f64) -> bool {
+        match self {
+            Sunlight::Steady { lit, .. } => *lit,
+            Sunlight::Cycle(d) => d.lit(ut),
+            Sunlight::Once { lit, changes_at, .. } => *lit != (ut >= *changes_at),
+        }
     }
-    let star = bodies.root(body.id);
-    let to_star = bodies.body_position_absolute(star, e.epoch) - bodies.body_position_absolute(body.id, e.epoch);
-    if !(to_star.norm() > 0.0) {
-        return None;
+
+    pub fn until(&self) -> f64 {
+        match self {
+            Sunlight::Steady { until, .. } | Sunlight::Once { until, .. } => *until,
+            Sunlight::Cycle(d) => d.until,
+        }
     }
-    let s = to_star.normalize();
-    let dark = |t: f64| {
-        let p = e.position_at(body.mu, t);
-        let along = p.dot(s);
-        along < 0.0 && p.norm_squared() - along * along < body.radius * body.radius
-    };
+}
+
+/// Whether a point at `position` from the centre of `body` is in the
+/// body's shadow, taken as a cylinder behind it, with the Sun in direction
+/// `sun`.
+fn in_shadow(position: [f64; 3], sun: [f64; 3], radius: f64) -> bool {
+    let along = position[0] * sun[0] + position[1] * sun[1] + position[2] * sun[2];
+    let r2 = position[0] * position[0] + position[1] * position[1] + position[2] * position[2];
+    along < 0.0 && r2 - along * along < radius * radius
+}
+
+/// The window of UT that holds `ut`, for vessels at `body`: the time in
+/// which the Sun's direction there turns by five degrees. A sunlight
+/// schedule is worked out once for each window, from the window's start,
+/// so that it is a function of the orbit and the UT alone: a loaded world
+/// gets the schedule the saved one had.
+fn sun_window(bodies: &Ephemeris, body: u32, ut: f64) -> (f64, f64) {
+    // The body's ancestor that goes round the star.
+    let mut at = trajectory::body(bodies, body);
+    let mut year = f64::INFINITY;
+    for _ in 0..64 {
+        let Some(b) = at else { break };
+        let Some(parent) = b.parent.and_then(|p| trajectory::body(bodies, p.0)) else { break };
+        if parent.parent.is_none() {
+            if let Some(el) = &b.orbit {
+                year = crate::orbit::period(parent.mu, el);
+            }
+            break;
+        }
+        at = Some(parent);
+    }
+    let length = (year / 72.0).clamp(600.0, 1.0e7);
+    let k = (ut / length).floor();
+    (k * length, (k + 1.0) * length)
+}
+
+/// Day and night for something that is dark when `dark(t)` holds and goes
+/// round about once every `period`: the first sunset and sunrise at or
+/// after `from`, and the time from that sunset to the next. `None` if it
+/// does not change within a period.
+fn day_cycle(dark: &dyn Fn(f64) -> bool, from: f64, period: f64) -> Option<(f64, f64, f64)> {
     // The instant in (a, b) at which `dark` changes, given that it does.
     let crossing = |mut a: f64, mut b: f64| {
-        let from = dark(a);
+        let start = dark(a);
         for _ in 0..60 {
             let mid = 0.5 * (a + b);
-            if dark(mid) == from {
+            if dark(mid) == start {
                 a = mid;
             } else {
                 b = mid;
@@ -355,20 +408,153 @@ pub fn daylight(bodies: &Ephemeris, orbit: &Orbit) -> Option<Daylight> {
         b
     };
     let step = period / SHADOW_SAMPLES as f64;
-    let at = |k: usize| e.epoch + k as f64 * step;
+    let at = |k: usize| from + k as f64 * step;
     let (mut sunset, mut sunrise) = (None, None);
-    for k in 0..SHADOW_SAMPLES {
-        match (dark(at(k)), dark(at(k + 1))) {
+    let mut before = dark(at(0));
+    // A little more than once round: the cycle is not exactly `period`
+    // long, and a change just before `from` comes again just after
+    // `from + period`.
+    for k in 0..SHADOW_SAMPLES + SHADOW_SAMPLES / 4 {
+        let after = dark(at(k + 1));
+        match (before, after) {
             (false, true) if sunset.is_none() => sunset = Some(crossing(at(k), at(k + 1))),
             (true, false) if sunrise.is_none() => sunrise = Some(crossing(at(k), at(k + 1))),
             _ => {}
         }
+        before = after;
     }
     let (sunset, mut sunrise) = (sunset?, sunrise?);
-    if sunrise < sunset {
-        sunrise += period;
+    // The sunset after that one: about a period on.
+    let mut next = None;
+    let begin = sunset + 0.5 * period;
+    let mut before = dark(begin);
+    for k in 0..SHADOW_SAMPLES {
+        let (a, b) = (begin + k as f64 * step, begin + (k + 1) as f64 * step);
+        let after = dark(b);
+        if !before && after {
+            next = Some(crossing(a, b));
+            break;
+        }
+        before = after;
     }
-    (sunrise > sunset && sunrise < sunset + period).then_some(Daylight { period, sunset, sunrise })
+    let cycle = next.map_or(period, |n| n - sunset);
+    if sunrise < sunset {
+        sunrise += cycle;
+    }
+    (cycle > 0.0 && sunrise > sunset && sunrise < sunset + cycle).then_some((sunset, sunrise, cycle))
+}
+
+/// Shadow entry and exit for a closed orbit, by the cylinder behind the
+/// body being orbited, in the window of UT that holds `ut`. `None` when the
+/// orbit is never in shadow there, is not a closed orbit above the surface,
+/// or is about the star.
+///
+/// The Sun's direction is the body's own at each instant, so the shadow
+/// goes round the orbit with the year: the cycle's period is the time from
+/// one sunset to the next, a little longer than the orbit's for a prograde
+/// one. Within a window the night's length is taken as constant.
+///
+/// Not modelled: eclipses by the body's daughters (decision D9), and by
+/// its parent; the penumbra.
+pub fn daylight(bodies: &Ephemeris, orbit: &Orbit, ut: f64) -> Option<Daylight> {
+    let body = trajectory::body(bodies, orbit.body)?;
+    body.parent?;
+    let e = &orbit.elements;
+    let period = crate::orbit::period(body.mu, e);
+    let closed = crate::orbit::closed(e) && period.is_finite() && period > 1.0;
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !closed || !(crate::orbit::periapsis(e) > body.radius) || !(e.epoch.abs() <= crate::core::MAX_UT) || !ut.is_finite() {
+        return None;
+    }
+    let (from, until) = sun_window(bodies, orbit.body, ut);
+    let dark = |t: f64| match (crate::orbit::state_at(body.mu, e, t), trajectory::sun_direction(bodies, orbit.body, t)) {
+        (Some((p, _)), Some(s)) => in_shadow(p, s, body.radius),
+        _ => false,
+    };
+    let (sunset, sunrise, period) = day_cycle(&dark, from, period)?;
+    Some(Daylight { period, sunset, sunrise, from, until })
+}
+
+/// Whether a vessel that KSP's physics holds is in sunlight at `ut`, from
+/// where it was last reported: on the ground, by the Sun being above the
+/// horizon (no terrain); otherwise by its body's shadow.
+pub fn lit_at(bodies: &Ephemeris, vessel: &Vessel, ut: f64) -> bool {
+    let (body, position) = vessel.position_at(bodies, ut);
+    let (Some(b), Some(sun)) = (trajectory::body(bodies, body), trajectory::sun_direction(bodies, body, ut)) else {
+        return true;
+    };
+    if vessel.landed() {
+        position[0] * sun[0] + position[1] * sun[1] + position[2] * sun[2] >= 0.0
+    } else {
+        !in_shadow(position, sun, b.radius)
+    }
+}
+
+/// The sunlight on `vessel` from `ut` on, as far as [`Sunlight::until`].
+pub fn sunlight(bodies: &Ephemeris, vessel: &Vessel, ut: f64) -> Sunlight {
+    let body = vessel.orbit.map(|o| o.body).or(vessel.surface.map(|s| s.body)).unwrap_or(vessel.kinematics.body);
+    let (from, until) = sun_window(bodies, body, ut);
+    let steady = |lit: bool| Sunlight::Steady { lit, until };
+    let Some(b) = trajectory::body(bodies, body) else { return steady(true) };
+    if b.parent.is_none() {
+        return steady(true);
+    }
+    if let Some(orbit) = &vessel.orbit {
+        if let Some(d) = daylight(bodies, orbit, ut) {
+            return Sunlight::Cycle(d);
+        }
+        let dark = |t: f64| match (trajectory::state_at(bodies, orbit, t), trajectory::sun_direction(bodies, body, t)) {
+            (Some((p, _)), Some(s)) => in_shadow(p, s, b.radius),
+            _ => false,
+        };
+        if crate::orbit::closed(&orbit.elements) && crate::orbit::periapsis(&orbit.elements) > b.radius {
+            // A closed orbit that the shadow does not reach in this window.
+            return steady(!dark(ut));
+        }
+        // An open orbit, or one that meets the surface: at most one change
+        // is looked for, in the next few hours.
+        let horizon = (ut + 21_600.0).min(until);
+        let now = dark(ut);
+        let step = 30.0;
+        let mut t = ut;
+        while t < horizon {
+            let next = (t + step).min(horizon);
+            if dark(next) != now {
+                let (mut lo, mut hi) = (t, next);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if dark(mid) == now {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                // Looked at again straight after the change.
+                return Sunlight::Once { lit: !now, changes_at: hi, until: hi + 1.0 };
+            }
+            t = next;
+        }
+        return Sunlight::Steady { lit: !now, until: horizon.max(ut + 1.0) };
+    }
+    if let Some(s) = &vessel.surface {
+        // On the ground: day while the Sun is above the horizon there.
+        let day = if b.rotation.rotates { b.rotation.period_seconds.abs() } else { 0.0 };
+        let dark = |t: f64| {
+            let angle = crate::world::meridian(b, t);
+            let (sin, cos) = angle.sin_cos();
+            let p = [cos * s.position[0] - sin * s.position[1], sin * s.position[0] + cos * s.position[1], s.position[2]];
+            trajectory::sun_direction(bodies, body, t).is_some_and(|sun| p[0] * sun[0] + p[1] * sun[1] + p[2] * sun[2] < 0.0)
+        };
+        if day > 1.0 {
+            if let Some((sunset, sunrise, period)) = day_cycle(&dark, from, day) {
+                return Sunlight::Cycle(Daylight { period, sunset, sunrise, from, until });
+            }
+        }
+        return steady(!dark(ut));
+    }
+    // Held by KSP's physics: as it is now, until something changes it (the
+    // core looks every frame and marks the vessel when it does).
+    Sunlight::Steady { lit: lit_at(bodies, vessel, ut), until: f64::INFINITY }
 }
 
 /// What the events of one or more instants named.
@@ -412,8 +598,10 @@ struct VesselSim {
     watch_keys: BTreeMap<usize, WatchKey>,
     sun: ConditionId,
     sun_schedules: Vec<ScheduleId>,
-    /// The orbit the sunlight schedule was made for.
-    orbit: Option<Orbit>,
+    /// The rails the sunlight schedule was made for, and the UT it is good
+    /// until: then it is worked out again ([`sun_window`]).
+    rails: (Option<Orbit>, Option<SurfaceFix>),
+    sun_until: f64,
     sun_set_up: bool,
 }
 
@@ -436,7 +624,8 @@ impl VesselSim {
             watch_keys: BTreeMap::new(),
             sun,
             sun_schedules: Vec::new(),
-            orbit: None,
+            rails: (None, None),
+            sun_until: f64::INFINITY,
             sun_set_up: false,
         };
         vs.settle(vessel, bodies, touched)?;
@@ -540,27 +729,38 @@ impl VesselSim {
     }
 
     fn sync_sun(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
-        if self.sun_set_up && self.orbit == vessel.orbit {
+        let rails = (vessel.orbit, vessel.surface);
+        let now = self.sim.time();
+        let held = !vessel.on_rails();
+        if self.sun_set_up && self.rails == rails && now < self.sun_until && !held {
             return Ok(());
         }
         for id in std::mem::take(&mut self.sun_schedules) {
             self.sim.cancel(id);
         }
-        self.orbit = vessel.orbit;
+        self.rails = rails;
         self.sun_set_up = true;
-        // STUB: a vessel that is not on rails is taken to be in sunlight.
-        let cycle = vessel.orbit.as_ref().and_then(|o| daylight(bodies, o));
-        let lit = match cycle {
-            Some(d) => {
+        let plan = sunlight(bodies, vessel, now);
+        self.sun_until = plan.until().max(now + 1.0);
+        match plan {
+            Sunlight::Cycle(d) => {
+                // The schedule takes occurrences from its first one on: start
+                // each a whole number of periods back, at or before the
+                // window's start (not "now": the times must be the same
+                // whenever in the window the schedule is made).
+                let back = |t: f64| t - ((t - d.from) / d.period).ceil().max(0.0) * d.period;
                 self.sun_schedules = vec![
-                    self.sim.schedule_periodic(d.sunset, d.period, Action::SetCondition(self.sun, 0.0))?,
-                    self.sim.schedule_periodic(d.sunrise, d.period, Action::SetCondition(self.sun, 1.0))?,
+                    self.sim.schedule_periodic(back(d.sunset), d.period, Action::SetCondition(self.sun, 0.0))?,
+                    self.sim.schedule_periodic(back(d.sunrise), d.period, Action::SetCondition(self.sun, 1.0))?,
                 ];
-                d.lit(self.sim.time())
             }
-            None => true,
-        };
-        let value = if lit { 1.0 } else { 0.0 };
+            Sunlight::Once { lit, changes_at, .. } if changes_at > now => {
+                let after = if lit { 0.0 } else { 1.0 };
+                self.sun_schedules = vec![self.sim.schedule(changes_at, Action::SetCondition(self.sun, after))?];
+            }
+            Sunlight::Once { .. } | Sunlight::Steady { .. } => {}
+        }
+        let value = if plan.lit(now) { 1.0 } else { 0.0 };
         if self.sim.condition(self.sun) != value {
             touched.note(&self.sim.set_condition(self.sun, value)?);
         }
@@ -806,6 +1006,17 @@ impl Sims {
         self.sims.retain(|id, _| world.vessels.contains_key(id));
         self.failed.retain(|id, _| world.vessels.contains_key(id));
         let mut out = ChangeSet::new();
+        // A change is made at the world's UT: a simulation that is behind
+        // (architecture §6) is brought there first.
+        let behind: Vec<VesselId> = world
+            .vessels
+            .values()
+            .filter(|v| self.sims.get(&v.id).is_some_and(|vs| (v.dirty || vs.revision != v.revision) && vs.sim.time() < ut))
+            .map(|v| v.id)
+            .collect();
+        for id in behind {
+            self.advance_vessel(world, bodies, id, ut, &mut out);
+        }
         for vessel in world.vessels.values_mut() {
             let mut changes = Changes::default();
             let mut touched = Touched::default();
@@ -841,36 +1052,92 @@ impl Sims {
     }
 
     /// Advance every simulation to `ut` and move the world's clock there.
-    pub fn advance(&mut self, world: &mut World, ut: f64) -> ChangeSet {
+    pub fn advance(&mut self, world: &mut World, bodies: &Ephemeris, ut: f64) -> ChangeSet {
         let mut out = ChangeSet::new();
         let ids: Vec<VesselId> = self.sims.keys().copied().collect();
         for id in ids {
-            let (Some(vs), Some(vessel)) = (self.sims.get_mut(&id), world.vessels.get_mut(&id)) else { continue };
+            self.advance_vessel(world, bodies, id, ut, &mut out);
+        }
+        world.ut = ut;
+        out
+    }
+
+    /// Advance the simulations of `only` to `ut`, leaving the others where
+    /// they are, and move the world's clock there. The others catch up
+    /// when they are next advanced: each has its own clock.
+    pub fn advance_some(&mut self, world: &mut World, bodies: &Ephemeris, ut: f64, only: &BTreeSet<VesselId>) -> ChangeSet {
+        let mut out = ChangeSet::new();
+        for id in only {
+            self.advance_vessel(world, bodies, *id, ut, &mut out);
+        }
+        world.ut = ut;
+        out
+    }
+
+    /// Bound the events one simulation may process in one advance.
+    pub fn set_event_budget(&mut self, events: u64) {
+        self.options.max_events = Some(events);
+        for vs in self.sims.values_mut() {
+            let o = Options { max_events: Some(events), ..*vs.sim.options() };
+            vs.sim.set_options(o);
+        }
+    }
+
+    /// The UT `vessel`'s simulation has reached.
+    pub fn time_of(&self, vessel: VesselId) -> Option<f64> {
+        self.sims.get(&vessel).map(|s| s.sim.time())
+    }
+
+    fn advance_vessel(&mut self, world: &mut World, bodies: &Ephemeris, id: VesselId, ut: f64, out: &mut ChangeSet) {
+        let mut touched = Touched::default();
+        let mut changes = Changes::default();
+        // One sunlight window at a time: at the end of each the schedule is
+        // worked out again for the next.
+        for _ in 0..100_000 {
+            let (Some(vs), Some(vessel)) = (self.sims.get_mut(&id), world.vessels.get_mut(&id)) else { return };
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
             if !(ut > vs.sim.time()) {
-                continue;
+                break;
             }
-            let mut touched = Touched::default();
-            let mut changes = Changes::default();
-            let result = vs.sim.advance_with(ut, &mut |e| touched.note(e));
-            vs.refresh(vessel, &touched, &mut changes);
+            let target = ut.min(vs.sun_until.max(vs.sim.time()));
+            let skips = vs.sim.stats().skips;
+            let result = vs.sim.advance_with(target, &mut |e| touched.note(e));
+            if vs.sim.stats().skips != skips {
+                // Whole cycles were skipped: every store is on a segment
+                // anchored after the skip, and no event said so.
+                touched = Touched::everything();
+            }
+            let result = match result {
+                Ok(_) if target < ut => vs.sync_sun(vessel, bodies, &mut touched).map(|()| true),
+                Ok(_) => Ok(false),
+                Err(e) => Err(e),
+            };
             match result {
-                Ok(_) => {}
+                Ok(true) => continue,
+                Ok(false) => break,
                 Err(SimError::EventLimit { time, events }) => {
                     // The state is valid at `time`; the vessel lags and
                     // carries on at the next frame.
                     log::debug!(target: "resources", "vessel {id}: {events} resource events in one advance; simulated to UT {time} of {ut}");
+                    break;
                 }
                 Err(e) => {
                     let at = vs.sim.time();
+                    vs.refresh(vessel, &touched, &mut changes);
                     self.fail(vessel, at, &e, &mut changes);
+                    if !changes.is_empty() {
+                        out.insert(id, changes);
+                    }
+                    return;
                 }
             }
-            if !changes.is_empty() {
-                out.insert(id, changes);
-            }
         }
-        world.ut = ut;
-        out
+        if let (Some(vs), Some(vessel)) = (self.sims.get(&id), world.vessels.get_mut(&id)) {
+            vs.refresh(vessel, &touched, &mut changes);
+        }
+        if !changes.is_empty() {
+            out.insert(id, changes);
+        }
     }
 
     /// Make the next solve on `vessel` fail, to exercise the failure path.
@@ -1042,7 +1309,7 @@ mod tests {
         let mut flamed_out_at = None;
         while ut < burn_out + 5.0 {
             ut += 0.37;
-            let changes = sims.advance(&mut w, ut);
+            let changes = sims.advance(&mut w, &bodies(), ut);
             let expect = (1350.0 - rp1_flow * (ut - 100.0)).max(0.0);
             assert!((total(&w, v, "RP-1", ut) - expect).abs() < 1e-6, "ut {ut}");
             if !changes.is_empty() {
@@ -1065,14 +1332,14 @@ mod tests {
         // No generator: 18 kJ at 30 W lasts 600 s; the alarm is at 10%.
         let (mut w, mut sims, v) = running("probe");
         assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate + 30.0).abs() < 1e-9);
-        assert!(sims.advance(&mut w, 539.0).is_empty());
-        let changes = sims.advance(&mut w, 541.0);
+        assert!(sims.advance(&mut w, &bodies(), 539.0).is_empty());
+        let changes = sims.advance(&mut w, &bodies(), 541.0);
         let b = w.vessels[&v].parts[0].battery.clone().unwrap();
         assert!(b.low, "the alarm is raised");
         assert_eq!((b.level.ut, b.level.value), (540.0, 1800.0), "at exactly the threshold, at the instant it was crossed");
         assert_eq!(changes[&v].power.len(), 1);
         assert!(changes[&v].tanks.is_empty() && changes[&v].output.is_empty());
-        sims.advance(&mut w, 1000.0);
+        sims.advance(&mut w, &bodies(), 1000.0);
         let core = &w.vessels[&v].parts[0];
         let b = core.battery.as_ref().unwrap();
         assert_eq!((b.level.value, b.level.rate, b.low), (0.0, 0.0, true));
@@ -1085,7 +1352,7 @@ mod tests {
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
         assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate - 10.0).abs() < 1e-9);
-        sims.advance(&mut w, 2000.0);
+        sims.advance(&mut w, &bodies(), 2000.0);
         let b = w.vessels[&v].parts[0].battery.as_ref().unwrap();
         assert_eq!((b.level.value, b.level.rate), (18_000.0, 0.0));
         assert!((b.level.ut - 900.0).abs() < 1e-9);
@@ -1094,7 +1361,7 @@ mod tests {
     #[test]
     fn cooling_reduces_boil_off_and_the_level_is_continuous_across_the_change() {
         let (mut w, mut sims, v) = running("two-stage");
-        sims.advance(&mut w, 50.0);
+        sims.advance(&mut w, &bodies(), 50.0);
         let before = total(&w, v, "Liquid Hydrogen", 50.0);
         let cryo = part(&w, v, "cryoTank").id;
         let lh2 = &mut part_mut(&mut w, v, "cryoTank").tanks[0];
@@ -1200,7 +1467,7 @@ mod tests {
         // with no gap in thrust.
         let dry = 2.0 * 1350.0 / rp1;
         assert!((sims.next_event(v).unwrap() - dry).abs() < 1e-9);
-        sims.advance(&mut w, dry + 1.0);
+        sims.advance(&mut w, &bodies(), dry + 1.0);
         let rates = rp1_rates(&w, v);
         assert!((rates[0] + rp1).abs() < 1e-9 && rates[1] == 0.0 && rates[2] == 0.0, "{rates:?}");
         assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 1.0);
@@ -1222,7 +1489,7 @@ mod tests {
         assert!((rates[0] + rp1).abs() < 1e-9 && rates[1] == 0.0 && rates[2] == 0.0, "{rates:?}");
         // When the core runs dry the engine stops, with two full tanks
         // hanging beside it.
-        sims.advance(&mut w, 1350.0 / rp1 + 1.0);
+        sims.advance(&mut w, &bodies(), 1350.0 / rp1 + 1.0);
         assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.0);
         assert_eq!(total(&w, v, "RP-1", w.ut), 2.0 * 1350.0);
     }
@@ -1252,7 +1519,7 @@ mod tests {
         let (mut w, mut sims, v) = running("two-stage");
         ignite(&mut w, v, "boosterEngine", 1.0);
         sims.sync(&mut w, &bodies());
-        sims.advance(&mut w, 10.0);
+        sims.advance(&mut w, &bodies(), 10.0);
         let before = w.vessels[&v].clone();
         let mass_before: f64 = w.vessels[&v].mass(10.0);
 
@@ -1286,7 +1553,7 @@ mod tests {
         assert_eq!(part(&w, debris, "boosterTank").tanks, tank_before);
         assert_eq!(part(&w, debris, "boosterEngine").thrust_fraction, 1.0);
         let rp1 = flows("boosterEngine")[0].1;
-        sims.advance(&mut w, 20.0);
+        sims.advance(&mut w, &bodies(), 20.0);
         assert!((total(&w, debris, "RP-1", 20.0) - (1350.0 - 20.0 * rp1)).abs() < 1e-9);
     }
 
@@ -1294,11 +1561,23 @@ mod tests {
 
     #[test]
     fn daylight_is_the_cylinder_shadow_of_the_body_being_orbited() {
-        let d = daylight(&bodies(), &low_orbit()).unwrap();
+        let d = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
         let period = std::f64::consts::TAU * (700_000.0f64.powi(3) / KERBIN_MU).sqrt();
-        assert!((d.period - period).abs() < 1e-9);
-        let night = period * (KERBIN_RADIUS / 700_000.0).asin() / std::f64::consts::PI;
+        // From one sunset to the next the Sun's direction has moved on with
+        // Kerbin's year: the cycle is the orbit's period as the Sun sees it.
+        let year = std::f64::consts::TAU * (13_599_840_256.0f64.powi(3) / 1.1723328e18).sqrt();
+        let synodic = 1.0 / (1.0 / period - 1.0 / year);
+        let night = synodic * (KERBIN_RADIUS / 700_000.0).asin() / std::f64::consts::PI;
+        assert!((d.period - synodic).abs() < 1e-6, "{} against {synodic}", d.period);
+        assert!(d.period > period + 0.3);
+        assert!(d.from <= 0.0 && d.until > 0.0 && (d.until - d.from - year / 72.0).abs() < 1e-6);
         assert!(((d.sunrise - d.sunset) - night).abs() < 1e-3, "{d:?} against a night of {night}");
+        // A year on the shadow has gone once round the orbit and is back.
+        let later = daylight(&bodies(), &low_orbit(), year).unwrap();
+        assert!(((later.sunrise - later.sunset) - night).abs() < 1e-3);
+        let half = daylight(&bodies(), &low_orbit(), year / 2.0).unwrap();
+        let phase = |d: &Daylight| (d.sunset / period).rem_euclid(1.0);
+        assert!(((phase(&half) - phase(&d)).rem_euclid(1.0) - 0.5).abs() < 0.02, "half a year on, the night is on the other side of the orbit");
         assert!(d.lit(d.sunset - 1.0) && !d.lit(d.sunset + 1.0) && !d.lit(d.sunrise - 1.0) && d.lit(d.sunrise + 1.0));
         assert!(!d.lit(d.sunset + 1.0 + 4000.0 * d.period));
 
@@ -1308,13 +1587,78 @@ mod tests {
         let with = |f: &dyn Fn(&mut Orbit)| {
             let mut o = low_orbit();
             f(&mut o);
-            daylight(&bodies(), &o)
+            daylight(&bodies(), &o, 0.0)
         };
         assert!(with(&|o| o.elements.eccentricity = 1.5).is_none());
         assert!(with(&|o| o.elements.semi_major_axis = 500_000.0).is_none());
         assert!(with(&|o| o.body = 0).is_none());
         assert!(with(&|o| o.body = 99).is_none());
         assert!(with(&|o| o.elements.semi_major_axis = f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_vessel_on_the_ground_has_a_day_as_long_as_the_sun_takes_to_come_round() {
+        let b = bodies();
+        let (mut w, v) = launched("power-sat");
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        // On Kerbin's equator.
+        vessel.kinematics = Kinematics { body: 1, position: [600_000.0, 0.0, 0.0], situation: crate::world::Situation::Landed, ..vessel.kinematics };
+        vessel.set_surface(&b, 0.0).unwrap();
+        let Sunlight::Cycle(d) = sunlight(&b, vessel, 0.0) else { panic!("a rotating body has days") };
+        // Kerbin turns once in 21,549.425 s and goes round the Sun the same
+        // way: the Sun comes round a little later each day.
+        let year = std::f64::consts::TAU * (13_599_840_256.0f64.powi(3) / 1.1723328e18).sqrt();
+        let solar_day = 1.0 / (1.0 / 21_549.425 - 1.0 / year);
+        assert!((d.period - solar_day).abs() < 1e-3, "{} against {solar_day}", d.period);
+        assert!(((d.sunrise - d.sunset) - solar_day / 2.0).abs() < 1.0, "half of it is night, on the equator: {d:?}");
+        // And what the schedule says is what the geometry says, at any time
+        // in its window.
+        for k in 0..200 {
+            let ut = d.from + (d.until - d.from) * k as f64 / 200.0 + 13.0;
+            let mut at = vessel.clone();
+            at.kinematics = at.rails_kinematics(&b, ut).unwrap();
+            let near_edge = ((ut - d.sunset).rem_euclid(d.period)).min((ut - d.sunrise).rem_euclid(d.period)) < 30.0
+                || (d.period - (ut - d.sunset).rem_euclid(d.period)) < 30.0
+                || (d.period - (ut - d.sunrise).rem_euclid(d.period)) < 30.0;
+            if !near_edge {
+                assert_eq!(d.lit(ut), lit_at(&b, &at, ut), "at UT {ut}");
+            }
+        }
+        // The simulation follows it: the panel is on by day and off by night.
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &b);
+        sims.advance(&mut w, &b, d.sunset + 100.0);
+        assert!(!w.vessels[&v].sunlit);
+        sims.advance(&mut w, &b, d.sunrise + 100.0);
+        assert!(w.vessels[&v].sunlit);
+    }
+
+    #[test]
+    fn a_vessel_under_physics_is_lit_by_where_it_was_last_reported() {
+        let b = bodies();
+        let (mut w, v) = launched("power-sat");
+        let sun = trajectory::sun_direction(&b, 1, 0.0).unwrap();
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.kinematics.situation = crate::world::Situation::Orbiting;
+        let at = |k: f64| [sun[0] * k, sun[1] * k, sun[2] * k];
+        vessel.kinematics.position = at(700_000.0);
+        assert!(lit_at(&b, vessel, 0.0), "on the sunward side");
+        vessel.kinematics.position = at(-700_000.0);
+        assert!(!lit_at(&b, vessel, 0.0), "behind the body");
+        vessel.kinematics.position = at(-7.0e9);
+        assert!(!lit_at(&b, vessel, 0.0), "the shadow is a cylinder: it does not end");
+        vessel.kinematics.position = [-sun[1] * 700_000.0, sun[0] * 700_000.0, 0.0];
+        assert!(lit_at(&b, vessel, 0.0), "beside the body");
+        // The simulation takes it when the vessel is marked.
+        let mut sims = Sims::new();
+        vessel.kinematics.position = at(-700_000.0);
+        sims.sync(&mut w, &b);
+        assert!(!w.vessels[&v].sunlit);
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.kinematics.position = at(700_000.0);
+        vessel.dirty = true;
+        sims.sync(&mut w, &b);
+        assert!(w.vessels[&v].sunlit);
     }
 
     /// `power-sat` in low orbit with its cryocooler on, and the shadow
@@ -1325,7 +1669,7 @@ mod tests {
         put_on_rails(&mut w, v);
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
-        let d = daylight(&bodies(), &low_orbit()).unwrap();
+        let d = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
         let d = Daylight { sunset: d.sunset + 2.0 * d.period, sunrise: d.sunrise + 2.0 * d.period, ..d };
         (w, sims, v, d)
     }
@@ -1337,7 +1681,7 @@ mod tests {
         let cell = |w: &World| (part(w, v, "fuelCell").fuel_cell_running, part(w, v, "fuelCell").devices.fuel_cell);
         // Late in the day: the battery is full and the panel is curtailed to
         // the 30 W the avionics take.
-        sims.advance(&mut w, d.sunset - 1.0);
+        sims.advance(&mut w, &bodies(), d.sunset - 1.0);
         assert!(w.vessels[&v].sunlit);
         assert_eq!(battery(&w).level.value, 18_000.0);
         assert!((part(&w, v, "solarPanel").devices.solar - 0.5).abs() < 1e-9);
@@ -1346,7 +1690,7 @@ mod tests {
         let lh2_at_sunset = total(&w, v, "Liquid Hydrogen", w.ut);
 
         // Sunset: 30 W from the battery.
-        sims.advance(&mut w, d.sunset + 1.0);
+        sims.advance(&mut w, &bodies(), d.sunset + 1.0);
         assert!(!w.vessels[&v].sunlit);
         assert_eq!(part(&w, v, "solarPanel").devices.solar, 0.0);
         let b = battery(&w);
@@ -1356,7 +1700,7 @@ mod tests {
         let start = d.sunset + 0.8 * 18_000.0 / 30.0;
         assert!(start < d.sunrise, "the night is long enough to need the cell");
         assert!((sims.next_event(v).unwrap() - start).abs() < 1e-6);
-        sims.advance(&mut w, start + 1.0);
+        sims.advance(&mut w, &bodies(), start + 1.0);
         let b = battery(&w);
         assert_eq!(b.level.value, 0.2 * 18_000.0, "exactly at the threshold");
         assert!((b.level.rate - 20.0).abs() < 1e-9);
@@ -1366,11 +1710,11 @@ mod tests {
         assert!((lh2.level.rate + 1.25e-5).abs() < 1e-12, "the cell burns hydrogen");
 
         // Sunrise: panel and cell together until 80%, then the cell stops.
-        sims.advance(&mut w, d.sunrise + 1.0);
+        sims.advance(&mut w, &bodies(), d.sunrise + 1.0);
         assert!((battery(&w).level.rate - 80.0).abs() < 1e-9);
         let at_sunrise = 3600.0 + 20.0 * (d.sunrise - start);
         let stop = d.sunrise + (0.8 * 18_000.0 - at_sunrise) / 80.0;
-        sims.advance(&mut w, stop + 1.0);
+        sims.advance(&mut w, &bodies(), stop + 1.0);
         let b = battery(&w);
         assert_eq!(b.level.value, 0.8 * 18_000.0);
         assert!((b.level.ut - stop).abs() < 1e-6 && (b.level.rate - 30.0).abs() < 1e-9);
@@ -1387,11 +1731,12 @@ mod tests {
         let (mut plain, mut sims_b, _, _) = satellite();
         sims_b.set_cycle_skipping(false);
         let end = 300.25 * d.period;
-        sims_a.advance(&mut skipped, end);
-        sims_b.advance(&mut plain, end);
+        sims_a.advance(&mut skipped, &bodies(), end);
+        sims_b.advance(&mut plain, &bodies(), end);
         let (events_a, periods_a, _) = sims_a.stats();
         let (events_b, periods_b, _) = sims_b.stats();
-        assert!(periods_a > 290 && events_a < 100, "{events_a} events, {periods_a} orbits skipped");
+        // Skipping starts again in each sunlight window (five in this span).
+        assert!(periods_a > 270 && events_a < 150, "{events_a} events, {periods_a} orbits skipped");
         assert!(periods_b == 0 && events_b > 5 * 300, "{events_b} events");
 
         // Invariant 13: every store as event-by-event simulation leaves it,
@@ -1425,8 +1770,8 @@ mod tests {
         sims.sync(&mut w, &bodies());
 
         let end = 40.0 * d.period;
-        sims_ref.advance(&mut reference, end);
-        sims.advance(&mut w, end);
+        sims_ref.advance(&mut reference, &bodies(), end);
+        sims.advance(&mut w, &bodies(), end);
         assert_eq!(w.ut, end, "the world's clock is KSP's");
         let reached = sims.simulated_through().unwrap();
         assert!(reached < 3.0 * d.period, "the vessel is behind: {reached}");
@@ -1438,7 +1783,7 @@ mod tests {
 
         let mut frames = 1;
         while sims.simulated_through().unwrap() < end {
-            sims.advance(&mut w, end);
+            sims.advance(&mut w, &bodies(), end);
             frames += 1;
             assert!(frames < 1000);
         }
@@ -1457,7 +1802,7 @@ mod tests {
             let mut sims = Sims::new();
             let (save_at, end) = if craft == "power-sat" {
                 put_on_rails(&mut w, v);
-                let d = daylight(&bodies(), &low_orbit()).unwrap();
+                let d = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
                 (d.sunset + 500.0, d.sunset + 6.3 * d.period)
             } else {
                 sims.sync(&mut w, &bodies());
@@ -1465,7 +1810,7 @@ mod tests {
                 (save_at, end)
             };
             sims.sync(&mut w, &bodies());
-            sims.advance(&mut w, save_at);
+            sims.advance(&mut w, &bodies(), save_at);
             let bytes = crate::save::encode(&w);
 
             let mut loaded = crate::save::decode(&bytes).unwrap();
@@ -1484,8 +1829,8 @@ mod tests {
             let mut ut = save_at;
             while ut < end {
                 ut += (end - save_at) / 97.0;
-                let a = sims.advance(&mut w, ut);
-                let b = loaded_sims.advance(&mut loaded, ut);
+                let a = sims.advance(&mut w, &bodies(), ut);
+                let b = loaded_sims.advance(&mut loaded, &bodies(), ut);
                 assert_eq!(a, b, "{craft} at UT {ut}: the same parts change at the same frames");
                 let mut expect = w.clone();
                 for vessel in expect.vessels.values_mut() {
@@ -1506,7 +1851,7 @@ mod tests {
         sims.sync(&mut w, &bodies());
         ignite(&mut w, v, "boosterEngine", 1.0);
         sims.sync(&mut w, &bodies());
-        sims.advance(&mut w, 5.0);
+        sims.advance(&mut w, &bodies(), 5.0);
         let rp1_at_failure = total(&w, v, "RP-1", 5.0);
 
         sims.fail_next_solve(v);
@@ -1524,7 +1869,7 @@ mod tests {
         }
         // It does not continue on stale rates, and it is not retried every
         // frame.
-        assert!(sims.advance(&mut w, 50.0).is_empty());
+        assert!(sims.advance(&mut w, &bodies(), 50.0).is_empty());
         assert!(sims.sync(&mut w, &bodies()).is_empty());
         assert_eq!(total(&w, v, "RP-1", 50.0), rp1_at_failure);
 
@@ -1535,7 +1880,7 @@ mod tests {
         assert!(w.vessels[&v].fault.is_none());
         assert!(changes[&v].summary);
         assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.5);
-        sims.advance(&mut w, 60.0);
+        sims.advance(&mut w, &bodies(), 60.0);
         assert!(total(&w, v, "RP-1", 60.0) < rp1_at_failure);
     }
 }

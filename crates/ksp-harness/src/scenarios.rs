@@ -28,7 +28,7 @@ pub const ALL: &[Scenario] = &[
 
 /// Stock scenarios, then Nova.Client's (which need the client installed).
 pub fn all() -> impl Iterator<Item = &'static Scenario> {
-    ALL.iter().chain(crate::nova::ALL.iter())
+    ALL.iter().chain(crate::nova::ALL.iter()).chain(crate::nova_fleet::ALL.iter())
 }
 
 pub fn find(name: &str) -> Option<&'static Scenario> {

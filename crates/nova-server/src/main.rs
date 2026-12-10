@@ -51,6 +51,11 @@ struct Args {
     /// its own.
     #[arg(long)]
     dev: bool,
+    /// Accept the development and test commands (DevPlace: put a vessel
+    /// straight into an orbit or onto a surface). Also switched on by
+    /// NOVA_DEV_COMMANDS=1 in the environment, and always on with --dev.
+    #[arg(long)]
+    dev_commands: bool,
     /// Where saves and the log live.
     #[arg(long, default_value = "nova-data")]
     data_dir: PathBuf,
@@ -225,6 +230,7 @@ fn main() -> ExitCode {
             Config {
                 data_dir: args.data_dir.clone(),
                 dev: args.dev,
+                dev_commands: args.dev_commands || std::env::var("NOVA_DEV_COMMANDS").is_ok_and(|v| v == "1"),
                 token,
                 build: nova_server::BUILD.to_string(),
                 instance,

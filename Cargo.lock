@@ -468,6 +468,7 @@ dependencies = [
  "nova-proto",
  "nova-scripted-client",
  "nova-server",
+ "nova-sim",
  "prost",
  "serde_json",
 ]
@@ -574,6 +575,8 @@ dependencies = [
  "anyhow",
  "clap",
  "nova-proto",
+ "nova-server",
+ "nova-sim",
  "prost",
  "serde_json",
  "tungstenite",

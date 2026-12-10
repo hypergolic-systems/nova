@@ -49,6 +49,7 @@ impl Rig {
         let core = Core::new(Config {
             data_dir: data_dir(name),
             dev: true,
+            dev_commands: true,
             token: String::new(),
             build: "b".into(),
             instance: "i".into(),
@@ -212,7 +213,7 @@ impl Rig {
             situation: cp::Situation::Orbiting as i32,
             ..Default::default()
         };
-        rig.frame_with(10.0, vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics) })], vec![]);
+        rig.frame_with(10.0, vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics), ..Default::default() })], vec![]);
         let cryo = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "cryoTank").unwrap().id;
         rig.subscribe(POWER, TopicKind::VesselPower, v);
         rig.subscribe(TANKS, TopicKind::VesselTanks, v);
@@ -220,7 +221,7 @@ impl Rig {
         rig.ui_command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 1 }));
         let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
         let orbit = rig.core.world().vessels[&v].orbit.expect("on rails");
-        let d = daylight(&bodies, &orbit).expect("a low orbit has a night");
+        let d = daylight(&bodies, &orbit, 10.0).expect("a low orbit has a night");
         (rig, v, d)
     }
 
@@ -434,7 +435,10 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
     let now = rig.charge(clock.ut);
     assert!((3_600.0 - 1e-9..=18_000.0).contains(&now), "the battery is where its controller keeps it: {now}");
     // What the UI shows agrees with the day or night it is.
-    let lit = d.lit(clock.ut);
+    // (The shadow has gone once round the orbit in the year: the schedule
+    // is the one for this UT, not the one the year began with.)
+    let orbit = rig.core.world().vessels[&v].orbit.unwrap();
+    let lit = daylight(rig.core.bodies(), &orbit, clock.ut).unwrap().lit(clock.ut);
     assert_eq!(rig.device(PowerDeviceKind::SolarPanel).on, lit);
     assert_eq!(rig.core.world().vessels[&v].sunlit, lit);
 

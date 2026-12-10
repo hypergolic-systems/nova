@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 4;
+  PROTOCOL_VERSION_CURRENT = 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -107,6 +107,7 @@ message ServerToClient {
     WarpLimit warp_limit = 14;
     Separate separate = 15;
     SetActiveVessel set_active_vessel = 16;
+    Notice notice = 17;
   }
 }
 
@@ -385,13 +386,32 @@ message VesselsDocked {
   uint32 port_b = 4;
 }
 
-// The vessel went on rails. The server derives the orbit from the state
-// vector and answers with SetOrbit.
+// The vessel went on rails (time warp, out of physics range of the active
+// vessel): its trajectory is the server's from here on.
+//
+// In flight (not landed): the server derives the orbit, in f64, from
+// `orbit_position` and `orbit_velocity`, and answers with SetOrbit; the
+// client sets KSP's orbit for the vessel to that one (decision D16). From
+// then on the vessel is where the server's orbit says it is, through
+// sphere-of-influence changes too (each one a SetOrbit), and the positions
+// the client's frames report for it are not used.
+//
+// On the ground: the server holds it where `kinematics` puts it on the
+// body's surface, turning with the body. No SetOrbit follows.
 message OnRails {
   uint32 vessel = 1;
   Kinematics kinematics = 2;
+  // The state vector that follows the orbit: position and velocity of the
+  // vessel's centre of mass (Kinematics.position is the root part's), in
+  // the frame of `kinematics.body`, at the frame's UT. Unset for a vessel
+  // on the ground.
+  Vec3d orbit_position = 3;
+  Vec3d orbit_velocity = 4;
 }
 
+// KSP's physics has the vessel again. The client has placed it from the
+// orbit the server gave it; from this frame on its reported kinematics are
+// where it is.
 message OffRails {
   uint32 vessel = 1;
 }
@@ -485,6 +505,8 @@ message Command {
     Stage stage = 26;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
+    // DEVELOPMENT AND TESTS ONLY: see DevPlace.
+    DevPlace dev_place = 50;
     // Editor: defined for shape only; the server answers UNIMPLEMENTED.
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
@@ -519,9 +541,16 @@ message Launch {
 }
 message RevertToLaunch {}
 message RevertToEditor {}
+// Take a vessel out of the world and bring back what it carries. For now
+// that means: it must be standing (landed, splashed down, or still on its
+// launch site) on the body the launch sites are on, it is removed, and the
+// result's message says what came back (parts, dry mass, each resource).
+// Nothing is credited: there is no career state yet. Anything else is
+// answered STATUS_REFUSED.
 message Recover {
   uint32 vessel = 1;
 }
+// Remove a vessel from the world, wherever it is. Nothing comes back.
 message Terminate {
   uint32 vessel = 1;
 }
@@ -537,6 +566,37 @@ message SwitchTo {
 // vessel in its own world and sends a Separate directive, before the
 // CommandResult.
 message Stage {}
+
+// DEVELOPMENT AND TESTS ONLY. Put a new vessel, built from one of the
+// server's crafts with full tanks, straight onto rails: in a given orbit or
+// standing at a place on a body. There is no flight behind it. The scripted
+// client cannot fly to orbit and a KSP flight there is slow; this is how
+// tests get vessels where they need them.
+//
+// Answered STATUS_REFUSED unless the server was started with --dev or
+// --dev-commands (or NOVA_DEV_COMMANDS=1 in its environment, which is how
+// the KSP harness asks for it). The result names the new vessel.
+message DevPlace {
+  string craft = 1;
+  string name = 2;  // the vessel's name; the craft's title if empty
+  oneof place {
+    Orbit orbit = 3;
+    SurfacePlace surface = 4;
+  }
+  // Make it the active vessel (the one a later RequestScene(FLIGHT) flies).
+  bool activate = 5;
+}
+
+message SurfacePlace {
+  // One of the launch sites KSP reported; or empty, for the coordinates.
+  string site = 1;
+  uint32 body = 2;
+  double latitude = 3;   // radians
+  double longitude = 4;  // radians
+  // Of the ground there, metres above the body's radius. The server does
+  // not know the terrain: the caller says.
+  double altitude = 5;
+}
 
 message OpenCraft {
   string name = 1;
@@ -680,6 +740,9 @@ message BodyDef {
   double initial_rotation = 9;
   bool tidally_locked = 10;
   Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
+  // Height of the top of the atmosphere above `radius`, metres; 0 for a
+  // body with none.
+  double atmosphere_depth = 12;
 }
 
 // Where a craft is put by Launch. A craft stands on a site with its root
@@ -702,6 +765,19 @@ message EnterScene {
 }
 
 // The desired world for the client's current scene (architecture §7).
+//
+// Which vessels are materialised is the server's decision. In flight they
+// are the active vessel and those near it (within 2.3 km; a vessel stays
+// until it is 2.5 km away, or 22.5 km while it is flying in an atmosphere):
+// the server knows every trajectory and is told the active vessel's state
+// every frame, and it changes the desired world when a vessel comes into
+// range or goes out of it. Every other vessel of the world is a ghost. In
+// the tracking station every vessel is a ghost; elsewhere the client shows
+// none.
+//
+// A vessel that is kept (same id, same structure hash) on the same epoch
+// is left where KSP has it: its kinematics are KSP's. Only a new epoch
+// places kept vessels.
 message Reconcile {
   // The timeline this world is on. When it differs from the client's, the
   // client sets KSP's UT to `ut` and uses the new epoch in its FrameInputs
@@ -718,6 +794,18 @@ message Reconcile {
   // client applies directives and desired worlds in the order they were
   // sent.
   uint32 last_separation = 6;
+  // The flight scene is to be loaded anew from this world, not reconciled
+  // with the live one: the vessel flown is one that was not materialised
+  // (a switch to a vessel out of physics range).
+  bool fresh_scene = 7;
+}
+
+// What a vessel is, for how it is listed and drawn. The server's to say.
+enum VesselKind {
+  VESSEL_KIND_UNSPECIFIED = 0;
+  VESSEL_KIND_DEBRIS = 1;
+  VESSEL_KIND_PROBE = 2;
+  VESSEL_KIND_SHIP = 3;
 }
 
 message DesiredVessel {
@@ -737,12 +825,25 @@ message DesiredVessel {
   // masses, until the first FrameOutput of the new timeline. That
   // FrameOutput restates the vessel in full all the same.
   repeated PartOutput outputs = 7;
+  VesselKind kind = 8;
 }
 
+// A vessel of the world that is not materialised: no parts, no modules.
+// The client shows it in the map view and the tracking station, where it
+// can be selected and targeted, under the server's id and name.
 message GhostVessel {
   uint32 vessel = 1;
   string name = 2;
+  // Set for a vessel in orbit: where it is at any UT, until a SetOrbit
+  // says otherwise.
   Orbit orbit = 3;
+  VesselKind kind = 4;
+  // Where it is at Reconcile.ut, and its situation. For a vessel on the
+  // ground this is what places it.
+  Kinematics kinematics = 5;
+  uint32 part_count = 6;
+  // The KSP part its root part is, for displays that want one.
+  string root_part = 7;
 }
 
 // CHOICE: no UT argument. KSP is the time master, so "the state at UT x" can
@@ -770,15 +871,36 @@ message PartSnapshot {
   Quatd rotation = 4;
 }
 
+// The orbit of a vessel the client holds, materialised and on rails or a
+// ghost, is this from now on: after OnRails, and at every sphere-of-
+// influence change the server's propagation makes. The client replaces
+// KSP's own orbit for the vessel, body included.
 message SetOrbit {
   uint32 vessel = 1;
   Orbit orbit = 2;
 }
 
-// Defined for shape; the skeleton never sends it.
+// What the client must hold time warp to. Each one replaces the last.
+//
+// `ut`: the next event on the trajectory of a materialised vessel (a
+// sphere-of-influence change, atmosphere entry, impact); 0 for none. The
+// client does not pass it at more than 50 times real time. The server's
+// orbits do not need this to be right (a patch is exact however far a
+// frame steps); it is so that the player sees the event happen.
+//
+// `max_rate`: the highest warp rate the server can keep up with now, in
+// UT seconds per second; 0 for no limit. Sent when the resource
+// simulations of vessels in the background fall behind KSP's clock, and
+// cleared when they have caught up.
 message WarpLimit {
   double ut = 1;
   string reason = 2;
+  double max_rate = 3;
+}
+
+// Something the player should be told of, now: shown on screen and logged.
+message Notice {
+  string text = 1;
 }
 
 // The server has separated a vessel in two at one joint: decoupling now,
@@ -823,11 +945,17 @@ message Separate {
 // or terminated). KSP follows, and never keeps a choice of its own.
 //
 // The rule when the active vessel ends (crates/nova-server/src/world.rs,
-// choose_active): the pieces it broke into come before every other vessel;
-// among equals a vessel with a command part comes first, then the most
-// massive, then the lowest id. With no vessel left, `vessel` is 0: nothing
-// is flown, and the client leaves the scene as it is until the player
-// reverts, loads or leaves.
+// choose_active):
+// 1. a piece of that break-up that can be controlled (it has a command
+//    part): the most massive, then the lowest id. "That break-up" is the
+//    splits physics reported in the two seconds before the vessel ended,
+//    not what was staged or shed earlier in the flight;
+// 2. otherwise the nearest materialised vessel that can be controlled and
+//    is stable (standing on the ground, or on an orbit clear of the surface
+//    and the atmosphere);
+// 3. otherwise nothing is flown. Wreckage that cannot be controlled is
+//    never flown: the server ends the flight, with a Notice saying why and
+//    EnterScene(TRACKING_STATION) and its desired world.
 //
 // CHOICE: a directive of its own, not a Reconcile. A desired world restates
 // every vessel, and one sent while the pieces of a break-up are still being

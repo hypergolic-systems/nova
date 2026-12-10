@@ -15,7 +15,8 @@
 //!   attach nodes.
 //! - [`crafts`]: STAND-IN fixture crafts, until the editor exists.
 //! - [`resources`]: TEMPORARY seam to `nova_solver`.
-//! - [`orbit`]: state vectors to Keplerian elements.
+//! - [`orbit`]: Kepler orbits: state vectors to elements and back, at any time.
+//! - [`trajectory`]: patched conics: where a vessel on rails goes, and what ends each patch.
 //! - [`save`]: the world to and from `.nvs`.
 //! - [`topics`]: topic-channel payloads and per-connection subscriptions.
 //! - [`core`]: the two protocols.
@@ -31,6 +32,7 @@ pub mod orbit;
 pub mod resources;
 pub mod save;
 pub mod topics;
+pub mod trajectory;
 pub mod world;
 
 /// Build id: stamped by the release process through `NOVA_BUILD_ID` at

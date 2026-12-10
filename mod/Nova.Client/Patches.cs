@@ -55,6 +55,33 @@ namespace Nova.Client {
   //         tracking station's "fly" and its like. The vessel becomes
   //         SwitchTo, the scene RequestScene. UNVERIFIED in the game: no
   //         vessel is shown outside flight yet, so nothing can be picked.
+  //
+  // D. The trajectory of a vessel on rails is the server's (decision D11).
+  //    16.  OrbitDriver.CheckDominantBody, for a packed vessel of the
+  //         server's (materialised and on rails, or a ghost): stock's own
+  //         change of a vessel's body when it finds it inside another
+  //         sphere of influence. It does nothing: the server's propagation
+  //         makes the change, at the instant of the crossing, and sends the
+  //         orbit on the other side (SetOrbit). A vessel under physics is
+  //         left to stock: where it is, is KSP's to say.
+  //    17.  Vessel.CheckKill, for a ghost: stock destroys a vessel on rails
+  //         that is in more than a kilopascal of atmosphere. What becomes of
+  //         a vessel in the background is the server's to decide (it
+  //         destroys one that reaches the surface).
+  //    18-19. SpaceTracking.OnVesselDeleteConfirm / OnRecoverConfirm: the
+  //         tracking station's Terminate and Recover, once the player has
+  //         confirmed. They become the Terminate and Recover commands; the
+  //         vessel leaves the list when the server's next desired world no
+  //         longer has it. (Fly is patch 14: stock's FlyVessel ends in
+  //         FlightDriver.StartAndFocusVessel.)
+  //
+  // E. What the player points at (Pointer.cs), for Nova's hover cards.
+  //    20-21. MapNode.OnPointerEnter / OnPointerExit, postfixes: the vessel
+  //         whose map icon the pointer is over, in the tracking station and
+  //         the flight map view.
+  //    22-23. TrackingStationWidget.OnMouseEnter / OnMouseExit, postfixes:
+  //         the vessel whose row of the tracking station's list it is over.
+  //         Stock's own hover behaviour is not changed by any of the four.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -181,6 +208,63 @@ namespace Nova.Client {
         nova.RequestScene(Protocol.Control.Scene.SceneFlight);
         return false;
       }
+    }
+
+    // D. The trajectory of a vessel on rails is the server's (decision D11).
+    [HarmonyPatch(typeof(OrbitDriver), nameof(OrbitDriver.CheckDominantBody))]
+    static class CheckDominantBody {
+      static bool Prefix(OrbitDriver __instance, ref bool __result) {
+        if (!InCharge) return true;
+        Vessel vessel = __instance.vessel;
+        if (vessel == null || !vessel.packed || !NovaClient.Instance.Knows(vessel)) return true;
+        __result = false;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(Vessel), nameof(Vessel.CheckKill))]
+    static class CheckKill {
+      static bool Prefix(Vessel __instance) => !(InCharge && NovaClient.Instance.IsGhost(__instance));
+    }
+
+    [HarmonyPatch(typeof(SpaceTracking), "OnVesselDeleteConfirm")]
+    static class TrackingStationTerminate {
+      static bool Prefix(SpaceTracking __instance) {
+        if (!InCharge) return true;
+        NovaClient.Instance.FromTrackingStation(__instance, false);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(SpaceTracking), "OnRecoverConfirm")]
+    static class TrackingStationRecover {
+      static bool Prefix(SpaceTracking __instance) {
+        if (!InCharge) return true;
+        NovaClient.Instance.FromTrackingStation(__instance, true);
+        return false;
+      }
+    }
+
+    // E. What the player points at, for Nova's hover cards (Pointer.cs).
+    //    Postfixes: stock's own hover is untouched.
+    [HarmonyPatch(typeof(KSP.UI.Screens.Mapview.MapNode), nameof(KSP.UI.Screens.Mapview.MapNode.OnPointerEnter))]
+    static class MapNodeEnter {
+      static void Postfix(KSP.UI.Screens.Mapview.MapNode __instance) => Pointer.EnterMapNode(__instance);
+    }
+
+    [HarmonyPatch(typeof(KSP.UI.Screens.Mapview.MapNode), nameof(KSP.UI.Screens.Mapview.MapNode.OnPointerExit))]
+    static class MapNodeExit {
+      static void Postfix(KSP.UI.Screens.Mapview.MapNode __instance) => Pointer.ExitMapNode(__instance);
+    }
+
+    [HarmonyPatch(typeof(TrackingStationWidget), nameof(TrackingStationWidget.OnMouseEnter))]
+    static class ListRowEnter {
+      static void Postfix(TrackingStationWidget __instance) => Pointer.EnterListRow(__instance);
+    }
+
+    [HarmonyPatch(typeof(TrackingStationWidget), nameof(TrackingStationWidget.OnMouseExit))]
+    static class ListRowExit {
+      static void Postfix(TrackingStationWidget __instance) => Pointer.ExitListRow(__instance);
     }
 
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ActivateNextStage))]

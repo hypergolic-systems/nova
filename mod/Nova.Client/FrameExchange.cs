@@ -193,16 +193,6 @@ namespace Nova.Client {
       }
     }
 
-    void OnSetOrbit(P.SetOrbit set) {
-      // UNVERIFIED: not reached by the slice's scenarios.
-      if (set.Orbit == null || !live.TryGetValue(set.Vessel, out LiveVessel lv) || lv.Vessel == null) return;
-      Vessel v = lv.Vessel;
-      if (!v.packed || v.LandedOrSplashed) return;
-      P.Orbit o = set.Orbit;
-      v.orbit.SetOrbit(o.Inclination * 180.0 / Math.PI, o.Eccentricity, o.SemiMajorAxis, o.Lan * 180.0 / Math.PI,
-        o.ArgumentOfPeriapsis * 180.0 / Math.PI, o.MeanAnomalyAtEpoch, o.Epoch, FlightGlobals.Bodies[(int)o.Body]);
-    }
-
     // ---- Watching the flight scene -----------------------------------------
 
     LiveVessel Find(Vessel vessel) {
@@ -226,11 +216,19 @@ namespace Nova.Client {
         }
         if (v.packed != lv.Packed) {
           lv.Packed = v.packed;
-          // A vessel standing on the ground is on rails without an orbit
-          // worth the name; the server is told about the others.
-          if (!v.LandedOrSplashed) {
-            if (v.packed) QueueEvent(new P.Event { OnRails = new P.OnRails { Vessel = lv.Id, Kinematics = Frames.Of(v, true) } });
-            else QueueEvent(new P.Event { OffRails = new P.OffRails { Vessel = lv.Id } });
+          // The rails handoff (proto/nova_control.proto, OnRails): on
+          // rails the vessel's trajectory is the server's. In flight that
+          // is the orbit the server derives from the state vector of the
+          // centre of mass, which it sends back (SetOrbit) for KSP to hold
+          // the vessel to; on the ground, the place it stands.
+          if (v.packed) {
+            var onRails = new P.OnRails { Vessel = lv.Id, Kinematics = Frames.Of(v, true) };
+            if (!v.LandedOrSplashed) Frames.OrbitState(v, onRails);
+            QueueEvent(new P.Event { OnRails = onRails });
+            stats.OnRails++;
+          } else {
+            QueueEvent(new P.Event { OffRails = new P.OffRails { Vessel = lv.Id } });
+            stats.OffRails++;
           }
           if (!v.packed && firstUnpackAt == 0f) firstUnpackAt = Time.realtimeSinceStartup;
         }
@@ -600,6 +598,7 @@ namespace Nova.Client {
       public int SeparationsReceived;
       public int SeparationsExecuted;
       public int ActiveDirectives, ActiveSwitches;
+      public int GhostsMade, GhostsRemoved, SetOrbits, WarpLimits, OnRails, OffRails;
       public int Reconciles;
       public int Kept, Rebuilt, Materialised, TornDown;
       public int PartsReused, PartsBuilt;
