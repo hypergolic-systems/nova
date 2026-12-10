@@ -256,3 +256,24 @@ Open after this stage:
 - **§6.1** should list a store *leaving* empty or full as an event. Activities depend only on each node's aggregate limits; any other level change affects only the split, which is far cheaper.
 - **R5.2** says unequal tanks "converge in ratio". Proportional discharge keeps the ratio constant; the tanks empty together.
 - HiGHS without presolve occasionally returns "unknown" on a tiny LP; the solver retries with presolve and has not needed the oracle fallback.
+
+### Time layer (2026-12-10)
+
+`nova_solver::sim` advances a problem through time on the fast solver. Stores hold an anchor time, level and rates; levels are closed form, so simulating to T in one call or many is bitwise equal (invariant 12). Coincident events (within 1 ns plus rounding) are one instant. Watches on store levels drive hysteresis controllers and hazard alarms. The three trajectory primitives feed demand. Discardable outputs are modelled as a vent: an empty store that cannot discharge and is charged last; no solver change was needed.
+
+| One year in low orbit (5,800 orbits) | Event by event | With cycle skipping |
+|---|---|---|
+| Station, 100 parts | 22 s | 0.12 s |
+| Station, 1,000 parts, fuel cells off | 93 s | 0.47 s |
+| Station, 1,000 parts, as generated | 84 s | 7.9 s |
+
+Per event the cost is the solve: about 1.6 ms on a station of any size, because sunset, sunrise and a battery bank filling or emptying each dirty the one large block (15–17 LPs). The 0.4 ms re-solve figure above is for a single demand change.
+
+Spec changes this stage calls for (not yet applied to the sections above):
+- **§6.1:** a store *leaving* empty or full is not an event; it matters only to the solver's cache. (Corrects the note in the fast-solver section.)
+- **§6.2:** "no tolerances" needs two stated exceptions: a time resolution for coincident events, and a floor below which a store rate is zero (LP rounding otherwise lifts an empty store off zero).
+- **§3.4:** a cabin CO₂ store with a finite capacity throttles the crew when it fills, contradicting "a hazard, not a capacity". Either size cabin stores far above any survivable level or make crew outputs discardable. *Open.*
+- **§6.3:** say which value is held between trajectory events (currently the value at the event, so the staircase lags by at most tolerance × duration) and how a first-order approach ends.
+- **§6.5:** "equal or differing by a constant" is not sufficient for skipping. It also needs the same event sequence and declared periodicity. Not handled: stores that both charge and discharge each period from unequal fill fractions (the per-period change is not constant). That case falls back to event-by-event and is why the as-generated station takes 7.9 s. Extrapolating it needs a looser stated tolerance. *Open.*
+- **§6.6:** add the event-limit (Zeno) error.
+- **§8 invariant 12** can be stated as exact equality.

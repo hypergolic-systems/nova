@@ -87,3 +87,15 @@ pub fn close(actual: f64, expected: f64) {
     let tol = 2e-6 * expected.abs().max(1.0);
     assert!((actual - expected).abs() <= tol, "expected {expected}, got {actual}");
 }
+
+pub mod stepper;
+
+/// Simulation options for tests: the fast solver may not fall back to the
+/// oracle, and a runaway event count is an error.
+pub fn strict_sim() -> nova_solver::sim::Options {
+    nova_solver::sim::Options {
+        max_events: Some(2_000_000),
+        solver: Options { fallback: false, ..Options::default() },
+        ..nova_solver::sim::Options::default()
+    }
+}

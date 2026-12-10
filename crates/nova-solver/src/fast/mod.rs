@@ -435,6 +435,39 @@ impl Solver {
         part.stores_dirty = true;
     }
 
+    /// Change one activity limit's maximum (a link's capacity, spec §5).
+    /// The block's LP is rebuilt on the next solve.
+    pub fn set_limit(&mut self, limit: LimitId, max: f64) {
+        assert!(max >= 0.0, "limit {max}");
+        self.problem.limits[limit.0].max = max;
+        for b in self.blocks.iter_mut() {
+            if b.limits.contains(&limit.0) {
+                b.dirty = true;
+                b.lp = None;
+            }
+        }
+    }
+
+    /// The block a store belongs to, or `None` for a store on a part that no
+    /// process touches (nothing can move it).
+    pub fn block_of_store(&self, store: StoreId) -> Option<usize> {
+        match self.parts[self.part_of_store(store)].block {
+            NONE => None,
+            b => Some(b),
+        }
+    }
+
+    /// The connected part of the node graph a store sits on. Stores of one
+    /// part share one split (R5); stores of different parts never do.
+    pub fn part_of_store(&self, store: StoreId) -> usize {
+        self.part_of_node[self.problem.stores[store.0].node.0]
+    }
+
+    /// Number of connected parts of the node graph.
+    pub fn parts(&self) -> usize {
+        self.parts.len()
+    }
+
     /// Rebuild a part's super-stores and aggregate limits from its stores.
     /// Returns whether the aggregate limits changed.
     fn refresh_part(&mut self, pi: usize) -> bool {
