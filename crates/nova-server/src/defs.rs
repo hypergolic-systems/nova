@@ -296,6 +296,18 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "decoupler.crossfeed",
 ];
 
+/// What a set of tank slices takes of a tank volume, litres: each slice's
+/// capacity and its insulation's share on top. The one rule for whether a
+/// loadout fits, for a definition's default loadout and for a loadout a
+/// craft is given in the editor: `tank_footprint(slices) <= volume +
+/// FOOTPRINT_SLACK`.
+pub fn tank_footprint(tanks: &[TankDef]) -> f64 {
+    tanks.iter().map(|t| t.capacity * (1.0 + insulation_volume_penalty(t.tier))).sum()
+}
+
+/// Litres by which a footprint may exceed its volume: rounding.
+pub const FOOTPRINT_SLACK: f64 = 1e-6;
+
 /// Fraction of a slice's capacity its insulation takes up
 /// (`mod/Nova.Core/Components/Propulsion/InsulationTier.cs`).
 pub fn insulation_volume_penalty(tier: i32) -> f64 {
@@ -893,8 +905,8 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
             holds.push(known(name)?.name.clone());
         }
         let total = place.positive(&volume.volume_l, "volume_l")?;
-        let footprint: f64 = def.tanks.iter().map(|t| t.capacity * (1.0 + insulation_volume_penalty(t.tier))).sum();
-        if footprint > total + 1e-6 {
+        let footprint = tank_footprint(&def.tanks);
+        if footprint > total + FOOTPRINT_SLACK {
             return Err(place.problem(
                 span,
                 format!("the tanks and their insulation take {footprint} L, more than the tank volume's {total} L"),

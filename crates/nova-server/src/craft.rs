@@ -32,6 +32,7 @@ use nova_proto::save as pb;
 
 use crate::catalog::{Catalog, CraftDef, CraftPart, PartDef, Placement, TankDef, TIER_MLI, TIER_ZBO};
 use crate::crafts::LAUNCH_CLEARANCE;
+use crate::defs;
 use crate::world::PartId;
 
 pub type StageId = u32;
@@ -62,6 +63,8 @@ pub struct DocPart {
     /// Zero for the root of the craft or of a loose subtree.
     pub parent: PartId,
     pub name: String,
+    /// What a player calls it ([`Catalog::title_of`]). Derived: not saved.
+    pub title: String,
     /// `None`: the catalogue has no definition for the part. It is kept;
     /// a craft that has one cannot be launched.
     pub def: Option<Arc<PartDef>>,
@@ -83,6 +86,16 @@ impl DocPart {
     /// It does something when its stage fires.
     pub fn stageable(&self) -> bool {
         self.def.as_deref().is_some_and(stageable)
+    }
+}
+
+/// The volume a part's tanks divide, litres: the definition's tank volume,
+/// or for a part that only lists tanks, what those take. `None`: no tank.
+pub fn tank_volume(def: &PartDef) -> Option<f64> {
+    match &def.tank_volume {
+        Some(v) => Some(v.volume),
+        None if def.tanks.is_empty() => None,
+        None => Some(defs::tank_footprint(&def.tanks)),
     }
 }
 
@@ -158,8 +171,9 @@ pub enum DocError {
 impl std::fmt::Display for DocError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DocError::UnknownPart(p) => write!(f, "the craft has no part {p}"),
-            DocError::UnknownStage(s) => write!(f, "the craft has no stage {s}"),
+            // Shown to a player as they are: no ids, which a player never sees.
+            DocError::UnknownPart(_) => f.write_str("that part is no longer in the editor"),
+            DocError::UnknownStage(_) => f.write_str("that stage is no longer in the staging order"),
             DocError::Invalid(m) | DocError::Refused(m) => f.write_str(m),
         }
     }
@@ -291,6 +305,7 @@ impl CraftDoc {
                 id: ids[i],
                 parent: p.parent.map_or(0, |parent| ids[parent]),
                 name: p.name.clone(),
+                title: catalog.title_of(&p.name),
                 def: catalog.part(&p.name).cloned(),
                 loose: loose[i],
                 placement: p.placement.clone(),
@@ -360,10 +375,10 @@ impl CraftDoc {
         for id in parts {
             let part = self.part(*id).ok_or(DocError::UnknownPart(*id))?;
             if !part.stageable() {
-                return Err(DocError::Refused(format!("part {id} ({}) does nothing when staged", part.name)));
+                return Err(DocError::Refused(format!("{} does nothing when staged", part.title)));
             }
             if !seen.insert(*id) {
-                return Err(DocError::Invalid(format!("part {id} is named twice")));
+                return Err(DocError::Invalid(format!("{} is named twice", part.title)));
             }
         }
         match target {
@@ -436,35 +451,39 @@ impl CraftDoc {
     pub fn remove_stage(&mut self, stage: StageId) -> Result<(), DocError> {
         let at = self.stages.iter().position(|s| s.id == stage).ok_or(DocError::UnknownStage(stage))?;
         if !self.stages[at].parts.is_empty() {
-            return Err(DocError::Refused(format!("stage {stage} holds {} part(s); move them first", self.stages[at].parts.len())));
+            let held = self.stages[at].parts.len();
+            let loose = self.stages[at].parts.iter().filter(|id| self.part(**id).is_some_and(|p| p.loose)).count();
+            let which = if loose == held {
+                format!("{} detached part{}", held, if held == 1 { "" } else { "s" })
+            } else if loose == 0 {
+                format!("{} part{}", held, if held == 1 { "" } else { "s" })
+            } else {
+                format!("{held} parts, {loose} of them detached")
+            };
+            return Err(DocError::Refused(format!("the stage still holds {which}; move {} to another stage first", if held == 1 { "it" } else { "them" })));
         }
         self.stages.remove(at);
         self.revision += 1;
         Ok(())
     }
 
-    /// Divide a part's tank volume as given; an empty list returns it to
-    /// the definition's default loadout.
-    pub fn set_tank_loadout(&mut self, catalog: &Catalog, part: PartId, tanks: &[TankDef]) -> Result<(), DocError> {
-        let p = self.part(part).ok_or(DocError::UnknownPart(part))?;
-        let def = p.def.clone().ok_or_else(|| DocError::Refused(format!("part {part} ({}) has no Nova definition", p.name)))?;
-        if def.tanks.is_empty() && def.tank_volume.is_none() {
-            return Err(DocError::Refused(format!("part {part} ({}) has no tank", p.name)));
+    /// Divide the tank volume of each of `parts` as given; an empty list
+    /// returns them to their definition's default loadout. All of them or
+    /// none: a symmetry group is changed in one step.
+    ///
+    /// Whether slices fit is the definition loader's rule
+    /// ([`defs::tank_footprint`]): capacity and insulation together.
+    pub fn set_tank_loadout(&mut self, catalog: &Catalog, parts: &[PartId], tanks: &[TankDef]) -> Result<(), DocError> {
+        if parts.is_empty() {
+            return Err(DocError::Invalid("no parts named".to_string()));
         }
-        let volume = def.tank_volume.as_ref().map_or_else(|| def.tanks.iter().map(|t| t.capacity).sum(), |v| v.volume);
-        let mut total = 0.0;
         let mut named = BTreeSet::new();
         for t in tanks {
             if catalog.resource(&t.resource).is_none() {
                 return Err(DocError::Invalid(format!("there is no resource {:?}", t.resource)));
             }
             if !named.insert(t.resource.as_str()) {
-                return Err(DocError::Invalid(format!("{:?} is named twice", t.resource)));
-            }
-            if let Some(holds) = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref()) {
-                if !holds.contains(&t.resource) {
-                    return Err(DocError::Refused(format!("this tank cannot hold {}", t.resource)));
-                }
+                return Err(DocError::Invalid(format!("{} is named twice", t.resource)));
             }
             if !t.capacity.is_finite() || t.capacity <= 0.0 {
                 return Err(DocError::Invalid(format!("a capacity of {} L for {}", t.capacity, t.resource)));
@@ -472,17 +491,41 @@ impl CraftDoc {
             if !(TIER_MLI..=TIER_ZBO).contains(&t.tier) {
                 return Err(DocError::Invalid(format!("insulation tier {}", t.tier)));
             }
-            total += t.capacity;
         }
-        if total > volume * (1.0 + 1e-9) {
-            return Err(DocError::Refused(format!("{total} L is more than the tank's {volume} L")));
-        }
-        let config = if tanks.is_empty() || tanks == def.tanks.as_slice() { None } else { Some(tanks.to_vec()) };
-        if let Some(p) = self.part_mut(part) {
-            if p.config.tanks != config {
-                p.config.tanks = config;
-                self.revision += 1;
+        let footprint = defs::tank_footprint(tanks);
+        let mut seen = BTreeSet::new();
+        let mut configs: Vec<(PartId, Option<Vec<TankDef>>)> = Vec::new();
+        for part in parts {
+            let p = self.part(*part).ok_or(DocError::UnknownPart(*part))?;
+            if !seen.insert(*part) {
+                return Err(DocError::Invalid(format!("{} is named twice", p.title)));
             }
+            let def = p.def.clone().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;
+            let Some(volume) = tank_volume(&def) else {
+                return Err(DocError::Refused(format!("{} has no tank", p.title)));
+            };
+            if let Some(holds) = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref()) {
+                if let Some(t) = tanks.iter().find(|t| !holds.contains(&t.resource)) {
+                    return Err(DocError::Refused(format!("{} cannot hold {}", p.title, t.resource)));
+                }
+            }
+            if footprint > volume + defs::FOOTPRINT_SLACK {
+                return Err(DocError::Refused(format!(
+                    "{footprint:.1} L with its insulation is more than the {volume:.1} L {} has room for",
+                    p.title
+                )));
+            }
+            configs.push((*part, if tanks.is_empty() || tanks == def.tanks.as_slice() { None } else { Some(tanks.to_vec()) }));
+        }
+        let mut changed = false;
+        for (part, config) in configs {
+            if let Some(p) = self.part_mut(part) {
+                changed |= p.config.tanks != config;
+                p.config.tanks = config;
+            }
+        }
+        if changed {
+            self.revision += 1;
         }
         Ok(())
     }
@@ -492,7 +535,7 @@ impl CraftDoc {
         if self.root().is_none() {
             return Some("the craft has no parts".to_string());
         }
-        let undefined: BTreeSet<&str> = self.craft_parts().filter(|p| p.def.is_none()).map(|p| p.name.as_str()).collect();
+        let undefined: BTreeSet<&str> = self.craft_parts().filter(|p| p.def.is_none()).map(|p| p.title.as_str()).collect();
         if !undefined.is_empty() {
             return Some(format!(
                 "the craft uses {}, which {} no Nova definition",
@@ -657,6 +700,7 @@ impl CraftDoc {
                         id: p.id,
                         parent: p.parent,
                         name: p.part_name.clone(),
+                        title: catalog.title_of(&p.part_name),
                         def: catalog.part(&p.part_name).cloned(),
                         loose: p.loose,
                         placement: Placement { org_pos: p.position.clone(), org_rot: p.rotation.clone(), attachment: p.attachment.clone() },
@@ -827,7 +871,7 @@ mod tests {
         // fills the booster tank differently.
         doc.set_stage(&[ids[3]], StageTarget::NewAt(0)).unwrap();
         let loadout = vec![TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 0 }];
-        doc.set_tank_loadout(catalog(), ids[4], &loadout).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[4]], &loadout).unwrap();
         let order = firing_order(&doc);
         let stage_ids: Vec<StageId> = doc.stages.iter().map(|s| s.id).collect();
 
@@ -967,7 +1011,7 @@ mod tests {
         doc.check().unwrap();
 
         let before = doc.clone();
-        assert_eq!(doc.set_stage(&[ids[0]], StageTarget::Stage(first)), Err(DocError::Refused("part 1 (probeCore) does nothing when staged".into())));
+        assert_eq!(doc.set_stage(&[ids[0]], StageTarget::Stage(first)), Err(DocError::Refused(format!("{} does nothing when staged", doc.part(ids[0]).unwrap().title))));
         assert_eq!(doc.set_stage(&[99], StageTarget::Stage(first)), Err(DocError::UnknownPart(99)));
         assert_eq!(doc.set_stage(&[booster], StageTarget::Stage(99)), Err(DocError::UnknownStage(99)));
         assert!(matches!(doc.set_stage(&[booster], StageTarget::NewAt(2)), Err(DocError::Invalid(_))));
@@ -1012,7 +1056,7 @@ mod tests {
         let mut doc = CraftDoc::new();
         let mut next = 0;
         let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
-        doc.set_tank_loadout(catalog(), ids[4], &[TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 1 }]).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[4]], &[TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 1 }]).unwrap();
         doc.add_stage(0).unwrap();
         let mut held = with_ids(two_stage(), &ids);
         held.parts[5].parent = None;
@@ -1030,15 +1074,15 @@ mod tests {
         let default: f64 = doc.part(tank).unwrap().def.as_ref().unwrap().tanks.iter().map(|t| t.capacity).sum();
         let slice = |resource: &str, capacity: f64| TankDef { resource: resource.to_string(), capacity, tier: 0 };
         let before = doc.clone();
-        assert!(matches!(doc.set_tank_loadout(catalog(), tank, &[slice("Unobtainium", 1.0)]), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", default * 2.0)]), Err(DocError::Refused(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", f64::NAN)]), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), ids[0], &[slice("RP-1", 1.0)]), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("Unobtainium", 1.0)]), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default * 2.0)]), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", f64::NAN)]), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[0]], &[slice("RP-1", 1.0)]), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
-        doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", default)]).unwrap();
+        doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default)]).unwrap();
         assert_eq!(doc.to_craft(catalog()).unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
         // Back to the default.
-        doc.set_tank_loadout(catalog(), tank, &[]).unwrap();
+        doc.set_tank_loadout(catalog(), &[tank], &[]).unwrap();
         assert_eq!(doc.part(tank).unwrap().config, PartConfig::default());
     }
 }

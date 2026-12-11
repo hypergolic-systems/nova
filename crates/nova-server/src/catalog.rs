@@ -325,6 +325,15 @@ impl Catalog {
         self.parts.get(name)
     }
 
+    /// What to call a part where a player will read it: the definition's
+    /// title, else the title KSP's config gives the part, else its name.
+    pub fn title_of(&self, name: &str) -> String {
+        if let Some(def) = self.parts.get(name) {
+            return def.title.clone();
+        }
+        self.configs.as_ref().and_then(|c| c.get(name)).map_or_else(|| name.to_string(), |c| c.title.clone())
+    }
+
     pub fn craft(&self, name: &str) -> Option<&Arc<CraftDef>> {
         self.crafts.get(name)
     }

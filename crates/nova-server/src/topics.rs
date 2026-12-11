@@ -10,6 +10,7 @@ use pb::server_event::Kind as Ev;
 use pb::topic_data::Payload;
 use pb::{AbsentReason, TopicKind};
 
+use crate::catalog::Catalog;
 use crate::craft::CraftDoc;
 use crate::orbit;
 use crate::trajectory::{self, EventKind, PatchEnd};
@@ -19,6 +20,7 @@ use nova_sim::Ephemeris;
 /// What a topic's payload is made from, besides the clock.
 pub struct View<'a> {
     pub world: &'a World,
+    pub catalog: &'a Catalog,
     pub bodies: &'a Ephemeris,
     /// The vessels the KSP client has materialised.
     pub bubble: &'a BTreeSet<VesselId>,
@@ -71,6 +73,8 @@ pub struct Pending {
     pub orbit: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
+    /// The definitions in use changed.
+    pub catalog: bool,
     /// Per vessel: parts whose tank state changed, and parts that left.
     pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
     /// Per vessel: parts whose electrical state changed, and parts that left.
@@ -83,6 +87,7 @@ impl Pending {
             && !self.clock
             && !self.session
             && !self.editor
+            && !self.catalog
             && self.upserted.is_empty()
             && self.removed.is_empty()
             && self.structure.is_empty()
@@ -466,8 +471,33 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             Some(doc) => data(sub, false, editor_payload(doc)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
+        TopicKind::Catalog => data(sub, false, catalog_payload(view.catalog)),
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
     }
+}
+
+/// What things are, for a UI (docs/topic-protocol.md §5.5): the resources,
+/// and what each insulation tier costs.
+pub fn catalog_payload(catalog: &Catalog) -> Payload {
+    Payload::Catalog(pb::Catalog {
+        resources: catalog
+            .resources()
+            .map(|r| pb::Resource {
+                name: r.name.clone(),
+                abbreviation: r.abbreviation.clone(),
+                density: r.density,
+                cryogenic: r.boiloff_per_second > 0.0,
+                boiloff_per_second: r.boiloff_per_second,
+            })
+            .collect(),
+        insulation: (crate::catalog::TIER_MLI..=crate::catalog::TIER_ZBO)
+            .map(|tier| pb::Insulation {
+                tier,
+                volume_penalty: crate::defs::insulation_volume_penalty(tier),
+                cooling_max_stage: crate::catalog::cooling_max_stage(tier),
+            })
+            .collect(),
+    })
 }
 
 /// The open craft document as a UI draws it: the craft's parts and the
@@ -490,7 +520,7 @@ pub fn editor_payload(doc: &CraftDoc) -> Payload {
                     id: p.id,
                     parent: p.parent,
                     name: p.name.clone(),
-                    title: def.map_or(p.name.as_str(), |d| d.title.as_str()).to_string(),
+                    title: p.title.clone(),
                     stage: stage_of.get(&p.id).copied().unwrap_or(0),
                     stageable: p.stageable(),
                     engine: def.is_some_and(|d| d.engine.is_some()),
@@ -506,13 +536,20 @@ pub fn editor_payload(doc: &CraftDoc) -> Payload {
                         .iter()
                         .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier })
                         .collect(),
+                    dry_mass: def.map_or(0.0, |d| d.dry_mass),
+                    tank_volume: def.and_then(crate::craft::tank_volume).unwrap_or(0.0),
+                    tank_holds: def.and_then(|d| d.tank_volume.as_ref()).and_then(|v| v.holds.clone()).unwrap_or_default(),
                 }
             })
             .collect(),
         stages: doc
             .stages
             .iter()
-            .map(|s| pb::CraftStage { id: s.id, parts: s.parts.iter().copied().filter(|p| in_craft.contains(p)).collect() })
+            .map(|s| pb::CraftStage {
+                id: s.id,
+                parts: s.parts.iter().copied().filter(|p| in_craft.contains(p)).collect(),
+                loose_parts: s.parts.iter().filter(|p| !in_craft.contains(p)).count() as u32,
+            })
             .collect(),
         loose_parts: doc.loose_parts().count() as u32,
         launchable: problem.is_none(),
@@ -544,6 +581,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             TopicKind::Clock if pending.clock => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Session if pending.session => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::EditorCraft if pending.editor => out.push(snapshot(view, clock, sub, kind, id)),
+            TopicKind::Catalog if pending.catalog => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Vessels
                 if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
             {

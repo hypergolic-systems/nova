@@ -215,7 +215,7 @@ fn staging_commands_show_their_effect_before_their_result() {
         (Op::MoveStage(tp::MoveStage { stage: 9999, to: 0 }), S::UnknownTarget),
         (Op::RemoveStage(tp::RemoveStage { stage: only }), S::Refused),
         (Op::AddStage(tp::AddStage { at: 5 }), S::InvalidArgument),
-        (Op::SetTankLoadout(tp::SetTankLoadout { part: probe, tanks: vec![] }), S::Refused),
+        (Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![probe], tanks: vec![] }), S::Refused),
     ] {
         let text = format!("{op:?}");
         assert_eq!(status(&mut ui, op), expected, "{text}");
@@ -236,7 +236,7 @@ fn a_detached_subtree_keeps_its_ids_and_configuration_and_a_deleted_part_loses_t
     let booster_stage = built.parts.iter().find(|p| p.id == booster).unwrap().stage;
     ok(&mut ui, set_stage(vec![decoupler], tp::set_part_stage::To::Stage(booster_stage)));
     let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 12.5, tier: 0 }];
-    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { part: booster_tank, tanks: loadout.clone() }));
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![booster_tank], tanks: loadout.clone() }));
     let configured = craft(&mut ui);
     assert_eq!(configured.parts.iter().find(|p| p.id == booster_tank).unwrap().tanks, loadout);
     let ids_before: Vec<(Key, u32)> = e.parts.iter().map(|(k, p)| (*k, p.id)).collect();
@@ -252,6 +252,12 @@ fn a_detached_subtree_keeps_its_ids_and_configuration_and_a_deleted_part_loses_t
     // Its stage is still there, empty of craft parts, holding its place.
     assert_eq!(held.stages.iter().map(|s| s.id).collect::<Vec<_>>(), configured.stages.iter().map(|s| s.id).collect::<Vec<_>>());
     assert_eq!(firing_order(&held), vec![vec![], vec![upper]]);
+    // A UI can tell that stage from an empty one: it holds two detached
+    // parts, and is not to be removed.
+    assert_eq!(held.stages.iter().map(|s| s.loose_parts).collect::<Vec<_>>(), vec![2, 0]);
+    let (refused, _) = ui.command(Op::RemoveStage(tp::RemoveStage { stage: held.stages[0].id })).unwrap();
+    assert_eq!(refused.status, tp::CommandStatus::Refused as i32);
+    assert_eq!(refused.message, "the stage still holds 2 detached parts; move them to another stage first");
     assert!(held.launchable, "what is held is not part of the craft");
 
     // Copy it while it is held: the copy is new parts with new ids.
@@ -478,6 +484,120 @@ fn what_the_editor_cannot_do_is_refused_and_nothing_a_client_sends_breaks_the_do
     assert_eq!(craft(&mut ui).parts.len(), 0);
 }
 
+/// Every message a player may be shown says what, never which id.
+fn no_ids(message: &str) {
+    assert!(!message.is_empty());
+    assert!(!message.chars().any(|c| c.is_ascii_digit()) || message.contains(" L"), "{message:?} names an id");
+}
+
+#[test]
+fn refusals_and_problems_are_worded_for_the_player() {
+    let (_server, mut c, mut ui) = in_the_editor();
+    let mut e = Editor::new("Words");
+    let k = build_two_stage(&mut e, &mut c);
+    let doc = craft(&mut ui);
+    let title = |key| doc.parts.iter().find(|p| p.id == e.id(key)).unwrap().title.clone();
+    assert!(title(k.probe) != "probeCore" && !title(k.probe).is_empty(), "the fixture gives its parts titles");
+    let stage = doc.stages[0].id;
+    let (r, _) = ui.command(set_stage(vec![e.id(k.probe)], tp::set_part_stage::To::Stage(stage))).unwrap();
+    assert_eq!(r.message, format!("{} does nothing when staged", title(k.probe)));
+    let (r, _) = ui.command(Op::RemoveStage(tp::RemoveStage { stage })).unwrap();
+    assert_eq!(r.message, "the stage still holds 1 part; move it to another stage first");
+    for op in [
+        set_stage(vec![4242], tp::set_part_stage::To::Stage(stage)),
+        set_stage(vec![e.id(k.upper)], tp::set_part_stage::To::Stage(4242)),
+        Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(k.probe)], tanks: vec![] }),
+        Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(k.booster_tank)], tanks: vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 1.0e9, tier: 0 }] }),
+    ] {
+        let (r, _) = ui.command(op).unwrap();
+        assert!(r.status != OK);
+        no_ids(&r.message);
+    }
+    drop(c);
+
+    // A part Nova has no definition for is named as KSP's config titles it.
+    let mut s = Session::new("titles", stock_catalog());
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 1, topic: Some(tp::TopicRef { kind: TopicKind::EditorCraft as i32, id: 0 }) }));
+    let mut e = Editor::new("Titles");
+    let probe = e.pick("probeCoreOcto.v2");
+    e.add("strutCube", probe);
+    let report = e.report();
+    s.command(cp::command::Op::StructureChanged(report));
+    let doc = s
+        .outs
+        .last()
+        .unwrap()
+        .topics
+        .iter()
+        .flat_map(|(_, m)| &m.events)
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(tp::TopicData { payload: Some(tp::topic_data::Payload::EditorCraft(c)), .. })) => Some(c.clone()),
+            _ => None,
+        })
+        .expect("the craft after the report");
+    assert!(!doc.launchable);
+    // (The fixture install has no dictionary entry for the strut's title, so
+    // its title is the key KSP's config gives; a real install's is the text.)
+    let title = stock_catalog().title_of("strutCube");
+    assert!(title != "strutCube" && !title.is_empty());
+    assert_eq!(doc.problem, format!("the craft uses {title}, which has no Nova definition"));
+    assert_eq!(doc.parts[1].title, title);
+}
+
+#[test]
+fn a_loadout_fits_by_the_definition_loaders_rule_and_a_group_changes_together() {
+    let (_server, mut c, mut ui) = in_the_editor();
+    let catalog = {
+        let mut probe = _server.probe();
+        probe.subscribe(TopicKind::Catalog, 0).unwrap();
+        probe.catalog.clone().expect("the catalogue")
+    };
+    // The table a UI checks a choice against.
+    assert!(catalog.resources.iter().any(|r| r.name == "Liquid Hydrogen" && r.cryogenic && r.density > 0.0));
+    assert!(catalog.resources.iter().any(|r| r.name == "RP-1" && !r.cryogenic));
+    assert_eq!(catalog.insulation.iter().map(|i| (i.tier, i.volume_penalty, i.cooling_max_stage)).collect::<Vec<_>>(), vec![(0, 0.0, 0), (1, 0.05, 0), (2, 0.05, 1), (3, 0.10, 2)]);
+
+    let mut e = Editor::new("Loadout");
+    let probe = e.pick("probeCore");
+    let left = e.add("boosterTank", probe);
+    let right = e.add("boosterTank", probe);
+    e.symmetric(&[left, right]);
+    e.sync(&mut c).unwrap();
+    let doc = craft(&mut ui);
+    let part = |doc: &tp::EditorCraft, key| doc.parts.iter().find(|p| p.id == e.id(key)).cloned().unwrap();
+    let tank = part(&doc, left);
+    assert!(tank.tank_volume > 0.0 && tank.dry_mass > 0.0);
+    assert_eq!(part(&doc, probe).tank_volume, 0.0);
+    let default = tank.tanks.clone();
+    let penalty = |tier: i32| catalog.insulation[tier as usize].volume_penalty;
+    let footprint: f64 = default.iter().map(|t| t.capacity * (1.0 + penalty(t.tier))).sum();
+    assert!(footprint <= tank.tank_volume + 1e-6, "the default loadout fits by the rule the topic states");
+
+    // The whole volume under plain insulation fits; under ZBO it does not,
+    // as a definition written that way would not load.
+    let slice = |capacity: f64, tier: i32| vec![tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity, tier }];
+    let both = vec![e.id(left), e.id(right)];
+    let full = tank.tank_volume;
+    let (r, _) = ui.command(Op::SetTankLoadout(tp::SetTankLoadout { parts: both.clone(), tanks: slice(full, 3) })).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::Refused as i32, "{}", r.message);
+    assert_eq!(craft(&mut ui), doc);
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: both.clone(), tanks: slice(full / 1.10, 3) }));
+    let zbo = craft(&mut ui);
+    assert_eq!(part(&zbo, left).tanks, slice(full / 1.10, 3));
+    assert_eq!(part(&zbo, right).tanks, part(&zbo, left).tanks, "both sides of the group in one command");
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: both.clone(), tanks: slice(full, 0) }));
+
+    // All or nothing: one part that cannot take it, and neither changes.
+    let before = craft(&mut ui);
+    let (r, _) = ui.command(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(left), e.id(probe)], tanks: slice(1.0, 0) })).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::Refused as i32);
+    assert_eq!(craft(&mut ui), before);
+    // Back to the default, for both.
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: both, tanks: vec![] }));
+    assert_eq!(part(&craft(&mut ui), right).tanks, default);
+}
+
 // ---- The same vessel as the fixture ------------------------------------------
 
 const KSP: u64 = 1;
@@ -621,7 +741,7 @@ fn build_slice(s: &mut Session) -> Vec<u32> {
         .iter()
         .map(|t| tp::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier })
         .collect();
-    s.ui(Op::SetTankLoadout(tp::SetTankLoadout { part: ids[2], tanks }));
+    s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![ids[2]], tanks }));
     ids
 }
 

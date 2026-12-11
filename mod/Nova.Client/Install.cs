@@ -176,6 +176,19 @@ namespace Nova.Client {
         prefab.inverseStage = -1;
         Simulated.Add(info.name);
       }
+      // Stock keeps its own lists of the parts that can be carried as cargo,
+      // made when the parts were loaded, and its inventory code works from
+      // those lists and then asks the part for the module. A part that is
+      // listed and no longer has the module is taken for cargo when it is
+      // picked up in the editor and is destroyed, as cargo left over, when it
+      // is attached. Cargo and inventories are not Nova's yet: the parts
+      // come off the lists with the modules.
+      var taken = new HashSet<string>(Simulated);
+      foreach (string list in new[] { "cargoParts", "cargoInventoryParts" }) {
+        var listed = HarmonyLib.AccessTools.Field(typeof(PartLoader), list)?.GetValue(PartLoader.Instance) as List<AvailablePart>;
+        if (listed == null) Log.Error("PartLoader." + list + " was not found; a part taken over may be destroyed when it is attached in the editor");
+        else listed.RemoveAll(part => part != null && taken.Contains(part.name));
+      }
       Log.Info("the server simulates " + Simulated.Count + " part(s); stock modules and resources removed from their prefabs: " +
         string.Join(", ", Simulated.ToArray()));
     }

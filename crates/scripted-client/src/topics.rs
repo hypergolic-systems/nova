@@ -47,6 +47,7 @@ pub struct TopicProbe {
     pub bodies: Vec<tp::Body>,
     /// The craft document open in the editor, as last sent.
     pub editor_craft: Option<tp::EditorCraft>,
+    pub catalog: Option<tp::Catalog>,
     /// How many VesselOrbit frames have arrived for each vessel.
     pub orbit_frames: BTreeMap<u32, u32>,
 
@@ -111,6 +112,7 @@ impl TopicProbe {
                 orbits: BTreeMap::new(),
                 bodies: Vec::new(),
                 editor_craft: None,
+                catalog: None,
                 orbit_frames: BTreeMap::new(),
                 results: BTreeMap::new(),
                 messages: Vec::new(),
@@ -312,6 +314,7 @@ impl TopicProbe {
             }
             Some(topic_data::Payload::Bodies(b)) => self.bodies = b.bodies.clone(),
             Some(topic_data::Payload::EditorCraft(c)) => self.editor_craft = Some(c.clone()),
+            Some(topic_data::Payload::Catalog(c)) => self.catalog = Some(c.clone()),
             None => return,
         }
         self.states.insert(key, TopicState::Live);
