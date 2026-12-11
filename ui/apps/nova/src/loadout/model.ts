@@ -23,6 +23,8 @@ export interface CatalogResource {
   /** Fraction of a slice's capacity lost per second, uncooled, under
    *  plain insulation. */
   boiloffPerSecond: number;
+  /** A tank can hold it. False for electric charge. */
+  fluid: boolean;
 }
 
 export interface CatalogTier {
@@ -31,6 +33,12 @@ export interface CatalogTier {
   volumePenalty: number;
   /** Highest cryocooler stage a slice of this tier can run; 0: passive. */
   coolingMaxStage: number;
+  /** What a player calls the tier, and the short form. */
+  name: string;
+  abbreviation: string;
+  /** The share of a resource's boil-off a slice of this tier still loses
+   *  with its cooler at each stage: [0] off, the last at full. */
+  boiloffFraction: number[];
 }
 
 export interface CatalogDoc {
@@ -56,6 +64,9 @@ export interface TankGroup {
   /** Kilograms, each part. */
   dryMass: number;
   slices: LoadoutSlice[];
+  /** Not loaded yet: nothing in it, and no loadout chosen. The server
+   *  loads it for the first engine connected to it. */
+  uninitialised: boolean;
 }
 
 export interface LoadoutModel {
@@ -70,9 +81,12 @@ export interface LoadoutModel {
   pending: string | null;
   /** Why the last change was not made, and to which tank. */
   refusal: { tank: string; text: string } | null;
-  /** Load every part of the group this way; an empty list restores the
-   *  definition's default. */
+  /** Load every part of the group this way; an empty list returns it to
+   *  automatic loading (for the engine that draws from it, if one does). */
   apply(tank: TankGroup, slices: LoadoutSlice[]): void;
+  /** Load every part of the group for the engine that draws from it, in
+   *  the proportions that engine burns. */
+  loadForEngine(tank: TankGroup): void;
   dismissRefusal(): void;
   /** Light these parts in the scene; an empty list clears. */
   highlight(parts: number[]): void;

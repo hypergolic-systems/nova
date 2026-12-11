@@ -68,8 +68,15 @@ function checkFrame(c: EditorCraft): void {
   }
   for (const p of c.parts) expect(p.stage === 0 || staged.has(p.id)).toBe(true);
   // Protocol 6: a part with a tank says its volume, and its loadout fits it.
+  // Protocol 7: or it says that it is not loaded yet, and a notice says so.
   for (const p of c.parts) {
-    expect(p.tankVolume > 0, `${p.title}: tanks and a volume go together`).toBe(p.tanks.length > 0);
+    expect(p.tankVolume > 0, `${p.title}: tanks and a volume go together`).toBe(p.tanks.length > 0 || p.tanksUninitialised);
+    if (p.tanksUninitialised) expect(p.tanks).toEqual([]);
+    if (p.propellants.length > 0) {
+      expect(p.engine).toBe(true);
+      expect(p.propellants.reduce((a, x) => a + x.fraction, 0)).toBeCloseTo(1, 12);
+    }
+    expect(p.solidMotor && !p.engine).toBe(false);
     expect(tankFootprint(p.tanks)).toBeLessThanOrEqual(p.tankVolume + 1e-6);
     for (const t of p.tanks) if (p.tankHolds.length > 0) expect(p.tankHolds).toContain(t.resource);
   }
@@ -77,6 +84,7 @@ function checkFrame(c: EditorCraft): void {
   // or by none.
   expect(c.stages.reduce((n, s) => n + s.looseParts, 0)).toBeLessThanOrEqual(c.looseParts);
   expect(c.launchable).toBe(c.problem === '');
+  expect(c.notices.length > 0, 'a notice exactly while a tank would launch empty').toBe(c.parts.some((p) => p.tanksUninitialised));
 }
 
 function connected(fixture: string) {
@@ -250,7 +258,7 @@ describe('the mock craft document', () => {
     const tanksOf = (id: number) => doc!.parts.find((p) => p.id === id)!.tanks.map((t) => [t.resource, t.capacity, t.tier]);
     const load = (parts: number[], tanks: { resource: string; capacity: number; tier?: number }[]) =>
       status(client, { case: 'setTankLoadout', value: { parts, tanks } });
-    const pair = of('tank').map((p) => p.id);
+    const pair = of('tank').filter((p) => p.symmetry.length > 0).map((p) => p.id);
     const [cryo] = of('cryoTank').map((p) => p.id);
     const xenon = of('xenonTank')[0].id;
     const probe = of('probe')[0].id;
@@ -278,9 +286,39 @@ describe('the mock craft document', () => {
     for (const [parts, tanks] of bad) expect(await load(parts, tanks), JSON.stringify([parts, tanks])).toBe(CommandStatus.INVALID_ARGUMENT);
     expect(await load([999], [{ resource: 'RP-1', capacity: 10 }])).toBe(CommandStatus.UNKNOWN_TARGET);
 
-    // An empty list is the definition's default.
+    // Charge is not a fluid.
+    expect(MOCK_CATALOG.resources.filter((r) => !r.fluid).map((r) => r.name)).toEqual(['Electric Charge']);
+    expect(await load([cryo], [{ resource: 'Electric Charge', capacity: 10 }])).toBe(CommandStatus.REFUSED);
+
+    // An empty list is automatic loading: for the engine that draws from
+    // the tanks, in the proportions it burns, filling the volume.
+    const terrier = of('terrier')[0];
+    expect(terrier.propellants.map((x) => x.resource)).toEqual(['Methane', 'Liquid Oxygen']);
     expect(await load(pair, [])).toBe('ok');
-    for (const id of pair) expect(tanksOf(id)).toEqual([['RP-1', 800, 0], ['Liquid Oxygen', 1200, 0]]);
+    for (const id of pair) {
+      expect(tanksOf(id)).toEqual(terrier.propellants.map((x) => [x.resource, 2000 * x.fraction, 0]));
+    }
+    // The same on request, by name; and refused for what cannot be.
+    const forEngine = (parts: number[], engine = 0) => status(client, { case: 'loadTanksForEngine', value: { parts, engine } });
+    expect(await forEngine([cryo], terrier.id)).toBe('ok');
+    expect(tanksOf(cryo)).toEqual(terrier.propellants.map((x) => [x.resource, 2800 * x.fraction, 0]));
+    expect(await forEngine([xenon])).toBe(CommandStatus.REFUSED);
+    expect(await forEngine([probe])).toBe(CommandStatus.REFUSED);
+    expect(await forEngine([cryo], probe)).toBe(CommandStatus.REFUSED);
+    expect(await forEngine([cryo], 999)).toBe(CommandStatus.UNKNOWN_TARGET);
+    expect(await forEngine([])).toBe(CommandStatus.INVALID_ARGUMENT);
+
+    // The tank below the decoupler has met no engine: nothing in it, the
+    // craft says so, and there is nothing to load it for.
+    const waiting = doc!.parts.filter((p) => p.tanksUninitialised);
+    expect(waiting.map((p) => p.name)).toEqual(['tank']);
+    expect(doc!.notices).toEqual(['FL-T400 Fuel Tank will launch empty: no engine draws from it, and nothing has been loaded']);
+    expect(await forEngine([waiting[0].id])).toBe(CommandStatus.REFUSED);
+    // Loaded by hand, then returned to automatic: uninitialised again.
+    expect(await load([waiting[0].id], [{ resource: 'RP-1', capacity: 10 }])).toBe('ok');
+    expect(doc!.notices).toEqual([]);
+    expect(await load([waiting[0].id], [])).toBe('ok');
+    expect(doc!.parts.find((p) => p.id === waiting[0].id)!.tanksUninitialised).toBe(true);
     checkFrame(doc!);
     client.destroy();
   });

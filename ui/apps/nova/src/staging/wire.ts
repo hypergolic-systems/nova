@@ -6,6 +6,7 @@
 //   craftFromWire(payload)   EditorCraft        -> CraftDoc
 //   commandFor(intent)       StagingIntent      -> the command to send
 //   loadoutCommand(...)      a tank loadout     -> the command to send
+//   loadForEngineCommand(..) "load for engine"  -> the command to send
 //   catalogFromWire(payload) Catalog            -> CatalogDoc (resources, tiers)
 
 import type { CommandOp } from '@nova/topic-client/core';
@@ -33,11 +34,15 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       dryMass: p.dryMass,
       tankVolume: p.tankVolume,
       tankHolds: [...p.tankHolds],
+      tanksUninitialised: p.tanksUninitialised,
+      propellants: p.propellants.map((x) => ({ resource: x.resource, fraction: x.fraction })),
+      solidMotor: p.solidMotor,
     })),
     stages: w.stages.map((s) => ({ id: s.id, parts: [...s.parts], looseParts: s.looseParts })),
     looseParts: w.looseParts,
     launchable: w.launchable,
     problem: w.problem,
+    notices: [...w.notices],
   };
 }
 
@@ -64,13 +69,21 @@ export function commandFor(intent: StagingIntent): CommandOp {
   }
 }
 
-/** Divide the tank volume of every part named the same way, all or none;
- *  an empty list restores their default. */
+/** Divide the tank volume of every part named the same way, all or none.
+ *  An empty list returns them to automatic loading: loaded for the engine
+ *  that draws from them, or not loaded yet if none does. */
 export function loadoutCommand(parts: number[], tanks: DocTank[]): CommandOp {
   return {
     case: 'setTankLoadout',
     value: { parts, tanks: tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier })) },
   };
+}
+
+/** Load the tanks named for an engine that draws from them, in the
+ *  proportions it burns: the engine named, or with 0 the one the server
+ *  would choose (the first to fire). All or none. */
+export function loadForEngineCommand(parts: number[], engine = 0): CommandOp {
+  return { case: 'loadTanksForEngine', value: { parts, engine } };
 }
 
 export function catalogFromWire(w: Catalog): CatalogDoc {
@@ -81,8 +94,16 @@ export function catalogFromWire(w: Catalog): CatalogDoc {
       density: r.density,
       cryogenic: r.cryogenic,
       boiloffPerSecond: r.boiloffPerSecond,
+      fluid: r.fluid,
     })),
     // Indexed by tier on the wire; keyed by it here.
-    tiers: w.insulation.map((i) => ({ tier: i.tier, volumePenalty: i.volumePenalty, coolingMaxStage: i.coolingMaxStage })),
+    tiers: w.insulation.map((i) => ({
+      tier: i.tier,
+      volumePenalty: i.volumePenalty,
+      coolingMaxStage: i.coolingMaxStage,
+      name: i.name,
+      abbreviation: i.abbreviation,
+      boiloffFraction: [...i.boiloffFraction],
+    })),
   };
 }

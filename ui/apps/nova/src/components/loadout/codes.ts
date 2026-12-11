@@ -23,14 +23,12 @@ export function resourceHue(name: string): string {
   return resourceMeta(name).color;
 }
 
-/** Insulation tiers by InsulationTier, as the rest of the view names them.
- *  (The catalogue numbers tiers and does not name them yet.) */
-export const TIER_NAMES: { short: string; long: string }[] = [
-  { short: 'MLI', long: 'Multi-layer insulation' },
-  { short: 'HVY', long: 'Heavy multi-layer insulation' },
-  { short: 'BAC', long: 'Broad-area cooling' },
-  { short: 'ZBO', long: 'Zero boil-off' },
-];
+/** What an insulation tier is called: the catalogue's names. Without the
+ *  catalogue a tier is only its number. */
+export function tierName(tier: number, catalog: CatalogDoc | undefined): { short: string; long: string } {
+  const t = catalog?.tiers.find((x) => x.tier === tier);
+  return { short: t?.abbreviation || `T${tier}`, long: t?.name || `Tier ${tier}` };
+}
 
 /** "350 kg", "1.39 t". */
 export function fmtMass(kg: number): string {

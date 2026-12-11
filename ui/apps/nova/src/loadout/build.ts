@@ -23,7 +23,7 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
     if (p.tankVolume <= 0 || done.has(p.id)) continue;
     const mates = p.symmetry
       .map((id) => byId.get(id))
-      .filter((o): o is DocPart => !!o && !done.has(o.id) && o.id !== p.id && o.name === p.name && o.tankVolume === p.tankVolume && sameLoadout(o.tanks, p.tanks));
+      .filter((o): o is DocPart => !!o && !done.has(o.id) && o.id !== p.id && o.name === p.name && o.tankVolume === p.tankVolume && o.tanksUninitialised === p.tanksUninitialised && sameLoadout(o.tanks, p.tanks));
     const parts = [p.id, ...mates.map((o) => o.id)].sort((a, b) => a - b);
     for (const id of parts) done.add(id);
     out.push({
@@ -35,6 +35,7 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
       holds: p.tankHolds,
       dryMass: p.dryMass,
       slices: p.tanks.map((t) => ({ ...t })),
+      uninitialised: p.tanksUninitialised,
     });
   }
   return out;
@@ -80,13 +81,13 @@ const tenth = (litres: number): number => Math.max(0, Math.floor(litres * 10 + 1
 
 /**
  * The resources this tank could be given that it does not hold yet: what
- * the definition allows, of what can be stored by the litre (a resource
- * with no density is not a fluid: electric charge).
+ * the definition allows, of what the catalogue says a tank can hold (not
+ * electric charge).
  */
 export function addable(tank: TankGroup, slices: LoadoutSlice[], catalog: CatalogDoc | undefined): CatalogResource[] {
   if (!catalog) return [];
   const held = new Set(slices.map((s) => s.resource));
-  return catalog.resources.filter((r) => r.density > 0 && !held.has(r.name) && (tank.holds.length === 0 || tank.holds.includes(r.name)));
+  return catalog.resources.filter((r) => r.fluid && !held.has(r.name) && (tank.holds.length === 0 || tank.holds.includes(r.name)));
 }
 
 // ---- The changes ---------------------------------------------------------------

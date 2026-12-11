@@ -180,7 +180,8 @@ export class MockSession {
       message = err ?? '';
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
-      cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout'
+      cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
+      cmd.op.case === 'loadTanksForEngine'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -199,6 +200,7 @@ export class MockSession {
                   : undefined,
               )
             : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks)
+            : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
             : craft.removeStage(op.value.stage);

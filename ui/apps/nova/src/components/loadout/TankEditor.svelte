@@ -7,7 +7,7 @@
   //        MLI  HVY  BAC  ZBO                            insulation hatched,
   //   LOX  [  760 ] L                     Fill  Remove   what is free empty
   //   150 L free of 2.80 kL     Add  RP1  CH₄  N₂H₄  Xe
-  //   Dry 350 kg   Propellant 1.04 t   Loaded 1.39 t          Default
+  //   Dry 350 kg   Propellant 1.04 t   Loaded 1.39 t   For engine  Auto
   //
   // Every control sends the whole loadout once (SetTankLoadout, for every
   // part of the group) and the bar is redrawn from the server's document
@@ -21,7 +21,7 @@
   import { qty } from '../../vessel/build';
   import Button from '../../ui/Button.svelte';
   import Refusal from '../../ui/Refusal.svelte';
-  import { TIER_NAMES, fmtLitres, fmtMass, resourceCode, resourceHue } from './codes';
+  import { fmtLitres, fmtMass, resourceCode, resourceHue, tierName } from './codes';
 
   interface Props {
     tank: TankGroup;
@@ -33,9 +33,11 @@
     /** Why this tank's last change was not made. */
     refusal: string | null;
     onapply: (slices: LoadoutSlice[]) => void;
+    /** Load it for the engine that draws from it. */
+    onengine: () => void;
     ondismiss: () => void;
   }
-  let { tank, catalog, editable, pending, refusal, onapply, ondismiss }: Props = $props();
+  let { tank, catalog, editable, pending, refusal, onapply, onengine, ondismiss }: Props = $props();
 
   // Without the catalogue there are no penalties and no resource list:
   // the loadout can be read, not changed.
@@ -137,11 +139,15 @@
   const insulation = (s: LoadoutSlice): number => s.capacity * penalty(s.tier, catalog);
   function tierTitle(tier: number): string {
     const t = tiers.find((x) => x.tier === tier);
-    const name = TIER_NAMES[tier]?.long ?? `Tier ${tier}`;
+    const name = tierName(tier, catalog).long;
     if (!t) return name;
     const room = t.volumePenalty > 0 ? `takes ${Math.round(t.volumePenalty * 100)}% more room` : 'takes no extra room';
     const cooler = t.coolingMaxStage === 0 ? 'no cryocooler' : t.coolingMaxStage === 1 ? 'one-stage cryocooler' : `${t.coolingMaxStage}-stage cryocooler`;
-    return `${name}: ${room}, ${cooler}`;
+    // What the server simulates of the tier: the boil-off left with the
+    // cooler at full.
+    const left = t.boiloffFraction[t.boiloffFraction.length - 1];
+    const boiloff = left === undefined || left >= 1 ? '' : left <= 0 ? ', no boil-off with the cooler running' : `, ${Math.round(left * 100)}% of the boil-off with the cooler running`;
+    return `${name}: ${room}, ${cooler}${boiloff}`;
   }
 </script>
 
@@ -194,7 +200,7 @@
         <span class="te__with">{insulation(s) > 0 ? `+${fmtLitres(insulation(s))} L insulation` : ''}</span>
         <Button label="Fill" disabled={!can || free < 0.1} title="Grow this slice into what is free" onclick={() => send(filled(tank, tank.slices, i, catalog))} />
         <!-- The last slice stays: an empty loadout is how the protocol
-             says "the default", so a tank cannot be emptied. -->
+             says "load it automatically", so a tank cannot be emptied. -->
         <Button
           label="Remove"
           disabled={!can || tank.slices.length < 2}
@@ -214,14 +220,18 @@
               disabled={!can}
               title={tierTitle(t.tier)}
               onclick={() => t.tier !== s.tier && send(withTier(tank.slices, i, t.tier))}
-            >{TIER_NAMES[t.tier]?.short ?? t.tier}</button>
+            >{tierName(t.tier, catalog).short}</button>
           {/each}
-          <span class="te__tiernote">{TIER_NAMES[s.tier]?.long ?? ''}</span>
+          <span class="te__tiernote">{tierName(s.tier, catalog).long}</span>
         </div>
       {/if}
     </div>
   {:else}
-    <p class="te__none">Nothing in this tank.</p>
+    {#if tank.uninitialised}
+      <p class="te__none">Not loaded yet. It is loaded for the first engine connected to it; left like this it launches empty.</p>
+    {:else}
+      <p class="te__none">Nothing in this tank.</p>
+    {/if}
   {/each}
 
   <div class="te__line te__free">
@@ -251,7 +261,8 @@
     <span>Propellant <b>{catalog ? fmtMass(fuel) : '—'}</b></span>
     <span>Loaded <b>{catalog ? fmtMass(tank.dryMass + fuel) : '—'}</b>{each}</span>
     <span class="te__spacer"></span>
-    <Button label="Default" disabled={!can} title="Return to the loadout this tank comes with" onclick={() => send([])} />
+    <Button label="For engine" disabled={!can} title="Load it for the engine that draws from it, in the proportions that engine burns" onclick={() => can && onengine()} />
+    <Button label="Auto" disabled={!can || tank.uninitialised} title="Return to automatic loading: for the engine that draws from it, or not loaded until one does" onclick={() => send([])} />
   </div>
 
   {#if !catalog}

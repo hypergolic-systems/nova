@@ -275,7 +275,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
   const loaded = (title: string, symmetric: boolean): string[] =>
     doc!.parts
       .filter((p) => p.title === title && p.symmetry.length > 0 === symmetric)
-      .map((p) => p.tanks.map((t) => `${t.resource} ${t.capacity} ${t.tier}`).join(', '));
+      .map((p) => p.tanks.map((t) => `${t.resource} ${Math.round(t.capacity * 10) / 10} ${t.tier}`).join(', '));
   const done = (tank: string, what: string, cond: () => boolean) => until(what, () => !tanks().busy(tank) && cond());
 
   it('lists the craft\'s tanks from the document, the four booster tanks as one row', () => {
@@ -286,37 +286,40 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
       'FL-T800 Booster Tank ×4 RP1 + LOX 100%',
     ]);
     tanks().open(CRYO);
-    // The server's catalogue says hydrogen is cryogenic (tiers offered)
-    // and, in its fixture definitions, that oxygen is not.
-    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2000 BAC', 'LOX 700']);
-    expect(tanks().text(CRYO)).toContain('+100 L insulation');
+    // No loadout has been chosen by anyone: the server loaded the tank
+    // for the vacuum engine under it, which burns hydrogen and oxygen 60
+    // to 21 by volume. Its catalogue says hydrogen is cryogenic (tiers
+    // offered) and, in its fixture definitions, that oxygen is not.
+    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2074.1 MLI', 'LOX 725.9']);
     expect(tanks().text(CRYO)).toContain('0 L free of 2.80 kL');
-    // 350 kg dry; 2 000 L of hydrogen at 0.07 and 700 L of oxygen at 1.2.
-    expect(tanks().text(CRYO)).toMatch(/Dry 350 kg Propellant 980 kg Loaded 1\.33 t/);
+    // 350 kg dry; 2 074 L of hydrogen at 0.07 and 726 L of oxygen at 1.2.
+    expect(tanks().text(CRYO)).toMatch(/Dry 350 kg Propellant 1\.02 t Loaded 1\.37 t/);
+    expect(doc!.notices).toEqual([]);
+    expect(doc!.parts.every((p) => !p.tanksUninitialised)).toBe(true);
   });
 
   it('is refused zero boil-off insulation on a full tank, in the server\'s words, and nothing changes', async () => {
     const revision = doc!.revision;
     tanks().click(CRYO, 'ZBO', 'LH₂');
     await done(CRYO, 'the refusal', () => tanks().text(CRYO).includes('Not done.'));
-    expect(tanks().text(CRYO)).toContain('Not done. 2900.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for.');
-    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2000 BAC', 'LOX 700']);
+    expect(tanks().text(CRYO)).toContain('Not done. 3007.4 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for.');
+    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2074.1 MLI', 'LOX 725.9']);
     expect(doc!.revision).toBe(revision);
-    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 2000 2, Liquid Oxygen 700 0']);
+    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 2074.1 0, Liquid Oxygen 725.9 0']);
   });
 
   it('accepts it once room is made: a capacity typed, then the tier', async () => {
-    tanks().type(CRYO, 'LH₂', '1900');
-    await done(CRYO, 'the capacity', () => tanks().slices(CRYO)[0] === 'LH₂ 1900 BAC');
+    tanks().type(CRYO, 'LH₂', '1800');
+    await done(CRYO, 'the capacity', () => tanks().slices(CRYO)[0] === 'LH₂ 1800 MLI');
     // The refusal was answered by the next change.
     expect(tanks().text(CRYO)).not.toContain('Not done.');
-    expect(tanks().text(CRYO)).toContain('105 L free');
+    expect(tanks().text(CRYO)).toContain('274.1 L free');
     tanks().click(CRYO, 'ZBO', 'LH₂');
-    await done(CRYO, 'the tier', () => tanks().slices(CRYO)[0] === 'LH₂ 1900 ZBO');
-    expect(tanks().text(CRYO)).toContain('+190 L insulation');
-    expect(tanks().text(CRYO)).toContain('10 L free');
-    expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
-    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 1900 3, Liquid Oxygen 700 0']);
+    await done(CRYO, 'the tier', () => tanks().slices(CRYO)[0] === 'LH₂ 1800 ZBO');
+    expect(tanks().text(CRYO)).toContain('+180 L insulation');
+    expect(tanks().text(CRYO)).toContain('94.1 L free');
+    expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 97%');
+    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 1800 3, Liquid Oxygen 725.9 0']);
   });
 
   it('loads the four symmetric booster tanks in one command, and leaves the core\'s tank alone', async () => {
@@ -333,14 +336,15 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(tanks().text(BOOSTERS)).toMatch(/Loaded 3\.18 t each/);
   });
 
-  it('adds a resource into what is free, and returns the group to its default', async () => {
+  it('adds a resource into what is free, and returns the group to automatic loading', async () => {
     tanks().click(BOOSTERS, 'N₂H₄');
     await done(BOOSTERS, 'the new slice', () => tanks().slices(BOOSTERS).length === 3);
     expect(tanks().slices(BOOSTERS)[2]).toBe('N₂H₄ 350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1000 0, Liquid Oxygen 1650 0, Hydrazine 350 0'));
 
-    tanks().click(BOOSTERS, 'Default');
-    await done(BOOSTERS, 'the default', () => tanks().slices(BOOSTERS).length === 2 && tanks().slices(BOOSTERS)[0] === 'RP1 1350');
+    // Automatic again: what the booster engine under each burns.
+    tanks().click(BOOSTERS, 'Auto');
+    await done(BOOSTERS, 'the automatic loadout', () => tanks().slices(BOOSTERS).length === 2 && tanks().slices(BOOSTERS)[0] === 'RP1 1350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1350 0, Liquid Oxygen 1650 0'));
     expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
   });

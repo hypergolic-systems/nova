@@ -70,7 +70,7 @@ const CRYO = 'CT-2 Cryogenic Tank';
 /** What the mock server holds for a part's tanks. */
 const held = (o: { host: MockHost }, id: number) => {
   const p = o.host.world.craft!.parts.find((x) => x.id === id)!;
-  return (p.tanks ?? p.defaultTanks).map((t) => `${t.resource} ${t.capacity} ${t.tier}`);
+  return (p.tanks ?? (p.auto ? [] : p.defaultTanks)).map((t) => `${t.resource} ${t.capacity} ${t.tier}`);
 };
 
 describe('what the loadout editor shows', () => {
@@ -83,6 +83,7 @@ describe('what the loadout editor shows', () => {
       'FL-T400 Fuel Tank ×2 RP1 + LOX 100%',
       'CT-2 Cryogenic Tank 1 of 2 LH₂ + LOX 95%',
       'CT-2 Cryogenic Tank 1 of 2 CH₄ + LOX 84%',
+      'FL-T400 Fuel Tank Not loaded yet 0%',
     ]);
     expect(tanks.all()).toContain('every tank launches full');
   });
@@ -183,10 +184,33 @@ describe('changing a loadout', () => {
     tanks.click(CRYO, 'Fill', 'RP1');
     await settled(o, CRYO, 'the fill', () => tanks.slices(CRYO)[1] === 'RP1 820');
 
-    tanks.click(CRYO, 'Default');
-    await settled(o, CRYO, 'the default', () => tanks.slices(CRYO).length === 2 && tanks.slices(CRYO)[0] === 'LH₂ 1800 BAC');
-    expect(tanks.slices(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
+    // Back to automatic loading: for the engine under it, which burns
+    // methane and oxygen four to five, filling the tank.
+    tanks.click(CRYO, 'Auto');
+    await settled(o, CRYO, 'the automatic loadout', () => tanks.slices(CRYO).length === 2 && tanks.slices(CRYO)[0].startsWith('CH₄'));
+    expect(tanks.slices(CRYO)).toEqual(['CH₄ 1244.4 MLI', 'LOX 1555.6 MLI']);
+    expect(tanks.text(CRYO)).toContain('0 L free');
     expect(o.commands).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('shows a tank no engine has been connected to as not loaded yet, and loads one for its engine on request', async () => {
+    const o = await ready();
+    const { tanks } = o;
+    const waiting = o.host.world.craft!.parts.find((p) => p.name === 'tank' && p.symmetry.length === 0)!;
+    expect(tanks.rows()[6]).toBe('FL-T400 Fuel Tank Not loaded yet 0%');
+    tanks.open('FL-T400 Fuel Tank Not loaded');
+    expect(tanks.text('FL-T400 Fuel Tank Not loaded')).toContain('Not loaded yet. It is loaded for the first engine connected to it; left like this it launches empty.');
+    // Nothing draws from it: the server says so, and it stays as it was.
+    tanks.click('FL-T400 Fuel Tank Not loaded', 'For engine');
+    await settled(o, 'FL-T400 Fuel Tank Not loaded', 'the refusal', () => tanks.text('FL-T400 Fuel Tank Not loaded').includes('Not done.'));
+    expect(tanks.text('FL-T400 Fuel Tank Not loaded')).toContain('Not done. No engine draws from FL-T400 Fuel Tank.');
+    expect(waiting.tanks).toBeUndefined();
+
+    // A tank the player has loaded their own way, given back to its engine.
+    tanks.open(CRYO);
+    tanks.click(CRYO, 'For engine');
+    await settled(o, CRYO, 'the engine\'s loadout', () => tanks.slices(CRYO)[0]?.startsWith('CH₄'));
+    expect(tanks.slices(CRYO)).toEqual(['CH₄ 1244.4 MLI', 'LOX 1555.6 MLI']);
   });
 
   it('never empties a tank: its last slice cannot be removed', async () => {
@@ -197,7 +221,7 @@ describe('changing a loadout', () => {
 
   it('loads a whole symmetry group in one command', async () => {
     const o = await ready();
-    const pair = o.host.world.craft!.parts.filter((p) => p.name === 'tank').map((p) => p.id);
+    const pair = o.host.world.craft!.parts.filter((p) => p.name === 'tank' && p.symmetry.length > 0).map((p) => p.id);
     expect(pair).toHaveLength(2);
     o.tanks.open('FL-T400');
     o.tanks.type('FL-T400', 'RP1', '500');

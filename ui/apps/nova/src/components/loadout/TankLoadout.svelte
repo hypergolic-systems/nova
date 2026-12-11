@@ -53,7 +53,7 @@
     if (refusal) open[refusal.tank] = true;
   });
 
-  const mix = (t: TankGroup): string => (t.slices.length === 0 ? 'Empty' : t.slices.map((s) => resourceCode(s.resource, catalog)).join(' + '));
+  const mix = (t: TankGroup): string => (t.uninitialised ? 'Not loaded yet' : t.slices.length === 0 ? 'Empty' : t.slices.map((s) => resourceCode(s.resource, catalog)).join(' + '));
   // Without the catalogue the insulation's share is unknown: no figure.
   const used = (t: TankGroup): string => !catalog ? '' : fmtPercent(Math.max(0, Math.min(1, 1 - freeVolume(t, t.slices, catalog) / t.volume)));
 
@@ -104,6 +104,7 @@
             pending={pending === t.key}
             refusal={refusal?.tank === t.key ? refusal.text : null}
             onapply={(slices) => model.apply(t, slices)}
+            onengine={() => model.loadForEngine(t)}
             ondismiss={model.dismissRefusal}
           />
         {/if}

@@ -30,8 +30,16 @@ export interface DocPart {
   command: boolean;
   /** The rest of its symmetry group that is in the craft. */
   symmetry: number[];
-  /** What its tanks hold at launch, every slice full. */
+  /** What its tanks hold at launch, every slice full. Empty while the
+   *  tank is not loaded yet (`tanksUninitialised`). */
   tanks: DocTank[];
+  /** Its tank has nothing in it and nobody has chosen a loadout: the
+   *  server loads it for the first engine connected to it. */
+  tanksUninitialised: boolean;
+  /** An engine: what it burns, as shares by volume (they sum to 1). */
+  propellants: { resource: string; fraction: number }[];
+  /** An engine that burns its own grain and ignores the throttle. */
+  solidMotor: boolean;
   /** Kilograms, empty. */
   dryMass: number;
   /** Litres its tanks divide; 0 for a part with no tank. */
@@ -72,6 +80,9 @@ export interface CraftDoc {
   launchable: boolean;
   /** Why not, in the server's words. Empty when launchable. */
   problem: string;
+  /** What the player should know before launching that does not stop a
+   *  launch (tanks that would go up empty), in the server's words. */
+  notices: string[];
 }
 
 /** Where parts can be sent. */

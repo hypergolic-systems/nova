@@ -49,7 +49,10 @@ describe('tankGroups', () => {
       ['FL-T400 Fuel Tank', 2, 2, 'RP-1+Liquid Oxygen'],
       ['CT-2 Cryogenic Tank', 1, 2, 'Liquid Hydrogen+Liquid Oxygen'],
       ['CT-2 Cryogenic Tank', 1, 2, 'Methane+Liquid Oxygen'],
+      // Below a decoupler with no engine: not loaded yet.
+      ['FL-T400 Fuel Tank', 1, 1, ''],
     ]);
+    expect(tanker().filter((t) => t.uninitialised).map((t) => t.title)).toEqual(['FL-T400 Fuel Tank']);
     const pair = named('FL-T400');
     expect(tankOf(tanker(), pair.parts[1])?.key).toBe(pair.key);
     expect(tankOf(tanker(), 1)).toBeUndefined();

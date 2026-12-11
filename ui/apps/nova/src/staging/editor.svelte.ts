@@ -13,7 +13,7 @@ import { buildStaging, craftStatus } from './build';
 import { tankGroups } from '../loadout/build';
 import type { LoadoutModel } from '../loadout/model';
 import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
-import { catalogFromWire, commandFor, craftFromWire, loadoutCommand } from './wire';
+import { catalogFromWire, commandFor, craftFromWire, loadForEngineCommand, loadoutCommand } from './wire';
 
 export interface EditorCraft {
   /** Undefined until the server has a document open and has sent it. */
@@ -112,6 +112,11 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       if (loads.busy) return;
       sentTank = tank.key;
       void loads.run(tank.key, loadoutCommand(tank.parts, slices));
+    },
+    loadForEngine(tank) {
+      if (loads.busy) return;
+      sentTank = tank.key;
+      void loads.run(tank.key, loadForEngineCommand(tank.parts));
     },
     dismissRefusal: () => loads.dismiss(),
     highlight: (parts) => opts.highlight?.(parts),
