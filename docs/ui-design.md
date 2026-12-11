@@ -1,10 +1,10 @@
 # Nova UI design
 
-Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative.
+Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative. §17 is the staging stack, Nova's own, on nova-server's craft document (2026-12-11).
 
 This document describes how the Nova UI looks, how it is organised, and why. The code is in `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the vessel view in `components/vessel/` with its model and adapters in `vessel/`, the rest of the flight HUD in `components/flight/`, and the shapes nova-server is being built to serve in `design/`.
 
-Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene. The vessel view's (§16) are in [`docs/ui-design/vessel-view`](ui-design/vessel-view); the tracking station's (§14, §15) in [`docs/ui-design/tracking`](ui-design/tracking).
+Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene. The vessel view's (§16) are in [`docs/ui-design/vessel-view`](ui-design/vessel-view); the tracking station's (§14, §15) in [`docs/ui-design/tracking`](ui-design/tracking); the staging stack's (§17) in [`docs/ui-design/staging`](ui-design/staging).
 
 ## 1. What was wrong
 
@@ -61,7 +61,7 @@ What was good, and kept: the rack as a place (right edge, resizable, collapsible
 
 ## 4. Editor, R&D, main menu
 
-- **Editor.** The vessel view again, in its design mode (§16.5), fed by the craft being built. The tank loadout editor is an instrument of its propulsion section and keeps its layout; its type and colours follow the tokens. The split bar that shows how a tank is divided between two propellants keeps one hue per resource: it is a composition diagram, the one place where telling resources apart by colour is the point. (`after/editor.png`, `vessel-view/editor-design.png`)
+- **Editor.** The vessel view again, in its design mode (§16.5), fed by the craft being built. Its Staging section is Nova's staging stack (§17), from nova-server's craft document. The tank loadout editor is an instrument of its propulsion section and keeps its layout; its type and colours follow the tokens. The split bar that shows how a tank is divided between two propellants keeps one hue per resource: it is a composition diagram, the one place where telling resources apart by colour is the point. (`after/editor.png`, `vessel-view/editor-design.png`)
 - **R&D.** Full screen, opaque. Body tree with completion on the left, detail on the right. Long-term study cells fill with brightness proportional to fidelity; the selected cell is ringed cyan. (`after/rnd.png`)
 - **Main menu.** The Nova mark in the UI's face and white. One entrance animation, then still. (`after/mainmenu.png`)
 
@@ -119,7 +119,8 @@ Weight carries hierarchy: bold for names, totals and times; regular for everythi
 | `vessel/VesselView` | **The vessel view** (§16): one vessel, from a `VesselViewModel`, at a depth (`glance`, `summary`, `full`). Used by every scene. Draws no frame. |
 | `vessel/VesselSection` | The inside of any subsystem section: stores, supply and demand, facts, instruments. |
 | `vessel/VesselHeader` | Identity and orbit: the first three lines of the view at every depth. |
-| `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor and the staging stack. |
+| `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor and the staging stack (§17). |
+| `staging/StagingStack` | **The staging stack** (§17): stages in firing order from a `StagingModel`, editable in the editor (`design`), read-only in flight (`live`). |
 | `vessel/VesselViewLayer` | The view for what the player points at in KSP's own UI: a glance beside the thing hovered, and the selected vessel docked (§14). |
 | `common/AccordionSection` | A section: title, status mark, headline. |
 | `SideRack` | The frame for a docked full view: content height, resizable, collapsible. |
@@ -195,7 +196,7 @@ Not measured: frame time in CEF. That needs the game.
 - There is no settings surface for scale and density; they are read from `localStorage` and from `?scale=` / `?density=`.
 - Sub-pixel hairlines at fractional scales (1.35× at 1440p) are untested in CEF.
 - B612 lacks subscript digits, Δ and arrows; those glyphs come from a system fallback font. Seen working in desktop Chrome on Linux only.
-- The R&D tech tree and staging setup in the editor are not designed. The map view has the vessel view at a glance and in summary (§14) and nothing else.
+- The R&D tech tree is not designed. Staging in the editor is §17; in flight the stack is still Dragonglass's (§17.8). The map view has the vessel view at a glance and in summary (§14) and nothing else.
 
 ## 12. How this was judged
 
@@ -214,6 +215,8 @@ Dev URLs (`just ui-dev`):
 | `/?fixture=off` | What the game shows today: the vessel view on the mod's topics (a small probe stack). |
 | `/?fixture=off&craft=full&nova=off` | The same, for a craft with one of every kind of hardware. Its buttons work. |
 | `/?scene=editor`, `rnd`, `mainmenu` | The other scenes. `&craft=pelican` puts the fixture fleet's Pelican in the editor. |
+| `/?scene=editor&doc=three-stage` | The editor's craft document on the mock server: `two-stage`, `large` (15 stages, 85 parts that fire), `empty`, `probe`, `satellite`, `detached`, `undefined-part`, `unstaged`, `none`. `&delay=3000` holds every command's answer. `&nova=off`: no server. |
+| `/?scene=staging&doc=…` | The staging stack alone, design and live side by side. |
 | `/?scene=tracking` | The vessel view over a mock of the stock tracking station. Hover its rows and icons for a glance; click one for the full view. `&fixture=quiet`, `urgent`, `many`, `empty`; `&fixture=off` for nova-server's topics (the mock server). |
 | `/?scene=mission-control` | The parked full tracking station (§15). `&select=<vessel id>`, same fixtures. |
 | `&density=compact`, `&scale=1.5` | Settings. |
@@ -472,7 +475,8 @@ A craft being built has no rates, no forecasts and nothing to switch. That is `m
 - There are no control buttons. The craft is configured by the tank loadout editor (an instrument of Propulsion) and the part menu.
 - Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
 - Only what a design can know is built: power, propulsion, comms. Thermal needs a solver; crew and science need a flight.
-- It adds the staging section, and its kind reads "Design".
+- It adds the staging section (§17), and its kind reads "Design".
+- With a server it says whether the craft can be launched. A craft that cannot is the one amber line a design has: "Cannot launch" and the server's reason. An empty craft is not a fault and gets no colour. Detached parts are counted in one grey line.
 
 `vessel-view/editor-design.png` is the Pelican of the other screenshots on the ground.
 
@@ -545,3 +549,113 @@ Found and not fixed:
 - The legacy pending rule (dashed until the state changes, or four seconds) against real animation times.
 - The `server` adapter against the real nova-server. It was run against the mock topic server (`VESSEL_TANKS`); `VESSEL_POWER` only in tests, from hand-built messages.
 - Wheel scrolling and clicks on the docked view in CEF (§14.8).
+
+## 17. The staging stack
+
+Status: **implemented for the editor**, on nova-server's craft document (`EDITOR_CRAFT`, topic-protocol §5.4). Seen in a browser against the mock server and against a real `nova-server` with the scripted client standing in for KSP's editor (`just ui-dev-editor`). Not seen in the game. Screenshots: [`docs/ui-design/staging`](ui-design/staging).
+
+Staging is Nova's own. The stack reads nothing of stock's staging and sends nothing to it; in the editor Dragonglass's `StagingStack` (which drives stock's) is gone. The server holds the firing order in the craft document and the UI changes it with five commands.
+
+### 17.1 What it shows
+
+```
+› Staging                                   4 stages
+  Fires last                             [Add stage]
+  4 │ ▽ LV-909 "Terrier" Liquid Fuel Engine
+  3 │ ═ TD-12 Decoupler
+  2 │ ═ TT-38K Radial Decoupler                   ×4
+  1 │ ▽ RT-10 "Hammer" Solid Fuel Booster         ×4
+    │ ▽ LV-T45 "Swivel" Liquid Fuel Engine
+  Fires first
+  Not staged  never fires          (only when there are such parts)
+  3 parts detached. They keep their place in the order and return to it when attached again.
+```
+
+- **Drawn like the rocket.** The stage that fires first is at the bottom, as on the pad and as stock draws it. Each end says which it is, in words. A stage's number is its place in the firing order, 1 first (`staging/stack-three-stage.png`).
+- **A stage is a block; its parts are rows** in the rack's row pitch, with the full title. Rows, not icons: a name is read faster than a glyph is decoded, and the rack is 400 px wide.
+- **Engines and decouplers are told apart by shape** (`StageGlyph`): a nozzle, two bars pulled apart, or both for a part that is both. No colour.
+- **Symmetric parts that share a stage are one row** with a count (`×4`). Members the player has sent to different stages are a row in each, saying how many of the whole (`×3 of 4`, `1 of 4`). Grouping is by the editor's symmetry and never by name alone.
+- **Scale.** The fixture `large` has 15 stages and 85 parts that fire; it is 25 rows, fits a 1080p rack in compact density, and scrolls in the rack otherwise (`staging/stack-large.png`, `editor-large-compact.png`).
+- **The closed section answers in a few words:** "4 stages", "3 stages, 1 not staged", "Nothing to stage".
+- **Whether the craft can be launched** is said at the top of the vessel view, not in the stack, because it is about the craft (§16.5; `staging/stack-undefined-part.png`).
+
+Empty states, each in words (`stack-none.png`, `stack-empty.png`, `stack-probe.png`, `stack-satellite.png`, `stack-offline.png`): no server address; waiting for the first frame; no craft open; no parts yet; one part that does not fire; nothing on the craft fires.
+
+### 17.2 Changing the order
+
+| To | Pointer | Keyboard |
+|---|---|---|
+| Move a part (or its symmetry group) to another stage | Drag its row onto the stage | Enter on the row, Up/Down to the stage, Enter |
+| Put it in a new stage between two | Drag to the edge between them | The same; the places between stages are stops |
+| Take it out of staging | Drag to "Not staged" (shown while a part is carried) | Delete |
+| Move one member of a symmetry group | Click the count, then as above | G, then as above |
+| Reorder a stage | Drag its number | Enter on the number, Up/Down, Enter |
+| Add a stage | "Add stage" (it fires last; then move it) | The same |
+| Remove an empty stage | "Remove" | Delete on its number |
+| Cancel | Escape | Escape |
+
+- **One tab stop.** Arrows walk the stack; Home and End jump.
+- **Nothing follows the pointer** (§14.2). The page is composited a frame or more behind the cursor, so a ghost would trail it. What is carried is outlined in cyan where it stands; the place it would go is filled (a stage) or drawn as a line (between stages); the line at the top of the stack says it in words: "A new stage: fires between stage 1 and stage 2." All three change only when the answer changes (`stack-drag-part.png`, `stack-carrying-stage.png`).
+- **Only places that change something are offered.** Dropping a part on its own stage, or a stage beside itself, is not a target. Pointer and keyboard share one function for this (`staging/drop.ts`).
+- **Nothing is optimistic.** A drop sends one command. The row is dashed and the stack takes no second change until the server's document comes back, which is in the same message as the result. Past 400 ms the top line says "Sent. Waiting for nova-server." (`stack-pending.png`).
+- **A refusal is shown in the server's words**, under the stack, until dismissed or the next command: "Not done. Stage 2 holds 1 part(s); move them first." (`stack-refused.png`). Other failures (connection lost, no answer, a fault) have a sentence each and never blame the player.
+- **Opening a symmetry group is for one move.** After it, what stayed joins again. The keyboard stays on the part that moved, whatever row it is in afterwards.
+- Hovering a row lights its parts in the scene, through Dragonglass, by the same part ids.
+
+### 17.3 Detached parts
+
+A subtree the player has pulled off is not in the craft and not listed, but its parts keep their stages. Those stages then show "Empty, or its parts are detached", a line under the stack counts the parts, and removing such a stage is refused by the server (`stack-detached.png`).
+
+### 17.4 The code
+
+| File | What |
+|---|---|
+| `staging/model.ts` | `CraftDoc` (the document), `StagingIntent` (what the player asked), `StagingModel` (what the stack draws). No wire types. |
+| `staging/wire.ts` | **The one adapter**: `EditorCraft` to `CraftDoc`, intents to commands. A change to the contract is an edit here. |
+| `staging/build.ts` | Rows from a document: groups, counts, the launch status. Pure. |
+| `staging/drop.ts` | Where a carried thing can go and what that asks for. Pure. |
+| `staging/editor.svelte.ts` | `useEditorCraft()`: the topic, the commands, pending and refused. |
+| `components/staging/` | `StagingStack`, `StageGlyph`. |
+| `@nova/topic-client` | `EditorCraftTopic`; `CommandTracker` and `useCommands` (which controls are waiting, why the last command was not done). |
+
+The stack is an instrument of the vessel view's Staging section (`Instrument` kind `staging`), so the editor remains one view of one model.
+
+### 17.5 One stack for every context
+
+`StagingModel.mode` is `design` or `live`. `live` is the same rows with nothing to carry and no buttons, the bottom caption reading "Fires next" (`stack-modes.png`). Nothing serves a flight's staging yet (`VESSEL_STAGING` is planned), so the flight HUD still mounts Dragonglass's stack, which is stock's. When the topic exists, flight builds a `StagingModel` from it and mounts this component; what a live stack adds (what has fired, Δv per stage, time to burn-out) is not designed.
+
+### 17.6 Seeing it without the game
+
+- `just ui-dev`, then `/?scene=editor&doc=<fixture>` (§12). The mock topic server holds the document and answers the commands as the server does (`packages/topic-client/mock/craft.ts`).
+- `just ui-dev-editor [craft]`: a real `nova-server`, with `nova-scripted-client --editor` building the craft in the stand-in for KSP's editor. `/?scene=editor&nova=ws://127.0.0.1:47601/topics`.
+- `ui/tools/hud-shots/staging.json` is the screenshot list. The driver now takes real pointer and key input (`{mouse}`, `{key}`), which is how dragging was checked.
+
+Tests: `staging.test.ts` (rows, drops and the keyboard walk as invariants over every fixture), `stack.test.ts` (the stack mounted in a DOM against the mock: every state, every keyboard change, pending, refused, connection lost), `server-e2e.test.ts` (the stack mounted against a real server: moves, new stages, reordering, a refusal, detach and re-attach; `just ui-test-server`).
+
+### 17.7 The tank loadout editor stays on the mod's topics
+
+It was not moved to `CraftPart.tanks` and `SetTankLoadout`: the contract does not carry what the editor draws.
+
+- **The tank's volume.** The editor is a bar of the whole volume with the unused part marked free. `CraftPart` has the slices and not the volume they are slices of, and slices need not fill it, so it cannot be inferred.
+- **What the tank may hold**, and the resource table (names, densities, which are cryogenic). The editor hard-codes six resources today; the server has `holds` per definition and no `CATALOG` topic yet.
+- **Starting contents.** The editor sets how full each slice starts. The document says every slice is full at launch.
+- **Insulation's cost in volume.** The editor counts a tier's penalty against the volume; `SetTankLoadout` checks plain capacities, while the server's definition loader applies the penalty.
+- Mass (dry and wet) for the footer, and one command for a symmetry group (today one per part, not atomic).
+
+### 17.8 Not verified
+
+- Nothing has been seen in the game: pointer capture and wheel scrolling in CEF, the rack's position against the editor's own panels, and that the client hides stock's stack.
+- The editor's vessel view still takes power and propulsion from the mod's topics and the name, part count, launch state and staging from the server. In a browser the two come from unrelated fixtures (the tanks shown are not the document's craft). In the game they should agree; that has not been seen.
+- Symmetry as KSP reports it. The grouping trusts `symmetry` only among parts of one definition and kind in one stage.
+- Titles longer than the row are cut with an ellipsis and given in full on hover; KSP's longest titles were not measured.
+
+### 17.9 Decisions for the owner
+
+1. **Which way up.** First to fire at the bottom, as stock and as the rocket stands. The alternative reads as a list: first at the top. One line in `StagingStack`.
+2. **Stage numbers.** 1 fires first. Stock numbers the other way (0 fires last), so a stock player's "stage 0" is this stack's highest number.
+3. **Rows with full titles, not icons.** The stack is taller than stock's icon strip and needs no decoding.
+4. **Where it lives.** A section of the editor's rack, so the editor stays one view. It is not on screen while the section is closed; the headline is. The alternative is a second panel at the left edge, as in flight.
+5. **"Add stage" adds one that fires last**, to be moved. There is no "insert here" button; dragging a part between two stages makes a stage there.
+6. **Amber for "Cannot launch".** §16.5 says a design shows nothing amber or red. This is the exception: it needs action before launch, and the server, not the UI, says so.
+7. **A carried row has no ghost.** If the game shows the lag is small enough, a ghost could follow the pointer.
+8. **Removing a stage that still holds parts** is refused by the server (topic-protocol §12, Q4). The UI offers Remove only on stages that look empty.
