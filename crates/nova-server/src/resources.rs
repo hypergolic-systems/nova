@@ -50,8 +50,10 @@
 //! The simulations stay owned by [`Sims`] on the calling thread; a worker
 //! borrows one for the length of a task. A group with nothing due before
 //! the target time only has its clock moved, and that is done on the
-//! calling thread, so a frame in which fewer than two groups have events
-//! starts no task at all.
+//! calling thread. Nothing is handed out unless at least two groups have
+//! events and there is enough work between them to repay the hand-over
+//! (`FAN_OUT_LOAD`), so a frame that only advances the flown vessel, or in
+//! which a couple of small vessels each have one event, starts no task.
 //!
 //! ## The mirror
 //!
@@ -121,6 +123,15 @@ const ACTIVITY_EPS: f64 = 1e-9;
 /// A vessel that hits it lags behind the world's UT and catches up over the
 /// following frames (architecture §6).
 const MAX_EVENTS: u64 = 10_000;
+/// Groups are handed to the worker threads when at least two have events to
+/// process and their loads ([`GroupSim::load_before`]) add up to this:
+/// about eight small satellites with one event each, or two with a few
+/// orbits to catch up, or any two vessels of fifty parts. Below it the
+/// hand-over (tens of microseconds, `benches/threads.rs`) costs more than
+/// the work.
+const FAN_OUT_LOAD: f64 = 64.0;
+/// The most events one group is taken to have waiting, for that estimate.
+const MAX_EXPECTED_EVENTS: f64 = 1_000.0;
 /// Samples of an orbit taken to find where its shadow begins and ends.
 const SHADOW_SAMPLES: usize = 720;
 
@@ -1011,16 +1022,25 @@ struct Outcome {
 }
 
 impl GroupSim {
-    /// Whether advancing to `ut` has anything to process: an event of the
-    /// simulation's, or the end of the sunlight window. If not, advancing
-    /// only moves the clock.
-    fn busy_before(&self, ut: f64) -> bool {
+    /// A rough measure of the work advancing to `ut` is: zero when nothing
+    /// is due before `ut` (advancing then only moves the clock), otherwise
+    /// the size of the problem times the number of events to expect, taking
+    /// the wait for the first as typical of the rest. A function of the
+    /// simulation's state alone, so the decision it feeds is the same on
+    /// every run; it only decides where a group is advanced, never what the
+    /// result is.
+    fn load_before(&self, ut: f64) -> f64 {
         let now = self.sim.time();
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(ut > now) {
-            return false;
+            return 0.0;
         }
-        self.sun_until < ut || self.sim.next_event_time().is_some_and(|t| t <= ut)
+        let first = self.sim.next_event_time().unwrap_or(f64::INFINITY).min(self.sun_until).max(now);
+        if first > ut {
+            return 0.0;
+        }
+        let events = 1.0 + ((ut - first) / (first - now).max(1.0)).min(MAX_EXPECTED_EVENTS);
+        (self.sim.stores() + self.sim.processes()) as f64 * events
     }
 
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
@@ -1323,19 +1343,30 @@ impl Sims {
             .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel }))
             .collect();
         // Groups with events to process go to the workers, if there are at
-        // least two of them; the rest only have their clocks moved, here.
-        // Which thread runs a task makes no difference to what it computes.
+        // least two and enough work between them to be worth the hand-over;
+        // the rest only have their clocks moved, here. Which thread runs a
+        // task makes no difference to what it computes.
         let run = |t: &mut Task| t.group.advance(t.vessel, bodies, ut);
-        let busy = tasks.iter().filter(|t| t.group.busy_before(ut)).count();
-        let outcomes: Vec<Outcome> = if self.pool.fans_out(busy) {
+        let loads: Vec<f64> = if self.pool.fans_out(tasks.len()) {
+            tasks.iter().map(|t| t.group.load_before(ut)).collect()
+        } else {
+            Vec::new()
+        };
+        let busy = loads.iter().filter(|l| **l > 0.0).count();
+        let outcomes: Vec<Outcome> = if busy >= 2 && loads.iter().sum::<f64>() >= FAN_OUT_LOAD {
             self.fan_outs += 1;
-            let (mut busy, mut idle): (Vec<(usize, &mut Task)>, Vec<(usize, &mut Task)>) =
-                tasks.iter_mut().enumerate().partition(|(_, t)| t.group.busy_before(ut));
-            let mut done: Vec<(usize, Outcome)> = idle.iter_mut().map(|(i, t)| (*i, run(t))).collect();
-            let worked = self.pool.map(&mut busy, |(_, t)| run(t));
-            done.extend(busy.iter().map(|(i, _)| *i).zip(worked));
-            done.sort_by_key(|(i, _)| *i);
-            done.into_iter().map(|(_, o)| o).collect()
+            let mut outcomes: Vec<Option<Outcome>> = Vec::with_capacity(tasks.len());
+            let mut handed: Vec<&mut Task> = Vec::with_capacity(busy);
+            for (task, load) in tasks.iter_mut().zip(&loads) {
+                if *load > 0.0 {
+                    outcomes.push(None);
+                    handed.push(task);
+                } else {
+                    outcomes.push(Some(run(task)));
+                }
+            }
+            let mut worked = self.pool.map(&mut handed, |t| run(t)).into_iter();
+            outcomes.into_iter().filter_map(|o| o.or_else(|| worked.next())).collect()
         } else {
             tasks.iter_mut().map(run).collect()
         };

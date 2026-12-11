@@ -35,3 +35,7 @@ tokio-tungstenite.workspace = true
 [dev-dependencies]
 nova-scripted-client = { path = "../scripted-client" }
 tungstenite.workspace = true
+
+[[bench]]
+name = "threads"
+harness = false

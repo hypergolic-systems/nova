@@ -1,4 +1,4 @@
-//! The resource simulations on worker threads (architecture §6, D25), with
+//! The resource simulations on worker threads (architecture §6, D26), with
 //! the core driven directly through both protocols.
 //!
 //! The invariant: what the server sends and what it holds are the same,

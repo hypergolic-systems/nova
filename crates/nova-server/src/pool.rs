@@ -1,5 +1,5 @@
 //! The worker pool the resource simulations are fanned out on
-//! (architecture §6, decision D25).
+//! (architecture §6, decision D26).
 //!
 //! A fixed number of threads, one per core unless told otherwise, kept for
 //! the life of the server. [`Pool::map`] is a fork-join: the caller hands
@@ -14,9 +14,9 @@
 //! body table). Running borrowed work on threads that outlive the call
 //! needs a scoped pool, which is unsafe code to write and easy to get
 //! wrong; `std::thread::scope` is safe but starts and joins every thread on
-//! every call (about 1.5 ms for 42 threads on the development machine,
-//! against a fan-out that happens once a second at high warp and every
-//! frame below it). `rayon-core` is that scoped pool, already written and
+//! every call (1.8 ms for 42 threads on the development machine, against
+//! 0.03 to 0.15 ms to hand tasks to threads that are waiting; and a fan-out
+//! can happen every frame). `rayon-core` is that scoped pool, already written and
 //! widely exercised, and its work stealing suits tasks of very unequal
 //! length: one group's catch-up can take seconds where the rest take
 //! milliseconds, and an idle worker takes the next task rather than a
