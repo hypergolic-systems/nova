@@ -66,6 +66,11 @@ pub struct PartConfig {
     /// is uninitialised and holds nothing ([`DocPart::uninitialised`]), and
     /// a part whose contents its definition fixes holds those.
     pub tanks: Option<Vec<TankDef>>,
+    /// The engine the tanks were last loaded for, by the server when the
+    /// two were connected or by the player's asking; 0 once the player has
+    /// set a loadout by hand, and for a tank never loaded for an engine.
+    /// The engine may since have gone.
+    pub loaded_for: PartId,
     /// Stages the part's tanks are marked as also feeding
     /// ([`crate::world::Part::feeds`]).
     pub feeds: Vec<i32>,
@@ -94,6 +99,10 @@ pub struct DocPart {
     /// rule when it first became part of the craft, or by a command.
     pub staging_decided: bool,
     pub config: PartConfig,
+    /// What KSP's editor keeps about the part besides its pose, carried
+    /// for the client (`nova.v1.EditorPlacement`). The server reads none of
+    /// it.
+    pub editor: Option<pb::EditorPlacement>,
 }
 
 impl DocPart {
@@ -138,19 +147,29 @@ pub fn starts_uninitialised(def: &PartDef) -> bool {
     !restricted && resources.len() > 1
 }
 
+/// Whether a part of this definition has a tank whose contents the
+/// definition fixes: it holds them from the start and is never
+/// uninitialised. The other half of [`starts_uninitialised`].
+pub fn fixed_contents(def: &PartDef) -> bool {
+    tank_volume(def).is_some() && !starts_uninitialised(def)
+}
+
 /// The loadout that fills `volume` litres for an engine: its propellants in
-/// the proportions it burns them, by volume, so that they run out together;
-/// under plain insulation, which takes none of the volume. The one function
-/// behind a tank's first loading and the player's request for it.
-pub fn engine_loadout(volume: f64, engine: &EngineDef) -> Vec<TankDef> {
-    let total: f64 = engine.propellants.iter().map(|p| p.ratio).sum();
-    let usable = volume / (1.0 + defs::insulation_volume_penalty(TIER_MLI));
-    engine
-        .propellants
-        .iter()
-        .filter(|p| p.ratio > 0.0 && total > 0.0)
-        .map(|p| TankDef { resource: p.resource.clone(), capacity: usable * p.ratio / total, tier: TIER_MLI })
-        .collect()
+/// the proportions it burns them, by volume, so that they run out together.
+/// Each resource is under the insulation `tier_of` gives it (the tier the
+/// player chose for it in this tank, where it is there already; plain
+/// insulation otherwise), and the capacities are what fits with that
+/// insulation counted: `Σ capacity × (1 + penalty) = volume`. The one
+/// function behind a tank's first loading and the player's request for it.
+pub fn engine_loadout(volume: f64, engine: &EngineDef, tier_of: impl Fn(&str) -> i32) -> Vec<TankDef> {
+    let burned: Vec<(&str, f64, i32)> =
+        engine.propellants.iter().filter(|p| p.ratio > 0.0).map(|p| (p.resource.as_str(), p.ratio, tier_of(&p.resource))).collect();
+    // Capacities are `x × ratio`: x is what makes the footprint the volume.
+    let weight: f64 = burned.iter().map(|(_, ratio, tier)| ratio * (1.0 + defs::insulation_volume_penalty(*tier))).sum();
+    if !(weight > 0.0) {
+        return Vec::new();
+    }
+    burned.into_iter().map(|(resource, ratio, tier)| TankDef { resource: resource.to_string(), capacity: volume * ratio / weight, tier }).collect()
 }
 
 /// The volume a part's tanks divide, litres: the definition's tank volume,
@@ -190,6 +209,9 @@ pub struct CraftDoc {
     /// Height of the root part's origin above the craft's lowest point as
     /// the editor measured it, metres; 0 if it did not.
     pub root_height: f64,
+    /// Where the craft's root stands in the editor's own space, as the
+    /// editor said. Carried for the client.
+    pub root_position: Option<pb::Vec3>,
 }
 
 /// One part of a structure report (`nova.control.EditorPart`).
@@ -204,13 +226,84 @@ pub struct ReportedPart {
     /// Indices into the report.
     pub symmetry: Vec<usize>,
     pub mirror: bool,
+    pub editor: Option<pb::EditorPlacement>,
+    /// On a new part: the part of the document it was made as a copy of;
+    /// 0 if it is not a copy.
+    pub copy_of: PartId,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub name: String,
     pub root_height: f64,
+    pub root_position: Option<pb::Vec3>,
     pub parts: Vec<ReportedPart>,
+}
+
+/// How far a reported position may be from the one the document holds,
+/// metres on each axis, and still be the same position: a craft the editor
+/// has rebuilt from the document comes back through 32-bit floats and a
+/// few transforms.
+pub const POSITION_TOLERANCE: f32 = 1e-4;
+/// The same for a rotation: how far the two quaternions' dot product may
+/// be from one (either sign: `q` and `-q` are one rotation).
+pub const ROTATION_TOLERANCE: f32 = 1e-6;
+/// And for the height of the root, metres.
+pub const HEIGHT_TOLERANCE: f64 = 1e-3;
+
+fn close_vec(a: &Option<pb::Vec3>, b: &Option<pb::Vec3>, tolerance: f32) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a.x - b.x).abs() <= tolerance && (a.y - b.y).abs() <= tolerance && (a.z - b.z).abs() <= tolerance,
+        _ => false,
+    }
+}
+
+fn close_quat(a: &Option<pb::Quat>, b: &Option<pb::Quat>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+            let (na, nb) = (a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w, b.x * b.x + b.y * b.y + b.z * b.z + b.w * b.w);
+            // Unit quaternions; anything else is compared as written.
+            if (na - 1.0).abs() > 1e-3 || (nb - 1.0).abs() > 1e-3 {
+                return a == b;
+            }
+            (dot.abs() - 1.0).abs() <= ROTATION_TOLERANCE
+        }
+        _ => false,
+    }
+}
+
+/// Whether two placements say the same thing of a part, within what a trip
+/// through the editor does to the numbers.
+pub fn placement_close(a: &Placement, b: &Placement) -> bool {
+    let attachment = match (&a.attachment, &b.attachment) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.parent_node_index == b.parent_node_index
+                && a.child_node_index == b.child_node_index
+                && close_vec(&a.srf_attach_pos, &b.srf_attach_pos, POSITION_TOLERANCE)
+                && close_vec(&a.srf_attach_normal, &b.srf_attach_normal, POSITION_TOLERANCE)
+        }
+        _ => false,
+    };
+    attachment && close_vec(&a.org_pos, &b.org_pos, POSITION_TOLERANCE) && close_quat(&a.org_rot, &b.org_rot)
+}
+
+fn editor_close(a: &Option<pb::EditorPlacement>, b: &Option<pb::EditorPlacement>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            close_vec(&a.att_pos, &b.att_pos, POSITION_TOLERANCE)
+                && close_vec(&a.att_pos0, &b.att_pos0, POSITION_TOLERANCE)
+                && close_quat(&a.att_rot, &b.att_rot)
+                && close_quat(&a.att_rot0, &b.att_rot0)
+                && close_vec(&a.mirror, &b.mirror, POSITION_TOLERANCE)
+                && a.srf_mesh == b.srf_mesh
+        }
+        _ => false,
+    }
 }
 
 /// Where a staging command puts parts.
@@ -251,7 +344,7 @@ impl Default for CraftDoc {
 
 impl CraftDoc {
     pub fn new() -> Self {
-        CraftDoc { name: String::new(), revision: 1, parts: Vec::new(), stages: Vec::new(), next_stage_id: 1, root_height: 0.0 }
+        CraftDoc { name: String::new(), revision: 1, parts: Vec::new(), stages: Vec::new(), next_stage_id: 1, root_height: 0.0, root_position: None }
     }
 
     pub fn part(&self, id: PartId) -> Option<&DocPart> {
@@ -330,15 +423,22 @@ impl CraftDoc {
             return Err(DocError::Invalid(format!("{craft_roots} trees are reported as the craft; there is one craft")));
         }
 
-        // Identity: an id the document holds, claimed once, is kept.
+        // Identity: an id the document holds, claimed once, is kept. A
+        // new part may be a copy: it says of which part, or claims an id
+        // that an earlier part of the report already has.
+        let before = self.clone();
         let mut known: BTreeMap<PartId, DocPart> = std::mem::take(&mut self.parts).into_iter().map(|p| (p.id, p)).collect();
         let mut ids: Vec<PartId> = Vec::with_capacity(n);
         let mut carried: Vec<Option<DocPart>> = Vec::with_capacity(n);
+        let mut copied: Vec<PartId> = Vec::with_capacity(n);
+        let mut claimed: BTreeSet<PartId> = BTreeSet::new();
         for p in &report.parts {
             match known.remove(&p.id) {
                 Some(old) if p.id != 0 => {
+                    claimed.insert(p.id);
                     ids.push(p.id);
                     carried.push(Some(old));
+                    copied.push(0);
                 }
                 other => {
                     if let Some(old) = other {
@@ -346,6 +446,13 @@ impl CraftDoc {
                     }
                     ids.push(0);
                     carried.push(None);
+                    copied.push(if p.copy_of != 0 {
+                        p.copy_of
+                    } else if claimed.contains(&p.id) {
+                        p.id
+                    } else {
+                        0
+                    });
                 }
             }
         }
@@ -356,32 +463,72 @@ impl CraftDoc {
         // The craft first, then the loose subtrees; report order within each.
         let order = (0..n).filter(|i| !loose[*i]).chain((0..n).filter(|i| loose[*i]));
         let mut parts = Vec::with_capacity(n);
+        // A copy and the part it was copied from.
+        let mut copies: Vec<(PartId, PartId)> = Vec::new();
         for i in order {
             let p = &report.parts[i];
             let old = carried[i].take();
+            let symmetry: Vec<PartId> = p.symmetry.iter().map(|s| ids[*s]).collect();
             // A part is the part it was created as: a report cannot turn
             // one into another and keep its configuration.
-            let (config, staging_decided) = match old {
-                Some(old) if old.name == p.name => (old.config, old.staging_decided),
-                _ => (PartConfig::default(), false),
+            let part = match old {
+                Some(old) if old.name == p.name => {
+                    // What the report restates, the document keeps as it
+                    // has it: the numbers do not drift, and a restatement
+                    // is no change.
+                    let same_group = symmetry.len() == old.symmetry.len()
+                        && symmetry.iter().collect::<BTreeSet<_>>() == old.symmetry.iter().collect::<BTreeSet<_>>();
+                    DocPart {
+                        id: ids[i],
+                        parent: p.parent.map_or(0, |parent| ids[parent]),
+                        loose: loose[i],
+                        placement: if placement_close(&old.placement, &p.placement) { old.placement } else { p.placement.clone() },
+                        symmetry: if same_group { old.symmetry } else { symmetry },
+                        mirror: p.mirror,
+                        editor: if editor_close(&old.editor, &p.editor) { old.editor } else { p.editor.clone() },
+                        title: catalog.title_of(&p.name),
+                        def: catalog.part(&p.name).cloned(),
+                        name: old.name,
+                        staging_decided: old.staging_decided,
+                        config: old.config,
+                    }
+                }
+                _ => {
+                    // A copy starts as its source is configured.
+                    let source = before.part(copied[i]).filter(|source| source.name == p.name);
+                    if let Some(source) = source {
+                        copies.push((ids[i], source.id));
+                    }
+                    DocPart {
+                        id: ids[i],
+                        parent: p.parent.map_or(0, |parent| ids[parent]),
+                        name: p.name.clone(),
+                        title: catalog.title_of(&p.name),
+                        def: catalog.part(&p.name).cloned(),
+                        loose: loose[i],
+                        placement: p.placement.clone(),
+                        symmetry,
+                        mirror: p.mirror,
+                        staging_decided: false,
+                        config: source.map(|source| source.config.clone()).unwrap_or_default(),
+                        editor: p.editor.clone(),
+                    }
+                }
             };
-            parts.push(DocPart {
-                id: ids[i],
-                parent: p.parent.map_or(0, |parent| ids[parent]),
-                name: p.name.clone(),
-                title: catalog.title_of(&p.name),
-                def: catalog.part(&p.name).cloned(),
-                loose: loose[i],
-                placement: p.placement.clone(),
-                symmetry: p.symmetry.iter().map(|s| ids[*s]).collect(),
-                mirror: p.mirror,
-                staging_decided,
-                config,
-            });
+            parts.push(part);
         }
-        self.parts = parts;
+        // The same parts saying the same things in another order (stock
+        // lists a part attached again last among its siblings; a rebuilt
+        // craft may list them otherwise): the document keeps its order.
+        let by_id = |parts: &[DocPart]| -> BTreeMap<PartId, DocPart> { parts.iter().map(|p| (p.id, p.clone())).collect() };
+        self.parts = if parts.len() == before.parts.len() && by_id(&parts) == by_id(&before.parts) { before.parts.clone() } else { parts };
         self.name = report.name.clone();
-        self.root_height = report.root_height;
+        if (report.root_height - self.root_height).abs() > HEIGHT_TOLERANCE {
+            self.root_height = report.root_height;
+        }
+        if !close_vec(&self.root_position, &report.root_position, POSITION_TOLERANCE) {
+            self.root_position = report.root_position.clone();
+        }
 
         // Parts that are gone leave the staging order, and a stage that
         // loses its last part that way goes with it.
@@ -391,6 +538,19 @@ impl CraftDoc {
             s.parts.retain(|id| present.contains(id));
             before == 0 || !s.parts.is_empty()
         });
+        // A copy takes the place its source has in the order, beside it.
+        for (copy, source) in copies {
+            let decided = before.part(source).is_some_and(|p| p.staging_decided);
+            if !decided {
+                continue;
+            }
+            if let Some(stage) = self.stages.iter_mut().find(|s| s.parts.contains(&source)) {
+                stage.parts.push(copy);
+            }
+            if let Some(p) = self.part_mut(copy) {
+                p.staging_decided = true;
+            }
+        }
         // A part of another kind under a kept id is a new part: not staged.
         let undecided: BTreeSet<PartId> = self.parts.iter().filter(|p| !p.staging_decided).map(|p| p.id).collect();
         self.stages.retain_mut(|s| {
@@ -401,8 +561,150 @@ impl CraftDoc {
 
         self.stage_new_parts();
         self.load_new_tanks();
-        self.revision += 1;
+        // A report that restates the document is not a change.
+        if !self.same_as(&before) {
+            self.revision += 1;
+        }
         Ok(ids)
+    }
+
+    /// The same document, whatever its revision.
+    pub fn same_as(&self, other: &CraftDoc) -> bool {
+        CraftDoc { revision: other.revision, ..self.clone() } == *other
+    }
+
+    /// The craft and nothing else: what the document's history is a
+    /// history of, and what a craft file holds. No loose part, no place
+    /// kept in the staging order for one, no name, no revision.
+    pub fn craft_only(&self) -> CraftDoc {
+        let in_craft: BTreeSet<PartId> = self.craft_parts().map(|p| p.id).collect();
+        CraftDoc {
+            name: String::new(),
+            revision: 0,
+            parts: self
+                .craft_parts()
+                .cloned()
+                .map(|mut p| {
+                    p.symmetry.retain(|s| in_craft.contains(s));
+                    p
+                })
+                .collect(),
+            // A stage that only keeps a place for loose parts is theirs,
+            // not the craft's; one the player added and left empty is the
+            // craft's.
+            stages: self
+                .stages
+                .iter()
+                .filter(|s| s.parts.is_empty() || s.parts.iter().any(|p| in_craft.contains(p)))
+                .map(|s| DocStage { id: s.id, parts: s.parts.iter().copied().filter(|p| in_craft.contains(p)).collect() })
+                .collect(),
+            // A counter, not a property of the craft: it only ever grows.
+            next_stage_id: 0,
+            root_height: self.root_height,
+            root_position: self.root_position.clone(),
+        }
+    }
+
+    /// The document with its craft put back as `then` had it (an undo or a
+    /// redo): the craft's parts under their ids, their configuration, the
+    /// staging order, exactly. The name is not part of history. Parts
+    /// lying loose now stay as they are, with their configuration, unless
+    /// the craft that comes back has the part, or the part it hangs from:
+    /// then the loose one is gone, the part being in the craft again.
+    pub fn restored(&self, then: &CraftDoc) -> CraftDoc {
+        let craft: BTreeSet<PartId> = then.craft_parts().map(|p| p.id).collect();
+        let mut parts: Vec<DocPart> = then.craft_parts().cloned().collect();
+        // Loose trees are listed parents first: a part goes when its
+        // parent has gone.
+        let mut gone: BTreeSet<PartId> = craft.clone();
+        for p in self.loose_parts() {
+            if gone.contains(&p.id) || (p.parent != 0 && gone.contains(&p.parent)) {
+                gone.insert(p.id);
+            } else {
+                parts.push(p.clone());
+            }
+        }
+        let present: BTreeSet<PartId> = parts.iter().map(|p| p.id).collect();
+        for p in &mut parts {
+            p.symmetry.retain(|s| present.contains(s));
+        }
+        // A stage whose parts are all gone (they were loose then, and are
+        // not here now) goes with them, as when a part is deleted.
+        let stages: Vec<DocStage> = then
+            .stages
+            .iter()
+            .filter(|s| s.parts.is_empty() || s.parts.iter().any(|p| present.contains(p)))
+            .map(|s| DocStage { id: s.id, parts: s.parts.iter().copied().filter(|p| present.contains(p)).collect() })
+            .collect();
+        // A loose part that had no place in the order then has none now,
+        // and is staged by default when it joins the craft.
+        let staged: BTreeSet<PartId> = stages.iter().flat_map(|s| s.parts.iter().copied()).collect();
+        for p in parts.iter_mut().filter(|p| p.loose && !staged.contains(&p.id)) {
+            p.staging_decided = false;
+        }
+        CraftDoc {
+            name: self.name.clone(),
+            revision: self.revision + 1,
+            parts,
+            stages,
+            // A stage id is never reused in a document, whichever way its
+            // history is walked.
+            next_stage_id: self.next_stage_id.max(then.next_stage_id),
+            root_height: then.root_height,
+            root_position: then.root_position.clone(),
+        }
+    }
+
+    /// The craft as a craft file holds it: no loose part, the parts
+    /// numbered 1..n in order. A file holds no identity.
+    pub fn to_file(&self) -> pb::CraftFile {
+        let craft = self.craft_only();
+        let number: BTreeMap<PartId, PartId> = craft.parts.iter().enumerate().map(|(i, p)| (p.id, i as PartId + 1)).collect();
+        let numbered = craft.renumbered(&number);
+        let stages = numbered.stages.iter().filter(|s| !s.parts.is_empty()).count();
+        pb::CraftFile {
+            metadata: Some(pb::CraftMetadata {
+                name: self.name.clone(),
+                part_count: numbered.parts.len() as i32,
+                stage_count: stages as i32,
+                total_mass: numbered.parts.iter().filter_map(|p| p.def.as_deref()).map(|d| d.dry_mass).sum::<f64>() as f32,
+                ..Default::default()
+            }),
+            document: Some(CraftDoc { name: self.name.clone(), revision: 1, next_stage_id: self.next_stage_id, ..numbered }.to_proto()),
+            ..Default::default()
+        }
+    }
+
+    /// The document a craft file opens as: its craft, every part under a
+    /// new id. Checked: a damaged file is an error and mints nothing.
+    pub fn from_file(catalog: &Catalog, file: &pb::CraftFile, mut mint: impl FnMut() -> PartId) -> Result<CraftDoc, String> {
+        let document = file.document.as_ref().ok_or("the file holds no craft document (it is not one of this server's)")?;
+        let read = CraftDoc::from_proto(catalog, document)?;
+        if read.parts.iter().any(|p| p.loose) {
+            return Err("the file's craft has loose parts".to_string());
+        }
+        let number: BTreeMap<PartId, PartId> = read.parts.iter().map(|p| (p.id, mint())).collect();
+        Ok(CraftDoc { revision: 1, ..read.renumbered(&number) })
+    }
+
+    /// The same document with its parts under other ids.
+    fn renumbered(&self, number: &BTreeMap<PartId, PartId>) -> CraftDoc {
+        let to = |id: PartId| if id == 0 { 0 } else { number.get(&id).copied().unwrap_or(id) };
+        let mut doc = self.clone();
+        for p in &mut doc.parts {
+            p.id = to(p.id);
+            p.parent = to(p.parent);
+            p.config.loaded_for = to(p.config.loaded_for);
+            for s in &mut p.symmetry {
+                *s = to(*s);
+            }
+        }
+        for stage in &mut doc.stages {
+            for id in &mut stage.parts {
+                *id = to(*id);
+            }
+        }
+        doc
     }
 
     /// For every part of the craft, the stage it leaves with, as a flight
@@ -461,18 +763,20 @@ impl CraftDoc {
             return;
         }
         let drawing = self.engines_drawing_from();
-        let loads: Vec<(PartId, Vec<TankDef>)> = self
+        let loads: Vec<(PartId, PartId, Vec<TankDef>)> = self
             .craft_parts()
             .filter(|p| p.uninitialised())
             .filter_map(|tank| {
-                let engine = self.part(*drawing.get(&tank.id)?.first()?)?.engine()?;
+                let by = *drawing.get(&tank.id)?.first()?;
+                let engine = self.part(by)?.engine()?;
                 let volume = tank.def.as_deref().and_then(tank_volume)?;
-                Some((tank.id, engine_loadout(volume, engine)))
+                Some((tank.id, by, engine_loadout(volume, engine, |_| TIER_MLI)))
             })
             .collect();
-        for (id, tanks) in loads {
+        for (id, engine, tanks) in loads {
             if let Some(p) = self.part_mut(id) {
                 p.config.tanks = Some(tanks);
+                p.config.loaded_for = engine;
             }
         }
     }
@@ -624,7 +928,7 @@ impl CraftDoc {
             let Some(resource) = catalog.resource(&t.resource) else {
                 return Err(DocError::Invalid(format!("there is no resource {:?}", t.resource)));
             };
-            if !resource.fluid() {
+            if !(resource.density > 0.0) {
                 return Err(DocError::Refused(format!("{} is not something a tank holds", t.resource)));
             }
             if !named.insert(t.resource.as_str()) {
@@ -638,13 +942,13 @@ impl CraftDoc {
             }
         }
         let defs = self.tank_parts(parts)?;
-        let mut configs: Vec<(PartId, Option<Vec<TankDef>>)> = Vec::new();
+        let mut configs: Vec<(PartId, Option<Vec<TankDef>>, PartId)> = Vec::new();
         for (part, def) in parts.iter().zip(&defs) {
-            self.check_fits(*part, def, tanks)?;
+            self.check_fits(catalog, *part, def, tanks)?;
             // A part with fixed contents that is given exactly those has
             // been given nothing.
             let default = tanks.is_empty() || (!starts_uninitialised(def) && tanks == def.tanks.as_slice());
-            configs.push((*part, if default { None } else { Some(tanks.to_vec()) }));
+            configs.push((*part, if default { None } else { Some(tanks.to_vec()) }, 0));
         }
         self.put_loadouts(configs);
         Ok(())
@@ -654,7 +958,7 @@ impl CraftDoc {
     /// the engine named, or with `None` the one a new tank would have been
     /// loaded for (the first to fire). What the tank held is replaced.
     /// All of the parts or none.
-    pub fn load_tanks_for_engine(&mut self, parts: &[PartId], engine: Option<PartId>) -> Result<(), DocError> {
+    pub fn load_tanks_for_engine(&mut self, catalog: &Catalog, parts: &[PartId], engine: Option<PartId>) -> Result<(), DocError> {
         let defs = self.tank_parts(parts)?;
         if let Some(engine) = engine {
             let p = self.part(engine).ok_or(DocError::UnknownPart(engine))?;
@@ -665,7 +969,7 @@ impl CraftDoc {
             }
         }
         let drawing = self.engines_drawing_from();
-        let mut configs: Vec<(PartId, Option<Vec<TankDef>>)> = Vec::new();
+        let mut configs: Vec<(PartId, Option<Vec<TankDef>>, PartId)> = Vec::new();
         for (part, def) in parts.iter().zip(&defs) {
             let title = self.part(*part).map(|p| p.title.clone()).unwrap_or_default();
             let reaching = drawing.get(part).map(Vec::as_slice).unwrap_or_default();
@@ -678,9 +982,12 @@ impl CraftDoc {
                 None => *reaching.first().ok_or_else(|| DocError::Refused(format!("no engine draws from {title}")))?,
             };
             let Some(engine_def) = self.part(chosen).and_then(DocPart::engine) else { continue };
-            let tanks = engine_loadout(tank_volume(def).unwrap_or(0.0), engine_def);
-            self.check_fits(*part, def, &tanks)?;
-            configs.push((*part, Some(tanks)));
+            // The insulation the player chose stays, resource by resource.
+            let held = self.part(*part).map(|p| p.loadout().to_vec()).unwrap_or_default();
+            let tier_of = |resource: &str| held.iter().find(|t| t.resource == resource).map_or(TIER_MLI, |t| t.tier);
+            let tanks = engine_loadout(tank_volume(def).unwrap_or(0.0), engine_def, tier_of);
+            self.check_fits(catalog, *part, def, &tanks)?;
+            configs.push((*part, Some(tanks), chosen));
         }
         self.put_loadouts(configs);
         Ok(())
@@ -710,12 +1017,17 @@ impl CraftDoc {
 
     /// Whether `tanks` may go in the tank of `part`: what it can hold, and
     /// room for them with their insulation.
-    fn check_fits(&self, part: PartId, def: &PartDef, tanks: &[TankDef]) -> Result<(), DocError> {
+    fn check_fits(&self, catalog: &Catalog, part: PartId, def: &PartDef, tanks: &[TankDef]) -> Result<(), DocError> {
         let title = self.part(part).map(|p| p.title.as_str()).unwrap_or_default();
-        if let Some(holds) = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref()) {
-            if let Some(t) = tanks.iter().find(|t| !holds.contains(&t.resource)) {
-                return Err(DocError::Refused(format!("{title} cannot hold {}", t.resource)));
-            }
+        // A tank holds what it was built for (`holds`); one built for
+        // nothing in particular holds any fluid, and nothing else.
+        let holds = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref());
+        let allowed = |resource: &str| match holds {
+            Some(holds) => holds.iter().any(|h| h == resource),
+            None => catalog.resource(resource).is_some_and(|r| r.fluid),
+        };
+        if let Some(t) = tanks.iter().find(|t| !allowed(&t.resource)) {
+            return Err(DocError::Refused(format!("{title} cannot hold {}", t.resource)));
         }
         let volume = tank_volume(def).unwrap_or(0.0);
         let footprint = defs::tank_footprint(tanks);
@@ -725,37 +1037,19 @@ impl CraftDoc {
         Ok(())
     }
 
-    fn put_loadouts(&mut self, configs: Vec<(PartId, Option<Vec<TankDef>>)>) {
-        let before: Vec<Option<Vec<TankDef>>> = configs.iter().map(|(id, _)| self.part(*id).and_then(|p| p.config.tanks.clone())).collect();
-        for (part, config) in &configs {
+    fn put_loadouts(&mut self, configs: Vec<(PartId, Option<Vec<TankDef>>, PartId)>) {
+        let state = |doc: &CraftDoc| -> Vec<Option<PartConfig>> { configs.iter().map(|(id, _, _)| doc.part(*id).map(|p| p.config.clone())).collect() };
+        let before = state(self);
+        for (part, config, engine) in &configs {
             if let Some(p) = self.part_mut(*part) {
                 p.config.tanks = config.clone();
+                p.config.loaded_for = *engine;
             }
         }
         self.load_new_tanks();
-        let after = configs.iter().map(|(id, _)| self.part(*id).and_then(|p| p.config.tanks.clone()));
-        if before.into_iter().ne(after) {
+        if before != state(self) {
             self.revision += 1;
         }
-    }
-
-    /// What the player should know before launching that does not stop a
-    /// launch: tanks that will go up empty.
-    pub fn notices(&self) -> Vec<String> {
-        let mut empty: BTreeMap<&str, usize> = BTreeMap::new();
-        for p in self.craft_parts().filter(|p| p.uninitialised()) {
-            *empty.entry(p.title.as_str()).or_default() += 1;
-        }
-        empty
-            .into_iter()
-            .map(|(title, n)| {
-                if n == 1 {
-                    format!("{title} will launch empty: no engine draws from it, and nothing has been loaded")
-                } else {
-                    format!("{n} × {title} will launch empty: no engine draws from them, and nothing has been loaded")
-                }
-            })
-            .collect()
     }
 
     /// Why the craft cannot be launched, if it cannot.
@@ -890,6 +1184,7 @@ impl CraftDoc {
                     symmetry: p.symmetry.clone(),
                     mirror: p.mirror,
                     staging_decided: p.staging_decided,
+                    editor: p.editor.clone(),
                     configuration: Some(pb::PartConfiguration {
                         has_tanks: p.config.tanks.is_some(),
                         tanks: p
@@ -900,12 +1195,14 @@ impl CraftDoc {
                             .map(|t| pb::TankStructure { resource: t.resource.clone(), capacity: t.capacity, insulation: t.tier })
                             .collect(),
                         feeds_stages: p.config.feeds.clone(),
+                        loaded_for: p.config.loaded_for,
                     }),
                 })
                 .collect(),
             stages: self.stages.iter().map(|s| pb::DocumentStage { id: s.id, parts: s.parts.clone() }).collect(),
             next_stage_id: self.next_stage_id,
             root_height: self.root_height,
+            root_position: self.root_position.clone(),
         }
     }
 
@@ -936,11 +1233,13 @@ impl CraftDoc {
                         symmetry: p.symmetry.clone(),
                         mirror: p.mirror,
                         staging_decided: p.staging_decided,
+                        editor: p.editor.clone(),
                         config: PartConfig {
                             tanks: c.has_tanks.then(|| {
                                 c.tanks.iter().map(|t| TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.insulation }).collect()
                             }),
                             feeds: c.feeds_stages.clone(),
+                            loaded_for: c.loaded_for,
                         },
                     }
                 })
@@ -948,6 +1247,7 @@ impl CraftDoc {
             stages: d.stages.iter().map(|s| DocStage { id: s.id, parts: s.parts.clone() }).collect(),
             next_stage_id: d.next_stage_id.max(d.stages.iter().map(|s| s.id.saturating_add(1)).max().unwrap_or(1)).max(1),
             root_height: d.root_height,
+            root_position: d.root_position.clone(),
         };
         if doc.parts.iter().any(|p| !placement_is_finite(&p.placement)) {
             return Err("the craft document has a pose that is not a number".to_string());
@@ -969,6 +1269,105 @@ impl CraftDoc {
         doc.check().map_err(|e| format!("the craft document is damaged: {e}"))?;
         Ok(doc)
     }
+}
+
+/// Most steps of history a document keeps. When one more is recorded the
+/// oldest is forgotten: an undo then goes back this many changes and no
+/// further.
+pub const MAX_HISTORY: usize = 64;
+
+/// The open document's history (docs/architecture.md §9): the craft as it
+/// was before each change, and, after an undo, as it was before that.
+///
+/// It is a history of the craft: its parts, their configuration, the
+/// staging order ([`CraftDoc::craft_only`]). A change that leaves those
+/// alone (a part picked from the list and held, a loose part put down or
+/// deleted, a new name) is not a step. It is not part of a save: it
+/// belongs to the editing session, and a new document, an opened file or a
+/// new timeline starts it afresh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    /// The document before each step, oldest first.
+    undo: Vec<CraftDoc>,
+    /// The document before each undo, the first undone last.
+    redo: Vec<CraftDoc>,
+}
+
+impl History {
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    pub fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn redo_steps(&self) -> usize {
+        self.redo.len()
+    }
+
+    /// The document went from `before` to `after` by something other than
+    /// an undo or a redo. If the craft changed, that is a step: it can be
+    /// undone, and what had been undone can no longer be redone.
+    pub fn record(&mut self, before: &CraftDoc, after: &CraftDoc) {
+        if before.craft_only() == after.craft_only() {
+            return;
+        }
+        self.redo.clear();
+        self.undo.push(before.clone());
+        if self.undo.len() > MAX_HISTORY {
+            let excess = self.undo.len() - MAX_HISTORY;
+            self.undo.drain(..excess);
+        }
+    }
+
+    /// One step back: the document as it is to be, or `None` if there is
+    /// no step to take.
+    pub fn undo(&mut self, current: &CraftDoc) -> Option<CraftDoc> {
+        let then = self.undo.pop()?;
+        self.redo.push(current.clone());
+        Some(current.restored(&then))
+    }
+
+    /// One step forward again.
+    pub fn redo(&mut self, current: &CraftDoc) -> Option<CraftDoc> {
+        let then = self.redo.pop()?;
+        self.undo.push(current.clone());
+        Some(current.restored(&then))
+    }
+}
+
+/// The name of the file a craft of this name is kept in, without its
+/// extension; or why there cannot be a craft of this name. Any character a
+/// player might put in a name is allowed; what a file system might not
+/// take is written `%XX`, so two names never share a file.
+pub fn file_stem(name: &str) -> Result<String, String> {
+    if name.trim().is_empty() {
+        return Err("a craft needs a name to be saved under".to_string());
+    }
+    if name.trim() != name {
+        return Err("a craft's name cannot begin or end with a space".to_string());
+    }
+    if name.chars().count() > 120 {
+        return Err("a craft's name can be 120 characters long".to_string());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("a craft's name cannot hold control characters".to_string());
+    }
+    let mut stem = String::new();
+    for (i, c) in name.chars().enumerate() {
+        let plain = c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') || (c == '.' && i > 0);
+        if plain {
+            stem.push(c);
+        } else {
+            let mut buffer = [0u8; 4];
+            for byte in c.encode_utf8(&mut buffer).bytes() {
+                stem.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    Ok(stem)
 }
 
 fn placement_is_finite(p: &Placement) -> bool {
@@ -1034,6 +1433,7 @@ mod tests {
         Report {
             name: "Test".to_string(),
             root_height: 0.0,
+            root_position: None,
             parts: vec![
                 part("probeCore", None),
                 part("cryoTank", Some(0)),
@@ -1181,6 +1581,7 @@ mod tests {
         let report = Report {
             name: "Test".to_string(),
             root_height: 0.0,
+            root_position: None,
             parts: (0..6).map(|i| ReportedPart { id: ids[old[i]], ..part(names[i], parents[i]) }).collect(),
         };
         let got = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
@@ -1258,6 +1659,7 @@ mod tests {
         let mut report = Report {
             name: String::new(),
             root_height: 0.0,
+            root_position: None,
             parts: vec![
                 part("probeCore", None),
                 part("boosterTank", Some(0)),
@@ -1325,7 +1727,7 @@ mod tests {
     /// What [`engine_loadout`] gives the tank of `tank` for `engine`.
     fn for_engine(doc: &CraftDoc, tank: PartId, engine: PartId) -> Vec<TankDef> {
         let volume = tank_volume(doc.part(tank).unwrap().def.as_ref().unwrap()).unwrap();
-        engine_loadout(volume, doc.part(engine).unwrap().engine().unwrap())
+        engine_loadout(volume, doc.part(engine).unwrap().engine().unwrap(), |_| TIER_MLI)
     }
 
     fn uninitialised(doc: &CraftDoc) -> Vec<PartId> {
@@ -1357,13 +1759,6 @@ mod tests {
         assert_eq!(uninitialised(&doc), vec![ids[1], ids[2]]);
         assert!(doc.part(ids[1]).unwrap().loadout().is_empty());
         assert_eq!(doc.problem(), None, "an empty tank does not stop a launch");
-        assert_eq!(
-            doc.notices(),
-            vec![
-                "CT-2 Cryogenic Tank will launch empty: no engine draws from it, and nothing has been loaded".to_string(),
-                "SM-2 Service Tank will launch empty: no engine draws from it, and nothing has been loaded".to_string(),
-            ]
-        );
         // It launches as it is: empty, at its dry mass.
         let craft = doc.to_craft(catalog()).unwrap();
         assert_eq!(craft.parts[1].tanks, Some(Vec::new()));
@@ -1378,7 +1773,6 @@ mod tests {
         assert_loaded_for(&doc, ids[1], ids[3]);
         assert_loaded_for(&doc, ids[2], ids[3]);
         assert_eq!(doc.part(ids[2]).unwrap().config.tanks.as_ref().unwrap().iter().map(|t| t.capacity).sum::<f64>(), 400.0);
-        assert_eq!(doc.notices(), Vec::<String>::new());
         doc.check().unwrap();
     }
 
@@ -1505,10 +1899,10 @@ mod tests {
         assert_eq!(doc.engines_drawing_from()[&ids[2]], Vec::<PartId>::new());
         let before = doc.clone();
         assert_eq!(
-            doc.load_tanks_for_engine(&[ids[2]], Some(ids[3])),
+            doc.load_tanks_for_engine(catalog(), &[ids[2]], Some(ids[3])),
             Err(DocError::Refused("RT-10 Solid Booster is a solid motor: it burns only what is cast into it".to_string()))
         );
-        assert_eq!(doc.load_tanks_for_engine(&[ids[2]], None), Err(DocError::Refused("no engine draws from CT-2 Cryogenic Tank".to_string())));
+        assert_eq!(doc.load_tanks_for_engine(catalog(), &[ids[2]], None), Err(DocError::Refused("no engine draws from CT-2 Cryogenic Tank".to_string())));
         // The grain cannot be given anything else, and reset is its own contents.
         assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[3]], &[TankDef { resource: "RP-1".to_string(), capacity: 1.0, tier: 0 }]), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
@@ -1529,27 +1923,49 @@ mod tests {
         // The player empties it of oxygen; then asks for the kerosene engine.
         doc.set_tank_loadout(catalog(), &[tank], &[TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 5.0, tier: 3 }]).unwrap();
         let revision = doc.revision;
-        doc.load_tanks_for_engine(&[tank], Some(booster)).unwrap();
+        doc.load_tanks_for_engine(catalog(), &[tank], Some(booster)).unwrap();
         assert_loaded_for(&doc, tank, booster);
         assert!(doc.revision > revision);
+        // The insulation the player chose is kept. The tank is given
+        // hydrogen under zero boil-off and oxygen under heavy insulation;
+        // balanced for the hydrogen engine both keep their tiers, the
+        // split is the engine's, and it fills the volume with the
+        // insulation counted.
+        let own = [TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 50.0, tier: TIER_ZBO }, TankDef { resource: "Liquid Oxygen".to_string(), capacity: 5.0, tier: 1 }];
+        doc.set_tank_loadout(catalog(), &[tank], &own).unwrap();
+        doc.load_tanks_for_engine(catalog(), &[tank], Some(vac)).unwrap();
+        let balanced = doc.part(tank).unwrap().config.tanks.clone().unwrap();
+        assert_eq!(balanced.iter().map(|t| (t.resource.as_str(), t.tier)).collect::<Vec<_>>(), vec![("Liquid Hydrogen", TIER_ZBO), ("Liquid Oxygen", 1)]);
+        let volume = tank_volume(doc.part(tank).unwrap().def.as_ref().unwrap()).unwrap();
+        assert!((defs::tank_footprint(&balanced) - volume).abs() < 1e-9 * volume, "it fills the tank, insulation and all");
+        assert!((balanced[0].capacity / balanced[1].capacity - 60.0 / 21.0).abs() < 1e-12, "in the proportions the engine burns");
+        // For the kerosene engine: oxygen stays under its heavy insulation,
+        // kerosene is new and gets plain insulation, hydrogen goes.
+        doc.load_tanks_for_engine(catalog(), &[tank], Some(booster)).unwrap();
+        let balanced = doc.part(tank).unwrap().config.tanks.clone().unwrap();
+        assert_eq!(balanced.iter().map(|t| (t.resource.as_str(), t.tier)).collect::<Vec<_>>(), vec![("RP-1", TIER_MLI), ("Liquid Oxygen", 1)]);
+        assert!((defs::tank_footprint(&balanced) - volume).abs() < 1e-9 * volume);
+        assert!((balanced[0].capacity / balanced[1].capacity - 45.0 / 55.0).abs() < 1e-12);
+        doc.set_tank_loadout(catalog(), &[tank], &[]).unwrap();
+
         // No engine named: the one a new tank would have had.
-        doc.load_tanks_for_engine(&[tank], None).unwrap();
+        doc.load_tanks_for_engine(catalog(), &[tank], None).unwrap();
         let first = doc.engines_drawing_from()[&tank][0];
         assert_loaded_for(&doc, tank, first);
         // A tank with fixed contents can be loaded for an engine too, if it
         // may hold what the engine burns (nothing restricts this one).
-        doc.load_tanks_for_engine(&[mono], Some(vac)).unwrap();
+        doc.load_tanks_for_engine(catalog(), &[mono], Some(vac)).unwrap();
         assert_loaded_for(&doc, mono, vac);
         doc.set_tank_loadout(catalog(), &[mono], &[]).unwrap();
         assert_eq!(doc.part(mono).unwrap().config.tanks, None);
 
         let before = doc.clone();
-        assert_eq!(doc.load_tanks_for_engine(&[tank], Some(ids[0])), Err(DocError::Refused("OKTO Probe Core is not an engine".to_string())));
-        assert_eq!(doc.load_tanks_for_engine(&[tank], Some(99)), Err(DocError::UnknownPart(99)));
-        assert_eq!(doc.load_tanks_for_engine(&[99], None), Err(DocError::UnknownPart(99)));
-        assert_eq!(doc.load_tanks_for_engine(&[vac], None), Err(DocError::Refused("LV-H Vacuum Engine has no tank".to_string())));
-        assert!(matches!(doc.load_tanks_for_engine(&[], None), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.load_tanks_for_engine(&[tank, tank], None), Err(DocError::Invalid(_))));
+        assert_eq!(doc.load_tanks_for_engine(catalog(), &[tank], Some(ids[0])), Err(DocError::Refused("OKTO Probe Core is not an engine".to_string())));
+        assert_eq!(doc.load_tanks_for_engine(catalog(), &[tank], Some(99)), Err(DocError::UnknownPart(99)));
+        assert_eq!(doc.load_tanks_for_engine(catalog(), &[99], None), Err(DocError::UnknownPart(99)));
+        assert_eq!(doc.load_tanks_for_engine(catalog(), &[vac], None), Err(DocError::Refused("LV-H Vacuum Engine has no tank".to_string())));
+        assert!(matches!(doc.load_tanks_for_engine(catalog(), &[], None), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.load_tanks_for_engine(catalog(), &[tank, tank], None), Err(DocError::Invalid(_))));
         assert_eq!(doc, before, "a refused command changes nothing");
     }
 }

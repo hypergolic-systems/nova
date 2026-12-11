@@ -344,17 +344,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
                 }
                 let ts = tank_state.and_then(|s| s.tanks.get(ti));
                 let amount = finite(ts.map_or(capacity, |s| s.amount), "tank amount")?.clamp(0.0, capacity);
-                let resource = catalog.resource(&t.resource);
-                let mut tank = Tank {
-                    resource: t.resource.clone(),
-                    capacity,
-                    tier: t.insulation,
-                    cooling_stage: 0,
-                    level: level_from(ts.and_then(|s| s.segment.as_ref()), amount, capacity, ut),
-                    boiloff_rate: 0.0,
-                    density: resource.map_or(0.0, |r| r.density),
-                    boiloff_per_second: resource.map_or(0.0, |r| r.boiloff_per_second),
-                };
+                let mut tank = Tank::new(catalog, &t.resource, capacity, t.insulation, ut);
+                tank.level = level_from(ts.and_then(|s| s.segment.as_ref()), amount, capacity, ut);
                 tank.cooling_stage = (ts.map_or(0, |s| s.cooler_stage).max(0) as u32).min(tank.cooling_max_stage());
                 tanks.push(tank);
             }
@@ -654,6 +645,9 @@ mod tests {
                 p.devices = Devices::default();
                 for t in &mut p.tanks {
                     t.boiloff_rate = 0.0;
+                    for c in &mut t.cooler_stages {
+                        c.activity = 0.0;
+                    }
                 }
             }
         }

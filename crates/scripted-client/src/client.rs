@@ -114,6 +114,10 @@ pub struct ScriptedClient {
     pub active_vessel: u32,
     /// Every SetActiveVessel directive received, in order.
     pub active_directives: Vec<u32>,
+    /// Every SetEditorCraft directive received, in order: what the editor
+    /// was told to hold ([`crate::editor::Editor::follow`] carries them
+    /// out).
+    pub editor_crafts: Vec<cp::SetEditorCraft>,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -197,6 +201,7 @@ impl ScriptedClient {
             scene: cp::Scene::Unspecified,
             active_vessel: 0,
             active_directives: Vec::new(),
+            editor_crafts: Vec::new(),
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -306,6 +311,7 @@ impl ScriptedClient {
                 self.active_vessel = a.vessel;
                 self.active_directives.push(a.vessel);
             }
+            Some(Kind::SetEditorCraft(c)) => self.editor_crafts.push(c),
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }
@@ -982,6 +988,36 @@ impl ScriptedClient {
     pub fn structure_changed(&mut self, report: cp::StructureChanged) -> Result<cp::EditorAnswer> {
         let r = self.command_ok(command::Op::StructureChanged(report))?;
         r.editor.ok_or_else(|| anyhow!("StructureChanged was answered without ids"))
+    }
+
+    /// Read everything the server has sent so far: directives caused by
+    /// another client (a UI's undo). One round trip of a command that
+    /// changes nothing; the connection is ordered, so what was sent before
+    /// its answer has been read when it returns.
+    pub fn catch_up(&mut self) -> Result<()> {
+        self.command(command::Op::ListCrafts(cp::ListCrafts {})).map(drop)
+    }
+
+    /// One step back in the open document's history.
+    pub fn undo(&mut self) -> Result<cp::CommandResult> {
+        self.command(command::Op::Undo(cp::Undo {}))
+    }
+
+    /// One step forward again.
+    pub fn redo(&mut self) -> Result<cp::CommandResult> {
+        self.command(command::Op::Redo(cp::Redo {}))
+    }
+
+    pub fn save_craft(&mut self, name: &str) -> Result<cp::CommandResult> {
+        self.command(command::Op::SaveCraft(cp::SaveCraft { name: name.to_string() }))
+    }
+
+    pub fn open_craft(&mut self, name: &str) -> Result<cp::CommandResult> {
+        self.command(command::Op::OpenCraft(cp::OpenCraft { name: name.to_string() }))
+    }
+
+    pub fn list_crafts(&mut self) -> Result<Vec<cp::CraftSummary>> {
+        Ok(self.command_ok(command::Op::ListCrafts(cp::ListCrafts {}))?.crafts.unwrap_or_default().crafts)
     }
 
     pub fn stage(&mut self) -> Result<()> {

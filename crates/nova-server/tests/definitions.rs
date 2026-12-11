@@ -193,7 +193,7 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     assert_eq!((hydrogen.density, hydrogen.boiloff_per_second), (0.07, 5.0e-6));
     assert_eq!(c.resource("Electric Charge").unwrap().density, 0.0);
     assert_eq!(c.resources().count(), 6);
-    assert_eq!(c.resources().filter(|r| !r.fluid()).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge"]);
+    assert_eq!(c.resources().filter(|r| !r.fluid).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge", "Solid Propellant"]);
 
     // A solid motor, whose tank holds only its grain; and a tank volume
     // with room to spare beyond its default loadout.

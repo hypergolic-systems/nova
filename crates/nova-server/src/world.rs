@@ -54,14 +54,72 @@ pub struct Tank {
     /// Part of `-level.rate` that is boil-off, litres per second.
     pub boiloff_rate: f64,
     /// Of the resource, from the catalogue: kg per litre, and the fraction
-    /// of capacity that boils off per second uncooled.
+    /// of capacity that boils off per second under plain insulation.
     pub density: f64,
     pub boiloff_per_second: f64,
+    /// The cryocooler, one entry per stage it has: what that stage draws
+    /// and gives off as heat at full, watts, on top of the stage below.
+    /// Empty where the slice cannot run one ([`catalog::cooler_watts_per_litre`]).
+    pub cooler_stages: Vec<CoolerStage>,
+}
+
+/// One stage of a slice's cryocooler.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CoolerStage {
+    /// Electrical power at full, watts.
+    pub watts: f64,
+    /// Heat given off at full, watts. Reported; nothing takes it yet.
+    pub heat: f64,
+    /// How hard it is running, 0 to 1, from the solver: less than it is
+    /// asked to when the vessel cannot power it.
+    pub activity: f64,
 }
 
 impl Tank {
+    /// A tank slice as a vessel is given it: full, its cooler at its
+    /// highest stage (a player who picks a cooled tier wants the cooling).
+    pub fn new(catalog: &Catalog, resource: &str, capacity: f64, tier: i32, ut: f64) -> Tank {
+        let r = catalog.resource(resource);
+        let mut cooler_stages = Vec::new();
+        if let Some(r) = r {
+            let mut below = (0.0, 0.0);
+            for stage in 1..=catalog::cooling_max_stage(tier) {
+                let upto = catalog::cooler_watts_per_litre(r, tier, stage);
+                if !(upto.0 > below.0) {
+                    break;
+                }
+                cooler_stages.push(CoolerStage { watts: (upto.0 - below.0) * capacity, heat: (upto.1 - below.1) * capacity, activity: 0.0 });
+                below = upto;
+            }
+        }
+        Tank {
+            resource: resource.to_string(),
+            capacity,
+            tier,
+            cooling_stage: cooler_stages.len() as u32,
+            level: Level::constant(ut, capacity),
+            boiloff_rate: 0.0,
+            density: r.map_or(0.0, |r| r.density),
+            boiloff_per_second: r.map_or(0.0, |r| r.boiloff_per_second),
+            cooler_stages,
+        }
+    }
+
+    /// The highest stage its cooler can be set to: 0 with no cooler.
     pub fn cooling_max_stage(&self) -> u32 {
-        catalog::cooling_max_stage(self.tier)
+        self.cooler_stages.len() as u32
+    }
+
+    /// What its cooler draws now, and what it would at full at the stage
+    /// it is set to, watts.
+    pub fn cooler_power(&self) -> (f64, f64) {
+        let on = self.cooler_stages.iter().take(self.cooling_stage as usize);
+        (on.clone().map(|s| s.watts * s.activity).sum(), on.map(|s| s.watts).sum())
+    }
+
+    /// The heat its cooler gives off now, watts.
+    pub fn cooler_heat(&self) -> f64 {
+        self.cooler_stages.iter().take(self.cooling_stage as usize).map(|s| s.heat * s.activity).sum()
     }
 }
 
@@ -593,19 +651,7 @@ impl World {
                     .as_ref()
                     .unwrap_or(&pd.tanks)
                     .iter()
-                    .map(|t| {
-                        let resource = catalog.resource(&t.resource);
-                        Tank {
-                            resource: t.resource.to_string(),
-                            capacity: t.capacity,
-                            tier: t.tier,
-                            cooling_stage: 0,
-                            level: Level::constant(ut, t.capacity),
-                            boiloff_rate: 0.0,
-                            density: resource.map_or(0.0, |r| r.density),
-                            boiloff_per_second: resource.map_or(0.0, |r| r.boiloff_per_second),
-                        }
-                    })
+                    .map(|t| Tank::new(catalog, &t.resource, t.capacity, t.tier, ut))
                     .collect(),
                 battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
                 feeds: cp.feeds.to_vec(),

@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 7;
+  PROTOCOL_VERSION_CURRENT = 8;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,6 +110,7 @@ enum TopicKind {
   TOPIC_KIND_BODIES = 4;    // payload: BodyList
   TOPIC_KIND_EDITOR_CRAFT = 5;  // payload: EditorCraft
   TOPIC_KIND_CATALOG = 6;       // payload: Catalog
+  TOPIC_KIND_CRAFT_FILES = 7;   // payload: CraftFiles
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
@@ -146,6 +147,7 @@ message TopicData {
     BodyList bodies = 13;
     EditorCraft editor_craft = 14;
     Catalog catalog = 15;
+    CraftFiles craft_files = 16;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
     VesselPower power = 22;
@@ -456,8 +458,17 @@ message TankSlice {
   InsulationTier tier = 6;
   uint32 cooling_stage = 7;      // 0 = off
   uint32 cooling_max_stage = 8;  // 0 = no cryocooler fitted
-  // Part of amount.rate that is boil-off, litres per second, >= 0.
+  // Part of amount.rate that is boil-off, litres per second, >= 0: what
+  // the insulation lets through, less what the cooler keeps.
   double boiloff_rate = 9;
+  // Its cryocooler: the electrical power it draws now, and what it would
+  // draw at full at the stage it is set to, watts. Less than rated: the
+  // vessel cannot power it, and the slice loses more.
+  double cooler_power = 10;
+  double cooler_rated_power = 11;
+  // The heat the cooler gives off now, watts. Worked out, not simulated:
+  // the server has no thermal model, and nothing has to take this heat.
+  double cooler_heat = 12;
 }
 
 // Keyed by part id. Delta merge: as VesselTanks. Only parts that have a
@@ -489,6 +500,9 @@ enum PowerDeviceKind {
   POWER_DEVICE_KIND_GENERATOR = 2;    // constant output (RTG)
   POWER_DEVICE_KIND_SOLAR_PANEL = 3;
   POWER_DEVICE_KIND_FUEL_CELL = 4;
+  // The cryocoolers of a part's tanks, as one consumer. Rated power is
+  // what they draw at the stages they are set to.
+  POWER_DEVICE_KIND_CRYOCOOLER = 5;
 }
 
 // One consumer or producer of electric charge. Its power is constant
@@ -540,9 +554,10 @@ message EditorCraft {
   // Whether Launch would be accepted, and if not, why (for display).
   bool launchable = 7;
   string problem = 8;
-  // What the player should know before launching that does not stop a
-  // launch (for display, one sentence each): tanks that would go up empty.
-  repeated string notices = 9;
+  // How many steps of the document's history UndoCraft and RedoCraft can
+  // take from here; zero: the command would be REFUSED.
+  uint32 undo_steps = 10;
+  uint32 redo_steps = 11;
 }
 
 message CraftPart {
@@ -576,8 +591,8 @@ message CraftPart {
   repeated string tank_holds = 14;
   // Its tank has nothing in it and no loadout has been chosen: no engine
   // has been connected to it yet. The server loads it for the first engine
-  // that comes to draw from it; left so, it launches empty
-  // (EditorCraft.notices says so). Never set on a part whose definition
+  // that comes to draw from it; left so, it launches empty (which does
+  // not stop a launch). Never set on a part whose definition
   // fixes its contents (a solid motor, a monopropellant or xenon tank).
   bool tanks_uninitialised = 15;
   // An engine: what it burns, for display. Empty for anything else.
@@ -586,6 +601,23 @@ message CraftPart {
   // the moment it is staged until it is gone, whatever the throttle. No
   // tank is loaded for it.
   bool solid_motor = 17;
+  // A tank: the engines of the craft that draw from it, the one the
+  // server would load it for first (the first to fire, then craft order).
+  // LoadTanksForEngine accepts exactly these; with none, it is REFUSED and
+  // "automatic" leaves the tank empty. Solid motors are never listed.
+  repeated uint32 tank_engines = 18;
+  // A tank: the engine it was last loaded for, by the server when the two
+  // were connected or at the player's asking; zero once the player has set
+  // its loadout by hand, if it was never loaded for one, and if that
+  // engine is no longer part of the craft.
+  uint32 tank_loaded_for = 19;
+  // A tank whose contents its definition fixes: built for one resource (a
+  // monopropellant or xenon tank), or restricted to some (`tank_holds`: a
+  // solid motor's grain). It holds its definition's contents from the
+  // start and is never uninitialised; a UI should not offer to load it
+  // for an engine or to add another resource. (The server still takes a
+  // SetTankLoadout for it that its `tank_holds` allows.)
+  bool tank_fixed = 20;
 }
 
 message EnginePropellant {
@@ -614,6 +646,21 @@ message CraftStage {
   uint32 loose_parts = 3;
 }
 
+// CRAFT_FILES: the craft files the server keeps (docs/topic-protocol.md
+// §5.6). World scope (id 0). Never a delta: resent whole when a file is
+// written.
+message CraftFiles {
+  repeated CraftFileSummary crafts = 1;  // by name
+}
+
+message CraftFileSummary {
+  string name = 1;   // the key: SaveCraft and OpenCraft name a craft by it
+  uint32 parts = 2;
+  uint32 stages = 3;
+  // Kilograms, tanks empty; of the parts the server has definitions for.
+  double dry_mass = 4;
+}
+
 // CATALOG: what things are, for display and for checking a choice before
 // it is sent. World scope (id 0). Static: sent on subscribing, and again
 // only if the definitions in use change (KSP reporting its install).
@@ -632,9 +679,39 @@ message Resource {
   // Fraction of a slice's capacity lost per second under plain insulation,
   // uncooled; zero for a storable.
   double boiloff_per_second = 5;
-  // A tank can hold it: it is measured in litres and has mass. False for
-  // electric charge. SetTankLoadout refuses a resource that is not.
+  // A tank that takes any fluid (CraftPart.tank_holds empty) can be loaded
+  // with it. A property the resource's definition declares, not "has
+  // density": false for electric charge, and for solid propellant, which
+  // only a tank built for it holds. SetTankLoadout refuses a resource
+  // that is not a fluid for any tank whose `tank_holds` does not list it.
   bool fluid = 6;
+  // What each insulation tier does for a slice of this resource, indexed
+  // by InsulationTier: enough to preview a tier for a slice of any
+  // capacity with no table in the UI. Empty for a resource that does not
+  // boil off.
+  repeated ResourceInsulation insulation = 7;
+}
+
+message ResourceInsulation {
+  InsulationTier tier = 1;
+  // One entry per cooler stage the slice can be set to: index 0 is the
+  // cooler off (the insulation alone), the last the cooler at its highest
+  // stage. A tier with no cooler, and a resource whose definition gives no
+  // boiling point and latent heat (it cannot be cooled), have one entry.
+  repeated CoolingStage stages = 2;
+}
+
+message CoolingStage {
+  // Fraction of the slice's capacity lost per day (86 400 s) with the
+  // cooler running fully at this stage.
+  double boiloff_per_day = 1;
+  // What the cooler then draws, and the heat it gives off, watts per
+  // litre of the slice's capacity. The draw is simulated: a cooler the
+  // vessel cannot power runs less, and the slice loses more, up to the
+  // loss at stage 0. The heat is worked out and not simulated: the server
+  // has no thermal model yet, and nothing has to take it.
+  double power_per_litre = 2;
+  double heat_per_litre = 3;
 }
 
 message Insulation {
@@ -647,11 +724,11 @@ message Insulation {
   // What a player calls the tier, and the short form for a readout.
   string name = 4;
   string abbreviation = 5;
-  // The share of a resource's boil-off (Resource.boiloff_per_second) that a
-  // slice of this tier still loses with its cooler at each stage: index 0
-  // is the cooler off, the last index (cooling_max_stage) the cooler at
-  // full. This is what the server simulates. It does not simulate a
-  // cooler's electrical draw or its heat, so neither is here.
+  // The share of a resource's boil-off under plain insulation
+  // (Resource.boiloff_per_second) that a slice of this tier loses with its
+  // cooler at each stage: index 0 is the cooler off (the insulation
+  // alone), the last index (cooling_max_stage) the cooler at full. What a
+  // cooler draws depends on the resource: Resource.insulation.
   repeated double boiloff_fraction = 6;
 }
 
@@ -680,6 +757,11 @@ message Command {
     RemoveStage remove_stage = 53;
     SetTankLoadout set_tank_loadout = 54;
     LoadTanksForEngine load_tanks_for_engine = 55;
+    UndoCraft undo_craft = 56;
+    RedoCraft redo_craft = 57;
+    NewCraft new_craft = 58;
+    SaveCraft save_craft = 59;
+    OpenCraft open_craft = 60;
   }
 }
 
@@ -750,12 +832,15 @@ message SetTankLoadout {
   repeated LoadoutSlice tanks = 2;
 }
 
-// Load the tank of each of `parts` for an engine that draws from it: the
-// engine's propellants in the proportions it burns them
-// (CraftPart.propellants), filling the tank's volume under plain
-// insulation. What the tank held is replaced. It is what the server does
-// by itself the first time an engine is connected to a tank, asked for by
-// the player. All of the parts or none.
+// Balance the tank of each of `parts` for an engine that draws from it:
+// the engine's propellants in the proportions it burns them
+// (CraftPart.propellants), filling the tank's volume. A resource the tank
+// already holds keeps the insulation tier the player gave it; one the
+// engine brings in gets plain insulation; the capacities are what fits
+// with those tiers' insulation counted. Resources the engine does not
+// burn go. It is what the server does by itself the first time an engine
+// is connected to a tank that nobody has touched, asked for by the
+// player. All of the parts or none.
 //
 // `engine` zero: the engine the server would choose, which is the first to
 // fire of those that draw from the tank. Otherwise that engine, which must
@@ -771,6 +856,34 @@ message SetTankLoadout {
 message LoadTanksForEngine {
   repeated uint32 parts = 1;
   uint32 engine = 2;
+}
+
+// One step back in the open document's history, or forward again
+// (docs/topic-protocol.md §5.4, "History"). The EDITOR_CRAFT frame showing
+// the craft as it now is precedes the result; KSP's editor is told
+// separately and rebuilds its craft to match. REFUSED when there is no
+// step to take (EditorCraft.undo_steps, redo_steps).
+message UndoCraft {}
+message RedoCraft {}
+
+// A new, empty document replaces the open one. Its history starts afresh.
+// UNAVAILABLE unless the game is in the editor.
+message NewCraft {}
+
+// Save the craft of the open document (not its detached parts) as a craft
+// file, replacing one of the same name. `name` empty: the craft's own
+// name. The CRAFT_FILES frame showing it precedes the result.
+// INVALID_ARGUMENT for a name that cannot be one (empty, longer than 120
+// characters, control characters); REFUSED for a craft with no parts.
+message SaveCraft {
+  string name = 1;
+}
+
+// Open a craft file as the document, replacing the open one: every part
+// gets a new id, and the history starts afresh. UNAVAILABLE unless the
+// game is in the editor, and if there is no file of that name.
+message OpenCraft {
+  string name = 1;
 }
 
 // The result arrives once the save is on disk. With a KSP client connected

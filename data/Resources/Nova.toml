@@ -16,7 +16,8 @@
 # latent heat of vaporisation are what a cryocooler's power follows from:
 # the heat leaking in is capacity × boil-off × density × latent heat, and
 # hydrogen at 20 K costs far more electricity per watt removed than oxygen
-# at 90 K. The server does not use those two yet.
+# at 90 K. A resource without them cannot be cooled: a slice of it loses
+# what its insulation alone lets through.
 
 [[resource]]
 name = "Electric Charge"
@@ -85,3 +86,4 @@ density_kg_per_l = 1.45
 name = "Solid Propellant"
 abbreviation = "APCP"
 density_kg_per_l = 1.8
+fluid = false              # cast into the motor that burns it: only a tank built for it holds it

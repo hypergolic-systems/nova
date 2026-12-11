@@ -143,14 +143,15 @@ struct Outcome {
     vessel: u32,
     install: Option<cp::InstallCheck>,
     editor: Option<cp::EditorAnswer>,
+    crafts: Option<cp::CraftList>,
 }
 
 impl Outcome {
     fn ok() -> Self {
-        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0, install: None, editor: None }
+        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0, install: None, editor: None, crafts: None }
     }
     fn new(status: cp::Status, message: impl Into<String>) -> Self {
-        Outcome { status, message: message.into(), vessel: 0, install: None, editor: None }
+        Outcome { status, message: message.into(), vessel: 0, install: None, editor: None, crafts: None }
     }
 }
 
@@ -401,8 +402,18 @@ pub struct Core {
     /// Encoded worlds to rewind to. Held in memory for this session only.
     launch_snapshot: Option<Vec<u8>>,
     prelaunch_snapshot: Option<Vec<u8>>,
+    /// The open document's history as it was at that launch: a revert to
+    /// the editor gives the document back with it.
+    prelaunch_history: craft::History,
     pending_saves: Vec<PendingSave>,
     next_snapshot: u32,
+    /// The history of the open craft document (architecture §9). Of this
+    /// session and this timeline: not saved, and started afresh by a new
+    /// document, an opened file and a new world.
+    history: craft::History,
+    /// The craft files there are, as last read from the data directory:
+    /// what the CRAFT_FILES topic serves.
+    craft_files: Vec<cp::CraftSummary>,
 
     /// Separations the client has not yet carried out, oldest first.
     pending_separations: Vec<PendingSeparation>,
@@ -457,8 +468,11 @@ impl Core {
             out_parts: BTreeMap::new(),
             launch_snapshot: None,
             prelaunch_snapshot: None,
+            prelaunch_history: craft::History::default(),
             pending_saves: Vec::new(),
             next_snapshot: 1,
+            history: craft::History::default(),
+            craft_files: Vec::new(),
             pending_separations: Vec::new(),
             last_separation: 0,
             out: Output::default(),
@@ -629,7 +643,15 @@ impl Core {
             return;
         }
         let clock = self.clock_frame();
-        let view = topics::View { world: &self.world, catalog: &self.catalog, bodies: &self.bodies, bubble: &self.bubble, osculating: &self.osculating };
+        let view = topics::View {
+            world: &self.world,
+            catalog: &self.catalog,
+            bodies: &self.bodies,
+            bubble: &self.bubble,
+            osculating: &self.osculating,
+            history: (self.history.undo_steps(), self.history.redo_steps()),
+            craft_files: &self.craft_files,
+        };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
             // §8: a command's effect comes before its result.
@@ -654,6 +676,7 @@ impl Core {
                     vessel: outcome.vessel,
                     install: outcome.install,
                     editor: outcome.editor,
+                    crafts: outcome.crafts,
                 })),
             )),
             Origin::Topic(conn, id) => self.topic_results.push((
@@ -735,6 +758,8 @@ impl Core {
             self.send_control(cp::server_to_client::Kind::EnterScene(cp::EnterScene {
                 scene: scene_to_control(scene) as i32,
             }));
+            // The editor is told what it is to hold as it is entered.
+            self.send_editor_craft(true);
         }
         if scene != Scene::Flight {
             // Nothing is materialised outside flight: there is no joint
@@ -798,6 +823,7 @@ impl Core {
     /// revert, new game.
     fn replace_world(&mut self, world: World) {
         self.world = world;
+        self.history.clear();
         self.sims.clear();
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
@@ -894,6 +920,16 @@ impl Core {
         }
     }
 
+    /// Back to the editor as it was when the craft was launched: the
+    /// world, the document in it, and the document's history.
+    fn op_revert_to_editor(&mut self) -> Outcome {
+        let outcome = self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor));
+        if outcome.status == cp::Status::Ok {
+            self.history = self.prelaunch_history.clone();
+        }
+        outcome
+    }
+
     fn op_restore(&mut self, snapshot: Option<Vec<u8>>, what: &str, scene: Option<Scene>) -> Outcome {
         let Some(bytes) = snapshot else {
             return Outcome::new(cp::Status::Unavailable, format!("there is no {what} to revert to"));
@@ -949,6 +985,13 @@ impl Core {
         if self.world.scene != scene {
             self.world.scene = scene;
             self.pending.session = true;
+            // Entering the editor from elsewhere starts a new craft. (A
+            // revert or a load that ends in the editor brings its own.)
+            if scene == Scene::Editor {
+                self.world.editor = Some(CraftDoc::new());
+                self.history.clear();
+                self.pending.editor = true;
+            }
         }
         self.reset_bubble();
         self.send_desired_world(true);
@@ -2009,7 +2052,7 @@ impl Core {
             },
             Op::Launch(l) => self.op_launch(&l),
             Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None),
-            Op::RevertToEditor(_) => self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor)),
+            Op::RevertToEditor(_) => self.op_revert_to_editor(),
             Op::Recover(r) => self.op_recover(r.vessel),
             Op::Terminate(t) => self.op_terminate(t.vessel),
             Op::DevPlace(p) if self.refusal().is_some() => {
@@ -2022,8 +2065,13 @@ impl Core {
             Op::ReportInstall(r) => self.op_report_install(r),
             Op::NewCraft(_) => self.op_new_craft(),
             Op::StructureChanged(s) => self.op_structure_changed(&s),
-            Op::OpenCraft(_) | Op::Undo(_) | Op::Redo(_) | Op::SaveCraft(_) | Op::ListCrafts(_) => {
-                Outcome::new(cp::Status::Unimplemented, "craft files and undo are not implemented")
+            Op::OpenCraft(o) => self.op_open_craft(&o.name),
+            Op::Undo(_) => self.op_history(true),
+            Op::Redo(_) => self.op_history(false),
+            Op::SaveCraft(c) => self.op_save_craft(&c.name),
+            Op::ListCrafts(_) => {
+                self.read_craft_files();
+                Outcome { crafts: Some(cp::CraftList { crafts: self.craft_files.clone() }), ..Outcome::ok() }
             }
         };
         self.reply(origin, outcome);
@@ -2044,8 +2092,177 @@ impl Core {
             return refused;
         }
         self.world.editor = Some(CraftDoc::new());
+        self.history.clear();
         self.pending.editor = true;
+        self.send_editor_craft(true);
         Outcome { editor: self.editor_answer(Vec::new()), ..Outcome::ok() }
+    }
+
+    /// Tell the control client what its editor is to hold: the craft of
+    /// the open document (proto/nova_control.proto, SetEditorCraft). Only
+    /// in the editor; elsewhere the client is told when it gets there.
+    fn send_editor_craft(&mut self, fresh: bool) {
+        if self.control.is_none() || self.world.scene != Scene::Editor {
+            return;
+        }
+        let Some(doc) = self.world.editor.as_ref() else { return };
+        let index: BTreeMap<PartId, usize> = doc.craft_parts().enumerate().map(|(i, p)| (p.id, i)).collect();
+        let directive = cp::SetEditorCraft {
+            revision: doc.revision,
+            name: doc.name.clone(),
+            parts: doc
+                .craft_parts()
+                .map(|p| cp::EditorPart {
+                    id: p.id,
+                    part_name: p.name.clone(),
+                    parent: index.get(&p.parent).map_or(-1, |i| *i as i32),
+                    loose: false,
+                    position: p.placement.org_pos.clone(),
+                    rotation: p.placement.org_rot.clone(),
+                    attachment: p.placement.attachment.clone(),
+                    symmetry: p.symmetry.iter().filter_map(|s| index.get(s)).map(|i| *i as u32).collect(),
+                    mirror: p.mirror,
+                    editor: p.editor.clone(),
+                    copy_of: 0,
+                })
+                .collect(),
+            root_position: doc.root_position.clone(),
+            fresh,
+        };
+        self.send_control(cp::server_to_client::Kind::SetEditorCraft(directive));
+    }
+
+    /// One step along the open document's history: back, or forward again.
+    fn op_history(&mut self, back: bool) -> Outcome {
+        let Some(doc) = self.world.editor.as_ref() else {
+            return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+        };
+        let stepped = if back { self.history.undo(doc) } else { self.history.redo(doc) };
+        let Some(doc) = stepped else {
+            return Outcome::new(cp::Status::Refused, if back { "there is nothing to undo" } else { "there is nothing to redo" });
+        };
+        debug_assert_eq!(doc.check(), Ok(()));
+        self.world.editor = Some(doc);
+        self.pending.editor = true;
+        self.send_editor_craft(false);
+        Outcome { editor: self.editor_answer(Vec::new()), ..Outcome::ok() }
+    }
+
+    // ---- Craft files (architecture §9) ---------------------------------------
+
+    fn craft_dir(&self) -> PathBuf {
+        self.cfg.data_dir.join("crafts")
+    }
+
+    /// Read what craft files there are. A file that cannot be read is left
+    /// out and logged; it is not this server's, or it is damaged.
+    fn read_craft_files(&mut self) {
+        use prost::Message;
+        let mut crafts: Vec<cp::CraftSummary> = Vec::new();
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(self.craft_dir()) {
+            Ok(dir) => dir.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "nvc")).collect(),
+            Err(_) => Vec::new(),
+        };
+        files.sort();
+        for path in files {
+            let file = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| nova_proto::save::CraftFile::decode(bytes.as_slice()).map_err(|e| e.to_string()));
+            match file {
+                Ok(file) if file.document.is_some() => {
+                    let m = file.metadata.unwrap_or_default();
+                    crafts.push(cp::CraftSummary { name: m.name, parts: m.part_count.max(0) as u32, stages: m.stage_count.max(0) as u32, dry_mass: f64::from(m.total_mass) });
+                }
+                Ok(_) => log::warn!(target: "craft", "{} is not a craft file of this server's; it is not listed", path.display()),
+                Err(e) => log::warn!(target: "craft", "{} cannot be read ({e}); it is not listed", path.display()),
+            }
+        }
+        crafts.sort_by(|a, b| a.name.cmp(&b.name));
+        if crafts != self.craft_files {
+            self.craft_files = crafts;
+            self.pending.craft_files = true;
+        }
+    }
+
+    /// Save the craft of the open document as a craft file.
+    fn op_save_craft(&mut self, name: &str) -> Outcome {
+        use prost::Message;
+        let Some(doc) = self.world.editor.as_ref() else {
+            return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+        };
+        let name = if name.is_empty() { doc.name.clone() } else { name.to_string() };
+        let stem = match craft::file_stem(&name) {
+            Ok(stem) => stem,
+            Err(why) => return Outcome::new(cp::Status::InvalidArgument, why),
+        };
+        if doc.root().is_none() {
+            return Outcome::new(cp::Status::Refused, "there is no craft to save: the editor is empty");
+        }
+        let mut file = doc.to_file();
+        if let Some(m) = file.metadata.as_mut() {
+            m.name = name.clone();
+        }
+        if let Some(d) = file.document.as_mut() {
+            d.name = name.clone();
+        }
+        let path = self.craft_dir().join(format!("{stem}.nvc"));
+        match save::write_atomic(&path, &file.encode_to_vec()) {
+            Ok(()) => {
+                log::info!(target: "craft", "saved craft {name:?} as {}", path.display());
+                self.read_craft_files();
+                Outcome::ok()
+            }
+            Err(e) => {
+                log::error!(target: "craft", "saving craft {name:?} as {} failed: {e}", path.display());
+                Outcome::new(cp::Status::Internal, format!("could not save the craft: {e}"))
+            }
+        }
+    }
+
+    /// Open a craft file as the document: its parts under new ids.
+    fn op_open_craft(&mut self, name: &str) -> Outcome {
+        use prost::Message;
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        let stem = match craft::file_stem(name) {
+            Ok(stem) => stem,
+            Err(why) => return Outcome::new(cp::Status::InvalidArgument, why),
+        };
+        let path = self.craft_dir().join(format!("{stem}.nvc"));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Outcome::new(cp::Status::Unavailable, format!("there is no craft named {name:?}"));
+            }
+            Err(e) => {
+                log::error!(target: "craft", "reading {} failed: {e}", path.display());
+                return Outcome::new(cp::Status::Internal, format!("could not read the craft {name:?}: {e}"));
+            }
+        };
+        // Ids come from the world's counter, and only if the file is sound.
+        let mut next = self.world.next_part_id;
+        let opened = nova_proto::save::CraftFile::decode(bytes.as_slice()).map_err(|e| e.to_string()).and_then(|file| {
+            CraftDoc::from_file(&self.catalog, &file, || {
+                let id = next;
+                next = next.saturating_add(1);
+                id
+            })
+        });
+        match opened {
+            Ok(doc) => {
+                log::info!(target: "craft", "opened craft {name:?} ({} parts) from {}", doc.parts.len(), path.display());
+                let ids: Vec<PartId> = doc.parts.iter().map(|p| p.id).collect();
+                self.world.next_part_id = next;
+                self.world.editor = Some(doc);
+                self.history.clear();
+                self.pending.editor = true;
+                self.send_editor_craft(true);
+                Outcome { editor: self.editor_answer(ids), ..Outcome::ok() }
+            }
+            Err(why) => {
+                log::error!(target: "craft", "{} is not a usable craft file: {why}", path.display());
+                Outcome::new(cp::Status::Internal, format!("the craft {name:?} cannot be opened: {why}"))
+            }
+        }
     }
 
     /// What KSP's editor holds, whole, after a change.
@@ -2056,6 +2273,7 @@ impl Core {
         let report = craft::Report {
             name: changed.name.clone(),
             root_height: changed.root_height,
+            root_position: changed.root_position.clone(),
             parts: changed
                 .parts
                 .iter()
@@ -2071,6 +2289,8 @@ impl Core {
                     },
                     symmetry: p.symmetry.iter().map(|s| *s as usize).collect(),
                     mirror: p.mirror,
+                    editor: p.editor.clone(),
+                    copy_of: p.copy_of,
                 })
                 .collect(),
         };
@@ -2078,6 +2298,7 @@ impl Core {
             return Outcome::new(cp::Status::InvalidArgument, format!("part {bad} has parent index {}", changed.parts[bad].parent));
         }
         let mut doc = self.world.editor.take().unwrap_or_default();
+        let before = doc.clone();
         // Ids come from the world's counter: a part of a document and a part
         // of a vessel never share one. Minted only if the report is sound.
         let mut next = self.world.next_part_id;
@@ -2089,7 +2310,10 @@ impl Core {
         let outcome = match applied {
             Ok(ids) => {
                 self.world.next_part_id = next;
-                self.pending.editor = true;
+                // A report that restates the document changes nothing and
+                // is no step of its history.
+                self.pending.editor |= doc.revision != before.revision;
+                self.history.record(&before, &doc);
                 self.world.editor = Some(doc);
                 return Outcome { editor: self.editor_answer(ids), ..Outcome::ok() };
             }
@@ -2104,10 +2328,11 @@ impl Core {
         let Some(doc) = self.world.editor.as_mut() else {
             return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
         };
-        let before = doc.revision;
+        let before = doc.clone();
         match change(doc, &self.catalog) {
             Ok(()) => {
-                self.pending.editor |= doc.revision != before;
+                self.pending.editor |= doc.revision != before.revision;
+                self.history.record(&before, doc);
                 Outcome::ok()
             }
             Err(e) => {
@@ -2139,7 +2364,7 @@ impl Core {
     }
 
     fn op_load_tanks_for_engine(&mut self, c: &tp::LoadTanksForEngine) -> Outcome {
-        self.op_document(|doc, _| doc.load_tanks_for_engine(&c.parts, (c.engine != 0).then_some(c.engine)))
+        self.op_document(|doc, catalog| doc.load_tanks_for_engine(catalog, &c.parts, (c.engine != 0).then_some(c.engine)))
     }
 
     fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
@@ -2176,6 +2401,7 @@ impl Core {
             Err(e) => return e.into(),
         };
         self.prelaunch_snapshot = Some(prelaunch);
+        self.prelaunch_history = self.history.clone();
         self.world.active_vessel = id;
         self.world.scene = Scene::Flight;
         self.launch_snapshot = Some(save::encode(&self.world));
@@ -2413,11 +2639,23 @@ impl Core {
                     return self.drop_topic(conn, "too many subscriptions");
                 }
                 c.subs.insert(s.sub, (kind, topic.id));
+                // The list of craft files is read when somebody asks for it.
+                if kind == tp::TopicKind::CraftFiles {
+                    self.read_craft_files();
+                }
                 // What is watched is kept at the clock; bring it there.
                 if self.world.vessels.contains_key(&topic.id) && self.sims.time_of(topic.id).is_some_and(|t| t < self.world.ut) {
                     self.catch_up();
                 }
-                let view = topics::View { world: &self.world, catalog: &self.catalog, bodies: &self.bodies, bubble: &self.bubble, osculating: &self.osculating };
+                let view = topics::View {
+            world: &self.world,
+            catalog: &self.catalog,
+            bodies: &self.bodies,
+            bubble: &self.bubble,
+            osculating: &self.osculating,
+            history: (self.history.undo_steps(), self.history.redo_steps()),
+            craft_files: &self.craft_files,
+        };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
             }
@@ -2456,7 +2694,7 @@ impl Core {
                 outcome
             }
             Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None),
-            Op::RevertToEditor(_) => self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor)),
+            Op::RevertToEditor(_) => self.op_revert_to_editor(),
             Op::SwitchVessel(s) => self.op_switch_to(s.vessel),
             Op::FlyVessel(f) => self.op_fly(f.vessel),
             Op::RecoverVessel(r) => self.op_recover(r.vessel),
@@ -2467,6 +2705,11 @@ impl Core {
             Op::RemoveStage(c) => self.op_document(|doc, _| doc.remove_stage(c.stage)),
             Op::SetTankLoadout(c) => self.op_set_tank_loadout(&c),
             Op::LoadTanksForEngine(c) => self.op_load_tanks_for_engine(&c),
+            Op::UndoCraft(_) => self.op_history(true),
+            Op::RedoCraft(_) => self.op_history(false),
+            Op::NewCraft(_) => self.op_new_craft(),
+            Op::SaveCraft(c) => self.op_save_craft(&c.name),
+            Op::OpenCraft(c) => self.op_open_craft(&c.name),
         };
         self.reply(origin, outcome);
     }
@@ -2495,8 +2738,10 @@ impl Core {
         if tank.cooling_stage != c.stage {
             tank.cooling_stage = c.stage;
             v.dirty = true;
-            // The stage is part of the topic's state even if no rate moves.
+            // The stage is part of the topic's state even if no rate moves,
+            // and what the cooler is rated to draw at it.
             self.pending.tanks_changed(vessel, [c.part]);
+            self.pending.power_changed(vessel, [c.part]);
         }
         Outcome::ok()
     }

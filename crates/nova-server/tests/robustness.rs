@@ -203,7 +203,8 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
         (cp::command::Op::SaveAs(cp::SaveAs { name: "a/b".into() }), cp::Status::InvalidArgument),
         (cp::command::Op::Quickload(cp::Quickload {}), cp::Status::Unavailable),
         (cp::command::Op::RequestScene(cp::RequestScene { scene: 42 }), cp::Status::InvalidArgument),
-        (cp::command::Op::Undo(cp::Undo {}), cp::Status::Unimplemented),
+        (cp::command::Op::Undo(cp::Undo {}), cp::Status::Unavailable),
+        (cp::command::Op::OpenCraft(cp::OpenCraft { name: "../../etc/passwd".into() }), cp::Status::Unavailable),
     ] {
         let r = send_command(&mut conn, 11, Some(op.clone()));
         assert_eq!(r.status, status as i32, "{op:?}: {}", r.message);

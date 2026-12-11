@@ -420,9 +420,11 @@ fn what_the_editor_cannot_do_is_refused_and_nothing_a_client_sends_breaks_the_do
     assert_eq!(c.command(C::StructureChanged(cp::StructureChanged::default())).unwrap().status, unavailable);
     assert_eq!(c.command(C::Launch(cp::Launch { site: "LaunchPad".into(), ..Default::default() })).unwrap().status, unavailable);
     assert_eq!(status(&mut ui, Op::AddStage(tp::AddStage { at: 0 })), tp::CommandStatus::Unavailable);
-    for op in [C::Undo(cp::Undo {}), C::Redo(cp::Redo {}), C::ListCrafts(cp::ListCrafts {})] {
-        assert_eq!(c.command(op).unwrap().status, cp::Status::Unimplemented as i32);
+    for op in [C::Undo(cp::Undo {}), C::Redo(cp::Redo {}), C::SaveCraft(cp::SaveCraft { name: "x".into() }), C::OpenCraft(cp::OpenCraft { name: "x".into() })] {
+        assert_eq!(c.command(op).unwrap().status, unavailable);
     }
+    assert_eq!(status(&mut ui, Op::UndoCraft(tp::UndoCraft {})), tp::CommandStatus::Unavailable);
+    assert_eq!(status(&mut ui, Op::NewCraft(tp::NewCraft {})), tp::CommandStatus::Unavailable);
 
     c.request_scene(cp::Scene::Editor).unwrap();
     // The first report opens a document if none is open.
@@ -620,17 +622,16 @@ fn check_loadouts(craft: &tp::EditorCraft, catalog: &tp::Catalog) {
             assert!((p.propellants.iter().map(|x| x.fraction).sum::<f64>() - 1.0).abs() < 1e-12);
         }
         assert!(!p.solid_motor || p.engine);
-    }
-    let empty = craft.parts.iter().filter(|p| p.tanks_uninitialised).count();
-    assert_eq!(empty == 0, craft.notices.is_empty(), "a notice exactly while a tank would launch empty: {:?}", craft.notices);
-    // A notice names parts by title (which may hold digits) and count.
-    for notice in &craft.notices {
-        let mut rest = notice.clone();
-        for p in &craft.parts {
-            rest = rest.replace(&p.title, "");
+        // The engines a tank names are engines of the craft that are not
+        // solid motors; only a tank names any; fixed contents are never
+        // uninitialised.
+        for id in &p.tank_engines {
+            let engine = craft.parts.iter().find(|e| e.id == *id).expect("an engine of the craft");
+            assert!(engine.engine && !engine.solid_motor && p.tank_volume > 0.0);
         }
-        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        assert!(!rest.chars().any(|c| c.is_ascii_digit()), "{notice:?} names an id");
+        assert!(p.tank_loaded_for == 0 || craft.parts.iter().any(|e| e.id == p.tank_loaded_for && e.engine));
+        assert!(!p.tank_fixed || (p.tank_volume > 0.0 && !p.tanks_uninitialised));
+        assert!(!p.tanks_uninitialised || p.tank_engines.is_empty(), "a tank an engine draws from has been loaded");
     }
 }
 
@@ -640,16 +641,37 @@ fn a_tank_is_empty_until_an_engine_is_connected_and_then_holds_what_that_engine_
     ui.subscribe(TopicKind::Catalog, 0).unwrap();
     let catalog = ui.catalog.clone().expect("the catalogue");
     // What a UI needs of the catalogue to offer a resource and label a tier.
-    assert_eq!(catalog.resources.iter().filter(|r| !r.fluid).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge"]);
+    assert_eq!(catalog.resources.iter().filter(|r| !r.fluid).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge", "Solid Propellant"]);
     assert_eq!(
         catalog.insulation.iter().map(|i| (i.name.as_str(), i.abbreviation.as_str(), i.boiloff_fraction.clone())).collect::<Vec<_>>(),
         vec![
             ("Multi-layer insulation", "MLI", vec![1.0]),
-            ("Heavy multi-layer insulation", "Heavy MLI", vec![1.0]),
-            ("Broad-area cooling", "BAC", vec![1.0, 0.0]),
-            ("Zero boil-off", "ZBO", vec![1.0, 0.25, 0.0]),
+            ("Heavy multi-layer insulation", "Heavy MLI", vec![0.10]),
+            ("Broad-area cooling", "BAC", vec![0.10, 0.01]),
+            ("Zero boil-off", "ZBO", vec![0.10, 0.01, 0.0]),
         ]
     );
+    // What a tier does for a slice of a resource, per litre: boil-off a
+    // day and the cooler's power and heat at each stage, by the old
+    // design's formulas. The fixture's hydrogen: 5e-6 of capacity a
+    // second, 0.07 kg/L, 1000 J/kg, boiling at 20.3 K against 280 K.
+    let hydrogen = catalog.resources.iter().find(|r| r.name == "Liquid Hydrogen").unwrap();
+    let leak = 5.0e-6 * 0.07 * 1000.0;
+    let cop = |carnot: f64| carnot * 20.3 / (280.0 - 20.3);
+    let bac = leak * 0.09 / cop(0.20);
+    let zbo = leak * 0.10 / cop(0.10);
+    let stages = |tier: usize| hydrogen.insulation[tier].stages.iter().map(|s| (s.boiloff_per_day, s.power_per_litre, s.heat_per_litre)).collect::<Vec<_>>();
+    let close = |a: &[(f64, f64, f64)], b: &[(f64, f64, f64)]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x.0 - y.0).abs() < 1e-12 && (x.1 - y.1).abs() < 1e-15 && (x.2 - y.2).abs() < 1e-15);
+    let day = 5.0e-6 * 86_400.0;
+    assert!(close(&stages(0), &[(day, 0.0, 0.0)]), "{:?}", stages(0));
+    assert!(close(&stages(1), &[(day * 0.10, 0.0, 0.0)]), "{:?}", stages(1));
+    let broad = (day * 0.01, bac, bac * (1.0 + cop(0.20)));
+    assert!(close(&stages(2), &[(day * 0.10, 0.0, 0.0), broad]), "{:?}", stages(2));
+    // Zero boil-off: its first stage is the broad-area cooler; at its
+    // second everything that leaks in is removed, at half the efficiency.
+    assert!(close(&stages(3), &[(day * 0.10, 0.0, 0.0), broad, (0.0, zbo, zbo * (1.0 + cop(0.10)))]), "{:?}", stages(3));
+    // A resource that does not boil off has nothing to preview.
+    assert!(catalog.resources.iter().filter(|r| !r.cryogenic).all(|r| r.insulation.is_empty()));
     assert!(catalog.insulation.iter().all(|i| i.boiloff_fraction.len() as u32 == i.cooling_max_stage + 1));
 
     let mut e = Editor::new("Unloaded");
@@ -667,10 +689,8 @@ fn a_tank_is_empty_until_an_engine_is_connected_and_then_holds_what_that_engine_
     let m = part(&doc, e.id(mono));
     assert!(!m.tanks_uninitialised);
     assert_eq!(m.tanks.iter().map(|t| t.resource.as_str()).collect::<Vec<_>>(), vec!["Hydrazine"]);
-    // It may be launched as it is, and the player is told what that means.
+    // It may be launched as it is: an empty tank does not stop a launch.
     assert!(doc.launchable);
-    assert_eq!(doc.notices.len(), 2, "{:?}", doc.notices);
-    assert!(doc.notices[0].contains("CT-2 Cryogenic Tank") && doc.notices[0].contains("launch empty"));
     let (r, _) = ui.command(Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(tank)], engine: 0 })).unwrap();
     assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "no engine draws from CT-2 Cryogenic Tank"));
 
@@ -692,7 +712,19 @@ fn a_tank_is_empty_until_an_engine_is_connected_and_then_holds_what_that_engine_
             assert!((slice.capacity - t.tank_volume * p.fraction).abs() < 1e-9 * t.tank_volume, "{} L of {} in {} L", slice.capacity, slice.resource, t.tank_volume);
         }
     }
-    assert!(doc.notices.is_empty());
+    // Each tank says which engines draw from it and which it was loaded
+    // for; the monopropellant tank says its contents are fixed.
+    for key in [tank, service] {
+        let t = part(&doc, e.id(key));
+        assert_eq!((t.tank_engines.clone(), t.tank_loaded_for, t.tank_fixed), (vec![e.id(engine)], e.id(engine), false));
+    }
+    let m = part(&doc, e.id(mono));
+    assert!(m.tank_fixed && m.tank_loaded_for == 0);
+    assert_eq!(m.tank_engines, vec![e.id(engine)], "it is in the engine's stage all the same");
+    // A cast grain is not a fluid: no ordinary tank is loaded with it.
+    let grain = vec![tp::LoadoutSlice { resource: "Solid Propellant".into(), capacity: 10.0, tier: 0 }];
+    let (r, _) = ui.command(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank)], tanks: grain })).unwrap();
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "CT-2 Cryogenic Tank cannot hold Solid Propellant"));
 
     // The player's choice stands when the engine is changed for another...
     let own = vec![tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 12.0, tier: 1 }];
@@ -703,14 +735,30 @@ fn a_tank_is_empty_until_an_engine_is_connected_and_then_holds_what_that_engine_
     e.sync(&mut c).unwrap();
     let doc = craft(&mut ui);
     assert_eq!((part(&doc, e.id(tank)).tanks, part(&doc, e.id(service)).tanks), (loaded, own));
+    // Loaded by hand, the service tank was loaded for no engine; the other
+    // was loaded for an engine that is gone. Both now name the new one as
+    // drawing from them.
+    assert_eq!((part(&doc, e.id(service)).tank_loaded_for, part(&doc, e.id(tank)).tank_loaded_for), (0, 0));
+    assert_eq!(part(&doc, e.id(tank)).tank_engines, vec![e.id(kerosene)]);
     // ...until the player asks for the engine's loadout, by name or not.
     ok(&mut ui, Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(tank), e.id(service)], engine: e.id(kerosene) }));
     let doc = craft(&mut ui);
     check_loadouts(&doc, &catalog);
     assert_eq!(part(&doc, e.id(tank)).tanks.iter().map(|t| t.resource.as_str()).collect::<Vec<_>>(), vec!["RP-1", "Liquid Oxygen"]);
-    let by_name = doc.clone();
+    // The service tank's oxygen keeps the heavy insulation the player gave
+    // it, and the split still fills the tank with that counted.
+    let kept = part(&doc, e.id(service));
+    assert_eq!(kept.tanks.iter().map(|t| (t.resource.as_str(), t.tier)).collect::<Vec<_>>(), vec![("RP-1", 0), ("Liquid Oxygen", 1)]);
+    assert!((kept.tanks[0].capacity + kept.tanks[1].capacity * 1.05 - kept.tank_volume).abs() < 1e-9);
+    assert!((kept.tanks[0].capacity / kept.tanks[1].capacity - 45.0 / 55.0).abs() < 1e-12);
+    assert_eq!(kept.tank_loaded_for, e.id(kerosene));
+    // Automatic is the same loading from nothing: plain insulation.
     ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank), e.id(service)], tanks: vec![] }));
-    assert_eq!(craft(&mut ui).parts, by_name.parts, "automatic loading is the same loading");
+    let auto = craft(&mut ui);
+    assert_eq!(part(&auto, e.id(tank)), part(&doc, e.id(tank)));
+    assert!(part(&auto, e.id(service)).tanks.iter().all(|t| t.tier == 0));
+    check_loadouts(&auto, &catalog);
+    let by_name = auto.clone();
 
     // Charge does not go in a tank.
     let charge = vec![tp::LoadoutSlice { resource: "Electric Charge".into(), capacity: 1.0, tier: 0 }];
@@ -1106,4 +1154,542 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
         assert_eq!((part.thrust(), part.tanks[0].level.at(0.04 + burn + 0.5, capacity)), (0.0, 0.0));
         assert_eq!(sent_thrust(&s, *id), 0.0);
     }
+}
+
+// ---- History, craft files, copies (architecture §9) ---------------------------
+
+/// A topic frame with what is not the craft taken out: its revision and
+/// how far its history reaches.
+fn craft_of(doc: &tp::EditorCraft) -> tp::EditorCraft {
+    tp::EditorCraft { revision: 0, undo_steps: 0, redo_steps: 0, ..doc.clone() }
+}
+
+impl Session {
+    fn doc(&self) -> nova_server::craft::CraftDoc {
+        self.core.world().editor.clone().expect("an open document")
+    }
+
+    /// The last thing the editor was told to hold.
+    fn told(&self) -> cp::SetEditorCraft {
+        self.outs
+            .iter()
+            .flat_map(|o| &o.control)
+            .filter_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::SetEditorCraft(c)) => Some(c.clone()),
+                _ => None,
+            })
+            .last()
+            .expect("a SetEditorCraft directive")
+    }
+
+    /// Report what the stand-in editor holds, as the mod does after any
+    /// change.
+    fn report(&mut self, e: &mut Editor) {
+        let answer = self.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
+        e.take_ids(&answer.part_ids).unwrap();
+    }
+
+    /// What the mod does when told what to hold: hold it, and report.
+    fn follow(&mut self, e: &mut Editor) {
+        let told = self.told();
+        e.hold(&told);
+        self.report(e);
+    }
+
+    fn status(&mut self, op: cp::command::Op) -> cp::Status {
+        let id = self.next;
+        self.next += 1;
+        let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
+        let status = out
+            .control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Result(r)) => Some(r.status),
+                _ => None,
+            })
+            .expect("a command result");
+        cp::Status::try_from(status).unwrap()
+    }
+}
+
+/// A session in the editor with an empty document and the stand-in editor.
+fn editing(name: &str) -> (Session, Editor) {
+    let mut s = Session::new(name, Catalog::builtin().clone());
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    assert!(s.told().parts.is_empty(), "entering the editor, it is told to hold the new, empty craft");
+    (s, Editor::new(name))
+}
+
+#[test]
+fn undo_and_redo_walk_the_history_and_restore_ids_staging_and_loadouts_exactly() {
+    let (mut s, mut e) = editing("History");
+    // The document after every step of a session that touches everything
+    // history holds: placements, a staging command, a loadout, a part
+    // moved with the offset tool, a subtree detached and put elsewhere,
+    // and the deletion of a part that had been configured.
+    let mut states = vec![s.doc()];
+    let mut step = |s: &mut Session, e: &mut Editor, change: &mut dyn FnMut(&mut Session, &mut Editor)| {
+        change(s, e);
+        states.push(s.doc());
+    };
+    let report = |s: &mut Session, e: &mut Editor| s.report(e);
+    let probe = e.pick("probeCore");
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    let tank = e.add("cryoTank", probe);
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    let engine = e.add("vacEngine", tank);
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    let decoupler = e.add("decoupler", engine);
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    let boosters = e.add_symmetric("solidBooster", decoupler, 2);
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    let (tank_id, engine_id, decoupler_id) = (e.id(tank), e.id(engine), e.id(decoupler));
+    step(&mut s, &mut e, &mut |s, _| s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![decoupler_id], to: Some(tp::set_part_stage::To::NewStageAt(0)) })));
+    let own = vec![tp::LoadoutSlice { resource: "Liquid Hydrogen".into(), capacity: 100.0, tier: 3 }];
+    step(&mut s, &mut e, &mut |s, _| s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank_id], tanks: own.clone() })));
+    e.offset(boosters[0], [0.25, 0.0, -0.5]);
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    e.detach(decoupler).unwrap();
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    e.attach(decoupler, tank).unwrap();
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    // The configured tank goes, and the engine on it with everything below.
+    e.delete(tank);
+    step(&mut s, &mut e, &mut |s, e| report(s, e));
+    let last = states.len() - 1;
+    assert_eq!(states[last].parts.len(), 1, "only the probe is left");
+    assert_eq!(s.core.world().editor.as_ref().unwrap().revision, states[last].revision);
+
+    // Every state is distinct, and each was one step.
+    for pair in states.windows(2) {
+        assert!(!pair[0].same_as(&pair[1]));
+    }
+    let depths = |s: &mut Session| {
+        s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 99, topic: Some(tp::TopicRef { kind: TopicKind::EditorCraft as i32, id: 0 }) }));
+        let frame = s.outs.last().unwrap().topics.iter().flat_map(|(_, m)| &m.events).find_map(|ev| match &ev.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::EditorCraft(c)) => Some((c.undo_steps as usize, c.redo_steps as usize)),
+                _ => None,
+            },
+            _ => None,
+        });
+        frame.expect("the craft topic")
+    };
+    assert_eq!(depths(&mut s), (last, 0));
+
+    // All the way back, one step at a time. After each: the document is
+    // what it was then, part for part (ids, parents, poses, configuration,
+    // stage ids and order); the editor, told what to hold, holds it; and
+    // its report of that changes nothing, so the way forward stays open.
+    for k in (0..last).rev() {
+        assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+        let restored = s.doc();
+        assert_eq!(restored.craft_only(), states[k].craft_only(), "undo to step {k}");
+        assert!(restored.revision > states[last].revision, "an undo is a change: the revision moves on");
+        assert_eq!(s.told().parts.iter().map(|p| p.id).collect::<Vec<_>>(), states[k].craft_parts().map(|p| p.id).collect::<Vec<_>>());
+        s.follow(&mut e);
+        assert_eq!(s.doc().craft_only(), states[k].craft_only(), "the editor's report of what it was told to hold changes nothing");
+        assert_eq!(depths(&mut s), (k, last - k));
+        restored.check().unwrap();
+    }
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Refused, "there is nothing before the empty craft");
+    assert!(s.doc().parts.is_empty() && e.parts.is_empty());
+
+    // And forward again to the end: the deleted tank is back under its id
+    // with the loadout it had, on the way; the decoupler is in its stage.
+    for k in 1..=last {
+        assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Ok);
+        s.follow(&mut e);
+        assert_eq!(s.doc().craft_only(), states[k].craft_only(), "redo to step {k}");
+        assert_eq!(depths(&mut s), (k, last - k));
+    }
+    assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Refused);
+
+    // One step back brings the configured tank and its engine back whole.
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    s.follow(&mut e);
+    let back = s.doc();
+    let tank_back = back.part(tank_id).expect("the tank is back under its id");
+    assert_eq!(tank_back.config.tanks.as_ref().map(|t| t.iter().map(|t| (t.resource.as_str(), t.capacity, t.tier)).collect::<Vec<_>>()), Some(vec![("Liquid Hydrogen", 100.0, 3)]));
+    assert_eq!(back.stage_of(decoupler_id), states[last - 1].stage_of(decoupler_id));
+    assert_eq!(back.stage_of(engine_id), states[last - 1].stage_of(engine_id));
+    assert_eq!(e.key_of(tank_id).map(|k| e.parts[&k].name.as_str()), Some("cryoTank"), "and the editor holds it under that id");
+
+    // A new change from here closes the way forward.
+    let key = e.key_of(tank_id).unwrap();
+    e.add("rtg", key);
+    s.report(&mut e);
+    assert_eq!(depths(&mut s), (last, 0));
+    assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Refused);
+}
+
+#[test]
+fn history_holds_the_last_64_steps_and_forgets_the_oldest() {
+    let (mut s, mut e) = editing("Bounded");
+    let probe = e.pick("probeCore");
+    e.add("boosterEngine", probe);
+    s.report(&mut e);
+    // Seventy more changes, each its own step.
+    let mut states = vec![s.doc()];
+    for i in 0..70 {
+        s.ui(Op::AddStage(tp::AddStage { at: 0 }));
+        states.push(s.doc());
+        assert_eq!(s.doc().stages.len(), i + 2);
+    }
+    let bound = nova_server::craft::MAX_HISTORY;
+    assert_eq!(bound, 64);
+    // Exactly the last 64 can be undone, to the state before them; the
+    // six steps before that, and the building of the craft, are forgotten.
+    for k in 1..=bound {
+        assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok, "undo {k}");
+        assert_eq!(s.doc().craft_only(), states[70 - k].craft_only());
+    }
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Refused, "the 65th step back is not there");
+    assert_eq!(s.doc().stages.len(), 7);
+    // Forward again, all 64.
+    for k in 1..=bound {
+        assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Ok, "redo {k}");
+    }
+    assert_eq!(s.doc().craft_only(), states[70].craft_only());
+    assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Refused);
+}
+
+#[test]
+fn loose_parts_are_outside_history_and_a_restatement_is_no_step() {
+    let (mut s, mut e) = editing("Loose");
+    let probe = e.pick("probeCore");
+    let tank = e.add("boosterTank", probe);
+    e.place(tank, [0.0, -1.5, 0.0], None);
+    s.report(&mut e);
+    let engine = e.add("boosterEngine", tank);
+    s.report(&mut e);
+    let before_detach = s.doc();
+    let depth = |s: &Session| s.core.world().editor.as_ref().map(|d| d.revision).unwrap();
+
+    // A part taken from the list and held is in the document, and is no
+    // step of the craft's history; nor is putting it down or renaming.
+    let spare = e.pick("rtg");
+    s.report(&mut e);
+    assert_eq!(s.doc().loose_parts().count(), 1);
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    // That undid the engine, not the pick: the held part is still held.
+    s.follow(&mut e);
+    assert!(s.doc().part(e.id(engine)).is_none() && e.parts.contains_key(&spare));
+    assert_eq!(s.doc().loose_parts().map(|p| p.id).collect::<Vec<_>>(), vec![e.id(spare)]);
+    assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Ok);
+    s.follow(&mut e);
+    assert_eq!(s.doc().craft_only(), before_detach.craft_only());
+    e.delete(spare);
+    s.report(&mut e);
+
+    // The engine is pulled off and held: one step. Undone, the craft has
+    // it again, and the one that was held is gone from the document and,
+    // once the editor has followed, from the editor.
+    let engine = e.key_of(before_detach.parts[2].id).unwrap();
+    e.detach(engine).unwrap();
+    s.report(&mut e);
+    assert_eq!((s.doc().craft_parts().count(), s.doc().loose_parts().count()), (2, 1));
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    assert_eq!((s.doc().craft_parts().count(), s.doc().loose_parts().count()), (3, 0));
+    s.follow(&mut e);
+    assert_eq!(s.doc().craft_only(), before_detach.craft_only());
+    assert!(e.loose.is_empty(), "the stand-in editor no longer holds the copy either");
+
+    // Pulled off and then deleted while held: the pulling off was the
+    // step, the deletion of what was then loose was none (the stage that
+    // kept its place goes with it, and that is no step either). One undo
+    // brings the engine back, staged as it was.
+    let engine = e.key_of(before_detach.parts[2].id).unwrap();
+    e.detach(engine).unwrap();
+    s.report(&mut e);
+    e.delete(engine);
+    s.report(&mut e);
+    assert!(s.doc().stages.is_empty() && s.doc().parts.len() == 2);
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    s.follow(&mut e);
+    assert_eq!(s.doc().craft_only(), before_detach.craft_only());
+
+    // A report that restates the document within what the editor's floats
+    // do to it changes nothing: not a pose, not the revision, no step.
+    let revision = depth(&s);
+    let tank = e.key_of(before_detach.parts[1].id).unwrap();
+    e.place(tank, [0.00004, -1.50003, 0.0], None);
+    s.report(&mut e);
+    assert_eq!(depth(&s), revision);
+    assert_eq!(s.doc().part(e.id(tank)).unwrap().placement.org_pos.as_ref().map(|p| p.y), Some(-1.5));
+    // A millimetre is a move.
+    e.place(tank, [0.0, -1.501, 0.0], None);
+    s.report(&mut e);
+    assert!(depth(&s) > revision);
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    assert_eq!(s.doc().part(e.id(tank)).unwrap().placement.org_pos.as_ref().map(|p| p.y), Some(-1.5));
+}
+
+#[test]
+fn a_copied_part_starts_with_its_sources_configuration_and_place_in_the_order() {
+    let (mut s, mut e) = editing("Copies");
+    let probe = e.pick("probeCore");
+    let tank = e.add("serviceTank", probe);
+    let engine = e.add("boosterEngine", tank);
+    s.report(&mut e);
+    // The player loads the tank their own way and stages the engine apart.
+    let own = vec![tp::LoadoutSlice { resource: "Hydrazine".into(), capacity: 321.0, tier: 1 }];
+    s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank)], tanks: own }));
+    s.ui(Op::AddStage(tp::AddStage { at: 0 }));
+    let stage = s.doc().stages[0].id;
+    s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![e.id(engine)], to: Some(tp::set_part_stage::To::Stage(stage)) }));
+    let source = s.doc();
+
+    // Alt-click on the tank: it and the engine on it are copied, and held.
+    let copies = e.copy(tank);
+    s.report(&mut e);
+    let doc = s.doc();
+    doc.check().unwrap();
+    let (tank_copy, engine_copy) = (doc.part(e.id(copies[0])).unwrap(), doc.part(e.id(copies[1])).unwrap());
+    assert!(tank_copy.loose && tank_copy.id != e.id(tank), "a copy is a new part with a new id");
+    assert_eq!(tank_copy.config, source.part(e.id(tank)).unwrap().config, "loaded as its source is");
+    assert_eq!(doc.stage_of(engine_copy.id), Some(stage), "and in its source's stage");
+    // The source is untouched.
+    assert_eq!(doc.craft_only(), source.craft_only());
+
+    // Attached, the copy is part of the craft as it was configured; a
+    // later change to the source does not reach it.
+    e.attach(copies[0], probe).unwrap();
+    s.report(&mut e);
+    s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank)], tanks: vec![] }));
+    let doc = s.doc();
+    assert_eq!(doc.part(e.id(copies[0])).unwrap().config.tanks.as_ref().map(|t| t[0].capacity), Some(321.0));
+    assert_eq!(doc.stages[0].parts, vec![e.id(engine), e.id(copies[1])]);
+
+    // A symmetric placement: the counterparts are copies of the first.
+    // Placed fresh they are all new, and are staged by the default rule.
+    let ring = e.add_symmetric("solidBooster", probe, 3);
+    s.report(&mut e);
+    let doc = s.doc();
+    let stages: BTreeSet<Option<u32>> = ring.iter().map(|k| doc.stage_of(e.id(*k))).collect();
+    assert!(stages.len() == 1 && !stages.contains(&None), "one stage for the three");
+    assert_eq!(doc.part(e.id(ring[0])).unwrap().symmetry.len(), 2);
+
+    // The same when a copy claims its source's id instead of saying so
+    // (a part stock rebuilt): the later claimant is the copy.
+    let mut report = e.report();
+    let tank_at = report.parts.iter().position(|p| p.id == e.id(tank)).unwrap();
+    let mut twin = report.parts[tank_at].clone();
+    twin.parent = -1;
+    twin.loose = true;
+    twin.symmetry.clear();
+    report.parts.push(twin);
+    s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank)], tanks: vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 7.0, tier: 0 }] }));
+    let ids = s.command(cp::command::Op::StructureChanged(report)).editor.unwrap().part_ids;
+    let twin = *ids.last().unwrap();
+    assert!(twin != e.id(tank));
+    assert_eq!(s.doc().part(twin).unwrap().config.tanks.as_ref().map(|t| t[0].capacity), Some(7.0));
+}
+
+#[test]
+fn a_craft_saved_and_opened_again_is_the_same_craft_under_new_ids() {
+    let (server, mut c, mut ui) = in_the_editor();
+    ui.subscribe(TopicKind::CraftFiles, 0).unwrap();
+    assert_eq!(ui.craft_files.as_ref().map(|f| f.crafts.len()), Some(0), "no craft has been saved");
+    // A craft with something of everything a document holds.
+    let name = "Kerbal X (v2): \"test/α\"";
+    let mut e = Editor::new(name);
+    let k = build_two_stage(&mut e, &mut c);
+    let pair = e.add_symmetric("solidBooster", k.booster_tank, 2);
+    e.offset(pair[0], [0.5, 0.0, 0.0]);
+    e.root_position = Some(pb::Vec3 { x: 0.0, y: 15.0, z: 0.0 });
+    let spare = e.pick("rtg");
+    e.sync(&mut c).unwrap();
+    let built = craft(&mut ui);
+    ok(&mut ui, set_stage(vec![e.id(k.decoupler)], tp::set_part_stage::To::Stage(built.parts.iter().find(|p| p.id == e.id(k.booster)).unwrap().stage)));
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(k.upper_tank)], tanks: vec![tp::LoadoutSlice { resource: "Liquid Hydrogen".into(), capacity: 900.0, tier: 2 }] }));
+    ok(&mut ui, Op::AddStage(tp::AddStage { at: 1 }));
+    let saved = craft(&mut ui);
+    assert_eq!(saved.loose_parts, 1);
+
+    // Saved from KSP's side under the craft's own name.
+    let result = c.save_craft("").unwrap();
+    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
+    let listed = c.list_crafts().unwrap();
+    assert_eq!(listed.iter().map(|x| (x.name.as_str(), x.parts, x.stages)).collect::<Vec<_>>(), vec![(name, 10, 2)]);
+    assert!(listed[0].dry_mass > 0.0);
+    ui.sync().unwrap();
+    assert_eq!(ui.craft_files.as_ref().unwrap().crafts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), vec![name], "the UI's list has it without asking");
+    // The file holds no identity of this world: parts 1..n, in order.
+    let files: Vec<_> = std::fs::read_dir(server.data_dir.join("crafts")).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(files.len(), 1);
+    let bytes = std::fs::read(&files[0]).unwrap();
+    let file = <pb::CraftFile as prost::Message>::decode(bytes.as_slice()).unwrap();
+    let document = file.document.as_ref().unwrap();
+    assert_eq!(document.parts.iter().map(|p| p.id).collect::<Vec<_>>(), (1..=10).collect::<Vec<u32>>());
+    assert!(document.parts.iter().all(|p| !p.loose), "what is held is not part of the craft, nor of its file");
+    // Saved again unchanged it is the same bytes; by the UI, under another name.
+    assert_eq!(c.save_craft(name).unwrap().status, cp::Status::Ok as i32);
+    assert_eq!(std::fs::read(&files[0]).unwrap(), bytes);
+    ok(&mut ui, Op::SaveCraft(tp::SaveCraft { name: "Copy".into() }));
+    assert_eq!(craft_names(&mut ui), vec!["Copy", name]);
+
+    // A new craft: the document is empty, and the editor is told so.
+    let told = c.editor_crafts.len();
+    c.new_craft().unwrap();
+    assert!(c.editor_crafts.len() > told && c.editor_crafts.last().unwrap().parts.is_empty());
+    e.delete(spare);
+    e.follow(&mut c).unwrap();
+    let empty = craft(&mut ui);
+    assert!(empty.parts.is_empty() && empty.stages.is_empty() && e.parts.is_empty());
+
+    // Opened: the same craft, every part under a new id.
+    let result = c.open_craft(name).unwrap();
+    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
+    let opened = craft(&mut ui);
+    check_frame(&opened);
+    assert_eq!(opened.parts.len(), 10);
+    let old_ids: BTreeSet<u32> = saved.parts.iter().map(|p| p.id).collect();
+    assert!(opened.parts.iter().all(|p| !old_ids.contains(&p.id)), "a file holds no identity: opening it mints ids");
+    // Equal, part for part, under the renaming of ids the order gives.
+    let rename: std::collections::BTreeMap<u32, u32> = saved.parts.iter().zip(&opened.parts).map(|(a, b)| (a.id, b.id)).collect();
+    let to = |id: &u32| if *id == 0 { 0 } else { rename[id] };
+    let mut expected = craft_of(&saved);
+    expected.loose_parts = 0;
+    expected.root = to(&expected.root);
+    for p in &mut expected.parts {
+        p.id = to(&p.id);
+        p.parent = to(&p.parent);
+        p.symmetry = p.symmetry.iter().map(to).collect();
+        p.tank_engines = p.tank_engines.iter().map(to).collect();
+        p.tank_loaded_for = to(&p.tank_loaded_for);
+    }
+    for stage in &mut expected.stages {
+        stage.parts = stage.parts.iter().map(to).collect();
+        stage.loose_parts = 0;
+    }
+    assert_eq!(craft_of(&opened), expected);
+    assert_eq!((opened.undo_steps, opened.redo_steps), (0, 0), "an opened craft starts its own history");
+    // The editor is told to hold it, with the poses and the editor's own
+    // state it reported; holding it, its report changes nothing.
+    let told = c.editor_crafts.last().unwrap().clone();
+    assert_eq!(told.parts.iter().map(|p| p.id).collect::<Vec<_>>(), opened.parts.iter().map(|p| p.id).collect::<Vec<_>>());
+    assert_eq!(told.root_position, Some(pb::Vec3 { x: 0.0, y: 15.0, z: 0.0 }));
+    assert!(told.parts.iter().any(|p| p.editor.as_ref().is_some_and(|x| x.att_pos == Some(pb::Vec3 { x: 0.5, y: 0.0, z: 0.0 }))), "the offset tool's state came back");
+    e.follow(&mut c).unwrap();
+    assert_eq!(craft(&mut ui), opened, "the report of what was opened is a restatement");
+
+    // It launches and flies as the craft that was saved would.
+    let v = c.launch_document().unwrap();
+    c.run_for(0.1).unwrap();
+    assert_eq!(c.vessels[&v].parts.len(), 10);
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(0.5).unwrap();
+    let vessel = c.vessels[&v].clone();
+    assert!(vessel.parts.iter().filter(|p| p.name == "solidBooster").all(|p| c.outputs[&p.id].thrust > 0.0));
+    assert_eq!(c.vessels.len(), 2, "the decoupler was staged with the booster, as saved");
+}
+
+fn craft_names(ui: &mut TopicProbe) -> Vec<String> {
+    ui.sync().unwrap();
+    ui.craft_files.as_ref().expect("the craft files").crafts.iter().map(|c| c.name.clone()).collect()
+}
+
+#[test]
+fn craft_files_refuse_what_cannot_be_a_name_and_a_file_that_is_not_a_craft() {
+    let (server, mut c, mut ui) = in_the_editor();
+    let mut e = Editor::new("Named");
+    // Nothing to save yet.
+    assert_eq!(c.save_craft("Empty").unwrap().status, cp::Status::Refused as i32);
+    e.pick("probeCore");
+    e.sync(&mut c).unwrap();
+    let long = "x".repeat(121);
+    for bad in ["", " lead", "trail ", "tab\there", long.as_str()] {
+        let mut named = Editor::new(bad);
+        named.pick("probeCore");
+        // (An empty name falls back to the document's, which is empty here too.)
+        if bad.is_empty() {
+            named.sync(&mut c).unwrap();
+        }
+        assert_eq!(c.save_craft(bad).unwrap().status, cp::Status::InvalidArgument as i32, "{bad:?}");
+    }
+    e.sync(&mut c).unwrap();
+    // Names a file system would choke on are fine, and distinct names are
+    // distinct files.
+    for good in ["a/b", "a_b", "..", ".hidden", "C:\\x", "Ünïcödé 🚀", "x.nvc"] {
+        assert_eq!(c.save_craft(good).unwrap().status, cp::Status::Ok as i32, "{good:?}");
+    }
+    let mut names: Vec<String> = c.list_crafts().unwrap().into_iter().map(|x| x.name).collect();
+    names.sort();
+    assert_eq!(names, vec!["..", ".hidden", "C:\\x", "a/b", "a_b", "x.nvc", "Ünïcödé 🚀"]);
+    let dir = server.data_dir.join("crafts");
+    assert!(std::fs::read_dir(&dir).unwrap().all(|f| f.unwrap().path().parent() == Some(dir.as_path())), "every file is in the crafts directory");
+    assert!(!server.data_dir.join("b.nvc").exists() && !server.data_dir.join("crafts").join("a").exists());
+
+    // Nothing of that name; and a file that is not one of the server's.
+    assert_eq!(c.open_craft("never saved").unwrap().status, cp::Status::Unavailable as i32);
+    std::fs::write(dir.join("Broken.nvc"), b"not a craft").unwrap();
+    std::fs::write(dir.join("Old.nvc"), <pb::CraftFile as prost::Message>::encode_to_vec(&pb::CraftFile::default())).unwrap();
+    let before = craft(&mut ui);
+    for name in ["Broken", "Old"] {
+        let r = c.open_craft(name).unwrap();
+        assert_eq!(r.status, cp::Status::Internal as i32, "{name}: {}", r.message);
+    }
+    assert_eq!(craft(&mut ui), before, "a file that cannot be opened leaves the document alone");
+    assert_eq!(c.list_crafts().unwrap().len(), 7, "and is not listed");
+    // Not in the editor there is nothing to open a craft into.
+    c.request_scene(cp::Scene::SpaceCenter).unwrap();
+    assert_eq!(c.open_craft("a_b").unwrap().status, cp::Status::Unavailable as i32);
+}
+
+#[test]
+fn history_works_from_either_channel_and_survives_a_revert_to_the_editor() {
+    let (_server, mut c, mut ui) = in_the_editor();
+    let mut e = Editor::new("Both");
+    let k = build_two_stage(&mut e, &mut c);
+    let built = craft(&mut ui);
+    assert_eq!((built.undo_steps, built.redo_steps), (8, 0));
+    // The UI stages; KSP's side undoes it (Ctrl-Z in the editor).
+    ok(&mut ui, set_stage(vec![e.id(k.upper)], tp::set_part_stage::To::Unstaged(true)));
+    assert_eq!(c.undo().unwrap().status, cp::Status::Ok as i32);
+    e.follow(&mut c).unwrap();
+    let undone = craft(&mut ui);
+    assert_eq!(craft_of(&undone), craft_of(&built));
+    assert_eq!((undone.undo_steps, undone.redo_steps), (8, 1));
+    // KSP's side removes a part; the UI undoes it: the frame showing the
+    // craft comes before the result, and KSP's editor is told to rebuild.
+    e.delete(k.booster);
+    e.sync(&mut c).unwrap();
+    assert_eq!(craft(&mut ui).parts.len(), 7);
+    let told = c.editor_crafts.len();
+    let index = ok(&mut ui, Op::UndoCraft(tp::UndoCraft {}));
+    assert!(matches!(&ui.messages[index].events[..], [tp::ServerEvent { kind: Some(Ev::Data(d)) }, tp::ServerEvent { kind: Some(Ev::Result(_)) }] if !d.delta));
+    c.catch_up().unwrap();
+    assert_eq!(c.editor_crafts.len(), told + 1);
+    e.follow(&mut c).unwrap();
+    let back = craft(&mut ui);
+    assert_eq!(craft_of(&back), craft_of(&built));
+    assert_eq!(e.key_of(built.parts[7].id).map(|key| e.parts[&key].name.clone()), Some("boosterEngine".to_string()));
+    ok(&mut ui, Op::RedoCraft(tp::RedoCraft {}));
+    c.catch_up().unwrap();
+    e.follow(&mut c).unwrap();
+    assert_eq!(craft(&mut ui).parts.len(), 7);
+    assert_eq!(status(&mut ui, Op::RedoCraft(tp::RedoCraft {})), tp::CommandStatus::Refused);
+    ok(&mut ui, Op::UndoCraft(tp::UndoCraft {}));
+    c.catch_up().unwrap();
+    e.follow(&mut c).unwrap();
+
+    // Launch and revert: the document comes back with its history, and
+    // the editor is told to hold its craft.
+    let before = craft(&mut ui);
+    c.launch_document().unwrap();
+    c.run_for(0.1).unwrap();
+    let told = c.editor_crafts.len();
+    let result = c.command(cp::command::Op::RevertToEditor(cp::RevertToEditor {})).unwrap();
+    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
+    assert_eq!(c.editor_crafts.len(), told + 1, "reverting, the editor is told what to hold");
+    assert_eq!(c.editor_crafts.last().unwrap().parts.iter().map(|p| p.id).collect::<Vec<_>>(), before.parts.iter().map(|p| p.id).collect::<Vec<_>>());
+    // A stand-in editor that lost everything in the flight rebuilds from it.
+    let mut fresh = Editor::new("Both");
+    fresh.hold(c.editor_crafts.last().unwrap());
+    fresh.sync(&mut c).unwrap();
+    let after = craft(&mut ui);
+    assert_eq!(after, before, "document and history are as they were at launch");
+    assert_eq!(c.undo().unwrap().status, cp::Status::Ok as i32);
 }

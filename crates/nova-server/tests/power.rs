@@ -38,6 +38,21 @@ struct Rig {
     last_frame: Option<cp::FrameOutput>,
 }
 
+/// What the cryocooler of the fixture's 2000 L hydrogen slice draws
+/// (broad-area cooling, about 4 W: `resources.rs`, `cooler_watts`), and
+/// what a satellite or a two-stage craft with that tank therefore draws
+/// with its 30 W of avionics.
+fn cooler() -> f64 {
+    2000.0 * 5.0e-6 * 0.07 * 1000.0 * 0.09 / (0.20 * 20.3 / (280.0 - 20.3))
+}
+
+fn bus_load() -> f64 {
+    30.0 + cooler()
+}
+
+/// What that slice boils off with its cooler running, litres per second.
+const BOILOFF: f64 = 2000.0 * 5.0e-6 * 0.01;
+
 fn data_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("nova-power-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -287,7 +302,7 @@ fn a_battery_and_its_fuel_cell_on_the_power_topic() {
     let sunset = d.sunset + d.period;
     rig.run(sunset - 5.0, 5.0);
     assert_eq!(rig.charge(rig.ut), 18_000.0);
-    let hydrogen_before = rig.hydrogen(rig.ut);
+    let (hydrogen_before, measured_at) = (rig.hydrogen(rig.ut), rig.ut);
     let from = rig.messages.len();
     let (mut frames, mut lowest, mut starts, mut stops) = (0, f64::INFINITY, Vec::new(), Vec::new());
     let mut was_on = false;
@@ -313,16 +328,17 @@ fn a_battery_and_its_fuel_cell_on_the_power_topic() {
     // The frames carry the instant of the event, which is between two of
     // KSP's frames, not the frame at which the server noticed.
     assert_eq!((starts.len(), stops.len()), (2, 2));
-    let night_to_start = 0.8 * 18_000.0 / 30.0;
+    let night_to_start = 0.8 * 18_000.0 / bus_load();
     for (k, ramp) in starts.iter().enumerate() {
-        assert_eq!((ramp.value, ramp.rate), (3_600.0, 20.0));
+        assert_eq!(ramp.value, 3_600.0);
+        assert!((ramp.rate - (50.0 - bus_load())).abs() < 1e-9, "the cell against the avionics and the cooler: {ramp:?}");
         assert!((ramp.ut - (sunset + k as f64 * d.period + night_to_start)).abs() < 1e-6, "{ramp:?}");
     }
     for ramp in &stops {
         assert_eq!(ramp.value, 14_400.0);
-        assert!((ramp.rate - 30.0).abs() < 1e-9, "the panel alone, charging: {ramp:?}");
+        assert!((ramp.rate - (60.0 - bus_load())).abs() < 1e-9, "the panel alone, charging: {ramp:?}");
     }
-    assert!(lowest >= 3_600.0 - 1e-9 && lowest < 3_600.0 + 30.0 * 5.0, "down to the threshold and no further: {lowest}");
+    assert!(lowest >= 3_600.0 - 1e-9 && lowest < 3_600.0 + bus_load() * 5.0, "down to the threshold and no further: {lowest}");
     assert!(!rig.battery().low);
 
     // Event-driven: five events an orbit (sunset, cell on, sunrise, cell
@@ -332,7 +348,8 @@ fn a_battery_and_its_fuel_cell_on_the_power_topic() {
     // The cell burned hydrogen for exactly as long as it ran.
     let ran: f64 = starts.iter().zip(&stops).map(|(a, b)| b.ut - a.ut).sum();
     let burned = hydrogen_before - rig.hydrogen(rig.ut);
-    assert!(ran > 100.0 && (burned - 1.25e-5 * ran).abs() < 1e-9, "{burned} L over {ran} s");
+    let boiled = BOILOFF * (rig.ut - measured_at);
+    assert!(ran > 100.0 && (burned - boiled - 1.25e-5 * ran).abs() < 1e-9, "{burned} L, {boiled} of them boil-off, over {ran} s");
 }
 
 #[test]
@@ -388,16 +405,17 @@ fn a_battery_alarm_is_raised_at_its_threshold_and_cleared_above_it() {
     rig.subscribe(POWER, TopicKind::VesselPower, w);
     rig.ut = 0.0;
     let b = rig.battery().clone();
-    assert!(b.low && (b.charge.unwrap().rate - 10.0).abs() < 1e-9, "{b:?}");
+    assert!(b.low && (b.charge.unwrap().rate - (40.0 - bus_load())).abs() < 1e-9, "{b:?}");
     rig.assert_bus_balances();
-    rig.run(179.0, 1.0);
+    let clears = (2_700.0 - 900.0) / (40.0 - bus_load());
+    rig.run(clears - 1.0, 1.0);
     assert!(rig.battery().low);
-    rig.run(182.0, 1.0);
+    rig.run(clears + 2.0, 1.0);
     let b = rig.battery().clone();
     let ramp = b.charge.unwrap();
     assert!(!b.low, "cleared");
     assert_eq!(ramp.value, b.ok_above);
-    assert!((ramp.ut - 180.0).abs() < 1e-9);
+    assert!((ramp.ut - clears).abs() < 1e-6);
 }
 
 #[test]
@@ -446,9 +464,10 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
     // battery, through sunrise, to 80%. The year's consumption is that,
     // times the orbits (give or take the one in progress at each end).
     let night = d.sunrise - d.sunset;
-    let dark_run = night - 0.8 * 18_000.0 / 30.0;
-    let run = dark_run + (0.6 * 18_000.0 - 20.0 * dark_run) / 80.0;
-    let burned = hydrogen_before - rig.hydrogen(clock.ut);
+    let dark_run = night - 0.8 * 18_000.0 / bus_load();
+    let run = dark_run + (0.6 * 18_000.0 - (50.0 - bus_load()) * dark_run) / (110.0 - bus_load());
+    // (Less what boiled off in the year, at the hundredth its cooler leaves.)
+    let burned = hydrogen_before - rig.hydrogen(clock.ut) - BOILOFF * year;
     assert!((burned / (1.25e-5 * run) - orbits).abs() <= 1.0, "{burned} L over {orbits} orbits at {run} s of cell an orbit");
     assert!(burned < 2000.0 - 1.0, "the tank outlasts the year");
 
@@ -464,8 +483,9 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
         let on = rig.device(PowerDeviceKind::FuelCell).on;
         if on && !was_on {
             let ramp = rig.battery().charge.unwrap();
-            assert_eq!((ramp.value, ramp.rate), (3_600.0, 20.0));
-            let phase = (ramp.ut - (d.sunset + 0.8 * 18_000.0 / 30.0)).rem_euclid(d.period);
+            assert_eq!(ramp.value, 3_600.0);
+            assert!((ramp.rate - (50.0 - bus_load())).abs() < 1e-9);
+            let phase = (ramp.ut - (d.sunset + 0.8 * 18_000.0 / bus_load())).rem_euclid(d.period);
             assert!(phase.min(d.period - phase) < 1e-4, "{phase}");
             starts += 1;
         }
@@ -479,7 +499,7 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
 fn a_quickload_mid_cycle_puts_the_ui_and_the_simulation_back_exactly() {
     let (mut rig, v, d) = Rig::satellite("quickload");
     // Save in the middle of a night, with the cell running.
-    let save_at = d.sunset + d.period + 0.8 * 18_000.0 / 30.0 + 40.0;
+    let save_at = d.sunset + d.period + 0.8 * 18_000.0 / bus_load() + 40.0;
     rig.run(save_at, 10.0);
     assert!(rig.device(PowerDeviceKind::FuelCell).on);
     rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));

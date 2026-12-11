@@ -96,7 +96,9 @@
 //! the body goes round the star; the schedule is worked out again every
 //! five degrees of that motion.
 //!
-//! Not modelled: cooler power draw, Isp against pressure, anything thermal,
+//! Not modelled: where a cryocooler's heat goes (there is no thermal model:
+//! the heat is worked out and reported, and nothing has to take it), Isp
+//! against pressure, anything else thermal,
 //! decoupler crossfeed rules, pipe rate limits, eclipses by daughter bodies
 //! (decision D9) or by the parent body, terrain.
 
@@ -134,17 +136,6 @@ const FAN_OUT_LOAD: f64 = 64.0;
 const MAX_EXPECTED_EVENTS: f64 = 1_000.0;
 /// Samples of an orbit taken to find where its shadow begins and ends.
 const SHADOW_SAMPLES: usize = 720;
-
-/// Fraction of the uncooled boil-off rate left at a cooling stage.
-pub fn boiloff_factor(stage: u32, max_stage: u32) -> f64 {
-    if stage == 0 {
-        1.0
-    } else if stage >= max_stage {
-        0.0
-    } else {
-        0.25
-    }
-}
 
 fn options() -> Options {
     Options { cycle_skipping: true, max_events: Some(MAX_EVENTS), ..Options::default() }
@@ -191,12 +182,20 @@ pub struct GroupId(pub VesselId);
 enum StoreKey {
     Tank(PartId, usize),
     Battery(PartId),
+    /// Where the boil-off a cooler stage could have kept goes when it is
+    /// not kept: part, slice, stage (from 1).
+    Vent(PartId, usize, u32),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ProcessKey {
     Engine(PartId),
+    /// What a slice loses whatever its cooler does.
     Boiloff(PartId, usize),
+    /// What a slice loses unless stage `n` (from 1) of its cooler keeps it.
+    Leak(PartId, usize, u32),
+    /// Stage `n` of a slice's cryocooler.
+    Cooler(PartId, usize, u32),
     Avionics(PartId),
     Generator(PartId),
     Solar(PartId),
@@ -309,16 +308,46 @@ impl Layout {
                     .rank(rank);
                 let boiloff = tank.boiloff_per_second * tank.capacity;
                 if boiloff > 0.0 {
+                    // Boil-off and the cryocooler (the old design's
+                    // `TankVolume`). The slice sits on a node of its own.
+                    // What the insulation alone lets through, less what
+                    // the cooler's stages can keep, always boils off. For
+                    // each stage the share it can keep boils off into a
+                    // vent, unless the stage is running: it takes that
+                    // vapour, and electrical power, and returns the
+                    // liquid. A stage short of power returns less, and the
+                    // rest is lost: the loss goes from the tier's active
+                    // share to its passive share as the cooler is starved.
                     let r = fluids.resource(&mut b, &tank.resource);
                     let own = b.node_named(r, &format!("tank {}/{ti}", part.id));
                     b.edge(own, shared);
                     b.store(own, store);
-                    let demand = boiloff_factor(tank.cooling_stage, tank.cooling_max_stage());
-                    b.process(Process::load(0).named("boiloff").demand(demand).input(own, boiloff));
-                    processes.push((ProcessKey::Boiloff(part.id, ti), boiloff));
-                } else {
-                    b.store(shared, store);
+                    stores.push(StoreKey::Tank(part.id, ti));
+                    let stages = tank.cooler_stages.len() as u32;
+                    let floor = catalog::boiloff_fraction(tank.tier, stages);
+                    if floor > 0.0 {
+                        b.process(Process::load(0).named("boiloff").input(own, boiloff * floor));
+                        processes.push((ProcessKey::Boiloff(part.id, ti), boiloff * floor));
+                    }
+                    for stage in 1..=stages {
+                        let kept = boiloff * catalog::stage_removal(tank.tier, stage);
+                        let Some(cooler) = tank.cooler_stages.get(stage as usize - 1) else { continue };
+                        if !(kept > 0.0) {
+                            continue;
+                        }
+                        let vapour = b.resource(&format!("{} vapour {}/{ti}/{stage}", tank.resource, part.id));
+                        let boiled = b.node_named(vapour, &format!("vapour {}/{ti}/{stage}", part.id));
+                        b.vent(boiled);
+                        stores.push(StoreKey::Vent(part.id, ti, stage));
+                        b.process(Process::load(0).named("boiloff").input(own, kept).output(boiled, kept));
+                        processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
+                        let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
+                        b.process(Process::load(1).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
+                        processes.push((ProcessKey::Cooler(part.id, ti, stage), kept));
+                    }
+                    continue;
                 }
+                b.store(shared, store);
                 stores.push(StoreKey::Tank(part.id, ti));
             }
             if let Some(battery) = part.battery.as_ref().filter(|x| x.capacity > 0.0) {
@@ -733,6 +762,7 @@ impl GroupSim {
             let level = match *key {
                 StoreKey::Tank(part, ti) => vessel.part(part).and_then(|p| p.tanks.get(ti)).map(|t| t.level),
                 StoreKey::Battery(part) => vessel.part(part).and_then(|p| p.battery.as_ref()).map(|b| b.level),
+                StoreKey::Vent(..) => None,
             };
             if let Some(level) = level {
                 self.sim.adopt(StoreId(i), Sample { value: level.value, rate: level.rate, time: level.ut });
@@ -839,11 +869,15 @@ impl GroupSim {
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
                 ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p)),
-                ProcessKey::Boiloff(part, ti) => vessel
-                    .part(part)
-                    .and_then(|p| p.tanks.get(ti))
-                    .map_or(0.0, |t| boiloff_factor(t.cooling_stage, t.cooling_max_stage())),
-                ProcessKey::Avionics(_) | ProcessKey::Generator(_) | ProcessKey::Solar(_) => 1.0,
+                ProcessKey::Cooler(part, ti, stage) => {
+                    let set = vessel.part(part).and_then(|p| p.tanks.get(ti)).map_or(0, |t| t.cooling_stage);
+                    if stage <= set {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                ProcessKey::Boiloff(..) | ProcessKey::Leak(..) | ProcessKey::Avionics(_) | ProcessKey::Generator(_) | ProcessKey::Solar(_) => 1.0,
                 ProcessKey::FuelCell(_) => continue,
             };
             if self.sim.setpoint(ProcessId(i)) != wanted {
@@ -895,6 +929,7 @@ impl GroupSim {
                         changes.power.insert(part);
                     }
                 }
+                StoreKey::Vent(..) => {}
             }
         }
 
@@ -903,6 +938,7 @@ impl GroupSim {
         } else {
             Box::new(touched.processes.iter().copied())
         };
+        let mut cooled: BTreeSet<(PartId, usize)> = BTreeSet::new();
         let snap = |a: f64| {
             if a < ACTIVITY_EPS {
                 0.0
@@ -934,14 +970,9 @@ impl GroupSim {
                         changes.output.insert(part);
                     }
                 }
-                ProcessKey::Boiloff(part, ti) => {
-                    let rate = activity * rated;
-                    let rate = if rate < RATE_EPS { 0.0 } else { rate };
-                    let Some(tank) = self.part_mut(vessel, part).and_then(|p| p.tanks.get_mut(ti)) else { continue };
-                    if tank.boiloff_rate != rate {
-                        tank.boiloff_rate = rate;
-                        changes.tanks.insert(part);
-                    }
+                ProcessKey::Boiloff(part, ti) | ProcessKey::Leak(part, ti, _) | ProcessKey::Cooler(part, ti, _) => {
+                    let _ = (activity, rated);
+                    cooled.insert((part, ti));
                 }
                 ProcessKey::Avionics(part) | ProcessKey::Generator(part) | ProcessKey::Solar(part) | ProcessKey::FuelCell(part) => {
                     let running = self.sim.setpoint(id) > 0.0;
@@ -961,6 +992,38 @@ impl GroupSim {
                         p.devices = devices;
                         changes.power.insert(part);
                     }
+                }
+            }
+        }
+
+        // A slice's boil-off and its cooler are several processes: what it
+        // loses is what boils off less what the cooler returns.
+        for (part, ti) in cooled {
+            let mut lost = 0.0;
+            let mut running: Vec<(u32, f64)> = Vec::new();
+            for (i, (key, rated)) in self.layout.processes.iter().enumerate() {
+                let activity = self.sim.activity(ProcessId(i));
+                match *key {
+                    ProcessKey::Boiloff(p, t) | ProcessKey::Leak(p, t, _) if (p, t) == (part, ti) => lost += activity * rated,
+                    ProcessKey::Cooler(p, t, stage) if (p, t) == (part, ti) => {
+                        lost -= activity * rated;
+                        running.push((stage, snap(activity)));
+                    }
+                    _ => {}
+                }
+            }
+            let rate = if lost < RATE_EPS { 0.0 } else { lost };
+            let Some(tank) = self.part_mut(vessel, part).and_then(|p| p.tanks.get_mut(ti)) else { continue };
+            if tank.boiloff_rate != rate {
+                tank.boiloff_rate = rate;
+                changes.tanks.insert(part);
+            }
+            for (stage, activity) in running {
+                let Some(cooler) = tank.cooler_stages.get_mut(stage as usize - 1) else { continue };
+                if cooler.activity != activity {
+                    cooler.activity = activity;
+                    changes.tanks.insert(part);
+                    changes.power.insert(part);
                 }
             }
         }
@@ -1448,6 +1511,16 @@ mod tests {
         (w, sims, id)
     }
 
+    /// What the cryocooler of the fixture's 2000 L hydrogen slice draws at
+    /// full (broad-area cooling; about 4 W): the leak plain insulation
+    /// lets in, the nine hundredths of it this tier's cooler removes, over
+    /// a fifth of the Carnot coefficient between 20.3 K and 280 K.
+    fn cooler_watts() -> f64 {
+        let leak = 2000.0 * 5.0e-6 * 0.07 * 1000.0;
+        let cop = 0.20 * 20.3 / (280.0 - 20.3);
+        leak * (0.10 - 0.01) / cop
+    }
+
     fn part<'a>(w: &'a World, v: VesselId, name: &str) -> &'a crate::world::Part {
         w.vessels[&v].parts.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no {name}"))
     }
@@ -1794,16 +1867,20 @@ mod tests {
             }
             for t in &p.tanks {
                 if t.resource == "Liquid Hydrogen" {
-                    assert!((t.level.rate + 2000.0 * 5.0e-6).abs() < 1e-12);
-                    assert_eq!(t.boiloff_rate, -t.level.rate);
+                    // Broad-area cooling, its cooler running: a hundredth
+                    // of what plain insulation would lose.
+                    assert!((t.level.rate + 2000.0 * 5.0e-6 * 0.01).abs() < 1e-12, "{}", t.level.rate);
+                    assert!((t.boiloff_rate + t.level.rate).abs() < 1e-15);
+                    assert_eq!(t.cooler_stages.iter().map(|c| c.activity).collect::<Vec<_>>(), vec![1.0]);
                 } else {
                     assert_eq!(t.level.rate, 0.0, "{}", t.resource);
                 }
             }
         }
-        // The RTG is curtailed to what the avionics take: 30 of its 40 W.
+        // The RTG is curtailed to what the avionics and the cooler take:
+        // 30 W and about 4 W of its 40 W.
         assert_eq!(part(&w, v, "probeCore").devices.load, 1.0);
-        assert!((part(&w, v, "rtg").devices.generator - 0.75).abs() < 1e-9);
+        assert!((part(&w, v, "rtg").devices.generator - (30.0 + cooler_watts()) / 40.0).abs() < 1e-9);
     }
 
     #[test]
@@ -1883,33 +1960,155 @@ mod tests {
         assert!((b.level.ut - 600.0).abs() < 1e-9);
         assert_eq!(core.devices.load, 0.0, "the avionics are starved");
 
-        // With a generator and a half-empty battery: +10 W until full.
+        // With a generator and a half-empty battery: the 40 W less the
+        // avionics' 30 W and the cryocooler's 4 W, until full.
         let (mut w, v) = launched("two-stage");
         w.vessels.get_mut(&v).unwrap().parts[0].battery.as_mut().unwrap().level = Level::constant(0.0, 9_000.0);
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
-        assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate - 10.0).abs() < 1e-9);
+        let surplus = 10.0 - cooler_watts();
+        assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate - surplus).abs() < 1e-9);
         sims.advance(&mut w, &bodies(), 2000.0);
         let b = w.vessels[&v].parts[0].battery.as_ref().unwrap();
         assert_eq!((b.level.value, b.level.rate), (18_000.0, 0.0));
-        assert!((b.level.ut - 900.0).abs() < 1e-9);
+        assert!((b.level.ut - 9_000.0 / surplus).abs() < 1e-6);
+    }
+
+    /// The boil-off of the fixture's hydrogen slice (2000 L, broad-area
+    /// cooling) at a share of what plain insulation would lose.
+    fn lh2_boiloff(share: f64) -> f64 {
+        2000.0 * 5.0e-6 * share
     }
 
     #[test]
-    fn cooling_reduces_boil_off_and_the_level_is_continuous_across_the_change() {
+    fn a_cooler_takes_boil_off_from_its_tiers_passive_share_to_its_active_share_for_its_power() {
+        // Launched with the cooler at its highest stage: the active share.
         let (mut w, mut sims, v) = running("two-stage");
         sims.advance(&mut w, &bodies(), 50.0);
-        let before = total(&w, v, "Liquid Hydrogen", 50.0);
         let cryo = part(&w, v, "cryoTank").id;
-        let lh2 = &mut part_mut(&mut w, v, "cryoTank").tanks[0];
-        assert_eq!(lh2.cooling_max_stage(), 1);
-        lh2.cooling_stage = 1;
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert_eq!((lh2.cooling_max_stage(), lh2.cooling_stage), (1, 1));
+        assert!((lh2.boiloff_rate - lh2_boiloff(0.01)).abs() < 1e-15, "{}", lh2.boiloff_rate);
+        assert!((lh2.cooler_power().0 - cooler_watts()).abs() < 1e-12 && lh2.cooler_power().1 == lh2.cooler_power().0);
+        // Heat out is the power in and the heat lifted out of the tank.
+        let lifted = 2000.0 * 5.0e-6 * 0.07 * 1000.0 * 0.09;
+        assert!((lh2.cooler_heat() - (cooler_watts() + lifted)).abs() < 1e-12);
+
+        // Switched off: the insulation alone, a tenth of plain insulation's
+        // loss; no power; and the level does not jump.
+        let before = total(&w, v, "Liquid Hydrogen", 50.0);
+        part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = 0;
         w.vessels.get_mut(&v).unwrap().dirty = true;
         let changes = sims.sync(&mut w, &bodies());
         assert_eq!(changes[&v].tanks, BTreeSet::from([cryo]));
+        assert!(changes[&v].power.contains(&cryo), "what the part draws changed");
         assert!((total(&w, v, "Liquid Hydrogen", 50.0) - before).abs() < 1e-12);
         let lh2 = &part(&w, v, "cryoTank").tanks[0];
-        assert_eq!((lh2.level.rate, lh2.boiloff_rate), (0.0, 0.0));
+        assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15 && (lh2.level.rate + lh2.boiloff_rate).abs() < 1e-15);
+        assert_eq!(lh2.cooler_power(), (0.0, 0.0));
+        assert!((part(&w, v, "rtg").devices.generator - 0.75).abs() < 1e-9, "the generator is back to the avionics alone");
+    }
+
+    #[test]
+    fn boil_off_at_every_tier_and_stage_is_the_old_designs_table() {
+        // One 2000 L hydrogen slice under each tier, on a craft with power
+        // to spare, with its cooler at each stage it has.
+        let table: [(i32, &[f64]); 4] = [
+            (catalog::TIER_MLI, &[1.00]),
+            (catalog::TIER_HEAVY_MLI, &[0.10]),
+            (catalog::TIER_BAC, &[0.10, 0.01]),
+            (catalog::TIER_ZBO, &[0.10, 0.01, 0.00]),
+        ];
+        let leak = 2000.0 * 5.0e-6 * 0.07 * 1000.0;
+        let cop = |carnot: f64| carnot * 20.3 / (280.0 - 20.3);
+        // Power with every stage up to this one running: the first stage of
+        // either cooled tier is the broad-area cooler; zero boil-off's
+        // second removes everything the insulation lets in, at half the
+        // efficiency.
+        let power = |tier: i32, stage: usize| match (tier, stage) {
+            (_, 0) => 0.0,
+            (catalog::TIER_ZBO, 2) => leak * 0.10 / cop(0.10),
+            _ => leak * 0.09 / cop(0.20),
+        };
+        for (tier, shares) in table {
+            let craft = catalog::CraftDef {
+                name: String::new(),
+                title: "Tiers".to_string(),
+                root_height: 0.0,
+                parts: ["probeCore", "rtg", "cryoTank"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| catalog::CraftPart {
+                        part: name.to_string(),
+                        parent: i.checked_sub(1).map(|_| 0),
+                        stage: None,
+                        feeds: Vec::new(),
+                        placement: Default::default(),
+                        tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 2000.0, tier }]),
+                    })
+                    .collect(),
+            };
+            let mut w = World::new("tiers");
+            let v = w.launch_craft(catalog::Catalog::builtin(), &craft, kin()).unwrap();
+            assert_eq!(part(&w, v, "cryoTank").tanks[0].cooling_stage as usize, shares.len() - 1, "launched with the cooler at its highest stage");
+            for (stage, share) in shares.iter().enumerate().rev() {
+                part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = stage as u32;
+                w.vessels.get_mut(&v).unwrap().dirty = true;
+                let mut sims = Sims::new();
+                sims.sync(&mut w, &bodies());
+                let lh2 = &part(&w, v, "cryoTank").tanks[0];
+                assert!((lh2.boiloff_rate - lh2_boiloff(*share)).abs() < 1e-15, "tier {tier} stage {stage}: {}", lh2.boiloff_rate);
+                assert!((lh2.level.rate + lh2.boiloff_rate).abs() < 1e-15);
+                assert!((lh2.cooler_power().0 - power(tier, stage)).abs() < 1e-12, "tier {tier} stage {stage}: {} W", lh2.cooler_power().0);
+                // The bus balances: the generator makes what the avionics
+                // and the cooler take.
+                let made = part(&w, v, "rtg").devices.generator * 40.0;
+                assert!((made - 30.0 - lh2.cooler_power().0).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cooler_short_of_power_keeps_less_and_the_loss_goes_toward_the_passive_share() {
+        // The generator is gone and the battery is flat: nothing powers
+        // the cooler, and the slice loses what its insulation lets through.
+        let (mut w, v) = launched("two-stage");
+        let rtg = part(&w, v, "rtg").id;
+        w.destroy_part(v, rtg).unwrap();
+        part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert_eq!(lh2.cooling_stage, 1, "it is still asked to run");
+        assert_eq!(lh2.cooler_power().0, 0.0);
+        assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15, "{}", lh2.boiloff_rate);
+
+        // A generator that makes the avionics' 30 W and half of what the
+        // cooler wants, and a flat battery. The avionics are the more
+        // important load and are served whole; the cooler runs at half,
+        // and the loss is half way between the two shares: it is linear
+        // in what the cooler gets.
+        let (mut w, v) = launched("two-stage");
+        part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
+        let rtg = part_mut(&mut w, v, "rtg");
+        let mut weaker = (**rtg.def.as_ref().unwrap()).clone();
+        weaker.generator_watts = 30.0 + cooler_watts() / 2.0;
+        rtg.def = Some(std::sync::Arc::new(weaker));
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        assert_eq!(part(&w, v, "probeCore").devices.load, 1.0);
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert!((lh2.cooler_stages[0].activity - 0.5).abs() < 1e-9, "{}", lh2.cooler_stages[0].activity);
+        assert!((lh2.cooler_power().0 - cooler_watts() / 2.0).abs() < 1e-9 && (lh2.cooler_power().1 - cooler_watts()).abs() < 1e-12);
+        assert!((lh2.boiloff_rate - (lh2_boiloff(0.10) + lh2_boiloff(0.01)) / 2.0).abs() < 1e-12, "{}", lh2.boiloff_rate);
+        // Conservation: what the tank loses is what boils off, and nothing
+        // is made by the cooler; over time the level falls by exactly that.
+        let (mut w, mut sims, v) = running("two-stage");
+        let start = total(&w, v, "Liquid Hydrogen", 0.0);
+        sims.advance(&mut w, &bodies(), 10_000.0);
+        let lost = start - total(&w, v, "Liquid Hydrogen", 10_000.0);
+        assert!((lost - lh2_boiloff(0.01) * 10_000.0).abs() < 1e-9, "{lost}");
+        assert_eq!(total(&w, v, "Liquid Oxygen", 10_000.0), total(&w, v, "Liquid Oxygen", 0.0));
     }
 
     #[test]
@@ -2075,7 +2274,8 @@ mod tests {
         let core = part(&w, v, "probeCore");
         assert_eq!(c.power, BTreeSet::from([core.id]));
         let b = core.battery.as_ref().unwrap();
-        assert_eq!((b.level.ut, b.level.value, b.level.rate), (10.0, 18_000.0, -30.0));
+        assert_eq!((b.level.ut, b.level.value), (10.0, 18_000.0));
+        assert!((b.level.rate + 30.0 + cooler_watts()).abs() < 1e-9, "the avionics and the cooler: {}", b.level.rate);
         assert!((w.vessels[&v].mass(10.0) - (mass_before - 80.0)).abs() < 1e-9);
 
         // Staging: the booster leaves, still burning. Each half has its own
@@ -2216,50 +2416,55 @@ mod tests {
         let (mut w, mut sims, v, d) = satellite();
         let battery = |w: &World| part(w, v, "probeCore").battery.clone().unwrap();
         let cell = |w: &World| (part(w, v, "fuelCell").fuel_cell_running, part(w, v, "fuelCell").devices.fuel_cell);
+        // What the vessel draws: the avionics' 30 W and the 4 W of the
+        // hydrogen's cryocooler, which keeps boil-off to a hundredth.
+        let load = 30.0 + cooler_watts();
+        let boiloff = lh2_boiloff(0.01);
         // Late in the day: the battery is full and the panel is curtailed to
-        // the 30 W the avionics take.
+        // what they take.
         sims.advance(&mut w, &bodies(), d.sunset - 1.0);
         assert!(w.vessels[&v].sunlit);
         assert_eq!(battery(&w).level.value, 18_000.0);
-        assert!((part(&w, v, "solarPanel").devices.solar - 0.5).abs() < 1e-9);
+        assert!((part(&w, v, "solarPanel").devices.solar - load / 60.0).abs() < 1e-9);
         assert_eq!(cell(&w), (false, 0.0));
 
-        let lh2_at_sunset = total(&w, v, "Liquid Hydrogen", w.ut);
+        let (lh2_at_sunset, measured_at) = (total(&w, v, "Liquid Hydrogen", w.ut), w.ut);
 
         // Sunset: 30 W from the battery.
         sims.advance(&mut w, &bodies(), d.sunset + 1.0);
         assert!(!w.vessels[&v].sunlit);
         assert_eq!(part(&w, v, "solarPanel").devices.solar, 0.0);
         let b = battery(&w);
-        assert!((b.level.ut - d.sunset).abs() < 1e-9 && (b.level.rate + 30.0).abs() < 1e-9);
+        assert!((b.level.ut - d.sunset).abs() < 1e-9 && (b.level.rate + load).abs() < 1e-9);
 
         // At 20% the controller starts the cell: 50 W against 30 W.
-        let start = d.sunset + 0.8 * 18_000.0 / 30.0;
+        let start = d.sunset + 0.8 * 18_000.0 / load;
         assert!(start < d.sunrise, "the night is long enough to need the cell");
         assert!((sims.next_event(v).unwrap() - start).abs() < 1e-6);
         sims.advance(&mut w, &bodies(), start + 1.0);
         let b = battery(&w);
         assert_eq!(b.level.value, 0.2 * 18_000.0, "exactly at the threshold");
-        assert!((b.level.rate - 20.0).abs() < 1e-9);
+        assert!((b.level.rate - (50.0 - load)).abs() < 1e-9);
         assert_eq!(cell(&w), (true, 1.0));
         assert!(!b.low, "the alarm level is never reached");
         let lh2 = &part(&w, v, "cryoTank").tanks[0];
-        assert!((lh2.level.rate + 1.25e-5).abs() < 1e-12, "the cell burns hydrogen");
+        assert!((lh2.level.rate + 1.25e-5 + boiloff).abs() < 1e-12, "the cell burns hydrogen");
 
         // Sunrise: panel and cell together until 80%, then the cell stops.
         sims.advance(&mut w, &bodies(), d.sunrise + 1.0);
-        assert!((battery(&w).level.rate - 80.0).abs() < 1e-9);
-        let at_sunrise = 3600.0 + 20.0 * (d.sunrise - start);
-        let stop = d.sunrise + (0.8 * 18_000.0 - at_sunrise) / 80.0;
+        assert!((battery(&w).level.rate - (110.0 - load)).abs() < 1e-9);
+        let at_sunrise = 3600.0 + (50.0 - load) * (d.sunrise - start);
+        let stop = d.sunrise + (0.8 * 18_000.0 - at_sunrise) / (110.0 - load);
         sims.advance(&mut w, &bodies(), stop + 1.0);
         let b = battery(&w);
         assert_eq!(b.level.value, 0.8 * 18_000.0);
-        assert!((b.level.ut - stop).abs() < 1e-6 && (b.level.rate - 30.0).abs() < 1e-9);
+        assert!((b.level.ut - stop).abs() < 1e-6 && (b.level.rate - (60.0 - load)).abs() < 1e-9);
         assert_eq!(cell(&w), (false, 0.0));
-        assert_eq!(part(&w, v, "cryoTank").tanks[0].level.rate, 0.0);
-        // Hydrogen burned: the cell's rate for exactly the time it ran.
-        let burned = lh2_at_sunset - total(&w, v, "Liquid Hydrogen", w.ut);
-        assert!((burned - 1.25e-5 * (stop - start)).abs() < 1e-9);
+        assert!((part(&w, v, "cryoTank").tanks[0].level.rate + boiloff).abs() < 1e-15);
+        // Hydrogen gone: the cell's rate for exactly the time it ran, and
+        // the boil-off of the whole span.
+        let gone = lh2_at_sunset - total(&w, v, "Liquid Hydrogen", w.ut);
+        assert!((gone - 1.25e-5 * (stop - start) - boiloff * (w.ut - measured_at)).abs() < 1e-9);
     }
 
     #[test]

@@ -38,12 +38,15 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     other.subscribe(TopicKind::VesselTanks, v).unwrap();
 
     let before = ui.slice(v, cryo, 0).unwrap().clone();
-    assert_eq!((before.cooling_stage, before.cooling_max_stage), (0, 1));
-    assert!(before.boiloff_rate > 0.0 && close(before.amount.unwrap().rate, -before.boiloff_rate, 1e-15));
+    // Launched with its cooler running: a hundredth of what plain
+    // insulation would lose, for about 4 W.
+    assert_eq!((before.cooling_stage, before.cooling_max_stage), (1, 1));
+    assert!(close(before.boiloff_rate, 2000.0 * 5.0e-6 * 0.01, 1e-15) && close(before.amount.unwrap().rate, -before.boiloff_rate, 1e-15));
+    assert!(before.cooler_power > 4.0 && before.cooler_power == before.cooler_rated_power && before.cooler_heat > before.cooler_power);
     let level_before = ui.amount(v, "Liquid Hydrogen", c.ut);
 
     let (result, index) = ui
-        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 1 }))
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 0 }))
         .unwrap();
     assert_eq!(result.status, tp::CommandStatus::Ok as i32);
     // One message: the tank delta, then the result.
@@ -61,7 +64,9 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     // So when the result is in hand the view already shows the effect,
     // with no optimistic state.
     let after = ui.slice(v, cryo, 0).unwrap().clone();
-    assert_eq!((after.cooling_stage, after.boiloff_rate, after.amount.unwrap().rate), (1, 0.0, 0.0));
+    // The cooler off: the insulation alone, ten times the loss, no power.
+    assert_eq!((after.cooling_stage, after.cooler_power, after.cooler_rated_power, after.cooler_heat), (0, 0.0, 0.0, 0.0));
+    assert!(close(after.boiloff_rate, 2000.0 * 5.0e-6 * 0.10, 1e-15) && close(after.amount.unwrap().rate, -after.boiloff_rate, 1e-15));
     assert!(close(ui.amount(v, "Liquid Hydrogen", c.ut), level_before, 1e-9), "the level is continuous across the change");
     // Only the changed part was sent, not the vessel.
     let Some(Ev::Data(d)) = &message.events[0].kind else { unreachable!() };
@@ -70,7 +75,7 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
 
     // The other UI saw the effect and no result.
     other.sync().unwrap();
-    assert_eq!(other.slice(v, cryo, 0).unwrap().cooling_stage, 1);
+    assert_eq!(other.slice(v, cryo, 0).unwrap().cooling_stage, 0);
     assert!(other.messages.iter().all(|m| m.events.iter().all(|e| !matches!(e.kind, Some(Ev::Result(_))))));
 
     // Out of range is refused and changes nothing.
@@ -78,7 +83,7 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
         .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 2 }))
         .unwrap();
     assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32);
-    assert_eq!(ui.slice(v, cryo, 0).unwrap().cooling_stage, 1);
+    assert_eq!(ui.slice(v, cryo, 0).unwrap().cooling_stage, 0);
     let (result, _) = ui
         .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 9, stage: 0 }))
         .unwrap();

@@ -58,14 +58,11 @@ pub struct ResourceDef {
     pub boiling_point_k: f64,
     /// Of vaporisation; zero for storables. Not used yet.
     pub latent_heat_j_per_kg: f64,
-}
-
-impl ResourceDef {
-    /// Something a tank holds: it is measured in litres and has mass.
-    /// Electric charge (joules, in a battery) is not.
-    pub fn fluid(&self) -> bool {
-        self.density > 0.0
-    }
+    /// A tank that takes any fluid can be loaded with it. Declared
+    /// (`fluid = false`); by default, whatever is measured in litres and
+    /// has mass. Not electric charge (joules, in a battery), and not solid
+    /// propellant, which only a tank built for it holds (`holds`).
+    pub fluid: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +117,88 @@ pub const TIER_MLI: i32 = 0;
 pub const TIER_HEAVY_MLI: i32 = 1;
 pub const TIER_BAC: i32 = 2;
 pub const TIER_ZBO: i32 = 3;
+
+/// What an insulation tier does, per slice
+/// (`mod/Nova.Core/Components/Propulsion/InsulationTier.cs`, whose numbers
+/// these are). A slice loses `passive` of its resource's boil-off under
+/// the insulation alone and `active` with its cryocooler at full; the
+/// cooler reaches `carnot` of the Carnot coefficient of performance; the
+/// insulation and the cooler's plumbing take `penalty` of the slice's
+/// capacity out of the tank's volume, on top of the capacity.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TierData {
+    pub passive: f64,
+    pub active: f64,
+    pub carnot: f64,
+    pub penalty: f64,
+}
+
+pub fn tier_data(tier: i32) -> TierData {
+    match tier {
+        TIER_HEAVY_MLI => TierData { passive: 0.10, active: 0.10, carnot: 0.0, penalty: 0.05 },
+        TIER_BAC => TierData { passive: 0.10, active: 0.01, carnot: 0.20, penalty: 0.05 },
+        TIER_ZBO => TierData { passive: 0.10, active: 0.00, carnot: 0.10, penalty: 0.10 },
+        _ => TierData { passive: 1.0, active: 1.0, carnot: 0.0, penalty: 0.0 },
+    }
+}
+
+/// What a cryocooler rejects its heat against, kelvin: a flat constant,
+/// as in the old design.
+pub const AMBIENT_K: f64 = 280.0;
+
+/// The cooler a slice of `tier` runs at `stage` (1 and up): zero boil-off's
+/// first stage is the broad-area cooler, its second its own cold finger.
+/// `None`: no such stage.
+pub fn active_profile(tier: i32, stage: u32) -> Option<TierData> {
+    if stage == 0 || stage > cooling_max_stage(tier) {
+        return None;
+    }
+    match (tier, stage) {
+        (TIER_BAC, _) | (TIER_ZBO, 1) => Some(tier_data(TIER_BAC)),
+        (TIER_ZBO, _) => Some(tier_data(TIER_ZBO)),
+        _ => None,
+    }
+}
+
+/// The share of a resource's boil-off a slice of `tier` loses with its
+/// cooler running fully at `stage` (0: off, the insulation alone).
+pub fn boiloff_fraction(tier: i32, stage: u32) -> f64 {
+    active_profile(tier, stage.min(cooling_max_stage(tier))).map_or(tier_data(tier).passive, |p| p.active)
+}
+
+/// The share of a resource's boil-off that stage `stage` of a slice's
+/// cooler removes on top of the stage below it.
+pub fn stage_removal(tier: i32, stage: u32) -> f64 {
+    if stage == 0 || stage > cooling_max_stage(tier) {
+        return 0.0;
+    }
+    boiloff_fraction(tier, stage - 1) - boiloff_fraction(tier, stage)
+}
+
+/// Electrical power a slice's cooler draws with every stage up to `stage`
+/// at full, watts per litre of the slice's capacity; and the heat it then
+/// gives off. Zero where the slice cannot run a cooler: a passive tier, a
+/// resource that does not boil, or one whose definition gives no boiling
+/// point and latent heat.
+///
+/// The leak through plain insulation is what boils the resource off:
+/// `Q = boil-off × density × latent heat`. The cooler removes the part
+/// between the tier's passive and active shares, at `carnot` of the Carnot
+/// coefficient between the resource's boiling point and [`AMBIENT_K`].
+pub fn cooler_watts_per_litre(r: &ResourceDef, tier: i32, stage: u32) -> (f64, f64) {
+    let Some(profile) = active_profile(tier, stage) else { return (0.0, 0.0) };
+    let lift = AMBIENT_K - r.boiling_point_k;
+    if !(r.boiloff_per_second > 0.0 && r.latent_heat_j_per_kg > 0.0 && r.boiling_point_k > 0.0 && lift > 0.0) {
+        return (0.0, 0.0);
+    }
+    let leak = r.boiloff_per_second * r.density * r.latent_heat_j_per_kg;
+    let cop = profile.carnot * r.boiling_point_k / lift;
+    if !(cop > 0.0) {
+        return (0.0, 0.0);
+    }
+    let power = leak * (profile.passive - profile.active) / cop;
+    (power, power * (1.0 + cop))
+}
 
 /// Highest cryocooler stage a slice of this tier can run.
 pub fn cooling_max_stage(tier: i32) -> u32 {

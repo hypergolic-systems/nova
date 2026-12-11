@@ -27,6 +27,11 @@ pub struct View<'a> {
     /// The osculating orbit of each vessel KSP's physics holds, as last
     /// looked at.
     pub osculating: &'a BTreeMap<VesselId, Orbit>,
+    /// The open craft document's history: how far it can be undone and
+    /// redone.
+    pub history: (usize, usize),
+    /// The craft files there are.
+    pub craft_files: &'a [nova_proto::control::CraftSummary],
 }
 
 pub type ConnId = u64;
@@ -75,6 +80,8 @@ pub struct Pending {
     pub editor: bool,
     /// The definitions in use changed.
     pub catalog: bool,
+    /// The set of craft files changed.
+    pub craft_files: bool,
     /// Per vessel: parts whose tank state changed, and parts that left.
     pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
     /// Per vessel: parts whose electrical state changed, and parts that left.
@@ -88,6 +95,7 @@ impl Pending {
             && !self.session
             && !self.editor
             && !self.catalog
+            && !self.craft_files
             && self.upserted.is_empty()
             && self.removed.is_empty()
             && self.structure.is_empty()
@@ -354,6 +362,9 @@ fn part_tanks(p: &crate::world::Part) -> pb::PartTanks {
                 cooling_stage: t.cooling_stage,
                 cooling_max_stage: t.cooling_max_stage(),
                 boiloff_rate: t.boiloff_rate,
+                cooler_power: t.cooler_power().0,
+                cooler_rated_power: t.cooler_power().1,
+                cooler_heat: t.cooler_heat(),
             })
             .collect(),
     }
@@ -361,6 +372,7 @@ fn part_tanks(p: &crate::world::Part) -> pb::PartTanks {
 
 fn has_power(p: &crate::world::Part) -> bool {
     p.battery.is_some()
+        || p.tanks.iter().any(|t| !t.cooler_stages.is_empty())
         || p.def().is_some_and(|d| {
             d.load_watts > 0.0 || d.generator_watts > 0.0 || d.solar_watts > 0.0 || d.fuel_cell.is_some()
         })
@@ -395,6 +407,18 @@ fn part_power(v: &Vessel, p: &crate::world::Part) -> pb::PartPower {
                 ..device(Kind::FuelCell, cell.watts, p.devices.fuel_cell, 1.0, running && p.fuel_cell_running)
             });
         }
+    }
+    // The cryocoolers of its tanks, as one consumer.
+    if p.tanks.iter().any(|t| !t.cooler_stages.is_empty()) {
+        let (now, rated) = p.tanks.iter().map(|t| t.cooler_power()).fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
+        devices.push(pb::PowerDevice {
+            kind: Kind::Cryocooler as i32,
+            power: if now == 0.0 { 0.0 } else { -now },
+            rated_power: rated,
+            on: v.fault.is_none() && rated > 0.0,
+            start_below: 0.0,
+            stop_above: 0.0,
+        });
     }
     pb::PartPower {
         part: p.id,
@@ -468,10 +492,21 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::EditorCraft => match &world.editor {
-            Some(doc) => data(sub, false, editor_payload(doc)),
+            Some(doc) => data(sub, false, editor_payload(doc, view.history)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::Catalog => data(sub, false, catalog_payload(view.catalog)),
+        TopicKind::CraftFiles => data(
+            sub,
+            false,
+            Payload::CraftFiles(pb::CraftFiles {
+                crafts: view
+                    .craft_files
+                    .iter()
+                    .map(|c| pb::CraftFileSummary { name: c.name.clone(), parts: c.parts, stages: c.stages, dry_mass: c.dry_mass })
+                    .collect(),
+            }),
+        ),
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
     }
 }
@@ -488,7 +523,32 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
                 density: r.density,
                 cryogenic: r.boiloff_per_second > 0.0,
                 boiloff_per_second: r.boiloff_per_second,
-                fluid: r.fluid(),
+                fluid: r.fluid,
+                insulation: if r.boiloff_per_second > 0.0 {
+                    (crate::catalog::TIER_MLI..=crate::catalog::TIER_ZBO)
+                        .map(|tier| {
+                            // The stages a slice of this resource can be set to.
+                            let coolable = (1..=crate::catalog::cooling_max_stage(tier))
+                                .take_while(|stage| crate::catalog::cooler_watts_per_litre(r, tier, *stage).0 > 0.0)
+                                .count() as u32;
+                            pb::ResourceInsulation {
+                                tier,
+                                stages: (0..=coolable)
+                                    .map(|stage| {
+                                        let (power, heat) = crate::catalog::cooler_watts_per_litre(r, tier, stage);
+                                        pb::CoolingStage {
+                                            boiloff_per_day: r.boiloff_per_second * crate::defs::SECONDS_PER_DAY * crate::catalog::boiloff_fraction(tier, stage),
+                                            power_per_litre: power,
+                                            heat_per_litre: heat,
+                                        }
+                                    })
+                                    .collect(),
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             })
             .collect(),
         insulation: (crate::catalog::TIER_MLI..=crate::catalog::TIER_ZBO)
@@ -501,7 +561,7 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
                     cooling_max_stage: max_stage,
                     name: name.to_string(),
                     abbreviation: abbreviation.to_string(),
-                    boiloff_fraction: (0..=max_stage).map(|stage| crate::resources::boiloff_factor(stage, max_stage)).collect(),
+                    boiloff_fraction: (0..=max_stage).map(|stage| crate::catalog::boiloff_fraction(tier, stage)).collect(),
                 }
             })
             .collect(),
@@ -511,11 +571,12 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
 /// The open craft document as a UI draws it: the craft's parts and the
 /// staging order (docs/topic-protocol.md §5.4). Loose parts are counted,
 /// not listed.
-pub fn editor_payload(doc: &CraftDoc) -> Payload {
+pub fn editor_payload(doc: &CraftDoc, history: (usize, usize)) -> Payload {
     let in_craft: BTreeSet<PartId> = doc.craft_parts().map(|p| p.id).collect();
     let stage_of: BTreeMap<PartId, u32> =
         doc.stages.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
     let problem = doc.problem();
+    let drawing = doc.engines_drawing_from();
     Payload::EditorCraft(pb::EditorCraft {
         revision: doc.revision,
         name: doc.name.clone(),
@@ -546,6 +607,9 @@ pub fn editor_payload(doc: &CraftDoc) -> Payload {
                     tanks_uninitialised: p.uninitialised(),
                     propellants: p.engine().map(engine_propellants).unwrap_or_default(),
                     solid_motor: p.engine().is_some_and(|e| e.solid),
+                    tank_engines: drawing.get(&p.id).cloned().unwrap_or_default(),
+                    tank_loaded_for: if in_craft.contains(&p.config.loaded_for) { p.config.loaded_for } else { 0 },
+                    tank_fixed: def.is_some_and(crate::craft::fixed_contents),
                 }
             })
             .collect(),
@@ -561,7 +625,8 @@ pub fn editor_payload(doc: &CraftDoc) -> Payload {
         loose_parts: doc.loose_parts().count() as u32,
         launchable: problem.is_none(),
         problem: problem.unwrap_or_default(),
-        notices: doc.notices(),
+        undo_steps: history.0 as u32,
+        redo_steps: history.1 as u32,
     })
 }
 
@@ -600,6 +665,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             TopicKind::Session if pending.session => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::EditorCraft if pending.editor => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Catalog if pending.catalog => out.push(snapshot(view, clock, sub, kind, id)),
+            TopicKind::CraftFiles if pending.craft_files => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Vessels
                 if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
             {

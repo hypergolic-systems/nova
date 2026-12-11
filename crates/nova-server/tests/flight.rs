@@ -146,7 +146,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let propellant0 = propellant_mass(&ui, v, c.ut);
     let pad_ut = c.ut;
     // Liquid hydrogen boils off throughout, at a rate the burn does not change.
-    let boil_off = |ut: f64| 2000.0 * 5.0e-6 * 0.07 * (ut - pad_ut);
+    let boil_off = |ut: f64| 2000.0 * 5.0e-8 * 0.07 * (ut - pad_ut);
     assert_channels_agree(&c, &mut ui);
 
     // ---- First stage: burn until the tank empties --------------------------
@@ -230,7 +230,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     assert_eq!(c.vessels[&v].parts.len(), 5);
     assert_eq!(c.vessels[&debris].parts.len(), 3);
     assert_ne!(c.vessels[&v].structure_hash, launch_hash);
-    assert!(close(total_mass(&c), before_split_mass - 2000.0 * 5.0e-6 * 0.07 * (1.0 + 3.0 * DT), 1e-6), "mass is conserved by a split");
+    assert!(close(total_mass(&c), before_split_mass - 2000.0 * 5.0e-8 * 0.07 * (1.0 + 3.0 * DT), 1e-6), "mass is conserved by a split");
 
     ui.sync().unwrap();
     assert_eq!(ui.vessels.keys().copied().collect::<Vec<_>>(), vec![v, debris]);
@@ -332,7 +332,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     c.run_for(2.0).unwrap();
     assert_channels_agree(&c, &mut ui);
     let lh2_flow = catalog::part_def("vacEngine").unwrap().engine.as_ref().unwrap().max_volume_flows()[0].1;
-    let expect = saved_lh2 - (0.5 * lh2_flow + 2000.0 * 5.0e-6) * 2.0;
+    let expect = saved_lh2 - (0.5 * lh2_flow + 2000.0 * 5.0e-8) * 2.0;
     assert!(close(ui.amount(v, "Liquid Hydrogen", c.ut), expect, 1e-6));
 
     // ---- Change the structure, lose a vessel, quickload again --------------
@@ -372,7 +372,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     assert_eq!(c.throttle, 0.0);
     c.step().unwrap();
     assert_eq!(c.thrust(&c.vessels[&v]), 0.0);
-    assert!(close(total_mass(&c), mass0 + 2000.0 * 5.0e-6 * 0.07 * 1.0, 1e-6), "back to launch mass");
+    assert!(close(total_mass(&c), mass0 + 2000.0 * 5.0e-8 * 0.07 * 1.0, 1e-6), "back to launch mass");
     ui.sync().unwrap();
     assert_eq!(ui.clock.unwrap().epoch, c.epoch);
     assert_eq!(ui.vessels.keys().copied().collect::<Vec<_>>(), vec![v]);

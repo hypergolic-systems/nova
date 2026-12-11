@@ -38,12 +38,21 @@ message CraftMetadata {
   Vec3   size = 10;          // bounding box size (X,Y,Z)
 }
 
+// A craft file (.nvc). nova-server writes `metadata` (name, part and stage
+// counts, dry mass) and `document`, and reads nothing else: `vessel`,
+// `rotation` and `editor_position` are the old mod's craft, which it still
+// compiles against.
 message CraftFile {
   CraftMetadata metadata = 1;
   reserved 2 to 6;            // v1: Name/Description/Facility/VesselType/Rotation
   Vessel vessel = 7;
   Quat   rotation = 8;
   Vec3   editor_position = 9; // editor world position of root part
+  // nova-server: the craft, as the editor's document holds it (structure,
+  // staging, configuration), with no loose parts, and with its parts
+  // numbered 1..n in order: a file holds no identity. Opening it gives
+  // every part a new id.
+  CraftDocument document = 10;
 }
 
 message SaveFile {
@@ -83,6 +92,10 @@ message CraftDocument {
   // Height of the root part's origin above the craft's lowest point,
   // metres, as the editor measured it; 0 if it did not say.
   double root_height = 6;
+  // Where the craft's root stands in the editor's own space, as the editor
+  // reported it. Carried for the client, which puts a craft it rebuilds
+  // from the document back where it stood; unset if it did not say.
+  Vec3 root_position = 7;
 }
 
 message DocumentPart {
@@ -104,6 +117,24 @@ message DocumentPart {
   // Its place in the staging order has been decided (by the default rule
   // when it first became part of the craft, or by a command).
   bool staging_decided = 11;
+  // What KSP's editor keeps about the part besides its pose. Carried for
+  // the client; the server reads none of it.
+  EditorPlacement editor = 12;
+}
+
+// A part's state in KSP's editor that its pose and attachment do not
+// determine, and that the editor needs back to go on editing a craft it
+// has rebuilt from a document: what its offset and rotate tools measure
+// from, how its mirror symmetry is turned, and which mesh a surface
+// attachment landed on. KSP's own fields, in KSP's axes; opaque to the
+// server.
+message EditorPlacement {
+  Vec3 att_pos = 1;        // Part.attPos
+  Vec3 att_pos0 = 2;       // Part.attPos0
+  Quat att_rot = 3;        // Part.attRotation
+  Quat att_rot0 = 4;       // Part.attRotation0
+  Vec3 mirror = 5;         // Part.mirrorVector
+  string srf_mesh = 6;     // Part.srfAttachNode.srfAttachMeshName
 }
 
 // What the player has chosen for one part. Everything absent is the
@@ -115,6 +146,9 @@ message PartConfiguration {
   repeated TankStructure tanks = 2;
   // Stages its tanks are marked as feeding (TankVolumeStructure.feeds_stages).
   repeated sint32 feeds_stages = 3;
+  // The engine (part id) its tanks were last loaded for; 0 once the player
+  // has set a loadout by hand.
+  uint32 loaded_for = 4;
 }
 
 message DocumentStage {

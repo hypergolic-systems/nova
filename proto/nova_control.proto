@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 6;
+  PROTOCOL_VERSION_CURRENT = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,6 +108,7 @@ message ServerToClient {
     Separate separate = 15;
     SetActiveVessel set_active_vessel = 16;
     Notice notice = 17;
+    SetEditorCraft set_editor_craft = 18;
   }
 }
 
@@ -507,9 +508,7 @@ message Command {
     ReportInstall report_install = 30;
     // DEVELOPMENT AND TESTS ONLY: see DevPlace.
     DevPlace dev_place = 50;
-    // Editor (see "The editor" below). NewCraft and StructureChanged are
-    // implemented; the others are defined for shape only and answered
-    // UNIMPLEMENTED.
+    // Editor (see "The editor" below).
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
     StructureChanged structure_changed = 42;
@@ -603,9 +602,6 @@ message SurfacePlace {
   double altitude = 5;
 }
 
-message OpenCraft {
-  string name = 1;
-}
 // ---------------------------------------------------------------------------
 // The editor (architecture §9)
 // ---------------------------------------------------------------------------
@@ -636,9 +632,16 @@ message OpenCraft {
 // - a part reported with id 0, with an id the document does not hold, or
 //   with an id an earlier part of the same report already claimed, is a new
 //   part: it gets a new id and default configuration, and if it is staged
-//   by default, its default place in the staging order;
+//   by default, its default place in the staging order. Unless it is a
+//   copy (`copy_of`, or an id claimed twice: the later claimant is a copy
+//   of the part that holds the id): a copy starts with its source's
+//   configuration and its source's place in the staging order;
 // - a part of the document that the report does not name has been deleted:
-//   its id and configuration are gone.
+//   its id and configuration are gone;
+// - a report that says of every part what the document already says (the
+//   same parts under the same ids on the same parents, poses within a
+//   tenth of a millimetre and a rounding of rotation) changes nothing: not
+//   the poses the document holds, not its revision, not its history.
 //
 // Loose subtrees: parts the player has detached and holds, or has put down
 // unattached, are reported too, as trees whose root is marked `loose`.
@@ -646,9 +649,81 @@ message OpenCraft {
 // part list) but keep their ids and configuration, and their place in the
 // staging order, until they are deleted.
 
-// A new, empty document replaces the open one. Sent when the editor starts
-// with nothing in it. The result's `editor` carries the new revision.
+//
+// The other direction. The server says what the editor is to hold with
+// SetEditorCraft: when the editor scene is entered (an empty document, or
+// after a revert or a load the document of that world), and after every
+// command that replaces the craft rather than following the editor
+// (NewCraft, OpenCraft, Undo, Redo, from either channel). The client makes
+// stock's editor hold exactly that craft, and then reports what it holds
+// as after any change; a report that restates the document changes
+// nothing.
+//
+// History. Every change to the craft (its parts, their configuration, the
+// staging order) is one step of the document's history, whichever channel
+// it came by; Undo and Redo move along it. Parts lying loose in the editor
+// are outside it: an undo leaves them as they are, unless the craft it
+// restores has that part, in which case the loose one is gone. The history
+// holds the last 64 steps; older ones are forgotten. It belongs to the
+// open document: NewCraft, OpenCraft and a new timeline start it afresh.
+
+// A new, empty document replaces the open one (stock's New button). The
+// result's `editor` carries the new revision; SetEditorCraft follows.
 message NewCraft {}
+
+// Open a craft file as the document (replacing the open one): its parts
+// get new ids. UNAVAILABLE if there is no file of that name.
+// SetEditorCraft follows.
+message OpenCraft {
+  string name = 1;
+}
+
+// Save the craft of the open document (not its loose parts) as a craft
+// file, replacing one of the same name. `name` empty: the document's name.
+// INVALID_ARGUMENT for a name that cannot be one (empty, longer than 120
+// characters, control characters); REFUSED for a craft with no parts.
+message SaveCraft {
+  string name = 1;
+}
+
+// The craft files there are: CommandResult.crafts.
+message ListCrafts {}
+
+// One step back, or forward again, in the document's history. REFUSED
+// when there is no step to take. SetEditorCraft follows.
+message Undo {}
+message Redo {}
+
+message CraftList {
+  repeated CraftSummary crafts = 1;  // by name
+}
+
+message CraftSummary {
+  string name = 1;
+  uint32 parts = 2;
+  uint32 stages = 3;
+  // Kilograms, tanks empty; of the parts the server has definitions for.
+  double dry_mass = 4;
+}
+
+// Directive: what the editor is to hold (see above). `parts` is the craft
+// of the document, root first, parents before children; loose parts are
+// not listed, and the client keeps whatever it holds loose. Each part has
+// its id.
+message SetEditorCraft {
+  uint64 revision = 1;
+  string name = 2;
+  repeated EditorPart parts = 3;
+  // Where the craft's root stood in the editor, if the editor said
+  // (StructureChanged.root_position).
+  nova.v1.Vec3 root_position = 4;
+  // Another craft than the editor was working on (the scene entered, a new
+  // craft, an opened file): the editor starts over with it, as stock does
+  // when it loads a craft, and nothing that was lying loose remains.
+  // Unset: the same craft at another point of its history (Undo, Redo):
+  // the editor's tool, its camera and what is held stay as they are.
+  bool fresh = 5;
+}
 
 message StructureChanged {
   // Everything the editor holds. Parents before children; `parent` is an
@@ -659,6 +734,9 @@ message StructureChanged {
   // metres, measured from KSP's colliders: what the server cannot know.
   // 0: not measured; the server then uses the lowest attach node.
   double root_height = 3;
+  // Where the craft's root stands in the editor's own space. The server
+  // keeps it for SetEditorCraft and reads nothing from it.
+  nova.v1.Vec3 root_position = 4;
 }
 
 message EditorPart {
@@ -680,9 +758,17 @@ message EditorPart {
   // StructureChanged.parts.
   repeated uint32 symmetry = 8;
   bool mirror = 9;  // mirror symmetry; radial otherwise
+  // What KSP's editor keeps about the part besides its pose; the server
+  // stores it and hands it back in SetEditorCraft.
+  nova.v1.EditorPlacement editor = 10;
+  // StructureChanged, on a part with id 0: the part of the document the
+  // editor made this one as a copy of (Alt-click on a part, or a symmetry
+  // counterpart). The new part starts with that part's configuration and
+  // its place in the staging order, not the defaults. 0: not a copy.
+  uint32 copy_of = 11;
 }
 
-// In CommandResult for NewCraft and StructureChanged.
+// In CommandResult for the editor's commands.
 message EditorAnswer {
   // StructureChanged: the id of each part of the report, in its order.
   repeated uint32 part_ids = 1;
@@ -690,12 +776,6 @@ message EditorAnswer {
   // topic channel).
   uint64 revision = 2;
 }
-message Undo {}
-message Redo {}
-message SaveCraft {
-  string name = 1;
-}
-message ListCrafts {}
 
 message CommandResult {
   uint32 id = 1;
@@ -705,8 +785,10 @@ message CommandResult {
   uint32 vessel = 4;
   // ReportInstall.
   InstallCheck install = 5;
-  // NewCraft, StructureChanged.
+  // NewCraft, StructureChanged, OpenCraft, Undo, Redo.
   EditorAnswer editor = 6;
+  // ListCrafts.
+  CraftList crafts = 7;
 }
 
 // ---------------------------------------------------------------------------

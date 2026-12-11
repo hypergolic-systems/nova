@@ -23,6 +23,7 @@
 //! resource = "Liquid Hydrogen"
 //! capacity_l = 2000
 //! insulation = "bac"         # optional: mli (default), heavy_mli, bac, zbo
+//!                            # (what each does: `catalog::tier_data`)
 //!
 //! [battery]
 //! capacity_j = 18000
@@ -219,8 +220,13 @@
 //! boiloff_per_day = 0.03     # optional: fraction of capacity a day (86 400 s)
 //!                            # under plain insulation, uncooled. Or, not
 //!                            # both, `boiloff_per_s`.
-//! boiling_point_k = 20.3     # optional, unused: what a cryocooler works against
-//! latent_heat_j_per_kg = 446000  # optional, unused
+//! boiling_point_k = 20.3     # optional: what a cryocooler works against, and
+//! latent_heat_j_per_kg = 446000  # what the heat leaking in boils off. With both
+//!                            # a slice can run a cooler; without, it cannot.
+//! fluid = true               # optional: a tank that takes any fluid can be
+//!                            # loaded with it. Default: true for whatever
+//!                            # has density. False for a solid propellant,
+//!                            # which only a tank built for it (`holds`) holds.
 //! ```
 //!
 //! # Attach nodes: `[[attach_nodes]]`
@@ -313,11 +319,7 @@ pub const FOOTPRINT_SLACK: f64 = 1e-6;
 /// Fraction of a slice's capacity its insulation takes up
 /// (`mod/Nova.Core/Components/Propulsion/InsulationTier.cs`).
 pub fn insulation_volume_penalty(tier: i32) -> f64 {
-    match tier {
-        TIER_HEAVY_MLI | TIER_BAC => 0.05,
-        TIER_ZBO => 0.10,
-        _ => 0.0,
-    }
+    crate::catalog::tier_data(tier).penalty
 }
 
 /// The length of the day `boiloff_per_day` is a fraction per, seconds.
@@ -731,6 +733,7 @@ struct ResourceDoc {
     boiloff_per_day: Option<Spanned<f64>>,
     boiling_point_k: Option<Spanned<f64>>,
     latent_heat_j_per_kg: Option<Spanned<f64>>,
+    fluid: Option<Spanned<bool>>,
 }
 
 #[derive(Deserialize)]
@@ -1170,6 +1173,13 @@ pub fn read(files: &[SourceFile]) -> Definitions {
                     latent_heat_j_per_kg: match &r.latent_heat_j_per_kg {
                         Some(j) => place.finite_at_least(j, 0.0, "latent_heat_j_per_kg")?,
                         None => 0.0,
+                    },
+                    fluid: match &r.fluid {
+                        Some(fluid) if *fluid.get_ref() && !(*r.density_kg_per_l.get_ref() > 0.0) => {
+                            return Err(place.problem(fluid.span(), "a resource with no density is not a fluid: no tank holds it"))
+                        }
+                        Some(fluid) => *fluid.get_ref(),
+                        None => *r.density_kg_per_l.get_ref() > 0.0,
                     },
                 })
             };
@@ -1654,13 +1664,13 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
                 "r.toml:13:17: `boiloff_per_s = -0.5` is not a number of at least 0".to_string(),
             ]
         );
-        assert_eq!(d.resources, vec![ResourceDef { name: "A".into(), density: 1.0, ..Default::default() }]);
+        assert_eq!(d.resources, vec![ResourceDef { name: "A".into(), density: 1.0, fluid: true, ..Default::default() }]);
         // Boil-off is given a second or a day; the rest of what is known of
         // a resource is kept.
         let text = "[[resource]]\nname = \"H\"\nabbreviation = \"LH2\"\ndensity_kg_per_l = 0.07\nboiloff_per_day = 0.0864\nboiling_point_k = 20.3\nlatent_heat_j_per_kg = 446000\n[[resource]]\nname = \"S\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\n";
         let d = read(&files(&[("r.toml", text)]));
         assert_eq!(d.problems, Vec::<String>::new());
-        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0 });
+        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0, fluid: true });
         assert_eq!(d.resources[1].boiloff_per_second, 1e-6);
         let d = read(&files(&[("r.toml", "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\nboiloff_per_day = 0.1\n")]));
         assert_eq!(d.problems, vec!["r.toml:5:19: a resource has `boiloff_per_s` or `boiloff_per_day`, not both".to_string()]);
