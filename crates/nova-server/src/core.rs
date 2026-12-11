@@ -23,7 +23,8 @@ use crate::world::{
     self, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, VesselId, VesselKind, World,
     WorldError,
 };
-use crate::catalog::Catalog;
+use crate::catalog::{self, Catalog};
+use crate::craft::{self, CraftDoc};
 use crate::orbit;
 use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 
@@ -141,14 +142,15 @@ struct Outcome {
     message: String,
     vessel: u32,
     install: Option<cp::InstallCheck>,
+    editor: Option<cp::EditorAnswer>,
 }
 
 impl Outcome {
     fn ok() -> Self {
-        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0, install: None }
+        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0, install: None, editor: None }
     }
     fn new(status: cp::Status, message: impl Into<String>) -> Self {
-        Outcome { status, message: message.into(), vessel: 0, install: None }
+        Outcome { status, message: message.into(), vessel: 0, install: None, editor: None }
     }
 }
 
@@ -651,6 +653,7 @@ impl Core {
                     message: outcome.message,
                     vessel: outcome.vessel,
                     install: outcome.install,
+                    editor: outcome.editor,
                 })),
             )),
             Origin::Topic(conn, id) => self.topic_results.push((
@@ -2017,30 +2020,154 @@ impl Core {
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
             Op::ReportInstall(r) => self.op_report_install(r),
-            Op::OpenCraft(_)
-            | Op::NewCraft(_)
-            | Op::StructureChanged(_)
-            | Op::Undo(_)
-            | Op::Redo(_)
-            | Op::SaveCraft(_)
-            | Op::ListCrafts(_) => Outcome::new(cp::Status::Unimplemented, "the editor is not implemented"),
+            Op::NewCraft(_) => self.op_new_craft(),
+            Op::StructureChanged(s) => self.op_structure_changed(&s),
+            Op::OpenCraft(_) | Op::Undo(_) | Op::Redo(_) | Op::SaveCraft(_) | Op::ListCrafts(_) => {
+                Outcome::new(cp::Status::Unimplemented, "craft files and undo are not implemented")
+            }
         };
         self.reply(origin, outcome);
     }
 
+    // ---- The editor (architecture §9; proto/nova_control.proto, "The editor") ----
+
+    fn editor_answer(&self, part_ids: Vec<PartId>) -> Option<cp::EditorAnswer> {
+        Some(cp::EditorAnswer { part_ids, revision: self.world.editor.as_ref().map_or(0, |d| d.revision) })
+    }
+
+    fn not_in_editor(&self) -> Option<Outcome> {
+        (self.world.scene != Scene::Editor).then(|| Outcome::new(cp::Status::Unavailable, "the game is not in the editor"))
+    }
+
+    fn op_new_craft(&mut self) -> Outcome {
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        self.world.editor = Some(CraftDoc::new());
+        self.pending.editor = true;
+        Outcome { editor: self.editor_answer(Vec::new()), ..Outcome::ok() }
+    }
+
+    /// What KSP's editor holds, whole, after a change.
+    fn op_structure_changed(&mut self, changed: &cp::StructureChanged) -> Outcome {
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        let report = craft::Report {
+            name: changed.name.clone(),
+            root_height: changed.root_height,
+            parts: changed
+                .parts
+                .iter()
+                .map(|p| craft::ReportedPart {
+                    id: p.id,
+                    name: p.part_name.clone(),
+                    parent: usize::try_from(p.parent).ok(),
+                    loose: p.loose,
+                    placement: catalog::Placement {
+                        org_pos: p.position.clone(),
+                        org_rot: p.rotation.clone(),
+                        attachment: p.attachment.clone(),
+                    },
+                    symmetry: p.symmetry.iter().map(|s| *s as usize).collect(),
+                    mirror: p.mirror,
+                })
+                .collect(),
+        };
+        if let Some(bad) = changed.parts.iter().position(|p| p.parent < -1) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("part {bad} has parent index {}", changed.parts[bad].parent));
+        }
+        let mut doc = self.world.editor.take().unwrap_or_default();
+        // Ids come from the world's counter: a part of a document and a part
+        // of a vessel never share one. Minted only if the report is sound.
+        let mut next = self.world.next_part_id;
+        let applied = doc.apply(&self.catalog, &report, || {
+            let id = next;
+            next = next.saturating_add(1);
+            id
+        });
+        let outcome = match applied {
+            Ok(ids) => {
+                self.world.next_part_id = next;
+                self.pending.editor = true;
+                self.world.editor = Some(doc);
+                return Outcome { editor: self.editor_answer(ids), ..Outcome::ok() };
+            }
+            Err(e) => Outcome::new(cp::Status::InvalidArgument, e.to_string()),
+        };
+        self.world.editor = Some(doc);
+        outcome
+    }
+
+    /// A command on the open craft document, from the UI.
+    fn op_document(&mut self, change: impl FnOnce(&mut CraftDoc, &Catalog) -> Result<(), craft::DocError>) -> Outcome {
+        let Some(doc) = self.world.editor.as_mut() else {
+            return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+        };
+        let before = doc.revision;
+        match change(doc, &self.catalog) {
+            Ok(()) => {
+                self.pending.editor |= doc.revision != before;
+                Outcome::ok()
+            }
+            Err(e) => {
+                let status = match e {
+                    craft::DocError::UnknownPart(_) | craft::DocError::UnknownStage(_) => cp::Status::UnknownTarget,
+                    craft::DocError::Invalid(_) => cp::Status::InvalidArgument,
+                    craft::DocError::Refused(_) => cp::Status::Refused,
+                };
+                Outcome::new(status, e.to_string())
+            }
+        }
+    }
+
+    fn op_set_part_stage(&mut self, c: &tp::SetPartStage) -> Outcome {
+        use tp::set_part_stage::To;
+        let target = match c.to {
+            Some(To::Stage(id)) => craft::StageTarget::Stage(id),
+            Some(To::NewStageAt(at)) => craft::StageTarget::NewAt(at as usize),
+            Some(To::Unstaged(_)) => craft::StageTarget::Unstaged,
+            None => return Outcome::new(cp::Status::InvalidArgument, "SetPartStage does not say where to"),
+        };
+        self.op_document(|doc, _| doc.set_stage(&c.parts, target))
+    }
+
+    fn op_set_tank_loadout(&mut self, c: &tp::SetTankLoadout) -> Outcome {
+        let tanks: Vec<catalog::TankDef> =
+            c.tanks.iter().map(|t| catalog::TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier }).collect();
+        self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, c.part, &tanks))
+    }
+
     fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
-        let Some(craft) = self.catalog.craft(&launch.craft) else {
-            return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft));
+        // The craft: the document open in the editor, or a named fixture.
+        let craft: std::sync::Arc<catalog::CraftDef> = if launch.craft.is_empty() {
+            let Some(doc) = self.world.editor.as_ref() else {
+                return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+            };
+            match doc.to_craft() {
+                Ok(craft) => std::sync::Arc::new(craft),
+                Err(why) => return Outcome::new(cp::Status::Refused, format!("the craft cannot be launched: {why}")),
+            }
+        } else {
+            match self.catalog.craft(&launch.craft) {
+                Some(craft) => craft.clone(),
+                None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft)),
+            }
         };
         let kinematics = self
             .catalog
             .site(&launch.site)
             .and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
-        let Some(kinematics) = kinematics else {
+        let Some(mut kinematics) = kinematics else {
             return Outcome::new(cp::Status::Unavailable, "the catalogue has no launch site");
         };
+        // A craft stands on the site as it stood in the editor: a root part
+        // that was turned there is turned here.
+        if let Some(root) = craft.parts.first() {
+            kinematics.rotation = world::turned_by_rest_rotation(kinematics.rotation, &root.placement);
+        }
         let prelaunch = save::encode(&self.world);
-        let id = match self.world.launch_from(&self.catalog, &launch.craft, kinematics) {
+        let id = match self.world.launch_craft(&self.catalog, &craft, kinematics) {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
@@ -2329,6 +2456,11 @@ impl Core {
             Op::FlyVessel(f) => self.op_fly(f.vessel),
             Op::RecoverVessel(r) => self.op_recover(r.vessel),
             Op::TerminateVessel(t) => self.op_terminate(t.vessel),
+            Op::SetPartStage(c) => self.op_set_part_stage(&c),
+            Op::MoveStage(c) => self.op_document(|doc, _| doc.move_stage(c.stage, c.to as usize)),
+            Op::AddStage(c) => self.op_document(|doc, _| doc.add_stage(c.at as usize).map(drop)),
+            Op::RemoveStage(c) => self.op_document(|doc, _| doc.remove_stage(c.stage)),
+            Op::SetTankLoadout(c) => self.op_set_tank_loadout(&c),
         };
         self.reply(origin, outcome);
     }

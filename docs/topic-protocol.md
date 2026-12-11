@@ -89,7 +89,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 
 | Scope | `id` | Defined now | Planned (indicative) |
 |---|---|---|---|
-| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES` | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_CRAFT`, `EDITOR_PREVIEW` |
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4) | `CATALOG` (resources, tiers, part definitions), `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
 | Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
@@ -128,6 +128,67 @@ The client library shares one wire subscription among any number of local subscr
 `payload` is a `oneof`. Each `TopicKind` has exactly one payload case; the client discards a frame whose case does not match the subscription.
 
 The server sends a frame when the state changes, and only then (§6).
+
+### 5.4 The editor's craft: `EDITOR_CRAFT`
+
+Status: **stable for the staging stack** (2026-12-11; topic protocol version 5). Implemented by `nova-server` (`crates/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `crates/nova-server/tests/editor.rs`. No UI reads it yet.
+
+The craft being built is a document on the server (architecture §9). KSP's editor reports assembly to the server; everything else about the craft, staging first of all, lives only in the document. A UI draws the document from this topic and changes it with the commands below. It does not read stock's staging, and stock's staging stack is hidden in the editor.
+
+**Addressing.** `TopicRef { kind: EDITOR_CRAFT, id: 0 }`: world scope, because one document is open at a time. `TopicAbsent { UNKNOWN }` while none is: before the editor has been entered in this game. The document stays open (and the topic live) after a launch and through the flight, since reverting to the editor returns to it; a UI shows it only in the editor scene (`SESSION.scene`).
+
+**Frames.** Never a delta. The whole payload is resent whenever `revision` changes, which is on every change to the document: assembly in KSP, a staging command, a loadout. A revert to the editor replaces the timeline (§6.5) and re-answers the subscription with the document as it was launched.
+
+```
+EditorCraft {
+  revision                 // uint64; changes with every change
+  name                     // the craft's name as KSP's editor has it
+  root                     // part id of the craft's root; 0 while the craft has no parts
+  parts:  [CraftPart]      // the craft only: root first, parents before children
+  stages: [CraftStage]     // firing order: stages[0] fires first
+  loose_parts              // how many parts are detached (not listed)
+  launchable, problem      // whether Launch would be accepted; if not, why (display text)
+}
+CraftPart {
+  id, parent               // part ids (D18: also KSP's persistentId); parent 0 for the root
+  name, title              // definition name; display title
+  stage                    // CraftStage.id it is in; 0 if in none
+  stageable                // it does something when its stage fires (may be put in a stage)
+  engine, decoupler, command   // what it is, for the icon; more than one may be set
+  symmetry: [part id]      // the rest of its symmetry group that is in the craft
+  tanks: [LoadoutSlice]    // what its tanks hold at launch: resource, capacity (L), tier
+}
+CraftStage {
+  id                       // stable while the stage exists; never 0; never reused in a document
+  parts: [part id]         // craft parts in the stage, in the order they were put there
+}
+```
+
+What a UI can rely on:
+
+- **Firing order is list order.** `stages[0]` fires first. There are no stage numbers on the wire; a UI that wants stock's numbering shows `stages.length - 1 - index`.
+- **A stage is its id, not its position.** Ids survive reordering, so they are the key for rendering and for drag and drop. A stage id is never zero and is not reused within a document.
+- **Every staged part is in exactly one stage**, and `CraftPart.stage` agrees with the `CraftStage.parts` that lists it. Only `stageable` parts are ever in a stage. A stageable part with `stage = 0` never fires.
+- **A stage can be empty:** one the player added and has not filled, or one whose parts are all detached at the moment. Launching skips empty stages. A stage that loses its last part to a staging command, or to that part being deleted, disappears; an added stage stays until removed or until it has been filled and emptied.
+- **Detached parts are not in the craft.** A subtree the player has pulled off and holds (or has put down unattached) is in neither `parts` nor any `CraftStage.parts`; `loose_parts` counts them. They keep their ids, their configuration and their place in the staging order, and reappear with all three when re-attached. A part's id and configuration end only when the part is deleted.
+- **New parts arrive already staged.** The server gives a stageable part a default place the first time it is part of the craft (stock's rule: an engine fires before the decoupler above it drops it; with `k` decouplers between a part and the root, an engine goes `2k` stages from the end of the order and a decoupler `2k + 1`, stages being added at the front as needed). After that only commands move it.
+- **Symmetry is information, not behaviour.** `symmetry` lists a part's counterparts so a UI can draw and move a group as one; the server moves exactly the parts a command names.
+
+**Commands** (§8; `UNAVAILABLE` while no document is open). Positions are indices into `stages` as it is when the command is processed. Use stage ids and part ids from the latest frame; a command naming one that has since gone is `UNKNOWN_TARGET` and changes nothing. The frame showing the result precedes the `CommandResult` in the same message, so no optimistic state is needed.
+
+| Command | Effect | Refusals |
+|---|---|---|
+| `SetPartStage { parts, stage }` | Moves the parts to the end of an existing stage, in the order given. | `UNKNOWN_TARGET`: a part or the stage is not in the document. `REFUSED`: a part is not stageable. `INVALID_ARGUMENT`: no parts, a part named twice, no target. All or nothing. |
+| `SetPartStage { parts, new_stage_at }` | Inserts a new stage at that position (0: first to fire; `stages.length`: last) and moves the parts into it. | As above; `INVALID_ARGUMENT` for a position beyond `stages.length`. |
+| `SetPartStage { parts, unstaged }` | Takes the parts out of the order: they never fire. | As above. |
+| `MoveStage { stage, to }` | Moves a stage so that its index is `to` afterwards (0 to `stages.length - 1`). | `UNKNOWN_TARGET`, `INVALID_ARGUMENT`. |
+| `AddStage { at }` | Inserts an empty stage at `at` (0 to `stages.length`). Its id is in the frame that precedes the result. | `INVALID_ARGUMENT`. |
+| `RemoveStage { stage }` | Removes an empty stage. | `REFUSED` if it holds parts, detached ones included. |
+| `SetTankLoadout { part, tanks }` | Divides the part's tank volume as given (all full at launch); an empty list restores the definition's default. | `REFUSED`: no tank, does not fit, a resource the tank cannot hold. `INVALID_ARGUMENT`: unknown resource, bad number. |
+
+Dragging one part out of a stage that holds only it into a new stage is one command (`new_stage_at`); the emptied stage goes in the same step, and `new_stage_at` is counted before it goes.
+
+Not on the topic yet: previews (delta-v, mass, power: `EDITOR_PREVIEW`), feed marks, decoupler options, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id).
 
 ## 6. Time-varying values
 
@@ -298,6 +359,6 @@ Still open:
 1. **Who is told the active vessel first?** The UI takes the active vessel from the server's `SESSION` topic; KSP knows a frame earlier. One frame of disagreement between the navball (KSP) and the panels (server) is assumed acceptable.
 2. **Clock drift tolerance.** Proposed: 20 ms of real time (so `0.02 × rate` seconds of UT) before the server sends a correction.
 3. **Catalogue contents.** Resources only, or part definitions and tier tables too? Proposed: all of it, so the editor's duplicated physics leaves the UI.
-4. **Editor.** The craft document, its configuration ops and server-computed previews fit this protocol but are not designed here.
+4. **Editor.** The craft document and its staging are `EDITOR_CRAFT` (§5.4). Server-computed previews and the rest of configuration (feed marks, decoupler options, insulation) are not designed. Whether `RemoveStage` should take a stage that still holds parts (and where they would go) is the owner's to say; it refuses.
 5. **Rate shown to the player under warp.** Per UT second (as now) or per real second? Proposed: per UT second.
 6. **More than one UI client.** Proposed: supported, and any authenticated client may send commands; a browser beside the game is useful for development and tests.

@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 5;
+  PROTOCOL_VERSION_CURRENT = 6;
 }
 
 // ---------------------------------------------------------------------------
@@ -507,7 +507,9 @@ message Command {
     ReportInstall report_install = 30;
     // DEVELOPMENT AND TESTS ONLY: see DevPlace.
     DevPlace dev_place = 50;
-    // Editor: defined for shape only; the server answers UNIMPLEMENTED.
+    // Editor (see "The editor" below). NewCraft and StructureChanged are
+    // implemented; the others are defined for shape only and answered
+    // UNIMPLEMENTED.
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
     StructureChanged structure_changed = 42;
@@ -535,7 +537,10 @@ message RequestScene {
   Scene scene = 1;
 }
 message Launch {
-  string craft = 1;  // craft name: one of the server's crafts
+  // Empty: the craft document open in the editor. Otherwise the name of one
+  // of the server's fixture crafts (crates/nova-server/src/crafts.rs), for
+  // tests and development.
+  string craft = 1;
   string site = 2;   // "LaunchPad" or "Runway"
   repeated string crew = 3;
 }
@@ -601,9 +606,89 @@ message SurfacePlace {
 message OpenCraft {
   string name = 1;
 }
+// ---------------------------------------------------------------------------
+// The editor (architecture §9)
+// ---------------------------------------------------------------------------
+//
+// The craft being built is a document on the server. Assembly stays in
+// KSP's editor: after every change the client sends the whole of what the
+// editor then holds (StructureChanged), and the server brings the document
+// in line with it. Configuration (staging order, later tank loadout and the
+// rest) is the server's alone, keyed by part id, edited by the UI through
+// the topic channel; the client never sends or holds it.
+//
+// Part ids are minted by the server (D13). A part the editor has just
+// created is reported with id 0; the CommandResult carries the id of every
+// part of the report, in the report's order, and the client writes them
+// into Part.persistentId (D18). CHOICE: ids come back in the answer to the
+// report that first shows the part, one round trip per change however
+// many parts it creates (a symmetric placement, a copied subtree), not a
+// request per part. Until the answer arrives the part has no id; a second
+// report sent in that window names it 0 again, the server replaces the ids
+// it minted for the first with new ones, and the answers, applied in order,
+// leave both sides agreeing. The client therefore keeps one report in
+// flight at a time except where it must not wait (Launch).
+//
+// What a report does to the document:
+// - a part reported with an id the document holds keeps its id and its
+//   configuration, whatever happened to it (moved, re-rooted, detached,
+//   re-attached);
+// - a part reported with id 0, with an id the document does not hold, or
+//   with an id an earlier part of the same report already claimed, is a new
+//   part: it gets a new id and default configuration, and if it is staged
+//   by default, its default place in the staging order;
+// - a part of the document that the report does not name has been deleted:
+//   its id and configuration are gone.
+//
+// Loose subtrees: parts the player has detached and holds, or has put down
+// unattached, are reported too, as trees whose root is marked `loose`.
+// They are not part of the craft (not launched, not in the craft topic's
+// part list) but keep their ids and configuration, and their place in the
+// staging order, until they are deleted.
+
+// A new, empty document replaces the open one. Sent when the editor starts
+// with nothing in it. The result's `editor` carries the new revision.
 message NewCraft {}
+
 message StructureChanged {
-  nova.v1.VesselStructure structure = 1;
+  // Everything the editor holds. Parents before children; `parent` is an
+  // index into this list.
+  repeated EditorPart parts = 1;
+  string name = 2;  // the craft's name as the editor has it
+  // Height of the craft root's origin above the craft's lowest point,
+  // metres, measured from KSP's colliders: what the server cannot know.
+  // 0: not measured; the server then uses the lowest attach node.
+  double root_height = 3;
+}
+
+message EditorPart {
+  uint32 id = 1;         // the server's id; 0 for a part that has none yet
+  string part_name = 2;  // AvailablePart.name
+  sint32 parent = 3;     // index into StructureChanged.parts; -1 for the root of a tree
+  // On the root of a tree: this tree is not the craft. At most one root in
+  // a report is not loose.
+  bool loose = 4;
+  // Pose in the editor's frame, KSP's axes (+Y up in the VAB): `position`
+  // relative to the root of the part's own tree, `rotation` absolute.
+  nova.v1.Vec3 position = 5;
+  nova.v1.Quat rotation = 6;
+  // How it is attached to its parent; unset on a root. Node indices are
+  // into LoadedPart.attach_nodes; -1 with srf_attach_pos set for a surface
+  // attachment.
+  nova.v1.Attachment attachment = 7;
+  // The other parts of its symmetry group, as indices into
+  // StructureChanged.parts.
+  repeated uint32 symmetry = 8;
+  bool mirror = 9;  // mirror symmetry; radial otherwise
+}
+
+// In CommandResult for NewCraft and StructureChanged.
+message EditorAnswer {
+  // StructureChanged: the id of each part of the report, in its order.
+  repeated uint32 part_ids = 1;
+  // The document's revision after the command (EditorCraft.revision on the
+  // topic channel).
+  uint64 revision = 2;
 }
 message Undo {}
 message Redo {}
@@ -620,6 +705,8 @@ message CommandResult {
   uint32 vessel = 4;
   // ReportInstall.
   InstallCheck install = 5;
+  // NewCraft, StructureChanged.
+  EditorAnswer editor = 6;
 }
 
 // ---------------------------------------------------------------------------
@@ -658,9 +745,9 @@ message CommandResult {
 // which were built from the definitions in use. Saves name parts and
 // resources; loading one that names something the catalogue lacks fails.
 //
-// Crafts are the server's. Until the editor exists (architecture §9) the
-// ones that can be launched are fixtures compiled into it
-// (crates/nova-server/src/crafts.rs).
+// Crafts are the server's: the document open in the editor (see "The
+// editor"), and, for tests and development, fixtures compiled into the
+// server (crates/nova-server/src/crafts.rs).
 
 message ReportInstall {
   // Every part KSP's part loader holds.

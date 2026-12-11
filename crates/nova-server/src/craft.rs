@@ -1,0 +1,1071 @@
+//! The craft document: the craft open in the editor (docs/architecture.md
+//! §9).
+//!
+//! A document is the server's. It holds
+//!
+//! - **structure**: the rooted craft, and the *loose* subtrees the player
+//!   has detached and holds or has put down. Structure is reported by KSP's
+//!   editor, whole, after every change ([`CraftDoc::apply`]); the server
+//!   never works it out.
+//! - **configuration**, keyed by part id: the staging order, and per part
+//!   what its definition's defaults do not say ([`PartConfig`]). Only the
+//!   server holds it; it is edited by commands ([`CraftDoc::set_stage`] and
+//!   the rest).
+//!
+//! Identity. A part's id is minted when a report first shows the part and
+//! lasts until a report no longer shows it: detaching a subtree and
+//! attaching it again, moving it, changing the root, all keep ids and
+//! configuration. Only deleting a part destroys them.
+//!
+//! Staging is Nova's own. The order is a list of stages, first to fire
+//! first, each with a stable id. A part that fires when staged (an engine,
+//! a decoupler) is given a default place the first time it is part of the
+//! craft ([`default_depth`]), so a craft is launchable before any UI has
+//! touched it; after that only commands move it.
+//!
+//! Plain data and pure functions: no IO, no clock, deterministic.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use nova_proto::save as pb;
+
+use crate::catalog::{Catalog, CraftDef, CraftPart, PartDef, Placement, TankDef, TIER_MLI, TIER_ZBO};
+use crate::world::PartId;
+
+pub type StageId = u32;
+
+/// Most parts one report may hold. A craft of the scale target is about a
+/// thousand.
+pub const MAX_PARTS: usize = 20_000;
+/// Most stages a document may hold.
+pub const MAX_STAGES: usize = 1_000;
+
+/// Gap left under a craft put on a launch site, metres.
+pub const LAUNCH_CLEARANCE: f64 = 0.15;
+
+/// What the player has chosen for one part; everything `None` or empty is
+/// the definition's default. Room for what comes next: decoupler options,
+/// insulation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartConfig {
+    /// How the part's tank volume is divided, where that is not the
+    /// definition's default loadout. All full at launch.
+    pub tanks: Option<Vec<TankDef>>,
+    /// Stages the part's tanks are marked as also feeding
+    /// ([`crate::world::Part::feeds`]).
+    pub feeds: Vec<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocPart {
+    pub id: PartId,
+    /// Zero for the root of the craft or of a loose subtree.
+    pub parent: PartId,
+    pub name: String,
+    /// `None`: the catalogue has no definition for the part. It is kept;
+    /// a craft that has one cannot be launched.
+    pub def: Option<Arc<PartDef>>,
+    /// In a loose subtree: not part of the craft.
+    pub loose: bool,
+    /// Pose in the editor's frame (position relative to the root of the
+    /// part's own tree) and how it is attached to its parent.
+    pub placement: Placement,
+    /// The other parts of its symmetry group.
+    pub symmetry: Vec<PartId>,
+    pub mirror: bool,
+    /// Its place in the staging order has been decided: by the default
+    /// rule when it first became part of the craft, or by a command.
+    pub staging_decided: bool,
+    pub config: PartConfig,
+}
+
+impl DocPart {
+    /// It does something when its stage fires.
+    pub fn stageable(&self) -> bool {
+        self.def.as_deref().is_some_and(stageable)
+    }
+}
+
+/// Whether a part of this definition fires with a stage: engines ignite,
+/// decouplers separate. Nothing else is staged yet.
+pub fn stageable(def: &PartDef) -> bool {
+    def.engine.is_some() || def.decoupler.is_some()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocStage {
+    pub id: StageId,
+    /// Loose parts included: a held part keeps its place.
+    pub parts: Vec<PartId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CraftDoc {
+    pub name: String,
+    /// Changes with every change.
+    pub revision: u64,
+    /// The craft first (root first, parents before children), then each
+    /// loose subtree, in the same order.
+    pub parts: Vec<DocPart>,
+    /// Firing order: the first fires first.
+    pub stages: Vec<DocStage>,
+    pub next_stage_id: StageId,
+    /// Height of the root part's origin above the craft's lowest point as
+    /// the editor measured it, metres; 0 if it did not.
+    pub root_height: f64,
+}
+
+/// One part of a structure report (`nova.control.EditorPart`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportedPart {
+    pub id: PartId,
+    pub name: String,
+    /// Index into the report; `None` for the root of a tree.
+    pub parent: Option<usize>,
+    pub loose: bool,
+    pub placement: Placement,
+    /// Indices into the report.
+    pub symmetry: Vec<usize>,
+    pub mirror: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub name: String,
+    pub root_height: f64,
+    pub parts: Vec<ReportedPart>,
+}
+
+/// Where a staging command puts parts.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum StageTarget {
+    Stage(StageId),
+    /// A new stage at this position of the order as it is before the
+    /// command.
+    NewAt(usize),
+    Unstaged,
+}
+
+/// Why a command on the document was not carried out. Nothing changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DocError {
+    UnknownPart(PartId),
+    UnknownStage(StageId),
+    Invalid(String),
+    Refused(String),
+}
+
+impl std::fmt::Display for DocError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DocError::UnknownPart(p) => write!(f, "the craft has no part {p}"),
+            DocError::UnknownStage(s) => write!(f, "the craft has no stage {s}"),
+            DocError::Invalid(m) | DocError::Refused(m) => f.write_str(m),
+        }
+    }
+}
+
+impl Default for CraftDoc {
+    fn default() -> Self {
+        CraftDoc::new()
+    }
+}
+
+impl CraftDoc {
+    pub fn new() -> Self {
+        CraftDoc { name: String::new(), revision: 1, parts: Vec::new(), stages: Vec::new(), next_stage_id: 1, root_height: 0.0 }
+    }
+
+    pub fn part(&self, id: PartId) -> Option<&DocPart> {
+        self.parts.iter().find(|p| p.id == id)
+    }
+
+    fn part_mut(&mut self, id: PartId) -> Option<&mut DocPart> {
+        self.parts.iter_mut().find(|p| p.id == id)
+    }
+
+    /// The craft's root part, if the craft has parts.
+    pub fn root(&self) -> Option<&DocPart> {
+        self.parts.first().filter(|p| !p.loose)
+    }
+
+    /// The parts of the craft: root first, parents before children.
+    pub fn craft_parts(&self) -> impl Iterator<Item = &DocPart> {
+        self.parts.iter().filter(|p| !p.loose)
+    }
+
+    pub fn loose_parts(&self) -> impl Iterator<Item = &DocPart> {
+        self.parts.iter().filter(|p| p.loose)
+    }
+
+    /// The stage a part is in.
+    pub fn stage_of(&self, part: PartId) -> Option<StageId> {
+        self.stages.iter().find(|s| s.parts.contains(&part)).map(|s| s.id)
+    }
+
+    fn mint_stage(&mut self) -> StageId {
+        let id = self.next_stage_id.max(1);
+        self.next_stage_id = id + 1;
+        id
+    }
+
+    /// Bring the document in line with what the editor holds. Returns the
+    /// id of every part of the report, in its order. On an error nothing
+    /// has changed and no id was minted.
+    ///
+    /// The rules are in proto/nova_control.proto, "The editor".
+    pub fn apply(&mut self, catalog: &Catalog, report: &Report, mut mint: impl FnMut() -> PartId) -> Result<Vec<PartId>, DocError> {
+        let n = report.parts.len();
+        if n > MAX_PARTS {
+            return Err(DocError::Invalid(format!("a craft of {n} parts is more than the {MAX_PARTS} a document may hold")));
+        }
+        if !report.root_height.is_finite() || report.root_height < 0.0 {
+            return Err(DocError::Invalid(format!("root height is {}", report.root_height)));
+        }
+        // Structure: parents before children; which tree each part is in.
+        let mut loose = vec![false; n];
+        let mut craft_roots = 0;
+        for (i, p) in report.parts.iter().enumerate() {
+            match p.parent {
+                None => {
+                    loose[i] = p.loose;
+                    if !p.loose {
+                        craft_roots += 1;
+                    }
+                }
+                Some(parent) if parent < i => loose[i] = loose[parent],
+                Some(parent) => {
+                    return Err(DocError::Invalid(format!("part {i} names part {parent} as its parent, which does not come before it")));
+                }
+            }
+            if p.name.is_empty() {
+                return Err(DocError::Invalid(format!("part {i} has no part name")));
+            }
+            if let Some(bad) = p.symmetry.iter().find(|s| **s >= n || **s == i) {
+                return Err(DocError::Invalid(format!("part {i} names part {bad} as a symmetry counterpart")));
+            }
+            if !placement_is_finite(&p.placement) {
+                return Err(DocError::Invalid(format!("part {i} has a pose that is not a number")));
+            }
+        }
+        if craft_roots > 1 {
+            return Err(DocError::Invalid(format!("{craft_roots} trees are reported as the craft; there is one craft")));
+        }
+
+        // Identity: an id the document holds, claimed once, is kept.
+        let mut known: BTreeMap<PartId, DocPart> = std::mem::take(&mut self.parts).into_iter().map(|p| (p.id, p)).collect();
+        let mut ids: Vec<PartId> = Vec::with_capacity(n);
+        let mut carried: Vec<Option<DocPart>> = Vec::with_capacity(n);
+        for p in &report.parts {
+            match known.remove(&p.id) {
+                Some(old) if p.id != 0 => {
+                    ids.push(p.id);
+                    carried.push(Some(old));
+                }
+                other => {
+                    if let Some(old) = other {
+                        known.insert(old.id, old);
+                    }
+                    ids.push(0);
+                    carried.push(None);
+                }
+            }
+        }
+        for id in ids.iter_mut().filter(|id| **id == 0) {
+            *id = mint();
+        }
+
+        // The craft first, then the loose subtrees; report order within each.
+        let order = (0..n).filter(|i| !loose[*i]).chain((0..n).filter(|i| loose[*i]));
+        let mut parts = Vec::with_capacity(n);
+        for i in order {
+            let p = &report.parts[i];
+            let old = carried[i].take();
+            // A part is the part it was created as: a report cannot turn
+            // one into another and keep its configuration.
+            let (config, staging_decided) = match old {
+                Some(old) if old.name == p.name => (old.config, old.staging_decided),
+                _ => (PartConfig::default(), false),
+            };
+            parts.push(DocPart {
+                id: ids[i],
+                parent: p.parent.map_or(0, |parent| ids[parent]),
+                name: p.name.clone(),
+                def: catalog.part(&p.name).cloned(),
+                loose: loose[i],
+                placement: p.placement.clone(),
+                symmetry: p.symmetry.iter().map(|s| ids[*s]).collect(),
+                mirror: p.mirror,
+                staging_decided,
+                config,
+            });
+        }
+        self.parts = parts;
+        self.name = report.name.clone();
+        self.root_height = report.root_height;
+
+        // Parts that are gone leave the staging order, and a stage that
+        // loses its last part that way goes with it.
+        let present: BTreeSet<PartId> = self.parts.iter().map(|p| p.id).collect();
+        self.stages.retain_mut(|s| {
+            let before = s.parts.len();
+            s.parts.retain(|id| present.contains(id));
+            before == 0 || !s.parts.is_empty()
+        });
+        // A part of another kind under a kept id is a new part: not staged.
+        let undecided: BTreeSet<PartId> = self.parts.iter().filter(|p| !p.staging_decided).map(|p| p.id).collect();
+        self.stages.retain_mut(|s| {
+            let before = s.parts.len();
+            s.parts.retain(|id| !undecided.contains(id));
+            before == 0 || !s.parts.is_empty()
+        });
+
+        self.stage_new_parts();
+        self.revision += 1;
+        Ok(ids)
+    }
+
+    /// Give every stageable part that is in the craft for the first time
+    /// its default place in the order.
+    fn stage_new_parts(&mut self) {
+        let depths = default_depths(self);
+        let new: Vec<(PartId, usize)> = self
+            .craft_parts()
+            .filter(|p| !p.staging_decided && p.stageable())
+            .filter_map(|p| depths.get(&p.id).map(|d| (p.id, *d)))
+            .collect();
+        for (id, depth) in new {
+            // Depth counts from the end of the firing order: depth 0 is the
+            // last stage to fire. Stages are added at the front as needed.
+            while self.stages.len() <= depth && self.stages.len() < MAX_STAGES {
+                let stage = self.mint_stage();
+                self.stages.insert(0, DocStage { id: stage, parts: Vec::new() });
+            }
+            let index = self.stages.len().saturating_sub(1).saturating_sub(depth);
+            if let Some(stage) = self.stages.get_mut(index) {
+                stage.parts.push(id);
+            }
+        }
+        for p in self.parts.iter_mut().filter(|p| !p.loose) {
+            p.staging_decided = true;
+        }
+    }
+
+    /// Put `parts` in a stage, taking each out of the one it is in.
+    pub fn set_stage(&mut self, parts: &[PartId], target: StageTarget) -> Result<(), DocError> {
+        if parts.is_empty() {
+            return Err(DocError::Invalid("no parts named".to_string()));
+        }
+        let mut seen = BTreeSet::new();
+        for id in parts {
+            let part = self.part(*id).ok_or(DocError::UnknownPart(*id))?;
+            if !part.stageable() {
+                return Err(DocError::Refused(format!("part {id} ({}) does nothing when staged", part.name)));
+            }
+            if !seen.insert(*id) {
+                return Err(DocError::Invalid(format!("part {id} is named twice")));
+            }
+        }
+        match target {
+            StageTarget::Stage(stage) if !self.stages.iter().any(|s| s.id == stage) => return Err(DocError::UnknownStage(stage)),
+            StageTarget::NewAt(at) if at > self.stages.len() => {
+                return Err(DocError::Invalid(format!("position {at} is beyond the {} stages there are", self.stages.len())));
+            }
+            StageTarget::NewAt(_) if self.stages.len() >= MAX_STAGES => {
+                return Err(DocError::Refused(format!("a craft may have {MAX_STAGES} stages")));
+            }
+            _ => {}
+        }
+        let target_id = match target {
+            StageTarget::Stage(stage) => Some(stage),
+            StageTarget::NewAt(at) => {
+                let stage = self.mint_stage();
+                self.stages.insert(at, DocStage { id: stage, parts: Vec::new() });
+                Some(stage)
+            }
+            StageTarget::Unstaged => None,
+        };
+        // Out of where they are; a stage emptied by that is removed, unless
+        // it is where they are going.
+        self.stages.retain_mut(|s| {
+            let before = s.parts.len();
+            s.parts.retain(|id| !seen.contains(id));
+            before == 0 || !s.parts.is_empty() || Some(s.id) == target_id
+        });
+        if let Some(stage) = target_id.and_then(|id| self.stages.iter_mut().find(|s| s.id == id)) {
+            stage.parts.extend_from_slice(parts);
+        }
+        for id in parts {
+            if let Some(p) = self.part_mut(*id) {
+                p.staging_decided = true;
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Move a stage to position `to` of the order.
+    pub fn move_stage(&mut self, stage: StageId, to: usize) -> Result<(), DocError> {
+        let from = self.stages.iter().position(|s| s.id == stage).ok_or(DocError::UnknownStage(stage))?;
+        if to >= self.stages.len() {
+            return Err(DocError::Invalid(format!("position {to} is beyond the {} stages there are", self.stages.len())));
+        }
+        if from != to {
+            let s = self.stages.remove(from);
+            self.stages.insert(to, s);
+            self.revision += 1;
+        }
+        Ok(())
+    }
+
+    /// Insert an empty stage at position `at`.
+    pub fn add_stage(&mut self, at: usize) -> Result<StageId, DocError> {
+        if at > self.stages.len() {
+            return Err(DocError::Invalid(format!("position {at} is beyond the {} stages there are", self.stages.len())));
+        }
+        if self.stages.len() >= MAX_STAGES {
+            return Err(DocError::Refused(format!("a craft may have {MAX_STAGES} stages")));
+        }
+        let id = self.mint_stage();
+        self.stages.insert(at, DocStage { id, parts: Vec::new() });
+        self.revision += 1;
+        Ok(id)
+    }
+
+    /// Remove an empty stage.
+    pub fn remove_stage(&mut self, stage: StageId) -> Result<(), DocError> {
+        let at = self.stages.iter().position(|s| s.id == stage).ok_or(DocError::UnknownStage(stage))?;
+        if !self.stages[at].parts.is_empty() {
+            return Err(DocError::Refused(format!("stage {stage} holds {} part(s); move them first", self.stages[at].parts.len())));
+        }
+        self.stages.remove(at);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Divide a part's tank volume as given; an empty list returns it to
+    /// the definition's default loadout.
+    pub fn set_tank_loadout(&mut self, catalog: &Catalog, part: PartId, tanks: &[TankDef]) -> Result<(), DocError> {
+        let p = self.part(part).ok_or(DocError::UnknownPart(part))?;
+        let def = p.def.clone().ok_or_else(|| DocError::Refused(format!("part {part} ({}) has no Nova definition", p.name)))?;
+        if def.tanks.is_empty() && def.tank_volume.is_none() {
+            return Err(DocError::Refused(format!("part {part} ({}) has no tank", p.name)));
+        }
+        let volume = def.tank_volume.as_ref().map_or_else(|| def.tanks.iter().map(|t| t.capacity).sum(), |v| v.volume);
+        let mut total = 0.0;
+        let mut named = BTreeSet::new();
+        for t in tanks {
+            if catalog.resource(&t.resource).is_none() {
+                return Err(DocError::Invalid(format!("there is no resource {:?}", t.resource)));
+            }
+            if !named.insert(t.resource.as_str()) {
+                return Err(DocError::Invalid(format!("{:?} is named twice", t.resource)));
+            }
+            if let Some(holds) = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref()) {
+                if !holds.contains(&t.resource) {
+                    return Err(DocError::Refused(format!("this tank cannot hold {}", t.resource)));
+                }
+            }
+            if !t.capacity.is_finite() || t.capacity <= 0.0 {
+                return Err(DocError::Invalid(format!("a capacity of {} L for {}", t.capacity, t.resource)));
+            }
+            if !(TIER_MLI..=TIER_ZBO).contains(&t.tier) {
+                return Err(DocError::Invalid(format!("insulation tier {}", t.tier)));
+            }
+            total += t.capacity;
+        }
+        if total > volume * (1.0 + 1e-9) {
+            return Err(DocError::Refused(format!("{total} L is more than the tank's {volume} L")));
+        }
+        let config = if tanks.is_empty() || tanks == def.tanks.as_slice() { None } else { Some(tanks.to_vec()) };
+        if let Some(p) = self.part_mut(part) {
+            if p.config.tanks != config {
+                p.config.tanks = config;
+                self.revision += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the craft cannot be launched, if it cannot.
+    pub fn problem(&self) -> Option<String> {
+        if self.root().is_none() {
+            return Some("the craft has no parts".to_string());
+        }
+        let undefined: BTreeSet<&str> = self.craft_parts().filter(|p| p.def.is_none()).map(|p| p.name.as_str()).collect();
+        if !undefined.is_empty() {
+            return Some(format!(
+                "the craft uses {}, which {} no Nova definition",
+                undefined.iter().copied().collect::<Vec<_>>().join(", "),
+                if undefined.len() == 1 { "has" } else { "have" }
+            ));
+        }
+        None
+    }
+
+    /// The craft as a vessel is built from: the rooted parts, the stages
+    /// that hold any of them, each part's configuration. Loose subtrees
+    /// stay in the document.
+    pub fn to_craft(&self) -> Result<CraftDef, String> {
+        if let Some(problem) = self.problem() {
+            return Err(problem);
+        }
+        let index: BTreeMap<PartId, usize> = self.craft_parts().enumerate().map(|(i, p)| (p.id, i)).collect();
+        let mut stage_of: BTreeMap<PartId, usize> = BTreeMap::new();
+        let mut fired = 0;
+        for stage in &self.stages {
+            let members: Vec<PartId> = stage.parts.iter().copied().filter(|id| index.contains_key(id)).collect();
+            if members.is_empty() {
+                continue;
+            }
+            for id in members {
+                stage_of.insert(id, fired);
+            }
+            fired += 1;
+        }
+        // World stages list parts in craft order.
+        let parts = self
+            .craft_parts()
+            .map(|p| CraftPart {
+                part: p.name.clone(),
+                parent: index.get(&p.parent).copied(),
+                stage: stage_of.get(&p.id).copied(),
+                feeds: p.config.feeds.clone(),
+                placement: p.placement.clone(),
+                tanks: p.config.tanks.clone(),
+            })
+            .collect();
+        let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
+        Ok(CraftDef { name: String::new(), title, parts, root_height: self.launch_height() })
+    }
+
+    /// Height of the root part's origin above the ground when the craft
+    /// stands on a launch site: what the editor measured, or else the
+    /// lowest attach node, plus a clearance.
+    fn launch_height(&self) -> f64 {
+        if self.root_height > 0.0 {
+            return self.root_height + LAUNCH_CLEARANCE;
+        }
+        let mut lowest = 0.0f64;
+        for p in self.craft_parts() {
+            let Some(def) = p.def.as_deref() else { continue };
+            let position = p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+            let rotation = p.placement.org_rot.as_ref().map(|q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
+            for node in &def.attach_nodes {
+                let offset = match rotation {
+                    Some(q) if q.iter().any(|x| *x != 0.0) => rotate(q, node.position),
+                    _ => node.position,
+                };
+                lowest = lowest.min(position[1] + offset[1]);
+            }
+        }
+        -lowest + LAUNCH_CLEARANCE
+    }
+
+    /// Check what every operation must leave true. For tests and debug
+    /// builds; a violation is a bug in this module.
+    pub fn check(&self) -> Result<(), String> {
+        let mut ids = BTreeSet::new();
+        let mut seen_loose = false;
+        let mut placed: BTreeMap<PartId, bool> = BTreeMap::new();
+        for (i, p) in self.parts.iter().enumerate() {
+            if p.id == 0 || !ids.insert(p.id) {
+                return Err(format!("part id {} is zero or used twice", p.id));
+            }
+            if p.loose {
+                seen_loose = true;
+            } else if seen_loose {
+                return Err(format!("craft part {} comes after a loose part", p.id));
+            }
+            if p.parent == 0 {
+                if !p.loose && i != 0 {
+                    return Err(format!("craft root {} is not first", p.id));
+                }
+            } else {
+                match placed.get(&p.parent) {
+                    Some(parent_loose) if *parent_loose == p.loose => {}
+                    Some(_) => return Err(format!("part {} is not in its parent's tree", p.id)),
+                    None => return Err(format!("part {} comes before its parent {}", p.id, p.parent)),
+                }
+            }
+            placed.insert(p.id, p.loose);
+        }
+        let mut staged = BTreeSet::new();
+        let mut stage_ids = BTreeSet::new();
+        for s in &self.stages {
+            if s.id == 0 || s.id >= self.next_stage_id || !stage_ids.insert(s.id) {
+                return Err(format!("stage id {} is zero, not minted or used twice", s.id));
+            }
+            for id in &s.parts {
+                let Some(p) = self.part(*id) else { return Err(format!("stage {} holds part {id}, which the document does not", s.id)) };
+                if !p.stageable() {
+                    return Err(format!("stage {} holds part {id}, which does nothing when staged", s.id));
+                }
+                if !staged.insert(*id) {
+                    return Err(format!("part {id} is in two stages"));
+                }
+            }
+        }
+        for p in &self.parts {
+            if let Some(bad) = p.symmetry.iter().find(|s| !ids.contains(s)) {
+                return Err(format!("part {} has symmetry counterpart {bad}, which the document does not hold", p.id));
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Persistence ---------------------------------------------------------
+
+    pub fn to_proto(&self) -> pb::CraftDocument {
+        pb::CraftDocument {
+            name: self.name.clone(),
+            revision: self.revision,
+            parts: self
+                .parts
+                .iter()
+                .map(|p| pb::DocumentPart {
+                    id: p.id,
+                    part_name: p.name.clone(),
+                    parent: p.parent,
+                    loose: p.loose,
+                    position: p.placement.org_pos.clone(),
+                    rotation: p.placement.org_rot.clone(),
+                    attachment: p.placement.attachment.clone(),
+                    symmetry: p.symmetry.clone(),
+                    mirror: p.mirror,
+                    staging_decided: p.staging_decided,
+                    configuration: Some(pb::PartConfiguration {
+                        has_tanks: p.config.tanks.is_some(),
+                        tanks: p
+                            .config
+                            .tanks
+                            .iter()
+                            .flatten()
+                            .map(|t| pb::TankStructure { resource: t.resource.clone(), capacity: t.capacity, insulation: t.tier })
+                            .collect(),
+                        feeds_stages: p.config.feeds.clone(),
+                    }),
+                })
+                .collect(),
+            stages: self.stages.iter().map(|s| pb::DocumentStage { id: s.id, parts: s.parts.clone() }).collect(),
+            next_stage_id: self.next_stage_id,
+            root_height: self.root_height,
+        }
+    }
+
+    /// The document a save holds. Checked: a damaged one is an error.
+    pub fn from_proto(catalog: &Catalog, d: &pb::CraftDocument) -> Result<CraftDoc, String> {
+        if d.parts.len() > MAX_PARTS || d.stages.len() > MAX_STAGES {
+            return Err("the craft document is too large".to_string());
+        }
+        if !d.root_height.is_finite() || d.root_height < 0.0 {
+            return Err(format!("the craft document's root height is {}", d.root_height));
+        }
+        let doc = CraftDoc {
+            name: d.name.clone(),
+            revision: d.revision.max(1),
+            parts: d
+                .parts
+                .iter()
+                .map(|p| {
+                    let c = p.configuration.clone().unwrap_or_default();
+                    DocPart {
+                        id: p.id,
+                        parent: p.parent,
+                        name: p.part_name.clone(),
+                        def: catalog.part(&p.part_name).cloned(),
+                        loose: p.loose,
+                        placement: Placement { org_pos: p.position.clone(), org_rot: p.rotation.clone(), attachment: p.attachment.clone() },
+                        symmetry: p.symmetry.clone(),
+                        mirror: p.mirror,
+                        staging_decided: p.staging_decided,
+                        config: PartConfig {
+                            tanks: c.has_tanks.then(|| {
+                                c.tanks.iter().map(|t| TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.insulation }).collect()
+                            }),
+                            feeds: c.feeds_stages.clone(),
+                        },
+                    }
+                })
+                .collect(),
+            stages: d.stages.iter().map(|s| DocStage { id: s.id, parts: s.parts.clone() }).collect(),
+            next_stage_id: d.next_stage_id.max(d.stages.iter().map(|s| s.id.saturating_add(1)).max().unwrap_or(1)).max(1),
+            root_height: d.root_height,
+        };
+        if doc.parts.iter().any(|p| !placement_is_finite(&p.placement)) {
+            return Err("the craft document has a pose that is not a number".to_string());
+        }
+        for p in &doc.parts {
+            for t in p.config.tanks.iter().flatten() {
+                if !t.capacity.is_finite() || t.capacity < 0.0 {
+                    return Err(format!("the craft document gives part {} a tank of {} L", p.id, t.capacity));
+                }
+            }
+        }
+        // A part the catalogue no longer knows as stageable cannot be in a
+        // stage; drop it there, as loading a vessel keeps an unknown part inert.
+        let mut doc = doc;
+        let stageable: BTreeSet<PartId> = doc.parts.iter().filter(|p| p.stageable()).map(|p| p.id).collect();
+        for s in &mut doc.stages {
+            s.parts.retain(|id| stageable.contains(id));
+        }
+        doc.check().map_err(|e| format!("the craft document is damaged: {e}"))?;
+        Ok(doc)
+    }
+}
+
+fn placement_is_finite(p: &Placement) -> bool {
+    let v = |v: &Option<pb::Vec3>| v.as_ref().is_none_or(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+    v(&p.org_pos)
+        && p.org_rot.as_ref().is_none_or(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite() && q.w.is_finite())
+        && p.attachment.as_ref().is_none_or(|a| v(&a.srf_attach_pos) && v(&a.srf_attach_normal))
+}
+
+/// `v` turned by the quaternion `q` (x, y, z, w), which need not be unit.
+fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    let (x, y, z, w) = (q[0] / n, q[1] / n, q[2] / n, q[3] / n);
+    // v + 2 w (u × v) + 2 u × (u × v), with u the vector part.
+    let c = [y * v[2] - z * v[1], z * v[0] - x * v[2], x * v[1] - y * v[0]];
+    let cc = [y * c[2] - z * c[1], z * c[0] - x * c[2], x * c[1] - y * c[0]];
+    [v[0] + 2.0 * (w * c[0] + cc[0]), v[1] + 2.0 * (w * c[1] + cc[1]), v[2] + 2.0 * (w * c[2] + cc[2])]
+}
+
+/// For every stageable part of the craft, its default *depth* in the
+/// staging order: 0 is the last stage to fire, 1 the one before it, and so
+/// on.
+///
+/// The rule is stock KSP's, which the old mod left in charge
+/// (`StageManager.FindStageIndices` with the stock decouplers' offsets):
+/// walking down from the root, an engine fires with the stage it hangs in;
+/// a decoupler fires one stage earlier than what is above it, and
+/// everything below a decoupler one stage earlier again, so that an engine
+/// burns out before the decoupler above it drops it. An engine with `k`
+/// decouplers between it and the root has depth `2k`; a decoupler with `k`
+/// above it has depth `2k + 1`.
+pub fn default_depths(doc: &CraftDoc) -> BTreeMap<PartId, usize> {
+    // Decouplers on the way to the root, the part itself not counted.
+    let mut above: BTreeMap<PartId, usize> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for p in doc.craft_parts() {
+        let inherited = above.get(&p.parent).copied().unwrap_or(0);
+        let is_decoupler = p.def.as_deref().is_some_and(|d| d.decoupler.is_some());
+        above.insert(p.id, inherited + usize::from(is_decoupler));
+        if p.stageable() {
+            out.insert(p.id, 2 * inherited + usize::from(is_decoupler));
+        }
+    }
+    out
+}
+
+/// See [`default_depths`].
+pub fn default_depth(doc: &CraftDoc, part: PartId) -> Option<usize> {
+    default_depths(doc).get(&part).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog() -> &'static Catalog {
+        Catalog::builtin()
+    }
+
+    fn part(name: &str, parent: Option<usize>) -> ReportedPart {
+        ReportedPart { name: name.to_string(), parent, ..Default::default() }
+    }
+
+    fn minter(next: &mut u32) -> impl FnMut() -> PartId + '_ {
+        move || {
+            *next += 1;
+            *next
+        }
+    }
+
+    /// probe, tank, upper engine, decoupler, tank, booster engine.
+    fn two_stage() -> Report {
+        Report {
+            name: "Test".to_string(),
+            root_height: 0.0,
+            parts: vec![
+                part("probeCore", None),
+                part("cryoTank", Some(0)),
+                part("vacEngine", Some(1)),
+                part("decoupler", Some(2)),
+                part("boosterTank", Some(3)),
+                part("boosterEngine", Some(4)),
+            ],
+        }
+    }
+
+    fn with_ids(mut report: Report, ids: &[PartId]) -> Report {
+        for (p, id) in report.parts.iter_mut().zip(ids) {
+            p.id = *id;
+        }
+        report
+    }
+
+    fn firing_order(doc: &CraftDoc) -> Vec<Vec<PartId>> {
+        doc.stages.iter().map(|s| s.parts.clone()).collect()
+    }
+
+    #[test]
+    fn new_parts_get_ids_and_a_default_firing_order_that_burns_before_it_drops() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6]);
+        doc.check().unwrap();
+        // Booster engine, then the decoupler, then the upper engine.
+        assert_eq!(firing_order(&doc), vec![vec![6], vec![4], vec![3]]);
+        // Every engine below a decoupler fires before that decoupler does.
+        let craft = doc.to_craft().unwrap();
+        assert_eq!(craft.parts.iter().map(|p| p.stage).collect::<Vec<_>>(), vec![None, None, Some(2), Some(1), None, Some(0)]);
+    }
+
+    #[test]
+    fn building_part_by_part_gives_the_same_order_as_reporting_the_whole() {
+        let whole = two_stage();
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let mut ids: Vec<PartId> = Vec::new();
+        for n in 1..=whole.parts.len() {
+            let mut report = Report { parts: whole.parts[..n].to_vec(), ..whole.clone() };
+            for (p, id) in report.parts.iter_mut().zip(&ids) {
+                p.id = *id;
+            }
+            ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+            doc.check().unwrap();
+        }
+        let mut at_once = CraftDoc::new();
+        let mut next = 0;
+        at_once.apply(catalog(), &whole, minter(&mut next)).unwrap();
+        assert_eq!(firing_order(&doc), firing_order(&at_once));
+        assert_eq!(doc.parts, at_once.parts);
+    }
+
+    #[test]
+    fn a_detached_subtree_keeps_ids_configuration_and_its_place_in_the_order() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        // The player reorders: the decoupler into a new first stage; and
+        // fills the booster tank differently.
+        doc.set_stage(&[ids[3]], StageTarget::NewAt(0)).unwrap();
+        let loadout = vec![TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 0 }];
+        doc.set_tank_loadout(catalog(), ids[4], &loadout).unwrap();
+        let order = firing_order(&doc);
+        let stage_ids: Vec<StageId> = doc.stages.iter().map(|s| s.id).collect();
+
+        // Detach the decoupler and everything below it: held.
+        let mut held = with_ids(two_stage(), &ids);
+        held.parts[3].parent = None;
+        held.parts[3].loose = true;
+        assert_eq!(doc.apply(catalog(), &held, minter(&mut next)).unwrap(), ids);
+        doc.check().unwrap();
+        assert_eq!(doc.craft_parts().map(|p| p.id).collect::<Vec<_>>(), ids[..3]);
+        assert_eq!(doc.loose_parts().map(|p| p.id).collect::<Vec<_>>(), ids[3..]);
+        // Not in the craft that would be launched...
+        let craft = doc.to_craft().unwrap();
+        assert_eq!(craft.parts.len(), 3);
+        assert_eq!(craft.parts.iter().filter_map(|p| p.stage).collect::<Vec<_>>(), vec![0]);
+        // ...but still holding its place and its configuration.
+        assert_eq!(firing_order(&doc), order);
+        assert_eq!(doc.part(ids[4]).unwrap().config.tanks, Some(loadout.clone()));
+
+        // Re-attached, somewhere else: everything is as it was.
+        let mut back = with_ids(two_stage(), &ids);
+        back.parts[3].parent = Some(1);
+        assert_eq!(doc.apply(catalog(), &back, minter(&mut next)).unwrap(), ids);
+        doc.check().unwrap();
+        assert_eq!(firing_order(&doc), order);
+        assert_eq!(doc.stages.iter().map(|s| s.id).collect::<Vec<_>>(), stage_ids);
+        assert_eq!(doc.part(ids[4]).unwrap().config.tanks, Some(loadout));
+        assert_eq!(next, 6, "no id was minted for a part that already had one");
+    }
+
+    #[test]
+    fn deleting_a_part_destroys_its_id_and_configuration_and_only_its() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        // Delete the booster engine.
+        let mut report = with_ids(two_stage(), &ids);
+        report.parts.pop();
+        doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        doc.check().unwrap();
+        assert!(doc.part(ids[5]).is_none());
+        // Its stage went with it; the others are untouched.
+        assert_eq!(firing_order(&doc), vec![vec![ids[3]], vec![ids[2]]]);
+        // The same kind of part put back is a new part with a new id.
+        let again = doc.apply(catalog(), &with_ids(two_stage(), &ids[..5]), minter(&mut next)).unwrap();
+        assert_eq!(&again[..5], &ids[..5]);
+        assert_eq!(again[5], 7);
+        // An id the document no longer holds is not honoured.
+        let mut stale = with_ids(two_stage(), &ids[..5]);
+        stale.parts[5].id = ids[5];
+        let mut other = doc.clone();
+        assert_eq!(other.apply(catalog(), &stale, minter(&mut next)).unwrap()[5], 7 + 1);
+    }
+
+    #[test]
+    fn an_id_claimed_twice_goes_to_the_first_and_the_second_is_a_new_part() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        let mut report = with_ids(two_stage(), &ids);
+        report.parts.push(ReportedPart { id: ids[5], ..part("boosterEngine", Some(4)) });
+        let got = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        doc.check().unwrap();
+        assert_eq!(&got[..6], &ids[..]);
+        assert_eq!(got[6], 7);
+    }
+
+    #[test]
+    fn changing_the_root_keeps_every_id_and_the_order() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        let order = firing_order(&doc);
+        // The same parts, rooted at the booster tank.
+        let names = ["boosterTank", "boosterEngine", "decoupler", "vacEngine", "cryoTank", "probeCore"];
+        let parents = [None, Some(0), Some(0), Some(2), Some(3), Some(4)];
+        let old = [4usize, 5, 3, 2, 1, 0];
+        let report = Report {
+            name: "Test".to_string(),
+            root_height: 0.0,
+            parts: (0..6).map(|i| ReportedPart { id: ids[old[i]], ..part(names[i], parents[i]) }).collect(),
+        };
+        let got = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        doc.check().unwrap();
+        assert_eq!(got, old.iter().map(|i| ids[*i]).collect::<Vec<_>>());
+        assert_eq!(firing_order(&doc), order);
+        assert_eq!(doc.root().unwrap().id, ids[4]);
+    }
+
+    #[test]
+    fn a_report_that_is_not_a_forest_is_refused_and_changes_nothing() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        let before = doc.clone();
+        let mut forward = two_stage();
+        forward.parts[1].parent = Some(4);
+        let mut two_roots = two_stage();
+        two_roots.parts[3].parent = None;
+        let mut self_symmetric = two_stage();
+        self_symmetric.parts[2].symmetry = vec![2];
+        let mut nan = two_stage();
+        nan.parts[2].placement.org_pos = Some(pb::Vec3 { x: f32::NAN, y: 0.0, z: 0.0 });
+        for bad in [forward, two_roots, self_symmetric, nan] {
+            assert!(matches!(doc.apply(catalog(), &bad, minter(&mut next)), Err(DocError::Invalid(_))));
+            assert_eq!(doc, before);
+        }
+        assert_eq!(next, 6, "a refused report mints nothing");
+    }
+
+    #[test]
+    fn staging_commands_move_parts_and_stages_and_refuse_what_cannot_be_staged() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        let (upper, decoupler, booster) = (ids[2], ids[3], ids[5]);
+        let stage = |doc: &CraftDoc, part| doc.stage_of(part).unwrap();
+        // Everything into the booster's stage: the emptied stages go.
+        let first = stage(&doc, booster);
+        doc.set_stage(&[upper, decoupler], StageTarget::Stage(first)).unwrap();
+        doc.check().unwrap();
+        assert_eq!(firing_order(&doc), vec![vec![booster, upper, decoupler]]);
+        // A new last stage for the upper engine.
+        doc.set_stage(&[upper], StageTarget::NewAt(1)).unwrap();
+        assert_eq!(firing_order(&doc), vec![vec![booster, decoupler], vec![upper]]);
+        // Unstaged: it never fires, and the stage it left is gone.
+        doc.set_stage(&[upper], StageTarget::Unstaged).unwrap();
+        assert_eq!(firing_order(&doc), vec![vec![booster, decoupler]]);
+        assert_eq!(doc.to_craft().unwrap().parts[2].stage, None);
+        // An added stage stays empty until it is removed, and moves.
+        let added = doc.add_stage(0).unwrap();
+        doc.move_stage(added, 1).unwrap();
+        assert_eq!(firing_order(&doc), vec![vec![booster, decoupler], vec![]]);
+        // Launching skips it.
+        assert_eq!(doc.to_craft().unwrap().parts[5].stage, Some(0));
+        doc.remove_stage(added).unwrap();
+        doc.check().unwrap();
+
+        let before = doc.clone();
+        assert_eq!(doc.set_stage(&[ids[0]], StageTarget::Stage(first)), Err(DocError::Refused("part 1 (probeCore) does nothing when staged".into())));
+        assert_eq!(doc.set_stage(&[99], StageTarget::Stage(first)), Err(DocError::UnknownPart(99)));
+        assert_eq!(doc.set_stage(&[booster], StageTarget::Stage(99)), Err(DocError::UnknownStage(99)));
+        assert!(matches!(doc.set_stage(&[booster], StageTarget::NewAt(2)), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_stage(&[booster, booster], StageTarget::Unstaged), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.move_stage(first, 1), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.remove_stage(first), Err(DocError::Refused(_))));
+        assert!(matches!(doc.add_stage(2), Err(DocError::Invalid(_))));
+        assert_eq!(doc, before, "a refused command changes nothing");
+    }
+
+    #[test]
+    fn a_symmetric_pair_shares_a_stage_by_default() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let mut report = Report {
+            name: String::new(),
+            root_height: 0.0,
+            parts: vec![
+                part("probeCore", None),
+                part("boosterTank", Some(0)),
+                part("boosterEngine", Some(1)),
+                part("decoupler", Some(1)),
+                part("decoupler", Some(1)),
+                part("boosterTank", Some(3)),
+                part("boosterTank", Some(4)),
+                part("boosterEngine", Some(5)),
+                part("boosterEngine", Some(6)),
+            ],
+        };
+        for (a, b) in [(3, 4), (5, 6), (7, 8)] {
+            report.parts[a].symmetry = vec![b];
+            report.parts[b].symmetry = vec![a];
+        }
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        doc.check().unwrap();
+        assert_eq!(firing_order(&doc), vec![vec![ids[7], ids[8]], vec![ids[3], ids[4]], vec![ids[2]]]);
+        assert_eq!(doc.part(ids[3]).unwrap().symmetry, vec![ids[4]]);
+    }
+
+    #[test]
+    fn a_document_round_trips_through_the_save_schema() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        doc.set_tank_loadout(catalog(), ids[4], &[TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 1 }]).unwrap();
+        doc.add_stage(0).unwrap();
+        let mut held = with_ids(two_stage(), &ids);
+        held.parts[5].parent = None;
+        held.parts[5].loose = true;
+        doc.apply(catalog(), &held, minter(&mut next)).unwrap();
+        assert_eq!(CraftDoc::from_proto(catalog(), &doc.to_proto()).unwrap(), doc);
+    }
+
+    #[test]
+    fn a_tank_loadout_must_fit_the_tank_and_name_real_resources() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
+        let tank = ids[4];
+        let default: f64 = doc.part(tank).unwrap().def.as_ref().unwrap().tanks.iter().map(|t| t.capacity).sum();
+        let slice = |resource: &str, capacity: f64| TankDef { resource: resource.to_string(), capacity, tier: 0 };
+        let before = doc.clone();
+        assert!(matches!(doc.set_tank_loadout(catalog(), tank, &[slice("Unobtainium", 1.0)]), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", default * 2.0)]), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", f64::NAN)]), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), ids[0], &[slice("RP-1", 1.0)]), Err(DocError::Refused(_))));
+        assert_eq!(doc, before);
+        doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", default)]).unwrap();
+        assert_eq!(doc.to_craft().unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
+        // Back to the default.
+        doc.set_tank_loadout(catalog(), tank, &[]).unwrap();
+        assert_eq!(doc.part(tank).unwrap().config, PartConfig::default());
+    }
+}

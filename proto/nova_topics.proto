@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 4;
+  PROTOCOL_VERSION_CURRENT = 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,6 +108,7 @@ enum TopicKind {
   TOPIC_KIND_SESSION = 2;   // payload: Session
   TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
   TOPIC_KIND_BODIES = 4;    // payload: BodyList
+  TOPIC_KIND_EDITOR_CRAFT = 5;  // payload: EditorCraft
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
@@ -142,6 +143,7 @@ message TopicData {
     Session session = 11;
     VesselList vessels = 12;
     BodyList bodies = 13;
+    EditorCraft editor_craft = 14;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
     VesselPower power = 22;
@@ -507,6 +509,73 @@ message PowerDevice {
 }
 
 // ---------------------------------------------------------------------------
+// The editor's craft (docs/topic-protocol.md §5.4)
+// ---------------------------------------------------------------------------
+
+// EDITOR_CRAFT: the craft document open in the editor, as a UI needs it to
+// draw the craft's parts and its staging. World scope (id 0): there is one
+// open document. Absent (UNKNOWN) while no document is open.
+//
+// Never a delta: resent whole whenever `revision` changes, which is on
+// every change to the document (assembly reported by KSP, a staging
+// command, a rename).
+message EditorCraft {
+  uint64 revision = 1;
+  string name = 2;
+  // The craft's root part; zero while the craft has no parts.
+  uint32 root = 3;
+  // The parts of the craft: root first, parents before children. Parts the
+  // player has detached (held on the pointer, or put down unattached) are
+  // not listed: they are not part of the craft.
+  repeated CraftPart parts = 4;
+  // The staging order: the first stage fires first. A stage can be empty
+  // (one the player added and has not filled, or one whose parts are all
+  // detached at the moment). Launching skips empty stages.
+  repeated CraftStage stages = 5;
+  // How many parts are detached. They keep their ids, configuration and
+  // place in the staging order, and come back with them when re-attached.
+  uint32 loose_parts = 6;
+  // Whether Launch would be accepted, and if not, why (for display).
+  bool launchable = 7;
+  string problem = 8;
+}
+
+message CraftPart {
+  uint32 id = 1;
+  uint32 parent = 2;  // zero for the root
+  string name = 3;    // part definition name
+  string title = 4;   // display title
+  // The stage it is in (CraftStage.id); zero if it is in none.
+  uint32 stage = 5;
+  // It can be put in a stage: it does something when its stage fires.
+  bool stageable = 6;
+  // What it is, for the icon. A part can be more than one.
+  bool engine = 7;
+  bool decoupler = 8;
+  bool command = 9;
+  // The other parts of its symmetry group that are in the craft.
+  repeated uint32 symmetry = 10;
+  // What its tanks hold when the craft is launched, all full: the loadout
+  // the player set (SetTankLoadout), or else the definition's default.
+  repeated LoadoutSlice tanks = 11;
+}
+
+message LoadoutSlice {
+  string resource = 1;
+  double capacity = 2;  // litres
+  InsulationTier tier = 3;
+}
+
+message CraftStage {
+  // Identifies the stage for as long as it exists; never zero, never
+  // reused within a document. Not its position: that is its index in
+  // EditorCraft.stages.
+  uint32 id = 1;
+  // The craft's parts in this stage, in the order they were put there.
+  repeated uint32 parts = 2;
+}
+
+// ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
@@ -524,7 +593,71 @@ message Command {
     FlyVessel fly_vessel = 36;
     RecoverVessel recover_vessel = 37;
     TerminateVessel terminate_vessel = 38;
+    // The editor's craft document (UNAVAILABLE while none is open).
+    SetPartStage set_part_stage = 50;
+    MoveStage move_stage = 51;
+    AddStage add_stage = 52;
+    RemoveStage remove_stage = 53;
+    SetTankLoadout set_tank_loadout = 54;
   }
+}
+
+// Staging commands. They change the open craft document; the EDITOR_CRAFT
+// frame showing the result precedes the CommandResult in the same
+// ServerMessage. Positions are indices into EditorCraft.stages (firing
+// order, 0 fires first).
+//
+// A stage that loses its last part to one of these commands, or to the
+// part being deleted, is removed. A stage added empty stays until it is
+// removed or has been filled and emptied again.
+
+// Put parts in a stage, taking them out of the one they are in. All of
+// `parts` must be stageable parts of the document (UNKNOWN_TARGET, REFUSED);
+// nothing changes unless all can be moved. A symmetry group moves together
+// only if the command names all of it.
+message SetPartStage {
+  repeated uint32 parts = 1;
+  oneof to {
+    // An existing stage (CraftStage.id). The parts are added at its end, in
+    // the order given.
+    uint32 stage = 2;
+    // A new stage, inserted at this position of the order as it is before
+    // the command: 0 makes it the first to fire, the number of stages the
+    // last. INVALID_ARGUMENT beyond that.
+    uint32 new_stage_at = 3;
+    // No stage: the parts never fire. (The value is ignored.)
+    bool unstaged = 4;
+  }
+}
+
+// Move a stage to position `to` of the order: the index it has when the
+// command is done, 0 to the number of stages less one.
+message MoveStage {
+  uint32 stage = 1;
+  uint32 to = 2;
+}
+
+// Insert an empty stage at position `at` (0 to the number of stages). The
+// new stage's id is in the EDITOR_CRAFT frame that precedes the result.
+message AddStage {
+  uint32 at = 1;
+}
+
+// Remove an empty stage. REFUSED if it holds parts, detached ones included:
+// move them first.
+message RemoveStage {
+  uint32 stage = 1;
+}
+
+// Divide a part's tank volume between resources; every slice is full at
+// launch. An empty list returns the part to its definition's default
+// loadout. REFUSED if the slices do not fit the tank's volume or the tank
+// cannot hold a resource named; INVALID_ARGUMENT for a resource that does
+// not exist. Applies to the one part named: a symmetry group is changed by
+// one command per part.
+message SetTankLoadout {
+  uint32 part = 1;
+  repeated LoadoutSlice tanks = 2;
 }
 
 // The result arrives once the save is on disk. With a KSP client connected

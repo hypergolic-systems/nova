@@ -13,7 +13,8 @@
 //!   definitions and what KSP says of its parts.
 //! - [`defs`]: Nova's definition files (TOML): parts, resources, extracted
 //!   attach nodes.
-//! - [`crafts`]: STAND-IN fixture crafts, until the editor exists.
+//! - [`craft`]: the craft document open in the editor: structure, staging, configuration.
+//! - [`crafts`]: fixture crafts, for tests and development.
 //! - [`resources`]: TEMPORARY seam to `nova_solver`: one simulation per resource group.
 //! - [`pool`]: the worker threads the resource groups are advanced on.
 //! - [`orbit`]: Kepler orbits: state vectors to elements and back, at any time.
@@ -25,6 +26,7 @@
 
 pub mod catalog;
 pub mod core;
+pub mod craft;
 pub mod crafts;
 pub mod defs;
 pub mod logging;

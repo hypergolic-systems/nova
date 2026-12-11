@@ -12,7 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::catalog::{self, Catalog, LaunchSite, PartDef, Placement};
+use crate::catalog::{self, Catalog, CraftDef, LaunchSite, PartDef, Placement};
+use crate::craft::CraftDoc;
 use crate::trajectory::{self, Trajectory};
 
 pub type VesselId = u32;
@@ -483,6 +484,11 @@ pub struct World {
     pub active_vessel: VesselId,
     pub next_vessel_id: u32,
     pub next_part_id: u32,
+    /// The craft document open in the editor, if one is
+    /// ([`crate::craft`]). Part of the world so that it is rewound with it:
+    /// reverting to the editor gives back the document as it was launched.
+    /// Its part ids come from `next_part_id` like every other part's.
+    pub editor: Option<CraftDoc>,
 }
 
 impl World {
@@ -495,6 +501,7 @@ impl World {
             active_vessel: 0,
             next_vessel_id: 1,
             next_part_id: 1,
+            editor: None,
         }
     }
 
@@ -504,7 +511,7 @@ impl World {
         id
     }
 
-    fn mint_part_id(&mut self) -> PartId {
+    pub(crate) fn mint_part_id(&mut self) -> PartId {
         let id = self.next_part_id;
         self.next_part_id += 1;
         id
@@ -519,6 +526,21 @@ impl World {
     /// batteries full.
     pub fn launch_from(&mut self, catalog: &Catalog, craft: &str, kinematics: Kinematics) -> Result<VesselId, WorldError> {
         let def = catalog.craft(craft).ok_or_else(|| WorldError::UnknownCraft(craft.to_string()))?.clone();
+        self.launch_craft(catalog, &def, kinematics)
+    }
+
+    /// Creates a vessel from a craft, tanks and batteries full: a fixture,
+    /// or what the editor's document is at launch
+    /// ([`crate::craft::CraftDoc::to_craft`]). The vessel's parts are new
+    /// parts with new ids; the craft is unchanged.
+    pub fn launch_craft(&mut self, catalog: &Catalog, def: &CraftDef, kinematics: Kinematics) -> Result<VesselId, WorldError> {
+        let craft = if def.name.is_empty() { def.title.as_str() } else { def.name.as_str() };
+        if def.parts.is_empty() || def.parts[0].parent.is_some() {
+            return Err(WorldError::Invalid(format!("craft {craft} has no root part")));
+        }
+        if def.parts.iter().enumerate().skip(1).any(|(i, p)| !p.parent.is_some_and(|parent| parent < i)) {
+            return Err(WorldError::Invalid(format!("craft {craft} is not one tree, parents first")));
+        }
         let ut = self.ut;
         let ids: Vec<PartId> = def.parts.iter().map(|_| self.mint_part_id()).collect();
         let mut parts = Vec::new();
@@ -972,6 +994,20 @@ pub fn carried(k: &Kinematics, pose: &RelativePose) -> Kinematics {
 /// (proto/nova_control.proto, Separate).
 pub fn separated_kinematics(v: &Vessel, part: PartId) -> Option<Kinematics> {
     Some(carried(&v.kinematics, &relative_pose(v, part)?))
+}
+
+/// The attitude of a part whose rest rotation (a Unity quaternion, in the
+/// craft's frame) is `placement`'s, when the craft's frame stands at
+/// `frame`. The identity where the craft gave no rotation.
+pub fn turned_by_rest_rotation(frame: [f64; 4], placement: &Placement) -> [f64; 4] {
+    match &placement.org_rot {
+        Some(q) if [q.x, q.y, q.z, q.w].iter().any(|x| *x != 0.0) && !(q.x == 0.0 && q.y == 0.0 && q.z == 0.0) => {
+            let r = quat_unit([q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
+            // To the protocol's part axes (Y and Z swapped): see RelativePose.
+            quat_unit(quat_mul(frame, [-r[0], -r[2], -r[1], r[3]]))
+        }
+        _ => frame,
+    }
 }
 
 /// The quaternion (x, y, z, w) of the rotation whose matrix has these

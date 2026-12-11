@@ -20,6 +20,7 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{Catalog, Placement};
+use crate::craft::CraftDoc;
 use crate::world::{
     Battery, Devices, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, SurfaceFix, Tank, Vessel,
     VesselKind, World,
@@ -294,6 +295,7 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         active_vessel_id: world.active_vessel,
         next_vessel_id: world.next_vessel_id,
         next_part_id: world.next_part_id,
+        editor_craft: world.editor.as_ref().map(CraftDoc::to_proto),
         ..Default::default()
     }
 }
@@ -526,6 +528,15 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
         return invalid(format!("active vessel {} is not in the save", file.active_vessel_id));
     }
     world.active_vessel = file.active_vessel_id;
+    if let Some(d) = &file.editor_craft {
+        let doc = CraftDoc::from_proto(catalog, d).map_err(SaveError::Invalid)?;
+        for p in &doc.parts {
+            if !part_ids.insert(p.id) {
+                return invalid(format!("part id {} is used twice", p.id));
+            }
+        }
+        world.editor = Some(doc);
+    }
     // Counters must be past every id in use, whatever the file says.
     let max_vessel = world.vessels.keys().max().copied().unwrap_or(0);
     let max_part = part_ids.iter().max().copied().unwrap_or(0);

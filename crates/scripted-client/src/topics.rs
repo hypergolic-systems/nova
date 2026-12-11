@@ -45,6 +45,8 @@ pub struct TopicProbe {
     pub power: BTreeMap<u32, BTreeMap<u32, tp::PartPower>>,
     pub orbits: BTreeMap<u32, tp::VesselOrbit>,
     pub bodies: Vec<tp::Body>,
+    /// The craft document open in the editor, as last sent.
+    pub editor_craft: Option<tp::EditorCraft>,
     /// How many VesselOrbit frames have arrived for each vessel.
     pub orbit_frames: BTreeMap<u32, u32>,
 
@@ -108,6 +110,7 @@ impl TopicProbe {
                 power: BTreeMap::new(),
                 orbits: BTreeMap::new(),
                 bodies: Vec::new(),
+                editor_craft: None,
                 orbit_frames: BTreeMap::new(),
                 results: BTreeMap::new(),
                 messages: Vec::new(),
@@ -228,6 +231,7 @@ impl TopicProbe {
     fn clear(&mut self, (kind, id): (TopicKind, u32)) {
         match kind {
             TopicKind::Session => self.session = None,
+            TopicKind::EditorCraft => self.editor_craft = None,
             TopicKind::Vessels => self.vessels.clear(),
             TopicKind::VesselStructure => {
                 self.structures.remove(&id);
@@ -307,6 +311,7 @@ impl TopicProbe {
                 *self.orbit_frames.entry(id).or_default() += 1;
             }
             Some(topic_data::Payload::Bodies(b)) => self.bodies = b.bodies.clone(),
+            Some(topic_data::Payload::EditorCraft(c)) => self.editor_craft = Some(c.clone()),
             None => return,
         }
         self.states.insert(key, TopicState::Live);

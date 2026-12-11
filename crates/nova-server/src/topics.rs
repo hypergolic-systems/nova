@@ -10,6 +10,7 @@ use pb::server_event::Kind as Ev;
 use pb::topic_data::Payload;
 use pb::{AbsentReason, TopicKind};
 
+use crate::craft::CraftDoc;
 use crate::orbit;
 use crate::trajectory::{self, EventKind, PatchEnd};
 use crate::world::{self, Orbit, PartId, Scene, Situation, Vessel, VesselId, VesselKind, World};
@@ -68,6 +69,8 @@ pub struct Pending {
     pub summary: BTreeSet<VesselId>,
     /// Vessels whose trajectory changed.
     pub orbit: BTreeSet<VesselId>,
+    /// The editor's craft document changed, appeared or went.
+    pub editor: bool,
     /// Per vessel: parts whose tank state changed, and parts that left.
     pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
     /// Per vessel: parts whose electrical state changed, and parts that left.
@@ -79,6 +82,7 @@ impl Pending {
         !self.reset
             && !self.clock
             && !self.session
+            && !self.editor
             && self.upserted.is_empty()
             && self.removed.is_empty()
             && self.structure.is_empty()
@@ -458,8 +462,62 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             ),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
+        TopicKind::EditorCraft => match &world.editor {
+            Some(doc) => data(sub, false, editor_payload(doc)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
     }
+}
+
+/// The open craft document as a UI draws it: the craft's parts and the
+/// staging order (docs/topic-protocol.md §5.4). Loose parts are counted,
+/// not listed.
+pub fn editor_payload(doc: &CraftDoc) -> Payload {
+    let in_craft: BTreeSet<PartId> = doc.craft_parts().map(|p| p.id).collect();
+    let stage_of: BTreeMap<PartId, u32> =
+        doc.stages.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
+    let problem = doc.problem();
+    Payload::EditorCraft(pb::EditorCraft {
+        revision: doc.revision,
+        name: doc.name.clone(),
+        root: doc.root().map_or(0, |p| p.id),
+        parts: doc
+            .craft_parts()
+            .map(|p| {
+                let def = p.def.as_deref();
+                pb::CraftPart {
+                    id: p.id,
+                    parent: p.parent,
+                    name: p.name.clone(),
+                    title: def.map_or(p.name.as_str(), |d| d.title.as_str()).to_string(),
+                    stage: stage_of.get(&p.id).copied().unwrap_or(0),
+                    stageable: p.stageable(),
+                    engine: def.is_some_and(|d| d.engine.is_some()),
+                    decoupler: def.is_some_and(|d| d.decoupler.is_some()),
+                    command: def.is_some_and(|d| d.command),
+                    symmetry: p.symmetry.iter().copied().filter(|s| in_craft.contains(s)).collect(),
+                    tanks: p
+                        .config
+                        .tanks
+                        .as_deref()
+                        .or(def.map(|d| d.tanks.as_slice()))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier })
+                        .collect(),
+                }
+            })
+            .collect(),
+        stages: doc
+            .stages
+            .iter()
+            .map(|s| pb::CraftStage { id: s.id, parts: s.parts.iter().copied().filter(|p| in_craft.contains(p)).collect() })
+            .collect(),
+        loose_parts: doc.loose_parts().count() as u32,
+        launchable: problem.is_none(),
+        problem: problem.unwrap_or_default(),
+    })
 }
 
 /// The events one connection is owed for `pending`, in the order the
@@ -485,6 +543,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
         match kind {
             TopicKind::Clock if pending.clock => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Session if pending.session => out.push(snapshot(view, clock, sub, kind, id)),
+            TopicKind::EditorCraft if pending.editor => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Vessels
                 if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
             {

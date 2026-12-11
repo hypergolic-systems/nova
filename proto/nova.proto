@@ -58,6 +58,70 @@ message SaveFile {
   uint32 active_vessel_id = 7;   // 0 for none
   uint32 next_vessel_id = 8;
   uint32 next_part_id = 9;
+  // nova-server: the craft open in the editor, if one is. Part ids in it
+  // come from next_part_id like every other part's.
+  CraftDocument editor_craft = 10;
+}
+
+// --- The editor's craft document (nova-server; architecture §9) ---
+//
+// The craft being built: the rooted craft, and the loose subtrees the
+// player has detached and is holding or has put down. A loose part is not
+// part of the craft, but it keeps its id and its configuration until the
+// part itself is deleted.
+message CraftDocument {
+  string name = 1;
+  // Changes with every change to the document.
+  uint64 revision = 2;
+  // The craft first (root first, parents before children), then each
+  // loose subtree in the same order.
+  repeated DocumentPart parts = 3;
+  // Firing order: the first fires first. A stage is identified by its id,
+  // which is never reused within a document.
+  repeated DocumentStage stages = 4;
+  uint32 next_stage_id = 5;
+  // Height of the root part's origin above the craft's lowest point,
+  // metres, as the editor measured it; 0 if it did not say.
+  double root_height = 6;
+}
+
+message DocumentPart {
+  uint32 id = 1;
+  string part_name = 2;
+  uint32 parent = 3;  // id; 0 for the root of the craft or of a loose subtree
+  bool loose = 4;     // in a loose subtree
+  // Pose in the editor's frame (KSP axes), the position relative to the
+  // root of the part's own tree.
+  Vec3 position = 5;
+  Quat rotation = 6;
+  Attachment attachment = 7;
+  // The other parts of its symmetry group, by id.
+  repeated uint32 symmetry = 8;
+  bool mirror = 9;  // mirror symmetry; radial otherwise
+  // Configuration, keyed by the part: what the definition's defaults do
+  // not say.
+  PartConfiguration configuration = 10;
+  // Its place in the staging order has been decided (by the default rule
+  // when it first became part of the craft, or by a command).
+  bool staging_decided = 11;
+}
+
+// What the player has chosen for one part. Everything absent is the
+// definition's default.
+message PartConfiguration {
+  // How the part's tank volume is divided, where that is not the default
+  // loadout. All full.
+  bool has_tanks = 1;
+  repeated TankStructure tanks = 2;
+  // Stages its tanks are marked as feeding (TankVolumeStructure.feeds_stages).
+  repeated sint32 feeds_stages = 3;
+}
+
+message DocumentStage {
+  uint32 id = 1;
+  // Parts in this stage, loose ones included: a held part keeps its place
+  // in the order.
+  repeated uint32 parts = 2;
 }
 
 message GameMetadata {
