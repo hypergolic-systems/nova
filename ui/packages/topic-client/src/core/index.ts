@@ -9,6 +9,7 @@ export {
   type TopicClientOptions,
   type TopicState,
 } from './client';
+export { CommandTracker, describeFailure, type CommandFailure, type CommandSender } from './commands';
 export { SimClock, type ClockFrame } from './clock';
 export {
   sampleRamp,
@@ -27,6 +28,7 @@ export {
   VesselPowerTopic,
   BodiesTopic,
   VesselOrbitTopic,
+  EditorCraftTopic,
   type TopicDef,
   type TopicScope,
 } from './topics';

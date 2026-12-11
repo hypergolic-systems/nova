@@ -447,7 +447,12 @@ export class TopicClient {
 
   private onMessage(data: unknown): void {
     let bytes: Uint8Array;
-    if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+    // By tag as well as by instanceof: a buffer made in another realm (a
+    // Node socket under a DOM test environment) is not an instance of this
+    // realm's ArrayBuffer.
+    if (data instanceof ArrayBuffer || Object.prototype.toString.call(data) === '[object ArrayBuffer]') {
+      bytes = new Uint8Array(data as ArrayBuffer);
+    }
     else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     else return; // text frames are not part of the protocol
 

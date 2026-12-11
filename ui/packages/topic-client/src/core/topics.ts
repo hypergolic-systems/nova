@@ -10,6 +10,7 @@ import {
   TopicKind,
   type BodyList,
   type Clock,
+  type EditorCraft,
   type PartPower,
   type PartTanks,
   type Session,
@@ -91,3 +92,11 @@ export const BodiesTopic: TopicDef<BodyList, 'bodies'> =
  */
 export const VesselOrbitTopic: TopicDef<VesselOrbit, 'orbit'> =
   plain(TopicKind.VESSEL_ORBIT, 'vessel', 'orbit');
+
+/**
+ * The craft document open in the editor (docs/topic-protocol.md §5.4): its
+ * parts and its staging. World scope. Never a delta: the whole document is
+ * resent on every change. Absent (UNKNOWN) until the editor has been entered.
+ */
+export const EditorCraftTopic: TopicDef<EditorCraft, 'editorCraft'> =
+  plain(TopicKind.EDITOR_CRAFT, 'world', 'editorCraft');
