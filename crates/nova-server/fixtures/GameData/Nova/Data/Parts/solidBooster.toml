@@ -1,0 +1,23 @@
+# RT-10 Solid Booster (fixture). The format: crates/nova-server/src/defs.rs.
+# A solid motor, and a tank whose contents the definition fixes (`holds`).
+part = "solidBooster"
+dry_mass_kg = 750
+
+[tank_volume]
+volume_l = 1565
+max_rate_l_per_s = 100
+holds = ["Solid Propellant"]   # a cast grain: not reconfigurable
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 1565
+
+[engine]
+thrust_n = 227000
+isp_s = 235
+chemistry = "srb"          # staging lights it; it ignores the throttle
+thrust_transform = "thrustTransform"
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1

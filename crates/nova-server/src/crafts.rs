@@ -176,6 +176,21 @@ pub fn add_known(catalog: &mut Catalog) {
                 feeding("boosterTank", Some(6), &[NEVER_DISCARDED]),
             ],
         ),
+        (
+            // A kerosene core with two solid boosters on radial decouplers:
+            // the first stage lights all three, the second drops the solids.
+            "solid-boosters",
+            "Nova Lifter",
+            vec![
+                part("probeCore", None, None),
+                part("boosterTank", Some(0), None),
+                part("boosterEngine", Some(1), Some(0)),
+                part("decoupler", Some(1), Some(1)),
+                part("solidBooster", Some(3), Some(0)),
+                part("decoupler", Some(1), Some(1)),
+                part("solidBooster", Some(5), Some(0)),
+            ],
+        ),
     ];
     for (name, title, parts) in fixtures {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {

@@ -209,7 +209,7 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
     for d in &defs.parts {
         let number = |v: &toml::Value| v.as_float().or(v.as_integer().map(|i| i as f64));
         let found: Option<(String, Vec<(String, f64, f64)>)> = if let Some(engine) = &d.engine {
-            d.unused.get("engine.chemistry").and_then(|c| c.as_str()).map(|c| (c.to_string(), engine.propellants.iter().map(|p| (p.resource.clone(), p.ratio, p.density)).collect()))
+            (!engine.chemistry.is_empty()).then(|| (engine.chemistry.clone(), engine.propellants.iter().map(|p| (p.resource.clone(), p.ratio, p.density)).collect()))
         } else {
             d.inert.get("ion_engine").and_then(|t| {
                 let list = t.get("propellant")?.as_array()?;

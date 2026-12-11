@@ -154,7 +154,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    assert!(server.process.log_text().contains("10 parts simulated (0 stand-ins), 5 resources, 4 crafts"), "{}", server.process.log_text());
+    assert!(server.process.log_text().contains("12 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
     no_warnings(&server);
 }
 
@@ -162,7 +162,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
 fn the_fixture_parts_are_what_their_definition_files_say() {
     let c = Catalog::builtin();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
-    assert_eq!(c.parts().count(), 10);
+    assert_eq!(c.parts().count(), 12);
     assert!(c.parts().all(|p| !p.stand_in && p.file == format!("Nova/Data/Parts/{}.toml", p.name)));
     let part = |name: &str| c.part(name).unwrap();
 
@@ -192,13 +192,23 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     let hydrogen = c.resource("Liquid Hydrogen").unwrap();
     assert_eq!((hydrogen.density, hydrogen.boiloff_per_second), (0.07, 5.0e-6));
     assert_eq!(c.resource("Electric Charge").unwrap().density, 0.0);
-    assert_eq!(c.resources().count(), 5);
+    assert_eq!(c.resources().count(), 6);
+    assert_eq!(c.resources().filter(|r| !r.fluid()).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge"]);
+
+    // A solid motor, whose tank holds only its grain; and a tank volume
+    // with room to spare beyond its default loadout.
+    let solid = part("solidBooster");
+    assert!(solid.engine.as_ref().is_some_and(|e| e.solid && e.chemistry == "srb"));
+    assert_eq!(solid.tank_volume.as_ref().and_then(|v| v.holds.clone()), Some(vec!["Solid Propellant".to_string()]));
+    assert!(!part("boosterEngine").engine.as_ref().unwrap().solid);
+    let service = part("serviceTank");
+    assert_eq!((service.tank_volume.as_ref().map(|v| v.volume), nova_server::defs::tank_footprint(&service.tanks)), (Some(400.0), 300.0));
 
     // No KSP has these parts, so nobody knows their attach nodes: the
     // fixture crafts are not placed, and that is all they lack.
     assert!(c.parts().all(|p| p.attach_nodes.is_empty() && p.surface_node.is_none()));
     let crafts: Vec<&str> = c.crafts().map(|c| c.name.as_str()).collect();
-    assert_eq!(crafts, vec!["drop-tanks", "power-sat", "probe", "two-stage"], "the slice needs stock's parts");
+    assert_eq!(crafts, vec!["drop-tanks", "power-sat", "probe", "solid-boosters", "two-stage"], "the slice needs stock's parts");
 }
 
 #[test]
@@ -329,7 +339,7 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     assert_eq!(booster.propellants.iter().map(|p| (p.resource.as_str(), p.ratio, p.density)).collect::<Vec<_>>(), vec![("RP-1", 2.0, RP1), ("Liquid Oxygen", 3.0, LOX)]);
     let gimbal = &part("liquidEngine2.v2").unused["engine.gimbal"];
     assert_eq!((gimbal["range_deg"].as_integer(), gimbal["transform"].as_str()), (Some(3), Some("Gimbal")));
-    assert_eq!(part("liquidEngine2.v2").unused["engine.chemistry"].as_str(), Some("kerolox"));
+    assert_eq!((booster.chemistry.as_str(), booster.solid), ("kerolox", false));
     assert_eq!(part("Decoupler.1").decoupler, Some(DecouplerDef { ejection_impulse: 1000.0 }));
     assert_eq!(c.resource("Electric Charge").map(|r| r.density), Some(0.0), "charge has no mass: a part holds it in a battery");
 
@@ -833,7 +843,7 @@ fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulat
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 10, 0), "{:?}", install.warnings);
+    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 12, 0), "{:?}", install.warnings);
     assert!(install.warnings.iter().all(|w| w.starts_with("Nova/Data/Parts/") && w.contains("which KSP did not load")));
     c.new_game().unwrap();
     assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);

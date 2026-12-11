@@ -40,6 +40,10 @@
 //! thrust_n = 30000           # at full throttle
 //! isp_s = 420                # vacuum
 //! thrust_transform = "thrustTransform"   # optional; this is the default
+//! chemistry = "srb"          # optional: the name of the propellant mixture.
+//!                            # "srb" is a solid motor: staging lights it, it
+//!                            # ignores the throttle and burns until it is
+//!                            # empty. Any other name is a name only.
 //!
 //! [[engine.propellant]]      # at least one with mass
 //! resource = "Liquid Hydrogen"
@@ -106,7 +110,6 @@
 //!
 //! [engine]
 //! class = "booster"          # unused: booster, sustainer or vacuum
-//! chemistry = "kerolox"      # unused: the name of the propellant mixture
 //! [engine.gimbal]            # unused
 //! range_deg = 3
 //! transform = "Gimbal"       # optional
@@ -288,7 +291,6 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "solar.tracking",
     "solar.sun_transform",
     "engine.class",
-    "engine.chemistry",
     "engine.gimbal",
     "fuel_cell.manifold_l",
     "fuel_cell.manifold_refill_l_per_s",
@@ -458,7 +460,6 @@ struct EngineDoc {
     thrust_transform: Option<String>,
     #[allow(dead_code)]
     class: Option<EngineClass>,
-    #[allow(dead_code)]
     chemistry: Option<String>,
     gimbal: Option<GimbalDoc>,
     #[serde(default)]
@@ -979,6 +980,8 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
             max_thrust: place.positive(&engine.thrust_n, "thrust_n")?,
             isp: place.positive(&engine.isp_s, "isp_s")?,
             propellants,
+            solid: engine.chemistry.as_deref() == Some(crate::catalog::SOLID_CHEMISTRY),
+            chemistry: engine.chemistry.clone().unwrap_or_default(),
             thrust_transform: engine.thrust_transform.clone().unwrap_or_else(|| "thrustTransform".to_string()),
         });
     }

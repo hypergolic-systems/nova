@@ -136,7 +136,7 @@ const MAX_EXPECTED_EVENTS: f64 = 1_000.0;
 const SHADOW_SAMPLES: usize = 720;
 
 /// Fraction of the uncooled boil-off rate left at a cooling stage.
-fn boiloff_factor(stage: u32, max_stage: u32) -> f64 {
+pub fn boiloff_factor(stage: u32, max_stage: u32) -> f64 {
     if stage == 0 {
         1.0
     } else if stage >= max_stage {
@@ -293,10 +293,11 @@ impl Layout {
             let rank = rank_of(stage);
             // Marks naming the tank's own stage, or a stage this vessel
             // does not have, add nothing.
-            let mut feeds: Vec<i32> =
-                part.feeds.iter().copied().filter(|f| *f != stage && present.contains(f)).collect();
-            feeds.sort_unstable();
-            feeds.dedup();
+            let feeds: Vec<i32> = present
+                .iter()
+                .copied()
+                .filter(|s| *s != stage && crate::world::tank_feeds_stage(stage, &part.feeds, *s))
+                .collect();
 
             for (ti, tank) in part.tanks.iter().enumerate() {
                 if !(tank.capacity > 0.0) || tank.resource == ELECTRIC_CHARGE {
@@ -348,7 +349,7 @@ impl Layout {
                 processes.push((ProcessKey::FuelCell(part.id), cell.watts));
             }
             if let Some(engine) = &def.engine {
-                let demand = if part.ignited { vessel.throttle.clamp(0.0, 1.0) } else { 0.0 };
+                let demand = crate::world::engine_demand(vessel, part);
                 let mut p = Process::load(1).named("engine").demand(demand);
                 for (name, flow) in engine.max_volume_flows() {
                     p = p.input(fluids.stage(&mut b, stage, name), flow);
@@ -837,13 +838,7 @@ impl GroupSim {
     fn sync_demands(&mut self, vessel: &Vessel, touched: &mut Touched) -> Result<(), SimError> {
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
-                ProcessKey::Engine(part) => {
-                    if vessel.part(part).is_some_and(|p| p.ignited) {
-                        vessel.throttle.clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    }
-                }
+                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p)),
                 ProcessKey::Boiloff(part, ti) => vessel
                     .part(part)
                     .and_then(|p| p.tanks.get(ti))

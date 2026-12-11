@@ -398,18 +398,7 @@ impl Vessel {
                 own.insert(*id, self.stage_number(i));
             }
         }
-        let mut out: BTreeMap<PartId, i32> = BTreeMap::new();
-        // Parts are ordered parents-first.
-        for part in &self.parts {
-            let inherited = out.get(&part.parent).copied().unwrap_or(NEVER_DISCARDED);
-            let separates = part.parent != 0 && part.is_decoupler();
-            let here = match (separates, own.get(&part.id)) {
-                (true, Some(n)) => *n,
-                _ => NEVER_DISCARDED,
-            };
-            out.insert(part.id, inherited.max(here));
-        }
-        out
+        discard_stages_of(self.parts.iter().map(|p| (p.id, p.parent, p.is_decoupler())), &own)
     }
 
     /// Restores the "root first, parents before children" order, keeping
@@ -442,6 +431,50 @@ impl Vessel {
         }
         self.stages.retain(|s| !s.is_empty());
         self.part_kinematics.retain(|k| ids.contains(&k.part));
+    }
+}
+
+/// [`Vessel::discard_stages`] for any tree of parts: a vessel's, or the
+/// craft in the editor's document, so that the editor and a flight have one
+/// rule for which stage a part leaves with. `parts` is `(id, parent, is a
+/// decoupler)`, parents before children; `own` gives a staged part the
+/// number of its stage (the stages still to fire after it).
+pub fn discard_stages_of(parts: impl Iterator<Item = (PartId, PartId, bool)>, own: &BTreeMap<PartId, i32>) -> BTreeMap<PartId, i32> {
+    let mut out: BTreeMap<PartId, i32> = BTreeMap::new();
+    for (id, parent, decoupler) in parts {
+        let inherited = out.get(&parent).copied().unwrap_or(NEVER_DISCARDED);
+        let separates = parent != 0 && decoupler;
+        let here = match (separates, own.get(&id)) {
+            (true, Some(n)) => *n,
+            _ => NEVER_DISCARDED,
+        };
+        out.insert(id, inherited.max(here));
+    }
+    out
+}
+
+/// Whether a tank feeds the consumers of a stage (solver-spec §3.5): it
+/// feeds its own stage and the stages it is marked for. Stages are named as
+/// [`Vessel::discard_stages`] names them. The one statement of the rule:
+/// the solver problem is built from it ([`crate::resources`]), and the
+/// editor's document asks it which engine draws from which tank
+/// ([`crate::craft`]).
+pub fn tank_feeds_stage(tank_stage: i32, feeds: &[i32], consumer_stage: i32) -> bool {
+    tank_stage == consumer_stage || feeds.contains(&consumer_stage)
+}
+
+/// The demand an engine puts on its propellants, 0 to 1. A liquid engine
+/// that has been staged follows its vessel's throttle. A solid motor burns
+/// at full from the moment it is staged until its propellant is gone,
+/// whatever the throttle says and whichever vessel it ends up on.
+pub fn engine_demand(vessel: &Vessel, part: &Part) -> f64 {
+    if !part.ignited {
+        return 0.0;
+    }
+    match part.def().and_then(|d| d.engine.as_ref()) {
+        Some(e) if e.solid => 1.0,
+        Some(_) => vessel.throttle.clamp(0.0, 1.0),
+        None => 0.0,
     }
 }
 

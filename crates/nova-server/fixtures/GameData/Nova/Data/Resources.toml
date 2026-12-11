@@ -21,3 +21,7 @@ density_kg_per_l = 0.8
 [[resource]]
 name = "Hydrazine"
 density_kg_per_l = 1.0
+
+[[resource]]
+name = "Solid Propellant"
+density_kg_per_l = 1.8

@@ -83,7 +83,7 @@ fn stock_burner(part: &Part, census: &Census) -> Option<Burner> {
 
 fn nova_burner(def: &PartDef, defs: &Definitions) -> Option<Burner> {
     if let Some(engine) = &def.engine {
-        let chemistry = def.unused.get("engine.chemistry").and_then(|c| c.as_str()).unwrap_or("?").to_string();
+        let chemistry = if engine.chemistry.is_empty() { "?".to_string() } else { engine.chemistry.clone() };
         return Some(Burner { isp: engine.isp, chemistry, propellants: engine.propellants.iter().map(|p| (p.resource.clone(), p.ratio, p.density)).collect() });
     }
     // Declared, not simulated: read as written.

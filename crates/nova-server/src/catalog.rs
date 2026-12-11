@@ -23,7 +23,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: ten parts of its own) and two
+//! compiled into it (`fixtures/GameData`: twelve parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -60,6 +60,14 @@ pub struct ResourceDef {
     pub latent_heat_j_per_kg: f64,
 }
 
+impl ResourceDef {
+    /// Something a tank holds: it is measured in litres and has mass.
+    /// Electric charge (joules, in a battery) is not.
+    pub fn fluid(&self) -> bool {
+        self.density > 0.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Propellant {
     pub resource: String,
@@ -76,6 +84,14 @@ pub struct EngineDef {
     /// Seconds. Vacuum only: static pressure is not modelled yet.
     pub isp: f64,
     pub propellants: Vec<Propellant>,
+    /// A solid motor (`chemistry = "srb"`): staging lights it, the throttle
+    /// does not reach it, and it burns until its propellant is gone
+    /// ([`crate::world::engine_demand`]).
+    pub solid: bool,
+    /// The definition's name for the propellant mixture, as written; empty
+    /// where it gives none. Only [`SOLID_CHEMISTRY`] means anything to the
+    /// server.
+    pub chemistry: String,
     /// Name of the model transform(s) thrust acts along. Not used by the
     /// simulation: handed to the client, which applies the force.
     pub thrust_transform: String,
@@ -96,6 +112,9 @@ impl EngineDef {
     }
 }
 
+/// The `chemistry` of a solid motor.
+pub const SOLID_CHEMISTRY: &str = "srb";
+
 /// Insulation tiers, as `nova.v1.InsulationTier` and the topic schema's.
 pub const TIER_MLI: i32 = 0;
 pub const TIER_HEAVY_MLI: i32 = 1;
@@ -108,6 +127,16 @@ pub fn cooling_max_stage(tier: i32) -> u32 {
         2 => 1,
         3 => 2,
         _ => 0,
+    }
+}
+
+/// What a player calls an insulation tier, and the short form.
+pub fn insulation_name(tier: i32) -> (&'static str, &'static str) {
+    match tier {
+        TIER_HEAVY_MLI => ("Heavy multi-layer insulation", "Heavy MLI"),
+        TIER_BAC => ("Broad-area cooling", "BAC"),
+        TIER_ZBO => ("Zero boil-off", "ZBO"),
+        _ => ("Multi-layer insulation", "MLI"),
     }
 }
 
@@ -432,7 +461,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): ten parts of its own, the crafts built from
+    /// (`fixtures/GameData`): twelve parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -618,7 +647,7 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its ten
+/// The fixture's KSP side, compiled in: the `PART` configs of its twelve
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
@@ -629,7 +658,9 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/monoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/monoTank.cfg")),
     ("NovaFixture/Parts/probeCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/probeCore.cfg")),
     ("NovaFixture/Parts/rtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rtg.cfg")),
+    ("NovaFixture/Parts/serviceTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/serviceTank.cfg")),
     ("NovaFixture/Parts/solarPanel.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solarPanel.cfg")),
+    ("NovaFixture/Parts/solidBooster.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solidBooster.cfg")),
     ("NovaFixture/Parts/vacEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/vacEngine.cfg")),
 ];
 
@@ -644,7 +675,9 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/monoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/monoTank.toml")),
     ("Nova/Data/Parts/probeCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/probeCore.toml")),
     ("Nova/Data/Parts/rtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rtg.toml")),
+    ("Nova/Data/Parts/serviceTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/serviceTank.toml")),
     ("Nova/Data/Parts/solarPanel.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solarPanel.toml")),
+    ("Nova/Data/Parts/solidBooster.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solidBooster.toml")),
     ("Nova/Data/Parts/vacEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/vacEngine.toml")),
     ("Nova/Data/Resources.toml", include_str!("../fixtures/GameData/Nova/Data/Resources.toml")),
 ];
@@ -794,12 +827,12 @@ mod tests {
                 .sum();
             assert!((mass - e.max_mass_flow()).abs() < 1e-9 * e.max_mass_flow(), "{}", p.name);
         }
-        assert_eq!(engines, 2);
+        assert_eq!(engines, 3);
     }
 
     #[test]
     fn every_built_in_craft_refers_to_simulated_parts_and_earlier_parents() {
-        assert_eq!(Catalog::builtin().crafts().count(), 4);
+        assert_eq!(Catalog::builtin().crafts().count(), 5);
         for c in Catalog::builtin().crafts() {
             for (i, p) in c.parts.iter().enumerate() {
                 assert!(part_def(&p.part).is_some(), "{}: {}", c.name, p.part);
