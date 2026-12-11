@@ -256,14 +256,24 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     nova(ctx, "editor_attach", json!({"parent": pod, "node": "bottom", "child_node": "top"}))?;
     let (e, doc) = check_same(ctx, "the tank attached")?;
     ctx.check(doc.parts.len() == 2 && doc.parts[1].id == tank && doc.parts[1].parent == pod && f(&e["held"]) == 0.0, "attached, it is the part it was when held: the same id")?;
+    ctx.check(
+        doc.parts[1].tanks_uninitialised && doc.parts[1].tanks.is_empty() && doc.notices.len() == 1 && doc.launchable,
+        format!("no engine draws from the tank yet: it has nothing in it, and the document says it would launch empty ({:?})", doc.notices),
+    )?;
     let engine = add(ctx, "liquidEngine2.v2", tank, stack("bottom"))?[0];
     let (_, doc) = check_same(ctx, "the engine attached")?;
     ctx.check(firing_order(&doc) == vec![vec![engine]], "the engine was staged by the server as it was attached: one stage, holding it")?;
+    let loaded: Vec<(String, f64)> = doc.parts[1].tanks.iter().map(|t| (t.resource.clone(), t.capacity)).collect();
+    let burns: Vec<(String, f64)> = doc.parts[2].propellants.iter().map(|p| (p.resource.clone(), p.fraction * doc.parts[1].tank_volume)).collect();
+    ctx.check(
+        !doc.parts[1].tanks_uninitialised && !loaded.is_empty() && loaded.iter().zip(&burns).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-6) && doc.notices.is_empty(),
+        format!("connecting the engine loaded the tank with what it burns, in its proportions ({loaded:?})"),
+    )?;
 
     ctx.step("a symmetric pair of decouplers, and a booster on each");
     let decouplers = add(ctx, "radialDecoupler", tank, surface(0.0, 0.0, 2))?;
     ctx.check(decouplers.len() == 2, "stock placed two decouplers in one click")?;
-    let boosters = add(ctx, "solidBooster.sm.v2", decouplers[0], json!({"surface": true, "away": true, "symmetry": 2}))?;
+    let boosters = add(ctx, "solidBooster.v2", decouplers[0], json!({"surface": true, "away": true, "symmetry": 2}))?;
     ctx.check(boosters.len() == 2, "and a booster on each of them")?;
     let (e, doc) = check_same(ctx, "the boosters attached")?;
     let part = |id: u32| doc.parts.iter().find(|p| p.id == id).cloned().unwrap_or_default();
@@ -367,15 +377,46 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
         thrust_of(v, flown_id(engine)) > 0.0 && thrust_of(v, flown_id(boosters[0])) > 0.0 && thrust_of(v, flown_id(boosters[1])) > 0.0,
         format!("the first stage is what the document says: both boosters and the engine burn ({:.0} N in all)", f(&v["applied_thrust"])),
     )?;
+    // A solid motor does not hear the throttle: shut, the liquid engine
+    // stops and both boosters burn on.
+    set_throttle(ctx, 0.0)?;
+    let anywhere = |v: &Value, part: u32| -> f64 {
+        v["vessels"].as_array().into_iter().flatten().flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default()).find(|p| f(&p["id"]) as u32 == part).map_or(0.0, |p| f(&p["applied_thrust"]))
+    };
+    let (engine_flown, boosters_flown) = (flown_id(engine), [flown_id(boosters[0]), flown_id(boosters[1])]);
+    let shut = wait_vessels(ctx, "the liquid engine to stop with the throttle shut", 30, |v| anywhere(v, engine_flown) == 0.0)?;
+    ctx.check(
+        boosters_flown.iter().all(|b| anywhere(&shut, *b) > 0.0),
+        format!("with the throttle shut the liquid engine makes no thrust and both solid boosters burn at {:.0} N each", anywhere(&shut, boosters_flown[0])),
+    )?;
     command_ok(ctx, "stage", "stage", json!({}))?;
     let apart = wait_vessels(ctx, "both boosters to leave", 30, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 3 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
+    // Dropped, they are vessels of their own with propellant left, and
+    // they go on burning it.
+    let dropped_ids: Vec<u32> = apart["vessels"].as_array().into_iter().flatten().filter(|x| x["id"] != id).map(|x| f(&x["id"]) as u32).collect();
+    let mut tanks = topics(ctx, &dropped_ids.iter().map(|v| (tp::TopicKind::VesselTanks, *v)).collect::<Vec<_>>())?;
+    let after = wait_vessels(ctx, "the dropped boosters to be burning as vessels of their own", 30, |v| boosters_flown.iter().all(|b| anywhere(v, *b) > 0.0))?;
+    tanks.sync()?;
+    // A level is a ramp from the UT it was last anchored at (here the
+    // ignition): what is left now is read off it at KSP's UT.
+    let now = f(&ctx.driver.status()?["ut"]);
+    let grain: Vec<(f64, f64, f64)> = dropped_ids
+        .iter()
+        .flat_map(|v| boosters_flown.iter().filter_map(|b| tanks.slice(*v, *b, 0).cloned()).collect::<Vec<_>>())
+        .map(|t| { let a = t.amount.unwrap_or_default(); ((a.value + a.rate * (now - a.ut)).round(), a.rate, t.capacity) })
+        .collect();
+    ctx.check(
+        grain.len() == 2 && grain.iter().all(|(left, rate, capacity)| *left > 0.0 && *left < *capacity && *rate < 0.0),
+        format!("each dropped booster still has propellant and is burning it at full ({:.0} N applied; litres left, litres per second, capacity: {grain:?})", anywhere(&after, boosters_flown[0])),
+    )?;
+    drop(tanks);
     let core = vessel(&apart, id)?;
     ctx.check(core["parts"].as_array().map_or(0, Vec::len) == 6, "the second stage drops both: the vessel flown keeps its six parts")?;
     let dropped: Vec<Vec<String>> = apart["vessels"]
         .as_array()
         .map(|a| a.iter().filter(|x| x["id"] != id).map(|x| x["parts"].as_array().map(|p| p.iter().map(|p| p["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default()).collect())
         .unwrap_or_default();
-    ctx.check(dropped.len() == 2 && dropped.iter().all(|d| d == &["radialDecoupler".to_string(), "solidBooster.sm.v2".to_string()]), "each piece is a decoupler with its booster")?;
+    ctx.check(dropped.len() == 2 && dropped.iter().all(|d| d == &["radialDecoupler".to_string(), "solidBooster.v2".to_string()]), "each piece is a decoupler with its booster")?;
     let s = status(ctx)?;
     ctx.check(s["event_failures"] == 0, "the server accepted every event")?;
 
@@ -426,6 +467,12 @@ enum How {
 struct Sample {
     name: &'static str,
     parts: &'static [(&'static str, How)],
+    /// The engines that must burn when the first stage fires, with no
+    /// loadout touched by anyone: those a tank was loaded for.
+    burns: &'static [&'static str],
+    /// The tanks no engine draws from: they stand on the pad empty, and
+    /// the document says so.
+    empty: &'static [&'static str],
 }
 
 use How::{Root, Stack, StackBy, Surface};
@@ -447,6 +494,8 @@ const SAMPLES: &[Sample] = &[
             ("GooExperiment", Surface(0, 120.0, 0.0, 2)),
             ("spotLight1.v2", Surface(0, 270.0, 0.0, 1)),
         ],
+        burns: &["liquidEngine3.v2"],
+        empty: &[],
     },
     Sample {
         name: "station",
@@ -466,6 +515,8 @@ const SAMPLES: &[Sample] = &[
             ("linearRcs", Surface(3, 20.0, 0.3, 4)),
             ("radPanelSm", Surface(3, 70.0, -0.3, 2)),
         ],
+        burns: &[],
+        empty: &["Rockomax8BW"],
     },
     Sample {
         name: "pods",
@@ -486,6 +537,8 @@ const SAMPLES: &[Sample] = &[
             ("radialRCSTank", Surface(4, 240.0, 0.0, 2)),
             ("vernierEngine", Surface(4, 30.0, -0.6, 2)),
         ],
+        burns: &["liquidEngine2-2.v2"],
+        empty: &[],
     },
     Sample {
         name: "probe",
@@ -501,6 +554,20 @@ const SAMPLES: &[Sample] = &[
             ("rcsTankRadialLong", Surface(2, 90.0, 0.0, 2)),
             ("smallRadialEngine.v2", Surface(1, 150.0, 0.0, 2)),
         ],
+        burns: &[],
+        empty: &[],
+    },
+    // Hypergolic engines on the side of a tank: nothing but the engines
+    // says what the tank should hold.
+    Sample {
+        name: "hypergolic",
+        parts: &[
+            ("probeCoreOcto.v2", Root),
+            ("fuelTankSmallFlat", Stack(0, "bottom")),
+            ("smallRadialEngine.v2", Surface(1, 0.0, 0.0, 2)),
+        ],
+        burns: &["smallRadialEngine.v2"],
+        empty: &[],
     },
 ];
 
@@ -537,6 +604,11 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
         let (_, doc) = check_same(ctx, sample.name)?;
         let total: usize = expected.values().sum();
         ctx.check(doc.parts.len() == total && doc.launchable, format!("{}: the document holds the {total} parts and can be launched", sample.name))?;
+        let unloaded: BTreeSet<&str> = doc.parts.iter().filter(|p| p.tanks_uninitialised).map(|p| p.name.as_str()).collect();
+        ctx.check(
+            unloaded == sample.empty.iter().copied().collect::<BTreeSet<&str>>() && doc.notices.is_empty() == sample.empty.is_empty(),
+            format!("{}: every tank an engine draws from was loaded for it; left empty, and said to be: {unloaded:?} ({:?})", sample.name, doc.notices),
+        )?;
         let editor_errors = errors_since(ctx, &errors_from)?;
         ctx.check(editor_errors.is_empty(), format!("{}: stock's editor logged no error building it ({editor_errors:?})", sample.name))?;
 
@@ -605,10 +677,8 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
         ctx.check(server_parts == ksp_parts, format!("{}: the server and KSP hold the same number of parts ({server_parts}, {ksp_parts})", sample.name))?;
         flown.extend(sample.parts.iter().map(|(name, _)| *name));
 
-        // Fire its first stage at full throttle and see what its engines
-        // make of the tanks' default loadout. An observation, not a check:
-        // which engine can burn what a tank holds by default is the
-        // design's to say.
+        // Fire its first stage at full throttle. Nobody has touched a
+        // loadout: the engines a tank was loaded for must burn.
         set_throttle(ctx, 1.0)?;
         // A craft with nothing staged has nothing to fire.
         let staged = if doc.stages.is_empty() { json!({"status": "not asked: the craft has no stage"}) } else { crate::nova::command(ctx, "stage", "stage", json!({}))? };
@@ -627,6 +697,16 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
             .filter(|p| f(&p["thrust"]) > 0.0 || f(&p["applied_thrust"]) > 0.0)
             .map(|p| format!("{} {:.0} N", p["name"].as_str().unwrap_or(""), f(&p["applied_thrust"])))
             .collect();
+        let applied: BTreeSet<String> = burning["vessels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default())
+            .filter(|p| f(&p["applied_thrust"]) > 0.0)
+            .filter_map(|p| p["name"].as_str().map(str::to_string))
+            .collect();
+        let missing: Vec<&str> = sample.burns.iter().copied().filter(|name| !applied.contains(*name)).collect();
+        ctx.check(missing.is_empty(), format!("{}: with no loadout edited, {:?} burn(s) ({engines:?}; not burning: {missing:?})", sample.name, sample.burns))?;
         let mut fleet = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
         fleet.sync()?;
         let faults: Vec<String> = fleet.vessels.values().filter(|v| !v.fault.is_empty()).map(|v| v.fault.clone()).collect();

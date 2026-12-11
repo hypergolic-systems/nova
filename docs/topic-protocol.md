@@ -131,7 +131,7 @@ The server sends a frame when the state changes, and only then (§6).
 
 ### 5.4 The editor's craft: `EDITOR_CRAFT`
 
-Status: **stable for the staging stack and the tank loadout** (2026-12-11; topic protocol version 6: version 5 plus the changes listed at the end of this section). Implemented by `nova-server` (`crates/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `crates/nova-server/tests/editor.rs`. The editor's staging stack and tank loadout editor read it and send its commands (`ui/apps/nova/src/staging`, `src/loadout`; ui-design §17, §18).
+Status: **stable for the staging stack and the tank loadout** (2026-12-11; topic protocol version 7: the changes from 5 to 6 and from 6 to 7 are listed at the end of this section). Implemented by `nova-server` (`crates/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `crates/nova-server/tests/editor.rs`. The editor's staging stack and tank loadout editor read it and send its commands (`ui/apps/nova/src/staging`, `src/loadout`; ui-design §17, §18).
 
 The craft being built is a document on the server (architecture §9). KSP's editor reports assembly to the server; everything else about the craft, staging first of all, lives only in the document. A UI draws the document from this topic and changes it with the commands below. It does not read stock's staging, and stock's staging stack is hidden in the editor.
 
@@ -148,6 +148,7 @@ EditorCraft {
   stages: [CraftStage]     // firing order: stages[0] fires first
   loose_parts              // how many parts are detached (not listed)
   launchable, problem      // whether Launch would be accepted; if not, why (display text)
+  notices: [string]        // what does not stop a launch but the player should know (display text)
 }
 CraftPart {
   id, parent               // part ids (D18: also KSP's persistentId); parent 0 for the root
@@ -159,7 +160,10 @@ CraftPart {
   tanks: [LoadoutSlice]    // what its tanks hold at launch: resource, capacity (L), tier
   dry_mass                 // kg, tanks empty
   tank_volume              // litres its tanks divide; 0 for a part with no tank
-  tank_holds: [resource]   // the only resources its tank may be given; empty: any
+  tank_holds: [resource]   // the only resources its tank may be given; empty: any fluid
+  tanks_uninitialised      // its tank has nothing in it and nobody has chosen a loadout
+  propellants: [{resource, fraction}]   // an engine: what it burns, shares by volume (sum 1)
+  solid_motor              // an engine that burns its own grain and ignores the throttle
 }
 CraftStage {
   id                       // stable while the stage exists; never 0; never reused in a document
@@ -176,6 +180,12 @@ What a UI can rely on:
 - **A stage can show no parts:** one the player added and has not filled (`parts` empty, `loose_parts` 0: `RemoveStage` takes it), or one whose parts are all detached at the moment (`loose_parts` > 0: `RemoveStage` refuses). Launching skips empty stages. A stage that loses its last part to a staging command, or to that part being deleted, disappears; an added stage stays until removed or until it has been filled and emptied.
 - **Detached parts are not in the craft.** A subtree the player has pulled off and holds (or has put down unattached) is in neither `parts` nor any `CraftStage.parts`; `loose_parts` counts them. They keep their ids, their configuration and their place in the staging order, and reappear with all three when re-attached. A part's id and configuration end only when the part is deleted.
 - **New parts arrive already staged.** The server gives a stageable part a default place the first time it is part of the craft (stock's rule: an engine fires before the decoupler above it drops it; with `k` decouplers between a part and the root, an engine goes `2k` stages from the end of the order and a decoupler `2k + 1`, stages being added at the front as needed). After that only commands move it.
+- **Tanks start empty and are loaded for their engine.** A tank the player is to fill joins the document *uninitialised*: `tanks` empty, `tanks_uninitialised` set. When the craft comes to connect an engine to it, the server loads it for that engine (the engine's `propellants`, in their proportions, filling `tank_volume` under plain insulation) and clears the flag, in the same frame as the change that connected them. That happens once: a tank that has a loadout, from an engine or from the player, is never loaded again by the server, whatever is attached or removed afterwards. Details:
+  - *Connected* means the engine draws from the tank under the rule a flight uses (solver-spec §3.5): both leave the craft with the same stage, or the tank is marked as feeding the engine's stage. It follows the staging order, so a staging command can connect an engine to a tank as well as an attachment can.
+  - Where engines that burn different things come to an empty tank in the same step, it is loaded for the one that fires first (then the first in craft order).
+  - Only engines load tanks. A tank reached only by a fuel cell or a thruster stays uninitialised until the player loads it. A solid motor loads no tank.
+  - A part whose definition fixes what it holds is never uninitialised and holds that from the start: a tank the definition restricts (`tank_holds`: a solid motor's grain), and a tank built for one resource (the definition lists a single resource: monopropellant, xenon).
+  - An uninitialised tank launches empty. That does not stop a launch: `launchable` stays true and `notices` says which tanks, by title.
 - **Symmetry is information, not behaviour.** `symmetry` lists a part's counterparts so a UI can draw and move a group as one; the server moves exactly the parts a command names.
 
 **Commands** (§8; `UNAVAILABLE` while no document is open). Positions are indices into `stages` as it is when the command is processed. Use stage ids and part ids from the latest frame; a command naming one that has since gone is `UNKNOWN_TARGET` and changes nothing. The frame showing the result precedes the `CommandResult` in the same message, so no optimistic state is needed.
@@ -188,7 +198,8 @@ What a UI can rely on:
 | `MoveStage { stage, to }` | Moves a stage so that its index is `to` afterwards (0 to `stages.length - 1`). | `UNKNOWN_TARGET`, `INVALID_ARGUMENT`. |
 | `AddStage { at }` | Inserts an empty stage at `at` (0 to `stages.length`). Its id is in the frame that precedes the result. | `INVALID_ARGUMENT`. |
 | `RemoveStage { stage }` | Removes an empty stage. | `REFUSED` if it holds parts, detached ones included (`loose_parts`). |
-| `SetTankLoadout { parts, tanks }` | Divides the tank volume of every part named the same way (all full at launch); an empty list restores the definition's default. All of the parts or none, so a symmetry group changes in one command. | `REFUSED`: a part has no tank, the slices do not fit, a resource its tank cannot hold. `INVALID_ARGUMENT`: unknown resource, bad number, no parts. |
+| `SetTankLoadout { parts, tanks }` | Divides the tank volume of every part named the same way (all full at launch). All of the parts or none, so a symmetry group changes in one command. An empty list means *automatic*: the tank is uninitialised again, so it is loaded at once for an engine that draws from it if one does, and is empty otherwise; a part with fixed contents holds its definition's again. | `REFUSED`: a part has no tank, the slices do not fit, a resource its tank cannot hold, a resource that is not a fluid (`Resource.fluid`). `INVALID_ARGUMENT`: unknown resource, bad number, no parts. |
+| `LoadTanksForEngine { parts, engine }` | Loads the tank of every part named for an engine that draws from it, replacing what it held: exactly what the server does by itself when a tank first meets an engine. `engine` 0: the engine the server would choose (the first to fire). Otherwise that engine. All or none. | `REFUSED`: a part has no tank; no engine draws from it; the engine named does not, is not an engine, or is a solid motor; the tank cannot hold what the engine burns. `UNKNOWN_TARGET`, `INVALID_ARGUMENT` as above. |
 
 **Whether a loadout fits** is one rule, the definition loader's: the sum over the slices of `capacity × (1 + volume_penalty of its tier)` is at most the part's `tank_volume`. The penalties are in `CATALOG` (§5.5), so a UI can check before it sends.
 
@@ -196,7 +207,9 @@ What a UI can rely on:
 
 Dragging one part out of a stage that holds only it into a new stage is one command (`new_stage_at`); the emptied stage goes in the same step, and `new_stage_at` is counted before it goes.
 
-Not on the topic yet: previews (delta-v, mass, power: `EDITOR_PREVIEW`), feed marks, decoupler options, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id). Every slice launches full: whether a slice may start partly filled is not decided.
+Not on the topic yet: previews (delta-v, mass, power: `EDITOR_PREVIEW`), feed marks, decoupler options, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id). Every slice launches full: whether a slice may start partly filled is not decided. Which engines draw from a tank is not on the topic either; a UI asks for an engine's loadout and shows the server's answer.
+
+Changes from protocol version 6 to 7 (2026-12-11), for tanks that start empty: `CraftPart` gained `tanks_uninitialised`, `propellants` (with the new `EnginePropellant`) and `solid_motor`; `EditorCraft` gained `notices`; the command `LoadTanksForEngine` was added; `SetTankLoadout` with no slices means automatic loading where it meant the definition's default, and refuses a resource that is not a fluid; `Resource` gained `fluid`; `Insulation` gained `name`, `abbreviation` and `boiloff_fraction`. `CraftPart.tanks` is now empty for an uninitialised tank: a tank's definition loadout is no longer what a new tank holds.
 
 Changes from protocol version 5 to 6 (2026-12-11), after the first UI was built against it: `CraftPart` gained `dry_mass`, `tank_volume`, `tank_holds`; `CraftStage` gained `loose_parts`; `SetTankLoadout.part` became `parts` (repeated, all or nothing); the loadout fit rule counts insulation; refusal messages and `problem` use titles and no ids; the `CATALOG` topic was added.
 
@@ -206,12 +219,14 @@ Changes from protocol version 5 to 6 (2026-12-11), after the first UI was built 
 
 ```
 Catalog {
-  resources:  [Resource { name, abbreviation, density (kg/L), cryogenic, boiloff_per_second }]
-  insulation: [Insulation { tier, volume_penalty, cooling_max_stage }]   // indexed by InsulationTier
+  resources:  [Resource { name, abbreviation, density (kg/L), cryogenic, boiloff_per_second, fluid }]
+  insulation: [Insulation { tier, volume_penalty, cooling_max_stage, name, abbreviation, boiloff_fraction: [..] }]   // indexed by InsulationTier
 }
 ```
 
-`Resource.name` is the key used everywhere a resource is named (`LoadoutSlice.resource`, `TankSlice.resource`, `CraftPart.tank_holds`). `cryogenic` is `boiloff_per_second > 0`. Part definitions and tier names are not here yet.
+`Resource.name` is the key used everywhere a resource is named (`LoadoutSlice.resource`, `TankSlice.resource`, `CraftPart.tank_holds`). `cryogenic` is `boiloff_per_second > 0`. `fluid` says a tank can hold it: it is measured in litres and has mass. Electric charge is not, and `SetTankLoadout` refuses it. (Solid propellant counts as a fluid by this rule; whether an ordinary tank should be allowed to hold it is the owner's to say.)
+
+An insulation tier has a `name` and an `abbreviation` for display, and `boiloff_fraction`: the share of a resource's `boiloff_per_second` that a slice of the tier still loses with its cooler at each stage, index 0 being the cooler off and the last index (`cooling_max_stage`) the cooler at full. A slice's loss per second is `capacity × boiloff_per_second × boiloff_fraction[stage]`. These are the numbers the server simulates with, not a design target: today the two passive tiers lose the same as each other, and a cooler's electrical draw and heat are not simulated, so they are not served. Part definitions are not here yet.
 
 ## 6. Time-varying values
 
@@ -370,7 +385,7 @@ Conventions adopted in the schema:
 
 The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
 
-For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT` and `CATALOG` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands and `SetTankLoadout` as the server does.
+For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT` and `CATALOG` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands, `SetTankLoadout` and `LoadTanksForEngine` as the server does, with one simplification: an engine draws from the tanks with no decoupler between it and them. Its fixtures are finished craft, tanks loaded; the `tanks` fixture has one tank left uninitialised.
 
 The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
 
