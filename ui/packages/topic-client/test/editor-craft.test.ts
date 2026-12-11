@@ -4,8 +4,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { AbsentReason, CommandStatus, TopicKind, type EditorCraft } from '../src/gen/nova_topics_pb';
-import { CommandError, EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '../src/core';
-import { CRAFT_FIXTURES, MockCraft, buildCraftFixture } from '../mock/craft';
+import { CatalogTopic, CommandError, EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '../src/core';
+import { CRAFT_FIXTURES, MOCK_CATALOG, MockCraft, buildCraftFixture, tankFootprint } from '../mock/craft';
 import { MockHost } from '../mock/session';
 import { rig, type EventInit } from './harness';
 
@@ -67,6 +67,15 @@ function checkFrame(c: EditorCraft): void {
     }
   }
   for (const p of c.parts) expect(p.stage === 0 || staged.has(p.id)).toBe(true);
+  // Protocol 6: a part with a tank says its volume, and its loadout fits it.
+  for (const p of c.parts) {
+    expect(p.tankVolume > 0, `${p.title}: tanks and a volume go together`).toBe(p.tanks.length > 0);
+    expect(tankFootprint(p.tanks)).toBeLessThanOrEqual(p.tankVolume + 1e-6);
+    for (const t of p.tanks) if (p.tankHolds.length > 0) expect(p.tankHolds).toContain(t.resource);
+  }
+  // Detached parts are counted once, by the stage that keeps their place
+  // or by none.
+  expect(c.stages.reduce((n, s) => n + s.looseParts, 0)).toBeLessThanOrEqual(c.looseParts);
   expect(c.launchable).toBe(c.problem === '');
 }
 
@@ -200,6 +209,79 @@ describe('the mock craft document', () => {
     for (const [op, expected] of refusals) expect(await status(client, op), JSON.stringify(op)).toBe(expected);
     expect(frames).toBe(0);
     expect(sub.state.data).toBe(doc);
+    client.destroy();
+  });
+
+  it('says which stages detached parts hold, and refuses to remove exactly those', async () => {
+    const { client } = connected('detached');
+    await Promise.resolve();
+    const doc = client.subscribe(EditorCraftTopic, undefined, () => {}).state.data!;
+    expect(doc.stages.map((s) => [s.parts.length, s.looseParts])).toEqual([[0, 1], [0, 1], [1, 0]]);
+    await expect(client.command({ case: 'removeStage', value: { stage: doc.stages[0].id } })).rejects.toMatchObject({
+      status: CommandStatus.REFUSED,
+      message: 'the stage still holds 1 detached part; move it to another stage first',
+    });
+    client.destroy();
+  });
+
+  it('serves the catalogue, and names parts by title in what it says to the player', async () => {
+    const { client } = connected('undefined-part');
+    await Promise.resolve();
+    const catalog = client.subscribe(CatalogTopic, undefined, () => {}).state.data!;
+    expect(catalog.resources.map((r) => r.name)).toContain('Liquid Hydrogen');
+    for (const r of catalog.resources) expect(r.cryogenic).toBe(r.boiloffPerSecond > 0);
+    expect(catalog.insulation.map((i) => i.tier)).toEqual([0, 1, 2, 3]);
+    const doc = client.subscribe(EditorCraftTopic, undefined, () => {}).state.data!;
+    expect(doc.problem).toBe('the craft uses Mk1-3 Command Pod, which has no Nova definition');
+    const pod = doc.parts[0].id;
+    await expect(client.command({ case: 'setPartStage', value: { parts: [pod], to: { case: 'unstaged', value: true } } })).rejects.toMatchObject({
+      message: 'Mk1-3 Command Pod does nothing when staged',
+    });
+    client.destroy();
+  });
+
+  it('loads tanks as the server does: every part named or none, insulation counted, the definition\'s limits kept', async () => {
+    const { client } = connected('tanks');
+    await Promise.resolve();
+    let doc: EditorCraft | undefined;
+    const sub = client.subscribe(EditorCraftTopic, undefined, (s) => { doc = s.data; });
+    doc = sub.state.data;
+    const of = (name: string) => doc!.parts.filter((p) => p.name === name);
+    const tanksOf = (id: number) => doc!.parts.find((p) => p.id === id)!.tanks.map((t) => [t.resource, t.capacity, t.tier]);
+    const load = (parts: number[], tanks: { resource: string; capacity: number; tier?: number }[]) =>
+      status(client, { case: 'setTankLoadout', value: { parts, tanks } });
+    const pair = of('tank').map((p) => p.id);
+    const [cryo] = of('cryoTank').map((p) => p.id);
+    const xenon = of('xenonTank')[0].id;
+    const probe = of('probe')[0].id;
+    expect(MOCK_CATALOG.insulation[3].volumePenalty).toBe(0.1);
+
+    // A symmetry group in one command.
+    expect(await load(pair, [{ resource: 'Methane', capacity: 2000 }])).toBe('ok');
+    for (const id of pair) expect(tanksOf(id)).toEqual([['Methane', 2000, 0]]);
+    // All or none: the second part has no tank, so the first is not changed.
+    expect(await load([pair[0], probe], [{ resource: 'RP-1', capacity: 10 }])).toBe(CommandStatus.REFUSED);
+    expect(tanksOf(pair[0])).toEqual([['Methane', 2000, 0]]);
+
+    // 2 800 L of tank: 2 600 L under zero boil-off is 2 860 L. Refused.
+    expect(await load([cryo], [{ resource: 'Liquid Hydrogen', capacity: 2600, tier: 3 }])).toBe(CommandStatus.REFUSED);
+    expect(await load([cryo], [{ resource: 'Liquid Hydrogen', capacity: 2545, tier: 3 }])).toBe('ok');
+    expect(await load([xenon], [{ resource: 'RP-1', capacity: 10 }])).toBe(CommandStatus.REFUSED);
+    const bad: [number[], { resource: string; capacity: number; tier?: number }[]][] = [
+      [[], [{ resource: 'RP-1', capacity: 10 }]],
+      [[cryo], [{ resource: 'Unobtainium', capacity: 10 }]],
+      [[cryo], [{ resource: 'RP-1', capacity: 0 }]],
+      [[cryo], [{ resource: 'RP-1', capacity: 10 }, { resource: 'RP-1', capacity: 10 }]],
+      [[cryo], [{ resource: 'RP-1', capacity: 10, tier: 4 }]],
+      [[cryo, cryo], [{ resource: 'RP-1', capacity: 10 }]],
+    ];
+    for (const [parts, tanks] of bad) expect(await load(parts, tanks), JSON.stringify([parts, tanks])).toBe(CommandStatus.INVALID_ARGUMENT);
+    expect(await load([999], [{ resource: 'RP-1', capacity: 10 }])).toBe(CommandStatus.UNKNOWN_TARGET);
+
+    // An empty list is the definition's default.
+    expect(await load(pair, [])).toBe('ok');
+    for (const id of pair) expect(tanksOf(id)).toEqual([['RP-1', 800, 0], ['Liquid Oxygen', 1200, 0]]);
+    checkFrame(doc!);
     client.destroy();
   });
 

@@ -29,6 +29,7 @@ export {
   BodiesTopic,
   VesselOrbitTopic,
   EditorCraftTopic,
+  CatalogTopic,
   type TopicDef,
   type TopicScope,
 } from './topics';

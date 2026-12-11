@@ -22,6 +22,49 @@ export interface MockCraftPart {
   loose: boolean;
   /** No Nova definition: the craft cannot be launched. */
   undefinedPart: boolean;
+  /** Kilograms, empty. */
+  dryMass: number;
+  /** Litres its tanks divide; 0: no tank. */
+  tankVolume: number;
+  /** The only resources its tank may be given; empty: any. */
+  tankHolds: string[];
+  /** The definition's default loadout. */
+  defaultTanks: MockTank[];
+  /** The loadout the player set, where it is not the default. */
+  tanks?: MockTank[];
+}
+
+export interface MockTank {
+  resource: string;
+  /** Litres. */
+  capacity: number;
+  /** InsulationTier. */
+  tier: number;
+}
+
+/** The CATALOG payload: what nova-server's fixture definitions say, plus
+ *  the two cryogens and the noble gas the fixtures leave out. */
+export const MOCK_CATALOG = {
+  resources: [
+    { name: 'Electric Charge', abbreviation: 'EC', density: 0, cryogenic: false, boiloffPerSecond: 0 },
+    { name: 'Liquid Hydrogen', abbreviation: 'LH2', density: 0.07, cryogenic: true, boiloffPerSecond: 5.0e-6 },
+    { name: 'Liquid Oxygen', abbreviation: 'LOX', density: 1.2, cryogenic: true, boiloffPerSecond: 1.2e-7 },
+    { name: 'Methane', abbreviation: 'CH4', density: 0.42, cryogenic: true, boiloffPerSecond: 6.0e-8 },
+    { name: 'RP-1', abbreviation: '', density: 0.8, cryogenic: false, boiloffPerSecond: 0 },
+    { name: 'Hydrazine', abbreviation: 'N2H4', density: 1.0, cryogenic: false, boiloffPerSecond: 0 },
+    { name: 'Xenon', abbreviation: 'Xe', density: 2.0, cryogenic: false, boiloffPerSecond: 0 },
+  ],
+  insulation: [
+    { tier: 0, volumePenalty: 0, coolingMaxStage: 0 },
+    { tier: 1, volumePenalty: 0.05, coolingMaxStage: 0 },
+    { tier: 2, volumePenalty: 0.05, coolingMaxStage: 1 },
+    { tier: 3, volumePenalty: 0.1, coolingMaxStage: 2 },
+  ],
+};
+
+/** Capacity and insulation together: what a loadout takes of a tank. */
+export function tankFootprint(tanks: readonly MockTank[]): number {
+  return tanks.reduce((a, t) => a + t.capacity * (1 + (MOCK_CATALOG.insulation[t.tier]?.volumePenalty ?? 0)), 0);
 }
 
 export interface MockStage {
@@ -38,6 +81,9 @@ export type CraftError =
 export type StageTarget = { stage: number } | { newStageAt: number } | { unstaged: true };
 
 const MAX_STAGES = 1000;
+// Shown to a player as they are: no ids, which a player never sees.
+const NO_PART = 'that part is no longer in the editor';
+const NO_STAGE = 'that stage is no longer in the staging order';
 
 const refused = (message: string): CraftError => ({ status: 'refused', message });
 const invalid = (message: string): CraftError => ({ status: 'invalid', message });
@@ -73,7 +119,7 @@ export class MockCraft {
   problem(): string {
     const craft = this.craftParts();
     if (craft.length === 0) return 'the craft has no parts';
-    const missing = [...new Set(craft.filter((p) => p.undefinedPart).map((p) => p.name))].sort();
+    const missing = [...new Set(craft.filter((p) => p.undefinedPart).map((p) => p.title))].sort();
     if (missing.length > 0) {
       return `the craft uses ${missing.join(', ')}, which ${missing.length === 1 ? 'has' : 'have'} no Nova definition`;
     }
@@ -110,13 +156,13 @@ export class MockCraft {
     const seen = new Set<number>();
     for (const id of parts) {
       const part = this.part(id);
-      if (!part) return unknown(`there is no part ${id} in the document`);
-      if (!MockCraft.stageable(part)) return refused(`part ${id} (${part.name}) does nothing when staged`);
-      if (seen.has(id)) return invalid(`part ${id} is named twice`);
+      if (!part) return unknown(NO_PART);
+      if (!MockCraft.stageable(part)) return refused(`${part.title} does nothing when staged`);
+      if (seen.has(id)) return invalid(`${part.title} is named twice`);
       seen.add(id);
     }
     if ('stage' in target && !this.stages.some((s) => s.id === target.stage)) {
-      return unknown(`there is no stage ${target.stage} in the document`);
+      return unknown(NO_STAGE);
     }
     if ('newStageAt' in target) {
       if (target.newStageAt > this.stages.length) {
@@ -142,9 +188,51 @@ export class MockCraft {
     return undefined;
   }
 
+  /**
+   * Divide the tank volume of each of `parts` as given; an empty list
+   * returns them to their default. All of them or none.
+   */
+  setTankLoadout(parts: readonly number[], tanks: readonly MockTank[]): CraftError | undefined {
+    if (parts.length === 0) return invalid('no parts named');
+    const named = new Set<string>();
+    for (const t of tanks) {
+      if (!MOCK_CATALOG.resources.some((r) => r.name === t.resource)) return invalid(`there is no resource ${JSON.stringify(t.resource)}`);
+      if (named.has(t.resource)) return invalid(`${t.resource} is named twice`);
+      named.add(t.resource);
+      if (!Number.isFinite(t.capacity) || t.capacity <= 0) return invalid(`a capacity of ${t.capacity} L for ${t.resource}`);
+      if (!Number.isInteger(t.tier) || t.tier < 0 || t.tier > 3) return invalid(`insulation tier ${t.tier}`);
+    }
+    const footprint = tankFootprint(tanks);
+    const seen = new Set<number>();
+    const configs: [MockCraftPart, MockTank[] | undefined][] = [];
+    for (const id of parts) {
+      const p = this.part(id);
+      if (!p) return unknown('that part is no longer in the editor');
+      if (seen.has(id)) return invalid(`${p.title} is named twice`);
+      seen.add(id);
+      if (p.undefinedPart) return refused(`${p.title} has no Nova definition`);
+      if (p.tankVolume <= 0) return refused(`${p.title} has no tank`);
+      const not = p.tankHolds.length > 0 ? tanks.find((t) => !p.tankHolds.includes(t.resource)) : undefined;
+      if (not) return refused(`${p.title} cannot hold ${not.resource}`);
+      if (footprint > p.tankVolume + 1e-6) {
+        return refused(`${footprint.toFixed(1)} L with its insulation is more than the ${p.tankVolume.toFixed(1)} L ${p.title} has room for`);
+      }
+      const same = tanks.length === p.defaultTanks.length &&
+        tanks.every((t, i) => t.resource === p.defaultTanks[i].resource && t.capacity === p.defaultTanks[i].capacity && t.tier === p.defaultTanks[i].tier);
+      configs.push([p, tanks.length === 0 || same ? undefined : tanks.map((t) => ({ ...t }))]);
+    }
+    let changed = false;
+    for (const [p, config] of configs) {
+      changed ||= JSON.stringify(p.tanks) !== JSON.stringify(config);
+      p.tanks = config;
+    }
+    if (changed) this.revision += 1;
+    return undefined;
+  }
+
   moveStage(stage: number, to: number): CraftError | undefined {
     const from = this.stages.findIndex((s) => s.id === stage);
-    if (from < 0) return unknown(`there is no stage ${stage} in the document`);
+    if (from < 0) return unknown(NO_STAGE);
     if (to >= this.stages.length) return invalid(`position ${to} is beyond the ${this.stages.length} stages there are`);
     if (from !== to) {
       const [s] = this.stages.splice(from, 1);
@@ -164,9 +252,14 @@ export class MockCraft {
 
   removeStage(stage: number): CraftError | undefined {
     const at = this.stages.findIndex((s) => s.id === stage);
-    if (at < 0) return unknown(`there is no stage ${stage} in the document`);
+    if (at < 0) return unknown(NO_STAGE);
     const held = this.stages[at].parts.length;
-    if (held > 0) return refused(`stage ${stage} holds ${held} part(s); move them first`);
+    if (held > 0) {
+      const loose = this.stages[at].parts.filter((id) => this.part(id)?.loose).length;
+      const s = held === 1 ? '' : 's';
+      const which = loose === held ? `${held} detached part${s}` : loose === 0 ? `${held} part${s}` : `${held} parts, ${loose} of them detached`;
+      return refused(`the stage still holds ${which}; move ${held === 1 ? 'it' : 'them'} to another stage first`);
+    }
     this.stages.splice(at, 1);
     this.revision += 1;
     return undefined;
@@ -196,9 +289,16 @@ export class MockCraft {
         decoupler: p.decoupler,
         command: p.command,
         symmetry: p.symmetry.filter((id) => inCraft.has(id)),
-        tanks: [],
+        tanks: (p.tanks ?? p.defaultTanks).map((t) => ({ ...t })),
+        dryMass: p.dryMass,
+        tankVolume: p.tankVolume,
+        tankHolds: [...p.tankHolds],
       })),
-      stages: this.stages.map((s) => ({ id: s.id, parts: s.parts.filter((id) => inCraft.has(id)) })),
+      stages: this.stages.map((s) => ({
+        id: s.id,
+        parts: s.parts.filter((id) => inCraft.has(id)),
+        looseParts: s.parts.filter((id) => !inCraft.has(id)).length,
+      })),
       looseParts: this.looseParts,
       launchable: problem === '',
       problem,
@@ -210,25 +310,42 @@ export class MockCraft {
 
 type Kind = 'command' | 'engine' | 'decoupler' | 'plain';
 
-const CATALOGUE: Record<string, [title: string, kind: Kind]> = {
-  probe: ['Probodobodyne OKTO', 'command'],
-  pod: ['Mk1 Command Pod', 'command'],
-  tank: ['FL-T400 Fuel Tank', 'plain'],
-  bigTank: ['Rockomax X200-32 Fuel Tank', 'plain'],
-  solar: ['OX-STAT Photovoltaic Panels', 'plain'],
-  rtg: ['PB-NUK Radioisotope Generator', 'plain'],
-  antenna: ['Communotron 16', 'plain'],
-  terrier: ['LV-909 "Terrier" Liquid Fuel Engine', 'engine'],
-  swivel: ['LV-T45 "Swivel" Liquid Fuel Engine', 'engine'],
-  mainsail: ['RE-M3 "Mainsail" Liquid Fuel Engine', 'engine'],
-  spark: ['48-7S "Spark" Liquid Fuel Engine', 'engine'],
-  hammer: ['RT-10 "Hammer" Solid Fuel Booster', 'engine'],
-  sepratron: ['Sepratron I', 'engine'],
-  decoupler: ['TD-12 Decoupler', 'decoupler'],
-  bigDecoupler: ['TD-25 Decoupler', 'decoupler'],
-  radial: ['TT-38K Radial Decoupler', 'decoupler'],
+interface MockDef {
+  title: string;
+  kind: Kind;
+  dryMass: number;
+  tanks?: MockTank[];
+  /** A volume the craft may divide as it likes; absent: what `tanks` take. */
+  tankVolume?: number;
+  holds?: string[];
+}
+const d = (title: string, kind: Kind, dryMass: number, more: Partial<MockDef> = {}): MockDef => ({ title, kind, dryMass, ...more });
+const t = (resource: string, capacity: number, tier = 0): MockTank => ({ resource, capacity, tier });
+
+const CATALOGUE: Record<string, MockDef> = {
+  probe: d('Probodobodyne OKTO', 'command', 100),
+  pod: d('Mk1 Command Pod', 'command', 800),
+  tank: d('FL-T400 Fuel Tank', 'plain', 250, { tanks: [t('RP-1', 800), t('Liquid Oxygen', 1200)] }),
+  bigTank: d('Rockomax X200-32 Fuel Tank', 'plain', 2000, { tanks: [t('RP-1', 6400), t('Liquid Oxygen', 9600)] }),
+  // Cryogenic, with its hydrogen under an active cooler, and not full:
+  // 150 L of its 2 800 L are free.
+  cryoTank: d('CT-2 Cryogenic Tank', 'plain', 350, { tankVolume: 2800, tanks: [t('Liquid Hydrogen', 1800, 2), t('Liquid Oxygen', 760)] }),
+  monoTank: d('FL-R25 RCS Fuel Tank', 'plain', 40, { tanks: [t('Hydrazine', 250)], holds: ['Hydrazine'], tankVolume: 250 }),
+  xenonTank: d('PB-X150 Xenon Container', 'plain', 24, { tanks: [t('Xenon', 400)], holds: ['Xenon'], tankVolume: 400 }),
+  solar: d('OX-STAT Photovoltaic Panels', 'plain', 5),
+  rtg: d('PB-NUK Radioisotope Generator', 'plain', 80),
+  antenna: d('Communotron 16', 'plain', 5),
+  terrier: d('LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500),
+  swivel: d('LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500),
+  mainsail: d('RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000),
+  spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130),
+  hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750),
+  sepratron: d('Sepratron I', 'engine', 12),
+  decoupler: d('TD-12 Decoupler', 'decoupler', 40),
+  bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
+  radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
   // A part Nova has no definition for.
-  unknownPod: ['Mk1-3 Command Pod', 'command'],
+  unknownPod: d('Mk1-3 Command Pod', 'command', 0),
 };
 
 /** Builds a craft part by part, as the editor would report it. */
@@ -238,12 +355,13 @@ class Builder {
     this.craft = new MockCraft(name);
   }
   add(def: string, parent = 0): number {
-    const [title, kind] = CATALOGUE[def];
+    const { title, kind, dryMass, tanks = [], tankVolume, holds = [] } = CATALOGUE[def];
     const id = this.craft.parts.length + 1;
     this.craft.parts.push({
       id, parent, name: def, title,
       engine: kind === 'engine', decoupler: kind === 'decoupler', command: kind === 'command',
       symmetry: [], loose: false, undefinedPart: def === 'unknownPod',
+      dryMass, tankVolume: tankVolume ?? tankFootprint(tanks), tankHolds: holds, defaultTanks: tanks,
     });
     return id;
   }
@@ -273,7 +391,7 @@ class Builder {
 }
 
 export const CRAFT_FIXTURES = [
-  'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large',
+  'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks',
 ] as const;
 export type CraftFixture = (typeof CRAFT_FIXTURES)[number];
 
@@ -321,7 +439,8 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
     case 'unstaged': {
       const b = new Builder('Kerbal X');
       const core = b.add(name === 'undefined-part' ? 'unknownPod' : 'probe');
-      const upperTank = b.add('tank', core);
+      const upperTank = b.add('cryoTank', core);
+      b.add('monoTank', upperTank);
       const upper = b.add('terrier', upperTank);
       const sep = b.add('decoupler', upper);
       const tank = b.add('bigTank', sep);
@@ -333,6 +452,24 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
         b.craft.setPartStage([upper], { unstaged: true });
         b.craft.addStage(b.craft.stages.length);
       }
+      return b.craft;
+    }
+
+    case 'tanks': {
+      // One of each kind of tank, for the loadout editor: fixed and
+      // configurable, restricted and not, a symmetric pair, and a pair
+      // the player has already loaded differently from each other.
+      const b = new Builder('Tanker');
+      const core = b.add('probe');
+      const cryo = b.add('cryoTank', core);
+      b.add('monoTank', cryo);
+      b.add('xenonTank', cryo);
+      const [pair] = b.ring(2, cryo, ['tank']);
+      const [odd] = b.ring(2, cryo, ['cryoTank']);
+      b.craft.setTankLoadout([odd[1]], [{ resource: 'Methane', capacity: 1000, tier: 3 }, { resource: 'Liquid Oxygen', capacity: 1250, tier: 0 }]);
+      b.add('terrier', cryo);
+      void pair;
+      b.craft.stageByDefault();
       return b.craft;
     }
 

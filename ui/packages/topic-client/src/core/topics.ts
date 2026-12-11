@@ -9,6 +9,7 @@
 import {
   TopicKind,
   type BodyList,
+  type Catalog,
   type Clock,
   type EditorCraft,
   type PartPower,
@@ -100,3 +101,11 @@ export const VesselOrbitTopic: TopicDef<VesselOrbit, 'orbit'> =
  */
 export const EditorCraftTopic: TopicDef<EditorCraft, 'editorCraft'> =
   plain(TopicKind.EDITOR_CRAFT, 'world', 'editorCraft');
+
+/**
+ * What things are (docs/topic-protocol.md §5.5): resources and insulation
+ * tiers so far. Static: sent on subscribing, and again only if the
+ * definitions in use change.
+ */
+export const CatalogTopic: TopicDef<Catalog, 'catalog'> =
+  plain(TopicKind.CATALOG, 'world', 'catalog');

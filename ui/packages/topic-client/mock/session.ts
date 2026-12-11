@@ -16,7 +16,7 @@ import {
   type Command,
   type TopicRef,
 } from '../src/gen/nova_topics_pb';
-import type { CraftError } from './craft';
+import { MOCK_CATALOG, type CraftError } from './craft';
 import { MockWorld, type Change, type MockPart, type MockVessel } from './world';
 
 type EventInit = MessageInitShape<typeof ServerEventSchema>;
@@ -180,7 +180,7 @@ export class MockSession {
       message = err ?? '';
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
-      cmd.op.case === 'addStage' || cmd.op.case === 'removeStage'
+      cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -198,6 +198,7 @@ export class MockSession {
                   : to?.case === 'unstaged' ? { unstaged: true }
                   : undefined,
               )
+            : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
             : craft.removeStage(op.value.stage);
@@ -314,6 +315,8 @@ export class MockSession {
               value: { parts: vessel.parts.filter((p) => p.slices.length).map(partTanks) },
             });
       }
+      case TopicKind.CATALOG:
+        return w.serveCatalog ? data(sub, false, { case: 'catalog', value: MOCK_CATALOG }) : absent(sub);
       case TopicKind.EDITOR_CRAFT:
         // Never a delta: the whole document, every time.
         return w.craft ? data(sub, false, { case: 'editorCraft', value: w.craft.payload() }) : absent(sub);

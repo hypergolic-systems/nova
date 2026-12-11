@@ -131,6 +131,8 @@ export class MockWorld {
   /** The editor's craft document (./craft.ts); undefined: none is open.
    *  It is outside the flight script: a revert leaves it as it is. */
   craft: MockCraft | undefined = buildCraftFixture('three-stage');
+  /** Whether CATALOG is served (off: to see a view before it arrives). */
+  serveCatalog = true;
   /** Hold every command's answer this long, so a pending state can be seen. */
   commandDelayMs = 0;
 
