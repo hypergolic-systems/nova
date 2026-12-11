@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 5;
+  PROTOCOL_VERSION_CURRENT = 6;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,6 +109,7 @@ enum TopicKind {
   TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
   TOPIC_KIND_BODIES = 4;    // payload: BodyList
   TOPIC_KIND_EDITOR_CRAFT = 5;  // payload: EditorCraft
+  TOPIC_KIND_CATALOG = 6;       // payload: Catalog
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
@@ -144,6 +145,7 @@ message TopicData {
     VesselList vessels = 12;
     BodyList bodies = 13;
     EditorCraft editor_craft = 14;
+    Catalog catalog = 15;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
     VesselPower power = 22;
@@ -558,6 +560,14 @@ message CraftPart {
   // What its tanks hold when the craft is launched, all full: the loadout
   // the player set (SetTankLoadout), or else the definition's default.
   repeated LoadoutSlice tanks = 11;
+  // Kilograms, with nothing in its tanks.
+  double dry_mass = 12;
+  // The volume its tanks divide, litres; zero for a part with no tank. A
+  // loadout fits when the sum over its slices of
+  // capacity x (1 + Catalog.insulation[tier].volume_penalty) is no more.
+  double tank_volume = 13;
+  // The only resources its tank may be given (Resource.name); empty: any.
+  repeated string tank_holds = 14;
 }
 
 message LoadoutSlice {
@@ -573,6 +583,39 @@ message CraftStage {
   uint32 id = 1;
   // The craft's parts in this stage, in the order they were put there.
   repeated uint32 parts = 2;
+  // How many detached parts hold a place in this stage. They are not in
+  // `parts`. A stage is empty, and RemoveStage takes it, only when both
+  // are nothing.
+  uint32 loose_parts = 3;
+}
+
+// CATALOG: what things are, for display and for checking a choice before
+// it is sent. World scope (id 0). Static: sent on subscribing, and again
+// only if the definitions in use change (KSP reporting its install).
+message Catalog {
+  repeated Resource resources = 1;
+  // Indexed by InsulationTier.
+  repeated Insulation insulation = 2;
+}
+
+message Resource {
+  string name = 1;          // the key used everywhere (LoadoutSlice.resource)
+  string abbreviation = 2;  // for a readout; empty where the definition gives none
+  double density = 3;       // kg per litre; zero for electric charge
+  // It boils off unless cooled.
+  bool cryogenic = 4;
+  // Fraction of a slice's capacity lost per second under plain insulation,
+  // uncooled; zero for a storable.
+  double boiloff_per_second = 5;
+}
+
+message Insulation {
+  InsulationTier tier = 1;
+  // Fraction of a slice's capacity its insulation takes of the tank's
+  // volume, on top of the capacity.
+  double volume_penalty = 2;
+  // Highest cryocooler stage a slice of this tier can run.
+  uint32 cooling_max_stage = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -643,20 +686,22 @@ message AddStage {
   uint32 at = 1;
 }
 
-// Remove an empty stage. REFUSED if it holds parts, detached ones included:
-// move them first.
+// Remove an empty stage. REFUSED if it holds parts, detached ones included
+// (CraftStage.loose_parts): move them first.
 message RemoveStage {
   uint32 stage = 1;
 }
 
-// Divide a part's tank volume between resources; every slice is full at
-// launch. An empty list returns the part to its definition's default
-// loadout. REFUSED if the slices do not fit the tank's volume or the tank
-// cannot hold a resource named; INVALID_ARGUMENT for a resource that does
-// not exist. Applies to the one part named: a symmetry group is changed by
-// one command per part.
+// Divide the tank volume of each of `parts` between resources, the same
+// way for all of them; every slice is full at launch. An empty list
+// returns them to their definition's default loadout. All of the parts or
+// none: a symmetry group is changed in one command that names all of it.
+// REFUSED if the slices, with their insulation, do not fit a part's tank
+// volume (CraftPart.tank_volume) or its tank cannot hold a resource named
+// (CraftPart.tank_holds); INVALID_ARGUMENT for a resource that does not
+// exist. A refusal's message is written for the player: titles, no ids.
 message SetTankLoadout {
-  uint32 part = 1;
+  repeated uint32 parts = 1;
   repeated LoadoutSlice tanks = 2;
 }
 

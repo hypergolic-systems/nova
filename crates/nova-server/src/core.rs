@@ -629,7 +629,7 @@ impl Core {
             return;
         }
         let clock = self.clock_frame();
-        let view = topics::View { world: &self.world, bodies: &self.bodies, bubble: &self.bubble, osculating: &self.osculating };
+        let view = topics::View { world: &self.world, catalog: &self.catalog, bodies: &self.bodies, bubble: &self.bubble, osculating: &self.osculating };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
             // §8: a command's effect comes before its result.
@@ -2135,7 +2135,7 @@ impl Core {
     fn op_set_tank_loadout(&mut self, c: &tp::SetTankLoadout) -> Outcome {
         let tanks: Vec<catalog::TankDef> =
             c.tanks.iter().map(|t| catalog::TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier }).collect();
-        self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, c.part, &tanks))
+        self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, &c.parts, &tanks))
     }
 
     fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
@@ -2234,6 +2234,7 @@ impl Core {
             };
             return failed(self, cp::Status::Refused, &what, problems);
         }
+        self.pending.catalog = true;
         let simulated: Vec<cp::SimulatedPart> = self
             .catalog
             .parts()
@@ -2412,7 +2413,7 @@ impl Core {
                 if self.world.vessels.contains_key(&topic.id) && self.sims.time_of(topic.id).is_some_and(|t| t < self.world.ut) {
                     self.catch_up();
                 }
-                let view = topics::View { world: &self.world, bodies: &self.bodies, bubble: &self.bubble, osculating: &self.osculating };
+                let view = topics::View { world: &self.world, catalog: &self.catalog, bodies: &self.bodies, bubble: &self.bubble, osculating: &self.osculating };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
             }
