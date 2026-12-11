@@ -1,0 +1,266 @@
+//! `nova-server`: process lifecycle (docs/architecture.md §4).
+//!
+//! Started by the Nova mod as a child process:
+//!
+//! ```text
+//! nova-server --data-dir <dir> --gamedata <KSP>/GameData --definitions <KSP>/GameData/Nova/Data
+//! ```
+//!
+//! - It binds two loopback ports of its own choosing and **announces** them
+//!   as one line of JSON on standard output, which the parent reads:
+//!   `{"nova_server":{"control":"127.0.0.1:41873","topics":"ws://127.0.0.1:38211/topics","token":"…","log":"…",…}}`
+//! - It exits when the parent dies (standard input reaches end of file: the
+//!   parent must start it with a pipe on stdin and keep it open), when the
+//!   control client says Goodbye, when the control connection has been gone
+//!   for `--linger-secs`, or on SIGTERM / SIGINT. The exit code is 0 for all
+//!   of these.
+//! - It logs JSON lines to `--log-file` (default `<data-dir>/nova-server.log`).
+//! - It reads its part and resource definitions from the `*.toml` files
+//!   under each `--definitions` directory (Nova's own format:
+//!   `nova_server::defs`), and the parts' titles from KSP's `PART` configs
+//!   under `--gamedata`. With `--gamedata` alone the definitions are those
+//!   in `<gamedata>/Nova/Data`. With neither it runs on the fixture
+//!   compiled into it.
+//!
+//! Standalone, for UI development and tests:
+//!
+//! ```text
+//! nova-server --dev
+//! ```
+//!
+//! Development mode uses fixed ports unless told otherwise, accepts any
+//! token, build id and Origin, and runs until killed.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use nova_server::catalog::Catalog;
+use nova_server::core::{Config, Core};
+use nova_server::net::{self, Listeners, Options, TOPICS_PATH};
+
+const DEV_CONTROL_PORT: u16 = 47600;
+const DEV_TOPICS_PORT: u16 = 47601;
+
+#[derive(Parser, Debug)]
+#[command(name = "nova-server", about = "Nova's simulation server", version = nova_server::BUILD)]
+struct Args {
+    /// Run standalone: fixed ports, no token or Origin checks, never exits on
+    /// its own.
+    #[arg(long)]
+    dev: bool,
+    /// Accept the development and test commands (DevPlace: put a vessel
+    /// straight into an orbit or onto a surface). Also switched on by
+    /// NOVA_DEV_COMMANDS=1 in the environment, and always on with --dev.
+    #[arg(long)]
+    dev_commands: bool,
+    /// Where saves and the log live.
+    #[arg(long, default_value = "nova-data")]
+    data_dir: PathBuf,
+    /// KSP's GameData directory: its PART configs say which parts exist
+    /// (until KSP reports that itself) and what they are called.
+    #[arg(long)]
+    gamedata: Option<PathBuf>,
+    /// A directory of Nova's definition files (*.toml, any depth): parts,
+    /// resources, extracted attach nodes. Repeatable. Default:
+    /// <gamedata>/Nova/Data; with no --gamedata either, the fixture
+    /// definitions compiled in.
+    #[arg(long = "definitions")]
+    definitions: Vec<PathBuf>,
+    /// Control-channel port on 127.0.0.1. Default: any free port (47600 with --dev).
+    #[arg(long)]
+    control_port: Option<u16>,
+    /// Topic-channel port on 127.0.0.1. Default: any free port (47601 with --dev).
+    #[arg(long)]
+    topics_port: Option<u16>,
+    /// Token both channels require. Default: random.
+    #[arg(long)]
+    token: Option<String>,
+    /// Log file. Default: <data-dir>/nova-server.log.
+    #[arg(long)]
+    log_file: Option<PathBuf>,
+    /// error, warn, info, debug or trace.
+    #[arg(long, default_value = "info")]
+    log_level: log::LevelFilter,
+    /// Also write log lines to standard error.
+    #[arg(long)]
+    log_stderr: bool,
+    /// An Origin allowed to open the topic channel, besides pages served from
+    /// this machine. Repeatable.
+    #[arg(long = "allow-origin")]
+    allow_origin: Vec<String>,
+    /// Seconds to wait for the control client to reconnect before exiting.
+    #[arg(long, default_value_t = 10.0)]
+    linger_secs: f64,
+    /// Do not treat end of file on standard input as the parent dying.
+    #[arg(long)]
+    no_parent_watch: bool,
+    /// Also write the announcement to this file (atomically).
+    #[arg(long)]
+    announce_file: Option<PathBuf>,
+    /// Worker threads for the resource simulations: 0 for one per physical core, 1
+    /// to simulate on the main thread alone. Results are the same for any
+    /// number.
+    #[arg(long, default_value_t = 0, env = "NOVA_SIM_THREADS")]
+    sim_threads: usize,
+}
+
+/// 128 random bits as hex. `RandomState` is seeded by the operating system.
+fn random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let word = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(std::process::id() as u64);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", word(), word())
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let start = Instant::now();
+
+    let log_path = args.log_file.clone().unwrap_or_else(|| args.data_dir.join("nova-server.log"));
+    let log_path = std::path::absolute(&log_path).unwrap_or(log_path);
+    if let Err(e) = nova_server::logging::init(&log_path, args.log_level, args.log_stderr, start) {
+        eprintln!("nova-server: cannot open log file {}: {e}", log_path.display());
+        return ExitCode::from(2);
+    }
+    // A panic is a bug; make sure it reaches the log the player is shown.
+    std::panic::set_hook(Box::new(|info| {
+        log::error!(target: "server", "panic: {info}");
+    }));
+
+    // The sockets and the core share this one thread. The core's resource
+    // simulations fan out from it to worker threads of their own
+    // (`nova_server::pool`) and it waits for them: nothing else is
+    // concurrent, and the core stays a deterministic function of its inputs.
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            log::error!(target: "server", "cannot start the runtime: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    runtime.block_on(async move {
+        let control_port = args.control_port.unwrap_or(if args.dev { DEV_CONTROL_PORT } else { 0 });
+        let topics_port = args.topics_port.unwrap_or(if args.dev { DEV_TOPICS_PORT } else { 0 });
+        let listeners = match Listeners::bind(control_port, topics_port).await {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!(target: "server", "cannot bind 127.0.0.1:{control_port} / :{topics_port}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let (control_addr, topics_addr) = match (listeners.control.local_addr(), listeners.topics.local_addr()) {
+            (Ok(c), Ok(t)) => (c, t),
+            _ => return ExitCode::from(2),
+        };
+
+        let token = args.token.clone().unwrap_or_else(|| if args.dev { String::new() } else { random_hex() });
+        let instance = random_hex();
+        let topics_url = format!("ws://{topics_addr}{TOPICS_PATH}");
+        let announcement = serde_json::json!({
+            "nova_server": {
+                "control": control_addr.to_string(),
+                "topics": topics_url,
+                "token": token,
+                "pid": std::process::id(),
+                "log": log_path.display().to_string(),
+                "build": nova_server::BUILD,
+                "instance": instance,
+                "dev": args.dev,
+                "protocol": {
+                    "control": nova_proto::control::PROTOCOL,
+                    "topics": nova_proto::topics::PROTOCOL,
+                },
+            }
+        })
+        .to_string();
+
+        log::info!(
+            target: "server",
+            "nova-server {} started: control {control_addr}, topics {topics_url}, data {}, dev {}",
+            nova_server::BUILD,
+            args.data_dir.display(),
+            args.dev
+        );
+        {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{announcement}");
+            let _ = out.flush();
+        }
+        if let Some(path) = &args.announce_file {
+            if let Err(e) = nova_server::save::write_atomic(path, announcement.as_bytes()) {
+                log::error!(target: "server", "cannot write {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+
+        // After the announcement, so that the parent is not kept waiting;
+        // a client that connects meanwhile waits in the listener's queue.
+        let catalog = if args.gamedata.is_none() && args.definitions.is_empty() {
+            Catalog::builtin().clone()
+        } else {
+            let began = Instant::now();
+            let definitions = match (&args.gamedata, args.definitions.is_empty()) {
+                (Some(gamedata), true) => vec![gamedata.join("Nova").join("Data")],
+                _ => args.definitions.clone(),
+            };
+            let catalog = Catalog::from_dirs(args.gamedata.as_deref(), &definitions);
+            log::info!(
+                target: "install",
+                "read the definitions in {}: {} parts simulated ({} stand-ins), {} resources, {} crafts, in {:.0} ms",
+                catalog.origin(),
+                catalog.parts().count(),
+                catalog.parts().filter(|p| p.stand_in).count(),
+                catalog.resources().count(),
+                catalog.crafts().count(),
+                began.elapsed().as_secs_f64() * 1000.0
+            );
+            // Not fatal here: no game starts while a definition is wrong,
+            // and that refusal is where the player is told.
+            for problem in catalog.problems() {
+                log::error!(target: "install", "{problem}");
+            }
+            // Warnings wait for KSP's report where one is coming: what KSP
+            // loaded, not what the config files say, settles them.
+            if args.dev {
+                for warning in catalog.warnings() {
+                    log::warn!(target: "install", "{warning}");
+                }
+            }
+            catalog
+        };
+        let mut core = Core::with_catalog(
+            Config {
+                data_dir: args.data_dir.clone(),
+                dev: args.dev,
+                dev_commands: args.dev_commands || std::env::var("NOVA_DEV_COMMANDS").is_ok_and(|v| v == "1"),
+                token,
+                build: nova_server::BUILD.to_string(),
+                instance,
+                topics_url,
+                log_path: log_path.display().to_string(),
+            },
+            catalog,
+        );
+        core.set_sim_workers(args.sim_threads);
+        log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
+        let opts = Options {
+            dev: args.dev,
+            allowed_origins: args.allow_origin.clone(),
+            linger: Duration::from_secs_f64(args.linger_secs.clamp(0.0, 86_400.0)),
+            watch_stdin: !args.dev && !args.no_parent_watch,
+        };
+        let reason = net::run(core, listeners, opts, start).await;
+        log::info!(target: "server", "stopping: {reason}");
+        if let Some(path) = &args.announce_file {
+            let _ = std::fs::remove_file(path);
+        }
+        ExitCode::SUCCESS
+    })
+}

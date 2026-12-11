@@ -1,0 +1,36 @@
+# LV-T45 "Swivel" Liquid Fuel Engine (stock `liquidEngine2.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineLV-T45.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# The stock LV-T45 cfg doesn't declare stagingIcon at the part
+# level; stock relies on ModuleEngines.OnStart to set it. Since we
+# strip ModuleEngines, add it ourselves so the editor's auto-stager
+# recognises this as a fireable engine. (LV-T30's stock cfg already
+# declares this at the part level, so its patch doesn't need to.)
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleAlternator, ModuleEngines. It left the part's
+# FXModuleAnimateThrottle, FXModuleLookAtConstraint, ModuleCargoPart,
+# ModuleGimbal, ModuleJettison, ModulePartVariants, ModuleSurfaceFX,
+# ModuleTestSubject in place.
+part = "liquidEngine2.v2"
+dry_mass_kg = 1500         # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 215000          # vacuum
+isp_s = 315                # vacuum
+class = "booster"
+chemistry = "kerolox"      # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "RP-1"
+ratio = 2                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 3                  # by volume
+
+[engine.gimbal]
+range_deg = 3              # as stock
+transform = "Gimbal"       # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

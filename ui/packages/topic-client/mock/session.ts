@@ -1,0 +1,393 @@
+// TEMPORARY (see world.ts). The server end of the topic protocol for one
+// connection, with no transport: bytes in, bytes out. The Vite plugin feeds
+// it from a WebSocket; tests can feed it directly.
+
+import { create, fromBinary, toBinary, type MessageInitShape } from '@bufbuild/protobuf';
+import {
+  AbsentReason,
+  ClientMessageSchema,
+  CommandStatus,
+  ProtocolVersion,
+  RejectReason,
+  Scene,
+  ServerEventSchema,
+  ServerMessageSchema,
+  TopicKind,
+  type Command,
+  type TopicRef,
+} from '../src/gen/nova_topics_pb';
+import { MOCK_CATALOG, type CraftError } from './craft';
+import { MockWorld, type Change, type MockPart, type MockVessel } from './world';
+
+type EventInit = MessageInitShape<typeof ServerEventSchema>;
+type PayloadInit = NonNullable<
+  Extract<NonNullable<EventInit['kind']>, { case: 'data' }>['value']
+>['payload'];
+
+export const MOCK_BUILD = 'mock-topic-server';
+
+/** The world plus every connection to it. */
+export class MockHost {
+  readonly world = new MockWorld();
+  readonly instance = 'mock-' + Math.random().toString(36).slice(2, 10);
+  private readonly sessions = new Set<MockSession>();
+
+  /** Server time at which `world.ut` was current. */
+  private worldTime: number;
+
+  /** `serverTime` returns monotonic seconds. */
+  constructor(private readonly serverTime: () => number) {
+    this.worldTime = serverTime();
+  }
+
+  connect(out: (bytes: Uint8Array) => void, close: () => void): MockSession {
+    const session: MockSession = new MockSession(
+      this.world, this.instance, this.serverTime, () => this.worldTime, out, close,
+      () => this.tick(),
+      (changes) => {
+        for (const other of this.sessions) if (other !== session) other.publish(changes);
+      },
+    );
+    this.sessions.add(session);
+    return session;
+  }
+
+  disconnect(session: MockSession): void {
+    this.sessions.delete(session);
+  }
+
+  /** Advance the world to now and publish what changed. */
+  tick(): void {
+    const now = this.serverTime();
+    this.world.advance(now - this.worldTime);
+    this.worldTime = now;
+    this.flush();
+  }
+
+  /** Change the world from outside the protocol (dev controls). */
+  control(fn: (world: MockWorld) => void): void {
+    this.tick();
+    fn(this.world);
+    this.flush();
+  }
+
+  private flush(): void {
+    const changes = this.world.drain();
+    if (!changes.length) return;
+    for (const s of this.sessions) s.publish(changes);
+  }
+}
+
+export class MockSession {
+  private readonly subs = new Map<number, TopicRef>();
+  private welcomed = false;
+
+  constructor(
+    private readonly world: MockWorld,
+    private readonly instance: string,
+    private readonly serverTime: () => number,
+    /** Server time at which `world.ut` was current. */
+    private readonly worldTime: () => number,
+    private readonly out: (bytes: Uint8Array) => void,
+    private readonly close: () => void,
+    /** Bring the world up to now (and publish) before acting on it. */
+    private readonly sync: () => void,
+    private readonly publishToOthers: (changes: readonly Change[]) => void,
+  ) {}
+
+  /** One inbound WebSocket message. */
+  receive(bytes: Uint8Array): void {
+    const msg = fromBinary(ClientMessageSchema, bytes).kind;
+    if (msg.case === 'hello') {
+      if (msg.value.protocol !== ProtocolVersion.CURRENT) {
+        this.send([{
+          kind: {
+            case: 'reject',
+            value: {
+              reason: RejectReason.PROTOCOL_MISMATCH,
+              message: `mock server speaks ${ProtocolVersion.CURRENT}, client sent ${msg.value.protocol}`,
+              protocol: ProtocolVersion.CURRENT,
+              build: MOCK_BUILD,
+            },
+          },
+        }]);
+        this.close();
+        return;
+      }
+      this.welcomed = true;
+      this.send([{
+        kind: {
+          case: 'welcome',
+          value: {
+            protocol: ProtocolVersion.CURRENT,
+            build: MOCK_BUILD,
+            instance: this.instance,
+            serverTime: this.serverTime(),
+          },
+        },
+      }]);
+      return;
+    }
+    if (!this.welcomed) {
+      this.close();
+      return;
+    }
+    switch (msg.case) {
+      case 'subscribe':
+        if (!msg.value.topic) return;
+        this.subs.set(msg.value.sub, msg.value.topic);
+        this.send([this.snapshot(msg.value.sub, msg.value.topic)]);
+        return;
+      case 'unsubscribe':
+        this.subs.delete(msg.value.sub);
+        return;
+      case 'ping':
+        this.send([{
+          kind: { case: 'pong', value: { nonce: msg.value.nonce, serverTime: this.serverTime() } },
+        }]);
+        return;
+      case 'command':
+        this.command(msg.value);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Turn world changes into frames for this connection's subscriptions. */
+  publish(changes: readonly Change[]): void {
+    this.send(this.framesFor(changes));
+  }
+
+  // The command's effect and its result travel in one ServerMessage, effect
+  // first (docs/topic-protocol.md §8).
+  private command(cmd: Command): void {
+    const delay = this.world.commandDelayMs;
+    if (delay > 0) setTimeout(() => this.answer(cmd), delay);
+    else this.answer(cmd);
+  }
+
+  private answer(cmd: Command): void {
+    this.sync();
+    let status = CommandStatus.INVALID_ARGUMENT;
+    let message = 'no op';
+    if (cmd.op.case === 'setTankCooling') {
+      const { part, tank, slice, stage } = cmd.op.value;
+      const err = this.world.setTankCooling(part, tank, slice, stage);
+      status = err === undefined ? CommandStatus.OK
+        : err === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+        : CommandStatus.INVALID_ARGUMENT;
+      message = err ?? '';
+    } else if (
+      cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
+      cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
+      cmd.op.case === 'loadTanksForEngine'
+    ) {
+      const craft = this.world.craft;
+      if (!craft) {
+        status = CommandStatus.UNAVAILABLE;
+        message = 'no craft is open in the editor';
+      } else {
+        const op = cmd.op;
+        const to = op.case === 'setPartStage' ? op.value.to : undefined;
+        const err: CraftError | undefined = craft.step(() =>
+          op.case === 'setPartStage'
+            ? craft.setPartStage(
+                op.value.parts,
+                to?.case === 'stage' ? { stage: to.value }
+                  : to?.case === 'newStageAt' ? { newStageAt: to.value }
+                  : to?.case === 'unstaged' ? { unstaged: true }
+                  : undefined,
+              )
+            : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks)
+            : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
+            : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
+            : op.case === 'addStage' ? craft.addStage(op.value.at)
+            : craft.removeStage(op.value.stage));
+        status = !err ? CommandStatus.OK
+          : err.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+          : err.status === 'refused' ? CommandStatus.REFUSED
+          : CommandStatus.INVALID_ARGUMENT;
+        message = err?.message ?? '';
+        if (!err) this.world.craftChanged();
+      }
+    }
+    else if (cmd.op.case === 'undoCraft' || cmd.op.case === 'redoCraft') {
+      // History (docs/topic-protocol.md §5.4): one step back, or forward.
+      const craft = this.world.craft;
+      const err = !craft ? undefined : cmd.op.case === 'undoCraft' ? craft.undo() : craft.redo();
+      status = !craft ? CommandStatus.UNAVAILABLE : err ? CommandStatus.REFUSED : CommandStatus.OK;
+      message = !craft ? 'no craft is open in the editor' : err?.message ?? '';
+      if (craft && !err) this.world.craftChanged();
+    } else if (cmd.op.case === 'newCraft') {
+      this.world.newCraft();
+      status = CommandStatus.OK;
+      message = '';
+    } else if (cmd.op.case === 'saveCraft' || cmd.op.case === 'openCraft') {
+      // Craft files (§5.6). The mock keeps them in memory.
+      const why = cmd.op.case === 'saveCraft' ? this.world.saveCraft(cmd.op.value.name) : this.world.openCraftFile(cmd.op.value.name);
+      status = !why ? CommandStatus.OK
+        : why.startsWith('no craft is open') || why.startsWith('there is no craft named') ? CommandStatus.UNAVAILABLE
+        : why.startsWith('there is no craft to save') ? CommandStatus.REFUSED
+        : CommandStatus.INVALID_ARGUMENT;
+      message = why ?? '';
+    }
+    const changes = this.world.drain();
+    this.publishToOthers(changes);
+    this.send([
+      ...this.framesFor(changes),
+      { kind: { case: 'result', value: { id: cmd.id, status, message } } },
+    ]);
+  }
+
+  private framesFor(changes: readonly Change[]): EventInit[] {
+    const events: EventInit[] = [];
+    for (const change of changes) {
+      for (const [sub, topic] of this.subs) {
+        const ev = this.frameFor(sub, topic, change);
+        if (ev) events.push(ev);
+      }
+    }
+    // A reset re-answers every subscription, clock first.
+    if (changes.some((c) => c.kind === 'reset')) {
+      events.sort((a, b) => Number(isClock(b)) - Number(isClock(a)));
+    }
+    return events;
+  }
+
+  private frameFor(sub: number, topic: TopicRef, change: Change): EventInit | undefined {
+    switch (change.kind) {
+      case 'reset':
+        return this.snapshot(sub, topic);
+      case 'clock':
+        return topic.kind === TopicKind.CLOCK ? this.snapshot(sub, topic) : undefined;
+      case 'session':
+        return topic.kind === TopicKind.SESSION ? this.snapshot(sub, topic) : undefined;
+      case 'vessels':
+        // A vessel coming into or going out of existence answers the
+        // subscriptions that were waiting on it or were watching it.
+        if (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS) {
+          if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
+          if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
+          return undefined;
+        }
+        if (topic.kind !== TopicKind.VESSELS) return undefined;
+        return data(sub, true, {
+          case: 'vessels',
+          value: {
+            vessels: change.upserted.map((id) => summary(this.world.vessels.get(id)!)),
+            removed: change.removed,
+          },
+        });
+      case 'craft':
+        return topic.kind === TopicKind.EDITOR_CRAFT ? this.snapshot(sub, topic) : undefined;
+      case 'craft-files':
+        return topic.kind === TopicKind.CRAFT_FILES ? this.snapshot(sub, topic) : undefined;
+      case 'structure':
+        return topic.kind === TopicKind.VESSEL_STRUCTURE && topic.id === change.vessel
+          ? this.snapshot(sub, topic)
+          : undefined;
+      case 'tanks': {
+        if (topic.kind !== TopicKind.VESSEL_TANKS || topic.id !== change.vessel) return undefined;
+        const vessel = this.world.vessels.get(change.vessel);
+        if (!vessel) return undefined;
+        return data(sub, true, {
+          case: 'tanks',
+          value: {
+            parts: vessel.parts.filter((p) => change.parts.includes(p.id)).map(partTanks),
+            removed: change.removed,
+          },
+        });
+      }
+    }
+  }
+
+  private snapshot(sub: number, topic: TopicRef): EventInit {
+    const w = this.world;
+    switch (topic.kind) {
+      case TopicKind.CLOCK:
+        return data(sub, false, {
+          case: 'clock',
+          value: { ut: w.ut, rate: w.rate, paused: w.paused, serverTime: this.worldTime(), epoch: w.epoch },
+        });
+      case TopicKind.SESSION:
+        return data(sub, false, {
+          case: 'session',
+          value: { scene: Scene.FLIGHT, activeVessel: w.activeVessel },
+        });
+      case TopicKind.VESSELS:
+        return data(sub, false, {
+          case: 'vessels',
+          value: { vessels: [...w.vessels.values()].map(summary) },
+        });
+      case TopicKind.VESSEL_STRUCTURE:
+      case TopicKind.VESSEL_TANKS: {
+        const vessel = w.vessels.get(topic.id);
+        if (!vessel) return absent(sub);
+        return topic.kind === TopicKind.VESSEL_STRUCTURE
+          ? data(sub, false, {
+              case: 'structure',
+              value: {
+                vessel: vessel.id,
+                name: vessel.name,
+                revision: BigInt(vessel.revision),
+                parts: vessel.parts.map((p) => ({ id: p.id, parent: p.parent, name: p.name, title: p.title })),
+              },
+            })
+          : data(sub, false, {
+              case: 'tanks',
+              value: { parts: vessel.parts.filter((p) => p.slices.length).map(partTanks) },
+            });
+      }
+      case TopicKind.CATALOG:
+        return w.serveCatalog ? data(sub, false, { case: 'catalog', value: MOCK_CATALOG }) : absent(sub);
+      case TopicKind.CRAFT_FILES:
+        return data(sub, false, { case: 'craftFiles', value: w.craftFilesPayload() });
+      case TopicKind.EDITOR_CRAFT:
+        // Never a delta: the whole document, every time.
+        return w.craft ? data(sub, false, { case: 'editorCraft', value: w.craft.payload() }) : absent(sub);
+      default:
+        return absent(sub);
+    }
+  }
+
+  private send(events: EventInit[]): void {
+    if (!events.length) return;
+    this.out(toBinary(ServerMessageSchema, create(ServerMessageSchema, { events })));
+  }
+}
+
+function isClock(ev: EventInit): boolean {
+  return ev.kind?.case === 'data' && ev.kind.value.payload?.case === 'clock';
+}
+
+function data(sub: number, delta: boolean, payload: PayloadInit): EventInit {
+  return { kind: { case: 'data', value: { sub, delta, payload } } };
+}
+
+function absent(sub: number, reason = AbsentReason.UNKNOWN): EventInit {
+  return { kind: { case: 'absent', value: { sub, reason } } };
+}
+
+function summary(v: MockVessel) {
+  return { id: v.id, name: v.name };
+}
+
+function partTanks(p: MockPart) {
+  return {
+    part: p.id,
+    slices: p.slices.map((s) => ({
+      tank: s.tank,
+      slice: s.slice,
+      resource: s.resource,
+      amount: { ut: s.ut, value: s.value, rate: s.rate, min: 0, max: s.capacity },
+      capacity: s.capacity,
+      tier: s.tier,
+      coolingStage: s.coolingStage,
+      coolingMaxStage: s.coolingMaxStage,
+      boiloffRate: s.value > 0 && s.rate < 0
+        ? (s.coolingStage === 0 ? s.boiloff : s.coolingStage === 1 ? s.boiloff / 4 : 0)
+        : 0,
+    })),
+  };
+}

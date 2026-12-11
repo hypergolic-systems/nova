@@ -1,0 +1,13 @@
+# Inline Clamp-O-Tron (stock `dockingPortLateral`).
+# Nova's design for it, ported from
+# configs/overrides/structural/dockingPortInline.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDockingNode. It left the part's
+# ModuleAnimateGeneric, ModuleCargoPart, ModuleColorChanger in place.
+part = "dockingPortLateral"
+dry_mass_kg = 300          # stock's mass: the patch leaves it alone
+
+[docking_port]
+node_type = "size1"
+control_transform = "controlNode"

@@ -1,0 +1,13 @@
+# TD-12 Decoupler (stock `Decoupler.1`).
+# Nova's design for it, ported from
+# configs/overrides/structural/decouplerTD-12.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDecouple. It left the part's ModuleCargoPart,
+# ModulePartVariants, ModuleTestSubject, ModuleToggleCrossfeed in place.
+part = "Decoupler.1"
+dry_mass_kg = 40           # stock's mass: the patch leaves it alone
+
+[decoupler]
+ejection_impulse_ns = 1000 # to each side: ejectionForce = 100 kN, halved, for one 0.02 s frame
+explosive_node = "top"

@@ -1,0 +1,36 @@
+# KR-10A 'Corgi' Liquid Fuel Engine Cluster (ReStock Plus `restock-engine-375-corgi`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-engine-corgi.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# ReStockPlus — 3.75m hydrolox vacuum.
+# Waterfall plume comes from WaterfallRestock's own MM patch.
+# gimbalTransformName auto-inherited at :LAST[Nova] from the
+# surviving ModuleGimbal; chemistry tag expands to PROPELLANT
+# blocks at :LAST[Nova] via _finalize/chemistry.cfg.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleAlternator, ModuleEnginesFX. It left the part's
+# FXModuleLookAtConstraint, FXModuleThrottleEffects, ModuleColorChanger,
+# ModuleGimbal, ModuleJettison, ModulePartVariants, ModuleSurfaceFX,
+# ModuleTestSubject in place.
+part = "restock-engine-375-corgi"
+dry_mass_kg = 5250         # ReStock Plus's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 750000          # vacuum
+isp_s = 355                # vacuum
+class = "vacuum"
+chemistry = "hydrolox"     # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 3                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 1                  # by volume
+
+[engine.gimbal]
+range_deg = 4              # as stock
+transform = "B_Gimbal"     # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

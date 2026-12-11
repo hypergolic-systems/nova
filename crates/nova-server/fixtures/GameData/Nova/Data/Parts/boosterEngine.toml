@@ -1,0 +1,16 @@
+# LV-T45 Engine (fixture). The format: crates/nova-server/src/defs.rs.
+part = "boosterEngine"
+dry_mass_kg = 600
+
+[engine]
+thrust_n = 200000
+isp_s = 300
+thrust_transform = "thrustTransform"
+
+[[engine.propellant]]
+resource = "RP-1"
+ratio = 45
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 55

@@ -1,0 +1,36 @@
+# Nova's fixture resources. Names and densities follow
+# mod/Nova.Core/Resources/Resource.cs.
+
+[[resource]]
+name = "Electric Charge"
+density_kg_per_l = 0       # joules, not litres: it has no mass
+
+# The fixture's hydrogen is not Nova's hydrogen. Its boil-off is exaggerated
+# so that tests can see it: 5e-6 of capacity a second is 43 % a day, against
+# the 3 % a day of the designed resource (data/Resources/Nova.toml). Its
+# latent heat is made small to match, so that the cryocooler of the fixture's
+# 2000 L tank draws about 4 W, which the fixture's 40 W generator can spare;
+# the real resource's 446 kJ/kg with this boil-off would ask for 1.8 kW.
+[[resource]]
+name = "Liquid Hydrogen"
+density_kg_per_l = 0.07
+boiloff_per_s = 5.0e-6     # fraction of capacity, under plain insulation, uncooled
+boiling_point_k = 20.3
+latent_heat_j_per_kg = 1000
+
+[[resource]]
+name = "Liquid Oxygen"
+density_kg_per_l = 1.2
+
+[[resource]]
+name = "RP-1"
+density_kg_per_l = 0.8
+
+[[resource]]
+name = "Hydrazine"
+density_kg_per_l = 1.0
+
+[[resource]]
+name = "Solid Propellant"
+density_kg_per_l = 1.8
+fluid = false              # cast into the motor that burns it: only a tank built for it holds it

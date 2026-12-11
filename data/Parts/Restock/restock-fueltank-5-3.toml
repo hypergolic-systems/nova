@@ -1,0 +1,23 @@
+# Kerbodyne SIV-128K Liquid Fuel Tank (ReStock Plus `restock-fueltank-5-3`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-fueltank-5-3.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModulePartVariants in place.
+part = "restock-fueltank-5-3"
+dry_mass_kg = 8000         # ReStock Plus's mass: the patch leaves it alone
+
+# The part as ReStock Plus has it holds 5760 units of LiquidFuel and 7040
+# units of Oxidizer (64000 kg); this holds 28800 L of RP-1 and 35200 L of
+# Liquid Oxygen (65280 kg).
+[tank_volume]
+volume_l = 64000
+max_rate_l_per_s = 1000    # in or out, shared by the slices
+
+[[tank]]
+resource = "RP-1"
+capacity_l = 28800
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 35200

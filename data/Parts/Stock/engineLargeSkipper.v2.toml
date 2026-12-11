@@ -1,0 +1,41 @@
+# RE-I5 "Skipper" Liquid Fuel Engine (stock `engineLargeSkipper.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineSkipper.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch removed the part's `EFFECTS` and set
+# `stagingIcon = LIQUID_ENGINE`. It removed the part's ModuleAlternator,
+# ModuleEngines. It left the part's FXModuleAnimateThrottle, ModuleGimbal,
+# ModuleJettison, ModulePartVariants, ModuleSurfaceFX, ModuleTestSubject in
+# place.
+part = "engineLargeSkipper.v2"
+dry_mass_kg = 3000         # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 650000          # vacuum
+isp_s = 338                # vacuum
+class = "sustainer"
+chemistry = "kerolox"      # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "RP-1"
+ratio = 2                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 3                  # by volume
+
+[engine.gimbal]
+range_deg = 2              # as stock
+transform = "thrustTransform" # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal
+
+# Waterfall plume. Stock waterfall-kerolox-sustainer-1 template
+# references `throttle` (published by Nova), `atmosphereDepth`
+# (stock AtmosphereDensityController), and `random` (stock
+# RandomnessController). Both stock controllers are declared inline;
+# `throttle` is injected at runtime by WaterfallInitializePatch.
+# The old patch's RANDOMNESSCONTROLLER `random` had range = -1, 1, scale = 1.
+[effects]
+waterfall_template = "waterfall-kerolox-sustainer-1"
+waterfall_module_id = "novaSkipperFX"
+waterfall_controllers = ["atmosphereDepth", "random"] # stock Waterfall controllers the template reads

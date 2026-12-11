@@ -1,0 +1,6 @@
+# PB-NUK Generator (fixture). The format: crates/nova-server/src/defs.rs.
+part = "rtg"
+dry_mass_kg = 80
+
+[generator]
+power_w = 40

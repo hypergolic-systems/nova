@@ -1,0 +1,20 @@
+# FC-50 Fuel Cell (fixture). The format: crates/nova-server/src/defs.rs.
+part = "fuelCell"
+dry_mass_kg = 20
+
+# Hydrogen and oxygen at 2:1 by moles; about 4 MJ of electricity per litre
+# of liquid hydrogen. On a two-level controller: it starts when a battery
+# falls to start_below of its capacity and stops when one has risen to
+# stop_above.
+[fuel_cell]
+power_w = 50
+start_below = 0.20
+stop_above = 0.80
+
+[[fuel_cell.reactant]]
+resource = "Liquid Hydrogen"
+rate_l_per_s = 1.25e-5
+
+[[fuel_cell.reactant]]
+resource = "Liquid Oxygen"
+rate_l_per_s = 5.8e-6

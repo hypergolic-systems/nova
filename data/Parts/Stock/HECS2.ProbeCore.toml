@@ -1,0 +1,43 @@
+# Probodobodyne HECS2 (stock `HECS2.ProbeCore`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/HECS2_ProbeCore.cfg and
+# configs/overrides/propulsion/HECS2_ProbeCore.cfg and
+# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleReactionWheel, ModuleScienceContainer. It left the part's
+# ModuleKerbNetAccess, ModuleSAS in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 900000 J → 9000000 J, and its rate 250 W → 2500 W (a battery
+#     is 9 kJ per stock unit of ElectricCharge; this one was 0.9)
+part = "HECS2.ProbeCore"
+dry_mass_kg = 200          # stock's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 15               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 9000000       # stock: 1000 units of ElectricCharge (9 kJ each)
+max_rate_w = 2500          # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 10000
+yaw_torque_nm = 10000
+roll_torque_nm = 10000
+power_w = 500              # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000
+
+[data_storage]
+capacity_bytes = 524288

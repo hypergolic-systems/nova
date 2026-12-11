@@ -1,0 +1,948 @@
+// Nova topic channel: UI <-> nova-server, over WebSocket.
+//
+// STATUS: accepted in outline; implemented by crates/nova-server. See docs/topic-protocol.md, which is the
+// normative description; this file is the schema it refers to. Both ends are
+// generated from this file (prost on the server, protobuf-es in the UI).
+//
+// One binary WebSocket message carries exactly one ClientMessage (UI ->
+// server) or one ServerMessage (server -> UI).
+//
+// Only the topics and commands needed so far (the fleet and its orbits,
+// tanks, electrical power) are defined. The planned catalogue is listed in docs/topic-protocol.md §5.
+
+syntax = "proto3";
+package nova.topics;
+
+// The protocol version is the numeric value of PROTOCOL_VERSION_CURRENT.
+// Bump it on every change to this file. Hello and Welcome carry it and the
+// two ends require equality; there is no negotiation and no compatibility.
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_CURRENT = 8;
+}
+
+// ---------------------------------------------------------------------------
+// Envelopes
+// ---------------------------------------------------------------------------
+
+message ClientMessage {
+  oneof kind {
+    Hello hello = 1;
+    Subscribe subscribe = 2;
+    Unsubscribe unsubscribe = 3;
+    Command command = 4;
+    Ping ping = 5;
+  }
+}
+
+// Everything in one ServerMessage is applied by the client atomically,
+// in order, before any view observes the result.
+message ServerMessage {
+  repeated ServerEvent events = 1;
+}
+
+message ServerEvent {
+  oneof kind {
+    Welcome welcome = 1;
+    Reject reject = 2;
+    TopicData data = 3;
+    TopicAbsent absent = 4;
+    CommandResult result = 5;
+    Pong pong = 6;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handshake and clock synchronisation
+// ---------------------------------------------------------------------------
+
+message Hello {
+  uint32 protocol = 1;  // ProtocolVersion.PROTOCOL_VERSION_CURRENT
+  string client = 2;    // free text for logs, e.g. "nova-ui/flight"
+  string token = 3;     // handed out with the address; empty in dev mode
+}
+
+message Welcome {
+  uint32 protocol = 1;
+  string build = 2;        // server build id, for display
+  string instance = 3;     // unique per server process start
+  double server_time = 4;  // seconds on the server's monotonic clock, now
+}
+
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  REJECT_REASON_PROTOCOL_MISMATCH = 1;
+  REJECT_REASON_BAD_TOKEN = 2;
+}
+
+// Sent instead of Welcome; the server then closes the socket. The client
+// does not reconnect until it is given a new address.
+message Reject {
+  RejectReason reason = 1;
+  string message = 2;
+  uint32 protocol = 3;  // the server's version
+  string build = 4;
+}
+
+message Ping {
+  uint32 nonce = 1;
+}
+
+message Pong {
+  uint32 nonce = 1;
+  double server_time = 2;  // server monotonic seconds when the Ping was handled
+}
+
+// ---------------------------------------------------------------------------
+// Topics
+// ---------------------------------------------------------------------------
+
+// Vessel and part ids are the server's, and KSP's own (architecture D18):
+// 32-bit, never zero. Zero means "none".
+//
+// The scope of each kind (world, vessel or part) fixes what TopicRef.id means.
+enum TopicKind {
+  TOPIC_KIND_UNSPECIFIED = 0;
+  // World scope: id is zero.
+  TOPIC_KIND_CLOCK = 1;     // payload: Clock
+  TOPIC_KIND_SESSION = 2;   // payload: Session
+  TOPIC_KIND_VESSELS = 3;   // payload: VesselList (keyed by vessel id)
+  TOPIC_KIND_BODIES = 4;    // payload: BodyList
+  TOPIC_KIND_EDITOR_CRAFT = 5;  // payload: EditorCraft
+  TOPIC_KIND_CATALOG = 6;       // payload: Catalog
+  TOPIC_KIND_CRAFT_FILES = 7;   // payload: CraftFiles
+  // Vessel scope: id is a vessel id.
+  TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
+  TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
+  TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
+  TOPIC_KIND_VESSEL_ORBIT = 23;      // payload: VesselOrbit
+  // Part scope (id is a part id): none defined yet.
+}
+
+message TopicRef {
+  TopicKind kind = 1;
+  uint32 id = 2;  // vessel id or part id according to the kind's scope
+}
+
+message Subscribe {
+  uint32 sub = 1;  // chosen by the client, unique among its live subscriptions
+  TopicRef topic = 2;
+}
+
+message Unsubscribe {
+  uint32 sub = 1;
+}
+
+message TopicData {
+  uint32 sub = 1;
+  // false: the payload is the topic's complete state and replaces whatever
+  //        the client holds.
+  // true:  the payload is merged into the state the client holds. Only keyed
+  //        topics send deltas; the merge rule is stated on each payload.
+  bool delta = 2;
+  oneof payload {
+    Clock clock = 10;
+    Session session = 11;
+    VesselList vessels = 12;
+    BodyList bodies = 13;
+    EditorCraft editor_craft = 14;
+    Catalog catalog = 15;
+    CraftFiles craft_files = 16;
+    VesselStructure structure = 20;
+    VesselTanks tanks = 21;
+    VesselPower power = 22;
+    VesselOrbit orbit = 23;
+  }
+}
+
+enum AbsentReason {
+  ABSENT_REASON_UNSPECIFIED = 0;
+  ABSENT_REASON_UNKNOWN = 1;    // no such entity in the current world
+  ABSENT_REASON_DESTROYED = 2;  // destroyed, recovered or terminated
+  ABSENT_REASON_MERGED = 3;     // docked into `successor`
+  ABSENT_REASON_MOVED = 4;      // part scope: the part now belongs to another vessel
+}
+
+// The subscribed entity does not exist. The subscription stays registered:
+// if the entity comes (back) into existence the server sends TopicData.
+message TopicAbsent {
+  uint32 sub = 1;
+  AbsentReason reason = 2;
+  uint32 successor = 3;  // vessel id, for MERGED and MOVED; else zero
+}
+
+// ---------------------------------------------------------------------------
+// Time-varying values
+// ---------------------------------------------------------------------------
+
+// A quantity that is linear in universal time between events.
+//   v(t) = clamp(value + rate * max(0, t - ut), min, max)
+// An absent bound does not clamp.
+message Ramp {
+  double ut = 1;     // universal time, seconds, that `value` applies from
+  double value = 2;
+  double rate = 3;   // units per second of universal time
+  optional double min = 4;
+  optional double max = 5;
+}
+
+// First-order approach to a target (thermal lag); with target = 0 it is
+// exponential decay.
+//   v(t) = target + (value - target) * exp(-max(0, t - ut) / tau)
+// tau <= 0 means the value is constant.
+message Approach {
+  double ut = 1;
+  double value = 2;
+  double target = 3;
+  double tau = 4;  // time constant, seconds of universal time
+}
+
+// ---------------------------------------------------------------------------
+// World-scope payloads
+// ---------------------------------------------------------------------------
+
+// The simulation clock.
+//   server_now = local_now + offset            (offset from Welcome / Pong)
+//   ut(now)    = ut + (paused ? 0 : rate) * max(0, server_now - server_time)
+message Clock {
+  double ut = 1;           // universal time at `server_time`
+  double rate = 2;         // UT seconds per real second while not paused
+  bool paused = 3;
+  double server_time = 4;  // server monotonic seconds at which `ut` applies
+  // Timeline epoch. Changes whenever UT is discontinuous: load, quickload,
+  // revert. Everything the client holds from an earlier epoch is void.
+  uint32 epoch = 5;
+}
+
+enum Scene {
+  SCENE_UNSPECIFIED = 0;
+  SCENE_MAIN_MENU = 1;
+  SCENE_SPACE_CENTER = 2;
+  SCENE_EDITOR = 3;
+  SCENE_FLIGHT = 4;
+  SCENE_TRACKING_STATION = 5;
+}
+
+message Session {
+  Scene scene = 1;
+  uint32 active_vessel = 2;  // zero when there is none
+}
+
+// Keyed by vessel id. Delta merge: each entry in `vessels` replaces the entry
+// with the same id (or is added); each id in `removed` is deleted.
+message VesselList {
+  repeated VesselSummary vessels = 1;
+  repeated uint32 removed = 2;
+}
+
+// What a vessel is, for how it is listed. The server's to say; for now it
+// follows from the parts (a command part makes a probe).
+enum VesselKind {
+  VESSEL_KIND_UNSPECIFIED = 0;
+  VESSEL_KIND_DEBRIS = 1;
+  VESSEL_KIND_PROBE = 2;
+  VESSEL_KIND_SHIP = 3;
+}
+
+// KSP's Vessel.Situations, with the same meanings.
+enum Situation {
+  SITUATION_UNSPECIFIED = 0;
+  SITUATION_PRELAUNCH = 1;
+  SITUATION_LANDED = 2;
+  SITUATION_SPLASHED = 3;
+  SITUATION_FLYING = 4;
+  SITUATION_SUB_ORBITAL = 5;
+  SITUATION_ORBITING = 6;
+  SITUATION_ESCAPING = 7;
+}
+
+message VesselSummary {
+  uint32 id = 1;
+  string name = 2;
+  // Not empty when the vessel's resource simulation has stopped
+  // (solver-spec §6.6): the reason, for display. Nothing flows on the vessel
+  // while this is set.
+  string fault = 3;
+  VesselKind kind = 4;
+  Situation situation = 5;
+  uint32 body = 6;       // index into BODIES
+  string body_name = 7;  // the same body, for a list that has not subscribed to BODIES
+  // Absent for a vessel standing on the ground.
+  OrbitSummary orbit = 8;
+  uint32 part_count = 9;
+  uint32 crew = 10;       // always 0: there is no crew yet
+  double launched_ut = 11;
+  // The server holds its trajectory (an orbit, or a place on the ground).
+  // False while KSP's physics has it; then `orbit` is the osculating one,
+  // refreshed at most once a second while it is changing.
+  bool on_rails = 12;
+  // The KSP client has its parts in the scene.
+  bool materialised = 13;
+}
+
+// The numbers a fleet list shows. Constant between orbit events for a
+// vessel on rails.
+message OrbitSummary {
+  // Metres above the body's radius. Absent for an orbit that does not
+  // come back (it leaves the sphere of influence, or is open).
+  optional double apoapsis = 1;
+  double periapsis = 2;
+  optional double period = 3;  // seconds
+  double inclination = 4;      // radians
+  double eccentricity = 5;
+}
+
+// The celestial bodies, as KSP reported them (fixtures until it has).
+// Never sent as a delta.
+message BodyList {
+  repeated Body bodies = 1;
+}
+
+message Body {
+  uint32 index = 1;
+  string name = 2;
+  sint32 parent = 3;  // index, or -1 for the star
+  double mu = 4;      // m^3/s^2
+  double radius = 5;  // m
+  double soi_radius = 6;         // m; 0 for the star
+  double atmosphere_depth = 7;   // m; 0 for none
+  double rotation_period = 8;    // seconds; 0 if it does not rotate
+  double initial_rotation = 9;   // radians, at UT 0
+  Elements orbit = 10;           // about `parent`; absent for the star
+}
+
+// Keplerian elements. Angles in radians; the reference plane is the XY
+// plane of the body's inertial frame, +Z north. A hyperbola has a negative
+// semi-major axis, and its mean anomaly is e·sinh H − H.
+message Elements {
+  double semi_major_axis = 1;
+  double eccentricity = 2;
+  double inclination = 3;
+  double lan = 4;
+  double argument_of_periapsis = 5;
+  double mean_anomaly_at_epoch = 6;
+  double epoch = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Vessel-scope payloads
+// ---------------------------------------------------------------------------
+
+// Never sent as a delta: a structure change resends the whole structure.
+message VesselStructure {
+  uint32 vessel = 1;
+  string name = 2;
+  // Changes exactly when the part set or the tree changes.
+  uint64 revision = 3;
+  repeated PartNode parts = 4;  // root first, parents before children
+}
+
+message PartNode {
+  uint32 id = 1;
+  uint32 parent = 2;  // zero for the root
+  string name = 3;    // part definition name
+  string title = 4;   // display title
+}
+
+// Where a vessel is going. Never sent as a delta.
+//
+// Everything here is a function of universal time that the client
+// evaluates itself: a patch is exact from `start_ut` to `end_ut`, and the
+// position at any UT in between follows from its elements and the body's
+// `mu`. For a vessel on rails a frame is sent only when the trajectory
+// changes: it goes on or off rails, it crosses into another sphere of
+// influence (the first patch drops off the front), or a later patch
+// becomes known. A vessel in a parking orbit sends one frame and then
+// nothing, at any warp rate.
+//
+// For a vessel KSP's physics holds (`on_rails` false) the one patch is the
+// osculating orbit, from the state KSP last reported; it is resent at most
+// once a second while it is changing (a burn, drag) and not at all while
+// the vessel coasts.
+message VesselOrbit {
+  uint32 vessel = 1;
+  bool on_rails = 2;
+  // Set for a vessel standing on the ground; then there are no patches.
+  SurfacePosition surface = 3;
+  // The patch the vessel is on, then the ones that follow.
+  repeated OrbitPatch patches = 4;
+  // What is coming, in time order: the next periapsis and apoapsis of the
+  // current patch, atmosphere entry, and what ends each patch.
+  repeated OrbitEvent events = 5;
+}
+
+message SurfacePosition {
+  uint32 body = 1;
+  double latitude = 2;   // radians
+  double longitude = 3;  // radians
+  double altitude = 4;   // of the vessel's root part, metres above the body's radius
+}
+
+enum PatchEnd {
+  PATCH_END_UNSPECIFIED = 0;
+  PATCH_END_FINAL = 1;      // it does not end: a closed orbit nothing disturbs
+  PATCH_END_ESCAPE = 2;     // leaves the sphere of influence for the parent body's
+  PATCH_END_ENCOUNTER = 3;  // enters a daughter body's sphere of influence
+  PATCH_END_IMPACT = 4;     // reaches the surface
+  // Encounters have been searched for as far as `end_ut` and none found;
+  // the patch carries on, and a later frame says how.
+  PATCH_END_HORIZON = 5;
+}
+
+message OrbitPatch {
+  uint32 body = 1;
+  Elements elements = 2;
+  double mu = 3;        // of `body`, so the patch can be evaluated by itself
+  double start_ut = 4;
+  // Absent for PATCH_END_FINAL.
+  optional double end_ut = 5;
+  PatchEnd end = 6;
+  uint32 next_body = 7;  // ESCAPE, ENCOUNTER: the body of the next patch
+  // Metres above the body's radius; apoapsis and period are absent for an
+  // open orbit.
+  double periapsis = 8;
+  optional double apoapsis = 9;
+  optional double period = 10;
+}
+
+enum OrbitEventKind {
+  ORBIT_EVENT_KIND_UNSPECIFIED = 0;
+  ORBIT_EVENT_KIND_PERIAPSIS = 1;
+  ORBIT_EVENT_KIND_APOAPSIS = 2;
+  ORBIT_EVENT_KIND_ESCAPE = 3;
+  ORBIT_EVENT_KIND_ENCOUNTER = 4;
+  ORBIT_EVENT_KIND_ATMOSPHERE_ENTRY = 5;
+  ORBIT_EVENT_KIND_IMPACT = 6;
+}
+
+message OrbitEvent {
+  OrbitEventKind kind = 1;
+  // When it first happens after the frame was made.
+  double ut = 2;
+  uint32 body = 3;  // the body of the patch it is on; for ESCAPE and ENCOUNTER, the body entered
+  // Greater than zero for an event that comes round again (periapsis and
+  // apoapsis of a closed orbit): it recurs at `ut + k * period` for as long
+  // as the patch lasts (`until`). The client steps it forward by itself;
+  // no frame is sent when one passes.
+  double period = 4;
+  optional double until = 5;
+}
+
+// Keyed by part id. Delta merge: each entry in `parts` replaces the entry with
+// the same part id (or is added); each id in `removed` is deleted. Only parts
+// that have tanks appear.
+message VesselTanks {
+  repeated PartTanks parts = 1;
+  repeated uint32 removed = 2;
+}
+
+message PartTanks {
+  uint32 part = 1;
+  repeated TankSlice slices = 2;
+}
+
+enum InsulationTier {
+  INSULATION_TIER_MLI = 0;
+  INSULATION_TIER_HEAVY = 1;
+  INSULATION_TIER_ACTIVE = 2;
+  INSULATION_TIER_ZERO_BOILOFF = 3;
+}
+
+// One resource compartment of one tank volume.
+message TankSlice {
+  uint32 tank = 1;      // index of the tank volume within the part
+  uint32 slice = 2;     // index of the slice within the tank volume
+  string resource = 3;  // resource name, a key into the resource catalogue
+  Ramp amount = 4;      // litres; min = 0, max = capacity
+  double capacity = 5;  // litres
+  InsulationTier tier = 6;
+  uint32 cooling_stage = 7;      // 0 = off
+  uint32 cooling_max_stage = 8;  // 0 = no cryocooler fitted
+  // Part of amount.rate that is boil-off, litres per second, >= 0: what
+  // the insulation lets through, less what the cooler keeps.
+  double boiloff_rate = 9;
+  // Its cryocooler: the electrical power it draws now, and what it would
+  // draw at full at the stage it is set to, watts. Less than rated: the
+  // vessel cannot power it, and the slice loses more.
+  double cooler_power = 10;
+  double cooler_rated_power = 11;
+  // The heat the cooler gives off now, watts. Worked out, not simulated:
+  // the server has no thermal model, and nothing has to take this heat.
+  double cooler_heat = 12;
+}
+
+// Keyed by part id. Delta merge: as VesselTanks. Only parts that have a
+// battery or an electrical device appear.
+message VesselPower {
+  repeated PartPower parts = 1;
+  repeated uint32 removed = 2;
+}
+
+message PartPower {
+  uint32 part = 1;
+  BatteryCharge battery = 2;  // absent when the part has no battery
+  repeated PowerDevice devices = 3;
+}
+
+message BatteryCharge {
+  Ramp charge = 1;      // joules; min = 0, max = capacity
+  double capacity = 2;  // joules
+  // The low-charge alarm: raised when the charge falls to `low_below`
+  // joules, cleared when it has risen back to `ok_above`.
+  bool low = 3;
+  double low_below = 4;
+  double ok_above = 5;
+}
+
+enum PowerDeviceKind {
+  POWER_DEVICE_KIND_UNSPECIFIED = 0;
+  POWER_DEVICE_KIND_LOAD = 1;         // a constant consumer (avionics)
+  POWER_DEVICE_KIND_GENERATOR = 2;    // constant output (RTG)
+  POWER_DEVICE_KIND_SOLAR_PANEL = 3;
+  POWER_DEVICE_KIND_FUEL_CELL = 4;
+  // The cryocoolers of a part's tanks, as one consumer. Rated power is
+  // what they draw at the stages they are set to.
+  POWER_DEVICE_KIND_CRYOCOOLER = 5;
+}
+
+// One consumer or producer of electric charge. Its power is constant
+// between events.
+message PowerDevice {
+  PowerDeviceKind kind = 1;
+  // Watts now: positive for production, negative for consumption.
+  double power = 2;
+  // Watts at full activity, always positive.
+  double rated_power = 3;
+  // Wanted to run: a load or generator that is on, a solar panel in
+  // sunlight, a fuel cell its controller has switched on. A device that is
+  // wanted may still deliver less than its rating (no reactants, or nowhere
+  // for the power to go).
+  bool on = 4;
+  // Fuel cells: the controller switches the cell on when a battery falls to
+  // `start_below` of its capacity and off when one rises to `stop_above`.
+  double start_below = 5;
+  double stop_above = 6;
+}
+
+// ---------------------------------------------------------------------------
+// The editor's craft (docs/topic-protocol.md §5.4)
+// ---------------------------------------------------------------------------
+
+// EDITOR_CRAFT: the craft document open in the editor, as a UI needs it to
+// draw the craft's parts and its staging. World scope (id 0): there is one
+// open document. Absent (UNKNOWN) while no document is open.
+//
+// Never a delta: resent whole whenever `revision` changes, which is on
+// every change to the document (assembly reported by KSP, a staging
+// command, a rename).
+message EditorCraft {
+  uint64 revision = 1;
+  string name = 2;
+  // The craft's root part; zero while the craft has no parts.
+  uint32 root = 3;
+  // The parts of the craft: root first, parents before children. Parts the
+  // player has detached (held on the pointer, or put down unattached) are
+  // not listed: they are not part of the craft.
+  repeated CraftPart parts = 4;
+  // The staging order: the first stage fires first. A stage can be empty
+  // (one the player added and has not filled, or one whose parts are all
+  // detached at the moment). Launching skips empty stages.
+  repeated CraftStage stages = 5;
+  // How many parts are detached. They keep their ids, configuration and
+  // place in the staging order, and come back with them when re-attached.
+  uint32 loose_parts = 6;
+  // Whether Launch would be accepted, and if not, why (for display).
+  bool launchable = 7;
+  string problem = 8;
+  // How many steps of the document's history UndoCraft and RedoCraft can
+  // take from here; zero: the command would be REFUSED.
+  uint32 undo_steps = 10;
+  uint32 redo_steps = 11;
+}
+
+message CraftPart {
+  uint32 id = 1;
+  uint32 parent = 2;  // zero for the root
+  string name = 3;    // part definition name
+  string title = 4;   // display title
+  // The stage it is in (CraftStage.id); zero if it is in none.
+  uint32 stage = 5;
+  // It can be put in a stage: it does something when its stage fires.
+  bool stageable = 6;
+  // What it is, for the icon. A part can be more than one.
+  bool engine = 7;
+  bool decoupler = 8;
+  bool command = 9;
+  // The other parts of its symmetry group that are in the craft.
+  repeated uint32 symmetry = 10;
+  // What its tanks hold when the craft is launched, all full: what the
+  // first engine connected to the tank loaded it with, or what the player
+  // chose (SetTankLoadout, LoadTanksForEngine). Empty for a part with no
+  // tank, and for a tank that is not loaded yet (`tanks_uninitialised`).
+  repeated LoadoutSlice tanks = 11;
+  // Kilograms, with nothing in its tanks.
+  double dry_mass = 12;
+  // The volume its tanks divide, litres; zero for a part with no tank. A
+  // loadout fits when the sum over its slices of
+  // capacity x (1 + Catalog.insulation[tier].volume_penalty) is no more.
+  double tank_volume = 13;
+  // The only resources its tank may be given (Resource.name); empty: any
+  // fluid (Resource.fluid).
+  repeated string tank_holds = 14;
+  // Its tank has nothing in it and no loadout has been chosen: no engine
+  // has been connected to it yet. The server loads it for the first engine
+  // that comes to draw from it; left so, it launches empty (which does
+  // not stop a launch). Never set on a part whose definition
+  // fixes its contents (a solid motor, a monopropellant or xenon tank).
+  bool tanks_uninitialised = 15;
+  // An engine: what it burns, for display. Empty for anything else.
+  repeated EnginePropellant propellants = 16;
+  // An engine that is a solid motor: it burns the grain cast into it, from
+  // the moment it is staged until it is gone, whatever the throttle. No
+  // tank is loaded for it.
+  bool solid_motor = 17;
+  // A tank: the engines of the craft that draw from it, the one the
+  // server would load it for first (the first to fire, then craft order).
+  // LoadTanksForEngine accepts exactly these; with none, it is REFUSED and
+  // "automatic" leaves the tank empty. Solid motors are never listed.
+  repeated uint32 tank_engines = 18;
+  // A tank: the engine it was last loaded for, by the server when the two
+  // were connected or at the player's asking; zero once the player has set
+  // its loadout by hand, if it was never loaded for one, and if that
+  // engine is no longer part of the craft.
+  uint32 tank_loaded_for = 19;
+  // A tank whose contents its definition fixes: built for one resource (a
+  // monopropellant or xenon tank), or restricted to some (`tank_holds`: a
+  // solid motor's grain). It holds its definition's contents from the
+  // start and is never uninitialised; a UI should not offer to load it
+  // for an engine or to add another resource. (The server still takes a
+  // SetTankLoadout for it that its `tank_holds` allows.)
+  bool tank_fixed = 20;
+}
+
+message EnginePropellant {
+  string resource = 1;  // Resource.name
+  // Its share of what the engine burns, by volume; an engine's sum to 1.
+  // LoadTanksForEngine divides a tank in these proportions.
+  double fraction = 2;
+}
+
+message LoadoutSlice {
+  string resource = 1;
+  double capacity = 2;  // litres
+  InsulationTier tier = 3;
+}
+
+message CraftStage {
+  // Identifies the stage for as long as it exists; never zero, never
+  // reused within a document. Not its position: that is its index in
+  // EditorCraft.stages.
+  uint32 id = 1;
+  // The craft's parts in this stage, in the order they were put there.
+  repeated uint32 parts = 2;
+  // How many detached parts hold a place in this stage. They are not in
+  // `parts`. A stage is empty, and RemoveStage takes it, only when both
+  // are nothing.
+  uint32 loose_parts = 3;
+}
+
+// CRAFT_FILES: the craft files the server keeps (docs/topic-protocol.md
+// §5.6). World scope (id 0). Never a delta: resent whole when a file is
+// written.
+message CraftFiles {
+  repeated CraftFileSummary crafts = 1;  // by name
+}
+
+message CraftFileSummary {
+  string name = 1;   // the key: SaveCraft and OpenCraft name a craft by it
+  uint32 parts = 2;
+  uint32 stages = 3;
+  // Kilograms, tanks empty; of the parts the server has definitions for.
+  double dry_mass = 4;
+}
+
+// CATALOG: what things are, for display and for checking a choice before
+// it is sent. World scope (id 0). Static: sent on subscribing, and again
+// only if the definitions in use change (KSP reporting its install).
+message Catalog {
+  repeated Resource resources = 1;
+  // Indexed by InsulationTier.
+  repeated Insulation insulation = 2;
+}
+
+message Resource {
+  string name = 1;          // the key used everywhere (LoadoutSlice.resource)
+  string abbreviation = 2;  // for a readout; empty where the definition gives none
+  double density = 3;       // kg per litre; zero for electric charge
+  // It boils off unless cooled.
+  bool cryogenic = 4;
+  // Fraction of a slice's capacity lost per second under plain insulation,
+  // uncooled; zero for a storable.
+  double boiloff_per_second = 5;
+  // A tank that takes any fluid (CraftPart.tank_holds empty) can be loaded
+  // with it. A property the resource's definition declares, not "has
+  // density": false for electric charge, and for solid propellant, which
+  // only a tank built for it holds. SetTankLoadout refuses a resource
+  // that is not a fluid for any tank whose `tank_holds` does not list it.
+  bool fluid = 6;
+  // What each insulation tier does for a slice of this resource, indexed
+  // by InsulationTier: enough to preview a tier for a slice of any
+  // capacity with no table in the UI. Empty for a resource that does not
+  // boil off.
+  repeated ResourceInsulation insulation = 7;
+}
+
+message ResourceInsulation {
+  InsulationTier tier = 1;
+  // One entry per cooler stage the slice can be set to: index 0 is the
+  // cooler off (the insulation alone), the last the cooler at its highest
+  // stage. A tier with no cooler, and a resource whose definition gives no
+  // boiling point and latent heat (it cannot be cooled), have one entry.
+  repeated CoolingStage stages = 2;
+}
+
+message CoolingStage {
+  // Fraction of the slice's capacity lost per day (86 400 s) with the
+  // cooler running fully at this stage.
+  double boiloff_per_day = 1;
+  // What the cooler then draws, and the heat it gives off, watts per
+  // litre of the slice's capacity. The draw is simulated: a cooler the
+  // vessel cannot power runs less, and the slice loses more, up to the
+  // loss at stage 0. The heat is worked out and not simulated: the server
+  // has no thermal model yet, and nothing has to take it.
+  double power_per_litre = 2;
+  double heat_per_litre = 3;
+}
+
+message Insulation {
+  InsulationTier tier = 1;
+  // Fraction of a slice's capacity its insulation takes of the tank's
+  // volume, on top of the capacity.
+  double volume_penalty = 2;
+  // Highest cryocooler stage a slice of this tier can run.
+  uint32 cooling_max_stage = 3;
+  // What a player calls the tier, and the short form for a readout.
+  string name = 4;
+  string abbreviation = 5;
+  // The share of a resource's boil-off under plain insulation
+  // (Resource.boiloff_per_second) that a slice of this tier loses with its
+  // cooler at each stage: index 0 is the cooler off (the insulation
+  // alone), the last index (cooling_max_stage) the cooler at full. What a
+  // cooler draws depends on the resource: Resource.insulation.
+  repeated double boiloff_fraction = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+message Command {
+  uint32 id = 1;  // chosen by the client, unique among its unanswered commands
+  oneof op {
+    SetTankCooling set_tank_cooling = 10;
+    // Game-level operations (architecture §4, §5.3).
+    Quicksave quicksave = 30;
+    Quickload quickload = 31;
+    LoadGame load_game = 32;
+    RevertToLaunch revert_to_launch = 33;
+    RevertToEditor revert_to_editor = 34;
+    SwitchVessel switch_vessel = 35;
+    FlyVessel fly_vessel = 36;
+    RecoverVessel recover_vessel = 37;
+    TerminateVessel terminate_vessel = 38;
+    // The editor's craft document (UNAVAILABLE while none is open).
+    SetPartStage set_part_stage = 50;
+    MoveStage move_stage = 51;
+    AddStage add_stage = 52;
+    RemoveStage remove_stage = 53;
+    SetTankLoadout set_tank_loadout = 54;
+    LoadTanksForEngine load_tanks_for_engine = 55;
+    UndoCraft undo_craft = 56;
+    RedoCraft redo_craft = 57;
+    NewCraft new_craft = 58;
+    SaveCraft save_craft = 59;
+    OpenCraft open_craft = 60;
+  }
+}
+
+// Staging commands. They change the open craft document; the EDITOR_CRAFT
+// frame showing the result precedes the CommandResult in the same
+// ServerMessage. Positions are indices into EditorCraft.stages (firing
+// order, 0 fires first).
+//
+// A stage that loses its last part to one of these commands, or to the
+// part being deleted, is removed. A stage added empty stays until it is
+// removed or has been filled and emptied again.
+
+// Put parts in a stage, taking them out of the one they are in. All of
+// `parts` must be stageable parts of the document (UNKNOWN_TARGET, REFUSED);
+// nothing changes unless all can be moved. A symmetry group moves together
+// only if the command names all of it.
+message SetPartStage {
+  repeated uint32 parts = 1;
+  oneof to {
+    // An existing stage (CraftStage.id). The parts are added at its end, in
+    // the order given.
+    uint32 stage = 2;
+    // A new stage, inserted at this position of the order as it is before
+    // the command: 0 makes it the first to fire, the number of stages the
+    // last. INVALID_ARGUMENT beyond that.
+    uint32 new_stage_at = 3;
+    // No stage: the parts never fire. (The value is ignored.)
+    bool unstaged = 4;
+  }
+}
+
+// Move a stage to position `to` of the order: the index it has when the
+// command is done, 0 to the number of stages less one.
+message MoveStage {
+  uint32 stage = 1;
+  uint32 to = 2;
+}
+
+// Insert an empty stage at position `at` (0 to the number of stages). The
+// new stage's id is in the EDITOR_CRAFT frame that precedes the result.
+message AddStage {
+  uint32 at = 1;
+}
+
+// Remove an empty stage. REFUSED if it holds parts, detached ones included
+// (CraftStage.loose_parts): move them first.
+message RemoveStage {
+  uint32 stage = 1;
+}
+
+// Divide the tank volume of each of `parts` between resources, the same
+// way for all of them; every slice is full at launch. All of the parts or
+// none: a symmetry group is changed in one command that names all of it.
+//
+// An empty list returns the parts to automatic loading. A tank the player
+// fills becomes uninitialised again (CraftPart.tanks_uninitialised): the
+// server loads it at once for an engine that draws from it, if one does,
+// and otherwise it is empty until one is connected. A part whose
+// definition fixes its contents holds those again.
+//
+// REFUSED if the slices, with their insulation, do not fit a part's tank
+// volume (CraftPart.tank_volume), its tank cannot hold a resource named
+// (CraftPart.tank_holds), or a resource is not a fluid (Resource.fluid);
+// INVALID_ARGUMENT for a resource that does not exist. A refusal's message
+// is written for the player: titles, no ids.
+message SetTankLoadout {
+  repeated uint32 parts = 1;
+  repeated LoadoutSlice tanks = 2;
+}
+
+// Balance the tank of each of `parts` for an engine that draws from it:
+// the engine's propellants in the proportions it burns them
+// (CraftPart.propellants), filling the tank's volume. A resource the tank
+// already holds keeps the insulation tier the player gave it; one the
+// engine brings in gets plain insulation; the capacities are what fits
+// with those tiers' insulation counted. Resources the engine does not
+// burn go. It is what the server does by itself the first time an engine
+// is connected to a tank that nobody has touched, asked for by the
+// player. All of the parts or none.
+//
+// `engine` zero: the engine the server would choose, which is the first to
+// fire of those that draw from the tank. Otherwise that engine, which must
+// draw from every tank named.
+//
+// "Draws from" is the rule a flight uses (solver-spec §3.5): the engine
+// and the tank leave the craft with the same stage, or the tank is marked
+// as feeding the engine's stage.
+//
+// REFUSED: a part has no tank; no engine draws from it; the engine named
+// does not, is not an engine, or is a solid motor; the tank cannot hold
+// what the engine burns (CraftPart.tank_holds).
+message LoadTanksForEngine {
+  repeated uint32 parts = 1;
+  uint32 engine = 2;
+}
+
+// One step back in the open document's history, or forward again
+// (docs/topic-protocol.md §5.4, "History"). The EDITOR_CRAFT frame showing
+// the craft as it now is precedes the result; KSP's editor is told
+// separately and rebuilds its craft to match. REFUSED when there is no
+// step to take (EditorCraft.undo_steps, redo_steps).
+message UndoCraft {}
+message RedoCraft {}
+
+// A new, empty document replaces the open one. Its history starts afresh.
+// UNAVAILABLE unless the game is in the editor.
+message NewCraft {}
+
+// Save the craft of the open document (not its detached parts) as a craft
+// file, replacing one of the same name. `name` empty: the craft's own
+// name. The CRAFT_FILES frame showing it precedes the result.
+// INVALID_ARGUMENT for a name that cannot be one (empty, longer than 120
+// characters, control characters); REFUSED for a craft with no parts.
+message SaveCraft {
+  string name = 1;
+}
+
+// Open a craft file as the document, replacing the open one: every part
+// gets a new id, and the history starts afresh. UNAVAILABLE unless the
+// game is in the editor, and if there is no file of that name.
+message OpenCraft {
+  string name = 1;
+}
+
+// The result arrives once the save is on disk. With a KSP client connected
+// that is after its next frame, which supplies the kinematic snapshot.
+message Quicksave {}
+
+// Quickload, LoadGame and both reverts replace the timeline: the result is
+// preceded, in the same ServerMessage, by the Clock frame with the new epoch
+// and a fresh answer for every subscription (docs/topic-protocol.md §6.5).
+message Quickload {}
+
+message LoadGame {
+  string name = 1;
+}
+
+message RevertToLaunch {}
+
+message RevertToEditor {}
+
+message SwitchVessel {
+  uint32 vessel = 1;
+}
+
+// Fly a vessel from outside the flight scene (the tracking station's
+// "Fly"): it becomes the active vessel and the game enters flight with it
+// materialised where the server has it.
+message FlyVessel {
+  uint32 vessel = 1;
+}
+
+// As the control channel's Recover and Terminate (nova_control.proto).
+// Recover is REFUSED unless the vessel stands on the home body.
+message RecoverVessel {
+  uint32 vessel = 1;
+}
+
+message TerminateVessel {
+  uint32 vessel = 1;
+}
+
+message SetTankCooling {
+  uint32 part = 1;
+  uint32 tank = 2;
+  uint32 slice = 3;
+  uint32 stage = 4;  // 0..cooling_max_stage
+}
+
+enum CommandStatus {
+  COMMAND_STATUS_UNSPECIFIED = 0;
+  COMMAND_STATUS_OK = 1;
+  COMMAND_STATUS_UNKNOWN_TARGET = 2;    // no such vessel/part/component
+  COMMAND_STATUS_INVALID_ARGUMENT = 3;  // malformed or out of range
+  COMMAND_STATUS_REFUSED = 4;           // well-formed, but the game rules say no
+  COMMAND_STATUS_UNAVAILABLE = 5;       // not now: loading, wrong scene
+  COMMAND_STATUS_INTERNAL = 6;
+}
+
+message CommandResult {
+  uint32 id = 1;
+  CommandStatus status = 2;
+  string message = 3;  // human-readable; for display on REFUSED, else for logs
+}

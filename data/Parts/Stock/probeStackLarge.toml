@@ -1,0 +1,39 @@
+# RC-L01 Remote Guidance Unit (stock `probeStackLarge`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/probeStackLarge.cfg and
+# configs/overrides/propulsion/probeStackLarge.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleReactionWheel, ModuleScienceContainer. It left the part's
+# ModuleKerbNetAccess, ModuleProbeControlPoint, ModuleSAS in place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 360000 J → 270000 J, and its rate 100 W → 75 W (a battery is
+#     9 kJ per stock unit of ElectricCharge; this one was 12)
+part = "probeStackLarge"
+dry_mass_kg = 500          # stock's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 25               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 270000        # stock: 30 units of ElectricCharge (9 kJ each)
+max_rate_w = 75            # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 1500
+yaw_torque_nm = 1500
+roll_torque_nm = 1500
+power_w = 75               # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

@@ -1,0 +1,463 @@
+# Nova topic channel: UI ↔ nova-server
+
+Status: **accepted in outline** (2026-12-10). The owner accepted protobuf (D17), ids set from the server's (D18), per-subsystem topics, and game-level commands on this channel. Remaining open questions are in §12.
+
+This document specifies the WebSocket protocol between the UI and `nova-server`. The schema is [`proto/nova_topics.proto`](../proto/nova_topics.proto); where this text and the schema disagree, fix one of them. `nova-server` (`crates/nova-server`) implements it, as does the TypeScript client (`ui/packages/topic-client`); the flight Tanks panel runs on it. A temporary mock server (`ui/packages/topic-client/mock`) predates the real one and is still what `just ui-dev` uses (§11).
+
+It departs from `architecture.md` §4 in one respect: that section says the existing positional-JSON frames "stay for now". This proposal replaces them, because the task that produced it asked for a single shared schema and no compatibility is owed to the old format.
+
+## 1. Scope
+
+The UI has two data sources.
+
+| Source | Carries | Transport |
+|---|---|---|
+| nova-server | Everything the simulation owns: clock, vessels, structure, resources, component state, comms, science, crew, career. Player operations. | This protocol. |
+| KSP, through Dragonglass | What only KSP has at frame rate: attitude, surface and orbital velocity, altitude, camera, part screen positions. Scene routing. In-scene effects such as part highlighting. | Dragonglass's existing channel, unchanged. |
+
+A view may use both. The two agree on vessel and part ids (§12, Q1).
+
+## 2. Finding the server
+
+The Nova mod starts the server (D14) and tells the UI where it is by publishing a Dragonglass topic:
+
+- Topic name `NovaServer`, wire `[url, token]`, for example `["ws://127.0.0.1:47123/topics", "9f2c…"]`.
+- Published once the server is listening, and again if the server is restarted on a different port. An empty `url` means there is no server.
+
+For development in a browser the address comes from the page URL instead: `?nova=ws://host:port/path`.
+
+The server listens on the loopback interface only, at the path `/topics` (any other path is answered 404). Any web page open in a browser on the same machine can reach a loopback WebSocket, so the server requires the `token` in `Hello` and also checks the `Origin` header of the WebSocket handshake, refusing with 403:
+
+- no `Origin` header: allowed (not a browser);
+- `http://` or `https://` on `localhost`, `127.0.0.1` or `[::1]`, any port: allowed (a page served from this machine);
+- anything else: refused, unless the mod named it when starting the server (`nova-server --allow-origin <origin>`, repeatable). The origin of Dragonglass's page in CEF has to be passed this way if it is not a loopback HTTP origin.
+
+A server started with `--dev` accepts any token and any origin.
+
+## 3. Transport and framing
+
+- One WebSocket. Binary messages only; a text message is a protocol error.
+- **Protocol errors close the connection.** A text message, a message that does not decode, an empty `ClientMessage`, anything before `Hello`, a second `Hello`, `Subscribe` with `sub = 0` or no topic: the server closes the socket and logs why. It does not answer. The client reconnects by §4.3. A client message larger than 1 MiB is a protocol error.
+- Each message from the UI is exactly one `ClientMessage`. Each message from the server is exactly one `ServerMessage`, which holds an ordered list of `ServerEvent`.
+- **A `ServerMessage` is atomic.** The client applies all its events in order before any view observes the result. The server puts everything that follows from one cause (one solver result, one command, one timeline reset) in one message, so a view never sees half of it.
+- Encoding is protobuf (§10). No length prefix is needed: WebSocket messages are already delimited.
+- There is no compression and no batching window. Messages are small and local.
+
+## 4. Connection
+
+### 4.1 Handshake
+
+1. The client opens the socket and sends `Hello { protocol, client, token }`. `protocol` is the numeric value of `PROTOCOL_VERSION_CURRENT` in the schema.
+2. The server replies with `Welcome { protocol, build, instance, server_time }`, or with `Reject { reason, message, protocol, build }` and closes.
+3. The client sends nothing else before `Welcome`.
+
+The version is compared for equality on both sides. There is no negotiation. The UI bundle and the server ship in the same release, so a mismatch means a broken install: the client shows `message`, stops, and does not reconnect until it is given an address again. A `Welcome` carrying a different `protocol` is treated the same way.
+
+`instance` is unique per server process start. It is informational.
+
+After `Reject` the server closes the socket.
+
+### 4.2 Server-clock offset
+
+All server timestamps (`server_time`) are seconds on the server's monotonic clock (it counts from process start), not wall-clock time. The client estimates `offset = server_now − local_now`:
+
+- `Welcome.server_time` gives the first sample, using the time `Hello` was sent.
+- The client sends `Ping { nonce }` immediately after `Welcome` and then every 5 s. The server answers `Pong { nonce, server_time }`.
+- Each round trip gives `offset = server_time − (sent + received) / 2`. The client uses the sample with the shortest round trip among the last eight.
+
+On one machine the error is well under a millisecond. The mechanism exists so that a browser on another machine (development over a tunnel) also works, and so nothing depends on two processes agreeing about wall-clock time.
+
+### 4.3 Reconnect
+
+A connection has no resumable state. When the socket closes:
+
+- The client retries after 250 ms, doubling to a ceiling of 2 s, resetting after a successful handshake.
+- Commands awaiting a result fail with a local `disconnected` error. They are never resent.
+- The simulation clock is frozen at its current UT (§6.1).
+- Every topic keeps its last data for display, marked **stale**.
+- After the next `Welcome` the client subscribes again to every topic it still holds, with new subscription ids, and the server answers each with a full state. That replaces the stale data. A delta is never merged into stale data.
+
+If the address changes (§2) the client drops the old socket and connects to the new one without waiting.
+
+The server treats a client it has heard nothing from for 30 s as gone and closes the socket (the client pings every 5 s). It also drops a client that is not reading: each connection has a bounded send queue. The client should close a socket on which three consecutive pings went unanswered. (The client in this repository does not implement that yet.)
+
+## 5. Topics
+
+### 5.1 Addressing
+
+A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fixed **scope** that says what `id` is (a `uint32`):
+
+| Scope | `id` | Defined now | Planned (indicative) |
+|---|---|---|---|
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources and insulation tiers so far), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
+| Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
+
+Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
+
+**Granularity.** Vessel topics are cut by subsystem, not by part. A panel subscribes to one topic for the vessel, and the topic lists only the parts that have that subsystem. This is the fix for issue #19, where each of six panels subscribed to three topics for every part. Subsystem topics are *keyed* by part id and send deltas (§5.3), so a change to one part costs one entry, not the vessel.
+
+`VESSEL_POWER` lists, per part, its battery (charge as a ramp, capacity, and a low-charge alarm with the levels at which it is raised and cleared) and its electrical devices (kind, power now, rated power, whether it is wanted to run, and for a fuel cell the battery fractions at which its controller starts and stops it). A device's power is constant between events, and on a vessel the batteries' rates sum to the devices' powers.
+
+**The fleet.** A `VESSELS` entry is what a fleet list shows of a vessel: its name, kind (probe, ship, debris: the server's to say, for now from the parts), situation (KSP's seven), the body it is at (index into `BODIES`, and the name), an orbit summary (apoapsis and periapsis above the body's radius, period, inclination, eccentricity; absent for a vessel on the ground; apoapsis and period absent for an orbit that does not come back), part count, crew (always 0 yet), launch UT, whether the server holds its trajectory (`on_rails`) and whether KSP has its parts in the scene (`materialised`). An entry is resent when one of these changes: for a vessel on rails that is at an orbit event (a handoff, a sphere-of-influence change), never as it goes round. `BODIES` is the body table KSP reported (fixtures until it has): static, sent once.
+
+`VESSEL_ORBIT` is where a vessel is going (§6.6).
+
+A vessel whose resource simulation has stopped (solver-spec §6.6) says so in its `VESSELS` entry (`VesselSummary.fault`); its topics then show nothing flowing.
+
+Static data does not ride on dynamic topics. Display names, units, densities and tier tables belong in `CATALOG`, sent once, which is what removes the tables duplicated in the UI (issue #22).
+
+### 5.2 Subscribing
+
+- `Subscribe { sub, topic }`. `sub` is a non-zero number chosen by the client, unique among its live subscriptions on this connection. (A `Subscribe` that reuses a live `sub` replaces that subscription. A connection may hold at most 4096.)
+- The server answers every `Subscribe` promptly with either `TopicData { sub, delta: false, … }` (the topic's full state) or `TopicAbsent { sub, reason, successor }`.
+- `Unsubscribe { sub }`. The server sends nothing further for `sub`. The client ignores anything already in flight for a `sub` it has released, which is why ids are not reused for a different topic.
+- The server sends nothing for topics with no subscription, and never sends unsolicited state.
+
+A subscription to something that does not exist is valid and stays registered. If the entity comes into existence (it is created, or a quickload restores it) the server sends `TopicData`. If a subscribed entity ceases to exist the server sends `TopicAbsent`. The client therefore never needs to retry, and the server needs no "pending" special case: every subscription is in one of two states, present or absent.
+
+The client library shares one wire subscription among any number of local subscribers to the same topic and releases it, discarding the data, when the last one leaves. There is no client-side cache of topics nobody is watching.
+
+### 5.3 Frames
+
+`TopicData { sub, delta, payload }`:
+
+- `delta = false`: the payload is the complete state and replaces what the client holds.
+- `delta = true`: the payload is merged into what the client holds. Only keyed topics send deltas. The merge rule is the same for all of them: each entry replaces the entry with the same key or is added; each key in `removed` is deleted. Entries are replaced whole; there are no field-level patches.
+
+`payload` is a `oneof`. Each `TopicKind` has exactly one payload case; the client discards a frame whose case does not match the subscription.
+
+The server sends a frame when the state changes, and only then (§6).
+
+### 5.4 The editor's craft: `EDITOR_CRAFT`
+
+Status: **stable for the staging stack and the tank loadout** (2026-12-11; topic protocol version 8: the changes from 5 to 6, 6 to 7 and 7 to 8 are listed at the end of this section). Implemented by `nova-server` (`crates/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `crates/nova-server/tests/editor.rs`. The editor's staging stack and tank loadout editor read it and send its commands (`ui/apps/nova/src/staging`, `src/loadout`; ui-design §17, §18).
+
+The craft being built is a document on the server (architecture §9). KSP's editor reports assembly to the server; everything else about the craft, staging first of all, lives only in the document. A UI draws the document from this topic and changes it with the commands below. It does not read stock's staging, and stock's staging stack is hidden in the editor.
+
+**Addressing.** `TopicRef { kind: EDITOR_CRAFT, id: 0 }`: world scope, because one document is open at a time. `TopicAbsent { UNKNOWN }` while none is: before the editor has been entered in this game. The document stays open (and the topic live) after a launch and through the flight, since reverting to the editor returns to it; a UI shows it only in the editor scene (`SESSION.scene`).
+
+**Frames.** Never a delta. The whole payload is resent whenever `revision` changes, which is on every change to the document: assembly in KSP, a staging command, a loadout. A revert to the editor replaces the timeline (§6.5) and re-answers the subscription with the document as it was launched.
+
+```
+EditorCraft {
+  revision                 // uint64; changes with every change
+  name                     // the craft's name as KSP's editor has it
+  root                     // part id of the craft's root; 0 while the craft has no parts
+  parts:  [CraftPart]      // the craft only: root first, parents before children
+  stages: [CraftStage]     // firing order: stages[0] fires first
+  loose_parts              // how many parts are detached (not listed)
+  launchable, problem      // whether Launch would be accepted; if not, why (display text)
+  undo_steps, redo_steps   // how far UndoCraft and RedoCraft can go from here
+}
+CraftPart {
+  id, parent               // part ids (D18: also KSP's persistentId); parent 0 for the root
+  name, title              // definition name; display title
+  stage                    // CraftStage.id it is in; 0 if in none
+  stageable                // it does something when its stage fires (may be put in a stage)
+  engine, decoupler, command   // what it is, for the icon; more than one may be set
+  symmetry: [part id]      // the rest of its symmetry group that is in the craft
+  tanks: [LoadoutSlice]    // what its tanks hold at launch: resource, capacity (L), tier
+  dry_mass                 // kg, tanks empty
+  tank_volume              // litres its tanks divide; 0 for a part with no tank
+  tank_holds: [resource]   // the only resources its tank may be given; empty: any fluid
+  tanks_uninitialised      // its tank has nothing in it and nobody has chosen a loadout
+  propellants: [{resource, fraction}]   // an engine: what it burns, shares by volume (sum 1)
+  solid_motor              // an engine that burns its own grain and ignores the throttle
+  tank_engines: [part id]  // a tank: the engines that draw from it, the server's choice first
+  tank_loaded_for          // a tank: the engine it was last loaded for; 0 once loaded by hand
+  tank_fixed               // a tank whose contents its definition fixes
+}
+CraftStage {
+  id                       // stable while the stage exists; never 0; never reused in a document
+  parts: [part id]         // craft parts in the stage, in the order they were put there
+  loose_parts              // detached parts holding a place in this stage (not in `parts`)
+}
+```
+
+What a UI can rely on:
+
+- **Firing order is list order.** `stages[0]` fires first. There are no stage numbers on the wire; a UI that wants stock's numbering shows `stages.length - 1 - index`.
+- **A stage is its id, not its position.** Ids survive reordering, so they are the key for rendering and for drag and drop. A stage id is never zero and is not reused within a document.
+- **Every staged part is in exactly one stage**, and `CraftPart.stage` agrees with the `CraftStage.parts` that lists it. Only `stageable` parts are ever in a stage. A stageable part with `stage = 0` never fires.
+- **A stage can show no parts:** one the player added and has not filled (`parts` empty, `loose_parts` 0: `RemoveStage` takes it), or one whose parts are all detached at the moment (`loose_parts` > 0: `RemoveStage` refuses). Launching skips empty stages. A stage that loses its last part to a staging command, or to that part being deleted, disappears; an added stage stays until removed or until it has been filled and emptied.
+- **Detached parts are not in the craft.** A subtree the player has pulled off and holds (or has put down unattached) is in neither `parts` nor any `CraftStage.parts`; `loose_parts` counts them. They keep their ids, their configuration and their place in the staging order, and reappear with all three when re-attached. A part's id and configuration end only when the part is deleted.
+- **New parts arrive already staged.** The server gives a stageable part a default place the first time it is part of the craft (stock's rule: an engine fires before the decoupler above it drops it; with `k` decouplers between a part and the root, an engine goes `2k` stages from the end of the order and a decoupler `2k + 1`, stages being added at the front as needed). After that only commands move it.
+- **Tanks start empty and are loaded for their engine.** A tank the player is to fill joins the document *uninitialised*: `tanks` empty, `tanks_uninitialised` set. When the craft comes to connect an engine to it, the server loads it for that engine (the engine's `propellants`, in their proportions, filling `tank_volume` under plain insulation) and clears the flag, in the same frame as the change that connected them. That happens once: a tank that has a loadout, from an engine or from the player, is never loaded again by the server, whatever is attached or removed afterwards. Details:
+  - *Connected* means the engine draws from the tank under the rule a flight uses (solver-spec §3.5): both leave the craft with the same stage, or the tank is marked as feeding the engine's stage. It follows the staging order, so a staging command can connect an engine to a tank as well as an attachment can.
+  - Where engines that burn different things come to an empty tank in the same step, it is loaded for the one that fires first (then the first in craft order).
+  - Only engines load tanks. A tank reached only by a fuel cell or a thruster stays uninitialised until the player loads it. A solid motor loads no tank.
+  - A part whose definition fixes what it holds is never uninitialised and holds that from the start: a tank the definition restricts (`tank_holds`: a solid motor's grain), and a tank built for one resource (the definition lists a single resource: monopropellant, xenon).
+  - An uninitialised tank launches empty. That does not stop a launch: `launchable` stays true. (The part's own `tanks_uninitialised` is all that says so: a list of things to know before launch was served for one protocol version and taken out, until Nova designs one.)
+  - **What a UI needs to offer engine loading** is on the tank: `tank_engines` are the engines that draw from it, in the server's order of preference (the first is the one automatic loading would choose, and `LoadTanksForEngine` accepts exactly these); `tank_loaded_for` is the engine it was last loaded for, zero once the player has set its loadout by hand or that engine has left the craft; `tank_fixed` marks a tank whose contents the definition fixes, which should be offered neither engine loading nor another resource.
+  - **Nothing automatic touches a tank the player has touched.** Any `SetTankLoadout` with slices (a capacity, a resource, an insulation tier) makes the tank the player's; from then on only the player's own commands change it.
+- **Symmetry is information, not behaviour.** `symmetry` lists a part's counterparts so a UI can draw and move a group as one; the server moves exactly the parts a command names.
+
+**Commands** (§8; `UNAVAILABLE` while no document is open). Positions are indices into `stages` as it is when the command is processed. Use stage ids and part ids from the latest frame; a command naming one that has since gone is `UNKNOWN_TARGET` and changes nothing. The frame showing the result precedes the `CommandResult` in the same message, so no optimistic state is needed.
+
+| Command | Effect | Refusals |
+|---|---|---|
+| `SetPartStage { parts, stage }` | Moves the parts to the end of an existing stage, in the order given. | `UNKNOWN_TARGET`: a part or the stage is not in the document. `REFUSED`: a part is not stageable. `INVALID_ARGUMENT`: no parts, a part named twice, no target. All or nothing. |
+| `SetPartStage { parts, new_stage_at }` | Inserts a new stage at that position (0: first to fire; `stages.length`: last) and moves the parts into it. | As above; `INVALID_ARGUMENT` for a position beyond `stages.length`. |
+| `SetPartStage { parts, unstaged }` | Takes the parts out of the order: they never fire. | As above. |
+| `MoveStage { stage, to }` | Moves a stage so that its index is `to` afterwards (0 to `stages.length - 1`). | `UNKNOWN_TARGET`, `INVALID_ARGUMENT`. |
+| `AddStage { at }` | Inserts an empty stage at `at` (0 to `stages.length`). Its id is in the frame that precedes the result. | `INVALID_ARGUMENT`. |
+| `RemoveStage { stage }` | Removes an empty stage. | `REFUSED` if it holds parts, detached ones included (`loose_parts`). |
+| `SetTankLoadout { parts, tanks }` | Divides the tank volume of every part named the same way (all full at launch). All of the parts or none, so a symmetry group changes in one command. An empty list means *automatic*: the tank is uninitialised again, so it is loaded at once for an engine that draws from it if one does, and is empty otherwise; a part with fixed contents holds its definition's again. | `REFUSED`: a part has no tank, the slices do not fit, a resource its tank cannot hold, a resource that is not a fluid (`Resource.fluid`). `INVALID_ARGUMENT`: unknown resource, bad number, no parts. |
+| `LoadTanksForEngine { parts, engine }` | Balances the tank of every part named for an engine that draws from it: the engine's propellants in its proportions, filling the volume. A resource already in the tank keeps the insulation tier the player gave it, a new one gets plain insulation, and the capacities are what fits with that insulation counted; resources the engine does not burn go. `engine` 0: the engine the server would choose (the first to fire). Otherwise that engine. All or none. | `REFUSED`: a part has no tank; no engine draws from it; the engine named does not, is not an engine, or is a solid motor; the tank cannot hold what the engine burns. `UNKNOWN_TARGET`, `INVALID_ARGUMENT` as above. |
+| `UndoCraft`, `RedoCraft` | One step back in the document's history, or forward again (below). KSP's editor is told separately and rebuilds its craft to match. | `REFUSED`: no step to take (`undo_steps`, `redo_steps`). |
+| `NewCraft` | A new, empty document replaces the open one; its history starts afresh. | `UNAVAILABLE` unless the game is in the editor. |
+| `SaveCraft { name }` | Saves the craft (not its detached parts) as a craft file, replacing one of that name; empty `name`: the craft's own. The `CRAFT_FILES` frame precedes the result (§5.6). | `INVALID_ARGUMENT`: not a name (empty, over 120 characters, control characters, a leading or trailing space). `REFUSED`: no parts. |
+| `OpenCraft { name }` | Opens a craft file as the document, replacing the open one: every part gets a new id, and the history starts afresh. | `UNAVAILABLE`: not in the editor; no file of that name. |
+
+**History.** Every change to the craft is one step of the document's history, whichever side made it: a part placed, moved or deleted in KSP's editor, a staging command, a loadout. `UndoCraft` and `RedoCraft` (and Ctrl-Z and Ctrl-Y in KSP's editor, which send the same thing) walk it, and what comes back is exact: the parts under their ids, their configuration, the stages under their ids in their order.
+
+- A step is a change to the *craft*: its parts, their configuration, the staging order. What only concerns detached parts (one taken from the parts list and held, put down, deleted) and the craft's name are not steps and are not undone.
+- A detached part stays as it is through an undo, unless the craft that comes back has that part: then the detached one is gone.
+- The history holds the last 64 steps; a step older than that is forgotten, and `UndoCraft` beyond it is `REFUSED`. A new change after an undo discards what could have been redone.
+- It belongs to the open document and is not saved: `NewCraft`, `OpenCraft` and a loaded game start it afresh. A revert to the editor brings the document back with the history it had at launch.
+- `revision` moves on with every step in either direction; it never goes back.
+
+**Whether a loadout fits** is one rule, the definition loader's: the sum over the slices of `capacity × (1 + volume_penalty of its tier)` is at most the part's `tank_volume`. The penalties are in `CATALOG` (§5.5), so a UI can check before it sends.
+
+**Messages are for the player.** A `REFUSED` result's `message`, and `problem`, name parts by title and never carry an id ("TD-12 Decoupler does nothing when staged"; "the stage still holds 2 detached parts; move them to another stage first"). A UI may show them as they are.
+
+Dragging one part out of a stage that holds only it into a new stage is one command (`new_stage_at`); the emptied stage goes in the same step, and `new_stage_at` is counted before it goes.
+
+Not on the topic yet: previews (delta-v, mass, power: `EDITOR_PREVIEW`), feed marks, decoupler options, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id). Every slice launches full: whether a slice may start partly filled is not decided. Which engines draw from a tank is not on the topic either; a UI asks for an engine's loadout and shows the server's answer.
+
+Changes from protocol version 7 to 8 (2026-12-11):
+- *History and craft files.* `EditorCraft` gained `undo_steps` and `redo_steps`; the commands `UndoCraft`, `RedoCraft`, `NewCraft`, `SaveCraft`, `OpenCraft` and the topic `CRAFT_FILES` (`CraftFiles`, `CraftFileSummary`) were added.
+- *`EditorCraft.notices` was removed* (the field, and the sentences): the tank's own row shows that it is not loaded.
+- *Tanks.* `CraftPart` gained `tank_engines`, `tank_loaded_for` and `tank_fixed`. `LoadTanksForEngine` keeps the insulation tier of every resource that stays in the tank (it used to put everything under plain insulation) and fits the capacities with those tiers counted.
+- *`Resource.fluid` is declared, not derived.* It was "has density", which made solid propellant a fluid; it is now a property of the resource's definition (`fluid = false`), false for electric charge and for solid propellant. `SetTankLoadout` refuses a resource that is not a fluid for any tank whose `tank_holds` does not list it ("… cannot hold Solid Propellant").
+- *Insulation and cryocoolers are the old design's, simulated.* `Insulation.boiloff_fraction` has other values (plain 1; heavy 0.1; broad-area cooling 0.1 and 0.01 cooled; zero boil-off 0.1, 0.01, 0), which the simulation now follows: it used to lose the full rate under every uncooled tier. `Resource` gained `insulation` (`ResourceInsulation`, `CoolingStage`: per tier and cooler stage, boil-off a day and the cooler's power and heat per litre). `TankSlice` gained `cooler_power`, `cooler_rated_power` and `cooler_heat`; `PowerDeviceKind` gained `CRYOCOOLER`, one device per part with cooled tanks. A slice is launched with its cooler at its highest stage (it was off), and `cooling_max_stage` is zero for a slice that cannot be cooled whatever its tier (its resource's definition gives no boiling point and latent heat).
+
+Changes from protocol version 6 to 7 (2026-12-11), for tanks that start empty: `CraftPart` gained `tanks_uninitialised`, `propellants` (with the new `EnginePropellant`) and `solid_motor`; `EditorCraft` gained `notices`; the command `LoadTanksForEngine` was added; `SetTankLoadout` with no slices means automatic loading where it meant the definition's default, and refuses a resource that is not a fluid; `Resource` gained `fluid`; `Insulation` gained `name`, `abbreviation` and `boiloff_fraction`. `CraftPart.tanks` is now empty for an uninitialised tank: a tank's definition loadout is no longer what a new tank holds.
+
+Changes from protocol version 5 to 6 (2026-12-11), after the first UI was built against it: `CraftPart` gained `dry_mass`, `tank_volume`, `tank_holds`; `CraftStage` gained `loose_parts`; `SetTankLoadout.part` became `parts` (repeated, all or nothing); the loadout fit rule counts insulation; refusal messages and `problem` use titles and no ids; the `CATALOG` topic was added.
+
+### 5.5 The catalogue: `CATALOG`
+
+`TopicRef { kind: CATALOG, id: 0 }`. What things are, for display and for checking a choice before sending it. Static: sent on subscribing, and again only if the definitions in use change (KSP reporting its install at the main menu).
+
+```
+Catalog {
+  resources:  [Resource { name, abbreviation, density (kg/L), cryogenic, boiloff_per_second, fluid,
+                          insulation: [ResourceInsulation { tier, stages: [CoolingStage] }] }]
+  insulation: [Insulation { tier, volume_penalty, cooling_max_stage, name, abbreviation, boiloff_fraction: [..] }]   // indexed by InsulationTier
+}
+CoolingStage { boiloff_per_day, power_per_litre, heat_per_litre }
+```
+
+`Resource.name` is the key used everywhere a resource is named (`LoadoutSlice.resource`, `TankSlice.resource`, `CraftPart.tank_holds`). `cryogenic` is `boiloff_per_second > 0`. `fluid` says a tank that takes any fluid can be loaded with it; it is declared by the resource's definition, and is false for electric charge and for solid propellant (which only a tank built for it, `tank_holds`, holds).
+
+**Insulation and cryocoolers.** A slice of a cryogenic resource loses `capacity × boiloff_per_second` under plain insulation. Its tier changes that, and may add a cooler:
+
+| Tier | Room it takes | Loss, cooler off | Loss, cooler at each stage | Cooler |
+|---|---|---|---|---|
+| MLI | 0 | 100 % | | none |
+| Heavy MLI | 5 % | 10 % | | none |
+| Broad-area cooling | 5 % | 10 % | 1 % | one stage, 20 % of Carnot |
+| Zero boil-off | 10 % | 10 % | 1 %, then 0 | two stages: the broad-area cooler, then one at 10 % of Carnot |
+
+These are `Insulation.volume_penalty` and `Insulation.boiloff_fraction` (index 0: the cooler off). What a cooler draws depends on what it cools: the heat leaking in through plain insulation is `boil-off × density × latent heat`, the cooler removes the share between its tier's passive and active losses, and it does so at its fraction of the Carnot coefficient between the resource's boiling point and 280 K. Hydrogen at 20 K therefore costs far more per watt removed than oxygen at 90 K.
+
+A UI needs none of that arithmetic. `Resource.insulation` gives, for each tier and each stage a slice of that resource can be set to (index 0: off), the fraction of the slice's capacity lost per day (86 400 s) and the cooler's electrical power and heat in watts per litre of capacity: multiply by the slice's capacity. A resource that cannot be cooled (its definition gives no boiling point and latent heat) has only the stage-0 entry under every tier.
+
+What is simulated and what is not:
+- *Simulated:* the loss at every tier and stage; the cooler's electrical draw, as a consumer on the vessel's bus; and a cooler that is short of power. It then runs at the fraction of its power it gets (`TankSlice.cooler_power` against `cooler_rated_power`), and the slice's loss lies that far between the tier's cooled and uncooled figures. Avionics are served before coolers.
+- *Not simulated:* where the cooler's heat goes. `heat_per_litre` and `TankSlice.cooler_heat` are worked out (power in plus heat lifted) and reported, and nothing has to absorb them: the server has no thermal model. In the old design a saturated heat bus throttled the cooler as a shortage of power does; that waits for the thermal model.
+
+A slice is launched with its cooler at its highest stage; `SetTankCooling` sets the stage in flight.
+
+Part definitions are not here yet.
+
+### 5.6 Craft files: `CRAFT_FILES`
+
+`TopicRef { kind: CRAFT_FILES, id: 0 }`. The craft files the server keeps (`<data directory>/crafts/*.nvc`), for a list a player opens a craft from. Never a delta: the whole list, by name, resent when a file is written.
+
+```
+CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg) }] }
+```
+
+- A craft's `name` is its key: `SaveCraft` and `OpenCraft` name a craft by it. Any name a player might type is one (the server writes what a file system would not take as `%XX` in the file's name).
+- A file holds the craft and no identity: its parts are numbered 1 to n, and opening it gives every part a new id. Detached parts are not saved.
+- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is the craft browser of the editor's craft bar, `ui/apps/nova/src/components/craft`; ui-design §19.)
+- There is no command to delete or rename a file yet.
+
+## 6. Time-varying values
+
+### 6.1 The clock
+
+`CLOCK` is a topic like any other, except that the client library subscribes to it for the life of the connection.
+
+```
+Clock { ut, rate, paused, server_time, epoch }
+
+server_now = local_now + offset
+ut(now)    = ut + (paused ? 0 : rate) × max(0, server_now − server_time)
+```
+
+- `rate` is UT seconds per real second: 1 at normal speed, the warp factor under warp. `paused` overrides it. `rate` is kept while paused so the UI can show the warp setting.
+- `paused` is true whenever UT is not advancing, whatever the reason: the game is paused; no KSP client is connected to the server; or the timeline has just been replaced (§6.5) and KSP has not yet sent a frame on the new one. In the last case `ut` is the UT of the restored world, so the UI shows the loaded time at once and holds it while KSP rebuilds the scene.
+- The server sends a `Clock` frame when `rate`, `paused` or `epoch` changes, and whenever the UT this formula would give has drifted from the true UT by more than a tolerance. KSP is the time master (architecture §6) and does not hold its nominal rate under load, so `rate` should be the rate actually observed, and drift corrections are expected. Tolerance: §12, Q4.
+- On a new `Clock` frame the client simply uses it. UT may step slightly; it is not slewed.
+- `max(0, …)`: a frame stamped slightly in the client's future (offset error) holds its `ut` until the client catches up, instead of running UT backwards.
+- Before the first `Clock` frame UT is unknown. While the connection is down UT is frozen at its last value.
+
+### 6.2 Ramp
+
+A quantity that is linear in UT between events (every store level; solver-spec §6.1) is sent as:
+
+```
+Ramp { ut, value, rate, min?, max? }
+
+v(t) = clamp(value + rate × max(0, t − ut), min, max)
+```
+
+- `rate` is in units per second of **UT**. Warp and pause need no special handling: they change how fast `t` moves, not the frame.
+- The server sends a new frame when `rate` changes, which is when the solver produces a new result. Each frame restates `value` at its own `ut`, so error does not accumulate across frames.
+- **Bounds.** When a store empties the solver fires an exact event and the server sends `rate = 0`. Until that frame arrives the client would overshoot; clamping to `min`/`max` prevents it. A bound that is not sent does not clamp. While pinned at a bound the effective rate is zero, and a client showing the rate should show zero.
+- **No backward extrapolation.** For `t < ut` the value is `value`: the frame's rate did not apply before its `ut`. This occurs only briefly, when the server is ahead of the client's clock estimate.
+- **Late frames.** Under high warp the server may be behind (`simulated_through_ut`, architecture §6) and a frame may arrive with `ut` well in the client's past. The formula is still right: the client was extrapolating the old rate and now steps to the corrected value.
+- With UT unknown the client shows `value`.
+
+### 6.3 Approach
+
+State following a first-order law (thermal lag; solver-spec §6.3) is sent as:
+
+```
+Approach { ut, value, target, tau }
+
+v(t) = target + (value − target) × exp(−max(0, t − ut) / tau)
+```
+
+`tau ≤ 0` means constant. Exponential decay is `target = 0`. A linear slew with clamp is a `Ramp`. The server sends a new frame when `target` or `tau` changes.
+
+### 6.4 Player-driven quantities
+
+Throttle, attitude demand and live thrust change frame to frame and have no law to extrapolate. They are sent as plain values on their topic, at no more than 20 Hz while changing and not at all while steady. The client may smooth them for display.
+
+### 6.6 Orbits
+
+`VESSEL_ORBIT` follows the same principle as a `Ramp`: the server sends the law, the client evaluates it.
+
+- A trajectory is a list of **patches**, the one the vessel is on first. A patch is Keplerian elements about a body, with the body's `mu` (so it can be evaluated by itself), the UT it starts and the UT and manner in which it ends: `FINAL` (it does not), `ESCAPE` to the parent body, `ENCOUNTER` with a daughter body, `IMPACT`, or `HORIZON` (encounters have been looked for this far and none found; the patch carries on). Position and velocity at any UT inside a patch follow from its elements in closed form (`orbitState` in the reference client).
+- **Events** are what is coming: the next periapsis and apoapsis of the current patch, atmosphere entry, and what ends each patch. An event that comes round again carries its `period` and the client steps it forward (`ut + k·period`, up to `until`); no frame is sent when a periapsis passes.
+- **When a frame is sent.** For a vessel on rails: when it goes on or off rails, when it crosses into another sphere of influence (the first patch drops off the front; until that frame arrives the client is already on the next patch, by its `start_ut`), when a later patch becomes known, when it lands or is placed. A vessel in a parking orbit sends one frame and then nothing, at any warp rate.
+- **Under physics** (`on_rails` false) the one patch is the osculating orbit from the state KSP last reported. It is a §6.4 quantity: resent at most once a second of real time while it is changing (a burn, drag), and not while the vessel coasts.
+- A vessel standing on the ground has no patches and a `surface` position (body, latitude, longitude, altitude).
+
+### 6.5 Discontinuities: load, quickload, revert
+
+`Clock.epoch` identifies a timeline. Any operation after which UT is not a continuation of what came before (load, quickload, revert to launch, revert to editor) changes it.
+
+Server: in **one** `ServerMessage`, send the `Clock` frame with the new epoch first, followed by a fresh answer (`TopicData` with `delta = false`, or `TopicAbsent`) for every live subscription of that connection. If a command on this connection caused the reset, its `CommandResult` is the last event of the same message.
+
+Client: on a `Clock` frame whose epoch differs from the one it holds, discard the data of every other topic (they become *pending*), then continue applying the message. Because the replacements are in the same message, views go from the old timeline to the new one in a single step with nothing in between. A subscription the server has not re-answered stays pending; it never shows old-timeline data.
+
+Subscriptions survive the reset. A view watching a vessel that no longer exists in the restored world receives `TopicAbsent`; one watching a vessel that exists again receives its data.
+
+Epoch numbers are meaningful only within one server instance. A reconnect is handled by §4.3, not by comparing epochs.
+
+## 7. Structure changes
+
+Structure is server state (architecture §3). The UI learns of changes only through topics; it does not interpret KSP events.
+
+| Event | What subscribers see |
+|---|---|
+| Vessel created (launch, split) | `VESSELS`: delta adding it. Subscriptions already registered for its id receive `TopicData`. A launch also makes it the active vessel: `SESSION` is resent. |
+| Vessel split (decouple, undock, breakage) | The original id keeps the part set containing the root. Its `VESSEL_STRUCTURE` is resent in full with a new `revision`; each of its subsystem topics sends a delta whose `removed` lists the departed parts (all of them, whether or not they had that subsystem: removing a key that is absent does nothing). The new vessel appears as above. All in one message. |
+| Vessels docked | The surviving vessel's `VESSEL_STRUCTURE` is resent and its subsystem topics send deltas adding the arriving parts. Every topic of the absorbed vessel sends `TopicAbsent { MERGED, successor }`. `VESSELS` removes it. `SESSION.active_vessel` changes if it was the active one. |
+| Part destroyed | `VESSEL_STRUCTURE` resent; subsystem topics send deltas with the part in `removed`; a part-scoped subscription receives `TopicAbsent { DESTROYED }`. |
+| Vessel destroyed, recovered, terminated | Every topic of the vessel sends `TopicAbsent { DESTROYED }`. `VESSELS` removes it. |
+| Active vessel changes | `SESSION` is resent. |
+
+`VESSEL_STRUCTURE` is never sent as a delta: structure changes are rare and a whole tree is easier to get right than a patched one.
+
+A view that follows the active vessel subscribes to `SESSION` and derives its vessel topics from `active_vessel`. When that changes, the old topics are released and the new ones requested; the view shows nothing from the old vessel in between.
+
+## 8. Commands
+
+Player operations from the UI go to the server on this socket (architecture §3). They never pass through KSP.
+
+- `Command { id, op }`. `id` is chosen by the client and unique among its unanswered commands. `op` is a `oneof` with one message type per operation; the target (vessel, part, component index) is in the operation's own fields.
+- The server answers every command with exactly one `CommandResult { id, status, message }`.
+- **Ordering guarantee.** Topic frames describing the command's immediate effect are sent before its result, in the same `ServerMessage`. When the client's promise resolves, the views already show the effect. The UI therefore needs no optimistic state and no timers to bridge the gap (compare the pending map in the old `PowerView`, issue #23).
+- `OK` means the operation was applied to the world. It does not mean a consequence has finished (a panel commanded to extend is extending).
+- **A result may be late.** `Quicksave` needs KSP's kinematic snapshot (architecture §8), so with a KSP client connected and in flight its result is sent only after KSP's next frame, and `OK` means the file is on disk. With no KSP client it is immediate. Two consequences are not settled: KSP must keep answering snapshot requests while the game is paused, or a quicksave from the UI while paused will hit the client's 5 s timeout; and if the timeline is replaced or KSP disconnects first, the result is `UNAVAILABLE`.
+
+| Status | Meaning | Client behaviour |
+|---|---|---|
+| `OK` | Applied. | Resolve. |
+| `UNKNOWN_TARGET` | No such vessel, part or component. | Reject; usually a race with a structure change. |
+| `INVALID_ARGUMENT` | Malformed or out of range. | Reject; a UI bug. |
+| `REFUSED` | Well-formed, but the rules of the game say no (no control link, no power). | Reject; show `message` to the player. |
+| `UNAVAILABLE` | Not now: loading, wrong scene. | Reject. |
+| `INTERNAL` | Server fault. | Reject; log. |
+
+Local failures, with no `CommandResult`: `disconnected` (not connected, or the connection dropped before the result) and `timeout` (no result within 5 s; the command may still have been applied). The client never queues and never resends a command.
+
+A control that produces a stream of values (a slider being dragged) must not send one command per pointer event. It should keep at most one command in flight per control and send the latest value when that one returns.
+
+Commands on this channel are operations on world state. The game-level commands the UI may send are `Quicksave`, `Quickload`, `LoadGame`, `RevertToLaunch`, `RevertToEditor`, `SwitchVessel`, and for a fleet view `FlyVessel` (the tracking station's Fly: the vessel becomes active and the game enters flight with it materialised where the server has it), `RecoverVessel` and `TerminateVessel` (as the control channel's; Recover is `REFUSED` unless the vessel stands on the home body). The four that replace the timeline are answered as §6.5 describes; the server tells KSP separately (a `Reconcile` on the control channel), and `OK` does not wait for KSP to have rebuilt the scene. `UNAVAILABLE` covers "there is no quicksave", "there is no save of that name" and "there is no launch to revert to".
+
+## 9. Client behaviour (reference implementation)
+
+`ui/packages/topic-client`:
+
+- `core/` has no framework dependency: `TopicClient` (connection, handshake, reconnect, ref-counted subscriptions, commands), `SimClock`, and the pure sampling functions `sampleRamp`, `rampRate`, `sampleApproach`.
+- `svelte/` binds it to Svelte 5:
+  - `useTopic(def, () => id)` holds a subscription for the lifetime of the calling component and follows a reactive id. It exposes `data`, `status` (`pending`, `live`, `absent`), `stale` and `absent`.
+  - `useSimClock()` exposes `ut` (re-read every display frame), `utAt(hz)` (re-read at most `hz` times a second), `rate`, `paused`, `epoch`. Readers are re-run only while UT is actually moving.
+  - A view computes what it shows as `$derived(sampleRamp(frame.amount, clock.utAt(10)))`. Frames are immutable; all motion comes from the clock.
+- `CommandTracker` (`core/`) and `useCommands()` (`svelte/`) keep, per control, whether a command is awaiting its result, and why the last one was not carried out, with a sentence for the player per status (`describeFailure`).
+- Keyed topics are held as an immutable map. A delta yields a new map in which untouched entries keep their identity.
+- A subscriber's callback is never invoked from inside `subscribe()`; the caller reads the current state from the returned handle. (The old transport's synchronous replay caused the editor context-menu bug in issue #23.)
+
+## 10. Schema sharing
+
+The requirement: one definition of every message, from which both the Rust server and the TypeScript UI are generated, with no hand-written decoder on either side.
+
+| Option | Source of truth | For | Against |
+|---|---|---|---|
+| **A. Protobuf** (`proto/nova_topics.proto`; prost in Rust, protobuf-es in TypeScript) | `.proto` | `proto/` and prost are already in the build, and the control channel is protobuf too, so the server has one serialisation stack. Language-neutral: a C# or Python tool can read the same stream. `oneof` gives checked tagged unions on both sides. `double` carries NaN and ±Infinity (the old JSON writer turned them into `0`, issue #22). Compact. | Binary frames are not readable in browser devtools. No required fields: every message field is optional on the wire and must be checked. `uint64` becomes `bigint` in TypeScript. Adds a runtime to the UI bundle (the shared chunk grew by about 34 kB gzipped, client and generated code included) and a generation step. |
+| B. Rust types with `serde`, TypeScript generated by `ts-rs` or `typeshare`, JSON on the wire | Rust source | Readable frames. No UI runtime: `JSON.parse` and a type assertion. | TypeScript generation needs the Rust toolchain in the UI build, or generated files committed. Nothing validates what `JSON.parse` returns. JSON cannot carry NaN or Infinity. A second serialisation stack in the server. |
+| C. JSON Schema or a custom IDL, generating both | Schema file | Readable frames. | Weak Rust generators; tagged unions are awkward; another tool to own. |
+| D. Hand-maintained positional JSON (today) | Two copies | None. | The problem being solved. |
+
+**Recommendation: A.** It is the only option that adds no new source of truth and no new serialisation stack to the server, and the two objections that matter have cheap answers: the client can log decoded messages (protobuf-es has a canonical JSON form), and the UI's generation step needs only `npm` (`buf` ships its own compiler; no system `protoc`).
+
+Conventions adopted in the schema:
+
+- Topic messages live in their own file, `proto/nova_topics.proto`, package `nova.topics`, separate from the persistence schema. A save file's shape and a display frame's shape change for different reasons.
+- Vessel and part ids are `uint32` (D18); zero means none. They are `number` in TypeScript, and keyed topics are held as `Map<number, …>`.
+- Bounds and other "may be absent" scalars use `optional`.
+- Generated TypeScript is not committed (`ui/packages/topic-client/src/gen/`, rebuilt by `just ui-proto`), matching the C# bindings.
+- The protocol version is an enum value in the schema, so both sides get the same constant from the same file.
+
+## 11. Developing without the game
+
+`just ui-dev` starts the Vite dev server, which also runs the mock topic server on the same port (`ws://<dev host>/nova-topics`). The mock plays a fixed script on a loop (first-stage burn, burn-out as an exact event, staging, upper-stage burn, coast with boil-off, revert) and accepts the one command defined so far. HTTP controls under `/nova-mock/` set warp, pause, force a revert, and drop connections.
+
+The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
+
+For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT`, `CATALOG` and `CRAFT_FILES` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands, `SetTankLoadout`, `LoadTanksForEngine`, the history commands and the craft file commands (files kept in memory) as the server does, with one simplification: an engine draws from the tanks with no decoupler between it and them. Its fixtures are finished craft, tanks loaded; the `tanks` fixture has one tank left uninitialised.
+
+The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
+
+The mock is temporary. What it still has that the real-server path does not: it needs no Rust toolchain; it can force a revert and drop connections on demand; and `test/mock-e2e.test.ts` compares the client against the mock's world in the same process, frame by frame, which a separate server process does not allow. When those stop mattering, the mock and its test are deleted and `just ui-dev` becomes `just ui-dev-server`.
+
+## 12. Open questions
+
+Resolved 2026-12-10: protobuf is accepted (architecture D17). The Nova mod sets KSP's part and vessel ids from the server's (D18), so part and vessel ids are `uint32` in the schema. Vessel topics are per subsystem. The UI may send quicksave, load, revert and switch-vessel as `Command` ops.
+
+Still open:
+
+1. **Who is told the active vessel first?** The UI takes the active vessel from the server's `SESSION` topic; KSP knows a frame earlier. One frame of disagreement between the navball (KSP) and the panels (server) is assumed acceptable.
+2. **Clock drift tolerance.** Proposed: 20 ms of real time (so `0.02 × rate` seconds of UT) before the server sends a correction.
+3. **Catalogue contents.** `CATALOG` (§5.5) has resources and insulation tiers. Part definitions too? Proposed: all of it, so the editor's duplicated physics leaves the UI.
+4. **Editor.** The craft document and its staging are `EDITOR_CRAFT` (§5.4). Server-computed previews and the rest of configuration (feed marks, decoupler options, insulation) are not designed. Whether `RemoveStage` should take a stage that still holds parts (and where they would go) is the owner's to say; it refuses.
+5. **Rate shown to the player under warp.** Per UT second (as now) or per real second? Proposed: per UT second.
+6. **More than one UI client.** Proposed: supported, and any authenticated client may send commands; a browser beside the game is useful for development and tests.

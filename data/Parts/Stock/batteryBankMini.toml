@@ -1,0 +1,12 @@
+# Z-200 Rechargeable Battery Bank (stock `batteryBankMini`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/z-200Battery.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModuleCargoPart in place.
+part = "batteryBankMini"
+dry_mass_kg = 10           # stock's mass: the patch leaves it alone
+
+[battery]
+capacity_j = 1800000       # stock: 200 units of ElectricCharge (9 kJ each)
+max_rate_w = 500           # in or out

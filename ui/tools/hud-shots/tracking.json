@@ -1,0 +1,149 @@
+[
+ {
+  "name": "card-calm",
+  "url": "http://localhost:5273/?scene=tracking&fixture=quiet",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"mule-3\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-warning",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"dres-surveyor-2\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-station",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"kss-meridian\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-list-row",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-row=\"pelican\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-list-row-bottom",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{const r=[...document.querySelectorAll('[data-row]')].pop(); r.dispatchEvent(new MouseEvent('mouseenter')); return r.dataset.row})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-edge-right",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"dres-surveyor-2\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-edge-top",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"moho-messenger\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-edge-top-right",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"jool-explorer\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-edge-bottom-right",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"tumbleweed\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-edge-bottom-left",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"eve-probe\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-pinned-and-hover",
+  "url": "http://localhost:5273/?scene=tracking",
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"kss-meridian\"]').click();return 1})()",
+   200,
+   "(()=>{document.querySelector('[data-icon=\"pelican\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-1440p-warning",
+  "url": "http://localhost:5273/?scene=tracking",
+  "w": 2560,
+  "h": 1440,
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"dres-surveyor-2\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-1440p-station",
+  "url": "http://localhost:5273/?scene=tracking",
+  "w": 2560,
+  "h": 1440,
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"kss-meridian\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-1440p-list-row",
+  "url": "http://localhost:5273/?scene=tracking&fixture=quiet",
+  "w": 2560,
+  "h": 1440,
+  "eval": [
+   "(()=>{document.querySelector('[data-row=\"minmus-base\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ },
+ {
+  "name": "card-1440p-pinned",
+  "url": "http://localhost:5273/?scene=tracking",
+  "w": 2560,
+  "h": 1440,
+  "eval": [
+   "(()=>{document.querySelector('[data-icon=\"pelican\"]').click();return 1})()",
+   200,
+   "(()=>{document.querySelector('[data-icon=\"tumbleweed\"]').dispatchEvent(new MouseEvent('mouseenter'));return 1})()",
+   500
+  ],
+  "bg": "map"
+ }
+]

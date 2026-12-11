@@ -1,0 +1,25 @@
+# LT-2 Landing Strut (stock `landingLeg1-2`).
+# Nova's design for it, ported from
+# configs/overrides/structural/LandingLegs.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# Stock landing-leg override. Strips ONLY ModuleWheelDeployment —
+# the rest of the wheel stack (Base / Suspension / Bogey / Damage /
+# Lock) owns the foot collider, suspension physics, and damage
+# model, which Nova does not reimplement. NovaLandingLegModule
+# drives the deploy state, EC consumption, the staging gate, and
+# wheelCollider on/off via wheelBase.InopSystems.
+#
+# It removed the part's ModuleWheelDeployment. It left the part's
+# ModuleCargoPart, ModuleWheelBase, ModuleWheelBogey, ModuleWheelDamage,
+# ModuleWheelLock, ModuleWheelSuspension in place.
+part = "landingLeg1-2"
+dry_mass_kg = 100          # stock's mass: the patch leaves it alone
+
+[landing_leg]
+deploy_animation = "newlandingleg"
+motor_power_w = 80
+deploy_s = 3
+deploy_threshold = 1.0     # fraction deployed at which the foot takes load
+requires_staging = true
+starts_deployed = false

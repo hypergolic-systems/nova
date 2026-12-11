@@ -1,0 +1,47 @@
+//! nova-server: the simulation server at the centre of Nova
+//! (docs/architecture.md).
+//!
+//! The simulation core is synchronous and deterministic: [`core::Core`]
+//! takes one input at a time (a control-channel message, a topic-channel
+//! message, a connection opening or closing) together with the server's
+//! monotonic time, and returns the messages to send. It never touches a
+//! socket or a clock. [`net`] is the IO at the edge: it owns the sockets and
+//! feeds the core from one task.
+//!
+//! - [`world`]: vessels, parts, stores; structural operations.
+//! - [`catalog`]: what parts and resources are, put together from Nova's
+//!   definitions and what KSP says of its parts.
+//! - [`defs`]: Nova's definition files (TOML): parts, resources, extracted
+//!   attach nodes.
+//! - [`craft`]: the craft document open in the editor: structure, staging, configuration.
+//! - [`crafts`]: fixture crafts, for tests and development.
+//! - [`resources`]: TEMPORARY seam to `nova_solver`: one simulation per resource group.
+//! - [`pool`]: the worker threads the resource groups are advanced on.
+//! - [`orbit`]: Kepler orbits: state vectors to elements and back, at any time.
+//! - [`trajectory`]: patched conics: where a vessel on rails goes, and what ends each patch.
+//! - [`save`]: the world to and from `.nvs`.
+//! - [`topics`]: topic-channel payloads and per-connection subscriptions.
+//! - [`core`]: the two protocols.
+//! - [`net`], [`logging`]: sockets, process lifecycle, the log file.
+
+pub mod catalog;
+pub mod core;
+pub mod craft;
+pub mod crafts;
+pub mod defs;
+pub mod logging;
+pub mod net;
+pub mod orbit;
+pub mod pool;
+pub mod resources;
+pub mod save;
+pub mod topics;
+pub mod trajectory;
+pub mod world;
+
+/// Build id: stamped by the release process through `NOVA_BUILD_ID` at
+/// compile time, otherwise the crate version marked as a development build.
+pub const BUILD: &str = match option_env!("NOVA_BUILD_ID") {
+    Some(id) => id,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};

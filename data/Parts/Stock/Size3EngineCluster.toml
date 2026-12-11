@@ -1,0 +1,30 @@
+# S3 KS-25x4 "Mammoth" Liquid Fuel Engine (stock `Size3EngineCluster`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineMammoth.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleAlternator, ModuleEnginesFX. It left the part's
+# FXModuleAnimateThrottle, ModuleGimbal, ModuleSurfaceFX, ModuleTestSubject in
+# place.
+part = "Size3EngineCluster"
+dry_mass_kg = 15000        # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 4000000         # vacuum
+isp_s = 452                # vacuum
+class = "vacuum"
+thrust_transform = "obj_gimbal" # the part's own name for it
+chemistry = "hydrolox"     # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 3                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 1                  # by volume
+
+[engine.gimbal]
+range_deg = 2              # as stock
+transform = "obj_gimbal"   # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

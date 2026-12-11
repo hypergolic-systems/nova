@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Nova.Client: the KSP side of Nova's server architecture
+    (docs/architecture.md). It makes KSP a client of nova-server: it starts
+    the server, speaks the control channel (proto/nova_control.proto),
+    materialises the vessels the server describes, applies the thrust and
+    mass the server computes, and reports kinematics and events.
+
+    It replaces mod/Nova and must not be installed beside it. It references
+    stock KSP/Unity, Harmony and protobuf-net only.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Nova.Client</RootNamespace>
+    <AssemblyName>Nova.Client</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <OutputPath>build/</OutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DebugType>portable</DebugType>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+    <KspStubs>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'stubs'))</KspStubs>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp"><HintPath>$(KspStubs)/Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(KspStubs)/Assembly-CSharp-firstpass.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(KspStubs)/UnityEngine.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(KspStubs)/UnityEngine.PhysicsModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(KspStubs)/UnityEngine.UI.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.UIModule"><HintPath>$(KspStubs)/UnityEngine.UIModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(KspStubs)/UnityEngine.InputLegacyModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System"><HintPath>$(KspStubs)/System.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(KspStubs)/System.Core.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System.Xml"><HintPath>$(KspStubs)/System.Xml.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="mscorlib"><HintPath>$(KspStubs)/mscorlib.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Shipped beside Nova.Client.dll: KSP provides neither. -->
+    <PackageReference Include="Lib.Harmony" Version="2.2.2" />
+    <!-- protobuf-net's .NET 2.0 build, by hand: it refers to mscorlib,
+         System and System.Xml only. The build NuGet would pick for net48
+         also refers to System.ServiceModel and System.Runtime.Serialization,
+         which Unity's Mono does not have, and KSP logs a load error for
+         every assembly in GameData whose types it cannot all resolve. -->
+    <PackageReference Include="protobuf-net" Version="2.4.8" ExcludeAssets="all" GeneratePathProperty="true" />
+    <Reference Include="protobuf-net"><HintPath>$(Pkgprotobuf-net)/lib/net20/protobuf-net.dll</HintPath><Private>True</Private></Reference>
+  </ItemGroup>
+
+</Project>

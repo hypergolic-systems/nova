@@ -1,0 +1,32 @@
+# S2-33 "Clydesdale" Solid Fuel Booster (stock `Clydesdale`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/solidBoosterS2-33.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleEngines, ModuleGimbal. It left the part's
+# FXModuleAnimateThrottle, ModuleSurfaceFX in place.
+part = "Clydesdale"
+dry_mass_kg = 21000        # stock's mass: the patch leaves it alone
+
+# Stock: 16400u × 7.5 kg/u = 123000 kg. Nova: 123000/1.8 ≈ 68333 L.
+# Stock holds 16400 units of SolidFuel (123000 kg); this holds 68335 L of
+# Solid Propellant (123003 kg).
+[tank_volume]
+volume_l = 68335
+max_rate_l_per_s = 1200    # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 68335
+
+[engine]
+thrust_n = 3300000         # vacuum
+isp_s = 272                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume

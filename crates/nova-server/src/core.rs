@@ -1,0 +1,2748 @@
+//! The server's behaviour, with no IO: both protocols as one synchronous
+//! state machine over the world.
+//!
+//! [`Core::handle`] takes one [`Input`] and the server's monotonic time and
+//! returns everything to send. Given the same inputs and times it produces
+//! the same outputs. The only side effect outside the struct is reading and
+//! writing save files under the configured data directory.
+//!
+//! Nothing a peer sends can make this panic: every id is looked up, every
+//! number is checked, and a message that breaks the protocol closes that
+//! peer's connection and nothing else.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use nova_proto::control as cp;
+use nova_proto::topics as tp;
+
+use crate::resources::{self, Sims};
+use crate::save;
+use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
+use crate::world::{
+    self, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, VesselId, VesselKind, World,
+    WorldError,
+};
+use crate::catalog::{self, Catalog};
+use crate::craft::{self, CraftDoc};
+use crate::orbit;
+use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
+
+/// Clock drift, in seconds of real time, tolerated before a correction is
+/// sent (docs/topic-protocol.md §12, question 2).
+const CLOCK_TOLERANCE: f64 = 0.02;
+
+pub const QUICKSAVE: &str = "quicksave";
+
+/// The latest UT a frame may report, seconds: about 3,000 years. Beyond it
+/// absolute times are too coarse to place events, and a frame claiming it is
+/// a fault in the client, not a long warp.
+pub const MAX_UT: f64 = 1.0e11;
+
+/// A vessel that is not materialised is, once it is within this distance of
+/// the active vessel, metres (proto/nova_control.proto, Reconcile).
+pub const BUBBLE_ENTER: f64 = 2_300.0;
+/// A materialised vessel stays so until it is this far from the active
+/// vessel, metres; `BUBBLE_LEAVE_FLYING` while it flies in an atmosphere,
+/// where KSP's physics is the only thing that knows its path.
+pub const BUBBLE_LEAVE: f64 = 2_500.0;
+pub const BUBBLE_LEAVE_FLYING: f64 = 22_500.0;
+/// Splits physics reported this long before the active vessel ended, in
+/// seconds of UT, are the break-up that ended it.
+pub const BREAKUP_WINDOW: f64 = 2.0;
+/// At a warp rate above this, the resource simulations of vessels that are
+/// neither materialised nor watched are advanced once a second of real
+/// time, not once a frame, so that each advance spans many orbits and
+/// whole cycles are skipped (architecture §6).
+const LAZY_ABOVE_RATE: f64 = 50.0;
+const LAZY_INTERVAL: f64 = 1.0;
+/// The background has fallen behind when a simulation is this many seconds
+/// of real time behind the clock at the current rate; it has caught up
+/// when it is within `LAG_CLEAR`.
+const LAG_LIMIT: f64 = 3.0;
+const LAG_CLEAR: f64 = 1.5;
+/// How often the orbit of a vessel under physics is looked at for the
+/// topic channel, seconds of real time.
+const OSCULATING_INTERVAL: f64 = 1.0;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    /// Development mode: tokens and build ids are not checked.
+    pub dev: bool,
+    /// The development and test commands (DevPlace) are accepted. Always so
+    /// in development mode.
+    pub dev_commands: bool,
+    pub token: String,
+    pub build: String,
+    pub instance: String,
+    /// Told to the control client in Welcome.
+    pub topics_url: String,
+    pub log_path: String,
+}
+
+#[derive(Debug)]
+pub enum Input {
+    ControlOpened(ConnId),
+    Control(ConnId, cp::ClientToServer),
+    ControlClosed(ConnId),
+    TopicOpened(ConnId),
+    Topic(ConnId, tp::ClientMessage),
+    TopicClosed(ConnId),
+}
+
+#[derive(Debug, Default)]
+pub struct Output {
+    pub control: Vec<(ConnId, cp::ServerToClient)>,
+    /// Close these control connections once their messages are written.
+    pub close_control: Vec<ConnId>,
+    pub topics: Vec<(ConnId, tp::ServerMessage)>,
+    pub close_topics: Vec<ConnId>,
+    /// The control client said Goodbye: the server should exit.
+    pub goodbye: bool,
+}
+
+/// Who asked for something whose answer may come later.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Origin {
+    Control(ConnId, u32),
+    Topic(ConnId, u32),
+}
+
+struct PendingSave {
+    snapshot: u32,
+    name: String,
+    origin: Origin,
+}
+
+/// A separation the server has made and the client has not yet said it
+/// carried out (proto/nova_control.proto, Separate): the client's frames
+/// still describe `original` as one vessel.
+struct PendingSeparation {
+    id: u32,
+    original: VesselId,
+    new: VesselId,
+    /// Where `new`'s root is held relative to `original`'s.
+    pose: RelativePose,
+}
+
+struct Clock {
+    /// `ut` held at server time `time`, moving at `rate` unless paused.
+    ut: f64,
+    time: f64,
+    rate: f64,
+    /// The rate the client last said it was attempting.
+    nominal: f64,
+    paused: bool,
+}
+
+/// The result of an operation, in the control channel's vocabulary.
+struct Outcome {
+    status: cp::Status,
+    message: String,
+    vessel: u32,
+    install: Option<cp::InstallCheck>,
+    editor: Option<cp::EditorAnswer>,
+    crafts: Option<cp::CraftList>,
+}
+
+impl Outcome {
+    fn ok() -> Self {
+        Outcome { status: cp::Status::Ok, message: String::new(), vessel: 0, install: None, editor: None, crafts: None }
+    }
+    fn new(status: cp::Status, message: impl Into<String>) -> Self {
+        Outcome { status, message: message.into(), vessel: 0, install: None, editor: None, crafts: None }
+    }
+}
+
+impl From<WorldError> for Outcome {
+    fn from(e: WorldError) -> Self {
+        let status = match e {
+            WorldError::UnknownVessel(_) | WorldError::UnknownPart(_) | WorldError::UnknownCraft(_) => {
+                cp::Status::UnknownTarget
+            }
+            WorldError::Invalid(_) => cp::Status::InvalidArgument,
+        };
+        Outcome::new(status, e.to_string())
+    }
+}
+
+fn topic_status(s: cp::Status) -> tp::CommandStatus {
+    match s {
+        cp::Status::Ok => tp::CommandStatus::Ok,
+        cp::Status::UnknownTarget => tp::CommandStatus::UnknownTarget,
+        cp::Status::InvalidArgument => tp::CommandStatus::InvalidArgument,
+        cp::Status::Refused => tp::CommandStatus::Refused,
+        cp::Status::Unavailable | cp::Status::Unimplemented | cp::Status::Superseded => tp::CommandStatus::Unavailable,
+        cp::Status::Internal | cp::Status::Unspecified => tp::CommandStatus::Internal,
+    }
+}
+
+fn s2c(kind: cp::server_to_client::Kind) -> cp::ServerToClient {
+    cp::ServerToClient { kind: Some(kind) }
+}
+
+fn vec3(v: [f64; 3]) -> Option<cp::Vec3d> {
+    Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] })
+}
+
+fn arr3(v: &Option<cp::Vec3d>) -> Option<[f64; 3]> {
+    let v = v.as_ref()?;
+    [v.x, v.y, v.z].iter().all(|x| x.is_finite()).then_some([v.x, v.y, v.z])
+}
+
+fn situation_to_proto(s: Situation) -> cp::Situation {
+    match s {
+        Situation::Prelaunch => cp::Situation::Prelaunch,
+        Situation::Landed => cp::Situation::Landed,
+        Situation::Splashed => cp::Situation::Splashed,
+        Situation::Flying => cp::Situation::Flying,
+        Situation::SubOrbital => cp::Situation::SubOrbital,
+        Situation::Orbiting => cp::Situation::Orbiting,
+        Situation::Escaping => cp::Situation::Escaping,
+    }
+}
+
+fn situation_from_proto(s: i32) -> Option<Situation> {
+    Some(match cp::Situation::try_from(s).ok()? {
+        cp::Situation::Unspecified => return None,
+        cp::Situation::Prelaunch => Situation::Prelaunch,
+        cp::Situation::Landed => Situation::Landed,
+        cp::Situation::Splashed => Situation::Splashed,
+        cp::Situation::Flying => Situation::Flying,
+        cp::Situation::SubOrbital => Situation::SubOrbital,
+        cp::Situation::Orbiting => Situation::Orbiting,
+        cp::Situation::Escaping => Situation::Escaping,
+    })
+}
+
+fn kinematics_to_proto(k: &Kinematics) -> cp::Kinematics {
+    cp::Kinematics {
+        body: k.body,
+        position: vec3(k.position),
+        velocity: vec3(k.velocity),
+        rotation: Some(cp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
+        angular_velocity: vec3(k.angular_velocity),
+        situation: situation_to_proto(k.situation) as i32,
+    }
+}
+
+/// `None` if any part of it is missing or not finite. `fallback` supplies the
+/// situation when the client leaves it unspecified.
+fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kinematics> {
+    let rotation = match &k.rotation {
+        Some(q) if [q.x, q.y, q.z, q.w].iter().all(|x| x.is_finite()) => [q.x, q.y, q.z, q.w],
+        Some(_) => return None,
+        None => [0.0, 0.0, 0.0, 1.0],
+    };
+    Some(Kinematics {
+        body: k.body,
+        position: arr3(&k.position)?,
+        velocity: arr3(&k.velocity)?,
+        rotation,
+        angular_velocity: match &k.angular_velocity {
+            Some(_) => arr3(&k.angular_velocity)?,
+            None => [0.0; 3],
+        },
+        situation: situation_from_proto(k.situation).unwrap_or(fallback),
+    })
+}
+
+/// What the client applies to a part: its mass ramp anchored at `ut`, and
+/// its thrust.
+fn part_output(p: &world::Part, ut: f64) -> cp::PartOutput {
+    let mass = p.mass(ut);
+    cp::PartOutput {
+        part: p.id,
+        mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
+        thrust_fraction: p.thrust_fraction,
+        thrust: p.thrust(),
+        ..Default::default()
+    }
+}
+
+fn orbit_to_proto(o: &Orbit) -> cp::Orbit {
+    cp::Orbit {
+        body: o.body,
+        semi_major_axis: o.elements.semi_major_axis,
+        eccentricity: o.elements.eccentricity,
+        inclination: o.elements.inclination,
+        lan: o.elements.lan,
+        argument_of_periapsis: o.elements.arg_periapsis,
+        mean_anomaly_at_epoch: o.elements.mean_anomaly_at_epoch,
+        epoch: o.elements.epoch,
+    }
+}
+
+fn kind_to_proto(k: VesselKind) -> cp::VesselKind {
+    match k {
+        VesselKind::Debris => cp::VesselKind::Debris,
+        VesselKind::Probe => cp::VesselKind::Probe,
+        VesselKind::Ship => cp::VesselKind::Ship,
+    }
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn orbit_from_proto(o: &cp::Orbit) -> Orbit {
+    Orbit {
+        body: o.body,
+        elements: nova_sim::OrbitalElements {
+            semi_major_axis: o.semi_major_axis,
+            eccentricity: o.eccentricity,
+            inclination: o.inclination,
+            lan: o.lan,
+            arg_periapsis: o.argument_of_periapsis,
+            mean_anomaly_at_epoch: o.mean_anomaly_at_epoch,
+            epoch: o.epoch,
+        },
+    }
+}
+
+/// Whether two sets of elements are the same orbit for display: what a
+/// coasting vessel's reported state gives from one second to the next.
+fn same_orbit(a: &nova_sim::OrbitalElements, b: &nova_sim::OrbitalElements) -> bool {
+    let near = |x: f64, y: f64, tol: f64| (x - y).abs() <= tol;
+    near(a.semi_major_axis, b.semi_major_axis, 2e-4 * a.semi_major_axis.abs().max(1.0))
+        && near(a.eccentricity, b.eccentricity, 2e-4)
+        && near(a.inclination, b.inclination, 2e-4)
+}
+
+fn scene_to_control(s: Scene) -> cp::Scene {
+    match s {
+        Scene::MainMenu => cp::Scene::MainMenu,
+        Scene::SpaceCenter => cp::Scene::SpaceCenter,
+        Scene::Editor => cp::Scene::Editor,
+        Scene::Flight => cp::Scene::Flight,
+        Scene::TrackingStation => cp::Scene::TrackingStation,
+    }
+}
+
+fn scene_from_control(s: i32) -> Option<Scene> {
+    Some(match cp::Scene::try_from(s).ok()? {
+        cp::Scene::Unspecified => return None,
+        cp::Scene::MainMenu => Scene::MainMenu,
+        cp::Scene::SpaceCenter => Scene::SpaceCenter,
+        cp::Scene::Editor => Scene::Editor,
+        cp::Scene::Flight => Scene::Flight,
+        cp::Scene::TrackingStation => Scene::TrackingStation,
+    })
+}
+
+pub struct Core {
+    cfg: Config,
+    /// Part, resource and craft definitions: read from Nova's definition
+    /// files, or the built-in fixture (`crate::catalog`).
+    catalog: Catalog,
+    /// STUB: the fixture's until the client reports KSP's (ReportInstall).
+    bodies: nova_sim::Ephemeris,
+    /// Why no game may start although the definitions are sound: the
+    /// client's last report could not be used (its body table, a site).
+    install_failure: Option<String>,
+    world: World,
+    /// The resource simulations of `world`'s vessels, one per resource
+    /// group, and the worker threads they are advanced on.
+    sims: Sims,
+    /// Timeline epoch: changes whenever the world is replaced.
+    epoch: u32,
+    clock: Clock,
+    /// The world was replaced and the control client has not yet sent a frame
+    /// on the new timeline: UT is held.
+    awaiting_frame: bool,
+    now: f64,
+
+    /// Control connections that have opened but not said Hello.
+    control_unwelcomed: BTreeSet<ConnId>,
+    /// The control client.
+    control: Option<ConnId>,
+    /// The scene the control client was last told to be in.
+    client_scene: Option<Scene>,
+    /// The active vessel the control client was last told of.
+    client_active: Option<VesselId>,
+    /// Which vessel each vessel was broken off by physics, and at what UT,
+    /// on this timeline: what a vessel's pieces are when it ends
+    /// ([`world::choose_active`]). Not the server's own separations.
+    split_from: BTreeMap<VesselId, (VesselId, f64)>,
+    /// The vessels the control client has materialised, as the last desired
+    /// world told it (architecture §7). Empty outside flight.
+    bubble: BTreeSet<VesselId>,
+    /// Where the active vessel last was: its body and position.
+    active_position: Option<(u32, [f64; 3])>,
+    /// The flight is to end once this frame has been answered: why.
+    end_flight: Option<String>,
+    /// The warp limit the client was last told: the event's UT and the
+    /// greatest rate.
+    warp_limit: (f64, f64),
+    /// Server time at which the background's resource simulations were
+    /// last advanced.
+    background_advanced: f64,
+    /// Events one vessel's simulation may process in one advance; for
+    /// tests of the lag it causes.
+    lagging: bool,
+    /// The osculating orbit last shown for each vessel under physics, and
+    /// the server time it was looked at.
+    osculating: BTreeMap<VesselId, Orbit>,
+    osculating_checked: f64,
+    /// Vessels this frame reported under physics while the server still
+    /// had them on rails (their OffRails is among the frame's events).
+    reported_off: BTreeSet<VesselId>,
+
+    topic_conns: BTreeMap<ConnId, TopicConn>,
+    pending: Pending,
+    /// Command results to append to a topic connection's next message.
+    topic_results: Vec<(ConnId, tp::CommandResult)>,
+
+    /// FrameOutput bookkeeping: vessels owed a full restatement, and parts
+    /// whose output changed since the last FrameOutput.
+    out_full: BTreeSet<VesselId>,
+    out_parts: BTreeMap<VesselId, BTreeSet<PartId>>,
+
+    /// Encoded worlds to rewind to. Held in memory for this session only.
+    launch_snapshot: Option<Vec<u8>>,
+    prelaunch_snapshot: Option<Vec<u8>>,
+    /// The open document's history as it was at that launch: a revert to
+    /// the editor gives the document back with it.
+    prelaunch_history: craft::History,
+    pending_saves: Vec<PendingSave>,
+    next_snapshot: u32,
+    /// The history of the open craft document (architecture §9). Of this
+    /// session and this timeline: not saved, and started afresh by a new
+    /// document, an opened file and a new world.
+    history: craft::History,
+    /// The craft files there are, as last read from the data directory:
+    /// what the CRAFT_FILES topic serves.
+    craft_files: Vec<cp::CraftSummary>,
+
+    /// Separations the client has not yet carried out, oldest first.
+    pending_separations: Vec<PendingSeparation>,
+    /// The id of the last Separate directive sent; ids are never reused.
+    last_separation: u32,
+
+    out: Output,
+}
+
+impl Core {
+    /// A server on the built-in fixture catalogue.
+    pub fn new(cfg: Config) -> Self {
+        Core::with_catalog(cfg, Catalog::builtin().clone())
+    }
+
+    /// A server on `catalog`: the definitions read from directories on
+    /// disk. Reading them is the caller's; the core does no such IO.
+    pub fn with_catalog(cfg: Config, catalog: Catalog) -> Self {
+        // No game yet: the client is at its main menu, and stays there until
+        // a game is started or loaded.
+        let mut world = World::new("Nova");
+        world.scene = Scene::MainMenu;
+        Core {
+            cfg,
+            catalog,
+            bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
+            install_failure: None,
+            world,
+            sims: Sims::new(),
+            epoch: 1,
+            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
+            awaiting_frame: false,
+            now: 0.0,
+            control_unwelcomed: BTreeSet::new(),
+            control: None,
+            client_scene: None,
+            client_active: None,
+            split_from: BTreeMap::new(),
+            bubble: BTreeSet::new(),
+            active_position: None,
+            end_flight: None,
+            warp_limit: (0.0, 0.0),
+            background_advanced: 0.0,
+            lagging: false,
+            osculating: BTreeMap::new(),
+            osculating_checked: 0.0,
+            reported_off: BTreeSet::new(),
+            topic_conns: BTreeMap::new(),
+            pending: Pending::default(),
+            topic_results: Vec::new(),
+            out_full: BTreeSet::new(),
+            out_parts: BTreeMap::new(),
+            launch_snapshot: None,
+            prelaunch_snapshot: None,
+            prelaunch_history: craft::History::default(),
+            pending_saves: Vec::new(),
+            next_snapshot: 1,
+            history: craft::History::default(),
+            craft_files: Vec::new(),
+            pending_separations: Vec::new(),
+            last_separation: 0,
+            out: Output::default(),
+        }
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn bodies(&self) -> &nova_sim::Ephemeris {
+        &self.bodies
+    }
+
+    /// The vessels the control client has been told to materialise.
+    pub fn bubble(&self) -> &BTreeSet<VesselId> {
+        &self.bubble
+    }
+
+    /// Bound the events one vessel's resource simulation may process in one
+    /// advance, to exercise the lag that causes.
+    #[doc(hidden)]
+    pub fn set_event_budget(&mut self, events: u64) {
+        self.sims.set_event_budget(events);
+    }
+
+    /// Events processed, periods skipped and solver calls, over every
+    /// resource simulation.
+    pub fn sim_stats(&self) -> (u64, u64, u64) {
+        self.sims.stats()
+    }
+
+    /// Advance the resource simulations on `workers` threads: 0 for one
+    /// per core (the default), 1 for this thread alone. What the server
+    /// computes does not depend on the number (architecture §6).
+    pub fn set_sim_workers(&mut self, workers: usize) {
+        self.sims.set_workers(workers);
+    }
+
+    pub fn sim_workers(&self) -> usize {
+        self.sims.workers()
+    }
+
+    /// How many advances handed resource groups to the worker threads.
+    #[doc(hidden)]
+    pub fn sim_fan_outs(&self) -> u64 {
+        self.sims.fan_outs()
+    }
+
+    /// Separate directives the client has not yet said it carried out.
+    pub fn separations_pending(&self) -> usize {
+        self.pending_separations.len()
+    }
+
+    /// Whether a control client has completed the handshake and is connected.
+    pub fn has_control(&self) -> bool {
+        self.control.is_some()
+    }
+
+    /// Process one input at server time `now` (monotonic seconds).
+    pub fn handle(&mut self, now: f64, input: Input) -> Output {
+        self.now = now;
+        match input {
+            Input::ControlOpened(conn) => {
+                self.control_unwelcomed.insert(conn);
+            }
+            Input::Control(conn, msg) => self.on_control(conn, msg),
+            Input::ControlClosed(conn) => self.on_control_closed(conn),
+            Input::TopicOpened(conn) => {
+                self.topic_conns.insert(conn, TopicConn::default());
+            }
+            Input::Topic(conn, msg) => self.on_topic(conn, msg),
+            Input::TopicClosed(conn) => {
+                self.topic_conns.remove(&conn);
+            }
+        }
+        self.solve_dirty();
+        // After everything else this input caused: a vessel named here is
+        // one the client has already been told of.
+        self.tell_active();
+        self.flush_topics();
+        std::mem::take(&mut self.out)
+    }
+
+    // ---- Shared machinery --------------------------------------------------
+
+    fn clock_frame(&self) -> ClockFrame {
+        ClockFrame {
+            ut: self.clock.ut,
+            rate: self.clock.rate,
+            paused: self.clock.paused || self.awaiting_frame || self.control.is_none(),
+            server_time: self.clock.time,
+            epoch: self.epoch,
+        }
+    }
+
+    fn hold_clock(&mut self) {
+        self.clock.ut = self.world.ut;
+        self.clock.time = self.now;
+        self.pending.clock = true;
+    }
+
+    /// Record what the resource simulation changed, for both channels.
+    fn note_changed(&mut self, changes: resources::ChangeSet) {
+        for (vessel, c) in changes {
+            if !c.tanks.is_empty() {
+                self.pending.tanks_changed(vessel, c.tanks);
+            }
+            if !c.power.is_empty() {
+                self.pending.power_changed(vessel, c.power);
+            }
+            if !c.output.is_empty() {
+                self.out_parts.entry(vessel).or_default().extend(c.output);
+            }
+            if c.summary {
+                self.pending.summary.insert(vessel);
+            }
+        }
+    }
+
+    /// Bring the resource simulations in line with the world: new and
+    /// restructured vessels, changed demands and orbits.
+    fn solve_dirty(&mut self) {
+        let changes = self.sims.sync(&mut self.world, &self.bodies);
+        self.note_changed(changes);
+    }
+
+    /// Bring every resource simulation to the world's UT: before anything
+    /// that reads the whole world (a save, a desired world).
+    fn catch_up(&mut self) {
+        let ut = self.world.ut;
+        let changes = self.sims.advance(&mut self.world, &self.bodies, ut);
+        self.note_changed(changes);
+        self.background_advanced = self.now;
+    }
+
+    /// The vessels some topic connection is watching: their simulations are
+    /// kept at the clock like those of materialised vessels.
+    fn watched(&self) -> BTreeSet<VesselId> {
+        use tp::TopicKind as K;
+        self.topic_conns
+            .values()
+            .flat_map(|c| c.subs.values())
+            .filter(|(kind, _)| matches!(kind, K::VesselStructure | K::VesselTanks | K::VesselPower | K::VesselOrbit))
+            .map(|(_, id)| *id)
+            .collect()
+    }
+
+    /// Tell the player something, now: on the control client's screen and
+    /// in the log.
+    fn notice(&mut self, text: String) {
+        log::info!(target: "notice", "{text}");
+        self.send_control(cp::server_to_client::Kind::Notice(cp::Notice { text }));
+    }
+
+    fn flush_topics(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        let mut results = std::mem::take(&mut self.topic_results);
+        if pending.is_empty() && results.is_empty() {
+            return;
+        }
+        let clock = self.clock_frame();
+        let view = topics::View {
+            world: &self.world,
+            catalog: &self.catalog,
+            bodies: &self.bodies,
+            bubble: &self.bubble,
+            osculating: &self.osculating,
+            history: (self.history.undo_steps(), self.history.redo_steps()),
+            craft_files: &self.craft_files,
+        };
+        for (&conn, state) in &self.topic_conns {
+            let mut events = topics::frames(&view, &clock, state, &pending);
+            // §8: a command's effect comes before its result.
+            for (_, r) in results.iter().filter(|(c, _)| *c == conn) {
+                events.push(tp::ServerEvent { kind: Some(tp::server_event::Kind::Result(r.clone())) });
+            }
+            if !events.is_empty() {
+                self.out.topics.push((conn, tp::ServerMessage { events }));
+            }
+        }
+        results.clear();
+    }
+
+    fn reply(&mut self, origin: Origin, outcome: Outcome) {
+        match origin {
+            Origin::Control(conn, id) => self.out.control.push((
+                conn,
+                s2c(cp::server_to_client::Kind::Result(cp::CommandResult {
+                    id,
+                    status: outcome.status as i32,
+                    message: outcome.message,
+                    vessel: outcome.vessel,
+                    install: outcome.install,
+                    editor: outcome.editor,
+                    crafts: outcome.crafts,
+                })),
+            )),
+            Origin::Topic(conn, id) => self.topic_results.push((
+                conn,
+                tp::CommandResult { id, status: topic_status(outcome.status) as i32, message: outcome.message },
+            )),
+        }
+    }
+
+    fn send_control(&mut self, kind: cp::server_to_client::Kind) {
+        if let Some(conn) = self.control {
+            self.out.control.push((conn, s2c(kind)));
+        }
+    }
+
+    /// The vessels to materialise when the flight scene is entered: the
+    /// active vessel and those within range of it.
+    fn reset_bubble(&mut self) {
+        self.bubble.clear();
+        self.active_position = None;
+        if self.world.scene != Scene::Flight {
+            return;
+        }
+        let ut = self.world.ut;
+        let Some(active) = self.world.vessels.get(&self.world.active_vessel) else { return };
+        let (body, at) = active.position_at(&self.bodies, ut);
+        self.active_position = Some((body, at));
+        for v in self.world.vessels.values() {
+            let (b, p) = v.position_at(&self.bodies, ut);
+            if v.id == active.id || (b == body && distance(p, at) < BUBBLE_ENTER) {
+                self.bubble.insert(v.id);
+            }
+        }
+    }
+
+    /// Put a vessel that KSP's physics is not to hold on rails, from where
+    /// it was last reported: on the ground if it stands there, otherwise on
+    /// the orbit its state vector is on.
+    fn put_on_rails(&mut self, id: VesselId) {
+        let ut = self.world.ut;
+        let Some(v) = self.world.vessels.get_mut(&id) else { return };
+        if v.on_rails() {
+            return;
+        }
+        if !v.landed() {
+            let k = v.kinematics;
+            let orbit = trajectory::body(&self.bodies, k.body)
+                .and_then(|b| orbit::from_state(b.mu, k.position, k.velocity, ut))
+                .map(|elements| Orbit { body: k.body, elements });
+            if let Some(o) = orbit {
+                v.set_orbit(&self.bodies, o, ut);
+                self.pending.orbit.insert(id);
+                self.pending.summary.insert(id);
+                return;
+            }
+            log::warn!(target: "orbit", "vessel {id} has no orbit where it was left (body {}, {:?}, {:?}); it is held there", k.body, k.position, k.velocity);
+        }
+        if v.set_surface(&self.bodies, ut).is_none() {
+            log::warn!(target: "orbit", "vessel {id} is at body {}, which is not known", v.kinematics.body);
+        }
+        self.pending.orbit.insert(id);
+        self.pending.summary.insert(id);
+    }
+
+    /// Tell the control client the scene (if it changed, or `force`) and the
+    /// desired world for it (architecture §7): the vessels of the bubble to
+    /// materialise, every other vessel as a ghost.
+    fn send_desired_world(&mut self, force_scene: bool) {
+        self.send_world(force_scene, false);
+    }
+
+    fn send_world(&mut self, force_scene: bool, fresh_scene: bool) {
+        if self.control.is_none() {
+            return;
+        }
+        let scene = self.world.scene;
+        if force_scene || self.client_scene != Some(scene) {
+            self.client_scene = Some(scene);
+            self.send_control(cp::server_to_client::Kind::EnterScene(cp::EnterScene {
+                scene: scene_to_control(scene) as i32,
+            }));
+            // The editor is told what it is to hold as it is entered.
+            self.send_editor_craft(true);
+        }
+        if scene != Scene::Flight {
+            // Nothing is materialised outside flight: there is no joint
+            // left for the client to break.
+            self.pending_separations.clear();
+            self.bubble.clear();
+        }
+        self.bubble.retain(|id| self.world.vessels.contains_key(id));
+        // What is not materialised is on rails; and the state the client is
+        // given is the state at this UT.
+        let outside: Vec<VesselId> =
+            self.world.vessels.keys().copied().filter(|id| !self.bubble.contains(id)).collect();
+        for id in outside {
+            self.put_on_rails(id);
+        }
+        self.catch_up();
+        self.solve_dirty();
+        self.world.settle(&self.bodies);
+        let ut = self.world.ut;
+        let mut reconcile = cp::Reconcile {
+            epoch: self.epoch,
+            ut,
+            active_vessel: self.world.active_vessel,
+            last_separation: self.last_separation,
+            fresh_scene,
+            ..Default::default()
+        };
+        self.client_active = Some(self.world.active_vessel);
+        for v in self.world.vessels.values() {
+            if self.bubble.contains(&v.id) {
+                let definition = save::vessel_to_proto(v, ut);
+                reconcile.vessels.push(cp::DesiredVessel {
+                    vessel: v.id,
+                    structure_hash: definition.structure_hash.clone(),
+                    definition: Some(definition),
+                    kinematics: Some(kinematics_to_proto(&v.kinematics)),
+                    orbit: v.orbit.as_ref().map(orbit_to_proto),
+                    throttle: v.throttle,
+                    outputs: v.parts.iter().map(|p| part_output(p, ut)).collect(),
+                    kind: kind_to_proto(v.kind) as i32,
+                });
+                self.out_full.insert(v.id);
+            } else {
+                reconcile.ghosts.push(cp::GhostVessel {
+                    vessel: v.id,
+                    name: v.name.clone(),
+                    orbit: v.orbit.as_ref().map(orbit_to_proto),
+                    kind: kind_to_proto(v.kind) as i32,
+                    kinematics: Some(kinematics_to_proto(&v.kinematics)),
+                    part_count: v.parts.len() as u32,
+                    root_part: v.parts.first().map(|p| p.name.clone()).unwrap_or_default(),
+                });
+            }
+        }
+        self.pending.summary.extend(self.world.vessels.keys().copied());
+        self.send_control(cp::server_to_client::Kind::Reconcile(reconcile));
+        self.send_warp_limit();
+    }
+
+    /// Replace the world with one from another timeline: load, quickload,
+    /// revert, new game.
+    fn replace_world(&mut self, world: World) {
+        self.world = world;
+        self.history.clear();
+        self.sims.clear();
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.pending = Pending { reset: true, ..Default::default() };
+        self.out_full.clear();
+        self.out_parts.clear();
+        // Directives of the timeline that is gone; the client drops them too.
+        self.pending_separations.clear();
+        self.split_from.clear();
+        self.osculating.clear();
+        self.end_flight = None;
+        self.warp_limit = (0.0, 0.0);
+        self.lagging = false;
+        // Trajectories are not saved: they follow from each orbit.
+        let ut = self.world.ut;
+        for v in self.world.vessels.values_mut() {
+            if let Some(o) = v.orbit {
+                v.trajectory = trajectory::Trajectory::new(&self.bodies, o, ut);
+            }
+        }
+        self.reset_bubble();
+        self.awaiting_frame = self.control.is_some();
+        self.clock.ut = self.world.ut;
+        self.clock.time = self.now;
+        // A save waiting for a snapshot was a save of the world that is gone.
+        for s in std::mem::take(&mut self.pending_saves) {
+            self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "the game was reloaded before the save completed"));
+        }
+        self.solve_dirty();
+        self.send_desired_world(true);
+    }
+
+    fn save_path(&self, name: &str) -> PathBuf {
+        self.cfg.data_dir.join("saves").join(format!("{name}.nvs"))
+    }
+
+    fn write_save(&mut self, name: &str) -> Outcome {
+        // A save is the whole world at one UT.
+        self.catch_up();
+        self.solve_dirty();
+        self.world.settle(&self.bodies);
+        let path = self.save_path(name);
+        match save::write_atomic(&path, &save::encode(&self.world)) {
+            Ok(()) => {
+                log::info!(target: "save", "saved {} at UT {:.3}", path.display(), self.world.ut);
+                Outcome::ok()
+            }
+            Err(e) => {
+                log::error!(target: "save", "saving {} failed: {e}", path.display());
+                Outcome::new(cp::Status::Internal, format!("could not save: {e}"))
+            }
+        }
+    }
+
+    // ---- Game operations, shared by both channels --------------------------
+
+    /// Save now, or ask the client for the kinematic snapshot first
+    /// (architecture §8) and answer when it arrives.
+    fn op_save(&mut self, name: &str, origin: Origin) {
+        if !save::valid_name(name) {
+            self.reply(origin, Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _"));
+            return;
+        }
+        let needs_snapshot =
+            self.control.is_some() && self.world.scene == Scene::Flight && !self.world.vessels.is_empty();
+        if !needs_snapshot {
+            let outcome = self.write_save(name);
+            self.reply(origin, outcome);
+            return;
+        }
+        let snapshot = self.next_snapshot;
+        self.next_snapshot = self.next_snapshot.wrapping_add(1).max(1);
+        self.pending_saves.push(PendingSave { snapshot, name: name.to_string(), origin });
+        self.send_control(cp::server_to_client::Kind::SnapshotRequest(cp::SnapshotRequest { id: snapshot }));
+    }
+
+    fn op_load(&mut self, name: &str) -> Outcome {
+        if !save::valid_name(name) {
+            return Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _");
+        }
+        let path = self.save_path(name);
+        match save::read_with(&self.catalog, &path) {
+            Ok(world) => {
+                log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
+                self.replace_world(world);
+                Outcome::ok()
+            }
+            Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Outcome::new(cp::Status::Unavailable, format!("there is no save named {name:?}"))
+            }
+            Err(e) => {
+                log::error!(target: "save", "loading {} failed: {e}", path.display());
+                Outcome::new(cp::Status::Internal, format!("could not load {name:?}: {e}"))
+            }
+        }
+    }
+
+    /// Back to the editor as it was when the craft was launched: the
+    /// world, the document in it, and the document's history.
+    fn op_revert_to_editor(&mut self) -> Outcome {
+        let outcome = self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor));
+        if outcome.status == cp::Status::Ok {
+            self.history = self.prelaunch_history.clone();
+        }
+        outcome
+    }
+
+    fn op_restore(&mut self, snapshot: Option<Vec<u8>>, what: &str, scene: Option<Scene>) -> Outcome {
+        let Some(bytes) = snapshot else {
+            return Outcome::new(cp::Status::Unavailable, format!("there is no {what} to revert to"));
+        };
+        match save::decode_with(&self.catalog, &bytes) {
+            Ok(mut world) => {
+                if let Some(scene) = scene {
+                    world.scene = scene;
+                }
+                self.replace_world(world);
+                Outcome::ok()
+            }
+            Err(e) => Outcome::new(cp::Status::Internal, format!("could not revert: {e}")),
+        }
+    }
+
+    /// The player asked to fly `vessel`, from KSP or from the UI. The
+    /// server grants it: the choice of active vessel is its own.
+    fn op_switch_to(&mut self, vessel: VesselId) -> Outcome {
+        if !self.world.vessels.contains_key(&vessel) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
+        }
+        if self.world.active_vessel != vessel {
+            self.world.active_vessel = vessel;
+            self.pending.session = true;
+            if self.world.scene == Scene::Flight && !self.bubble.contains(&vessel) {
+                // Out of physics range: the scene is loaded anew around it,
+                // and what was materialised goes on rails.
+                self.reset_bubble();
+                self.send_world(false, true);
+            } else {
+                self.tell_active();
+            }
+        }
+        Outcome::ok()
+    }
+
+    /// Fly `vessel` from outside the flight scene.
+    fn op_fly(&mut self, vessel: VesselId) -> Outcome {
+        let outcome = self.op_switch_to(vessel);
+        if outcome.status != cp::Status::Ok {
+            return outcome;
+        }
+        self.op_request_scene(Scene::Flight)
+    }
+
+    /// The player asked for a scene; the server grants it with EnterScene
+    /// and the desired world for it.
+    fn op_request_scene(&mut self, scene: Scene) -> Outcome {
+        if scene == Scene::Flight && !self.world.vessels.contains_key(&self.world.active_vessel) {
+            return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
+        }
+        if self.world.scene != scene {
+            self.world.scene = scene;
+            self.pending.session = true;
+            // Entering the editor from elsewhere starts a new craft. (A
+            // revert or a load that ends in the editor brings its own.)
+            if scene == Scene::Editor {
+                self.world.editor = Some(CraftDoc::new());
+                self.history.clear();
+                self.pending.editor = true;
+            }
+        }
+        self.reset_bubble();
+        self.send_desired_world(true);
+        Outcome::ok()
+    }
+
+    /// Tell the control client which vessel is active, if that is not what
+    /// it was last told (proto/nova_control.proto, SetActiveVessel). Only
+    /// in flight: elsewhere nothing is flown, and the desired world for the
+    /// flight scene will say.
+    fn tell_active(&mut self) {
+        let active = self.world.active_vessel;
+        if self.control.is_none() || self.world.scene != Scene::Flight || self.client_active == Some(active) {
+            return;
+        }
+        self.client_active = Some(active);
+        self.send_control(cp::server_to_client::Kind::SetActiveVessel(cp::SetActiveVessel { vessel: active }));
+    }
+
+    /// Whether a vessel is somewhere it will stay: standing on the ground,
+    /// or on an orbit clear of the surface and the atmosphere.
+    fn stable(&self, v: &world::Vessel) -> bool {
+        if v.landed() {
+            return true;
+        }
+        let orbit = v.orbit.or_else(|| {
+            let k = &v.kinematics;
+            let b = trajectory::body(&self.bodies, k.body)?;
+            Some(Orbit { body: k.body, elements: orbit::from_state(b.mu, k.position, k.velocity, self.world.ut)? })
+        });
+        let Some(o) = orbit else { return false };
+        let Some(b) = trajectory::body(&self.bodies, o.body) else { return false };
+        orbit::periapsis(&o.elements) > b.radius + world::atmosphere_depth(b)
+    }
+
+    /// The active vessel `ended`: choose the one the player flies now
+    /// ([`world::choose_active`]), or end the flight if there is none.
+    fn choose_active_after(&mut self, ended: VesselId, how: &str) {
+        let ut = self.world.ut;
+        // The break-up that ended it: what physics split off it, or off a
+        // piece of it, in the last moments.
+        let pieces: BTreeSet<VesselId> = self
+            .world
+            .vessels
+            .keys()
+            .copied()
+            .filter(|id| {
+                // Walk up the splits; a vessel is split from an older one,
+                // so the walk ends.
+                let mut at = *id;
+                while let Some((from, when)) = self.split_from.get(&at).copied() {
+                    if ut - when > BREAKUP_WINDOW {
+                        return false;
+                    }
+                    if from == ended {
+                        return true;
+                    }
+                    at = from;
+                }
+                false
+            })
+            .collect();
+        let nearby: BTreeMap<VesselId, f64> = match self.active_position {
+            Some((body, at)) if self.world.scene == Scene::Flight => self
+                .world
+                .vessels
+                .values()
+                .filter(|v| self.bubble.contains(&v.id) && self.stable(v))
+                .filter_map(|v| {
+                    let (b, p) = v.position_at(&self.bodies, ut);
+                    (b == body).then(|| (v.id, distance(p, at)))
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let chosen = world::choose_active(&self.world, &pieces, &nearby);
+        self.world.active_vessel = chosen;
+        self.pending.session = true;
+        match self.world.vessels.get(&chosen) {
+            Some(v) => {
+                let what = if pieces.contains(&chosen) { "a piece of it" } else { "the nearest vessel that can be controlled" };
+                log::info!(
+                    target: "control",
+                    "active vessel {ended} {how}; vessel {chosen} ({}) is active now: {what}, {:.0} kg",
+                    v.name,
+                    v.mass(ut)
+                );
+                if self.world.scene == Scene::Flight {
+                    self.notice(format!("Now flying {}.", v.name));
+                }
+            }
+            None => {
+                log::info!(
+                    target: "control",
+                    "active vessel {ended} {how} and nothing that can be controlled is left nearby ({} piece(s) of wreckage): no vessel is active",
+                    pieces.len()
+                );
+                if self.world.scene == Scene::Flight {
+                    self.end_flight = Some(how.to_string());
+                }
+            }
+        }
+    }
+
+    /// Leave the flight scene for the tracking station: the active vessel
+    /// ended and there is nothing to fly. What is left of the scene goes on
+    /// rails where it was last seen.
+    fn finish_flight(&mut self) {
+        let Some(how) = self.end_flight.take() else { return };
+        if self.world.scene != Scene::Flight || self.world.active_vessel != 0 {
+            return;
+        }
+        self.notice(format!("The vessel {how}. Nothing that can be controlled is left nearby: the flight has ended."));
+        self.world.scene = Scene::TrackingStation;
+        self.pending.session = true;
+        self.reset_bubble();
+        self.send_desired_world(true);
+    }
+
+    /// Take `vessel` out of the world: `how` it ended, for the log.
+    fn remove_vessel(&mut self, vessel: VesselId, how: &str) -> Outcome {
+        let was_active = self.world.active_vessel == vessel;
+        match self.world.remove_vessel(vessel) {
+            Ok(_) => {
+                self.forget_vessel(vessel, tp::AbsentReason::Destroyed, 0);
+                if was_active {
+                    self.choose_active_after(vessel, how);
+                }
+                if self.end_flight.is_some() {
+                    self.finish_flight();
+                } else {
+                    self.send_desired_world(false);
+                }
+                Outcome::ok()
+            }
+            Err(e) => e.into(),
+        }
+    }
+
+    /// Recover (proto/nova_control.proto): only a vessel standing on the
+    /// body the launch sites are on; the answer says what came back.
+    fn op_recover(&mut self, vessel: VesselId) -> Outcome {
+        let ut = self.world.ut;
+        let Some(v) = self.world.vessels.get(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
+        };
+        let home = self.catalog.site("LaunchPad").map(|s| s.body);
+        let home_name = home.and_then(|b| trajectory::body(&self.bodies, b)).map_or("the home body".to_string(), |b| b.name.clone());
+        if !v.landed() || home.is_some_and(|b| b != v.kinematics.body) {
+            return Outcome::new(
+                cp::Status::Refused,
+                format!("{} cannot be recovered: only a vessel that has landed or splashed down on {home_name} can be", v.name),
+            );
+        }
+        let dry: f64 = v.parts.iter().map(|p| p.def().map_or(0.0, |d| d.dry_mass)).sum();
+        let mut resources: BTreeMap<&str, f64> = BTreeMap::new();
+        for t in v.parts.iter().flat_map(|p| &p.tanks) {
+            *resources.entry(t.resource.as_str()).or_default() += t.level.at(ut, t.capacity);
+        }
+        let mut message = format!("recovered {}: {} part(s), {dry:.0} kg dry", v.name, v.parts.len());
+        for (name, litres) in resources {
+            message.push_str(&format!(", {litres:.1} L of {name}"));
+        }
+        log::info!(target: "control", "{message}");
+        let outcome = self.remove_vessel(vessel, "was recovered");
+        if outcome.status == cp::Status::Ok {
+            Outcome { message, ..outcome }
+        } else {
+            outcome
+        }
+    }
+
+    fn op_terminate(&mut self, vessel: VesselId) -> Outcome {
+        if let Some(v) = self.world.vessels.get(&vessel) {
+            log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
+        }
+        self.remove_vessel(vessel, "was terminated")
+    }
+
+    /// DEVELOPMENT AND TESTS ONLY (proto/nova_control.proto, DevPlace): a
+    /// new vessel straight onto rails.
+    fn op_dev_place(&mut self, place: &cp::DevPlace) -> Outcome {
+        if !(self.cfg.dev || self.cfg.dev_commands) {
+            return Outcome::new(cp::Status::Refused, "development commands are off: start nova-server with --dev-commands");
+        }
+        let Some(craft) = self.catalog.craft(&place.craft) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", place.craft));
+        };
+        let ut = self.world.ut;
+        let root_height = craft.root_height;
+        let identity = [0.0, 0.0, 0.0, 1.0];
+        let (kinematics, orbit) = match &place.place {
+            Some(cp::dev_place::Place::Orbit(o)) => {
+                let orbit = orbit_from_proto(o);
+                let el = &orbit.elements;
+                let sound = [el.semi_major_axis, el.eccentricity, el.inclination, el.lan, el.arg_periapsis, el.mean_anomaly_at_epoch, el.epoch]
+                    .iter()
+                    .all(|x| x.is_finite())
+                    && el.epoch.abs() <= MAX_UT;
+                let Some((position, velocity)) = sound.then(|| trajectory::state_at(&self.bodies, &orbit, ut)).flatten() else {
+                    return Outcome::new(cp::Status::InvalidArgument, "that is not an orbit about a body the server knows");
+                };
+                let situation = world::orbit_situation(&self.bodies, &orbit);
+                (Kinematics { body: orbit.body, position, velocity, rotation: identity, angular_velocity: [0.0; 3], situation }, Some(orbit))
+            }
+            Some(cp::dev_place::Place::Surface(sp)) => {
+                let site = if sp.site.is_empty() {
+                    if ![sp.latitude, sp.longitude, sp.altitude].iter().all(|x| x.is_finite()) {
+                        return Outcome::new(cp::Status::InvalidArgument, "the place is not finite");
+                    }
+                    Some(crate::catalog::LaunchSite {
+                        name: String::new(),
+                        body: sp.body,
+                        latitude: sp.latitude,
+                        longitude: sp.longitude,
+                        altitude: sp.altitude,
+                    })
+                } else {
+                    // Exactly the site named (Launch falls back to the first).
+                    self.catalog.site(&sp.site).filter(|s| s.name == sp.site).cloned()
+                };
+                let Some(k) = site.and_then(|site| world::launch_site(&self.bodies, &site, root_height, ut)) else {
+                    return Outcome::new(cp::Status::UnknownTarget, "no such launch site or body");
+                };
+                (Kinematics { situation: Situation::Landed, ..k }, None)
+            }
+            None => return Outcome::new(cp::Status::InvalidArgument, "DevPlace without a place"),
+        };
+        let id = match self.world.launch_from(&self.catalog, &place.craft, kinematics) {
+            Ok(id) => id,
+            Err(e) => return e.into(),
+        };
+        if let Some(v) = self.world.vessels.get_mut(&id) {
+            if !place.name.is_empty() {
+                v.name = place.name.chars().take(100).collect();
+            }
+            match orbit {
+                Some(o) => v.set_orbit(&self.bodies, o, ut),
+                None => {
+                    v.set_surface(&self.bodies, ut);
+                }
+            }
+            log::info!(target: "control", "DEV: placed {} (vessel {id}, craft {}) on rails: {:?}", v.name, place.craft, v.kinematics.situation);
+        }
+        if place.activate {
+            self.world.active_vessel = id;
+            self.pending.session = true;
+        }
+        self.pending.upserted.insert(id);
+        self.send_desired_world(false);
+        Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    fn forget_vessel(&mut self, vessel: VesselId, reason: tp::AbsentReason, successor: VesselId) {
+        self.pending.removed.insert(vessel, (reason, successor));
+        self.pending.upserted.remove(&vessel);
+        self.pending.orbit.remove(&vessel);
+        self.pending.summary.remove(&vessel);
+        self.out_full.remove(&vessel);
+        self.out_parts.remove(&vessel);
+        self.bubble.remove(&vessel);
+        self.osculating.remove(&vessel);
+    }
+
+    // ---- Control channel ---------------------------------------------------
+
+    fn reject_control(&mut self, conn: ConnId, reason: cp::RejectReason, message: String) {
+        log::warn!(target: "control", "rejecting connection {conn}: {message}");
+        self.out.control.push((
+            conn,
+            s2c(cp::server_to_client::Kind::Reject(cp::Reject {
+                reason: reason as i32,
+                message,
+                protocol: cp::PROTOCOL,
+                build: self.cfg.build.clone(),
+            })),
+        ));
+        self.drop_control(conn);
+    }
+
+    fn drop_control(&mut self, conn: ConnId) {
+        self.control_unwelcomed.remove(&conn);
+        self.out.close_control.push(conn);
+        if self.control == Some(conn) {
+            self.on_control_closed(conn);
+        }
+    }
+
+    fn on_control_closed(&mut self, conn: ConnId) {
+        self.control_unwelcomed.remove(&conn);
+        if self.control != Some(conn) {
+            return;
+        }
+        log::info!(target: "control", "control client {conn} disconnected");
+        self.control = None;
+        self.client_scene = None;
+        self.client_active = None;
+        self.awaiting_frame = false;
+        self.pending_separations.clear();
+        self.hold_clock();
+        for s in std::mem::take(&mut self.pending_saves) {
+            self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "KSP disconnected before the save completed"));
+        }
+    }
+
+    fn on_control(&mut self, conn: ConnId, msg: cp::ClientToServer) {
+        use cp::client_to_server::Kind;
+        let Some(kind) = msg.kind else {
+            log::warn!(target: "control", "connection {conn} sent an empty message; closing it");
+            self.drop_control(conn);
+            return;
+        };
+        if let Kind::Hello(hello) = kind {
+            self.on_control_hello(conn, hello);
+            return;
+        }
+        if self.control != Some(conn) {
+            log::warn!(target: "control", "connection {conn} sent a message before Hello; closing it");
+            self.drop_control(conn);
+            return;
+        }
+        match kind {
+            Kind::Hello(_) => {}
+            Kind::Frame(frame) => self.on_frame(conn, frame),
+            Kind::Command(cmd) => self.on_control_command(conn, cmd),
+            Kind::Goodbye(_) => {
+                log::info!(target: "control", "control client said goodbye");
+                self.out.goodbye = true;
+                self.drop_control(conn);
+            }
+        }
+    }
+
+    fn on_control_hello(&mut self, conn: ConnId, hello: cp::Hello) {
+        if !self.control_unwelcomed.contains(&conn) {
+            log::warn!(target: "control", "connection {conn} sent a second Hello; closing it");
+            self.drop_control(conn);
+            return;
+        }
+        if hello.protocol != cp::PROTOCOL {
+            let message = format!(
+                "nova-server speaks control protocol {}, the mod speaks {}. Reinstall Nova.",
+                cp::PROTOCOL,
+                hello.protocol
+            );
+            return self.reject_control(conn, cp::RejectReason::ProtocolMismatch, message);
+        }
+        if !self.cfg.dev && hello.token != self.cfg.token {
+            return self.reject_control(conn, cp::RejectReason::BadToken, "wrong token".into());
+        }
+        if !self.cfg.dev && !hello.build.is_empty() && !self.cfg.build.is_empty() && hello.build != self.cfg.build {
+            let message = format!(
+                "nova-server is build {}, the mod is build {}. Reinstall Nova.",
+                self.cfg.build, hello.build
+            );
+            return self.reject_control(conn, cp::RejectReason::BuildMismatch, message);
+        }
+        if self.control.is_some() {
+            return self.reject_control(conn, cp::RejectReason::Busy, "another KSP client is connected".into());
+        }
+        log::info!(target: "control", "control client {conn} connected: {:?} build {:?}", hello.client, hello.build);
+        self.control_unwelcomed.remove(&conn);
+        self.control = Some(conn);
+        self.client_scene = None;
+        self.client_active = None;
+        // UT is held until the client's first frame says where it is.
+        self.awaiting_frame = true;
+        self.hold_clock();
+        self.send_control(cp::server_to_client::Kind::Welcome(cp::Welcome {
+            protocol: cp::PROTOCOL,
+            build: self.cfg.build.clone(),
+            instance: self.cfg.instance.clone(),
+            topics_url: self.cfg.topics_url.clone(),
+            topics_token: self.cfg.token.clone(),
+            log_path: self.cfg.log_path.clone(),
+        }));
+        self.send_desired_world(true);
+    }
+
+    fn observe_clock(&mut self, ut: f64, nominal: f64, paused: bool) {
+        let nominal = if nominal.is_finite() && nominal >= 0.0 { nominal } else { self.clock.nominal };
+        let c = &mut self.clock;
+        let mut changed = self.awaiting_frame || c.paused != paused || c.nominal != nominal;
+        self.awaiting_frame = false;
+        if c.nominal != nominal {
+            c.nominal = nominal;
+            c.rate = nominal;
+        }
+        if !changed {
+            let elapsed = self.now - c.time;
+            let predicted = if c.paused { c.ut } else { c.ut + c.rate * elapsed };
+            if (predicted - ut).abs() > CLOCK_TOLERANCE * c.rate.max(1.0) {
+                changed = true;
+                // KSP does not hold its nominal rate under load: report the
+                // rate actually observed, once there is enough to measure.
+                if !paused && elapsed >= 0.5 {
+                    let observed = (ut - c.ut) / elapsed;
+                    if observed.is_finite() && observed > 0.0 {
+                        c.rate = observed;
+                    }
+                }
+            }
+        }
+        if changed {
+            c.ut = ut;
+            c.time = self.now;
+            c.paused = paused;
+            self.pending.clock = true;
+        }
+    }
+
+    fn on_frame(&mut self, conn: ConnId, frame: cp::FrameInput) {
+        if frame.epoch != self.epoch {
+            // From before a load or revert the client has not caught up with.
+            self.out.control.push((
+                conn,
+                s2c(cp::server_to_client::Kind::Frame(cp::FrameOutput {
+                    seq: frame.seq,
+                    epoch: self.epoch,
+                    stale: true,
+                    simulated_through_ut: self.world.ut,
+                    ..Default::default()
+                })),
+            ));
+            return;
+        }
+
+        // KSP is the time master: advance the world to the frame's UT.
+        let from = self.world.ut;
+        if frame.ut.is_finite() && frame.ut >= from && frame.ut <= MAX_UT {
+            self.advance_to(frame.ut);
+        } else {
+            log::warn!(target: "control", "frame {} has UT {} but the world is at {from}; not advancing", frame.seq, frame.ut);
+        }
+        self.observe_clock(self.world.ut, frame.warp_rate, frame.paused);
+        self.propagate();
+
+        // A vessel that comes off rails in this frame is reported where
+        // physics has it, in this same frame.
+        let coming_off: BTreeSet<VesselId> = frame
+            .events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                Some(cp::event::Kind::OffRails(o)) => Some(o.vessel),
+                _ => None,
+            })
+            .collect();
+        self.reported_off.clear();
+        for vi in &frame.vessels {
+            if !self.bubble.contains(&vi.vessel) {
+                log::debug!(target: "control", "frame {} reports vessel {}, which is not materialised", frame.seq, vi.vessel);
+                continue;
+            }
+            let Some(v) = self.world.vessels.get_mut(&vi.vessel) else { continue };
+            if let Some(k) = vi.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, v.kinematics.situation)) {
+                if v.on_rails() && !(coming_off.contains(&vi.vessel) && !vi.packed) {
+                    // Where it is, is the rails'; how it is turned, KSP's.
+                    v.kinematics.rotation = k.rotation;
+                } else {
+                    if v.on_rails() {
+                        self.reported_off.insert(vi.vessel);
+                    }
+                    v.kinematics = k;
+                }
+            }
+            if vi.static_pressure_kpa.is_finite() {
+                v.static_pressure_kpa = vi.static_pressure_kpa.max(0.0);
+            }
+        }
+
+        // Separations the client had not carried out when it sent this
+        // frame: it described the vessel as one, so the piece is still
+        // where it rigidly was.
+        for note in &frame.separation_notes {
+            log::info!(target: "control", "separation {}: {}", note.id, note.note.chars().take(300).collect::<String>());
+        }
+        self.pending_separations.retain(|p| p.id > frame.separations_applied);
+        self.hold_separated();
+
+        if let Some(controls) = &frame.controls {
+            let target = if controls.vessel != 0 { controls.vessel } else { self.world.active_vessel };
+            if let Some(v) = self.world.vessels.get_mut(&target) {
+                if controls.throttle.is_finite() {
+                    let throttle = controls.throttle.clamp(0.0, 1.0);
+                    if throttle != v.throttle {
+                        v.throttle = throttle;
+                        v.dirty = true;
+                    }
+                }
+            }
+        }
+
+        let event_results: Vec<cp::EventResult> = frame.events.iter().map(|e| self.on_event(e)).collect();
+
+        for snapshot in &frame.snapshots {
+            self.on_snapshot(snapshot);
+        }
+        // A snapshot from before a separation was carried out has no entry
+        // for the new vessel either.
+        self.hold_separated();
+
+        self.proximity();
+        self.watch_physics();
+        self.solve_dirty();
+
+        // What changed for the client since the last FrameOutput.
+        let ut = self.world.ut;
+        let full = std::mem::take(&mut self.out_full);
+        let parts = std::mem::take(&mut self.out_parts);
+        let mut vessels = Vec::new();
+        for v in self.world.vessels.values() {
+            let is_full = full.contains(&v.id);
+            let changed = parts.get(&v.id);
+            if !is_full && changed.is_none() {
+                continue;
+            }
+            vessels.push(cp::VesselOutput {
+                vessel: v.id,
+                full: is_full,
+                parts: v
+                    .parts
+                    .iter()
+                    .filter(|p| is_full || changed.is_some_and(|c| c.contains(&p.id)))
+                    .map(|p| part_output(p, ut))
+                    .collect(),
+            });
+        }
+        self.out.control.push((
+            conn,
+            s2c(cp::server_to_client::Kind::Frame(cp::FrameOutput {
+                seq: frame.seq,
+                epoch: self.epoch,
+                stale: false,
+                simulated_through_ut: self.sims.simulated_through().map_or(ut, |t| t.min(ut)),
+                vessels,
+                event_results,
+            })),
+        ));
+        // After the answer: a scene change the frame's events caused.
+        self.finish_flight();
+        self.send_warp_limit();
+    }
+
+    /// Advance the resource simulations to `ut` and move the clock there.
+    /// The groups of materialised and watched vessels every frame; the rest
+    /// every frame too at ordinary rates, and at high warp once a second of
+    /// real time, in one span each, so that whole orbits are skipped
+    /// (architecture §6). Groups with events to process are advanced on the
+    /// worker threads, and this waits for them.
+    fn advance_to(&mut self, ut: f64) {
+        let lazy = self.clock.nominal > LAZY_ABOVE_RATE && self.now - self.background_advanced < LAZY_INTERVAL;
+        let changes = if lazy {
+            let mut now: BTreeSet<VesselId> = self.bubble.clone();
+            now.extend(self.watched());
+            self.sims.advance_some(&mut self.world, &self.bodies, ut, &now)
+        } else {
+            self.background_advanced = self.now;
+            self.sims.advance(&mut self.world, &self.bodies, ut)
+        };
+        self.note_changed(changes);
+        if !lazy {
+            // Backpressure: a simulation that could not reach the clock.
+            let behind = self.sims.simulated_through().map_or(0.0, |t| ut - t);
+            let rate = self.clock.rate.max(1.0);
+            if !self.lagging && behind > LAG_LIMIT * rate {
+                self.lagging = true;
+                log::warn!(target: "resources", "the background is {behind:.0} s of UT behind the clock at {rate:.0}x; asking KSP to slow down");
+            } else if self.lagging && behind < LAG_CLEAR * rate {
+                self.lagging = false;
+                log::info!(target: "resources", "the background has caught up with the clock");
+            }
+        }
+    }
+
+    /// Move every vessel on rails along its trajectory to the world's UT:
+    /// sphere-of-influence changes and impacts that have happened by now.
+    fn propagate(&mut self) {
+        let ut = self.world.ut;
+        let ids: Vec<VesselId> = self.world.vessels.values().filter(|v| v.orbit.is_some()).map(|v| v.id).collect();
+        let mut crashed = Vec::new();
+        for id in ids {
+            let Some(v) = self.world.vessels.get_mut(&id) else { continue };
+            let known = v.trajectory.patches.len();
+            let last = v.trajectory.patches.last().map(|p| (p.end, p.end_kind));
+            let happened = v.trajectory.advance(&self.bodies, ut);
+            if v.trajectory.patches.len() != known || v.trajectory.patches.last().map(|p| (p.end, p.end_kind)) != last {
+                self.pending.orbit.insert(id);
+            }
+            for h in happened {
+                match h {
+                    Advanced::Crossed { ut: at, orbit, kind } => {
+                        let name = trajectory::body(&self.bodies, orbit.body).map_or("?", |b| b.name.as_str());
+                        log::info!(
+                            target: "orbit",
+                            "vessel {id} ({}) {} the sphere of influence of {name} at UT {at:.3}",
+                            v.name,
+                            if matches!(kind, PatchEnd::Encounter { .. }) { "entered" } else { "left its body for" }
+                        );
+                        v.orbit = Some(orbit);
+                        v.kinematics.body = orbit.body;
+                        v.kinematics.situation = world::orbit_situation(&self.bodies, &orbit);
+                        v.dirty = true;
+                        self.pending.orbit.insert(id);
+                        self.pending.summary.insert(id);
+                        if let Some(conn) = self.control {
+                            let msg = cp::SetOrbit { vessel: id, orbit: Some(orbit_to_proto(&orbit)) };
+                            self.out.control.push((conn, s2c(cp::server_to_client::Kind::SetOrbit(msg))));
+                        }
+                    }
+                    Advanced::Impact { ut: at } => {
+                        if self.bubble.contains(&id) {
+                            // Materialised: what happens at the ground is
+                            // KSP's to say.
+                            continue;
+                        }
+                        crashed.push((id, at));
+                    }
+                }
+            }
+        }
+        for (id, at) in crashed {
+            let (name, body) = match self.world.vessels.get(&id) {
+                Some(v) => (v.name.clone(), v.kinematics.body),
+                None => continue,
+            };
+            let body = trajectory::body(&self.bodies, body).map_or("the ground".to_string(), |b| b.name.clone());
+            let _ = self.world.remove_vessel(id);
+            self.forget_vessel(id, tp::AbsentReason::Destroyed, 0);
+            self.pending.session = true;
+            self.notice(format!("{name} crashed into {body} at UT {at:.0}."));
+            self.send_desired_world(false);
+        }
+    }
+
+    /// Which vessels are materialised, as the active vessel moves: the
+    /// server's decision (proto/nova_control.proto, Reconcile). A change is
+    /// a new desired world.
+    fn proximity(&mut self) {
+        if self.world.scene != Scene::Flight || self.control.is_none() {
+            return;
+        }
+        let ut = self.world.ut;
+        let Some(active) = self.world.vessels.get(&self.world.active_vessel) else { return };
+        if !self.bubble.contains(&active.id) {
+            return;
+        }
+        let (body, at) = active.position_at(&self.bodies, ut);
+        self.active_position = Some((body, at));
+        let mut enter = Vec::new();
+        let mut leave = Vec::new();
+        for v in self.world.vessels.values() {
+            if v.id == active.id {
+                continue;
+            }
+            let (b, p) = v.position_at(&self.bodies, ut);
+            let d = if b == body { distance(p, at) } else { f64::INFINITY };
+            if self.bubble.contains(&v.id) {
+                let flying = v.kinematics.situation == Situation::Flying && !v.on_rails();
+                // A piece the client has not yet been told to separate is
+                // still part of its vessel there.
+                let held = self.pending_separations.iter().any(|s| s.new == v.id || s.original == v.id);
+                if !held && d > if flying { BUBBLE_LEAVE_FLYING } else { BUBBLE_LEAVE } {
+                    leave.push((v.id, d));
+                }
+            } else if d < BUBBLE_ENTER {
+                enter.push((v.id, d));
+            }
+        }
+        if enter.is_empty() && leave.is_empty() {
+            return;
+        }
+        for (id, d) in &leave {
+            log::info!(target: "control", "vessel {id} is {d:.0} m from the active vessel: out of physics range, on rails from here");
+            self.bubble.remove(id);
+        }
+        for (id, d) in &enter {
+            log::info!(target: "control", "vessel {id} is {d:.0} m from the active vessel: in physics range, to be materialised");
+            self.bubble.insert(*id);
+        }
+        self.send_desired_world(false);
+    }
+
+    /// The vessels KSP's physics holds: whether each is in sunlight, every
+    /// frame; and its osculating orbit, for the topic channel, once a
+    /// second while it changes.
+    fn watch_physics(&mut self) {
+        let ut = self.world.ut;
+        let look = self.now - self.osculating_checked >= OSCULATING_INTERVAL;
+        if look {
+            self.osculating_checked = self.now;
+        }
+        for id in self.bubble.clone() {
+            let Some(v) = self.world.vessels.get_mut(&id) else { continue };
+            if v.on_rails() {
+                continue;
+            }
+            if v.fault.is_none() && resources::lit_at(&self.bodies, v, ut) != v.sunlit {
+                v.dirty = true;
+            }
+            // Once a second; and at once for a vessel not looked at yet.
+            if !look && (self.osculating.contains_key(&id) || v.landed()) {
+                continue;
+            }
+            let k = &v.kinematics;
+            let orbit = if v.landed() {
+                None
+            } else {
+                trajectory::body(&self.bodies, k.body)
+                    .and_then(|b| orbit::from_state(b.mu, k.position, k.velocity, ut))
+                    .map(|elements| Orbit { body: k.body, elements })
+            };
+            let same = match (self.osculating.get(&id), &orbit) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.body == b.body && same_orbit(&a.elements, &b.elements),
+                _ => false,
+            };
+            if !same {
+                match orbit {
+                    Some(o) => self.osculating.insert(id, o),
+                    None => self.osculating.remove(&id),
+                };
+                self.pending.orbit.insert(id);
+                self.pending.summary.insert(id);
+            }
+        }
+    }
+
+    /// The next event on the trajectory of a materialised vessel, and the
+    /// greatest rate the background can keep up with: told to the client
+    /// when either changes (proto/nova_control.proto, WarpLimit).
+    fn send_warp_limit(&mut self) {
+        if self.control.is_none() {
+            return;
+        }
+        let ut = self.world.ut;
+        let mut next: Option<(f64, String)> = None;
+        if self.world.scene == Scene::Flight {
+            for id in &self.bubble {
+                let Some(v) = self.world.vessels.get(id) else { continue };
+                let Some(patch) = v.trajectory.current() else { continue };
+                let Some(b) = trajectory::body(&self.bodies, patch.orbit.body) else { continue };
+                for e in trajectory::events(&self.bodies, patch, ut, world::atmosphere_depth(b)) {
+                    let what = match e.kind {
+                        EventKind::Escape { to } | EventKind::Encounter { to } => format!(
+                            "{} enters the sphere of influence of {}",
+                            v.name,
+                            trajectory::body(&self.bodies, to).map_or("?", |b| b.name.as_str())
+                        ),
+                        EventKind::AtmosphereEntry => format!("{} enters the atmosphere of {}", v.name, b.name),
+                        EventKind::Impact => format!("{} reaches the surface of {}", v.name, b.name),
+                        EventKind::Periapsis | EventKind::Apoapsis => continue,
+                    };
+                    if next.as_ref().is_none_or(|(t, _)| e.ut < *t) {
+                        next = Some((e.ut, what));
+                    }
+                    break;
+                }
+            }
+        }
+        let (at, reason) = next.unwrap_or((0.0, String::new()));
+        let max_rate = if self.lagging { (self.clock.rate * 0.1).max(1.0) } else { 0.0 };
+        let max_rate = if self.lagging && self.warp_limit.1 > 0.0 { self.warp_limit.1 } else { max_rate };
+        if (at, max_rate) != self.warp_limit {
+            self.warp_limit = (at, max_rate);
+            let reason = if max_rate > 0.0 && reason.is_empty() { "the simulation of vessels in the background is behind".to_string() } else { reason };
+            self.send_control(cp::server_to_client::Kind::WarpLimit(cp::WarpLimit { ut: at, reason, max_rate }));
+        }
+    }
+
+    /// Keep every vessel of a pending separation at its rest pose relative
+    /// to the vessel it was separated from, oldest first (a piece of a
+    /// piece follows its own parent).
+    fn hold_separated(&mut self) {
+        for p in &self.pending_separations {
+            let Some(k) = self.world.vessels.get(&p.original).map(|v| world::carried(&v.kinematics, &p.pose)) else {
+                continue;
+            };
+            if let Some(v) = self.world.vessels.get_mut(&p.new) {
+                v.kinematics = k;
+            }
+        }
+    }
+
+    /// Whether `vessel` is one the server has separated by a directive the
+    /// client has not yet carried out: what the client says about its
+    /// structure is about a vessel that is no longer that.
+    fn superseded(&self, vessel: VesselId) -> Option<u32> {
+        self.pending_separations.iter().find(|p| p.original == vessel || p.new == vessel).map(|p| p.id)
+    }
+
+    fn identity(&self, vessel: VesselId) -> Option<cp::VesselIdentity> {
+        let v = self.world.vessels.get(&vessel)?;
+        Some(cp::VesselIdentity {
+            vessel,
+            structure_hash: save::structure_hash(v),
+            root_part: v.root(),
+            parts: v.part_ids(),
+        })
+    }
+
+    /// Bookkeeping after `original` shed parts into `new` vessels.
+    fn after_split(&mut self, original: VesselId, before: &[PartId], new: &[VesselId], physics: bool) -> Vec<cp::VesselIdentity> {
+        let mut identities = Vec::new();
+        if let Some(v) = self.world.vessels.get(&original) {
+            let departed: Vec<PartId> = before.iter().copied().filter(|p| v.part(*p).is_none()).collect();
+            self.pending.structure.insert(original);
+            self.pending.parts_removed(original, &departed);
+            self.out_full.insert(original);
+            identities.extend(self.identity(original));
+        }
+        for &id in new {
+            if physics {
+                self.split_from.insert(id, (original, self.world.ut));
+            }
+            // A piece of a materialised vessel is in the scene with it.
+            if self.bubble.contains(&original) {
+                self.bubble.insert(id);
+            }
+            self.pending.upserted.insert(id);
+            self.out_full.insert(id);
+            identities.extend(self.identity(id));
+        }
+        identities
+    }
+
+    fn on_event(&mut self, event: &cp::Event) -> cp::EventResult {
+        use cp::event::Kind;
+        let fail = |o: Outcome| cp::EventResult { status: o.status as i32, message: o.message, vessels: vec![] };
+        let ok = |vessels: Vec<cp::VesselIdentity>| cp::EventResult {
+            status: cp::Status::Ok as i32,
+            message: String::new(),
+            vessels,
+        };
+        let Some(kind) = &event.kind else {
+            return fail(Outcome::new(cp::Status::InvalidArgument, "empty event"));
+        };
+        // Structure events and directives can cross on the wire: see "Who
+        // changes a vessel's structure" in proto/nova_control.proto.
+        let named: &[VesselId] = match kind {
+            Kind::PartDestroyed(e) => &[e.vessel],
+            Kind::VesselSplit(e) => &[e.vessel],
+            Kind::VesselsDocked(e) => &[e.a, e.b],
+            Kind::VesselDestroyed(e) => &[e.vessel],
+            _ => &[],
+        };
+        if let Some((vessel, id)) = named.iter().find_map(|v| self.superseded(*v).map(|id| (*v, id))) {
+            log::info!(target: "control", "an event about vessel {vessel} crossed separation {id}; not applied");
+            return fail(Outcome::new(
+                cp::Status::Superseded,
+                format!("vessel {vessel} was separated by directive {id}, which this event does not know of"),
+            ));
+        }
+        match kind {
+            Kind::PartDestroyed(e) => {
+                let before = self.world.vessels.get(&e.vessel).map(|v| v.part_ids()).unwrap_or_default();
+                let was_active = self.world.active_vessel == e.vessel;
+                match self.world.destroy_part(e.vessel, e.part) {
+                    Ok(true) => ok(self.after_split(e.vessel, &before, &[], true)),
+                    Ok(false) => {
+                        self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
+                        if was_active {
+                            self.choose_active_after(e.vessel, "was destroyed");
+                        }
+                        ok(vec![])
+                    }
+                    Err(err) => {
+                        // A protocol error for this event: the client is to
+                        // say where every surviving piece went.
+                        log::warn!(target: "control", "PartDestroyed(vessel {}, part {}) refused: {err}", e.vessel, e.part);
+                        fail(err.into())
+                    }
+                }
+            }
+            Kind::VesselSplit(e) => {
+                let before = self.world.vessels.get(&e.vessel).map(|v| v.part_ids()).unwrap_or_default();
+                let fallback =
+                    self.world.vessels.get(&e.vessel).map_or(Situation::Flying, |v| v.kinematics.situation);
+                let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = e
+                    .new_vessels
+                    .iter()
+                    .map(|s| (s.parts.clone(), s.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, fallback))))
+                    .collect();
+                if sets.is_empty() {
+                    return fail(Outcome::new(cp::Status::InvalidArgument, "a split with no part sets"));
+                }
+                match self.world.split(e.vessel, &sets) {
+                    Ok(new) => ok(self.after_split(e.vessel, &before, &new, true)),
+                    Err(err) => fail(err.into()),
+                }
+            }
+            Kind::VesselsDocked(e) => {
+                let arriving = self.world.vessels.get(&e.b).map(|v| v.part_ids()).unwrap_or_default();
+                let active_before = self.world.active_vessel;
+                match self.world.dock(e.a, e.port_a, e.b, e.port_b) {
+                    Ok(()) => {
+                        self.forget_vessel(e.b, tp::AbsentReason::Merged, e.a);
+                        self.pending.structure.insert(e.a);
+                        self.pending.tanks_changed(e.a, arriving.iter().copied());
+                        self.pending.power_changed(e.a, arriving);
+                        self.out_full.insert(e.a);
+                        if self.world.active_vessel != active_before {
+                            self.pending.session = true;
+                        }
+                        ok(self.identity(e.a).into_iter().collect())
+                    }
+                    Err(err) => fail(err.into()),
+                }
+            }
+            Kind::OnRails(e) => {
+                let ut = self.world.ut;
+                let Some(v) = self.world.vessels.get_mut(&e.vessel) else {
+                    return fail(WorldError::UnknownVessel(e.vessel).into());
+                };
+                let Some(k) = e.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, v.kinematics.situation))
+                else {
+                    return fail(Outcome::new(cp::Status::InvalidArgument, "OnRails without a finite state vector"));
+                };
+                let Some(body) = trajectory::body(&self.bodies, k.body) else {
+                    return fail(Outcome::new(cp::Status::InvalidArgument, format!("no body {}", k.body)));
+                };
+                v.kinematics = k;
+                self.pending.orbit.insert(e.vessel);
+                self.pending.summary.insert(e.vessel);
+                self.osculating.remove(&e.vessel);
+                if v.landed() {
+                    // Standing on the ground: held there, turning with it.
+                    v.set_surface(&self.bodies, ut);
+                    return ok(vec![]);
+                }
+                // The orbit is the centre of mass's (decision D16).
+                let position = arr3(&e.orbit_position).unwrap_or(k.position);
+                let velocity = arr3(&e.orbit_velocity).unwrap_or(k.velocity);
+                let Some(elements) = orbit::from_state(body.mu, position, velocity, ut) else {
+                    return fail(Outcome::new(cp::Status::InvalidArgument, "the state vector has no orbit"));
+                };
+                let o = Orbit { body: k.body, elements };
+                v.set_orbit(&self.bodies, o, ut);
+                let msg = cp::SetOrbit { vessel: e.vessel, orbit: Some(orbit_to_proto(&o)) };
+                self.send_control(cp::server_to_client::Kind::SetOrbit(msg));
+                ok(vec![])
+            }
+            Kind::OffRails(e) => {
+                let ut = self.world.ut;
+                match self.world.vessels.get_mut(&e.vessel) {
+                    Some(v) => {
+                        // Unless this frame said where KSP has it, it is
+                        // where the rails had it until the next one does.
+                        if !self.reported_off.contains(&e.vessel) {
+                            if let Some(k) = v.rails_kinematics(&self.bodies, ut) {
+                                v.kinematics = Kinematics { rotation: v.kinematics.rotation, ..k };
+                            }
+                        }
+                        v.off_rails();
+                        self.pending.orbit.insert(e.vessel);
+                        self.pending.summary.insert(e.vessel);
+                        ok(vec![])
+                    }
+                    None => fail(WorldError::UnknownVessel(e.vessel).into()),
+                }
+            }
+            Kind::SituationChanged(e) => {
+                let Some(s) = situation_from_proto(e.situation) else {
+                    return fail(Outcome::new(cp::Status::InvalidArgument, "unknown situation"));
+                };
+                match self.world.vessels.get_mut(&e.vessel) {
+                    Some(v) => {
+                        // A vessel on rails has the situation its rails give it.
+                        if !v.on_rails() && v.kinematics.situation != s {
+                            v.kinematics.situation = s;
+                            self.pending.summary.insert(e.vessel);
+                            self.pending.orbit.insert(e.vessel);
+                        }
+                        ok(vec![])
+                    }
+                    None => fail(WorldError::UnknownVessel(e.vessel).into()),
+                }
+            }
+            Kind::VesselDestroyed(e) => {
+                let was_active = self.world.active_vessel == e.vessel;
+                match self.world.remove_vessel(e.vessel) {
+                    Ok(_) => {
+                        self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
+                        if was_active {
+                            self.choose_active_after(e.vessel, "was destroyed");
+                        }
+                        ok(vec![])
+                    }
+                    Err(err) => fail(err.into()),
+                }
+            }
+            Kind::CrewEva(_) | Kind::CrewBoard(_) | Kind::CrewTransfer(_) => {
+                fail(Outcome::new(cp::Status::Unimplemented, "crew events are not implemented"))
+            }
+        }
+    }
+
+    fn on_snapshot(&mut self, snapshot: &cp::Snapshot) {
+        for vs in &snapshot.vessels {
+            let Some(v) = self.world.vessels.get_mut(&vs.vessel) else { continue };
+            if let Some(k) = vs.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, v.kinematics.situation)) {
+                v.kinematics = k;
+            }
+            v.part_kinematics = vs
+                .parts
+                .iter()
+                .filter(|p| v.parts.iter().any(|x| x.id == p.part))
+                .filter_map(|p| {
+                    Some(PartKinematics {
+                        part: p.part,
+                        position: arr3(&p.position)?,
+                        velocity: arr3(&p.velocity)?,
+                        rotation: p.rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]),
+                    })
+                })
+                .collect();
+        }
+        let (ready, waiting): (Vec<PendingSave>, Vec<PendingSave>) =
+            std::mem::take(&mut self.pending_saves).into_iter().partition(|s| s.snapshot == snapshot.id);
+        self.pending_saves = waiting;
+        for s in ready {
+            let outcome = self.write_save(&s.name);
+            self.reply(s.origin, outcome);
+        }
+    }
+
+    fn on_control_command(&mut self, conn: ConnId, cmd: cp::Command) {
+        use cp::command::Op;
+        let origin = Origin::Control(conn, cmd.id);
+        let Some(op) = cmd.op else {
+            self.reply(origin, Outcome::new(cp::Status::InvalidArgument, "command without an operation"));
+            return;
+        };
+        let outcome = match op {
+            Op::NewGame(_) | Op::LoadGame(_) | Op::Launch(_) if self.refusal().is_some() => {
+                Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
+            }
+            Op::NewGame(g) => {
+                self.launch_snapshot = None;
+                self.prelaunch_snapshot = None;
+                let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
+                self.replace_world(World::new(title));
+                Outcome::ok()
+            }
+            Op::LoadGame(g) => {
+                let outcome = self.op_load(&g.name);
+                if outcome.status == cp::Status::Ok {
+                    self.launch_snapshot = None;
+                    self.prelaunch_snapshot = None;
+                }
+                outcome
+            }
+            Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
+            Op::SaveAs(s) => return self.op_save(&s.name, origin),
+            Op::Quickload(_) => self.op_load(QUICKSAVE),
+            Op::RequestScene(r) => match scene_from_control(r.scene) {
+                Some(scene) => self.op_request_scene(scene),
+                None => Outcome::new(cp::Status::InvalidArgument, "unknown scene"),
+            },
+            Op::Launch(l) => self.op_launch(&l),
+            Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None),
+            Op::RevertToEditor(_) => self.op_revert_to_editor(),
+            Op::Recover(r) => self.op_recover(r.vessel),
+            Op::Terminate(t) => self.op_terminate(t.vessel),
+            Op::DevPlace(p) if self.refusal().is_some() => {
+                let _ = p;
+                Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
+            }
+            Op::DevPlace(p) => self.op_dev_place(&p),
+            Op::SwitchTo(s) => self.op_switch_to(s.vessel),
+            Op::Stage(_) => self.op_stage(),
+            Op::ReportInstall(r) => self.op_report_install(r),
+            Op::NewCraft(_) => self.op_new_craft(),
+            Op::StructureChanged(s) => self.op_structure_changed(&s),
+            Op::OpenCraft(o) => self.op_open_craft(&o.name),
+            Op::Undo(_) => self.op_history(true),
+            Op::Redo(_) => self.op_history(false),
+            Op::SaveCraft(c) => self.op_save_craft(&c.name),
+            Op::ListCrafts(_) => {
+                self.read_craft_files();
+                Outcome { crafts: Some(cp::CraftList { crafts: self.craft_files.clone() }), ..Outcome::ok() }
+            }
+        };
+        self.reply(origin, outcome);
+    }
+
+    // ---- The editor (architecture §9; proto/nova_control.proto, "The editor") ----
+
+    fn editor_answer(&self, part_ids: Vec<PartId>) -> Option<cp::EditorAnswer> {
+        Some(cp::EditorAnswer { part_ids, revision: self.world.editor.as_ref().map_or(0, |d| d.revision) })
+    }
+
+    fn not_in_editor(&self) -> Option<Outcome> {
+        (self.world.scene != Scene::Editor).then(|| Outcome::new(cp::Status::Unavailable, "the game is not in the editor"))
+    }
+
+    fn op_new_craft(&mut self) -> Outcome {
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        self.world.editor = Some(CraftDoc::new());
+        self.history.clear();
+        self.pending.editor = true;
+        self.send_editor_craft(true);
+        Outcome { editor: self.editor_answer(Vec::new()), ..Outcome::ok() }
+    }
+
+    /// Tell the control client what its editor is to hold: the craft of
+    /// the open document (proto/nova_control.proto, SetEditorCraft). Only
+    /// in the editor; elsewhere the client is told when it gets there.
+    fn send_editor_craft(&mut self, fresh: bool) {
+        if self.control.is_none() || self.world.scene != Scene::Editor {
+            return;
+        }
+        let Some(doc) = self.world.editor.as_ref() else { return };
+        let index: BTreeMap<PartId, usize> = doc.craft_parts().enumerate().map(|(i, p)| (p.id, i)).collect();
+        let directive = cp::SetEditorCraft {
+            revision: doc.revision,
+            name: doc.name.clone(),
+            parts: doc
+                .craft_parts()
+                .map(|p| cp::EditorPart {
+                    id: p.id,
+                    part_name: p.name.clone(),
+                    parent: index.get(&p.parent).map_or(-1, |i| *i as i32),
+                    loose: false,
+                    position: p.placement.org_pos.clone(),
+                    rotation: p.placement.org_rot.clone(),
+                    attachment: p.placement.attachment.clone(),
+                    symmetry: p.symmetry.iter().filter_map(|s| index.get(s)).map(|i| *i as u32).collect(),
+                    mirror: p.mirror,
+                    editor: p.editor.clone(),
+                    copy_of: 0,
+                })
+                .collect(),
+            root_position: doc.root_position.clone(),
+            fresh,
+        };
+        self.send_control(cp::server_to_client::Kind::SetEditorCraft(directive));
+    }
+
+    /// One step along the open document's history: back, or forward again.
+    fn op_history(&mut self, back: bool) -> Outcome {
+        let Some(doc) = self.world.editor.as_ref() else {
+            return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+        };
+        let stepped = if back { self.history.undo(doc) } else { self.history.redo(doc) };
+        let Some(doc) = stepped else {
+            return Outcome::new(cp::Status::Refused, if back { "there is nothing to undo" } else { "there is nothing to redo" });
+        };
+        debug_assert_eq!(doc.check(), Ok(()));
+        self.world.editor = Some(doc);
+        self.pending.editor = true;
+        self.send_editor_craft(false);
+        Outcome { editor: self.editor_answer(Vec::new()), ..Outcome::ok() }
+    }
+
+    // ---- Craft files (architecture §9) ---------------------------------------
+
+    fn craft_dir(&self) -> PathBuf {
+        self.cfg.data_dir.join("crafts")
+    }
+
+    /// Read what craft files there are. A file that cannot be read is left
+    /// out and logged; it is not this server's, or it is damaged.
+    fn read_craft_files(&mut self) {
+        use prost::Message;
+        let mut crafts: Vec<cp::CraftSummary> = Vec::new();
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(self.craft_dir()) {
+            Ok(dir) => dir.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "nvc")).collect(),
+            Err(_) => Vec::new(),
+        };
+        files.sort();
+        for path in files {
+            let file = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| nova_proto::save::CraftFile::decode(bytes.as_slice()).map_err(|e| e.to_string()));
+            match file {
+                Ok(file) if file.document.is_some() => {
+                    let m = file.metadata.unwrap_or_default();
+                    crafts.push(cp::CraftSummary { name: m.name, parts: m.part_count.max(0) as u32, stages: m.stage_count.max(0) as u32, dry_mass: f64::from(m.total_mass) });
+                }
+                Ok(_) => log::warn!(target: "craft", "{} is not a craft file of this server's; it is not listed", path.display()),
+                Err(e) => log::warn!(target: "craft", "{} cannot be read ({e}); it is not listed", path.display()),
+            }
+        }
+        crafts.sort_by(|a, b| a.name.cmp(&b.name));
+        if crafts != self.craft_files {
+            self.craft_files = crafts;
+            self.pending.craft_files = true;
+        }
+    }
+
+    /// Save the craft of the open document as a craft file.
+    fn op_save_craft(&mut self, name: &str) -> Outcome {
+        use prost::Message;
+        let Some(doc) = self.world.editor.as_ref() else {
+            return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+        };
+        let name = if name.is_empty() { doc.name.clone() } else { name.to_string() };
+        let stem = match craft::file_stem(&name) {
+            Ok(stem) => stem,
+            Err(why) => return Outcome::new(cp::Status::InvalidArgument, why),
+        };
+        if doc.root().is_none() {
+            return Outcome::new(cp::Status::Refused, "there is no craft to save: the editor is empty");
+        }
+        let mut file = doc.to_file();
+        if let Some(m) = file.metadata.as_mut() {
+            m.name = name.clone();
+        }
+        if let Some(d) = file.document.as_mut() {
+            d.name = name.clone();
+        }
+        let path = self.craft_dir().join(format!("{stem}.nvc"));
+        match save::write_atomic(&path, &file.encode_to_vec()) {
+            Ok(()) => {
+                log::info!(target: "craft", "saved craft {name:?} as {}", path.display());
+                self.read_craft_files();
+                Outcome::ok()
+            }
+            Err(e) => {
+                log::error!(target: "craft", "saving craft {name:?} as {} failed: {e}", path.display());
+                Outcome::new(cp::Status::Internal, format!("could not save the craft: {e}"))
+            }
+        }
+    }
+
+    /// Open a craft file as the document: its parts under new ids.
+    fn op_open_craft(&mut self, name: &str) -> Outcome {
+        use prost::Message;
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        let stem = match craft::file_stem(name) {
+            Ok(stem) => stem,
+            Err(why) => return Outcome::new(cp::Status::InvalidArgument, why),
+        };
+        let path = self.craft_dir().join(format!("{stem}.nvc"));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Outcome::new(cp::Status::Unavailable, format!("there is no craft named {name:?}"));
+            }
+            Err(e) => {
+                log::error!(target: "craft", "reading {} failed: {e}", path.display());
+                return Outcome::new(cp::Status::Internal, format!("could not read the craft {name:?}: {e}"));
+            }
+        };
+        // Ids come from the world's counter, and only if the file is sound.
+        let mut next = self.world.next_part_id;
+        let opened = nova_proto::save::CraftFile::decode(bytes.as_slice()).map_err(|e| e.to_string()).and_then(|file| {
+            CraftDoc::from_file(&self.catalog, &file, || {
+                let id = next;
+                next = next.saturating_add(1);
+                id
+            })
+        });
+        match opened {
+            Ok(doc) => {
+                log::info!(target: "craft", "opened craft {name:?} ({} parts) from {}", doc.parts.len(), path.display());
+                let ids: Vec<PartId> = doc.parts.iter().map(|p| p.id).collect();
+                self.world.next_part_id = next;
+                self.world.editor = Some(doc);
+                self.history.clear();
+                self.pending.editor = true;
+                self.send_editor_craft(true);
+                Outcome { editor: self.editor_answer(ids), ..Outcome::ok() }
+            }
+            Err(why) => {
+                log::error!(target: "craft", "{} is not a usable craft file: {why}", path.display());
+                Outcome::new(cp::Status::Internal, format!("the craft {name:?} cannot be opened: {why}"))
+            }
+        }
+    }
+
+    /// What KSP's editor holds, whole, after a change.
+    fn op_structure_changed(&mut self, changed: &cp::StructureChanged) -> Outcome {
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        let report = craft::Report {
+            name: changed.name.clone(),
+            root_height: changed.root_height,
+            root_position: changed.root_position.clone(),
+            parts: changed
+                .parts
+                .iter()
+                .map(|p| craft::ReportedPart {
+                    id: p.id,
+                    name: p.part_name.clone(),
+                    parent: usize::try_from(p.parent).ok(),
+                    loose: p.loose,
+                    placement: catalog::Placement {
+                        org_pos: p.position.clone(),
+                        org_rot: p.rotation.clone(),
+                        attachment: p.attachment.clone(),
+                    },
+                    symmetry: p.symmetry.iter().map(|s| *s as usize).collect(),
+                    mirror: p.mirror,
+                    editor: p.editor.clone(),
+                    copy_of: p.copy_of,
+                })
+                .collect(),
+        };
+        if let Some(bad) = changed.parts.iter().position(|p| p.parent < -1) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("part {bad} has parent index {}", changed.parts[bad].parent));
+        }
+        let mut doc = self.world.editor.take().unwrap_or_default();
+        let before = doc.clone();
+        // Ids come from the world's counter: a part of a document and a part
+        // of a vessel never share one. Minted only if the report is sound.
+        let mut next = self.world.next_part_id;
+        let applied = doc.apply(&self.catalog, &report, || {
+            let id = next;
+            next = next.saturating_add(1);
+            id
+        });
+        let outcome = match applied {
+            Ok(ids) => {
+                self.world.next_part_id = next;
+                // A report that restates the document changes nothing and
+                // is no step of its history.
+                self.pending.editor |= doc.revision != before.revision;
+                self.history.record(&before, &doc);
+                self.world.editor = Some(doc);
+                return Outcome { editor: self.editor_answer(ids), ..Outcome::ok() };
+            }
+            Err(e) => Outcome::new(cp::Status::InvalidArgument, e.to_string()),
+        };
+        self.world.editor = Some(doc);
+        outcome
+    }
+
+    /// A command on the open craft document, from the UI.
+    fn op_document(&mut self, change: impl FnOnce(&mut CraftDoc, &Catalog) -> Result<(), craft::DocError>) -> Outcome {
+        let Some(doc) = self.world.editor.as_mut() else {
+            return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+        };
+        let before = doc.clone();
+        match change(doc, &self.catalog) {
+            Ok(()) => {
+                self.pending.editor |= doc.revision != before.revision;
+                self.history.record(&before, doc);
+                Outcome::ok()
+            }
+            Err(e) => {
+                let status = match e {
+                    craft::DocError::UnknownPart(_) | craft::DocError::UnknownStage(_) => cp::Status::UnknownTarget,
+                    craft::DocError::Invalid(_) => cp::Status::InvalidArgument,
+                    craft::DocError::Refused(_) => cp::Status::Refused,
+                };
+                Outcome::new(status, e.to_string())
+            }
+        }
+    }
+
+    fn op_set_part_stage(&mut self, c: &tp::SetPartStage) -> Outcome {
+        use tp::set_part_stage::To;
+        let target = match c.to {
+            Some(To::Stage(id)) => craft::StageTarget::Stage(id),
+            Some(To::NewStageAt(at)) => craft::StageTarget::NewAt(at as usize),
+            Some(To::Unstaged(_)) => craft::StageTarget::Unstaged,
+            None => return Outcome::new(cp::Status::InvalidArgument, "SetPartStage does not say where to"),
+        };
+        self.op_document(|doc, _| doc.set_stage(&c.parts, target))
+    }
+
+    fn op_set_tank_loadout(&mut self, c: &tp::SetTankLoadout) -> Outcome {
+        let tanks: Vec<catalog::TankDef> =
+            c.tanks.iter().map(|t| catalog::TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier }).collect();
+        self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, &c.parts, &tanks))
+    }
+
+    fn op_load_tanks_for_engine(&mut self, c: &tp::LoadTanksForEngine) -> Outcome {
+        self.op_document(|doc, catalog| doc.load_tanks_for_engine(catalog, &c.parts, (c.engine != 0).then_some(c.engine)))
+    }
+
+    fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
+        // The craft: the document open in the editor, or a named fixture.
+        let craft: std::sync::Arc<catalog::CraftDef> = if launch.craft.is_empty() {
+            let Some(doc) = self.world.editor.as_ref() else {
+                return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+            };
+            match doc.to_craft(&self.catalog) {
+                Ok(craft) => std::sync::Arc::new(craft),
+                Err(why) => return Outcome::new(cp::Status::Refused, format!("the craft cannot be launched: {why}")),
+            }
+        } else {
+            match self.catalog.craft(&launch.craft) {
+                Some(craft) => craft.clone(),
+                None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft)),
+            }
+        };
+        let kinematics = self
+            .catalog
+            .site(&launch.site)
+            .and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
+        let Some(mut kinematics) = kinematics else {
+            return Outcome::new(cp::Status::Unavailable, "the catalogue has no launch site");
+        };
+        // A craft stands on the site as it stood in the editor: a root part
+        // that was turned there is turned here.
+        if let Some(root) = craft.parts.first() {
+            kinematics.rotation = world::turned_by_rest_rotation(kinematics.rotation, &root.placement);
+        }
+        let prelaunch = save::encode(&self.world);
+        let id = match self.world.launch_craft(&self.catalog, &craft, kinematics) {
+            Ok(id) => id,
+            Err(e) => return e.into(),
+        };
+        self.prelaunch_snapshot = Some(prelaunch);
+        self.prelaunch_history = self.history.clone();
+        self.world.active_vessel = id;
+        self.world.scene = Scene::Flight;
+        self.launch_snapshot = Some(save::encode(&self.world));
+        self.pending.upserted.insert(id);
+        self.pending.session = true;
+        self.reset_bubble();
+        self.send_desired_world(false);
+        Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    /// Why no game may start, if none may: a definition file is wrong, or
+    /// the client's last report could not be used.
+    fn refusal(&self) -> Option<String> {
+        const SHOWN: usize = 4;
+        let problems = self.catalog.problems();
+        if problems.is_empty() {
+            return self.install_failure.clone();
+        }
+        let mut message =
+            format!("Nova's definitions ({}) are wrong: {}", self.catalog.origin(), problems.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; "));
+        if problems.len() > SHOWN {
+            message.push_str(&format!("; and {} more (see the server log)", problems.len() - SHOWN));
+        }
+        Some(message)
+    }
+
+    /// The client's report of what KSP loaded (proto/nova_control.proto,
+    /// "What a part is"): its parts and their attach nodes, the bodies and
+    /// the launch sites. The answer names the parts the server simulates.
+    fn op_report_install(&mut self, report: cp::ReportInstall) -> Outcome {
+        if !self.world.vessels.is_empty() {
+            return Outcome::new(cp::Status::Refused, "the install cannot be reported while the world holds vessels");
+        }
+        let failed = |core: &mut Core, status: cp::Status, what: &str, problems: Vec<String>| -> Outcome {
+            for p in &problems {
+                log::error!(target: "install", "{p}");
+            }
+            const SHOWN: usize = 4;
+            let mut message = format!("{what}: {}", problems.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; "));
+            if problems.len() > SHOWN {
+                message.push_str(&format!("; and {} more (see the server log)", problems.len() - SHOWN));
+            }
+            core.install_failure = Some(message.clone());
+            Outcome { install: Some(cp::InstallCheck { problems, ..Default::default() }), ..Outcome::new(status, message) }
+        };
+        const MAX_PARTS: usize = 100_000;
+        if report.parts.len() > MAX_PARTS || report.launch_sites.len() > MAX_PARTS {
+            return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec!["the report is too large".into()]);
+        }
+        let bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
+            Ok(bodies) => bodies,
+            Err(why) => return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec![format!("KSP's body table is not usable: {why}")]),
+        };
+        let indices = bodies.iter().map(|b| b.id.0).collect();
+        if let Err(problems) = self.catalog.accept_report(&report.parts, &report.launch_sites, &indices) {
+            let what = if self.catalog.problems().is_empty() {
+                "KSP's report is not usable".to_string()
+            } else {
+                format!("Nova's definitions ({}) are wrong", self.catalog.origin())
+            };
+            return failed(self, cp::Status::Refused, &what, problems);
+        }
+        self.pending.catalog = true;
+        let simulated: Vec<cp::SimulatedPart> = self
+            .catalog
+            .parts()
+            .map(|p| cp::SimulatedPart {
+                name: p.name.clone(),
+                command: p.command,
+                thrust_transform: p.engine.as_ref().map(|e| e.thrust_transform.clone()).unwrap_or_default(),
+            })
+            .collect();
+        // Not a refusal: the definition is left out and the game goes on.
+        for warning in self.catalog.warnings() {
+            log::warn!(target: "install", "{warning}");
+        }
+        log::info!(
+            target: "install",
+            "KSP reported {} parts with their attach nodes: {} simulated from the definitions in {} ({} stand-ins, {} not in use), {} crafts; {} bodies from KSP",
+            report.parts.len(),
+            simulated.len(),
+            self.catalog.origin(),
+            self.catalog.parts().filter(|p| p.stand_in).count(),
+            self.catalog.warnings().len(),
+            self.catalog.crafts().count(),
+            bodies.len()
+        );
+        self.bodies = nova_sim::Ephemeris::new(bodies);
+        self.install_failure = None;
+        // Snapshots to revert to were built on the old bodies.
+        self.launch_snapshot = None;
+        self.prelaunch_snapshot = None;
+        Outcome {
+            install: Some(cp::InstallCheck { parts: simulated, warnings: self.catalog.warnings().to_vec(), problems: vec![] }),
+            ..Outcome::ok()
+        }
+    }
+
+    /// Fire the active vessel's next stage. Engines ignite; for each
+    /// decoupler the server separates the vessel here and now, and tells
+    /// the client what to do and what the result is.
+    fn op_stage(&mut self) -> Outcome {
+        let id = self.world.active_vessel;
+        let Some(v) = self.world.vessels.get_mut(&id) else {
+            return Outcome::new(cp::Status::Refused, "there is no active vessel");
+        };
+        if v.stages.is_empty() {
+            return Outcome::new(cp::Status::Refused, "nothing left to stage");
+        }
+        let stage = v.stages.remove(0);
+        let mut decouplers = Vec::new();
+        for part_id in stage {
+            let Some(part) = v.part_mut(part_id) else { continue };
+            if part.is_decoupler() {
+                decouplers.push(part_id);
+            }
+            if part.def().is_some_and(|d| d.engine.is_some()) && !part.ignited {
+                part.ignited = true;
+                v.dirty = true;
+            }
+        }
+        for part in decouplers {
+            self.separate_at(part);
+        }
+        Outcome::ok()
+    }
+
+    /// Separate the vessel holding `part` at the joint between `part` and
+    /// its parent: the server's own decision (staging now; undocking and
+    /// action groups later come through here too). The world is split
+    /// before anything is sent, and the directive carries the result.
+    fn separate_at(&mut self, part: PartId) {
+        // An earlier separation in the same stage may have moved it.
+        let Some(vessel) = self.world.find_part(part) else { return };
+        let Some(v) = self.world.vessels.get(&vessel) else { return };
+        if v.root() == part {
+            log::info!(target: "control", "decoupler {part} is the root of vessel {vessel}: nothing to separate it from");
+            return;
+        }
+        let impulse = v.part(part).and_then(|p| p.def()).and_then(|d| d.decoupler.as_ref()).map_or(0.0, |d| d.ejection_impulse);
+        let Some(pose) = world::relative_pose(v, part) else { return };
+        let before = v.part_ids();
+        let new = match self.world.separate(vessel, part) {
+            Ok(new) => new,
+            Err(e) => {
+                log::error!(target: "control", "could not separate vessel {vessel} at part {part}: {e}");
+                return;
+            }
+        };
+        let result = self.after_split(vessel, &before, &[new], false);
+        self.last_separation = self.last_separation.wrapping_add(1).max(1);
+        let id = self.last_separation;
+        log::info!(target: "control", "separation {id}: vessel {vessel} at part {part}; the piece is vessel {new}");
+        if self.control.is_some() && self.world.scene == Scene::Flight {
+            self.pending_separations.push(PendingSeparation { id, original: vessel, new, pose });
+            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result }));
+        }
+    }
+
+    // ---- Topic channel -----------------------------------------------------
+
+    fn send_topic(&mut self, conn: ConnId, kind: tp::server_event::Kind) {
+        self.out.topics.push((conn, tp::ServerMessage { events: vec![tp::ServerEvent { kind: Some(kind) }] }));
+    }
+
+    fn drop_topic(&mut self, conn: ConnId, why: &str) {
+        log::warn!(target: "topics", "closing topic connection {conn}: {why}");
+        self.topic_conns.remove(&conn);
+        self.out.close_topics.push(conn);
+    }
+
+    fn on_topic(&mut self, conn: ConnId, msg: tp::ClientMessage) {
+        use tp::client_message::Kind;
+        let Some(welcomed) = self.topic_conns.get(&conn).map(|c| c.welcomed) else { return };
+        let Some(kind) = msg.kind else {
+            return self.drop_topic(conn, "empty message");
+        };
+        if let Kind::Hello(hello) = kind {
+            if welcomed {
+                return self.drop_topic(conn, "second Hello");
+            }
+            let reject = if hello.protocol != tp::PROTOCOL {
+                Some((
+                    tp::RejectReason::ProtocolMismatch,
+                    format!("nova-server speaks topic protocol {}, this UI speaks {}", tp::PROTOCOL, hello.protocol),
+                ))
+            } else if !self.cfg.dev && hello.token != self.cfg.token {
+                Some((tp::RejectReason::BadToken, "wrong token".to_string()))
+            } else {
+                None
+            };
+            if let Some((reason, message)) = reject {
+                self.send_topic(
+                    conn,
+                    tp::server_event::Kind::Reject(tp::Reject {
+                        reason: reason as i32,
+                        message: message.clone(),
+                        protocol: tp::PROTOCOL,
+                        build: self.cfg.build.clone(),
+                    }),
+                );
+                return self.drop_topic(conn, &message);
+            }
+            log::info!(target: "topics", "topic client {conn} connected: {:?}", hello.client);
+            if let Some(c) = self.topic_conns.get_mut(&conn) {
+                c.welcomed = true;
+            }
+            self.send_topic(
+                conn,
+                tp::server_event::Kind::Welcome(tp::Welcome {
+                    protocol: tp::PROTOCOL,
+                    build: self.cfg.build.clone(),
+                    instance: self.cfg.instance.clone(),
+                    server_time: self.now,
+                }),
+            );
+            return;
+        }
+        if !welcomed {
+            return self.drop_topic(conn, "message before Hello");
+        }
+        match kind {
+            Kind::Hello(_) => {}
+            Kind::Subscribe(s) => {
+                let Some(topic) = s.topic else {
+                    return self.drop_topic(conn, "Subscribe without a topic");
+                };
+                if s.sub == 0 {
+                    return self.drop_topic(conn, "subscription id 0");
+                }
+                let kind = tp::TopicKind::try_from(topic.kind).unwrap_or(tp::TopicKind::Unspecified);
+                let clock = self.clock_frame();
+                let Some(c) = self.topic_conns.get_mut(&conn) else { return };
+                if c.subs.len() >= topics::MAX_SUBSCRIPTIONS && !c.subs.contains_key(&s.sub) {
+                    return self.drop_topic(conn, "too many subscriptions");
+                }
+                c.subs.insert(s.sub, (kind, topic.id));
+                // The list of craft files is read when somebody asks for it.
+                if kind == tp::TopicKind::CraftFiles {
+                    self.read_craft_files();
+                }
+                // What is watched is kept at the clock; bring it there.
+                if self.world.vessels.contains_key(&topic.id) && self.sims.time_of(topic.id).is_some_and(|t| t < self.world.ut) {
+                    self.catch_up();
+                }
+                let view = topics::View {
+            world: &self.world,
+            catalog: &self.catalog,
+            bodies: &self.bodies,
+            bubble: &self.bubble,
+            osculating: &self.osculating,
+            history: (self.history.undo_steps(), self.history.redo_steps()),
+            craft_files: &self.craft_files,
+        };
+                let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
+                self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
+            }
+            Kind::Unsubscribe(u) => {
+                if let Some(c) = self.topic_conns.get_mut(&conn) {
+                    c.subs.remove(&u.sub);
+                }
+            }
+            Kind::Ping(p) => {
+                self.send_topic(conn, tp::server_event::Kind::Pong(tp::Pong { nonce: p.nonce, server_time: self.now }));
+            }
+            Kind::Command(cmd) => self.on_topic_command(conn, cmd),
+        }
+    }
+
+    fn on_topic_command(&mut self, conn: ConnId, cmd: tp::Command) {
+        use tp::command::Op;
+        let origin = Origin::Topic(conn, cmd.id);
+        let Some(op) = cmd.op else {
+            self.reply(origin, Outcome::new(cp::Status::InvalidArgument, "command without an operation"));
+            return;
+        };
+        let outcome = match op {
+            Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
+            Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
+            Op::Quickload(_) => self.op_load(QUICKSAVE),
+            Op::LoadGame(_) if self.refusal().is_some() => {
+                Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
+            }
+            Op::LoadGame(g) => {
+                let outcome = self.op_load(&g.name);
+                if outcome.status == cp::Status::Ok {
+                    self.launch_snapshot = None;
+                    self.prelaunch_snapshot = None;
+                }
+                outcome
+            }
+            Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None),
+            Op::RevertToEditor(_) => self.op_revert_to_editor(),
+            Op::SwitchVessel(s) => self.op_switch_to(s.vessel),
+            Op::FlyVessel(f) => self.op_fly(f.vessel),
+            Op::RecoverVessel(r) => self.op_recover(r.vessel),
+            Op::TerminateVessel(t) => self.op_terminate(t.vessel),
+            Op::SetPartStage(c) => self.op_set_part_stage(&c),
+            Op::MoveStage(c) => self.op_document(|doc, _| doc.move_stage(c.stage, c.to as usize)),
+            Op::AddStage(c) => self.op_document(|doc, _| doc.add_stage(c.at as usize).map(drop)),
+            Op::RemoveStage(c) => self.op_document(|doc, _| doc.remove_stage(c.stage)),
+            Op::SetTankLoadout(c) => self.op_set_tank_loadout(&c),
+            Op::LoadTanksForEngine(c) => self.op_load_tanks_for_engine(&c),
+            Op::UndoCraft(_) => self.op_history(true),
+            Op::RedoCraft(_) => self.op_history(false),
+            Op::NewCraft(_) => self.op_new_craft(),
+            Op::SaveCraft(c) => self.op_save_craft(&c.name),
+            Op::OpenCraft(c) => self.op_open_craft(&c.name),
+        };
+        self.reply(origin, outcome);
+    }
+
+    fn op_set_tank_cooling(&mut self, c: &tp::SetTankCooling) -> Outcome {
+        let Some(vessel) = self.world.find_part(c.part) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let tank = if c.tank == 0 {
+            v.part_mut(c.part).and_then(|p| p.tanks.get_mut(c.slice as usize))
+        } else {
+            None
+        };
+        let Some(tank) = tank else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("part {} has no tank {}/{}", c.part, c.tank, c.slice));
+        };
+        if c.stage > tank.cooling_max_stage() {
+            return Outcome::new(
+                cp::Status::InvalidArgument,
+                format!("cooling stage {} is above this tank's maximum of {}", c.stage, tank.cooling_max_stage()),
+            );
+        }
+        if tank.cooling_stage != c.stage {
+            tank.cooling_stage = c.stage;
+            v.dirty = true;
+            // The stage is part of the topic's state even if no rate moves,
+            // and what the cooler is rated to draw at it.
+            self.pending.tanks_changed(vessel, [c.part]);
+            self.pending.power_changed(vessel, [c.part]);
+        }
+        Outcome::ok()
+    }
+}

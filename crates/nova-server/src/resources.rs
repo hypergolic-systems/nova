@@ -1,0 +1,2628 @@
+//! Resource simulation: one [`nova_solver::sim::Sim`] per resource group.
+//!
+//! This is the only module that knows about `nova_solver`. It does three
+//! things:
+//!
+//! - turns a vessel into a solver problem ([`Layout`]): which stores and
+//!   processes it has, and what reaches what;
+//! - keeps a persistent simulation of that problem and moves it through
+//!   time: [`Sims::advance`] to the UT KSP reports, [`Sims::sync`] after
+//!   anything else changed (a demand, the structure, the orbit, a load);
+//! - mirrors what the simulation says into the world, and reports exactly
+//!   which parts changed ([`Changes`]) so that the server sends frames for
+//!   those and nothing else.
+//!
+//! ## One simulation per resource group
+//!
+//! A *resource group* ([`GroupId`]) is the set of vessels joined by
+//! logistics links: anything that lets a resource flow from one vessel to
+//! another. A group is one solver problem, one simulation and one clock.
+//! Being near each other does not make vessels a group: the physics bubble
+//! couples rigid bodies, not resources.
+//!
+//! **There are no links yet, so every group has exactly one vessel**, and a
+//! group's id is its vessel's. What exists is the indirection: simulations
+//! are kept by group ([`Sims::group_of`] says which group a vessel is in),
+//! are advanced by group, and fail by group. Linking two vessels will then
+//! be a merge of two simulations into one, the same kind of rebuild as
+//! docking ([`Sim::rebuild`] with a remap, the stores put back on the
+//! segments the mirror holds), and unlinking a split; neither is built.
+//!
+//! Groups with no resource flow between them are independent (solver-spec
+//! §5). That keeps a structure change in one group from rebuilding the
+//! others, lets groups outside the physics bubble lag behind (architecture
+//! §6), is what lets cycle skipping work at all (it needs every periodic
+//! input of a simulation to share one period, and two vessels in different
+//! orbits do not), and is what lets groups be advanced on different threads.
+//!
+//! ## Threads
+//!
+//! Advancing is a fork-join over groups ([`Sims::advance`]). The calling
+//! thread gives each group that has events to process to a worker of a
+//! fixed pool ([`crate::pool`]), waits, and then merges what the groups
+//! report in group-id order. A task has exclusive use of its group's
+//! simulation and of its member vessels in the world, and reads the body
+//! table; nothing mutable is shared, and no group reads another's vessels.
+//! The result is therefore the same, bit for bit, as advancing the groups
+//! one after another, whatever the number of workers and however the tasks
+//! are scheduled: the serial path is the same code run in a loop.
+//!
+//! The simulations stay owned by [`Sims`] on the calling thread; a worker
+//! borrows one for the length of a task. A group with nothing due before
+//! the target time only has its clock moved, and that is done on the
+//! calling thread. Nothing is handed out unless at least two groups have
+//! events and there is enough work between them to repay the hand-over
+//! (`FAN_OUT_LOAD`), so a frame that only advances the flown vessel, or in
+//! which a couple of small vessels each have one event, starts no task.
+//!
+//! ## The mirror
+//!
+//! The simulation is the authority; the world holds a copy of everything it
+//! computes ([`Level`] segments, thrust fractions, device activities,
+//! controller and alarm states). The copy is refreshed from the
+//! simulation's *current state* for exactly the stores and processes its
+//! events name, never from the events' own numbers. A save is the mirror.
+//! Loading builds a new simulation from the mirror and has it adopt the
+//! saved segments ([`Sim::adopt`]), so a loaded world is on the same
+//! segments as the saved one. Watches, the sunlight schedule and demands
+//! are all derived from the vessel and are registered again.
+//!
+//! ## How a vessel becomes a problem
+//!
+//! - Electric charge is one vessel-wide node; batteries are stores on it.
+//! - A propellant has one node per *stage*: the parts that the same staging
+//!   event discards ([`Vessel::discard_stages`]). A consumer (engine, fuel
+//!   cell) draws from its own stage's node. A tank sits on its own stage's
+//!   node, or, when it is marked as feeding other stages, on a node of its
+//!   own with a one-way edge to each stage it feeds (decision D8,
+//!   solver-spec §3.5). No fuel lines.
+//! - Drain rank is the staging order: a store discarded earlier is drawn
+//!   first and refilled last, wherever a consumer reaches both.
+//! - An engine is a load in class 1 whose demand is the throttle; avionics
+//!   are a load in class 0; an RTG and a solar panel are producers; a fuel
+//!   cell is a producer that is curtailed before them. Boil-off is a class 0
+//!   load on a private node of its tank, so that it drains that tank and no
+//!   other; its demand is the fraction the cryocooler leaves.
+//! - A solar panel's demand is bound to the vessel's sunlight condition,
+//!   which a periodic schedule switches at shadow entry and exit while the
+//!   vessel is on rails.
+//! - A fuel cell is switched by watches on every battery (provisional: the
+//!   time layer has no watch on a sum of stores); a battery's low-charge
+//!   alarm is a pair of watches.
+//!
+//! Sunlight follows the vessel's rails ([`sunlight`]): day and night in a
+//! cycle for a closed orbit (the shadow of the body orbited) and for a
+//! vessel on the ground (the horizon), with the Sun's direction moving as
+//! the body goes round the star; the schedule is worked out again every
+//! five degrees of that motion.
+//!
+//! Not modelled: where a cryocooler's heat goes (there is no thermal model:
+//! the heat is worked out and reported, and nothing has to take it), Isp
+//! against pressure, anything else thermal,
+//! decoupler crossfeed rules, pipe rate limits, eclipses by daughter bodies
+//! (decision D9) or by the parent body, terrain.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use nova_sim::Ephemeris;
+use nova_solver::gen::drain_rank_from_staging;
+use nova_solver::sim::{
+    Action, Cause, ConditionId, Direction, Event, Options, Remap, Sample, ScheduleId, Sim, SimError, WatchId,
+};
+use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Store, StoreId};
+
+use crate::catalog::{self, ELECTRIC_CHARGE};
+use crate::pool::Pool;
+use crate::trajectory;
+use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
+
+/// A boil-off rate below this, litres per second, is solver noise.
+const RATE_EPS: f64 = 1e-9;
+/// An activity this close to 0, 1 or its demand is that value.
+const ACTIVITY_EPS: f64 = 1e-9;
+/// Events one vessel may produce in one advance before the server stops and
+/// carries on at the next frame: a bound on the work one frame can ask for.
+/// A vessel that hits it lags behind the world's UT and catches up over the
+/// following frames (architecture §6).
+const MAX_EVENTS: u64 = 10_000;
+/// Groups are handed to the worker threads when at least two have events to
+/// process and their loads ([`GroupSim::load_before`]) add up to this:
+/// about eight small satellites with one event each, or two with a few
+/// orbits to catch up, or any two vessels of fifty parts. Below it the
+/// hand-over (tens of microseconds, `benches/threads.rs`) costs more than
+/// the work.
+const FAN_OUT_LOAD: f64 = 64.0;
+/// The most events one group is taken to have waiting, for that estimate.
+const MAX_EXPECTED_EVENTS: f64 = 1_000.0;
+/// Samples of an orbit taken to find where its shadow begins and ends.
+const SHADOW_SAMPLES: usize = 720;
+
+fn options() -> Options {
+    Options { cycle_skipping: true, max_events: Some(MAX_EVENTS), ..Options::default() }
+}
+
+/// The parts of one vessel whose reported state changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    /// Tank levels, rates or boil-off.
+    pub tanks: BTreeSet<PartId>,
+    /// Battery, alarm or electrical device state.
+    pub power: BTreeSet<PartId>,
+    /// What the KSP client is told per part: mass ramp, thrust.
+    pub output: BTreeSet<PartId>,
+    /// The vessel's fault state.
+    pub summary: bool,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.tanks.is_empty() && self.power.is_empty() && self.output.is_empty() && !self.summary
+    }
+
+    /// Add what `other` names.
+    pub fn merge(&mut self, other: Changes) {
+        self.tanks.extend(other.tanks);
+        self.power.extend(other.power);
+        self.output.extend(other.output);
+        self.summary |= other.summary;
+    }
+}
+
+pub type ChangeSet = BTreeMap<VesselId, Changes>;
+
+/// A resource group: the vessels joined by logistics links, simulated as
+/// one problem on one clock (see the module notes).
+///
+/// The id is that of the group's lowest-numbered vessel. Today that is its
+/// only vessel. It is not saved: groups are derived from the world.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupId(pub VesselId);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum StoreKey {
+    Tank(PartId, usize),
+    Battery(PartId),
+    /// Where the boil-off a cooler stage could have kept goes when it is
+    /// not kept: part, slice, stage (from 1).
+    Vent(PartId, usize, u32),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ProcessKey {
+    Engine(PartId),
+    /// What a slice loses whatever its cooler does.
+    Boiloff(PartId, usize),
+    /// What a slice loses unless stage `n` (from 1) of its cooler keeps it.
+    Leak(PartId, usize, u32),
+    /// Stage `n` of a slice's cryocooler.
+    Cooler(PartId, usize, u32),
+    Avionics(PartId),
+    Generator(PartId),
+    Solar(PartId),
+    FuelCell(PartId),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum WatchKey {
+    CellStart { cell: PartId, battery: PartId },
+    CellStop { cell: PartId, battery: PartId },
+    LowRaise(PartId),
+    LowClear(PartId),
+}
+
+/// A vessel as a solver problem, and which solver entity is which.
+struct Layout {
+    problem: Problem,
+    stores: Vec<StoreKey>,
+    /// With the process's rated flow where the mirror needs it (boil-off,
+    /// litres per second).
+    processes: Vec<(ProcessKey, f64)>,
+    part_index: BTreeMap<PartId, usize>,
+}
+
+/// Solver resources and nodes for staged fluids, created on first use.
+#[derive(Default)]
+struct Fluids {
+    resources: BTreeMap<String, ResourceId>,
+    /// Where the consumers of one stage draw a resource.
+    stage_nodes: BTreeMap<(i32, String), NodeId>,
+    /// Where tanks of one stage with one set of feed marks sit.
+    feed_nodes: BTreeMap<(i32, Vec<i32>, String), NodeId>,
+}
+
+impl Fluids {
+    fn resource(&mut self, b: &mut Builder, name: &str) -> ResourceId {
+        *self.resources.entry(name.to_string()).or_insert_with(|| b.resource(name))
+    }
+
+    fn stage(&mut self, b: &mut Builder, stage: i32, name: &str) -> NodeId {
+        let r = self.resource(b, name);
+        *self
+            .stage_nodes
+            .entry((stage, name.to_string()))
+            .or_insert_with(|| b.node_named(r, &format!("{name} stage {stage}")))
+    }
+
+    /// The node for a tank of `stage` marked as also feeding `feeds`.
+    fn tank(&mut self, b: &mut Builder, stage: i32, feeds: &[i32], name: &str) -> NodeId {
+        if feeds.is_empty() {
+            return self.stage(b, stage, name);
+        }
+        if let Some(n) = self.feed_nodes.get(&(stage, feeds.to_vec(), name.to_string())) {
+            return *n;
+        }
+        let r = self.resource(b, name);
+        let node = b.node_named(r, &format!("{name} stage {stage} feeding {feeds:?}"));
+        let own = self.stage(b, stage, name);
+        b.edge(node, own);
+        for f in feeds {
+            let to = self.stage(b, *f, name);
+            b.edge(node, to);
+        }
+        self.feed_nodes.insert((stage, feeds.to_vec(), name.to_string()), node);
+        node
+    }
+}
+
+impl Layout {
+    /// The vessel's problem with store levels as the mirror has them at `ut`.
+    fn build(vessel: &Vessel, ut: f64) -> Layout {
+        let stage_of = vessel.discard_stages();
+        let present: BTreeSet<i32> = stage_of.values().copied().collect();
+        let events = vessel.stages.len();
+        let rank_of = |stage: i32| -> i32 {
+            if stage == NEVER_DISCARDED {
+                drain_rank_from_staging(None, events)
+            } else {
+                drain_rank_from_staging(Some(events.saturating_sub(1).saturating_sub(stage as usize)), events)
+            }
+        };
+
+        let mut b = Builder::new();
+        let ec = b.resource(ELECTRIC_CHARGE);
+        let bus = b.node_named(ec, "bus");
+        let mut fluids = Fluids::default();
+        let mut stores = Vec::new();
+        let mut processes = Vec::new();
+        let mut part_index = BTreeMap::new();
+
+        for (pi, part) in vessel.parts.iter().enumerate() {
+            part_index.insert(part.id, pi);
+            let stage = stage_of.get(&part.id).copied().unwrap_or(NEVER_DISCARDED);
+            let rank = rank_of(stage);
+            // Marks naming the tank's own stage, or a stage this vessel
+            // does not have, add nothing.
+            let feeds: Vec<i32> = present
+                .iter()
+                .copied()
+                .filter(|s| *s != stage && crate::world::tank_feeds_stage(stage, &part.feeds, *s))
+                .collect();
+
+            for (ti, tank) in part.tanks.iter().enumerate() {
+                if !(tank.capacity > 0.0) || tank.resource == ELECTRIC_CHARGE {
+                    continue;
+                }
+                let shared = fluids.tank(&mut b, stage, &feeds, &tank.resource);
+                let store = Store::new(tank.level.at(ut, tank.capacity), tank.capacity)
+                    .named(&format!("tank {}/{ti}", part.id))
+                    .rank(rank);
+                let boiloff = tank.boiloff_per_second * tank.capacity;
+                if boiloff > 0.0 {
+                    // Boil-off and the cryocooler (the old design's
+                    // `TankVolume`). The slice sits on a node of its own.
+                    // What the insulation alone lets through, less what
+                    // the cooler's stages can keep, always boils off. For
+                    // each stage the share it can keep boils off into a
+                    // vent, unless the stage is running: it takes that
+                    // vapour, and electrical power, and returns the
+                    // liquid. A stage short of power returns less, and the
+                    // rest is lost: the loss goes from the tier's active
+                    // share to its passive share as the cooler is starved.
+                    let r = fluids.resource(&mut b, &tank.resource);
+                    let own = b.node_named(r, &format!("tank {}/{ti}", part.id));
+                    b.edge(own, shared);
+                    b.store(own, store);
+                    stores.push(StoreKey::Tank(part.id, ti));
+                    let stages = tank.cooler_stages.len() as u32;
+                    let floor = catalog::boiloff_fraction(tank.tier, stages);
+                    if floor > 0.0 {
+                        b.process(Process::load(0).named("boiloff").input(own, boiloff * floor));
+                        processes.push((ProcessKey::Boiloff(part.id, ti), boiloff * floor));
+                    }
+                    for stage in 1..=stages {
+                        let kept = boiloff * catalog::stage_removal(tank.tier, stage);
+                        let Some(cooler) = tank.cooler_stages.get(stage as usize - 1) else { continue };
+                        if !(kept > 0.0) {
+                            continue;
+                        }
+                        let vapour = b.resource(&format!("{} vapour {}/{ti}/{stage}", tank.resource, part.id));
+                        let boiled = b.node_named(vapour, &format!("vapour {}/{ti}/{stage}", part.id));
+                        b.vent(boiled);
+                        stores.push(StoreKey::Vent(part.id, ti, stage));
+                        b.process(Process::load(0).named("boiloff").input(own, kept).output(boiled, kept));
+                        processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
+                        let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
+                        b.process(Process::load(1).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
+                        processes.push((ProcessKey::Cooler(part.id, ti, stage), kept));
+                    }
+                    continue;
+                }
+                b.store(shared, store);
+                stores.push(StoreKey::Tank(part.id, ti));
+            }
+            if let Some(battery) = part.battery.as_ref().filter(|x| x.capacity > 0.0) {
+                let level = battery.level.at(ut, battery.capacity);
+                b.store(bus, Store::new(level, battery.capacity).named(&format!("battery {}", part.id)).rank(rank));
+                stores.push(StoreKey::Battery(part.id));
+            }
+            let Some(def) = part.def() else { continue };
+            if def.load_watts > 0.0 {
+                b.process(Process::load(0).named("avionics").input(bus, def.load_watts));
+                processes.push((ProcessKey::Avionics(part.id), def.load_watts));
+            }
+            if def.generator_watts > 0.0 {
+                b.process(Process::producer(0).named("generator").output(bus, def.generator_watts));
+                processes.push((ProcessKey::Generator(part.id), def.generator_watts));
+            }
+            if def.solar_watts > 0.0 {
+                b.process(Process::producer(0).named("solar").output(bus, def.solar_watts));
+                processes.push((ProcessKey::Solar(part.id), def.solar_watts));
+            }
+            if let Some(cell) = &def.fuel_cell {
+                let demand = if part.fuel_cell_running { 1.0 } else { 0.0 };
+                let mut p = Process::producer(1).named("fuel cell").demand(demand).output(bus, cell.watts);
+                for (name, flow) in &cell.reactants {
+                    p = p.input(fluids.stage(&mut b, stage, name), *flow);
+                }
+                b.process(p);
+                processes.push((ProcessKey::FuelCell(part.id), cell.watts));
+            }
+            if let Some(engine) = &def.engine {
+                let demand = crate::world::engine_demand(vessel, part);
+                let mut p = Process::load(1).named("engine").demand(demand);
+                for (name, flow) in engine.max_volume_flows() {
+                    p = p.input(fluids.stage(&mut b, stage, name), flow);
+                }
+                b.process(p);
+                processes.push((ProcessKey::Engine(part.id), 1.0));
+            }
+        }
+        // The builder is not `build()`: an invalid problem is reported by the
+        // simulation, not by a panic.
+        Layout { problem: b.problem().clone(), stores, processes, part_index }
+    }
+}
+
+/// When a vessel on rails is in shadow: from `sunset + k·period` to
+/// `sunrise + k·period`, with `sunset < sunrise < sunset + period`, for
+/// UTs in `[from, until)`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Daylight {
+    /// From one sunset to the next: the orbit's period as the Sun sees it
+    /// (the Sun's direction moves while the vessel goes round), or the
+    /// length of a day on the ground.
+    pub period: f64,
+    pub sunset: f64,
+    pub sunrise: f64,
+    /// The window of UT this schedule was worked out for.
+    pub from: f64,
+    pub until: f64,
+}
+
+impl Daylight {
+    pub fn lit(&self, ut: f64) -> bool {
+        (ut - self.sunset).rem_euclid(self.period) >= self.sunrise - self.sunset
+    }
+}
+
+/// What the sunlight on a vessel does over a window of UT.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Sunlight {
+    /// The same throughout.
+    Steady { lit: bool, until: f64 },
+    /// Day and night in a cycle.
+    Cycle(Daylight),
+    /// One change in the window (an open orbit passing behind its body).
+    Once { lit: bool, changes_at: f64, until: f64 },
+}
+
+impl Sunlight {
+    pub fn lit(&self, ut: f64) -> bool {
+        match self {
+            Sunlight::Steady { lit, .. } => *lit,
+            Sunlight::Cycle(d) => d.lit(ut),
+            Sunlight::Once { lit, changes_at, .. } => *lit != (ut >= *changes_at),
+        }
+    }
+
+    pub fn until(&self) -> f64 {
+        match self {
+            Sunlight::Steady { until, .. } | Sunlight::Once { until, .. } => *until,
+            Sunlight::Cycle(d) => d.until,
+        }
+    }
+}
+
+/// Whether a point at `position` from the centre of `body` is in the
+/// body's shadow, taken as a cylinder behind it, with the Sun in direction
+/// `sun`.
+fn in_shadow(position: [f64; 3], sun: [f64; 3], radius: f64) -> bool {
+    let along = position[0] * sun[0] + position[1] * sun[1] + position[2] * sun[2];
+    let r2 = position[0] * position[0] + position[1] * position[1] + position[2] * position[2];
+    along < 0.0 && r2 - along * along < radius * radius
+}
+
+/// The window of UT that holds `ut`, for vessels at `body`: the time in
+/// which the Sun's direction there turns by five degrees. A sunlight
+/// schedule is worked out once for each window, from the window's start,
+/// so that it is a function of the orbit and the UT alone: a loaded world
+/// gets the schedule the saved one had.
+fn sun_window(bodies: &Ephemeris, body: u32, ut: f64) -> (f64, f64) {
+    // The body's ancestor that goes round the star.
+    let mut at = trajectory::body(bodies, body);
+    let mut year = f64::INFINITY;
+    for _ in 0..64 {
+        let Some(b) = at else { break };
+        let Some(parent) = b.parent.and_then(|p| trajectory::body(bodies, p.0)) else { break };
+        if parent.parent.is_none() {
+            if let Some(el) = &b.orbit {
+                year = crate::orbit::period(parent.mu, el);
+            }
+            break;
+        }
+        at = Some(parent);
+    }
+    let length = (year / 72.0).clamp(600.0, 1.0e7);
+    let k = (ut / length).floor();
+    (k * length, (k + 1.0) * length)
+}
+
+/// Day and night for something that is dark when `dark(t)` holds and goes
+/// round about once every `period`: the first sunset and sunrise at or
+/// after `from`, and the time from that sunset to the next. `None` if it
+/// does not change within a period.
+fn day_cycle(dark: &dyn Fn(f64) -> bool, from: f64, period: f64) -> Option<(f64, f64, f64)> {
+    // The instant in (a, b) at which `dark` changes, given that it does.
+    let crossing = |mut a: f64, mut b: f64| {
+        let start = dark(a);
+        for _ in 0..60 {
+            let mid = 0.5 * (a + b);
+            if dark(mid) == start {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        b
+    };
+    let step = period / SHADOW_SAMPLES as f64;
+    let at = |k: usize| from + k as f64 * step;
+    let (mut sunset, mut sunrise) = (None, None);
+    let mut before = dark(at(0));
+    // A little more than once round: the cycle is not exactly `period`
+    // long, and a change just before `from` comes again just after
+    // `from + period`.
+    for k in 0..SHADOW_SAMPLES + SHADOW_SAMPLES / 4 {
+        let after = dark(at(k + 1));
+        match (before, after) {
+            (false, true) if sunset.is_none() => sunset = Some(crossing(at(k), at(k + 1))),
+            (true, false) if sunrise.is_none() => sunrise = Some(crossing(at(k), at(k + 1))),
+            _ => {}
+        }
+        before = after;
+    }
+    let (sunset, mut sunrise) = (sunset?, sunrise?);
+    // The sunset after that one: about a period on.
+    let mut next = None;
+    let begin = sunset + 0.5 * period;
+    let mut before = dark(begin);
+    for k in 0..SHADOW_SAMPLES {
+        let (a, b) = (begin + k as f64 * step, begin + (k + 1) as f64 * step);
+        let after = dark(b);
+        if !before && after {
+            next = Some(crossing(a, b));
+            break;
+        }
+        before = after;
+    }
+    let cycle = next.map_or(period, |n| n - sunset);
+    if sunrise < sunset {
+        sunrise += cycle;
+    }
+    (cycle > 0.0 && sunrise > sunset && sunrise < sunset + cycle).then_some((sunset, sunrise, cycle))
+}
+
+/// Shadow entry and exit for a closed orbit, by the cylinder behind the
+/// body being orbited, in the window of UT that holds `ut`. `None` when the
+/// orbit is never in shadow there, is not a closed orbit above the surface,
+/// or is about the star.
+///
+/// The Sun's direction is the body's own at each instant, so the shadow
+/// goes round the orbit with the year: the cycle's period is the time from
+/// one sunset to the next, a little longer than the orbit's for a prograde
+/// one. Within a window the night's length is taken as constant.
+///
+/// Not modelled: eclipses by the body's daughters (decision D9), and by
+/// its parent; the penumbra.
+pub fn daylight(bodies: &Ephemeris, orbit: &Orbit, ut: f64) -> Option<Daylight> {
+    let body = trajectory::body(bodies, orbit.body)?;
+    body.parent?;
+    let e = &orbit.elements;
+    let period = crate::orbit::period(body.mu, e);
+    let closed = crate::orbit::closed(e) && period.is_finite() && period > 1.0;
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !closed || !(crate::orbit::periapsis(e) > body.radius) || !(e.epoch.abs() <= crate::core::MAX_UT) || !ut.is_finite() {
+        return None;
+    }
+    let (from, until) = sun_window(bodies, orbit.body, ut);
+    let dark = |t: f64| match (crate::orbit::state_at(body.mu, e, t), trajectory::sun_direction(bodies, orbit.body, t)) {
+        (Some((p, _)), Some(s)) => in_shadow(p, s, body.radius),
+        _ => false,
+    };
+    let (sunset, sunrise, period) = day_cycle(&dark, from, period)?;
+    Some(Daylight { period, sunset, sunrise, from, until })
+}
+
+/// Whether a vessel that KSP's physics holds is in sunlight at `ut`, from
+/// where it was last reported: on the ground, by the Sun being above the
+/// horizon (no terrain); otherwise by its body's shadow.
+pub fn lit_at(bodies: &Ephemeris, vessel: &Vessel, ut: f64) -> bool {
+    let (body, position) = vessel.position_at(bodies, ut);
+    let (Some(b), Some(sun)) = (trajectory::body(bodies, body), trajectory::sun_direction(bodies, body, ut)) else {
+        return true;
+    };
+    if vessel.landed() {
+        position[0] * sun[0] + position[1] * sun[1] + position[2] * sun[2] >= 0.0
+    } else {
+        !in_shadow(position, sun, b.radius)
+    }
+}
+
+/// The sunlight on `vessel` from `ut` on, as far as [`Sunlight::until`].
+pub fn sunlight(bodies: &Ephemeris, vessel: &Vessel, ut: f64) -> Sunlight {
+    let body = vessel.orbit.map(|o| o.body).or(vessel.surface.map(|s| s.body)).unwrap_or(vessel.kinematics.body);
+    let (from, until) = sun_window(bodies, body, ut);
+    let steady = |lit: bool| Sunlight::Steady { lit, until };
+    let Some(b) = trajectory::body(bodies, body) else { return steady(true) };
+    if b.parent.is_none() {
+        return steady(true);
+    }
+    if let Some(orbit) = &vessel.orbit {
+        if let Some(d) = daylight(bodies, orbit, ut) {
+            return Sunlight::Cycle(d);
+        }
+        let dark = |t: f64| match (trajectory::state_at(bodies, orbit, t), trajectory::sun_direction(bodies, body, t)) {
+            (Some((p, _)), Some(s)) => in_shadow(p, s, b.radius),
+            _ => false,
+        };
+        if crate::orbit::closed(&orbit.elements) && crate::orbit::periapsis(&orbit.elements) > b.radius {
+            // A closed orbit that the shadow does not reach in this window.
+            return steady(!dark(ut));
+        }
+        // An open orbit, or one that meets the surface: at most one change
+        // is looked for, in the next few hours.
+        let horizon = (ut + 21_600.0).min(until);
+        let now = dark(ut);
+        let step = 30.0;
+        let mut t = ut;
+        while t < horizon {
+            let next = (t + step).min(horizon);
+            if dark(next) != now {
+                let (mut lo, mut hi) = (t, next);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if dark(mid) == now {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                // Looked at again straight after the change.
+                return Sunlight::Once { lit: !now, changes_at: hi, until: hi + 1.0 };
+            }
+            t = next;
+        }
+        return Sunlight::Steady { lit: !now, until: horizon.max(ut + 1.0) };
+    }
+    if let Some(s) = &vessel.surface {
+        // On the ground: day while the Sun is above the horizon there.
+        let day = if b.rotation.rotates { b.rotation.period_seconds.abs() } else { 0.0 };
+        let dark = |t: f64| {
+            let angle = crate::world::meridian(b, t);
+            let (sin, cos) = angle.sin_cos();
+            let p = [cos * s.position[0] - sin * s.position[1], sin * s.position[0] + cos * s.position[1], s.position[2]];
+            trajectory::sun_direction(bodies, body, t).is_some_and(|sun| p[0] * sun[0] + p[1] * sun[1] + p[2] * sun[2] < 0.0)
+        };
+        if day > 1.0 {
+            if let Some((sunset, sunrise, period)) = day_cycle(&dark, from, day) {
+                return Sunlight::Cycle(Daylight { period, sunset, sunrise, from, until });
+            }
+        }
+        return steady(!dark(ut));
+    }
+    // Held by KSP's physics: as it is now, until something changes it (the
+    // core looks every frame and marks the vessel when it does).
+    Sunlight::Steady { lit: lit_at(bodies, vessel, ut), until: f64::INFINITY }
+}
+
+/// What the events of one or more instants named.
+#[derive(Default)]
+struct Touched {
+    stores: BTreeSet<usize>,
+    processes: BTreeSet<usize>,
+    /// Watches that fired, in order.
+    watches: Vec<usize>,
+    /// Every store's segment may have moved (a rebuild, a cycle skip).
+    all: bool,
+}
+
+impl Touched {
+    fn everything() -> Self {
+        Touched { all: true, ..Touched::default() }
+    }
+
+    fn note(&mut self, event: &Event) {
+        self.stores.extend(event.stores.iter().map(|s| s.store.0));
+        self.processes.extend(event.processes.iter().map(|p| p.process.0));
+        for cause in &event.causes {
+            match cause {
+                Cause::Threshold { watch, .. } => self.watches.push(watch.0),
+                // A skip re-anchors every moving store, and lists only the
+                // ones whose level differs from before the skip.
+                Cause::CycleSkip { .. } | Cause::Started => self.all = true,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// One group's simulation and the bookkeeping that ties it to the world.
+///
+/// Everything in here is the group's own, so a `&mut GroupSim` can be given
+/// to a worker thread (it is `Send`: see `nova_highs` for the solver handle).
+struct GroupSim {
+    /// The group's one member. With links this becomes the member list, and
+    /// the layout below is built from all of them.
+    vessel: VesselId,
+    sim: Sim,
+    /// The vessel revision the layout was built from.
+    revision: u64,
+    layout: Layout,
+    watches: BTreeMap<WatchKey, WatchId>,
+    watch_keys: BTreeMap<usize, WatchKey>,
+    sun: ConditionId,
+    sun_schedules: Vec<ScheduleId>,
+    /// The rails the sunlight schedule was made for, and the UT it is good
+    /// until: then it is worked out again ([`sun_window`]).
+    rails: (Option<Orbit>, Option<SurfaceFix>),
+    sun_until: f64,
+    sun_set_up: bool,
+}
+
+impl GroupSim {
+    fn start(
+        vessel: &Vessel,
+        ut: f64,
+        bodies: &Ephemeris,
+        options: Options,
+        touched: &mut Touched,
+    ) -> Result<GroupSim, SimError> {
+        let layout = Layout::build(vessel, ut);
+        let mut sim = Sim::with_options(&layout.problem, ut, options)?;
+        let sun = sim.add_condition(1.0);
+        let mut vs = GroupSim {
+            vessel: vessel.id,
+            sim,
+            revision: vessel.revision,
+            layout,
+            watches: BTreeMap::new(),
+            watch_keys: BTreeMap::new(),
+            sun,
+            sun_schedules: Vec::new(),
+            rails: (None, None),
+            sun_until: f64::INFINITY,
+            sun_set_up: false,
+        };
+        vs.settle(vessel, bodies, touched)?;
+        // Stores that were already on their way (a load, a split) carry on
+        // from the segments the mirror holds.
+        vs.adopt_mirror(vessel);
+        *touched = Touched::everything();
+        Ok(vs)
+    }
+
+    /// The vessel's part set or tree changed: rebuild the problem, carrying
+    /// over everything that survives.
+    fn restructure(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+        let layout = Layout::build(vessel, self.sim.time());
+        let new_store: BTreeMap<StoreKey, usize> = layout.stores.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+        let new_process: BTreeMap<ProcessKey, usize> =
+            layout.processes.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
+        let remap = Remap {
+            stores: self.layout.stores.iter().map(|k| new_store.get(k).map(|i| StoreId(*i))).collect(),
+            processes: self.layout.processes.iter().map(|(k, _)| new_process.get(k).map(|i| ProcessId(*i))).collect(),
+            limits: Vec::new(),
+        };
+        self.sim.rebuild(&layout.problem, &remap)?;
+        self.layout = layout;
+        self.revision = vessel.revision;
+        self.settle(vessel, bodies, touched)?;
+        // A rebuild re-anchors every store. Those the change did not affect
+        // go back on the segments they had, which the mirror holds; so do
+        // the stores of a vessel that has just docked.
+        self.adopt_mirror(vessel);
+        *touched = Touched::everything();
+        Ok(())
+    }
+
+    /// Put every store back on the segment the mirror holds for it, where
+    /// that is still the line the store is on.
+    fn adopt_mirror(&mut self, vessel: &Vessel) {
+        for (i, key) in self.layout.stores.iter().enumerate() {
+            let level = match *key {
+                StoreKey::Tank(part, ti) => vessel.part(part).and_then(|p| p.tanks.get(ti)).map(|t| t.level),
+                StoreKey::Battery(part) => vessel.part(part).and_then(|p| p.battery.as_ref()).map(|b| b.level),
+                StoreKey::Vent(..) => None,
+            };
+            if let Some(level) = level {
+                self.sim.adopt(StoreId(i), Sample { value: level.value, rate: level.rate, time: level.ut });
+            }
+        }
+    }
+
+    /// Everything that is derived from the vessel and registered with the
+    /// simulation: bindings, watches, the sunlight schedule, demands.
+    fn settle(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+        for (i, (key, _)) in self.layout.processes.iter().enumerate() {
+            if matches!(key, ProcessKey::Solar(_)) {
+                touched.note(&self.sim.bind(ProcessId(i), self.sun)?);
+            }
+        }
+        self.sync_watches(vessel)?;
+        self.sync_sun(vessel, bodies, touched)?;
+        self.sync_demands(vessel, touched)
+    }
+
+    fn sync_watches(&mut self, vessel: &Vessel) -> Result<(), SimError> {
+        let store_of: BTreeMap<StoreKey, usize> = self.layout.stores.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+        let mut wanted: BTreeMap<WatchKey, (StoreId, f64, Direction, Vec<Action>)> = BTreeMap::new();
+        for part in &vessel.parts {
+            let Some(battery) = &part.battery else { continue };
+            let Some(store) = store_of.get(&StoreKey::Battery(part.id)).map(|i| StoreId(*i)) else { continue };
+            let cap = battery.capacity;
+            wanted.insert(WatchKey::LowRaise(part.id), (store, catalog::BATTERY_LOW * cap, Direction::Falling, vec![]));
+            wanted.insert(WatchKey::LowClear(part.id), (store, catalog::BATTERY_OK * cap, Direction::Rising, vec![]));
+            for (i, (key, _)) in self.layout.processes.iter().enumerate() {
+                let ProcessKey::FuelCell(cell) = *key else { continue };
+                let Some(def) = vessel.part(cell).and_then(|p| p.def()).and_then(|d| d.fuel_cell.as_ref()) else {
+                    continue;
+                };
+                wanted.insert(
+                    WatchKey::CellStart { cell, battery: part.id },
+                    (store, def.start_below * cap, Direction::Falling, vec![Action::SetDemand(ProcessId(i), 1.0)]),
+                );
+                wanted.insert(
+                    WatchKey::CellStop { cell, battery: part.id },
+                    (store, def.stop_above * cap, Direction::Rising, vec![Action::SetDemand(ProcessId(i), 0.0)]),
+                );
+            }
+        }
+        let stale: Vec<WatchKey> = self.watches.keys().copied().filter(|k| !wanted.contains_key(k)).collect();
+        for key in stale {
+            if let Some(id) = self.watches.remove(&key) {
+                self.sim.unwatch(id);
+                self.watch_keys.remove(&id.0);
+            }
+        }
+        for (key, (store, level, direction, actions)) in wanted {
+            if !self.watches.contains_key(&key) {
+                let id = self.sim.watch(store, level, direction, actions)?;
+                self.watches.insert(key, id);
+                self.watch_keys.insert(id.0, key);
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_sun(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+        let rails = (vessel.orbit, vessel.surface);
+        let now = self.sim.time();
+        let held = !vessel.on_rails();
+        if self.sun_set_up && self.rails == rails && now < self.sun_until && !held {
+            return Ok(());
+        }
+        for id in std::mem::take(&mut self.sun_schedules) {
+            self.sim.cancel(id);
+        }
+        self.rails = rails;
+        self.sun_set_up = true;
+        let plan = sunlight(bodies, vessel, now);
+        self.sun_until = plan.until().max(now + 1.0);
+        match plan {
+            Sunlight::Cycle(d) => {
+                // The schedule takes occurrences from its first one on: start
+                // each a whole number of periods back, at or before the
+                // window's start (not "now": the times must be the same
+                // whenever in the window the schedule is made).
+                let back = |t: f64| t - ((t - d.from) / d.period).ceil().max(0.0) * d.period;
+                self.sun_schedules = vec![
+                    self.sim.schedule_periodic(back(d.sunset), d.period, Action::SetCondition(self.sun, 0.0))?,
+                    self.sim.schedule_periodic(back(d.sunrise), d.period, Action::SetCondition(self.sun, 1.0))?,
+                ];
+            }
+            Sunlight::Once { lit, changes_at, .. } if changes_at > now => {
+                let after = if lit { 0.0 } else { 1.0 };
+                self.sun_schedules = vec![self.sim.schedule(changes_at, Action::SetCondition(self.sun, after))?];
+            }
+            Sunlight::Once { .. } | Sunlight::Steady { .. } => {}
+        }
+        let value = if plan.lit(now) { 1.0 } else { 0.0 };
+        if self.sim.condition(self.sun) != value {
+            touched.note(&self.sim.set_condition(self.sun, value)?);
+        }
+        Ok(())
+    }
+
+    /// Bring the demands the player and the world set in line with the
+    /// vessel. Fuel cells are left alone: their controller owns them.
+    fn sync_demands(&mut self, vessel: &Vessel, touched: &mut Touched) -> Result<(), SimError> {
+        for i in 0..self.layout.processes.len() {
+            let wanted = match self.layout.processes[i].0 {
+                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p)),
+                ProcessKey::Cooler(part, ti, stage) => {
+                    let set = vessel.part(part).and_then(|p| p.tanks.get(ti)).map_or(0, |t| t.cooling_stage);
+                    if stage <= set {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                ProcessKey::Boiloff(..) | ProcessKey::Leak(..) | ProcessKey::Avionics(_) | ProcessKey::Generator(_) | ProcessKey::Solar(_) => 1.0,
+                ProcessKey::FuelCell(_) => continue,
+            };
+            if self.sim.setpoint(ProcessId(i)) != wanted {
+                touched.note(&self.sim.set_demand(ProcessId(i), wanted)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy the simulation's current state into the vessel for everything
+    /// `touched` names.
+    fn refresh(&self, vessel: &mut Vessel, touched: &Touched, changes: &mut Changes) {
+        for w in &touched.watches {
+            let (part, low) = match self.watch_keys.get(w) {
+                Some(WatchKey::LowRaise(part)) => (*part, true),
+                Some(WatchKey::LowClear(part)) => (*part, false),
+                _ => continue,
+            };
+            if let Some(battery) = vessel.part_mut(part).and_then(|p| p.battery.as_mut()) {
+                if battery.low != low {
+                    battery.low = low;
+                    changes.power.insert(part);
+                }
+            }
+        }
+
+        let stores: Box<dyn Iterator<Item = usize>> = if touched.all {
+            Box::new(0..self.layout.stores.len())
+        } else {
+            Box::new(touched.stores.iter().copied())
+        };
+        for i in stores {
+            let Some(key) = self.layout.stores.get(i) else { continue };
+            let s = self.sim.sample(StoreId(i));
+            let level = Level { ut: s.time, value: s.value, rate: s.rate };
+            match *key {
+                StoreKey::Tank(part, ti) => {
+                    let Some(tank) = self.part_mut(vessel, part).and_then(|p| p.tanks.get_mut(ti)) else { continue };
+                    if tank.level != level {
+                        tank.level = level;
+                        changes.tanks.insert(part);
+                        changes.output.insert(part);
+                    }
+                }
+                StoreKey::Battery(part) => {
+                    let Some(battery) = self.part_mut(vessel, part).and_then(|p| p.battery.as_mut()) else { continue };
+                    if battery.level != level {
+                        battery.level = level;
+                        changes.power.insert(part);
+                    }
+                }
+                StoreKey::Vent(..) => {}
+            }
+        }
+
+        let processes: Box<dyn Iterator<Item = usize>> = if touched.all {
+            Box::new(0..self.layout.processes.len())
+        } else {
+            Box::new(touched.processes.iter().copied())
+        };
+        let mut cooled: BTreeSet<(PartId, usize)> = BTreeSet::new();
+        let snap = |a: f64| {
+            if a < ACTIVITY_EPS {
+                0.0
+            } else if (a - 1.0).abs() < ACTIVITY_EPS {
+                1.0
+            } else {
+                a
+            }
+        };
+        for i in processes {
+            let Some(&(key, rated)) = self.layout.processes.get(i) else { continue };
+            let id = ProcessId(i);
+            let activity = self.sim.activity(id);
+            match key {
+                ProcessKey::Engine(part) => {
+                    let demand = self.sim.demand(id);
+                    // Activity within solver tolerance of the demand is the
+                    // demand.
+                    let fraction = if activity < ACTIVITY_EPS {
+                        0.0
+                    } else if (activity - demand).abs() < ACTIVITY_EPS {
+                        demand
+                    } else {
+                        activity.min(1.0)
+                    };
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    if p.thrust_fraction != fraction {
+                        p.thrust_fraction = fraction;
+                        changes.output.insert(part);
+                    }
+                }
+                ProcessKey::Boiloff(part, ti) | ProcessKey::Leak(part, ti, _) | ProcessKey::Cooler(part, ti, _) => {
+                    let _ = (activity, rated);
+                    cooled.insert((part, ti));
+                }
+                ProcessKey::Avionics(part) | ProcessKey::Generator(part) | ProcessKey::Solar(part) | ProcessKey::FuelCell(part) => {
+                    let running = self.sim.setpoint(id) > 0.0;
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    let mut devices = p.devices;
+                    match key {
+                        ProcessKey::Avionics(_) => devices.load = snap(activity),
+                        ProcessKey::Generator(_) => devices.generator = snap(activity),
+                        ProcessKey::Solar(_) => devices.solar = snap(activity),
+                        _ => devices.fuel_cell = snap(activity),
+                    }
+                    let cell_changed = matches!(key, ProcessKey::FuelCell(_)) && p.fuel_cell_running != running;
+                    if cell_changed {
+                        p.fuel_cell_running = running;
+                    }
+                    if p.devices != devices || cell_changed {
+                        p.devices = devices;
+                        changes.power.insert(part);
+                    }
+                }
+            }
+        }
+
+        // A slice's boil-off and its cooler are several processes: what it
+        // loses is what boils off less what the cooler returns.
+        for (part, ti) in cooled {
+            let mut lost = 0.0;
+            let mut running: Vec<(u32, f64)> = Vec::new();
+            for (i, (key, rated)) in self.layout.processes.iter().enumerate() {
+                let activity = self.sim.activity(ProcessId(i));
+                match *key {
+                    ProcessKey::Boiloff(p, t) | ProcessKey::Leak(p, t, _) if (p, t) == (part, ti) => lost += activity * rated,
+                    ProcessKey::Cooler(p, t, stage) if (p, t) == (part, ti) => {
+                        lost -= activity * rated;
+                        running.push((stage, snap(activity)));
+                    }
+                    _ => {}
+                }
+            }
+            let rate = if lost < RATE_EPS { 0.0 } else { lost };
+            let Some(tank) = self.part_mut(vessel, part).and_then(|p| p.tanks.get_mut(ti)) else { continue };
+            if tank.boiloff_rate != rate {
+                tank.boiloff_rate = rate;
+                changes.tanks.insert(part);
+            }
+            for (stage, activity) in running {
+                let Some(cooler) = tank.cooler_stages.get_mut(stage as usize - 1) else { continue };
+                if cooler.activity != activity {
+                    cooler.activity = activity;
+                    changes.tanks.insert(part);
+                    changes.power.insert(part);
+                }
+            }
+        }
+
+        let sunlit = self.sim.condition(self.sun) > 0.0;
+        if vessel.sunlit != sunlit {
+            vessel.sunlit = sunlit;
+            for (key, _) in &self.layout.processes {
+                if let ProcessKey::Solar(part) = key {
+                    changes.power.insert(*part);
+                }
+            }
+        }
+    }
+
+    fn part_mut<'a>(&self, vessel: &'a mut Vessel, part: PartId) -> Option<&'a mut crate::world::Part> {
+        let p = vessel.parts.get_mut(*self.layout.part_index.get(&part)?)?;
+        (p.id == part).then_some(p)
+    }
+}
+
+/// Stop everything on a vessel at `ut`: what is left when its simulation
+/// cannot produce a result (solver-spec §6.6).
+fn freeze(vessel: &mut Vessel, ut: f64, reason: String, changes: &mut Changes) {
+    log::error!(target: "resources", "vessel {} at UT {ut}: {reason}; nothing flows on it until its structure changes or the game is loaded", vessel.id);
+    for part in &mut vessel.parts {
+        for tank in &mut part.tanks {
+            tank.level = Level::constant(ut, tank.level.at(ut, tank.capacity));
+            tank.boiloff_rate = 0.0;
+        }
+        if let Some(b) = &mut part.battery {
+            b.level = Level::constant(ut, b.level.at(ut, b.capacity));
+        }
+        part.thrust_fraction = 0.0;
+        part.devices = Default::default();
+        changes.tanks.insert(part.id);
+        changes.power.insert(part.id);
+        changes.output.insert(part.id);
+    }
+    vessel.fault = Some(reason);
+    changes.summary = true;
+}
+
+/// What advancing one group reported, for the calling thread to merge.
+struct Outcome {
+    /// The group's member, and its parts whose mirrored state changed.
+    vessel: VesselId,
+    changes: Changes,
+    /// The simulation stopped: at what time, and why. The group is to be
+    /// dropped and its vessels frozen.
+    failure: Option<(f64, SimError)>,
+    /// The event budget ran out: the time reached and the events processed.
+    out_of_budget: Option<(f64, u64)>,
+}
+
+impl GroupSim {
+    /// A rough measure of the work advancing to `ut` is: zero when nothing
+    /// is due before `ut` (advancing then only moves the clock), otherwise
+    /// the size of the problem times the number of events to expect, taking
+    /// the wait for the first as typical of the rest. A function of the
+    /// simulation's state alone, so the decision it feeds is the same on
+    /// every run; it only decides where a group is advanced, never what the
+    /// result is.
+    fn load_before(&self, ut: f64) -> f64 {
+        let now = self.sim.time();
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(ut > now) {
+            return 0.0;
+        }
+        let first = self.sim.next_event_time().unwrap_or(f64::INFINITY).min(self.sun_until).max(now);
+        if first > ut {
+            return 0.0;
+        }
+        let events = 1.0 + ((ut - first) / (first - now).max(1.0)).min(MAX_EXPECTED_EVENTS);
+        (self.sim.stores() + self.sim.processes()) as f64 * events
+    }
+
+    /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
+    /// but the group's own simulation and vessel: this is what a worker
+    /// thread runs.
+    fn advance(&mut self, vessel: &mut Vessel, bodies: &Ephemeris, ut: f64) -> Outcome {
+        let mut touched = Touched::default();
+        let mut out = Outcome { vessel: vessel.id, changes: Changes::default(), failure: None, out_of_budget: None };
+        // One sunlight window at a time: at the end of each the schedule is
+        // worked out again for the next.
+        for _ in 0..100_000 {
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            if !(ut > self.sim.time()) {
+                break;
+            }
+            let target = ut.min(self.sun_until.max(self.sim.time()));
+            let skips = self.sim.stats().skips;
+            let result = self.sim.advance_with(target, &mut |e| touched.note(e));
+            if self.sim.stats().skips != skips {
+                // Whole cycles were skipped: every store is on a segment
+                // anchored after the skip, and no event said so.
+                touched = Touched::everything();
+            }
+            let result = match result {
+                Ok(_) if target < ut => self.sync_sun(vessel, bodies, &mut touched).map(|()| true),
+                Ok(_) => Ok(false),
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(true) => continue,
+                Ok(false) => break,
+                Err(SimError::EventLimit { time, events }) => {
+                    // The state is valid at `time`; the group lags and
+                    // carries on at the next frame.
+                    out.out_of_budget = Some((time, events));
+                    break;
+                }
+                Err(e) => {
+                    out.failure = Some((self.sim.time(), e));
+                    break;
+                }
+            }
+        }
+        self.refresh(vessel, &touched, &mut out.changes);
+        out
+    }
+}
+
+/// Every resource group's simulation.
+pub struct Sims {
+    groups: BTreeMap<GroupId, GroupSim>,
+    /// The group each simulated vessel is in.
+    group_of: BTreeMap<VesselId, GroupId>,
+    /// Vessels whose simulation failed, with the revision it failed at. They
+    /// are tried again when their structure changes.
+    failed: BTreeMap<VesselId, u64>,
+    options: Options,
+    /// The workers groups are advanced on.
+    pool: Pool,
+    /// Advances that handed groups to the workers, for tests and
+    /// diagnostics.
+    fan_outs: u64,
+}
+
+/// What crosses to a worker thread: a group's simulation (which owns its
+/// solver), a vessel, the body table by reference, and the outcome back.
+const _: () = {
+    const fn send<T: Send>() {}
+    const fn sync<T: Sync>() {}
+    send::<GroupSim>();
+    send::<Vessel>();
+    send::<Outcome>();
+    sync::<Ephemeris>();
+};
+
+impl Default for Sims {
+    fn default() -> Self {
+        Sims::new()
+    }
+}
+
+impl Sims {
+    /// Simulations advanced on one worker thread per core.
+    pub fn new() -> Self {
+        Sims::with_workers(0)
+    }
+
+    /// Simulations advanced on `workers` threads; 0 for one per core, 1 for
+    /// the calling thread alone. The results do not depend on the number.
+    pub fn with_workers(workers: usize) -> Self {
+        Sims {
+            groups: BTreeMap::new(),
+            group_of: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            options: options(),
+            pool: Pool::new(workers),
+            fan_outs: 0,
+        }
+    }
+
+    /// Change the number of worker threads (as [`Sims::with_workers`]).
+    /// Threads already started for the old number are stopped.
+    pub fn set_workers(&mut self, workers: usize) {
+        self.pool = Pool::new(workers);
+    }
+
+    pub fn workers(&self) -> usize {
+        self.pool.workers()
+    }
+
+    /// How many advances have handed groups to the worker threads.
+    pub fn fan_outs(&self) -> u64 {
+        self.fan_outs
+    }
+
+    /// Forget every simulation: the world was replaced. The next
+    /// [`Sims::sync`] builds them again from the world.
+    pub fn clear(&mut self) {
+        self.groups.clear();
+        self.group_of.clear();
+        self.failed.clear();
+    }
+
+    /// The group `vessel` is simulated in, if it is simulated.
+    pub fn group_of(&self, vessel: VesselId) -> Option<GroupId> {
+        self.group_of.get(&vessel).copied()
+    }
+
+    /// The vessels of `group`, in id order.
+    pub fn members(&self, group: GroupId) -> Vec<VesselId> {
+        self.groups.get(&group).map(|g| vec![g.vessel]).unwrap_or_default()
+    }
+
+    /// The groups that are simulated now, in id order.
+    pub fn groups(&self) -> Vec<GroupId> {
+        self.groups.keys().copied().collect()
+    }
+
+    fn sim_of(&self, vessel: VesselId) -> Option<&GroupSim> {
+        self.groups.get(self.group_of.get(&vessel)?)
+    }
+
+    fn sim_of_mut(&mut self, vessel: VesselId) -> Option<&mut GroupSim> {
+        self.groups.get_mut(self.group_of.get(&vessel)?)
+    }
+
+    /// A new group for a vessel that is in none: the vessel alone.
+    fn found(&mut self, vessel: VesselId, group: GroupSim) {
+        let id = GroupId(vessel);
+        self.groups.insert(id, group);
+        self.group_of.insert(vessel, id);
+    }
+
+    /// Drop the group `vessel` is in.
+    fn disband(&mut self, vessel: VesselId) {
+        if let Some(id) = self.group_of.remove(&vessel) {
+            self.groups.remove(&id);
+            self.group_of.retain(|_, g| *g != id);
+        }
+    }
+
+    /// The UT every running simulation has reached, if any is running.
+    pub fn simulated_through(&self) -> Option<f64> {
+        self.groups.values().map(|s| s.sim.time()).min_by(f64::total_cmp)
+    }
+
+    /// The time of the next resource event in `vessel`'s group, for tests
+    /// and diagnostics.
+    pub fn next_event(&self, vessel: VesselId) -> Option<f64> {
+        self.sim_of(vessel)?.sim.next_event_time()
+    }
+
+    /// Events processed, periods skipped and solver calls, summed over the
+    /// simulations that exist now.
+    pub fn stats(&self) -> (u64, u64, u64) {
+        self.groups.values().fold((0, 0, 0), |a, s| {
+            let st = s.sim.stats();
+            (a.0 + st.events, a.1 + st.skipped_periods, a.2 + st.solves)
+        })
+    }
+
+    fn fail(&mut self, vessel: &mut Vessel, ut: f64, error: &SimError, changes: &mut Changes) {
+        self.disband(vessel.id);
+        self.failed.insert(vessel.id, vessel.revision);
+        freeze(vessel, ut, format!("resource simulation stopped: {error}"), changes);
+    }
+
+    /// Bring every simulation in line with the world at its current UT:
+    /// start the ones that are missing, rebuild the ones whose vessel
+    /// changed structure, and apply changed demands and orbits. Clears
+    /// `dirty`.
+    pub fn sync(&mut self, world: &mut World, bodies: &Ephemeris) -> ChangeSet {
+        let ut = world.ut;
+        self.groups.retain(|_, g| world.vessels.contains_key(&g.vessel));
+        let groups = &self.groups;
+        self.group_of.retain(|_, g| groups.contains_key(g));
+        self.failed.retain(|id, _| world.vessels.contains_key(id));
+        // A change is made at the world's UT: a simulation that is behind
+        // (architecture §6) is brought there first.
+        let behind: BTreeSet<GroupId> = world
+            .vessels
+            .values()
+            .filter(|v| self.sim_of(v.id).is_some_and(|vs| (v.dirty || vs.revision != v.revision) && vs.sim.time() < ut))
+            .filter_map(|v| self.group_of(v.id))
+            .collect();
+        let mut out = self.advance_groups(world, bodies, &behind, ut);
+        for vessel in world.vessels.values_mut() {
+            let mut changes = Changes::default();
+            let mut touched = Touched::default();
+            let dirty = std::mem::take(&mut vessel.dirty);
+            let group = self.group_of.get(&vessel.id).copied();
+            let result = match group.and_then(|g| self.groups.get_mut(&g)) {
+                None if self.failed.get(&vessel.id) == Some(&vessel.revision) => continue,
+                None => GroupSim::start(vessel, ut, bodies, self.options, &mut touched).map(|vs| {
+                    self.found(vessel.id, vs);
+                    self.failed.remove(&vessel.id);
+                    if vessel.fault.take().is_some() {
+                        changes.summary = true;
+                    }
+                }),
+                Some(vs) if vs.revision != vessel.revision => vs.restructure(vessel, bodies, &mut touched),
+                Some(vs) if dirty => {
+                    vs.sync_sun(vessel, bodies, &mut touched).and_then(|()| vs.sync_demands(vessel, &mut touched))
+                }
+                Some(_) => continue,
+            };
+            match result {
+                Ok(()) => {
+                    if let Some(vs) = self.sim_of(vessel.id) {
+                        vs.refresh(vessel, &touched, &mut changes);
+                    }
+                }
+                Err(e) => self.fail(vessel, ut, &e, &mut changes),
+            }
+            if !changes.is_empty() {
+                // Added to what catching up changed, not in place of it.
+                out.entry(vessel.id).or_default().merge(changes);
+            }
+        }
+        out
+    }
+
+    /// Advance every simulation to `ut` and move the world's clock there.
+    pub fn advance(&mut self, world: &mut World, bodies: &Ephemeris, ut: f64) -> ChangeSet {
+        let all: BTreeSet<GroupId> = self.groups.keys().copied().collect();
+        let out = self.advance_groups(world, bodies, &all, ut);
+        world.ut = ut;
+        out
+    }
+
+    /// Advance to `ut` the simulations of the groups that have a vessel in
+    /// `only`, each group as a whole, leaving the others where they are,
+    /// and move the world's clock there. The others catch up when they are
+    /// next advanced: each group has its own clock.
+    pub fn advance_some(&mut self, world: &mut World, bodies: &Ephemeris, ut: f64, only: &BTreeSet<VesselId>) -> ChangeSet {
+        let some: BTreeSet<GroupId> = only.iter().filter_map(|v| self.group_of(*v)).collect();
+        let out = self.advance_groups(world, bodies, &some, ut);
+        world.ut = ut;
+        out
+    }
+
+    /// Bound the events one simulation may process in one advance.
+    pub fn set_event_budget(&mut self, events: u64) {
+        self.options.max_events = Some(events);
+        for vs in self.groups.values_mut() {
+            let o = Options { max_events: Some(events), ..*vs.sim.options() };
+            vs.sim.set_options(o);
+        }
+    }
+
+    /// The UT the simulation of `vessel`'s group has reached.
+    pub fn time_of(&self, vessel: VesselId) -> Option<f64> {
+        self.sim_of(vessel).map(|s| s.sim.time())
+    }
+
+    /// Advance the groups in `ids` to `ut`: fork, join, merge.
+    fn advance_groups(&mut self, world: &mut World, bodies: &Ephemeris, ids: &BTreeSet<GroupId>, ut: f64) -> ChangeSet {
+        let mut out = ChangeSet::new();
+        if ids.is_empty() {
+            return out;
+        }
+        // Fork. One task per group, in group-id order, each with exclusive
+        // use of its simulation and of its vessel in the world. A group
+        // whose vessel is gone is left for the next `sync` to drop.
+        struct Task<'a> {
+            group: &'a mut GroupSim,
+            vessel: &'a mut Vessel,
+        }
+        let mut vessels: BTreeMap<VesselId, &mut Vessel> = if ids.len() == 1 {
+            let only = ids.iter().next().and_then(|id| self.groups.get(id)).map(|g| g.vessel);
+            only.and_then(|v| world.vessels.get_mut(&v)).map(|v| (v.id, v)).into_iter().collect()
+        } else {
+            let wanted: BTreeSet<VesselId> = ids.iter().filter_map(|id| self.groups.get(id)).map(|g| g.vessel).collect();
+            world.vessels.iter_mut().filter(|(id, _)| wanted.contains(id)).map(|(id, v)| (*id, v)).collect()
+        };
+        let mut tasks: Vec<Task> = self
+            .groups
+            .iter_mut()
+            .filter(|(id, _)| ids.contains(id))
+            .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel }))
+            .collect();
+        // Groups with events to process go to the workers, if there are at
+        // least two and enough work between them to be worth the hand-over;
+        // the rest only have their clocks moved, here. Which thread runs a
+        // task makes no difference to what it computes.
+        let run = |t: &mut Task| t.group.advance(t.vessel, bodies, ut);
+        let loads: Vec<f64> = if self.pool.fans_out(tasks.len()) {
+            tasks.iter().map(|t| t.group.load_before(ut)).collect()
+        } else {
+            Vec::new()
+        };
+        let busy = loads.iter().filter(|l| **l > 0.0).count();
+        let outcomes: Vec<Outcome> = if busy >= 2 && loads.iter().sum::<f64>() >= FAN_OUT_LOAD {
+            self.fan_outs += 1;
+            let mut outcomes: Vec<Option<Outcome>> = Vec::with_capacity(tasks.len());
+            let mut handed: Vec<&mut Task> = Vec::with_capacity(busy);
+            for (task, load) in tasks.iter_mut().zip(&loads) {
+                if *load > 0.0 {
+                    outcomes.push(None);
+                    handed.push(task);
+                } else {
+                    outcomes.push(Some(run(task)));
+                }
+            }
+            let mut worked = self.pool.map(&mut handed, |t| run(t)).into_iter();
+            outcomes.into_iter().filter_map(|o| o.or_else(|| worked.next())).collect()
+        } else {
+            tasks.iter_mut().map(run).collect()
+        };
+        drop(tasks);
+        // Merge, in group-id order (the order of the tasks).
+        for Outcome { vessel, mut changes, failure, out_of_budget } in outcomes {
+            if let Some((time, events)) = out_of_budget {
+                log::debug!(target: "resources", "vessel {vessel}: {events} resource events in one advance; simulated to UT {time} of {ut}");
+            }
+            if let (Some((at, error)), Some(v)) = (failure, world.vessels.get_mut(&vessel)) {
+                self.fail(v, at, &error, &mut changes);
+            }
+            if !changes.is_empty() {
+                out.insert(vessel, changes);
+            }
+        }
+        out
+    }
+
+    /// Make the next solve on `vessel` fail, to exercise the failure path.
+    #[doc(hidden)]
+    pub fn fail_next_solve(&mut self, vessel: VesselId) {
+        if let Some(vs) = self.sim_of_mut(vessel) {
+            vs.sim.fail_next_solve();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Sims {
+    /// Switch cycle skipping on or off for the simulations that exist now.
+    fn set_cycle_skipping(&mut self, on: bool) {
+        for vs in self.groups.values_mut() {
+            let o = Options { cycle_skipping: on, ..*vs.sim.options() };
+            vs.sim.set_options(o);
+        }
+    }
+
+    /// With the oracle as fallback a failure of the fast solver alone is
+    /// not a failure of the simulation. This switches the fallback off.
+    fn strict() -> Sims {
+        let solver = nova_solver::fast::Options { fallback: false, ..Default::default() };
+        Sims { options: Options { solver, ..options() }, ..Sims::new() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{Kinematics, Situation};
+    use nova_sim::OrbitalElements;
+
+    const KERBIN: u32 = 1;
+    const KERBIN_MU: f64 = 3.5316e12;
+    const KERBIN_RADIUS: f64 = 600_000.0;
+
+    fn bodies() -> Ephemeris {
+        Ephemeris::new(nova_sim::fixtures::kerbol_bodies())
+    }
+
+    fn kin() -> Kinematics {
+        Kinematics {
+            body: KERBIN,
+            position: [700_000.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angular_velocity: [0.0; 3],
+            situation: Situation::Prelaunch,
+        }
+    }
+
+    /// A world with one craft launched at UT 0, not yet simulated.
+    fn launched(craft: &str) -> (World, VesselId) {
+        let mut w = World::new("t");
+        let id = w.launch(craft, kin()).unwrap();
+        (w, id)
+    }
+
+    /// The same, with its simulation started.
+    fn running(craft: &str) -> (World, Sims, VesselId) {
+        let (mut w, id) = launched(craft);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        (w, sims, id)
+    }
+
+    /// What the cryocooler of the fixture's 2000 L hydrogen slice draws at
+    /// full (broad-area cooling; about 4 W): the leak plain insulation
+    /// lets in, the nine hundredths of it this tier's cooler removes, over
+    /// a fifth of the Carnot coefficient between 20.3 K and 280 K.
+    fn cooler_watts() -> f64 {
+        let leak = 2000.0 * 5.0e-6 * 0.07 * 1000.0;
+        let cop = 0.20 * 20.3 / (280.0 - 20.3);
+        leak * (0.10 - 0.01) / cop
+    }
+
+    fn part<'a>(w: &'a World, v: VesselId, name: &str) -> &'a crate::world::Part {
+        w.vessels[&v].parts.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    fn part_mut<'a>(w: &'a mut World, v: VesselId, name: &str) -> &'a mut crate::world::Part {
+        w.vessels.get_mut(&v).unwrap().parts.iter_mut().find(|p| p.name == name).unwrap()
+    }
+
+    fn total(w: &World, v: VesselId, resource: &str, ut: f64) -> f64 {
+        w.vessels[&v]
+            .parts
+            .iter()
+            .flat_map(|p| &p.tanks)
+            .filter(|t| t.resource == resource)
+            .map(|t| t.level.at(ut, t.capacity))
+            .sum()
+    }
+
+    fn ignite(w: &mut World, v: VesselId, name: &str, throttle: f64) {
+        part_mut(w, v, name).ignited = true;
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.throttle = throttle;
+        vessel.dirty = true;
+    }
+
+    fn flows(name: &str) -> Vec<(&'static str, f64)> {
+        catalog::part_def(name).unwrap().engine.as_ref().unwrap().max_volume_flows()
+    }
+
+    fn low_orbit() -> Orbit {
+        Orbit { body: KERBIN, elements: OrbitalElements::circular(700_000.0) }
+    }
+
+    fn put_on_rails(w: &mut World, v: VesselId) {
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.orbit = Some(low_orbit());
+        vessel.dirty = true;
+    }
+
+    /// A world of `n` vessels of mixed crafts, each on rails in its own
+    /// orbit, simulated from UT 0.
+    fn fleet(n: usize, mut sims: Sims) -> (World, Sims, Vec<VesselId>) {
+        let mut w = World::new("fleet");
+        let crafts = ["power-sat", "probe", "power-sat", "two-stage", "power-sat"];
+        let mut ids = Vec::new();
+        for i in 0..n {
+            let id = w.launch(crafts[i % crafts.len()], kin()).unwrap();
+            let vessel = w.vessels.get_mut(&id).unwrap();
+            let mut elements = OrbitalElements::circular(680_000.0 + 9_000.0 * (i % 37) as f64);
+            elements.inclination = 0.04 * (i % 11) as f64;
+            elements.lan = 0.3 * (i % 17) as f64;
+            elements.mean_anomaly_at_epoch = 0.5 * i as f64;
+            vessel.orbit = Some(Orbit { body: KERBIN, elements });
+            vessel.dirty = true;
+            ids.push(id);
+        }
+        sims.sync(&mut w, &bodies());
+        (w, sims, ids)
+    }
+
+    #[test]
+    fn every_simulated_vessel_is_in_exactly_one_group_and_a_group_is_one_vessel() {
+        // Strict: without the oracle to fall back on, a failed solve is a
+        // failed simulation.
+        let (mut w, mut sims, ids) = fleet(7, Sims::strict());
+        let groups = sims.groups();
+        assert_eq!(groups.len(), ids.len());
+        let mut seen = BTreeSet::new();
+        for g in &groups {
+            let members = sims.members(*g);
+            assert_eq!(members.len(), 1, "no links yet: {g:?}");
+            for m in members {
+                assert_eq!(sims.group_of(m), Some(*g));
+                assert!(seen.insert(m), "vessel {m} is in two groups");
+            }
+        }
+        assert_eq!(seen, ids.iter().copied().collect());
+        // A vessel that is gone takes its group with it; the rest keep theirs.
+        let gone = ids[0];
+        let kept: Vec<Option<GroupId>> = ids.iter().filter(|v| **v != gone).map(|v| sims.group_of(*v)).collect();
+        w.vessels.remove(&gone);
+        sims.sync(&mut w, &bodies());
+        assert_eq!(sims.group_of(gone), None);
+        assert_eq!(sims.groups().len(), ids.len() - 1);
+        assert_eq!(ids.iter().filter(|v| **v != gone).map(|v| sims.group_of(*v)).collect::<Vec<_>>(), kept);
+        // A group whose simulation failed is no group, until its vessel is
+        // simulated again.
+        let failing = ids[3];
+        let group = sims.group_of(failing).unwrap();
+        ignite(&mut w, failing, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        sims.fail_next_solve(failing);
+        ignite(&mut w, failing, "boosterEngine", 0.5);
+        sims.sync(&mut w, &bodies());
+        assert!(w.vessels[&failing].fault.is_some());
+        assert_eq!(sims.group_of(failing), None);
+        assert!(!sims.groups().contains(&group));
+        assert_eq!(sims.groups().len(), ids.len() - 2);
+        sims.clear();
+        assert!(sims.groups().is_empty());
+        assert!(ids.iter().all(|v| sims.group_of(*v).is_none()));
+    }
+
+    #[test]
+    fn advancing_some_vessels_advances_their_groups_whole_and_leaves_the_other_clocks_alone() {
+        let (mut w, mut sims, ids) = fleet(6, Sims::new());
+        let some: BTreeSet<VesselId> = [ids[1], ids[4]].into_iter().collect();
+        sims.advance_some(&mut w, &bodies(), 5_000.0, &some);
+        assert_eq!(w.ut, 5_000.0);
+        for id in &ids {
+            let group = sims.group_of(*id).unwrap();
+            let expected = if some.contains(id) { 5_000.0 } else { 0.0 };
+            for member in sims.members(group) {
+                assert_eq!(sims.time_of(member), Some(expected), "vessel {member} of {group:?}");
+            }
+        }
+        assert_eq!(sims.simulated_through(), Some(0.0));
+        // Everything catches up, each group in one span.
+        sims.advance(&mut w, &bodies(), 5_000.0);
+        assert_eq!(sims.simulated_through(), Some(5_000.0));
+    }
+
+    // ---- Threads: the same result on any number of workers ------------------
+
+    /// Everything a run leaves that anyone could observe, as exact text and
+    /// bytes: after every step the change set, the encoded world (the save)
+    /// and the world in full (floats print exactly), each group's clock, and
+    /// the simulations' counters.
+    #[derive(PartialEq)]
+    struct Trace(Vec<(String, ChangeSet, Vec<u8>, String, Vec<(GroupId, u64)>, (u64, u64, u64))>);
+
+    impl Trace {
+        fn note(&mut self, label: &str, changes: ChangeSet, w: &World, sims: &Sims) {
+            let clocks = sims.groups().into_iter().map(|g| (g, sims.groups[&g].sim.time().to_bits())).collect();
+            self.0.push((label.to_string(), changes, crate::save::encode(w), format!("{w:?}"), clocks, sims.stats()));
+        }
+
+        /// The first step at which two traces differ, for the message.
+        fn first_difference(&self, other: &Trace) -> Option<String> {
+            if self.0.len() != other.0.len() {
+                return Some(format!("{} steps against {}", self.0.len(), other.0.len()));
+            }
+            self.0.iter().zip(&other.0).find(|(a, b)| a != b).map(|(a, b)| {
+                let what = if a.1 != b.1 {
+                    "change sets"
+                } else if a.2 != b.2 {
+                    "saves"
+                } else if a.3 != b.3 {
+                    "worlds"
+                } else if a.4 != b.4 {
+                    "clocks"
+                } else {
+                    "counters"
+                };
+                format!("step {:?}: {what} differ", a.0)
+            })
+        }
+    }
+
+    /// A fleet of `n` put through everything the server does to its
+    /// simulations, on `workers` threads:
+    /// frames at ordinary rates; a player's change; spans long enough to
+    /// skip cycles and to cross sunlight windows; some groups kept at the
+    /// clock while the rest lag, then a change on a lagging vessel and a
+    /// catch-up of everything (as before a save); an event budget too small
+    /// for the span (backpressure) and the catch-up after it; failed solves.
+    fn drive(n: usize, workers: usize, days: f64) -> (Trace, u64) {
+        let (mut w, mut sims, ids) = fleet(n, Sims { pool: Pool::new(workers), ..Sims::strict() });
+        let bodies = bodies();
+        let mut trace = Trace(Vec::new());
+        trace.note("start", ChangeSet::new(), &w, &sims);
+        let mut ut = 0.0;
+        // Frames.
+        for _ in 0..30 {
+            ut += 40.0;
+            let c = sims.advance(&mut w, &bodies, ut);
+            trace.note("frame", c, &w, &sims);
+        }
+        // The player lights the engines of the rockets among them.
+        for id in &ids {
+            if w.vessels[id].parts.iter().any(|p| p.name == "boosterEngine") {
+                ignite(&mut w, *id, "boosterEngine", 0.3 + 0.05 * (*id % 7) as f64);
+            }
+        }
+        let c = sims.sync(&mut w, &bodies);
+        trace.note("ignite", c, &w, &sims);
+        // Long spans: whole cycles skipped, sunlight windows crossed.
+        for _ in 0..4 {
+            ut += days * 21_600.0 / 8.0;
+            let c = sims.advance(&mut w, &bodies, ut);
+            trace.note("span", c, &w, &sims);
+        }
+        // Every third vessel is watched; the rest lag.
+        let watched: BTreeSet<VesselId> = ids.iter().copied().step_by(3).collect();
+        for _ in 0..3 {
+            ut += days * 21_600.0 / 12.0;
+            let c = sims.advance_some(&mut w, &bodies, ut, &watched);
+            trace.note("watched", c, &w, &sims);
+        }
+        // A change to vessels that are behind brings them to the clock first.
+        for id in ids.iter().skip(1).step_by(4) {
+            w.vessels.get_mut(id).unwrap().dirty = true;
+        }
+        let c = sims.sync(&mut w, &bodies);
+        trace.note("change behind", c, &w, &sims);
+        // A catch-up of everything, as before a save.
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("catch up", c, &w, &sims);
+        assert_eq!(sims.simulated_through(), Some(ut));
+        // Too few events allowed for the span: groups fall behind, each as
+        // far as its own budget takes it.
+        sims.set_event_budget(3);
+        for _ in 0..3 {
+            ut += 40_000.0;
+            let c = sims.advance(&mut w, &bodies, ut);
+            trace.note("out of budget", c, &w, &sims);
+        }
+        assert!(sims.simulated_through().unwrap() < ut, "the budget was meant to be too small");
+        sims.set_event_budget(MAX_EVENTS);
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("budget restored", c, &w, &sims);
+        // Solves fail on some groups while the others carry on.
+        for id in ids.iter().skip(2).step_by(5) {
+            sims.fail_next_solve(*id);
+        }
+        ut += 30_000.0;
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("failures", c, &w, &sims);
+        assert!(n < 3 || w.vessels.values().any(|v| v.fault.is_some()), "a solve was meant to fail");
+        ut += 30_000.0;
+        let c = sims.advance(&mut w, &bodies, ut);
+        trace.note("after failures", c, &w, &sims);
+        assert!(sims.stats().1 > 0, "cycles were meant to be skipped");
+        (trace, sims.fan_outs())
+    }
+
+    fn assert_same(a: &Trace, b: &Trace, what: &str) {
+        if let Some(d) = a.first_difference(b) {
+            panic!("{what}: {d}");
+        }
+    }
+
+    #[test]
+    fn any_number_of_workers_leaves_the_same_stores_changes_and_clocks_as_one_thread_bit_for_bit() {
+        let (serial, fan_outs) = drive(23, 1, 40.0);
+        assert_eq!(fan_outs, 0, "one worker is the calling thread");
+        for workers in [2, 5, 0] {
+            let (parallel, fan_outs) = drive(23, workers, 40.0);
+            assert!(fan_outs > 10, "{workers} workers: the groups were meant to be fanned out ({fan_outs})");
+            assert_same(&serial, &parallel, &format!("1 worker against {workers}"));
+        }
+    }
+
+    #[test]
+    fn a_run_on_many_workers_is_the_same_every_time() {
+        let (first, _) = drive(17, 6, 25.0);
+        for again in 0..3 {
+            let (next, _) = drive(17, 6, 25.0);
+            assert_same(&first, &next, &format!("run {again}"));
+        }
+    }
+
+    #[test]
+    fn many_more_groups_than_workers_are_all_advanced_and_match_one_thread() {
+        let n = 300;
+        let (serial, _) = drive(n, 1, 6.0);
+        let (few, fan_outs) = drive(n, 3, 6.0);
+        assert!(fan_outs > 10);
+        assert_same(&serial, &few, "1 worker against 3");
+        let (many, _) = drive(n, 0, 6.0);
+        assert_same(&serial, &many, "1 worker against one per core");
+        // Nothing was left out: every group reached the clock at the
+        // catch-up, on any number of workers (asserted in `drive`), and the
+        // traces hold every group's clock at every step.
+        assert_eq!(serial.0.last().unwrap().4.len() + serial.0.last().unwrap().3.matches("fault: Some").count(), n);
+    }
+
+    #[test]
+    fn a_frame_in_which_fewer_than_two_groups_have_events_stays_on_the_calling_thread() {
+        // Probes that KSP's physics holds run their batteries down and then
+        // have no events at all (their sunlight is looked at by the core,
+        // every frame); one power satellite on rails has its day and night.
+        let mut w = World::new("quiet");
+        let mut sims = Sims::with_workers(8);
+        for i in 0..40 {
+            let id = w.launch(if i == 7 { "power-sat" } else { "probe" }, kin()).unwrap();
+            if i == 7 {
+                put_on_rails(&mut w, id);
+            }
+        }
+        sims.sync(&mut w, &bodies());
+        let mut ut = 5_000.0;
+        sims.advance(&mut w, &bodies(), ut);
+        assert_eq!(sims.fan_outs(), 1, "the probes' batteries all ran down in that span: work for the pool");
+        let before = sims.stats().0;
+        for _ in 0..200 {
+            ut += 500.0;
+            sims.advance(&mut w, &bodies(), ut);
+        }
+        assert!(sims.stats().0 > before + 50, "the satellite had its events: {:?}", sims.stats());
+        assert_eq!(sims.fan_outs(), 1, "one busy group is not handed out");
+        assert_eq!(sims.simulated_through(), Some(ut));
+    }
+
+    #[test]
+    fn a_change_to_a_vessel_that_is_behind_reports_what_catching_up_changed_as_well() {
+        let (mut w, mut sims, v) = running("power-sat");
+        put_on_rails(&mut w, v);
+        sims.sync(&mut w, &bodies());
+        // The clock moves on without this vessel, through a night.
+        let nobody = BTreeSet::new();
+        sims.advance_some(&mut w, &bodies(), 4_000.0, &nobody);
+        assert_eq!(sims.time_of(v), Some(0.0));
+        // What catching up alone reports.
+        let caught_up = {
+            let (mut w, mut sims, v2) = running("power-sat");
+            put_on_rails(&mut w, v2);
+            sims.sync(&mut w, &bodies());
+            sims.advance(&mut w, &bodies(), 4_000.0).remove(&v2).unwrap_or_default()
+        };
+        assert!(!caught_up.power.is_empty(), "day and night changed the power parts");
+        // The player changes the tank's cooling: the simulation is brought
+        // to the clock, then changed.
+        let tank = part_mut(&mut w, v, "cryoTank");
+        tank.tanks[0].cooling_stage = 1;
+        let tank = tank.id;
+        w.vessels.get_mut(&v).unwrap().dirty = true;
+        let changes = sims.sync(&mut w, &bodies());
+        assert_eq!(sims.time_of(v), Some(4_000.0));
+        assert!(changes[&v].tanks.contains(&tank));
+        assert!(caught_up.power.is_subset(&changes[&v].power), "{:?} of {:?}", changes[&v].power, caught_up.power);
+        assert!(caught_up.tanks.is_subset(&changes[&v].tanks));
+        assert!(caught_up.output.is_subset(&changes[&v].output));
+    }
+
+    #[test]
+    fn at_rest_only_boil_off_moves_and_the_generator_covers_the_avionics() {
+        let (w, _sims, v) = running("two-stage");
+        for p in &w.vessels[&v].parts {
+            assert_eq!(p.thrust_fraction, 0.0);
+            if let Some(b) = &p.battery {
+                assert_eq!(b.level.rate, 0.0, "a full battery with surplus generation holds");
+                assert!(!b.low);
+            }
+            for t in &p.tanks {
+                if t.resource == "Liquid Hydrogen" {
+                    // Broad-area cooling, its cooler running: a hundredth
+                    // of what plain insulation would lose.
+                    assert!((t.level.rate + 2000.0 * 5.0e-6 * 0.01).abs() < 1e-12, "{}", t.level.rate);
+                    assert!((t.boiloff_rate + t.level.rate).abs() < 1e-15);
+                    assert_eq!(t.cooler_stages.iter().map(|c| c.activity).collect::<Vec<_>>(), vec![1.0]);
+                } else {
+                    assert_eq!(t.level.rate, 0.0, "{}", t.resource);
+                }
+            }
+        }
+        // The RTG is curtailed to what the avionics and the cooler take:
+        // 30 W and about 4 W of its 40 W.
+        assert_eq!(part(&w, v, "probeCore").devices.load, 1.0);
+        assert!((part(&w, v, "rtg").devices.generator - (30.0 + cooler_watts()) / 40.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_burning_engine_drains_only_its_own_stage_at_its_mass_flow() {
+        let (mut w, mut sims, v) = running("two-stage");
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        let changes = sims.sync(&mut w, &bodies());
+        let engine = part(&w, v, "boosterEngine");
+        assert_eq!(engine.thrust_fraction, 1.0);
+        let def = engine.def().unwrap().engine.as_ref().unwrap();
+
+        // Propellant mass leaves the booster tank at exactly thrust / (Isp g0).
+        let tank = part(&w, v, "boosterTank");
+        assert!((tank.mass(0.0).rate + def.max_mass_flow()).abs() < 1e-9);
+        // The upper stage shares "Liquid Oxygen" by name but not by reach.
+        assert_eq!(part(&w, v, "cryoTank").tanks[1].level.rate, 0.0);
+        // Exactly the tank and the engine are reported changed.
+        let c = &changes[&v];
+        assert_eq!(c.tanks, BTreeSet::from([tank.id]));
+        assert_eq!(c.output, BTreeSet::from([tank.id, engine.id]));
+        assert!(c.power.is_empty() && !c.summary);
+    }
+
+    #[test]
+    fn burn_out_is_an_exact_event_and_consumption_matches_the_integrated_flow() {
+        let (mut w, v) = launched("two-stage");
+        let mut sims = Sims::new();
+        w.ut = 100.0;
+        sims.sync(&mut w, &bodies());
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        let rp1_flow = flows("boosterEngine").iter().find(|(n, _)| *n == "RP-1").unwrap().1;
+        let burn_out = 100.0 + 1350.0 / rp1_flow;
+        assert!((sims.next_event(v).unwrap() - burn_out).abs() < 1e-9);
+
+        // Step in awkward increments; at every step the level is what a
+        // constant flow from ignition would have left, and nothing is
+        // reported changed except at the event.
+        let mut ut: f64 = 100.0;
+        let mut flamed_out_at = None;
+        while ut < burn_out + 5.0 {
+            ut += 0.37;
+            let changes = sims.advance(&mut w, &bodies(), ut);
+            let expect = (1350.0 - rp1_flow * (ut - 100.0)).max(0.0);
+            assert!((total(&w, v, "RP-1", ut) - expect).abs() < 1e-6, "ut {ut}");
+            if !changes.is_empty() {
+                assert!(flamed_out_at.is_none(), "one event, reported once");
+                flamed_out_at = Some(ut);
+            }
+        }
+        assert!(flamed_out_at.is_some_and(|t| t >= burn_out && t < burn_out + 0.37));
+        for t in &part(&w, v, "boosterTank").tanks {
+            assert_eq!(t.level.value, 0.0, "{} is exactly empty", t.resource);
+            assert_eq!(t.level.rate, 0.0);
+            assert!((t.level.ut - burn_out).abs() < 1e-9, "anchored at the event, not at a step");
+        }
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.0);
+        assert_eq!(sims.next_event(v).map(|t| t > ut), Some(true), "only boil-off is left");
+    }
+
+    #[test]
+    fn a_battery_runs_down_through_its_alarm_to_exactly_empty_and_charges_to_exactly_full() {
+        // No generator: 18 kJ at 30 W lasts 600 s; the alarm is at 10%.
+        let (mut w, mut sims, v) = running("probe");
+        assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate + 30.0).abs() < 1e-9);
+        assert!(sims.advance(&mut w, &bodies(), 539.0).is_empty());
+        let changes = sims.advance(&mut w, &bodies(), 541.0);
+        let b = w.vessels[&v].parts[0].battery.clone().unwrap();
+        assert!(b.low, "the alarm is raised");
+        assert_eq!((b.level.ut, b.level.value), (540.0, 1800.0), "at exactly the threshold, at the instant it was crossed");
+        assert_eq!(changes[&v].power.len(), 1);
+        assert!(changes[&v].tanks.is_empty() && changes[&v].output.is_empty());
+        sims.advance(&mut w, &bodies(), 1000.0);
+        let core = &w.vessels[&v].parts[0];
+        let b = core.battery.as_ref().unwrap();
+        assert_eq!((b.level.value, b.level.rate, b.low), (0.0, 0.0, true));
+        assert!((b.level.ut - 600.0).abs() < 1e-9);
+        assert_eq!(core.devices.load, 0.0, "the avionics are starved");
+
+        // With a generator and a half-empty battery: the 40 W less the
+        // avionics' 30 W and the cryocooler's 4 W, until full.
+        let (mut w, v) = launched("two-stage");
+        w.vessels.get_mut(&v).unwrap().parts[0].battery.as_mut().unwrap().level = Level::constant(0.0, 9_000.0);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        let surplus = 10.0 - cooler_watts();
+        assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate - surplus).abs() < 1e-9);
+        sims.advance(&mut w, &bodies(), 2000.0);
+        let b = w.vessels[&v].parts[0].battery.as_ref().unwrap();
+        assert_eq!((b.level.value, b.level.rate), (18_000.0, 0.0));
+        assert!((b.level.ut - 9_000.0 / surplus).abs() < 1e-6);
+    }
+
+    /// The boil-off of the fixture's hydrogen slice (2000 L, broad-area
+    /// cooling) at a share of what plain insulation would lose.
+    fn lh2_boiloff(share: f64) -> f64 {
+        2000.0 * 5.0e-6 * share
+    }
+
+    #[test]
+    fn a_cooler_takes_boil_off_from_its_tiers_passive_share_to_its_active_share_for_its_power() {
+        // Launched with the cooler at its highest stage: the active share.
+        let (mut w, mut sims, v) = running("two-stage");
+        sims.advance(&mut w, &bodies(), 50.0);
+        let cryo = part(&w, v, "cryoTank").id;
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert_eq!((lh2.cooling_max_stage(), lh2.cooling_stage), (1, 1));
+        assert!((lh2.boiloff_rate - lh2_boiloff(0.01)).abs() < 1e-15, "{}", lh2.boiloff_rate);
+        assert!((lh2.cooler_power().0 - cooler_watts()).abs() < 1e-12 && lh2.cooler_power().1 == lh2.cooler_power().0);
+        // Heat out is the power in and the heat lifted out of the tank.
+        let lifted = 2000.0 * 5.0e-6 * 0.07 * 1000.0 * 0.09;
+        assert!((lh2.cooler_heat() - (cooler_watts() + lifted)).abs() < 1e-12);
+
+        // Switched off: the insulation alone, a tenth of plain insulation's
+        // loss; no power; and the level does not jump.
+        let before = total(&w, v, "Liquid Hydrogen", 50.0);
+        part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = 0;
+        w.vessels.get_mut(&v).unwrap().dirty = true;
+        let changes = sims.sync(&mut w, &bodies());
+        assert_eq!(changes[&v].tanks, BTreeSet::from([cryo]));
+        assert!(changes[&v].power.contains(&cryo), "what the part draws changed");
+        assert!((total(&w, v, "Liquid Hydrogen", 50.0) - before).abs() < 1e-12);
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15 && (lh2.level.rate + lh2.boiloff_rate).abs() < 1e-15);
+        assert_eq!(lh2.cooler_power(), (0.0, 0.0));
+        assert!((part(&w, v, "rtg").devices.generator - 0.75).abs() < 1e-9, "the generator is back to the avionics alone");
+    }
+
+    #[test]
+    fn boil_off_at_every_tier_and_stage_is_the_old_designs_table() {
+        // One 2000 L hydrogen slice under each tier, on a craft with power
+        // to spare, with its cooler at each stage it has.
+        let table: [(i32, &[f64]); 4] = [
+            (catalog::TIER_MLI, &[1.00]),
+            (catalog::TIER_HEAVY_MLI, &[0.10]),
+            (catalog::TIER_BAC, &[0.10, 0.01]),
+            (catalog::TIER_ZBO, &[0.10, 0.01, 0.00]),
+        ];
+        let leak = 2000.0 * 5.0e-6 * 0.07 * 1000.0;
+        let cop = |carnot: f64| carnot * 20.3 / (280.0 - 20.3);
+        // Power with every stage up to this one running: the first stage of
+        // either cooled tier is the broad-area cooler; zero boil-off's
+        // second removes everything the insulation lets in, at half the
+        // efficiency.
+        let power = |tier: i32, stage: usize| match (tier, stage) {
+            (_, 0) => 0.0,
+            (catalog::TIER_ZBO, 2) => leak * 0.10 / cop(0.10),
+            _ => leak * 0.09 / cop(0.20),
+        };
+        for (tier, shares) in table {
+            let craft = catalog::CraftDef {
+                name: String::new(),
+                title: "Tiers".to_string(),
+                root_height: 0.0,
+                parts: ["probeCore", "rtg", "cryoTank"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| catalog::CraftPart {
+                        part: name.to_string(),
+                        parent: i.checked_sub(1).map(|_| 0),
+                        stage: None,
+                        feeds: Vec::new(),
+                        placement: Default::default(),
+                        tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 2000.0, tier }]),
+                    })
+                    .collect(),
+            };
+            let mut w = World::new("tiers");
+            let v = w.launch_craft(catalog::Catalog::builtin(), &craft, kin()).unwrap();
+            assert_eq!(part(&w, v, "cryoTank").tanks[0].cooling_stage as usize, shares.len() - 1, "launched with the cooler at its highest stage");
+            for (stage, share) in shares.iter().enumerate().rev() {
+                part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = stage as u32;
+                w.vessels.get_mut(&v).unwrap().dirty = true;
+                let mut sims = Sims::new();
+                sims.sync(&mut w, &bodies());
+                let lh2 = &part(&w, v, "cryoTank").tanks[0];
+                assert!((lh2.boiloff_rate - lh2_boiloff(*share)).abs() < 1e-15, "tier {tier} stage {stage}: {}", lh2.boiloff_rate);
+                assert!((lh2.level.rate + lh2.boiloff_rate).abs() < 1e-15);
+                assert!((lh2.cooler_power().0 - power(tier, stage)).abs() < 1e-12, "tier {tier} stage {stage}: {} W", lh2.cooler_power().0);
+                // The bus balances: the generator makes what the avionics
+                // and the cooler take.
+                let made = part(&w, v, "rtg").devices.generator * 40.0;
+                assert!((made - 30.0 - lh2.cooler_power().0).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cooler_short_of_power_keeps_less_and_the_loss_goes_toward_the_passive_share() {
+        // The generator is gone and the battery is flat: nothing powers
+        // the cooler, and the slice loses what its insulation lets through.
+        let (mut w, v) = launched("two-stage");
+        let rtg = part(&w, v, "rtg").id;
+        w.destroy_part(v, rtg).unwrap();
+        part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert_eq!(lh2.cooling_stage, 1, "it is still asked to run");
+        assert_eq!(lh2.cooler_power().0, 0.0);
+        assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15, "{}", lh2.boiloff_rate);
+
+        // A generator that makes the avionics' 30 W and half of what the
+        // cooler wants, and a flat battery. The avionics are the more
+        // important load and are served whole; the cooler runs at half,
+        // and the loss is half way between the two shares: it is linear
+        // in what the cooler gets.
+        let (mut w, v) = launched("two-stage");
+        part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
+        let rtg = part_mut(&mut w, v, "rtg");
+        let mut weaker = (**rtg.def.as_ref().unwrap()).clone();
+        weaker.generator_watts = 30.0 + cooler_watts() / 2.0;
+        rtg.def = Some(std::sync::Arc::new(weaker));
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        assert_eq!(part(&w, v, "probeCore").devices.load, 1.0);
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert!((lh2.cooler_stages[0].activity - 0.5).abs() < 1e-9, "{}", lh2.cooler_stages[0].activity);
+        assert!((lh2.cooler_power().0 - cooler_watts() / 2.0).abs() < 1e-9 && (lh2.cooler_power().1 - cooler_watts()).abs() < 1e-12);
+        assert!((lh2.boiloff_rate - (lh2_boiloff(0.10) + lh2_boiloff(0.01)) / 2.0).abs() < 1e-12, "{}", lh2.boiloff_rate);
+        // Conservation: what the tank loses is what boils off, and nothing
+        // is made by the cooler; over time the level falls by exactly that.
+        let (mut w, mut sims, v) = running("two-stage");
+        let start = total(&w, v, "Liquid Hydrogen", 0.0);
+        sims.advance(&mut w, &bodies(), 10_000.0);
+        let lost = start - total(&w, v, "Liquid Hydrogen", 10_000.0);
+        assert!((lost - lh2_boiloff(0.01) * 10_000.0).abs() < 1e-9, "{lost}");
+        assert_eq!(total(&w, v, "Liquid Oxygen", 10_000.0), total(&w, v, "Liquid Oxygen", 0.0));
+    }
+
+    #[test]
+    fn throttle_scales_consumption_linearly() {
+        let (mut w, mut sims, v) = running("two-stage");
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        let full = part(&w, v, "boosterTank").mass(0.0).rate;
+        ignite(&mut w, v, "boosterEngine", 0.25);
+        sims.sync(&mut w, &bodies());
+        let quarter = part(&w, v, "boosterTank").mass(0.0).rate;
+        assert!((quarter - 0.25 * full).abs() < 1e-9);
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.25);
+    }
+
+    // ---- Reach and drain rank from staging (decision D8) -------------------
+
+    #[test]
+    fn a_stage_is_what_one_staging_event_discards_and_ranks_follow_the_staging_order() {
+        let (w, v) = launched("two-stage");
+        let vessel = &w.vessels[&v];
+        let stage = vessel.discard_stages();
+        let of = |name: &str| stage[&part(&w, v, name).id];
+        // Firing order: booster engine (2), decoupler (1), upper engine (0).
+        assert_eq!(of("boosterTank"), 1);
+        assert_eq!(of("boosterEngine"), 1);
+        assert_eq!(of("decoupler"), 1);
+        assert_eq!(of("cryoTank"), NEVER_DISCARDED);
+        assert_eq!(of("vacEngine"), NEVER_DISCARDED);
+
+        // Drain rank is the staging order, as `drain_rank_from_staging`
+        // gives it: the decoupler's stage is the second of three events.
+        let layout = Layout::build(vessel, 0.0);
+        for (i, key) in layout.stores.iter().enumerate() {
+            let StoreKey::Tank(p, _) = key else { continue };
+            let expect = if *p == part(&w, v, "boosterTank").id {
+                drain_rank_from_staging(Some(1), 3)
+            } else {
+                drain_rank_from_staging(None, 3)
+            };
+            assert_eq!(layout.problem.stores[i].drain_rank, expect);
+        }
+        assert!(drain_rank_from_staging(Some(1), 3) > drain_rank_from_staging(None, 3));
+    }
+
+    #[test]
+    fn stage_numbers_do_not_move_when_a_stage_fires_and_a_separation_leaves_two_whole_vessels() {
+        let (mut w, v) = launched("two-stage");
+        let before = w.vessels[&v].discard_stages();
+        let decoupler = part(&w, v, "decoupler").id;
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            vessel.stages.remove(0); // booster ignition
+            assert_eq!(vessel.discard_stages(), before);
+            vessel.stages.remove(0); // the decoupler
+        }
+        // The server separates in the step in which the stage fires: there
+        // is no vessel with a fired decoupler still in it. Each half is
+        // then one stage of its own, with nothing left to discard.
+        let new = w.separate(v, decoupler).unwrap();
+        assert!(w.vessels[&v].discard_stages().values().all(|s| *s == NEVER_DISCARDED));
+        assert!(w.vessels[&new].discard_stages().values().all(|s| *s == NEVER_DISCARDED));
+        // So the booster engine cannot reach the upper stage's oxygen: it
+        // is not in the same vessel.
+        assert!(w.vessels[&new].parts.iter().all(|p| p.name != "cryoTank"));
+    }
+
+    /// Rates of the three kerolox tanks of `drop-tanks`: core, then the two
+    /// drop tanks.
+    fn rp1_rates(w: &World, v: VesselId) -> Vec<f64> {
+        w.vessels[&v].parts.iter().filter(|p| p.name == "boosterTank").map(|p| p.tanks[0].level.rate).collect()
+    }
+
+    #[test]
+    fn tanks_marked_as_feeding_a_stage_feed_it_and_drain_before_the_tanks_that_stay() {
+        let (mut w, mut sims, v) = running("drop-tanks");
+        let stage = w.vessels[&v].discard_stages();
+        let tanks: Vec<PartId> = w.vessels[&v].parts.iter().filter(|p| p.name == "boosterTank").map(|p| p.id).collect();
+        assert_eq!(tanks.iter().map(|t| stage[t]).collect::<Vec<_>>(), vec![NEVER_DISCARDED, 0, 0]);
+
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 1.0);
+        let rp1 = flows("boosterEngine")[0].1;
+        // The drop tanks leave first, so they drain first, sharing the
+        // engine's flow equally; the core tank is not touched.
+        let rates = rp1_rates(&w, v);
+        assert_eq!(rates[0], 0.0);
+        assert!((rates[1] + rp1 / 2.0).abs() < 1e-9 && (rates[2] + rp1 / 2.0).abs() < 1e-9, "{rates:?}");
+
+        // Both drop tanks run dry in the same instant; the core takes over
+        // with no gap in thrust.
+        let dry = 2.0 * 1350.0 / rp1;
+        assert!((sims.next_event(v).unwrap() - dry).abs() < 1e-9);
+        sims.advance(&mut w, &bodies(), dry + 1.0);
+        let rates = rp1_rates(&w, v);
+        assert!((rates[0] + rp1).abs() < 1e-9 && rates[1] == 0.0 && rates[2] == 0.0, "{rates:?}");
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 1.0);
+        assert!((total(&w, v, "RP-1", dry + 1.0) - (1350.0 - rp1)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn without_a_mark_a_tank_feeds_only_its_own_stage() {
+        let (mut w, v) = launched("drop-tanks");
+        for p in &mut w.vessels.get_mut(&v).unwrap().parts {
+            p.feeds.clear();
+        }
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        let rp1 = flows("boosterEngine")[0].1;
+        let rates = rp1_rates(&w, v);
+        assert!((rates[0] + rp1).abs() < 1e-9 && rates[1] == 0.0 && rates[2] == 0.0, "{rates:?}");
+        // When the core runs dry the engine stops, with two full tanks
+        // hanging beside it.
+        sims.advance(&mut w, &bodies(), 1350.0 / rp1 + 1.0);
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.0);
+        assert_eq!(total(&w, v, "RP-1", w.ut), 2.0 * 1350.0);
+    }
+
+    #[test]
+    fn a_mark_is_one_way_and_names_a_stage_not_a_tank() {
+        // Mark the core tank as feeding the drop tanks' stage instead: no
+        // consumer there, so nothing changes for the engine, and the drop
+        // tanks (unmarked now) cannot reach it.
+        let (mut w, v) = launched("drop-tanks");
+        for p in &mut w.vessels.get_mut(&v).unwrap().parts {
+            p.feeds = if p.name == "boosterTank" && p.feeds.is_empty() { vec![0, 7] } else { vec![] };
+        }
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        assert!(w.vessels[&v].fault.is_none(), "a mark naming a stage the vessel does not have is ignored");
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        let rates = rp1_rates(&w, v);
+        assert!(rates[0] < 0.0 && rates[1] == 0.0 && rates[2] == 0.0, "{rates:?}");
+    }
+
+    // ---- Structure changes -------------------------------------------------
+
+    #[test]
+    fn a_structure_change_rebuilds_the_simulation_and_leaves_unaffected_stores_on_their_segments() {
+        let (mut w, mut sims, v) = running("two-stage");
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 10.0);
+        let before = w.vessels[&v].clone();
+        let mass_before: f64 = w.vessels[&v].mass(10.0);
+
+        // The RTG is knocked off. Tanks and engine are unaffected: their
+        // segments are the same to the bit and nothing is reported for them.
+        let rtg = part(&w, v, "rtg").id;
+        w.destroy_part(v, rtg).unwrap();
+        let changes = sims.sync(&mut w, &bodies());
+        let c = &changes[&v];
+        assert!(c.tanks.is_empty() && c.output.is_empty(), "{c:?}");
+        for p in &w.vessels[&v].parts {
+            assert_eq!(p.tanks, before.part(p.id).unwrap().tanks);
+        }
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 1.0);
+        // The battery now carries the avionics.
+        let core = part(&w, v, "probeCore");
+        assert_eq!(c.power, BTreeSet::from([core.id]));
+        let b = core.battery.as_ref().unwrap();
+        assert_eq!((b.level.ut, b.level.value), (10.0, 18_000.0));
+        assert!((b.level.rate + 30.0 + cooler_watts()).abs() < 1e-9, "the avionics and the cooler: {}", b.level.rate);
+        assert!((w.vessels[&v].mass(10.0) - (mass_before - 80.0)).abs() < 1e-9);
+
+        // Staging: the booster leaves, still burning. Each half has its own
+        // simulation; the booster's tank carries on along its segment.
+        let decoupler = part(&w, v, "decoupler").id;
+        let set = crate::world::subtree(&w.vessels[&v], decoupler);
+        let tank_before = part(&w, v, "boosterTank").tanks.clone();
+        let debris = w.split(v, &[(set, None)]).unwrap()[0];
+        w.vessels.get_mut(&debris).unwrap().throttle = 1.0;
+        let changes = sims.sync(&mut w, &bodies());
+        assert!(!changes.contains_key(&v), "nothing on the upper stage changed: {changes:?}");
+        assert_eq!(part(&w, debris, "boosterTank").tanks, tank_before);
+        assert_eq!(part(&w, debris, "boosterEngine").thrust_fraction, 1.0);
+        let rp1 = flows("boosterEngine")[0].1;
+        sims.advance(&mut w, &bodies(), 20.0);
+        assert!((total(&w, debris, "RP-1", 20.0) - (1350.0 - 20.0 * rp1)).abs() < 1e-9);
+    }
+
+    // ---- Sunlight, the fuel cell and long spans ----------------------------
+
+    #[test]
+    fn daylight_is_the_cylinder_shadow_of_the_body_being_orbited() {
+        let d = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
+        let period = std::f64::consts::TAU * (700_000.0f64.powi(3) / KERBIN_MU).sqrt();
+        // From one sunset to the next the Sun's direction has moved on with
+        // Kerbin's year: the cycle is the orbit's period as the Sun sees it.
+        let year = std::f64::consts::TAU * (13_599_840_256.0f64.powi(3) / 1.1723328e18).sqrt();
+        let synodic = 1.0 / (1.0 / period - 1.0 / year);
+        let night = synodic * (KERBIN_RADIUS / 700_000.0).asin() / std::f64::consts::PI;
+        assert!((d.period - synodic).abs() < 1e-6, "{} against {synodic}", d.period);
+        assert!(d.period > period + 0.3);
+        assert!(d.from <= 0.0 && d.until > 0.0 && (d.until - d.from - year / 72.0).abs() < 1e-6);
+        assert!(((d.sunrise - d.sunset) - night).abs() < 1e-3, "{d:?} against a night of {night}");
+        // A year on the shadow has gone once round the orbit and is back.
+        let later = daylight(&bodies(), &low_orbit(), year).unwrap();
+        assert!(((later.sunrise - later.sunset) - night).abs() < 1e-3);
+        let half = daylight(&bodies(), &low_orbit(), year / 2.0).unwrap();
+        let phase = |d: &Daylight| (d.sunset / period).rem_euclid(1.0);
+        assert!(((phase(&half) - phase(&d)).rem_euclid(1.0) - 0.5).abs() < 0.02, "half a year on, the night is on the other side of the orbit");
+        assert!(d.lit(d.sunset - 1.0) && !d.lit(d.sunset + 1.0) && !d.lit(d.sunrise - 1.0) && d.lit(d.sunrise + 1.0));
+        assert!(!d.lit(d.sunset + 1.0 + 4000.0 * d.period));
+
+        // Too high for the shadow to matter is not the case anywhere on an
+        // equatorial orbit; an escape trajectory, a sub-surface orbit, an
+        // orbit about the star and an unknown body have no cycle.
+        let with = |f: &dyn Fn(&mut Orbit)| {
+            let mut o = low_orbit();
+            f(&mut o);
+            daylight(&bodies(), &o, 0.0)
+        };
+        assert!(with(&|o| o.elements.eccentricity = 1.5).is_none());
+        assert!(with(&|o| o.elements.semi_major_axis = 500_000.0).is_none());
+        assert!(with(&|o| o.body = 0).is_none());
+        assert!(with(&|o| o.body = 99).is_none());
+        assert!(with(&|o| o.elements.semi_major_axis = f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_vessel_on_the_ground_has_a_day_as_long_as_the_sun_takes_to_come_round() {
+        let b = bodies();
+        let (mut w, v) = launched("power-sat");
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        // On Kerbin's equator.
+        vessel.kinematics = Kinematics { body: 1, position: [600_000.0, 0.0, 0.0], situation: crate::world::Situation::Landed, ..vessel.kinematics };
+        vessel.set_surface(&b, 0.0).unwrap();
+        let Sunlight::Cycle(d) = sunlight(&b, vessel, 0.0) else { panic!("a rotating body has days") };
+        // Kerbin turns once in 21,549.425 s and goes round the Sun the same
+        // way: the Sun comes round a little later each day.
+        let year = std::f64::consts::TAU * (13_599_840_256.0f64.powi(3) / 1.1723328e18).sqrt();
+        let solar_day = 1.0 / (1.0 / 21_549.425 - 1.0 / year);
+        assert!((d.period - solar_day).abs() < 1e-3, "{} against {solar_day}", d.period);
+        assert!(((d.sunrise - d.sunset) - solar_day / 2.0).abs() < 1.0, "half of it is night, on the equator: {d:?}");
+        // And what the schedule says is what the geometry says, at any time
+        // in its window.
+        for k in 0..200 {
+            let ut = d.from + (d.until - d.from) * k as f64 / 200.0 + 13.0;
+            let mut at = vessel.clone();
+            at.kinematics = at.rails_kinematics(&b, ut).unwrap();
+            let near_edge = ((ut - d.sunset).rem_euclid(d.period)).min((ut - d.sunrise).rem_euclid(d.period)) < 30.0
+                || (d.period - (ut - d.sunset).rem_euclid(d.period)) < 30.0
+                || (d.period - (ut - d.sunrise).rem_euclid(d.period)) < 30.0;
+            if !near_edge {
+                assert_eq!(d.lit(ut), lit_at(&b, &at, ut), "at UT {ut}");
+            }
+        }
+        // The simulation follows it: the panel is on by day and off by night.
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &b);
+        sims.advance(&mut w, &b, d.sunset + 100.0);
+        assert!(!w.vessels[&v].sunlit);
+        sims.advance(&mut w, &b, d.sunrise + 100.0);
+        assert!(w.vessels[&v].sunlit);
+    }
+
+    #[test]
+    fn a_vessel_under_physics_is_lit_by_where_it_was_last_reported() {
+        let b = bodies();
+        let (mut w, v) = launched("power-sat");
+        let sun = trajectory::sun_direction(&b, 1, 0.0).unwrap();
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.kinematics.situation = crate::world::Situation::Orbiting;
+        let at = |k: f64| [sun[0] * k, sun[1] * k, sun[2] * k];
+        vessel.kinematics.position = at(700_000.0);
+        assert!(lit_at(&b, vessel, 0.0), "on the sunward side");
+        vessel.kinematics.position = at(-700_000.0);
+        assert!(!lit_at(&b, vessel, 0.0), "behind the body");
+        vessel.kinematics.position = at(-7.0e9);
+        assert!(!lit_at(&b, vessel, 0.0), "the shadow is a cylinder: it does not end");
+        vessel.kinematics.position = [-sun[1] * 700_000.0, sun[0] * 700_000.0, 0.0];
+        assert!(lit_at(&b, vessel, 0.0), "beside the body");
+        // The simulation takes it when the vessel is marked.
+        let mut sims = Sims::new();
+        vessel.kinematics.position = at(-700_000.0);
+        sims.sync(&mut w, &b);
+        assert!(!w.vessels[&v].sunlit);
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.kinematics.position = at(700_000.0);
+        vessel.dirty = true;
+        sims.sync(&mut w, &b);
+        assert!(w.vessels[&v].sunlit);
+    }
+
+    /// `power-sat` in low orbit with its cryocooler on, and the shadow
+    /// cycle of its third orbit (by when the battery has seen a whole day).
+    fn satellite() -> (World, Sims, VesselId, Daylight) {
+        let (mut w, v) = launched("power-sat");
+        part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = 1;
+        put_on_rails(&mut w, v);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        let d = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
+        let d = Daylight { sunset: d.sunset + 2.0 * d.period, sunrise: d.sunrise + 2.0 * d.period, ..d };
+        (w, sims, v, d)
+    }
+
+    #[test]
+    fn the_fuel_cell_carries_the_battery_through_the_night_on_its_controller() {
+        let (mut w, mut sims, v, d) = satellite();
+        let battery = |w: &World| part(w, v, "probeCore").battery.clone().unwrap();
+        let cell = |w: &World| (part(w, v, "fuelCell").fuel_cell_running, part(w, v, "fuelCell").devices.fuel_cell);
+        // What the vessel draws: the avionics' 30 W and the 4 W of the
+        // hydrogen's cryocooler, which keeps boil-off to a hundredth.
+        let load = 30.0 + cooler_watts();
+        let boiloff = lh2_boiloff(0.01);
+        // Late in the day: the battery is full and the panel is curtailed to
+        // what they take.
+        sims.advance(&mut w, &bodies(), d.sunset - 1.0);
+        assert!(w.vessels[&v].sunlit);
+        assert_eq!(battery(&w).level.value, 18_000.0);
+        assert!((part(&w, v, "solarPanel").devices.solar - load / 60.0).abs() < 1e-9);
+        assert_eq!(cell(&w), (false, 0.0));
+
+        let (lh2_at_sunset, measured_at) = (total(&w, v, "Liquid Hydrogen", w.ut), w.ut);
+
+        // Sunset: 30 W from the battery.
+        sims.advance(&mut w, &bodies(), d.sunset + 1.0);
+        assert!(!w.vessels[&v].sunlit);
+        assert_eq!(part(&w, v, "solarPanel").devices.solar, 0.0);
+        let b = battery(&w);
+        assert!((b.level.ut - d.sunset).abs() < 1e-9 && (b.level.rate + load).abs() < 1e-9);
+
+        // At 20% the controller starts the cell: 50 W against 30 W.
+        let start = d.sunset + 0.8 * 18_000.0 / load;
+        assert!(start < d.sunrise, "the night is long enough to need the cell");
+        assert!((sims.next_event(v).unwrap() - start).abs() < 1e-6);
+        sims.advance(&mut w, &bodies(), start + 1.0);
+        let b = battery(&w);
+        assert_eq!(b.level.value, 0.2 * 18_000.0, "exactly at the threshold");
+        assert!((b.level.rate - (50.0 - load)).abs() < 1e-9);
+        assert_eq!(cell(&w), (true, 1.0));
+        assert!(!b.low, "the alarm level is never reached");
+        let lh2 = &part(&w, v, "cryoTank").tanks[0];
+        assert!((lh2.level.rate + 1.25e-5 + boiloff).abs() < 1e-12, "the cell burns hydrogen");
+
+        // Sunrise: panel and cell together until 80%, then the cell stops.
+        sims.advance(&mut w, &bodies(), d.sunrise + 1.0);
+        assert!((battery(&w).level.rate - (110.0 - load)).abs() < 1e-9);
+        let at_sunrise = 3600.0 + (50.0 - load) * (d.sunrise - start);
+        let stop = d.sunrise + (0.8 * 18_000.0 - at_sunrise) / (110.0 - load);
+        sims.advance(&mut w, &bodies(), stop + 1.0);
+        let b = battery(&w);
+        assert_eq!(b.level.value, 0.8 * 18_000.0);
+        assert!((b.level.ut - stop).abs() < 1e-6 && (b.level.rate - (60.0 - load)).abs() < 1e-9);
+        assert_eq!(cell(&w), (false, 0.0));
+        assert!((part(&w, v, "cryoTank").tanks[0].level.rate + boiloff).abs() < 1e-15);
+        // Hydrogen gone: the cell's rate for exactly the time it ran, and
+        // the boil-off of the whole span.
+        let gone = lh2_at_sunset - total(&w, v, "Liquid Hydrogen", w.ut);
+        assert!((gone - 1.25e-5 * (stop - start) - boiloff * (w.ut - measured_at)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_long_span_is_skipped_in_whole_orbits_and_equals_event_by_event_simulation() {
+        let (mut skipped, mut sims_a, v, d) = satellite();
+        let (mut plain, mut sims_b, _, _) = satellite();
+        sims_b.set_cycle_skipping(false);
+        let end = 300.25 * d.period;
+        sims_a.advance(&mut skipped, &bodies(), end);
+        sims_b.advance(&mut plain, &bodies(), end);
+        let (events_a, periods_a, _) = sims_a.stats();
+        let (events_b, periods_b, _) = sims_b.stats();
+        // Skipping starts again in each sunlight window (five in this span).
+        assert!(periods_a > 270 && events_a < 150, "{events_a} events, {periods_a} orbits skipped");
+        assert!(periods_b == 0 && events_b > 5 * 300, "{events_b} events");
+
+        // Invariant 13: every store as event-by-event simulation leaves it,
+        // to a millionth of its capacity, on the same rate.
+        for (a, b) in skipped.vessels[&v].parts.iter().zip(&plain.vessels[&v].parts) {
+            let stores_a = a.tanks.iter().map(|t| (t.level, t.capacity)).chain(a.battery.iter().map(|x| (x.level, x.capacity)));
+            let stores_b = b.tanks.iter().map(|t| (t.level, t.capacity)).chain(b.battery.iter().map(|x| (x.level, x.capacity)));
+            for ((la, cap), (lb, _)) in stores_a.zip(stores_b) {
+                assert!((la.at(end, cap) - lb.at(end, cap)).abs() <= 1e-6 * cap, "{la:?} against {lb:?}");
+                assert!((la.rate - lb.rate).abs() <= 1e-9, "{la:?} against {lb:?}");
+                assert!(la.ut <= end && la.ut > end - d.period, "the mirror is anchored in the last orbit: {la:?}");
+            }
+            assert_eq!((a.devices, a.fuel_cell_running), (b.devices, b.fuel_cell_running));
+        }
+        assert_eq!(skipped.vessels[&v].sunlit, plain.vessels[&v].sunlit);
+        // The cell ran every night: hydrogen fell by the same amount each orbit.
+        let burned = 2000.0 - total(&skipped, v, "Liquid Hydrogen", end);
+        assert!(burned > 300.0 * 1.25e-5 * 100.0, "{burned} L");
+    }
+
+    #[test]
+    fn a_vessel_with_more_events_than_one_frame_allows_lags_and_catches_up_to_the_same_state() {
+        let (mut reference, mut sims_ref, v, d) = satellite();
+        sims_ref.set_cycle_skipping(false);
+        let (mut w, v2) = launched("power-sat");
+        assert_eq!(v, v2);
+        part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = 1;
+        put_on_rails(&mut w, v);
+        // Seven events a frame, and no skipping: forty orbits take many frames.
+        let mut sims = Sims { options: Options { cycle_skipping: false, max_events: Some(7), ..options() }, ..Sims::new() };
+        sims.sync(&mut w, &bodies());
+
+        let end = 40.0 * d.period;
+        sims_ref.advance(&mut reference, &bodies(), end);
+        sims.advance(&mut w, &bodies(), end);
+        assert_eq!(w.ut, end, "the world's clock is KSP's");
+        let reached = sims.simulated_through().unwrap();
+        assert!(reached < 3.0 * d.period, "the vessel is behind: {reached}");
+        assert!(w.vessels[&v].fault.is_none(), "lagging is not a failure");
+        // What is reported is true as far as it goes: segments anchored no
+        // later than the UT reached.
+        let b = part(&w, v, "probeCore").battery.as_ref().unwrap();
+        assert!(b.level.ut <= reached);
+
+        let mut frames = 1;
+        while sims.simulated_through().unwrap() < end {
+            sims.advance(&mut w, &bodies(), end);
+            frames += 1;
+            assert!(frames < 1000);
+        }
+        assert!(frames > 20, "{frames}");
+        assert_eq!(w, reference, "the same state as a vessel that was never behind");
+    }
+
+    // ---- Saves -------------------------------------------------------------
+
+    #[test]
+    fn a_loaded_world_continues_exactly_as_the_saved_one_does() {
+        // Save mid-flight with everything in motion: a burn, boil-off, a
+        // battery on its way down with the fuel cell about to start.
+        for (craft, save_at, end) in [("two-stage", 20.0, 400.0), ("power-sat", 0.0, 0.0)] {
+            let (mut w, v) = launched(craft);
+            let mut sims = Sims::new();
+            let (save_at, end) = if craft == "power-sat" {
+                put_on_rails(&mut w, v);
+                let d = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
+                (d.sunset + 500.0, d.sunset + 6.3 * d.period)
+            } else {
+                sims.sync(&mut w, &bodies());
+                ignite(&mut w, v, "boosterEngine", 0.7);
+                (save_at, end)
+            };
+            sims.sync(&mut w, &bodies());
+            sims.advance(&mut w, &bodies(), save_at);
+            let bytes = crate::save::encode(&w);
+
+            let mut loaded = crate::save::decode(&bytes).unwrap();
+            let mut loaded_sims = Sims::new();
+            let changes = loaded_sims.sync(&mut loaded, &bodies());
+            // Loading changes nothing: the mirror the save held is the
+            // state the new simulation is in, segment for segment.
+            let mut expect = w.clone();
+            for vessel in expect.vessels.values_mut() {
+                vessel.revision = 1;
+            }
+            assert_eq!(loaded, expect, "{craft}");
+            assert!(changes.values().all(|c| !c.summary), "{craft}: {changes:?}");
+
+            // And from there the two worlds are the same world.
+            let mut ut = save_at;
+            while ut < end {
+                ut += (end - save_at) / 97.0;
+                let a = sims.advance(&mut w, &bodies(), ut);
+                let b = loaded_sims.advance(&mut loaded, &bodies(), ut);
+                assert_eq!(a, b, "{craft} at UT {ut}: the same parts change at the same frames");
+                let mut expect = w.clone();
+                for vessel in expect.vessels.values_mut() {
+                    vessel.revision = 1;
+                }
+                assert_eq!(loaded, expect, "{craft} at UT {ut}");
+            }
+            assert!(sims.stats().0 >= 3, "{craft}: something happened");
+        }
+    }
+
+    // ---- Failure (solver-spec §6.6) ----------------------------------------
+
+    #[test]
+    fn a_failed_solve_stops_the_vessel_visibly_and_a_structure_change_starts_it_again() {
+        let (mut w, v) = launched("two-stage");
+        let mut sims = Sims::strict();
+        sims.sync(&mut w, &bodies());
+        ignite(&mut w, v, "boosterEngine", 1.0);
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 5.0);
+        let rp1_at_failure = total(&w, v, "RP-1", 5.0);
+
+        sims.fail_next_solve(v);
+        ignite(&mut w, v, "boosterEngine", 0.5);
+        let changes = sims.sync(&mut w, &bodies());
+        let vessel = &w.vessels[&v];
+        assert!(vessel.fault.as_ref().is_some_and(|f| f.contains("resource simulation stopped")), "{:?}", vessel.fault);
+        assert!(changes[&v].summary);
+        assert_eq!(changes[&v].output.len(), vessel.parts.len(), "the client is told about every part");
+        for p in &vessel.parts {
+            assert_eq!(p.thrust_fraction, 0.0);
+            for t in &p.tanks {
+                assert_eq!((t.level.rate, t.boiloff_rate, t.level.ut), (0.0, 0.0, 5.0));
+            }
+        }
+        // It does not continue on stale rates, and it is not retried every
+        // frame.
+        assert!(sims.advance(&mut w, &bodies(), 50.0).is_empty());
+        assert!(sims.sync(&mut w, &bodies()).is_empty());
+        assert_eq!(total(&w, v, "RP-1", 50.0), rp1_at_failure);
+
+        // A structure change builds a new simulation from what is left.
+        let rtg = part(&w, v, "rtg").id;
+        w.destroy_part(v, rtg).unwrap();
+        let changes = sims.sync(&mut w, &bodies());
+        assert!(w.vessels[&v].fault.is_none());
+        assert!(changes[&v].summary);
+        assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.5);
+        sims.advance(&mut w, &bodies(), 60.0);
+        assert!(total(&w, v, "RP-1", 60.0) < rp1_at_failure);
+    }
+}

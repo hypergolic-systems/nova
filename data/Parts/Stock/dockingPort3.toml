@@ -1,0 +1,15 @@
+# Clamp-O-Tron Docking Port Jr. (stock `dockingPort3`).
+# Nova's design for it, ported from
+# configs/overrides/structural/dockingPortJr.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDockingNode. It left the part's ModuleCargoPart
+# in place.
+part = "dockingPort3"
+dry_mass_kg = 20           # stock's mass: the patch leaves it alone
+
+[docking_port]
+node_type = "size0"
+node_transform = "dockingNode"
+reference_node = "top"
+undock_impulse_ns = 50     # to each side: undockEjectionForce = 5 kN, halved, for one 0.02 s frame

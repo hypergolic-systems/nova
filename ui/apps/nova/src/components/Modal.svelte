@@ -120,10 +120,10 @@
     border: 1px solid var(--line-accent);
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.02em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     box-shadow:
-      inset 0 0 0 1px rgba(126, 245, 184, 0.06),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.06),
       0 24px 60px -8px rgba(0, 0, 0, 0.6),
       0 0 0 1px rgba(0, 0, 0, 0.4);
     backdrop-filter: blur(14px) saturate(125%);
@@ -150,18 +150,18 @@
   }
   .md__title {
     font-family: var(--font-display);
-    font-size: 13px;
-    letter-spacing: 0.18em;
+    font-size: var(--nv-t-title);
+    letter-spacing: 0;
     color: var(--accent);
-    text-shadow: 0 0 6px var(--accent-glow);
-    text-transform: uppercase;
+    text-shadow: none;
+    text-transform: none;
   }
   .md__subtitle {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-mute);
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
     white-space: nowrap;
   }
   .md__close {
@@ -171,7 +171,7 @@
     border: 1px solid transparent;
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: 16px;
+    font-size: var(--nv-t-name);
     line-height: 1;
     width: 22px;
     height: 22px;
@@ -185,7 +185,7 @@
   .md__close:focus-visible {
     color: var(--accent);
     border-color: var(--accent-dim);
-    background: rgba(126, 245, 184, 0.06);
+    background: rgba(255, 255, 255, 0.06);
     outline: none;
   }
 
@@ -204,12 +204,12 @@
     border-left: 1px solid var(--line);
   }
   .md__body::-webkit-scrollbar-thumb {
-    background: rgba(126, 245, 184, 0.18);
+    background: rgba(255, 255, 255, 0.18);
     border: 1px solid transparent;
     background-clip: padding-box;
   }
   .md__body::-webkit-scrollbar-thumb:hover {
-    background: rgba(126, 245, 184, 0.42);
+    background: rgba(255, 255, 255, 0.42);
     background-clip: padding-box;
   }
 

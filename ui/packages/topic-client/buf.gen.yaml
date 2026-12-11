@@ -1,0 +1,13 @@
+# TypeScript bindings for the topic channel, generated from the same
+# proto/nova_topics.proto the server compiles with prost. Output is
+# gitignored; `just ui-proto` (a dependency of every ui-* recipe) rebuilds it.
+version: v2
+clean: true
+inputs:
+  - directory: ../../../proto
+    paths:
+      - ../../../proto/nova_topics.proto
+plugins:
+  - local: protoc-gen-es
+    out: src/gen
+    opt: target=ts

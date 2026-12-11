@@ -126,11 +126,14 @@ jobs:
       - name: Typecheck
         run: just ui-typecheck
 
+      - name: Test
+        run: just ui-test
+
       - name: Build
         run: just ui-build
 
   rust:
-    name: Rust save-cli build + tests
+    name: Rust build + tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,9 +143,52 @@ jobs:
           workspaces: ". -> target"
 
       # prost-build invokes the system `protoc` binary at compile time
-      # to translate proto/nova.proto into the generated Rust module.
-      - name: Install protoc (prost-build dep)
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      # to translate proto/*.proto into the generated Rust modules.
+      # `just rust-test` includes nova-server's end-to-end tests, which start
+      # the server binary and fly scripted flights against it.
+      # highs-sys builds HiGHS with cmake and runs bindgen (libclang).
+      - name: Install protoc, cmake, libclang
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libclang-dev
 
       - uses: extractions/setup-just@v2
-      - run: just save-cli-test
+      - run: just rust-test
+
+  # The TypeScript topic client against a real nova-server process flown by
+  # the scripted client (ui/packages/topic-client/test/server-e2e.test.ts).
+  # Needs both toolchains, which is why it is a job of its own.
+  server-ui:
+    name: UI client against nova-server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: hypergolic-systems/dragonglass
+          path: dragonglass
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install protoc, cmake, libclang
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libclang-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'ui/package-lock.json'
+
+      - uses: extractions/setup-just@v2
+
+      - name: Install Dragonglass UI deps
+        working-directory: dragonglass/ui
+        run: npm install
+
+      - name: Bootstrap UI workspace
+        run: just ui-bootstrap
+
+      - name: Test
+        run: just ui-test-server
+

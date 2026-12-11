@@ -1,67 +1,86 @@
 <script lang="ts">
-  // Always-visible header at the top of the rack — just the vessel
-  // name as the panel's identity anchor. The situation, mass, parts,
-  // and crew counts that used to live here moved out: situation
-  // belongs in the top-bar status strip, and the other stats are
-  // either visible in their respective panels (parts surface as
-  // hardware in PWR/THM/PRP; crew in SYS) or telemetry the player
-  // rarely needs to scan from the top of the rack.
+  // The top of the vessel view: which vessel this is, where it is, and
+  // its orbit. The same three lines at every depth and in every scene.
+  //
+  // Orbit lives here, not in a top bar, because it belongs to the vessel:
+  // when the view shows a vessel other than the one being flown, this is
+  // that vessel's orbit.
 
-  import { useNovaVesselState } from '../../telemetry/use-nova-vessel-state.svelte';
-  import type { NovaVesselState } from '../../telemetry/nova-topics';
+  import type { Snippet } from 'svelte';
+  import { fmtDistance, fmtEta } from '../../ui/format';
 
   interface Props {
-    vesselId: string | (() => string | undefined);
+    name: string;
+    /** "Station, 9 crew", "Probe", "Design". */
+    who?: string;
+    /** "Low Kerbin orbit". */
+    situation?: string;
+    /** Mission elapsed time, formatted. */
+    met?: string;
+    orbit?: {
+      ap: number | null;
+      pe: number | null;
+      period: number | null;
+      inclination: number | null;
+    };
+    /** Under the identity block: "not flying this", or what can be done
+     *  with the vessel. */
+    banner?: Snippet;
   }
+  let { name, who, situation, met, orbit, banner }: Props = $props();
 
-  let { vesselId }: Props = $props();
-
-  const stateRef = useNovaVesselState(() =>
-    typeof vesselId === 'function' ? vesselId() : vesselId,
-  );
-  const state = $derived<NovaVesselState | undefined>(stateRef.current);
-  const name = $derived(state?.name ?? '');
+  const ap = $derived(orbit && orbit.ap !== null ? fmtDistance(orbit.ap) : null);
+  const pe = $derived(orbit && orbit.pe !== null ? fmtDistance(orbit.pe) : null);
 </script>
 
 <header class="vh">
-  <div class="vh__name" title={name || 'No vessel'}>{name || '—'}</div>
+  <div class="vh__row">
+    <h2 class="vh__name" title={name}>{name || 'No vessel'}</h2>
+    {#if who}<span class="vh__who">{who}</span>{/if}
+  </div>
+  {#if situation || met}
+    <div class="vh__row vh__row--sub">
+      <span class="vh__situation">{situation}</span>
+      {#if met}<span class="vh__met">{met}</span>{/if}
+    </div>
+  {/if}
+  {#if ap || pe}
+    <dl class="vh__orbit">
+      {#if ap}<div><dt>Ap</dt><dd>{ap.text}<span class="nv-unit"> {ap.unit}</span></dd></div>{/if}
+      {#if pe}
+        <div class:vh__neg={orbit!.pe! < 0}>
+          <dt>Pe</dt><dd>{pe.text}<span class="nv-unit"> {pe.unit}</span></dd>
+        </div>
+      {/if}
+      {#if orbit?.period}<div><dt>T</dt><dd>{fmtEta(orbit.period)}</dd></div>{/if}
+      {#if orbit?.inclination !== null && orbit?.inclination !== undefined}
+        <div><dt>i</dt><dd>{orbit.inclination.toFixed(1)}°</dd></div>
+      {/if}
+    </dl>
+  {/if}
+  {#if banner}{@render banner()}{/if}
 </header>
 
 <style>
-  .vh {
-    padding: 12px 14px 11px 14px;
-    /* Inscribed bottom seam so the header reads as a distinct
-       chassis bay above the accordion. Gradient fades the etched
-       line at the edges so it doesn't read as a hard rule. */
-    background:
-      linear-gradient(
-        to bottom,
-        rgba(126, 245, 184, 0.05) 0%,
-        rgba(126, 245, 184, 0.00) 100%
-      ),
-      linear-gradient(
-        to right,
-        transparent 0%,
-        var(--line-accent) 18%,
-        var(--line-accent) 82%,
-        transparent 100%
-      );
-    background-position: top left, bottom left;
-    background-size: 100% 100%, 100% 1px;
-    background-repeat: no-repeat;
-  }
-
+  .vh { padding: 10px var(--nv-s3) var(--nv-s2); display: flex; flex-direction: column; gap: 2px; }
+  .vh__row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--nv-s2); min-width: 0; }
   .vh__name {
-    font-family: var(--font-display);
-    font-size: 17px;
-    line-height: 1.05;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--accent);
-    text-shadow: 0 0 10px var(--accent-glow);
+    margin: 0;
+    font-size: var(--nv-t-name);
+    line-height: 20px;
+    font-weight: 700;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-    margin-top: -1px;
   }
+  .vh__who { flex: 0 0 auto; color: var(--nv-fg-2); white-space: nowrap; }
+  .vh__row--sub { color: var(--nv-fg-2); }
+  .vh__situation { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vh__met { flex: 0 0 auto; white-space: nowrap; }
+  .vh__orbit { display: flex; gap: var(--nv-s3); margin: 3px 0 0; white-space: nowrap; }
+  .vh__orbit div { display: flex; align-items: baseline; gap: 4px; }
+  .vh__orbit dt { color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
+  .vh__orbit dd { margin: 0; }
+  /* A periapsis below the surface: the trajectory ends at the ground. */
+  .vh__neg dd { color: var(--nv-fg-2); }
 </style>

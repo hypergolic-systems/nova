@@ -38,12 +38,21 @@ message CraftMetadata {
   Vec3   size = 10;          // bounding box size (X,Y,Z)
 }
 
+// A craft file (.nvc). nova-server writes `metadata` (name, part and stage
+// counts, dry mass) and `document`, and reads nothing else: `vessel`,
+// `rotation` and `editor_position` are the old mod's craft, which it still
+// compiles against.
 message CraftFile {
   CraftMetadata metadata = 1;
   reserved 2 to 6;            // v1: Name/Description/Facility/VesselType/Rotation
   Vessel vessel = 7;
   Quat   rotation = 8;
   Vec3   editor_position = 9; // editor world position of root part
+  // nova-server: the craft, as the editor's document holds it (structure,
+  // staging, configuration), with no loose parts, and with its parts
+  // numbered 1..n in order: a file holds no identity. Opening it gives
+  // every part a new id.
+  CraftDocument document = 10;
 }
 
 message SaveFile {
@@ -53,6 +62,100 @@ message SaveFile {
   GameMetadata game = 4;
   repeated Kerbal crew = 5;
   ScienceArchive science_archive = 6;
+  // nova-server: the server mints ids, so its counters are part of the
+  // world. Ids are never reused within a save.
+  uint32 active_vessel_id = 7;   // 0 for none
+  uint32 next_vessel_id = 8;
+  uint32 next_part_id = 9;
+  // nova-server: the craft open in the editor, if one is. Part ids in it
+  // come from next_part_id like every other part's.
+  CraftDocument editor_craft = 10;
+}
+
+// --- The editor's craft document (nova-server; architecture §9) ---
+//
+// The craft being built: the rooted craft, and the loose subtrees the
+// player has detached and is holding or has put down. A loose part is not
+// part of the craft, but it keeps its id and its configuration until the
+// part itself is deleted.
+message CraftDocument {
+  string name = 1;
+  // Changes with every change to the document.
+  uint64 revision = 2;
+  // The craft first (root first, parents before children), then each
+  // loose subtree in the same order.
+  repeated DocumentPart parts = 3;
+  // Firing order: the first fires first. A stage is identified by its id,
+  // which is never reused within a document.
+  repeated DocumentStage stages = 4;
+  uint32 next_stage_id = 5;
+  // Height of the root part's origin above the craft's lowest point,
+  // metres, as the editor measured it; 0 if it did not say.
+  double root_height = 6;
+  // Where the craft's root stands in the editor's own space, as the editor
+  // reported it. Carried for the client, which puts a craft it rebuilds
+  // from the document back where it stood; unset if it did not say.
+  Vec3 root_position = 7;
+}
+
+message DocumentPart {
+  uint32 id = 1;
+  string part_name = 2;
+  uint32 parent = 3;  // id; 0 for the root of the craft or of a loose subtree
+  bool loose = 4;     // in a loose subtree
+  // Pose in the editor's frame (KSP axes), the position relative to the
+  // root of the part's own tree.
+  Vec3 position = 5;
+  Quat rotation = 6;
+  Attachment attachment = 7;
+  // The other parts of its symmetry group, by id.
+  repeated uint32 symmetry = 8;
+  bool mirror = 9;  // mirror symmetry; radial otherwise
+  // Configuration, keyed by the part: what the definition's defaults do
+  // not say.
+  PartConfiguration configuration = 10;
+  // Its place in the staging order has been decided (by the default rule
+  // when it first became part of the craft, or by a command).
+  bool staging_decided = 11;
+  // What KSP's editor keeps about the part besides its pose. Carried for
+  // the client; the server reads none of it.
+  EditorPlacement editor = 12;
+}
+
+// A part's state in KSP's editor that its pose and attachment do not
+// determine, and that the editor needs back to go on editing a craft it
+// has rebuilt from a document: what its offset and rotate tools measure
+// from, how its mirror symmetry is turned, and which mesh a surface
+// attachment landed on. KSP's own fields, in KSP's axes; opaque to the
+// server.
+message EditorPlacement {
+  Vec3 att_pos = 1;        // Part.attPos
+  Vec3 att_pos0 = 2;       // Part.attPos0
+  Quat att_rot = 3;        // Part.attRotation
+  Quat att_rot0 = 4;       // Part.attRotation0
+  Vec3 mirror = 5;         // Part.mirrorVector
+  string srf_mesh = 6;     // Part.srfAttachNode.srfAttachMeshName
+}
+
+// What the player has chosen for one part. Everything absent is the
+// definition's default.
+message PartConfiguration {
+  // How the part's tank volume is divided, where that is not the default
+  // loadout. All full.
+  bool has_tanks = 1;
+  repeated TankStructure tanks = 2;
+  // Stages its tanks are marked as feeding (TankVolumeStructure.feeds_stages).
+  repeated sint32 feeds_stages = 3;
+  // The engine (part id) its tanks were last loaded for; 0 once the player
+  // has set a loadout by hand.
+  uint32 loaded_for = 4;
+}
+
+message DocumentStage {
+  uint32 id = 1;
+  // Parts in this stage, loose ones included: a held part keeps its place
+  // in the order.
+  repeated uint32 parts = 2;
 }
 
 message GameMetadata {
@@ -97,8 +200,13 @@ message PartStructure {
   uint32 id = 1;              // index in craft, persistentId in save
   string part_name = 2;       // prefab lookup key
   int32  parent_index = 3;    // -1 for root
-  Vec3   org_pos = 4;         // canonical root-relative position (== stock Part.orgPos)
-  Quat   org_rot = 5;         // canonical root-relative rotation (== stock Part.orgRot)
+  // Canonical rest pose (stock Part.orgPos / orgRot), in KSP part axes. In a
+  // craft file it is relative to the root. nova-server keeps the pose a part
+  // was launched with, so in a vessel that split off another the poses are
+  // relative to the original craft's root and this vessel's root part is not
+  // at the identity: a reader takes them relative to the first part.
+  Vec3   org_pos = 4;
+  Quat   org_rot = 5;
   Attachment attachment = 6;  // null for root part
   Symmetry   symmetry = 7;    // null for non-symmetric parts
   // Only components with editor-configurable structure.
@@ -124,6 +232,12 @@ message TankVolumeStructure {
   double volume = 1;
   repeated TankStructure tanks = 2;
   double max_rate = 3;            // shared in/out cap, proportioned across tanks
+  // nova-server: stages these tanks are marked as feeding, besides their own
+  // (architecture D8, solver-spec §3.5). A stage is named by the number of
+  // the staging event that discards it: the number of stages still to fire
+  // after that event, so the last stage to fire is 0. -1 names the part of
+  // the vessel that is never discarded.
+  repeated sint32 feeds_stages = 4;
 }
 
 message TankStructure {
@@ -201,8 +315,20 @@ message TankVolumeState {
   repeated TankState tanks = 1;
 }
 
+// nova-server: a store's level as the resource simulation holds it between
+// events: `value` at `ut`, changing at `rate` per second. Saved as well as
+// the level at the save's UT so that a loaded world continues on exactly
+// the segment the saved one was on. A loader checks it against the level
+// and ignores it if the two disagree.
+message StoreSegment {
+  double ut = 1;
+  double value = 2;
+  double rate = 3;
+}
+
 message TankState {
-  // Currently-stored amount (litres for cryogens, units for storables).
+  // Stored amount at the save's UT (litres for cryogens, units for
+  // storables).
   double amount = 1;
   // Cryocooler stage for this slice.
   //   0 = off (passive insulation only).
@@ -214,10 +340,13 @@ message TankState {
   //                       the slice's tier is ZBO).
   // Passive tiers ignore this — they have no cooler hardware to run.
   int32 cooler_stage = 2;
+  StoreSegment segment = 3;
 }
 
 message BatteryState {
-  double value = 1;
+  double value = 1;       // joules at the save's UT
+  StoreSegment segment = 2;
+  bool low_alarm = 3;     // nova-server: the low-charge alarm is raised
 }
 
 // Off-LP accumulator state — see Nova.Core/Components/Accumulator.cs.
@@ -492,6 +621,55 @@ message FlightState {
   // currentStage at the default 0 and pressing space tries to fire
   // stage -1 → no parts → engine never activates.
   int32 current_stage = 5;
+  // nova-server: the kinematic snapshot of a vessel in the physics bubble
+  // (architecture §8), which only the KSP client has. Double precision, in
+  // the control channel's frame (proto/nova_control.proto).
+  KinematicState kinematics = 6;
+  // True when `orbit` is authoritative (the vessel is on rails).
+  bool on_rails = 7;
+  // nova-server: the throttle setpoint in double precision. `main_throttle`
+  // holds the same value rounded; a loader uses this one when the two agree.
+  double throttle = 8;
+  // nova-server: set for a vessel on rails on the ground. Then it is where
+  // the vessel is, and `kinematics` is that place at the save's UT.
+  SurfaceState surface = 9;
+}
+
+// Where a vessel stands, in the frame that turns with its body: +X through
+// the prime meridian at the equator, +Z north.
+message SurfaceState {
+  int32  body_index = 1;
+  Vec3D  position = 2;  // of the root part, from the body's centre, metres
+  QuatD  rotation = 3;  // of the root part, relative to the body-fixed axes
+}
+
+message Vec3D {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+message QuatD {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+  double w = 4;
+}
+
+message KinematicState {
+  int32  body_index = 1;
+  Vec3D  position = 2;          // body-centred inertial, metres
+  Vec3D  velocity = 3;          // metres per second
+  QuatD  rotation = 4;
+  Vec3D  angular_velocity = 5;  // rad/s
+  repeated PartKinematics parts = 6;  // may be empty for a rigid vessel
+}
+
+message PartKinematics {
+  uint32 id = 1;
+  Vec3D  position = 2;  // relative to the vessel
+  Vec3D  velocity = 3;
+  QuatD  rotation = 4;
 }
 
 message OrbitalState {

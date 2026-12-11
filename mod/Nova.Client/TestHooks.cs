@@ -1,0 +1,748 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using P = Nova.Protocol.Control;
+
+namespace Nova.Client {
+
+  // What the headless harness can ask and do (mod/Nova.TestDriver calls
+  // Call by reflection through its `nova` command, so neither assembly
+  // references the other). Nothing here is reachable in normal play.
+  public static class TestHooks {
+    public static object Call(string op, Dictionary<string, object> args) {
+      NovaClient nova = NovaClient.Instance;
+      if (nova == null) throw new InvalidOperationException("Nova.Client is not running");
+      return nova.Hook(op, args ?? new Dictionary<string, object>());
+    }
+  }
+
+  public sealed partial class NovaClient {
+    static string Text(Dictionary<string, object> args, string name, string fallback) =>
+      args.TryGetValue(name, out object v) && v != null ? v.ToString() : fallback;
+
+    internal object Hook(string op, Dictionary<string, object> args) {
+      switch (op) {
+        case "status": return HookStatus();
+        case "vessels": return HookVessels();
+        case "new_game": NewGame(Text(args, "title", "Harness")); return true;
+        case "launch":
+          launchRequestedAt = Time.realtimeSinceStartup;
+          Launch(Text(args, "craft", "slice"), Text(args, "site", "LaunchPad"));
+          return true;
+        case "stage": Stage(); return true;
+        case "quicksave": Quicksave(); return true;
+        case "quickload": Quickload(); return true;
+        case "revert": RevertToLaunch(); return true;
+        case "reset_measurements": stats.ResetMeasurements(); return true;
+        case "watch":
+          watches.Add(Convert.ToDouble(args["ut"], System.Globalization.CultureInfo.InvariantCulture));
+          return true;
+        case "samples": return new List<object>(samples.ToArray());
+        case "thrust_changes": return new List<object>(thrustChanges.ToArray());
+        case "separations": return new List<object>(separationLog.ToArray());
+        case "attach_nodes": return HookAttachNodes(Text(args, "part", ""));
+        case "reported_parts": return HookReportedParts();
+        case "prefabs": return HookPrefabs();
+        case "switch_to": SwitchTo(Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture)); return true;
+        // Stock's way of switching vessel (the [ and ] keys, the map view),
+        // to prove it is a request to the server and not a switch.
+        case "stock_switch": {
+          uint id = Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture);
+          if (!live.TryGetValue(id, out LiveVessel target) || target.Vessel == null) throw new ArgumentException("no live vessel " + id);
+          bool force = Text(args, "force", "false") == "true";
+          return force ? FlightGlobals.ForceSetActiveVessel(target.Vessel) : FlightGlobals.SetActiveVessel(target.Vessel);
+        }
+        // Stock's own choice of the next vessel after the active one's
+        // root is destroyed (FlightLogger), which must do nothing.
+        case "stock_attempt_switch": {
+          if (FlightLogger.fetch == null) throw new InvalidOperationException("no FlightLogger");
+          FlightLogger.fetch.AttemptVesselSwitch();
+          return true;
+        }
+        // The stock entry points, to prove the patches route them.
+        case "stock_quicksave": QuickSaveLoad.QuickSave(); return true;
+        case "stock_revert": FlightDriver.RevertToLaunch(); return true;
+        case "stock_save": return GamePersistence.SaveGame("persistent", HighLogic.SaveFolder, SaveMode.OVERWRITE);
+        // Stock's way into the editor, which RequestScene then answers.
+        case "stock_editor": EditorDriver.StartEditor(EditorFacility.VAB); return true;
+        // ---- The editor (EditorHooks.cs) -------------------------------------
+        case "editor": return HookEditor();
+        case "editor_part_list": return HookEditorPartList();
+        case "editor_pick": return HookEditorPick(args);
+        case "editor_attach": return HookEditorAttach(args);
+        case "editor_detach": return HookEditorDetach(args);
+        case "editor_drop": return HookEditorDrop();
+        case "editor_delete": return HookEditorDelete();
+        // Stock's undo and redo (Ctrl+Z, Ctrl+Y).
+        case "editor_undo": HarmonyLib.AccessTools.Method(typeof(EditorLogic), "RestoreState").Invoke(EditorLogic.fetch, new object[] { -1 }); return true;
+        case "editor_redo": HarmonyLib.AccessTools.Method(typeof(EditorLogic), "RestoreState").Invoke(EditorLogic.fetch, new object[] { 1 }); return true;
+        // Stock's launch button.
+        case "editor_launch": EditorLogic.fetch.launchVessel(); return true;
+        case "editor_copy": return HookEditorCopy(args);
+        case "editor_reroot": return HookEditorReroot(args);
+        case "editor_offset": return HookEditorTweak(args, false);
+        case "editor_rotate": return HookEditorTweak(args, true);
+        case "editor_save": return HookEditorSave(args);
+        case "editor_new": return HookEditorNew();
+        case "editor_open": return HookEditorOpen(args);
+        case "editor_load_button": return EditorLogic.fetch != null && EditorLogic.fetch.loadBtn != null && EditorLogic.fetch.loadBtn.gameObject.activeInHierarchy;
+        // Stock's revert to the editor (the pause menu's button).
+        case "stock_revert_to_editor": FlightDriver.RevertToPrelaunch(EditorFacility.VAB); return true;
+        case "failure_dialog": return failureShown;
+        // Destroy a part the way a collision does (Part.explode): KSP makes
+        // a vessel of each part attached to it, and then it is gone.
+        case "explode": {
+          uint id = Convert.ToUInt32(args["part"], System.Globalization.CultureInfo.InvariantCulture);
+          if (!FlightGlobals.FindLoadedPart(id, out Part doomed) || doomed == null) throw new ArgumentException("no loaded part " + id);
+          doomed.explode();
+          return true;
+        }
+        // ---- The world beyond the flight scene ------------------------------
+        case "ksp_vessels": return HookKspVessels();
+        case "tracking": return HookTracking();
+        case "notices": return new List<object>(notices.ToArray());
+        // What is holding stock's controls (time warp among them) locked.
+        case "input_locks": {
+          var locks = new Dictionary<string, object>();
+          foreach (KeyValuePair<string, ulong> kv in InputLockManager.lockStack) locks[kv.Key] = ((ControlTypes)kv.Value).ToString();
+          locks["timewarp_unlocked"] = InputLockManager.IsUnlocked(ControlTypes.TIMEWARP);
+          return locks;
+        }
+        case "request_scene": {
+          string name = Text(args, "scene", "TRACKSTATION");
+          RequestScene(FromKsp((GameScenes)Enum.Parse(typeof(GameScenes), name)));
+          return true;
+        }
+        // DEVELOPMENT AND TESTS ONLY (DevPlace): a vessel straight onto rails.
+        case "dev_place": {
+          var place = new P.DevPlace { Craft = Text(args, "craft", "slice"), Name = Text(args, "name", ""), Activate = Text(args, "activate", "false").ToLowerInvariant() == "true" };
+          if (args.ContainsKey("sma")) {
+            place.Orbit = new P.Orbit {
+              Body = (uint)Number(args, "body", FlightGlobals.GetHomeBodyIndex()),
+              SemiMajorAxis = Number(args, "sma", 0), Eccentricity = Number(args, "ecc", 0), Inclination = Number(args, "inc", 0),
+              Lan = Number(args, "lan", 0), ArgumentOfPeriapsis = Number(args, "argp", 0),
+              MeanAnomalyAtEpoch = Number(args, "mna", 0), Epoch = Number(args, "epoch", 0),
+            };
+          } else {
+            place.Surface = new P.SurfacePlace {
+              Site = Text(args, "site", ""), Body = (uint)Number(args, "body", FlightGlobals.GetHomeBodyIndex()),
+              Latitude = Number(args, "lat", 0) * Math.PI / 180.0, Longitude = Number(args, "lon", 0) * Math.PI / 180.0, Altitude = Number(args, "alt", 0),
+            };
+          }
+          Send("dev_place", new P.Command { DevPlace = place });
+          return true;
+        }
+        // The tracking station's own controls, as the player works them:
+        // stock's handlers, which the patches route to the server.
+        case "ts_select": {
+          KSP.UI.Screens.SpaceTracking station = Station();
+          uint id = Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture);
+          Vessel vessel = null;
+          if (id != 0 && (!FlightGlobals.FindVessel(id, out vessel) || vessel == null)) throw new ArgumentException("KSP has no vessel " + id);
+          station.SetVessel(vessel, true);
+          return true;
+        }
+        // Stock's filter buttons above the list: show every kind of vessel
+        // (debris is off until the player turns it on), or put it back.
+        case "ts_filter": {
+          Station();
+          int before = MapViewFiltering.GetFilterState();
+          if (args.ContainsKey("state")) MapViewFiltering.SetFilter((MapViewFiltering.VesselTypeFilter)(int)Number(args, "state", before));
+          else MapViewFiltering.SetFilter(MapViewFiltering.VesselTypeFilter.All);
+          return before;
+        }
+        case "ts_fly": Invoke(Station(), "BtnOnClick_FlySelectedVessel"); return true;
+        case "ts_terminate": Invoke(Station(), "OnVesselDeleteConfirm"); return true;
+        case "ts_recover": Invoke(Station(), "OnRecoverConfirm"); return true;
+        case "set_target": {
+          uint id = Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture);
+          if (!FlightGlobals.FindVessel(id, out Vessel vessel) || vessel == null) throw new ArgumentException("KSP has no vessel " + id);
+          FlightGlobals.fetch.SetVesselTarget(vessel, true);
+          return TargetId();
+        }
+        case "map": {
+          bool open = Text(args, "open", "true").ToLowerInvariant() == "true";
+          if (open && !MapView.MapIsEnabled) MapView.EnterMapView();
+          if (!open && MapView.MapIsEnabled) MapView.ExitMapView();
+          return MapView.MapIsEnabled;
+        }
+        // The pointer, with no mouse: stock's own hover handlers are called
+        // for the vessel's map icon or its row in the tracking station.
+        case "pointer": return HookPointer();
+        case "pointer_enter": HookHover(args, true); return HookPointer();
+        case "pointer_exit": HookHover(args, false); return HookPointer();
+        // ---- KSP's own orbital mechanics, to check the server's against ---
+        case "bodies": return HookBodies(args);
+        case "orbit_probe": return HookOrbitProbe(args);
+        case "stock_patch": return HookStockPatch(args);
+        default: throw new ArgumentException("unknown nova op '" + op + "'");
+      }
+    }
+
+    static double Number(Dictionary<string, object> args, string name, double fallback) =>
+      args.TryGetValue(name, out object v) && v != null ? Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture) : fallback;
+
+    static List<double> Numbers(Dictionary<string, object> args, string name) {
+      var list = new List<double>();
+      if (!args.TryGetValue(name, out object v) || v == null) return list;
+      if (v is System.Collections.IEnumerable many && !(v is string)) {
+        foreach (object x in many) list.Add(Convert.ToDouble(x, System.Globalization.CultureInfo.InvariantCulture));
+      } else {
+        foreach (string x in v.ToString().Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+          list.Add(double.Parse(x, System.Globalization.CultureInfo.InvariantCulture));
+      }
+      return list;
+    }
+
+    static KSP.UI.Screens.SpaceTracking Station() {
+      if (KSP.UI.Screens.SpaceTracking.Instance == null) throw new InvalidOperationException("not in the tracking station");
+      return KSP.UI.Screens.SpaceTracking.Instance;
+    }
+
+    static void Invoke(object target, string method) =>
+      HarmonyLib.AccessTools.Method(target.GetType(), method).Invoke(target, null);
+
+    static List<object> Vec(Vector3d v) => new List<object> { v.x, v.y, v.z };
+
+    static Dictionary<string, object> Elements(Orbit o) => new Dictionary<string, object> {
+      ["body"] = o.referenceBody != null ? o.referenceBody.flightGlobalsIndex : -1,
+      ["sma"] = o.semiMajorAxis,
+      ["ecc"] = o.eccentricity,
+      ["inc"] = o.inclination * Math.PI / 180.0,
+      ["lan"] = o.LAN * Math.PI / 180.0,
+      ["argp"] = o.argumentOfPeriapsis * Math.PI / 180.0,
+      ["mna"] = o.meanAnomalyAtEpoch,
+      ["epoch"] = o.epoch,
+    };
+
+    static Orbit OrbitFrom(Dictionary<string, object> args) => new Orbit(
+      Number(args, "inc", 0) * 180.0 / Math.PI, Number(args, "ecc", 0), Number(args, "sma", 0), Number(args, "lan", 0) * 180.0 / Math.PI,
+      Number(args, "argp", 0) * 180.0 / Math.PI, Number(args, "mna", 0), Number(args, "epoch", 0),
+      FlightGlobals.Bodies[(int)Number(args, "body", FlightGlobals.GetHomeBodyIndex())]);
+
+    // Every vessel KSP holds, whatever the server knows of it: the scene's
+    // vessels must be exactly the server's.
+    object HookKspVessels() {
+      var list = new List<object>();
+      double ut = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0;
+      if (FlightGlobals.Vessels != null) {
+        foreach (Vessel v in FlightGlobals.Vessels) {
+          if (v == null || v.state == Vessel.State.DEAD) continue;
+          var entry = new Dictionary<string, object> {
+            ["id"] = v.persistentId,
+            ["name"] = v.vesselName,
+            ["type"] = v.vesselType.ToString(),
+            ["situation"] = v.situation.ToString(),
+            ["loaded"] = v.loaded,
+            ["packed"] = v.packed,
+            ["ghost"] = IsGhost(v),
+            ["materialised"] = Find(v) != null,
+            ["part_objects"] = v.parts != null ? v.parts.Count : 0,
+            ["proto_parts"] = v.protoVessel != null ? v.protoVessel.protoPartSnapshots.Count : -1,
+            ["body"] = v.mainBody != null ? v.mainBody.flightGlobalsIndex : -1,
+            ["body_name"] = v.mainBody != null ? v.mainBody.bodyName : "",
+            ["latitude"] = v.latitude,
+            ["longitude"] = v.longitude,
+            ["altitude"] = v.altitude,
+            ["map_object"] = v.mapObject != null,
+            ["orbit_renderer"] = v.orbitRenderer != null,
+            ["orbit_drawn"] = v.orbitRenderer != null && v.orbitRenderer.drawMode != OrbitRendererBase.DrawMode.OFF,
+            ["patched_conics"] = v.patchedConicSolver != null,
+            ["target"] = HighLogic.LoadedSceneIsFlight && TargetId() == v.persistentId,
+            ["discovery"] = v.DiscoveryInfo != null ? v.DiscoveryInfo.Level.ToString() : "",
+          };
+          if (v.orbit != null && v.orbit.referenceBody != null) {
+            entry["orbit"] = Elements(v.orbit);
+            if (!v.LandedOrSplashed) {
+              Frames.OrbitState(v.orbit, ut, out Vector3d position, out Vector3d velocity);
+              entry["position"] = Vec(position);
+              entry["velocity"] = Vec(velocity);
+            } else {
+              P.Kinematics k = Frames.Of(v);
+              entry["position"] = new List<object> { k.Position.X, k.Position.Y, k.Position.Z };
+              entry["velocity"] = new List<object> { k.Velocity.X, k.Velocity.Y, k.Velocity.Z };
+            }
+          }
+          list.Add(entry);
+        }
+      }
+      return new Dictionary<string, object> {
+        ["ut"] = ut,
+        ["scene"] = HighLogic.LoadedScene.ToString(),
+        ["vessels"] = list,
+        ["ghosts"] = ghosts.Count,
+        ["target"] = HighLogic.LoadedSceneIsFlight ? TargetId() : 0,
+        ["warp_rate"] = TimeWarp.fetch != null ? TimeWarp.CurrentRate : 1f,
+        ["warp_index"] = TimeWarp.fetch != null ? TimeWarp.CurrentRateIndex : 0,
+      };
+    }
+
+    // The tracking station as stock shows it: the rows of its list and
+    // what is selected.
+    object HookTracking() {
+      KSP.UI.Screens.SpaceTracking station = Station();
+      var rows = new List<object>();
+      var widgets = HarmonyLib.Traverse.Create(station).Field("vesselWidgets").GetValue<List<KSP.UI.Screens.TrackingStationWidget>>();
+      if (widgets != null) {
+        foreach (KSP.UI.Screens.TrackingStationWidget widget in widgets) {
+          if (widget == null || widget.vessel == null) continue;
+          rows.Add(new Dictionary<string, object> {
+            ["id"] = widget.vessel.persistentId,
+            ["name"] = widget.vessel.vesselName,
+            ["type"] = widget.vessel.vesselType.ToString(),
+            ["shown"] = widget.gameObject.activeInHierarchy,
+          });
+        }
+      }
+      Vessel selected = station.SelectedVessel;
+      return new Dictionary<string, object> {
+        ["rows"] = rows,
+        ["selected"] = selected != null ? selected.persistentId : 0,
+        ["fly_enabled"] = station.FlyButton != null && station.FlyButton.interactable,
+        ["recover_enabled"] = station.RecoverButton != null && station.RecoverButton.interactable,
+        ["terminate_enabled"] = station.DeleteButton != null && station.DeleteButton.interactable,
+        ["map_target"] = PlanetariumCamera.fetch != null && PlanetariumCamera.fetch.target != null && PlanetariumCamera.fetch.target.vessel != null
+          ? PlanetariumCamera.fetch.target.vessel.persistentId : 0,
+      };
+    }
+
+    static object HookPointer() {
+      var keepOut = new List<object>();
+      foreach (Pointer.Rect r in Pointer.KeepOut) keepOut.Add(new List<object> { r.X, r.Y, r.W, r.H });
+      return new Dictionary<string, object> {
+        ["hovered"] = Pointer.Hovered,
+        ["source"] = Pointer.Source,
+        ["anchor"] = new List<object> { Pointer.Anchor.X, Pointer.Anchor.Y, Pointer.Anchor.W, Pointer.Anchor.H },
+        ["selected"] = Pointer.Selected,
+        ["keep_out"] = keepOut,
+        ["revision"] = Pointer.Revision,
+        ["frame"] = Pointer.Frame(),
+      };
+    }
+
+    // Call stock's hover handler for a vessel's row in the tracking
+    // station's list (where=list) or its map icon (where=map).
+    void HookHover(Dictionary<string, object> args, bool enter) {
+      uint id = Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture);
+      if (Text(args, "where", "list") == "list") {
+        var widgets = HarmonyLib.Traverse.Create(Station()).Field("vesselWidgets").GetValue<List<KSP.UI.Screens.TrackingStationWidget>>();
+        KSP.UI.Screens.TrackingStationWidget row = widgets != null ? widgets.Find(w => w != null && w.vessel != null && w.vessel.persistentId == id) : null;
+        if (row == null) throw new ArgumentException("the tracking station's list has no row for vessel " + id);
+        if (enter) row.OnMouseEnter(null); else row.OnMouseExit(null);
+        return;
+      }
+      if (!FlightGlobals.FindVessel(id, out Vessel vessel) || vessel == null) throw new ArgumentException("KSP has no vessel " + id);
+      KSP.UI.Screens.Mapview.MapNode node = vessel.mapObject != null ? vessel.mapObject.uiNode : null;
+      if (node == null && vessel.orbitRenderer != null)
+        node = HarmonyLib.Traverse.Create(vessel.orbitRenderer).Field("objectNode").GetValue<KSP.UI.Screens.Mapview.MapNode>();
+      if (node == null) throw new InvalidOperationException("vessel " + id + " has no map icon");
+      if (enter) node.OnPointerEnter(null); else node.OnPointerExit(null);
+    }
+
+    // The bodies as KSP has them now, and where its own orbits put them at
+    // the UTs asked for (`uts`), each relative to its parent in the
+    // protocol's frame: the server's ephemeris is checked against these.
+    static object HookBodies(Dictionary<string, object> args) {
+      double now = Planetarium.GetUniversalTime();
+      List<double> uts = Numbers(args, "uts");
+      var list = new List<object>();
+      List<CelestialBody> bodies = FlightGlobals.Bodies;
+      for (int i = 0; i < bodies.Count; i++) {
+        CelestialBody body = bodies[i];
+        CelestialBody parent = body.orbit != null ? body.orbit.referenceBody : null;
+        var entry = new Dictionary<string, object> {
+          ["index"] = i,
+          ["name"] = body.bodyName,
+          ["parent"] = parent != null && parent != body ? bodies.IndexOf(parent) : -1,
+          ["mu"] = body.gravParameter,
+          ["radius"] = body.Radius,
+          ["soi"] = body.sphereOfInfluence,
+          ["rotates"] = body.rotates,
+          ["rotation_period"] = body.rotationPeriod,
+          ["initial_rotation"] = body.initialRotation * Math.PI / 180.0,
+          ["tidally_locked"] = body.tidallyLocked,
+          ["atmosphere_depth"] = body.atmosphere ? body.atmosphereDepth : 0.0,
+          // Where the scene has it now, from its transform: what is drawn,
+          // and what a vessel's position is measured from.
+          ["scene_position"] = parent != null && parent != body ? Vec(Frames.DirectionToInertial(body.position - parent.position)) : Vec(Vector3d.zero),
+          // The direction of the prime meridian at the equator now, from
+          // the body's own transform.
+          // (Only in flight: elsewhere stock does not turn the bodies.)
+          ["meridian"] = Vec(Frames.DirectionToInertial(body.GetSurfaceNVector(0.0, 0.0))),
+          // The angle stock has the body turned by now, radians.
+          ["rotation_angle"] = body.rotationAngle * Math.PI / 180.0,
+          // And the Sun, from here, as stock's solar panels see it.
+          ["sun_direction"] = Vec(Frames.DirectionToInertial((Planetarium.fetch.Sun.position - body.position).normalized)),
+        };
+        if (parent != null && parent != body) {
+          entry["orbit"] = Elements(body.orbit);
+          var at = new List<object>();
+          foreach (double ut in uts) {
+            Frames.OrbitState(body.orbit, ut, out Vector3d position, out Vector3d velocity);
+            at.Add(new Dictionary<string, object> { ["ut"] = ut, ["position"] = Vec(position), ["velocity"] = Vec(velocity) });
+          }
+          entry["at"] = at;
+        }
+        list.Add(entry);
+      }
+      return new Dictionary<string, object> { ["ut"] = now, ["bodies"] = list };
+    }
+
+    // A stock Orbit object made from the elements given, evaluated at the
+    // UTs asked for: KSP's own Kepler propagation.
+    static object HookOrbitProbe(Dictionary<string, object> args) {
+      Orbit orbit = OrbitFrom(args);
+      var at = new List<object>();
+      foreach (double ut in Numbers(args, "uts")) {
+        Frames.OrbitState(orbit, ut, out Vector3d position, out Vector3d velocity);
+        at.Add(new Dictionary<string, object> { ["ut"] = ut, ["position"] = Vec(position), ["velocity"] = Vec(velocity) });
+      }
+      return new Dictionary<string, object> { ["orbit"] = Elements(orbit), ["at"] = at };
+    }
+
+    // Stock's patched conics for the orbit given, from `ut`: how its patch
+    // ends and what follows, for as many patches as asked.
+    static object HookStockPatch(Dictionary<string, object> args) {
+      Orbit patch = OrbitFrom(args);
+      double ut = Number(args, "ut", Planetarium.GetUniversalTime());
+      int count = (int)Number(args, "patches", 3);
+      var pars = new PatchedConics.SolverParameters();
+      var list = new List<object>();
+      patch.StartUT = ut;
+      patch.EndUT = ut + patch.period;
+      patch.patchStartTransition = Orbit.PatchTransitionType.INITIAL;
+      for (int i = 0; i < count; i++) {
+        var next = new Orbit();
+        bool more = PatchedConics.CalculatePatch(patch, next, patch.StartUT, pars, null);
+        var entry = Elements(patch);
+        entry["start_ut"] = patch.StartUT;
+        entry["end_ut"] = patch.EndUT;
+        entry["end"] = patch.patchEndTransition.ToString();
+        list.Add(entry);
+        if (!more || patch.patchEndTransition == Orbit.PatchTransitionType.FINAL) break;
+        patch = next;
+      }
+      return list;
+    }
+
+    // UTs the harness wants the active vessel sampled at: the first physics
+    // frame at or after each.
+    readonly List<double> watches = new List<double>();
+    readonly List<object> samples = new List<object>();
+    // Every change of the thrust applied to a part: part, UT, newtons.
+    readonly List<object> thrustChanges = new List<object>();
+    readonly Dictionary<uint, double> lastThrust = new Dictionary<uint, double>();
+    // Every Separate directive carried out: what it said, whether the joint
+    // was there to break, and the KSP vessels its identities went to.
+    readonly List<object> separationLog = new List<object>();
+
+    // Every part as it was reported to the server, attach nodes and all:
+    // what the harness writes out as the extracted attach-node file.
+    // The prefab of every part the server simulates, as the takeover left
+    // it: what any instance of the part will start from.
+    static object HookPrefabs() {
+      var parts = new List<object>();
+      foreach (string name in Install.Simulated) {
+        AvailablePart info = PartLoader.getPartInfoByName(name);
+        Part prefab = info != null ? info.partPrefab : null;
+        var modules = new List<object>();
+        if (prefab != null)
+          foreach (PartModule module in prefab.Modules) modules.Add(module != null ? module.GetType().Name : "(null)");
+        parts.Add(new Dictionary<string, object> {
+          ["name"] = name,
+          ["loaded"] = prefab != null,
+          ["modules"] = modules,
+          ["resources"] = prefab != null ? prefab.Resources.Count : 0,
+          ["staging_icon"] = prefab != null ? prefab.stagingIcon ?? "" : "",
+        });
+      }
+      return parts;
+    }
+
+    static object HookReportedParts() {
+      List<object> Nodes(List<P.AttachNode> nodes) {
+        var list = new List<object>();
+        foreach (P.AttachNode node in nodes) list.Add(Described(node));
+        return list;
+      }
+      var parts = new List<object>();
+      foreach (P.LoadedPart part in Install.Reported) {
+        var variants = new List<object>();
+        foreach (P.VariantNodes variant in part.Variants)
+          variants.Add(new Dictionary<string, object> { ["name"] = variant.Variant, ["nodes"] = Nodes(variant.AttachNodes) });
+        parts.Add(new Dictionary<string, object> {
+          ["name"] = part.Name,
+          ["nodes"] = Nodes(part.AttachNodes),
+          ["surface"] = part.SurfaceNode != null ? Described(part.SurfaceNode) : null,
+          ["variants"] = variants,
+        });
+      }
+      return parts;
+    }
+
+    static Dictionary<string, object> Described(P.AttachNode node) => new Dictionary<string, object> {
+      ["id"] = node.Id,
+      ["kind"] = node.Kind == P.NodeKind.NodeKindDock ? "dock" : node.Kind == P.NodeKind.NodeKindSurface ? "surface" : "stack",
+      ["position"] = new List<object> { node.Position.X, node.Position.Y, node.Position.Z },
+      ["orientation"] = new List<object> { node.Orientation.X, node.Orientation.Y, node.Orientation.Z },
+      ["size"] = node.Size,
+    };
+
+    // A prefab's stack and dock nodes as KSP holds them now: what the
+    // server stacked the craft from must agree with.
+    static object HookAttachNodes(string name) {
+      AvailablePart info = PartLoader.getPartInfoByName(name);
+      if (info == null || info.partPrefab == null) throw new ArgumentException("no part '" + name + "'");
+      var nodes = new List<object>();
+      foreach (AttachNode node in info.partPrefab.attachNodes)
+        nodes.Add(new Dictionary<string, object> {
+          ["id"] = node.id,
+          ["position"] = new List<object> { node.position.x, node.position.y, node.position.z },
+          ["size"] = node.size,
+        });
+      return nodes;
+    }
+    // Each vessel as read back from KSP straight after the last reconcile,
+    // and again at the end of that physics frame, which is the state the
+    // first FrameInput of the new timeline reports.
+    readonly List<object> placed = new List<object>();
+    readonly List<object> placedAtFrameEnd = new List<object>();
+    bool capturePlacedAtFrameEnd;
+
+    static Dictionary<string, object> Sample(uint id, Vessel v, bool frameEnd) {
+      P.Kinematics k = Frames.Of(v, frameEnd);
+      double mass = 0;
+      if (v.loaded) foreach (Part part in v.parts) mass += (part.mass + part.resourceMass) * 1000.0;
+      return new Dictionary<string, object> {
+        ["id"] = id,
+        ["ut"] = Planetarium.GetUniversalTime(),
+        ["fixed_time"] = Time.fixedTime,
+        ["position"] = new List<object> { k.Position.X, k.Position.Y, k.Position.Z },
+        ["velocity"] = new List<object> { k.Velocity.X, k.Velocity.Y, k.Velocity.Z },
+        ["rotation"] = new List<object> { k.Rotation.X, k.Rotation.Y, k.Rotation.Z, k.Rotation.W },
+        ["angular_velocity"] = new List<object> { k.AngularVelocity.X, k.AngularVelocity.Y, k.AngularVelocity.Z },
+        ["situation"] = v.situation.ToString(),
+        ["altitude"] = v.mainBody.GetAltitude(v.rootPart != null ? v.rootPart.transform.position : v.transform.position),
+        ["vertical_speed"] = v.verticalSpeed,
+        ["mass"] = mass,
+        ["throttle"] = v.ctrlState != null ? v.ctrlState.mainThrottle : 0f,
+        ["packed"] = v.packed,
+      };
+    }
+
+    // Called at the end of every physics frame in flight.
+    void Observe() {
+      double ut = Planetarium.GetUniversalTime();
+      if (capturePlacedAtFrameEnd) {
+        capturePlacedAtFrameEnd = false;
+        placedAtFrameEnd.Clear();
+        foreach (LiveVessel each in live.Values)
+          if (each.Vessel != null) placedAtFrameEnd.Add(Sample(each.Id, each.Vessel, true));
+      }
+
+      foreach (KeyValuePair<uint, NovaPartModule> kv in NovaPartModule.Loaded) {
+        double thrust = kv.Value.AppliedThrust;
+        if (lastThrust.TryGetValue(kv.Key, out double before) ? before == thrust : thrust == 0.0) continue;
+        lastThrust[kv.Key] = thrust;
+        thrustChanges.Add(new Dictionary<string, object> { ["part"] = kv.Key, ["ut"] = ut, ["thrust"] = thrust, ["epoch"] = epoch });
+      }
+      if (watches.Count == 0) return;
+      Vessel v = FlightGlobals.ActiveVessel;
+      LiveVessel lv = v != null ? Find(v) : null;
+      if (lv == null) return;
+      for (int i = watches.Count - 1; i >= 0; i--) {
+        if (ut < watches[i]) continue;
+        Dictionary<string, object> sample = Sample(lv.Id, v, true);
+        sample["wanted_ut"] = watches[i];
+        samples.Add(sample);
+        watches.RemoveAt(i);
+      }
+    }
+
+    object HookStatus() {
+      Announcement a = server.Announcement;
+      var result = new Dictionary<string, object> {
+        ["state"] = State.ToString(),
+        ["active"] = Active,
+        ["failure"] = Failure,
+        ["epoch"] = epoch,
+        ["server_scene"] = serverScene.ToString(),
+        ["desired_applied"] = desiredApplied,
+        ["scene_loading"] = sceneLoading,
+        ["server_running"] = server.Running,
+        ["server_pid"] = a != null ? a.Pid : 0,
+        ["control"] = a != null ? a.Control : null,
+        ["topics_url"] = welcome != null ? welcome.TopicsUrl : null,
+        ["topics_token"] = welcome != null ? welcome.TopicsToken : null,
+        ["server_log"] = welcome != null ? welcome.LogPath : null,
+        ["server_build"] = welcome != null ? welcome.Build : null,
+        ["protocol"] = (int)P.ProtocolVersion.ProtocolVersionCurrent,
+        ["data_dir"] = dataDirectory,
+        ["install_reported"] = installReported,
+        ["install_accepted"] = installAccepted,
+        ["install_refused"] = refused,
+        ["install_warnings"] = new List<object>(installWarnings.ToArray()),
+        ["install_problems"] = new List<object>(installProblems.ToArray()),
+        ["server_active"] = serverActive,
+        ["ghosts"] = ghosts.Count,
+        ["ghosts_made"] = stats.GhostsMade,
+        ["ghosts_removed"] = stats.GhostsRemoved,
+        ["set_orbits"] = stats.SetOrbits,
+        ["on_rails_events"] = stats.OnRails,
+        ["off_rails_events"] = stats.OffRails,
+        ["warp_limits"] = stats.WarpLimits,
+        ["warp_lowered"] = warpLowered,
+        ["warp_limit_ut"] = warpLimit != null ? warpLimit.Ut : 0.0,
+        ["warp_limit_rate"] = warpLimit != null ? warpLimit.MaxRate : 0.0,
+        ["warp_limit_reason"] = warpLimit != null ? warpLimit.Reason : "",
+        ["notices"] = notices.Count,
+        ["scene"] = HighLogic.LoadedScene.ToString(),
+        ["active_directives"] = stats.ActiveDirectives,
+        ["active_switches"] = stats.ActiveSwitches,
+        ["definitions"] = definitions,
+        ["simulated_parts"] = new List<object>(Install.Simulated.ToArray()),
+        ["gamedata"] = gameData,
+        ["warnings"] = Log.Warnings,
+        ["errors"] = Log.Errors,
+        ["ut"] = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0,
+        ["frames"] = stats.Frames,
+        ["stale_frames"] = stats.StaleFrames,
+        ["last_output_seq"] = (double)lastOutputSeq,
+        ["seq"] = (double)seq,
+        ["part_outputs"] = stats.PartOutputs,
+        ["outputs_held"] = outputs.Count,
+        ["event_failures"] = stats.EventFailures,
+        ["events_awaiting"] = awaiting.Count,
+        ["splits"] = stats.Splits,
+        ["superseded"] = stats.Superseded,
+        ["separations_received"] = stats.SeparationsReceived,
+        ["separations_executed"] = stats.SeparationsExecuted,
+        ["separations_applied"] = separationsApplied,
+        ["separations_waiting"] = pendingSeparations.Count,
+        ["bytes_sent"] = connection != null ? connection.BytesSent : 0,
+        ["bytes_received"] = connection != null ? connection.BytesReceived : 0,
+        ["frame_cost_mean_us"] = stats.CostMeanMicros,
+        ["frame_cost_max_us"] = stats.CostMaxMicros,
+        ["frame_cost_samples"] = stats.CostCount,
+        ["lag_mean_frames"] = stats.LagMean,
+        ["lag_max_frames"] = stats.LagMax,
+        ["scene_to_ready_s"] = adoptedAt - sceneRequestedAt,
+        ["launch_to_ready_s"] = launchRequestedAt > 0 && adoptedAt > launchRequestedAt ? adoptedAt - launchRequestedAt : -1.0,
+        ["launch_to_physics_s"] = launchRequestedAt > 0 && firstUnpackAt > launchRequestedAt ? firstUnpackAt - launchRequestedAt : -1.0,
+        ["reconcile"] = new Dictionary<string, object> {
+          ["count"] = stats.Reconciles,
+          ["kept"] = stats.Kept,
+          ["rebuilt"] = stats.Rebuilt,
+          ["materialised"] = stats.Materialised,
+          ["torn_down"] = stats.TornDown,
+          ["parts_reused"] = stats.PartsReused,
+          ["parts_built"] = stats.PartsBuilt,
+          ["last_ms"] = stats.LastReconcileMs,
+          ["last_kept"] = stats.LastKept,
+          ["last_rebuilt"] = stats.LastRebuilt,
+          ["last_materialised"] = stats.LastMaterialised,
+          ["last_torn_down"] = stats.LastTornDown,
+          ["last_parts_reused"] = stats.LastPartsReused,
+          ["last_parts_built"] = stats.LastPartsBuilt,
+        },
+      };
+      result["placed"] = new List<object>(placed.ToArray());
+      result["placed_at_frame_end"] = new List<object>(placedAtFrameEnd.ToArray());
+      var commands = new Dictionary<string, object>();
+      foreach (KeyValuePair<string, Dictionary<string, object>> kv in lastResults) commands[kv.Key] = kv.Value;
+      result["commands"] = commands;
+      return result;
+    }
+
+    // Both sides of every vessel: what KSP has, and what the server last
+    // said about the same parts.
+    object HookVessels() {
+      var list = new List<object>();
+      double ut = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0;
+      foreach (LiveVessel lv in live.Values) {
+        Vessel v = lv.Vessel;
+        var entry = new Dictionary<string, object> {
+          ["id"] = lv.Id,
+          ["hash"] = BitConverter.ToString(lv.Hash ?? new byte[0]).Replace("-", "").ToLowerInvariant(),
+          ["server_parts"] = new List<object>(lv.Parts.ConvertAll(x => (object)x)),
+          ["exists"] = v != null && v.state != Vessel.State.DEAD,
+        };
+        if (v != null && v.state != Vessel.State.DEAD) {
+          P.Kinematics k = Frames.Of(v);
+          entry["ksp_id"] = v.persistentId;
+          entry["ksp_object"] = v.GetInstanceID();
+          entry["name"] = v.vesselName;
+          entry["active"] = v == FlightGlobals.ActiveVessel;
+          entry["loaded"] = v.loaded;
+          entry["packed"] = v.packed;
+          entry["situation"] = v.situation.ToString();
+          entry["controllable"] = v.IsControllable;
+          entry["position"] = new List<object> { k.Position.X, k.Position.Y, k.Position.Z };
+          entry["velocity"] = new List<object> { k.Velocity.X, k.Velocity.Y, k.Velocity.Z };
+          entry["rotation"] = new List<object> { k.Rotation.X, k.Rotation.Y, k.Rotation.Z, k.Rotation.W };
+          entry["angular_velocity"] = new List<object> { k.AngularVelocity.X, k.AngularVelocity.Y, k.AngularVelocity.Z };
+          entry["latitude"] = v.latitude;
+          entry["longitude"] = v.longitude;
+          entry["altitude"] = v.altitude;
+          // How far the root part's stack axis is from straight up.
+          entry["tilt_deg"] = v.rootPart != null ? Vector3.Angle(v.rootPart.transform.up, (Vector3)v.upAxis) : -1f;
+          double kspMass = 0, serverMass = 0, thrust = 0, applied = 0;
+          bool serverComplete = true;
+          var parts = new List<object>();
+          if (v.loaded) {
+            foreach (Part part in v.parts) {
+              P.PartOutput output = Output(part.persistentId);
+              double mass = (part.mass + part.resourceMass) * 1000.0;
+              double serverPart = double.NaN;
+              if (output != null && output.Mass != null) {
+                serverPart = output.Mass.Value + output.Mass.Rate * (ut - output.Mass.Ut);
+                serverMass += serverPart;
+              } else {
+                serverComplete = false;
+              }
+              kspMass += mass;
+              NovaPartModule nova = part.FindModuleImplementing<NovaPartModule>();
+              if (output != null) thrust += output.Thrust;
+              if (nova != null) applied += nova.AppliedThrust;
+              var modules = new List<object>();
+              foreach (PartModule m in part.Modules) modules.Add(m.moduleName);
+              parts.Add(new Dictionary<string, object> {
+                ["id"] = part.persistentId,
+                ["name"] = part.partInfo.name,
+                ["object"] = part.gameObject.GetInstanceID(),
+                ["parent"] = part.parent != null ? part.parent.persistentId : 0,
+                ["mass"] = mass,
+                ["rb_mass"] = part.rb != null ? part.rb.mass * 1000.0 : 0.0,
+                ["server_mass"] = serverPart,
+                ["server_mass_rate"] = output != null && output.Mass != null ? output.Mass.Rate : 0.0,
+                ["thrust"] = output != null ? output.Thrust : 0.0,
+                ["applied_thrust"] = nova != null ? nova.AppliedThrust : 0.0,
+                ["modules"] = modules,
+                ["resources"] = part.Resources.Count,
+                ["state"] = part.State.ToString(),
+                ["stage"] = part.inverseStage,
+              });
+            }
+          }
+          entry["mass"] = kspMass;
+          entry["server_mass"] = serverComplete ? serverMass : double.NaN;
+          entry["thrust"] = thrust;
+          entry["applied_thrust"] = applied;
+          entry["parts"] = parts;
+        }
+        list.Add(entry);
+      }
+      var result = new Dictionary<string, object> {
+        ["ut"] = ut,
+        ["epoch"] = epoch,
+        ["vessels"] = list,
+        ["ksp_vessel_count"] = FlightGlobals.Vessels != null ? FlightGlobals.Vessels.Count : 0,
+        // The vessel KSP is flying, by its id; 0 if it is gone.
+        ["ksp_active"] = FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.state != Vessel.State.DEAD ? FlightGlobals.ActiveVessel.persistentId : 0,
+        ["server_active"] = serverActive,
+        ["limbo"] = limbo.Count,
+      };
+      return result;
+    }
+  }
+}

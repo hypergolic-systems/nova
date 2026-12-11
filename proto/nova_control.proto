@@ -1,0 +1,1136 @@
+// Nova control channel: KSP mod (client) <-> nova-server.
+//
+// STATUS: the normative definition of the control channel, implemented by
+// crates/nova-server and crates/scripted-client. docs/architecture.md §5
+// summarises it. The places where it had to choose beyond what the
+// architecture review agreed are marked CHOICE.
+//
+// Transport
+// ---------
+// A TCP connection to 127.0.0.1 on the port the server announces at start
+// (CHOICE: TCP loopback rather than a Unix-domain socket, because Unity's
+// Mono has plain System.Net.Sockets on every platform KSP runs on).
+//
+// Framing: each message is a 4-byte little-endian unsigned length followed by
+// that many bytes of protobuf. The client sends ClientToServer, the server
+// sends ServerToClient. (This is protobuf-net's PrefixStyle.Fixed32.) A
+// length above 16 MiB is a protocol error and closes the connection.
+//
+// Session
+// -------
+// 1. The client sends Hello. The server answers Welcome, or Reject and closes.
+// 2. After Welcome the server sends the state the client must show:
+//    EnterScene, then Reconcile. It sends them again whenever they change.
+// 3. In flight the client sends one FrameInput per physics frame and never
+//    waits for an answer. The server answers each with one FrameOutput.
+// 4. Commands are answered by exactly one CommandResult each, in order.
+//
+// There is one control client at a time. A second connection is rejected.
+//
+// Who changes a vessel's structure
+// --------------------------------
+// One rule, in two directions:
+//
+// - What the SERVER decides (staging a decoupler; later undocking, action
+//   groups, editor-defined sequences) flows server -> client as a directive
+//   that carries its result. The server has already changed its world when
+//   it sends Separate: the new vessel exists, with its id, parts and
+//   structure hash, and those are in the directive. The client carries it
+//   out and takes the identities as given. It does not report the
+//   separation back as something it found.
+//
+// - What PHYSICS decides (a joint breaking, a collision destroying a part, a
+//   crash) flows client -> server as events with explicit results:
+//   VesselSplit names the parts of every new vessel, PartDestroyed names a
+//   part that has nothing left attached beyond it, VesselDestroyed names a
+//   vessel that is gone. The server applies exactly what it is told and
+//   never works out a structure for itself. An event that would leave it
+//   to guess (a destroyed part with parts still hanging from it) is refused
+//   and changes nothing.
+//
+// The two can cross on the wire. FrameInput.separations_applied says which
+// directives the client had carried out when it sent the frame; an event
+// about a vessel the server has since separated is answered
+// STATUS_SUPERSEDED, changes nothing, and the client reports again from the
+// identities the directive gave it.
+//
+// Frames of reference and units
+// -----------------------------
+// SI throughout: metres, seconds, kilograms, newtons. Positions and
+// velocities are relative to the centre of `body`, in that body's inertial
+// (non-rotating) frame, right-handed with +Z along the body's north pole.
+// KSP is left-handed with +Y north; the client converts at this boundary
+// (swap Y and Z). Body indices are FlightGlobals.Bodies indices.
+//
+// Ids
+// ---
+// Vessel and part ids are minted by the server and are never zero. The
+// client writes them into Vessel.persistentId and Part.persistentId (D18).
+
+syntax = "proto3";
+package nova.control;
+option csharp_namespace = "Nova.Protocol.Control";
+
+import "nova.proto";
+
+// Bump on every change to this file. Compared for equality in the handshake.
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_CURRENT = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Envelopes
+// ---------------------------------------------------------------------------
+
+message ClientToServer {
+  oneof kind {
+    Hello hello = 1;
+    FrameInput frame = 2;
+    Command command = 3;
+    // Polite close. The server stops waiting for this client to come back.
+    Goodbye goodbye = 4;
+  }
+}
+
+message ServerToClient {
+  oneof kind {
+    Welcome welcome = 1;
+    Reject reject = 2;
+    FrameOutput frame = 3;
+    CommandResult result = 4;
+    // Directives (architecture §5.4).
+    EnterScene enter_scene = 10;
+    Reconcile reconcile = 11;
+    SnapshotRequest snapshot_request = 12;
+    SetOrbit set_orbit = 13;
+    WarpLimit warp_limit = 14;
+    Separate separate = 15;
+    SetActiveVessel set_active_vessel = 16;
+    Notice notice = 17;
+    SetEditorCraft set_editor_craft = 18;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handshake
+// ---------------------------------------------------------------------------
+
+message Hello {
+  uint32 protocol = 1;  // ProtocolVersion.PROTOCOL_VERSION_CURRENT
+  // Build id of the mod. CHOICE: compared for equality with the server's
+  // unless either side's is empty (an unstamped development build).
+  string build = 2;
+  string client = 3;  // free text for logs
+  string token = 4;   // from the server's announcement
+}
+
+message Welcome {
+  uint32 protocol = 1;
+  string build = 2;
+  string instance = 3;  // unique per server process start
+  // Where the UI finds the topic channel; the mod republishes these on the
+  // Dragonglass `NovaServer` topic (docs/topic-protocol.md §2).
+  string topics_url = 4;
+  string topics_token = 5;
+  // Path of the server's log file, to show the player when something breaks.
+  string log_path = 6;
+}
+
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  REJECT_REASON_PROTOCOL_MISMATCH = 1;
+  REJECT_REASON_BUILD_MISMATCH = 2;
+  REJECT_REASON_BAD_TOKEN = 3;
+  REJECT_REASON_BUSY = 4;  // another control client is connected
+}
+
+message Reject {
+  RejectReason reason = 1;
+  string message = 2;  // shown to the player
+  uint32 protocol = 3;
+  string build = 4;
+}
+
+message Goodbye {}
+
+// ---------------------------------------------------------------------------
+// Common types
+// ---------------------------------------------------------------------------
+
+message Vec3d {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+message Quatd {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+  double w = 4;
+}
+
+// Mirrors KSP's Vessel.Situations, with the same meanings.
+enum Situation {
+  SITUATION_UNSPECIFIED = 0;
+  SITUATION_PRELAUNCH = 1;
+  SITUATION_LANDED = 2;
+  SITUATION_SPLASHED = 3;
+  SITUATION_FLYING = 4;
+  SITUATION_SUB_ORBITAL = 5;
+  SITUATION_ORBITING = 6;
+  SITUATION_ESCAPING = 7;
+}
+
+enum Scene {
+  SCENE_UNSPECIFIED = 0;
+  SCENE_MAIN_MENU = 1;
+  SCENE_SPACE_CENTER = 2;
+  SCENE_EDITOR = 3;
+  SCENE_FLIGHT = 4;
+  SCENE_TRACKING_STATION = 5;
+}
+
+// A quantity linear in universal time: v(t) = value + rate * (t - ut).
+message Ramp {
+  double ut = 1;
+  double value = 2;
+  double rate = 3;
+}
+
+// Where a vessel is and how it is moving, as a whole.
+//
+// A part's local axes are swapped like the world's: in this protocol a
+// part's stack axis (KSP +Y) is its local +Z, and KSP +Z is local +Y.
+message Kinematics {
+  uint32 body = 1;
+  Vec3d position = 2;  // of the root part's origin
+  // Of the vessel's centre of mass. CHOICE: not the root part's. A vessel is
+  // restored as a rigid body with this velocity, so it must be the one that
+  // carries the vessel's momentum; a flexing vessel's root part can differ
+  // from it by a metre a second.
+  Vec3d velocity = 3;
+  Quatd rotation = 4;          // of the root part: its local axes in the inertial frame
+  Vec3d angular_velocity = 5;  // of the root part, rad/s, right-handed
+  Situation situation = 6;
+}
+
+// Keplerian elements about `body`. Angles in radians.
+message Orbit {
+  uint32 body = 1;
+  double semi_major_axis = 2;
+  double eccentricity = 3;
+  double inclination = 4;
+  double lan = 5;
+  double argument_of_periapsis = 6;
+  double mean_anomaly_at_epoch = 7;
+  double epoch = 8;
+}
+
+// ---------------------------------------------------------------------------
+// Per-frame exchange (architecture §5.1)
+// ---------------------------------------------------------------------------
+
+message FrameInput {
+  // Chosen by the client, increasing. Echoed in the FrameOutput.
+  uint64 seq = 1;
+  // CHOICE: the timeline the client is on, from the last Reconcile it
+  // applied. After a quickload or revert the server's world is on a new
+  // timeline; frames still in flight from the old one carry the old epoch and
+  // are answered with an empty FrameOutput { stale = true } and otherwise
+  // ignored. This is what makes a non-blocking exchange safe across a load.
+  uint32 epoch = 2;
+  // KSP is the time master (architecture §6): the server advances the world
+  // to this UT. A UT earlier than the server's is ignored (logged).
+  double ut = 3;
+  double warp_rate = 4;  // UT seconds per real second being attempted
+  bool paused = 5;
+  repeated VesselInput vessels = 6;  // every vessel in the bubble
+  Controls controls = 7;             // for the active vessel
+  // Events since the previous frame, in the order they happened. They are
+  // applied after the world has advanced to `ut`.
+  repeated Event events = 8;
+  // Answers to SnapshotRequest directives (architecture §8).
+  repeated Snapshot snapshots = 9;
+  // The id of the last Separate directive the client had carried out when
+  // it sent this frame (0: none). Until it reaches a directive's id the
+  // frame still describes the vessel as it was before: `vessels` has no
+  // entry for the new vessel, and the server places that vessel itself,
+  // rigidly attached where it was (see Separate).
+  uint32 separations_applied = 10;
+  // Directives that were adopted without the joint being broken by the
+  // client, because physics had got there first. For the server's log; the
+  // state of the pieces arrives as events.
+  repeated SeparationNote separation_notes = 11;
+}
+
+message SeparationNote {
+  uint32 id = 1;  // Separate.id
+  string note = 2;
+}
+
+message VesselInput {
+  uint32 vessel = 1;
+  Kinematics kinematics = 2;
+  double static_pressure_kpa = 3;
+  // On rails (packed). The kinematics of a packed vessel are informational;
+  // the server's orbit is authoritative.
+  bool packed = 4;
+}
+
+message Controls {
+  uint32 vessel = 1;
+  double throttle = 2;  // 0..1
+  // Attitude demand, each -1..1.
+  double pitch = 3;
+  double yaw = 4;
+  double roll = 5;
+  Vec3d rcs_translation = 6;  // each -1..1
+}
+
+message FrameOutput {
+  uint64 seq = 1;  // the FrameInput this answers
+  uint32 epoch = 2;
+  bool stale = 3;  // the input was from an old timeline and was ignored
+  double simulated_through_ut = 4;
+  // CHOICE: event-driven, like the topic channel. A vessel appears here only
+  // when one of its parts' outputs changed; a part appears only when its
+  // output changed. The client keeps the last PartOutput per part. During a
+  // steady burn this list is empty.
+  repeated VesselOutput vessels = 5;
+  // One per event in the FrameInput, same order.
+  repeated EventResult event_results = 6;
+}
+
+message VesselOutput {
+  uint32 vessel = 1;
+  // true: `parts` is the complete set for this vessel (sent after Reconcile
+  // lists the vessel, and after a split or a dock); anything the client holds
+  // for the vessel is replaced. false: merge by part id.
+  bool full = 2;
+  repeated PartOutput parts = 3;
+}
+
+message PartOutput {
+  uint32 part = 1;
+  // Wet mass, kilograms, as a ramp in UT: constant rate between solver
+  // events. The client evaluates it at its own UT.
+  Ramp mass = 2;
+  // Engines: fraction of maximum thrust, 0..1, and the same thing in
+  // newtons. The client applies `thrust`; the server burns propellant for
+  // exactly this, so impulse and mass agree.
+  double thrust_fraction = 3;
+  double thrust = 4;
+  // Not computed yet (attitude allocation, architecture §5.1): always zero.
+  Vec3d gimbal = 5;
+  repeated double rcs_throttles = 6;
+  Vec3d wheel_torque = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Events (architecture §5.2), carried in FrameInput.events
+// ---------------------------------------------------------------------------
+
+message Event {
+  oneof kind {
+    PartDestroyed part_destroyed = 1;
+    VesselSplit vessel_split = 2;
+    VesselsDocked vessels_docked = 3;
+    OnRails on_rails = 4;
+    OffRails off_rails = 5;
+    SituationChanged situation_changed = 6;
+    VesselDestroyed vessel_destroyed = 7;
+    CrewEva crew_eva = 8;
+    CrewBoard crew_board = 9;
+    CrewTransfer crew_transfer = 10;
+  }
+}
+
+// A part no longer exists. It must have nothing attached beyond it: the
+// client first says where those parts went (VesselSplit, or their own
+// PartDestroyed, children before parents). A part that still has children on
+// the server is refused (STATUS_INVALID_ARGUMENT) and nothing changes: the
+// server does not decide which piece of a broken vessel is which.
+//
+// Destroying a vessel's last part ends the vessel. That is how the
+// destruction of a root part is reported: every surviving piece leaves in a
+// VesselSplit, as a new vessel with a new id, and then the root is destroyed
+// alone. A vessel's identity is its root part's; nothing inherits it.
+message PartDestroyed {
+  uint32 vessel = 1;
+  uint32 part = 2;
+}
+
+// A joint broke (physics, not a directive: see "Who changes a vessel's
+// structure" at the top). Each set is the parts of one new vessel; the parts
+// not listed stay with `vessel`, whose root must be among them. A set must
+// be a connected subtree. The server mints an id for each set and returns
+// them in the result; it creates no vessel the event does not list.
+message VesselSplit {
+  uint32 vessel = 1;
+  repeated PartSet new_vessels = 2;
+}
+
+message PartSet {
+  repeated uint32 parts = 1;
+  // Kinematics of the new vessel at the moment of the split.
+  Kinematics kinematics = 2;
+}
+
+// CHOICE: `a` survives. `b`'s tree is re-rooted at `port_b` and attached
+// under `port_a`. The result names the survivor.
+message VesselsDocked {
+  uint32 a = 1;
+  uint32 port_a = 2;
+  uint32 b = 3;
+  uint32 port_b = 4;
+}
+
+// The vessel went on rails (time warp, out of physics range of the active
+// vessel): its trajectory is the server's from here on.
+//
+// In flight (not landed): the server derives the orbit, in f64, from
+// `orbit_position` and `orbit_velocity`, and answers with SetOrbit; the
+// client sets KSP's orbit for the vessel to that one (decision D16). From
+// then on the vessel is where the server's orbit says it is, through
+// sphere-of-influence changes too (each one a SetOrbit), and the positions
+// the client's frames report for it are not used.
+//
+// On the ground: the server holds it where `kinematics` puts it on the
+// body's surface, turning with the body. No SetOrbit follows.
+message OnRails {
+  uint32 vessel = 1;
+  Kinematics kinematics = 2;
+  // The state vector that follows the orbit: position and velocity of the
+  // vessel's centre of mass (Kinematics.position is the root part's), in
+  // the frame of `kinematics.body`, at the frame's UT. Unset for a vessel
+  // on the ground.
+  Vec3d orbit_position = 3;
+  Vec3d orbit_velocity = 4;
+}
+
+// KSP's physics has the vessel again. The client has placed it from the
+// orbit the server gave it; from this frame on its reported kinematics are
+// where it is.
+message OffRails {
+  uint32 vessel = 1;
+}
+
+// CHOICE: one event for Landed / Splashed / lift-off; the new situation is
+// the argument. Crashed is VesselDestroyed or PartDestroyed.
+message SituationChanged {
+  uint32 vessel = 1;
+  Situation situation = 2;
+}
+
+message VesselDestroyed {
+  uint32 vessel = 1;
+}
+
+// Crew events are defined for shape only; the server answers UNIMPLEMENTED.
+message CrewEva {
+  uint32 vessel = 1;
+  uint32 part = 2;
+  string kerbal = 3;
+}
+message CrewBoard {
+  string kerbal = 1;
+  uint32 vessel = 2;
+  uint32 part = 3;
+}
+message CrewTransfer {
+  string kerbal = 1;
+  uint32 from_part = 2;
+  uint32 to_part = 3;
+}
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_OK = 1;
+  STATUS_UNKNOWN_TARGET = 2;
+  STATUS_INVALID_ARGUMENT = 3;
+  STATUS_REFUSED = 4;
+  STATUS_UNAVAILABLE = 5;
+  STATUS_INTERNAL = 6;
+  STATUS_UNIMPLEMENTED = 7;
+  // A structure event about a vessel the server has separated by a
+  // directive the client had not yet carried out when it sent the event.
+  // Nothing changed. Not a fault: the client takes the directive's
+  // identities and reports what it then finds.
+  STATUS_SUPERSEDED = 8;
+}
+
+message EventResult {
+  Status status = 1;
+  string message = 2;
+  // PartDestroyed, VesselSplit: the vessels that now exist in place of the
+  // one named, the original first (absent if its last part was destroyed).
+  // VesselsDocked: the survivor only.
+  repeated VesselIdentity vessels = 3;
+  // SnapshotRequest-style follow-ups (SetOrbit after OnRails) arrive as
+  // directives, not here.
+}
+
+// A vessel's id, its parts and the hash the next Reconcile will carry for it.
+message VesselIdentity {
+  uint32 vessel = 1;
+  bytes structure_hash = 2;
+  uint32 root_part = 3;
+  repeated uint32 parts = 4;  // root first, parents before children
+}
+
+// ---------------------------------------------------------------------------
+// Commands (architecture §5.3)
+// ---------------------------------------------------------------------------
+
+message Command {
+  uint32 id = 1;  // chosen by the client; echoed in the CommandResult
+  oneof op {
+    // Game
+    NewGame new_game = 10;
+    LoadGame load_game = 11;
+    Quicksave quicksave = 12;
+    Quickload quickload = 13;
+    SaveAs save_as = 14;
+    // CHOICE: scene changes are requested by the client (the player clicked a
+    // building) and granted by the server with EnterScene + Reconcile.
+    RequestScene request_scene = 15;
+    // Flight
+    Launch launch = 20;
+    RevertToLaunch revert_to_launch = 21;
+    RevertToEditor revert_to_editor = 22;
+    Recover recover = 23;
+    Terminate terminate = 24;
+    SwitchTo switch_to = 25;
+    Stage stage = 26;
+    // Definitions (see "What a part is")
+    ReportInstall report_install = 30;
+    // DEVELOPMENT AND TESTS ONLY: see DevPlace.
+    DevPlace dev_place = 50;
+    // Editor (see "The editor" below).
+    OpenCraft open_craft = 40;
+    NewCraft new_craft = 41;
+    StructureChanged structure_changed = 42;
+    Undo undo = 43;
+    Redo redo = 44;
+    SaveCraft save_craft = 45;
+    ListCrafts list_crafts = 46;
+  }
+}
+
+message NewGame {
+  string title = 1;
+}
+message LoadGame {
+  string name = 1;
+}
+// Quicksave and SaveAs complete only after the client has answered the
+// SnapshotRequest they cause; the CommandResult follows that.
+message Quicksave {}
+message Quickload {}
+message SaveAs {
+  string name = 1;
+}
+message RequestScene {
+  Scene scene = 1;
+}
+message Launch {
+  // Empty: the craft document open in the editor. Otherwise the name of one
+  // of the server's fixture crafts (crates/nova-server/src/crafts.rs), for
+  // tests and development.
+  string craft = 1;
+  string site = 2;   // "LaunchPad" or "Runway"
+  repeated string crew = 3;
+}
+message RevertToLaunch {}
+message RevertToEditor {}
+// Take a vessel out of the world and bring back what it carries. For now
+// that means: it must be standing (landed, splashed down, or still on its
+// launch site) on the body the launch sites are on, it is removed, and the
+// result's message says what came back (parts, dry mass, each resource).
+// Nothing is credited: there is no career state yet. Anything else is
+// answered STATUS_REFUSED.
+message Recover {
+  uint32 vessel = 1;
+}
+// Remove a vessel from the world, wherever it is. Nothing comes back.
+message Terminate {
+  uint32 vessel = 1;
+}
+// The player asked to fly another vessel (stock's vessel-switch keys, the
+// map view, the tracking station). The client does not switch by itself:
+// the server grants it with SetActiveVessel (after a Reconcile, if the
+// desired world has to change first), or refuses.
+message SwitchTo {
+  uint32 vessel = 1;
+}
+// Fire the active vessel's next stage. Engines in it ignite (visible in the
+// next FrameOutput). For each decoupler in it the server separates the
+// vessel in its own world and sends a Separate directive, before the
+// CommandResult.
+message Stage {}
+
+// DEVELOPMENT AND TESTS ONLY. Put a new vessel, built from one of the
+// server's crafts with full tanks, straight onto rails: in a given orbit or
+// standing at a place on a body. There is no flight behind it. The scripted
+// client cannot fly to orbit and a KSP flight there is slow; this is how
+// tests get vessels where they need them.
+//
+// Answered STATUS_REFUSED unless the server was started with --dev or
+// --dev-commands (or NOVA_DEV_COMMANDS=1 in its environment, which is how
+// the KSP harness asks for it). The result names the new vessel.
+message DevPlace {
+  string craft = 1;
+  string name = 2;  // the vessel's name; the craft's title if empty
+  oneof place {
+    Orbit orbit = 3;
+    SurfacePlace surface = 4;
+  }
+  // Make it the active vessel (the one a later RequestScene(FLIGHT) flies).
+  bool activate = 5;
+}
+
+message SurfacePlace {
+  // One of the launch sites KSP reported; or empty, for the coordinates.
+  string site = 1;
+  uint32 body = 2;
+  double latitude = 3;   // radians
+  double longitude = 4;  // radians
+  // Of the ground there, metres above the body's radius. The server does
+  // not know the terrain: the caller says.
+  double altitude = 5;
+}
+
+// ---------------------------------------------------------------------------
+// The editor (architecture §9)
+// ---------------------------------------------------------------------------
+//
+// The craft being built is a document on the server. Assembly stays in
+// KSP's editor: after every change the client sends the whole of what the
+// editor then holds (StructureChanged), and the server brings the document
+// in line with it. Configuration (staging order, later tank loadout and the
+// rest) is the server's alone, keyed by part id, edited by the UI through
+// the topic channel; the client never sends or holds it.
+//
+// Part ids are minted by the server (D13). A part the editor has just
+// created is reported with id 0; the CommandResult carries the id of every
+// part of the report, in the report's order, and the client writes them
+// into Part.persistentId (D18). CHOICE: ids come back in the answer to the
+// report that first shows the part, one round trip per change however
+// many parts it creates (a symmetric placement, a copied subtree), not a
+// request per part. Until the answer arrives the part has no id; a second
+// report sent in that window names it 0 again, the server replaces the ids
+// it minted for the first with new ones, and the answers, applied in order,
+// leave both sides agreeing. The client therefore keeps one report in
+// flight at a time except where it must not wait (Launch).
+//
+// What a report does to the document:
+// - a part reported with an id the document holds keeps its id and its
+//   configuration, whatever happened to it (moved, re-rooted, detached,
+//   re-attached);
+// - a part reported with id 0, with an id the document does not hold, or
+//   with an id an earlier part of the same report already claimed, is a new
+//   part: it gets a new id and default configuration, and if it is staged
+//   by default, its default place in the staging order. Unless it is a
+//   copy (`copy_of`, or an id claimed twice: the later claimant is a copy
+//   of the part that holds the id): a copy starts with its source's
+//   configuration and its source's place in the staging order;
+// - a part of the document that the report does not name has been deleted:
+//   its id and configuration are gone;
+// - a report that says of every part what the document already says (the
+//   same parts under the same ids on the same parents, poses within a
+//   tenth of a millimetre and a rounding of rotation) changes nothing: not
+//   the poses the document holds, not its revision, not its history.
+//
+// Loose subtrees: parts the player has detached and holds, or has put down
+// unattached, are reported too, as trees whose root is marked `loose`.
+// They are not part of the craft (not launched, not in the craft topic's
+// part list) but keep their ids and configuration, and their place in the
+// staging order, until they are deleted.
+
+//
+// The other direction. The server says what the editor is to hold with
+// SetEditorCraft: when the editor scene is entered (an empty document, or
+// after a revert or a load the document of that world), and after every
+// command that replaces the craft rather than following the editor
+// (NewCraft, OpenCraft, Undo, Redo, from either channel). The client makes
+// stock's editor hold exactly that craft, and then reports what it holds
+// as after any change; a report that restates the document changes
+// nothing.
+//
+// History. Every change to the craft (its parts, their configuration, the
+// staging order) is one step of the document's history, whichever channel
+// it came by; Undo and Redo move along it. Parts lying loose in the editor
+// are outside it: an undo leaves them as they are, unless the craft it
+// restores has that part, in which case the loose one is gone. The history
+// holds the last 64 steps; older ones are forgotten. It belongs to the
+// open document: NewCraft, OpenCraft and a new timeline start it afresh.
+
+// A new, empty document replaces the open one (stock's New button). The
+// result's `editor` carries the new revision; SetEditorCraft follows.
+message NewCraft {}
+
+// Open a craft file as the document (replacing the open one): its parts
+// get new ids. UNAVAILABLE if there is no file of that name.
+// SetEditorCraft follows.
+message OpenCraft {
+  string name = 1;
+}
+
+// Save the craft of the open document (not its loose parts) as a craft
+// file, replacing one of the same name. `name` empty: the document's name.
+// INVALID_ARGUMENT for a name that cannot be one (empty, longer than 120
+// characters, control characters); REFUSED for a craft with no parts.
+message SaveCraft {
+  string name = 1;
+}
+
+// The craft files there are: CommandResult.crafts.
+message ListCrafts {}
+
+// One step back, or forward again, in the document's history. REFUSED
+// when there is no step to take. SetEditorCraft follows.
+message Undo {}
+message Redo {}
+
+message CraftList {
+  repeated CraftSummary crafts = 1;  // by name
+}
+
+message CraftSummary {
+  string name = 1;
+  uint32 parts = 2;
+  uint32 stages = 3;
+  // Kilograms, tanks empty; of the parts the server has definitions for.
+  double dry_mass = 4;
+}
+
+// Directive: what the editor is to hold (see above). `parts` is the craft
+// of the document, root first, parents before children; loose parts are
+// not listed, and the client keeps whatever it holds loose. Each part has
+// its id.
+message SetEditorCraft {
+  uint64 revision = 1;
+  string name = 2;
+  repeated EditorPart parts = 3;
+  // Where the craft's root stood in the editor, if the editor said
+  // (StructureChanged.root_position).
+  nova.v1.Vec3 root_position = 4;
+  // Another craft than the editor was working on (the scene entered, a new
+  // craft, an opened file): the editor starts over with it, as stock does
+  // when it loads a craft, and nothing that was lying loose remains.
+  // Unset: the same craft at another point of its history (Undo, Redo):
+  // the editor's tool, its camera and what is held stay as they are.
+  bool fresh = 5;
+}
+
+message StructureChanged {
+  // Everything the editor holds. Parents before children; `parent` is an
+  // index into this list.
+  repeated EditorPart parts = 1;
+  string name = 2;  // the craft's name as the editor has it
+  // Height of the craft root's origin above the craft's lowest point,
+  // metres, measured from KSP's colliders: what the server cannot know.
+  // 0: not measured; the server then uses the lowest attach node.
+  double root_height = 3;
+  // Where the craft's root stands in the editor's own space. The server
+  // keeps it for SetEditorCraft and reads nothing from it.
+  nova.v1.Vec3 root_position = 4;
+}
+
+message EditorPart {
+  uint32 id = 1;         // the server's id; 0 for a part that has none yet
+  string part_name = 2;  // AvailablePart.name
+  sint32 parent = 3;     // index into StructureChanged.parts; -1 for the root of a tree
+  // On the root of a tree: this tree is not the craft. At most one root in
+  // a report is not loose.
+  bool loose = 4;
+  // Pose in the editor's frame, KSP's axes (+Y up in the VAB): `position`
+  // relative to the root of the part's own tree, `rotation` absolute.
+  nova.v1.Vec3 position = 5;
+  nova.v1.Quat rotation = 6;
+  // How it is attached to its parent; unset on a root. Node indices are
+  // into LoadedPart.attach_nodes; -1 with srf_attach_pos set for a surface
+  // attachment.
+  nova.v1.Attachment attachment = 7;
+  // The other parts of its symmetry group, as indices into
+  // StructureChanged.parts.
+  repeated uint32 symmetry = 8;
+  bool mirror = 9;  // mirror symmetry; radial otherwise
+  // What KSP's editor keeps about the part besides its pose; the server
+  // stores it and hands it back in SetEditorCraft.
+  nova.v1.EditorPlacement editor = 10;
+  // StructureChanged, on a part with id 0: the part of the document the
+  // editor made this one as a copy of (Alt-click on a part, or a symmetry
+  // counterpart). The new part starts with that part's configuration and
+  // its place in the staging order, not the defaults. 0: not a copy.
+  uint32 copy_of = 11;
+}
+
+// In CommandResult for the editor's commands.
+message EditorAnswer {
+  // StructureChanged: the id of each part of the report, in its order.
+  repeated uint32 part_ids = 1;
+  // The document's revision after the command (EditorCraft.revision on the
+  // topic channel).
+  uint64 revision = 2;
+}
+
+message CommandResult {
+  uint32 id = 1;
+  Status status = 2;
+  string message = 3;
+  // Launch: the new vessel.
+  uint32 vessel = 4;
+  // ReportInstall.
+  InstallCheck install = 5;
+  // NewCraft, StructureChanged, OpenCraft, Undo, Redo.
+  EditorAnswer editor = 6;
+  // ListCrafts.
+  CraftList crafts = 7;
+}
+
+// ---------------------------------------------------------------------------
+// What a part is, and where the bodies are
+// ---------------------------------------------------------------------------
+//
+// Parts and resources are defined in Nova's own files (TOML; the format is
+// documented in crates/nova-server/src/defs.rs), which the server reads at
+// start. Each part definition names the KSP part it is the simulation of.
+// The client sends no simulation data and the server sends none back.
+//
+// What only KSP has, it reports once, at the first main menu
+// (ReportInstall): the names of the parts it loaded, their attach nodes as
+// its part loader compiled them (config files alone do not give these:
+// some come from model transforms, some change with a part's variant), the
+// bodies and the launch sites. From then on these are authoritative for the
+// server; before a report, and with no KSP at all, it uses attach nodes
+// extracted from a KSP earlier and fixture bodies.
+//
+// The answer names the parts the server simulates: those with a Nova
+// definition that KSP loaded. The client takes stock behaviour off exactly
+// those and puts its own module on them.
+//
+// Nothing is compared byte for byte, and nothing here refuses a game
+// because the two read different files. What is checked:
+// - A Nova definition naming a part KSP did not load is not used, and is
+//   reported in InstallCheck.warnings, naming the part and the file. Games
+//   proceed.
+// - A Nova definition file that is wrong (it does not parse, or says
+//   something impossible) is listed in InstallCheck.problems and answered
+//   STATUS_REFUSED; so is a body table that is not one tree
+//   (STATUS_INVALID_ARGUMENT). NewGame, LoadGame and Launch are then
+//   refused until that is fixed.
+//
+// The report is refused (STATUS_REFUSED) while the world holds vessels,
+// which were built from the definitions in use. Saves name parts and
+// resources; loading one that names something the catalogue lacks fails.
+//
+// Crafts are the server's: the document open in the editor (see "The
+// editor"), and, for tests and development, fixtures compiled into the
+// server (crates/nova-server/src/crafts.rs).
+
+message ReportInstall {
+  // Every part KSP's part loader holds.
+  repeated LoadedPart parts = 1;
+  // Every body, indexed as FlightGlobals.Bodies. Exactly one has no parent.
+  repeated BodyDef bodies = 2;
+  repeated LaunchSite launch_sites = 3;
+}
+
+message LoadedPart {
+  string name = 1;  // AvailablePart.name
+  // The prefab's stack and dock nodes, in the order of Part.attachNodes:
+  // nova.v1.Attachment's node indices are indices into this list.
+  repeated AttachNode attach_nodes = 2;
+  // The prefab's surface-attach node; unset if the part has none.
+  AttachNode surface_node = 3;
+  // For each variant of the part (ModulePartVariants) under which a node
+  // differs from the prefab's: the whole node list as it is under that
+  // variant, in the same order.
+  repeated VariantNodes variants = 4;
+}
+
+enum NodeKind {
+  NODE_KIND_UNSPECIFIED = 0;
+  NODE_KIND_STACK = 1;
+  NODE_KIND_DOCK = 2;
+  NODE_KIND_SURFACE = 3;
+}
+
+// Where another part can be attached. Position and orientation are in the
+// part's own axes as KSP has them (+Y along the stack), metres: the axes of
+// nova.v1.PartStructure's rest pose, not swapped like Kinematics.
+message AttachNode {
+  string id = 1;  // "top", "bottom", ...; "srfAttach" for the surface node
+  NodeKind kind = 2;
+  Vec3d position = 3;
+  Vec3d orientation = 4;
+  sint32 size = 5;
+}
+
+message VariantNodes {
+  string variant = 1;  // PartVariant.Name
+  repeated AttachNode attach_nodes = 2;
+}
+
+message InstallCheck {
+  // The parts the server simulates.
+  repeated SimulatedPart parts = 1;
+  // Definitions that are not in use, and why, one line each: the report
+  // was accepted all the same.
+  repeated string warnings = 2;
+  // Why the report was refused, one line each. Empty when it was accepted.
+  repeated string problems = 3;
+}
+
+// What the client needs to know about a part it draws for the server.
+// STAND-IN for a client-side MODULE in Nova's own part configs, which KSP
+// would read by itself; needed while the parts are stock's.
+message SimulatedPart {
+  string name = 1;
+  bool command = 2;             // the vessel can be controlled from it
+  string thrust_transform = 3;  // engines: the model transform thrust acts along
+}
+
+message BodyDef {
+  uint32 index = 1;   // FlightGlobals.Bodies index
+  string name = 2;
+  sint32 parent = 3;  // index, or -1 for the root
+  double mu = 4;      // m^3/s^2
+  double radius = 5;  // m
+  double soi_radius = 6;  // m; ignored for the root
+  bool rotates = 7;
+  double rotation_period = 8;  // seconds
+  // Angle of the body's prime meridian from the inertial +X axis at UT 0,
+  // radians: a point at latitude `lat`, longitude `lon` is at inertial
+  // longitude `lon + initial_rotation + 2*pi*ut/rotation_period`.
+  double initial_rotation = 9;
+  bool tidally_locked = 10;
+  Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
+  // Height of the top of the atmosphere above `radius`, metres; 0 for a
+  // body with none.
+  double atmosphere_depth = 12;
+}
+
+// Where a craft is put by Launch. A craft stands on a site with its root
+// part's local axes (x, y, z) along east, north and up: in KSP's terms, part
+// +Y up and part +Z north, which is how stock orients a VAB craft on the pad.
+message LaunchSite {
+  string name = 1;       // Launch.site
+  uint32 body = 2;
+  double latitude = 3;   // radians
+  double longitude = 4;  // radians
+  double altitude = 5;   // of the ground at the site, metres above the body's radius
+}
+
+// ---------------------------------------------------------------------------
+// Directives (architecture §5.4)
+// ---------------------------------------------------------------------------
+
+message EnterScene {
+  Scene scene = 1;
+}
+
+// The desired world for the client's current scene (architecture §7).
+//
+// Which vessels are materialised is the server's decision. In flight they
+// are the active vessel and those near it (within 2.3 km; a vessel stays
+// until it is 2.5 km away, or 22.5 km while it is flying in an atmosphere):
+// the server knows every trajectory and is told the active vessel's state
+// every frame, and it changes the desired world when a vessel comes into
+// range or goes out of it. Every other vessel of the world is a ghost. In
+// the tracking station every vessel is a ghost; elsewhere the client shows
+// none.
+//
+// A vessel that is kept (same id, same structure hash) on the same epoch
+// is left where KSP has it: its kinematics are KSP's. Only a new epoch
+// places kept vessels.
+message Reconcile {
+  // The timeline this world is on. When it differs from the client's, the
+  // client sets KSP's UT to `ut` and uses the new epoch in its FrameInputs
+  // from then on. Equal to Clock.epoch on the topic channel.
+  uint32 epoch = 1;
+  double ut = 2;
+  // The vessel the player flies in this world; 0 for none. Between desired
+  // worlds it changes by SetActiveVessel.
+  uint32 active_vessel = 3;
+  repeated DesiredVessel vessels = 4;  // to be materialised
+  repeated GhostVessel ghosts = 5;     // in the world, not materialised
+  // The id of the last Separate directive sent before this (0: none): the
+  // desired world includes its effect, and that of none after it. The
+  // client applies directives and desired worlds in the order they were
+  // sent.
+  uint32 last_separation = 6;
+  // The flight scene is to be loaded anew from this world, not reconciled
+  // with the live one: the vessel flown is one that was not materialised
+  // (a switch to a vessel out of physics range).
+  bool fresh_scene = 7;
+}
+
+// What a vessel is, for how it is listed and drawn. The server's to say.
+enum VesselKind {
+  VESSEL_KIND_UNSPECIFIED = 0;
+  VESSEL_KIND_DEBRIS = 1;
+  VESSEL_KIND_PROBE = 2;
+  VESSEL_KIND_SHIP = 3;
+}
+
+message DesiredVessel {
+  uint32 vessel = 1;
+  bytes structure_hash = 2;
+  // CHOICE: always sent, so the client never has to ask for a definition.
+  // Part ids are PartStructure.id. Revisit if quickload on a large save
+  // shows it matters.
+  nova.v1.Vessel definition = 3;
+  Kinematics kinematics = 4;
+  // Set when the vessel is on rails; then authoritative over `kinematics`.
+  Orbit orbit = 5;
+  double throttle = 6;  // restored control state
+  // CHOICE: every part's output as of Reconcile.ut, so that the client has
+  // the vessel's mass and thrust from the frame it places the vessel in. A
+  // quickload mid-burn would otherwise fly one frame with no thrust and dry
+  // masses, until the first FrameOutput of the new timeline. That
+  // FrameOutput restates the vessel in full all the same.
+  repeated PartOutput outputs = 7;
+  VesselKind kind = 8;
+}
+
+// A vessel of the world that is not materialised: no parts, no modules.
+// The client shows it in the map view and the tracking station, where it
+// can be selected and targeted, under the server's id and name.
+message GhostVessel {
+  uint32 vessel = 1;
+  string name = 2;
+  // Set for a vessel in orbit: where it is at any UT, until a SetOrbit
+  // says otherwise.
+  Orbit orbit = 3;
+  VesselKind kind = 4;
+  // Where it is at Reconcile.ut, and its situation. For a vessel on the
+  // ground this is what places it.
+  Kinematics kinematics = 5;
+  uint32 part_count = 6;
+  // The KSP part its root part is, for displays that want one.
+  string root_part = 7;
+}
+
+// CHOICE: no UT argument. KSP is the time master, so "the state at UT x" can
+// only be the state of a frame the client has not sent yet: the client
+// attaches a Snapshot with this id to its next FrameInput.
+message SnapshotRequest {
+  uint32 id = 1;
+}
+
+message Snapshot {
+  uint32 id = 1;
+  repeated VesselSnapshot vessels = 2;
+}
+
+message VesselSnapshot {
+  uint32 vessel = 1;
+  Kinematics kinematics = 2;
+  repeated PartSnapshot parts = 3;  // may be empty for a rigid vessel
+}
+
+message PartSnapshot {
+  uint32 part = 1;
+  Vec3d position = 2;  // relative to the vessel's kinematics.position
+  Vec3d velocity = 3;  // relative to the vessel's kinematics.velocity
+  Quatd rotation = 4;
+}
+
+// The orbit of a vessel the client holds, materialised and on rails or a
+// ghost, is this from now on: after OnRails, and at every sphere-of-
+// influence change the server's propagation makes. The client replaces
+// KSP's own orbit for the vessel, body included.
+message SetOrbit {
+  uint32 vessel = 1;
+  Orbit orbit = 2;
+}
+
+// What the client must hold time warp to. Each one replaces the last.
+//
+// `ut`: the next event on the trajectory of a materialised vessel (a
+// sphere-of-influence change, atmosphere entry, impact); 0 for none. The
+// client does not pass it at more than 50 times real time. The server's
+// orbits do not need this to be right (a patch is exact however far a
+// frame steps); it is so that the player sees the event happen.
+//
+// `max_rate`: the highest warp rate the server can keep up with now, in
+// UT seconds per second; 0 for no limit. Sent when the resource
+// simulations of vessels in the background fall behind KSP's clock, and
+// cleared when they have caught up.
+message WarpLimit {
+  double ut = 1;
+  string reason = 2;
+  double max_rate = 3;
+}
+
+// Something the player should be told of, now: shown on screen and logged.
+message Notice {
+  string text = 1;
+}
+
+// The server has separated a vessel in two at one joint: decoupling now,
+// undocking when docking ports exist (the same directive: an undocked port
+// is `part`, or the part on the other side of it is). See "Who changes a
+// vessel's structure" at the top.
+//
+// The client breaks the joint between `part` and its parent, pushes the two
+// sides apart with `impulse`, and gives the KSP vessels the identities in
+// `result`. It then counts the directive as applied
+// (FrameInput.separations_applied).
+//
+// If the joint is already gone when the directive arrives (physics broke it,
+// or destroyed `part`, in the same frame), the client still takes the
+// identities: the server's world has changed whatever KSP could do. What
+// KSP then holds that differs from them (a destroyed part, a piece in
+// further pieces) it reports as events, like any other breakage.
+//
+// Until the client has applied it, its frames describe one vessel. For
+// those frames the server keeps the new vessel where it rigidly is: at its
+// rest pose relative to `vessel`'s reported position and attitude, moving
+// with it.
+//
+// ACCEPTED: a save made in that window holds the two vessels so, and the
+// ejection impulse is lost: loading it gives two separate vessels at rest
+// against each other, and nothing pushes them apart. The save does not
+// wait for the client and the impulse is not saved.
+message Separate {
+  // Increasing, never zero, never reused by this server process.
+  uint32 id = 1;
+  uint32 vessel = 2;  // the vessel that was divided; it keeps its root
+  uint32 part = 3;    // the root of the new vessel
+  // Newton-seconds applied to each side, along the line between them.
+  double impulse = 4;
+  // The vessels that now exist: `vessel` first, then the new one.
+  repeated VesselIdentity result = 5;
+}
+
+// The server has chosen the vessel the player flies. It is the server's
+// choice, always: when the player asks (SwitchTo, from KSP or the UI), and
+// when the active vessel ends (its root part is destroyed, it is recovered
+// or terminated). KSP follows, and never keeps a choice of its own.
+//
+// The rule when the active vessel ends (crates/nova-server/src/world.rs,
+// choose_active):
+// 1. a piece of that break-up that can be controlled (it has a command
+//    part): the most massive, then the lowest id. "That break-up" is the
+//    splits physics reported in the two seconds before the vessel ended,
+//    not what was staged or shed earlier in the flight;
+// 2. otherwise the nearest materialised vessel that can be controlled and
+//    is stable (standing on the ground, or on an orbit clear of the surface
+//    and the atmosphere);
+// 3. otherwise nothing is flown. Wreckage that cannot be controlled is
+//    never flown: the server ends the flight, with a Notice saying why and
+//    EnterScene(TRACKING_STATION) and its desired world.
+//
+// CHOICE: a directive of its own, not a Reconcile. A desired world restates
+// every vessel, and one sent while the pieces of a break-up are still being
+// reported would be compared with a scene that does not have their ids yet.
+// This names a vessel the client already holds: it is sent after the
+// FrameOutput whose event results introduced it.
+message SetActiveVessel {
+  uint32 vessel = 1;  // 0 for none
+}

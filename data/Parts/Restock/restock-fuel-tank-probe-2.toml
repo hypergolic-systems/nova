@@ -1,0 +1,23 @@
+# PRBE-4 Liquid Fuel Tank (ReStock Plus `restock-fuel-tank-probe-2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/restock-fueltank-probe-2.cfg by `stock-census
+# port`. The format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModuleCargoPart in place.
+part = "restock-fuel-tank-probe-2"
+dry_mass_kg = 2.8125       # ReStock Plus's mass: the patch leaves it alone
+
+# The part as ReStock Plus has it holds 2.025 units of LiquidFuel and 2.475
+# units of Oxidizer (22.5 kg); this holds 10.125 L of RP-1 and 12.375 L of
+# Liquid Oxygen (22.95 kg).
+[tank_volume]
+volume_l = 22.5
+max_rate_l_per_s = 1000    # in or out, shared by the slices
+
+[[tank]]
+resource = "RP-1"
+capacity_l = 10.125
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 12.375

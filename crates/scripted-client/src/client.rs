@@ -1,0 +1,1089 @@
+//! The stand-in for the KSP mod.
+//!
+//! [`ScriptedClient`] holds what KSP would hold: the vessels it has
+//! materialised (as point masses), the last `PartOutput` the server sent for
+//! each part, the UT, and the player's controls. Each [`ScriptedClient::step`]
+//! is one physics frame: integrate, send `FrameInput`, receive `FrameOutput`.
+//! It applies directives the way the architecture describes them; in
+//! particular [`ScriptedClient::reconcile`] is the table in §7.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Result};
+use nova_proto::control as cp;
+use nova_proto::control::{client_to_server, command, event, server_to_client};
+
+use crate::control::Connection;
+use crate::physics::{self, Body, V3, KERBIN};
+
+/// KSP's fixed physics step.
+pub const DT: f64 = 0.02;
+
+#[derive(Clone, Debug)]
+pub struct SimPart {
+    pub id: u32,
+    pub parent: u32,
+    pub name: String,
+}
+
+/// A materialised vessel: its part tree and its state as a point mass.
+#[derive(Clone, Debug)]
+pub struct SimVessel {
+    /// Zero until the server has answered the split that created it.
+    pub id: u32,
+    pub structure_hash: Vec<u8>,
+    pub parts: Vec<SimPart>,
+    pub position: V3,
+    pub velocity: V3,
+    pub situation: cp::Situation,
+    /// The orbit the server last set for it (after `OnRails`).
+    pub orbit: Option<cp::Orbit>,
+    /// The body its position is relative to.
+    pub body: u32,
+    /// On rails: where it is comes from `orbit` (or the ground), not from
+    /// the physics.
+    pub packed: bool,
+}
+
+impl SimVessel {
+    pub fn landed(&self) -> bool {
+        matches!(self.situation, cp::Situation::Prelaunch | cp::Situation::Landed)
+    }
+
+    pub fn has_part(&self, id: u32) -> bool {
+        self.parts.iter().any(|p| p.id == id)
+    }
+
+    fn subtree(&self, root: u32) -> Vec<u32> {
+        let mut out = vec![root];
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for p in &self.parts {
+                if out.contains(&p.parent) && !out.contains(&p.id) {
+                    out.push(p.id);
+                    grew = true;
+                }
+            }
+        }
+        out
+    }
+
+    fn kinematics(&self, _body: &Body) -> cp::Kinematics {
+        cp::Kinematics {
+            body: self.body,
+            position: Some(v3(self.position)),
+            velocity: Some(v3(self.velocity)),
+            rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+            angular_velocity: None,
+            situation: self.situation as i32,
+        }
+    }
+}
+
+fn v3(a: V3) -> cp::Vec3d {
+    cp::Vec3d { x: a[0], y: a[1], z: a[2] }
+}
+
+fn arr(v: &Option<cp::Vec3d>) -> V3 {
+    v.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z])
+}
+
+/// What happened to the live scene in reconciles, for tests of §7.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReconcileStats {
+    pub reconciles: u32,
+    /// Same id, same structure hash: part tree kept.
+    pub kept: u32,
+    /// Same id, different hash: torn down and materialised again.
+    pub rebuilt: u32,
+    /// Desired, not live.
+    pub materialised: u32,
+    /// Live, not desired.
+    pub torn_down: u32,
+}
+
+pub struct ScriptedClient {
+    conn: Connection,
+    pub welcome: cp::Welcome,
+    pub body: Body,
+    pub ut: f64,
+    pub epoch: u32,
+    pub scene: cp::Scene,
+    pub active_vessel: u32,
+    /// Every SetActiveVessel directive received, in order.
+    pub active_directives: Vec<u32>,
+    /// Every SetEditorCraft directive received, in order: what the editor
+    /// was told to hold ([`crate::editor::Editor::follow`] carries them
+    /// out).
+    pub editor_crafts: Vec<cp::SetEditorCraft>,
+    pub throttle: f64,
+    /// Reported in every frame as the rate being attempted (UT seconds per
+    /// real second); the binary sets it from its pace and `warp`.
+    pub warp_rate: f64,
+    /// Physics warp: this many physics steps, and so this many [`DT`] of UT,
+    /// per frame. At least 1.
+    pub warp: u32,
+    /// The game is paused: frames are still sent, reporting it, and UT and
+    /// the physics hold.
+    pub paused: bool,
+    /// Materialised vessels by server id.
+    pub vessels: BTreeMap<u32, SimVessel>,
+    /// Vessels created by a breakage the server has not answered yet.
+    limbo: Vec<SimVessel>,
+    /// Last output per part.
+    pub outputs: BTreeMap<u32, cp::PartOutput>,
+
+    seq: u64,
+    next_command: u32,
+    /// The world was replaced: the next frame reports state without
+    /// integrating, as KSP's first frame after a load does.
+    needs_sync: bool,
+    pending_events: Vec<cp::Event>,
+    pending_snapshots: Vec<u32>,
+    /// Separate directives received and not yet carried out, in order.
+    pending_separations: Vec<cp::Separate>,
+    /// The id of the last Separate directive carried out.
+    pub separations_applied: u32,
+    separation_notes: Vec<cp::SeparationNote>,
+    /// For tests of the window between a directive and its execution: while
+    /// set, directives are received and not carried out, as in a KSP that
+    /// is paused or has not reached its next physics frame.
+    pub hold_separations: bool,
+    results: BTreeMap<u32, cp::CommandResult>,
+
+    // ---- Records for tests ----
+    pub stats: ReconcileStats,
+    /// Every Reconcile received, in order.
+    pub reconciles: Vec<cp::Reconcile>,
+    /// Every event result that is neither OK nor superseded.
+    pub event_failures: Vec<cp::EventResult>,
+    /// Events answered STATUS_SUPERSEDED: they crossed a directive.
+    pub superseded: Vec<cp::EventResult>,
+    /// Every Separate directive received, in order.
+    pub separations: Vec<cp::Separate>,
+    /// Every event sent, with its result, in order.
+    pub event_log: Vec<(cp::Event, cp::EventResult)>,
+    /// Frames the server answered as stale.
+    pub stale_frames: u32,
+    pub frames: u64,
+    /// Number of PartOutput entries received, over all frames.
+    pub part_outputs_received: u64,
+    /// ∫ thrust dt per engine part, N·s, as applied by the physics.
+    pub impulse: BTreeMap<u32, f64>,
+    /// The latest `simulated_through_ut`.
+    pub simulated_through_ut: f64,
+    /// Vessels that hit the ground (id, UT).
+    pub crashes: Vec<(u32, f64)>,
+    /// The vessels of the last desired world that are not materialised.
+    pub ghosts: BTreeMap<u32, cp::GhostVessel>,
+    /// Every Notice, WarpLimit and SetOrbit received, in order.
+    pub notices: Vec<String>,
+    pub warp_limits: Vec<cp::WarpLimit>,
+    pub set_orbits: Vec<cp::SetOrbit>,
+    /// Time warp on rails: this many seconds of UT per frame, with every
+    /// vessel on rails. 0: off.
+    pub rails_warp: f64,
+    /// The bodies, as the server has them with no KSP: the fixture.
+    pub bodies: nova_sim::Ephemeris,
+}
+
+impl ScriptedClient {
+    pub fn connect(addr: &str, token: &str) -> Result<Self> {
+        let (conn, welcome) = Connection::connect(addr, token, "")?;
+        let mut client = ScriptedClient {
+            conn,
+            welcome,
+            body: KERBIN,
+            ut: 0.0,
+            epoch: 0,
+            scene: cp::Scene::Unspecified,
+            active_vessel: 0,
+            active_directives: Vec::new(),
+            editor_crafts: Vec::new(),
+            throttle: 0.0,
+            warp_rate: 1.0,
+            warp: 1,
+            paused: false,
+            vessels: BTreeMap::new(),
+            limbo: Vec::new(),
+            outputs: BTreeMap::new(),
+            seq: 0,
+            next_command: 1,
+            needs_sync: true,
+            pending_events: Vec::new(),
+            pending_snapshots: Vec::new(),
+            pending_separations: Vec::new(),
+            separations_applied: 0,
+            separation_notes: Vec::new(),
+            hold_separations: false,
+            results: BTreeMap::new(),
+            stats: ReconcileStats::default(),
+            reconciles: Vec::new(),
+            event_failures: Vec::new(),
+            superseded: Vec::new(),
+            separations: Vec::new(),
+            event_log: Vec::new(),
+            stale_frames: 0,
+            frames: 0,
+            part_outputs_received: 0,
+            impulse: BTreeMap::new(),
+            simulated_through_ut: 0.0,
+            crashes: Vec::new(),
+            ghosts: BTreeMap::new(),
+            notices: Vec::new(),
+            warp_limits: Vec::new(),
+            set_orbits: Vec::new(),
+            rails_warp: 0.0,
+            bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
+        };
+        // The server follows Welcome with the scene and the desired world.
+        while client.reconciles.is_empty() {
+            let msg = client.conn.recv()?;
+            client.on_message(msg)?;
+        }
+        Ok(client)
+    }
+
+    /// The underlying connection, for tests that need to misbehave.
+    pub fn connection(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    pub fn active(&self) -> Option<&SimVessel> {
+        self.vessels.get(&self.active_vessel)
+    }
+
+    /// Wet mass of a vessel at the client's UT, from the server's ramps.
+    pub fn mass(&self, vessel: &SimVessel) -> Option<f64> {
+        let mut total = 0.0;
+        for p in &vessel.parts {
+            let m = self.outputs.get(&p.id)?.mass.as_ref()?;
+            total += m.value + m.rate * (self.ut - m.ut);
+        }
+        Some(total)
+    }
+
+    /// Thrust of a vessel in newtons, from the server's last outputs.
+    pub fn thrust(&self, vessel: &SimVessel) -> f64 {
+        vessel.parts.iter().filter_map(|p| self.outputs.get(&p.id)).map(|o| o.thrust).sum()
+    }
+
+    pub fn altitude(&self, vessel: &SimVessel) -> f64 {
+        physics::norm(vessel.position) - self.body.radius
+    }
+
+    // ---- Directives --------------------------------------------------------
+
+    fn on_message(&mut self, msg: cp::ServerToClient) -> Result<Option<cp::FrameOutput>> {
+        use server_to_client::Kind;
+        match msg.kind {
+            Some(Kind::Frame(f)) => return Ok(Some(f)),
+            Some(Kind::Result(r)) => {
+                self.results.insert(r.id, r);
+            }
+            Some(Kind::EnterScene(s)) => {
+                self.scene = cp::Scene::try_from(s.scene).unwrap_or(cp::Scene::Unspecified);
+            }
+            Some(Kind::Reconcile(r)) => self.reconcile(r),
+            Some(Kind::SnapshotRequest(s)) => self.pending_snapshots.push(s.id),
+            Some(Kind::SetOrbit(s)) => {
+                if let Some(v) = self.vessels.get_mut(&s.vessel) {
+                    v.orbit = s.orbit;
+                    if let Some(o) = &s.orbit {
+                        v.body = o.body;
+                    }
+                }
+                if let Some(g) = self.ghosts.get_mut(&s.vessel) {
+                    g.orbit = s.orbit;
+                }
+                self.set_orbits.push(s);
+            }
+            Some(Kind::Notice(n)) => self.notices.push(n.text),
+            Some(Kind::Separate(d)) => {
+                self.separations.push(d.clone());
+                self.pending_separations.push(d);
+            }
+            Some(Kind::WarpLimit(w)) => self.warp_limits.push(w),
+            Some(Kind::SetActiveVessel(a)) => {
+                // The server's choice; the client follows.
+                self.active_vessel = a.vessel;
+                self.active_directives.push(a.vessel);
+            }
+            Some(Kind::SetEditorCraft(c)) => self.editor_crafts.push(c),
+            Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
+            None => bail!("empty message from nova-server"),
+        }
+        Ok(None)
+    }
+
+    /// Architecture §7: compare the desired world with the live scene.
+    fn reconcile(&mut self, r: cp::Reconcile) {
+        self.stats.reconciles += 1;
+        if r.epoch != self.epoch {
+            // A new timeline: UT comes from the server this once. Anything
+            // in flight belonged to the old one.
+            self.epoch = r.epoch;
+            self.ut = r.ut;
+            self.needs_sync = true;
+            self.pending_events.clear();
+            self.pending_snapshots.clear();
+            self.pending_separations.clear();
+            self.limbo.clear();
+            self.outputs.clear();
+        } else if !self.hold_separations {
+            // Directives and desired worlds are applied in the order they
+            // were sent: this world includes these separations.
+            while self.pending_separations.first().is_some_and(|d| d.id <= r.last_separation) {
+                let d = self.pending_separations.remove(0);
+                self.separate(d);
+            }
+        }
+        let new_timeline = self.needs_sync;
+        self.active_vessel = r.active_vessel;
+        self.ghosts = r.ghosts.iter().map(|g| (g.vessel, g.clone())).collect();
+        let desired: BTreeSet<u32> = r.vessels.iter().map(|d| d.vessel).collect();
+        let live: Vec<u32> = self.vessels.keys().copied().collect();
+        for id in live {
+            if !desired.contains(&id) {
+                self.vessels.remove(&id);
+                self.stats.torn_down += 1;
+            }
+        }
+        for d in &r.vessels {
+            let k = d.kinematics.unwrap_or_default();
+            let situation = cp::Situation::try_from(k.situation).unwrap_or(cp::Situation::Flying);
+            match self.vessels.get_mut(&d.vessel) {
+                Some(live) if live.structure_hash == d.structure_hash => {
+                    // Keep the part tree. On a new timeline it is placed;
+                    // on the same one it is where the physics has it.
+                    if new_timeline || r.fresh_scene {
+                        live.position = arr(&k.position);
+                        live.velocity = arr(&k.velocity);
+                        live.situation = situation;
+                        live.orbit = d.orbit;
+                        live.body = k.body;
+                        live.packed = true;
+                    }
+                    self.stats.kept += 1;
+                }
+                existing => {
+                    if existing.is_some() {
+                        self.stats.rebuilt += 1;
+                    } else {
+                        self.stats.materialised += 1;
+                    }
+                    let parts = d
+                        .definition
+                        .as_ref()
+                        .and_then(|def| def.structure.as_ref())
+                        .map(|s| {
+                            s.parts
+                                .iter()
+                                .map(|p| SimPart {
+                                    id: p.id,
+                                    parent: if p.parent_index < 0 {
+                                        0
+                                    } else {
+                                        s.parts.get(p.parent_index as usize).map_or(0, |x| x.id)
+                                    },
+                                    name: p.part_name.clone(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.vessels.insert(
+                        d.vessel,
+                        SimVessel {
+                            id: d.vessel,
+                            structure_hash: d.structure_hash.clone(),
+                            parts,
+                            position: arr(&k.position),
+                            velocity: arr(&k.velocity),
+                            situation,
+                            orbit: d.orbit,
+                            body: k.body,
+                            // Built on rails, as KSP builds a vessel; the
+                            // physics takes it at the next frame.
+                            packed: true,
+                        },
+                    );
+                }
+            }
+            if d.vessel == r.active_vessel {
+                self.throttle = d.throttle;
+            }
+            // The outputs as of the Reconcile's UT: mass and thrust are known
+            // from the frame the vessel is placed in.
+            for o in &d.outputs {
+                self.outputs.insert(o.part, o.clone());
+            }
+        }
+        self.reconciles.push(r);
+    }
+
+    /// Carry out a Separate directive: break the joint between `part` and
+    /// its parent, push the two sides apart, and take the identities the
+    /// server gives. Nothing is reported back as a split.
+    ///
+    /// If the joint is not there to break (the part is gone, or already in
+    /// another vessel), the identities are taken all the same, from
+    /// whichever parts still exist; what is missing is then reported as
+    /// events against those identities.
+    fn separate(&mut self, d: cp::Separate) {
+        let body = self.body;
+        let whole = self.vessels.get(&d.vessel).filter(|v| v.has_part(d.part) && v.parts.first().is_some_and(|p| p.id != d.part));
+        if let Some(v) = whole {
+            let set = v.subtree(d.part);
+            let mass_of = |ids: &dyn Fn(u32) -> bool| -> f64 {
+                v.parts
+                    .iter()
+                    .filter(|p| ids(p.id))
+                    .filter_map(|p| self.outputs.get(&p.id).and_then(|o| o.mass.as_ref()))
+                    .map(|m| m.value + m.rate * (self.ut - m.ut))
+                    .sum()
+            };
+            let (piece_mass, rest_mass) = (mass_of(&|id| set.contains(&id)), mass_of(&|id| !set.contains(&id)));
+            // The piece is pushed back along the velocity, the rest forward.
+            let along = physics::unit(v.velocity);
+            let kick = |mass: f64, sign: f64| if mass > 0.0 { physics::scale(along, sign * d.impulse / mass) } else { [0.0; 3] };
+            let piece_velocity = physics::add(v.velocity, kick(piece_mass, -1.0));
+            let rest_velocity = physics::add(v.velocity, kick(rest_mass, 1.0));
+            let Some(v) = self.vessels.get_mut(&d.vessel) else { return };
+            let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
+                std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+            v.parts = kept;
+            v.velocity = rest_velocity;
+            let piece = SimVessel {
+                id: 0,
+                structure_hash: Vec::new(),
+                parts: gone,
+                position: v.position,
+                velocity: piece_velocity,
+                situation: v.situation,
+                orbit: None,
+                body: v.body,
+                packed: false,
+            };
+            let _ = body;
+            self.adopt(&d, Some(piece));
+        } else {
+            self.separation_notes.push(cp::SeparationNote {
+                id: d.id,
+                note: format!("part {} was not attached within vessel {} any more", d.part, d.vessel),
+            });
+            self.adopt(&d, None);
+        }
+        self.separations_applied = d.id;
+    }
+
+    /// Give the scene the identities a Separate directive carries. `piece`
+    /// is the vessel the client has just made by breaking the joint.
+    ///
+    /// Each identity is then compared with what the scene actually holds of
+    /// it, which differs when physics got there first: parts that no longer
+    /// exist are reported destroyed, and pieces that have come off (waiting
+    /// in limbo, their own report having crossed the directive) are
+    /// reported as a split, all against the identity just given.
+    fn adopt(&mut self, d: &cp::Separate, piece: Option<SimVessel>) {
+        let body = self.body;
+        let mut piece = piece;
+        for identity in &d.result {
+            let of_it = |v: &SimVessel| v.parts.iter().any(|p| identity.parts.contains(&p.id));
+            // Pieces of it that a breakage made.
+            let mut pieces: Vec<SimVessel> = Vec::new();
+            let mut rest = Vec::new();
+            for l in std::mem::take(&mut self.limbo) {
+                if of_it(&l) {
+                    pieces.push(l);
+                } else {
+                    rest.push(l);
+                }
+            }
+            self.limbo = rest;
+            // The vessel itself is the one holding its root part.
+            let mut main = if identity.vessel == d.vessel {
+                self.vessels.remove(&identity.vessel)
+            } else {
+                piece.take()
+            };
+            if let Some(m) = &mut main {
+                // Parts the server has put in the other vessel.
+                m.parts.retain(|p| identity.parts.contains(&p.id));
+            }
+            if !main.as_ref().is_some_and(|m| m.has_part(identity.root_part)) {
+                if let Some(m) = main.take().filter(|m| !m.parts.is_empty()) {
+                    pieces.push(m);
+                }
+                main = pieces.iter().position(|l| l.has_part(identity.root_part)).map(|i| pieces.remove(i));
+            }
+            let exists = |id: u32| main.as_ref().is_some_and(|m| m.has_part(id)) || pieces.iter().any(|l| l.has_part(id));
+            let missing: Vec<u32> = identity.parts.iter().rev().copied().filter(|id| !exists(*id)).collect();
+            if main.is_none() && pieces.is_empty() {
+                self.push_event(event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: identity.vessel }));
+                continue;
+            }
+            if !pieces.is_empty() {
+                let sets = pieces
+                    .iter()
+                    .map(|l| cp::PartSet { parts: l.parts.iter().map(|p| p.id).collect(), kinematics: Some(l.kinematics(&body)) })
+                    .collect();
+                self.push_event(event::Kind::VesselSplit(cp::VesselSplit { vessel: identity.vessel, new_vessels: sets }));
+                self.limbo.append(&mut pieces);
+            }
+            // Children before parents: each has nothing beyond it by then.
+            for part in missing {
+                self.outputs.remove(&part);
+                self.push_event(event::Kind::PartDestroyed(cp::PartDestroyed { vessel: identity.vessel, part }));
+            }
+            if let Some(mut m) = main {
+                m.id = identity.vessel;
+                m.structure_hash = identity.structure_hash.clone();
+                self.vessels.insert(m.id, m);
+            }
+        }
+    }
+
+    /// A joint breaks by itself (a stand-in for KSP's physics): everything
+    /// from `part` down becomes a new vessel, reported to the server as a
+    /// VesselSplit, with no id until the server answers.
+    pub fn break_joint(&mut self, vessel: u32, part: u32) {
+        let body = self.body;
+        let Some(v) = self.vessels.get_mut(&vessel) else { return };
+        if !v.has_part(part) || v.parts.first().is_some_and(|p| p.id == part) {
+            return;
+        }
+        let set = v.subtree(part);
+        let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
+            std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+        v.parts = kept;
+        let new = SimVessel {
+            id: 0,
+            structure_hash: Vec::new(),
+            parts: gone,
+            position: v.position,
+            velocity: v.velocity,
+            situation: v.situation,
+            orbit: None,
+                body: v.body,
+                packed: false,
+        };
+        self.pending_events.push(cp::Event {
+            kind: Some(event::Kind::VesselSplit(cp::VesselSplit {
+                vessel,
+                new_vessels: vec![cp::PartSet { parts: set, kinematics: Some(new.kinematics(&body)) }],
+            })),
+        });
+        self.limbo.push(new);
+    }
+
+    /// A part is destroyed (a stand-in for a collision), as KSP does it:
+    /// each part attached to it becomes the root of a vessel of its own,
+    /// and then the part is gone. Reported as that: one VesselSplit naming
+    /// every such piece, then PartDestroyed. For a root part that ends the
+    /// vessel, and every survivor is a new one.
+    pub fn destroy_part(&mut self, vessel: u32, part: u32) {
+        let body = self.body;
+        let Some(v) = self.vessels.get_mut(&vessel) else { return };
+        if !v.has_part(part) {
+            return;
+        }
+        let children: Vec<u32> = v.parts.iter().filter(|p| p.parent == part).map(|p| p.id).collect();
+        let mut sets = Vec::new();
+        for child in children {
+            let set = v.subtree(child);
+            let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
+                std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+            v.parts = kept;
+            let new = SimVessel {
+                id: 0,
+                structure_hash: Vec::new(),
+                parts: gone,
+                position: v.position,
+                velocity: v.velocity,
+                situation: v.situation,
+                orbit: None,
+                body: v.body,
+                packed: false,
+            };
+            sets.push(cp::PartSet { parts: set, kinematics: Some(new.kinematics(&body)) });
+            self.limbo.push(new);
+        }
+        v.parts.retain(|p| p.id != part);
+        self.outputs.remove(&part);
+        if !sets.is_empty() {
+            self.pending_events
+                .push(cp::Event { kind: Some(event::Kind::VesselSplit(cp::VesselSplit { vessel, new_vessels: sets })) });
+        }
+        self.push_event(event::Kind::PartDestroyed(cp::PartDestroyed { vessel, part }));
+    }
+
+    // ---- The frame ---------------------------------------------------------
+
+    fn integrate(&mut self, dt: f64) {
+        let body = self.body;
+        let ids: Vec<u32> = self.vessels.keys().copied().collect();
+        let mut new_events = Vec::new();
+        for id in ids {
+            let Some(v) = self.vessels.get(&id) else { continue };
+            if v.packed {
+                continue;
+            }
+            // A vessel whose mass the server has not stated yet is held.
+            let Some(mass) = self.mass(v) else { continue };
+            let thrust = self.thrust(v);
+            for p in &v.parts {
+                if let Some(o) = self.outputs.get(&p.id) {
+                    if o.thrust != 0.0 {
+                        *self.impulse.entry(p.id).or_default() += o.thrust * dt;
+                    }
+                }
+            }
+            let up = physics::unit(v.position);
+            let weight = mass * physics::norm(body.gravity(v.position));
+            let landed = v.landed();
+            let Some(v) = self.vessels.get_mut(&id) else { continue };
+            if landed && thrust <= weight {
+                // Clamped to the pad: carried round with the ground.
+                v.position = body.rotate_with_surface(v.position, dt);
+                v.velocity = body.surface_velocity(v.position);
+                continue;
+            }
+            if landed {
+                v.situation = cp::Situation::Flying;
+                new_events.push(cp::Event {
+                    kind: Some(event::Kind::SituationChanged(cp::SituationChanged {
+                        vessel: id,
+                        situation: cp::Situation::Flying as i32,
+                    })),
+                });
+            }
+            // The scripted pilot holds the vessel pointing straight up.
+            let a = physics::scale(up, thrust / mass);
+            (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, a, dt);
+        }
+        for v in &mut self.limbo {
+            (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, [0.0; 3], dt);
+        }
+        self.pending_events.append(&mut new_events);
+
+        // No collision: a vessel below the surface has crashed.
+        let crashed: Vec<u32> = self
+            .vessels
+            .values()
+            .filter(|v| !v.landed() && !v.packed && v.body == body.index && physics::norm(v.position) < body.radius)
+            .map(|v| v.id)
+            .collect();
+        for id in crashed {
+            self.vessels.remove(&id);
+            self.crashes.push((id, self.ut + dt));
+            self.pending_events
+                .push(cp::Event { kind: Some(event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: id })) });
+        }
+    }
+
+    /// Where the rails have a packed vessel at the client's UT: on the
+    /// orbit the server set, or carried round with the ground.
+    fn ride_rails(&mut self, dt: f64) {
+        let body = self.body;
+        let ut = self.ut;
+        for v in self.vessels.values_mut().filter(|v| v.packed) {
+            if v.landed() {
+                v.position = body.rotate_with_surface(v.position, dt);
+                v.velocity = body.surface_velocity(v.position);
+                continue;
+            }
+            let Some(o) = &v.orbit else { continue };
+            let Some(mu) = self.bodies.bodies().iter().find(|b| b.id.0 == o.body).map(|b| b.mu) else { continue };
+            let el = nova_sim::OrbitalElements {
+                semi_major_axis: o.semi_major_axis,
+                eccentricity: o.eccentricity,
+                inclination: o.inclination,
+                lan: o.lan,
+                arg_periapsis: o.argument_of_periapsis,
+                mean_anomaly_at_epoch: o.mean_anomaly_at_epoch,
+                epoch: o.epoch,
+            };
+            if let Some((r, vel)) = nova_server::orbit::state_at(mu, &el, ut) {
+                v.position = r;
+                v.velocity = vel;
+                v.body = o.body;
+            }
+        }
+    }
+
+    /// Vessels go on and off rails as KSP's do: all of them on while time
+    /// is warped on rails, and off again (placed from the server's orbit)
+    /// when it is not.
+    fn pack_and_unpack(&mut self) {
+        let body = self.body;
+        let warping = self.rails_warp > 0.0;
+        let mut events = Vec::new();
+        for v in self.vessels.values_mut() {
+            if warping && !v.packed {
+                v.packed = true;
+                let k = v.kinematics(&body);
+                let (position, velocity) = if v.landed() { (None, None) } else { (k.position, k.velocity) };
+                events.push(event::Kind::OnRails(cp::OnRails {
+                    vessel: v.id,
+                    kinematics: Some(k),
+                    orbit_position: position,
+                    orbit_velocity: velocity,
+                }));
+            } else if !warping && v.packed {
+                v.packed = false;
+                events.push(event::Kind::OffRails(cp::OffRails { vessel: v.id }));
+            }
+        }
+        for e in events {
+            self.push_event(e);
+        }
+    }
+
+    /// One physics frame.
+    pub fn step(&mut self) -> Result<()> {
+        if self.needs_sync {
+            self.needs_sync = false;
+        } else if !self.paused && self.rails_warp > 0.0 {
+            let dt = DT * self.rails_warp;
+            self.ut += dt;
+            self.ride_rails(dt);
+        } else if !self.paused {
+            for _ in 0..self.warp.max(1) {
+                self.integrate(DT);
+                self.ut += DT;
+            }
+        }
+        if self.scene == cp::Scene::Flight {
+            self.ride_rails(0.0);
+            self.pack_and_unpack();
+        }
+        let body = self.body;
+        self.seq += 1;
+        let seq = self.seq;
+        let events = std::mem::take(&mut self.pending_events);
+        let snapshots = std::mem::take(&mut self.pending_snapshots)
+            .into_iter()
+            .map(|id| cp::Snapshot {
+                id,
+                vessels: self
+                    .vessels
+                    .values()
+                    .map(|v| cp::VesselSnapshot { vessel: v.id, kinematics: Some(v.kinematics(&body)), parts: vec![] })
+                    .collect(),
+            })
+            .collect();
+        let frame = cp::FrameInput {
+            seq,
+            epoch: self.epoch,
+            ut: self.ut,
+            warp_rate: self.warp_rate,
+            paused: self.paused,
+            vessels: self
+                .vessels
+                .values()
+                .map(|v| cp::VesselInput {
+                    vessel: v.id,
+                    kinematics: Some(v.kinematics(&body)),
+                    static_pressure_kpa: 0.0,
+                    packed: v.packed,
+                })
+                .collect(),
+            controls: Some(cp::Controls { vessel: self.active_vessel, throttle: self.throttle, ..Default::default() }),
+            events: events.clone(),
+            snapshots,
+            separations_applied: self.separations_applied,
+            separation_notes: std::mem::take(&mut self.separation_notes),
+        };
+        self.conn.send(client_to_server::Kind::Frame(frame))?;
+        self.frames += 1;
+
+        // Lockstep: wait for this frame's output, applying whatever else
+        // arrives first.
+        let output = loop {
+            let msg = self.conn.recv()?;
+            if let Some(f) = self.on_message(msg)? {
+                if f.seq == seq {
+                    break f;
+                }
+            }
+        };
+        if output.stale {
+            self.stale_frames += 1;
+        } else {
+            self.apply_output(&events, output);
+        }
+        // KSP carries a directive out in the physics frame after the one it
+        // arrived during: the frame just sent still described the vessel as
+        // it was.
+        if !self.hold_separations {
+            for d in std::mem::take(&mut self.pending_separations) {
+                self.separate(d);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_output(&mut self, events: &[cp::Event], output: cp::FrameOutput) {
+        self.simulated_through_ut = output.simulated_through_ut;
+        debug_assert_eq!(events.len(), output.event_results.len(), "one result per event");
+        for (event, result) in events.iter().zip(&output.event_results) {
+            self.event_log.push((event.clone(), result.clone()));
+            if result.status == cp::Status::Superseded as i32 {
+                // It crossed a Separate directive. The pieces it made are
+                // given their identities by that directive, or reported
+                // again.
+                self.superseded.push(result.clone());
+                continue;
+            }
+            if result.status != cp::Status::Ok as i32 {
+                self.event_failures.push(result.clone());
+                continue;
+            }
+            // The last part of a vessel: the vessel is gone.
+            if let Some(event::Kind::PartDestroyed(e)) = &event.kind {
+                if !result.vessels.iter().any(|i| i.vessel == e.vessel) {
+                    self.vessels.remove(&e.vessel);
+                }
+            }
+            // The answer names the vessels that now exist in place of the
+            // one the event named, with their new structure hashes. A vessel
+            // waiting in limbo (created by a split) gets its id here.
+            for identity in &result.vessels {
+                if let Some(v) = self.vessels.get_mut(&identity.vessel) {
+                    v.structure_hash = identity.structure_hash.clone();
+                } else if let Some(i) = self.limbo.iter().position(|l| l.has_part(identity.root_part)) {
+                    let mut v = self.limbo.remove(i);
+                    v.id = identity.vessel;
+                    v.structure_hash = identity.structure_hash.clone();
+                    self.vessels.insert(v.id, v);
+                }
+            }
+        }
+        for vo in output.vessels {
+            if vo.full {
+                if let Some(v) = self.vessels.get(&vo.vessel) {
+                    for p in &v.parts {
+                        self.outputs.remove(&p.id);
+                    }
+                }
+            }
+            for po in vo.parts {
+                self.part_outputs_received += 1;
+                self.outputs.insert(po.part, po);
+            }
+        }
+    }
+
+    pub fn run_for(&mut self, seconds: f64) -> Result<()> {
+        let until = self.ut + seconds;
+        while self.ut < until - DT / 2.0 {
+            self.step()?;
+        }
+        Ok(())
+    }
+
+    /// Step until `done` holds. Fails if it does not within `max_seconds` of
+    /// UT.
+    pub fn run_until(&mut self, max_seconds: f64, mut done: impl FnMut(&Self) -> bool) -> Result<()> {
+        let limit = self.ut + max_seconds;
+        while !done(self) {
+            if self.ut > limit {
+                bail!("condition not met within {max_seconds} s of UT (now {})", self.ut);
+            }
+            self.step()?;
+        }
+        Ok(())
+    }
+
+    /// A part with nothing attached below it is destroyed.
+    pub fn destroy_leaf_part(&mut self, vessel: u32, part: u32) {
+        self.destroy_part(vessel, part);
+    }
+
+    /// Whether a Separate directive has been received and not carried out.
+    pub fn separations_waiting(&self) -> usize {
+        self.pending_separations.len()
+    }
+
+    /// A whole vessel is destroyed.
+    pub fn destroy_vessel(&mut self, vessel: u32) {
+        self.vessels.remove(&vessel);
+        self.push_event(event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel }));
+    }
+
+    /// Queue an event for the next frame.
+    pub fn push_event(&mut self, kind: event::Kind) {
+        self.pending_events.push(cp::Event { kind: Some(kind) });
+    }
+
+    // ---- Commands ----------------------------------------------------------
+
+    /// Send a command without waiting for its result.
+    pub fn send_command(&mut self, op: command::Op) -> Result<u32> {
+        let id = self.next_command;
+        self.next_command += 1;
+        self.conn.send(client_to_server::Kind::Command(cp::Command { id, op: Some(op) }))?;
+        Ok(id)
+    }
+
+    /// Send a command and wait for its result, running frames if the server
+    /// needs one to finish (a save waits for a snapshot).
+    pub fn command(&mut self, op: command::Op) -> Result<cp::CommandResult> {
+        let id = self.send_command(op)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(r) = self.results.remove(&id) {
+                return Ok(r);
+            }
+            if Instant::now() > deadline {
+                bail!("no result for command {id}");
+            }
+            if !self.pending_snapshots.is_empty() {
+                self.step()?;
+                continue;
+            }
+            let msg = self.conn.recv()?;
+            if self.on_message(msg)?.is_some() {
+                bail!("unexpected FrameOutput while waiting for a command result");
+            }
+        }
+    }
+
+    /// As [`Self::command`], failing unless the status is OK.
+    pub fn command_ok(&mut self, op: command::Op) -> Result<cp::CommandResult> {
+        let r = self.command(op)?;
+        if r.status != cp::Status::Ok as i32 {
+            return Err(anyhow!("command failed: status {} ({})", r.status, r.message));
+        }
+        Ok(r)
+    }
+
+    pub fn new_game(&mut self) -> Result<()> {
+        self.command_ok(command::Op::NewGame(cp::NewGame { title: "Scripted".into() })).map(drop)
+    }
+
+    pub fn launch(&mut self, craft: &str) -> Result<u32> {
+        let r = self.command_ok(command::Op::Launch(cp::Launch {
+            craft: craft.into(),
+            site: "LaunchPad".into(),
+            crew: vec![],
+        }))?;
+        Ok(r.vessel)
+    }
+
+    /// Launch the craft document open in the editor.
+    pub fn launch_document(&mut self) -> Result<u32> {
+        self.launch("")
+    }
+
+    /// Start a new, empty craft document. Returns its revision.
+    pub fn new_craft(&mut self) -> Result<u64> {
+        let r = self.command_ok(command::Op::NewCraft(cp::NewCraft {}))?;
+        Ok(r.editor.map_or(0, |e| e.revision))
+    }
+
+    /// Report what the editor holds; the answer carries every part's id.
+    pub fn structure_changed(&mut self, report: cp::StructureChanged) -> Result<cp::EditorAnswer> {
+        let r = self.command_ok(command::Op::StructureChanged(report))?;
+        r.editor.ok_or_else(|| anyhow!("StructureChanged was answered without ids"))
+    }
+
+    /// Read everything the server has sent so far: directives caused by
+    /// another client (a UI's undo). One round trip of a command that
+    /// changes nothing; the connection is ordered, so what was sent before
+    /// its answer has been read when it returns.
+    pub fn catch_up(&mut self) -> Result<()> {
+        self.command(command::Op::ListCrafts(cp::ListCrafts {})).map(drop)
+    }
+
+    /// One step back in the open document's history.
+    pub fn undo(&mut self) -> Result<cp::CommandResult> {
+        self.command(command::Op::Undo(cp::Undo {}))
+    }
+
+    /// One step forward again.
+    pub fn redo(&mut self) -> Result<cp::CommandResult> {
+        self.command(command::Op::Redo(cp::Redo {}))
+    }
+
+    pub fn save_craft(&mut self, name: &str) -> Result<cp::CommandResult> {
+        self.command(command::Op::SaveCraft(cp::SaveCraft { name: name.to_string() }))
+    }
+
+    pub fn open_craft(&mut self, name: &str) -> Result<cp::CommandResult> {
+        self.command(command::Op::OpenCraft(cp::OpenCraft { name: name.to_string() }))
+    }
+
+    pub fn list_crafts(&mut self) -> Result<Vec<cp::CraftSummary>> {
+        Ok(self.command_ok(command::Op::ListCrafts(cp::ListCrafts {}))?.crafts.unwrap_or_default().crafts)
+    }
+
+    pub fn stage(&mut self) -> Result<()> {
+        self.command_ok(command::Op::Stage(cp::Stage {})).map(drop)
+    }
+
+    pub fn quicksave(&mut self) -> Result<()> {
+        self.command_ok(command::Op::Quicksave(cp::Quicksave {})).map(drop)
+    }
+
+    pub fn quickload(&mut self) -> Result<()> {
+        self.command_ok(command::Op::Quickload(cp::Quickload {})).map(drop)
+    }
+
+    pub fn revert_to_launch(&mut self) -> Result<()> {
+        self.command_ok(command::Op::RevertToLaunch(cp::RevertToLaunch {})).map(drop)
+    }
+
+    pub fn request_scene(&mut self, scene: cp::Scene) -> Result<cp::CommandResult> {
+        self.command(command::Op::RequestScene(cp::RequestScene { scene: scene as i32 }))
+    }
+
+    pub fn switch_to(&mut self, vessel: u32) -> Result<cp::CommandResult> {
+        self.command(command::Op::SwitchTo(cp::SwitchTo { vessel }))
+    }
+
+    pub fn recover(&mut self, vessel: u32) -> Result<cp::CommandResult> {
+        self.command(command::Op::Recover(cp::Recover { vessel }))
+    }
+
+    pub fn terminate(&mut self, vessel: u32) -> Result<cp::CommandResult> {
+        self.command(command::Op::Terminate(cp::Terminate { vessel }))
+    }
+
+    /// DEVELOPMENT AND TESTS ONLY: a new vessel of `craft` straight into
+    /// `orbit` (cp::DevPlace). Returns its id.
+    pub fn place_in_orbit(&mut self, craft: &str, name: &str, orbit: cp::Orbit, activate: bool) -> Result<u32> {
+        let r = self.command_ok(command::Op::DevPlace(cp::DevPlace {
+            craft: craft.into(),
+            name: name.into(),
+            place: Some(cp::dev_place::Place::Orbit(orbit)),
+            activate,
+        }))?;
+        Ok(r.vessel)
+    }
+
+    /// DEVELOPMENT AND TESTS ONLY: a new vessel of `craft` standing on a
+    /// launch site.
+    pub fn place_on_site(&mut self, craft: &str, name: &str, site: &str, activate: bool) -> Result<u32> {
+        let r = self.command_ok(command::Op::DevPlace(cp::DevPlace {
+            craft: craft.into(),
+            name: name.into(),
+            place: Some(cp::dev_place::Place::Surface(cp::SurfacePlace { site: site.into(), ..Default::default() })),
+            activate,
+        }))?;
+        Ok(r.vessel)
+    }
+
+    /// Time warp on rails at `rate` seconds of UT per frame step of
+    /// [`DT`]; 0 ends it.
+    pub fn set_rails_warp(&mut self, rate: f64) {
+        self.rails_warp = rate.max(0.0);
+        self.warp_rate = if rate > 0.0 { rate } else { 1.0 };
+    }
+
+    pub fn goodbye(&mut self) -> Result<()> {
+        self.conn.send(client_to_server::Kind::Goodbye(cp::Goodbye {}))
+    }
+}

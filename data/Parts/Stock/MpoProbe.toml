@@ -1,0 +1,34 @@
+# MPO Probe (stock `MpoProbe`).
+# Nova's design for it, ported from configs/overrides/electrical/MpoProbe.cfg
+# and configs/overrides/propulsion/MpoProbe.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
+# ModuleReactionWheel, ModuleScienceContainer. It left the part's
+# ModuleKerbNetAccess, ModuleSAS in place.
+part = "MpoProbe"
+dry_mass_kg = 395          # stock's mass: the patch leaves it alone
+command = true
+
+[load]
+power_w = 30               # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 9000000       # stock: 1000 units of ElectricCharge (9 kJ each)
+max_rate_w = 2500          # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 6000
+yaw_torque_nm = 6000
+roll_torque_nm = 6000
+power_w = 300              # with one axis at full torque
+
+# Integrated RA-2-class relay — stock MpoProbe ships with a
+# RELAY ModuleDataTransmitter built in. Tier-4 spec; see
+# communications/RelayAntenna5.cfg.
+[antenna]
+tx_power_w = 100
+gain = 10
+max_rate_bps = 5000        # between two of these at ref_distance_m
+ref_distance_m = 1500000

@@ -1,0 +1,1153 @@
+//! The editor with Nova.Client (docs/architecture.md §9), in the real game.
+//!
+//! A craft is put together in stock's editor, by stock's own editor code
+//! (the mod's test hooks stand in for the mouse and nothing else:
+//! `mod/Nova.Client/EditorHooks.cs`), and what is asserted is Nova's side
+//! of it: the document on the server follows the editor, parts carry the
+//! server's ids, staging is the server's, the launch button launches the
+//! document, and the vessel that results flies.
+//!
+//! These run on the install with the whole of stock and every definition
+//! Nova ships (`just harness-nova-editor`): the parts list is only
+//! interesting where there are parts Nova has no definition for.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Result};
+use nova_proto::topics as tp;
+use nova_scripted_client::TopicProbe;
+use serde_json::{json, Value};
+
+use crate::nova::{command_ok, f, new_game, nova, ready, server_log_lines, server_log_problems, set_throttle, status, topics, vessel, wait_status, wait_vessels};
+use crate::scenario::{Ctx, Scenario};
+
+pub const ALL: &[Scenario] = &[
+    Scenario {
+        name: "nova-editor",
+        about: "a craft is built in stock's editor from stock parts, with a symmetric pair: the server's document follows every change (ids, held parts, deletion), stages it, launches it from stock's launch button, it flies through its stages, and a revert to the editor gives the craft back",
+        run: editor,
+    },
+    Scenario {
+        name: "nova-editor-parts",
+        about: "a wider sample of the stock parts Nova defines (pods, legs, panels, docking ports, parts with no physics of their own) is built into craft in the editor, launched and left to stand: what each side then holds",
+        run: parts,
+    },
+    Scenario {
+        name: "nova-editor-files",
+        about: "craft files are the server's: a craft is built and configured, saved with stock's Save button, the editor emptied with New, the craft opened again and rebuilt in stock's editor from the server's document (tree, poses, symmetry, ids, staging, loadouts), worked on, launched, flown, and rebuilt again on a revert to the editor",
+        run: files,
+    },
+    Scenario {
+        name: "nova-editor-history",
+        about: "undo and redo are the document's history on the server, behind stock's keys: a placement, a staging change (the editor is not rebuilt), the deletion of a configured part; a copied part has its source's configuration; the root, offset and rotate tools are followed and undone",
+        run: history,
+    },
+];
+
+/// A part of stock's that Nova has no definition for.
+const UNDEFINED_PART: &str = "parachuteSingle";
+
+fn state(ctx: &mut Ctx) -> Result<Value> {
+    nova(ctx, "editor", json!({}))
+}
+
+/// Wait until the document is in line with the editor: nothing changed
+/// since the last report, and that report has been answered.
+fn synced(ctx: &mut Ctx) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        ctx.ksp.check_alive()?;
+        let e = state(ctx)?;
+        if e["synced"] == true {
+            if e["refusal"] != "" {
+                bail!("the server refused a structure report: {}", e["refusal"]);
+            }
+            return Ok(e);
+        }
+        if Instant::now() > deadline {
+            bail!("the editor did not come in line with the server: {e}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn ui(ctx: &mut Ctx) -> Result<TopicProbe> {
+    topics(ctx, &[(tp::TopicKind::EditorCraft, 0)])
+}
+
+/// The document as the topic channel has it, once the editor is in line.
+fn document(ctx: &mut Ctx) -> Result<tp::EditorCraft> {
+    synced(ctx)?;
+    ui(ctx)?.editor_craft.ok_or_else(|| anyhow!("the server has no craft document open"))
+}
+
+fn editor_parts(e: &Value) -> Vec<Value> {
+    e["parts"].as_array().cloned().unwrap_or_default()
+}
+
+fn id_of(p: &Value) -> u32 {
+    f(&p["id"]) as u32
+}
+
+/// The space centre, then stock's way into the editor; an empty editor and
+/// an empty document.
+fn enter_editor(ctx: &mut Ctx) -> Result<()> {
+    ctx.call("scene", json!({"name": "SPACECENTER"}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
+    nova(ctx, "stock_editor", json!({}))?;
+    ctx.wait(&["scene==EDITOR", "transitioning==false"], 180)?;
+    wait_status(ctx, "the editor's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneEditor")?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while state(ctx)?["started"] != true {
+        if Instant::now() > deadline {
+            bail!("the editor did not start");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    synced(ctx)?;
+    Ok(())
+}
+
+/// Take a part from the parts list. Returns its server id: the root's, or
+/// the held part's.
+fn pick(ctx: &mut Ctx, part: &str) -> Result<u32> {
+    nova(ctx, "editor_pick", json!({"part": part}))?;
+    let e = synced(ctx)?;
+    let held = f(&e["held"]) as u32;
+    let id = if held != 0 { held } else { editor_parts(&e).first().map(id_of).unwrap_or(0) };
+    if id == 0 {
+        bail!("{part} was picked and has no server id: {e}");
+    }
+    Ok(id)
+}
+
+/// Take a part and click it onto `parent`. Returns the server ids of the
+/// part and of the symmetry counterparts stock made with it.
+fn add(ctx: &mut Ctx, part: &str, parent: u32, how: Value) -> Result<Vec<u32>> {
+    let id = pick(ctx, part)?;
+    let mut args = how;
+    args["parent"] = json!(parent);
+    nova(ctx, "editor_attach", args)?;
+    let e = synced(ctx)?;
+    let parts = editor_parts(&e);
+    let placed = parts.iter().find(|p| id_of(p) == id).ok_or_else(|| anyhow!("{part} is not in the editor after it was attached: {e}"))?;
+    if placed["loose"] == true || f(&placed["parent"]) as u32 != parent {
+        bail!("{part} was not attached to part {parent}: {placed}");
+    }
+    let mut ids = vec![id];
+    ids.extend(placed["symmetry"].as_array().into_iter().flatten().map(|s| f(s) as u32));
+    if ids.contains(&0) {
+        bail!("a symmetry counterpart of {part} has no server id: {e}");
+    }
+    Ok(ids)
+}
+
+fn stack(node: &str) -> Value {
+    json!({"node": node, "child_node": "top"})
+}
+
+fn surface(angle: f64, height: f64, symmetry: u32) -> Value {
+    json!({"surface": true, "angle": angle, "height": height, "symmetry": symmetry})
+}
+
+/// The editor and the document hold the same craft: the same ids, each
+/// written into KSP's own id field, the same tree.
+fn check_same(ctx: &mut Ctx, what: &str) -> Result<(Value, tp::EditorCraft)> {
+    let doc = document(ctx)?;
+    let e = state(ctx)?;
+    let parts = editor_parts(&e);
+    let craft: Vec<&Value> = parts.iter().filter(|p| p["loose"] != true).collect();
+    let tree: Vec<(u32, u32, String)> = craft.iter().map(|p| (id_of(p), f(&p["parent"]) as u32, p["name"].as_str().unwrap_or("").to_string())).collect();
+    let served: Vec<(u32, u32, String)> = doc.parts.iter().map(|p| (p.id, p.parent, p.name.clone())).collect();
+    let ids: BTreeSet<u32> = parts.iter().map(id_of).collect();
+    ctx.check(
+        tree == served && ids.len() == parts.len() && !ids.contains(&0) && parts.iter().all(|p| p["persistent_id"] == p["id"]),
+        format!("{what}: the document is the editor's craft, part for part ({} parts), and every part's persistentId is the server's id", served.len()),
+    )?;
+    ctx.check(
+        doc.loose_parts as usize == parts.len() - craft.len() && f(&e["ship_parts_destroyed"]) == 0.0 && f(&e["ship_parts"]) as usize == craft.len(),
+        format!("{what}: {} part(s) loose on both sides, and stock's ship holds the craft's parts and nothing destroyed", doc.loose_parts),
+    )?;
+    Ok((e, doc))
+}
+
+fn firing_order(doc: &tp::EditorCraft) -> Vec<Vec<u32>> {
+    doc.stages.iter().map(|s| s.parts.clone()).collect()
+}
+
+/// The parts of a document by id: what is the same however stock orders a
+/// part's children (a part attached again is its parent's last child).
+fn by_id(doc: &tp::EditorCraft) -> Vec<tp::CraftPart> {
+    let mut parts = doc.parts.clone();
+    parts.sort_by_key(|p| p.id);
+    parts
+}
+
+fn sorted(mut v: Vec<u32>) -> Vec<u32> {
+    v.sort_unstable();
+    v
+}
+
+/// Stock's launch button, and the flight scene with the craft under
+/// physics. Returns the vessel's id.
+fn launch(ctx: &mut Ctx) -> Result<u32> {
+    synced(ctx)?;
+    let before = f(&status(ctx)?["commands"]["launch"]["id"]);
+    nova(ctx, "editor_launch", json!({}))?;
+    let s = wait_status(ctx, "the server's answer to the launch", 30, |s| {
+        let c = &s["commands"]["launch"];
+        c["done"] == true && f(&c["id"]) != before
+    })?;
+    let result = &s["commands"]["launch"];
+    if result["ok"] != true {
+        bail!("the launch was refused: {result}");
+    }
+    let id = f(&result["vessel"]) as u32;
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
+    wait_status(ctx, "the flight scene's desired world", 30, |s| s["desired_applied"] == true)?;
+    wait_vessels(ctx, "the craft under physics with the server's masses", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+    Ok(id)
+}
+
+/// Errors the driver saw that are not the null graphics device's.
+fn errors_since(ctx: &mut Ctx, since: &Value) -> Result<Vec<String>> {
+    let log = ctx.call("log", json!({"since": since, "limit": 200}))?;
+    Ok(log["entries"]
+        .as_array()
+        .map(|a| a.iter().map(|e| e["message"].as_str().unwrap_or("").lines().next().unwrap_or("").to_string()).collect::<Vec<_>>())
+        .unwrap_or_default())
+}
+
+fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
+    crate::nova::finish(ctx, log_from, warnings_before)
+}
+
+// ---- nova-editor -------------------------------------------------------------
+
+fn editor(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let s = ready(ctx)?;
+    let warnings = f(&s["warnings"]);
+    let simulated: BTreeSet<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    new_game(ctx)?;
+    let mut absent = topics(ctx, &[(tp::TopicKind::EditorCraft, 0)])?;
+    ctx.check(absent.editor_craft.is_none(), "before the editor is entered the server has no craft document")?;
+    enter_editor(ctx)?;
+    absent.sync()?;
+    ctx.check(absent.editor_craft.as_ref().is_some_and(|d| d.parts.is_empty() && d.root == 0 && !d.launchable), "entering the editor opens an empty document, which a UI already subscribed is sent")?;
+    drop(absent);
+
+    ctx.step("what the editor shows: only parts Nova defines, and not stock's staging stack");
+    let listed: BTreeSet<String> = nova(ctx, "editor_part_list", json!({}))?.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let reported = nova(ctx, "reported_parts", json!({}))?;
+    let loaded = reported.as_array().map_or(0, Vec::len);
+    let undefined_exists = reported.as_array().is_some_and(|a| a.iter().any(|p| p == UNDEFINED_PART || p["name"] == UNDEFINED_PART));
+    let strangers: Vec<&String> = listed.difference(&simulated).collect();
+    ctx.check(strangers.is_empty() && listed.len() > 100, format!("the parts list offers {} parts, every one of them a part Nova has a definition for ({strangers:?})", listed.len()))?;
+    ctx.check(undefined_exists && !listed.contains(UNDEFINED_PART), format!("{UNDEFINED_PART}, which KSP loaded ({loaded} parts in all) and Nova does not define, is not offered"))?;
+    let unlisted: Vec<&String> = simulated.difference(&listed).collect();
+    ctx.metric("editor_parts_listed", listed.len());
+    ctx.metric("editor_defined_parts_not_listed", format!("{unlisted:?}"));
+    let e = state(ctx)?;
+    ctx.check(e["stock_staging_shown"] == false, "stock's staging stack is not shown")?;
+
+    ctx.step("build: a pod, a tank and an engine, stacked");
+    let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+    let pod = pick(ctx, "mk1pod.v2")?;
+    let (_, doc) = check_same(ctx, "the root part")?;
+    ctx.check(doc.root == pod && doc.launchable, "the pod is the document's root, and a craft of one part can be launched")?;
+    // A part taken from the list is held before it is attached: it has the
+    // server's id already, and is not yet part of the craft.
+    let tank = pick(ctx, "fuelTank")?;
+    let (e, doc) = check_same(ctx, "a part held")?;
+    ctx.check(doc.parts.len() == 1 && doc.loose_parts == 1 && f(&e["held"]) as u32 == tank, "the held tank has an id and is not part of the craft")?;
+    nova(ctx, "editor_attach", json!({"parent": pod, "node": "bottom", "child_node": "top"}))?;
+    let (e, doc) = check_same(ctx, "the tank attached")?;
+    ctx.check(doc.parts.len() == 2 && doc.parts[1].id == tank && doc.parts[1].parent == pod && f(&e["held"]) == 0.0, "attached, it is the part it was when held: the same id")?;
+    ctx.check(
+        doc.parts[1].tanks_uninitialised && doc.parts[1].tanks.is_empty() && doc.parts[1].tank_engines.is_empty() && doc.launchable,
+        "no engine draws from the tank yet: it has nothing in it, and the craft can still be launched",
+    )?;
+    let engine = add(ctx, "liquidEngine2.v2", tank, stack("bottom"))?[0];
+    let (_, doc) = check_same(ctx, "the engine attached")?;
+    ctx.check(firing_order(&doc) == vec![vec![engine]], "the engine was staged by the server as it was attached: one stage, holding it")?;
+    let loaded: Vec<(String, f64)> = doc.parts[1].tanks.iter().map(|t| (t.resource.clone(), t.capacity)).collect();
+    let burns: Vec<(String, f64)> = doc.parts[2].propellants.iter().map(|p| (p.resource.clone(), p.fraction * doc.parts[1].tank_volume)).collect();
+    ctx.check(
+        !doc.parts[1].tanks_uninitialised && !loaded.is_empty() && loaded.iter().zip(&burns).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-6) && doc.parts[1].tank_loaded_for == engine,
+        format!("connecting the engine loaded the tank with what it burns, in its proportions ({loaded:?})"),
+    )?;
+
+    ctx.step("a symmetric pair of decouplers, and a booster on each");
+    let decouplers = add(ctx, "radialDecoupler", tank, surface(0.0, 0.0, 2))?;
+    ctx.check(decouplers.len() == 2, "stock placed two decouplers in one click")?;
+    let boosters = add(ctx, "solidBooster.v2", decouplers[0], json!({"surface": true, "away": true, "symmetry": 2}))?;
+    ctx.check(boosters.len() == 2, "and a booster on each of them")?;
+    let (e, doc) = check_same(ctx, "the boosters attached")?;
+    let part = |id: u32| doc.parts.iter().find(|p| p.id == id).cloned().unwrap_or_default();
+    ctx.check(
+        part(decouplers[0]).symmetry == vec![decouplers[1]] && part(decouplers[1]).symmetry == vec![decouplers[0]] && part(boosters[0]).symmetry == vec![boosters[1]],
+        "the document knows each pair as a symmetry group",
+    )?;
+    ctx.check(part(boosters[0]).parent == decouplers[0] && part(boosters[1]).parent == decouplers[1], "each booster is on its own decoupler")?;
+    let order = firing_order(&doc);
+    ctx.check(
+        order.len() == 3 && sorted(order[0].clone()) == sorted(boosters.clone()) && sorted(order[1].clone()) == sorted(decouplers.clone()) && order[2] == vec![engine],
+        format!("the server's default firing order: both boosters, both decouplers, the engine ({order:?})"),
+    )?;
+    ctx.check(e["stock_stages"] == 0 || e["stock_staging_shown"] == false, "none of it through stock's staging")?;
+
+    ctx.step("parts with no physics of their own: a battery pack and a pair of solar panels on the tank");
+    let battery = add(ctx, "batteryPack", tank, surface(90.0, 0.5, 1))?[0];
+    let panels = add(ctx, "solarPanels5", tank, surface(90.0, -0.3, 2))?;
+    let (_, built) = check_same(ctx, "the craft built")?;
+    ctx.check(built.parts.len() == 10 && panels.len() == 2, "ten parts")?;
+    ctx.check(firing_order(&built) == order, "parts that are not staged change nothing in the order")?;
+
+    ctx.step("pull the engine off and hold it; put it back");
+    let stage_ids: Vec<u32> = built.stages.iter().map(|s| s.id).collect();
+    nova(ctx, "editor_detach", json!({"part": engine}))?;
+    let (e, held) = check_same(ctx, "the engine held")?;
+    ctx.check(f(&e["held"]) as u32 == engine && held.parts.len() == 9 && held.loose_parts == 1, "the engine is held: it keeps its id and is not part of the craft")?;
+    ctx.check(
+        held.stages.iter().map(|s| s.id).collect::<Vec<_>>() == stage_ids && held.stages[2].parts.is_empty(),
+        "its stage keeps its place in the order, empty while the engine is off the craft",
+    )?;
+    nova(ctx, "editor_attach", json!({"parent": tank, "node": "bottom", "child_node": "top"}))?;
+    let (_, back) = check_same(ctx, "the engine back")?;
+    ctx.check(by_id(&back) == by_id(&built) && back.stages == built.stages && back.root == built.root, "attached again, the document is what it was: every part's id, parent, stage and symmetry, and the stages")?;
+
+    ctx.step("put a part down unattached, pick it up, delete it");
+    let spare = pick(ctx, "batteryPack")?;
+    nova(ctx, "editor_drop", json!({}))?;
+    let (e, doc) = check_same(ctx, "a part put down")?;
+    ctx.check(f(&e["held"]) == 0.0 && doc.loose_parts == 1 && doc.parts.len() == 10, "the part lying loose in the editor is in the document, not in the craft")?;
+    nova(ctx, "editor_detach", json!({"part": spare}))?;
+    let (e, _) = check_same(ctx, "picked up again")?;
+    ctx.check(f(&e["held"]) as u32 == spare, "picked up again it is the same part")?;
+    nova(ctx, "editor_delete", json!({}))?;
+    let (e, doc) = check_same(ctx, "the part deleted")?;
+    ctx.check(doc.loose_parts == 0 && editor_parts(&e).iter().all(|p| id_of(p) != spare), "deleted, it is gone from the editor and from the document")?;
+    // And a part of the craft: delete the battery pack, add another.
+    nova(ctx, "editor_detach", json!({"part": battery}))?;
+    synced(ctx)?;
+    nova(ctx, "editor_delete", json!({}))?;
+    let (_, doc) = check_same(ctx, "a part of the craft deleted")?;
+    ctx.check(doc.parts.len() == 9 && doc.parts.iter().all(|p| p.id != battery), "the battery pack is deleted from the craft")?;
+    let battery2 = add(ctx, "batteryPack", tank, surface(90.0, 0.5, 1))?[0];
+    ctx.check(battery2 != battery && battery2 != spare, "the one put in its place is a new part with a new id")?;
+
+    ctx.step("staging is the server's: the UI's commands reorder it");
+    let (_, doc) = check_same(ctx, "before staging")?;
+    let mut probe = ui(ctx)?;
+    let booster_stage = doc.stages[0].id;
+    let (result, _) = probe.command(tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![engine], to: Some(tp::set_part_stage::To::Stage(booster_stage)) }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, "SetPartStage: the engine into the boosters' stage")?;
+    let staged = probe.editor_craft.clone().unwrap_or_default();
+    let first = sorted(staged.stages[0].parts.clone());
+    ctx.check(staged.stages.len() == 2 && first == sorted(vec![boosters[0], boosters[1], engine]), format!("two stages: boosters and engine together, then the decouplers ({:?})", firing_order(&staged)))?;
+    drop(probe);
+    let e = state(ctx)?;
+    ctx.check(e["synced"] == true && f(&e["reports"]) > 0.0, "the editor was not asked to do anything for it")?;
+    let editor_errors = errors_since(ctx, &errors_from)?;
+    ctx.check(editor_errors.is_empty(), format!("stock's editor logged no error through all of it ({editor_errors:?})"))?;
+
+    ctx.step("stock's launch button launches the document");
+    let reports = f(&state(ctx)?["reports"]);
+    let id = launch(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?.clone();
+    let flown = v["parts"].as_array().cloned().unwrap_or_default();
+    let names: Vec<&str> = flown.iter().map(|p| p["name"].as_str().unwrap_or("")).collect();
+    let expected: Vec<&str> = staged.parts.iter().map(|p| p.name.as_str()).collect();
+    ctx.check(names == expected, format!("the vessel on the pad is the document's craft, part for part ({} parts)", names.len()))?;
+    let document_ids: BTreeSet<u32> = staged.parts.iter().map(|p| p.id).collect();
+    let flown_ids: Vec<u32> = flown.iter().map(|p| f(&p["id"]) as u32).collect();
+    ctx.check(flown_ids.iter().all(|p| !document_ids.contains(p)), "its parts are new parts: the document keeps its own ids")?;
+    ctx.check(flown.iter().all(|p| p["modules"] == json!(["NovaPartModule"]) && p["resources"] == 0 && p["state"] != "ACTIVE"), "every part has the Nova module and nothing of stock's")?;
+    let (mass, server_mass) = (f(&v["mass"]), f(&v["server_mass"]));
+    ctx.check((mass - server_mass).abs() < 0.5 && mass > 7000.0, format!("KSP's mass is the server's ({mass:.1} kg, {server_mass:.1} kg)"))?;
+    ctx.check(v["situation"] == "PRELAUNCH" && f(&v["tilt_deg"]) < 2.0 && v["controllable"] == true, format!("standing on the pad, upright, controllable (tilt {:.2} deg, altitude {:.1} m)", f(&v["tilt_deg"]), f(&v["altitude"])))?;
+    ctx.metric("editor_launch_reports", reports);
+    let saves = ctx.ksp.ksp_dir.join("saves").join("Nova").join("Ships");
+    let craft_files = std::fs::read_dir(saves.join("VAB")).map(|d| d.count()).unwrap_or(0);
+    ctx.check(craft_files == 0, "stock wrote no craft file: the craft is the server's")?;
+
+    ctx.step("it flies as the document was staged");
+    let index = |part: u32| staged.parts.iter().position(|p| p.id == part).unwrap_or(usize::MAX);
+    let flown_id = |part: u32| flown_ids.get(index(part)).copied().unwrap_or(0);
+    let thrust_of = |v: &Value, part: u32| v["parts"].as_array().and_then(|a| a.iter().find(|p| f(&p["id"]) as u32 == part)).map_or(0.0, |p| f(&p["applied_thrust"]));
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING" && f(&x["applied_thrust"]) > 0.0))?;
+    let v = vessel(&up, id)?;
+    ctx.check(
+        thrust_of(v, flown_id(engine)) > 0.0 && thrust_of(v, flown_id(boosters[0])) > 0.0 && thrust_of(v, flown_id(boosters[1])) > 0.0,
+        format!("the first stage is what the document says: both boosters and the engine burn ({:.0} N in all)", f(&v["applied_thrust"])),
+    )?;
+    // A solid motor does not hear the throttle: shut, the liquid engine
+    // stops and both boosters burn on.
+    set_throttle(ctx, 0.0)?;
+    let anywhere = |v: &Value, part: u32| -> f64 {
+        v["vessels"].as_array().into_iter().flatten().flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default()).find(|p| f(&p["id"]) as u32 == part).map_or(0.0, |p| f(&p["applied_thrust"]))
+    };
+    let (engine_flown, boosters_flown) = (flown_id(engine), [flown_id(boosters[0]), flown_id(boosters[1])]);
+    let shut = wait_vessels(ctx, "the liquid engine to stop with the throttle shut", 30, |v| anywhere(v, engine_flown) == 0.0)?;
+    ctx.check(
+        boosters_flown.iter().all(|b| anywhere(&shut, *b) > 0.0),
+        format!("with the throttle shut the liquid engine makes no thrust and both solid boosters burn at {:.0} N each", anywhere(&shut, boosters_flown[0])),
+    )?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let apart = wait_vessels(ctx, "both boosters to leave", 30, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 3 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
+    // Dropped, they are vessels of their own with propellant left, and
+    // they go on burning it.
+    let dropped_ids: Vec<u32> = apart["vessels"].as_array().into_iter().flatten().filter(|x| x["id"] != id).map(|x| f(&x["id"]) as u32).collect();
+    let mut tanks = topics(ctx, &dropped_ids.iter().map(|v| (tp::TopicKind::VesselTanks, *v)).collect::<Vec<_>>())?;
+    let after = wait_vessels(ctx, "the dropped boosters to be burning as vessels of their own", 30, |v| boosters_flown.iter().all(|b| anywhere(v, *b) > 0.0))?;
+    tanks.sync()?;
+    // A level is a ramp from the UT it was last anchored at (here the
+    // ignition): what is left now is read off it at KSP's UT.
+    let now = f(&ctx.driver.status()?["ut"]);
+    let grain: Vec<(f64, f64, f64)> = dropped_ids
+        .iter()
+        .flat_map(|v| boosters_flown.iter().filter_map(|b| tanks.slice(*v, *b, 0).cloned()).collect::<Vec<_>>())
+        .map(|t| { let a = t.amount.unwrap_or_default(); ((a.value + a.rate * (now - a.ut)).round(), a.rate, t.capacity) })
+        .collect();
+    ctx.check(
+        grain.len() == 2 && grain.iter().all(|(left, rate, capacity)| *left > 0.0 && *left < *capacity && *rate < 0.0),
+        format!("each dropped booster still has propellant and is burning it at full ({:.0} N applied; litres left, litres per second, capacity: {grain:?})", anywhere(&after, boosters_flown[0])),
+    )?;
+    drop(tanks);
+    let core = vessel(&apart, id)?;
+    ctx.check(core["parts"].as_array().map_or(0, Vec::len) == 6, "the second stage drops both: the vessel flown keeps its six parts")?;
+    let dropped: Vec<Vec<String>> = apart["vessels"]
+        .as_array()
+        .map(|a| a.iter().filter(|x| x["id"] != id).map(|x| x["parts"].as_array().map(|p| p.iter().map(|p| p["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default()).collect())
+        .unwrap_or_default();
+    ctx.check(dropped.len() == 2 && dropped.iter().all(|d| d == &["radialDecoupler".to_string(), "solidBooster.v2".to_string()]), "each piece is a decoupler with its booster")?;
+    let s = status(ctx)?;
+    ctx.check(s["event_failures"] == 0, "the server accepted every event")?;
+
+    ctx.step("revert to the editor: the craft, the document and the ids are back");
+    let epoch = f(&s["epoch"]);
+    nova(ctx, "stock_revert_to_editor", json!({}))?;
+    wait_status(ctx, "the editor's world on a new timeline", 60, |s| f(&s["epoch"]) > epoch && s["server_scene"] == "SceneEditor")?;
+    ctx.wait(&["scene==EDITOR", "transitioning==false"], 180)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while state(ctx)?["started"] != true {
+        if Instant::now() > deadline {
+            bail!("the editor did not start after the revert");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (_, reverted) = check_same(ctx, "after the revert")?;
+    ctx.check(by_id(&reverted) == by_id(&staged) && reverted.stages == staged.stages && reverted.root == staged.root, "the document is the one that was launched: the same parts under the same ids, the same staging")?;
+    let v = nova(ctx, "vessels", json!({}))?;
+    ctx.check(v["vessels"].as_array().is_some_and(Vec::is_empty), "and no vessel is left in the world")?;
+
+    ctx.step("change it and launch again");
+    let extra = add(ctx, "solarPanels5", tank, surface(0.0, 0.6, 1))?[0];
+    // (It may be an id a part of the reverted flight had: a revert rewinds
+    // the id counters with everything else, docs/topic-protocol.md §5.1.)
+    ctx.check(!document_ids.contains(&extra), "a part added now has an id no part of the document has")?;
+    let id = launch(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?;
+    ctx.check(v["parts"].as_array().map_or(0, Vec::len) == 11 && v["situation"] == "PRELAUNCH", "the changed craft is on the pad, eleven parts")?;
+
+    finish(ctx, log_from, warnings)
+}
+
+// ---- nova-editor-parts ---------------------------------------------------------
+
+/// How one part of a sample craft is attached.
+enum How {
+    Root,
+    /// On the part at this index, its node to the new part's `top`.
+    Stack(usize, &'static str),
+    /// As `Stack`, by the new part's own node of this name.
+    StackBy(usize, &'static str, &'static str),
+    /// On the surface of the part at this index: angle round it, height
+    /// along it, how many (radial symmetry).
+    Surface(usize, f64, f64, u32),
+}
+
+struct Sample {
+    name: &'static str,
+    parts: &'static [(&'static str, How)],
+    /// The engines that must burn when the first stage fires, with no
+    /// loadout touched by anyone: those a tank was loaded for.
+    burns: &'static [&'static str],
+    /// The tanks no engine draws from: they stand on the pad empty, and
+    /// the document says so.
+    empty: &'static [&'static str],
+}
+
+use How::{Root, Stack, StackBy, Surface};
+
+const SAMPLES: &[Sample] = &[
+    Sample {
+        name: "lander",
+        parts: &[
+            ("mk2LanderCabin.v2", Root),
+            ("dockingPort2", StackBy(0, "top", "bottom")),
+            ("fuelTankSmall", Stack(0, "bottom")),
+            ("liquidEngine3.v2", Stack(2, "bottom")),
+            ("landingLeg1", Surface(2, 0.0, 0.0, 3)),
+            ("solarPanels5", Surface(2, 60.0, 0.3, 2)),
+            ("batteryPack", Surface(2, 60.0, -0.3, 1)),
+            ("longAntenna", Surface(0, 30.0, 0.0, 1)),
+            ("sensorThermometer", Surface(0, 200.0, 0.0, 1)),
+            ("RCSBlock.v2", Surface(2, 45.0, 0.0, 4)),
+            ("GooExperiment", Surface(0, 120.0, 0.0, 2)),
+            ("spotLight1.v2", Surface(0, 270.0, 0.0, 1)),
+        ],
+        burns: &["liquidEngine3.v2"],
+        empty: &[],
+    },
+    Sample {
+        name: "station",
+        parts: &[
+            ("cupola", Root),
+            ("dockingPortLarge", StackBy(0, "top", "bottom")),
+            ("asasmodule1-2", Stack(0, "bottom")),
+            ("Rockomax8BW", Stack(2, "bottom")),
+            ("batteryBankLarge", Stack(3, "bottom")),
+            ("largeSolarPanel", Surface(3, 0.0, 0.0, 2)),
+            ("foldingRadSmall", Surface(3, 90.0, 0.0, 2)),
+            ("rtg", Surface(3, 45.0, 0.0, 1)),
+            ("FuelCell", Surface(3, 135.0, 0.0, 1)),
+            ("HighGainAntenna5.v2", Surface(0, 60.0, 0.0, 1)),
+            ("RelayAntenna5", Surface(3, 225.0, 0.0, 1)),
+            ("ksp.r.largeBatteryPack", Surface(3, 315.0, 0.0, 1)),
+            ("linearRcs", Surface(3, 20.0, 0.3, 4)),
+            ("radPanelSm", Surface(3, 70.0, -0.3, 2)),
+        ],
+        burns: &[],
+        empty: &["Rockomax8BW"],
+    },
+    Sample {
+        name: "pods",
+        parts: &[
+            ("mk1-3pod", Root),
+            ("dockingPort3", StackBy(0, "top", "bottom")),
+            ("probeStackLarge", Stack(0, "bottom")),
+            ("RCSTank1-2", Stack(2, "bottom")),
+            ("Rockomax16.BW", Stack(3, "bottom")),
+            ("liquidEngine2-2.v2", Stack(4, "bottom")),
+            ("landingLeg1-2", Surface(4, 0.0, -0.5, 3)),
+            ("solarPanels4", Surface(4, 60.0, 0.3, 2)),
+            ("solarPanelOX10L", Surface(4, 150.0, 0.3, 2)),
+            ("dockingPort1", Surface(4, 100.0, 0.0, 1)),
+            ("commDish", Surface(3, 20.0, 0.0, 1)),
+            ("SurfAntenna", Surface(3, 200.0, 0.0, 1)),
+            ("mediumDishAntenna", Surface(3, 110.0, 0.0, 1)),
+            ("radialRCSTank", Surface(4, 240.0, 0.0, 2)),
+            ("vernierEngine", Surface(4, 30.0, -0.6, 2)),
+        ],
+        burns: &["liquidEngine2-2.v2"],
+        empty: &[],
+    },
+    Sample {
+        name: "probe",
+        parts: &[
+            ("probeCoreHex.v2", Root),
+            ("batteryBank", Stack(0, "bottom")),
+            ("xenonTank", Stack(1, "bottom")),
+            ("ionEngine", Stack(2, "bottom")),
+            ("miniLandingLeg", Surface(1, 0.0, 0.0, 3)),
+            ("solarPanels2", Surface(1, 60.0, 0.0, 2)),
+            ("RCSblock.01.small", Surface(1, 30.0, 0.0, 2)),
+            ("RelayAntenna50", StackBy(0, "top", "bottom")),
+            ("rcsTankRadialLong", Surface(2, 90.0, 0.0, 2)),
+            ("smallRadialEngine.v2", Surface(1, 150.0, 0.0, 2)),
+        ],
+        burns: &[],
+        empty: &[],
+    },
+    // Hypergolic engines on the side of a tank: nothing but the engines
+    // says what the tank should hold.
+    Sample {
+        name: "hypergolic",
+        parts: &[
+            ("probeCoreOcto.v2", Root),
+            ("fuelTankSmallFlat", Stack(0, "bottom")),
+            ("smallRadialEngine.v2", Surface(1, 0.0, 0.0, 2)),
+        ],
+        burns: &["smallRadialEngine.v2"],
+        empty: &[],
+    },
+];
+
+fn parts(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    let mut flown: BTreeSet<&str> = BTreeSet::new();
+    let mut findings: Vec<String> = Vec::new();
+
+    for sample in SAMPLES {
+        ctx.step(format!("{}: {} kinds of part, built in the editor", sample.name, sample.parts.len()));
+        enter_editor(ctx)?;
+        let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+        // The first of each group placed, for parents.
+        let mut ids: Vec<u32> = Vec::new();
+        let mut expected: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, how) in sample.parts {
+            let placed = match how {
+                Root => vec![pick(ctx, name)?],
+                Stack(parent, node) => add(ctx, name, ids[*parent], stack(node))?,
+                StackBy(parent, node, own) => add(ctx, name, ids[*parent], json!({"node": node, "child_node": own}))?,
+                Surface(parent, angle, height, count) => {
+                    let placed = add(ctx, name, ids[*parent], surface(*angle, *height, *count))?;
+                    if placed.len() != *count as usize {
+                        findings.push(format!("{}: {name} was placed {} time(s) with symmetry {count}", sample.name, placed.len()));
+                    }
+                    placed
+                }
+            };
+            *expected.entry(name.to_string()).or_default() += placed.len();
+            ids.push(placed[0]);
+        }
+        let (_, doc) = check_same(ctx, sample.name)?;
+        let total: usize = expected.values().sum();
+        ctx.check(doc.parts.len() == total && doc.launchable, format!("{}: the document holds the {total} parts and can be launched", sample.name))?;
+        let unloaded: BTreeSet<&str> = doc.parts.iter().filter(|p| p.tanks_uninitialised).map(|p| p.name.as_str()).collect();
+        ctx.check(
+            unloaded == sample.empty.iter().copied().collect::<BTreeSet<&str>>(),
+            format!("{}: every tank an engine draws from was loaded for it; not loaded, and flagged so: {unloaded:?}", sample.name),
+        )?;
+        let editor_errors = errors_since(ctx, &errors_from)?;
+        ctx.check(editor_errors.is_empty(), format!("{}: stock's editor logged no error building it ({editor_errors:?})", sample.name))?;
+
+        let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+        let id = launch(ctx)?;
+        let first = nova(ctx, "vessels", json!({}))?;
+        let v0 = vessel(&first, id)?.clone();
+        let on_pad = v0["parts"].as_array().cloned().unwrap_or_default();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for p in &on_pad {
+            *counts.entry(p["name"].as_str().unwrap_or("").to_string()).or_default() += 1;
+        }
+        ctx.check(counts == expected, format!("{}: every part is in the vessel KSP holds ({} parts)", sample.name, on_pad.len()))?;
+        let unclean: Vec<String> = on_pad.iter().filter(|p| p["modules"] != json!(["NovaPartModule"]) || p["resources"] != 0).map(|p| p["name"].to_string()).collect();
+        ctx.check(unclean.is_empty(), format!("{}: each has the Nova module and nothing of stock's ({unclean:?})", sample.name))?;
+        let (mass, server_mass) = (f(&v0["mass"]), f(&v0["server_mass"]));
+        ctx.check((mass - server_mass).abs() < 0.5, format!("{}: KSP's mass is the server's ({mass:.1} kg, {server_mass:.1} kg)", sample.name))?;
+
+        // Let it stand for five seconds of game time and look again.
+        let t0 = f(&ctx.driver.status()?["ut"]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while f(&ctx.driver.status()?["ut"]) < t0 + 5.0 {
+            ctx.ksp.check_alive()?;
+            if Instant::now() > deadline {
+                bail!("{}: five seconds of game time did not pass", sample.name);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let later = nova(ctx, "vessels", json!({}))?;
+        let all = later["vessels"].as_array().cloned().unwrap_or_default();
+        let standing = all.iter().find(|x| x["id"] == id).cloned().unwrap_or(Value::Null);
+        let left = standing["parts"].as_array().map_or(0, Vec::len);
+        ctx.metric(
+            &format!("sample_{}", sample.name),
+            format!(
+                "parts {left}/{total}, vessels {}, situation {}, tilt {:.1} deg, altitude {:.2} m (launched at {:.2} m), mass {mass:.0} kg, controllable {}",
+                all.len(),
+                standing["situation"],
+                f(&standing["tilt_deg"]),
+                f(&standing["altitude"]),
+                f(&v0["altitude"]),
+                standing["controllable"]
+            ),
+        );
+        if all.len() != 1 || left != total {
+            findings.push(format!("{}: after five seconds on the pad there are {} vessel(s) and the craft has {left} of its {total} parts", sample.name, all.len()));
+        }
+        if f(&standing["tilt_deg"]) > 5.0 {
+            findings.push(format!("{}: it leans {:.1} degrees after five seconds on the pad", sample.name, f(&standing["tilt_deg"])));
+        }
+        if (f(&standing["altitude"]) - f(&v0["altitude"])).abs() > 1.0 {
+            findings.push(format!("{}: it moved {:.2} m vertically standing on the pad", sample.name, f(&standing["altitude"]) - f(&v0["altitude"])));
+        }
+        if standing["controllable"] != true {
+            findings.push(format!("{}: it is not controllable", sample.name));
+        }
+        let flight_errors = errors_since(ctx, &errors_from)?;
+        for e in &flight_errors {
+            findings.push(format!("{}: logged in flight: {e}", sample.name));
+        }
+        let s = status(ctx)?;
+        ctx.check(s["event_failures"] == 0, format!("{}: the server accepted every event the mod sent", sample.name))?;
+        // Both sides still agree on what exists.
+        let server_parts: usize = all.iter().map(|x| x["server_parts"].as_array().map_or(0, Vec::len)).sum();
+        let ksp_parts: usize = all.iter().map(|x| x["parts"].as_array().map_or(0, Vec::len)).sum();
+        ctx.check(server_parts == ksp_parts, format!("{}: the server and KSP hold the same number of parts ({server_parts}, {ksp_parts})", sample.name))?;
+        flown.extend(sample.parts.iter().map(|(name, _)| *name));
+
+        // Fire its first stage at full throttle. Nobody has touched a
+        // loadout: the engines a tank was loaded for must burn.
+        set_throttle(ctx, 1.0)?;
+        // A craft with nothing staged has nothing to fire.
+        let staged = if doc.stages.is_empty() { json!({"status": "not asked: the craft has no stage"}) } else { crate::nova::command(ctx, "stage", "stage", json!({}))? };
+        let t0 = f(&ctx.driver.status()?["ut"]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while f(&ctx.driver.status()?["ut"]) < t0 + 2.0 && Instant::now() < deadline {
+            ctx.ksp.check_alive()?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let burning = nova(ctx, "vessels", json!({}))?;
+        let engines: Vec<String> = burning["vessels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default())
+            .filter(|p| f(&p["thrust"]) > 0.0 || f(&p["applied_thrust"]) > 0.0)
+            .map(|p| format!("{} {:.0} N", p["name"].as_str().unwrap_or(""), f(&p["applied_thrust"])))
+            .collect();
+        let applied: BTreeSet<String> = burning["vessels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default())
+            .filter(|p| f(&p["applied_thrust"]) > 0.0)
+            .filter_map(|p| p["name"].as_str().map(str::to_string))
+            .collect();
+        let missing: Vec<&str> = sample.burns.iter().copied().filter(|name| !applied.contains(*name)).collect();
+        ctx.check(missing.is_empty(), format!("{}: with no loadout edited, {:?} burn(s) ({engines:?}; not burning: {missing:?})", sample.name, sample.burns))?;
+        let mut fleet = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
+        fleet.sync()?;
+        let faults: Vec<String> = fleet.vessels.values().filter(|v| !v.fault.is_empty()).map(|v| v.fault.clone()).collect();
+        let now = burning["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id)).cloned().unwrap_or(Value::Null);
+        ctx.metric(
+            &format!("sample_{}_first_stage", sample.name),
+            format!(
+                "stage: {} {}; burning: {engines:?}; situation {}, {} vessel(s); simulation faults: {faults:?}",
+                staged["status"].as_str().unwrap_or(""),
+                staged["message"].as_str().unwrap_or(""),
+                now["situation"],
+                burning["vessels"].as_array().map_or(0, Vec::len)
+            ),
+        );
+        for fault in faults {
+            findings.push(format!("{}: the resource simulation stopped: {fault}", sample.name));
+        }
+        let stage_errors = errors_since(ctx, &errors_from)?;
+        for e in stage_errors.iter().skip(flight_errors.len()) {
+            findings.push(format!("{}: logged after staging: {e}", sample.name));
+        }
+
+        // Clear the pad for the next one.
+        let epoch = f(&s["epoch"]);
+        nova(ctx, "stock_revert_to_editor", json!({}))?;
+        wait_status(ctx, "the editor after the revert", 60, |s| f(&s["epoch"]) > epoch && s["server_scene"] == "SceneEditor")?;
+        ctx.wait(&["scene==EDITOR", "transitioning==false"], 180)?;
+    }
+
+    ctx.metric("sample_part_kinds_flown", flown.len());
+    for (i, finding) in findings.iter().enumerate() {
+        ctx.metric(&format!("finding_{}", i + 1), finding);
+    }
+    ctx.check(findings.is_empty(), format!("nothing broke: {} kinds of part stood on the pad in {} craft ({} finding(s): {findings:?})", flown.len(), SAMPLES.len(), findings.len()))?;
+    let problems = server_log_problems(ctx, log_from)?;
+    ctx.check(problems.is_empty(), format!("no WARN or ERROR in the server log ({problems:?})"))?;
+    finish(ctx, log_from, warnings)
+}
+
+// ---- nova-editor-files, nova-editor-history -----------------------------------
+
+/// One part as stock's editor holds it: what a rebuilt craft is compared by.
+#[derive(Clone, Debug)]
+struct Seen {
+    id: u32,
+    name: String,
+    parent: u32,
+    surface: bool,
+    /// Relative to the craft's root.
+    position: [f64; 3],
+    rotation: [f64; 4],
+    att_pos: [f64; 3],
+    symmetry: BTreeSet<u32>,
+}
+
+/// The craft in stock's editor, root first.
+fn seen(e: &Value) -> Vec<Seen> {
+    let parts: Vec<Value> = editor_parts(e).into_iter().filter(|p| p["loose"] != true).collect();
+    let root = parts.first().map(|p| [f(&p["x"]), f(&p["y"]), f(&p["z"])]).unwrap_or_default();
+    let list = |v: &Value| -> Vec<f64> { v.as_array().map(|a| a.iter().map(f).collect()).unwrap_or_default() };
+    parts
+        .iter()
+        .map(|p| {
+            let (rot, att) = (list(&p["rot"]), list(&p["att_pos"]));
+            Seen {
+                id: id_of(p),
+                name: p["name"].as_str().unwrap_or("").to_string(),
+                parent: f(&p["parent"]) as u32,
+                surface: p["surface"] == true,
+                position: [f(&p["x"]) - root[0], f(&p["y"]) - root[1], f(&p["z"]) - root[2]],
+                rotation: [rot.first().copied().unwrap_or(0.0), rot.get(1).copied().unwrap_or(0.0), rot.get(2).copied().unwrap_or(0.0), rot.get(3).copied().unwrap_or(1.0)],
+                att_pos: [att.first().copied().unwrap_or(0.0), att.get(1).copied().unwrap_or(0.0), att.get(2).copied().unwrap_or(0.0)],
+                symmetry: p["symmetry_ids"].as_array().into_iter().flatten().map(|s| f(s) as u32).collect(),
+            }
+        })
+        .collect()
+}
+
+/// How far two crafts in the editor are from being the same craft, under a
+/// renaming of ids: `None` if they are (the same parts on the same parents,
+/// attached the same way, in the same symmetry groups, where they were to
+/// within a millimetre and a rounding of rotation).
+fn craft_difference(a: &[Seen], b: &[Seen], rename: &BTreeMap<u32, u32>) -> Option<String> {
+    if a.len() != b.len() {
+        return Some(format!("{} parts against {}", a.len(), b.len()));
+    }
+    let to = |id: u32| if id == 0 { Some(0) } else { rename.get(&id).copied() };
+    for p in a {
+        let Some(q) = to(p.id).and_then(|id| b.iter().find(|q| q.id == id)) else { return Some(format!("{} ({}) has no counterpart", p.name, p.id)) };
+        if p.name != q.name || to(p.parent) != Some(q.parent) || p.surface != q.surface {
+            return Some(format!("{} ({}): {:?} on {:?} surface {} against {:?} on {} surface {}", p.name, p.id, p.name, to(p.parent), p.surface, q.name, q.parent, q.surface));
+        }
+        let moved = (0..3).map(|i| (p.position[i] - q.position[i]).abs()).fold(0.0, f64::max);
+        let dot: f64 = (0..4).map(|i| p.rotation[i] * q.rotation[i]).sum();
+        let offset = (0..3).map(|i| (p.att_pos[i] - q.att_pos[i]).abs()).fold(0.0, f64::max);
+        if moved > 1e-3 || (dot.abs() - 1.0).abs() > 1e-5 || offset > 1e-3 {
+            return Some(format!("{} ({}): moved {moved:.5} m, rotation dot {dot:.7}, offset-tool state {offset:.5} m", p.name, p.id));
+        }
+        let group: Option<BTreeSet<u32>> = p.symmetry.iter().map(|s| to(*s)).collect();
+        if group.as_ref() != Some(&q.symmetry) {
+            return Some(format!("{} ({}): symmetry {:?} against {:?}", p.name, p.id, p.symmetry, q.symmetry));
+        }
+    }
+    None
+}
+
+fn identity(parts: &[Seen]) -> BTreeMap<u32, u32> {
+    parts.iter().map(|p| (p.id, p.id)).collect()
+}
+
+/// What a document says of its craft that the editor does not hold:
+/// staging by position, and each part's loadout.
+fn configuration(doc: &tp::EditorCraft) -> (Vec<Vec<usize>>, Vec<Vec<(String, i64, i32)>>) {
+    let at = |id: &u32| doc.parts.iter().position(|p| p.id == *id).unwrap_or(usize::MAX);
+    (
+        doc.stages.iter().map(|s| s.parts.iter().map(at).collect()).collect(),
+        doc.parts.iter().map(|p| p.tanks.iter().map(|t| (t.resource.clone(), (t.capacity * 1000.0).round() as i64, t.tier)).collect()).collect(),
+    )
+}
+
+fn ui_command(ctx: &mut Ctx, op: tp::command::Op, what: &str) -> Result<tp::EditorCraft> {
+    let mut probe = ui(ctx)?;
+    let (result, _) = probe.command(op)?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("{what} ({})", result.message))?;
+    Ok(probe.editor_craft.clone().unwrap_or_default())
+}
+
+fn editor_op(ctx: &mut Ctx, op: &str, args: Value) -> Result<Value> {
+    nova(ctx, op, args)?;
+    synced(ctx)
+}
+
+/// The craft both new scenarios work on: a pod, a tank and an engine; two
+/// solid boosters on radial decouplers; a battery on the tank's side.
+struct Built {
+    pod: u32,
+    tank: u32,
+    engine: u32,
+    decouplers: Vec<u32>,
+    boosters: Vec<u32>,
+    battery: u32,
+}
+
+fn build(ctx: &mut Ctx) -> Result<Built> {
+    let pod = pick(ctx, "mk1pod.v2")?;
+    let tank = add(ctx, "fuelTank", pod, stack("bottom"))?[0];
+    let engine = add(ctx, "liquidEngine2.v2", tank, stack("bottom"))?[0];
+    let decouplers = add(ctx, "radialDecoupler", tank, surface(0.0, 0.0, 2))?;
+    let boosters = add(ctx, "solidBooster.v2", decouplers[0], json!({"surface": true, "away": true, "symmetry": 2}))?;
+    let battery = add(ctx, "batteryPack", tank, surface(90.0, 0.5, 1))?[0];
+    Ok(Built { pod, tank, engine, decouplers, boosters, battery })
+}
+
+fn files(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    enter_editor(ctx)?;
+    let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+    let load_button = nova(ctx, "editor_load_button", json!({}))?;
+    ctx.check(load_button == false, "stock's Load button, and so its craft browser, is not shown: craft files are the server's")?;
+
+    ctx.step("build a craft and configure it");
+    let b = build(ctx)?;
+    // The offset tool on the battery, so that the craft holds a part the
+    // tool has moved.
+    editor_op(ctx, "editor_offset", json!({"part": b.battery, "dy": 0.25}))?;
+    let (_, doc) = check_same(ctx, "the craft built")?;
+    let stage = doc.stages[0].id;
+    ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine is staged with the boosters")?;
+    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 700.0, tier: 0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1 }];
+    ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone() }), "the tank is loaded the player's way")?;
+    let (e, built) = check_same(ctx, "the craft configured")?;
+    let was = seen(&e);
+    ctx.check(was.len() == 8 && was.iter().any(|p| p.id == b.battery && p.att_pos[1].abs() > 0.1), format!("eight parts, the battery moved by the offset tool ({:?})", was.iter().find(|p| p.id == b.battery).map(|p| p.att_pos)))?;
+
+    ctx.step("save it: stock's Save button saves the document on the server");
+    let name = "Nova Test Craft (v1)";
+    editor_op(ctx, "editor_save", json!({"name": name}))?;
+    let e = state(ctx)?;
+    ctx.check(e["last_save"] == name, format!("the server saved it as {name:?}"))?;
+    let mut list = topics(ctx, &[(tp::TopicKind::CraftFiles, 0)])?;
+    list.sync()?;
+    let listed: Vec<(String, u32, u32)> = list.craft_files.as_ref().map(|c| c.crafts.iter().map(|c| (c.name.clone(), c.parts, c.stages)).collect()).unwrap_or_default();
+    ctx.check(listed == vec![(name.to_string(), 8, 2)], format!("the craft list a UI is served has it: {listed:?}"))?;
+    drop(list);
+    let ships = ctx.ksp.ksp_dir.join("saves").join("Nova").join("Ships");
+    let stock_files = std::fs::read_dir(ships.join("VAB")).map(|d| d.count()).unwrap_or(0);
+    ctx.check(stock_files == 0, "stock wrote no .craft file")?;
+    let (_, saved) = check_same(ctx, "after saving")?;
+    ctx.check(by_id(&saved) == by_id(&built) || saved.name == name, "saving changes nothing of the craft")?;
+
+    ctx.step("new: stock's New button empties the editor and the document");
+    let rebuilds = f(&e["rebuilds"]);
+    editor_op(ctx, "editor_new", json!({}))?;
+    let (e, empty) = check_same(ctx, "a new craft")?;
+    ctx.check(editor_parts(&e).is_empty() && empty.parts.is_empty() && empty.stages.is_empty() && empty.undo_steps == 0, "the editor holds nothing, the document is empty and has no history")?;
+
+    ctx.step("open: the craft is rebuilt in stock's editor from the server's document");
+    nova(ctx, "editor_open", json!({"name": name}))?;
+    let e = synced(ctx)?;
+    ctx.check(e["open_result"].as_str().is_some_and(|r| r.starts_with("StatusOk")), format!("the server opened it ({})", e["open_result"]))?;
+    let (e, opened) = check_same(ctx, "the craft opened")?;
+    ctx.check(f(&e["rebuilds"]) > rebuilds, "the editor built it from the directive")?;
+    let now = seen(&e);
+    let rename: BTreeMap<u32, u32> = saved.parts.iter().zip(&opened.parts).map(|(a, b)| (a.id, b.id)).collect();
+    let fresh = opened.parts.iter().all(|p| !saved.parts.iter().any(|q| q.id == p.id));
+    ctx.check(fresh, "every part has a new id: a craft file holds no identity")?;
+    let difference = craft_difference(&was, &now, &rename);
+    ctx.check(difference.is_none(), format!("the rebuilt craft is the craft that was built: {} parts, the same tree, attachments, symmetry groups, poses and offset-tool state ({difference:?})", now.len()))?;
+    ctx.check(configuration(&opened) == configuration(&saved), format!("with its staging and its loadouts ({:?})", configuration(&opened).0))?;
+    ctx.check(opened.name == name && e["ship_name"] == name, "and its name, in the document and in stock's name field")?;
+    // The first report of the rebuilt craft restated the document.
+    let (_, again) = check_same(ctx, "the report of the opened craft")?;
+    ctx.check(again.revision == opened.revision && again.undo_steps == 0, "the editor's report of the craft it was told to hold changed nothing")?;
+
+    ctx.step("the reopened craft can be worked on: a part added, an undo");
+    let extra = add(ctx, "solarPanels5", rename[&b.tank], surface(180.0, 0.2, 1))?[0];
+    let (_, with_extra) = check_same(ctx, "a part added to the opened craft")?;
+    ctx.check(with_extra.parts.len() == 9 && with_extra.undo_steps == 1, "nine parts, one step of history")?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (e, undone) = check_same(ctx, "the addition undone")?;
+    ctx.check(undone.parts.len() == 8 && !undone.parts.iter().any(|p| p.id == extra) && craft_difference(&now, &seen(&e), &identity(&now)).is_none(), "undone, it is the opened craft again")?;
+
+    ctx.step("launch the reopened craft and fly it");
+    let id = launch(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?.clone();
+    let flown = v["parts"].as_array().cloned().unwrap_or_default();
+    let names: Vec<&str> = flown.iter().map(|p| p["name"].as_str().unwrap_or("")).collect();
+    ctx.check(names == undone.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>() && v["situation"] == "PRELAUNCH", format!("the vessel on the pad is the opened craft ({} parts)", names.len()))?;
+    let (mass, server_mass) = (f(&v["mass"]), f(&v["server_mass"]));
+    ctx.check((mass - server_mass).abs() < 0.5, format!("KSP's mass is the server's ({mass:.1} kg)"))?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING" && f(&x["applied_thrust"]) > 0.0))?;
+    let burning = vessel(&up, id)?["parts"].as_array().map(|a| a.iter().filter(|p| f(&p["applied_thrust"]) > 0.0).count()).unwrap_or(0);
+    ctx.check(burning == 3, format!("the first stage is as it was saved: the engine and both boosters burn ({burning})"))?;
+    // The tank holds what the player loaded, not what its engine would.
+    let mut tanks = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    tanks.sync()?;
+    let tank_part = flown.iter().find(|p| p["name"] == "fuelTank").map(|p| f(&p["id"]) as u32).unwrap_or(0);
+    let held: Vec<(String, f64)> = (0..2).filter_map(|i| tanks.slice(id, tank_part, i).map(|t| (t.resource.clone(), t.capacity))).collect();
+    ctx.check(held == vec![("RP-1".to_string(), 700.0), ("Liquid Oxygen".to_string(), 1100.0)], format!("the tank flies with the loadout that was saved: {held:?}"))?;
+    drop(tanks);
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_vessels(ctx, "both boosters to leave", 30, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 3))?;
+
+    ctx.step("revert to the editor: the craft is rebuilt from the document");
+    let s = status(ctx)?;
+    let epoch = f(&s["epoch"]);
+    nova(ctx, "stock_revert_to_editor", json!({}))?;
+    wait_status(ctx, "the editor's world on a new timeline", 60, |s| f(&s["epoch"]) > epoch && s["server_scene"] == "SceneEditor")?;
+    ctx.wait(&["scene==EDITOR", "transitioning==false"], 180)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while state(ctx)?["started"] != true {
+        if Instant::now() > deadline {
+            bail!("the editor did not start after the revert");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (e, reverted) = check_same(ctx, "after the revert")?;
+    ctx.check(by_id(&reverted) == by_id(&undone) && reverted.stages == undone.stages, "the document is the one that was launched")?;
+    let difference = craft_difference(&now, &seen(&e), &identity(&now));
+    ctx.check(difference.is_none(), format!("and the editor's craft, built from it, is the craft that was launched, under the same ids ({difference:?})"))?;
+    ctx.check((reverted.undo_steps, reverted.redo_steps) == (undone.undo_steps, undone.redo_steps), format!("with its history: {} step(s) back, {} forward", reverted.undo_steps, reverted.redo_steps))?;
+    editor_op(ctx, "editor_redo", json!({}))?;
+    let (_, redone) = check_same(ctx, "a redo after the revert")?;
+    ctx.check(redone.parts.len() == 9 && redone.parts.iter().any(|p| p.id == extra), "the step undone before the launch can still be redone: the panel is back under its id")?;
+
+    let editor_errors = errors_since(ctx, &errors_from)?;
+    ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;
+    let problems = server_log_problems(ctx, log_from)?;
+    ctx.check(problems.is_empty(), format!("no WARN or ERROR in the server log ({problems:?})"))?;
+    finish(ctx, log_from, warnings)
+}
+
+fn history(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    enter_editor(ctx)?;
+    let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+    let b = build(ctx)?;
+    let (e, built) = check_same(ctx, "the craft built")?;
+    let was = seen(&e);
+    ctx.check(built.undo_steps >= 6 && built.redo_steps == 0, format!("every placement was a step of the document's history ({})", built.undo_steps))?;
+
+    ctx.step("undo and redo a placement, with stock's keys");
+    let rebuilds = f(&e["rebuilds"]);
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (e, undone) = check_same(ctx, "the battery's placement undone")?;
+    ctx.check(undone.parts.len() == 7 && !undone.parts.iter().any(|p| p.id == b.battery) && f(&e["rebuilds"]) == rebuilds + 1.0, "stock's undo asked the server: the battery is gone from the document and from the editor, which rebuilt its craft")?;
+    ctx.check((undone.undo_steps, undone.redo_steps) == (built.undo_steps - 1, 1), "one step back, one forward")?;
+    editor_op(ctx, "editor_redo", json!({}))?;
+    let (e, redone) = check_same(ctx, "the placement redone")?;
+    let difference = craft_difference(&was, &seen(&e), &identity(&was));
+    ctx.check(by_id(&redone) == by_id(&built) && difference.is_none(), format!("redone, the battery is back under its id, where it was ({difference:?})"))?;
+    ctx.check((redone.undo_steps, redone.redo_steps) == (built.undo_steps, 0), "and the editor's report of the rebuilt craft was no new step")?;
+
+    ctx.step("undo a staging change: the editor is not touched");
+    let stage = built.stages[0].id;
+    let staged = ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine into the boosters' stage")?;
+    ctx.check(staged.stages.len() == 2, "two stages")?;
+    let e = synced(ctx)?;
+    let (rebuilds, kept) = (f(&e["rebuilds"]), f(&e["kept"]));
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (e, unstaged) = check_same(ctx, "the staging change undone")?;
+    ctx.check(unstaged.stages == built.stages, format!("the staging is what it was ({:?})", firing_order(&unstaged)))?;
+    ctx.check(f(&e["rebuilds"]) == rebuilds && f(&e["kept"]) == kept + 1.0, "the craft was not rebuilt: the editor already held it")?;
+    editor_op(ctx, "editor_redo", json!({}))?;
+    let (_, restaged) = check_same(ctx, "the staging change redone")?;
+    ctx.check(restaged.stages == staged.stages, "redone, the engine is with the boosters again")?;
+
+    ctx.step("delete a configured part and undo: it comes back with its id and its configuration");
+    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 500.0, tier: 0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1 }];
+    ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone() }), "the tank is loaded the player's way")?;
+    let (e, configured) = check_same(ctx, "the craft configured")?;
+    let before = seen(&e);
+    // The tank, and with it the engine, the decouplers, the boosters and
+    // the battery: pulled off and dropped on the parts list.
+    nova(ctx, "editor_detach", json!({"part": b.tank}))?;
+    synced(ctx)?;
+    editor_op(ctx, "editor_delete", json!({}))?;
+    let (_, deleted) = check_same(ctx, "the tank deleted")?;
+    ctx.check(deleted.parts.len() == 1 && deleted.stages.is_empty() && deleted.loose_parts == 0, "only the pod is left, and no stage")?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (e, back) = check_same(ctx, "the deletion undone")?;
+    let difference = craft_difference(&before, &seen(&e), &identity(&before));
+    ctx.check(by_id(&back) == by_id(&configured) && back.stages == configured.stages, "undone, every part is back under its id, the tank with its loadout, the staging as it was")?;
+    ctx.check(difference.is_none(), format!("and the editor holds them where they were ({difference:?})"))?;
+    let tank = back.parts.iter().find(|p| p.id == b.tank).cloned().unwrap_or_default();
+    ctx.check(tank.tanks == loadout, format!("the tank holds {:?}", tank.tanks.iter().map(|t| (t.resource.as_str(), t.capacity)).collect::<Vec<_>>()))?;
+
+    ctx.step("Alt-click: a copy has its source's configuration");
+    editor_op(ctx, "editor_copy", json!({"part": b.battery}))?;
+    let (e, _) = check_same(ctx, "a battery copied and held")?;
+    let copy = f(&e["held"]) as u32;
+    ctx.check(copy != 0 && copy != b.battery && e["held_name"] == "batteryPack", "the copy is held: a new part with a new id")?;
+    editor_op(ctx, "editor_attach", json!({"parent": b.tank, "surface": true, "angle": 270.0, "height": -0.4}))?;
+    let (_, with_copy) = check_same(ctx, "the copy attached")?;
+    ctx.check(with_copy.parts.len() == 9 && with_copy.parts.iter().any(|p| p.id == copy && p.parent == b.tank), "attached, it is the ninth part")?;
+    // A tank and the engine on it, copied: the copies are configured as
+    // their sources are.
+    editor_op(ctx, "editor_detach", json!({"part": b.battery}))?;
+    editor_op(ctx, "editor_delete", json!({}))?;
+    let (_, lighter) = check_same(ctx, "the first battery deleted")?;
+    let engine_stage = lighter.parts.iter().find(|p| p.id == b.engine).map(|p| p.stage).unwrap_or(0);
+    editor_op(ctx, "editor_copy", json!({"part": b.decouplers[0]}))?;
+    let e = synced(ctx)?;
+    let held = f(&e["held"]) as u32;
+    editor_op(ctx, "editor_attach", json!({"parent": b.tank, "surface": true, "angle": 90.0, "height": 0.0}))?;
+    let (_, copied) = check_same(ctx, "a decoupler and its booster copied onto the tank")?;
+    let booster_copy = copied.parts.iter().find(|p| p.parent == held).cloned().unwrap_or_default();
+    let source_stage = |id: u32| lighter.parts.iter().find(|p| p.id == id).map(|p| p.stage).unwrap_or(0);
+    let copy_stage = |id: u32| copied.parts.iter().find(|p| p.id == id).map(|p| p.stage).unwrap_or(0);
+    ctx.check(
+        held != 0 && booster_copy.name == "solidBooster.v2" && copy_stage(held) == source_stage(b.decouplers[0]) && booster_copy.stage == source_stage(b.boosters[0]) && engine_stage != 0,
+        format!("the copied decoupler and its booster are in their sources' stages ({:?})", firing_order(&copied)),
+    )?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (_, uncopied) = check_same(ctx, "the copy's attachment undone")?;
+    ctx.check(uncopied.parts.len() == lighter.parts.len(), "undone, the copy is not part of the craft")?;
+
+    ctx.step("the root tool: another part becomes the craft's root");
+    let (e, before_root) = check_same(ctx, "before re-rooting")?;
+    if f(&e["held"]) != 0.0 {
+        editor_op(ctx, "editor_delete", json!({}))?;
+    }
+    editor_op(ctx, "editor_reroot", json!({"part": b.tank}))?;
+    let (_, rerooted) = check_same(ctx, "re-rooted at the tank")?;
+    let same_parts: BTreeSet<u32> = rerooted.parts.iter().map(|p| p.id).collect();
+    ctx.check(
+        rerooted.root == b.tank && same_parts == before_root.parts.iter().map(|p| p.id).collect::<BTreeSet<u32>>() && rerooted.parts.iter().any(|p| p.id == b.pod && p.parent == b.tank),
+        "the tank is the root, the pod hangs from it, and every part kept its id",
+    )?;
+    ctx.check(configuration(&rerooted).1.iter().flatten().count() == configuration(&before_root).1.iter().flatten().count() && rerooted.stages.iter().map(|s| sorted(s.parts.clone())).collect::<Vec<_>>() == before_root.stages.iter().map(|s| sorted(s.parts.clone())).collect::<Vec<_>>(), "staging and loadouts are untouched")?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (_, unrooted) = check_same(ctx, "the re-rooting undone")?;
+    ctx.check(unrooted.root == b.pod && by_id(&unrooted) == by_id(&before_root), "undone, the pod is the root again")?;
+
+    ctx.step("the offset and rotate tools");
+    let (e, before_tools) = check_same(ctx, "before the tools")?;
+    let at = |e: &Value, id: u32| seen(e).into_iter().find(|p| p.id == id);
+    let panel = add(ctx, "solarPanels5", b.tank, surface(180.0, 0.3, 1))?[0];
+    let (e0, _) = check_same(ctx, "a panel to move")?;
+    let p0 = at(&e0, panel).ok_or_else(|| anyhow!("no panel"))?;
+    let _ = (e, before_tools);
+    let state_after = editor_op(ctx, "editor_offset", json!({"part": panel, "dy": -0.3}))?;
+    let (e1, offset_doc) = check_same(ctx, "the panel moved with the offset tool")?;
+    let p1 = at(&e1, panel).ok_or_else(|| anyhow!("no panel"))?;
+    let moved = p1.position[1] - p0.position[1];
+    ctx.check((moved + 0.3).abs() < 0.02 && state_after["state"] == "st_idle", format!("stock's offset tool moved it {moved:.3} m along the tank, and the document followed"))?;
+    editor_op(ctx, "editor_rotate", json!({"part": panel, "angle": 30.0, "ax": 1.0, "ay": 0.0, "az": 0.0}))?;
+    let (e2, rotated_doc) = check_same(ctx, "the panel turned with the rotate tool")?;
+    let p2 = at(&e2, panel).ok_or_else(|| anyhow!("no panel"))?;
+    let dot: f64 = (0..4).map(|i| p1.rotation[i] * p2.rotation[i]).sum();
+    let turned = 2.0 * dot.abs().min(1.0).acos().to_degrees();
+    ctx.check((turned - 30.0).abs() < 1.0 && rotated_doc.revision > offset_doc.revision, format!("stock's rotate tool turned it {turned:.1} degrees, and the document followed"))?;
+    // Each was a step: two undos put it back where it was placed, and the
+    // editor, rebuilt, has it there with the tool's state as it was.
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (e3, _) = check_same(ctx, "the rotation undone")?;
+    let p3 = at(&e3, panel).ok_or_else(|| anyhow!("no panel"))?;
+    let back_dot: f64 = (0..4).map(|i| p1.rotation[i] * p3.rotation[i]).sum();
+    ctx.check((back_dot.abs() - 1.0).abs() < 1e-5 && (p3.position[1] - p1.position[1]).abs() < 1e-3, "one undo: turned back, still moved")?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (e4, _) = check_same(ctx, "the offset undone")?;
+    let p4 = at(&e4, panel).ok_or_else(|| anyhow!("no panel"))?;
+    let home = (0..3).map(|i| (p4.position[i] - p0.position[i]).abs()).fold(0.0, f64::max);
+    let tool = (0..3).map(|i| (p4.att_pos[i] - p0.att_pos[i]).abs()).fold(0.0, f64::max);
+    ctx.check(home < 1e-3 && tool < 1e-3, format!("a second: where it was placed ({home:.5} m off, the tool's own offset {tool:.5} m off)"))?;
+
+    ctx.step("the bound: history is the server's, and stock's own undo list is not consulted");
+    let (_, end) = check_same(ctx, "at the end")?;
+    for _ in 0..end.undo_steps {
+        nova(ctx, "editor_undo", json!({}))?;
+        synced(ctx)?;
+    }
+    let (e, first) = check_same(ctx, "every step undone")?;
+    ctx.check(first.parts.is_empty() && first.undo_steps == 0 && editor_parts(&e).is_empty(), "undone to the very start: an empty craft, an empty editor")?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let (_, still) = check_same(ctx, "one undo too many")?;
+    ctx.check(still.revision == first.revision, "an undo with nothing to undo does nothing")?;
+    editor_op(ctx, "editor_redo", json!({}))?;
+    let (e, pod_again) = check_same(ctx, "the first step redone")?;
+    ctx.check(pod_again.parts.len() == 1 && pod_again.root == b.pod && seen(&e).first().is_some_and(|p| p.name == "mk1pod.v2"), "redo: the pod is back, under its id")?;
+
+    let editor_errors = errors_since(ctx, &errors_from)?;
+    ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;
+    let problems = server_log_problems(ctx, log_from)?;
+    ctx.check(problems.is_empty(), format!("no WARN or ERROR in the server log ({problems:?})"))?;
+    finish(ctx, log_from, warnings)
+}

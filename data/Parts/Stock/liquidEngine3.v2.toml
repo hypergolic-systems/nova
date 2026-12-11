@@ -1,0 +1,29 @@
+# LV-909 "Terrier" Liquid Fuel Engine (stock `liquidEngine3.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineLV-909.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,
+# ModuleCargoPart, ModuleGimbal, ModuleJettison, ModulePartVariants,
+# ModuleSurfaceFX, ModuleTestSubject in place.
+part = "liquidEngine3.v2"
+dry_mass_kg = 500          # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 60000           # vacuum
+isp_s = 360                # vacuum
+class = "vacuum"
+chemistry = "methalox"     # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Methane"
+ratio = 4                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 5                  # by volume
+
+[engine.gimbal]
+range_deg = 4              # as stock
+transform = "gimbal"       # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

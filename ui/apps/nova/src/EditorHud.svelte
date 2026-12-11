@@ -1,10 +1,10 @@
 <script lang="ts">
   // Editor-scene HUD root. Two things share the right-click PAW pulse:
   //
-  //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
-  //      panel's TANKS view scrolls + auto-expands the matching tank
-  //      row. Tank-loadout editing lives there as one-click chips, so
-  //      the menu doesn't duplicate that surface.
+  //   1. The vessel view uses it as a `focusPartId` signal — its
+  //      propulsion section opens and the tank loadout editor scrolls to
+  //      and expands the matching tank. Tank-loadout editing lives there
+  //      as one-click chips, so the menu doesn't duplicate that surface.
   //
   //   2. The right-click ContextMenu (this file) handles per-part
   //      one-shot actions that don't merit a panel row: the decoupler
@@ -31,8 +31,11 @@
   import { getKsp } from '@dragonglass/telemetry/svelte';
   import { PawTopic } from '@dragonglass/telemetry/core';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
-  import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
+  import SideRack from './components/SideRack.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
+  import CraftBar from './components/craft/CraftBar.svelte';
+  import VesselView from './components/vessel/VesselView.svelte';
+  import { useEditorCraftModel } from './vessel/adapters/legacy.svelte';
   import { NovaPartTopic, decodePart, type NovaPart } from './telemetry/nova-topics';
 
   const ksp = getKsp();
@@ -45,6 +48,15 @@
   // null after the panel has had a tick to react — avoids the row
   // staying anchored after the user has moved on.
   let focusPartId = $state<string | null>(null);
+
+  // The craft being built, as the same vessel view flight uses. It is a
+  // mode of that view (`design`), fed by the editor's ship: rated
+  // figures, no rates, no forecasts, no switches.
+  const craft = useEditorCraftModel(() => focusPartId);
+
+  // Clears KSP's editor button row (New / Load / Save / Launch) in the
+  // top-right, which is taller than flight's top bar.
+  const EDITOR_RACK_TOP = 56;
 
   // ----- ContextMenu state ---------------------------------------
 
@@ -128,7 +140,21 @@
   });
 </script>
 
-<EditorVesselPanel {focusPartId} />
+{#if craft.current}
+  <SideRack top={EDITOR_RACK_TOP} storageKey="nova.editor.rack">
+    <VesselView
+      model={craft.current}
+      depth="full"
+      storageKey="nova.editor.rack.open"
+      defaultOpen={['prp', 'pwr', 'staging']}
+      focus={focusPartId ? 'prp' : null}
+    >
+      {#snippet banner()}
+        <CraftBar model={craft.files} />
+      {/snippet}
+    </VesselView>
+  </SideRack>
+{/if}
 
 <!-- Parts-list hover popup. Stock's `PartListTooltip` is suppressed by
      a Harmony patch on `PartListTooltipController.OnPointerEnter`; this

@@ -1,0 +1,186 @@
+/* Nova design tokens and global primitives. See docs/ui-design.md.
+ *
+ * Adopted once by init.ts onto document.adoptedStyleSheets, after
+ * Dragonglass's runtime.css, so the `:root` block below also re-points
+ * Dragonglass's own tokens (--fg, --accent, --bg-panel, ...) at Nova's.
+ * Components written before this file existed keep working and pick up
+ * the new language; new code uses the --nv-* names only.
+ *
+ * Rules the tokens encode:
+ *   - Colour is status. Nominal is white on ink. Red, amber and green
+ *     mean warning, caution and "engaged"; cyan is what the player can
+ *     act on or has selected; magenta is what the player has planned.
+ *     Nothing is coloured for decoration.
+ *   - Panels are opaque enough to read over a daylit planet. The page is
+ *     composited over the game with no access to the pixels behind it, so
+ *     backdrop-filter cannot help; opacity and a two-tone edge do the work.
+ *   - No glows, no infinite animations.
+ */
+
+:root {
+  /* --- Surface ------------------------------------------------------ */
+  --nv-panel:        rgb(13 15 18 / 0.92);
+  --nv-panel-solid:  #0d0f12;
+  --nv-panel-dense:  rgb(13 15 18 / 0.97);   /* modals, menus */
+  --nv-raise:        rgb(255 255 255 / 0.055); /* hover, pressed, header wells */
+  --nv-well:         rgb(255 255 255 / 0.11);  /* gauge tracks, input fields */
+  --nv-rule:         rgb(255 255 255 / 0.10);
+  --nv-rule-strong:  rgb(255 255 255 / 0.24);
+  /* Panel edge: a light hairline inside a dark one, so the edge holds
+     against both black sky and bright cloud. */
+  --nv-edge: 0 0 0 1px rgb(255 255 255 / 0.13), 0 0 0 2px rgb(0 0 0 / 0.55);
+  --nv-radius: 2px;
+
+  /* --- Text --------------------------------------------------------- */
+  --nv-fg:   #f3f1ea;   /* values, names */
+  --nv-fg-2: #b9bcc0;   /* labels, units */
+  --nv-fg-3: #8d9197;   /* inert, placeholders; still AA on --nv-panel */
+
+  /* --- Status ------------------------------------------------------- */
+  --nv-warning:  #ff5a47;  /* act now */
+  --nv-caution:  #ffb02e;  /* act soon */
+  --nv-on:       #62e394;  /* engaged, running, deployed */
+  --nv-select:   #5ccaff;  /* interactive, selected, focused */
+  --nv-plan:     #e58bff;  /* player-planned: nodes, scheduled actions */
+  --nv-on-ink:   #0d0f12;  /* text on a filled status colour */
+
+  /* --- Type --------------------------------------------------------- */
+  --nv-font: 'B612', 'DejaVu Sans', 'Segoe UI', system-ui, sans-serif;
+  --nv-t-micro: 11px;   /* units, tile codes, axis labels */
+  --nv-t-body:  12px;   /* rows */
+  --nv-t-title: 13px;   /* section titles, emphasised values */
+  --nv-t-name:  16px;   /* vessel name */
+  --nv-t-clock: 18px;   /* the one large numeral per surface */
+
+  /* --- Space: 4 px grid --------------------------------------------- */
+  --nv-s1: 4px;
+  --nv-s2: 8px;
+  --nv-s3: 12px;
+  --nv-s4: 16px;
+  --nv-row: 22px;       /* row pitch; compact density overrides to 18px */
+
+  /* --- Motion ------------------------------------------------------- */
+  --nv-fast: 110ms;
+  --nv-slow: 180ms;
+  --nv-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* --- Dragonglass tokens, re-pointed ------------------------------- */
+  --bg-panel:        var(--nv-panel);
+  --bg-panel-strong: var(--nv-panel);
+  --bg-panel-solid:  var(--nv-panel-solid);
+  --bg-elev:         rgb(30 33 38 / 0.92);
+  --line:            var(--nv-rule);
+  --line-bright:     var(--nv-rule-strong);
+  --line-accent:     var(--nv-rule-strong);
+  --fg:      var(--nv-fg);
+  --fg-dim:  var(--nv-fg-2);
+  --fg-mute: var(--nv-fg-3);
+  /* The old accent was a mint used for decoration and for "OK" alike.
+     Decoration goes quiet: accent is now plain foreground. Instruments
+     that mean "engaged" by it are re-scoped below. */
+  --accent:      var(--nv-fg);
+  --accent-soft: #ffffff;
+  --accent-dim:  var(--nv-rule-strong);
+  --accent-glow: transparent;
+  --warn:      var(--nv-caution);
+  --warn-glow: transparent;
+  --alert:     var(--nv-warning);
+  --info:      var(--nv-select);
+  --info-glow: transparent;
+  --font-display: var(--nv-font);
+  --font-mono:    var(--nv-font);
+  --font-tab:     var(--nv-font);
+}
+
+/* Density: set on <html> by the settings store. */
+:root[data-nv-density='compact'] {
+  --nv-row: 18px;
+  --nv-s3: 8px;
+}
+
+body {
+  font-family: var(--nv-font);
+  font-size: var(--nv-t-body);
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: 0;
+}
+
+/* Dragonglass's flight instruments (navball, tapes, staging) use
+   --accent for lit and engaged elements. Keep that meaning. */
+.hud {
+  --accent:      var(--nv-on);
+  --accent-soft: #a6f2c4;
+  --accent-dim:  #2f7d52;
+  /* Not scaled. Both `zoom` and a CSS transform on this container put
+     Dragonglass's WebGL navball sphere in the wrong place (it positions
+     its canvas from the element's on-screen rectangle). Until
+     Dragonglass's instruments take a scale themselves, they stay at 1x
+     while the rest of the HUD follows --nv-scale. */
+}
+
+/* ---- Global primitives --------------------------------------------- */
+
+/* Every Nova overlay root carries .nv. It sets the type and applies the
+   UI scale; `zoom` scales layout and hit-testing together and costs
+   nothing per frame. */
+.nv {
+  zoom: var(--nv-scale, 1);
+  font-family: var(--nv-font);
+  font-size: var(--nv-t-body);
+  line-height: 1.25;
+  color: var(--nv-fg);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.nv-panel {
+  background: var(--nv-panel);
+  box-shadow: var(--nv-edge);
+  border-radius: var(--nv-radius);
+}
+
+/* Text set straight on the scene, with no panel behind it. */
+.nv-on-scene {
+  text-shadow: 0 0 2px #000, 0 0 2px #000, 0 1px 3px rgb(0 0 0 / 0.9);
+}
+
+.nv-unit { color: var(--nv-fg-2); font-size: var(--nv-t-micro); margin-left: 1px; }
+.nv-dim  { color: var(--nv-fg-2); }
+.nv-mute { color: var(--nv-fg-3); }
+
+.nv-sev-warning  { color: var(--nv-warning); }
+.nv-sev-caution  { color: var(--nv-caution); }
+
+.nv button:focus-visible,
+.nv [tabindex]:focus-visible {
+  outline: 1px solid var(--nv-select);
+  outline-offset: 1px;
+}
+
+/* One scrollbar everywhere. */
+.nv-scroll { overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+.nv-scroll::-webkit-scrollbar { width: 8px; }
+.nv-scroll::-webkit-scrollbar-track { background: transparent; }
+.nv-scroll::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.18);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.nv-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.38);
+  background-clip: padding-box;
+}
+
+/* A new warning or caution blinks three times and then holds steady.
+   Nothing in Nova animates forever. */
+@keyframes nv-attention {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+}
+.nv-attention { animation: nv-attention 500ms steps(1) 3; }
+
+@media (prefers-reduced-motion: reduce) {
+  .nv-attention { animation: none; }
+  .nv *, .nv *::before, .nv *::after { transition-duration: 0ms !important; }
+}

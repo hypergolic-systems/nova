@@ -1,0 +1,6 @@
+# TD-25 Decoupler (fixture). The format: crates/nova-server/src/defs.rs.
+part = "decoupler"
+dry_mass_kg = 50
+
+[decoupler]
+ejection_impulse_ns = 500  # to each side

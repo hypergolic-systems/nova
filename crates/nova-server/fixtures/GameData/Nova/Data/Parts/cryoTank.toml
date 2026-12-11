@@ -1,0 +1,12 @@
+# CT-2 Cryogenic Tank (fixture). The format: crates/nova-server/src/defs.rs.
+part = "cryoTank"
+dry_mass_kg = 350
+
+[[tank]]
+resource = "Liquid Hydrogen"
+capacity_l = 2000
+insulation = "bac"
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 700

@@ -1,0 +1,31 @@
+# Fuel Cell Array (stock `FuelCellArray`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/FuelCellArray.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# Shuttle-class four-stack fuel cell array. Same 50 W/kg specific power
+# as the single stack — a 240 kg unit produces ~12 kW continuous, with
+# the same stoichiometric H₂:O₂ mass ratio scaled up.
+#
+# It removed the part's ModuleResourceConverter. It left the part's
+# ModuleCargoPart in place.
+part = "FuelCellArray"
+dry_mass_kg = 240          # stock's mass: the patch leaves it alone
+
+[fuel_cell]
+power_w = 12000
+start_below = 0.2          # FuelCell.cs: it starts when a battery falls to this
+stop_above = 0.8           # and stops when one has risen to this
+# Same ~33 min runtime + ~9 s refill cycle as the small cell;
+# capacity and refill rate scale 4× with the stack count. mix-L
+# capacity = 4 × 1.466. Refill rate = 4 × 0.1466.
+manifold_l = 5.864         # reactants held inside, both together
+manifold_refill_l_per_s = 0.5864 # from the tanks
+
+[[fuel_cell.reactant]]
+resource = "Liquid Hydrogen"
+rate_l_per_s = 0.002381    # at full output
+
+[[fuel_cell.reactant]]
+resource = "Liquid Oxygen"
+rate_l_per_s = 0.001111    # at full output
