@@ -93,6 +93,16 @@ namespace Nova.Client {
   //         stack stays hidden there. Staging is the server's (the
   //         document's order, drawn by Nova's UI); nothing of Nova's is in
   //         stock's stack.
+  //
+  // G. Stock simulation that has nothing to simulate.
+  //    26.  VesselDeltaV.CheckDirtyAndRun: stock's delta-v calculation, run
+  //         a little after any change to a vessel or to the editor's craft.
+  //         It works from stock engine modules, which no part Nova
+  //         simulates has; and its completion handler in StageManager
+  //         throws if the scene has been left in the meantime (seen on a
+  //         revert to the editor straight after staging). The setting that
+  //         is meant to switch it off (DELTAV_CALCULATIONS_ENABLED, which
+  //         the client clears) only keeps it from being switched on again.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -290,6 +300,11 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ShowHideStageStack))]
     static class ShowHideStageStack {
       static bool Prefix() => !(InCharge && HighLogic.LoadedSceneIsEditor);
+    }
+
+    [HarmonyPatch(typeof(VesselDeltaV), "CheckDirtyAndRun")]
+    static class DeltaVCalculations {
+      static bool Prefix() => !InCharge;
     }
 
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ActivateNextStage))]
