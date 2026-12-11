@@ -569,10 +569,9 @@ fn a_loadout_fits_by_the_definition_loaders_rule_and_a_group_changes_together() 
     let tank = part(&doc, left);
     assert!(tank.tank_volume > 0.0 && tank.dry_mass > 0.0);
     assert_eq!(part(&doc, probe).tank_volume, 0.0);
-    let default = tank.tanks.clone();
+    // No engine draws from them: nothing is in them yet.
+    assert!(tank.tanks_uninitialised && tank.tanks.is_empty());
     let penalty = |tier: i32| catalog.insulation[tier as usize].volume_penalty;
-    let footprint: f64 = default.iter().map(|t| t.capacity * (1.0 + penalty(t.tier))).sum();
-    assert!(footprint <= tank.tank_volume + 1e-6, "the default loadout fits by the rule the topic states");
 
     // The whole volume under plain insulation fits; under ZBO it does not,
     // as a definition written that way would not load.
@@ -593,9 +592,146 @@ fn a_loadout_fits_by_the_definition_loaders_rule_and_a_group_changes_together() 
     let (r, _) = ui.command(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(left), e.id(probe)], tanks: slice(1.0, 0) })).unwrap();
     assert_eq!(r.status, tp::CommandStatus::Refused as i32);
     assert_eq!(craft(&mut ui), before);
-    // Back to the default, for both.
+    // What is loaded fits by the rule the topic states.
+    let footprint: f64 = part(&before, left).tanks.iter().map(|t| t.capacity * (1.0 + penalty(t.tier))).sum();
+    assert!(footprint <= tank.tank_volume + 1e-6);
+    // No slices: back to automatic loading, for both. With no engine that
+    // is uninitialised again.
     ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: both, tanks: vec![] }));
-    assert_eq!(part(&craft(&mut ui), right).tanks, default);
+    let after = craft(&mut ui);
+    assert!(part(&after, right).tanks_uninitialised && part(&after, right).tanks.is_empty());
+    assert_eq!(part(&after, left), part(&doc, left));
+}
+
+/// What the topic promises of loadouts and engines, of every frame.
+fn check_loadouts(craft: &tp::EditorCraft, catalog: &tp::Catalog) {
+    let penalty = |tier: i32| catalog.insulation[tier as usize].volume_penalty;
+    for p in &craft.parts {
+        let footprint: f64 = p.tanks.iter().map(|t| t.capacity * (1.0 + penalty(t.tier))).sum();
+        assert!(footprint <= p.tank_volume + 1e-6, "{} holds {footprint} L in {} L", p.title, p.tank_volume);
+        assert!(!p.tanks_uninitialised || (p.tanks.is_empty() && p.tank_volume > 0.0), "an uninitialised tank is a tank with nothing in it");
+        for t in &p.tanks {
+            let r = catalog.resources.iter().find(|r| r.name == t.resource).expect("a slice names a resource of the catalogue");
+            assert!(r.fluid, "{} is in a tank", r.name);
+            assert!(p.tank_holds.is_empty() || p.tank_holds.contains(&t.resource));
+        }
+        assert_eq!(p.engine, !p.propellants.is_empty(), "exactly an engine says what it burns");
+        if p.engine {
+            assert!((p.propellants.iter().map(|x| x.fraction).sum::<f64>() - 1.0).abs() < 1e-12);
+        }
+        assert!(!p.solid_motor || p.engine);
+    }
+    let empty = craft.parts.iter().filter(|p| p.tanks_uninitialised).count();
+    assert_eq!(empty == 0, craft.notices.is_empty(), "a notice exactly while a tank would launch empty: {:?}", craft.notices);
+    // A notice names parts by title (which may hold digits) and count.
+    for notice in &craft.notices {
+        let mut rest = notice.clone();
+        for p in &craft.parts {
+            rest = rest.replace(&p.title, "");
+        }
+        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        assert!(!rest.chars().any(|c| c.is_ascii_digit()), "{notice:?} names an id");
+    }
+}
+
+#[test]
+fn a_tank_is_empty_until_an_engine_is_connected_and_then_holds_what_that_engine_burns() {
+    let (_server, mut c, mut ui) = in_the_editor();
+    ui.subscribe(TopicKind::Catalog, 0).unwrap();
+    let catalog = ui.catalog.clone().expect("the catalogue");
+    // What a UI needs of the catalogue to offer a resource and label a tier.
+    assert_eq!(catalog.resources.iter().filter(|r| !r.fluid).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge"]);
+    assert_eq!(
+        catalog.insulation.iter().map(|i| (i.name.as_str(), i.abbreviation.as_str(), i.boiloff_fraction.clone())).collect::<Vec<_>>(),
+        vec![
+            ("Multi-layer insulation", "MLI", vec![1.0]),
+            ("Heavy multi-layer insulation", "Heavy MLI", vec![1.0]),
+            ("Broad-area cooling", "BAC", vec![1.0, 0.0]),
+            ("Zero boil-off", "ZBO", vec![1.0, 0.25, 0.0]),
+        ]
+    );
+    assert!(catalog.insulation.iter().all(|i| i.boiloff_fraction.len() as u32 == i.cooling_max_stage + 1));
+
+    let mut e = Editor::new("Unloaded");
+    let probe = e.pick("probeCore");
+    let tank = e.add("cryoTank", probe);
+    let service = e.add("serviceTank", tank);
+    let mono = e.add("monoTank", probe);
+    e.sync(&mut c).unwrap();
+    let doc = craft(&mut ui);
+    check_frame(&doc);
+    check_loadouts(&doc, &catalog);
+    let part = |doc: &tp::EditorCraft, id: u32| doc.parts.iter().find(|p| p.id == id).cloned().unwrap();
+    assert!(part(&doc, e.id(tank)).tanks_uninitialised && part(&doc, e.id(service)).tanks_uninitialised);
+    // A tank built for one thing holds it from the start.
+    let m = part(&doc, e.id(mono));
+    assert!(!m.tanks_uninitialised);
+    assert_eq!(m.tanks.iter().map(|t| t.resource.as_str()).collect::<Vec<_>>(), vec!["Hydrazine"]);
+    // It may be launched as it is, and the player is told what that means.
+    assert!(doc.launchable);
+    assert_eq!(doc.notices.len(), 2, "{:?}", doc.notices);
+    assert!(doc.notices[0].contains("CT-2 Cryogenic Tank") && doc.notices[0].contains("launch empty"));
+    let (r, _) = ui.command(Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(tank)], engine: 0 })).unwrap();
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "no engine draws from CT-2 Cryogenic Tank"));
+
+    // The engine goes on: both tanks are in its stage, and each is filled
+    // with what it burns, in the proportions it burns them.
+    let engine = e.add("vacEngine", service);
+    e.sync(&mut c).unwrap();
+    let doc = craft(&mut ui);
+    check_frame(&doc);
+    check_loadouts(&doc, &catalog);
+    let burns = part(&doc, e.id(engine)).propellants;
+    assert_eq!(burns.iter().map(|p| p.resource.as_str()).collect::<Vec<_>>(), vec!["Liquid Hydrogen", "Liquid Oxygen"]);
+    for key in [tank, service] {
+        let t = part(&doc, e.id(key));
+        assert!(!t.tanks_uninitialised);
+        assert_eq!(t.tanks.len(), burns.len());
+        for (slice, p) in t.tanks.iter().zip(&burns) {
+            assert_eq!(slice.resource, p.resource);
+            assert!((slice.capacity - t.tank_volume * p.fraction).abs() < 1e-9 * t.tank_volume, "{} L of {} in {} L", slice.capacity, slice.resource, t.tank_volume);
+        }
+    }
+    assert!(doc.notices.is_empty());
+
+    // The player's choice stands when the engine is changed for another...
+    let own = vec![tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 12.0, tier: 1 }];
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(service)], tanks: own.clone() }));
+    let loaded = part(&craft(&mut ui), e.id(tank)).tanks;
+    e.delete(engine);
+    let kerosene = e.add("boosterEngine", service);
+    e.sync(&mut c).unwrap();
+    let doc = craft(&mut ui);
+    assert_eq!((part(&doc, e.id(tank)).tanks, part(&doc, e.id(service)).tanks), (loaded, own));
+    // ...until the player asks for the engine's loadout, by name or not.
+    ok(&mut ui, Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(tank), e.id(service)], engine: e.id(kerosene) }));
+    let doc = craft(&mut ui);
+    check_loadouts(&doc, &catalog);
+    assert_eq!(part(&doc, e.id(tank)).tanks.iter().map(|t| t.resource.as_str()).collect::<Vec<_>>(), vec!["RP-1", "Liquid Oxygen"]);
+    let by_name = doc.clone();
+    ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank), e.id(service)], tanks: vec![] }));
+    assert_eq!(craft(&mut ui).parts, by_name.parts, "automatic loading is the same loading");
+
+    // Charge does not go in a tank.
+    let charge = vec![tp::LoadoutSlice { resource: "Electric Charge".into(), capacity: 1.0, tier: 0 }];
+    let (r, _) = ui.command(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank)], tanks: charge })).unwrap();
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "Electric Charge is not something a tank holds"));
+    let (r, _) = ui.command(Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(tank)], engine: e.id(probe) })).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::Refused as i32);
+    no_ids(&r.message);
+    let (r, _) = ui.command(Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(tank)], engine: 9999 })).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::UnknownTarget as i32);
+    assert_eq!(craft(&mut ui).parts, by_name.parts, "a refused command changes nothing");
+
+    // With no loadout ever edited by hand, the craft burns.
+    ok(&mut ui, Op::LoadTanksForEngine(tp::LoadTanksForEngine { parts: vec![e.id(service)], engine: 0 }));
+    let v = c.launch_document().unwrap();
+    c.run_for(0.1).unwrap();
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(0.5).unwrap();
+    let vessel = c.vessels[&v].clone();
+    assert!(vessel.parts.iter().any(|p| p.name == "boosterEngine" && c.outputs[&p.id].thrust > 0.0), "the engine burns what the editor loaded for it");
 }
 
 // ---- The same vessel as the fixture ------------------------------------------
@@ -803,4 +939,171 @@ fn the_same_editor_session_gives_the_same_bytes() {
     assert!(a.0.contains("EditorCraft"));
     assert_eq!(a.0, b.0);
     assert_eq!(a.1, b.1);
+}
+
+// ---- What the editor loads is what the flight burns ---------------------------
+
+fn frame_at(s: &mut Session, seq: u64, ut: f64, throttle: f64) {
+    let epoch = s.core.epoch();
+    let vessel = s.core.world().active_vessel;
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+        seq,
+        epoch,
+        ut,
+        warp_rate: 1.0,
+        controls: Some(cp::Controls { vessel, throttle, ..Default::default() }),
+        ..Default::default()
+    }));
+}
+
+/// Builds a craft in the editor from `(part, parent)` with a report after
+/// every part, and returns the document's part ids.
+fn build(s: &mut Session, name: &str, parts: &[(&str, Option<usize>)]) -> Vec<u32> {
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
+    let mut e = Editor::new(name);
+    let mut keys: Vec<Key> = Vec::new();
+    let mut ids = Vec::new();
+    for (part, parent) in parts {
+        keys.push(match parent {
+            None => e.pick(part),
+            Some(parent) => e.add(part, keys[*parent]),
+        });
+        let answer = s.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
+        e.take_ids(&answer.part_ids).unwrap();
+        ids = answer.part_ids;
+    }
+    ids
+}
+
+#[test]
+fn an_engine_left_burning_empties_exactly_the_tanks_the_editor_loaded_for_it_and_leaves_nothing_over() {
+    // The editor's "draws from" and the flight's must be one rule: every
+    // tank the editor loaded for the booster engine is drained by it, to
+    // nothing, both propellants together; no other tank is touched.
+    let mut s = Session::new("reach", Catalog::builtin().clone());
+    let ids = build(
+        &mut s,
+        "Reach",
+        &[
+            ("probeCore", None),
+            ("cryoTank", Some(0)),      // 1: upper stage
+            ("serviceTank", Some(1)),   // 2: upper stage
+            ("vacEngine", Some(2)),     // 3
+            ("decoupler", Some(3)),     // 4
+            ("boosterTank", Some(4)),   // 5: booster stage
+            ("serviceTank", Some(5)),   // 6: booster stage
+            ("boosterEngine", Some(6)), // 7
+        ],
+    );
+    let doc = s.core.world().editor.clone().expect("the document");
+    let drawing = doc.engines_drawing_from();
+    assert_eq!((&drawing[&ids[1]], &drawing[&ids[2]]), (&vec![ids[3]], &vec![ids[3]]));
+    assert_eq!((&drawing[&ids[5]], &drawing[&ids[6]]), (&vec![ids[7]], &vec![ids[7]]));
+    assert!(doc.parts.iter().all(|p| !p.uninitialised()));
+
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    frame_at(&mut s, 1, 0.02, 1.0);
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    frame_at(&mut s, 2, 1.0, 1.0);
+    let vessel = &s.core.world().vessels[&v];
+    assert!(vessel.parts[7].thrust() > 0.0, "the booster burns");
+    // Long after it has burnt out.
+    frame_at(&mut s, 3, 2_000.0, 1.0);
+    let vessel = &s.core.world().vessels[&v];
+    assert_eq!(vessel.parts[7].thrust(), 0.0);
+    for (i, part) in vessel.parts.iter().enumerate() {
+        for tank in &part.tanks {
+            let left = tank.level.at(2_000.0, tank.capacity) / tank.capacity;
+            if i == 5 || i == 6 {
+                assert!(left < 1e-9, "{} of the {} in {} was left over", left, tank.resource, part.name);
+            } else if tank.resource == "Liquid Hydrogen" {
+                assert!(left > 0.98, "only boil-off takes hydrogen from {}", part.name);
+            } else {
+                assert_eq!(left, 1.0, "{} in {} is out of the booster's reach", tank.resource, part.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_is_dropped() {
+    let mut s = Session::new("solid", Catalog::builtin().clone());
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: "solid-boosters".into(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    let solids: Vec<u32> = s.core.world().vessels[&v].parts.iter().filter(|p| p.name == "solidBooster").map(|p| p.id).collect();
+    let liquid = s.core.world().vessels[&v].parts.iter().find(|p| p.name == "boosterEngine").unwrap().id;
+    assert_eq!(solids.len(), 2);
+    let find = |s: &Session, id: u32| {
+        let world = s.core.world();
+        let vessel = world.vessels.values().find(|v| v.part(id).is_some()).expect("the part is somewhere");
+        (vessel.id, vessel.part(id).unwrap().clone())
+    };
+    // The newest output the client has been sent for a part: what it applies.
+    let sent_thrust = |s: &Session, id: u32| {
+        s.outs
+            .iter()
+            .flat_map(|o| &o.control)
+            .filter_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Frame(f)) => Some(f),
+                _ => None,
+            })
+            .flat_map(|f| f.vessels.iter().flat_map(|v| &v.parts))
+            .filter(|p| p.part == id)
+            .last()
+            .map(|p| p.thrust)
+            .expect("an output for the part")
+    };
+
+    // Not staged: nothing burns, at any throttle.
+    frame_at(&mut s, 1, 0.02, 1.0);
+    assert!(solids.iter().all(|id| find(&s, *id).1.thrust() == 0.0));
+    // Staged with the throttle shut: the liquid engine idles, the solids
+    // burn at full.
+    frame_at(&mut s, 2, 0.04, 0.0);
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    frame_at(&mut s, 3, 1.0, 0.0);
+    assert_eq!(find(&s, liquid).1.thrust(), 0.0);
+    let full = find(&s, solids[0]).1.def().unwrap().engine.as_ref().unwrap().clone();
+    for id in &solids {
+        let (_, part) = find(&s, *id);
+        assert_eq!((part.thrust_fraction, part.thrust()), (1.0, full.max_thrust));
+        assert_eq!(sent_thrust(&s, *id), full.max_thrust);
+    }
+    // Half throttle changes the liquid engine and not the solids.
+    frame_at(&mut s, 4, 2.0, 0.5);
+    assert_eq!(find(&s, liquid).1.thrust_fraction, 0.5);
+    assert!(solids.iter().all(|id| find(&s, *id).1.thrust_fraction == 1.0));
+
+    // Dropped with most of the grain left: each is a vessel of its own
+    // now, nobody's throttle reaches it, and it goes on burning.
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    frame_at(&mut s, 5, 3.0, 0.0);
+    assert_eq!(s.core.world().vessels.len(), 3);
+    for id in &solids {
+        let (vessel, part) = find(&s, *id);
+        assert_ne!(vessel, v, "the booster was dropped");
+        assert_eq!(part.thrust_fraction, 1.0, "a dropped solid motor still burns");
+        assert_eq!(sent_thrust(&s, *id), full.max_thrust, "and the client is told to apply its thrust");
+        assert!(part.tanks[0].level.rate < 0.0 && part.tanks[0].level.at(3.0, part.tanks[0].capacity) > 0.8 * part.tanks[0].capacity);
+    }
+    assert_eq!(find(&s, liquid).1.thrust(), 0.0, "the core's engine follows the throttle");
+
+    // It burns for exactly as long as its grain lasts at full flow, from
+    // the moment it was staged, and then stops.
+    let flow = full.max_volume_flows()[0].1;
+    let capacity = find(&s, solids[0]).1.tanks[0].capacity;
+    let burn = capacity / flow;
+    frame_at(&mut s, 6, 0.04 + burn - 0.5, 0.0);
+    for id in &solids {
+        let (_, part) = find(&s, *id);
+        assert_eq!(part.thrust_fraction, 1.0);
+        let left = part.tanks[0].level.at(0.04 + burn - 0.5, capacity);
+        assert!((left - 0.5 * flow).abs() < 1e-6 * capacity, "{left} L left half a second before burn-out; {} expected", 0.5 * flow);
+    }
+    frame_at(&mut s, 7, 0.04 + burn + 0.5, 0.0);
+    for id in &solids {
+        let (_, part) = find(&s, *id);
+        assert_eq!((part.thrust(), part.tanks[0].level.at(0.04 + burn + 0.5, capacity)), (0.0, 0.0));
+        assert_eq!(sent_thrust(&s, *id), 0.0);
+    }
 }

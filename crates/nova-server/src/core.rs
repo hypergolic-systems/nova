@@ -2138,6 +2138,10 @@ impl Core {
         self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, &c.parts, &tanks))
     }
 
+    fn op_load_tanks_for_engine(&mut self, c: &tp::LoadTanksForEngine) -> Outcome {
+        self.op_document(|doc, _| doc.load_tanks_for_engine(&c.parts, (c.engine != 0).then_some(c.engine)))
+    }
+
     fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
         // The craft: the document open in the editor, or a named fixture.
         let craft: std::sync::Arc<catalog::CraftDef> = if launch.craft.is_empty() {
@@ -2462,6 +2466,7 @@ impl Core {
             Op::AddStage(c) => self.op_document(|doc, _| doc.add_stage(c.at as usize).map(drop)),
             Op::RemoveStage(c) => self.op_document(|doc, _| doc.remove_stage(c.stage)),
             Op::SetTankLoadout(c) => self.op_set_tank_loadout(&c),
+            Op::LoadTanksForEngine(c) => self.op_load_tanks_for_engine(&c),
         };
         self.reply(origin, outcome);
     }

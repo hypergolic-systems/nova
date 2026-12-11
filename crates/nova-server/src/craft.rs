@@ -23,6 +23,17 @@
 //! craft ([`default_depth`]), so a craft is launchable before any UI has
 //! touched it; after that only commands move it.
 //!
+//! Tanks start empty. A tank the player is to fill (one whose definition
+//! does not fix its contents: [`starts_uninitialised`]) joins the document
+//! *uninitialised*: nothing in its volume. When the craft comes to connect
+//! an engine to it (the engine can draw from it under the rules a flight
+//! uses, [`crate::world::tank_feeds_stage`]) the server loads it for that
+//! engine: the engine's propellants at its mixture ratio, filling the
+//! volume ([`engine_loadout`]). That happens once. A tank that has been
+//! loaded, by an engine or by the player, is never loaded again unless the
+//! player asks ([`CraftDoc::set_tank_loadout`] with no slices,
+//! [`CraftDoc::load_tanks_for_engine`]).
+//!
 //! Plain data and pure functions: no IO, no clock, deterministic.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,10 +41,10 @@ use std::sync::Arc;
 
 use nova_proto::save as pb;
 
-use crate::catalog::{Catalog, CraftDef, CraftPart, PartDef, Placement, TankDef, TIER_MLI, TIER_ZBO};
+use crate::catalog::{Catalog, CraftDef, CraftPart, EngineDef, PartDef, Placement, TankDef, TIER_MLI, TIER_ZBO};
 use crate::crafts::LAUNCH_CLEARANCE;
 use crate::defs;
-use crate::world::PartId;
+use crate::world::{self, PartId, NEVER_DISCARDED};
 
 pub type StageId = u32;
 
@@ -49,8 +60,11 @@ pub const MAX_STAGES: usize = 1_000;
 /// insulation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartConfig {
-    /// How the part's tank volume is divided, where that is not the
-    /// definition's default loadout. All full at launch.
+    /// How the part's tank volume is divided, all full at launch: what an
+    /// engine loaded it with when the two were first connected, or what the
+    /// player chose. `None`: nobody has yet. Then a tank the player fills
+    /// is uninitialised and holds nothing ([`DocPart::uninitialised`]), and
+    /// a part whose contents its definition fixes holds those.
     pub tanks: Option<Vec<TankDef>>,
     /// Stages the part's tanks are marked as also feeding
     /// ([`crate::world::Part::feeds`]).
@@ -87,6 +101,56 @@ impl DocPart {
     pub fn stageable(&self) -> bool {
         self.def.as_deref().is_some_and(stageable)
     }
+
+    /// Its tank has nothing in it yet and no loadout has been chosen: it
+    /// waits for an engine to be connected, or for the player.
+    pub fn uninitialised(&self) -> bool {
+        self.config.tanks.is_none() && self.def.as_deref().is_some_and(starts_uninitialised)
+    }
+
+    /// What its tanks hold at launch.
+    pub fn loadout(&self) -> &[TankDef] {
+        match (&self.config.tanks, self.def.as_deref()) {
+            (Some(tanks), _) => tanks,
+            (None, Some(def)) if !starts_uninitialised(def) => &def.tanks,
+            _ => &[],
+        }
+    }
+
+    /// The engine it is, if its definition has one.
+    pub fn engine(&self) -> Option<&EngineDef> {
+        self.def.as_deref().and_then(|d| d.engine.as_ref())
+    }
+}
+
+/// Whether a part of this definition has a tank that starts with nothing in
+/// it, to be loaded for the first engine connected to it or by the player.
+///
+/// The rest keep what their definition lists and are never uninitialised:
+/// a tank the definition restricts (`holds`: a solid motor's grain), and a
+/// tank built for one resource (the definition's loadout is a single
+/// resource: xenon, monopropellant). A definition's two-propellant loadout
+/// is one mixture of many the tank could carry, and is only what the tank
+/// holds for a fixture craft.
+pub fn starts_uninitialised(def: &PartDef) -> bool {
+    let restricted = def.tank_volume.as_ref().is_some_and(|v| v.holds.is_some());
+    let resources: BTreeSet<&str> = def.tanks.iter().map(|t| t.resource.as_str()).collect();
+    !restricted && resources.len() > 1
+}
+
+/// The loadout that fills `volume` litres for an engine: its propellants in
+/// the proportions it burns them, by volume, so that they run out together;
+/// under plain insulation, which takes none of the volume. The one function
+/// behind a tank's first loading and the player's request for it.
+pub fn engine_loadout(volume: f64, engine: &EngineDef) -> Vec<TankDef> {
+    let total: f64 = engine.propellants.iter().map(|p| p.ratio).sum();
+    let usable = volume / (1.0 + defs::insulation_volume_penalty(TIER_MLI));
+    engine
+        .propellants
+        .iter()
+        .filter(|p| p.ratio > 0.0 && total > 0.0)
+        .map(|p| TankDef { resource: p.resource.clone(), capacity: usable * p.ratio / total, tier: TIER_MLI })
+        .collect()
 }
 
 /// The volume a part's tanks divide, litres: the definition's tank volume,
@@ -336,8 +400,81 @@ impl CraftDoc {
         });
 
         self.stage_new_parts();
+        self.load_new_tanks();
         self.revision += 1;
         Ok(ids)
+    }
+
+    /// For every part of the craft, the stage it leaves with, as a flight
+    /// will number them ([`world::discard_stages_of`]): stages that hold no
+    /// part of the craft are skipped, as launching skips them.
+    fn discard_stages(&self) -> BTreeMap<PartId, i32> {
+        let in_craft: BTreeSet<PartId> = self.craft_parts().map(|p| p.id).collect();
+        let fired: Vec<&DocStage> = self.stages.iter().filter(|s| s.parts.iter().any(|id| in_craft.contains(id))).collect();
+        let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
+        for (i, stage) in fired.iter().enumerate() {
+            for id in stage.parts.iter().filter(|id| in_craft.contains(id)) {
+                own.insert(*id, (fired.len() - 1 - i) as i32);
+            }
+        }
+        world::discard_stages_of(
+            self.craft_parts().map(|p| (p.id, p.parent, p.def.as_deref().is_some_and(|d| d.decoupler.is_some()))),
+            &own,
+        )
+    }
+
+    /// The engines of the craft that draw from each tank part of the
+    /// craft, by the rule a flight uses: the first to fire first, then in
+    /// craft order. Solid motors are not listed: one burns its own grain
+    /// and no tank is loaded for it.
+    pub fn engines_drawing_from(&self) -> BTreeMap<PartId, Vec<PartId>> {
+        let stage_of = self.discard_stages();
+        let stage = |id: PartId| stage_of.get(&id).copied().unwrap_or(NEVER_DISCARDED);
+        let fires: BTreeMap<PartId, usize> =
+            self.stages.iter().enumerate().flat_map(|(i, s)| s.parts.iter().map(move |p| (*p, i))).collect();
+        let mut engines: Vec<(usize, usize, PartId)> = self
+            .craft_parts()
+            .enumerate()
+            .filter(|(_, p)| p.engine().is_some_and(|e| !e.solid))
+            .map(|(i, p)| (fires.get(&p.id).copied().unwrap_or(usize::MAX), i, p.id))
+            .collect();
+        engines.sort_unstable();
+        self.craft_parts()
+            .filter(|p| p.def.as_deref().and_then(tank_volume).is_some())
+            .map(|tank| {
+                let drawing = engines
+                    .iter()
+                    .filter(|(_, _, engine)| world::tank_feeds_stage(stage(tank.id), &tank.config.feeds, stage(*engine)))
+                    .map(|(_, _, engine)| *engine)
+                    .collect();
+                (tank.id, drawing)
+            })
+            .collect()
+    }
+
+    /// Load every uninitialised tank of the craft that an engine has come
+    /// to draw from, for that engine; where engines that burn different
+    /// things reach it in the same step, for the one that fires first.
+    /// A tank that has a loadout is never touched.
+    fn load_new_tanks(&mut self) {
+        if !self.craft_parts().any(DocPart::uninitialised) {
+            return;
+        }
+        let drawing = self.engines_drawing_from();
+        let loads: Vec<(PartId, Vec<TankDef>)> = self
+            .craft_parts()
+            .filter(|p| p.uninitialised())
+            .filter_map(|tank| {
+                let engine = self.part(*drawing.get(&tank.id)?.first()?)?.engine()?;
+                let volume = tank.def.as_deref().and_then(tank_volume)?;
+                Some((tank.id, engine_loadout(volume, engine)))
+            })
+            .collect();
+        for (id, tanks) in loads {
+            if let Some(p) = self.part_mut(id) {
+                p.config.tanks = Some(tanks);
+            }
+        }
     }
 
     /// Give every stageable part that is in the craft for the first time
@@ -415,6 +552,9 @@ impl CraftDoc {
                 p.staging_decided = true;
             }
         }
+        // Moving a decoupler changes which stage parts leave with, and so
+        // which engine draws from which tank.
+        self.load_new_tanks();
         self.revision += 1;
         Ok(())
     }
@@ -428,6 +568,7 @@ impl CraftDoc {
         if from != to {
             let s = self.stages.remove(from);
             self.stages.insert(to, s);
+            self.load_new_tanks();
             self.revision += 1;
         }
         Ok(())
@@ -467,20 +608,24 @@ impl CraftDoc {
         Ok(())
     }
 
-    /// Divide the tank volume of each of `parts` as given; an empty list
-    /// returns them to their definition's default loadout. All of them or
+    /// Divide the tank volume of each of `parts` as given. All of them or
     /// none: a symmetry group is changed in one step.
+    ///
+    /// No slices at all is the way back to automatic loading: a part whose
+    /// definition fixes its contents holds those again; any other tank is
+    /// uninitialised again, and so is loaded at once for an engine that
+    /// draws from it, if one does, and is empty otherwise.
     ///
     /// Whether slices fit is the definition loader's rule
     /// ([`defs::tank_footprint`]): capacity and insulation together.
     pub fn set_tank_loadout(&mut self, catalog: &Catalog, parts: &[PartId], tanks: &[TankDef]) -> Result<(), DocError> {
-        if parts.is_empty() {
-            return Err(DocError::Invalid("no parts named".to_string()));
-        }
         let mut named = BTreeSet::new();
         for t in tanks {
-            if catalog.resource(&t.resource).is_none() {
+            let Some(resource) = catalog.resource(&t.resource) else {
                 return Err(DocError::Invalid(format!("there is no resource {:?}", t.resource)));
+            };
+            if !resource.fluid() {
+                return Err(DocError::Refused(format!("{} is not something a tank holds", t.resource)));
             }
             if !named.insert(t.resource.as_str()) {
                 return Err(DocError::Invalid(format!("{} is named twice", t.resource)));
@@ -492,42 +637,125 @@ impl CraftDoc {
                 return Err(DocError::Invalid(format!("insulation tier {}", t.tier)));
             }
         }
-        let footprint = defs::tank_footprint(tanks);
-        let mut seen = BTreeSet::new();
+        let defs = self.tank_parts(parts)?;
         let mut configs: Vec<(PartId, Option<Vec<TankDef>>)> = Vec::new();
+        for (part, def) in parts.iter().zip(&defs) {
+            self.check_fits(*part, def, tanks)?;
+            // A part with fixed contents that is given exactly those has
+            // been given nothing.
+            let default = tanks.is_empty() || (!starts_uninitialised(def) && tanks == def.tanks.as_slice());
+            configs.push((*part, if default { None } else { Some(tanks.to_vec()) }));
+        }
+        self.put_loadouts(configs);
+        Ok(())
+    }
+
+    /// Load the tank of each of `parts` for an engine that draws from it:
+    /// the engine named, or with `None` the one a new tank would have been
+    /// loaded for (the first to fire). What the tank held is replaced.
+    /// All of the parts or none.
+    pub fn load_tanks_for_engine(&mut self, parts: &[PartId], engine: Option<PartId>) -> Result<(), DocError> {
+        let defs = self.tank_parts(parts)?;
+        if let Some(engine) = engine {
+            let p = self.part(engine).ok_or(DocError::UnknownPart(engine))?;
+            match p.engine() {
+                None => return Err(DocError::Refused(format!("{} is not an engine", p.title))),
+                Some(e) if e.solid => return Err(DocError::Refused(format!("{} is a solid motor: it burns only what is cast into it", p.title))),
+                Some(_) => {}
+            }
+        }
+        let drawing = self.engines_drawing_from();
+        let mut configs: Vec<(PartId, Option<Vec<TankDef>>)> = Vec::new();
+        for (part, def) in parts.iter().zip(&defs) {
+            let title = self.part(*part).map(|p| p.title.clone()).unwrap_or_default();
+            let reaching = drawing.get(part).map(Vec::as_slice).unwrap_or_default();
+            let chosen = match engine {
+                Some(engine) if reaching.contains(&engine) => engine,
+                Some(engine) => {
+                    let engine = self.part(engine).map(|p| p.title.clone()).unwrap_or_default();
+                    return Err(DocError::Refused(format!("{engine} does not draw from {title}")));
+                }
+                None => *reaching.first().ok_or_else(|| DocError::Refused(format!("no engine draws from {title}")))?,
+            };
+            let Some(engine_def) = self.part(chosen).and_then(DocPart::engine) else { continue };
+            let tanks = engine_loadout(tank_volume(def).unwrap_or(0.0), engine_def);
+            self.check_fits(*part, def, &tanks)?;
+            configs.push((*part, Some(tanks)));
+        }
+        self.put_loadouts(configs);
+        Ok(())
+    }
+
+    /// The definitions of `parts`, which must each be a part of the
+    /// document with a tank, named once.
+    fn tank_parts(&self, parts: &[PartId]) -> Result<Vec<Arc<PartDef>>, DocError> {
+        if parts.is_empty() {
+            return Err(DocError::Invalid("no parts named".to_string()));
+        }
+        let mut seen = BTreeSet::new();
+        let mut defs = Vec::with_capacity(parts.len());
         for part in parts {
             let p = self.part(*part).ok_or(DocError::UnknownPart(*part))?;
             if !seen.insert(*part) {
                 return Err(DocError::Invalid(format!("{} is named twice", p.title)));
             }
             let def = p.def.clone().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;
-            let Some(volume) = tank_volume(&def) else {
+            if tank_volume(&def).is_none() {
                 return Err(DocError::Refused(format!("{} has no tank", p.title)));
-            };
-            if let Some(holds) = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref()) {
-                if let Some(t) = tanks.iter().find(|t| !holds.contains(&t.resource)) {
-                    return Err(DocError::Refused(format!("{} cannot hold {}", p.title, t.resource)));
-                }
             }
-            if footprint > volume + defs::FOOTPRINT_SLACK {
-                return Err(DocError::Refused(format!(
-                    "{footprint:.1} L with its insulation is more than the {volume:.1} L {} has room for",
-                    p.title
-                )));
-            }
-            configs.push((*part, if tanks.is_empty() || tanks == def.tanks.as_slice() { None } else { Some(tanks.to_vec()) }));
+            defs.push(def);
         }
-        let mut changed = false;
-        for (part, config) in configs {
-            if let Some(p) = self.part_mut(part) {
-                changed |= p.config.tanks != config;
-                p.config.tanks = config;
+        Ok(defs)
+    }
+
+    /// Whether `tanks` may go in the tank of `part`: what it can hold, and
+    /// room for them with their insulation.
+    fn check_fits(&self, part: PartId, def: &PartDef, tanks: &[TankDef]) -> Result<(), DocError> {
+        let title = self.part(part).map(|p| p.title.as_str()).unwrap_or_default();
+        if let Some(holds) = def.tank_volume.as_ref().and_then(|v| v.holds.as_ref()) {
+            if let Some(t) = tanks.iter().find(|t| !holds.contains(&t.resource)) {
+                return Err(DocError::Refused(format!("{title} cannot hold {}", t.resource)));
             }
         }
-        if changed {
-            self.revision += 1;
+        let volume = tank_volume(def).unwrap_or(0.0);
+        let footprint = defs::tank_footprint(tanks);
+        if footprint > volume + defs::FOOTPRINT_SLACK {
+            return Err(DocError::Refused(format!("{footprint:.1} L with its insulation is more than the {volume:.1} L {title} has room for")));
         }
         Ok(())
+    }
+
+    fn put_loadouts(&mut self, configs: Vec<(PartId, Option<Vec<TankDef>>)>) {
+        let before: Vec<Option<Vec<TankDef>>> = configs.iter().map(|(id, _)| self.part(*id).and_then(|p| p.config.tanks.clone())).collect();
+        for (part, config) in &configs {
+            if let Some(p) = self.part_mut(*part) {
+                p.config.tanks = config.clone();
+            }
+        }
+        self.load_new_tanks();
+        let after = configs.iter().map(|(id, _)| self.part(*id).and_then(|p| p.config.tanks.clone()));
+        if before.into_iter().ne(after) {
+            self.revision += 1;
+        }
+    }
+
+    /// What the player should know before launching that does not stop a
+    /// launch: tanks that will go up empty.
+    pub fn notices(&self) -> Vec<String> {
+        let mut empty: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in self.craft_parts().filter(|p| p.uninitialised()) {
+            *empty.entry(p.title.as_str()).or_default() += 1;
+        }
+        empty
+            .into_iter()
+            .map(|(title, n)| {
+                if n == 1 {
+                    format!("{title} will launch empty: no engine draws from it, and nothing has been loaded")
+                } else {
+                    format!("{n} × {title} will launch empty: no engine draws from them, and nothing has been loaded")
+                }
+            })
+            .collect()
     }
 
     /// Why the craft cannot be launched, if it cannot.
@@ -575,7 +803,8 @@ impl CraftDoc {
                 stage: stage_of.get(&p.id).copied(),
                 feeds: p.config.feeds.clone(),
                 placement: p.placement.clone(),
-                tanks: p.config.tanks.clone(),
+                // An uninitialised tank goes up as it is: empty.
+                tanks: if p.uninitialised() { Some(Vec::new()) } else { p.config.tanks.clone() },
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
@@ -1079,10 +1308,248 @@ mod tests {
         assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", f64::NAN)]), Err(DocError::Invalid(_))));
         assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[0]], &[slice("RP-1", 1.0)]), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
+        // Charge is not a fluid: no tank holds it.
+        assert_eq!(
+            doc.set_tank_loadout(catalog(), &[tank], &[slice("Electric Charge", 1.0)]),
+            Err(DocError::Refused("Electric Charge is not something a tank holds".to_string()))
+        );
+        assert_eq!(doc, before);
         doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default)]).unwrap();
         assert_eq!(doc.to_craft(catalog()).unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
-        // Back to the default.
+        // No slices: back to automatic loading, which loads it at once for
+        // the booster engine that draws from it.
         doc.set_tank_loadout(catalog(), &[tank], &[]).unwrap();
-        assert_eq!(doc.part(tank).unwrap().config, PartConfig::default());
+        assert_eq!(doc.part(tank).unwrap().config.tanks.as_deref(), Some(for_engine(&doc, tank, ids[5]).as_slice()));
+    }
+
+    /// What [`engine_loadout`] gives the tank of `tank` for `engine`.
+    fn for_engine(doc: &CraftDoc, tank: PartId, engine: PartId) -> Vec<TankDef> {
+        let volume = tank_volume(doc.part(tank).unwrap().def.as_ref().unwrap()).unwrap();
+        engine_loadout(volume, doc.part(engine).unwrap().engine().unwrap())
+    }
+
+    fn uninitialised(doc: &CraftDoc) -> Vec<PartId> {
+        doc.parts.iter().filter(|p| p.uninitialised()).map(|p| p.id).collect()
+    }
+
+    /// Invariants of every loadout an engine gives: it fills the volume
+    /// exactly as the fit rule counts it, and is in the engine's proportions.
+    fn assert_loaded_for(doc: &CraftDoc, tank: PartId, engine: PartId) {
+        let part = doc.part(tank).unwrap();
+        let volume = tank_volume(part.def.as_ref().unwrap()).unwrap();
+        let tanks = part.config.tanks.as_ref().unwrap_or_else(|| panic!("{} has no loadout", part.title));
+        assert!((defs::tank_footprint(tanks) - volume).abs() < 1e-9 * volume, "{tanks:?} in {volume}");
+        let e = doc.part(engine).unwrap().engine().unwrap();
+        assert_eq!(tanks.iter().map(|t| t.resource.as_str()).collect::<Vec<_>>(), e.propellants.iter().map(|p| p.resource.as_str()).collect::<Vec<_>>());
+        for (t, p) in tanks.iter().zip(&e.propellants) {
+            let want = p.ratio / e.propellants.iter().map(|p| p.ratio).sum::<f64>();
+            assert!((t.capacity / volume - want).abs() < 1e-12, "{} is {} of the tank, the engine burns {want}", t.resource, t.capacity / volume);
+        }
+    }
+
+    #[test]
+    fn a_tank_starts_with_nothing_in_it_and_is_loaded_for_the_first_engine_connected_to_it() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        // A probe and two tanks: nothing draws from them.
+        let mut report = Report { parts: vec![part("probeCore", None), part("cryoTank", Some(0)), part("serviceTank", Some(1))], ..Default::default() };
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        assert_eq!(uninitialised(&doc), vec![ids[1], ids[2]]);
+        assert!(doc.part(ids[1]).unwrap().loadout().is_empty());
+        assert_eq!(doc.problem(), None, "an empty tank does not stop a launch");
+        assert_eq!(
+            doc.notices(),
+            vec![
+                "CT-2 Cryogenic Tank will launch empty: no engine draws from it, and nothing has been loaded".to_string(),
+                "SM-2 Service Tank will launch empty: no engine draws from it, and nothing has been loaded".to_string(),
+            ]
+        );
+        // It launches as it is: empty, at its dry mass.
+        let craft = doc.to_craft(catalog()).unwrap();
+        assert_eq!(craft.parts[1].tanks, Some(Vec::new()));
+
+        // An engine under them: both tanks are in its stage, and are loaded
+        // with what it burns, in its proportions, filling each volume (the
+        // service tank's declared 400 L, not its default loadout's 300).
+        report = with_ids(report, &ids);
+        report.parts.push(part("vacEngine", Some(2)));
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        assert_eq!(uninitialised(&doc), Vec::<PartId>::new());
+        assert_loaded_for(&doc, ids[1], ids[3]);
+        assert_loaded_for(&doc, ids[2], ids[3]);
+        assert_eq!(doc.part(ids[2]).unwrap().config.tanks.as_ref().unwrap().iter().map(|t| t.capacity).sum::<f64>(), 400.0);
+        assert_eq!(doc.notices(), Vec::<String>::new());
+        doc.check().unwrap();
+    }
+
+    #[test]
+    fn a_loaded_tank_is_never_loaded_again_whatever_engines_come_and_go() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let mut report = Report { parts: vec![part("probeCore", None), part("cryoTank", Some(0)), part("vacEngine", Some(1))], ..Default::default() };
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        let hydrolox = doc.part(ids[1]).unwrap().config.tanks.clone().unwrap();
+        assert_eq!(hydrolox, for_engine(&doc, ids[1], ids[2]));
+        // The engine is deleted: the tank keeps what it was given.
+        report = with_ids(report, &ids);
+        report.parts.pop();
+        doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        assert_eq!(doc.part(ids[1]).unwrap().config.tanks, Some(hydrolox.clone()));
+        // A kerosene engine in its place: still hydrogen and oxygen.
+        report.parts.push(part("boosterEngine", Some(1)));
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        assert_eq!(doc.part(ids[1]).unwrap().config.tanks, Some(hydrolox));
+        // The player's own choice is not overwritten either, and an empty
+        // choice is not possible: no slices means "automatic" again, which
+        // loads it for the engine there now.
+        let own = vec![TankDef { resource: "Hydrazine".to_string(), capacity: 100.0, tier: 1 }];
+        doc.set_tank_loadout(catalog(), &[ids[1]], &own).unwrap();
+        let mut again = with_ids(report.clone(), &ids);
+        again.parts.push(part("vacEngine", Some(1)));
+        doc.apply(catalog(), &again, minter(&mut next)).unwrap();
+        assert_eq!(doc.part(ids[1]).unwrap().config.tanks, Some(own));
+        doc.apply(catalog(), &with_ids(report, &ids), minter(&mut next)).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[1]], &[]).unwrap();
+        assert_loaded_for(&doc, ids[1], ids[2]);
+        assert_eq!(doc.part(ids[2]).unwrap().name, "boosterEngine");
+    }
+
+    #[test]
+    fn an_engine_loads_only_the_tanks_it_can_draw_from_and_staging_decides_that() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        // probe, upper tank, [vac engine later], decoupler, lower tank, booster engine.
+        let mut report = Report {
+            parts: vec![part("probeCore", None), part("cryoTank", Some(0)), part("decoupler", Some(1)), part("boosterTank", Some(2)), part("boosterEngine", Some(3))],
+            ..Default::default()
+        };
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        // The booster engine is below the decoupler: it draws from the
+        // lower tank and not from the upper one.
+        assert_eq!(uninitialised(&doc), vec![ids[1]]);
+        assert_loaded_for(&doc, ids[3], ids[4]);
+        assert_eq!(doc.engines_drawing_from(), BTreeMap::from([(ids[1], vec![]), (ids[3], vec![ids[4]])]));
+        // Taking the decoupler out of the staging order makes it one stage:
+        // the engine now draws from the upper tank too, and loads it.
+        let mut merged = doc.clone();
+        merged.set_stage(&[ids[2]], StageTarget::Unstaged).unwrap();
+        assert_loaded_for(&merged, ids[1], ids[4]);
+        // Left alone, the upper tank waits for its own engine.
+        report = with_ids(report, &ids);
+        report.parts.insert(2, part("vacEngine", Some(1)));
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        assert_loaded_for(&doc, ids[1], ids[2]);
+        assert_loaded_for(&doc, ids[4], ids[5]);
+        // A loose engine is not part of the craft and loads nothing; nor
+        // is a loose tank loaded.
+        let mut other = CraftDoc::new();
+        let loose = Report {
+            parts: vec![
+                part("probeCore", None),
+                part("cryoTank", Some(0)),
+                ReportedPart { loose: true, ..part("vacEngine", None) },
+                ReportedPart { loose: true, ..part("boosterTank", None) },
+                part("boosterEngine", Some(3)),
+            ],
+            ..Default::default()
+        };
+        let ids = other.apply(catalog(), &loose, minter(&mut next)).unwrap();
+        assert_eq!(uninitialised(&other), vec![ids[1], ids[3]]);
+    }
+
+    #[test]
+    fn engines_of_different_chemistry_reaching_one_tank_together_load_it_for_the_first_to_fire() {
+        // Both engines hang in the one stage that is never discarded; the
+        // kerosene engine is moved to fire first, and then both arrive at
+        // an empty tank in one report.
+        let build = |vac_first: bool| {
+            let mut doc = CraftDoc::new();
+            let mut next = 0;
+            let engines = Report {
+                parts: vec![part("probeCore", None), part("vacEngine", Some(0)), part("boosterEngine", Some(0))],
+                ..Default::default()
+            };
+            let ids = doc.apply(catalog(), &engines, minter(&mut next)).unwrap();
+            let first = if vac_first { ids[1] } else { ids[2] };
+            doc.set_stage(&[first], StageTarget::NewAt(0)).unwrap();
+            let mut with_tank = with_ids(engines, &ids);
+            with_tank.parts.push(part("cryoTank", Some(0)));
+            let ids = doc.apply(catalog(), &with_tank, minter(&mut next)).unwrap();
+            assert_eq!(doc.engines_drawing_from()[&ids[3]].first(), Some(&first));
+            assert_loaded_for(&doc, ids[3], first);
+            doc
+        };
+        build(true);
+        build(false);
+    }
+
+    #[test]
+    fn fixed_contents_are_never_uninitialised_and_a_solid_motor_loads_no_tank() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let report = Report {
+            parts: vec![part("probeCore", None), part("monoTank", Some(0)), part("cryoTank", Some(0)), part("solidBooster", Some(2))],
+            ..Default::default()
+        };
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        // A monopropellant tank and a solid motor's grain hold what their
+        // definitions say, with nobody having chosen anything.
+        for fixed in [ids[1], ids[3]] {
+            let p = doc.part(fixed).unwrap();
+            assert!(!p.uninitialised() && p.config.tanks.is_none());
+            assert_eq!(p.loadout(), p.def.as_ref().unwrap().tanks.as_slice());
+        }
+        // The solid motor is in the cryogenic tank's stage and is the only
+        // engine: the tank is not filled with solid propellant.
+        assert_eq!(uninitialised(&doc), vec![ids[2]]);
+        assert_eq!(doc.engines_drawing_from()[&ids[2]], Vec::<PartId>::new());
+        let before = doc.clone();
+        assert_eq!(
+            doc.load_tanks_for_engine(&[ids[2]], Some(ids[3])),
+            Err(DocError::Refused("RT-10 Solid Booster is a solid motor: it burns only what is cast into it".to_string()))
+        );
+        assert_eq!(doc.load_tanks_for_engine(&[ids[2]], None), Err(DocError::Refused("no engine draws from CT-2 Cryogenic Tank".to_string())));
+        // The grain cannot be given anything else, and reset is its own contents.
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[3]], &[TankDef { resource: "RP-1".to_string(), capacity: 1.0, tier: 0 }]), Err(DocError::Refused(_))));
+        assert_eq!(doc, before);
+        doc.set_tank_loadout(catalog(), &[ids[3]], &[]).unwrap();
+        assert_eq!(doc, before, "nothing changed, so the revision did not");
+    }
+
+    #[test]
+    fn loading_for_an_engine_on_request_is_the_same_loading_and_refuses_what_it_cannot_do() {
+        let mut doc = CraftDoc::new();
+        let mut next = 0;
+        let report = Report {
+            parts: vec![part("probeCore", None), part("cryoTank", Some(0)), part("vacEngine", Some(1)), part("boosterEngine", Some(1)), part("monoTank", Some(0))],
+            ..Default::default()
+        };
+        let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
+        let (tank, vac, booster, mono) = (ids[1], ids[2], ids[3], ids[4]);
+        // The player empties it of oxygen; then asks for the kerosene engine.
+        doc.set_tank_loadout(catalog(), &[tank], &[TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 5.0, tier: 3 }]).unwrap();
+        let revision = doc.revision;
+        doc.load_tanks_for_engine(&[tank], Some(booster)).unwrap();
+        assert_loaded_for(&doc, tank, booster);
+        assert!(doc.revision > revision);
+        // No engine named: the one a new tank would have had.
+        doc.load_tanks_for_engine(&[tank], None).unwrap();
+        let first = doc.engines_drawing_from()[&tank][0];
+        assert_loaded_for(&doc, tank, first);
+        // A tank with fixed contents can be loaded for an engine too, if it
+        // may hold what the engine burns (nothing restricts this one).
+        doc.load_tanks_for_engine(&[mono], Some(vac)).unwrap();
+        assert_loaded_for(&doc, mono, vac);
+        doc.set_tank_loadout(catalog(), &[mono], &[]).unwrap();
+        assert_eq!(doc.part(mono).unwrap().config.tanks, None);
+
+        let before = doc.clone();
+        assert_eq!(doc.load_tanks_for_engine(&[tank], Some(ids[0])), Err(DocError::Refused("OKTO Probe Core is not an engine".to_string())));
+        assert_eq!(doc.load_tanks_for_engine(&[tank], Some(99)), Err(DocError::UnknownPart(99)));
+        assert_eq!(doc.load_tanks_for_engine(&[99], None), Err(DocError::UnknownPart(99)));
+        assert_eq!(doc.load_tanks_for_engine(&[vac], None), Err(DocError::Refused("LV-H Vacuum Engine has no tank".to_string())));
+        assert!(matches!(doc.load_tanks_for_engine(&[], None), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.load_tanks_for_engine(&[tank, tank], None), Err(DocError::Invalid(_))));
+        assert_eq!(doc, before, "a refused command changes nothing");
     }
 }

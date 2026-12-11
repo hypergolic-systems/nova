@@ -488,13 +488,21 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
                 density: r.density,
                 cryogenic: r.boiloff_per_second > 0.0,
                 boiloff_per_second: r.boiloff_per_second,
+                fluid: r.fluid(),
             })
             .collect(),
         insulation: (crate::catalog::TIER_MLI..=crate::catalog::TIER_ZBO)
-            .map(|tier| pb::Insulation {
-                tier,
-                volume_penalty: crate::defs::insulation_volume_penalty(tier),
-                cooling_max_stage: crate::catalog::cooling_max_stage(tier),
+            .map(|tier| {
+                let max_stage = crate::catalog::cooling_max_stage(tier);
+                let (name, abbreviation) = crate::catalog::insulation_name(tier);
+                pb::Insulation {
+                    tier,
+                    volume_penalty: crate::defs::insulation_volume_penalty(tier),
+                    cooling_max_stage: max_stage,
+                    name: name.to_string(),
+                    abbreviation: abbreviation.to_string(),
+                    boiloff_fraction: (0..=max_stage).map(|stage| crate::resources::boiloff_factor(stage, max_stage)).collect(),
+                }
             })
             .collect(),
     })
@@ -528,17 +536,16 @@ pub fn editor_payload(doc: &CraftDoc) -> Payload {
                     command: def.is_some_and(|d| d.command),
                     symmetry: p.symmetry.iter().copied().filter(|s| in_craft.contains(s)).collect(),
                     tanks: p
-                        .config
-                        .tanks
-                        .as_deref()
-                        .or(def.map(|d| d.tanks.as_slice()))
-                        .unwrap_or_default()
+                        .loadout()
                         .iter()
                         .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier })
                         .collect(),
                     dry_mass: def.map_or(0.0, |d| d.dry_mass),
                     tank_volume: def.and_then(crate::craft::tank_volume).unwrap_or(0.0),
                     tank_holds: def.and_then(|d| d.tank_volume.as_ref()).and_then(|v| v.holds.clone()).unwrap_or_default(),
+                    tanks_uninitialised: p.uninitialised(),
+                    propellants: p.engine().map(engine_propellants).unwrap_or_default(),
+                    solid_motor: p.engine().is_some_and(|e| e.solid),
                 }
             })
             .collect(),
@@ -554,7 +561,18 @@ pub fn editor_payload(doc: &CraftDoc) -> Payload {
         loose_parts: doc.loose_parts().count() as u32,
         launchable: problem.is_none(),
         problem: problem.unwrap_or_default(),
+        notices: doc.notices(),
     })
+}
+
+/// What an engine burns, as shares by volume.
+fn engine_propellants(engine: &crate::catalog::EngineDef) -> Vec<pb::EnginePropellant> {
+    let total: f64 = engine.propellants.iter().map(|p| p.ratio).sum();
+    engine
+        .propellants
+        .iter()
+        .map(|p| pb::EnginePropellant { resource: p.resource.clone(), fraction: if total > 0.0 { p.ratio / total } else { 0.0 } })
+        .collect()
 }
 
 /// The events one connection is owed for `pending`, in the order the

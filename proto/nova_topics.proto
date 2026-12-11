@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 6;
+  PROTOCOL_VERSION_CURRENT = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -540,6 +540,9 @@ message EditorCraft {
   // Whether Launch would be accepted, and if not, why (for display).
   bool launchable = 7;
   string problem = 8;
+  // What the player should know before launching that does not stop a
+  // launch (for display, one sentence each): tanks that would go up empty.
+  repeated string notices = 9;
 }
 
 message CraftPart {
@@ -557,8 +560,10 @@ message CraftPart {
   bool command = 9;
   // The other parts of its symmetry group that are in the craft.
   repeated uint32 symmetry = 10;
-  // What its tanks hold when the craft is launched, all full: the loadout
-  // the player set (SetTankLoadout), or else the definition's default.
+  // What its tanks hold when the craft is launched, all full: what the
+  // first engine connected to the tank loaded it with, or what the player
+  // chose (SetTankLoadout, LoadTanksForEngine). Empty for a part with no
+  // tank, and for a tank that is not loaded yet (`tanks_uninitialised`).
   repeated LoadoutSlice tanks = 11;
   // Kilograms, with nothing in its tanks.
   double dry_mass = 12;
@@ -566,8 +571,28 @@ message CraftPart {
   // loadout fits when the sum over its slices of
   // capacity x (1 + Catalog.insulation[tier].volume_penalty) is no more.
   double tank_volume = 13;
-  // The only resources its tank may be given (Resource.name); empty: any.
+  // The only resources its tank may be given (Resource.name); empty: any
+  // fluid (Resource.fluid).
   repeated string tank_holds = 14;
+  // Its tank has nothing in it and no loadout has been chosen: no engine
+  // has been connected to it yet. The server loads it for the first engine
+  // that comes to draw from it; left so, it launches empty
+  // (EditorCraft.notices says so). Never set on a part whose definition
+  // fixes its contents (a solid motor, a monopropellant or xenon tank).
+  bool tanks_uninitialised = 15;
+  // An engine: what it burns, for display. Empty for anything else.
+  repeated EnginePropellant propellants = 16;
+  // An engine that is a solid motor: it burns the grain cast into it, from
+  // the moment it is staged until it is gone, whatever the throttle. No
+  // tank is loaded for it.
+  bool solid_motor = 17;
+}
+
+message EnginePropellant {
+  string resource = 1;  // Resource.name
+  // Its share of what the engine burns, by volume; an engine's sum to 1.
+  // LoadTanksForEngine divides a tank in these proportions.
+  double fraction = 2;
 }
 
 message LoadoutSlice {
@@ -607,6 +632,9 @@ message Resource {
   // Fraction of a slice's capacity lost per second under plain insulation,
   // uncooled; zero for a storable.
   double boiloff_per_second = 5;
+  // A tank can hold it: it is measured in litres and has mass. False for
+  // electric charge. SetTankLoadout refuses a resource that is not.
+  bool fluid = 6;
 }
 
 message Insulation {
@@ -616,6 +644,15 @@ message Insulation {
   double volume_penalty = 2;
   // Highest cryocooler stage a slice of this tier can run.
   uint32 cooling_max_stage = 3;
+  // What a player calls the tier, and the short form for a readout.
+  string name = 4;
+  string abbreviation = 5;
+  // The share of a resource's boil-off (Resource.boiloff_per_second) that a
+  // slice of this tier still loses with its cooler at each stage: index 0
+  // is the cooler off, the last index (cooling_max_stage) the cooler at
+  // full. This is what the server simulates. It does not simulate a
+  // cooler's electrical draw or its heat, so neither is here.
+  repeated double boiloff_fraction = 6;
 }
 
 // ---------------------------------------------------------------------------
@@ -642,6 +679,7 @@ message Command {
     AddStage add_stage = 52;
     RemoveStage remove_stage = 53;
     SetTankLoadout set_tank_loadout = 54;
+    LoadTanksForEngine load_tanks_for_engine = 55;
   }
 }
 
@@ -693,16 +731,46 @@ message RemoveStage {
 }
 
 // Divide the tank volume of each of `parts` between resources, the same
-// way for all of them; every slice is full at launch. An empty list
-// returns them to their definition's default loadout. All of the parts or
+// way for all of them; every slice is full at launch. All of the parts or
 // none: a symmetry group is changed in one command that names all of it.
+//
+// An empty list returns the parts to automatic loading. A tank the player
+// fills becomes uninitialised again (CraftPart.tanks_uninitialised): the
+// server loads it at once for an engine that draws from it, if one does,
+// and otherwise it is empty until one is connected. A part whose
+// definition fixes its contents holds those again.
+//
 // REFUSED if the slices, with their insulation, do not fit a part's tank
-// volume (CraftPart.tank_volume) or its tank cannot hold a resource named
-// (CraftPart.tank_holds); INVALID_ARGUMENT for a resource that does not
-// exist. A refusal's message is written for the player: titles, no ids.
+// volume (CraftPart.tank_volume), its tank cannot hold a resource named
+// (CraftPart.tank_holds), or a resource is not a fluid (Resource.fluid);
+// INVALID_ARGUMENT for a resource that does not exist. A refusal's message
+// is written for the player: titles, no ids.
 message SetTankLoadout {
   repeated uint32 parts = 1;
   repeated LoadoutSlice tanks = 2;
+}
+
+// Load the tank of each of `parts` for an engine that draws from it: the
+// engine's propellants in the proportions it burns them
+// (CraftPart.propellants), filling the tank's volume under plain
+// insulation. What the tank held is replaced. It is what the server does
+// by itself the first time an engine is connected to a tank, asked for by
+// the player. All of the parts or none.
+//
+// `engine` zero: the engine the server would choose, which is the first to
+// fire of those that draw from the tank. Otherwise that engine, which must
+// draw from every tank named.
+//
+// "Draws from" is the rule a flight uses (solver-spec §3.5): the engine
+// and the tank leave the craft with the same stage, or the tank is marked
+// as feeding the engine's stage.
+//
+// REFUSED: a part has no tank; no engine draws from it; the engine named
+// does not, is not an engine, or is a solid motor; the tank cannot hold
+// what the engine burns (CraftPart.tank_holds).
+message LoadTanksForEngine {
+  repeated uint32 parts = 1;
+  uint32 engine = 2;
 }
 
 // The result arrives once the save is on disk. With a KSP client connected
