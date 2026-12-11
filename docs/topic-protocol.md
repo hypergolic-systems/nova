@@ -283,7 +283,7 @@ CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg) }] }
 
 - A craft's `name` is its key: `SaveCraft` and `OpenCraft` name a craft by it. Any name a player might type is one (the server writes what a file system would not take as `%XX` in the file's name).
 - A file holds the craft and no identity: its parts are numbered 1 to n, and opening it gives every part a new id. Detached parts are not saved.
-- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (No such list is built yet; the game's editor has Save and New on stock's buttons, and the tests open a craft through the control channel.)
+- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is the craft browser of the editor's craft bar, `ui/apps/nova/src/components/craft`; ui-design §19.)
 - There is no command to delete or rename a file yet.
 
 ## 6. Time-varying values
