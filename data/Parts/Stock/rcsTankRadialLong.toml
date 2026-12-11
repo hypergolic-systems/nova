@@ -1,0 +1,18 @@
+# Stratus-V Cylindrified Monopropellant Tank (stock `rcsTankRadialLong`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/rcsTankRadialLong.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModuleCargoPart in place.
+part = "rcsTankRadialLong"
+dry_mass_kg = 30           # stock's mass: the patch leaves it alone
+
+# Stock holds 50 units of MonoPropellant (200 kg); this holds 200 L of
+# Hydrazine (200 kg).
+[tank_volume]
+volume_l = 200
+max_rate_l_per_s = 100     # in or out, shared by the slices
+
+[[tank]]
+resource = "Hydrazine"
+capacity_l = 200

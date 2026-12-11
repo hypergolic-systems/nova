@@ -1,0 +1,32 @@
+# S1 SRB-KD25k "Kickback" Solid Fuel Booster (stock `MassiveBooster`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/solidBoosterMassive.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleEnginesFX. It left the part's FXModuleAnimateThrottle,
+# ModulePartVariants, ModuleSurfaceFX, ModuleTestSubject in place.
+part = "MassiveBooster"
+dry_mass_kg = 4500         # stock's mass: the patch leaves it alone
+
+# Stock: 2600u × 7.5 kg/u = 19500 kg. Nova: 19500/1.8 ≈ 10833 L.
+# Stock holds 2600 units of SolidFuel (19500 kg); this holds 10835 L of Solid
+# Propellant (19503 kg).
+[tank_volume]
+volume_l = 10835
+max_rate_l_per_s = 250     # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 10835
+
+[engine]
+thrust_n = 670000          # vacuum
+isp_s = 268                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume

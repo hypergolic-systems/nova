@@ -1,0 +1,87 @@
+# Nova's resources: the old design's registry
+# (mod/Nova.Core/Resources/Resource.cs), carried over as it stood. The
+# format: crates/nova-server/src/defs.rs.
+#
+# Fluids are litres and kg/L; electric charge and heat are joules, their
+# rates watts, and neither has mass. These are gameplay densities, round
+# and near the real ones: the stock parts' tank volumes and the engines'
+# mixture ratios (configs/overrides/_finalize/chemistry.cfg) were balanced
+# against them. Do not correct one toward its real value without rebalancing
+# both.
+#
+# Boil-off is the fraction of a tank's capacity lost in an Earth day
+# (86 400 s) under plain multi-layer insulation, anchored to real
+# spacecraft cryogen data at typical tank surface-to-volume ratios.
+# Storables have none. The boiling point (at storage pressure) and the
+# latent heat of vaporisation are what a cryocooler's power follows from:
+# the heat leaking in is capacity × boil-off × density × latent heat, and
+# hydrogen at 20 K costs far more electricity per watt removed than oxygen
+# at 90 K. The server does not use those two yet.
+
+[[resource]]
+name = "Electric Charge"
+abbreviation = "EC"
+density_kg_per_l = 0       # joules: a part holds it in a [battery]
+
+# Thermal energy, on the same joule and watt convention as electric charge.
+# The old design kept heat in per-device buffers, never one vessel pool, so
+# that heat from one producer could not be routed into another's buffer.
+[[resource]]
+name = "Heat"
+abbreviation = "Heat"
+density_kg_per_l = 0
+
+[[resource]]
+name = "Liquid Hydrogen"
+abbreviation = "LH2"
+density_kg_per_l = 0.07
+boiloff_per_day = 0.03
+boiling_point_k = 20.3
+latent_heat_j_per_kg = 446000
+
+[[resource]]
+name = "Liquid Oxygen"
+abbreviation = "LOX"
+density_kg_per_l = 1.2
+boiloff_per_day = 0.01
+boiling_point_k = 90.2
+latent_heat_j_per_kg = 213000
+
+[[resource]]
+name = "RP-1"
+abbreviation = "RP-1"
+density_kg_per_l = 0.8
+
+[[resource]]
+name = "Hydrazine"
+abbreviation = "N2H4"
+density_kg_per_l = 1.0
+
+# KSP uses a density of around 1 kg/L for xenon. Dawn carried supercritical
+# xenon at about 2 kg/L, so the denser value is used.
+[[resource]]
+name = "Xenon"
+abbreviation = "Xe"
+density_kg_per_l = 2
+
+[[resource]]
+name = "Methane"
+abbreviation = "CH4"
+density_kg_per_l = 0.42
+boiloff_per_day = 0.005
+boiling_point_k = 111.7
+latent_heat_j_per_kg = 510000
+
+# Nitrogen tetroxide: the hypergolic oxidiser for hydrazine.
+[[resource]]
+name = "NTO"
+abbreviation = "NTO"
+density_kg_per_l = 1.45
+
+# A pre-mixed APCP-like grain. A solid booster is cast with one propellant,
+# with no separate fuel and oxidiser plumbing, so one resource is the
+# physically accurate model.
+[[resource]]
+name = "Solid Propellant"
+abbreviation = "APCP"
+density_kg_per_l = 1.8

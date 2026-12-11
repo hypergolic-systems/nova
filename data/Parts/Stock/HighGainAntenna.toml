@@ -1,0 +1,19 @@
+# Communotron HG-55 (stock `HighGainAntenna`).
+# Nova's design for it, ported from
+# configs/overrides/communications/HighGainAntenna.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# HG-55 — direct, tier 4. First "gain" antenna (G=10). Knee
+# ≈ 15 Mm vs KSC, two-of-itself at 1.5 Mm (Mun-scale relays).
+#
+# It removed the part's ModuleDataTransmitter, ModuleDeployableAntenna. It
+# left the part's ModuleCargoPart in place.
+part = "HighGainAntenna"
+dry_mass_kg = 75           # stock's mass: the patch leaves it alone
+
+[antenna]
+tx_power_w = 100
+gain = 10
+max_rate_bps = 5000        # between two of these at ref_distance_m
+ref_distance_m = 1500000
+deploy_animation = "Deploy"

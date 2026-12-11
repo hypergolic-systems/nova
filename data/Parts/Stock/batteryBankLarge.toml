@@ -1,0 +1,12 @@
+# Z-4K Rechargeable Battery Bank (stock `batteryBankLarge`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/z-4kBattery.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModuleCargoPart in place.
+part = "batteryBankLarge"
+dry_mass_kg = 200          # stock's mass: the patch leaves it alone
+
+[battery]
+capacity_j = 36000000      # stock: 4000 units of ElectricCharge (9 kJ each)
+max_rate_w = 10000         # in or out

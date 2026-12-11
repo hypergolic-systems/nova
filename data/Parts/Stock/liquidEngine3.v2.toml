@@ -1,20 +1,29 @@
-# STAND-IN: stock's LV-909 "Terrier" Liquid Fuel Engine, simulated until Nova has a part of its own.
-# The values are stock's, converted: tonnes to kg, a unit of propellant to a
-# litre, a unit of ElectricCharge to 1 kJ, kN to N.
+# LV-909 "Terrier" Liquid Fuel Engine (stock `liquidEngine3.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineLV-909.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
+# the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,
+# ModuleCargoPart, ModuleGimbal, ModuleJettison, ModulePartVariants,
+# ModuleSurfaceFX, ModuleTestSubject in place.
 part = "liquidEngine3.v2"
-stand_in = true
-dry_mass_kg = 500
+dry_mass_kg = 500          # stock's mass: the patch leaves it alone
 
 [engine]
-thrust_n = 60000
-isp_s = 345                # the vacuum point of stock's atmosphereCurve
-thrust_transform = "thrustTransform"
+thrust_n = 60000           # vacuum
+isp_s = 360                # vacuum
+class = "vacuum"
+chemistry = "methalox"     # _finalize/chemistry.cfg: the propellants below
 
 [[engine.propellant]]
-resource = "LiquidFuel"
-ratio = 0.9
+resource = "Methane"
+ratio = 4                  # by volume
 
 [[engine.propellant]]
-resource = "Oxidizer"
-ratio = 1.1
-# Not simulated: the gimbal, the shroud.
+resource = "Liquid Oxygen"
+ratio = 5                  # by volume
+
+[engine.gimbal]
+range_deg = 4              # as stock
+transform = "gimbal"       # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal

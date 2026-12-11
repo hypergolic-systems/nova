@@ -1,0 +1,24 @@
+# LV-T30 "Reliant" Liquid Fuel Engine (stock `liquidEngine.v2`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/liquidEngineLV-T30.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleAlternator, ModuleEngines. It left the part's
+# FXModuleAnimateThrottle, ModuleCargoPart, ModuleJettison,
+# ModulePartVariants, ModuleSurfaceFX in place.
+part = "liquidEngine.v2"
+dry_mass_kg = 1250         # stock's mass: the patch leaves it alone
+
+[engine]
+thrust_n = 240000          # vacuum
+isp_s = 304                # vacuum
+class = "booster"
+chemistry = "kerolox"      # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "RP-1"
+ratio = 2                  # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 3                  # by volume

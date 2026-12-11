@@ -1,0 +1,19 @@
+# Communotron 88-88 (stock `commDish`).
+# Nova's design for it, ported from
+# configs/overrides/communications/commDish.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# 88-88 — direct, tier 6. Reaches inner-planet conjunction
+# distances. Knee ≈ 2 Gm vs KSC, two-of-itself at 630 Mm.
+#
+# It removed the part's ModuleDataTransmitter, ModuleDeployableAntenna. It
+# left the part's ModuleCargoPart in place.
+part = "commDish"
+dry_mass_kg = 100          # stock's mass: the patch leaves it alone
+
+[antenna]
+tx_power_w = 1000
+gain = 100
+max_rate_bps = 50000       # between two of these at ref_distance_m
+ref_distance_m = 630000000
+deploy_animation = "dish"

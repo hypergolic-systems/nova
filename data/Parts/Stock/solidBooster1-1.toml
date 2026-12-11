@@ -1,0 +1,32 @@
+# BACC "Thumper" Solid Fuel Booster (stock `solidBooster1-1`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/solidBoosterBACC.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,
+# ModuleSurfaceFX, ModuleTestSubject in place.
+part = "solidBooster1-1"
+dry_mass_kg = 1500         # stock's mass: the patch leaves it alone
+
+# Stock: 820u × 7.5 kg/u = 6150 kg. Nova: 6150/1.8 ≈ 3417 L → 3420.
+# Stock holds 820 units of SolidFuel (6150 kg); this holds 3420 L of Solid
+# Propellant (6156 kg).
+[tank_volume]
+volume_l = 3420
+max_rate_l_per_s = 120     # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 3420
+
+[engine]
+thrust_n = 300000          # vacuum
+isp_s = 250                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume

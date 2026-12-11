@@ -1,0 +1,16 @@
+# OX-4L 1x6 Photovoltaic Panels (stock `solarPanels4`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/solarPanelOx4L.cfg by `stock-census port`. The
+# format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDeployableSolarPanel. It left the part's
+# ModuleCargoPart in place.
+part = "solarPanels4"
+dry_mass_kg = 17.5         # stock's mass: the patch leaves it alone
+
+[solar]
+power_w = 230              # in full sun
+tracking = true
+sun_transform = "panel3"   # what must see the sun
+deploy_animation = "solarpanels4"
+retractable = false

@@ -1,0 +1,15 @@
+# Gigantor XL Solar Array (stock `largeSolarPanel`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/solarPanelGigantor.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDeployableSolarPanel. It left the part's
+# ModuleCargoPart in place.
+part = "largeSolarPanel"
+dry_mass_kg = 300          # stock's mass: the patch leaves it alone
+
+[solar]
+power_w = 4000             # in full sun
+tracking = true
+sun_transform = "suncatcher" # what must see the sun
+deploy_animation = "bigsolarpanel"

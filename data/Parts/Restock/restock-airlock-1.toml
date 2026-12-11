@@ -1,0 +1,20 @@
+# AL-1 'Lychee' Inflatable Docking Airlock (ReStock Plus `restock-airlock-1`).
+# Nova's design for it, ported from
+# configs/overrides/structural/restock-airlock-1.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleDecouple, ModuleDockingNode. It left the part's
+# ModuleAnimateGeneric, ModuleCargoPart, ModuleColorChanger,
+# ModulePartVariants in place.
+part = "restock-airlock-1"
+dry_mass_kg = 200          # ReStock Plus's mass: the patch leaves it alone
+
+[decoupler]
+ejection_impulse_ns = 250  # to each side: ejectionForce = 25 kN, halved, for one 0.02 s frame
+explosive_node = "bottom"
+
+[docking_port]
+node_type = "size0"
+node_transform = "dockingNode"
+reference_node = "bottom"
+undock_impulse_ns = 50     # to each side: undockEjectionForce = 5 kN, halved, for one 0.02 s frame

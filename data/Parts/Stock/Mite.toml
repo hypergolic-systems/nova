@@ -1,0 +1,32 @@
+# FM1 "Mite" Solid Fuel Booster (stock `Mite`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/solidBoosterMite.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
+# the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,
+# ModuleCargoPart, ModuleJettison, ModuleSurfaceFX in place.
+part = "Mite"
+dry_mass_kg = 75           # stock's mass: the patch leaves it alone
+
+# Stock: 40u × 7.5 kg/u = 300 kg. Nova: 300/1.8 ≈ 167 L → 170.
+# Stock holds 40 units of SolidFuel (300 kg); this holds 170 L of Solid
+# Propellant (306 kg).
+[tank_volume]
+volume_l = 170
+max_rate_l_per_s = 10      # in or out, shared by the slices
+holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+
+[[tank]]
+resource = "Solid Propellant"
+capacity_l = 170
+
+[engine]
+thrust_n = 12500           # vacuum
+isp_s = 200                # vacuum
+class = "booster"
+chemistry = "srb"          # _finalize/chemistry.cfg: the propellants below
+
+[[engine.propellant]]
+resource = "Solid Propellant"
+ratio = 1                  # by volume

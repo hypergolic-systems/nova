@@ -7,10 +7,10 @@
 //! through the topic channel as the UI sees it and through the save file it
 //! writes.
 //!
-//! The expected numbers are stock's, written out here rather than read from
-//! the game or from Nova's definition files (data/Parts/Stock), so that a
-//! wrong value there, or a mistake in reading it, shows up as a failed
-//! check.
+//! The expected numbers are Nova's design for the slice's parts, written
+//! out here rather than read from the game or from Nova's definition files
+//! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
+//! it, shows up as a failed check.
 
 use crate::scenario::{Ctx, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
@@ -77,6 +77,11 @@ pub const ALL: &[Scenario] = &[
         run: missing_part,
     },
     Scenario {
+        name: "nova-full-install",
+        about: "(on an install with every stock part and all of Nova's definitions: `just harness-nova-full`) every stock part that has a definition is taken over and no other; the only warnings are for definitions of parts this install lacks (ReStock Plus's); the craft launches and flies among them",
+        run: full_install,
+    },
+    Scenario {
         name: "nova-extract-nodes",
         about: "(with NOVA_EXTRACT_OUT=<file> in the harness's environment) write the attach nodes KSP compiled, for the parts the server simulates (NOVA_EXTRACT_PARTS=all: every part), as a Nova definition file for servers that run with no KSP",
         run: extract_nodes,
@@ -88,7 +93,8 @@ pub const ALL: &[Scenario] = &[
     },
 ];
 
-// ---- What stock's configs say about the slice's craft ----------------------
+// ---- What Nova's definitions say about the slice's craft -------------------
+// (data/Parts/Stock, data/Resources: the old design's data for these parts.)
 
 /// (part name, dry mass kg), top of the stack first.
 const CRAFT: &[(&str, f64)] = &[
@@ -100,16 +106,32 @@ const CRAFT: &[(&str, f64)] = &[
     ("fuelTank", 250.0),
     ("liquidEngine2.v2", 1500.0),
 ];
-/// kg per unit of LiquidFuel and of Oxidizer.
-const DENSITY: f64 = 5.0;
-/// FL-T400: units of LiquidFuel and Oxidizer. FL-T100: 45 and 55.
-const BOOSTER_LF: f64 = 180.0;
-const BOOSTER_OX: f64 = 220.0;
-const UPPER_PROPELLANT_KG: f64 = 500.0;
-const BOOSTER_PROPELLANT_KG: f64 = (BOOSTER_LF + BOOSTER_OX) * DENSITY;
+/// kg per litre.
+const RP1: f64 = 0.8;
+const LOX: f64 = 1.2;
+const METHANE: f64 = 0.42;
+/// FL-T400, its default loadout: litres of RP-1 and of Liquid Oxygen, at
+/// the LV-T45's 2:3 by volume.
+const BOOSTER_RP1: f64 = 800.0;
+const BOOSTER_LOX: f64 = 1200.0;
+/// FL-T100 as the slice craft fills it: litres of Methane and of Liquid
+/// Oxygen, at the LV-909's 4:5 (crates/nova-server/src/crafts.rs).
+const UPPER_METHANE: f64 = 220.0;
+const UPPER_LOX: f64 = 275.0;
+const UPPER_PROPELLANT_KG: f64 = UPPER_METHANE * METHANE + UPPER_LOX * LOX;
+const BOOSTER_PROPELLANT_KG: f64 = BOOSTER_RP1 * RP1 + BOOSTER_LOX * LOX;
+/// Fraction of a tank's capacity that boils off each second under the
+/// plain insulation a tank has by default: 1 % a day of oxygen, 0.5 % a
+/// day of methane. A few grams over a scenario: masses are checked to
+/// half a kilogram and do not see it; tank levels and rates do.
+const LOX_BOILOFF: f64 = 0.01 / 86_400.0;
+const METHANE_BOILOFF: f64 = 0.005 / 86_400.0;
+/// The longest a craft is taken to have stood since launch when a level is
+/// checked against its boil-off, seconds.
+const LONGEST_STAND: f64 = 3600.0;
 /// LV-T45: newtons and vacuum Isp. LV-909: 60 kN.
 const BOOSTER_THRUST: f64 = 215_000.0;
-const BOOSTER_ISP: f64 = 320.0;
+const BOOSTER_ISP: f64 = 315.0;
 const UPPER_THRUST: f64 = 60_000.0;
 const G0: f64 = 9.80665;
 const PAD_LATITUDE: f64 = -0.0972;
@@ -438,10 +460,10 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
     let read = log.lines().find(|l| l.contains("KSP reported")).map(str::to_string);
     ctx.step(format!("  server: {}", read.as_deref().unwrap_or("(no install line in the server log)")));
-    ctx.check(read.is_some_and(|l| l.contains(": 7 simulated") && l.contains("(7 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the seven parts its definition files name, all marked stand-ins; KSP sent it names, attach nodes and bodies")?;
+    ctx.check(read.is_some_and(|l| l.contains(": 7 simulated") && l.contains("(0 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the seven parts its definition files name, none a stand-in: they are Nova's design; KSP sent it names, attach nodes and bodies")?;
     let started = log.lines().find(|l| l.contains("read the definitions in")).map(str::to_string);
     ctx.step(format!("  server: {}", started.as_deref().unwrap_or("(no start line in the server log)")));
-    ctx.check(started.is_some_and(|l| l.contains("7 parts simulated (7 stand-ins), 2 resources, 0 crafts")), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
+    ctx.check(started.is_some_and(|l| l.contains("7 parts simulated (0 stand-ins), 10 resources, 0 crafts")), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
 
     let info = ctx.call("info", json!({}))?;
     let assemblies: Vec<String> = info["assemblies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -672,16 +694,24 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ctx.step("throttle up and stage: the Stage command, not stock staging");
     nova(ctx, "reset_measurements", json!({}))?;
     let t0 = ignite(ctx, &mut ui, id, booster_tank)?;
-    let lf = ui.slice(id, booster_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no LiquidFuel slice"))?;
-    let ox = ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Oxidizer slice"))?;
+    let rp1 = ui.slice(id, booster_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no RP-1 slice"))?;
+    let lox = ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen slice"))?;
+    // The engine draws kerosene and oxygen at 2:3 by volume, which is how
+    // the tank holds them; the oxygen also boils off, and has since launch.
     let flow = booster_mass_flow();
-    let total = BOOSTER_LF + BOOSTER_OX;
-    let (lf_rate, ox_rate) = (-flow / DENSITY * BOOSTER_LF / total, -flow / DENSITY * BOOSTER_OX / total);
-    ctx.check((lf.rate - lf_rate).abs() < 1e-6 && (ox.rate - ox_rate).abs() < 1e-6, format!("the server drains the tank at the engine's mass flow ({flow:.4} kg/s: LiquidFuel {:.5}, Oxidizer {:.5} units/s)", lf.rate, ox.rate))?;
-    let burn_time = BOOSTER_PROPELLANT_KG / flow;
+    let litres = flow / ((2.0 * RP1 + 3.0 * LOX) / 5.0);
+    let lox_boiling = BOOSTER_LOX * LOX_BOILOFF;
+    let (rp1_rate, lox_rate) = (-litres * 2.0 / 5.0, -litres * 3.0 / 5.0 - lox_boiling);
+    ctx.check((rp1.rate - rp1_rate).abs() < 1e-6 && (lox.rate - lox_rate).abs() < 1e-9, format!("the server drains the tank at the engine's mass flow ({flow:.4} kg/s: RP-1 {:.5}, Liquid Oxygen {:.5} L/s, {lox_boiling:.6} of that boil-off)", rp1.rate, lox.rate))?;
+    let (rp1_lit, lox_lit) = (sample(&rp1, t0), sample(&lox, t0));
+    let boiled = BOOSTER_LOX - lox_lit;
+    ctx.check(rp1_lit == BOOSTER_RP1 && (0.0..=lox_boiling * LONGEST_STAND).contains(&boiled), format!("at ignition the tank held all its RP-1 and its oxygen less what boiled off on the pad ({boiled:.6} L)"))?;
+    // So the oxygen runs out first, by a hair, and that ends the burn.
+    let burn_time = lox_lit / -lox_rate;
     let depletion = t0 + burn_time;
-    let server_depletion = lf.ut + lf.value / -lf.rate;
-    ctx.check((server_depletion - depletion).abs() < 1e-6, format!("so the tank will be empty {burn_time:.3} s after ignition, at UT {depletion:.3}"))?;
+    let server_depletion = lox.ut + lox.value / -lox.rate;
+    ctx.check((server_depletion - depletion).abs() < 1e-6 && (burn_time - 29.885).abs() < 0.01, format!("so the oxygen will be gone {burn_time:.3} s after ignition, at UT {depletion:.3}"))?;
+    let rp1_left = BOOSTER_RP1 + rp1_rate * burn_time;
 
     let now = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&now, id)?.clone();
@@ -713,8 +743,17 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     let ut = f(&after["ut"]);
     let left = sample(&ui.slice(id, booster_tank, 0).and_then(|s| s.amount.clone()).unwrap_or_default(), ut)
         + sample(&ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).unwrap_or_default(), ut);
-    ctx.check(left == 0.0, "the server's booster tank is exactly empty")?;
-    ctx.check(ui.amount(id, "LiquidFuel", ut) == 45.0 && ui.amount(id, "Oxidizer", ut) == 55.0, "and the upper stage's tank is untouched: a tank feeds its own stage")?;
+    ctx.check((left - rp1_left).abs() < 1e-6 && (0.0..0.01).contains(&rp1_left), format!("the server's booster tank is out of oxygen, with the {rp1_left:.4} L of RP-1 left that the boiled oxygen would have burnt"))?;
+    let oxygen_left = sample(&ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).unwrap_or_default(), ut);
+    ctx.check(oxygen_left == 0.0, "its oxygen is exactly gone")?;
+    let upper_tank = ids[2];
+    let methane = ui.slice(id, upper_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Methane slice in the upper tank"))?;
+    let upper_lox = ui.slice(id, upper_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen slice in the upper tank"))?;
+    let untouched = (methane.rate + UPPER_METHANE * METHANE_BOILOFF).abs() < 1e-12
+        && (upper_lox.rate + UPPER_LOX * LOX_BOILOFF).abs() < 1e-12
+        && (0.0..=UPPER_METHANE * METHANE_BOILOFF * LONGEST_STAND).contains(&(UPPER_METHANE - sample(&methane, ut)))
+        && (0.0..=UPPER_LOX * LOX_BOILOFF * LONGEST_STAND).contains(&(UPPER_LOX - sample(&upper_lox, ut)));
+    ctx.check(untouched, format!("and the upper stage's tank is untouched but for its own boil-off ({:.5} L of Methane, {:.5} L of Liquid Oxygen): a tank feeds its own stage", sample(&methane, ut), sample(&upper_lox, ut)))?;
     let end = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&end, id)?.clone();
     ctx.check(f(&v["thrust"]) == 0.0 && f(&v["applied_thrust"]) == 0.0, "after burn-out thrust is zero on both sides")?;
@@ -1240,6 +1279,79 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, 1.0)
 }
 
+// ---- The whole of stock, with every definition Nova ships ---------------------
+
+/// The parts named by the definition files under `dir`, by file (relative
+/// to `dir`). Read here line by line, not with the server's reader, so that
+/// what the server says it took over is checked against the files.
+fn defined_parts(dir: &std::path::Path) -> Result<BTreeMap<String, String>> {
+    let mut parts = BTreeMap::new();
+    for path in files_under(dir) {
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let name = text.lines().find_map(|l| l.strip_prefix("part = \"").and_then(|r| r.split('"').next()));
+        if let Some(name) = name {
+            parts.insert(path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().into_owned(), name.to_string());
+        }
+    }
+    Ok(parts)
+}
+
+fn full_install(ctx: &mut Ctx) -> Result<()> {
+    let s = ready(ctx)?;
+    ctx.check(s["state"] == "Up" && s["active"] == true && s["install_accepted"] == true && s["install_problems"] == json!([]), "Nova is in charge: the server read every definition it ships and took KSP's report, with no problem")?;
+    let data = ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts");
+    let stock: BTreeSet<String> = defined_parts(&data.join("Stock"))?.into_values().collect();
+    let elsewhere: BTreeMap<String, String> = defined_parts(&data)?.into_iter().filter(|(file, _)| !file.starts_with("Stock/")).collect();
+    ctx.check(stock.len() > CRAFT.len(), format!("the install has Nova's definitions for {} stock parts and {} others", stock.len(), elsewhere.len()))?;
+
+    let simulated: BTreeSet<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let not_taken: Vec<&String> = stock.difference(&simulated).collect();
+    let undefined: Vec<&String> = simulated.difference(&stock).collect();
+    ctx.check(not_taken.is_empty() && undefined.is_empty(), format!("the server simulates exactly the {} stock parts that have a definition (defined and not simulated: {not_taken:?}; simulated with no stock definition: {undefined:?})", stock.len()))?;
+
+    let warnings: Vec<String> = s["install_warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let unexplained: Vec<&String> = warnings
+        .iter()
+        .filter(|w| !elsewhere.iter().any(|(file, part)| w.contains(&format!("Parts/{file}")) && w.contains(&format!("{part:?}")) && w.contains("which KSP did not load")))
+        .collect();
+    ctx.check(unexplained.is_empty() && warnings.len() == elsewhere.len(), format!("the server's {} warnings are one for each definition of a part this install does not have, and nothing else ({unexplained:?})", warnings.len()))?;
+    ctx.check(f(&s["warnings"]) == warnings.len() as f64 && s["errors"] == 0, "the mod logged each as a warning, once, and no error")?;
+    let problems = server_log_problems(ctx, 0)?;
+    let other: Vec<&String> = problems.iter().filter(|p| !(p.contains("\"WARN\"") && p.contains("which KSP did not load"))).collect();
+    for p in &other {
+        println!("    server log: {p}");
+    }
+    ctx.check(other.is_empty() && problems.len() == warnings.len(), "the server's log has those warnings and nothing else at WARN or ERROR")?;
+
+    ctx.step("the prefabs of the parts taken over");
+    let prefabs = nova(ctx, "prefabs", json!({}))?;
+    let prefabs = prefabs.as_array().cloned().unwrap_or_default();
+    let unclean: Vec<String> = prefabs
+        .iter()
+        .filter(|p| p["loaded"] != true || p["modules"] != json!(["NovaPartModule"]) || p["resources"] != 0 || p["staging_icon"] != "")
+        .map(|p| format!("{}: modules {} resources {}", p["name"], p["modules"], p["resources"]))
+        .collect();
+    ctx.check(prefabs.len() == stock.len() && unclean.is_empty(), format!("each of the {} has the Nova module and nothing else: no stock module, no stock resource, no staging icon ({unclean:?})", prefabs.len()))?;
+    let dialogs = ctx.call("dialogs", json!({}))?;
+    ctx.check(dialogs.as_array().is_some_and(|a| !a.iter().any(|d| d == "Nova")), "the player is not stopped by a dialog")?;
+
+    ctx.step("the game goes on: the craft launches and flies");
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let id = to_pad(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?.clone();
+    check_stock_off(ctx, &v)?;
+    check_mass(ctx, &v, wet_mass(), "on the pad")?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    ignite(ctx, &mut ui, id, part_ids(&v)[5])?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
+    ctx.check(f(&vessel(&up, id)?["applied_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
+    finish(ctx, log_from, warnings.len() as f64)
+}
+
 // ---- The link failing ---------------------------------------------------------
 
 /// The errors the driver captured since `since`, first lines only.
@@ -1447,7 +1559,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.check(d["vessel"]["throttle"] == 0.0, "throttle back at zero")?;
     ctx.check(f(&d["ut"]) < t0, format!("UT is back before the launch ({:.2})", f(&d["ut"])))?;
     let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
-    ctx.check(ui.amount(id, "LiquidFuel", f(&d["ut"])) == 225.0, "the server's tanks are full")?;
+    ctx.check(ui.amount(id, "RP-1", f(&d["ut"])) == BOOSTER_RP1 && ui.amount(id, "Methane", f(&d["ut"])) > UPPER_METHANE - 0.01, "the server's tanks are full")?;
 
     ctx.step("and it flies again");
     ignite(ctx, &mut ui, id, ids[5])?;

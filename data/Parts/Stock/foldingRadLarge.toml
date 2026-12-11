@@ -1,0 +1,21 @@
+# Thermal Control System (large) (stock `foldingRadLarge`).
+# Nova's design for it, ported from configs/overrides/thermal/Radiators.cfg by
+# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+#
+# Stock radiator override. Fixed panels (radPanelEdge / Sm / Lg) are
+# vac-balanced; folding TCS deployables get a 40% boost in atm where
+# forced convection helps. Deployability is implicit in the
+# `animationName` field — set it to enable deploy mechanics, omit it
+# for fixed panels. Cooling rates anchored to stock
+# `maxEnergyTransfer`; EC consumption matches stock 0.025 / 0.5 EC/s
+# at full output.
+#
+# It removed the part's ModuleActiveRadiator, ModuleDeployableRadiator.
+part = "foldingRadLarge"
+dry_mass_kg = 1000         # stock's mass: the patch leaves it alone
+
+[radiator]
+vacuum_cooling_w = 50000
+atm_cooling_w = 70000
+power_per_cooling_w = 2.5e-6 # watts of electricity per watt rejected
+deploy_animation = "Deploy"

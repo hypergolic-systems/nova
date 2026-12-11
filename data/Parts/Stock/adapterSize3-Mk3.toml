@@ -1,0 +1,20 @@
+# Mk3 to 3.75m Adapter (stock `adapterSize3-Mk3`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/adapterSize3-Mk3.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+part = "adapterSize3-Mk3"
+dry_mass_kg = 1790         # stock's mass: the patch leaves it alone
+
+# Stock holds 1125 units of LiquidFuel and 1375 units of Oxidizer (12500 kg);
+# this holds 5000 L of RP-1 and 7500 L of Liquid Oxygen (13000 kg).
+[tank_volume]
+volume_l = 12500
+max_rate_l_per_s = 1000    # in or out, shared by the slices
+
+[[tank]]
+resource = "RP-1"
+capacity_l = 5000
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 7500

@@ -1,0 +1,41 @@
+# Mk3 Cockpit (stock `mk3Cockpit.Shuttle`).
+# Nova's design for it, ported from
+# configs/overrides/electrical/mk3Cockpit_Shuttle.cfg and
+# configs/overrides/propulsion/mk3Cockpit_Shuttle.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It removed the part's ModuleCommand, ModuleDataTransmitter,
+# ModuleInventoryPart, ModuleReactionWheel, ModuleScienceContainer,
+# ModuleScienceExperiment. It left the part's FlagDecal, ModuleColorChanger in
+# place.
+#
+# CORRECTED in porting (the table CORRECTIONS in
+# crates/stock-census/src/port.rs), against the old design's own rules:
+#   - battery 9000000 J → 4500000 J, and its rate 2500 W → 1250 W (a
+#     battery is 9 kJ per stock unit of ElectricCharge; this one was 18)
+part = "mk3Cockpit.Shuttle"
+dry_mass_kg = 3500         # stock's mass: the patch leaves it alone
+command = true
+crew_capacity = 4
+
+[load]
+power_w = 100              # avionics, always on
+test_power_w = 1000        # a load to exercise the bus with, off by default
+
+[battery]
+capacity_j = 4500000       # stock: 500 units of ElectricCharge (9 kJ each)
+max_rate_w = 1250          # in or out
+
+[reaction_wheel]
+pitch_torque_nm = 40000
+yaw_torque_nm = 40000
+roll_torque_nm = 20000
+power_w = 1666             # with one axis at full torque
+
+# _finalize/internal-antennas.cfg: every command part with no antenna of
+# its own has this one built in.
+[antenna]
+tx_power_w = 5
+gain = 1
+max_rate_bps = 50          # between two of these at ref_distance_m
+ref_distance_m = 1000

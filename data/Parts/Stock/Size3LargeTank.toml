@@ -1,0 +1,22 @@
+# Kerbodyne S3-14400 Tank (stock `Size3LargeTank`).
+# Nova's design for it, ported from
+# configs/overrides/propulsion/fuelTankS3-14400.cfg by `stock-census port`.
+# The format: crates/nova-server/src/defs.rs.
+#
+# It left the part's ModulePartVariants in place.
+part = "Size3LargeTank"
+dry_mass_kg = 9000         # stock's mass: the patch leaves it alone
+
+# Stock holds 6480 units of LiquidFuel and 7920 units of Oxidizer (72000 kg);
+# this holds 28800 L of RP-1 and 43200 L of Liquid Oxygen (74880 kg).
+[tank_volume]
+volume_l = 72000
+max_rate_l_per_s = 1000    # in or out, shared by the slices
+
+[[tank]]
+resource = "RP-1"
+capacity_l = 28800
+
+[[tank]]
+resource = "Liquid Oxygen"
+capacity_l = 43200

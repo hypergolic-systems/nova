@@ -507,7 +507,7 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
     ctx.check(station["selected"] == doomed && station["recover_enabled"] == true, "a vessel standing at the launch site can be recovered")?;
     nova(ctx, "ts_recover", json!({}))?;
     let s = wait_status(ctx, "the server's answer to Recover", 30, |s| s["commands"]["recover"]["done"] == true && s["commands"]["recover"]["ok"] == true)?;
-    ctx.check(s["commands"]["recover"]["message"].as_str().is_some_and(|m| m.contains("To Recover") && m.contains("7 part(s)") && m.contains("LiquidFuel")), format!("Recover says what came back: {}", s["commands"]["recover"]["message"]))?;
+    ctx.check(s["commands"]["recover"]["message"].as_str().is_some_and(|m| m.contains("To Recover") && m.contains("7 part(s)") && m.contains("RP-1")), format!("Recover says what came back: {}", s["commands"]["recover"]["message"]))?;
     wait_status(ctx, "the ghost to go", 30, |s| s["ghosts"] == 3)?;
     check_same_world(ctx, &mut ui, "after Recover")?;
 
