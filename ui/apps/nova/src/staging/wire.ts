@@ -6,9 +6,11 @@
 //   craftFromWire(payload)   EditorCraft        -> CraftDoc
 //   commandFor(intent)       StagingIntent      -> the command to send
 //   loadoutCommand(...)      a tank loadout     -> the command to send
+//   catalogFromWire(payload) Catalog            -> CatalogDoc (resources, tiers)
 
 import type { CommandOp } from '@nova/topic-client/core';
-import type { EditorCraft } from '@nova/topic-client/proto';
+import type { Catalog, EditorCraft } from '@nova/topic-client/proto';
+import type { CatalogDoc } from '../loadout/model';
 import type { CraftDoc, DocTank, StagingIntent } from './model';
 
 export function craftFromWire(w: EditorCraft): CraftDoc {
@@ -28,8 +30,11 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       command: p.command,
       symmetry: [...p.symmetry],
       tanks: p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier })),
+      dryMass: p.dryMass,
+      tankVolume: p.tankVolume,
+      tankHolds: [...p.tankHolds],
     })),
-    stages: w.stages.map((s) => ({ id: s.id, parts: [...s.parts] })),
+    stages: w.stages.map((s) => ({ id: s.id, parts: [...s.parts], looseParts: s.looseParts })),
     looseParts: w.looseParts,
     launchable: w.launchable,
     problem: w.problem,
@@ -59,10 +64,25 @@ export function commandFor(intent: StagingIntent): CommandOp {
   }
 }
 
-/** Divide one part's tank volume; an empty list restores its default. */
-export function loadoutCommand(part: number, tanks: DocTank[]): CommandOp {
+/** Divide the tank volume of every part named the same way, all or none;
+ *  an empty list restores their default. */
+export function loadoutCommand(parts: number[], tanks: DocTank[]): CommandOp {
   return {
     case: 'setTankLoadout',
-    value: { part, tanks: tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier })) },
+    value: { parts, tanks: tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier })) },
+  };
+}
+
+export function catalogFromWire(w: Catalog): CatalogDoc {
+  return {
+    resources: w.resources.map((r) => ({
+      name: r.name,
+      abbreviation: r.abbreviation,
+      density: r.density,
+      cryogenic: r.cryogenic,
+      boiloffPerSecond: r.boiloffPerSecond,
+    })),
+    // Indexed by tier on the wire; keyed by it here.
+    tiers: w.insulation.map((i) => ({ tier: i.tier, volumePenalty: i.volumePenalty, coolingMaxStage: i.coolingMaxStage })),
   };
 }

@@ -93,8 +93,6 @@ export interface LegacyOptions {
   ut: number;
   /** A control already sent and not yet reflected in the topics. */
   pending?: (controlId: string) => boolean;
-  /** Editor: the part last right-clicked, for the tank loadout editor. */
-  focusPartId?: string | null;
 }
 
 export interface LegacyBuilt {
@@ -533,7 +531,8 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
     // The mod reports no thrust figure for ion engines: rows, no total.
     if (ion.length > 0) flows.push({ label: 'Ion engines', unit: '', units: grouped('prp', 'prp/ion', 'Ion engines', ion, partOf) });
 
-    if (!live && tankRows.length > 0) instruments.push({ kind: 'tank-loadout', id: 'prp/loadout', focusPartId: opts.focusPartId ?? null });
+    // The tank loadout editor is not the mod's: the editor adapter adds
+    // it from nova-server's craft document (src/loadout).
 
     if (tanks.stores.length > 0 || flows.length > 0) {
       subsystems.prp = {

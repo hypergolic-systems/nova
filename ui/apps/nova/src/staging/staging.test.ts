@@ -9,7 +9,7 @@ import { CRAFT_FIXTURES, buildCraftFixture } from '../../../../packages/topic-cl
 import { buildStaging, craftStatus, splitGroup } from './build';
 import { intentFor, nextTarget, placesTopDown, targetAt, targetKey, type Carried, type DropTarget, type RowBox } from './drop';
 import { stagingHeadline, type CraftDoc, type StagingIntent } from './model';
-import { commandFor, craftFromWire } from './wire';
+import { commandFor, craftFromWire, loadoutCommand } from './wire';
 
 const fixture = (name: string): CraftDoc => craftFromWire(create(EditorCraftSchema, buildCraftFixture(name)!.payload()));
 
@@ -88,7 +88,7 @@ describe('craftStatus and the headline', () => {
     expect(craftStatus(fixture('three-stage'))).toEqual({ launchable: true, problem: '', looseParts: 0, empty: false });
     const bad = craftStatus(fixture('undefined-part'));
     expect(bad).toMatchObject({ launchable: false, empty: false });
-    expect(bad.problem).toMatch(/^The craft uses unknownPod, which has no Nova definition\.$/);
+    expect(bad.problem).toMatch(/^The craft uses Mk1-3 Command Pod, which has no Nova definition\.$/);
     expect(craftStatus(fixture('detached')).looseParts).toBe(3);
   });
 
@@ -164,6 +164,13 @@ describe('where a carried thing can go', () => {
     }
   });
 
+  it('treats a stage that detached parts hold as staying: its last part dropped beside it is a new stage', () => {
+    const held = [{ id: 11, partCount: 1, looseParts: 2 }, { id: 12, partCount: 1 }];
+    const part: Carried = { kind: 'parts', key: 'g1', parts: [1], from: 11 };
+    expect(intentFor(part, { kind: 'gap', at: 1 }, held)).toEqual({ kind: 'move-parts', parts: [1], to: { newStageAt: 1 } });
+    expect(intentFor({ ...part, from: 12 }, { kind: 'gap', at: 1 }, held)).toBeNull();
+  });
+
   it('walks the keyboard through exactly the places that change something, in drawing order, both ways', () => {
     for (const c of carriedThings) {
       const useful = everywhere.filter((t) => intentFor(c, t, stages)).map(targetKey);
@@ -225,6 +232,8 @@ describe('the wire adapter', () => {
     expect(commandFor({ kind: 'move-stage', stage: 9, to: 2 })).toEqual({ case: 'moveStage', value: { stage: 9, to: 2 } });
     expect(commandFor({ kind: 'add-stage', at: 3 })).toEqual({ case: 'addStage', value: { at: 3 } });
     expect(commandFor({ kind: 'remove-stage', stage: 9 })).toEqual({ case: 'removeStage', value: { stage: 9 } });
+    const tanks = [{ resource: 'RP-1', capacity: 10, tier: 0 }];
+    expect(loadoutCommand([4, 5], tanks)).toEqual({ case: 'setTankLoadout', value: { parts: [4, 5], tanks } });
   });
 
   it('carries the document across unchanged', () => {
@@ -232,6 +241,8 @@ describe('the wire adapter', () => {
     const doc = craftFromWire(wire);
     expect(doc).toMatchObject({ name: 'Nova Explorer', looseParts: 3, launchable: true, problem: '', root: wire.root });
     expect(doc.parts.map((p) => [p.id, p.parent, p.stage, p.stageable])).toEqual(wire.parts.map((p) => [p.id, p.parent, p.stage, p.stageable]));
-    expect(doc.stages).toEqual(wire.stages.map((s) => ({ id: s.id, parts: s.parts })));
+    expect(doc.stages).toEqual(wire.stages.map((s) => ({ id: s.id, parts: s.parts, looseParts: s.looseParts })));
+    expect(doc.stages.map((s) => s.looseParts)).toEqual([1, 1, 0]);
+    expect(doc.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks])).toEqual(wire.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier }))]));
   });
 });

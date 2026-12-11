@@ -227,8 +227,8 @@ describe('the editor is the same craft in design mode', () => {
     for (const a of Object.values(editor.extras.prp?.storeActions ?? {})) expect(a.control).toBeUndefined();
   });
 
-  it('adds what only a design has: the loadout editor (staging is the server\'s)', () => {
-    expect(editor.extras.prp?.instruments?.map((i) => i.kind)).toEqual(['tank-loadout']);
+  it('adds nothing of its own to a design: the loadout editor and staging are the server\'s', () => {
+    expect(editor.extras.prp?.instruments ?? []).toEqual([]);
     expect(editor.extraSections).toEqual([]);
     expect(mod.extraSections).toEqual([]);
   });

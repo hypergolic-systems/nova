@@ -20,6 +20,7 @@
 // row stands for in the scene, and how to send a control.
 
 import type { Control, Fact, Notice, SubsystemId, VesselSummary } from '../design/model';
+import type { LoadoutModel } from '../loadout/model';
 import type { CraftStatus, StagingModel } from '../staging/model';
 import type { AtmExperimentState, GooState, LtsExperimentState, ScienceFile } from '../telemetry/nova-topics';
 
@@ -58,8 +59,9 @@ export type Instrument =
   | { kind: 'atmosphere'; id: string; title: string; state: AtmExperimentState; facts: Fact[] }
   | { kind: 'long-term'; id: string; title: string; state: LtsExperimentState; facts: Fact[] }
   | { kind: 'goo'; id: string; partId: string; title: string; goo: GooState; coverControl: string }
-  /** Editor: the per-tank loadout editor. */
-  | { kind: 'tank-loadout'; id: string; focusPartId: string | null }
+  /** Editor: the tank loadout editor (components/loadout), on the
+   *  server's craft document. `focusPart`: a tank to open and show. */
+  | { kind: 'tank-loadout'; id: string; model: LoadoutModel; focusPart: number | null }
   /** The staging stack (components/staging): Nova's own, from the
    *  server's craft document. Editable in the editor. */
   | { kind: 'staging'; id: string; model: StagingModel };

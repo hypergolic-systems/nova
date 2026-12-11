@@ -12,7 +12,7 @@
 
   import Facts from '../../../ui/Facts.svelte';
   import type { Instrument } from '../../../vessel/view-model';
-  import TankLoadout from '../../editor/TanksView.svelte';
+  import TankLoadout from '../../loadout/TankLoadout.svelte';
   import StagingStack from '../../staging/StagingStack.svelte';
   import AtmProfileIndicator from '../../science/AtmProfileIndicator.svelte';
   import AtmTempPlot from '../../science/AtmTempPlot.svelte';
@@ -48,7 +48,7 @@
       <MysteryGooChamber partId={inst.partId} title={inst.title} goo={inst.goo} onToggle={() => oncontrol(inst.coverControl)} />
     </ul>
   {:else if inst.kind === 'tank-loadout'}
-    <TankLoadout focusPartId={inst.focusPartId} />
+    <TankLoadout model={inst.model} focusPart={inst.focusPart} />
   {:else if inst.kind === 'staging'}
     <StagingStack model={inst.model} />
   {/if}

@@ -30,8 +30,14 @@ export interface DocPart {
   command: boolean;
   /** The rest of its symmetry group that is in the craft. */
   symmetry: number[];
-  /** What its tanks hold at launch. */
+  /** What its tanks hold at launch, every slice full. */
   tanks: DocTank[];
+  /** Kilograms, empty. */
+  dryMass: number;
+  /** Litres its tanks divide; 0 for a part with no tank. */
+  tankVolume: number;
+  /** The only resources its tank may be given; empty: any. */
+  tankHolds: string[];
 }
 
 export interface DocTank {
@@ -46,6 +52,9 @@ export interface DocStage {
   /** Stable while the stage exists; never 0. Not its position. */
   id: number;
   parts: number[];
+  /** Detached parts holding a place in the stage (not in `parts`). A
+   *  stage can be removed only when it has neither. */
+  looseParts: number;
 }
 
 export interface CraftDoc {
@@ -101,6 +110,8 @@ export interface StageRow {
   index: number;
   groups: StageGroup[];
   partCount: number;
+  /** Detached parts that keep their place here. */
+  looseParts: number;
 }
 
 /**

@@ -250,7 +250,7 @@
     if (!c) return;
     if (c.kind === 'stage') {
       const s = stages.find((x) => x.id === c.stage);
-      if (s && s.partCount === 0) removeStage(s);
+      if (s && s.partCount === 0 && s.looseParts === 0) removeStage(s);
       return;
     }
     if (c.from === 0) return;
@@ -461,6 +461,7 @@
           class:stk__stage--carried={carried?.key === `s${r.stage.id}`}
           class:stk__stage--sent={sentKey === `s${r.stage.id}` && busy}
           class:stk__stage--empty={r.stage.partCount === 0}
+          class:stk__stage--held={r.stage.partCount === 0 && r.stage.looseParts > 0}
           data-row={r.stage.id}
           role="listitem"
         >
@@ -479,8 +480,10 @@
               {@render part(p)}
             {:else}
               <div class="stk__empty">
-                <span>Empty{looseParts > 0 ? ', or its parts are detached' : ''}</span>
-                {#if design}
+                <!-- A stage whose parts are all detached keeps its place
+                     for them, and cannot be removed: no button offers it. -->
+                <span>{r.stage.looseParts > 0 ? `${count(r.stage.looseParts, 'detached part')} ${r.stage.looseParts === 1 ? 'keeps' : 'keep'} this place` : 'Empty'}</span>
+                {#if design && r.stage.looseParts === 0}
                   <Button label="Remove" disabled={!editable} pending={sentKey === `s${r.stage.id}` && busy} onclick={() => removeStage(r.stage)} />
                 {/if}
               </div>

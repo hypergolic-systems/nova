@@ -18,7 +18,7 @@ export type DropTarget =
   | { kind: 'gap'; at: number }
   | { kind: 'unstaged' };
 
-type Stages = readonly Pick<StageRow, 'id' | 'partCount'>[];
+type Stages = readonly (Pick<StageRow, 'id' | 'partCount'> & { looseParts?: number })[];
 
 export function targetKey(t: DropTarget): string {
   return t.kind === 'stage' ? `stage:${t.stage}` : t.kind === 'gap' ? `gap:${t.at}` : 'unstaged';
@@ -43,9 +43,11 @@ export function intentFor(carried: Carried, target: DropTarget, stages: Stages):
       return { kind: 'move-parts', parts, to: { unstaged: true } };
     case 'gap': {
       // The only parts of their stage, dropped beside it: the server would
-      // remove the old stage and leave the new one in its place.
+      // remove the old stage and leave the new one in its place. (Not so
+      // if detached parts hold the old stage: it stays, and the new one
+      // is a change.)
       const from = stages.findIndex((s) => s.id === carried.from);
-      const alone = from >= 0 && stages[from].partCount === parts.length;
+      const alone = from >= 0 && stages[from].partCount === parts.length && !stages[from].looseParts;
       if (alone && (target.at === from || target.at === from + 1)) return null;
       return { kind: 'move-parts', parts, to: { newStageAt: target.at } };
     }

@@ -1,22 +1,26 @@
 // The editor's craft, from nova-server, for as long as the calling
-// component is mounted: the document (EDITOR_CRAFT), the staging stack's
-// model, and the staging commands with their pending and refused states.
+// component is mounted: the document (EDITOR_CRAFT) and the catalogue
+// (CATALOG), the staging stack's model and the tank loadout's, and their
+// commands with pending and refused states.
 //
 // Nothing is optimistic. A command's effect is in the frame that precedes
 // its result (docs/topic-protocol.md §8), so the stack redraws from the
 // server's document and the control is released in the same step.
 
-import { EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
+import { CatalogTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
 import { buildStaging, craftStatus } from './build';
+import { tankGroups } from '../loadout/build';
+import type { LoadoutModel } from '../loadout/model';
 import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
-import { commandFor, craftFromWire } from './wire';
+import { catalogFromWire, commandFor, craftFromWire, loadoutCommand } from './wire';
 
 export interface EditorCraft {
   /** Undefined until the server has a document open and has sent it. */
   readonly doc: CraftDoc | undefined;
   readonly status: CraftStatus | undefined;
   readonly staging: StagingModel;
+  readonly loadout: LoadoutModel;
 }
 
 /** Every staging command runs under one key: the stack takes one change
@@ -74,6 +78,45 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     highlight: (parts) => opts.highlight?.(parts),
   };
 
+  // The tank loadout: the same document, its own commands. A change to
+  // one tank does not hold the staging stack still, nor the reverse.
+  const catalogTopic = useTopic(CatalogTopic);
+  const catalog = $derived(catalogTopic.data ? catalogFromWire(catalogTopic.data) : undefined);
+  const tanks = $derived(doc ? tankGroups(doc) : []);
+  const loads = useCommands();
+  let sentTank = $state<string | null>(null);
+  const loadRefusal = $derived(loads.failure ? { tank: loads.failure.key, text: describeFailure(loads.failure) } : null);
+
+  const loadout: LoadoutModel = {
+    get status() {
+      return status;
+    },
+    get stale() {
+      return topic.stale;
+    },
+    get tanks() {
+      return tanks;
+    },
+    get catalog() {
+      return catalog;
+    },
+    get pending() {
+      return loads.busy ? sentTank : null;
+    },
+    get refusal() {
+      return loadRefusal;
+    },
+    apply(tank, slices) {
+      // One change at a time over the whole editor: the next is made
+      // against the document the last one produced.
+      if (loads.busy) return;
+      sentTank = tank.key;
+      void loads.run(tank.key, loadoutCommand(tank.parts, slices));
+    },
+    dismissRefusal: () => loads.dismiss(),
+    highlight: (parts) => opts.highlight?.(parts),
+  };
+
   return {
     get doc() {
       return doc;
@@ -82,5 +125,6 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       return doc ? craftStatus(doc) : undefined;
     },
     staging,
+    loadout,
   };
 }

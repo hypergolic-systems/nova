@@ -103,11 +103,18 @@ describe('what the stack shows', () => {
     expect(detached.stack.all()).toContain('3 parts detached. They keep their place in the order');
     expect(detached.stack.rows()).toEqual([
       '3: LV-909 "Terrier" Liquid Fuel Engine',
-      '2: Empty, or its parts are detached',
-      '1: Empty, or its parts are detached',
+      '2: 1 detached part keeps this place',
+      '1: 1 detached part keeps this place',
     ]);
+    // Such a stage cannot be removed, so nothing offers to: no button, and
+    // Delete on it sends nothing.
+    expect([...document.querySelectorAll('.stk button')].map((b) => b.textContent?.trim())).not.toContain('Remove');
+    const count = detached.sent.length;
+    detached.stack.focus('stage 2');
+    detached.stack.press('Delete');
+    expect(detached.sent.length).toBe(count);
     const bad = await ready('undefined-part');
-    expect(bad.stack.text('[data-test=launch]')).toBe('The craft uses unknownPod, which has no Nova definition.');
+    expect(bad.stack.text('[data-test=launch]')).toBe('The craft uses Mk1-3 Command Pod, which has no Nova definition.');
   });
 
   it('lists parts that could fire and are in no stage, apart from the stages', async () => {
@@ -255,11 +262,18 @@ describe('changing the order from the keyboard', () => {
 
 describe('a command that is not carried out', () => {
   it('is reported in the server\'s words, changes nothing, and can be dismissed', async () => {
-    const { stack } = await ready('detached');
+    // The stack offers nothing the server would refuse, so a refusal needs
+    // the document to have changed under it: here a stage is filled, on
+    // the server, between the frame the player sees and the click.
+    const { stack, host } = await ready('unstaged');
     const before = stack.rows();
+    expect(before[0]).toBe('4: Empty');
+    const craft = host.world.craft!;
+    const engine = craft.parts.find((p) => p.engine && !craft.stages.some((s) => s.parts.includes(p.id)))!;
+    craft.setPartStage([engine.id], { stage: craft.stages[craft.stages.length - 1].id });
     stack.click('Remove');
     await stack.settled('the refusal', () => stack.all().includes('Not done.'));
-    expect(stack.all()).toMatch(/Not done\. Stage \d+ holds 1 part\(s\); move them first\./);
+    expect(stack.all()).toContain('Not done. The stage still holds 1 part; move it to another stage first.');
     expect(stack.rows()).toEqual(before);
     stack.click('Dismiss');
     expect(stack.all()).not.toContain('Not done.');

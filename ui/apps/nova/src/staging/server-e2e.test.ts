@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-// The staging stack against the real nova-server, over a real WebSocket.
+// The editor's staging stack and tank loadout editor against the real
+// nova-server, over a real WebSocket.
 //
 // A `nova-server` process is started the way the mod starts it (random
 // ports, a token, announced on stdout). `nova-scripted-client --editor`
@@ -41,7 +42,7 @@ if (!available && process.env.NOVA_REQUIRE_SERVER) {
   throw new Error(`nova-server binaries not found (${serverBin}, ${pilotBin}); run \`just server-build\``);
 }
 
-describe.skipIf(!available)('the staging stack against the real nova-server', () => {
+describe.skipIf(!available)('the editor against the real nova-server', () => {
   let dataDir: string;
   let server: ChildProcess;
   let pilot: ChildProcess;
@@ -229,7 +230,7 @@ describe.skipIf(!available)('the staging stack against the real nova-server', ()
     showsTheDocument();
   });
 
-  it('shows what the editor does to the craft: a detached stage, a refusal over it, and its return', async () => {
+  it('shows what the editor does to the craft: detached stages that say so and cannot be removed, and their return', async () => {
     const before = stack.rows();
     await editor('detach');
     await until('the detached parts to be reported', () => stack.all().includes('detached'));
@@ -237,29 +238,110 @@ describe.skipIf(!available)('the staging stack against the real nova-server', ()
     // four boosters of three parts each.
     expect(stack.all()).toContain('15 parts detached.');
     expect(doc!.looseParts).toBe(15);
+    // The stages say what holds them, per stage (CraftStage.loose_parts).
     expect(stack.rows()).toEqual([
       '4: LV-H Vacuum Engine',
-      '3: Empty, or its parts are detached',
-      '2: Empty, or its parts are detached',
-      '1: Empty, or its parts are detached',
+      '3: 4 detached parts keep this place',
+      '2: 1 detached part keeps this place',
+      '1: 5 detached parts keep this place',
     ]);
+    expect(doc!.stages.map((s) => s.looseParts)).toEqual([5, 1, 4, 0]);
     expect(stack.text('[data-test=headline]')).toBe('1 stage');
 
-    // The stages look empty and are not: the server refuses, and says why.
+    // The server would refuse to remove such a stage, so the stack does
+    // not offer to: no Remove button, and Delete sends nothing.
+    expect([...document.querySelectorAll('.stk button')].map((b) => b.textContent?.trim())).not.toContain('Remove');
+    const revision = doc!.revision;
     stack.focus('stage 2');
     stack.press('Delete');
-    await stack.settled('the refusal', () => stack.all().includes('Not done.'));
-    expect(stack.all()).toMatch(/Not done\. Stage \d+ holds 1 part\(s\); move them first\./);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stack.busy()).toBe(false);
+    expect(doc!.revision).toBe(revision);
     expect(stack.rows()).toHaveLength(4);
-    expect(doc!.stages).toHaveLength(4);
 
     await editor('attach');
     await until('the parts to return', () => !stack.all().includes('detached'));
     // Every part is back in the stage it had.
     expect(stack.rows()).toEqual(before);
     showsTheDocument();
-    // The refusal stays until dismissed or until the next command.
-    stack.click('Dismiss');
-    expect(stack.all()).not.toContain('Not done.');
+  });
+
+  // ---- The tank loadout editor, on the same craft ---------------------------
+
+  const tanks = () => stack.tanks;
+  const CRYO = 'CT-2 Cryogenic Tank';
+  const BOOSTERS = 'FL-T800 Booster Tank ×4';
+  /** What the server's document holds for the parts of a title. */
+  const loaded = (title: string, symmetric: boolean): string[] =>
+    doc!.parts
+      .filter((p) => p.title === title && p.symmetry.length > 0 === symmetric)
+      .map((p) => p.tanks.map((t) => `${t.resource} ${t.capacity} ${t.tier}`).join(', '));
+  const done = (tank: string, what: string, cond: () => boolean) => until(what, () => !tanks().busy(tank) && cond());
+
+  it('lists the craft\'s tanks from the document, the four booster tanks as one row', () => {
+    expect(tanks().rows()).toEqual([
+      'CT-2 Cryogenic Tank LH₂ + LOX 100%',
+      'FL-R25 RCS Tank N₂H₄ 100%',
+      'FL-T800 Booster Tank RP1 + LOX 100%',
+      'FL-T800 Booster Tank ×4 RP1 + LOX 100%',
+    ]);
+    tanks().open(CRYO);
+    // The server's catalogue says hydrogen is cryogenic (tiers offered)
+    // and, in its fixture definitions, that oxygen is not.
+    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2000 BAC', 'LOX 700']);
+    expect(tanks().text(CRYO)).toContain('+100 L insulation');
+    expect(tanks().text(CRYO)).toContain('0 L free of 2.80 kL');
+    // 350 kg dry; 2 000 L of hydrogen at 0.07 and 700 L of oxygen at 1.2.
+    expect(tanks().text(CRYO)).toMatch(/Dry 350 kg Propellant 980 kg Loaded 1\.33 t/);
+  });
+
+  it('is refused zero boil-off insulation on a full tank, in the server\'s words, and nothing changes', async () => {
+    const revision = doc!.revision;
+    tanks().click(CRYO, 'ZBO', 'LH₂');
+    await done(CRYO, 'the refusal', () => tanks().text(CRYO).includes('Not done.'));
+    expect(tanks().text(CRYO)).toContain('Not done. 2900.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for.');
+    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2000 BAC', 'LOX 700']);
+    expect(doc!.revision).toBe(revision);
+    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 2000 2, Liquid Oxygen 700 0']);
+  });
+
+  it('accepts it once room is made: a capacity typed, then the tier', async () => {
+    tanks().type(CRYO, 'LH₂', '1900');
+    await done(CRYO, 'the capacity', () => tanks().slices(CRYO)[0] === 'LH₂ 1900 BAC');
+    // The refusal was answered by the next change.
+    expect(tanks().text(CRYO)).not.toContain('Not done.');
+    expect(tanks().text(CRYO)).toContain('105 L free');
+    tanks().click(CRYO, 'ZBO', 'LH₂');
+    await done(CRYO, 'the tier', () => tanks().slices(CRYO)[0] === 'LH₂ 1900 ZBO');
+    expect(tanks().text(CRYO)).toContain('+190 L insulation');
+    expect(tanks().text(CRYO)).toContain('10 L free');
+    expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
+    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 1900 3, Liquid Oxygen 700 0']);
+  });
+
+  it('loads the four symmetric booster tanks in one command, and leaves the core\'s tank alone', async () => {
+    const revision = doc!.revision;
+    tanks().open(BOOSTERS);
+    tanks().type(BOOSTERS, 'RP1', '1000');
+    await done(BOOSTERS, 'the change', () => tanks().slices(BOOSTERS)[0] === 'RP1 1000');
+    expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1000 0, Liquid Oxygen 1650 0'));
+    expect(loaded('FL-T800 Booster Tank', false)).toEqual(['RP-1 1350 0, Liquid Oxygen 1650 0']);
+    // One change to the document: all four, or none.
+    expect(doc!.revision).toBe(revision + 1n);
+    expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 88%');
+    expect(tanks().text(BOOSTERS)).toContain('350 L free of 3.00 kL');
+    expect(tanks().text(BOOSTERS)).toMatch(/Loaded 3\.18 t each/);
+  });
+
+  it('adds a resource into what is free, and returns the group to its default', async () => {
+    tanks().click(BOOSTERS, 'N₂H₄');
+    await done(BOOSTERS, 'the new slice', () => tanks().slices(BOOSTERS).length === 3);
+    expect(tanks().slices(BOOSTERS)[2]).toBe('N₂H₄ 350');
+    expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1000 0, Liquid Oxygen 1650 0, Hydrazine 350 0'));
+
+    tanks().click(BOOSTERS, 'Default');
+    await done(BOOSTERS, 'the default', () => tanks().slices(BOOSTERS).length === 2 && tanks().slices(BOOSTERS)[0] === 'RP1 1350');
+    expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1350 0, Liquid Oxygen 1650 0'));
+    expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
   });
 });

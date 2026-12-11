@@ -20,6 +20,7 @@ import { useOrbit } from '../../telemetry/use-orbit.svelte';
 import { useEditorCraft } from '../../staging/editor.svelte';
 import { stagingHeadline } from '../../staging/model';
 import type { VesselViewModel } from '../view-model';
+import { designPropulsion } from './editor-build';
 import { buildLegacy, type LegacyBuilt, type WireOp } from './legacy-build';
 import { createPending } from './pending.svelte';
 import { useServerVessel } from './server.svelte';
@@ -162,13 +163,22 @@ export function useEditorCraftModel(focusPartId: () => string | null): ModelRef 
     const doc = craft.doc;
     const b = buildLegacy(
       { vesselId: 'editor', name: doc?.name || structure.current?.name, parts: parts.current },
-      { mode: 'design', ut: 0, focusPartId: focusPartId() },
+      { mode: 'design', ut: 0 },
     );
     // The document is the craft; the mod's part list is a second opinion
-    // that may lag it or be absent.
+    // that may lag it or be absent. What is in the tanks, and the editor
+    // that changes it, are the document's.
+    const focus = Number(focusPartId());
+    const prp = designPropulsion(doc, craft.loadout, Number.isFinite(focus) && focus > 0 ? focus : null, {
+      subsystem: b.vessel.subsystems.prp,
+      extras: b.extras.prp,
+    });
+    const subsystems = { ...b.vessel.subsystems };
+    if (prp.subsystem) subsystems.prp = prp.subsystem;
+    else delete subsystems.prp;
     const vessel = doc
-      ? { ...b.vessel, parts: doc.parts.length, situation: `${doc.parts.length} ${doc.parts.length === 1 ? 'part' : 'parts'}` }
-      : b.vessel;
+      ? { ...b.vessel, subsystems, parts: doc.parts.length, situation: `${doc.parts.length} ${doc.parts.length === 1 ? 'part' : 'parts'}` }
+      : { ...b.vessel, subsystems };
     return {
       vessel,
       loaded: true,
@@ -177,7 +187,7 @@ export function useEditorCraftModel(focusPartId: () => string | null): ModelRef 
       mode: 'design',
       craft: craft.status,
       forecasts: false,
-      extras: b.extras,
+      extras: { ...b.extras, prp: prp.extras },
       extraSections: [
         ...b.extraSections,
         {

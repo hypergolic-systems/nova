@@ -35,7 +35,27 @@ export interface Stack {
   /** Wait for the stack to hold still after a command, then for `cond`. */
   settled(what: string, cond?: () => boolean): Promise<void>;
   highlighted: number[][];
+  /** The tank loadout editor beside the stack. */
+  tanks: Tanks;
   destroy(): void;
+}
+
+/** The tank loadout editor, as a player meets it. A tank is named by the
+ *  start of its row: "CT-2 Cryogenic Tank", "FL-T400 Fuel Tank ×2". */
+export interface Tanks {
+  /** The rows: "CT-2 Cryogenic Tank ×2 LH₂ + LOX 95%". */
+  rows(): string[];
+  open(tank: string): void;
+  /** The open tank's slices: "LH₂ 1800 BAC", "LOX 760". */
+  slices(tank: string): string[];
+  /** Everything the open tank's editor says. */
+  text(tank: string): string;
+  /** Type a capacity for a resource (by its code) and leave the field. */
+  type(tank: string, code: string, litres: string): void;
+  /** Press a button of the tank's editor; `code` narrows it to one slice. */
+  click(tank: string, label: string, code?: string): void;
+  busy(tank: string): boolean;
+  all(): string;
 }
 
 const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
@@ -54,6 +74,47 @@ export function mountStack(client: TopicClient): Stack {
       parts: [...el.querySelectorAll('.stk__part, .stk__empty > span')].map(partText),
       el,
     }));
+
+  const tankEl = (name: string): HTMLElement => {
+    const el = q('.tl__tank').find((t) => clean(t.querySelector('.tl__row')?.textContent).startsWith(name));
+    if (!el) throw new Error(`no tank reads ${JSON.stringify(name)}: ${q('.tl__row').map((r) => clean(r.textContent)).join(' / ')}`);
+    return el;
+  };
+  const sliceEl = (name: string, code: string): HTMLElement => {
+    const el = [...tankEl(name).querySelectorAll<HTMLElement>('.te__slice')].find((s) => clean(s.querySelector('.te__name')?.textContent) === code);
+    if (!el) throw new Error(`${name} has no slice ${code}`);
+    return el;
+  };
+  const tanks: Tanks = {
+    rows: () => q('.tl__row').map((r) => clean(r.textContent)),
+    open(name) {
+      const el = tankEl(name);
+      if (!el.querySelector('.te')) el.querySelector<HTMLElement>('.tl__row')!.click();
+      flushSync();
+    },
+    slices: (name) =>
+      [...tankEl(name).querySelectorAll<HTMLElement>('.te__slice')].map((s) =>
+        clean(`${s.querySelector('.te__name')?.textContent} ${s.querySelector<HTMLInputElement>('.te__input')?.value} ${s.querySelector('.te__tier--on')?.textContent ?? ''}`),
+      ),
+    text: (name) => clean(tankEl(name).querySelector('.te')?.textContent),
+    type(name, code, litres) {
+      const input = sliceEl(name, code).querySelector<HTMLInputElement>('.te__input')!;
+      input.focus();
+      input.value = litres;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('blur'));
+      flushSync();
+    },
+    click(name, label, code) {
+      const within = code ? sliceEl(name, code) : tankEl(name).querySelector<HTMLElement>('.te')!;
+      const el = [...within.querySelectorAll<HTMLButtonElement>('button')].find((b) => clean(b.textContent) === label && !b.disabled);
+      if (!el) throw new Error(`no enabled button reads ${JSON.stringify(label)} in ${name}${code ? ` / ${code}` : ''}`);
+      el.click();
+      flushSync();
+    },
+    busy: (name) => tankEl(name).querySelector('.te')?.getAttribute('aria-busy') === 'true',
+    all: () => clean(target.querySelector('.tl')?.textContent),
+  };
 
   const stack: Stack = {
     rows: () => stageRows().map((r) => `${r.ordinal}: ${r.parts.join(' | ')}`),
@@ -89,6 +150,7 @@ export function mountStack(client: TopicClient): Stack {
       await until(what, () => !stack.busy() && cond());
     },
     highlighted,
+    tanks,
     destroy() {
       void unmount(app);
       target.remove();

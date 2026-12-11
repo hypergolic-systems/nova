@@ -50,7 +50,7 @@ export function buildStaging(doc: CraftDoc): BuiltStaging {
   const byId = new Map(doc.parts.map((p) => [p.id, p]));
   const stages: StageRow[] = doc.stages.map((s, index) => {
     const groups = groupsOf(s.parts, byId);
-    return { id: s.id, index, groups, partCount: groups.reduce((n, g) => n + g.parts.length, 0) };
+    return { id: s.id, index, groups, partCount: groups.reduce((n, g) => n + g.parts.length, 0), looseParts: s.looseParts };
   });
   const unstaged = groupsOf(doc.parts.filter((p) => p.stageable && p.stage === 0).map((p) => p.id), byId);
   return {
