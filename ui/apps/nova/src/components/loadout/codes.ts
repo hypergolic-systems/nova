@@ -47,3 +47,14 @@ export function fmtLoss(fractionPerHour: number): string {
   if (fractionPerHour <= 0) return '0%';
   return `${Number((fractionPerHour * 100).toPrecision(2))}%`;
 }
+
+/** A fraction of capacity lost a day (86 400 s), as the old editor wrote
+ *  it: three decimals, so 3.000, 0.300 and 0.030 %/d line up. */
+export function fmtPerDay(fractionPerDay: number): string {
+  return `${(fractionPerDay * 100).toFixed(3)} %/d`;
+}
+
+/** Watts: one decimal under 100, whole above. */
+export function fmtWatts(w: number): string {
+  return Math.abs(w) < 100 ? w.toFixed(1) : w.toFixed(0);
+}

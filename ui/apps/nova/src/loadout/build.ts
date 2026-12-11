@@ -7,6 +7,7 @@ import type { CraftDoc, DocPart } from '../staging/model';
 import type { TankRow } from '../vessel/build';
 import type { CatalogDoc, CatalogResource, EngineGroup, LoadoutSlice, TankGroup } from './model';
 
+const sameIds = (a: number[], b: number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const sameLoadout = (a: LoadoutSlice[], b: LoadoutSlice[]): boolean =>
   a.length === b.length && a.every((s, i) => s.resource === b[i].resource && s.capacity === b[i].capacity && s.tier === b[i].tier);
 
@@ -23,7 +24,7 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
     if (p.tankVolume <= 0 || done.has(p.id)) continue;
     const mates = p.symmetry
       .map((id) => byId.get(id))
-      .filter((o): o is DocPart => !!o && !done.has(o.id) && o.id !== p.id && o.name === p.name && o.tankVolume === p.tankVolume && o.tanksUninitialised === p.tanksUninitialised && sameLoadout(o.tanks, p.tanks));
+      .filter((o): o is DocPart => !!o && !done.has(o.id) && o.id !== p.id && o.name === p.name && o.tankVolume === p.tankVolume && o.tanksUninitialised === p.tanksUninitialised && sameLoadout(o.tanks, p.tanks) && sameIds(o.tankEngines, p.tankEngines) && o.tankLoadedFor === p.tankLoadedFor && o.tankFixed === p.tankFixed);
     const parts = [p.id, ...mates.map((o) => o.id)].sort((a, b) => a - b);
     for (const id of parts) done.add(id);
     out.push({
@@ -36,6 +37,9 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
       dryMass: p.dryMass,
       slices: p.tanks.map((t) => ({ ...t })),
       uninitialised: p.tanksUninitialised,
+      engines: p.tankEngines,
+      loadedFor: p.tankLoadedFor,
+      fixed: p.tankFixed,
     });
   }
   return out;
@@ -85,7 +89,7 @@ const tenth = (litres: number): number => Math.max(0, Math.floor(litres * 10 + 1
  * electric charge).
  */
 export function addable(tank: TankGroup, slices: LoadoutSlice[], catalog: CatalogDoc | undefined): CatalogResource[] {
-  if (!catalog) return [];
+  if (!catalog || tank.fixed) return [];
   const held = new Set(slices.map((s) => s.resource));
   return catalog.resources.filter((r) => r.fluid && !held.has(r.name) && (tank.holds.length === 0 || tank.holds.includes(r.name)));
 }
@@ -98,8 +102,37 @@ export function withCapacity(slices: LoadoutSlice[], at: number, capacity: numbe
   return slices.map((s, i) => (i === at ? { ...s, capacity } : s));
 }
 
-export function withTier(slices: LoadoutSlice[], at: number, tier: number): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? { ...s, tier } : s));
+/**
+ * Slice `at` under another insulation tier, in the room it already takes:
+ * its footprint stays and its capacity becomes what that footprint holds
+ * under the new tier. No other slice moves and nothing is carved out of
+ * what is free, so a change of tier always fits.
+ */
+export function withTier(slices: LoadoutSlice[], at: number, tier: number, catalog: CatalogDoc | undefined): LoadoutSlice[] {
+  return slices.map((s, i) => (i === at ? { ...s, tier, capacity: capacityUnder(s, tier, catalog) } : s));
+}
+
+/** What a slice would hold under another tier, in the room it takes now. */
+export function capacityUnder(s: LoadoutSlice, tier: number, catalog: CatalogDoc | undefined): number {
+  if (tier === s.tier) return s.capacity;
+  // Exact, not rounded: there and back again is where it started, and
+  // the room taken is the same to well within the server's slack.
+  return sliceFootprint(s, catalog) / (1 + penalty(tier, catalog));
+}
+
+/**
+ * Slice `at` given to another resource, the litres it was allotted kept.
+ * Its insulation is kept if the new resource boils off too, and is plain
+ * otherwise.
+ */
+export function withResource(slices: LoadoutSlice[], at: number, resource: string, catalog: CatalogDoc | undefined): LoadoutSlice[] {
+  const cryogenic = !!resourceOf(resource, catalog)?.cryogenic;
+  return slices.map((s, i) => {
+    if (i !== at) return s;
+    if (cryogenic) return { ...s, resource };
+    // Plain insulation takes no room: the footprint it gives up is free again.
+    return { resource, capacity: s.capacity, tier: 0 };
+  });
 }
 
 export function without(slices: LoadoutSlice[], at: number): LoadoutSlice[] {
@@ -120,20 +153,16 @@ export function filled(tank: TankGroup, slices: LoadoutSlice[], at: number, cata
 }
 
 /**
- * The boundary after slice `at` moved so that the slice's footprint is
- * `litres` of the tank. The next slice gives or takes the difference; the
- * last slice trades with what is free. Neither slice goes below
- * `least` litres of footprint, and nothing goes past the tank.
+ * The right edge of slice `at` moved so that the slice's footprint is
+ * `litres` of the tank. Only that slice changes: it grows into what is
+ * free and gives back to it, and the slices after it shift along. It
+ * never goes below `least` litres of footprint nor past what is free.
  */
-export function withBoundary(tank: TankGroup, slices: LoadoutSlice[], at: number, litres: number, catalog: CatalogDoc | undefined, least = 1): LoadoutSlice[] {
+export function withFootprint(tank: TankGroup, slices: LoadoutSlice[], at: number, litres: number, catalog: CatalogDoc | undefined, least = 1): LoadoutSlice[] {
   const mine = sliceFootprint(slices[at], catalog);
-  const next = slices[at + 1];
-  const room = next ? sliceFootprint(next, catalog) - least : Math.max(0, freeVolume(tank, slices, catalog));
+  const room = Math.max(0, freeVolume(tank, slices, catalog));
   const target = Math.max(least, Math.min(mine + room, litres));
-  const out = withCapacity(slices, at, tenth(target / (1 + penalty(slices[at].tier, catalog))));
-  if (!next) return out;
-  const theirs = sliceFootprint(next, catalog) - (sliceFootprint(out[at], catalog) - mine);
-  return withCapacity(out, at + 1, tenth(theirs / (1 + penalty(next.tier, catalog))));
+  return withCapacity(slices, at, tenth(target / (1 + penalty(slices[at].tier, catalog))));
 }
 
 // ---- Engines ---------------------------------------------------------------------
@@ -166,59 +195,72 @@ export function engineLoadout(volume: number, propellants: EngineGroup['propella
   return propellants.map((x) => ({ resource: x.resource, capacity: volume * x.fraction, tier: 0 }));
 }
 
-/** The tank holds what this engine burns, in its proportions (whatever
- *  the insulation, and whether or not it is full). */
-export function mixtureMatches(slices: LoadoutSlice[], propellants: EngineGroup['propellants']): boolean {
-  if (slices.length === 0 || slices.length !== propellants.length) return false;
-  const total = slices.reduce((a, s) => a + s.capacity, 0);
-  if (total <= 0) return false;
-  return propellants.every((x) => {
-    const s = slices.find((y) => y.resource === x.resource);
-    return !!s && Math.abs(s.capacity / total - x.fraction) < 0.005;
-  });
-}
-
-/** What of an engine's propellants this tank may not be given; empty: it
- *  can hold them all. (The definition's restriction: `holds`.) */
-export function cannotHold(tank: Pick<TankGroup, 'holds'>, propellants: EngineGroup['propellants']): string[] {
-  if (tank.holds.length === 0) return [];
-  return propellants.map((x) => x.resource).filter((r) => !tank.holds.includes(r));
-}
-
-/** The slices whose insulation the player raised above plain: what a
- *  loading for an engine, which uses plain insulation, would discard. */
-export function chosenInsulation(slices: LoadoutSlice[]): LoadoutSlice[] {
-  return slices.filter((s) => s.tier > 0);
-}
-
-// ---- Boil-off ---------------------------------------------------------------------
-
-export interface TierLoss {
-  tier: number;
-  /** Fraction of the slice's capacity lost per hour with the cooler off;
-   *  for a tier with no cooler, simply what it loses. */
-  off: number;
-  /** The same with the cooler at its highest stage; equal to `off` for a
-   *  tier with no cooler. */
-  cooled: number;
-  /** The tier has a cooler to run. */
-  cooler: boolean;
+/** An engine a tank can be balanced for, as a row of its editor. */
+export interface TankEngine {
+  group: EngineGroup;
+  /** The part to name in the command: one of the group that draws from
+   *  this tank. */
+  engine: number;
+  /** The one automatic loading would take: the server's first choice. */
+  automatic: boolean;
+  /** The tank was last balanced for an engine of this row, and has not
+   *  been changed by hand since. */
+  balanced: boolean;
 }
 
 /**
- * What a resource loses under each insulation tier, from the two things
- * the catalogue gives: the resource's uncooled boil-off under plain
- * insulation, and the share of it each tier leaves at each cooler stage.
- * Nothing else is assumed. Empty for a resource that does not boil off.
+ * The engines that draw from a tank, in the server's order of preference
+ * (`tank.engines`): one row per definition and stage. Engines that do not
+ * draw from it are not offered: the server would refuse them.
  */
-export function tierLosses(resource: string, catalog: CatalogDoc | undefined): TierLoss[] {
-  const r = resourceOf(resource, catalog);
-  if (!r || !catalog || r.boiloffPerSecond <= 0) return [];
-  const perHour = r.boiloffPerSecond * 3600;
-  return catalog.tiers.map((t) => {
-    const share = t.boiloffFraction.length > 0 ? t.boiloffFraction : [1];
-    return { tier: t.tier, off: perHour * share[0], cooled: perHour * share[share.length - 1], cooler: t.coolingMaxStage > 0 };
-  });
+export function tankEngines(tank: Pick<TankGroup, 'engines' | 'loadedFor'>, groups: EngineGroup[]): TankEngine[] {
+  const out: TankEngine[] = [];
+  for (const id of tank.engines) {
+    const group = groups.find((g) => g.parts.includes(id));
+    if (!group || out.some((x) => x.group === group)) continue;
+    out.push({ group, engine: id, automatic: out.length === 0, balanced: tank.loadedFor !== 0 && group.parts.includes(tank.loadedFor) });
+  }
+  return out;
+}
+
+// ---- Insulation -------------------------------------------------------------------
+
+export interface TierStage {
+  /** 0: the cooler off (the insulation alone). */
+  stage: number;
+  /** Fraction of the slice's capacity lost a day (86 400 s). */
+  boiloffPerDay: number;
+  /** What the cooler draws and the heat it gives off, watts, for a slice
+   *  of the capacity asked about. Zero at stage 0. */
+  power: number;
+  heat: number;
+}
+
+export interface TierPreview {
+  tier: number;
+  /** Litres the slice would hold under this tier, in the room it takes. */
+  capacity: number;
+  /** Litres of that room the insulation takes. */
+  hardware: number;
+  /** One per cooler stage the slice could be set to, off first. Empty
+   *  when the catalogue says nothing of this resource under this tier. */
+  stages: TierStage[];
+}
+
+/**
+ * What a slice would be under a tier: what it would hold, and what it
+ * would lose and its cooler draw at each stage. Every figure is the
+ * catalogue's (per litre) times the capacity; nothing is estimated here.
+ */
+export function tierPreview(s: LoadoutSlice, tier: number, catalog: CatalogDoc | undefined): TierPreview {
+  const capacity = capacityUnder(s, tier, catalog);
+  const stages = resourceOf(s.resource, catalog)?.insulation.find((i) => i.tier === tier)?.stages ?? [];
+  return {
+    tier,
+    capacity,
+    hardware: capacity * penalty(tier, catalog),
+    stages: stages.map((x, stage) => ({ stage, boiloffPerDay: x.boiloffPerDay, power: x.powerPerLitre * capacity, heat: x.heatPerLitre * capacity })),
+  };
 }
 
 // ---- For the vessel view --------------------------------------------------------

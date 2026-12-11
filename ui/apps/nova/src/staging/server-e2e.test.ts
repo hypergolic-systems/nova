@@ -297,25 +297,27 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(doc!.parts.every((p) => !p.tanksUninitialised)).toBe(true);
   });
 
-  it('is refused zero boil-off insulation on a full tank, in the server\'s words, and nothing changes', async () => {
-    const revision = doc!.revision;
+  it('changes insulation in the room the slice has, on a full tank, and is refused more than the tank holds, in the server\'s words', async () => {
+    // Zero boil-off insulation on a full tank: the hydrogen's room holds less under it, and nothing is refused.
     tanks().click(CRYO, 'ZBO', 'LH₂');
+    await done(CRYO, 'the tier', () => tanks().slices(CRYO)[0] === 'LH₂ 1885.5 ZBO');
+    expect(tanks().slices(CRYO)[1]).toBe('LOX 725.9');
+    expect(tanks().text(CRYO)).toContain('0 L free of 2.80 kL');
+    expect(tanks().text(CRYO)).not.toContain('Not done.');
+
+    // More oxygen than there is room for: the server says no, and why.
+    const revision = doc!.revision;
+    tanks().type(CRYO, 'LOX', '2000');
     await done(CRYO, 'the refusal', () => tanks().text(CRYO).includes('Not done.'));
-    expect(tanks().text(CRYO)).toContain('Not done. 3007.4 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for.');
-    expect(tanks().slices(CRYO)).toEqual(['LH₂ 2074.1 MLI', 'LOX 725.9']);
+    expect(tanks().text(CRYO)).toMatch(/Not done\. \d+\.\d L with its insulation is more than the 2800\.0 L CT-2 Cryogenic Tank has room for\./);
+    expect(tanks().slices(CRYO)).toEqual(['LH₂ 1885.5 ZBO', 'LOX 725.9']);
     expect(doc!.revision).toBe(revision);
-    expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 2074.1 0, Liquid Oxygen 725.9 0']);
   });
 
-  it('accepts it once room is made: a capacity typed, then the tier', async () => {
+  it('accepts a capacity that fits, and the refusal is answered by it', async () => {
     tanks().type(CRYO, 'LH₂', '1800');
-    await done(CRYO, 'the capacity', () => tanks().slices(CRYO)[0] === 'LH₂ 1800 MLI');
-    // The refusal was answered by the next change.
+    await done(CRYO, 'the capacity', () => tanks().slices(CRYO)[0] === 'LH₂ 1800 ZBO');
     expect(tanks().text(CRYO)).not.toContain('Not done.');
-    expect(tanks().text(CRYO)).toContain('274.1 L free');
-    tanks().click(CRYO, 'ZBO', 'LH₂');
-    await done(CRYO, 'the tier', () => tanks().slices(CRYO)[0] === 'LH₂ 1800 ZBO');
-    expect(tanks().text(CRYO)).toContain('+180 L insulation');
     expect(tanks().text(CRYO)).toContain('94.1 L free');
     expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 97%');
     expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 1800 3, Liquid Oxygen 725.9 0']);

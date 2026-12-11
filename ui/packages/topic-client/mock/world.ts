@@ -251,6 +251,19 @@ export class MockWorld {
   /** The craft files that have been saved, by name. */
   craftFiles = new Map<string, MockCraft>();
 
+  /** Put a few crafts on the shelf, as a player some way into a game
+   *  would have; `false` empties it. A dev and test convenience. */
+  seedCraftFiles(on: boolean): void {
+    this.craftFiles.clear();
+    if (on) {
+      for (const name of ['three-stage', 'two-stage', 'large', 'tanks', 'satellite', 'engines']) {
+        const craft = buildCraftFixture(name);
+        if (craft) this.craftFiles.set(craft.name, craft);
+      }
+    }
+    this.changes.push({ kind: 'craft-files' });
+  }
+
   /** Save the open craft under a name (SaveCraft). */
   saveCraft(name: string): string | undefined {
     const craft = this.craft;

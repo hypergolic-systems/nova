@@ -7,13 +7,14 @@
 // its result (docs/topic-protocol.md §8), so the stack redraws from the
 // server's document and the control is released in the same step.
 
-import { CatalogTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
+import { CatalogTopic, CraftFilesTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
 import { buildStaging, craftStatus } from './build';
 import { engineGroups, tankGroups } from '../loadout/build';
+import type { CraftAction, CraftFilesModel } from '../craft/model';
 import type { LoadoutModel } from '../loadout/model';
 import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
-import { catalogFromWire, commandFor, craftFromWire, loadForEngineCommand, loadoutCommand } from './wire';
+import { catalogFromWire, commandFor, craftFilesFromWire, craftFromWire, historyCommand, loadForEngineCommand, loadoutCommand, newCraftCommand, openCraftCommand, saveCraftCommand } from './wire';
 
 export interface EditorCraft {
   /** Undefined until the server has a document open and has sent it. */
@@ -21,6 +22,8 @@ export interface EditorCraft {
   readonly status: CraftStatus | undefined;
   readonly staging: StagingModel;
   readonly loadout: LoadoutModel;
+  /** The craft as a file and a history: undo, redo, new, open, save. */
+  readonly files: CraftFilesModel;
 }
 
 /** Every staging command runs under one key: the stack takes one change
@@ -130,6 +133,55 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     highlight: (parts) => opts.highlight?.(parts),
   };
 
+  // The craft as a file and as a history. One action at a time; each is
+  // answered after the frames that show it.
+  const fileList = useTopic(CraftFilesTopic);
+  const savedCrafts = $derived(fileList.data ? craftFilesFromWire(fileList.data) : undefined);
+  const filing = useCommands();
+  let sentAction = $state<CraftAction | null>(null);
+  const fileRefusal = $derived(filing.failure ? { action: filing.failure.key as CraftAction, text: describeFailure(filing.failure) } : null);
+  function file(action: CraftAction, op: Parameters<typeof filing.run>[1]): Promise<boolean> {
+    if (filing.busy) return Promise.resolve(false);
+    sentAction = action;
+    return filing.run(action, op);
+  }
+
+  const files: CraftFilesModel = {
+    get status() {
+      return status;
+    },
+    get stale() {
+      return topic.stale;
+    },
+    get name() {
+      return doc?.name ?? '';
+    },
+    get parts() {
+      return doc?.parts.length ?? 0;
+    },
+    get undoSteps() {
+      return doc?.undoSteps ?? 0;
+    },
+    get redoSteps() {
+      return doc?.redoSteps ?? 0;
+    },
+    get files() {
+      return savedCrafts;
+    },
+    get pending() {
+      return filing.busy ? sentAction : null;
+    },
+    get refusal() {
+      return fileRefusal;
+    },
+    undo: () => file('undo', historyCommand(true)),
+    redo: () => file('redo', historyCommand(false)),
+    newCraft: () => file('new', newCraftCommand()),
+    save: (name) => file('save', saveCraftCommand(name ?? '')),
+    open: (name) => file(`open:${name}`, openCraftCommand(name)),
+    dismissRefusal: () => filing.dismiss(),
+  };
+
   return {
     get doc() {
       return doc;
@@ -139,5 +191,6 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     },
     staging,
     loadout,
+    files,
   };
 }

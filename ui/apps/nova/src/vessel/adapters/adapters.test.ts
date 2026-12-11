@@ -299,6 +299,36 @@ describe('what every adapter owes the view', () => {
     expect(server.notices).toEqual([]);
   });
 
+  it('a cooler\'s line says what it draws against what it needs, and coolers are their own kind of load', () => {
+    const s = asServer();
+    const cooled = [...s.tanks.values()].flatMap((t) => t.slices).find((x) => x.coolingStage > 0)!;
+    const lineOf = (b: typeof server): string => Object.values(b.extras.prp?.storeActions ?? {}).map((a) => a.state).find((t) => /cooler (running|at stage)/.test(t))!;
+    // The server says nothing of power: the state alone.
+    expect(lineOf(server)).not.toMatch(/ W/);
+    // Fully powered: what it draws.
+    Object.assign(cooled, { coolerPower: 210, coolerRatedPower: 210, coolerHeat: 260 });
+    expect(lineOf(buildServer({ vesselId: '1', ...s }))).toMatch(/cooler (running|at stage \d), 210 W$/);
+    // Short of power: what it gets of what it needs.
+    Object.assign(cooled, { coolerPower: 84 });
+    expect(lineOf(buildServer({ vesselId: '1', ...s }))).toMatch(/, 84\.0 W of 210 W$/);
+
+    // The cooler's device on the tank part, as the server now kinds it.
+    (s.power.get(20)!.devices[0] as { kind: PowerDeviceKind }).kind = PowerDeviceKind.CRYOCOOLER;
+    const built = buildServer({ vesselId: '1', ...s });
+    const demand = built.subsystems.pwr!.flows.find((f) => f.label === 'Demand')!;
+    expect(demand.units.find((u) => u.id.startsWith('pwr/cooler') || u.note?.startsWith('cryocooler'))).toMatchObject({ name: 'CT-2 Cryogenic Tank', note: 'cryocooler', value: 210 });
+    // A load, not a source: supply is what it was.
+    expect(built.subsystems.pwr!.supplyCapacity).toBe(server.subsystems.pwr!.supplyCapacity);
+  });
+
+  it('boil-off is written per day of 86 400 s, in litres and in percent of capacity', () => {
+    const s = asServer();
+    const slice = [...s.tanks.values()].flatMap((t) => t.slices)[0];
+    Object.assign(slice, { boiloffRate: slice.capacity * 0.003 / 86_400 });
+    const note = allStores(vesselOf(buildServer({ vesselId: '1', ...s }).subsystems)).map((x) => x.note).find((n) => n?.startsWith('boil-off'))!;
+    expect(note).toMatch(/^boil-off .* L\/d, 0\.\d{3} %\/d$/);
+  });
+
   it('a fixture vessel passes through untouched: the model is the vessel', () => {
     const world = buildFixture('station').world;
     const vessel = world.vessels[world.activeId];

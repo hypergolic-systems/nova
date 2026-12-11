@@ -37,7 +37,24 @@ export interface Stack {
   highlighted: number[][];
   /** The tank loadout editor beside the stack. */
   tanks: Tanks;
+  /** The craft bar: undo, redo, new, open, save. */
+  craft: CraftBarDriver;
   destroy(): void;
+}
+
+/** The craft bar and the craft browser under it. */
+export interface CraftBarDriver {
+  /** Everything the bar and its open panel say. */
+  text(): string;
+  /** Whether a button of the bar (or its panel) can be pressed. */
+  enabled(label: string): boolean;
+  click(label: string): void;
+  /** The browser's rows: "Kerbal X in editor 19 4 8.63 t". */
+  files(): string[];
+  /** Press Open on a file's row. */
+  open(file: string): void;
+  /** Type into the name field (save as) or the filter. */
+  type(text: string): void;
 }
 
 /** The tank loadout editor, as a player meets it. A tank is named by the
@@ -57,8 +74,13 @@ export interface Tanks {
   busy(tank: string): boolean;
   /** The open tank's engine rows: "LV-909 … stage 2 CH₄ 44% + LOX 56% Load". */
   engines(tank: string): string[];
-  /** Press Load on the engine row that starts with `engine`. */
-  load(tank: string, engine: string): void;
+  /** Press Balance on the engine row that starts with `engine`. */
+  balance(tank: string, engine: string): void;
+  /** Point at an insulation tier of a slice (by its short name), as a
+   *  pointer resting on it would; null takes the pointer away. */
+  point(tank: string, code: string, tier: string | null): void;
+  /** What the insulation block under a slice's tiers says, a line each. */
+  thermal(tank: string, code: string): string[];
   all(): string;
 }
 
@@ -118,14 +140,53 @@ export function mountStack(client: TopicClient): Stack {
     },
     busy: (name) => tankEl(name).querySelector('.te')?.getAttribute('aria-busy') === 'true',
     engines: (name) => [...tankEl(name).querySelectorAll<HTMLElement>('.te__engine:not(.te__engine--auto)')].map((e) => clean(e.textContent)),
-    load(name, engine) {
+    balance(name, engine) {
       const row = [...tankEl(name).querySelectorAll<HTMLElement>('.te__engine')].find((e) => clean(e.textContent).startsWith(engine));
-      const button = row && [...row.querySelectorAll<HTMLButtonElement>('button')].find((b) => clean(b.textContent) === 'Load' && !b.disabled);
-      if (!button) throw new Error(`no engine row of ${name} starting ${JSON.stringify(engine)} has an enabled Load`);
+      const button = row && [...row.querySelectorAll<HTMLButtonElement>('button')].find((b) => clean(b.textContent) === 'Balance' && !b.disabled);
+      if (!button) throw new Error(`no engine row of ${name} starting ${JSON.stringify(engine)} has an enabled Balance`);
       button.click();
       flushSync();
     },
+    point(name, code, tier) {
+      for (const b of sliceEl(name, code).querySelectorAll<HTMLElement>('.te__tier')) {
+        b.dispatchEvent(new Event(tier !== null && clean(b.textContent) === tier ? 'pointerenter' : 'pointerleave'));
+      }
+      flushSync();
+    },
+    thermal: (name, code) => [
+      clean(sliceEl(name, code).querySelector('.te__tierhead')?.textContent),
+      ...[...sliceEl(name, code).querySelectorAll<HTMLElement>('.te__stage')].map((r) => [...r.children].map((c) => clean(c.textContent)).filter(Boolean).join(' | ')),
+    ],
     all: () => clean(target.querySelector('.tl')?.textContent),
+  };
+
+  const bar = (): HTMLElement => target.querySelector<HTMLElement>('.cb')!;
+  const barButton = (label: string): HTMLButtonElement | undefined =>
+    [...(bar()?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((b) => clean(b.textContent) === label);
+  const craft: CraftBarDriver = {
+    text: () => clean(bar()?.textContent),
+    enabled: (label) => !!barButton(label) && !barButton(label)!.disabled,
+    click(label) {
+      const b = barButton(label);
+      if (!b || b.disabled) throw new Error(`the craft bar has no enabled button reading ${JSON.stringify(label)}: ${craft.text()}`);
+      b.click();
+      flushSync();
+    },
+    files: () => q('.cf__file').map((r) => clean([...r.children].filter((c) => c.tagName !== 'BUTTON').map((c) => c.textContent).join(' '))),
+    open(file) {
+      const row = q('.cf__file').find((r) => clean(r.querySelector('.cf__name')?.textContent).startsWith(file));
+      const b = row?.querySelector<HTMLButtonElement>('button');
+      if (!b || b.disabled) throw new Error(`no saved craft ${JSON.stringify(file)} can be opened: ${craft.files().join(' / ')}`);
+      b.click();
+      flushSync();
+    },
+    type(text) {
+      const input = bar().querySelector<HTMLInputElement>('.tf__input');
+      if (!input) throw new Error('the craft bar has no field to type in');
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    },
   };
 
   const stack: Stack = {
@@ -163,6 +224,7 @@ export function mountStack(client: TopicClient): Stack {
     },
     highlighted,
     tanks,
+    craft,
     destroy() {
       void unmount(app);
       target.remove();

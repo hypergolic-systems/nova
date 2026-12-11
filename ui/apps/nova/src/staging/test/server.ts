@@ -13,8 +13,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
-import { CatalogTopic, EditorCraftTopic, TopicClient, type SocketLike } from '@nova/topic-client/core';
-import type { EditorCraft } from '@nova/topic-client/proto';
+import { CatalogTopic, CraftFilesTopic, EditorCraftTopic, TopicClient, type SocketLike } from '@nova/topic-client/core';
+import type { Catalog, CraftFiles, EditorCraft } from '@nova/topic-client/proto';
 import type WebSocketType from 'ws';
 import { mountStack, until, type Stack } from './driver';
 
@@ -42,6 +42,10 @@ export interface EditorSession {
   stack: Stack;
   /** The server's document, from a subscription of the test's own. */
   doc(): EditorCraft;
+  /** The server's catalogue, likewise. */
+  catalog(): Catalog;
+  /** The server's list of craft files, likewise. */
+  files(): CraftFiles | undefined;
   /** One of the editor's moves, made by the stand-in for KSP. Resolves
    *  with its answer ("ok key=9 revision=12"). */
   editor(move: string): Promise<string>;
@@ -73,15 +77,19 @@ export async function startEditor(craft: string): Promise<EditorSession> {
   client.connect(announcement.topics, announcement.token);
   let doc: EditorCraft | undefined;
   client.subscribe(EditorCraftTopic, undefined, (s) => { doc = s.data; });
-  let catalogued = false;
-  client.subscribe(CatalogTopic, undefined, (c) => { catalogued = !!c.data; });
+  let catalog: Catalog | undefined;
+  client.subscribe(CatalogTopic, undefined, (c) => { catalog = c.data; });
+  let files: CraftFiles | undefined;
+  client.subscribe(CraftFilesTopic, undefined, (f) => { files = f.data; });
   const stack = mountStack(client);
-  await until('the craft and the catalogue to arrive', () => !!doc && catalogued && stack.all().length > 0 && !/Waiting for nova-server/.test(stack.all() + stack.tanks.all()));
+  await until('the craft and the catalogue to arrive', () => !!doc && !!catalog && stack.all().length > 0 && !/Waiting for nova-server/.test(stack.all() + stack.tanks.all()));
 
   return {
     client,
     stack,
     doc: () => doc!,
+    catalog: () => catalog!,
+    files: () => files,
     async editor(move) {
       const answer = new Promise<string>((res) => lines.once('line', res));
       pilot.stdin!.write(move + '\n');

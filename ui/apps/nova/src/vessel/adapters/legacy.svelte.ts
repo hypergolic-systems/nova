@@ -17,6 +17,7 @@ import { useNovaEditorParts, useNovaParts, useNovaScienceParts, useNovaStoragePa
 import { useNovaEditorShipStructure } from '../../telemetry/use-nova-editor-ship-structure.svelte';
 import { useNovaVesselState } from '../../telemetry/use-nova-vessel-state.svelte';
 import { useOrbit } from '../../telemetry/use-orbit.svelte';
+import type { CraftFilesModel } from '../../craft/model';
 import { useEditorCraft } from '../../staging/editor.svelte';
 import { stagingHeadline } from '../../staging/model';
 import type { VesselViewModel } from '../view-model';
@@ -151,7 +152,7 @@ export function useLegacyVesselModel(vesselId: () => string | undefined): ModelR
  * document for what is the server's alone: the name, whether the craft can
  * be launched, and staging. Nothing here reads stock's staging.
  */
-export function useEditorCraftModel(focusPartId: () => string | null): ModelRef {
+export function useEditorCraftModel(focusPartId: () => string | null): ModelRef & { readonly files: CraftFilesModel } {
   const { highlight } = useSender();
   const structure = useNovaEditorShipStructure();
   const parts = useNovaEditorParts();
@@ -209,5 +210,6 @@ export function useEditorCraftModel(focusPartId: () => string | null): ModelRef 
     get current() {
       return model;
     },
+    files: craft.files,
   };
 }

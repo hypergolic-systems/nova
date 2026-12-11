@@ -105,6 +105,11 @@ export interface TankCooler {
    *  switchable here (the editor). */
   controlId?: string;
   pending?: boolean;
+  /** What the cooler draws now and what it draws at full at the stage it
+   *  is set to, watts. Absent: the source does not say. Less than rated:
+   *  the vessel cannot power it, and the slice loses more. */
+  power?: number;
+  ratedPower?: number;
 }
 
 /** One resource on one part. */
@@ -126,11 +131,15 @@ export function coolerAction(c: { stage: number; maxStage: number }): string {
   return c.maxStage === 1 ? 'Start cooler' : `Cooler to stage ${next}`;
 }
 
-export function coolerState(c: { tier: number; stage: number; maxStage: number }): string {
+export function coolerState(c: { tier: number; stage: number; maxStage: number; power?: number; ratedPower?: number }): string {
   const tier = TIER_LABELS[c.tier] ?? '';
   if (c.maxStage === 0) return `${tier} insulation`;
   if (c.stage === 0) return `${tier} cooler off`;
-  return c.maxStage === 1 ? `${tier} cooler running` : `${tier} cooler at stage ${c.stage}`;
+  const state = c.maxStage === 1 ? `${tier} cooler running` : `${tier} cooler at stage ${c.stage}`;
+  if (c.ratedPower === undefined || c.ratedPower <= 0) return state;
+  // What it draws against what it needs: short of power it cools less.
+  const drawn = c.power ?? 0;
+  return drawn < c.ratedPower - 0.005 ? `${state}, ${qty(drawn, 'W')} of ${qty(c.ratedPower, 'W')}` : `${state}, ${qty(c.ratedPower, 'W')}`;
 }
 
 export function nextCoolerStage(c: { stage: number; maxStage: number }): number {
@@ -192,11 +201,11 @@ export function tankStores(rows: TankRow[], ut: number): TankStores {
   for (const g of groups.values()) {
     g.store.amount = sumRamps(g.ramps, ut);
     if (g.boiloff > 0) {
-      // Shown per hour: "day" would be read as the six-hour Kerbin day
-      // the rest of the UI counts in.
-      const perHour = g.boiloff * 3600;
-      const pct = g.store.amount.max > 0 ? ((perHour / g.store.amount.max) * 100).toFixed(2) : '0';
-      g.store.note = `boil-off ${qty(perHour, g.store.unit)}/h, ${pct}% of capacity an hour`;
+      // As the old tanks view wrote it: litres and percent of capacity a
+      // day of 86 400 s, three decimals so 3.000, 0.300 and 0.030 line up.
+      const perDay = g.boiloff * 86_400;
+      const pct = g.store.amount.max > 0 ? ((perDay / g.store.amount.max) * 100).toFixed(3) : '0.000';
+      g.store.note = `boil-off ${qty(perDay, g.store.unit)}/d, ${pct} %/d`;
     }
     parts[g.store.id] = g.store.children!.map((c) => parts[c.id][0]);
     stores.push(g.store);

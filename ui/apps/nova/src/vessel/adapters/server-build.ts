@@ -111,7 +111,10 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
               // cooler is the one shown and switched.
               cooler:
                 s.tier > 0
-                  ? { tier: s.tier, stage: s.coolingStage, maxStage: s.coolingMaxStage, controlId, pending: controlId ? opts.pending?.(controlId) : false }
+                  ? {
+                      tier: s.tier, stage: s.coolingStage, maxStage: s.coolingMaxStage, controlId, pending: controlId ? opts.pending?.(controlId) : false,
+                      power: s.coolerPower, ratedPower: s.coolerRatedPower,
+                    }
                   : undefined,
             },
             ramps: [],
@@ -162,6 +165,7 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
     const generators: Unit[] = [];
     const cells: Unit[] = [];
     const loads: Unit[] = [];
+    const coolerLoads: Unit[] = [];
     const parts: Record<string, string[]> = {};
     let capacity = 0;
     let low = false;
@@ -174,7 +178,7 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
         if (b.low) low = true;
       }
       entry.devices.forEach((d, i) => {
-        const producer = d.kind !== PowerDeviceKind.LOAD;
+        const producer = d.kind !== PowerDeviceKind.LOAD && d.kind !== PowerDeviceKind.CRYOCOOLER;
         const magnitude = Math.abs(d.power);
         const u: Unit = { id: `pwr/dev/${part}:${i}`, name: title(part), count: 1, active: d.on ? 1 : 0, state: d.on ? 'on' : 'off', value: magnitude };
         parts[u.id] = [String(part)];
@@ -189,6 +193,12 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
           cells.push(u);
         } else if (d.kind === PowerDeviceKind.GENERATOR) {
           generators.push(u);
+        } else if (d.kind === PowerDeviceKind.CRYOCOOLER) {
+          // One per part with cooled tanks. Short of power it runs less:
+          // the note says what it would draw. A lone cooler's row is
+          // named for its part, so the note says what it is.
+          u.note = u.note ? `cryocooler, ${u.note}` : 'cryocooler';
+          coolerLoads.push(u);
         } else {
           loads.push(u);
         }
@@ -199,9 +209,10 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
       ...groupUnits('pwr/rtg', 'RTGs', generators),
       ...groupUnits('pwr/cell', 'Fuel cells', cells),
     ];
-    // The schema has one kind for every consumer, so they cannot be
-    // sorted into avionics, coolers, wheels as the mod path does.
-    const demand = groupUnits('pwr/load', 'Loads', loads);
+    // Cryocoolers have a kind of their own; every other consumer shares
+    // one, so they cannot be sorted into avionics, wheels and the rest as
+    // the mod path does.
+    const demand = [...groupUnits('pwr/cooler', 'Cryocoolers', coolerLoads), ...groupUnits('pwr/load', 'Loads', loads)];
     const sub = powerSubsystem(batteryStore(batteries, ut), supply, demand, capacity, 'live');
     if (sub) {
       subsystems.pwr = sub;

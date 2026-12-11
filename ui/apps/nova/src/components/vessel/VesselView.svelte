@@ -245,8 +245,7 @@
   .vv__hold { height: 35px; background: var(--nv-raise); }
   .vv__quiet { color: var(--nv-fg-3); }
   .vv__launch { display: flex; align-items: baseline; gap: 6px; color: var(--nv-caution); line-height: 1.35; }
-  .vv__launch :global(.sm), .vv__notice :global(.sm) { position: relative; top: 1px; }
-  .vv__notice { display: flex; align-items: baseline; gap: 6px; color: var(--nv-fg-2); line-height: 1.35; }
+  .vv__launch :global(.sm) { position: relative; top: 1px; }
   .vv__stores { padding-top: 5px; border-top: 1px solid var(--nv-rule); }
   .vv__more { color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
   .vv__unserved { margin: 0; padding: 6px var(--nv-s3) 8px; border-top: 1px solid var(--nv-rule); color: var(--nv-fg-3); }

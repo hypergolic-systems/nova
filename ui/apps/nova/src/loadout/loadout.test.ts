@@ -10,8 +10,8 @@ import type { CraftDoc } from '../staging/model';
 import { catalogFromWire, craftFromWire } from '../staging/wire';
 import { designPropulsion } from '../vessel/adapters/editor-build';
 import {
-  addable, cannotHold, chosenInsulation, designTankRows, engineGroups, engineLoadout, mixtureMatches, tierLosses, filled, footprint, freeVolume, propellantMass, sliceFootprint, tankGroups, tankOf,
-  withAdded, withBoundary, withCapacity, withTier, without,
+  addable, capacityUnder, designTankRows, engineGroups, filled, footprint, freeVolume, propellantMass, sliceFootprint, tankEngines, tankGroups, tankOf, tierPreview,
+  withAdded, withCapacity, withFootprint, withResource, withTier, without,
 } from './build';
 import type { LoadoutModel, LoadoutSlice, TankGroup } from './model';
 
@@ -79,8 +79,9 @@ describe('the arithmetic of a loadout', () => {
   it('offers only what the tank may hold, can be stored by the litre, and is not there already', () => {
     const cryo = named('CT-2');
     expect(addable(cryo, cryo.slices, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon']);
-    expect(addable(named('PB-X150'), [], catalog).map((r) => r.name)).toEqual(['Xenon']);
-    expect(addable(named('PB-X150'), named('PB-X150').slices, catalog)).toEqual([]);
+    // A tank whose contents its definition fixes is offered nothing else.
+    expect(addable(named('PB-X150'), [], catalog)).toEqual([]);
+    expect(addable({ ...cryo, holds: ['Xenon', 'Methane'] }, cryo.slices, catalog).map((r) => r.name)).toEqual(['Methane', 'Xenon']);
     expect(addable(cryo, cryo.slices, undefined)).toEqual([]);
   });
 });
@@ -90,7 +91,6 @@ describe('the changes a player can make', () => {
 
   it('each returns the whole loadout, changed in one place and nowhere else', () => {
     expect(withCapacity(cryo.slices, 1, 500)).toEqual([cryo.slices[0], { ...cryo.slices[1], capacity: 500 }]);
-    expect(withTier(cryo.slices, 0, 3)).toEqual([{ ...cryo.slices[0], tier: 3 }, cryo.slices[1]]);
     expect(without(cryo.slices, 0)).toEqual([cryo.slices[1]]);
     // The tank's own slices are never touched.
     expect(cryo.slices).toEqual(named('CT-2').slices);
@@ -110,37 +110,57 @@ describe('the changes a player can make', () => {
     expect(filled(cryo, added, 0, catalog)).toBeNull();
   });
 
-  it('a boundary moved anywhere leaves a loadout that fits, with every slice still there', () => {
+  it('a change of tier keeps the room the slice takes, so it always fits and no other slice moves', () => {
+    for (const slices of [cryo.slices, withAdded(cryo, cryo.slices, 'RP-1', catalog)!]) {
+      const before = footprint(slices, catalog);
+      for (let at = 0; at < slices.length; at++) {
+        for (const tier of [0, 1, 2, 3]) {
+          const out = withTier(slices, at, tier, catalog);
+          expect(out[at].tier).toBe(tier);
+          expect(out.filter((_, i) => i !== at)).toEqual(slices.filter((_, i) => i !== at));
+          // The same room, to the tenth of a litre capacities are kept to.
+          expect(footprint(out, catalog)).toBeCloseTo(before, 9);
+          expect(out[at].capacity).toBe(capacityUnder(slices[at], tier, catalog));
+        }
+      }
+    }
+    // 1 800 L under BAC takes 1 890 L: that room holds 1 890 L under MLI and 1 718.1 L under ZBO.
+    expect([0, 1, 2, 3].map((t) => Math.round(capacityUnder(cryo.slices[0], t, catalog) * 10) / 10)).toEqual([1890, 1800, 1800, 1718.2]);
+    // There and back again is where it started.
+    for (const via of [0, 1, 3]) expect(withTier(withTier(cryo.slices, 0, via, catalog), 0, 2, catalog)[0].capacity).toBeCloseTo(1800, 9);
+  });
+
+  it('another resource takes a slice\'s litres; its insulation stays only if the new one boils off too', () => {
+    expect(withResource(cryo.slices, 0, 'Methane', catalog)).toEqual([{ resource: 'Methane', capacity: 1800, tier: 2 }, cryo.slices[1]]);
+    expect(withResource(cryo.slices, 0, 'RP-1', catalog)).toEqual([{ resource: 'RP-1', capacity: 1800, tier: 0 }, cryo.slices[1]]);
+  });
+
+  it('the edge of a slice moved anywhere changes that slice alone, against what is free, and always fits', () => {
     const loadouts: LoadoutSlice[][] = [
       cryo.slices,
       withAdded(cryo, cryo.slices, 'RP-1', catalog)!,
       [{ resource: 'Liquid Hydrogen', capacity: 900, tier: 3 }, { resource: 'Methane', capacity: 600, tier: 1 }, { resource: 'Liquid Oxygen', capacity: 700, tier: 0 }],
     ];
     for (const slices of loadouts) {
-      const before = footprint(slices, catalog);
+      const room = Math.max(0, freeVolume(cryo, slices, catalog));
       for (let at = 0; at < slices.length; at++) {
+        const mine = sliceFootprint(slices[at], catalog);
         for (const litres of [-500, 0, 1, 137.3, 900, 1890, 2650, 2800, 9999]) {
-          const out = withBoundary(cryo, slices, at, litres, catalog);
-          const label = `${slices.length} slices, boundary ${at} to ${litres}`;
-          expect(out.map((s) => [s.resource, s.tier]), label).toEqual(slices.map((s) => [s.resource, s.tier]));
-          for (const s of out) expect(s.capacity, label).toBeGreaterThan(0);
+          const out = withFootprint(cryo, slices, at, litres, catalog);
+          const label = `${slices.length} slices, edge ${at} to ${litres}`;
+          expect(out.filter((_, i) => i !== at), label).toEqual(slices.filter((_, i) => i !== at));
+          expect([out[at].resource, out[at].tier], label).toEqual([slices[at].resource, slices[at].tier]);
+          expect(out[at].capacity, label).toBeGreaterThan(0);
           expect(footprint(out, catalog), label).toBeLessThanOrEqual(cryo.volume + 1e-6);
-          // Only the slice and its neighbour change.
-          out.forEach((s, i) => {
-            if (i !== at && i !== at + 1) expect(s, label).toEqual(slices[i]);
-          });
-          // Between two slices nothing is gained (a rounding's worth may be lost).
-          if (at < slices.length - 1) {
-            expect(footprint(out, catalog), label).toBeLessThanOrEqual(before + 1e-6);
-            expect(footprint(out, catalog), label).toBeGreaterThan(before - 0.3);
-          }
+          // It takes at most what was free, and gives back at most itself.
+          expect(sliceFootprint(out[at], catalog), label).toBeLessThanOrEqual(mine + room + 1e-6);
         }
       }
     }
   });
 });
 
-describe('engines a tank can be loaded for', () => {
+describe('engines a tank can be balanced for', () => {
   it('lists the craft\'s liquid engines once per definition and stage, first to fire first, and no solid motor', () => {
     for (const name of CRAFT_FIXTURES) {
       const doc = fixture(name);
@@ -155,59 +175,73 @@ describe('engines a tank can be loaded for', () => {
         expect(g.propellants.reduce((a, x) => a + x.fraction, 0), name).toBeCloseTo(1, 9);
       }
     }
-    expect(engineGroups(fixture('engines')).map((g) => [g.title, g.parts.length, g.stage])).toEqual([
-      ['LV-909 "Terrier" Liquid Fuel Engine', 1, 3],
-      ['LV-T45 "Swivel" Liquid Fuel Engine', 1, 3],
-    ]);
     expect(engineGroups(fixture('no-engine'))).toEqual([]);
   });
 
-  it('an engine\'s loadout fills the tank in its proportions under plain insulation, and is recognised as its mixture', () => {
-    const [terrier, swivel] = engineGroups(fixture('engines'));
-    const made = engineLoadout(2000, swivel.propellants);
-    expect(made).toEqual([{ resource: 'RP-1', capacity: 800, tier: 0 }, { resource: 'Liquid Oxygen', capacity: 1200, tier: 0 }]);
-    expect(footprint(made, catalog)).toBe(2000);
-    expect(mixtureMatches(made, swivel.propellants)).toBe(true);
-    expect(mixtureMatches(made, terrier.propellants)).toBe(false);
-    // The same mixture, half as much, insulated: still that engine's.
-    expect(mixtureMatches(made.map((s) => ({ ...s, capacity: s.capacity / 2, tier: 3 })), swivel.propellants)).toBe(true);
-    expect(mixtureMatches([made[0]], swivel.propellants)).toBe(false);
-    expect(mixtureMatches([], swivel.propellants)).toBe(false);
+  it('offers a tank exactly the engines that draw from it, in the server\'s order, the first as automatic\'s choice', () => {
+    for (const name of CRAFT_FIXTURES) {
+      const doc = fixture(name);
+      const groups = engineGroups(doc);
+      for (const tank of tankGroups(doc)) {
+        const rows = tankEngines(tank, groups);
+        // Every engine that draws from it is in one row, and no row holds one that does not head a group of drawing engines.
+        for (const id of tank.engines) expect(rows.some((r) => r.group.parts.includes(id)), `${name} ${tank.title}`).toBe(true);
+        for (const r of rows) expect(tank.engines).toContain(r.engine);
+        expect(rows.filter((r) => r.automatic).length).toBe(rows.length > 0 ? 1 : 0);
+        if (rows.length > 0) expect(rows[0].engine).toBe(tank.engines[0]);
+        expect(rows.filter((r) => r.balanced).length).toBe(tank.loadedFor !== 0 && tank.engines.includes(tank.loadedFor) ? 1 : 0);
+      }
+    }
+    const doc = fixture('engines');
+    const groups = engineGroups(doc);
+    const [fuel, , , unloaded] = tankGroups(doc);
+    expect(tankEngines(fuel, groups).map((r) => [r.group.title, r.automatic, r.balanced])).toEqual([
+      ['LV-909 "Terrier" Liquid Fuel Engine', true, true],
+      ['LV-T45 "Swivel" Liquid Fuel Engine', false, false],
+    ]);
+    // Below a decoupler with no engine of its own: nothing draws from it.
+    expect(unloaded.uninitialised).toBe(true);
+    expect(tankEngines(unloaded, groups)).toEqual([]);
   });
 
-  it('knows from the definition alone when a tank cannot hold what an engine burns', () => {
-    const [terrier] = engineGroups(fixture('engines'));
-    expect(cannotHold({ holds: [] }, terrier.propellants)).toEqual([]);
-    expect(cannotHold({ holds: ['Hydrazine'] }, terrier.propellants)).toEqual(['Methane', 'Liquid Oxygen']);
-    expect(cannotHold({ holds: ['Liquid Oxygen', 'Methane'] }, terrier.propellants)).toEqual([]);
-  });
-
-  it('names the insulation a loading for an engine would drop', () => {
-    expect(chosenInsulation(named('CT-2').slices).map((s) => [s.resource, s.tier])).toEqual([['Liquid Hydrogen', 2]]);
-    expect(chosenInsulation(named('FL-T400').slices)).toEqual([]);
+  it('knows a tank whose contents are fixed from the document, and offers it nothing', () => {
+    const tanks = tanker();
+    expect(tanks.filter((t) => t.fixed).map((t) => t.title)).toEqual(['FL-R25 RCS Fuel Tank', 'PB-X150 Xenon Container']);
+    for (const t of tanks.filter((x) => x.fixed)) expect(addable(t, [], catalog)).toEqual([]);
   });
 });
 
-describe('what insulation saves', () => {
-  it('is the resource\'s uncooled loss times the share each tier leaves, and nothing else', () => {
-    const hydrogen = tierLosses('Liquid Hydrogen', catalog);
-    const perHour = 5.0e-6 * 3600;
-    expect(hydrogen.map((l) => l.tier)).toEqual([0, 1, 2, 3]);
-    for (const l of hydrogen) {
-      const t = catalog.tiers.find((x) => x.tier === l.tier)!;
-      expect(l.off).toBeCloseTo(perHour * t.boiloffFraction[0], 12);
-      expect(l.cooled).toBeCloseTo(perHour * t.boiloffFraction[t.boiloffFraction.length - 1], 12);
-      expect(l.cooler).toBe(t.coolingMaxStage > 0);
-      expect(l.cooled).toBeLessThanOrEqual(l.off);
+describe('what insulation does, before it is chosen', () => {
+  const hydrogen = named('CT-2').slices[0];
+
+  it('is the catalogue\'s figures for the resource and tier, per litre, times what the slice would hold', () => {
+    const r = catalog.resources.find((x) => x.name === 'Liquid Hydrogen')!;
+    for (const t of catalog.tiers) {
+      const view = tierPreview(hydrogen, t.tier, catalog);
+      const table = r.insulation.find((x) => x.tier === t.tier)!;
+      expect(view.capacity).toBe(capacityUnder(hydrogen, t.tier, catalog));
+      expect(view.hardware).toBeCloseTo(view.capacity * t.volumePenalty, 9);
+      expect(view.stages).toHaveLength(table.stages.length);
+      view.stages.forEach((st, i) => {
+        expect(st.stage).toBe(i);
+        expect(st.boiloffPerDay).toBe(table.stages[i].boiloffPerDay);
+        expect(st.power).toBeCloseTo(table.stages[i].powerPerLitre * view.capacity, 9);
+        expect(st.heat).toBeCloseTo(table.stages[i].heatPerLitre * view.capacity, 9);
+      });
+      // The cooler off draws nothing; each stage loses no more than the one before.
+      expect([view.stages[0].power, view.stages[0].heat]).toEqual([0, 0]);
+      for (let i = 1; i < view.stages.length; i++) expect(view.stages[i].boiloffPerDay).toBeLessThanOrEqual(view.stages[i - 1].boiloffPerDay);
     }
-    // Heavier insulation alone leaves a tenth of what plain insulation loses.
-    expect(hydrogen[1].off).toBeCloseTo(hydrogen[0].off * 0.1, 12);
+    // The old design's table: heavy insulation a tenth of plain; a cooler a tenth of that again; zero boil-off, none.
+    const off = (tier: number) => tierPreview(hydrogen, tier, catalog).stages[0].boiloffPerDay;
+    expect(off(1) / off(0)).toBeCloseTo(0.1, 9);
+    expect(tierPreview(hydrogen, 2, catalog).stages[1].boiloffPerDay / off(0)).toBeCloseTo(0.01, 9);
+    expect(tierPreview(hydrogen, 3, catalog).stages.at(-1)!.boiloffPerDay).toBe(0);
   });
 
-  it('has nothing to say of a resource that does not boil off, or without the catalogue', () => {
-    expect(tierLosses('RP-1', catalog)).toEqual([]);
-    expect(tierLosses('Liquid Hydrogen', undefined)).toEqual([]);
-    expect(tierLosses('Unobtainium', catalog)).toEqual([]);
+  it('has no stages to show for a resource the catalogue says nothing of, or without the catalogue', () => {
+    expect(tierPreview({ resource: 'RP-1', capacity: 100, tier: 0 }, 2, catalog).stages).toEqual([]);
+    expect(tierPreview(hydrogen, 2, undefined)).toMatchObject({ capacity: 1800, hardware: 0, stages: [] });
   });
 });
 

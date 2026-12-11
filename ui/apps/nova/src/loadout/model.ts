@@ -71,6 +71,16 @@ export interface TankGroup {
   /** Not loaded yet: nothing in it, and no loadout chosen. The server
    *  loads it for the first engine connected to it. */
   uninitialised: boolean;
+  /** The engines that draw from it (part ids), the server's choice
+   *  first: the first is the one automatic loading would take, and a
+   *  balance is accepted for exactly these. */
+  engines: number[];
+  /** The engine it was last balanced for; 0 once loaded by hand, or if
+   *  that engine has left the craft. */
+  loadedFor: number;
+  /** Its contents are fixed by its definition: it is offered neither an
+   *  engine nor another resource. */
+  fixed: boolean;
 }
 
 /** An engine of the craft a tank could be loaded for, or the members of a
@@ -103,13 +113,13 @@ export interface LoadoutModel {
    *  automatic loading (for the engine that draws from it, if one does). */
   apply(tank: TankGroup, slices: LoadoutSlice[]): void;
   /** The liquid engines of the craft, first to fire first. Which of them
-   *  draw from a given tank the document does not say: the server knows,
-   *  and refuses a loading for one that does not. */
+   *  draw from a tank is the tank's to say (`TankGroup.engines`). */
   engines: EngineGroup[];
   /** Solid motors on the craft: they burn their own grain and load no tank. */
   solidMotors: number;
-  /** Load every part of the group for an engine, in the proportions it
-   *  burns, replacing what the tank holds. `engine`: the part. */
+  /** Balance every part of the group for an engine: what it burns, in
+   *  its proportions, filling the tank. Insulation chosen for a resource
+   *  that stays is kept. `engine`: the part. */
   loadForEngine(tank: TankGroup, engine: number): void;
   dismissRefusal(): void;
   /** Light these parts in the scene; an empty list clears. */

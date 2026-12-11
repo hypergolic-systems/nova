@@ -86,6 +86,8 @@ for (const s of scenarios) {
   const { target, ws, cdp } = await open();
   const evaluate = async (expr) => (await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
   await cdp('Runtime.enable'); await cdp('Page.enable');
+  // The browser's own cache outlives a dev-server restart and serves stale modules.
+  await cdp('Network.enable'); await cdp('Network.setCacheDisabled', { cacheDisabled: true });
   const w = s.w ?? 1920, h = s.h ?? 1080;
   await cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: s.dpr ?? 1, mobile: false });
   await cdp('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });

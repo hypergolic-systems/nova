@@ -33,6 +33,7 @@
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
   import SideRack from './components/SideRack.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
+  import CraftBar from './components/craft/CraftBar.svelte';
   import VesselView from './components/vessel/VesselView.svelte';
   import { useEditorCraftModel } from './vessel/adapters/legacy.svelte';
   import { NovaPartTopic, decodePart, type NovaPart } from './telemetry/nova-topics';
@@ -147,7 +148,11 @@
       storageKey="nova.editor.rack.open"
       defaultOpen={['prp', 'pwr', 'staging']}
       focus={focusPartId ? 'prp' : null}
-    />
+    >
+      {#snippet banner()}
+        <CraftBar model={craft.files} />
+      {/snippet}
+    </VesselView>
   </SideRack>
 {/if}
 

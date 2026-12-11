@@ -90,6 +90,7 @@ import('./design/pointer.svelte').then(({ setPointer }) => {
 //     (`tanks` has one of each kind of tank, for the loadout editor)
 //   &delay=3000     hold every command's answer, to see a pending control
 //   &catalog=off    the server has not sent its catalogue yet
+//   &files=none     no craft has been saved yet (the craft browser's empty state)
 //   ?scene=staging&doc=...   the stack alone, design and live side by side
 // Against a real server (`?nova=ws://...`) the document is whatever is
 // open there; `just ui-dev-editor` opens one.
@@ -98,6 +99,7 @@ if ((scene === 'editor' || scene === 'staging') && !nova) {
   await fetch(`/nova-mock/craft?name=${encodeURIComponent(params.get('doc') ?? 'three-stage')}`).catch(() => {});
   await fetch(`/nova-mock/delay?ms=${delay}`).catch(() => {});
   await fetch(`/nova-mock/catalog?serve=${params.get('catalog') === 'off' ? 0 : 1}`).catch(() => {});
+  await fetch(`/nova-mock/files?set=${params.get('files') === 'none' ? 'none' : 'some'}`).catch(() => {});
 }
 
 const loader: Record<string, () => Promise<{ default: any }>> = {
