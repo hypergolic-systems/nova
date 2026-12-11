@@ -443,7 +443,7 @@ harness-nova-editor-install: test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
     just client-install "{{harness_nova_full_dir}}"
 
-harness-nova-editor scenarios="nova-editor nova-editor-parts": harness-nova-editor-install
+harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-files nova-editor-history": harness-nova-editor-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
         --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
