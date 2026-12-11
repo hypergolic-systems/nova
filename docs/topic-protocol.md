@@ -370,7 +370,7 @@ Conventions adopted in the schema:
 
 The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
 
-For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands as the server does.
+For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT` and `CATALOG` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands and `SetTankLoadout` as the server does.
 
 The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
 

@@ -1,10 +1,10 @@
 # Nova UI design
 
-Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative. §17 is the staging stack, Nova's own, on nova-server's craft document (2026-12-11).
+Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative. §17 is the staging stack and §18 the tank loadout editor, both Nova's own, on nova-server's craft document (2026-12-11).
 
 This document describes how the Nova UI looks, how it is organised, and why. The code is in `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the vessel view in `components/vessel/` with its model and adapters in `vessel/`, the rest of the flight HUD in `components/flight/`, and the shapes nova-server is being built to serve in `design/`.
 
-Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene. The vessel view's (§16) are in [`docs/ui-design/vessel-view`](ui-design/vessel-view); the tracking station's (§14, §15) in [`docs/ui-design/tracking`](ui-design/tracking); the staging stack's (§17) in [`docs/ui-design/staging`](ui-design/staging).
+Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene. The vessel view's (§16) are in [`docs/ui-design/vessel-view`](ui-design/vessel-view); the tracking station's (§14, §15) in [`docs/ui-design/tracking`](ui-design/tracking); the staging stack's (§17) in [`docs/ui-design/staging`](ui-design/staging); the tank loadout editor's (§18) in [`docs/ui-design/loadout`](ui-design/loadout).
 
 ## 1. What was wrong
 
@@ -61,7 +61,7 @@ What was good, and kept: the rack as a place (right edge, resizable, collapsible
 
 ## 4. Editor, R&D, main menu
 
-- **Editor.** The vessel view again, in its design mode (§16.5), fed by the craft being built. Its Staging section is Nova's staging stack (§17), from nova-server's craft document. The tank loadout editor is an instrument of its propulsion section and keeps its layout; its type and colours follow the tokens. The split bar that shows how a tank is divided between two propellants keeps one hue per resource: it is a composition diagram, the one place where telling resources apart by colour is the point. (`after/editor.png`, `vessel-view/editor-design.png`)
+- **Editor.** The vessel view again, in its design mode (§16.5), fed by the craft being built. Its Staging section is Nova's staging stack (§17), from nova-server's craft document. The tank loadout editor (§18) is an instrument of its propulsion section, rebuilt on the same document. The bar that shows how a tank is divided keeps one hue per resource: it is a composition diagram, the one place where telling resources apart by colour is the point. (`after/editor.png`, `vessel-view/editor-design.png`)
 - **R&D.** Full screen, opaque. Body tree with completion on the left, detail on the right. Long-term study cells fill with brightness proportional to fidelity; the selected cell is ringed cyan. (`after/rnd.png`)
 - **Main menu.** The Nova mark in the UI's face and white. One entrance animation, then still. (`after/mainmenu.png`)
 
@@ -119,7 +119,8 @@ Weight carries hierarchy: bold for names, totals and times; regular for everythi
 | `vessel/VesselView` | **The vessel view** (§16): one vessel, from a `VesselViewModel`, at a depth (`glance`, `summary`, `full`). Used by every scene. Draws no frame. |
 | `vessel/VesselSection` | The inside of any subsystem section: stores, supply and demand, facts, instruments. |
 | `vessel/VesselHeader` | Identity and orbit: the first three lines of the view at every depth. |
-| `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor and the staging stack (§17). |
+| `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor (§18) and the staging stack (§17). |
+| `loadout/TankLoadout`, `TankEditor` | **The tank loadout editor** (§18): the craft's tanks, each opening to how its volume is divided. |
 | `staging/StagingStack` | **The staging stack** (§17): stages in firing order from a `StagingModel`, editable in the editor (`design`), read-only in flight (`live`). |
 | `vessel/VesselViewLayer` | The view for what the player points at in KSP's own UI: a glance beside the thing hovered, and the selected vessel docked (§14). |
 | `common/AccordionSection` | A section: title, status mark, headline. |
@@ -173,7 +174,7 @@ The page is an offscreen Chromium composited into the game frame, with a transpa
 - **Closed sections are not mounted.** On the 1,012-part station the vessel view is about 225 elements with every section closed and about 650 with all seven open (measured); it does not grow with part count until a group is opened, and then by eight rows at a time.
 - **One set of subscriptions per vessel.** On the mod's topics the view holds one subscription per part and per topic kind, shared by every section. The section bodies it replaced each held their own (issue #19). On nova-server's topics the model is rebuilt only when a frame arrives; numbers move from the clock.
 - **Fonts**: 46 kB inlined once, no requests from Nova. Dragonglass's own stylesheet still imports two families from Google Fonts, and its instruments use one of them (§11).
-- No animation runs indefinitely in the new code. The goo chamber, the tank loadout editor and the part popup, which were left alone, still contain endless pulses (§11).
+- No animation runs indefinitely in the new code. The goo chamber and the part popup, which were left alone, still contain endless pulses (§11). The tank loadout editor was rebuilt (§18) and has none.
 
 Not measured: frame time in CEF. That needs the game.
 
@@ -183,7 +184,7 @@ Not measured: frame time in CEF. That needs the game.
 
 **Implemented on real data paths**: the vessel view (§16). In the game today it is fed by the mod's topics: identity, tiles, key stores and every section (power, propulsion, thermal, comms, crew, science) with every control that existed, on the shared rows (`after/flight-today-in-game-kerbin.png`, `vessel-view/today-in-game-every-section.png`). There is no horizon, annunciator or fleet, because nothing serves forecasts or other vessels. The editor is the same view in design mode.
 
-**Brought into line mechanically, not redesigned**: the tank loadout editor, the part info popup, R&D. Type sizes, case, tracking, glows and decorative mint were normalised by script and spot-checked. Their row layouts are their own.
+**Brought into line mechanically, not redesigned**: the part info popup, R&D. (The tank loadout editor was one of these; it is rebuilt, §18.) Type sizes, case, tracking, glows and decorative mint were normalised by script and spot-checked. Their row layouts are their own.
 
 **Left alone**: Dragonglass's navball, tapes and staging stack. The science instrument drawings and the goo chamber, now instruments of the science section (the goo chamber still has its own upper-case labels and animation). Positional-JSON topic decoders.
 
@@ -191,8 +192,8 @@ Not measured: frame time in CEF. That needs the game.
 
 - Dragonglass's instruments ignore the UI scale; both `zoom` and a transform misplace the WebGL navball. Their labels are 6–7 px at 1×.
 - Dragonglass's `tokens.css` imports Azeret Mono and Unica One from Google Fonts and its instruments use Azeret Mono; offline they fall back.
-- The modal and the editor's part popup do not follow the UI scale.
-- Endless animations remain in the goo chamber, the tank loadout editor and the part popup.
+- The modal and the editor's part popup do not follow the UI scale. (The tank loadout editor's own menu, which did not either, is gone: §18.)
+- Endless animations remain in the goo chamber and the part popup.
 - There is no settings surface for scale and density; they are read from `localStorage` and from `?scale=` / `?density=`.
 - Sub-pixel hairlines at fractional scales (1.35× at 1440p) are untested in CEF.
 - B612 lacks subscript digits, Δ and arrows; those glyphs come from a system fallback font. Seen working in desktop Chrome on Linux only.
@@ -216,6 +217,7 @@ Dev URLs (`just ui-dev`):
 | `/?fixture=off&craft=full&nova=off` | The same, for a craft with one of every kind of hardware. Its buttons work. |
 | `/?scene=editor`, `rnd`, `mainmenu` | The other scenes. `&craft=pelican` puts the fixture fleet's Pelican in the editor. |
 | `/?scene=editor&doc=three-stage` | The editor's craft document on the mock server: `two-stage`, `large` (15 stages, 85 parts that fire), `empty`, `probe`, `satellite`, `detached`, `undefined-part`, `unstaged`, `none`. `&delay=3000` holds every command's answer. `&nova=off`: no server. |
+| `/?scene=editor&doc=tanks` | One of each kind of tank, for the loadout editor (§18). `&catalog=off`: before the server's catalogue arrives. |
 | `/?scene=staging&doc=…` | The staging stack alone, design and live side by side. |
 | `/?scene=tracking` | The vessel view over a mock of the stock tracking station. Hover its rows and icons for a glance; click one for the full view. `&fixture=quiet`, `urgent`, `many`, `empty`; `&fixture=off` for nova-server's topics (the mock server). |
 | `/?scene=mission-control` | The parked full tracking station (§15). `&select=<vessel id>`, same fixtures. |
@@ -598,13 +600,13 @@ Empty states, each in words (`stack-none.png`, `stack-empty.png`, `stack-probe.p
 - **Nothing follows the pointer** (§14.2). The page is composited a frame or more behind the cursor, so a ghost would trail it. What is carried is outlined in cyan where it stands; the place it would go is filled (a stage) or drawn as a line (between stages); the line at the top of the stack says it in words: "A new stage: fires between stage 1 and stage 2." All three change only when the answer changes (`stack-drag-part.png`, `stack-carrying-stage.png`).
 - **Only places that change something are offered.** Dropping a part on its own stage, or a stage beside itself, is not a target. Pointer and keyboard share one function for this (`staging/drop.ts`).
 - **Nothing is optimistic.** A drop sends one command. The row is dashed and the stack takes no second change until the server's document comes back, which is in the same message as the result. Past 400 ms the top line says "Sent. Waiting for nova-server." (`stack-pending.png`).
-- **A refusal is shown in the server's words**, under the stack, until dismissed or the next command: "Not done. Stage 2 holds 1 part(s); move them first." (`stack-refused.png`). Other failures (connection lost, no answer, a fault) have a sentence each and never blame the player.
+- **A refusal is shown in the server's words**, under the stack, until dismissed or the next command: "Not done. The stage still holds 1 part; move it to another stage first." The server writes these for the player (titles, no ids). The stack offers nothing it knows would be refused, so one is seen only when the craft changed between the frame and the click. Other failures (connection lost, no answer, a fault) have a sentence each and never blame the player.
 - **Opening a symmetry group is for one move.** After it, what stayed joins again. The keyboard stays on the part that moved, whatever row it is in afterwards.
 - Hovering a row lights its parts in the scene, through Dragonglass, by the same part ids.
 
 ### 17.3 Detached parts
 
-A subtree the player has pulled off is not in the craft and not listed, but its parts keep their stages. Those stages then show "Empty, or its parts are detached", a line under the stack counts the parts, and removing such a stage is refused by the server (`stack-detached.png`).
+A subtree the player has pulled off is not in the craft and not listed, but its parts keep their stages. The server says how many each stage holds (`CraftStage.loose_parts`), so such a stage reads "2 detached parts keep this place" and offers no Remove: the server would refuse it. A line under the stack counts them all (`stack-detached.png`).
 
 ### 17.4 The code
 
@@ -632,20 +634,14 @@ The stack is an instrument of the vessel view's Staging section (`Instrument` ki
 
 Tests: `staging.test.ts` (rows, drops and the keyboard walk as invariants over every fixture), `stack.test.ts` (the stack mounted in a DOM against the mock: every state, every keyboard change, pending, refused, connection lost), `server-e2e.test.ts` (the stack mounted against a real server: moves, new stages, reordering, a refusal, detach and re-attach; `just ui-test-server`).
 
-### 17.7 The tank loadout editor stays on the mod's topics
+### 17.7 The tank loadout editor
 
-It was not moved to `CraftPart.tanks` and `SetTankLoadout`: the contract does not carry what the editor draws.
-
-- **The tank's volume.** The editor is a bar of the whole volume with the unused part marked free. `CraftPart` has the slices and not the volume they are slices of, and slices need not fill it, so it cannot be inferred.
-- **What the tank may hold**, and the resource table (names, densities, which are cryogenic). The editor hard-codes six resources today; the server has `holds` per definition and no `CATALOG` topic yet.
-- **Starting contents.** The editor sets how full each slice starts. The document says every slice is full at launch.
-- **Insulation's cost in volume.** The editor counts a tier's penalty against the volume; `SetTankLoadout` checks plain capacities, while the server's definition loader applies the penalty.
-- Mass (dry and wet) for the footer, and one command for a symmetry group (today one per part, not atomic).
+Moved to the same document: §18.
 
 ### 17.8 Not verified
 
 - Nothing has been seen in the game: pointer capture and wheel scrolling in CEF, the rack's position against the editor's own panels, and that the client hides stock's stack.
-- The editor's vessel view still takes power and propulsion from the mod's topics and the name, part count, launch state and staging from the server. In a browser the two come from unrelated fixtures (the tanks shown are not the document's craft). In the game they should agree; that has not been seen.
+- The editor's vessel view takes power, comms and engines from the mod's topics, and the name, part count, launch state, staging, tank contents and loadout from the server. In a browser the two come from unrelated fixtures (the engines and power shown are not the document's craft). In the game they should agree; that has not been seen.
 - Symmetry as KSP reports it. The grouping trusts `symmetry` only among parts of one definition and kind in one stage.
 - Titles longer than the row are cut with an ellipsis and given in full on hover; KSP's longest titles were not measured.
 
@@ -658,4 +654,91 @@ It was not moved to `CraftPart.tanks` and `SetTankLoadout`: the contract does no
 5. **"Add stage" adds one that fires last**, to be moved. There is no "insert here" button; dragging a part between two stages makes a stage there.
 6. **Amber for "Cannot launch".** §16.5 says a design shows nothing amber or red. This is the exception: it needs action before launch, and the server, not the UI, says so.
 7. **A carried row has no ghost.** If the game shows the lag is small enough, a ghost could follow the pointer.
-8. **Removing a stage that still holds parts** is refused by the server (topic-protocol §12, Q4). The UI offers Remove only on stages that look empty.
+8. **Removing a stage that still holds parts** is refused by the server (topic-protocol §12, Q4). The UI offers Remove only on stages that hold nothing, attached or detached.
+
+## 18. The tank loadout editor
+
+Status: **implemented**, on nova-server's craft document and catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`; topic-protocol §5.4, §5.5, version 6). Seen in a browser against the mock server and against a real `nova-server`. Not seen in the game. Screenshots: [`docs/ui-design/loadout`](ui-design/loadout).
+
+It replaces the editor that ran on the mod's topics (`editor/TanksView`, `TankRowEditor`, `SegmentGauge`: 2,137 lines, deleted). That one carried its own tables of resources, densities, cryogenic properties, tier penalties, boil-off physics and engine mixture ratios, sent two operations per change on a timer, and had endless animations and a context menu outside the UI scale. This one has no tables: what a resource is and what insulation costs come from the catalogue, and whether a loadout fits is the server's to say.
+
+### 18.1 What it shows
+
+```
+› Propulsion                                12.0 kL in 7 tanks
+  (one row per propellant over the craft, as in flight)
+  Tank loadout  every tank launches full
+  ⌄ CT-2 Cryogenic Tank                     LH₂ + LOX     95%
+      ▮▮▮▮▮▮▮▮▮LH₂▮▮▮▮▮▮▮▮▮▮▒│▮▮▮LOX▮▮▮│
+      ■ LH₂  [ 1800 ] L  +90 L insulation        Fill  Remove
+           MLI  HVY  BAC  ZBO   Broad-area cooling
+      ■ LOX  [  760 ] L                          Fill  Remove
+           MLI  HVY  BAC  ZBO   Multi-layer insulation
+      150 L free of 2.80 kL          Add  CH₄  RP1  N₂H₄  Xe
+      Dry 350 kg  Propellant 1.04 t  Loaded 1.39 t    Default
+  › FL-T400 Fuel Tank ×2                    RP1 + LOX    100%
+```
+
+- **One row per tank**, with what it holds and how much of its volume is taken. A symmetry group loaded alike is one row (`×2`) and is changed as one, in one command. A member loaded differently is a row of its own (`1 of 2`), so nothing is changed that is not shown (`loadout/loadout-closed.png`).
+- **The bar is the tank, to scale.** Each slice is its capacity in its resource's hue, then its insulation hatched in the same hue; what is free is the empty track. This is the one place colour means "which resource" (§4).
+- **A slice** is a resource, a capacity and, for a resource that boils off, an insulation tier. The tier's cost in room is written beside the capacity (`loadout/loadout-open.png`).
+- **What is free** and the tank's volume; **mass**: dry, propellant, loaded, each part's.
+- **The propulsion rows above it** are the document's too: one per propellant over the craft, every tank full.
+
+Empty and partial states, in words: no server address; waiting; no craft; no tanks on the craft; the catalogue not yet arrived (the loadout can be read, not changed, and no "free" figure is given because insulation cannot be priced: `loadout/loadout-no-catalog.png`).
+
+### 18.2 Changing a loadout
+
+| To | Do |
+|---|---|
+| Set a capacity | Type it; Enter or leaving the field sends it. Escape, or anything that is not a capacity, puts back what the tank holds. |
+| Move volume between two neighbours | Drag the boundary between them on the bar, or focus it and press Left / Right (Shift: a tenth of the tank). The last boundary trades with what is free. |
+| Grow a slice into what is free | Fill |
+| Change insulation | Pick the tier |
+| Add a resource | Its button after "Add": it takes what is free. Only what the tank may hold is offered, and nothing without a density (electric charge is in the catalogue and is not for a tank). |
+| Remove a slice | Remove. The last slice stays (§18.5). |
+| Return to what the tank comes with | Default |
+
+- **Every change sends the whole loadout once** and the editor is redrawn from the server's document when it answers. The field shows what the tank holds, never what was typed.
+- **The editor does not decide whether a loadout fits.** It shows what is free, sends what was asked, and gives the server's reason if it is refused: "Not done. 2900.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for." (`loadout/loadout-refused.png`, `real-server-refused.png`). The refusal is said inside the tank it is about, and that tank opens if it was closed.
+- **One change at a time.** While one is on its way every control of every tank waits; its bar is dashed, and past 400 ms it says "Sent. Waiting for nova-server." (`loadout/loadout-pending.png`).
+- **A boundary under the pointer is the one thing drawn ahead of the server**: the bar and the two capacities follow the drag, and the command is sent on release (`loadout/loadout-drag.png`).
+- Right-clicking a tank in the scene opens its row and brings it into view. Hovering a row lights its parts.
+
+### 18.3 The code
+
+| File | What |
+|---|---|
+| `loadout/model.ts` | `CatalogDoc`, `TankGroup`, `LoadoutModel`. No wire types. |
+| `loadout/build.ts` | Tanks from a document; footprint, free volume, mass; each change as a function returning the loadout to send. Pure. |
+| `staging/wire.ts` | The one wire adapter, now also `catalogFromWire` and `loadoutCommand`. |
+| `staging/editor.svelte.ts` | `useEditorCraft()` also subscribes `CATALOG` and returns the loadout model, with its own pending and refused state. |
+| `vessel/adapters/editor-build.ts` | The editor's propulsion section from the document. |
+| `components/loadout/` | `TankLoadout` (the rows), `TankEditor` (one tank), `codes.ts` (how a resource is written and tinted). |
+
+What is still a table in the UI: the short code and hue per resource (`components/resource/resource-codes.ts`, shared with every row of the vessel view; the catalogue's abbreviation is used for a resource it does not know), and the four tier names (the catalogue numbers tiers and does not name them).
+
+Tests: `loadout/loadout.test.ts` (grouping, the arithmetic, every change and every boundary position as invariants), `loadout/editor.test.ts` (the editor mounted against the mock: each kind of tank, each change, a symmetry group in one command, a refusal, pending, connection lost, no catalogue), `staging/server-e2e.test.ts` (against a real server: a zero boil-off loadout refused for want of room and accepted once room is made, four symmetric tanks loaded in one document change, add and default).
+
+### 18.4 What did not carry over, and why
+
+- **Starting contents.** The old editor set how full each slice starts. The document says every slice launches full; whether a slice may start partly filled is the owner's to decide (topic-protocol §5.4). There is no control for it and nothing pretends to one; the heading says "every tank launches full".
+- **"Balance" to an engine's mixture ratio.** The ratios were a table in the UI. Nothing serves them.
+- **What a tier would do before choosing it** (boil-off per day, cooler power and heat). The catalogue gives a resource's uncooled boil-off and a tier's volume penalty and cooler stages, not a tier's effect on boil-off or its power. The tier's title says its room and its cooler.
+- **The context menu on free space.** Adding a resource is a row of buttons.
+
+### 18.5 Not verified, and what the contract still lacks
+
+- Nothing has been seen in the game: typing into a field in CEF (keys must not reach KSP's own bindings; the field stops them from bubbling in the page, which may not be enough), pointer capture on the bar, and that a right-click's part id reaches the editor as the server's id.
+- The real server's fixture definitions give every tank a volume equal to its default loadout, so "free" starts at zero there; a definition with a declared volume was seen only on the mock.
+- **An empty tank cannot be asked for**: an empty loadout means "the default". The editor therefore keeps the last slice.
+- **Nothing says which resources are fluids.** The editor leaves out resources with no density.
+- Tier names, a tier's effect on boil-off, engine mixture ratios and a per-stage delta-v are not served (the last is the planned `EDITOR_PREVIEW`).
+
+### 18.6 Decisions for the owner
+
+1. **Partial starting contents** (§18.4). If they come back, each slice row gains a level and the bar a fill.
+2. **Send on every change, not Apply.** Each edit is one command and one answer. The alternative is a draft the player applies, which would let several edits be judged together (shrink one slice and raise another's tier in one step).
+3. **The server refuses, the UI does not pre-empt.** A tier that will not fit can be clicked and is refused in words. The alternative greys it out, which says less.
+4. **A symmetry group is one row only while loaded alike.** There is no control yet to load one member of a group differently from the rest; a craft that arrives that way shows the member as its own row.
+5. **Tier names are MLI, HVY, BAC, ZBO**, as flight's cooler lines write them.
