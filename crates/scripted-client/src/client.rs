@@ -967,6 +967,23 @@ impl ScriptedClient {
         Ok(r.vessel)
     }
 
+    /// Launch the craft document open in the editor.
+    pub fn launch_document(&mut self) -> Result<u32> {
+        self.launch("")
+    }
+
+    /// Start a new, empty craft document. Returns its revision.
+    pub fn new_craft(&mut self) -> Result<u64> {
+        let r = self.command_ok(command::Op::NewCraft(cp::NewCraft {}))?;
+        Ok(r.editor.map_or(0, |e| e.revision))
+    }
+
+    /// Report what the editor holds; the answer carries every part's id.
+    pub fn structure_changed(&mut self, report: cp::StructureChanged) -> Result<cp::EditorAnswer> {
+        let r = self.command_ok(command::Op::StructureChanged(report))?;
+        r.editor.ok_or_else(|| anyhow!("StructureChanged was answered without ids"))
+    }
+
     pub fn stage(&mut self) -> Result<()> {
         self.command_ok(command::Op::Stage(cp::Stage {})).map(drop)
     }

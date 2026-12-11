@@ -1,10 +1,10 @@
 //! The crafts the server knows.
 //!
-//! STAND-IN for server-side craft documents (docs/architecture.md §9):
-//! until the editor exists, the crafts that can be launched are the
-//! fixtures here, each offered when the catalogue simulates all of its
-//! parts. Vessel definitions originate on the server: the client
-//! never constructs one.
+//! Fixture crafts, for tests and development: `Launch` and `DevPlace` take
+//! one by name. The craft a player builds is a document
+//! ([`crate::craft`]); these are what the server can launch with no editor,
+//! each offered when the catalogue simulates all of its parts. Both go
+//! through [`crate::world::World::launch_craft`].
 //!
 //! On the fixture parts (`fixtures/GameData`):
 //!
@@ -51,7 +51,39 @@ pub fn slice_upper_tanks() -> Vec<TankDef> {
 }
 
 /// Gap left under a craft put on a launch site, metres.
-const LAUNCH_CLEARANCE: f64 = 0.15;
+pub const LAUNCH_CLEARANCE: f64 = 0.15;
+
+/// Height of a craft's root part above the ground when it stands on a
+/// launch site, from what the server knows of its shape: the lowest attach
+/// node of any part, at the part's rest pose, plus a clearance. One rule
+/// for the fixtures and for an editor's document that came with no
+/// measurement.
+pub fn root_height_from_nodes(catalog: &Catalog, parts: &[CraftPart]) -> f64 {
+    let mut lowest = 0.0f64;
+    for p in parts {
+        let Some(def) = catalog.part(&p.part) else { continue };
+        let position = p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+        let rotation = p.placement.org_rot.as_ref().map(|q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
+        for node in &def.attach_nodes {
+            let offset = match rotation {
+                Some(q) if q[0] != 0.0 || q[1] != 0.0 || q[2] != 0.0 => rotate(q, node.position),
+                _ => node.position,
+            };
+            lowest = lowest.min(position[1] + offset[1]);
+        }
+    }
+    -lowest + LAUNCH_CLEARANCE
+}
+
+/// `v` turned by the quaternion `q` (x, y, z, w), which need not be unit.
+fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    let (x, y, z, w) = (q[0] / n, q[1] / n, q[2] / n, q[3] / n);
+    // v + 2 w (u × v) + 2 u × (u × v), with u the vector part.
+    let c = [y * v[2] - z * v[1], z * v[0] - x * v[2], x * v[1] - y * v[0]];
+    let cc = [y * c[2] - z * c[1], z * c[0] - x * c[2], x * c[1] - y * c[0]];
+    [v[0] + 2.0 * (w * c[0] + cc[0]), v[1] + 2.0 * (w * c[1] + cc[1]), v[2] + 2.0 * (w * c[2] + cc[2])]
+}
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
     CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None }
@@ -68,7 +100,6 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
     let mut craft = CraftDef { name: name.to_string(), title: title.to_string(), parts: Vec::new(), root_height: 0.0 };
     // Of the current part's origin, in the root's axes (KSP's: +Y up the stack).
     let mut position = [0.0f64; 3];
-    let mut lowest = 0.0f64;
     let mut previous: Option<&crate::catalog::PartDef> = None;
     for (i, (part_name, stage)) in parts.iter().enumerate() {
         let def = catalog.part(part_name)?;
@@ -85,9 +116,6 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
                 ..Default::default()
             });
         }
-        for node in &def.attach_nodes {
-            lowest = lowest.min(position[1] + node.position[1]);
-        }
         craft.parts.push(CraftPart {
             part: def.name.clone(),
             parent: i.checked_sub(1),
@@ -102,7 +130,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
         });
         previous = Some(def);
     }
-    craft.root_height = -lowest + LAUNCH_CLEARANCE;
+    craft.root_height = root_height_from_nodes(catalog, &craft.parts);
     Some(craft)
 }
 

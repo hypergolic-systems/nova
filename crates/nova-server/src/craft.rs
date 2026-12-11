@@ -31,6 +31,7 @@ use std::sync::Arc;
 use nova_proto::save as pb;
 
 use crate::catalog::{Catalog, CraftDef, CraftPart, PartDef, Placement, TankDef, TIER_MLI, TIER_ZBO};
+use crate::crafts::LAUNCH_CLEARANCE;
 use crate::world::PartId;
 
 pub type StageId = u32;
@@ -41,8 +42,6 @@ pub const MAX_PARTS: usize = 20_000;
 /// Most stages a document may hold.
 pub const MAX_STAGES: usize = 1_000;
 
-/// Gap left under a craft put on a launch site, metres.
-pub const LAUNCH_CLEARANCE: f64 = 0.15;
 
 /// What the player has chosen for one part; everything `None` or empty is
 /// the definition's default. Room for what comes next: decoupler options,
@@ -507,7 +506,7 @@ impl CraftDoc {
     /// The craft as a vessel is built from: the rooted parts, the stages
     /// that hold any of them, each part's configuration. Loose subtrees
     /// stay in the document.
-    pub fn to_craft(&self) -> Result<CraftDef, String> {
+    pub fn to_craft(&self, catalog: &Catalog) -> Result<CraftDef, String> {
         if let Some(problem) = self.problem() {
             return Err(problem);
         }
@@ -525,7 +524,7 @@ impl CraftDoc {
             fired += 1;
         }
         // World stages list parts in craft order.
-        let parts = self
+        let parts: Vec<CraftPart> = self
             .craft_parts()
             .map(|p| CraftPart {
                 part: p.name.clone(),
@@ -537,30 +536,14 @@ impl CraftDoc {
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
-        Ok(CraftDef { name: String::new(), title, parts, root_height: self.launch_height() })
-    }
-
-    /// Height of the root part's origin above the ground when the craft
-    /// stands on a launch site: what the editor measured, or else the
-    /// lowest attach node, plus a clearance.
-    fn launch_height(&self) -> f64 {
-        if self.root_height > 0.0 {
-            return self.root_height + LAUNCH_CLEARANCE;
-        }
-        let mut lowest = 0.0f64;
-        for p in self.craft_parts() {
-            let Some(def) = p.def.as_deref() else { continue };
-            let position = p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
-            let rotation = p.placement.org_rot.as_ref().map(|q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
-            for node in &def.attach_nodes {
-                let offset = match rotation {
-                    Some(q) if q.iter().any(|x| *x != 0.0) => rotate(q, node.position),
-                    _ => node.position,
-                };
-                lowest = lowest.min(position[1] + offset[1]);
-            }
-        }
-        -lowest + LAUNCH_CLEARANCE
+        // Where the root stands above the ground: what the editor measured,
+        // or else the lowest attach node; plus a clearance.
+        let root_height = if self.root_height > 0.0 {
+            self.root_height + LAUNCH_CLEARANCE
+        } else {
+            crate::crafts::root_height_from_nodes(catalog, &parts)
+        };
+        Ok(CraftDef { name: String::new(), title, parts, root_height })
     }
 
     /// Check what every operation must leave true. For tests and debug
@@ -722,16 +705,6 @@ fn placement_is_finite(p: &Placement) -> bool {
         && p.attachment.as_ref().is_none_or(|a| v(&a.srf_attach_pos) && v(&a.srf_attach_normal))
 }
 
-/// `v` turned by the quaternion `q` (x, y, z, w), which need not be unit.
-fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    let (x, y, z, w) = (q[0] / n, q[1] / n, q[2] / n, q[3] / n);
-    // v + 2 w (u × v) + 2 u × (u × v), with u the vector part.
-    let c = [y * v[2] - z * v[1], z * v[0] - x * v[2], x * v[1] - y * v[0]];
-    let cc = [y * c[2] - z * c[1], z * c[0] - x * c[2], x * c[1] - y * c[0]];
-    [v[0] + 2.0 * (w * c[0] + cc[0]), v[1] + 2.0 * (w * c[1] + cc[1]), v[2] + 2.0 * (w * c[2] + cc[2])]
-}
-
 /// For every stageable part of the craft, its default *depth* in the
 /// staging order: 0 is the last stage to fire, 1 the one before it, and so
 /// on.
@@ -820,7 +793,7 @@ mod tests {
         // Booster engine, then the decoupler, then the upper engine.
         assert_eq!(firing_order(&doc), vec![vec![6], vec![4], vec![3]]);
         // Every engine below a decoupler fires before that decoupler does.
-        let craft = doc.to_craft().unwrap();
+        let craft = doc.to_craft(catalog()).unwrap();
         assert_eq!(craft.parts.iter().map(|p| p.stage).collect::<Vec<_>>(), vec![None, None, Some(2), Some(1), None, Some(0)]);
     }
 
@@ -867,7 +840,7 @@ mod tests {
         assert_eq!(doc.craft_parts().map(|p| p.id).collect::<Vec<_>>(), ids[..3]);
         assert_eq!(doc.loose_parts().map(|p| p.id).collect::<Vec<_>>(), ids[3..]);
         // Not in the craft that would be launched...
-        let craft = doc.to_craft().unwrap();
+        let craft = doc.to_craft(catalog()).unwrap();
         assert_eq!(craft.parts.len(), 3);
         assert_eq!(craft.parts.iter().filter_map(|p| p.stage).collect::<Vec<_>>(), vec![0]);
         // ...but still holding its place and its configuration.
@@ -983,13 +956,13 @@ mod tests {
         // Unstaged: it never fires, and the stage it left is gone.
         doc.set_stage(&[upper], StageTarget::Unstaged).unwrap();
         assert_eq!(firing_order(&doc), vec![vec![booster, decoupler]]);
-        assert_eq!(doc.to_craft().unwrap().parts[2].stage, None);
+        assert_eq!(doc.to_craft(catalog()).unwrap().parts[2].stage, None);
         // An added stage stays empty until it is removed, and moves.
         let added = doc.add_stage(0).unwrap();
         doc.move_stage(added, 1).unwrap();
         assert_eq!(firing_order(&doc), vec![vec![booster, decoupler], vec![]]);
         // Launching skips it.
-        assert_eq!(doc.to_craft().unwrap().parts[5].stage, Some(0));
+        assert_eq!(doc.to_craft(catalog()).unwrap().parts[5].stage, Some(0));
         doc.remove_stage(added).unwrap();
         doc.check().unwrap();
 
@@ -1063,7 +1036,7 @@ mod tests {
         assert!(matches!(doc.set_tank_loadout(catalog(), ids[0], &[slice("RP-1", 1.0)]), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
         doc.set_tank_loadout(catalog(), tank, &[slice("RP-1", default)]).unwrap();
-        assert_eq!(doc.to_craft().unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
+        assert_eq!(doc.to_craft(catalog()).unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
         // Back to the default.
         doc.set_tank_loadout(catalog(), tank, &[]).unwrap();
         assert_eq!(doc.part(tank).unwrap().config, PartConfig::default());

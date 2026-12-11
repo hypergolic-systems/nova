@@ -2144,7 +2144,7 @@ impl Core {
             let Some(doc) = self.world.editor.as_ref() else {
                 return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
             };
-            match doc.to_craft() {
+            match doc.to_craft(&self.catalog) {
                 Ok(craft) => std::sync::Arc::new(craft),
                 Err(why) => return Outcome::new(cp::Status::Refused, format!("the craft cannot be launched: {why}")),
             }
