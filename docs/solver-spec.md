@@ -330,4 +330,4 @@ Per event the cost is the solve: about 1.6 ms on a station of any size, because 
 
 `Sim::rebuild` replaces the problem at a structure change, carrying setpoints, conditions, watches, schedules and trajectories across by a remap. `Sim::adopt` puts a store back on a segment it was on before (after a rebuild, or from a save) when that segment is the line the store is on now; a simulation built from a save and given its saved segments then produces the same events at the same instants as the one that was saved.
 
-`nova-server` runs one `Sim` per vessel (`crates/nova-server/src/resources.rs`) and builds reach and drain rank as §3.5 describes.
+`nova-server` runs one `Sim` per resource group (`crates/nova-server/src/resources.rs`; a group is the vessels joined by logistics links, today always one vessel) and builds reach and drain rank as §3.5 describes. Groups are independent problems and are advanced on worker threads; a `Sim` is `Send`, and the same advance gives the same bits on any thread (`architecture.md` §6).
