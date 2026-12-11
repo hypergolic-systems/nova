@@ -47,8 +47,21 @@
   let { model }: Props = $props();
 
   const design = $derived(model.mode === 'design');
+  // Read through a derived: whoever mounts the stack may hand it the same
+  // model many times a second (the editor's vessel view is rebuilt on
+  // every frame of the mod's topics), and an effect that read the prop
+  // itself would restart each time.
+  const busy = $derived(model.busy);
+  const stages = $derived(model.stages);
+  const unstagedGroups = $derived(model.unstaged);
+  const status = $derived(model.status);
+  const stale = $derived(model.stale);
+  const looseParts = $derived(model.looseParts);
+  const partCount = $derived(model.partCount);
+  const stageableCount = $derived(model.stageableCount);
+  const refusal = $derived(model.refusal);
   /** The order can be changed right now. */
-  const editable = $derived(design && !model.busy && !model.stale);
+  const editable = $derived(design && !busy && !stale);
 
   // ---- Rows -------------------------------------------------------------
 
@@ -73,8 +86,8 @@
   }
 
   // As drawn: the end of the firing order at the top.
-  const rows = $derived([...model.stages].reverse().map((s) => ({ stage: s, parts: items(s.groups, s.id) })));
-  const unstaged = $derived(items(model.unstaged, 0));
+  const rows = $derived([...stages].reverse().map((s) => ({ stage: s, parts: items(s.groups, s.id) })));
+  const unstaged = $derived(items(unstagedGroups, 0));
   const ordinal = (s: StageRow): number => s.index + 1;
 
   /** Every focusable thing, top to bottom. */
@@ -140,7 +153,7 @@
     target = null;
     byKeyboard = false;
     if (!c || !t) return;
-    const intent = intentFor(c, t, model.stages);
+    const intent = intentFor(c, t, stages);
     if (!intent) return;
     send(c, () => model.act(intent));
   }
@@ -157,6 +170,9 @@
     carried = null;
     target = null;
     byKeyboard = false;
+    // Escape during a drag: the rest of that press moves nothing.
+    press = null;
+    stopScrolling();
   }
   // The document changed under a carry (the editor added a part): what is
   // carried may be gone. Put it down where it was.
@@ -164,16 +180,16 @@
     if (carried && !order.includes(carried.key)) cancel();
   });
   $effect(() => {
-    if (!model.busy) sentKey = null;
+    if (!busy) sentKey = null;
   });
 
   const targetId = $derived(target ? targetKey(target) : null);
 
   function describe(t: DropTarget, c: Carried): string {
-    const n = model.stages.length;
+    const n = stages.length;
     if (t.kind === 'unstaged') return 'Out of staging: it will never fire.';
     if (t.kind === 'stage') {
-      const s = model.stages.find((x) => x.id === t.stage);
+      const s = stages.find((x) => x.id === t.stage);
       return s ? `Into stage ${ordinal(s)}.` : '';
     }
     const what = c.kind === 'stage' ? 'Here' : 'A new stage';
@@ -184,7 +200,7 @@
   // A command is answered in milliseconds. Only one that is not gets words.
   let slow = $state(false);
   $effect(() => {
-    if (!model.busy) {
+    if (!busy) {
       slow = false;
       return;
     }
@@ -206,7 +222,7 @@
     const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
     if (carried) {
       if (step) {
-        target = nextTarget(carried, target, step, model.stages) ?? target;
+        target = nextTarget(carried, target, step, stages) ?? target;
         void tick().then(() => root?.querySelector('.stk__to')?.scrollIntoView({ block: 'nearest' }));
       } else if (e.key === 'Enter' || e.key === ' ') drop();
       else if (e.key === 'Escape') cancel();
@@ -233,7 +249,7 @@
     const c = carriedFor(key);
     if (!c) return;
     if (c.kind === 'stage') {
-      const s = model.stages.find((x) => x.id === c.stage);
+      const s = stages.find((x) => x.id === c.stage);
       if (s && s.partCount === 0) removeStage(s);
       return;
     }
@@ -246,7 +262,7 @@
   }
   function addStage(): void {
     // Last to fire: the top of the drawing, where the button is.
-    model.act({ kind: 'add-stage', at: model.stages.length });
+    model.act({ kind: 'add-stage', at: stages.length });
   }
   function toggleSplit(key: string): void {
     const p = partByKey.get(key);
@@ -303,37 +319,57 @@
       byKeyboard = false;
       if (!carried) return;
     }
-    const next = targetAt(carried, e.clientY, boxes(), model.stages);
-    if ((next ? targetKey(next) : null) !== targetId) target = next;
-    // Near the edge of what scrolls, bring more of the stack into view.
+    press.y = e.clientY;
+    aim();
+    // Held near the edge of what scrolls, the stack keeps coming into
+    // view while the pointer rests there.
     const s = press.scroller;
-    if (s) {
-      const r = s.getBoundingClientRect();
-      if (e.clientY < r.top + 28) s.scrollTop -= 14;
-      else if (e.clientY > r.bottom - 28) s.scrollTop += 14;
+    const r = s?.getBoundingClientRect();
+    const edge = !r ? 0 : e.clientY < r.top + 28 ? -1 : e.clientY > r.bottom - 28 ? 1 : 0;
+    if (edge !== 0 && scrolling === undefined) {
+      scrolling = setInterval(() => {
+        if (!press?.scroller || !carried) return stopScrolling();
+        const box = press.scroller.getBoundingClientRect();
+        const dir = press.y < box.top + 28 ? -1 : press.y > box.bottom - 28 ? 1 : 0;
+        if (dir === 0) return stopScrolling();
+        press.scroller.scrollTop += dir * 14;
+        aim();
+      }, 50);
     }
   }
+  /** The place under the pointer, where it last was. */
+  function aim(): void {
+    if (!press || !carried) return;
+    const next = targetAt(carried, press.y, boxes(), stages);
+    if ((next ? targetKey(next) : null) !== targetId) target = next;
+  }
+  let scrolling: ReturnType<typeof setInterval> | undefined;
+  function stopScrolling(): void {
+    clearInterval(scrolling);
+    scrolling = undefined;
+  }
+  $effect(() => stopScrolling);
   function onpointerup(e: PointerEvent): void {
     if (!press || e.pointerId !== press.id) return;
     press = null;
+    stopScrolling();
     if (carried) drop();
   }
   function onpointercancel(): void {
-    press = null;
     cancel();
   }
 
   // ---- Words --------------------------------------------------------------
 
   const count = (n: number, one: string, many = one + 's'): string => `${n} ${n === 1 ? one : many}`;
-  const summary = $derived(`${count(model.stageableCount, 'part')} could fire, none staged`);
+  const summary = $derived(`${count(stageableCount, 'part')} could fire, none staged`);
   const nothing = $derived(
-    model.status === 'offline' ? 'Staging comes from nova-server, and no server address is known.'
-    : model.status === 'waiting' ? 'Waiting for nova-server.'
-    : model.status === 'none' ? 'No craft is open in the editor.'
-    : model.partCount === 0 ? 'No parts yet. Stages appear here as engines and decouplers are attached.'
-    : model.stageableCount === 0 && model.stages.length === 0
-      ? `${model.partCount === 1 ? 'One part, and it does not fire' : 'Nothing on this craft fires'}. Stages appear here as engines and decouplers are attached.`
+    status === 'offline' ? 'Staging comes from nova-server, and no server address is known.'
+    : status === 'waiting' ? 'Waiting for nova-server.'
+    : status === 'none' ? 'No craft is open in the editor.'
+    : partCount === 0 ? 'No parts yet. Stages appear here as engines and decouplers are attached.'
+    : stageableCount === 0 && stages.length === 0
+      ? `${partCount === 1 ? 'One part, and it does not fire' : 'Nothing on this craft fires'}. Stages appear here as engines and decouplers are attached.`
     : '',
   );
   function countLabel(p: PartItem): string {
@@ -349,7 +385,7 @@
   <div
     class="stk__part"
     class:stk__part--carried={carried?.key === p.key}
-    class:stk__part--sent={sentKey === p.key && model.busy}
+    class:stk__part--sent={sentKey === p.key && busy}
     role="listitem"
     onpointerenter={() => model.highlight(p.group.parts)}
     onpointerleave={() => model.highlight([])}
@@ -391,9 +427,9 @@
 <div
   class="stk stk--{model.mode}"
   class:stk--carrying={!!carried}
-  class:stk--stale={model.stale}
+  class:stk--stale={stale}
   bind:this={root}
-  aria-busy={model.busy}
+  aria-busy={busy}
   {onkeydown}
   {onpointerdown}
   {onpointermove}
@@ -403,7 +439,7 @@
   {#if nothing}
     <p class="stk__nothing">{nothing}</p>
   {:else}
-    {#if model.stale}
+    {#if stale}
       <p class="stk__stale">Connection lost. The order is as last reported and cannot be changed.</p>
     {/if}
     <!-- The top of the drawing. While something is carried, this line
@@ -423,7 +459,7 @@
           class="stk__stage"
           class:stk__to={targetId === `stage:${r.stage.id}`}
           class:stk__stage--carried={carried?.key === `s${r.stage.id}`}
-          class:stk__stage--sent={sentKey === `s${r.stage.id}` && model.busy}
+          class:stk__stage--sent={sentKey === `s${r.stage.id}` && busy}
           class:stk__stage--empty={r.stage.partCount === 0}
           data-row={r.stage.id}
           role="listitem"
@@ -433,7 +469,7 @@
             class="stk__handle"
             data-key="s{r.stage.id}"
             tabindex={focusKey === `s${r.stage.id}` ? 0 : -1}
-            aria-label="Stage {ordinal(r.stage)} of {model.stages.length}, {count(r.stage.partCount, 'part')}"
+            aria-label="Stage {ordinal(r.stage)} of {stages.length}, {count(r.stage.partCount, 'part')}"
             aria-pressed={design ? carried?.key === `s${r.stage.id}` : undefined}
             title={design ? 'Drag to change when this stage fires' : undefined}
             onfocus={() => (current = `s${r.stage.id}`)}
@@ -443,9 +479,9 @@
               {@render part(p)}
             {:else}
               <div class="stk__empty">
-                <span>Empty{model.looseParts > 0 ? ', or its parts are detached' : ''}</span>
+                <span>Empty{looseParts > 0 ? ', or its parts are detached' : ''}</span>
                 {#if design}
-                  <Button label="Remove" disabled={!editable} pending={sentKey === `s${r.stage.id}` && model.busy} onclick={() => removeStage(r.stage)} />
+                  <Button label="Remove" disabled={!editable} pending={sentKey === `s${r.stage.id}` && busy} onclick={() => removeStage(r.stage)} />
                 {/if}
               </div>
             {/each}
@@ -471,17 +507,17 @@
       </div>
     {/if}
 
-    {#if model.looseParts > 0}
+    {#if looseParts > 0}
       <p class="stk__loose">
-        {count(model.looseParts, 'part')} detached. {model.looseParts === 1 ? 'It keeps its' : 'They keep their'} place in the order and
-        {model.looseParts === 1 ? 'returns' : 'return'} to it when attached again.
+        {count(looseParts, 'part')} detached. {looseParts === 1 ? 'It keeps its' : 'They keep their'} place in the order and
+        {looseParts === 1 ? 'returns' : 'return'} to it when attached again.
       </p>
     {/if}
   {/if}
 
-  {#if model.refusal}
+  {#if refusal}
     <div class="stk__refusal">
-      <Refusal message={model.refusal} />
+      <Refusal message={refusal} />
       <Button label="Dismiss" onclick={model.dismissRefusal} />
     </div>
   {/if}

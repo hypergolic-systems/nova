@@ -230,6 +230,17 @@ describe('changing the order from the keyboard', () => {
     expect(stack.text('[data-test=headline]')).toBe('4 stages, 1 not staged');
   });
 
+  it('opens and joins a symmetry group from its count, with the pointer', async () => {
+    const { stack, sent } = await ready('three-stage');
+    const count = sent.length;
+    stack.click('×4'); // the first as drawn: the radial decouplers
+    expect(stack.rows()[2]).toContain('TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4');
+    stack.click('1 of 4');
+    expect(stack.rows()[2]).toBe('2: TT-38K Radial Decoupler ×4');
+    // A way of looking, not a change to the craft.
+    expect(sent.length).toBe(count);
+  });
+
   it('adds an empty stage that fires last, and removes it again', async () => {
     const { stack } = await ready('three-stage');
     stack.click('Add stage');

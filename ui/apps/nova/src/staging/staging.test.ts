@@ -99,6 +99,8 @@ describe('craftStatus and the headline', () => {
     expect(head('satellite')).toBe('Nothing to stage');
     expect(head('detached')).toBe('1 stage');
     expect(stagingHeadline({ status: 'none', stages: [], unstaged: [], stageableCount: 0 })).toBe('No craft');
+    expect(stagingHeadline({ status: 'offline', stages: [], unstaged: [], stageableCount: 0 })).toBe('No server');
+    expect(stagingHeadline({ status: 'waiting', stages: [], unstaged: [], stageableCount: 0 })).toBe('');
   });
 });
 

@@ -147,7 +147,7 @@ export interface CraftStatus {
 
 /** "3 stages", for a section's headline. */
 export function stagingHeadline(m: Pick<StagingModel, 'status' | 'stages' | 'unstaged' | 'stageableCount'>): string {
-  if (m.status !== 'ready') return m.status === 'waiting' ? '' : 'No craft';
+  if (m.status !== 'ready') return m.status === 'waiting' ? '' : m.status === 'offline' ? 'No server' : 'No craft';
   if (m.stageableCount === 0 && m.stages.length === 0) return 'Nothing to stage';
   const filled = m.stages.filter((s) => s.partCount > 0).length;
   const loose = m.unstaged.reduce((n, g) => n + g.parts.length, 0);
