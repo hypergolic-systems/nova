@@ -294,7 +294,6 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(tanks().text(CRYO)).toContain('0 L free of 2.80 kL');
     // 350 kg dry; 2 074 L of hydrogen at 0.07 and 726 L of oxygen at 1.2.
     expect(tanks().text(CRYO)).toMatch(/Dry 350 kg Propellant 1\.02 t Loaded 1\.37 t/);
-    expect(doc!.notices).toEqual([]);
     expect(doc!.parts.every((p) => !p.tanksUninitialised)).toBe(true);
   });
 

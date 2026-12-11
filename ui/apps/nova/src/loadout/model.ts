@@ -24,7 +24,11 @@ export interface CatalogResource {
    *  plain insulation. */
   boiloffPerSecond: number;
   /** A tank can hold it. False for electric charge. */
-  fluid: boolean;
+  fluid: boolean;  /** What each insulation tier does for a slice of it, by tier; empty
+   *  for a resource that does not boil off. Per stage of the cooler
+   *  (index 0: off): the share of the slice's capacity lost a day, and
+   *  the cooler's power and heat in watts per litre of capacity. */
+  insulation: { tier: number; stages: { boiloffPerDay: number; powerPerLitre: number; heatPerLitre: number }[] }[];
 }
 
 export interface CatalogTier {

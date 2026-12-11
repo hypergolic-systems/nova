@@ -47,13 +47,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(loaded('FL-T800 Booster Tank')).toEqual(['uninitialised', 'RP-1 1350 0, Liquid Oxygen 1650 0']);
     expect(loaded('SM-2 Service Tank')).toEqual(['uninitialised']);
     expect(tanks().all()).toContain('2 not loaded: they launch empty');
-    // Not a reason the craft cannot launch: a notice.
+    // Not a reason the craft cannot launch.
     expect(s.stack.text('[data-test=launch]')).toBe('launchable');
-    expect(s.stack.notices()).toEqual([
-      'FL-T800 Booster Tank will launch empty: no engine draws from it, and nothing has been loaded.',
-      'SM-2 Service Tank will launch empty: no engine draws from it, and nothing has been loaded.',
-    ]);
-    expect(s.doc().notices).toHaveLength(2);
   });
 
   it('draws the solid motors apart from the engine fed by tanks', () => {
@@ -89,7 +84,6 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(loaded('SM-2 Service Tank')).toEqual(['Liquid Hydrogen 296.3 0, Liquid Oxygen 103.7 0']);
     expect(tanks().rows().slice(0, 2)).toEqual(['FL-T800 Booster Tank LH₂ + LOX 100%', 'SM-2 Service Tank LH₂ + LOX 100%']);
     expect(tanks().all()).toContain('every tank launches full');
-    expect(s.stack.notices()).toEqual([]);
     // The open editor followed: the tank is drawn, and the engine it wmatches for is marked.
     expect(tanks().slices(UPPER)).toEqual(['LH₂ 2222.2 MLI', 'LOX 777.8']);
     expect(tanks().engines(UPPER)).toEqual([
@@ -100,7 +94,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
 
   it('previews what each insulation tier costs and loses, from the server\'s catalogue', () => {
     const grid = [...document.querySelector<HTMLElement>('.te__ins-grid')!.children].map((c) => c.textContent!.trim()).join(' ');
-    expect(grid).toBe('Insulation MLI Heavy MLI BAC ZBO Room +0% +5% +5% +10% Lost an hour 1.8% 1.8% 1.8% 1.8% Cooler on – – 0% 0.45%, 0%');
+    expect(grid).toBe('Insulation MLI Heavy MLI BAC ZBO Room +0% +5% +5% +10% Lost an hour 1.8% 0.18% 0.18% 0.18% Cooler on – – 0.018% 0.018%, 0%');
   });
 
   it('is not loaded again when a second engine, burning something else, joins the stage', async () => {
@@ -134,7 +128,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(tanks().engines(UPPER).map((e) => e.split(' ').pop())).toEqual(['Load', 'Load', 'matches']);
   });
 
-  it('has room to spare where the definition gives it, warns which insulation a loading drops, and drops it', async () => {
+  it('has room to spare where the definition gives it, and a loading for an engine keeps the insulation the player chose', async () => {
     tanks().open(SERVICE);
     expect(tanks().text(SERVICE)).toContain('0 L free of 400 L');
     tanks().type(SERVICE, 'LH₂', '200');
@@ -145,15 +139,16 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     tanks().click(SERVICE, 'BAC', 'LH₂');
     await done(SERVICE, 'the tier', () => tanks().slices(SERVICE)[0] === 'LH₂ 200 BAC');
     expect(tanks().text(SERVICE)).toContain('86.3 L free');
-    // Said before the button is pressed.
-    expect(tanks().text(SERVICE)).toContain('Replaces what is in the tank, under plain insulation: BAC on LH₂ will be dropped.');
     // No longer exactly an engine's loadout: both can be asked for.
     expect(tanks().engines(SERVICE).every((e) => e.endsWith('Load'))).toBe(true);
 
+    // Balanced for the engine again, the insulation the player chose is
+    // kept: the split is the engine's, and it fills the 400 L with the
+    // cooler's share of the room counted (285.7 x 1.05 + 100).
     tanks().load(SERVICE, 'LV-H Vacuum Engine');
-    await done(SERVICE, 'the loading', () => tanks().slices(SERVICE)[0] === 'LH₂ 296.3 MLI');
-    expect(loaded('SM-2 Service Tank')).toEqual(['Liquid Hydrogen 296.3 0, Liquid Oxygen 103.7 0']);
-    expect(tanks().text(SERVICE)).not.toContain('will be dropped');
+    await done(SERVICE, 'the loading', () => tanks().slices(SERVICE)[0] === 'LH₂ 285.7 BAC');
+    expect(loaded('SM-2 Service Tank')).toEqual(['Liquid Hydrogen 285.7 2, Liquid Oxygen 100 0']);
+    expect(tanks().text(SERVICE)).toContain('0 L free of 400 L');
   });
 
   it('offers a solid motor\'s grain no engine and nothing to add', () => {

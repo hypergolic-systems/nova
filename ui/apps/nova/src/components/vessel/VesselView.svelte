@@ -167,15 +167,6 @@
           <span><b>Cannot launch.</b> {model.craft.problem}</span>
         </div>
       {/if}
-      <!-- What the server says should be known before launch and does
-           not stop one (a tank that would go up empty): the grey ring of
-           an advisory, in its words. Not amber: nothing is wrong yet. -->
-      {#each model.craft?.notices ?? [] as notice (notice)}
-        <div class="vv__notice">
-          <StatusMark level="advisory" size={9} />
-          <span>{notice}</span>
-        </div>
-      {/each}
       {#if model.craft && model.craft.looseParts > 0}
         <span class="vv__quiet">{model.craft.looseParts} detached {model.craft.looseParts === 1 ? 'part is' : 'parts are'} not part of the craft.</span>
       {/if}

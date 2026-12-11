@@ -11,6 +11,7 @@ import {
   type BodyList,
   type Catalog,
   type Clock,
+  type CraftFiles,
   type EditorCraft,
   type PartPower,
   type PartTanks,
@@ -109,3 +110,10 @@ export const EditorCraftTopic: TopicDef<EditorCraft, 'editorCraft'> =
  */
 export const CatalogTopic: TopicDef<Catalog, 'catalog'> =
   plain(TopicKind.CATALOG, 'world', 'catalog');
+
+/**
+ * The craft files the server keeps (docs/topic-protocol.md §5.6). World
+ * scope. Never a delta: resent whole when a file is written.
+ */
+export const CraftFilesTopic: TopicDef<CraftFiles, 'craftFiles'> =
+  plain(TopicKind.CRAFT_FILES, 'world', 'craftFiles');

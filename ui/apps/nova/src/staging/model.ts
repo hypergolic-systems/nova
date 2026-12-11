@@ -40,6 +40,15 @@ export interface DocPart {
   propellants: { resource: string; fraction: number }[];
   /** An engine that burns its own grain and ignores the throttle. */
   solidMotor: boolean;
+  /** A tank: the engines that draw from it, the one the server would load
+   *  it for first. Loading it for any other is refused. */
+  tankEngines: number[];
+  /** A tank: the engine it was last loaded for; 0 once loaded by hand, or
+   *  if that engine has left the craft. */
+  tankLoadedFor: number;
+  /** A tank whose contents its definition fixes: not to be offered
+   *  engine loading or another resource. */
+  tankFixed: boolean;
   /** Kilograms, empty. */
   dryMass: number;
   /** Litres its tanks divide; 0 for a part with no tank. */
@@ -80,9 +89,19 @@ export interface CraftDoc {
   launchable: boolean;
   /** Why not, in the server's words. Empty when launchable. */
   problem: string;
-  /** What the player should know before launching that does not stop a
-   *  launch (tanks that would go up empty), in the server's words. */
-  notices: string[];
+  /** How many steps of the document's history can be undone and redone
+   *  from here; 0: the command would be refused. */
+  undoSteps: number;
+  redoSteps: number;
+}
+
+/** A craft file the server keeps. Its name is its key. */
+export interface CraftFileEntry {
+  name: string;
+  parts: number;
+  stages: number;
+  /** Kilograms, tanks empty. */
+  dryMass: number;
 }
 
 /** Where parts can be sent. */
@@ -167,9 +186,6 @@ export interface CraftStatus {
   looseParts: number;
   /** The craft has no parts yet: an empty state, not a fault. */
   empty: boolean;
-  /** What does not stop a launch but should be known before it (tanks
-   *  that would go up empty), one sentence each, in the server's words. */
-  notices: string[];
 }
 
 /** "3 stages", for a section's headline. */

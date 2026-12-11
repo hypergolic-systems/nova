@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { AbsentReason, CommandStatus, TopicKind, type EditorCraft } from '../src/gen/nova_topics_pb';
-import { CatalogTopic, CommandError, EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '../src/core';
+import { CatalogTopic, CommandError, CraftFilesTopic, EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '../src/core';
 import { CRAFT_FIXTURES, MOCK_CATALOG, MockCraft, buildCraftFixture, tankFootprint } from '../mock/craft';
 import { MockHost } from '../mock/session';
 import { rig, type EventInit } from './harness';
@@ -84,7 +84,6 @@ function checkFrame(c: EditorCraft): void {
   // or by none.
   expect(c.stages.reduce((n, s) => n + s.looseParts, 0)).toBeLessThanOrEqual(c.looseParts);
   expect(c.launchable).toBe(c.problem === '');
-  expect(c.notices.length > 0, 'a notice exactly while a tank would launch empty').toBe(c.parts.some((p) => p.tanksUninitialised));
 }
 
 function connected(fixture: string) {
@@ -287,7 +286,7 @@ describe('the mock craft document', () => {
     expect(await load([999], [{ resource: 'RP-1', capacity: 10 }])).toBe(CommandStatus.UNKNOWN_TARGET);
 
     // Charge is not a fluid.
-    expect(MOCK_CATALOG.resources.filter((r) => !r.fluid).map((r) => r.name)).toEqual(['Electric Charge']);
+    expect(MOCK_CATALOG.resources.filter((r) => !r.fluid).map((r) => r.name)).toEqual(['Electric Charge', 'Solid Propellant']);
     expect(await load([cryo], [{ resource: 'Electric Charge', capacity: 10 }])).toBe(CommandStatus.REFUSED);
 
     // An empty list is automatic loading: for the engine that draws from
@@ -312,13 +311,76 @@ describe('the mock craft document', () => {
     // craft says so, and there is nothing to load it for.
     const waiting = doc!.parts.filter((p) => p.tanksUninitialised);
     expect(waiting.map((p) => p.name)).toEqual(['tank']);
-    expect(doc!.notices).toEqual(['FL-T400 Fuel Tank will launch empty: no engine draws from it, and nothing has been loaded']);
     expect(await forEngine([waiting[0].id])).toBe(CommandStatus.REFUSED);
     // Loaded by hand, then returned to automatic: uninitialised again.
     expect(await load([waiting[0].id], [{ resource: 'RP-1', capacity: 10 }])).toBe('ok');
-    expect(doc!.notices).toEqual([]);
     expect(await load([waiting[0].id], [])).toBe('ok');
     expect(doc!.parts.find((p) => p.id === waiting[0].id)!.tanksUninitialised).toBe(true);
+    checkFrame(doc!);
+    client.destroy();
+  });
+
+  it('keeps a history: undo and redo restore the document, a new change closes the way forward', async () => {
+    const { client } = connected('two-stage');
+    await Promise.resolve();
+    let doc: EditorCraft | undefined;
+    const sub = client.subscribe(EditorCraftTopic, undefined, (s) => { doc = s.data; });
+    doc = sub.state.data;
+    const shape = () => JSON.stringify([doc!.stages.map((s) => [s.id, s.parts]), doc!.parts.map((p) => [p.id, p.stage, p.tanks])]);
+    expect([doc!.undoSteps, doc!.redoSteps]).toEqual([0, 0]);
+    expect(await status(client, { case: 'undoCraft', value: {} })).toBe(CommandStatus.REFUSED);
+    const states = [shape()];
+    const engine = doc!.parts.find((p) => p.name === 'terrier')!.id;
+    const tank = doc!.parts.find((p) => p.name === 'tank')!.id;
+    await client.command({ case: 'setPartStage', value: { parts: [engine], to: { case: 'unstaged', value: true } } });
+    states.push(shape());
+    await client.command({ case: 'setTankLoadout', value: { parts: [tank], tanks: [{ resource: 'RP-1', capacity: 5, tier: 0 }] } });
+    states.push(shape());
+    await client.command({ case: 'addStage', value: { at: 0 } });
+    states.push(shape());
+    expect([doc!.undoSteps, doc!.redoSteps]).toEqual([3, 0]);
+    // A refused command is no step.
+    expect(await status(client, { case: 'removeStage', value: { stage: 9999 } })).toBe(CommandStatus.UNKNOWN_TARGET);
+    expect(doc!.undoSteps).toBe(3);
+    for (const k of [2, 1, 0]) {
+      await client.command({ case: 'undoCraft', value: {} });
+      expect(shape(), `undo to ${k}`).toBe(states[k]);
+      expect([doc!.undoSteps, doc!.redoSteps]).toEqual([k, 3 - k]);
+      checkFrame(doc!);
+    }
+    for (const k of [1, 2]) {
+      await client.command({ case: 'redoCraft', value: {} });
+      expect(shape(), `redo to ${k}`).toBe(states[k]);
+    }
+    await client.command({ case: 'addStage', value: { at: 0 } });
+    expect([doc!.undoSteps, doc!.redoSteps]).toEqual([3, 0]);
+    expect(await status(client, { case: 'redoCraft', value: {} })).toBe(CommandStatus.REFUSED);
+    client.destroy();
+  });
+
+  it('keeps craft files: saved, listed, opened as a document with a history of its own', async () => {
+    const { client } = connected('two-stage');
+    await Promise.resolve();
+    let doc: EditorCraft | undefined;
+    client.subscribe(EditorCraftTopic, undefined, (s) => { doc = s.data; });
+    let names: string[] = [];
+    const files = client.subscribe(CraftFilesTopic, undefined, (s) => { names = s.data?.crafts.map((c) => c.name) ?? []; });
+    await Promise.resolve();
+    expect(files.state.data?.crafts).toEqual([]);
+    await client.command({ case: 'addStage', value: { at: 0 } });
+    const saved = doc!;
+    await client.command({ case: 'saveCraft', value: { name: '' } });
+    await client.command({ case: 'saveCraft', value: { name: 'B side' } });
+    expect(names).toEqual(['B side', 'Nova Explorer']);
+    expect(files.state.data!.crafts[1]).toMatchObject({ parts: 7, stages: 3 });
+    await client.command({ case: 'newCraft', value: {} });
+    expect(doc!.parts).toEqual([]);
+    expect(await status(client, { case: 'saveCraft', value: { name: 'Empty' } })).toBe(CommandStatus.REFUSED);
+    expect(await status(client, { case: 'openCraft', value: { name: 'never saved' } })).toBe(CommandStatus.UNAVAILABLE);
+    await client.command({ case: 'openCraft', value: { name: 'Nova Explorer' } });
+    expect(doc!.parts.map((p) => [p.name, p.parent, p.stage])).toEqual(saved.parts.map((p) => [p.name, p.parent, p.stage]));
+    expect(doc!.stages.map((s) => s.parts)).toEqual(saved.stages.map((s) => s.parts));
+    expect([doc!.undoSteps, doc!.redoSteps]).toEqual([0, 0]);
     checkFrame(doc!);
     client.destroy();
   });

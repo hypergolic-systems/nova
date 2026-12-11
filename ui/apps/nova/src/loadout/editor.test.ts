@@ -290,16 +290,20 @@ describe('loading a tank for an engine', () => {
     expect(tanks.engines(FUEL)[0]).toMatch(/matches$/);
   });
 
-  it('says beforehand which insulation a loading would drop', async () => {
+  it('keeps the insulation the player chose for what stays in the tank', async () => {
     const o = await ready('engines');
     const { tanks } = o;
     tanks.open(CRYO2);
     expect(tanks.slices(CRYO2)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
-    expect(tanks.text(CRYO2)).toContain('Replaces what is in the tank, under plain insulation: BAC on LH₂ will be dropped.');
+    // Oxygen under zero boil-off, then the tank balanced for the methane
+    // engine: hydrogen goes, methane comes under plain insulation, and
+    // oxygen keeps its tier, with its tenth of room counted.
+    tanks.click(CRYO2, 'ZBO', 'LOX');
+    await settled(o, CRYO2, 'the tier', () => tanks.slices(CRYO2)[1] === 'LOX 760 ZBO');
     tanks.load(CRYO2, 'LV-909');
     await settled(o, CRYO2, 'the loading', () => tanks.slices(CRYO2)[0]?.startsWith('CH₄'));
-    expect(tanks.slices(CRYO2)).toEqual(['CH₄ 1244.4 MLI', 'LOX 1555.6 MLI']);
-    expect(tanks.text(CRYO2)).not.toContain('will be dropped');
+    expect(tanks.slices(CRYO2)).toEqual(['CH₄ 1178.9 MLI', 'LOX 1473.7 ZBO']);
+    expect(tanks.text(CRYO2)).toContain('0 L free');
   });
 
   it('offers no engine to a tank built for one thing, and no tank to a solid motor', async () => {
@@ -327,10 +331,11 @@ describe('what insulation would save, before choosing it', () => {
     const { tanks } = await ready();
     tanks.open(CRYO);
     const grids = [...document.querySelectorAll<HTMLElement>('.te__ins-grid')].map((g) => [...g.children].map((c) => c.textContent!.trim()).join(' '));
-    // Hydrogen: 1.8% of capacity an hour uncooled; the two passive tiers
-    // the same; a cooler at full stops it, at ZBO's first stage a quarter.
-    expect(grids[0]).toBe('Insulation MLI Heavy MLI BAC ZBO Room +0% +5% +5% +10% Lost an hour 1.8% 1.8% 1.8% 1.8% Cooler on – – 0% 0.45%, 0%');
-    expect(grids[1]).toBe('Insulation MLI Heavy MLI BAC ZBO Room +0% +5% +5% +10% Lost an hour 0.043% 0.043% 0.043% 0.043% Cooler on – – 0% 0.011%, 0%');
+    // Hydrogen: 1.8% of capacity an hour under plain insulation; a tenth
+    // of that under any heavier tier; a hundredth with a broad-area cooler
+    // running; nothing at zero boil-off's second stage.
+    expect(grids[0]).toBe('Insulation MLI Heavy MLI BAC ZBO Room +0% +5% +5% +10% Lost an hour 1.8% 0.18% 0.18% 0.18% Cooler on – – 0.018% 0.018%, 0%');
+    expect(grids[1]).toBe('Insulation MLI Heavy MLI BAC ZBO Room +0% +5% +5% +10% Lost an hour 0.043% 0.0043% 0.0043% 0.0043% Cooler on – – 0.00043% 0.00043%, 0%');
     tanks.open('FL-R25');
     expect(tanks.text('FL-R25')).not.toContain('Insulation');
   });

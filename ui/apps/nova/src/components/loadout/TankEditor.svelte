@@ -38,7 +38,7 @@
   // it is refused.
 
   import {
-    addable, cannotHold, chosenInsulation, filled, freeVolume, mixtureMatches, penalty, propellantMass, resourceOf,
+    addable, cannotHold, filled, freeVolume, mixtureMatches, penalty, propellantMass, resourceOf,
     sliceFootprint, tierLosses, withAdded, withBoundary, withCapacity, withTier, without,
   } from '../../loadout/build';
   import type { CatalogDoc, EngineGroup, LoadoutSlice, TankGroup } from '../../loadout/model';
@@ -170,12 +170,9 @@
   const mixture = (e: EngineGroup): string => e.propellants.map((x) => `${resourceCode(x.resource, catalog)} ${pctOf(x.fraction)}`).join(' + ');
   /** A tank whose definition fixes what it holds, and no engine burns only that. */
   const fixed = $derived(tank.holds.length > 0 && engines.every((e) => cannotHold(tank, e.propellants).length > 0));
-  /** Insulation the player chose, which either loading would replace with plain. */
-  const kept = $derived(chosenInsulation(tank.slices));
-  const keptText = $derived(kept.map((s) => `${tierName(s.tier, catalog).short} on ${resourceCode(s.resource, catalog)}`).join(', '));
   /** Already exactly what loading for this engine would make. */
   function asLoaded(e: EngineGroup): boolean {
-    return mixtureMatches(tank.slices, e.propellants) && kept.length === 0 && Math.abs(freeVolume(tank, tank.slices, catalog)) < 0.5;
+    return mixtureMatches(tank.slices, e.propellants) && Math.abs(freeVolume(tank, tank.slices, catalog)) < 0.5;
   }
 
   // ---- Insulation: what each tier costs and saves, from the catalogue alone.
@@ -343,10 +340,6 @@
         Load for an engine
         <span class="te__eng-sub">what it burns, filling the tank</span>
       </div>
-      {#if kept.length > 0}
-        <!-- Said before, not after: an engine's loadout is under plain insulation. -->
-        <p class="te__eng-warn">Replaces what is in the tank, under plain insulation: {keptText} will be dropped.</p>
-      {/if}
       {#each engines as e (e.key)}
         {@const no = cannotHold(tank, e.propellants)}
         {@const same = asLoaded(e)}
@@ -529,7 +522,6 @@
   .te__engines { display: flex; flex-direction: column; margin-top: 2px; padding-top: 2px; border-top: 1px solid var(--nv-rule); }
   .te__eng-head { color: var(--nv-fg-2); line-height: var(--nv-row); }
   .te__eng-sub { margin-left: 6px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
-  .te__eng-warn { margin: 0 0 2px; color: var(--nv-fg); line-height: 1.35; }
   /* An engine: its name, then when it fires and what it burns; the one
      thing to do about it at the end of the row. */
   .te__engine { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; }

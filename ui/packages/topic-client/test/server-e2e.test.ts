@@ -283,15 +283,24 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     const cryo = [...tanks.state.data!.entries()].find(([, e]) => e.slices.some((s) => s.resource === 'Liquid Hydrogen'))!;
     const part = cryo[0];
     const lh2 = () => tanks.state.data!.get(part)!.slices.find((s) => s.resource === 'Liquid Hydrogen')!;
-    expect(lh2().coolingStage).toBe(0);
-    expect(lh2().coolingMaxStage).toBe(1);
-    expect(lh2().boiloffRate).toBeGreaterThan(0);
-
-    await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 1 } });
-    // No waiting: the frame describing the effect preceded the result.
+    // Launched with its cooler running: a hundredth of what plain
+    // insulation would lose, for a few watts.
     expect(lh2().coolingStage).toBe(1);
-    expect(lh2().boiloffRate).toBe(0);
-    expect(lh2().amount!.rate).toBe(0);
+    expect(lh2().coolingMaxStage).toBe(1);
+    const cooled = lh2().boiloffRate;
+    expect(cooled).toBeCloseTo(2000 * 5e-6 * 0.01, 12);
+    expect(lh2().coolerPower).toBeGreaterThan(4);
+    expect(lh2().coolerHeat).toBeGreaterThan(lh2().coolerPower);
+
+    await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 0 } });
+    // No waiting: the frame describing the effect preceded the result.
+    // The cooler off: the insulation alone, ten times the loss, no power.
+    expect(lh2().coolingStage).toBe(0);
+    expect(lh2().boiloffRate).toBeCloseTo(cooled * 10, 12);
+    expect(lh2().amount!.rate).toBeCloseTo(-cooled * 10, 12);
+    expect(lh2().coolerPower).toBe(0);
+    await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 1 } });
+    expect(lh2().coolingStage).toBe(1);
 
     await expect(
       client.command({ case: 'setTankCooling', value: { part: 4_000_000_000, tank: 0, slice: 0, stage: 1 } }),
@@ -304,7 +313,8 @@ describe.skipIf(!available)('client against the real nova-server', () => {
 
     // Quicksave with the cooler on; turn it off; quickload brings it back.
     await client.command({ case: 'quicksave', value: {} });
-    const level = sampleRamp(lh2().amount!, client.clock.ut());
+    const savedAt = client.clock.ut();
+    const level = sampleRamp(lh2().amount!, savedAt);
     await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 0 } });
     expect(lh2().coolingStage).toBe(0);
 
@@ -318,7 +328,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     // notification: it was never shown "pending" in between.
     expect(seen).toEqual(['live']);
     expect(lh2().coolingStage).toBe(1);
-    expect(sampleRamp(lh2().amount!, client.clock.ut())).toBe(level);
+    expect(sampleRamp(lh2().amount!, savedAt)).toBeCloseTo(level, 6);
     watcher.unsubscribe();
 
     // Revert to launch: full tanks, the vessel as launched.
@@ -326,7 +336,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     expect(client.clock.epoch).toBe(epoch + 2);
     const rp1 = [...tanks.state.data!.values()].flatMap((e) => e.slices).find((s) => s.resource === 'RP-1')!;
     expect(sampleRamp(rp1.amount!, client.clock.ut())).toBe(1350);
-    expect(lh2().coolingStage).toBe(0);
+    expect(lh2().coolingStage).toBe(1);
 
     session.unsubscribe();
     tanks.unsubscribe();

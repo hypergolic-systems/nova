@@ -78,7 +78,7 @@ describe('the arithmetic of a loadout', () => {
 
   it('offers only what the tank may hold, can be stored by the litre, and is not there already', () => {
     const cryo = named('CT-2');
-    expect(addable(cryo, cryo.slices, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon', 'Solid Propellant']);
+    expect(addable(cryo, cryo.slices, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon']);
     expect(addable(named('PB-X150'), [], catalog).map((r) => r.name)).toEqual(['Xenon']);
     expect(addable(named('PB-X150'), named('PB-X150').slices, catalog)).toEqual([]);
     expect(addable(cryo, cryo.slices, undefined)).toEqual([]);
@@ -200,8 +200,8 @@ describe('what insulation saves', () => {
       expect(l.cooler).toBe(t.coolingMaxStage > 0);
       expect(l.cooled).toBeLessThanOrEqual(l.off);
     }
-    // As the catalogue has it today: the two passive tiers lose the same.
-    expect(hydrogen[1].off).toBe(hydrogen[0].off);
+    // Heavier insulation alone leaves a tenth of what plain insulation loses.
+    expect(hydrogen[1].off).toBeCloseTo(hydrogen[0].off * 0.1, 12);
   });
 
   it('has nothing to say of a resource that does not boil off, or without the catalogue', () => {

@@ -82,6 +82,5 @@ export function craftStatus(doc: CraftDoc): CraftStatus {
     problem: doc.launchable ? '' : sentence(doc.problem) || 'The server gave no reason.',
     looseParts: doc.looseParts,
     empty,
-    notices: doc.notices.map(sentence).filter(Boolean),
   };
 }

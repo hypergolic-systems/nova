@@ -30,6 +30,7 @@ export {
   VesselOrbitTopic,
   EditorCraftTopic,
   CatalogTopic,
+  CraftFilesTopic,
   type TopicDef,
   type TopicScope,
 } from './topics';

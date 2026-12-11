@@ -14,7 +14,7 @@
 //
 // The only thing the player can change is a cryocooler stage.
 
-import { buildCraftFixture, type MockCraft } from './craft';
+import { buildCraftFixture, MockCraft } from './craft';
 
 export const SCRIPT_START_UT = 1000;
 const SCRIPT_LENGTH = 90;
@@ -61,6 +61,7 @@ export type Change =
   | { kind: 'session' }
   | { kind: 'vessels'; upserted: number[]; removed: number[] }
   | { kind: 'craft' }
+  | { kind: 'craft-files' }
   | { kind: 'structure'; vessel: number }
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] };
 
@@ -247,9 +248,51 @@ export class MockWorld {
     );
   }
 
+  /** The craft files that have been saved, by name. */
+  craftFiles = new Map<string, MockCraft>();
+
+  /** Save the open craft under a name (SaveCraft). */
+  saveCraft(name: string): string | undefined {
+    const craft = this.craft;
+    if (!craft) return 'no craft is open in the editor';
+    const as = name || craft.name;
+    if (as.trim() === '') return 'a craft needs a name to be saved under';
+    if (craft.craftParts().length === 0) return 'there is no craft to save: the editor is empty';
+    const copy = craft.copy();
+    copy.name = as;
+    copy.parts = copy.parts.filter((p) => !p.loose);
+    this.craftFiles.set(as, copy);
+    this.changes.push({ kind: 'craft-files' });
+    return undefined;
+  }
+  /** Open a saved craft as the document (OpenCraft). */
+  openCraftFile(name: string): string | undefined {
+    const file = this.craftFiles.get(name);
+    if (!file) return `there is no craft named ${JSON.stringify(name)}`;
+    this.craft = file.copy();
+    this.changes.push({ kind: 'craft' });
+    return undefined;
+  }
+  /** The CRAFT_FILES payload. */
+  craftFilesPayload() {
+    return {
+      crafts: [...this.craftFiles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, c]) => ({
+        name,
+        parts: c.craftParts().length,
+        stages: c.stages.filter((s) => s.parts.length > 0).length,
+        dryMass: c.craftParts().reduce((a, p) => a + p.dryMass, 0),
+      })),
+    };
+  }
+
   /** Open a craft fixture in the editor; a name that is not one closes it. */
   openCraft(name: string): void {
     this.craft = buildCraftFixture(name);
+    this.changes.push({ kind: 'craft' });
+  }
+  /** A new, empty document (NewCraft). */
+  newCraft(): void {
+    this.craft = new MockCraft('Untitled Space Craft');
     this.changes.push({ kind: 'craft' });
   }
   /** The document changed (a staging command). */

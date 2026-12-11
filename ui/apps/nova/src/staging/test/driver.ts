@@ -35,8 +35,6 @@ export interface Stack {
   /** Wait for the stack to hold still after a command, then for `cond`. */
   settled(what: string, cond?: () => boolean): Promise<void>;
   highlighted: number[][];
-  /** What the craft's status says should be known before launch. */
-  notices(): string[];
   /** The tank loadout editor beside the stack. */
   tanks: Tanks;
   destroy(): void;
@@ -164,7 +162,6 @@ export function mountStack(client: TopicClient): Stack {
       await until(what, () => !stack.busy() && cond());
     },
     highlighted,
-    notices: () => q('[data-test=notices] li').map((li) => clean(li.textContent)),
     tanks,
     destroy() {
       void unmount(app);

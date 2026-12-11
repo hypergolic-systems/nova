@@ -8,11 +8,14 @@
 //   loadoutCommand(...)      a tank loadout     -> the command to send
 //   loadForEngineCommand(..) "load for engine"  -> the command to send
 //   catalogFromWire(payload) Catalog            -> CatalogDoc (resources, tiers)
+//   historyCommand(back)     undo / redo        -> the command to send
+//   craftFilesFromWire(p), saveCraftCommand, openCraftCommand, newCraftCommand
+//                            the server's craft files (CRAFT_FILES)
 
 import type { CommandOp } from '@nova/topic-client/core';
-import type { Catalog, EditorCraft } from '@nova/topic-client/proto';
+import type { Catalog, CraftFiles, EditorCraft } from '@nova/topic-client/proto';
 import type { CatalogDoc } from '../loadout/model';
-import type { CraftDoc, DocTank, StagingIntent } from './model';
+import type { CraftDoc, CraftFileEntry, DocTank, StagingIntent } from './model';
 
 export function craftFromWire(w: EditorCraft): CraftDoc {
   return {
@@ -37,12 +40,16 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       tanksUninitialised: p.tanksUninitialised,
       propellants: p.propellants.map((x) => ({ resource: x.resource, fraction: x.fraction })),
       solidMotor: p.solidMotor,
+      tankEngines: [...p.tankEngines],
+      tankLoadedFor: p.tankLoadedFor,
+      tankFixed: p.tankFixed,
     })),
     stages: w.stages.map((s) => ({ id: s.id, parts: [...s.parts], looseParts: s.looseParts })),
     looseParts: w.looseParts,
     launchable: w.launchable,
     problem: w.problem,
-    notices: [...w.notices],
+    undoSteps: w.undoSteps,
+    redoSteps: w.redoSteps,
   };
 }
 
@@ -95,6 +102,10 @@ export function catalogFromWire(w: Catalog): CatalogDoc {
       cryogenic: r.cryogenic,
       boiloffPerSecond: r.boiloffPerSecond,
       fluid: r.fluid,
+      insulation: r.insulation.map((i) => ({
+        tier: i.tier,
+        stages: i.stages.map((st) => ({ boiloffPerDay: st.boiloffPerDay, powerPerLitre: st.powerPerLitre, heatPerLitre: st.heatPerLitre })),
+      })),
     })),
     // Indexed by tier on the wire; keyed by it here.
     tiers: w.insulation.map((i) => ({
@@ -106,4 +117,29 @@ export function catalogFromWire(w: Catalog): CatalogDoc {
       boiloffFraction: [...i.boiloffFraction],
     })),
   };
+}
+
+/** One step back in the document's history, or forward again. KSP's
+ *  editor rebuilds its craft to match. */
+export function historyCommand(back: boolean): CommandOp {
+  return back ? { case: 'undoCraft', value: {} } : { case: 'redoCraft', value: {} };
+}
+
+export function craftFilesFromWire(w: CraftFiles): CraftFileEntry[] {
+  return w.crafts.map((c) => ({ name: c.name, parts: c.parts, stages: c.stages, dryMass: c.dryMass }));
+}
+
+/** Save the craft as a craft file; with no name, under its own. */
+export function saveCraftCommand(name = ''): CommandOp {
+  return { case: 'saveCraft', value: { name } };
+}
+
+/** Open a craft file as the document, replacing the open one. */
+export function openCraftCommand(name: string): CommandOp {
+  return { case: 'openCraft', value: { name } };
+}
+
+/** A new, empty document. */
+export function newCraftCommand(): CommandOp {
+  return { case: 'newCraft', value: {} };
 }

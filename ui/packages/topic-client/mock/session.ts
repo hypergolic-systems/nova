@@ -190,7 +190,7 @@ export class MockSession {
       } else {
         const op = cmd.op;
         const to = op.case === 'setPartStage' ? op.value.to : undefined;
-        const err: CraftError | undefined =
+        const err: CraftError | undefined = craft.step(() =>
           op.case === 'setPartStage'
             ? craft.setPartStage(
                 op.value.parts,
@@ -203,7 +203,7 @@ export class MockSession {
             : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
-            : craft.removeStage(op.value.stage);
+            : craft.removeStage(op.value.stage));
         status = !err ? CommandStatus.OK
           : err.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
           : err.status === 'refused' ? CommandStatus.REFUSED
@@ -211,6 +211,26 @@ export class MockSession {
         message = err?.message ?? '';
         if (!err) this.world.craftChanged();
       }
+    }
+    else if (cmd.op.case === 'undoCraft' || cmd.op.case === 'redoCraft') {
+      // History (docs/topic-protocol.md §5.4): one step back, or forward.
+      const craft = this.world.craft;
+      const err = !craft ? undefined : cmd.op.case === 'undoCraft' ? craft.undo() : craft.redo();
+      status = !craft ? CommandStatus.UNAVAILABLE : err ? CommandStatus.REFUSED : CommandStatus.OK;
+      message = !craft ? 'no craft is open in the editor' : err?.message ?? '';
+      if (craft && !err) this.world.craftChanged();
+    } else if (cmd.op.case === 'newCraft') {
+      this.world.newCraft();
+      status = CommandStatus.OK;
+      message = '';
+    } else if (cmd.op.case === 'saveCraft' || cmd.op.case === 'openCraft') {
+      // Craft files (§5.6). The mock keeps them in memory.
+      const why = cmd.op.case === 'saveCraft' ? this.world.saveCraft(cmd.op.value.name) : this.world.openCraftFile(cmd.op.value.name);
+      status = !why ? CommandStatus.OK
+        : why.startsWith('no craft is open') || why.startsWith('there is no craft named') ? CommandStatus.UNAVAILABLE
+        : why.startsWith('there is no craft to save') ? CommandStatus.REFUSED
+        : CommandStatus.INVALID_ARGUMENT;
+      message = why ?? '';
     }
     const changes = this.world.drain();
     this.publishToOthers(changes);
@@ -261,6 +281,8 @@ export class MockSession {
         });
       case 'craft':
         return topic.kind === TopicKind.EDITOR_CRAFT ? this.snapshot(sub, topic) : undefined;
+      case 'craft-files':
+        return topic.kind === TopicKind.CRAFT_FILES ? this.snapshot(sub, topic) : undefined;
       case 'structure':
         return topic.kind === TopicKind.VESSEL_STRUCTURE && topic.id === change.vessel
           ? this.snapshot(sub, topic)
@@ -319,6 +341,8 @@ export class MockSession {
       }
       case TopicKind.CATALOG:
         return w.serveCatalog ? data(sub, false, { case: 'catalog', value: MOCK_CATALOG }) : absent(sub);
+      case TopicKind.CRAFT_FILES:
+        return data(sub, false, { case: 'craftFiles', value: w.craftFilesPayload() });
       case TopicKind.EDITOR_CRAFT:
         // Never a delta: the whole document, every time.
         return w.craft ? data(sub, false, { case: 'editorCraft', value: w.craft.payload() }) : absent(sub);

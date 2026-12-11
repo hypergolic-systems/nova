@@ -86,15 +86,9 @@ describe('buildStaging', () => {
 describe('craftStatus and the headline', () => {
   it('calls an empty craft empty, not broken, and gives a reason for any other craft that cannot launch', () => {
     expect(craftStatus(fixture('empty'))).toMatchObject({ launchable: false, empty: true });
-    expect(craftStatus(fixture('three-stage'))).toEqual({ launchable: true, problem: '', looseParts: 0, empty: false, notices: [] });
-    // What does not stop a launch is passed on, as sentences.
-    expect(craftStatus(fixture('no-engine'))).toMatchObject({
-      launchable: true,
-      notices: [
-        'CT-2 Cryogenic Tank will launch empty: no engine draws from it, and nothing has been loaded.',
-        'FL-T400 Fuel Tank will launch empty: no engine draws from it, and nothing has been loaded.',
-      ],
-    });
+    expect(craftStatus(fixture('three-stage'))).toEqual({ launchable: true, problem: '', looseParts: 0, empty: false });
+    // A tank that would go up empty does not stop a launch.
+    expect(craftStatus(fixture('no-engine'))).toMatchObject({ launchable: true });
     const bad = craftStatus(fixture('undefined-part'));
     expect(bad).toMatchObject({ launchable: false, empty: false });
     expect(bad.problem).toMatch(/^The craft uses Mk1-3 Command Pod, which has no Nova definition\.$/);
