@@ -35,7 +35,8 @@ describe('buildStaging', () => {
   it('shows a symmetry group that shares a stage as one row, and tells engines from decouplers', () => {
     const b = buildStaging(fixture('three-stage'));
     expect(b.stages.map((s) => s.groups.map((g) => [g.kind, g.parts.length, g.of]))).toEqual([
-      [['engine', 4, 4], ['engine', 1, 1]],
+      // The four boosters are solid motors: told apart from the engine fed by tanks.
+      [['solid-motor', 4, 4], ['engine', 1, 1]],
       [['decoupler', 4, 4]],
       [['decoupler', 1, 1]],
       [['engine', 1, 1]],
@@ -59,7 +60,7 @@ describe('buildStaging', () => {
     doc.stages[2].parts.push(...moved);
     for (const p of doc.parts) if (moved.includes(p.id)) p.stage = doc.stages[2].id;
     const b = buildStaging(doc);
-    const here = b.stages[0].groups.find((g) => g.kind === 'engine' && g.of === 4)!;
+    const here = b.stages[0].groups.find((g) => g.kind === 'solid-motor' && g.of === 4)!;
     const there = b.stages[2].groups.find((g) => g.of === 4)!;
     expect([here.parts.length, there.parts.length]).toEqual([2, 2]);
     expect(here.key).not.toBe(there.key);
@@ -85,7 +86,15 @@ describe('buildStaging', () => {
 describe('craftStatus and the headline', () => {
   it('calls an empty craft empty, not broken, and gives a reason for any other craft that cannot launch', () => {
     expect(craftStatus(fixture('empty'))).toMatchObject({ launchable: false, empty: true });
-    expect(craftStatus(fixture('three-stage'))).toEqual({ launchable: true, problem: '', looseParts: 0, empty: false });
+    expect(craftStatus(fixture('three-stage'))).toEqual({ launchable: true, problem: '', looseParts: 0, empty: false, notices: [] });
+    // What does not stop a launch is passed on, as sentences.
+    expect(craftStatus(fixture('no-engine'))).toMatchObject({
+      launchable: true,
+      notices: [
+        'CT-2 Cryogenic Tank will launch empty: no engine draws from it, and nothing has been loaded.',
+        'FL-T400 Fuel Tank will launch empty: no engine draws from it, and nothing has been loaded.',
+      ],
+    });
     const bad = craftStatus(fixture('undefined-part'));
     expect(bad).toMatchObject({ launchable: false, empty: false });
     expect(bad.problem).toMatch(/^The craft uses Mk1-3 Command Pod, which has no Nova definition\.$/);

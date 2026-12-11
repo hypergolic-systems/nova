@@ -40,3 +40,10 @@ export function fmtMass(kg: number): string {
 export function fmtLitres(litres: number): string {
   return String(Math.round(litres * 10) / 10);
 }
+
+/** A fraction of capacity lost per hour, as a percentage to two figures:
+ *  "1.8%", "0.043%", "0%". */
+export function fmtLoss(fractionPerHour: number): string {
+  if (fractionPerHour <= 0) return '0%';
+  return `${Number((fractionPerHour * 100).toPrecision(2))}%`;
+}

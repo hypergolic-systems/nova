@@ -15,7 +15,7 @@ export interface BuiltStaging {
 }
 
 function kindOf(p: DocPart): StagePartKind {
-  return p.engine && p.decoupler ? 'engine-decoupler' : p.decoupler ? 'decoupler' : 'engine';
+  return p.engine && p.decoupler ? 'engine-decoupler' : p.decoupler ? 'decoupler' : p.solidMotor ? 'solid-motor' : 'engine';
 }
 
 /** Parts of one stage (or of none), in their order, as groups. */
@@ -82,5 +82,6 @@ export function craftStatus(doc: CraftDoc): CraftStatus {
     problem: doc.launchable ? '' : sentence(doc.problem) || 'The server gave no reason.',
     looseParts: doc.looseParts,
     empty,
+    notices: doc.notices.map(sentence).filter(Boolean),
   };
 }

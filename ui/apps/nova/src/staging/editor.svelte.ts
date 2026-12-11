@@ -10,7 +10,7 @@
 import { CatalogTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
 import { buildStaging, craftStatus } from './build';
-import { tankGroups } from '../loadout/build';
+import { engineGroups, tankGroups } from '../loadout/build';
 import type { LoadoutModel } from '../loadout/model';
 import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
 import { catalogFromWire, commandFor, craftFromWire, loadForEngineCommand, loadoutCommand } from './wire';
@@ -83,6 +83,8 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
   const catalogTopic = useTopic(CatalogTopic);
   const catalog = $derived(catalogTopic.data ? catalogFromWire(catalogTopic.data) : undefined);
   const tanks = $derived(doc ? tankGroups(doc) : []);
+  const engines = $derived(doc ? engineGroups(doc) : []);
+  const solidMotors = $derived(doc ? doc.parts.filter((p) => p.solidMotor).length : 0);
   const loads = useCommands();
   let sentTank = $state<string | null>(null);
   const loadRefusal = $derived(loads.failure ? { tank: loads.failure.key, text: describeFailure(loads.failure) } : null);
@@ -113,10 +115,16 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       sentTank = tank.key;
       void loads.run(tank.key, loadoutCommand(tank.parts, slices));
     },
-    loadForEngine(tank) {
+    get engines() {
+      return engines;
+    },
+    get solidMotors() {
+      return solidMotors;
+    },
+    loadForEngine(tank, engine) {
       if (loads.busy) return;
       sentTank = tank.key;
-      void loads.run(tank.key, loadForEngineCommand(tank.parts));
+      void loads.run(tank.key, loadForEngineCommand(tank.parts, engine));
     },
     dismissRefusal: () => loads.dismiss(),
     highlight: (parts) => opts.highlight?.(parts),

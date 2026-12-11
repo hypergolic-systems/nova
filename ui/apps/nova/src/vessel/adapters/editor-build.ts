@@ -32,6 +32,12 @@ export function designPropulsion(
   }
   const rows = designTankRows(doc);
   const tanks = tankStores(rows, 0);
+  // A tank's slices are litres, whatever the resource (the app's table
+  // of units knows only the resources it has met).
+  for (const s of tanks.stores) {
+    s.unit = 'L';
+    for (const c of s.children ?? []) c.unit = 'L';
+  }
   const flows = other.subsystem?.flows ?? [];
   if (tanks.stores.length === 0 && flows.length === 0) return { subsystem: undefined, extras: {} };
   const tankParts = new Set(rows.map((r) => r.partId)).size;

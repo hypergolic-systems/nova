@@ -167,6 +167,15 @@
           <span><b>Cannot launch.</b> {model.craft.problem}</span>
         </div>
       {/if}
+      <!-- What the server says should be known before launch and does
+           not stop one (a tank that would go up empty): the grey ring of
+           an advisory, in its words. Not amber: nothing is wrong yet. -->
+      {#each model.craft?.notices ?? [] as notice (notice)}
+        <div class="vv__notice">
+          <StatusMark level="advisory" size={9} />
+          <span>{notice}</span>
+        </div>
+      {/each}
       {#if model.craft && model.craft.looseParts > 0}
         <span class="vv__quiet">{model.craft.looseParts} detached {model.craft.looseParts === 1 ? 'part is' : 'parts are'} not part of the craft.</span>
       {/if}
@@ -245,7 +254,8 @@
   .vv__hold { height: 35px; background: var(--nv-raise); }
   .vv__quiet { color: var(--nv-fg-3); }
   .vv__launch { display: flex; align-items: baseline; gap: 6px; color: var(--nv-caution); line-height: 1.35; }
-  .vv__launch :global(.sm) { position: relative; top: 1px; }
+  .vv__launch :global(.sm), .vv__notice :global(.sm) { position: relative; top: 1px; }
+  .vv__notice { display: flex; align-items: baseline; gap: 6px; color: var(--nv-fg-2); line-height: 1.35; }
   .vv__stores { padding-top: 5px; border-top: 1px solid var(--nv-rule); }
   .vv__more { color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
   .vv__unserved { margin: 0; padding: 6px var(--nv-s3) 8px; border-top: 1px solid var(--nv-rule); color: var(--nv-fg-3); }

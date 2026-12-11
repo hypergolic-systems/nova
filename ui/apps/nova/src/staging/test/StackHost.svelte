@@ -13,5 +13,6 @@
 
 <h1 data-test="headline">{stagingHeadline(craft.staging)}</h1>
 <p data-test="launch">{craft.status ? (craft.status.launchable ? 'launchable' : craft.status.problem) : ''}</p>
+<ul data-test="notices">{#each craft.status?.notices ?? [] as n (n)}<li>{n}</li>{/each}</ul>
 <StagingStack model={craft.staging} />
 <TankLoadout model={craft.loadout} />

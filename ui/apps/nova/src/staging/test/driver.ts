@@ -35,6 +35,8 @@ export interface Stack {
   /** Wait for the stack to hold still after a command, then for `cond`. */
   settled(what: string, cond?: () => boolean): Promise<void>;
   highlighted: number[][];
+  /** What the craft's status says should be known before launch. */
+  notices(): string[];
   /** The tank loadout editor beside the stack. */
   tanks: Tanks;
   destroy(): void;
@@ -55,6 +57,10 @@ export interface Tanks {
   /** Press a button of the tank's editor; `code` narrows it to one slice. */
   click(tank: string, label: string, code?: string): void;
   busy(tank: string): boolean;
+  /** The open tank's engine rows: "LV-909 … stage 2 CH₄ 44% + LOX 56% Load". */
+  engines(tank: string): string[];
+  /** Press Load on the engine row that starts with `engine`. */
+  load(tank: string, engine: string): void;
   all(): string;
 }
 
@@ -113,6 +119,14 @@ export function mountStack(client: TopicClient): Stack {
       flushSync();
     },
     busy: (name) => tankEl(name).querySelector('.te')?.getAttribute('aria-busy') === 'true',
+    engines: (name) => [...tankEl(name).querySelectorAll<HTMLElement>('.te__engine:not(.te__engine--auto)')].map((e) => clean(e.textContent)),
+    load(name, engine) {
+      const row = [...tankEl(name).querySelectorAll<HTMLElement>('.te__engine')].find((e) => clean(e.textContent).startsWith(engine));
+      const button = row && [...row.querySelectorAll<HTMLButtonElement>('button')].find((b) => clean(b.textContent) === 'Load' && !b.disabled);
+      if (!button) throw new Error(`no engine row of ${name} starting ${JSON.stringify(engine)} has an enabled Load`);
+      button.click();
+      flushSync();
+    },
     all: () => clean(target.querySelector('.tl')?.textContent),
   };
 
@@ -150,6 +164,7 @@ export function mountStack(client: TopicClient): Stack {
       await until(what, () => !stack.busy() && cond());
     },
     highlighted,
+    notices: () => q('[data-test=notices] li').map((li) => clean(li.textContent)),
     tanks,
     destroy() {
       void unmount(app);

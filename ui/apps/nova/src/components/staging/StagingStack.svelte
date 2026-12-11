@@ -395,8 +395,8 @@
       class="stk__item"
       data-key={p.key}
       tabindex={focusKey === p.key ? 0 : -1}
-      title={p.group.title}
-      aria-label="{p.group.title}{n ? `, ${n.replace('×', '')}` : ''}"
+      title={p.group.kind === 'solid-motor' ? `${p.group.title}. A solid motor: once lit it burns to empty, whatever the throttle, and cannot be shut down.` : p.group.title}
+      aria-label="{p.group.title}{p.group.kind === 'solid-motor' ? ', solid motor' : ''}{n ? `, ${n.replace('×', '')}` : ''}"
       aria-pressed={design ? carried?.key === p.key : undefined}
       onfocus={() => (current = p.key)}
     >

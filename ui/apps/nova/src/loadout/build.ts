@@ -5,7 +5,7 @@
 import type { Ramp } from '../design/model';
 import type { CraftDoc, DocPart } from '../staging/model';
 import type { TankRow } from '../vessel/build';
-import type { CatalogDoc, CatalogResource, LoadoutSlice, TankGroup } from './model';
+import type { CatalogDoc, CatalogResource, EngineGroup, LoadoutSlice, TankGroup } from './model';
 
 const sameLoadout = (a: LoadoutSlice[], b: LoadoutSlice[]): boolean =>
   a.length === b.length && a.every((s, i) => s.resource === b[i].resource && s.capacity === b[i].capacity && s.tier === b[i].tier);
@@ -134,6 +134,91 @@ export function withBoundary(tank: TankGroup, slices: LoadoutSlice[], at: number
   if (!next) return out;
   const theirs = sliceFootprint(next, catalog) - (sliceFootprint(out[at], catalog) - mine);
   return withCapacity(out, at + 1, tenth(theirs / (1 + penalty(next.tier, catalog))));
+}
+
+// ---- Engines ---------------------------------------------------------------------
+
+/**
+ * The craft's liquid engines as the choices a tank can be loaded for:
+ * engines of one definition that fire in the same stage are one choice.
+ * First to fire first (the server's own order of preference), then craft
+ * order; engines in no stage last. Solid motors are not choices.
+ */
+export function engineGroups(doc: CraftDoc): EngineGroup[] {
+  const place = new Map(doc.stages.map((s, i) => [s.id, i + 1]));
+  const groups = new Map<string, EngineGroup>();
+  for (const p of doc.parts) {
+    if (!p.engine || p.solidMotor || p.propellants.length === 0) continue;
+    const stage = place.get(p.stage) ?? 0;
+    const key = `${p.name}@${stage}`;
+    const g = groups.get(key);
+    if (g) g.parts.push(p.id);
+    else groups.set(key, { key, engine: p.id, parts: [p.id], title: p.title, stage, propellants: p.propellants });
+  }
+  // Stable: craft order within a stage.
+  const order = (g: EngineGroup): number => g.stage || Number.MAX_SAFE_INTEGER;
+  return [...groups.values()].sort((a, b) => order(a) - order(b));
+}
+
+/** The loadout that fills a tank for an engine: its propellants in their
+ *  proportions, under plain insulation. What the server would make. */
+export function engineLoadout(volume: number, propellants: EngineGroup['propellants']): LoadoutSlice[] {
+  return propellants.map((x) => ({ resource: x.resource, capacity: volume * x.fraction, tier: 0 }));
+}
+
+/** The tank holds what this engine burns, in its proportions (whatever
+ *  the insulation, and whether or not it is full). */
+export function mixtureMatches(slices: LoadoutSlice[], propellants: EngineGroup['propellants']): boolean {
+  if (slices.length === 0 || slices.length !== propellants.length) return false;
+  const total = slices.reduce((a, s) => a + s.capacity, 0);
+  if (total <= 0) return false;
+  return propellants.every((x) => {
+    const s = slices.find((y) => y.resource === x.resource);
+    return !!s && Math.abs(s.capacity / total - x.fraction) < 0.005;
+  });
+}
+
+/** What of an engine's propellants this tank may not be given; empty: it
+ *  can hold them all. (The definition's restriction: `holds`.) */
+export function cannotHold(tank: Pick<TankGroup, 'holds'>, propellants: EngineGroup['propellants']): string[] {
+  if (tank.holds.length === 0) return [];
+  return propellants.map((x) => x.resource).filter((r) => !tank.holds.includes(r));
+}
+
+/** The slices whose insulation the player raised above plain: what a
+ *  loading for an engine, which uses plain insulation, would discard. */
+export function chosenInsulation(slices: LoadoutSlice[]): LoadoutSlice[] {
+  return slices.filter((s) => s.tier > 0);
+}
+
+// ---- Boil-off ---------------------------------------------------------------------
+
+export interface TierLoss {
+  tier: number;
+  /** Fraction of the slice's capacity lost per hour with the cooler off;
+   *  for a tier with no cooler, simply what it loses. */
+  off: number;
+  /** The same with the cooler at its highest stage; equal to `off` for a
+   *  tier with no cooler. */
+  cooled: number;
+  /** The tier has a cooler to run. */
+  cooler: boolean;
+}
+
+/**
+ * What a resource loses under each insulation tier, from the two things
+ * the catalogue gives: the resource's uncooled boil-off under plain
+ * insulation, and the share of it each tier leaves at each cooler stage.
+ * Nothing else is assumed. Empty for a resource that does not boil off.
+ */
+export function tierLosses(resource: string, catalog: CatalogDoc | undefined): TierLoss[] {
+  const r = resourceOf(resource, catalog);
+  if (!r || !catalog || r.boiloffPerSecond <= 0) return [];
+  const perHour = r.boiloffPerSecond * 3600;
+  return catalog.tiers.map((t) => {
+    const share = t.boiloffFraction.length > 0 ? t.boiloffFraction : [1];
+    return { tier: t.tier, off: perHour * share[0], cooled: perHour * share[share.length - 1], cooler: t.coolingMaxStage > 0 };
+  });
 }
 
 // ---- For the vessel view --------------------------------------------------------

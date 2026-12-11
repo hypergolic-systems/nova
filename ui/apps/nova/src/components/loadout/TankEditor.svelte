@@ -1,27 +1,51 @@
 <script lang="ts">
-  // One tank's loadout: how its volume is divided, and the controls that
-  // divide it.
+  // One tank's loadout: how its volume is divided, the controls that
+  // divide it, and the engines it can be loaded for.
   //
   //   ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▒│▮▮▮▮▮▮▮▮▮│                the tank: a slice per
   //   LH₂  [ 1800 ] L  +90 L insulation   Fill  Remove   resource, its
-  //        MLI  HVY  BAC  ZBO                            insulation hatched,
-  //   LOX  [  760 ] L                     Fill  Remove   what is free empty
+  //        MLI  Heavy MLI  BAC  ZBO                      insulation hatched,
+  //        room, and what is lost an hour, per tier      what is free empty
+  //   LOX  [  760 ] L                     Fill  Remove
   //   150 L free of 2.80 kL     Add  RP1  CH₄  N₂H₄  Xe
-  //   Dry 350 kg   Propellant 1.04 t   Loaded 1.39 t   For engine  Auto
+  //   Dry 350 kg   Propellant 1.04 t   Loaded 1.39 t
+  //   Load for an engine
+  //     LV-909 "Terrier"  stage 3   CH₄ 44% + LOX 56%        Load
+  //     LV-T45 "Swivel"   stage 1   RP1 40% + LOX 60%        Load
+  //   ("matches" in place of Load: the tank holds exactly that already)
+  //     Automatic  the first of these to fire that draws...  Automatic
   //
-  // Every control sends the whole loadout once (SetTankLoadout, for every
-  // part of the group) and the bar is redrawn from the server's document
-  // when it answers. Nothing is shown that the server has not said,
-  // except the boundary under the pointer while it is being dragged. The
-  // editor does not decide whether a loadout fits: it shows what is free,
-  // sends what was asked, and gives the server's reason if it is refused.
+  // A tank starts with nothing in it. The server loads it for the first
+  // engine that comes to draw from it, once; after that it is the
+  // player's. Until then the bar is an empty outline and the editor says
+  // why, and what would change it.
+  //
+  // Two ways of asking for an engine's propellants, and they differ:
+  //   Load       now, for the engine named. Refused if that engine does
+  //              not draw from this tank (the server knows; the document
+  //              does not say, so the editor cannot grey it out).
+  //   Automatic  hand the tank back to the server: loaded for the first
+  //              engine to fire that draws from it, or emptied to wait
+  //              for one.
+  // Both replace what is in the tank and use plain insulation, so both
+  // say beforehand which chosen insulation would go.
+  //
+  // Every control sends one command and the editor is redrawn from the
+  // server's document when it answers. Nothing is shown that the server
+  // has not said, except the boundary under the pointer while it is being
+  // dragged. The editor does not decide whether a loadout fits: it shows
+  // what is free, sends what was asked, and gives the server's reason if
+  // it is refused.
 
-  import { addable, filled, freeVolume, penalty, propellantMass, resourceOf, sliceFootprint, withAdded, withBoundary, withCapacity, withTier, without } from '../../loadout/build';
-  import type { CatalogDoc, LoadoutSlice, TankGroup } from '../../loadout/model';
+  import {
+    addable, cannotHold, chosenInsulation, filled, freeVolume, mixtureMatches, penalty, propellantMass, resourceOf,
+    sliceFootprint, tierLosses, withAdded, withBoundary, withCapacity, withTier, without,
+  } from '../../loadout/build';
+  import type { CatalogDoc, EngineGroup, LoadoutSlice, TankGroup } from '../../loadout/model';
   import { qty } from '../../vessel/build';
   import Button from '../../ui/Button.svelte';
   import Refusal from '../../ui/Refusal.svelte';
-  import { fmtLitres, fmtMass, resourceCode, resourceHue, tierName } from './codes';
+  import { fmtLitres, fmtLoss, fmtMass, resourceCode, resourceHue, tierName } from './codes';
 
   interface Props {
     tank: TankGroup;
@@ -33,11 +57,15 @@
     /** Why this tank's last change was not made. */
     refusal: string | null;
     onapply: (slices: LoadoutSlice[]) => void;
-    /** Load it for the engine that draws from it. */
-    onengine: () => void;
+    /** The craft's liquid engines, first to fire first. */
+    engines: EngineGroup[];
+    /** How many solid motors the craft has (they load no tank). */
+    solidMotors: number;
+    /** Load it for this engine (a part id). */
+    onengine: (engine: number) => void;
     ondismiss: () => void;
   }
-  let { tank, catalog, editable, pending, refusal, onapply, onengine, ondismiss }: Props = $props();
+  let { tank, catalog, engines, solidMotors, editable, pending, refusal, onapply, onengine, ondismiss }: Props = $props();
 
   // Without the catalogue there are no penalties and no resource list:
   // the loadout can be read, not changed.
@@ -137,24 +165,35 @@
   }
 
   const insulation = (s: LoadoutSlice): number => s.capacity * penalty(s.tier, catalog);
-  function tierTitle(tier: number): string {
+  // ---- Engines.
+  const pctOf = (f: number): string => `${Math.round(f * 100)}%`;
+  const mixture = (e: EngineGroup): string => e.propellants.map((x) => `${resourceCode(x.resource, catalog)} ${pctOf(x.fraction)}`).join(' + ');
+  /** A tank whose definition fixes what it holds, and no engine burns only that. */
+  const fixed = $derived(tank.holds.length > 0 && engines.every((e) => cannotHold(tank, e.propellants).length > 0));
+  /** Insulation the player chose, which either loading would replace with plain. */
+  const kept = $derived(chosenInsulation(tank.slices));
+  const keptText = $derived(kept.map((s) => `${tierName(s.tier, catalog).short} on ${resourceCode(s.resource, catalog)}`).join(', '));
+  /** Already exactly what loading for this engine would make. */
+  function asLoaded(e: EngineGroup): boolean {
+    return mixtureMatches(tank.slices, e.propellants) && kept.length === 0 && Math.abs(freeVolume(tank, tank.slices, catalog)) < 0.5;
+  }
+
+  // ---- Insulation: what each tier costs and saves, from the catalogue alone.
+  const losses = (resource: string) => tierLosses(resource, catalog);
+  function coolerText(resource: string, tier: number): string {
     const t = tiers.find((x) => x.tier === tier);
-    const name = tierName(tier, catalog).long;
-    if (!t) return name;
-    const room = t.volumePenalty > 0 ? `takes ${Math.round(t.volumePenalty * 100)}% more room` : 'takes no extra room';
-    const cooler = t.coolingMaxStage === 0 ? 'no cryocooler' : t.coolingMaxStage === 1 ? 'one-stage cryocooler' : `${t.coolingMaxStage}-stage cryocooler`;
-    // What the server simulates of the tier: the boil-off left with the
-    // cooler at full.
-    const left = t.boiloffFraction[t.boiloffFraction.length - 1];
-    const boiloff = left === undefined || left >= 1 ? '' : left <= 0 ? ', no boil-off with the cooler running' : `, ${Math.round(left * 100)}% of the boil-off with the cooler running`;
-    return `${name}: ${room}, ${cooler}${boiloff}`;
+    const r = resourceOf(resource, catalog);
+    if (!t || !r || t.coolingMaxStage === 0) return '–';
+    // Every stage the cooler can run at, lowest first.
+    return t.boiloffFraction.slice(1).map((share) => fmtLoss(r.boiloffPerSecond * 3600 * share)).join(', ');
   }
 </script>
 
 <div class="te" class:te--pending={pending} aria-busy={pending}>
   <!-- The tank, to scale. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="te__bar" bind:this={bar} onpointermove={onmove} onpointerup={onup} onpointercancel={oncancel}>
+  <div class="te__bar" class:te__bar--unloaded={tank.uninitialised} bind:this={bar} onpointermove={onmove} onpointerup={onup} onpointercancel={oncancel}>
+    {#if tank.uninitialised}<span class="te__nothing">Nothing in it yet</span>{/if}
     {#each shown as s, i (s.resource)}
       <div
         class="te__seg"
@@ -209,7 +248,13 @@
         />
       </div>
       {#if r?.cryogenic && tiers.length > 0}
-        <div class="te__tiers" role="radiogroup" aria-label="{s.resource} insulation">
+        {@const loss = losses(s.resource)}
+        <!-- Insulation: a choice of one, over what each choice costs in
+             room and loses to boil-off. The figures are the catalogue's:
+             the resource's uncooled loss, and the share of it each tier
+             leaves. A column that matches its neighbour is shown so. -->
+        <div class="te__ins-grid" style:--cols={tiers.length} role="radiogroup" aria-label="{s.resource} insulation">
+          <span class="te__ins-label">Insulation</span>
           {#each tiers as t (t.tier)}
             <button
               type="button"
@@ -218,17 +263,39 @@
               role="radio"
               aria-checked={t.tier === s.tier}
               disabled={!can}
-              title={tierTitle(t.tier)}
+              title={tierName(t.tier, catalog).long}
               onclick={() => t.tier !== s.tier && send(withTier(tank.slices, i, t.tier))}
             >{tierName(t.tier, catalog).short}</button>
           {/each}
-          <span class="te__tiernote">{tierName(s.tier, catalog).long}</span>
+          <span class="te__ins-label">Room</span>
+          {#each tiers as t (t.tier)}
+            <span class="te__ins-cell" class:te__ins-cell--on={t.tier === s.tier}>+{Math.round(t.volumePenalty * 100)}%</span>
+          {/each}
+          {#if loss.length > 0}
+            <span class="te__ins-label" title="Of the slice's capacity, each hour, with no cooler running">Lost an hour</span>
+            {#each loss as l (l.tier)}
+              <span class="te__ins-cell" class:te__ins-cell--on={l.tier === s.tier}>{fmtLoss(l.off)}</span>
+            {/each}
+            <span class="te__ins-label" title="The same with the tier's cooler running, at each of its stages. The cooler is switched in flight.">Cooler on</span>
+            {#each loss as l (l.tier)}
+              <span class="te__ins-cell" class:te__ins-cell--on={l.tier === s.tier}>{coolerText(s.resource, l.tier)}</span>
+            {/each}
+          {/if}
         </div>
       {/if}
     </div>
   {:else}
     {#if tank.uninitialised}
-      <p class="te__none">Not loaded yet. It is loaded for the first engine connected to it; left like this it launches empty.</p>
+      <!-- Not loaded, and why. An unloaded tank is one no engine draws
+           from: the server would have loaded it otherwise. -->
+      <p class="te__why">
+        {#if engines.length === 0}
+          There is no engine on the craft yet. This tank is loaded for the first one that comes to draw from it.
+        {:else}
+          No engine draws from this tank: none leaves the craft in the same stage. It is loaded when one does, by attaching one or by changing the staging.
+        {/if}
+        Left like this it <b>launches empty</b>.
+      </p>
     {:else}
       <p class="te__none">Nothing in this tank.</p>
     {/if}
@@ -244,7 +311,7 @@
       {/if}
     </span>
     {#if more.length > 0}
-      <span class="te__add">Add</span>
+      <span class="te__add">{tank.uninitialised ? 'Or fill it by hand' : 'Add'}</span>
       {#each more as r (r.name)}
         <Button
           label={resourceCode(r.name, catalog)}
@@ -260,10 +327,72 @@
     <span>Dry <b>{fmtMass(tank.dryMass)}</b></span>
     <span>Propellant <b>{catalog ? fmtMass(fuel) : '—'}</b></span>
     <span>Loaded <b>{catalog ? fmtMass(tank.dryMass + fuel) : '—'}</b>{each}</span>
-    <span class="te__spacer"></span>
-    <Button label="For engine" disabled={!can} title="Load it for the engine that draws from it, in the proportions that engine burns" onclick={() => can && onengine()} />
-    <Button label="Auto" disabled={!can || tank.uninitialised} title="Return to automatic loading: for the engine that draws from it, or not loaded until one does" onclick={() => send([])} />
   </div>
+
+  <!-- Loading for an engine. -->
+  {#if fixed}
+    <div class="te__engines">
+      <div class="te__line">
+        <span class="te__eng-note">Built for {tank.holds.join(', ').toLowerCase()}: it is not loaded for an engine.</span>
+        <Button label="Reset" disabled={!can} title="Return it to what this part comes with" onclick={() => send([])} />
+      </div>
+    </div>
+  {:else}
+    <div class="te__engines">
+      <div class="te__eng-head">
+        Load for an engine
+        <span class="te__eng-sub">what it burns, filling the tank</span>
+      </div>
+      {#if kept.length > 0}
+        <!-- Said before, not after: an engine's loadout is under plain insulation. -->
+        <p class="te__eng-warn">Replaces what is in the tank, under plain insulation: {keptText} will be dropped.</p>
+      {/if}
+      {#each engines as e (e.key)}
+        {@const no = cannotHold(tank, e.propellants)}
+        {@const same = asLoaded(e)}
+        <div class="te__engine" class:te__engine--no={no.length > 0}>
+          <span class="te__eng-what">
+            <span class="te__eng-name">
+              <span class="te__eng-title" title={e.title}>{e.title}</span>
+              {#if e.parts.length > 1}<span class="te__eng-n">×{e.parts.length}</span>{/if}
+            </span>
+            <span class="te__eng-meta">
+              <span class="te__eng-stage">{e.stage > 0 ? `stage ${e.stage}` : 'not staged'}</span>
+              <span class="te__eng-mix">
+                {#if no.length > 0}this tank cannot hold {no.map((r) => resourceCode(r, catalog)).join(', ')}{:else}{mixture(e)}{/if}
+              </span>
+            </span>
+          </span>
+          {#if same}
+            <span class="te__eng-same" title="The tank already holds exactly what loading for this engine would give it">matches</span>
+          {:else}
+            <Button
+              label="Load"
+              disabled={!can || no.length > 0}
+              title={no.length > 0 ? undefined : `Load this tank with what ${e.title} burns. Refused if that engine does not draw from this tank.`}
+              onclick={() => can && onengine(e.engine)}
+            />
+          {/if}
+        </div>
+      {:else}
+        <p class="te__eng-none">No engine on the craft that burns from tanks{solidMotors > 0 ? ': a solid motor carries its own propellant' : ''}.</p>
+      {/each}
+      <div class="te__engine te__engine--auto">
+        <span class="te__eng-auto">
+          {#if tank.uninitialised}
+            Automatic is on: the server loads this tank for the first engine to fire that draws from it.
+          {:else if engines.length > 1}
+            Or leave it to the server: the first of these to fire that draws from this tank, or empty until one does.
+          {:else}
+            Or leave it to the server: loaded for the engine that draws from this tank, or empty until one does.
+          {/if}
+        </span>
+        {#if !tank.uninitialised}
+          <Button label="Automatic" disabled={!can} title="Hand this tank back: the server loads it, now and once, for the first engine to fire that draws from it" onclick={() => send([])} />
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   {#if !catalog}
     <p class="te__none">Waiting for the server's catalogue: the loadout can be read, not changed.</p>
@@ -353,25 +482,69 @@
   .te__unit { flex: 0 0 auto; color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
   .te__with { flex: 1 1 auto; min-width: 0; color: var(--nv-fg-3); font-size: var(--nv-t-micro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* One of a few, as ui/Segmented draws it; here the chosen one is the
-     server's, never the click's. */
-  .te__tiers { display: flex; align-items: center; padding-left: 14px; }
+  /* Insulation: one of a few, as ui/Segmented draws it (here the chosen
+     one is the server's, never the click's), over a small table of what
+     each choice costs and loses. The chosen column is white; the rest
+     are quiet. */
+  .te__ins-grid {
+    display: grid;
+    grid-template-columns: 66px repeat(var(--cols), minmax(0, 1fr));
+    align-items: center;
+    padding-left: 14px;
+    font-size: var(--nv-t-micro);
+    line-height: 15px;
+  }
+  .te__ins-label { color: var(--nv-fg-3); white-space: nowrap; }
+  .te__ins-cell { text-align: center; color: var(--nv-fg-3); white-space: nowrap; }
+  .te__ins-cell--on { color: var(--nv-fg); }
   .te__tier {
     height: 20px;
-    padding: 0 7px;
+    padding: 0 2px;
     border: 0;
     border-bottom: 2px solid transparent;
     background: none;
     color: var(--nv-select);
     font: inherit;
-    font-size: var(--nv-t-micro);
+    white-space: nowrap;
     cursor: pointer;
   }
   .te__tier:hover:not(:disabled) { background: var(--nv-raise); }
   .te__tier:disabled { opacity: 0.5; cursor: default; }
   .te__tier--on { color: var(--nv-fg); font-weight: 700; border-bottom-color: var(--nv-select); cursor: default; opacity: 1 !important; }
   .te__tier:focus-visible { outline: 1px solid var(--nv-select); outline-offset: -1px; }
-  .te__tiernote { margin-left: 8px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Not loaded: the tank is an outline with nothing in it. */
+  .te__bar--unloaded {
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    outline: 1px dashed var(--nv-rule-strong);
+    outline-offset: -1px;
+  }
+  .te__nothing { color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
+  .te__why { margin: 2px 0; color: var(--nv-fg-2); line-height: 1.4; }
+  .te__why b { color: var(--nv-fg); }
+
+  /* Loading for an engine: one row per engine, the first to fire first. */
+  .te__engines { display: flex; flex-direction: column; margin-top: 2px; padding-top: 2px; border-top: 1px solid var(--nv-rule); }
+  .te__eng-head { color: var(--nv-fg-2); line-height: var(--nv-row); }
+  .te__eng-sub { margin-left: 6px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
+  .te__eng-warn { margin: 0 0 2px; color: var(--nv-fg); line-height: 1.35; }
+  /* An engine: its name, then when it fires and what it burns; the one
+     thing to do about it at the end of the row. */
+  .te__engine { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; }
+  .te__eng-what { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+  .te__eng-name { display: flex; gap: 6px; min-width: 0; line-height: 17px; }
+  .te__eng-meta { display: flex; gap: 8px; min-width: 0; font-size: var(--nv-t-micro); line-height: 14px; }
+  .te__eng-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .te__eng-n { flex: 0 0 auto; color: var(--nv-fg-2); font-weight: 700; }
+  .te__eng-stage { flex: 0 0 auto; color: var(--nv-fg-3); white-space: nowrap; }
+  .te__eng-mix { flex: 0 1 auto; min-width: 0; color: var(--nv-fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .te__engine--no .te__eng-title, .te__engine--no .te__eng-mix { color: var(--nv-fg-3); }
+  .te__eng-same { flex: 0 0 auto; color: var(--nv-fg-2); font-size: var(--nv-t-micro); white-space: nowrap; }
+  .te__eng-none { margin: 0; color: var(--nv-fg-3); line-height: 1.4; }
+  .te__engine--auto { align-items: flex-start; gap: 8px; padding-top: 2px; }
+  .te__eng-auto, .te__eng-note { flex: 1 1 auto; min-width: 0; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 1.35; }
 
   .te__free { flex-wrap: wrap; row-gap: 2px; }
   .te__freetext { flex: 1 1 auto; color: var(--nv-fg-2); white-space: nowrap; }
@@ -381,7 +554,6 @@
   .te__mass { flex-wrap: wrap; column-gap: 8px; row-gap: 2px; color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
   .te__mass span { white-space: nowrap; }
   .te__mass b { color: var(--nv-fg); }
-  .te__spacer { flex: 1 1 auto; }
   .te__none { margin: 0; color: var(--nv-fg-3); line-height: 1.4; }
   .te__sent { margin: 0; color: var(--nv-select); }
   .te__refusal { display: flex; align-items: flex-start; gap: 8px; padding-top: 4px; border-top: 1px solid var(--nv-rule); }

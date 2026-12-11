@@ -4,19 +4,25 @@
   // symmetry group loaded alike is one row), each opening to its editor.
   //
   //   › CT-2 Cryogenic Tank ×2          LH₂ + LOX   95%
+  //   › FL-T400 Fuel Tank          ○ no engine yet   empty
   //   ⌄ FL-T400 Fuel Tank               RP1 + LOX  100%
   //       ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮
-  //       RP1  [  800 ] L                      Remove
   //       ...
   //
   // The loadout is the server's craft document (EDITOR_CRAFT) and is
-  // changed with SetTankLoadout; what a resource or an insulation tier is
-  // comes from CATALOG. Nothing here is the mod's topics.
+  // changed with SetTankLoadout and LoadTanksForEngine; what a resource or
+  // an insulation tier is comes from CATALOG. Nothing here is the mod's
+  // topics.
+  //
+  // A tank starts with nothing in it and is loaded by the server for the
+  // first engine that comes to draw from it. Until then its row says so:
+  // the grey ring of an advisory (worth knowing, not wrong) and why.
 
   import { tick } from 'svelte';
   import { freeVolume, tankOf } from '../../loadout/build';
   import type { LoadoutModel, TankGroup } from '../../loadout/model';
   import { fmtPercent } from '../../ui/format';
+  import StatusMark from '../../ui/StatusMark.svelte';
   import { resourceCode } from './codes';
   import TankEditor from './TankEditor.svelte';
 
@@ -36,6 +42,8 @@
   const stale = $derived(model.stale);
   const pending = $derived(model.pending);
   const refusal = $derived(model.refusal);
+  const engines = $derived(model.engines);
+  const solidMotors = $derived(model.solidMotors);
 
   let open = $state<Record<string, boolean>>({});
   let root = $state<HTMLElement | null>(null);
@@ -53,9 +61,13 @@
     if (refusal) open[refusal.tank] = true;
   });
 
-  const mix = (t: TankGroup): string => (t.uninitialised ? 'Not loaded yet' : t.slices.length === 0 ? 'Empty' : t.slices.map((s) => resourceCode(s.resource, catalog)).join(' + '));
+  const mix = (t: TankGroup): string => t.slices.map((s) => resourceCode(s.resource, catalog)).join(' + ');
   // Without the catalogue the insulation's share is unknown: no figure.
   const used = (t: TankGroup): string => !catalog ? '' : fmtPercent(Math.max(0, Math.min(1, 1 - freeVolume(t, t.slices, catalog) / t.volume)));
+  // An unloaded tank is one no engine draws from: the server would have
+  // loaded it otherwise. Which of the two reasons, the craft can say.
+  const waiting = $derived(engines.length === 0 ? 'no engine yet' : 'no engine draws from it');
+  const unloaded = $derived(tanks.filter((t) => t.uninitialised).reduce((n, t) => n + t.parts.length, 0));
 
   const nothing = $derived(
     status === 'offline' ? 'Tank loadouts come from nova-server, and no server address is known.'
@@ -70,7 +82,10 @@
   {#if nothing}
     <p class="tl__nothing">{nothing}</p>
   {:else}
-    <div class="tl__head">Tank loadout <span class="tl__note">every tank launches full</span></div>
+    <div class="tl__head">
+      Tank loadout
+      <span class="tl__note">{unloaded > 0 ? `${unloaded} not loaded: ${unloaded === 1 ? 'it launches' : 'they launch'} empty` : 'every tank launches full'}</span>
+    </div>
     {#if stale}
       <p class="tl__stale">Connection lost. Loadouts are as last reported and cannot be changed.</p>
     {/if}
@@ -79,6 +94,7 @@
       <section
         class="tl__tank"
         class:tl__tank--open={isOpen}
+        class:tl__tank--unloaded={t.uninitialised}
         data-tank={t.key}
         role="group"
         aria-label={t.title}
@@ -93,18 +109,25 @@
           {#if t.parts.length > 1 || t.of > 1}
             <span class="tl__n">{t.parts.length > 1 ? (t.parts.length < t.of ? `×${t.parts.length} of ${t.of}` : `×${t.parts.length}`) : `1 of ${t.of}`}</span>
           {/if}
-          <span class="tl__mix">{mix(t)}</span>
-          <span class="tl__used" title="Of the tank's volume, taken by propellant and insulation">{used(t)}</span>
+          {#if t.uninitialised}
+            <span class="tl__mix tl__why"><StatusMark level="advisory" size={9} />{waiting}</span>
+            <span class="tl__used tl__used--empty">empty</span>
+          {:else}
+            <span class="tl__mix">{mix(t)}</span>
+            <span class="tl__used" title="Of the tank's volume, taken by propellant and insulation">{used(t)}</span>
+          {/if}
         </button>
         {#if isOpen}
           <TankEditor
             tank={t}
             {catalog}
+            {engines}
+            {solidMotors}
             editable={!stale && pending === null}
             pending={pending === t.key}
             refusal={refusal?.tank === t.key ? refusal.text : null}
             onapply={(slices) => model.apply(t, slices)}
-            onengine={() => model.loadForEngine(t)}
+            onengine={(engine) => model.loadForEngine(t, engine)}
             ondismiss={model.dismissRefusal}
           />
         {/if}
@@ -146,4 +169,8 @@
   .tl__n { flex: 0 0 auto; color: var(--nv-fg-2); font-weight: 700; white-space: nowrap; }
   .tl__mix { flex: 1 0 auto; text-align: right; color: var(--nv-fg-2); font-size: var(--nv-t-micro); white-space: nowrap; }
   .tl__used { flex: 0 0 38px; text-align: right; font-weight: 700; }
+  /* Not loaded: the ring that means "worth knowing", the reason, and the
+     word where the figure would be. No colour: nothing is wrong, yet. */
+  .tl__why { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+  .tl__used--empty { font-weight: 400; color: var(--nv-fg-2); }
 </style>

@@ -68,6 +68,7 @@ export const MOCK_CATALOG = {
     { name: 'RP-1', abbreviation: '', density: 0.8, cryogenic: false, boiloffPerSecond: 0, fluid: true },
     { name: 'Hydrazine', abbreviation: 'N2H4', density: 1.0, cryogenic: false, boiloffPerSecond: 0, fluid: true },
     { name: 'Xenon', abbreviation: 'Xe', density: 2.0, cryogenic: false, boiloffPerSecond: 0, fluid: true },
+    { name: 'Solid Propellant', abbreviation: 'SP', density: 1.8, cryogenic: false, boiloffPerSecond: 0, fluid: true },
   ],
   insulation: [
     { tier: 0, volumePenalty: 0, coolingMaxStage: 0, name: 'Multi-layer insulation', abbreviation: 'MLI', boiloffFraction: [1] },
@@ -467,6 +468,8 @@ const CATALOGUE: Record<string, MockDef> = {
   spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX }),
   hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true }),
   sepratron: d('Sepratron I', 'engine', 12, { solid: true }),
+  // A solid motor with its grain as a tank the definition fixes.
+  flea: d('RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
   decoupler: d('TD-12 Decoupler', 'decoupler', 40),
   bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
   radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
@@ -530,7 +533,7 @@ class Builder {
 }
 
 export const CRAFT_FIXTURES = [
-  'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks',
+  'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks', 'engines', 'no-engine',
 ] as const;
 export type CraftFixture = (typeof CRAFT_FIXTURES)[number];
 
@@ -611,6 +614,38 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
       // Below a decoupler with no engine of its own: not loaded yet.
       b.unloaded(b.add('tank', b.add('decoupler', cryo)));
       void pair;
+      b.craft.stageByDefault();
+      return b.craft;
+    }
+
+    case 'engines': {
+      // Two engines that burn different things on one stage, for the
+      // choice of which to load a tank for: a tank the server loaded for
+      // the first of them, one the player has insulated, one below a
+      // decoupler that nothing draws from, and solid motors with their
+      // grain.
+      const b = new Builder('Two Burners');
+      const core = b.add('probe');
+      const tank = b.unloaded(b.add('tank', core));
+      b.add('cryoTank', tank);
+      b.add('terrier', tank);
+      b.add('swivel', tank);
+      b.ring(2, tank, ['radial', 'flea']);
+      b.unloaded(b.add('tank', b.add('decoupler', tank)));
+      b.craft.stageByDefault();
+      b.craft.loadNewTanks();
+      return b.craft;
+    }
+
+    case 'no-engine': {
+      // Tanks and nothing to burn from them: every tank the player fills
+      // is still empty.
+      const b = new Builder('Depot');
+      const core = b.add('probe');
+      const tank = b.unloaded(b.add('tank', core));
+      b.unloaded(b.add('cryoTank', tank));
+      b.add('monoTank', tank);
+      b.ring(2, tank, ['radial', 'flea']);
       b.craft.stageByDefault();
       return b.craft;
     }

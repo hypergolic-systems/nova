@@ -101,7 +101,9 @@ export type StagingIntent =
 
 // ---- What the stack draws ---------------------------------------------------
 
-export type StagePartKind = 'engine' | 'decoupler' | 'engine-decoupler';
+/** `solid-motor`: an engine that burns its own grain: once lit it runs to
+ *  empty, whatever the throttle. */
+export type StagePartKind = 'engine' | 'solid-motor' | 'decoupler' | 'engine-decoupler';
 
 /** One row of a stage: a part, or the members of a symmetry group that
  *  share the stage, shown and moved as one. */
@@ -165,6 +167,9 @@ export interface CraftStatus {
   looseParts: number;
   /** The craft has no parts yet: an empty state, not a fault. */
   empty: boolean;
+  /** What does not stop a launch but should be known before it (tanks
+   *  that would go up empty), one sentence each, in the server's words. */
+  notices: string[];
 }
 
 /** "3 stages", for a section's headline. */

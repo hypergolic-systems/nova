@@ -69,6 +69,20 @@ export interface TankGroup {
   uninitialised: boolean;
 }
 
+/** An engine of the craft a tank could be loaded for, or the members of a
+ *  symmetry group of them that fire together: one row of the choice. */
+export interface EngineGroup {
+  key: string;
+  /** The part to name in the command: the group's first. */
+  engine: number;
+  parts: number[];
+  title: string;
+  /** Its place in the firing order, 1 first; 0: in no stage, never fires. */
+  stage: number;
+  /** What it burns, shares by volume (they sum to 1). */
+  propellants: { resource: string; fraction: number }[];
+}
+
 export interface LoadoutModel {
   /** As the staging stack's: why there is nothing to draw, or `ready`. */
   status: StagingStatus;
@@ -84,9 +98,15 @@ export interface LoadoutModel {
   /** Load every part of the group this way; an empty list returns it to
    *  automatic loading (for the engine that draws from it, if one does). */
   apply(tank: TankGroup, slices: LoadoutSlice[]): void;
-  /** Load every part of the group for the engine that draws from it, in
-   *  the proportions that engine burns. */
-  loadForEngine(tank: TankGroup): void;
+  /** The liquid engines of the craft, first to fire first. Which of them
+   *  draw from a given tank the document does not say: the server knows,
+   *  and refuses a loading for one that does not. */
+  engines: EngineGroup[];
+  /** Solid motors on the craft: they burn their own grain and load no tank. */
+  solidMotors: number;
+  /** Load every part of the group for an engine, in the proportions it
+   *  burns, replacing what the tank holds. `engine`: the part. */
+  loadForEngine(tank: TankGroup, engine: number): void;
   dismissRefusal(): void;
   /** Light these parts in the scene; an empty list clears. */
   highlight(parts: number[]): void;

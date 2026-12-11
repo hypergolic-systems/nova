@@ -71,7 +71,11 @@ describe('what the stack shows', () => {
   it('tells engines from decouplers by a labelled shape on every row', async () => {
     const { stack } = await ready('three-stage');
     const kinds = [...document.querySelectorAll('.stk__part')].map((p) => p.querySelector('svg')?.getAttribute('aria-label'));
-    expect(kinds).toEqual(['Engine', 'Decoupler', 'Decoupler', 'Engine', 'Engine']);
+    expect(kinds).toEqual(['Engine', 'Decoupler', 'Decoupler', 'Solid motor', 'Engine']);
+    // A solid motor is drawn solid, and its row says what that means.
+    const solid = [...document.querySelectorAll('.stk__item')].find((i) => i.textContent?.includes('Hammer'))!;
+    expect(solid.getAttribute('title')).toContain('once lit it burns to empty, whatever the throttle');
+    expect(solid.querySelector('path')?.getAttribute('fill')).toBe('currentColor');
     void stack;
   });
 

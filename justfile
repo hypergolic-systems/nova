@@ -148,7 +148,7 @@ ui-test: ui-proto
 # binaries are missing.
 ui-test-server: ui-proto server-build
     cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/topic-client run test -- test/server-e2e.test.ts
-    cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/app run test -- src/staging/server-e2e.test.ts
+    cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/app run test -- src/staging/server-e2e.test.ts src/loadout/server-e2e.test.ts
 
 # --- Proto (proto/ → mod/Nova.Core/Persistence/Protos/Generated/) ---
 

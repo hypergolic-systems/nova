@@ -10,7 +10,7 @@ import type { CraftDoc } from '../staging/model';
 import { catalogFromWire, craftFromWire } from '../staging/wire';
 import { designPropulsion } from '../vessel/adapters/editor-build';
 import {
-  addable, designTankRows, filled, footprint, freeVolume, propellantMass, sliceFootprint, tankGroups, tankOf,
+  addable, cannotHold, chosenInsulation, designTankRows, engineGroups, engineLoadout, mixtureMatches, tierLosses, filled, footprint, freeVolume, propellantMass, sliceFootprint, tankGroups, tankOf,
   withAdded, withBoundary, withCapacity, withTier, without,
 } from './build';
 import type { LoadoutModel, LoadoutSlice, TankGroup } from './model';
@@ -78,7 +78,7 @@ describe('the arithmetic of a loadout', () => {
 
   it('offers only what the tank may hold, can be stored by the litre, and is not there already', () => {
     const cryo = named('CT-2');
-    expect(addable(cryo, cryo.slices, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon']);
+    expect(addable(cryo, cryo.slices, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon', 'Solid Propellant']);
     expect(addable(named('PB-X150'), [], catalog).map((r) => r.name)).toEqual(['Xenon']);
     expect(addable(named('PB-X150'), named('PB-X150').slices, catalog)).toEqual([]);
     expect(addable(cryo, cryo.slices, undefined)).toEqual([]);
@@ -137,6 +137,77 @@ describe('the changes a player can make', () => {
         }
       }
     }
+  });
+});
+
+describe('engines a tank can be loaded for', () => {
+  it('lists the craft\'s liquid engines once per definition and stage, first to fire first, and no solid motor', () => {
+    for (const name of CRAFT_FIXTURES) {
+      const doc = fixture(name);
+      const groups = engineGroups(doc);
+      const listed = groups.flatMap((g) => g.parts).sort((a, b) => a - b);
+      const liquid = doc.parts.filter((p) => p.engine && !p.solidMotor && p.propellants.length > 0).map((p) => p.id).sort((a, b) => a - b);
+      expect(listed, name).toEqual(liquid);
+      const order = groups.map((g) => g.stage || Infinity);
+      expect([...order].sort((a, b) => a - b), `${name}: firing order`).toEqual(order);
+      for (const g of groups) {
+        expect(g.engine).toBe(g.parts[0]);
+        expect(g.propellants.reduce((a, x) => a + x.fraction, 0), name).toBeCloseTo(1, 9);
+      }
+    }
+    expect(engineGroups(fixture('engines')).map((g) => [g.title, g.parts.length, g.stage])).toEqual([
+      ['LV-909 "Terrier" Liquid Fuel Engine', 1, 3],
+      ['LV-T45 "Swivel" Liquid Fuel Engine', 1, 3],
+    ]);
+    expect(engineGroups(fixture('no-engine'))).toEqual([]);
+  });
+
+  it('an engine\'s loadout fills the tank in its proportions under plain insulation, and is recognised as its mixture', () => {
+    const [terrier, swivel] = engineGroups(fixture('engines'));
+    const made = engineLoadout(2000, swivel.propellants);
+    expect(made).toEqual([{ resource: 'RP-1', capacity: 800, tier: 0 }, { resource: 'Liquid Oxygen', capacity: 1200, tier: 0 }]);
+    expect(footprint(made, catalog)).toBe(2000);
+    expect(mixtureMatches(made, swivel.propellants)).toBe(true);
+    expect(mixtureMatches(made, terrier.propellants)).toBe(false);
+    // The same mixture, half as much, insulated: still that engine's.
+    expect(mixtureMatches(made.map((s) => ({ ...s, capacity: s.capacity / 2, tier: 3 })), swivel.propellants)).toBe(true);
+    expect(mixtureMatches([made[0]], swivel.propellants)).toBe(false);
+    expect(mixtureMatches([], swivel.propellants)).toBe(false);
+  });
+
+  it('knows from the definition alone when a tank cannot hold what an engine burns', () => {
+    const [terrier] = engineGroups(fixture('engines'));
+    expect(cannotHold({ holds: [] }, terrier.propellants)).toEqual([]);
+    expect(cannotHold({ holds: ['Hydrazine'] }, terrier.propellants)).toEqual(['Methane', 'Liquid Oxygen']);
+    expect(cannotHold({ holds: ['Liquid Oxygen', 'Methane'] }, terrier.propellants)).toEqual([]);
+  });
+
+  it('names the insulation a loading for an engine would drop', () => {
+    expect(chosenInsulation(named('CT-2').slices).map((s) => [s.resource, s.tier])).toEqual([['Liquid Hydrogen', 2]]);
+    expect(chosenInsulation(named('FL-T400').slices)).toEqual([]);
+  });
+});
+
+describe('what insulation saves', () => {
+  it('is the resource\'s uncooled loss times the share each tier leaves, and nothing else', () => {
+    const hydrogen = tierLosses('Liquid Hydrogen', catalog);
+    const perHour = 5.0e-6 * 3600;
+    expect(hydrogen.map((l) => l.tier)).toEqual([0, 1, 2, 3]);
+    for (const l of hydrogen) {
+      const t = catalog.tiers.find((x) => x.tier === l.tier)!;
+      expect(l.off).toBeCloseTo(perHour * t.boiloffFraction[0], 12);
+      expect(l.cooled).toBeCloseTo(perHour * t.boiloffFraction[t.boiloffFraction.length - 1], 12);
+      expect(l.cooler).toBe(t.coolingMaxStage > 0);
+      expect(l.cooled).toBeLessThanOrEqual(l.off);
+    }
+    // As the catalogue has it today: the two passive tiers lose the same.
+    expect(hydrogen[1].off).toBe(hydrogen[0].off);
+  });
+
+  it('has nothing to say of a resource that does not boil off, or without the catalogue', () => {
+    expect(tierLosses('RP-1', catalog)).toEqual([]);
+    expect(tierLosses('Liquid Hydrogen', undefined)).toEqual([]);
+    expect(tierLosses('Unobtainium', catalog)).toEqual([]);
   });
 });
 
