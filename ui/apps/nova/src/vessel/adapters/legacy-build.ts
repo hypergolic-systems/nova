@@ -902,7 +902,9 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
     subsystems,
   };
 
-  const extraSections: ExtraSection[] = live ? [] : [{ id: 'staging', title: 'Staging', instruments: [{ kind: 'staging', id: 'staging' }] }];
+  // Staging is not the mod's to describe: the editor adapter adds the
+  // section from nova-server's craft document (src/staging).
+  const extraSections: ExtraSection[] = [];
   return { vessel, extras, extraSections, ops, files };
 }
 

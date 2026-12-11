@@ -8,12 +8,12 @@
   //   long-term      the year ring of a long-term study
   //   goo            the sample chamber
   //   tank-loadout   editor: what each tank is filled with
-  //   staging        editor: Dragonglass's staging stack
+  //   staging        the staging stack (editable in the editor)
 
-  import { StagingStack } from '@dragonglass/instruments';
   import Facts from '../../../ui/Facts.svelte';
   import type { Instrument } from '../../../vessel/view-model';
   import TankLoadout from '../../editor/TanksView.svelte';
+  import StagingStack from '../../staging/StagingStack.svelte';
   import AtmProfileIndicator from '../../science/AtmProfileIndicator.svelte';
   import AtmTempPlot from '../../science/AtmTempPlot.svelte';
   import LtsOrbitIndicator from '../../science/LtsOrbitIndicator.svelte';
@@ -50,8 +50,7 @@
   {:else if inst.kind === 'tank-loadout'}
     <TankLoadout focusPartId={inst.focusPartId} />
   {:else if inst.kind === 'staging'}
-    <!-- StagingStack authors at its own size and left-aligns. -->
-    <div class="xi__staging"><StagingStack /></div>
+    <StagingStack model={inst.model} />
   {/if}
 {/each}
 
@@ -60,5 +59,4 @@
   .xi__title { color: var(--nv-fg-2); line-height: var(--nv-row); border-bottom: 1px solid var(--nv-rule); }
   .xi__viz { display: flex; align-items: flex-start; gap: 8px; }
   .xi__list { list-style: none; margin: 0; padding: 0; }
-  .xi__staging { display: flex; justify-content: flex-start; }
 </style>

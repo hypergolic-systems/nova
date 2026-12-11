@@ -145,7 +145,7 @@
       model={craft.current}
       depth="full"
       storageKey="nova.editor.rack.open"
-      defaultOpen={['prp', 'pwr']}
+      defaultOpen={['prp', 'pwr', 'staging']}
       focus={focusPartId ? 'prp' : null}
     />
   </SideRack>

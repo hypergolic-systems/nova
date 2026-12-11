@@ -20,6 +20,7 @@
 // row stands for in the scene, and how to send a control.
 
 import type { Control, Fact, Notice, SubsystemId, VesselSummary } from '../design/model';
+import type { CraftStatus, StagingModel } from '../staging/model';
 import type { AtmExperimentState, GooState, LtsExperimentState, ScienceFile } from '../telemetry/nova-topics';
 
 export type Depth = 'glance' | 'summary' | 'full';
@@ -59,8 +60,9 @@ export type Instrument =
   | { kind: 'goo'; id: string; partId: string; title: string; goo: GooState; coverControl: string }
   /** Editor: the per-tank loadout editor. */
   | { kind: 'tank-loadout'; id: string; focusPartId: string | null }
-  /** Editor: Dragonglass's staging stack. */
-  | { kind: 'staging'; id: string };
+  /** The staging stack (components/staging): Nova's own, from the
+   *  server's craft document. Editable in the editor. */
+  | { kind: 'staging'; id: string; model: StagingModel };
 
 /** What a subsystem's body shows beyond stores, flows and facts. */
 export interface SectionExtras {
@@ -99,6 +101,9 @@ export interface VesselViewModel {
   /** The UT every ramp in `vessel` is sampled at. */
   ut: number;
   mode: ViewMode;
+  /** Design mode, with a server: whether the craft can be launched, and
+   *  what is detached. Absent when no source can say. */
+  craft?: CraftStatus;
   /** False when the source cannot forecast: an empty `notices` then means
    *  "not known", never "nothing is coming". */
   forecasts: boolean;

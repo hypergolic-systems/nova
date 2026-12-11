@@ -105,6 +105,23 @@ ui-dev-server *args: ui-proto server-build
     echo "UI: http://localhost:5173/?nova=ws://127.0.0.1:47601/topics"
     cd ui && npm run dev -- "$@"
 
+# The editor's staging stack against the real server: starts
+# `nova-server --dev`, has the scripted client enter the editor and build a
+# craft there (empty | probe | satellite | two-stage | boosters |
+# undefined-part | large), and runs the Vite dev server. Open
+#   http://localhost:5173/?scene=editor&nova=ws://127.0.0.1:47601/topics
+# Ctrl-C stops all three.
+ui-dev-editor craft="boosters" *args: ui-proto server-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    data=$(mktemp -d)
+    trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$data"' EXIT
+    target/debug/nova-server --dev --data-dir "$data" --log-stderr > /dev/null &
+    sleep 0.5
+    target/debug/nova-scripted-client --control 127.0.0.1:47600 --editor "{{craft}}" --editor-hold &
+    echo "UI: http://localhost:5173/?scene=editor&nova=ws://127.0.0.1:47601/topics"
+    cd ui && npm run dev -- "$@"
+
 # Project-graph TS check (root `npm run typecheck` is `tsc -b`) plus the
 # per-workspace check of Nova's own workspaces — svelte-check catches
 # Svelte template errors that `tsc -b` skips. Dragonglass sources that
@@ -114,19 +131,24 @@ ui-dev-server *args: ui-proto server-build
 ui-typecheck: ui-proto
     cd ui && npm run typecheck && npm run typecheck -w @nova/app -w @nova/topic-client
 
-# UI tests (vitest). The app's are invariants of its pure logic (src/design:
-# fleet list, card placement, the warp-stop rule). The topic-channel client's:
-# unit tests, the client against
-# the TypeScript mock, and — when target/debug holds the nova-server binaries
-# — the client against the real server. `just ui-test-server` builds them.
+# UI tests (vitest). The app's: invariants of its pure logic (src/design:
+# fleet list, card placement, the warp-stop rule; src/staging: rows, drops),
+# and the staging stack mounted in a DOM against the in-memory mock. The
+# topic-channel client's: unit tests and the client against the TypeScript
+# mock. And — when target/debug holds the nova-server binaries — the client
+# and the staging stack against the real server. `just ui-test-server`
+# builds them.
 ui-test: ui-proto
     cd ui && npm -w @nova/topic-client run test
     cd ui && npm -w @nova/app run test
 
 # The TypeScript client against a real nova-server process flown by the
-# scripted client. Fails, rather than skips, if the binaries are missing.
+# scripted client, and the staging stack against one whose editor the
+# scripted client has built a craft in. Fails, rather than skips, if the
+# binaries are missing.
 ui-test-server: ui-proto server-build
     cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/topic-client run test -- test/server-e2e.test.ts
+    cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/app run test -- src/staging/server-e2e.test.ts
 
 # --- Proto (proto/ → mod/Nova.Core/Persistence/Protos/Generated/) ---
 

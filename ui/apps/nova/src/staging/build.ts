@@ -1,0 +1,86 @@
+// CraftDoc -> the rows of the staging stack. Pure.
+//
+// A stage's parts are drawn as groups: the members of one symmetry group
+// that share the stage are one row ("×4") and move as one. Members the
+// player has sent to different stages are separate rows there, each
+// saying how many of the group it holds.
+
+import type { CraftDoc, CraftStatus, DocPart, StageGroup, StagePartKind, StageRow } from './model';
+
+export interface BuiltStaging {
+  stages: StageRow[];
+  unstaged: StageGroup[];
+  partCount: number;
+  stageableCount: number;
+}
+
+function kindOf(p: DocPart): StagePartKind {
+  return p.engine && p.decoupler ? 'engine-decoupler' : p.decoupler ? 'decoupler' : 'engine';
+}
+
+/** Parts of one stage (or of none), in their order, as groups. */
+function groupsOf(ids: readonly number[], byId: ReadonlyMap<number, DocPart>): StageGroup[] {
+  const here = new Set(ids);
+  const done = new Set<number>();
+  const out: StageGroup[] = [];
+  for (const id of ids) {
+    const p = byId.get(id);
+    if (!p || done.has(id)) continue;
+    // Symmetry is information from the editor; trust it only as far as
+    // it is consistent: same definition, same kind, same stage.
+    const kind = kindOf(p);
+    const mates = p.symmetry.filter((m) => {
+      const o = byId.get(m);
+      return m !== id && here.has(m) && !done.has(m) && !!o && o.name === p.name && kindOf(o) === kind;
+    });
+    const parts = [id, ...mates].sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+    for (const m of parts) done.add(m);
+    out.push({
+      key: `g${Math.min(...parts)}`,
+      kind,
+      title: p.title,
+      parts,
+      of: p.symmetry.length + 1,
+    });
+  }
+  return out;
+}
+
+export function buildStaging(doc: CraftDoc): BuiltStaging {
+  const byId = new Map(doc.parts.map((p) => [p.id, p]));
+  const stages: StageRow[] = doc.stages.map((s, index) => {
+    const groups = groupsOf(s.parts, byId);
+    return { id: s.id, index, groups, partCount: groups.reduce((n, g) => n + g.parts.length, 0) };
+  });
+  const unstaged = groupsOf(doc.parts.filter((p) => p.stageable && p.stage === 0).map((p) => p.id), byId);
+  return {
+    stages,
+    unstaged,
+    partCount: doc.parts.length,
+    stageableCount: doc.parts.filter((p) => p.stageable).length,
+  };
+}
+
+/** A group as single parts: what the player sees after asking to move one
+ *  member of a symmetry group by itself. */
+export function splitGroup(g: StageGroup): StageGroup[] {
+  return g.parts.map((id) => ({ ...g, key: `p${id}`, parts: [id] }));
+}
+
+/** The server's reason as a sentence. */
+function sentence(text: string): string {
+  const t = text.trim();
+  if (!t) return '';
+  const cased = t[0].toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(cased) ? cased : cased + '.';
+}
+
+export function craftStatus(doc: CraftDoc): CraftStatus {
+  const empty = doc.parts.length === 0;
+  return {
+    launchable: doc.launchable,
+    problem: doc.launchable ? '' : sentence(doc.problem) || 'The server gave no reason.',
+    looseParts: doc.looseParts,
+    empty,
+  };
+}

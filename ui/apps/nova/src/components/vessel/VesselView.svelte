@@ -39,6 +39,7 @@
   import { keyStores, storeSeverity, tilesFor, worstSeverity } from '../../design/summary';
   import Horizon from '../../ui/Horizon.svelte';
   import NoticeList from '../../ui/NoticeList.svelte';
+  import StatusMark from '../../ui/StatusMark.svelte';
   import StatusTiles from '../../ui/StatusTiles.svelte';
   import StoreList from '../../ui/StoreList.svelte';
   import { fmtEta, fmtMet } from '../../ui/format';
@@ -157,6 +158,18 @@
 
   <div class="vv__block vv__next">
     {#if design}
+      <!-- A craft that cannot be launched is the one thing a design can
+           get wrong before there is a simulation to say so. An empty
+           craft is not wrong, only not begun. -->
+      {#if model.craft && !model.craft.launchable && !model.craft.empty}
+        <div class="vv__launch">
+          <StatusMark level="caution" size={9} />
+          <span><b>Cannot launch.</b> {model.craft.problem}</span>
+        </div>
+      {/if}
+      {#if model.craft && model.craft.looseParts > 0}
+        <span class="vv__quiet">{model.craft.looseParts} detached {model.craft.looseParts === 1 ? 'part is' : 'parts are'} not part of the craft.</span>
+      {/if}
       <span class="vv__quiet">Rated figures. Rates and forecasts begin at launch.</span>
     {:else if model.notices.length > 0}
       <Horizon notices={model.notices} {ut} onpick={(n) => reveal(n.subsystem)} />
@@ -231,6 +244,8 @@
   .vv__next { gap: 2px; padding-top: 2px; }
   .vv__hold { height: 35px; background: var(--nv-raise); }
   .vv__quiet { color: var(--nv-fg-3); }
+  .vv__launch { display: flex; align-items: baseline; gap: 6px; color: var(--nv-caution); line-height: 1.35; }
+  .vv__launch :global(.sm) { position: relative; top: 1px; }
   .vv__stores { padding-top: 5px; border-top: 1px solid var(--nv-rule); }
   .vv__more { color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
   .vv__unserved { margin: 0; padding: 6px var(--nv-s3) 8px; border-top: 1px solid var(--nv-rule); color: var(--nv-fg-3); }
