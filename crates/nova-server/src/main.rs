@@ -100,7 +100,7 @@ struct Args {
     /// Also write the announcement to this file (atomically).
     #[arg(long)]
     announce_file: Option<PathBuf>,
-    /// Worker threads for the resource simulations: 0 for one per core, 1
+    /// Worker threads for the resource simulations: 0 for one per physical core, 1
     /// to simulate on the main thread alone. Results are the same for any
     /// number.
     #[arg(long, default_value_t = 0, env = "NOVA_SIM_THREADS")]

@@ -46,13 +46,16 @@ impl std::fmt::Debug for Pool {
     }
 }
 
-/// One worker per core the process may use.
+/// One worker per physical core, and no more than the hardware threads the
+/// process may use. Two workers on the two threads of one core gained
+/// nothing when measured (architecture §6), so the second is left idle.
 pub fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+    let allowed = std::thread::available_parallelism().map_or(1, |n| n.get());
+    num_cpus::get_physical().clamp(1, allowed)
 }
 
 impl Pool {
-    /// A pool of `workers` threads; 0 for one per core. With one worker
+    /// A pool of `workers` threads; 0 for one per physical core. With one worker
     /// everything runs on the calling thread and no thread is started.
     pub fn new(workers: usize) -> Pool {
         Pool { workers: if workers == 0 { cores() } else { workers }, threads: OnceLock::new() }
