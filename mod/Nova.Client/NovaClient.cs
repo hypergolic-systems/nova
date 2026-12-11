@@ -214,6 +214,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Notice:
           OnNotice(message.Notice);
           break;
+        case P.ServerToClient.KindOneofCase.SetEditorCraft:
+          OnSetEditorCraft(message.SetEditorCraft);
+          break;
       }
     }
 
@@ -233,7 +236,11 @@ namespace Nova.Client {
         record["ok"] = result.Status == P.Status.StatusOk;
         record["message"] = result.Message;
         record["vessel"] = result.Vessel;
-        if (result.Status != P.Status.StatusOk) Log.Warn(what + " was not done: " + result.Status + " " + result.Message);
+        // An undo or a redo with no step to take is the server's ordinary
+        // answer to a key pressed once too often, not something gone wrong.
+        bool nothingToDo = (what == "undo" || what == "redo") && result.Status == P.Status.StatusRefused;
+        if (nothingToDo) Log.Info(what + ": " + result.Message);
+        else if (result.Status != P.Status.StatusOk) Log.Warn(what + " was not done: " + result.Status + " " + result.Message);
         done?.Invoke(result);
       };
       connection.Send(new P.ClientToServer { Command = command });

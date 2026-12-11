@@ -93,6 +93,25 @@ namespace Nova.Client {
   //         stack stays hidden there. Staging is the server's (the
   //         document's order, drawn by Nova's UI); nothing of Nova's is in
   //         stock's stack.
+  //    25a. EditorLogic.RestoreState(int): the one funnel under stock's
+  //         undo and redo (Ctrl-Z, Ctrl-Y, in every tool). Stock would
+  //         rebuild the craft from its own list of snapshots; the history
+  //         is the document's, on the server, and holds configuration too.
+  //         The server is asked for one step and says what the editor is
+  //         to hold (SetEditorCraft).
+  //    25b. EditorLogic.OnNewShipConfirm: stock's New button, after its
+  //         "unsaved changes" dialog. The server starts a new document and
+  //         says the editor is to hold nothing.
+  //    25c. ShipConstruction.SaveShipToPath(name, path): the funnel under
+  //         the Save button and "save and exit". Stock would write a
+  //         .craft file; the server saves the document's craft instead.
+  //    25e. Part.OnCopy, a postfix: stock tells a part it was made as a
+  //         copy of another (Alt-click, a symmetry counterpart). The
+  //         client notes of which, so that the report can say (copy_of)
+  //         and the server give the copy its source's configuration.
+  //    25d. EditorLogic.loadShip: stock's Load button opens its browser of
+  //         .craft files. The button is not shown (Editor.cs); should
+  //         anything else call it, it does nothing.
   //
   // G. Stock simulation that has nothing to simulate.
   //    26.  VesselDeltaV.CheckDirtyAndRun: stock's delta-v calculation, run
@@ -300,6 +319,49 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ShowHideStageStack))]
     static class ShowHideStageStack {
       static bool Prefix() => !(InCharge && HighLogic.LoadedSceneIsEditor);
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), "RestoreState")]
+    static class EditorRestoreState {
+      static bool Prefix(int offset) {
+        if (!InCharge) return true;
+        if (offset != 0) NovaClient.Instance.EditorHistory(offset < 0);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), "OnNewShipConfirm")]
+    static class EditorNewShip {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        // What stock's own confirmation does first: the dialog's lock goes.
+        InputLockManager.RemoveControlLock("SaveConfirmationDialog");
+        GameEvents.onEditorNewShipDialogDismiss.Fire();
+        NovaClient.Instance.EditorNewCraft();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(ShipConstruction), nameof(ShipConstruction.SaveShipToPath), new[] { typeof(string), typeof(string) })]
+    static class EditorSaveShip {
+      static bool Prefix(string shipName, string path, ref string __result) {
+        if (!InCharge) return true;
+        NovaClient.Instance.EditorSaveCraft(shipName);
+        __result = path;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(Part), nameof(Part.OnCopy))]
+    static class PartCopied {
+      static void Postfix(Part __instance, Part original) {
+        if (InCharge && HighLogic.LoadedSceneIsEditor) NovaClient.Instance.NoteCopy(__instance, original);
+      }
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), "loadShip")]
+    static class EditorLoadShip {
+      static bool Prefix() => !InCharge;
     }
 
     [HarmonyPatch(typeof(VesselDeltaV), "CheckDirtyAndRun")]

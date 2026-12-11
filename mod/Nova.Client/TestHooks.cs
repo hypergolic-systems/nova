@@ -78,6 +78,14 @@ namespace Nova.Client {
         case "editor_redo": HarmonyLib.AccessTools.Method(typeof(EditorLogic), "RestoreState").Invoke(EditorLogic.fetch, new object[] { 1 }); return true;
         // Stock's launch button.
         case "editor_launch": EditorLogic.fetch.launchVessel(); return true;
+        case "editor_copy": return HookEditorCopy(args);
+        case "editor_reroot": return HookEditorReroot(args);
+        case "editor_offset": return HookEditorTweak(args, false);
+        case "editor_rotate": return HookEditorTweak(args, true);
+        case "editor_save": return HookEditorSave(args);
+        case "editor_new": return HookEditorNew();
+        case "editor_open": return HookEditorOpen(args);
+        case "editor_load_button": return EditorLogic.fetch != null && EditorLogic.fetch.loadBtn != null && EditorLogic.fetch.loadBtn.gameObject.activeInHierarchy;
         // Stock's revert to the editor (the pause menu's button).
         case "stock_revert_to_editor": FlightDriver.RevertToPrelaunch(EditorFacility.VAB); return true;
         case "failure_dialog": return failureShown;

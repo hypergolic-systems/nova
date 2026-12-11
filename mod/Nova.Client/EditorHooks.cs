@@ -84,10 +84,15 @@ namespace Nova.Client {
       var result = new Dictionary<string, object> {
         ["in_editor"] = HighLogic.LoadedSceneIsEditor && editor != null,
         ["started"] = editorStarted,
-        ["synced"] = editorStarted && !editorDirty && editorInFlight == null && !editorNewCraftPending && editorLaunchSite == null,
+        ["synced"] = editorStarted && !editorDirty && editorInFlight == null && !editorNewCraftPending && editorLaunchSite == null &&
+          editorWanted == null && editorCommandsInFlight == 0 && pendingCraftSave == null,
+        ["rebuilds"] = editorRebuilds,
+        ["kept"] = editorKept,
+        ["last_save"] = editorLastSave,
         ["reports"] = editorReports,
         ["revision"] = editorRevision,
         ["refusal"] = editorLastRefusal,
+        ["open_result"] = editorOpenResult,
       };
       if (editor == null || !HighLogic.LoadedSceneIsEditor) return result;
       result["state"] = editor.currentStateName;
@@ -105,7 +110,14 @@ namespace Nova.Client {
         Part part = listed[i];
         var symmetry = new List<object>();
         foreach (Part other in part.symmetryCounterparts) if (Exists(other)) symmetry.Add(ClaimedId(other));
+        Quaternion q = part.transform.rotation;
+        var counterparts = new List<object>();
+        foreach (Part other in part.symmetryCounterparts) if (Exists(other) && editorIds.TryGetValue(other, out uint sid)) counterparts.Add(sid);
         parts.Add(new Dictionary<string, object> {
+          ["rot"] = new List<object> { (double)q.x, (double)q.y, (double)q.z, (double)q.w },
+          ["att_pos"] = new List<object> { (double)part.attPos.x, (double)part.attPos.y, (double)part.attPos.z },
+          ["symmetry_ids"] = counterparts,
+          ["children"] = part.children.Count,
           ["id"] = editorIds.TryGetValue(part, out uint id) ? id : 0u,
           ["persistent_id"] = part.persistentId,
           ["name"] = part.partInfo != null ? part.partInfo.name : part.name,
@@ -296,6 +308,104 @@ namespace Nova.Client {
       EditorField("attachment").SetValue(editor, NewAttachment(held, null, false, held.attachMode, null, null, held.transform.position, held.transform.rotation));
       if (held == EditorLogic.RootPart) editor.SetBackup();
       EditorRun("on_partDropped");
+      return true;
+    }
+
+    // Alt-click on a part of the craft: stock copies it, with everything on
+    // it, and the copy is held. The pointer's answer (which part) is
+    // supplied; the copying is stock's own on_partCopied.
+    object HookEditorCopy(Dictionary<string, object> args) {
+      EditorLogic editor = Editor();
+      if (EditorLogic.SelectedPart != null) throw new InvalidOperationException("a part is already held");
+      Part part = EditorPartById(Id(args, "part"));
+      if (part == EditorLogic.RootPart) throw new ArgumentException("stock does not copy the root part");
+      WithoutPartSnapshots();
+      EditorField("selectedPart").SetValue(editor, part);
+      EditorRun("on_partCopied");
+      Part copy = EditorLogic.SelectedPart;
+      if (!Exists(copy) || copy == part) throw new InvalidOperationException("stock did not copy the part (editor state " + editor.currentStateName + ")");
+      return true;
+    }
+
+    // The root tool: another part of the craft becomes its root. The tree
+    // is turned by stock's own EditorReRootUtil.MakeRoot; the pointer work
+    // round it (pick the craft up, click the new root, put it down) is not
+    // gone through.
+    object HookEditorReroot(Dictionary<string, object> args) {
+      EditorLogic editor = Editor();
+      Part part = EditorPartById(Id(args, "part"));
+      Part root = EditorLogic.RootPart;
+      if (!editor.ship.Contains(part) || part == root) throw new ArgumentException("not a part of the craft other than its root");
+      if (!EditorReRootUtil.MakeRoot(part, root)) throw new InvalidOperationException("stock would not make " + part.partInfo.name + " the root");
+      EditorField("rootPart").SetValue(editor, part);
+      // Stock lists a craft root first.
+      editor.ship.parts.Remove(part);
+      editor.ship.parts.Insert(0, part);
+      GameEvents.onEditorPartEvent.Fire(ConstructionEventType.PartRootSelected, part);
+      editor.SetBackup();
+      return true;
+    }
+
+    // The offset and rotate tools on a part of the craft: stock's own tool
+    // states and gizmo callbacks, with the gizmo's handle moved by the
+    // amount a drag would have moved it.
+    object HookEditorTweak(Dictionary<string, object> args, bool rotate) {
+      EditorLogic editor = Editor();
+      if (EditorLogic.SelectedPart != null) throw new InvalidOperationException("a part is held");
+      Part part = EditorPartById(Id(args, "part"));
+      if (!editor.ship.Contains(part)) throw new ArgumentException("not a part of the craft");
+      EditorField("selectedPart").SetValue(editor, part);
+      EditorRun(rotate ? "on_goToModeRotate" : "on_goToModeOffset");
+      string state = editor.currentStateName;
+      if (state != (rotate ? "st_rotate_tweak" : "st_offset_tweak")) throw new InvalidOperationException("stock's editor went to " + state);
+      if (rotate) {
+        var gizmo = (Component)EditorField("gizmoRotate").GetValue(editor);
+        Vector3 axis = new Vector3((float)Number(args, "ax", 0), (float)Number(args, "ay", 1), (float)Number(args, "az", 0)).normalized;
+        Quaternion turn = Quaternion.AngleAxis((float)Number(args, "angle", 0), axis);
+        gizmo.transform.rotation = turn * gizmo.transform.rotation;
+        EditorCall("onRotateGizmoUpdate", turn);
+        EditorCall("onRotateGizmoUpdated", turn);
+      } else {
+        var gizmo = (Component)EditorField("gizmoOffset").GetValue(editor);
+        var by = new Vector3((float)Number(args, "dx", 0), (float)Number(args, "dy", 0), (float)Number(args, "dz", 0));
+        gizmo.transform.position += by;
+        EditorCall("onOffsetGizmoUpdate", by);
+        EditorCall("onOffsetGizmoUpdated", by);
+      }
+      // Back to the place tool, nothing held.
+      EditorField("selectedPart").SetValue(editor, null);
+      EditorRun("on_goToModePlace");
+      return editor.currentStateName;
+    }
+
+    // Stock's Save button, past its dialogs: the name field's craft is
+    // saved (EditorLogic.onSaveConfirm, which ends in the patched
+    // ShipConstruction.SaveShipToPath).
+    object HookEditorSave(Dictionary<string, object> args) {
+      EditorLogic editor = Editor();
+      string name = Text(args, "name", "");
+      if (name != "") {
+        editor.shipNameField.text = name;
+        editor.ship.shipName = name;
+      }
+      editorLastSave = "";
+      EditorCall("onSaveConfirm");
+      return true;
+    }
+
+    // Stock's New button, past its confirmation dialog.
+    object HookEditorNew() {
+      Editor();
+      EditorCall("OnNewShipConfirm");
+      return true;
+    }
+
+    // What Nova's craft list does: ask the server to open a craft file.
+    string editorOpenResult = "";
+    object HookEditorOpen(Dictionary<string, object> args) {
+      Editor();
+      editorOpenResult = "";
+      EditorOpenCraft(Text(args, "name", ""), result => editorOpenResult = result.Status + " " + result.Message);
       return true;
     }
 
