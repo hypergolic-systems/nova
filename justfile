@@ -411,6 +411,20 @@ harness-nova-full scenarios="nova-full-install nova-scenes": test-driver-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
         --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
+# The editor (crates/ksp-harness/src/nova_editor.rs), on the same full
+# install: a craft is built in stock's editor from stock parts, with a
+# symmetric pair, staged by the server, launched from the document and
+# flown; then a wider sample of the defined parts is put into vessels.
+#   just harness-nova-editor               both scenarios, one KSP (~5 min)
+#   just harness-nova-editor nova-editor   one scenario
+harness-nova-editor-install: test-driver-install harness-build
+    target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
+    just client-install "{{harness_nova_full_dir}}"
+
+harness-nova-editor scenarios="nova-editor nova-editor-parts": harness-nova-editor-install
+    target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
+        --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
+
 # Nova's definitions with one more file, for a part KSP does not have: what
 # nova-missing-part starts the server on.
 harness_missing_part_dir := justfile_directory() / 'target/nova-missing-part-definitions'

@@ -23,7 +23,8 @@ namespace Nova.Client {
   // main thread only ever puts messages on a queue and takes them off one.
   //
   // The split into files is by concern: this one is lifecycle, messages and
-  // scenes; FrameExchange.cs is the physics frame; Reconciler.cs is §7.
+  // scenes; FrameExchange.cs is the physics frame; Reconciler.cs is §7;
+  // Editor.cs is §9.
   [KSPAddon(KSPAddon.Startup.Instantly, true)]
   public sealed partial class NovaClient : MonoBehaviour {
     public static NovaClient Instance { get; private set; }
@@ -74,6 +75,7 @@ namespace Nova.Client {
       if (string.IsNullOrEmpty(definitions)) definitions = Path.Combine(Path.Combine(gameData, "Nova"), "Data");
       Patches.Install();
       GameEvents.onLevelWasLoadedGUIReady.Add(OnSceneReady);
+      SubscribeEditor();
 
       Log.Info("starting " + binary + " (data in " + dataDirectory + ", definitions from " + definitions + ")");
       var worker = new Thread(() => {
@@ -465,7 +467,29 @@ namespace Nova.Client {
       desiredApplied = true;
     }
 
+    // A scene is left after every Update of the frame has run, as stock
+    // leaves one (its own scene changes come from coroutines and UI
+    // callbacks, which run then). HighLogic.LoadScene says at once that the
+    // new scene is the loaded one, while the objects of the old one live
+    // until the frame ends; any of them whose Update runs in between looks
+    // for the new scene's singletons. Leaving the editor with a craft in it
+    // from inside Update made every part throw once (Part.UpdateMouseOver).
     void ChangeScene(GameScenes want, P.Reconcile world) {
+      sceneLoading = true;
+      StartCoroutine(ChangeSceneAfterUpdates(want, world));
+    }
+
+    System.Collections.IEnumerator ChangeSceneAfterUpdates(GameScenes want, P.Reconcile world) {
+      yield return null;
+      // Superseded while it waited: the newer world asks again.
+      if (world != desired) {
+        sceneLoading = false;
+        yield break;
+      }
+      ChangeSceneNow(want, world);
+    }
+
+    void ChangeSceneNow(GameScenes want, P.Reconcile world) {
       Log.Info("entering " + want + " (epoch " + world.Epoch + ", UT " + world.Ut.ToString("F2") + ", " + world.Vessels.Count + " vessel(s))");
       sceneLoading = true;
       sceneRequestedAt = Time.realtimeSinceStartup;
@@ -499,10 +523,13 @@ namespace Nova.Client {
           want == GameScenes.FLIGHT || want == GameScenes.TRACKSTATION);
         game.startScene = want;
         game.editorFacility = EditorFacility.VAB;
+        bool newTimeline = world.Epoch != epoch;
+        if (want == GameScenes.EDITOR) PrepareEditorStart(game, newTimeline, false);
         HighLogic.CurrentGame = game;
         HighLogic.SaveFolder = SaveFolder;
         if (want == GameScenes.FLIGHT || want == GameScenes.TRACKSTATION) loadedFrom = world;
         game.Start();
+        if (want == GameScenes.EDITOR) PrepareEditorStart(game, newTimeline, true);
       } catch (Exception e) {
         sceneLoading = false;
         desiredApplied = true;
@@ -543,6 +570,7 @@ namespace Nova.Client {
       ReportInstall();
       RunSeparations();
       Converge(false);
+      SyncEditor();
       EnforceWarpLimit();
       Pointer.Watch(this);
       // A paused game has no physics frames; say so once, and answer any

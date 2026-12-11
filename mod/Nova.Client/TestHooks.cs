@@ -65,6 +65,18 @@ namespace Nova.Client {
         case "stock_save": return GamePersistence.SaveGame("persistent", HighLogic.SaveFolder, SaveMode.OVERWRITE);
         // Stock's way into the editor, which RequestScene then answers.
         case "stock_editor": EditorDriver.StartEditor(EditorFacility.VAB); return true;
+        // ---- The editor (EditorHooks.cs) -------------------------------------
+        case "editor": return HookEditor();
+        case "editor_part_list": return HookEditorPartList();
+        case "editor_pick": return HookEditorPick(args);
+        case "editor_attach": return HookEditorAttach(args);
+        case "editor_detach": return HookEditorDetach(args);
+        case "editor_drop": return HookEditorDrop();
+        case "editor_delete": return HookEditorDelete();
+        // Stock's launch button.
+        case "editor_launch": EditorLogic.fetch.launchVessel(); return true;
+        // Stock's revert to the editor (the pause menu's button).
+        case "stock_revert_to_editor": FlightDriver.RevertToPrelaunch(EditorFacility.VAB); return true;
         case "failure_dialog": return failureShown;
         // Destroy a part the way a collision does (Part.explode): KSP makes
         // a vessel of each part attached to it, and then it is gone.

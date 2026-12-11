@@ -82,6 +82,17 @@ namespace Nova.Client {
   //    22-23. TrackingStationWidget.OnMouseEnter / OnMouseExit, postfixes:
   //         the vessel whose row of the tracking station's list it is over.
   //         Stock's own hover behaviour is not changed by any of the four.
+  //
+  // F. The editor (architecture §9; Editor.cs).
+  //    24.  EditorLogic.launchVessel(string): the one funnel under the
+  //         launch button and the launch-site picker. Stock would save a
+  //         craft file, run its pre-flight checks and start a flight from
+  //         the file; instead the server is asked to launch the craft
+  //         document, and the scene changes when it answers.
+  //    25.  StageManager.ShowHideStageStack, in the editor: stock's staging
+  //         stack stays hidden there. Staging is the server's (the
+  //         document's order, drawn by Nova's UI); nothing of Nova's is in
+  //         stock's stack.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -265,6 +276,20 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(TrackingStationWidget), nameof(TrackingStationWidget.OnMouseExit))]
     static class ListRowExit {
       static void Postfix(TrackingStationWidget __instance) => Pointer.ExitListRow(__instance);
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), nameof(EditorLogic.launchVessel), new[] { typeof(string) })]
+    static class EditorLaunch {
+      static bool Prefix(string siteName) {
+        if (!InCharge) return true;
+        NovaClient.Instance.LaunchFromEditor(siteName);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(StageManager), nameof(StageManager.ShowHideStageStack))]
+    static class ShowHideStageStack {
+      static bool Prefix() => !(InCharge && HighLogic.LoadedSceneIsEditor);
     }
 
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ActivateNextStage))]
