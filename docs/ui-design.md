@@ -478,7 +478,6 @@ A craft being built has no rates, no forecasts and nothing to switch. That is `m
 - Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
 - Only what a design can know is built: power, propulsion, comms. Thermal needs a solver; crew and science need a flight.
 - It adds the staging section (§17), and its kind reads "Design".
-- What the server says should be known before launch and does not stop one (`notices`: a tank that would launch empty) is a grey advisory line each, in its words (§18.7).
 - With a server it says whether the craft can be launched. A craft that cannot is the one amber line a design has: "Cannot launch" and the server's reason. An empty craft is not a fault and gets no colour. Detached parts are counted in one grey line.
 
 `vessel-view/editor-design.png` is the Pelican of the other screenshots on the ground.
@@ -771,7 +770,7 @@ The server's own sentences about such tanks (`EditorCraft.notices`) are at the t
 - A row whose mixture the tank already holds exactly reads **matches** in place of the button. That is about the mixture: two engines that burn the same thing both match.
 - A row the tank cannot be loaded for, by its definition (`tank_holds`), is grey and says what it cannot hold.
 - **Automatic** is the last row: "Or leave it to the server: the first of these to fire that draws from this tank, or empty until one does." It sends `SetTankLoadout` with no slices. On a tank that is not loaded the row says "Automatic is on" and has no button.
-- **Said before, not after:** both replace what is in the tank under plain insulation. When the tank has insulation the player chose, a line above the rows names it: "Replaces what is in the tank, under plain insulation: BAC on LH₂ will be dropped." (`loadout/loadout-engines-insulated.png`).
+- **Insulation the player chose is kept.** Loading for an engine re-splits the tank for that engine's mixture and leaves each remaining resource under the tier it had (a resource the engine brings in gets plain insulation); the server fits the capacities with that insulation counted. Nothing is said beforehand, because nothing is dropped. Automatic is the one that starts from nothing: it hands the tank back to the server, under plain insulation. (Protocol 8; the earlier design warned "… will be dropped", when a loading discarded tiers.)
 - A tank built for one thing (a solid motor's grain, by `tank_holds`) has no engine rows: "Built for solid propellant: it is not loaded for an engine", and Reset (`loadout/loadout-solid.png`).
 
 **Solid motors** are drawn in the staging stack as the engine's nozzle filled in: an engine is hollow because tanks feed it, a solid motor carries its grain. The row's title says what that means: once lit it burns to empty, whatever the throttle, and cannot be shut down (`staging/staging-solid-motors.png`).
