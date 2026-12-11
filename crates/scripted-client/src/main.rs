@@ -46,6 +46,15 @@ struct Args {
     /// (for example `echo "warp 10" | nc 127.0.0.1 47602`).
     #[arg(long)]
     commands: Option<String>,
+    /// Instead of flying: enter the editor, build this craft there part by
+    /// part (empty, probe, satellite, two-stage, boosters, undefined-part,
+    /// large) and hold the session open for a staging UI. Takes `detach`,
+    /// `attach` and `quit` as lines on standard input; with
+    /// `--editor-hold`, ignores standard input and holds until killed.
+    #[arg(long)]
+    editor: Option<String>,
+    #[arg(long)]
+    editor_hold: bool,
 }
 
 fn main() -> Result<()> {
@@ -60,6 +69,17 @@ fn main() -> Result<()> {
     };
     let mut client = ScriptedClient::connect(&control, &token)?;
     eprintln!("connected to nova-server {} at {control}; topics at {}", client.welcome.build, client.welcome.topics_url);
+    if let Some(craft) = &args.editor {
+        let mut session = nova_scripted_client::editor_session::open(&mut client, craft)?;
+        // One line a test can wait for: the document is complete.
+        println!("editor craft={craft} parts={} revision={}", session.editor.parts.len(), session.revision);
+        if args.editor_hold {
+            loop {
+                std::thread::park();
+            }
+        }
+        return session.serve(&mut client, std::io::stdin().lock(), std::io::stdout());
+    }
     let remote = match args.commands.as_deref().map(scenario::Remote::listen).transpose()? {
         Some((addr, rx)) => {
             eprintln!("commands (pause | resume | warp <n>) on {addr}");

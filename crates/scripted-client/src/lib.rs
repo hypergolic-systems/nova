@@ -13,6 +13,8 @@
 //! - [`client`]: [`ScriptedClient`], the stand-in for KSP.
 //! - [`editor`]: [`editor::Editor`], the stand-in for KSP's editor: assembly,
 //!   reported to the server after each change.
+//! - [`editor_session`]: a craft built in that editor and held open, for UI
+//!   development and UI tests of the staging stack.
 //! - [`topics`]: [`TopicProbe`], a minimal topic-channel client, so a test
 //!   can watch what the UI would see during a scripted flight.
 //! - [`scenario`]: the looping demonstration flight the binary plays for UI
@@ -26,6 +28,7 @@
 pub mod client;
 pub mod control;
 pub mod editor;
+pub mod editor_session;
 pub mod physics;
 pub mod scenario;
 pub mod server;
