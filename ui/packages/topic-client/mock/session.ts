@@ -16,6 +16,7 @@ import {
   type Command,
   type TopicRef,
 } from '../src/gen/nova_topics_pb';
+import type { CraftError } from './craft';
 import { MockWorld, type Change, type MockPart, type MockVessel } from './world';
 
 type EventInit = MessageInitShape<typeof ServerEventSchema>;
@@ -161,6 +162,12 @@ export class MockSession {
   // The command's effect and its result travel in one ServerMessage, effect
   // first (docs/topic-protocol.md §8).
   private command(cmd: Command): void {
+    const delay = this.world.commandDelayMs;
+    if (delay > 0) setTimeout(() => this.answer(cmd), delay);
+    else this.answer(cmd);
+  }
+
+  private answer(cmd: Command): void {
     this.sync();
     let status = CommandStatus.INVALID_ARGUMENT;
     let message = 'no op';
@@ -171,6 +178,36 @@ export class MockSession {
         : err === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
         : CommandStatus.INVALID_ARGUMENT;
       message = err ?? '';
+    } else if (
+      cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
+      cmd.op.case === 'addStage' || cmd.op.case === 'removeStage'
+    ) {
+      const craft = this.world.craft;
+      if (!craft) {
+        status = CommandStatus.UNAVAILABLE;
+        message = 'no craft is open in the editor';
+      } else {
+        const op = cmd.op;
+        const to = op.case === 'setPartStage' ? op.value.to : undefined;
+        const err: CraftError | undefined =
+          op.case === 'setPartStage'
+            ? craft.setPartStage(
+                op.value.parts,
+                to?.case === 'stage' ? { stage: to.value }
+                  : to?.case === 'newStageAt' ? { newStageAt: to.value }
+                  : to?.case === 'unstaged' ? { unstaged: true }
+                  : undefined,
+              )
+            : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
+            : op.case === 'addStage' ? craft.addStage(op.value.at)
+            : craft.removeStage(op.value.stage);
+        status = !err ? CommandStatus.OK
+          : err.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+          : err.status === 'refused' ? CommandStatus.REFUSED
+          : CommandStatus.INVALID_ARGUMENT;
+        message = err?.message ?? '';
+        if (!err) this.world.craftChanged();
+      }
     }
     const changes = this.world.drain();
     this.publishToOthers(changes);
@@ -219,6 +256,8 @@ export class MockSession {
             removed: change.removed,
           },
         });
+      case 'craft':
+        return topic.kind === TopicKind.EDITOR_CRAFT ? this.snapshot(sub, topic) : undefined;
       case 'structure':
         return topic.kind === TopicKind.VESSEL_STRUCTURE && topic.id === change.vessel
           ? this.snapshot(sub, topic)
@@ -275,6 +314,9 @@ export class MockSession {
               value: { parts: vessel.parts.filter((p) => p.slices.length).map(partTanks) },
             });
       }
+      case TopicKind.EDITOR_CRAFT:
+        // Never a delta: the whole document, every time.
+        return w.craft ? data(sub, false, { case: 'editorCraft', value: w.craft.payload() }) : absent(sub);
       default:
         return absent(sub);
     }

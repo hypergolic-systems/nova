@@ -7,6 +7,9 @@
 //   GET /nova-mock/pause  | /resume
 //   GET /nova-mock/revert              rewind the script (epoch change)
 //   GET /nova-mock/drop                close every socket (exercise reconnect)
+//   GET /nova-mock/craft?name=large    open a craft fixture in the editor
+//                                      (./craft.ts; `none` closes it)
+//   GET /nova-mock/delay?ms=3000       hold every command's answer this long
 //
 // The HTTP controls are a dev convenience and are not part of the protocol.
 // Imported by relative path from apps/nova/vite.config.ts so it is compiled
@@ -66,6 +69,10 @@ export function novaMockTopicServer(): Plugin {
           '/resume': (w) => w.setPaused(false),
           '/revert': (w) => w.revert(),
           '/drop': () => { for (const ws of sockets) ws.close(); },
+          // The editor's craft document: a fixture of ./craft.ts, or `none`.
+          '/craft': (w) => w.openCraft(url.searchParams.get('name') ?? 'three-stage'),
+          // Hold every command's answer, to look at a pending control.
+          '/delay': (w) => { w.commandDelayMs = Number(url.searchParams.get('ms') ?? '0') || 0; },
         };
         const control = controls[url.pathname];
         if (!control) {

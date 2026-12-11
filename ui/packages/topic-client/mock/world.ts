@@ -14,6 +14,8 @@
 //
 // The only thing the player can change is a cryocooler stage.
 
+import { buildCraftFixture, type MockCraft } from './craft';
+
 export const SCRIPT_START_UT = 1000;
 const SCRIPT_LENGTH = 90;
 
@@ -58,6 +60,7 @@ export type Change =
   | { kind: 'clock' }
   | { kind: 'session' }
   | { kind: 'vessels'; upserted: number[]; removed: number[] }
+  | { kind: 'craft' }
   | { kind: 'structure'; vessel: number }
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] };
 
@@ -125,6 +128,11 @@ export class MockWorld {
   paused = false;
   activeVessel = 1;
   vessels = new Map<number, MockVessel>();
+  /** The editor's craft document (./craft.ts); undefined: none is open.
+   *  It is outside the flight script: a revert leaves it as it is. */
+  craft: MockCraft | undefined = buildCraftFixture('three-stage');
+  /** Hold every command's answer this long, so a pending state can be seen. */
+  commandDelayMs = 0;
 
   private burning = 0;
   private step = 0;
@@ -235,6 +243,16 @@ export class MockWorld {
       { kind: 'structure', vessel: v.id },
       { kind: 'tanks', vessel: v.id, parts: [], removed: dropped.filter((p) => p.slices.length).map((p) => p.id) },
     );
+  }
+
+  /** Open a craft fixture in the editor; a name that is not one closes it. */
+  openCraft(name: string): void {
+    this.craft = buildCraftFixture(name);
+    this.changes.push({ kind: 'craft' });
+  }
+  /** The document changed (a staging command). */
+  craftChanged(): void {
+    this.changes.push({ kind: 'craft' });
   }
 
   /** Revert to launch: a new timeline starting at the script's first UT. */
