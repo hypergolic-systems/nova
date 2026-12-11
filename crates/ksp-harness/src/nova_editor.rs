@@ -605,6 +605,50 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
         ctx.check(server_parts == ksp_parts, format!("{}: the server and KSP hold the same number of parts ({server_parts}, {ksp_parts})", sample.name))?;
         flown.extend(sample.parts.iter().map(|(name, _)| *name));
 
+        // Fire its first stage at full throttle and see what its engines
+        // make of the tanks' default loadout. An observation, not a check:
+        // which engine can burn what a tank holds by default is the
+        // design's to say.
+        set_throttle(ctx, 1.0)?;
+        // A craft with nothing staged has nothing to fire.
+        let staged = if doc.stages.is_empty() { json!({"status": "not asked: the craft has no stage"}) } else { crate::nova::command(ctx, "stage", "stage", json!({}))? };
+        let t0 = f(&ctx.driver.status()?["ut"]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while f(&ctx.driver.status()?["ut"]) < t0 + 2.0 && Instant::now() < deadline {
+            ctx.ksp.check_alive()?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let burning = nova(ctx, "vessels", json!({}))?;
+        let engines: Vec<String> = burning["vessels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default())
+            .filter(|p| f(&p["thrust"]) > 0.0 || f(&p["applied_thrust"]) > 0.0)
+            .map(|p| format!("{} {:.0} N", p["name"].as_str().unwrap_or(""), f(&p["applied_thrust"])))
+            .collect();
+        let mut fleet = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
+        fleet.sync()?;
+        let faults: Vec<String> = fleet.vessels.values().filter(|v| !v.fault.is_empty()).map(|v| v.fault.clone()).collect();
+        let now = burning["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id)).cloned().unwrap_or(Value::Null);
+        ctx.metric(
+            &format!("sample_{}_first_stage", sample.name),
+            format!(
+                "stage: {} {}; burning: {engines:?}; situation {}, {} vessel(s); simulation faults: {faults:?}",
+                staged["status"].as_str().unwrap_or(""),
+                staged["message"].as_str().unwrap_or(""),
+                now["situation"],
+                burning["vessels"].as_array().map_or(0, Vec::len)
+            ),
+        );
+        for fault in faults {
+            findings.push(format!("{}: the resource simulation stopped: {fault}", sample.name));
+        }
+        let stage_errors = errors_since(ctx, &errors_from)?;
+        for e in stage_errors.iter().skip(flight_errors.len()) {
+            findings.push(format!("{}: logged after staging: {e}", sample.name));
+        }
+
         // Clear the pad for the next one.
         let epoch = f(&s["epoch"]);
         nova(ctx, "stock_revert_to_editor", json!({}))?;
