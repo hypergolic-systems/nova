@@ -48,8 +48,9 @@ struct Args {
     commands: Option<String>,
     /// Instead of flying: enter the editor, build this craft there part by
     /// part (empty, probe, satellite, two-stage, boosters, undefined-part,
-    /// large) and hold the session open for a staging UI. Takes `detach`,
-    /// `attach` and `quit` as lines on standard input; with
+    /// large, workshop) and hold the session open for a staging UI. Takes
+    /// `detach`, `attach`, `add <part> <parent key>` and `quit` as lines on
+    /// standard input; with
     /// `--editor-hold`, ignores standard input and holds until killed.
     #[arg(long)]
     editor: Option<String>,

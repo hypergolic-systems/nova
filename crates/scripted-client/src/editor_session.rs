@@ -23,7 +23,7 @@ use crate::client::ScriptedClient;
 use crate::editor::{Editor, Key};
 
 /// The crafts [`open`] can build, from the server's built-in parts.
-pub const CRAFTS: &[&str] = &["empty", "probe", "satellite", "two-stage", "boosters", "undefined-part", "large"];
+pub const CRAFTS: &[&str] = &["empty", "probe", "satellite", "two-stage", "boosters", "undefined-part", "large", "workshop"];
 
 pub struct Session {
     pub editor: Editor,
@@ -73,6 +73,19 @@ pub fn open(c: &mut ScriptedClient, craft: &str) -> Result<Session> {
                 s.add(c, "someOtherModsPod", root)?;
             }
         }
+        "workshop" => {
+            // For the tank loadout editor: an upper stage with two tanks and
+            // no engine yet (keys 2 and 3: nothing draws from them, so they
+            // are not loaded), over a decoupler and a first stage that has
+            // its engine, with two solid motors beside it. `add` attaches
+            // the upper stage's engines afterwards.
+            let upper = s.add(c, "boosterTank", root)?; // 2
+            s.add(c, "serviceTank", upper)?; // 3
+            let decoupler = s.add(c, "decoupler", upper)?; // 4
+            let lower = s.add(c, "boosterTank", decoupler)?; // 5
+            s.add(c, "boosterEngine", lower)?; // 6
+            s.ring(c, 2, lower, &["solidBooster"])?; // 7, 8
+        }
         "large" => {
             // Seven stacked stages, three carrying a ring of boosters each
             // with two more engines: 15 stages, 85 parts that fire.
@@ -104,6 +117,7 @@ fn title(craft: &str) -> &'static str {
         "empty" | "probe" => "Untitled Space Craft",
         "satellite" => "Relay 1",
         "boosters" => "Nova Heavy",
+        "workshop" => "Workshop",
         "large" => "Eve Ascent and Return",
         _ => "Nova Explorer",
     }
@@ -166,18 +180,41 @@ impl Session {
         Ok(())
     }
 
-    /// Take `detach`, `attach` and `quit`, one per line, until the input
-    /// ends; each is answered `ok revision=<n>` or `error: ...`. The
-    /// control channel stays open throughout, as KSP's would.
+    /// Attach a new part to the part with this key (keys count from 1 in
+    /// the order parts were made). Returns the new part's key.
+    pub fn add_part(&mut self, c: &mut ScriptedClient, name: &str, parent: Key) -> Result<Key> {
+        if !self.editor.parts.contains_key(&parent) {
+            bail!("there is no part {parent}");
+        }
+        self.add(c, name, parent)
+    }
+
+    /// Take `detach`, `attach`, `add <part name> <parent key>` and `quit`,
+    /// one per line, until the input ends; each is answered
+    /// `ok revision=<n>` (`add`: `ok key=<k> revision=<n>`) or
+    /// `error: ...`. The control channel stays open throughout, as KSP's
+    /// would.
     pub fn serve(&mut self, c: &mut ScriptedClient, input: impl BufRead, mut out: impl Write) -> Result<()> {
         for line in input.lines() {
             let line = line?;
-            let result = match line.trim() {
-                "" => continue,
-                "quit" => return Ok(()),
-                "detach" => self.detach(c),
-                "attach" => self.attach(c),
-                other => Err(anyhow!("{other:?}: commands are detach | attach | quit")),
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let result = match words.as_slice() {
+                [] => continue,
+                ["quit"] => return Ok(()),
+                ["detach"] => self.detach(c),
+                ["attach"] => self.attach(c),
+                ["add", name, parent] => match parent.parse::<Key>() {
+                    Ok(parent) => match self.add_part(c, name, parent) {
+                        Ok(key) => {
+                            writeln!(out, "ok key={key} revision={}", self.revision)?;
+                            out.flush()?;
+                            continue;
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(_) => Err(anyhow!("{parent:?} is not a part key")),
+                },
+                _ => Err(anyhow!("{:?}: commands are detach | attach | add <part> <parent key> | quit", line.trim())),
             };
             match result {
                 Ok(()) => writeln!(out, "ok revision={}", self.revision)?,
