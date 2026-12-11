@@ -73,6 +73,9 @@ namespace Nova.Client {
         case "editor_detach": return HookEditorDetach(args);
         case "editor_drop": return HookEditorDrop();
         case "editor_delete": return HookEditorDelete();
+        // Stock's undo and redo (Ctrl+Z, Ctrl+Y).
+        case "editor_undo": HarmonyLib.AccessTools.Method(typeof(EditorLogic), "RestoreState").Invoke(EditorLogic.fetch, new object[] { -1 }); return true;
+        case "editor_redo": HarmonyLib.AccessTools.Method(typeof(EditorLogic), "RestoreState").Invoke(EditorLogic.fetch, new object[] { 1 }); return true;
         // Stock's launch button.
         case "editor_launch": EditorLogic.fetch.launchVessel(); return true;
         // Stock's revert to the editor (the pause menu's button).
