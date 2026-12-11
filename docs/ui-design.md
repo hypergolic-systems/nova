@@ -478,6 +478,7 @@ A craft being built has no rates, no forecasts and nothing to switch. That is `m
 - Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
 - Only what a design can know is built: power, propulsion, comms. Thermal needs a solver; crew and science need a flight.
 - It adds the staging section (§17), and its kind reads "Design".
+- What the server says should be known before launch and does not stop one (`notices`: a tank that would launch empty) is a grey advisory line each, in its words (§18.7).
 - With a server it says whether the craft can be launched. A craft that cannot is the one amber line a design has: "Cannot launch" and the server's reason. An empty craft is not a fault and gets no colour. Detached parts are counted in one grey line.
 
 `vessel-view/editor-design.png` is the Pelican of the other screenshots on the ground.
@@ -575,7 +576,7 @@ Staging is Nova's own. The stack reads nothing of stock's staging and sends noth
 
 - **Drawn like the rocket.** The stage that fires first is at the bottom, as on the pad and as stock draws it. Each end says which it is, in words. A stage's number is its place in the firing order, 1 first (`staging/stack-three-stage.png`).
 - **A stage is a block; its parts are rows** in the rack's row pitch, with the full title. Rows, not icons: a name is read faster than a glyph is decoded, and the rack is 400 px wide.
-- **Engines and decouplers are told apart by shape** (`StageGlyph`): a nozzle, two bars pulled apart, or both for a part that is both. No colour.
+- **Engines and decouplers are told apart by shape** (`StageGlyph`): a nozzle, two bars pulled apart, or both for a part that is both. A solid motor is the nozzle filled in (§18.7). No colour.
 - **Symmetric parts that share a stage are one row** with a count (`×4`). Members the player has sent to different stages are a row in each, saying how many of the whole (`×3 of 4`, `1 of 4`). Grouping is by the editor's symmetry and never by name alone.
 - **Scale.** The fixture `large` has 15 stages and 85 parts that fire; it is 25 rows, fits a 1080p rack in compact density, and scrolls in the rack otherwise (`staging/stack-large.png`, `editor-large-compact.png`).
 - **The closed section answers in a few words:** "4 stages", "3 stages, 1 not staged", "Nothing to stage".
@@ -658,7 +659,7 @@ Moved to the same document: §18.
 
 ## 18. The tank loadout editor
 
-Status: **implemented**, on nova-server's craft document and catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`; topic-protocol §5.4, §5.5, version 6). Seen in a browser against the mock server and against a real `nova-server`. Not seen in the game. Screenshots: [`docs/ui-design/loadout`](ui-design/loadout).
+Status: **implemented**, on nova-server's craft document and catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`, `LoadTanksForEngine`; topic-protocol §5.4, §5.5, version 7: tanks start empty and are loaded for their engine, §18.7). Seen in a browser against the mock server and against a real `nova-server`. Not seen in the game. Screenshots: [`docs/ui-design/loadout`](ui-design/loadout).
 
 It replaces the editor that ran on the mod's topics (`editor/TanksView`, `TankRowEditor`, `SegmentGauge`: 2,137 lines, deleted). That one carried its own tables of resources, densities, cryogenic properties, tier penalties, boil-off physics and engine mixture ratios, sent two operations per change on a timer, and had endless animations and a context menu outside the UI scale. This one has no tables: what a resource is and what insulation costs come from the catalogue, and whether a loadout fits is the server's to say.
 
@@ -675,7 +676,8 @@ It replaces the editor that ran on the mod's topics (`editor/TanksView`, `TankRo
       ■ LOX  [  760 ] L                          Fill  Remove
            MLI  HVY  BAC  ZBO   Multi-layer insulation
       150 L free of 2.80 kL          Add  CH₄  RP1  N₂H₄  Xe
-      Dry 350 kg  Propellant 1.04 t  Loaded 1.39 t    Default
+      Dry 350 kg  Propellant 1.04 t  Loaded 1.39 t
+      Load for an engine ...                        (§18.7)
   › FL-T400 Fuel Tank ×2                    RP1 + LOX    100%
 ```
 
@@ -695,9 +697,10 @@ Empty and partial states, in words: no server address; waiting; no craft; no tan
 | Move volume between two neighbours | Drag the boundary between them on the bar, or focus it and press Left / Right (Shift: a tenth of the tank). The last boundary trades with what is free. |
 | Grow a slice into what is free | Fill |
 | Change insulation | Pick the tier |
-| Add a resource | Its button after "Add": it takes what is free. Only what the tank may hold is offered, and nothing without a density (electric charge is in the catalogue and is not for a tank). |
+| Add a resource | Its button after "Add": it takes what is free. Only what the tank may hold is offered, of what the catalogue calls a fluid. |
 | Remove a slice | Remove. The last slice stays (§18.5). |
-| Return to what the tank comes with | Default |
+| Load it with what an engine burns | Load, on that engine's row (§18.7) |
+| Hand it back to the server | Automatic (§18.7) |
 
 - **Every change sends the whole loadout once** and the editor is redrawn from the server's document when it answers. The field shows what the tank holds, never what was typed.
 - **The editor does not decide whether a loadout fits.** It shows what is free, sends what was asked, and gives the server's reason if it is refused: "Not done. 2900.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for." (`loadout/loadout-refused.png`, `real-server-refused.png`). The refusal is said inside the tank it is about, and that tank opens if it was closed.
@@ -716,24 +719,26 @@ Empty and partial states, in words: no server address; waiting; no craft; no tan
 | `vessel/adapters/editor-build.ts` | The editor's propulsion section from the document. |
 | `components/loadout/` | `TankLoadout` (the rows), `TankEditor` (one tank), `codes.ts` (how a resource is written and tinted). |
 
-What is still a table in the UI: the short code and hue per resource (`components/resource/resource-codes.ts`, shared with every row of the vessel view; the catalogue's abbreviation is used for a resource it does not know), and the four tier names (the catalogue numbers tiers and does not name them).
+What is still a table in the UI: the short code and hue per resource (`components/resource/resource-codes.ts`, shared with every row of the vessel view; the catalogue's abbreviation is used for a resource it does not know). Tier names are the catalogue's.
 
-Tests: `loadout/loadout.test.ts` (grouping, the arithmetic, every change and every boundary position as invariants), `loadout/editor.test.ts` (the editor mounted against the mock: each kind of tank, each change, a symmetry group in one command, a refusal, pending, connection lost, no catalogue), `staging/server-e2e.test.ts` (against a real server: a zero boil-off loadout refused for want of room and accepted once room is made, four symmetric tanks loaded in one document change, add and default).
+Tests: `loadout/loadout.test.ts` (grouping, the arithmetic, every change and every boundary position as invariants), `loadout/editor.test.ts` (the editor mounted against the mock: each kind of tank, each change, a symmetry group in one command, a refusal, pending, connection lost, no catalogue), `staging/server-e2e.test.ts` (against a real server: a zero boil-off loadout refused for want of room and accepted once room is made, four symmetric tanks loaded in one document change, add and automatic), `loadout/server-e2e.test.ts` (against a real server with the scripted editor attaching engines during the test: tanks empty with notices until an engine joins their stage, a loading refused for an engine that does not draw from the tank, two engines of different chemistry, Automatic, free space, a warned loss of insulation, a solid motor's fixed grain, the insulation table from the real catalogue).
 
 ### 18.4 What did not carry over, and why
 
-- **Starting contents.** The old editor set how full each slice starts. The document says every slice launches full; whether a slice may start partly filled is the owner's to decide (topic-protocol §5.4). There is no control for it and nothing pretends to one; the heading says "every tank launches full".
-- **"Balance" to an engine's mixture ratio.** The ratios were a table in the UI. Nothing serves them.
-- **What a tier would do before choosing it** (boil-off per day, cooler power and heat). The catalogue gives a resource's uncooled boil-off and a tier's volume penalty and cooler stages, not a tier's effect on boil-off or its power. The tier's title says its room and its cooler.
+- **Starting contents.** The old editor set how full each slice starts. The document says every slice launches full; whether a slice may start partly filled is the owner's to decide (topic-protocol §5.4). There is no control for it and nothing pretends to one.
+- **"Balance" to an engine's mixture ratio** is back as loading for an engine (§18.7), with the ratios from the document instead of a table in the UI.
+- **What a tier would do before choosing it** is back as the table under the tiers (§18.8), from the catalogue. Cooler power and heat are not: the server does not simulate them, so there is no number to show.
 - **The context menu on free space.** Adding a resource is a row of buttons.
 
 ### 18.5 Not verified, and what the contract still lacks
 
 - Nothing has been seen in the game: typing into a field in CEF (keys must not reach KSP's own bindings; the field stops them from bubbling in the page, which may not be enough), pointer capture on the bar, and that a right-click's part id reaches the editor as the server's id.
-- The real server's fixture definitions give every tank a volume equal to its default loadout, so "free" starts at zero there; a definition with a declared volume was seen only on the mock.
-- **An empty tank cannot be asked for**: an empty loadout means "the default". The editor therefore keeps the last slice.
-- **Nothing says which resources are fluids.** The editor leaves out resources with no density.
-- Tier names, a tier's effect on boil-off, engine mixture ratios and a per-stage delta-v are not served (the last is the planned `EDITOR_PREVIEW`).
+- **Which engines draw from a tank is not on the topic.** The editor lists every liquid engine of the craft and the server refuses a loading for one that does not draw from the tank; it cannot grey that engine out, name the one Automatic would take, or say which engine a tank was loaded for (it says which engines' mixture the tank matches).
+- **Nothing marks a tank whose contents the definition fixes** when it has no `tank_holds` (a tank built for one resource). The editor knows a restricted tank from `tank_holds`; for the other kind it offers engines and Automatic, and the server answers.
+- **An empty tank still cannot be asked for by hand**: an empty loadout means "automatic". The editor keeps the last slice.
+- **`fluid` is true for solid propellant** (it has a density), so a cast grain is offered to any unrestricted tank.
+- **`notices` are sentences only.** The editor cannot tie one to a tank; it derives "launches empty" from `tanks_uninitialised`, which today says the same thing.
+- Cooler power and heat, and a per-stage delta-v, are not served (the last is the planned `EDITOR_PREVIEW`).
 
 ### 18.6 Decisions for the owner
 
@@ -741,4 +746,45 @@ Tests: `loadout/loadout.test.ts` (grouping, the arithmetic, every change and eve
 2. **Send on every change, not Apply.** Each edit is one command and one answer. The alternative is a draft the player applies, which would let several edits be judged together (shrink one slice and raise another's tier in one step).
 3. **The server refuses, the UI does not pre-empt.** A tier that will not fit can be clicked and is refused in words. The alternative greys it out, which says less.
 4. **A symmetry group is one row only while loaded alike.** There is no control yet to load one member of a group differently from the rest; a craft that arrives that way shows the member as its own row.
-5. **Tier names are MLI, HVY, BAC, ZBO**, as flight's cooler lines write them.
+5. **Heavy MLI costs room and saves nothing.** The catalogue gives the two passive tiers the same boil-off (share 1 with no cooler); the table shows exactly that, a column 5% dearer and no better. Either the server should give it a share below 1, or the tier should go.
+6. **Loss is per hour.** The calendar question of §13 (1) again: 1.8% an hour is 43% a 24-hour day and 11% a Kerbin day.
+7. **A warning line, not a confirmation**, before a loading that drops chosen insulation. The alternative is a second click.
+8. **A solid motor is the engine glyph filled in.** The alternative is a shape of its own.
+9. **An unloaded tank is grey, not amber**, in its row and in the vessel view's notice. It launches empty, which may be what the player wants (a tank to be filled in orbit); the alternative treats it as a caution.
+
+### 18.7 Tanks that start empty, and engines
+
+A tank the player is to fill joins the craft with nothing in it. The server loads it, once, for the first engine that comes to draw from it; after that it is the player's (topic-protocol §5.4). The editor shows the three states a tank can be in and the two ways of asking for an engine's propellants.
+
+**Not loaded.** The row carries the grey ring of an advisory, the reason, and "empty" where the percentage would be; the heading counts them ("2 not loaded: they launch empty"). Open, the bar is a dashed outline reading "Nothing in it yet", and a paragraph says why and what would change it (`loadout/loadout-unloaded.png`, `loadout-no-engine.png`). There are two reasons, and the craft tells them apart:
+
+- *no engine yet*: the craft has no engine that burns from tanks. "This tank is loaded for the first one that comes to draw from it."
+- *no engine draws from it*: there are engines, and none leaves the craft in the same stage as this tank. "It is loaded when one does, by attaching one or by changing the staging."
+
+Both end "Left like this it launches empty." An unloaded tank is always one no engine draws from (the server would have loaded it otherwise), so "will launch empty" is not a third state. It can be filled by hand at once: the Add buttons read "Or fill it by hand".
+
+The server's own sentences about such tanks (`EditorCraft.notices`) are at the top of the vessel view, each with the advisory ring, under "Cannot launch" if that is there. Grey: they do not stop a launch.
+
+**Load for an engine.** Under the mass line, one row per engine of the craft that burns from tanks, the first to fire first: its name and count, the stage it fires in, what it burns as percentages by volume, and Load (`loadout/loadout-engines.png`, `real-server-engines.png`). Engines of one definition firing in one stage are one row. Solid motors are not listed.
+
+- **Load** sends `LoadTanksForEngine` naming that engine: its propellants in its proportions, filling the tank. If that engine does not draw from this tank the server refuses and says so ("LV-T45 Engine does not draw from FL-T800 Booster Tank"); the document does not say which engines draw from which tank, so the editor cannot know beforehand (`loadout/loadout-unloaded-refused.png`).
+- A row whose mixture the tank already holds exactly reads **matches** in place of the button. That is about the mixture: two engines that burn the same thing both match.
+- A row the tank cannot be loaded for, by its definition (`tank_holds`), is grey and says what it cannot hold.
+- **Automatic** is the last row: "Or leave it to the server: the first of these to fire that draws from this tank, or empty until one does." It sends `SetTankLoadout` with no slices. On a tank that is not loaded the row says "Automatic is on" and has no button.
+- **Said before, not after:** both replace what is in the tank under plain insulation. When the tank has insulation the player chose, a line above the rows names it: "Replaces what is in the tank, under plain insulation: BAC on LH₂ will be dropped." (`loadout/loadout-engines-insulated.png`).
+- A tank built for one thing (a solid motor's grain, by `tank_holds`) has no engine rows: "Built for solid propellant: it is not loaded for an engine", and Reset (`loadout/loadout-solid.png`).
+
+**Solid motors** are drawn in the staging stack as the engine's nozzle filled in: an engine is hollow because tanks feed it, a solid motor carries its grain. The row's title says what that means: once lit it burns to empty, whatever the throttle, and cannot be shut down (`staging/staging-solid-motors.png`).
+
+### 18.8 What insulation costs and saves
+
+Under the tier buttons of a slice that boils off, a table with a column per tier: the room it takes, what is lost an hour with no cooler running, and what is lost with the cooler on, at each of its stages. The chosen tier's column is white.
+
+```
+Insulation     MLI   Heavy MLI   BAC     ZBO
+Room           +0%   +5%         +5%     +10%
+Lost an hour   1.8%  1.8%        1.8%    1.8%
+Cooler on      –     –           0%      0.45%, 0%
+```
+
+Every figure is the resource's uncooled boil-off (`boiloff_per_second`) times the share the tier leaves at that cooler stage (`boiloff_fraction`); nothing is estimated. A cooler is switched in flight, so "lost an hour" is what a cooled tier loses until the player starts it. The table shows the data as it is, including that Heavy MLI is today the same as MLI and dearer (§18.6, 5).
