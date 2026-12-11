@@ -70,6 +70,7 @@ export default defineConfig({
         flight:   resolve(__dirname, 'src/flight.ts'),
         editor:   resolve(__dirname, 'src/editor.ts'),
         rnd:      resolve(__dirname, 'src/rnd.ts'),
+        tracking: resolve(__dirname, 'src/tracking.ts'),
       },
       formats: ['es'],
     },

@@ -114,11 +114,14 @@ ui-dev-server *args: ui-proto server-build
 ui-typecheck: ui-proto
     cd ui && npm run typecheck && npm run typecheck -w @nova/app -w @nova/topic-client
 
-# Tests for the topic-channel client (vitest): unit tests, the client against
+# UI tests (vitest). The app's are invariants of its pure logic (src/design:
+# fleet list, card placement, the warp-stop rule). The topic-channel client's:
+# unit tests, the client against
 # the TypeScript mock, and — when target/debug holds the nova-server binaries
 # — the client against the real server. `just ui-test-server` builds them.
 ui-test: ui-proto
     cd ui && npm -w @nova/topic-client run test
+    cd ui && npm -w @nova/app run test
 
 # The TypeScript client against a real nova-server process flown by the
 # scripted client. Fails, rather than skips, if the binaries are missing.

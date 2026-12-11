@@ -26,6 +26,7 @@ import { mount } from 'svelte';
 import { setKsp } from '@dragonglass/telemetry/svelte';
 import { getNovaClient } from '@nova/topic-client/svelte';
 import { NovaSimulatedKsp } from './sim/nova-sim';
+import type { FixtureName } from './design/fixtures';
 
 const params = new URLSearchParams(location.search);
 if (!params.has('ws')) {
@@ -38,12 +39,65 @@ if (nova !== 'off') {
   getNovaClient().connect(nova ?? `${wsScheme}//${location.host}/nova-topics`);
 }
 
+// Design fixtures: a fleet with summaries and notices, which nothing
+// serves yet. On by default for the flight scene; `?fixture=off` shows
+// what the game shows today (the mod's topics only).
+//   ?fixture=station|probe|ascent|calm   which vessel is flown / fleet mood
+//   ?scene=tracking                      the vessel view over a mock of the
+//                                        stock tracking station (design/
+//                                        sandbox); &stock=off for the view
+//                                        layer alone. Hover the mock's rows
+//                                        and icons for a glance; click one
+//                                        for the full view.
+//   ?fixture=off&craft=full              the mod's topics for a craft with
+//                                        one of everything (sim/nova-sim)
+//   ?scene=editor&craft=pelican          the Pelican lander in the editor
+//     &fixture=programme|quiet|urgent|many|empty   which world
+//   ?scene=mission-control               the parked full tracking station
+//     &select=<vessel id>                its selected vessel
+//   ?warp=50                             UT seconds per real second
+//   ?t=600                               start this many seconds in
+//   ?fleet=1                             fleet panel open
+//   ?show=<vessel id>                    rack shows this vessel
 const scene = params.get('scene') ?? 'flight';
+const programme = scene === 'tracking' || scene === 'mission-control';
+const fixture = params.get('fixture') ?? (programme ? 'programme' : 'station');
+if ((scene === 'flight' || programme) && fixture !== 'off') {
+  const [{ buildFixture }, { installWorld, selectVessel }] = await Promise.all([
+    import('./design/fixtures'),
+    import('./design/hud.svelte'),
+  ]);
+  installWorld(buildFixture(fixture as FixtureName), {
+    rate: Number(params.get('warp')) || 1,
+    advance: Number(params.get('t')) || 0,
+    watchOpen: params.get('fleet') === '1',
+  });
+  const show = params.get('show') ?? params.get('select');
+  if (show) selectVessel(show);
+}
+
+// What the mod's `NovaVesselPointer` topic would say, settable by hand
+// (and by the screenshot driver) in scenes that have no stock mock: the
+// flight map view.  __nova.setPointer({ selectedId: 'pelican' })
+import('./design/pointer.svelte').then(({ setPointer }) => {
+  (window as unknown as { __nova: unknown }).__nova = { setPointer };
+});
+
 const loader: Record<string, () => Promise<{ default: any }>> = {
   flight: () => import('./flight'),
   editor: () => import('./editor'),
   rnd: () => import('./rnd'),
+  tracking: () => import('./tracking'),
+  // Parked, dev only: not a scene entry and not in the build.
+  'mission-control': () => import('./components/mission-control/MissionControl.svelte'),
+  mainmenu: () => import('./mainmenu'),
 };
+const target = document.getElementById('app') ?? document.body;
 (loader[scene] ?? loader.flight)().then(({ default: Component }) => {
-  mount(Component, { target: document.getElementById('app') ?? document.body });
+  mount(Component, { target });
 });
+// The tracking station is KSP's own UI with Nova's cards over it. In a
+// browser a mock stands in for stock and for the mod's pointer topic.
+if (scene === 'tracking' && params.get('stock') !== 'off') {
+  import('./design/sandbox/StockTrackingMock.svelte').then(({ default: Mock }) => mount(Mock, { target }));
+}

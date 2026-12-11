@@ -1,0 +1,366 @@
+[
+ {
+  "name": "flight-space",
+  "url": "http://localhost:5273/?fleet=1",
+  "bg": "space",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": false,
+    "lss": true,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-kerbin",
+  "url": "http://localhost:5273/?fleet=1",
+  "bg": "kerbin",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": false,
+    "lss": true,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-pad",
+  "url": "http://localhost:5273/?fleet=1",
+  "bg": "pad",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": false,
+    "lss": true,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-plume",
+  "url": "http://localhost:5273/?fixture=ascent",
+  "bg": "plume"
+ },
+ {
+  "name": "flight-default",
+  "url": "http://localhost:5273/",
+  "bg": "kerbin"
+ },
+ {
+  "name": "flight-calm-pad",
+  "url": "http://localhost:5273/?fixture=calm",
+  "bg": "pad",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": false,
+    "prp": false,
+    "thm": false,
+    "lss": false,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-calm-space",
+  "url": "http://localhost:5273/?fixture=calm&fleet=1",
+  "bg": "space",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": false,
+    "prp": false,
+    "thm": false,
+    "lss": false,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-probe-warning",
+  "url": "http://localhost:5273/?fixture=probe",
+  "bg": "space"
+ },
+ {
+  "name": "flight-probe-deploy-pending",
+  "url": "http://localhost:5273/?fixture=probe",
+  "bg": "space",
+  "eval": [
+   "(()=>{const b=[...document.querySelectorAll('.b')].find(b=>b.innerText==='Deploy'); b.click(); return 1})()",
+   150
+  ]
+ },
+ {
+  "name": "flight-probe-deployed",
+  "url": "http://localhost:5273/?fixture=probe",
+  "bg": "space",
+  "eval": [
+   "(()=>{const b=[...document.querySelectorAll('.b')].find(b=>b.innerText==='Deploy'); b.click(); return 1})()",
+   3000
+  ]
+ },
+ {
+  "name": "flight-remote-vessel",
+  "url": "http://localhost:5273/?fleet=1&show=pelican",
+  "bg": "kerbin"
+ },
+ {
+  "name": "flight-station-all-open",
+  "url": "http://localhost:5273/",
+  "bg": "space",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": true,
+    "lss": true,
+    "com": true,
+    "crw": true,
+    "sci": true
+   }
+  },
+  "eval": [
+   "(()=>{[...document.querySelectorAll('.sr--expandable')].slice(0,1).forEach(b=>b.click()); return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-station-compact",
+  "url": "http://localhost:5273/?density=compact",
+  "bg": "space",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": true,
+    "lss": true,
+    "com": true,
+    "crw": true,
+    "sci": true
+   }
+  },
+  "eval": [
+   "(()=>{[...document.querySelectorAll('.sr--expandable')].slice(0,1).forEach(b=>b.click()); return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-warp",
+  "url": "http://localhost:5273/?warp=1000&fleet=1",
+  "bg": "kerbin",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": false,
+    "prp": false,
+    "thm": false,
+    "lss": false,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  },
+  "wait": 7000
+ },
+ {
+  "name": "flight-1440p",
+  "url": "http://localhost:5273/?fleet=1",
+  "bg": "kerbin",
+  "w": 2560,
+  "h": 1440,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": false,
+    "lss": true,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-4k",
+  "url": "http://localhost:5273/?fleet=1",
+  "bg": "space",
+  "w": 3840,
+  "h": 2160,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": false,
+    "lss": true,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "flight-4k-scale-1",
+  "url": "http://localhost:5273/?fleet=1&scale=1",
+  "bg": "space",
+  "w": 3840,
+  "h": 2160,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": true,
+    "lss": true,
+    "com": true,
+    "crw": true,
+    "sci": true
+   }
+  }
+ },
+ {
+  "name": "flight-today-in-game-kerbin",
+  "url": "http://localhost:5273/?fixture=off",
+  "bg": "kerbin",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "sci": true
+   }
+  },
+  "eval": [
+   "(()=>{const b=[...document.querySelectorAll('.sr--expandable')].find(b=>/LH/.test(b.innerText)); b&&b.click(); return !!b})()",
+   500
+  ]
+ },
+ {
+  "name": "flight-today-in-game-pad",
+  "url": "http://localhost:5273/?fixture=off",
+  "bg": "pad",
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "sci": true
+   }
+  },
+  "eval": [
+   "(()=>{const b=[...document.querySelectorAll('.sr--expandable')].find(b=>/LH/.test(b.innerText)); b&&b.click(); return !!b})()",
+   500
+  ]
+ },
+ {
+  "name": "editor",
+  "url": "http://localhost:5273/?scene=editor",
+  "bg": "grey",
+  "ls": {
+   "nova.editor.rack.open": {
+    "prp": true,
+    "pwr": true,
+    "staging": true
+   }
+  },
+  "eval": [
+   "(()=>{const b=[...document.querySelectorAll('.sr button')].find(b=>/Hydrolox/.test(b.innerText)); b&&b.click(); return !!b})()",
+   800
+  ]
+ },
+ {
+  "name": "rnd",
+  "url": "http://localhost:5273/?scene=rnd",
+  "bg": "grey",
+  "eval": [
+   "(()=>{const b=[...document.querySelectorAll('button')].find(b=>/Kerbin/.test(b.innerText)); b&&b.click(); return !!b})()",
+   500,
+   "(()=>{const c=document.querySelectorAll('.lts__cell--archived')[7]; c&&c.click(); return !!c})()",
+   500
+  ]
+ },
+ {
+  "name": "mainmenu",
+  "url": "http://localhost:5273/?scene=mainmenu",
+  "bg": "pad",
+  "wait": 7000
+ },
+ {
+  "name": "crop-rack",
+  "url": "http://localhost:5273/",
+  "bg": "pad",
+  "dpr": 2,
+  "clip": {
+   "x": 1500,
+   "y": 36,
+   "width": 420,
+   "height": 700
+  },
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true,
+    "prp": true,
+    "thm": false,
+    "lss": true,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "crop-rack-calm",
+  "url": "http://localhost:5273/?fixture=calm",
+  "bg": "pad",
+  "dpr": 2,
+  "clip": {
+   "x": 1500,
+   "y": 36,
+   "width": 420,
+   "height": 470
+  },
+  "ls": {
+   "nova.rack.open": {
+    "pwr": false,
+    "prp": false,
+    "thm": false,
+    "lss": false,
+    "com": false,
+    "crw": false,
+    "sci": false
+   }
+  }
+ },
+ {
+  "name": "crop-fleet",
+  "url": "http://localhost:5273/?fleet=1&show=pelican",
+  "bg": "pad",
+  "dpr": 2,
+  "clip": {
+   "x": 0,
+   "y": 0,
+   "width": 1210,
+   "height": 370
+  }
+ },
+ {
+  "name": "crop-topbar",
+  "url": "http://localhost:5273/",
+  "bg": "kerbin",
+  "dpr": 2,
+  "clip": {
+   "x": 0,
+   "y": 0,
+   "width": 700,
+   "height": 60
+  }
+ }
+]

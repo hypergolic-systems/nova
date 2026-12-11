@@ -1,0 +1,547 @@
+# Nova UI design
+
+Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative.
+
+This document describes how the Nova UI looks, how it is organised, and why. The code is in `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the vessel view in `components/vessel/` with its model and adapters in `vessel/`, the rest of the flight HUD in `components/flight/`, and the shapes nova-server is being built to serve in `design/`.
+
+Screenshots are in [`docs/ui-design/before`](ui-design/before) and [`docs/ui-design/after`](ui-design/after). The same file name in both is the same scene. The vessel view's (§16) are in [`docs/ui-design/vessel-view`](ui-design/vessel-view); the tracking station's (§14, §15) in [`docs/ui-design/tracking`](ui-design/tracking).
+
+## 1. What was wrong
+
+Measured on the UI as found (`before/`):
+
+- **Colour meant nothing in particular.** Mint green was the brand colour, the "open section" colour, the glow, and "OK". Amber was "consuming power", which is normal operation, as well as "low". Each resource had its own hue, so a full hydrazine tank was magenta and a draining one was amber. A glance could not tell decoration from a problem. (`before/crop-rack.png`)
+- **Too small to read.** 17 different font sizes from 5.5 px to 22 px; more than half of all text rules were under 11 px. Ten different letter-spacings, most on upper-case labels. (`before/flight-pad.png`)
+- **No answer to "am I OK?"** The rack was a stack of sections, each a list of parts. Nothing summarised the vessel. Nothing said when anything would run out, though the simulation knows exactly.
+- **No other vessels.** The UI knew about the active vessel only. A mod built for background multi-mission play had nowhere to show a second mission.
+- **Screen taken and not used.** A 48 px bar across the whole top edge held three readouts. The rack was a full-height slab whatever it contained; in the editor it was almost entirely empty. (`before/editor.png`)
+- **Fonts fetched from Google at run time.** Offline, the UI fell back to a system face.
+- **Scenes disagreed.** The main menu badge was neon orange with three endless glow animations; the editor header had its own layout; R&D had its own chips.
+- No UI scale: at 4K everything was half the size. (`before/flight-4k.png`)
+
+What was good, and kept: the rack as a place (right edge, resizable, collapsible), accordion sections with a summary in the header, `Chip` as a single control primitive with a pending state, the presentational split in the Tanks panel (a view fed a model by an adapter), and the science instrument drawings.
+
+## 2. Principles
+
+1. **Dark cockpit.** When nothing is wrong, nothing is coloured. A healthy vessel is white text on dark panels and the eye passes over it. This is the convention of airliner flight decks, and it is what makes a single amber tile visible from the corner of the eye. (`after/flight-calm-pad.png`)
+2. **Colour is status.** Red: act now. Amber: act soon. Green: something the player switched on is running. Cyan: the player can act on this, or has selected it. Magenta: the player planned this. White: a measurement. There is no brand colour and no per-resource colour.
+3. **Time is a first-class quantity.** Every stored quantity shows when it reaches its limit, in the same column. Every warning says when. The simulation computes these exactly, which no other KSP interface can, so they get the best position on every surface: the right-hand edge.
+4. **One answer per level of attention.** A glance: seven tiles. A look: what happens next and when. A read: sections, each with a one-line answer while closed. A study: open a section, open a group, see the individual tank.
+5. **Groups by default, exceptions by name.** Thirty-eight batteries are one row. A scrubber that has failed is named.
+6. **Opaque where there is text, absent where there is none.** The page cannot blur what is behind it (§10), so panels are 92% opaque and sized to their content. The UI gives the screen back by being small, not by being see-through.
+7. **The lamp is the state; the button is the action.** They are never the same element. A button is labelled with what a click does.
+8. **Nothing animates forever.**
+
+## 3. Flight
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│[UT clock│warp│MET│Fleet 14 ▲1 ■3]        [▲ vessel  what  when │Show│Acknowledge│+4]     │
+│┌ Fleet ──────── 1m 10m 1h 1d 10d ┐                                   ┌ rack ───────────┐ │
+││▲ Dres Surveyor 2    ─▲────────── │                                   │ KSS Meridian     │ │
+││  4m 07s Battery empty            │                                   │ orbit            │ │
+││■ KSS Meridian       ■──○─◇■─○──  │                                   │ PWR PRP THM LSS… │ │
+││  …                               │          the game                 │ ─■──○─◇■──○───── │ │
+││› 5 quiet vessels                 │                                   │ ■ now  …         │ │
+│└─────────────────────────────────┘                                   │ ■ 2h   …         │ │
+│                                                                       │ ▸ Power  +6.2 kW │ │
+│ [stages][navball]   (Dragonglass)                                     │ ▸ Propellant …   │ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Top left: time.** Universal time, warp, mission clock of the vessel being flown, and the fleet button with counts of vessels in warning and caution. As wide as its content. Warp lights magenta while engaged: it is a state the player set and must not forget.
+
+**Top centre: the annunciator.** Absent unless a warning or caution somewhere in the fleet is unacknowledged. It names the vessel, what happens and when. "Show" brings that vessel into the rack; "Acknowledge" removes the entry from the annunciator only. A new entry blinks three times and holds.
+
+**Left: the fleet panel** (§7). Closed by default.
+
+**Right: the rack**, which is the vessel view (§16) at full depth in a resizable, collapsible frame. It shows the vessel being flown unless another is picked from the fleet panel. A banner then says which vessel is being flown, with "Back" and "Fly this".
+
+**Bottom left: navball, tapes and staging** are Dragonglass's instruments and are unchanged, apart from their accent now being the "engaged" green.
+
+## 4. Editor, R&D, main menu
+
+- **Editor.** The vessel view again, in its design mode (§16.5), fed by the craft being built. The tank loadout editor is an instrument of its propulsion section and keeps its layout; its type and colours follow the tokens. The split bar that shows how a tank is divided between two propellants keeps one hue per resource: it is a composition diagram, the one place where telling resources apart by colour is the point. (`after/editor.png`, `vessel-view/editor-design.png`)
+- **R&D.** Full screen, opaque. Body tree with completion on the left, detail on the right. Long-term study cells fill with brightness proportional to fidelity; the selected cell is ringed cyan. (`after/rnd.png`)
+- **Main menu.** The Nova mark in the UI's face and white. One entrance animation, then still. (`after/mainmenu.png`)
+
+## 5. Visual language
+
+Tokens are in `theme/nova-tokens.css` as `--nv-*`. The file also re-points Dragonglass's tokens (`--fg`, `--accent`, `--bg-panel`, …) at them, which is how views written earlier follow the language without being rewritten.
+
+**Colour**
+
+| Token | Value | Meaning |
+|---|---|---|
+| `--nv-panel` | `rgb(13 15 18 / 0.92)` | Panel. Neutral, so it separates from both blue planet and black sky. |
+| `--nv-fg`, `-2`, `-3` | `#f3f1ea`, `#b9bcc0`, `#8d9197` | Values; labels and units; inert text. All pass AA on the panel over a white backdrop. |
+| `--nv-warning` | `#ff5a47` | Act now. |
+| `--nv-caution` | `#ffb02e` | Act soon. |
+| `--nv-on` | `#62e394` | Switched on by the player and running. |
+| `--nv-select` | `#5ccaff` | Interactive, selected, or a line the player set (a reserve). |
+| `--nv-plan` | `#e58bff` | Planned by the player: burns, dockings, warp. |
+
+Status is also carried by shape (`ui/StatusMark`): triangle for warning, square for caution, ring for advisory, hollow diamond for a planned event.
+
+Panel edge: a light hairline inside a dark one, so the edge holds against both bright cloud and black space. Radius 2 px. No shadows, no glows, no gradients.
+
+**Type.** One family: B612, commissioned by Airbus for cockpit displays. Tabular figures by default, open counters, distinct `0 O`, `1 l I`. Two weights. It is bundled (inlined, about 46 kB) and nothing is fetched. Sentence case throughout; the three-letter tile codes are the one set of upper-case labels.
+
+| Token | Size | Use |
+|---|---|---|
+| `--nv-t-micro` | 11 px | Units, captions, tile codes. The floor. |
+| `--nv-t-body` | 12 px | Rows. |
+| `--nv-t-title` | 13 px | Section titles, annunciator. |
+| `--nv-t-name` | 16 px | Vessel name. |
+| `--nv-t-clock` | 18 px | The UT clock. |
+
+Weight carries hierarchy: bold for names, totals and times; regular for everything else.
+
+**Space.** A 4 px grid (`--nv-s1`…`-s4`). Row pitch `--nv-row` is 22 px, or 18 px in compact density.
+
+**Motion.** 110 ms for hover and chevrons, 180 ms for the rack sliding. A new warning blinks three times. Nothing else moves except marks drifting along the horizon as time passes.
+
+**Numbers** (`ui/format.ts`). Three significant figures with SI prefixes. A true minus sign. Durations show two units at most and use the Kerbin calendar (6-hour day). Small rates pick per-second, per-hour or per-day to keep two or three digits.
+
+## 6. Components
+
+| Component | What it is |
+|---|---|
+| `ui/StatusMark` | The status glyph. |
+| `ui/Gauge` | The level bar: white fill, quarter marks, optional cyan reserve line. Colour only when flagged. |
+| `ui/StoreRow`, `StoreList` | A stored quantity: `code ×count │ gauge │ amount │ rate │ time left`. Same columns everywhere. A group opens to its members, worst first, eight at a time. The rate and time captions appear only when some row has a rate. A cyan tick before the time means "time to the reserve line". A row may carry one line under it for something that belongs to the store (a tank's cooler: lamp, state, button). |
+| `ui/UnitRow`, `FlowList` | A producer or consumer, or a group: lamp, name, count ("3 of 4" when some are not running), note, value, action button. Short of room, the note is cut before the name. Supply and demand totals are drawn as bars on one scale that start at the same place; the part of demand that supply does not cover is hatched, not amber, because a battery may be covering it. A flow with no unit (experiments, antennas) is rows with no figures and no total. |
+| `ui/Facts` | Label and value pairs. |
+| `ui/Button` | The one button: cyan outline, filled for a primary action, dashed while a command is pending. |
+| `ui/StatusTiles` | The seven tiles. |
+| `ui/Horizon` | The time strip (below). `merge` draws many vessels' marks on one strip with a bounded number of elements; `stopUt` draws where warp will stop. |
+| `ui/NoticeList` | Mark, time, what happens, and what to do about it. Optionally a remark and controls at the end of each line. |
+| `vessel/VesselView` | **The vessel view** (§16): one vessel, from a `VesselViewModel`, at a depth (`glance`, `summary`, `full`). Used by every scene. Draws no frame. |
+| `vessel/VesselSection` | The inside of any subsystem section: stores, supply and demand, facts, instruments. |
+| `vessel/VesselHeader` | Identity and orbit: the first three lines of the view at every depth. |
+| `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor and the staging stack. |
+| `vessel/VesselViewLayer` | The view for what the player points at in KSP's own UI: a glance beside the thing hovered, and the selected vessel docked (§14). |
+| `common/AccordionSection` | A section: title, status mark, headline. |
+| `SideRack` | The frame for a docked full view: content height, resizable, collapsible. |
+| `fleet/FleetList` | The fleet on a shared time axis: rows, optional groups, quiet vessels folded. The flight panel uses it flat; the parked tracking station (§15) uses it grouped. |
+| `ui/TextField`, `ui/Segmented`, `ui/Refusal` | A text input, a one-of-few choice, and the line that reports a refused command. Used only by the parked tracking station so far. |
+| ~~`common/Chip`~~ | Deleted with the older section bodies (§16.8). `Button` is the one button. |
+
+**The horizon** is the one new instrument. It is a strip with a logarithmic time axis from ten seconds to a year, with a mark for every notice. The left third is the next ten minutes; "in forty seconds" and "in two hundred days" share one line. Marks drift left as their time approaches and a mark at the left edge is happening. It appears in the rack for one vessel and in the fleet panel as one row per vessel under a shared axis, where it becomes a timeline of the whole programme.
+
+## 7. Many vessels
+
+The fleet panel lists every vessel, most urgent first (`after/crop-fleet.png`). Rows, order and folding come from `design/fleet.ts` and are drawn by `fleet/FleetList`, so every place that lists the fleet agrees about what is urgent.
+
+- A vessel with a caution or warning has two lines: name and situation, then when and what.
+- A vessel with only advisories or plans has one line and its marks on the strip.
+- A vessel with nothing coming is folded into "N quiet vessels" at the bottom. A fleet with forty relays costs one row.
+- Clicking a row shows that vessel in the rack. It does not switch to it. Controls in the rack work on whichever vessel is shown, because the server runs them all.
+
+Severity belongs to the simulation, not the UI. A forecast carries the lead times at which it becomes a caution and a warning; the UI only compares them with the clock. A battery draining toward an eclipse exit that will save it is not a caution, and only the server knows that.
+
+## 8. Scale
+
+- **Small vessel.** A probe's rack is a short card with four live tiles and three empty slots (`after/flight-probe-warning.png`).
+- **Large vessel.** The fixture station has 1,012 parts, 38 batteries, 24 arrays, 34 tanks, 9 crew. Closed, its rack is seven lines. Fully open it scrolls (`after/flight-station-all-open.png`).
+- **Density.** Comfortable (22 px rows) or compact (18 px), a setting (`after/flight-station-compact.png`).
+- **UI scale.** Proportional to viewport height by default (1080 is 1×), or a fixed number. Applied with CSS `zoom` on each Nova root, which scales layout and hit-testing together (`after/flight-1440p.png`, `after/flight-4k.png`; `after/flight-4k-scale-1.png` is 4K unscaled). Dragonglass's instruments do not scale yet (§11).
+
+## 9. Data the design needs
+
+`design/model.ts` is written as a proposal for these. None is served today.
+
+| Need | Planned topic (topic-protocol §5.1) | Notes |
+|---|---|---|
+| Fleet list: name, kind, situation, body | `VESSELS` | Defined; needs kind and situation. |
+| Per-vessel identity, orbit, launch UT | `VESSEL_SUMMARY`, `VESSEL_ORBIT` | Planned. |
+| Stores as `Ramp`s, grouped by resource, with members | `VESSEL_TANKS` (exists), `VESSEL_POWER`, life support | The UI can group; a server-side aggregate would avoid sending 1,000 parts to show seven tiles. |
+| Producers and consumers grouped by kind, with state and a note | `VESSEL_POWER`, `VESSEL_THERMAL`, … | The "why" (starved, saturated, no sun) must come from the solver. |
+| **Notices**: conditions, forecasts with escalation lead times, planned events; for every vessel | **Not in the plan. New: `NOTICES` (world scope).** | The largest addition. Forecasts fall out of the solver's event queue. |
+| Reserve levels per store | Player setting, server-stored | Open. |
+| Commands addressed to any vessel | §8 of the protocol | Already vessel-addressed. |
+| Switch vessel | A game-level command | Accepted in outline. |
+
+## 10. Cost
+
+The page is an offscreen Chromium composited into the game frame, with a transparent background.
+
+- **No `backdrop-filter`.** It has no pixels to sample. No blur, no `filter`, no `mix-blend-mode`, no box-shadow blur anywhere in the new code. The old grain overlay is gone.
+- **One timer at 4 Hz** advances simulation time for interpolated numbers. Nothing runs per frame. The timer idles while the page is hidden.
+- **Gauges move by transform**, rounded so the DOM changes only when the bar would move a tenth of a pixel. Horizon marks are rounded to 0.2% of the strip, so a mark a day away updates every few minutes.
+- **Closed sections are not mounted.** On the 1,012-part station the vessel view is about 225 elements with every section closed and about 650 with all seven open (measured); it does not grow with part count until a group is opened, and then by eight rows at a time.
+- **One set of subscriptions per vessel.** On the mod's topics the view holds one subscription per part and per topic kind, shared by every section. The section bodies it replaced each held their own (issue #19). On nova-server's topics the model is rebuilt only when a frame arrives; numbers move from the clock.
+- **Fonts**: 46 kB inlined once, no requests from Nova. Dragonglass's own stylesheet still imports two families from Google Fonts, and its instruments use one of them (§11).
+- No animation runs indefinitely in the new code. The goo chamber, the tank loadout editor and the part popup, which were left alone, still contain endless pulses (§11).
+
+Not measured: frame time in CEF. That needs the game.
+
+## 11. What is done and what is not
+
+**Implemented and running on fixture data** (browser, `just ui-dev`): tokens, bundled type, UI scale and density, all primitives in §6, top bar, annunciator, fleet panel, the vessel view at all three depths, remote-vessel inspection, controls with pending state.
+
+**Implemented on real data paths**: the vessel view (§16). In the game today it is fed by the mod's topics: identity, tiles, key stores and every section (power, propulsion, thermal, comms, crew, science) with every control that existed, on the shared rows (`after/flight-today-in-game-kerbin.png`, `vessel-view/today-in-game-every-section.png`). There is no horizon, annunciator or fleet, because nothing serves forecasts or other vessels. The editor is the same view in design mode.
+
+**Brought into line mechanically, not redesigned**: the tank loadout editor, the part info popup, R&D. Type sizes, case, tracking, glows and decorative mint were normalised by script and spot-checked. Their row layouts are their own.
+
+**Left alone**: Dragonglass's navball, tapes and staging stack. The science instrument drawings and the goo chamber, now instruments of the science section (the goo chamber still has its own upper-case labels and animation). Positional-JSON topic decoders.
+
+**Known gaps**
+
+- Dragonglass's instruments ignore the UI scale; both `zoom` and a transform misplace the WebGL navball. Their labels are 6–7 px at 1×.
+- Dragonglass's `tokens.css` imports Azeret Mono and Unica One from Google Fonts and its instruments use Azeret Mono; offline they fall back.
+- The modal and the editor's part popup do not follow the UI scale.
+- Endless animations remain in the goo chamber, the tank loadout editor and the part popup.
+- There is no settings surface for scale and density; they are read from `localStorage` and from `?scale=` / `?density=`.
+- Sub-pixel hairlines at fractional scales (1.35× at 1440p) are untested in CEF.
+- B612 lacks subscript digits, Δ and arrows; those glyphs come from a system fallback font. Seen working in desktop Chrome on Linux only.
+- The R&D tech tree and staging setup in the editor are not designed. The map view has the vessel view at a glance and in summary (§14) and nothing else.
+
+## 12. How this was judged
+
+In headless Chrome at 1080p, 1440p and 4K, over four drawn backdrops: black space with a sunlit hull, the day side of a planet from orbit, a launch pad at noon (the hardest case for contrast), and a night ascent with an engine plume. `ui/tools/hud-shots/` holds the driver and the scenario list. The backdrops are SVG, not game frames.
+
+Dev URLs (`just ui-dev`):
+
+| URL | Shows |
+|---|---|
+| `/` | Station flown, things going wrong elsewhere. |
+| `/?fixture=calm` | The same fleet with nothing wrong. |
+| `/?fixture=probe` | A probe four minutes from a dead battery. Press Deploy. |
+| `/?fixture=ascent` | A launcher mid-burn. |
+| `/?fleet=1&show=pelican` | Fleet panel open, another vessel in the rack. |
+| `/?warp=1000` | Time passing; cautions escalating. |
+| `/?fixture=off` | What the game shows today: the vessel view on the mod's topics (a small probe stack). |
+| `/?fixture=off&craft=full&nova=off` | The same, for a craft with one of every kind of hardware. Its buttons work. |
+| `/?scene=editor`, `rnd`, `mainmenu` | The other scenes. `&craft=pelican` puts the fixture fleet's Pelican in the editor. |
+| `/?scene=tracking` | The vessel view over a mock of the stock tracking station. Hover its rows and icons for a glance; click one for the full view. `&fixture=quiet`, `urgent`, `many`, `empty`; `&fixture=off` for nova-server's topics (the mock server). |
+| `/?scene=mission-control` | The parked full tracking station (§15). `&select=<vessel id>`, same fixtures. |
+| `&density=compact`, `&scale=1.5` | Settings. |
+
+## 13. Decisions for the owner
+
+1. **Calendar.** Durations use the Kerbin 6-hour day. Boil-off, which the server reports per 24 hours, is shown per hour to avoid the word "day". Pick one calendar for the simulation's reporting.
+2. **Inspecting and commanding a vessel you are not flying.** The design assumes yes: it is what background play means. It needs commands to be accepted for any vessel, subject to comms.
+3. **No resource colours.** Resources are told apart by code (LOX, LH₂), not hue, outside the editor's split bar.
+4. **No brand colour.** The orange Nova mark on the main menu is now white.
+5. **Who sets severity thresholds.** The design has the server attach lead times to each forecast. Defaults, and whether the player tunes them per vessel, are open.
+6. **Acknowledge** hides a notice from the annunciator for the session only. Whether it should persist, or snooze, is open.
+7. **Default UI scale** is proportional to screen height. The alternative is 1× everywhere with a manual setting.
+8. **The vessel view is 400 px wide** (the rack was 320), to fit level, amount, rate and time on one line. The rack can be dragged wider; a card cannot.
+9. **Tile set and order**: PWR, PRP, THM, LSS, COM, CRW, SCI. Fixed positions mean adding one later moves the others.
+
+## 14. Tracking station: the vessel view over the stock UI
+
+Status: **implemented on fixtures, in a browser, over a drawn mock of the stock UI.** Not seen in the game. The mod does not publish the topic it depends on yet.
+
+### 14.1 Scope
+
+The tracking station stays KSP's own: its vessel list, its map, its Fly, Recover and Terminate buttons, its warp controls, showing Nova's vessels. Nova adds one thing over it: the vessel view (§16), at a glance for the vessel the player points at and in full for the one selected. A full replacement was designed and partly built first; it is parked (§15).
+
+### 14.2 The rule for anything near the map
+
+**Nova never tracks a moving 3D position.** The page is rendered in another process and composited into the frame, so anything pinned to a vessel icon trails the camera by a frame or more when the player pans or zooms. The game draws everything that lives in 3D: planets, orbit lines, icons and the labels on them. Nova's panels sit at fixed screen positions. The only link between the two is *which vessel* is hovered or selected. No leader lines, no markers on the map, no per-frame positions on the wire.
+
+### 14.3 What it is for
+
+The stock list says a vessel's name, type and mission time. The stock map says where it is. Neither says whether it is all right, or what happens to it next. The glance answers those two questions in the third of a second the pointer rests on a vessel while sweeping across twenty (`vessel-view/tracking-1-hover-glance.png`). Selecting the vessel shows the same thing with everything under it: what each subsystem says, and each one opened to its stores, its equipment and its controls (`vessel-view/tracking-2-selected-summary.png`, `tracking-3-selected-full.png`). It is the view the player knows from flight, because it is the same component (§16).
+
+- A glance is 400 px wide and as tall as its content: about 130 px for a quiet relay, about 370 px for the station. It takes no pointer input. Every click belongs to the stock UI under and around it, and nothing in it is cyan.
+- The selected vessel's view takes the pointer: its sections open and its buttons work.
+
+### 14.4 Where it goes
+
+Placement is pure functions of rectangles (`design/place.ts`, tested).
+
+- **Hovering a list row:** to the right of the stock list, its top on the row's top. Sweeping down the list moves the card only vertically, in row steps, beside the row being read (`tracking/card-list-row.png`, `card-list-row-bottom.png`).
+- **Hovering a map icon:** beside where the pointer was when the hover started: right, else left, else below, else above, else a diagonal. If the icon then drifts (warp, camera), the card does not follow it.
+- **An icon under a Nova panel that takes no pointer** (the summary docked in the flight map) can still be hovered. The card then goes beside that panel, not over it.
+- **Never over** the thing hovered (the anchor includes stock's own caption label beside the icon), never over a stock widget, always fully on screen (`tracking/card-edge-*.png`). Stock's widgets are not hard-coded: the mod reports their rectangles (`keepOut`), because their size depends on stock's UI scale.
+- **The selected vessel** docks in a fixed column on the right edge (`placeDockSlot`). The column depends on the screen and on stock's widgets only, never on the vessel, so the view does not move from one selection to the next; it grows down the column and scrolls inside it. Two columns are tried, flush with the edge and stepped left of a narrow widget on it (the KnowledgeBase tabs), and the one with the taller clear span is used. A stock panel opening in the column shortens it (`keepOut` changes) and the view stays clear.
+- Pointing at another vessel shows its glance beside the docked view, which is how two vessels are compared (`vessel-view/tracking-4-selected-and-hover.png`). Pointing at the selected vessel adds nothing.
+
+Timing: the first card appears after the pointer has rested 70 ms, so crossing an icon on the way elsewhere shows nothing. Once a card is up, moving to another vessel swaps it at once. Leaving holds it 120 ms so the gap between two rows does not blink. No fades: the only motion is the card being there or not.
+
+### 14.5 One layer, two scenes
+
+`VesselViewLayer` is mounted by the tracking-station entry (`tracking.ts`, where it is the whole of Nova's UI) and by the flight HUD, for the map view. It renders nothing until the mod reports a hover or a selection.
+
+In flight the rack already holds a full view, so the vessel selected in the map docks at *summary* depth (headlines, no input, no chevrons) on the right edge under a short rack or beside a tall one, and "Show" in the fleet panel brings it into the rack (`vessel-view/flight-3-map-glance-and-summary.png`, `flight-4-map-rack-open.png`). A vessel the rack is already showing gets no card. Cards keep clear of everything Nova and Dragonglass already have on the flight screen: the rack, the time bar, the annunciator, the fleet panel, the staging stack and the navball (`flight-5-map-fleet-open.png`). Panels are 92% opaque, so one over another shows both.
+
+### 14.6 What it needs
+
+**From the mod, through Dragonglass.** `src/design/model.ts`, at the end, is the contract. It did not change when the views were unified.
+
+- One line in `NovaUiOverrideAddon`: `topic.SetOverride("TRACKSTATION", "@nova/tracking")`.
+- A topic `NovaVesselPointer`, wire `[hovered, selected, keepOut]`:
+  - `hovered`: `[vessel, source, x, y, w, h]` or `null`. `vessel` is the server's uint32 id. `source` is 0 for a map icon (`MapNode` hover) or 1 for a list row (`TrackingStationWidget.OnMouseEnter`). The rectangle is captured **once, when the hover starts**: the icon with its caption, or the row. `[cursorX, cursorY, 0, 0]` is accepted.
+  - `selected`: uint32 (`SpaceTracking.SelectedVessel`), 0 for none. No position.
+  - `keepOut`: `[x, y, w, h][]`, the stock widgets on screen (the list panel, `FlyButton` / `DeleteButton` / `RecoverButton` / `TrackButton`, the clock and warp widget, `LeaveBtn`, the application launcher, the KnowledgeBase tabs and panel).
+  - Units: CSS pixels of the page, origin top-left.
+  - Sent on change only: a hover starts, moves to another vessel or ends; the selection changes; the widgets move. Never per frame.
+- Published in `TRACKSTATION` and in `FLIGHT` while the map is open.
+
+**From Dragonglass:** nothing new declared. No stock UI is hidden, so no capability is needed. But the docked view is now clicked, so the page must receive the pointer where the view is and pass it through to KSP everywhere else. To confirm in the game.
+
+**From nova-server:**
+
+| Need | Topic | State |
+|---|---|---|
+| Name, kind, situation, body, crew | `VESSELS` entry (`VesselEntry`) | Has id, name, fault. Needs the rest. |
+| Notices for the vessel | `NOTICES` (`Notice`) | Not in the schema. |
+| Tiles and stores at a glance | `VESSEL_SUMMARY` (`VesselSummary`), subscribed for the hovered vessel only | Planned. |
+| Orbit line | `VESSEL_ORBIT` (`OrbitSummary`) | Planned. |
+| The selected vessel's sections | Subsystem topics | `VESSEL_TANKS` and `VESSEL_POWER` exist and are drawn. Thermal, life support, comms, crew, science: planned. |
+
+Against today's server a glance shows a name and, for a vessel whose resource simulation has stopped, that warning. The selected vessel also shows its tanks and power from the two subsystem topics, and one line naming the subsystems the server does not serve yet (`vessel-view/server-today-tracking.png`, against the mock server).
+
+### 14.7 Cost
+
+Nothing is mounted while nothing is hovered or selected. A glance is about 100 elements for a small vessel and 170 for the station. Placement runs when a hover starts and when a card's size changes; nothing runs per frame and no position arrives per frame. Numbers follow the 4 Hz clock like the rest of the UI. A hover costs no subscription beyond the fleet list; the selected vessel holds its subsystem topics while it is selected. No animation.
+
+### 14.8 Not verified
+
+- Stock's actual layout. The mock's list, buttons, clock and tabs are from memory at UI scale 1. The design does not depend on them, since the mod sends the rectangles, but the screenshots do.
+- Whether `MapNode` hover and the list's `OnMouseEnter` are convenient to observe from the mod, and whether stock's caption rect is available at hover start.
+- Pointer routing in CEF: that the docked view receives clicks and wheel, and that everything outside it reaches KSP. Sub-pixel edges at 1.35× (1440p).
+- The server-latency case: the view reserves the tile row while a vessel's topics are on their way, but only the mock server has exercised it.
+
+### 14.9 Decisions for the owner
+
+1. **Selecting a vessel shows its full view**, with controls. It replaces the read-only pinned card. Remove it by not sending `selected`.
+2. **Where it docks:** a column on the right edge, stepped left of the KnowledgeBase tabs when that gains height. At 1080p this covers a 400 px strip of the map from below the launcher to above the Fly button. The alternative is flush right under the tabs, which is a third shorter.
+3. **Four stores, three notices** at a glance. More makes the card a panel; fewer hides a second problem.
+4. **Controls in the tracking station.** The selected vessel's view takes clicks in its column. Stock's own clicks on the map do not reach what is under it. The earlier design kept every Nova surface here inert; this one does not.
+5. **70 ms before the first card.** Zero feels more immediate and flickers when crossing the map.
+
+## 15. Future direction: a Nova tracking station (parked)
+
+Status: **designed, built on fixtures, parked** (2026-12-10). The owner's decision is hover cards first, and to expand later if needed. The code is kept runnable and out of the shipped bundle: `components/mission-control/`, `?scene=mission-control` in `just ui-dev`. Screenshots: [`tracking/full/`](ui-design/tracking/full). It was not polished further once parked.
+
+### 15.1 The idea
+
+The tracking station as mission control for the programme, with three panels answering one question each, and the game's map between them untouched (`full/programme.png`, `full/selected.png`).
+
+- **Left, where is everything.** The flight HUD's fleet panel with the folds undone: the same `FleetList`, grouped by body (home system first, moons under planets, fixed order), by mission, or flat by urgency. Search matches name, kind, situation, body and mission, all words required ("relay duna"). Scope: needs action, scheduled, all. Debris is left out unless asked for.
+- **Bottom, when does it happen.** The programme's horizon: every notice of every vessel on the one log axis, with a magenta line where warp will stop. Under it, the list of what warp stops for, in the order it will stop. Warp to next stop, warp to any entry, pause, manual rate.
+- **Right, what is this one doing.** The vessel view (§16) for the selected vessel, in full, with two things this scene adds to it: Fly, Rename, Recover, Terminate under the identity lines, each pending until answered and showing the server's words if refused, and an alarm on each coming notice (`full/refused.png`, `full/rename-pending.png`).
+
+### 15.2 Scaling
+
+Three levels of presence, the same in every group: a vessel with a caution or warning is named even while its group is closed; a vessel with something scheduled is shown while the group is open; a vessel with nothing coming is a count. A closed group keeps its place on the timeline, its strip carrying every mark of every vessel in it. 43 vessels fit one screen open; 217 vessels are 20 group lines and the 4 vessels that need action (`full/many.png`, `full/many-search.png`).
+
+### 15.3 Time
+
+"Needs attention" is defined once (`attentionUt` in `design/model.ts`, tested): a forecast escalating to warning always stops warp; escalating to caution, a planned event's lead time arriving, and advisories stop it according to three switches; an alarm the player set on any notice always does. The stop line on the strip makes the rule visible as a place in time before anything is pressed (`full/warp.png`, `full/warp-stopped.png`).
+
+### 15.4 What it would take
+
+Measured against §14, which needs one mod topic and three server topics.
+
+| Piece | Server | Mod | Dragonglass | Can ship over stock? | Effort |
+|---|---|---|---|---|---|
+| Fleet list (grouped, searched) as a Nova panel | `VESSELS` fields as §14, `NOTICES`, a body catalogue | none | none, if it sits beside stock's list; a capability to hide stock's list if it replaces it | Yes, but two vessel lists on one screen is worse than either. Sensible only once stock's is hidden. | Small: built. |
+| Selecting a vessel from Nova's list | none | an op: select and focus a vessel by id (`SpaceTracking.SetVessel`, `PlanetariumCamera.SetTarget`) | route the op | Yes | Small |
+| Programme horizon and the stop list, read-only | `NOTICES` with lead times | none | none | **Yes. The cheapest large gain: a strip along the bottom, clear of stock's widgets, that shows what is coming across the fleet.** | Small: built. |
+| Warp to next stop, warp to an entry | Stop rules and enforcement; `WARP` topic; commands | carry out the rate changes (KSP is the time master); stock's warp widget coexists and shows the rate | none | Yes: stock's widget keeps working beside it | Medium. The server owning warp limits is in the architecture (`WarpLimit`) and unbuilt. |
+| Alarms on notices | store the flag; include it in the stop rule | none | none | Yes | Small, after the above |
+| The selected vessel's view | `VESSEL_SUMMARY`, subsystem topics | none | none | Yes: §14 already ships it | Done: the vessel view |
+| Fly, Recover, Terminate, Rename from Nova | the commands; refusal reasons | scene change on Fly | none | Stock's buttons already do the first three. Only Rename, and refusal reasons, are new. | Small each |
+| Replacing stock's widgets altogether | `RequestScene` from the UI | hide `SpaceTracking`'s canvas, keep the map and its input | a `tracking/ui` capability | No: this is the step that is all or nothing | Medium, and the only risky piece: stock's list also drives map filters and object types Nova does not model (asteroids, flags). |
+
+**Per-frame positions.** Nothing in the parked design uses a projected position: selection is by id in both directions and nothing is drawn on the map. One idea in its notes did, status marks pinned to map icons, and it is dropped under §14.2. If warnings should be visible on the map itself, the game must draw them (the mod tinting or badging a `MapNode` from server state), not the page.
+
+**Order that would make sense:** the vessel view over stock (§14); then the read-only programme horizon over stock; then warp-to-next-stop, which is where background multi-mission play is most felt; then, only if stock's list has become the weak part, the replacement.
+
+## 16. The vessel view
+
+Status: **implemented** on the dev fixtures, on the mod's topics (what the game runs today) and on the topics nova-server serves. Judged in a browser (§12). Not seen in the game.
+
+### 16.1 One view
+
+Before this there were three presentations of a vessel: the flight rack on the mod's topics (`VesselPanel` and six section bodies, each with its own row layout), the redesigned rack on fixtures (`SummaryRack`), and the tracking station's card (`VesselCard`), plus the editor's own panel. They shared primitives and nothing else: three layouts, two data models.
+
+Now there is one component, `components/vessel/VesselView`, drawn from one model, `VesselViewModel` (`src/vessel/view-model.ts`), at one of three depths. Every scene that shows a vessel shows it.
+
+```
+┌──────────────────────────────────────────────┐
+│ Pelican                        Lander, 2 crew │ ┐
+│ Landed on the Mun               T+ 40d 0:00:05│ │ who and where
+│ Ap … Pe … T … i …        (when in orbit)      │ ┘
+│ PWR  PRP  THM  LSS  COM  CRW  SCI             │   is it OK: seven tiles, fixed places
+│ 88%  5h        64d  64%   2                   │
+│ |─────────────■──○──────────────              │ ┐ what happens next:
+│ ■  5h 29m  LH₂ below return reserve           │ │ horizon, three notices
+│ ○   2d 2h  Lunar night begins                 │ ┘
+│ LH₂  ▮▮▮▯  2.02 kL  −19.8 L/h  ❘5h 29m        │ ┐ what is running out:        glance
+│ O₂   ▮▮▮▮  0.96 kL  −2.52 L/h   63d 2h        │ │ four stores, time left
+│ 1 more store                                  │ ┘ at the right edge       ─────────
+│ › Power                          +12.0 W  88% │ ┐
+│ › Propulsion ■   LH₂ below return reserve 5h  │ │ what each subsystem says:
+│ › Life support            2 crew  64d of food │ │ one headline each           summary
+│ › Comms                KSC via Mun Relay  64% │ │
+│ › Crew                          2 aboard of 2 │ ┘                         ─────────
+│ ⌄ Power                          +12.0 W  88% │ ┐
+│   EC   ▮▮▮▮  528 kJ  +12.0 W   full 1h        │ │ a section opened: stores,
+│   Supply ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬  42.0 W  │ │ supply and demand, facts,
+│   ● Solar arrays ×2                  42.0 W   │ │ instruments, controls       full
+│   Demand ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬           30.0 W  │ │
+│   ● Avionics                         30.0 W   │ ┘
+└──────────────────────────────────────────────┘
+```
+
+Each depth is the one before it with more below. Nothing is rearranged on the way down, so what was read at a glance is still where it was after the vessel is selected, and the tracking station's selected vessel is the flight rack. `vessel-view/tracking-1-hover-glance.png`, `tracking-2-selected-summary.png`, `tracking-3-selected-full.png` and `flight-2-rack-full.png` are the same vessel.
+
+### 16.2 The depths
+
+| Depth | Adds | Pointer | Where |
+|---|---|---|---|
+| `glance` | Identity; tiles; horizon and the three most urgent notices; the four stores that matter most, then a count. | None. The game under it keeps every click, and nothing in it is cyan. | The card beside a vessel pointed at in the stock tracking station or the flight map view. |
+| `summary` | One headline per subsystem: its usual figure, or what is wrong and when. | None. | A vessel selected in the flight map view, docked beside the rack. |
+| `full` | Each subsystem opens to its body. A notice or a lit tile opens the section it is about. What to do about a caution or warning is written under it. | Yes. | The flight rack; the vessel selected in the tracking station; the editor; the parked mission control. |
+
+A full view with every section closed is the summary with chevrons. Sections start closed, because the lines above them have already said what is running out; which are open is remembered per scene.
+
+The key stores are chosen the same way everywhere (`design/summary.ts`): those a caution or warning points at, then those running out soonest, then the emptiest. A store where rising is the trouble (cabin CO₂, a temperature, a data store) ranks by how full it is.
+
+The view draws no frame. Flight, the editor and mission control put it in `SideRack`; `VesselViewLayer` puts it in a card. The frame, the depth and two optional slots (a banner under the identity lines, an action at the end of each notice) are all a scene chooses.
+
+### 16.3 The model
+
+`VesselViewModel` is the vessel as `design/model.ts` already defined it for nova-server (`VesselSummary`: identity, orbit, and per subsystem its stores, flows and facts), unchanged, and beside it what a view needs that a server summary does not carry:
+
+| Field | What |
+|---|---|
+| `vessel`, `notices`, `ut` | The vessel, its notices most urgent first, and the UT its ramps are sampled at. |
+| `mode` | `live`, or `design` for a craft in the editor (§16.5). |
+| `forecasts`, `loaded` | Whether an empty notice list means "nothing is coming" or "not known"; whether tiles are still on their way. |
+| `extras[subsystem]` | The line under a store row (a tank's cooler, a data store's files), the instruments, and which parts each row stands for, so pointing at a row lights them in the scene. |
+| `extraSections` | Sections that are not one of the seven (editor staging). |
+| `unserved`, `unservedBy` | Subsystems the source cannot describe, named in one line so their absence is not read as "none". |
+| `control(id, value?)`, `highlight(parts)` | How a button, a throttle and a hover reach whatever is behind the model. |
+
+Adapters build it (`src/vessel/adapters`). No view knows which is in use.
+
+| Adapter | Source | Used |
+|---|---|---|
+| `world` | A vessel of the fleet state (`design/hud`). On fixtures it passes the vessel through. On nova-server it has the name and fault from `VESSELS` and, for the one vessel shown in full, adds `server`. | Dev fixtures; the tracking station. |
+| `server` | `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_STRUCTURE` for one vessel. Ramps are passed through, so the model changes only when a frame arrives. | The tracking station's selected vessel; the tanks in flight when a server address is known. |
+| `legacy` | The topics the KSP mod publishes through Dragonglass: per-part `NovaPart`, `NovaScience`, `NovaStorage`; per-vessel state, orbit, comms and crew. | Flight in the game today. Deleted subsystem by subsystem as the server serves them. |
+| `editor` | The same builder as `legacy`, in design mode, over the editor's ship. | The editor. |
+
+`legacy-build.ts` and `server-build.ts` are pure functions, and `build.ts` holds what they share (batteries become one EC row, tanks one row per resource, identical units one group, the power headline is worded once). `adapters.test.ts` describes one craft to each in its own terms and requires the same rows, numbers, tiles, headlines and key stores wherever two sources overlap.
+
+### 16.4 Sections
+
+Every subsystem body is the same things in the same order (`VesselSection`): stores, supply and demand on one scale, facts, then instruments. The six bodies that had their own layouts were rebuilt as that:
+
+| Section | Stores | Flows | Facts and instruments | Controls |
+|---|---|---|---|---|
+| Power | EC, opening to each battery | Supply: solar arrays, RTGs, fuel cells. Demand: avionics, ion engines, reaction wheels, cryocoolers, radiator pumps, lights, landing legs. | | Extend / Retract per array and for all; Start / Stop test load; cooler stage |
+| Propulsion (was Propulsion and Tanks) | One row per propellant, opening to its tanks, a cooler line under a cooled tank | Thrust: chemical and nuclear engines. Ion engines. | Reactor instrument: core temperature against idle, operating and limit, and the throttle. Editor: the tank loadout editor. | Start / Shut down; Start reactor; throttle (drag); Reset trip; cooler stage |
+| Thermal | Temperatures toward their limits (RTG, ion core, reactor core), with time to the limit where the rate is known | Rejection: radiators. Heat load: RTGs, ion engines, cryocoolers. | | Extend / Retract radiator; cooler stage |
+| Comms (was System) | A probe's stored commands | Commands in and out. Antennas. | Link; and while there is one, link rate, slowest hop, signal to noise | Extend / Retract antenna |
+| Crew | | | One line per kerbal: trait and part | |
+| Science | Data storage, opening to each store with its file count | Experiments | The atmosphere and long-term-study drawings with what is covered; the goo chamber | Start / Stop experiment; View files; goo cover |
+
+Life support has no data on the mod's path and is named as unserved on a crewed vessel. On fixtures it is a section like the others.
+
+A cryocooler is three things, so it is in three places with one control: a line under its tank, an electrical load, a source of heat.
+
+Controls keep the rule of §2: the lamp is the state, the button is the action. The mod's topics answer no command, so a button stays dashed until the state it asked for shows in the data, or four seconds pass. Every legacy control id names the state it asks for, which is how the view knows.
+
+**What did not carry over to the shared rows**, and why:
+
+- *Current against maximum on one line* (`0.50/1.20 kW`). A row has one value. The maximum is in the note (`of 1.20 kW`) when the unit is producing less than it could.
+- *Per-row gauges that are not stores*: the fuel cell's reactant manifold, the reaction wheel's energy buffer, the RTG's decay. They are words in the note (`reactants 82%`, `buffer 71%`, `91% of new`). The mod sends a fraction and no capacity, so they cannot be store rows.
+- *The reaction wheel's torque power and the sign of its buffer flow.* The row says `turning` and the buffer level.
+- *The command ledger's chevron lanes* (magnitude as one to five arrows) and the raw link allocation shown beside the effective inflow. The flows are bars on one scale; the allocation is the capacity track behind the inflow bar.
+- *The ion engine card*: paired EC and xenon satisfaction bars, and waste against rejected heat as a tile. Satisfaction is in the note; heat is in Thermal.
+- *The reactor's coloured temperature zones.* The bar has marks at idle, operating and limit and no colour: a core past its limit is for the simulation to raise as a notice.
+- *Signal bars* for the link. The tile and headline carry the percentage.
+- *Trait letters* in tinted pills for crew. The trait is a word.
+- *Part icons* on every row.
+- *Per-resource colour* on cooler rows (§13, decision 3).
+
+### 16.5 The editor is a mode
+
+A craft being built has no rates, no forecasts and nothing to switch. That is `mode: 'design'` in the model, and the view differs in exactly these ways:
+
+- The horizon and notices give way to one line: "Rated figures. Rates and forecasts begin at launch."
+- Flows show rated figures (an array's rated output, a wheel's rated draw). Stores show what is loaded: batteries full, tanks as filled. Rate and time columns are blank and their captions are dropped.
+- There are no control buttons. The craft is configured by the tank loadout editor (an instrument of Propulsion) and the part menu.
+- Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
+- Only what a design can know is built: power, propulsion, comms. Thermal needs a solver; crew and science need a flight.
+- It adds the staging section, and its kind reads "Design".
+
+`vessel-view/editor-design.png` is the Pelican of the other screenshots on the ground.
+
+### 16.6 What the game shows
+
+**Today** (mod topics, no server address): the rack is the vessel view at full depth for the vessel being flown. It has identity, mission time and orbit; tiles for the subsystems the vessel has; the key stores with rates and time left; every section with its controls. It says "No forecasts yet: this data source reports none" where the horizon would be, because the mod reports what is and not what will be, and severity is the simulation's to give (§7). No notices means no amber or red anywhere except a tripped engine or a flamed-out one, which the mod does report. There is no fleet, no annunciator, and nothing in the tracking station (the mod publishes no pointer topic). `vessel-view/today-in-game-kerbin.png`, `today-in-game-every-section.png`.
+
+**With a server address but today's server:** as above, with tanks from `VESSEL_TANKS`. In the tracking station, a glance is a name; the selected vessel shows tanks and power and names the rest as unserved. `vessel-view/server-today-tracking.png`.
+
+**With `VESSELS` extended, `NOTICES` and `VESSEL_SUMMARY`:** everything in the fixture screenshots, with no change to any view. The `world` adapter grows; the `legacy` adapter shrinks.
+
+### 16.7 Visible changes from unifying
+
+1. The rack gained the key-stores block under the notices. It is what makes the glance the top of the rack.
+2. Sections start closed (the redesign opened Power and Propellant; the in-game rack opened Power). Open sections are remembered.
+3. The hover card gained mission time and the labelled orbit line, lost its own one-line orbit, and is 400 px wide (was 360).
+4. In the tracking station the selected vessel is the full view with controls, in a taller slot, instead of a second read-only card.
+5. In flight, a vessel selected in the map view docks as a summary beside the rack.
+6. In the game, the rack gained tiles, key stores with time left, mission time and a worded situation ("Kerbin orbit"); "System" became "Comms" and "Tanks" joined "Propulsion".
+7. The section title "Propellant" is "Propulsion", since engines are in it.
+8. Resource codes use subscripts everywhere (LH₂, N₂H₄, CH₄), as the fixtures did.
+9. The editor rack has the same top as flight (tiles, key stores) and no bespoke header.
+10. A "5 more" notices link is left-aligned (it was centred by accident).
+
+### 16.8 Deleted
+
+20 files, 8,208 lines: `VesselPanel`, `editor/EditorVesselPanel`, `flight/SummaryRack`, `flight/SubsystemBody`, `vessel/VesselCard`, `vessel/VesselCardLayer`, `power/PowerView`, `prp/PrpView`, `system/SystemView`, `thermal/ThermalView`, `science/ScienceView`, `crew/CrewView`, `tanks/TanksView`, `tanks/TanksViewLegacy`, `tanks/TanksViewServer`, `tanks/tanks-model`, and the primitives only they used: `common/Chip`, `common/Subheading`, `common/Subsection`, `common/Accordion`.
+
+In their place: 2,694 lines in 13 files (`components/vessel/`, `src/vessel/`), of which the mod-topic builder is 973, and 312 lines of adapter tests.
+
+Kept as instruments: the science drawings, `FileListModal`, `MysteryGooChamber`, `editor/TanksView` with `TankRowEditor`.
+
+### 16.8.1 Review in a browser, 2026-12-10
+
+Every state in `ui/tools/hud-shots/vessel-view.json` was looked at in Chrome at 1080p, 1440p and 4K, at scale 1.5 and in compact density, and a script checked every row of every fixture vessel, with every section and group open, for text cut short, rows spilling out of the view and neighbours overlapping. What was wrong and is fixed:
+
+- A demand a hair above supply hatched the whole bar. Only the uncovered part is hatched now.
+- Supply and demand bars started at different places when their labels differed in length ("Rejection", "Heat load").
+- "rate" and "time left" captions stood over columns with nothing in them (tanks at rest, data stores).
+- A long name and a long note cut each other short (`HG-55 High Gain …  retracted, 5.70 Mbit/s at…`). The name wins; a retracted antenna's note is "retracted".
+- With no link, Comms showed three rows of dashes. It shows "Link: None".
+- A periapsis under the surface used a hyphen for its minus sign.
+- At summary depth the section titles were indented for a chevron that is not there.
+- In the flight map a glance could land on top of the docked summary, and on the time bar, fleet panel, staging stack or navball: only the rack was avoided.
+- At a UI scale above 1 the summary no longer counted the rack as owning the right edge and docked in the middle of the map.
+- The editor showed a tank loaded empty in amber.
+
+Found and not fixed:
+
+- **A unitless Δv on the PRP tile.** On the fixtures, a vessel that reports Δv shows `1.8k` or `190` there, beside tiles in percent and time. The tile is 42 px wide inside, which does not fit a unit. See §16.9.
+- **The time bar and the annunciator overlap** when the UI scale is set above the automatic one (1.5 at 1080p): the annunciator is centred on the screen and the bar grows into it. Not reached at the automatic scale at 1080p, 1440p or 4K.
+- **A glance at scale 1.5 on a 1080p screen** can have nowhere clear to go and then covers part of the staging stack. It takes the place that covers least.
+- The science drawings fill progress in the cyan that elsewhere means "you can act on this" (§11, left alone).
+
+### 16.9 Decisions for the owner
+
+1. **Key stores at every depth.** The alternative keeps the rack as it was and makes the glance a different arrangement of it.
+2. **Sections closed by default**, in flight too. In the game today this puts the controls one click away. The alternative is Power open in flight.
+3. **Engines and tanks in one section** called Propulsion, under the PRP tile.
+4. **A map-selected vessel in flight docks as a summary** beside the rack. The alternatives: it replaces the rack's vessel (intrusive when all the player did was set a target), or nothing.
+5. **Derived time left on the mod's path.** Key stores show "4m 10s" from the mod's level and rate. That is arithmetic on reported numbers, not a forecast, and it raises no caution. If even that should wait for the server, the adapter can drop rates.
+6. **The reactor's uncoloured temperature bar** (§16.4).
+7. **nova-server's `PowerDevice` has one kind for every consumer.** The mod's topics distinguish avionics, wheels, coolers, lights; the server path lists them as "Loads" named by part. A finer kind, or a label, in `VESSEL_POWER` would let both sources give the same rows. The same goes for per-kind notes (why a unit is not running), which §9 already asks for.
+8. **What the PRP tile says.** Percent of the emptiest propellant, or Δv when the vessel reports one, with no unit (`1.8k`). Pick one: always percent, with Δv in the headline; or Δv with the tile's code reading `Δv`.
+
+### 16.10 Not verified
+
+- Nothing has been seen in the game. The mod-topic path was exercised in a browser against `sim/nova-sim.ts`, which emits hand-written frames in the mod's wire format: a small probe stack, and with `?craft=full` one of every component kind, with switches that answer like the mod (the state changes a moment later). Whether the real mod's values make every note read sensibly is unknown.
+- Op names and arguments are unchanged from the deleted views and are checked by `adapters.test.ts` for the ones it covers (solar, cooler), but no op has been sent to the real mod from the new code.
+- The legacy pending rule (dashed until the state changes, or four seconds) against real animation times.
+- The `server` adapter against the real nova-server. It was run against the mock topic server (`VESSEL_TANKS`); `VESSEL_POWER` only in tests, from hand-built messages.
+- Wheel scrolling and clicks on the docked view in CEF (§14.8).

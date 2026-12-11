@@ -38,12 +38,14 @@
     storageKey?: string;
   }
 
-  let { children, top = 48, storageKey = 'nova.rack' }: Props = $props();
+  let { children, top = 44, storageKey = 'nova.rack' }: Props = $props();
 
-  const DEFAULT_W = 320;
-  const MIN_W = 280;
+  const DEFAULT_W = 400;
+  const MIN_W = 360;
   /** Width of `.sr__col` — the strip that stays in-view when collapsed. */
-  const TAB_W = 8;
+  const TAB_W = 12;
+  /** Gap between the rack and the viewport's right edge. */
+  const MARGIN = 8;
   const DRAG_THRESHOLD = 4;
   const STORAGE_W = $derived(`${storageKey}.w`);
   const STORAGE_C = $derived(`${storageKey}.collapsed`);
@@ -53,7 +55,7 @@
   let dragging = $state(false);
 
   function maxW(): number {
-    return Math.min(640, Math.round(window.innerWidth * 0.5));
+    return 640;
   }
 
   function clamp(w: number): number {
@@ -130,16 +132,17 @@
   // hydrated collapsed state instead of animating from open to
   // closed on first mount.
   const transform = $derived(
-    collapsed ? `translateX(${width - TAB_W}px)` : 'translateX(0)',
+    collapsed ? `translateX(${width + MARGIN - TAB_W}px)` : 'translateX(0)',
   );
 </script>
 
 <aside
-  class="sr"
+  class="sr nv"
   class:sr--collapsed={collapsed}
   class:sr--dragging={dragging}
   style:width="{width}px"
   style:top="{top}px"
+  style:--sr-top="{top}px"
   style:transform={transform}
   aria-label="Vessel rack"
 >
@@ -158,7 +161,6 @@
       title={collapsed ? 'Expand (drag to resize)' : 'Collapse (drag to resize)'}
       onpointerdown={onPointerDown}
     >
-      <span class="sr__tab-grip" aria-hidden="true"></span>
       <svg class="sr__tab-chev" viewBox="0 0 8 12" aria-hidden="true">
         <path
           d="M5.5 1 L1.5 6 L5.5 11"
@@ -169,250 +171,76 @@
           stroke-linejoin="round"
         />
       </svg>
-      <span class="sr__tab-grip" aria-hidden="true"></span>
     </button>
   </div>
 
-  <div id="sr-body" class="sr__body nova-surface">
+  <div id="sr-body" class="sr__body nv-panel nv-scroll">
     {@render children()}
   </div>
 </aside>
 
 <style>
-  /* Chassis. Width stays at the user's chosen size (set inline); the
-     collapse animation rides on `transform: translateX`. Because the
-     body is a child of the aside, it slides with the chassis as
-     one unit — closes feel like a drawer being pushed in rather
-     than the body vanishing in place. */
+  /* The rack floats: it is as tall as its content, up to the viewport,
+     and no taller. A probe's rack is a short card and the game shows
+     through below it; a station's fills the edge and scrolls. The
+     collapse animation rides on `transform`, so the body slides with
+     the chassis as one unit. */
   .sr {
     position: fixed;
-    /* top inset set inline via style:top (default 48px) */
-    right: 0;
-    bottom: 0;
+    /* top inset set inline via style:top */
+    right: 8px;
     z-index: 50;
-    /* width set inline via style:width */
+    /* Lengths inside a zoomed element are multiplied by the zoom; vh is
+       not. Divide so the rack ends 8px above the real viewport bottom. */
+    max-height: calc(100vh / var(--nv-scale, 1) - var(--sr-top) - 8px);
     display: flex;
     flex-direction: row;
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.02em;
-    user-select: none;
-    /* Cubic-out so the slide reads as confident travel, not as a
-       linear march. Disabled during drag (see below) so resize
-       tracks the pointer with no lag. */
-    transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: transform;
+    transition: transform var(--nv-slow) var(--nv-ease);
   }
-  .sr--collapsed {
-    /* Anywhere outside the tab is effectively off-screen — let
-       clicks fall through to the underlying scene. */
-    pointer-events: none;
-  }
+  .sr--collapsed { pointer-events: none; }
   .sr--collapsed .sr__col,
-  .sr--collapsed .sr__tab {
-    pointer-events: auto;
-  }
-  .sr--dragging {
-    transition: none;
-    cursor: ew-resize;
-  }
-  :global(body:has(.sr--dragging)) {
-    cursor: ew-resize;
-  }
+  .sr--collapsed .sr__tab { pointer-events: auto; }
+  .sr--dragging { transition: none; cursor: ew-resize; }
+  :global(body:has(.sr--dragging)) { cursor: ew-resize; }
 
-  /* ----- Tab column ----- */
+  /* Handle column: click to collapse, drag to resize. */
   .sr__col {
-    flex: 0 0 8px;
-    width: 8px;
+    flex: 0 0 12px;
+    width: 12px;
     position: relative;
   }
-
-  /* ----- Industrial pull tab -----
-     A thin tall handle (12 × 56, ~5:1 aspect). The 45° edges go
-     STRAIGHT from the outer face to the body wall — no horizontal
-     top/bottom segments. The polygon therefore has only four
-     vertices: two on the body wall (right) and two on the outer
-     face (left). The outer face is 32 px tall (the centre half of
-     the bounding box), with 12-px diagonal cuts above and below
-     that connect it directly to the body's top and bottom
-     corners. Vertically centred so the tab sits at the player's
-     eye-line regardless of viewport height. */
   .sr__tab {
     position: absolute;
-    top: 50%;
-    left: -4px; /* small protrusion outside col so the handle reads
-                   as something that sticks out from the rack edge */
-    width: 12px;
-    height: 56px;
-    margin-top: -28px;
-    box-sizing: border-box;
+    top: 0;
+    left: 0;
+    width: 10px;
+    height: 44px;
     padding: 0;
-    background:
-      linear-gradient(
-        180deg,
-        rgba(126, 245, 184, 0.20) 0%,
-        rgba(126, 245, 184, 0.06) 55%,
-        rgba(126, 245, 184, 0.00) 100%
-      ),
-      var(--bg-panel-strong);
     border: 0;
-    border-radius: 0;
-    /* Four-vertex polygon: body-top, body-bottom, outer-bottom,
-       outer-top. Diagonals connect outer face directly to body
-       corners at 45° (Δx = Δy = tab_width = 12). */
-    clip-path: polygon(
-      100% 0,
-      100% 100%,
-      0 calc(100% - 12px),
-      0 12px
-    );
-    /* `filter: drop-shadow` (unlike `box-shadow`) follows the
-       clipped polygon outline. Layered: a hard offset shadow for
-       a faint accent halo on the protruding side, then a soft
-       drop for depth. */
-    filter:
-      drop-shadow(-2px 0 0 rgba(126, 245, 184, 0.18))
-      drop-shadow(-3px 1px 6px rgba(0, 0, 0, 0.5));
+    border-radius: var(--nv-radius) 0 0 var(--nv-radius);
+    background: var(--nv-panel);
+    box-shadow: var(--nv-edge);
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
     cursor: pointer;
-    color: var(--fg-mute);
-    transition:
-      color 180ms ease,
-      background 220ms ease,
-      filter 220ms ease;
-    z-index: 2;
+    color: var(--nv-fg-2);
+    transition: color var(--nv-fast) var(--nv-ease);
   }
-  .sr--collapsed .sr__tab {
-    /* When standalone the tab needs a slightly heavier shadow so it
-       reads as floating from the screen edge, not stuck to it. */
-    filter:
-      drop-shadow(-2px 0 0 rgba(126, 245, 184, 0.22))
-      drop-shadow(-3px 1px 8px rgba(0, 0, 0, 0.6));
-  }
-  .sr--dragging .sr__tab {
-    cursor: ew-resize;
-  }
-  .sr__tab:hover {
-    color: var(--accent);
-    background:
-      linear-gradient(
-        180deg,
-        rgba(126, 245, 184, 0.32) 0%,
-        rgba(126, 245, 184, 0.10) 55%,
-        rgba(126, 245, 184, 0.00) 100%
-      ),
-      var(--bg-panel-strong);
-    filter:
-      drop-shadow(-2px 0 0 var(--accent-dim))
-      drop-shadow(-3px 1px 10px rgba(126, 245, 184, 0.32));
-  }
-  .sr--collapsed .sr__tab:hover {
-    filter:
-      drop-shadow(-2px 0 0 var(--accent-dim))
-      drop-shadow(-3px 1px 12px rgba(126, 245, 184, 0.38));
-  }
-  .sr__tab:focus-visible {
-    outline: none;
-    color: var(--accent);
-  }
-
-  /* Grip texture — two vertical etched bars, one ABOVE and one
-     BELOW the chevron, stacked in the tab's central outer face
-     (the 32-px parallel section between the diagonal cuts). On
-     hover/drag they grow taller and brighten to acknowledge the
-     interaction; same animation contract throughout. */
-  .sr__tab-grip {
-    width: 1px;
-    height: 5px;
-    background: currentColor;
-    opacity: 0.4;
-    box-shadow: 0 0 3px currentColor;
-    transition: opacity 200ms ease, height 220ms cubic-bezier(0.16, 1, 0.3, 1);
-  }
-  .sr__tab:hover .sr__tab-grip,
-  .sr--dragging .sr__tab-grip {
-    opacity: 1;
-    height: 9px;
-  }
-
+  .sr--dragging .sr__tab { cursor: ew-resize; }
+  .sr__tab:hover { color: var(--nv-select); }
   .sr__tab-chev {
-    width: 8px;
-    height: 12px;
-    color: currentColor;
-    /* Default state is OPEN. The SVG path draws "<"; rotating 180°
-       flips it to ">", which signals "click to push the rack
-       rightward". When collapsed we revert to "<" to signal "click
-       to pull the rack back leftward". */
+    width: 6px;
+    height: 10px;
+    /* The path draws "<". Open: rotate to ">" (push the rack away). */
     transform: rotate(180deg);
-    transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
-    filter: drop-shadow(0 0 4px transparent);
+    transition: transform var(--nv-slow) var(--nv-ease);
   }
-  .sr--collapsed .sr__tab-chev {
-    transform: rotate(0deg);
-  }
-  .sr__tab:hover .sr__tab-chev {
-    filter: drop-shadow(0 0 4px var(--accent-glow));
-  }
+  .sr--collapsed .sr__tab-chev { transform: rotate(0deg); }
 
-  /* ----- Body: chassis + scrollable content -----
-     The body keeps its full chrome (background, border, shadow,
-     scrollbar) in both states. When the rack is collapsed the
-     parent aside translates rightward and the body rides with it,
-     getting clipped naturally by the viewport's right edge. No
-     `display: none` — the slide is a continuous motion. */
   .sr__body {
     flex: 1 1 0;
     min-width: 0;
     min-height: 0;
-    background: var(--bg-panel-strong);
-    border-left: 1px solid var(--line-accent);
-    box-shadow: inset 1px 0 0 rgba(126, 245, 184, 0.05);
-    /* `scroll` (not `auto`) forces the scrollbar slot to render even
-       when content fits, so the right gutter doesn't pop in and
-       out as sections expand/collapse. */
-    overflow-y: scroll;
-    overflow-x: hidden;
-    scrollbar-gutter: stable;
-  }
-
-  /* Themed scrollbar — track always visible (etched gutter), thumb
-     always present (idle bar that brightens on hover). */
-  .sr__body::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  .sr__body::-webkit-scrollbar-track {
-    background:
-      linear-gradient(
-        90deg,
-        rgba(126, 245, 184, 0.04) 0%,
-        rgba(0, 0, 0, 0.32) 100%
-      );
-    border-left: 1px solid var(--line);
-    box-shadow: inset 1px 0 0 rgba(0, 0, 0, 0.4);
-  }
-  .sr__body::-webkit-scrollbar-thumb {
-    background: rgba(126, 245, 184, 0.22);
-    border: 2px solid transparent;
-    background-clip: padding-box;
-    border-radius: 0;
-    min-height: 36px;
-    transition: background 200ms ease;
-  }
-  .sr__body::-webkit-scrollbar-thumb:hover {
-    background: rgba(126, 245, 184, 0.48);
-    background-clip: padding-box;
-  }
-  .sr__body::-webkit-scrollbar-thumb:active {
-    background: var(--accent);
-    background-clip: padding-box;
-  }
-  .sr__body::-webkit-scrollbar-corner {
-    background: rgba(0, 0, 0, 0.32);
   }
 </style>

@@ -1,11 +1,14 @@
 <script lang="ts">
+  // The tank loadout editor: an instrument of the vessel view's propulsion
+  // section in the editor (components/vessel/instruments).
+  //
   // Vessel-wide list of tank parts in the editor's current ShipConstruct.
   // Each tank part is one collapsible row; expanding it reveals the
   // TankRowEditor body where capacity slices and starting amounts are
   // edited. Right-click on a tank in the 3-D view scrolls the matching
   // row into focus and forces it expanded (parent passes `focusPartId`).
   //
-  // Pattern lifted from PowerView's hierarchical tree: chevron + display-
+  // Rows are a tree: chevron + display-
   // font heading, mono numerics in the totals column, hover wash on rows.
   // No subgroup nesting — every tank part is a peer at the same level.
   //
@@ -34,11 +37,8 @@
     /** Part id from the most recent right-click PAW pulse. When this
      *  changes, the matching row scrolls into view and forces open. */
     focusPartId: string | null;
-    /** Reported to the rack so the TANKS accordion section hides when
-     *  the ship under construction has no tank parts. */
-    hasContent?: boolean;
   }
-  let { focusPartId, hasContent = $bindable(true) }: Props = $props();
+  let { focusPartId }: Props = $props();
 
   const ksp = getKsp();
   const editorParts = useNovaEditorParts();
@@ -49,13 +49,6 @@
   const tankParts = $derived(
     editorParts.current.filter((p) => (p.state?.tank.length ?? 0) > 0),
   );
-
-  // Feed the rack's vacant-hide: no tank parts → collapse the whole
-  // TANKS section out of the accordion flow rather than show a
-  // standing "NO TANKS" placeholder.
-  $effect(() => {
-    hasContent = tankParts.length > 0;
-  });
 
   // Slice list comes directly from the TankVolume component frame
   // on the wire — the tank's own buffers, not state.resources (which
@@ -138,7 +131,7 @@
   {#if tankParts.length === 0}
     <p class="tv__empty">
       <span class="tv__empty-rule"></span>
-      <span class="tv__empty-text">NO TANKS</span>
+      <span class="tv__empty-text">No tanks</span>
       <span class="tv__empty-rule"></span>
     </p>
   {:else}
@@ -229,7 +222,7 @@
       opacity 220ms cubic-bezier(0.4, 0, 0.2, 1),
       transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .tv__row-head:hover { background: rgba(126, 245, 184, 0.04); }
+  .tv__row-head:hover { background: rgba(255, 255, 255, 0.04); }
   .tv__row-head:hover::before {
     opacity: 0.7;
     transform: scaleY(1);
@@ -268,8 +261,8 @@
   .tv__row-mix {
     flex: 0 0 auto;
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
   }
   .tv__row-fill {
@@ -279,16 +272,18 @@
     font-variant-numeric: tabular-nums;
     color: var(--accent);
   }
-  .tv__row-fill--low { color: var(--warn); }
+  /* A tank loaded empty is a choice, not a fault: dim, not amber. Amber
+     is for what the simulation says needs action (docs/ui-design.md §2). */
+  .tv__row-fill--low { color: var(--nv-fg-3); }
   .tv__row-fill em {
     font-style: normal;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
     margin-left: 2px;
-    letter-spacing: 0.14em;
+    letter-spacing: 0;
   }
 
-  /* Empty state — same etched-rule pattern PowerView uses. */
+  /* Empty state. */
   .tv__empty {
     display: flex;
     align-items: center;
@@ -296,8 +291,8 @@
     margin: 18px 0;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
   }
   .tv__empty-rule {
     flex: 1 1 auto;
