@@ -31,6 +31,9 @@ export function connectNovaServer(): void {
   const client = getNovaClient();
 
   const fromUrl = new URLSearchParams(location.search).get('nova');
+  // `?nova=off`: no server at all, and do not look for one (the dev
+  // entry's way of showing what each view does without it).
+  if (fromUrl === 'off') return;
   if (fromUrl) {
     client.connect(fromUrl);
     return;

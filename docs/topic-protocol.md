@@ -131,7 +131,7 @@ The server sends a frame when the state changes, and only then (§6).
 
 ### 5.4 The editor's craft: `EDITOR_CRAFT`
 
-Status: **stable for the staging stack** (2026-12-11; topic protocol version 6: version 5 plus the changes listed at the end of this section). Implemented by `nova-server` (`crates/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `crates/nova-server/tests/editor.rs`. No UI reads it yet.
+Status: **stable for the staging stack and the tank loadout** (2026-12-11; topic protocol version 6: version 5 plus the changes listed at the end of this section). Implemented by `nova-server` (`crates/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `crates/nova-server/tests/editor.rs`. The editor's staging stack and tank loadout editor read it and send its commands (`ui/apps/nova/src/staging`, `src/loadout`; ui-design §17, §18).
 
 The craft being built is a document on the server (architecture §9). KSP's editor reports assembly to the server; everything else about the craft, staging first of all, lives only in the document. A UI draws the document from this topic and changes it with the commands below. It does not read stock's staging, and stock's staging stack is hidden in the editor.
 
@@ -339,6 +339,7 @@ Commands on this channel are operations on world state. The game-level commands 
   - `useTopic(def, () => id)` holds a subscription for the lifetime of the calling component and follows a reactive id. It exposes `data`, `status` (`pending`, `live`, `absent`), `stale` and `absent`.
   - `useSimClock()` exposes `ut` (re-read every display frame), `utAt(hz)` (re-read at most `hz` times a second), `rate`, `paused`, `epoch`. Readers are re-run only while UT is actually moving.
   - A view computes what it shows as `$derived(sampleRamp(frame.amount, clock.utAt(10)))`. Frames are immutable; all motion comes from the clock.
+- `CommandTracker` (`core/`) and `useCommands()` (`svelte/`) keep, per control, whether a command is awaiting its result, and why the last one was not carried out, with a sentence for the player per status (`describeFailure`).
 - Keyed topics are held as an immutable map. A delta yields a new map in which untouched entries keep their identity.
 - A subscriber's callback is never invoked from inside `subscribe()`; the caller reads the current state from the returned handle. (The old transport's synchronous replay caused the editor context-menu bug in issue #23.)
 
@@ -368,6 +369,8 @@ Conventions adopted in the schema:
 `just ui-dev` starts the Vite dev server, which also runs the mock topic server on the same port (`ws://<dev host>/nova-topics`). The mock plays a fixed script on a loop (first-stage burn, burn-out as an exact event, staging, upper-stage burn, coast with boil-off, revert) and accepts the one command defined so far. HTTP controls under `/nova-mock/` set warp, pause, force a revert, and drop connections.
 
 The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
+
+For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT` and `CATALOG` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands and `SetTankLoadout` as the server does.
 
 The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
 

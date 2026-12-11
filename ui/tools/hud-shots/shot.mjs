@@ -18,7 +18,11 @@
 // from the game.
 //
 // scenario: { name, url, w, h, dpr, bg, ls: {localStorage key: value},
-//             wait, eval: [js | ms to sleep ...], clip, print }
+//             wait, eval: [js | ms to sleep | {mouse, x, y, held} | {key} ...],
+//             clip, print }
+// {mouse: 'pressed'|'moved'|'released', x, y} is real pointer input in
+// page pixels (`held: true` on a move while the button is down);
+// {key: 'ArrowUp'} is a real key press on whatever has focus.
 // CDP_PORT overrides the DevTools port; NOWARM=1 skips the warm-up load.
 import { createRequire } from 'node:module';
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
@@ -94,7 +98,13 @@ for (const s of scenarios) {
   await sleep(s.wait ?? 5000);
   for (const e of s.eval ?? []) {
     if (typeof e === 'number') await sleep(e);
-    else { const r = await evaluate(e); if (s.print) console.log(s.name, '=>', JSON.stringify(r)); }
+    else if (e.mouse) {
+      // Real pointer input (not a scripted DOM event): pointer capture,
+      // hover and hit-testing behave as they do under a hand.
+      await cdp('Input.dispatchMouseEvent', { type: `mouse${e.mouse[0].toUpperCase()}${e.mouse.slice(1)}`, x: e.x, y: e.y, button: e.mouse === 'moved' && !e.held ? 'none' : 'left', buttons: e.mouse === 'released' || (e.mouse === 'moved' && !e.held) ? 0 : 1, clickCount: 1 });
+    } else if (e.key) {
+      for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: e.key, code: e.code ?? e.key, windowsVirtualKeyCode: e.vk ?? 0 });
+    } else { const r = await evaluate(e); if (s.print) console.log(s.name, '=>', JSON.stringify(r)); }
   }
   const r = await Promise.race([cdp('Page.captureScreenshot', { format: 'png', ...(s.clip ? { clip: { ...s.clip, scale: s.clipScale ?? 1 } } : {}) }), sleep(20000).then(() => null)]);
   if (r?.result?.data) writeFileSync(`${out}/${s.name}.png`, Buffer.from(r.result.data, 'base64'));

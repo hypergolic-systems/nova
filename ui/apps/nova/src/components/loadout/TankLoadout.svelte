@@ -1,0 +1,148 @@
+<script lang="ts">
+  // The tank loadout editor: an instrument of the vessel view's
+  // propulsion section in the editor. One row per tank of the craft (a
+  // symmetry group loaded alike is one row), each opening to its editor.
+  //
+  //   › CT-2 Cryogenic Tank ×2          LH₂ + LOX   95%
+  //   ⌄ FL-T400 Fuel Tank               RP1 + LOX  100%
+  //       ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮
+  //       RP1  [  800 ] L                      Remove
+  //       ...
+  //
+  // The loadout is the server's craft document (EDITOR_CRAFT) and is
+  // changed with SetTankLoadout; what a resource or an insulation tier is
+  // comes from CATALOG. Nothing here is the mod's topics.
+
+  import { tick } from 'svelte';
+  import { freeVolume, tankOf } from '../../loadout/build';
+  import type { LoadoutModel, TankGroup } from '../../loadout/model';
+  import { fmtPercent } from '../../ui/format';
+  import { resourceCode } from './codes';
+  import TankEditor from './TankEditor.svelte';
+
+  interface Props {
+    model: LoadoutModel;
+    /** A part pointed at outside the view (right-clicked in the scene):
+     *  its tank opens and comes into view. */
+    focusPart?: number | null;
+  }
+  let { model, focusPart = null }: Props = $props();
+
+  // Through deriveds: the model may be handed over many times a second
+  // (see StagingStack).
+  const tanks = $derived(model.tanks);
+  const status = $derived(model.status);
+  const catalog = $derived(model.catalog);
+  const stale = $derived(model.stale);
+  const pending = $derived(model.pending);
+  const refusal = $derived(model.refusal);
+
+  let open = $state<Record<string, boolean>>({});
+  let root = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    const part = focusPart;
+    if (!part) return;
+    const tank = tankOf(tanks, part);
+    if (!tank) return;
+    open[tank.key] = true;
+    void tick().then(() => root?.querySelector(`[data-tank="${tank.key}"]`)?.scrollIntoView({ block: 'nearest' }));
+  });
+  // A refusal is said inside the tank's editor: make sure it can be seen.
+  $effect(() => {
+    if (refusal) open[refusal.tank] = true;
+  });
+
+  const mix = (t: TankGroup): string => (t.slices.length === 0 ? 'Empty' : t.slices.map((s) => resourceCode(s.resource, catalog)).join(' + '));
+  // Without the catalogue the insulation's share is unknown: no figure.
+  const used = (t: TankGroup): string => !catalog ? '' : fmtPercent(Math.max(0, Math.min(1, 1 - freeVolume(t, t.slices, catalog) / t.volume)));
+
+  const nothing = $derived(
+    status === 'offline' ? 'Tank loadouts come from nova-server, and no server address is known.'
+    : status === 'waiting' ? 'Waiting for nova-server.'
+    : status === 'none' ? 'No craft is open in the editor.'
+    : tanks.length === 0 ? 'No tanks on this craft.'
+    : '',
+  );
+</script>
+
+<div class="tl" class:tl--stale={stale} bind:this={root}>
+  {#if nothing}
+    <p class="tl__nothing">{nothing}</p>
+  {:else}
+    <div class="tl__head">Tank loadout <span class="tl__note">every tank launches full</span></div>
+    {#if stale}
+      <p class="tl__stale">Connection lost. Loadouts are as last reported and cannot be changed.</p>
+    {/if}
+    {#each tanks as t (t.key)}
+      {@const isOpen = !!open[t.key]}
+      <section
+        class="tl__tank"
+        class:tl__tank--open={isOpen}
+        data-tank={t.key}
+        role="group"
+        aria-label={t.title}
+        onpointerenter={() => model.highlight(t.parts)}
+        onpointerleave={() => model.highlight([])}
+      >
+        <button type="button" class="tl__row" aria-expanded={isOpen} onclick={() => (open[t.key] = !isOpen)}>
+          <svg class="tl__chev" class:tl__chev--open={isOpen} viewBox="0 0 8 8" aria-hidden="true">
+            <path d="M2.5 1.5 L5.5 4 L2.5 6.5" fill="none" stroke="currentColor" stroke-width="1.3" />
+          </svg>
+          <span class="tl__title" title={t.title}>{t.title}</span>
+          {#if t.parts.length > 1 || t.of > 1}
+            <span class="tl__n">{t.parts.length > 1 ? (t.parts.length < t.of ? `×${t.parts.length} of ${t.of}` : `×${t.parts.length}`) : `1 of ${t.of}`}</span>
+          {/if}
+          <span class="tl__mix">{mix(t)}</span>
+          <span class="tl__used" title="Of the tank's volume, taken by propellant and insulation">{used(t)}</span>
+        </button>
+        {#if isOpen}
+          <TankEditor
+            tank={t}
+            {catalog}
+            editable={!stale && pending === null}
+            pending={pending === t.key}
+            refusal={refusal?.tank === t.key ? refusal.text : null}
+            onapply={(slices) => model.apply(t, slices)}
+            ondismiss={model.dismissRefusal}
+          />
+        {/if}
+      </section>
+    {/each}
+  {/if}
+</div>
+
+<style>
+  .tl { display: flex; flex-direction: column; min-width: 0; }
+  .tl--stale .tl__tank { opacity: 0.55; }
+  .tl__nothing { margin: 0; color: var(--nv-fg-3); line-height: 1.4; }
+  .tl__stale { margin: 0 0 4px; color: var(--nv-caution); }
+  .tl__head { color: var(--nv-fg-2); line-height: var(--nv-row); border-bottom: 1px solid var(--nv-rule); }
+  .tl__note { margin-left: 6px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
+
+  .tl__tank { border-bottom: 1px solid var(--nv-rule); }
+  .tl__tank:last-child { border-bottom: 0; }
+
+  .tl__row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: var(--nv-row);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--nv-fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .tl__row:hover { background: var(--nv-raise); }
+  .tl__row:focus-visible { outline: 1px solid var(--nv-select); outline-offset: -1px; }
+  .tl__chev { flex: 0 0 8px; width: 8px; height: 8px; color: var(--nv-fg-3); transition: transform var(--nv-fast) var(--nv-ease); }
+  .tl__chev--open { transform: rotate(90deg); }
+  .tl__title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl__n { flex: 0 0 auto; color: var(--nv-fg-2); font-weight: 700; white-space: nowrap; }
+  .tl__mix { flex: 1 0 auto; text-align: right; color: var(--nv-fg-2); font-size: var(--nv-t-micro); white-space: nowrap; }
+  .tl__used { flex: 0 0 38px; text-align: right; font-weight: 700; }
+</style>

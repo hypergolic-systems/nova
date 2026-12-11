@@ -83,6 +83,23 @@ import('./design/pointer.svelte').then(({ setPointer }) => {
   (window as unknown as { __nova: unknown }).__nova = { setPointer };
 });
 
+// The editor's craft document is nova-server's. Against the mock server
+// the page picks a fixture (packages/topic-client/mock/craft.ts):
+//   ?scene=editor&doc=three-stage|two-stage|large|empty|probe|satellite|
+//                     detached|undefined-part|unstaged|none
+//     (`tanks` has one of each kind of tank, for the loadout editor)
+//   &delay=3000     hold every command's answer, to see a pending control
+//   &catalog=off    the server has not sent its catalogue yet
+//   ?scene=staging&doc=...   the stack alone, design and live side by side
+// Against a real server (`?nova=ws://...`) the document is whatever is
+// open there; `just ui-dev-editor` opens one.
+if ((scene === 'editor' || scene === 'staging') && !nova) {
+  const delay = Number(params.get('delay')) || 0;
+  await fetch(`/nova-mock/craft?name=${encodeURIComponent(params.get('doc') ?? 'three-stage')}`).catch(() => {});
+  await fetch(`/nova-mock/delay?ms=${delay}`).catch(() => {});
+  await fetch(`/nova-mock/catalog?serve=${params.get('catalog') === 'off' ? 0 : 1}`).catch(() => {});
+}
+
 const loader: Record<string, () => Promise<{ default: any }>> = {
   flight: () => import('./flight'),
   editor: () => import('./editor'),
@@ -91,6 +108,11 @@ const loader: Record<string, () => Promise<{ default: any }>> = {
   // Parked, dev only: not a scene entry and not in the build.
   'mission-control': () => import('./components/mission-control/MissionControl.svelte'),
   mainmenu: () => import('./mainmenu'),
+  // Dev only: the staging stack alone, design and live side by side.
+  staging: async () => {
+    await import('./init');
+    return import('./design/sandbox/StagingSandbox.svelte');
+  },
 };
 const target = document.getElementById('app') ?? document.body;
 (loader[scene] ?? loader.flight)().then(({ default: Component }) => {

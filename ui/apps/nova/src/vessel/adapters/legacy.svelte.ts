@@ -17,7 +17,10 @@ import { useNovaEditorParts, useNovaParts, useNovaScienceParts, useNovaStoragePa
 import { useNovaEditorShipStructure } from '../../telemetry/use-nova-editor-ship-structure.svelte';
 import { useNovaVesselState } from '../../telemetry/use-nova-vessel-state.svelte';
 import { useOrbit } from '../../telemetry/use-orbit.svelte';
+import { useEditorCraft } from '../../staging/editor.svelte';
+import { stagingHeadline } from '../../staging/model';
 import type { VesselViewModel } from '../view-model';
+import { designPropulsion } from './editor-build';
 import { buildLegacy, type LegacyBuilt, type WireOp } from './legacy-build';
 import { createPending } from './pending.svelte';
 import { useServerVessel } from './server.svelte';
@@ -142,26 +145,58 @@ export function useLegacyVesselModel(vesselId: () => string | undefined): ModelR
   };
 }
 
-/** The craft in the editor: the same builder in design mode. */
+/**
+ * The craft in the editor: the same builder in design mode, for what the
+ * mod's topics describe (power, propulsion, comms), and nova-server's craft
+ * document for what is the server's alone: the name, whether the craft can
+ * be launched, and staging. Nothing here reads stock's staging.
+ */
 export function useEditorCraftModel(focusPartId: () => string | null): ModelRef {
   const { highlight } = useSender();
   const structure = useNovaEditorShipStructure();
   const parts = useNovaEditorParts();
+  // Part ids are the server's, which are also KSP's (D18): Dragonglass
+  // lights the same parts in the scene.
+  const craft = useEditorCraft({ highlight: (ids) => highlight(ids.map(String)) });
 
   const model = $derived.by<VesselViewModel>(() => {
+    const doc = craft.doc;
     const b = buildLegacy(
-      { vesselId: 'editor', name: structure.current?.name, parts: parts.current },
-      { mode: 'design', ut: 0, focusPartId: focusPartId() },
+      { vesselId: 'editor', name: doc?.name || structure.current?.name, parts: parts.current },
+      { mode: 'design', ut: 0 },
     );
+    // The document is the craft; the mod's part list is a second opinion
+    // that may lag it or be absent. What is in the tanks, and the editor
+    // that changes it, are the document's.
+    const focus = Number(focusPartId());
+    const prp = designPropulsion(doc, craft.loadout, Number.isFinite(focus) && focus > 0 ? focus : null, {
+      subsystem: b.vessel.subsystems.prp,
+      extras: b.extras.prp,
+    });
+    const subsystems = { ...b.vessel.subsystems };
+    if (prp.subsystem) subsystems.prp = prp.subsystem;
+    else delete subsystems.prp;
+    const vessel = doc
+      ? { ...b.vessel, subsystems, parts: doc.parts.length, situation: `${doc.parts.length} ${doc.parts.length === 1 ? 'part' : 'parts'}` }
+      : { ...b.vessel, subsystems };
     return {
-      vessel: b.vessel,
+      vessel,
       loaded: true,
       notices: [],
       ut: 0,
       mode: 'design',
+      craft: craft.status,
       forecasts: false,
-      extras: b.extras,
-      extraSections: b.extraSections,
+      extras: { ...b.extras, prp: prp.extras },
+      extraSections: [
+        ...b.extraSections,
+        {
+          id: 'staging',
+          title: 'Staging',
+          headline: stagingHeadline(craft.staging),
+          instruments: [{ kind: 'staging', id: 'staging', model: craft.staging }],
+        },
+      ],
       unserved: [],
       // Design mode has no switches: the craft is configured by the
       // loadout editor and the part menu.
