@@ -173,8 +173,11 @@ Source: `NovaEngineModule.cs` `Update`, `CreateWaterfallControllers` (`throttle`
 **ENG-24 · Provisional · Ported.** In the editor an engine's propellants are shown as percentages by volume where a tank offers to be balanced for it ("CH₄ 44% + LOX 56%"), and a solid motor is drawn differently from an engine that tanks feed.
 Source: `topics.rs` `engine_propellants`; `docs/ui-design.md` §18.5.
 
+**ENG-27 · Provisional · Ported.** In the editor the propulsion section lists the craft's engines with their rated thrust and specific impulse, engines of one definition as one row with a count, a solid motor said to be one; under them the craft's dry mass and its mass at launch (dry mass and the starting amounts).
+Source: new UI `vessel/adapters/editor-build.ts` (`designEngines`, `craftMass`), from `CraftPart.max_thrust`, `isp`, `dry_mass` and the slices' amounts; `loadout/loadout.test.ts` "the editor's view from the document alone". (Before protocol 9 these rows came from the old mod's part topics, which nothing serves under the new client.)
+
 **ENG-25 · Inherited · Ported.** Engines generate no electricity. The old design removed the alternator from every engine and put nothing in its place.
 Source: old data `propulsion/liquidEngine*.cfg` (`!MODULE[ModuleAlternator]`). Port: no engine definition has a generator.
 
 **ENG-26 · Inherited · Not ported.** An engine's class (booster, sustainer, vacuum, ionic) is a label shown with the part. It changes nothing about how the engine behaves.
-Source: `Engine.cs` `Class`; `Nova/Components/ComponentFactory.cs` `CreateEngine`. Port: the definitions carry `class`; nothing shows it (ENG-22).
+Source: `Engine.cs` `Class`; `Nova/Components/ComponentFactory.cs` `CreateEngine`. Port: the definitions carry `class`; the craft document does not, and nothing shows it (ENG-22).

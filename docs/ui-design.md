@@ -1,6 +1,6 @@
 # Nova UI design
 
-Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative. §17 is the staging stack, §18 the tank loadout editor and §19 the craft bar and craft browser, all Nova's own, on nova-server's craft document (2026-12-11).
+Status: **proposal, partly implemented** (2026-12-10, branch `ui-design`). Nothing here has been seen in the game; it was built and judged in a browser over drawn backdrops (§12). The vessel view was reviewed state by state in a browser on 2026-12-10 (§16.8.1). §16 is the vessel view: the one component that shows a vessel in every scene. §14 is the current tracking-station scope; §15 is a parked alternative. §17 is the staging stack, §18 the tank loadout editor and §19 the craft bar and craft browser, all Nova's own, on nova-server's craft document (2026-12-11). §20 is the editor on that document alone (topic protocol 9, 2026-12-13), with what waits on the server; its screenshots are in [`docs/ui-design/editor9`](ui-design/editor9).
 
 This document describes how the Nova UI looks, how it is organised, and why. The code is in `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the vessel view in `components/vessel/` with its model and adapters in `vessel/`, the rest of the flight HUD in `components/flight/`, and the shapes nova-server is being built to serve in `design/`.
 
@@ -218,6 +218,8 @@ Dev URLs (`just ui-dev`):
 | `/?fixture=off&craft=full&nova=off` | The same, for a craft with one of every kind of hardware. Its buttons work. |
 | `/?scene=editor`, `rnd`, `mainmenu` | The other scenes. `&craft=pelican` puts the fixture fleet's Pelican in the editor. |
 | `/?scene=editor&doc=three-stage` | The editor's craft document on the mock server: `two-stage`, `large` (15 stages, 85 parts that fire), `empty`, `probe`, `satellite`, `detached`, `undefined-part`, `unstaged`, `none`. `&delay=3000` holds every command's answer. `&nova=off`: no server. |
+| `/?scene=editor&doc=amounts` | Starting amounts: tanks part full, a slice starting empty, a tank emptied by hand, a tank not loaded yet (§18.3). |
+| `/?scene=editor&doc=boosters`, `fed` | A kerolox core on four boosters, lit together; `fed`: the boosters' tanks marked to feed the core (§18.3.1). |
 | `/?scene=editor&doc=tanks` | One of each kind of tank, for the loadout editor (§18). `&catalog=off`: before the server's catalogue arrives. |
 | `/?scene=staging&doc=…` | The staging stack alone, design and live side by side. |
 | `/?scene=tracking` | The vessel view over a mock of the stock tracking station. Hover its rows and icons for a glance; click one for the full view. `&fixture=quiet`, `urgent`, `many`, `empty`; `&fixture=off` for nova-server's topics (the mock server). |
@@ -433,7 +435,7 @@ Adapters build it (`src/vessel/adapters`). No view knows which is in use.
 | `world` | A vessel of the fleet state (`design/hud`). On fixtures it passes the vessel through. On nova-server it has the name and fault from `VESSELS` and, for the one vessel shown in full, adds `server`. | Dev fixtures; the tracking station. |
 | `server` | `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_STRUCTURE` for one vessel. Ramps are passed through, so the model changes only when a frame arrives. | The tracking station's selected vessel; the tanks in flight when a server address is known. |
 | `legacy` | The topics the KSP mod publishes through Dragonglass: per-part `NovaPart`, `NovaScience`, `NovaStorage`; per-vessel state, orbit, comms and crew. | Flight in the game today. Deleted subsystem by subsystem as the server serves them. |
-| `editor` | The same builder as `legacy`, in design mode, over the editor's ship. | The editor. |
+| `editor` | nova-server's craft document alone (`editor.svelte.ts`, `editor-build.ts`): identity, propulsion (tanks at their starting amounts, engines at rated thrust and Isp, the craft's mass), staging, the craft bar. Power and comms are named unserved (§20). | The editor. |
 
 `legacy-build.ts` and `server-build.ts` are pure functions, and `build.ts` holds what they share (batteries become one EC row, tanks one row per resource, identical units one group, the power headline is worded once). `adapters.test.ts` describes one craft to each in its own terms and requires the same rows, numbers, tiles, headlines and key stores wherever two sources overlap.
 
@@ -477,7 +479,7 @@ A craft being built has no rates, no forecasts and nothing to switch. That is `m
 - Flows show rated figures (an array's rated output, a wheel's rated draw). Stores show what is loaded: batteries full, tanks as filled. Rate and time columns are blank and their captions are dropped.
 - There are no control buttons. The craft is configured by the tank loadout editor (an instrument of Propulsion) and the part menu.
 - Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
-- Only what a design can know is built: power, propulsion, comms. Thermal needs a solver; crew and science need a flight.
+- Only what the craft document describes is built: propulsion and staging. Power and comms are named in one line as having no data from nova-server yet (§20); thermal needs a solver; crew and science need a flight.
 - It adds the staging section (§17), and its kind reads "Design".
 - With a server it says whether the craft can be launched. A craft that cannot is the one amber line a design has: "Cannot launch" and the server's reason. An empty craft is not a fault and gets no colour. Detached parts are counted in one grey line.
 
@@ -567,6 +569,7 @@ Staging is Nova's own. The stack reads nothing of stock's staging and sends noth
   4 │ ▽ LV-909 "Terrier" Liquid Fuel Engine
   3 │ ═ TD-12 Decoupler
   2 │ ═ TT-38K Radial Decoupler                   ×4
+    │   drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops
   1 │ ▽ RT-10 "Hammer" Solid Fuel Booster         ×4
     │ ▽ LV-T45 "Swivel" Liquid Fuel Engine
   Fires first
@@ -580,6 +583,7 @@ Staging is Nova's own. The stack reads nothing of stock's staging and sends noth
 - **Symmetric parts that share a stage are one row** with a count (`×4`). Members the player has sent to different stages are a row in each, saying how many of the whole (`×3 of 4`, `1 of 4`). Grouping is by the editor's symmetry and never by name alone.
 - **Scale.** The fixture `large` has 15 stages and 85 parts that fire; it is 25 rows, fits a 1080p rack in compact density, and scrolls in the rack otherwise (`staging/stack-large.png`, `editor-large-compact.png`).
 - **The closed section answers in a few words:** "4 stages", "3 stages, 1 not staged", "Nothing to stage".
+- **What a stage drops, for propellant.** Under the parts of a stage that drops tanks, one quiet line: which tanks, and what else they are marked to feed (STAGE-20, STAGE-43). It is not a row and cannot be carried. A line that names a feed is a shade brighter than one that does not (`editor9/fed-stack.png`).
 - **Whether the craft can be launched** is said at the top of the vessel view, not in the stack, because it is about the craft (§16.5; `staging/stack-undefined-part.png`).
 
 Empty states, each in words (`stack-none.png`, `stack-empty.png`, `stack-probe.png`, `stack-satellite.png`, `stack-offline.png`): no server address; waiting for the first frame; no craft open; no parts yet; one part that does not fire; nothing on the craft fires.
@@ -641,8 +645,8 @@ Moved to the same document: §18.
 
 ### 17.8 Not verified
 
-- Nothing has been seen in the game: pointer capture and wheel scrolling in CEF, the rack's position against the editor's own panels, and that the client hides stock's stack.
-- The editor's vessel view takes power, comms and engines from the mod's topics, and the name, part count, launch state, staging, tank contents and loadout from the server. In a browser the two come from unrelated fixtures (the engines and power shown are not the document's craft). In the game they should agree; that has not been seen.
+- Nothing has been seen in the game: dragging in CEF (moves are now heard on the document whether or not pointer capture takes: §20.3), wheel scrolling, the rack's position against the editor's own panels, and that the client hides stock's stack.
+- The editor's vessel view takes everything from the server's document (§20); power and comms are named as unserved.
 - Symmetry as KSP reports it. The grouping trusts `symmetry` only among parts of one definition and kind in one stage.
 - Titles longer than the row are cut with an ellipsis and given in full on hover; KSP's longest titles were not measured.
 
@@ -669,9 +673,10 @@ It is the old editor's design (`TankRowEditor` and `TanksView` on `main`) on the
 › Propulsion                                12.0 kL in 7 tanks
   (one row per propellant over the craft, as in flight)
   Tank loadout  1 not loaded: it launches empty
-  ⌄ CT-2 Cryogenic Tank                     LH₂ + LOX     95%
-      ▮▮LH₂ 1800 L▮▮▮▮▮▮▮▮▒│▮LOX 760 L▮│ Free 150 L
-      ■ LH₂  [ 1800 ] L  126 kg          Fill  Change  Remove
+  ⌄ CT-2 Cryogenic Tank                     LH₂ + LOX     54%
+      ▮▮LH₂ 1800 L▮▮▮▯▯▯▯▒│▮LOX▯760 L▯│ Free 150 L
+      ■ LH₂  [ 1800 ] L  84 kg           Fill  Change  Remove
+         starts ▮▮▮▮▮▮▮▮▯▯▯▯ [ 1200 ] L  67%   Empty  Full
            MLI  Heavy MLI  BAC  ZBO
            Broad-area cooling          holds 1800 L, hardware 90 L
              cooler off   4.320 %/d
@@ -683,12 +688,17 @@ It is the old editor's design (`TankRowEditor` and `TanksView` on `main`) on the
         LV-909 "Terrier" Liquid Fuel Engine               Balance
         stage 2   CH₄ 44% + LOX 56%
         Automatic leaves it to the server: ...          Automatic
-  › FL-T400 Fuel Tank ×2                    RP1 + LOX    100%
+      Feeds
+        ■ Its own: what is never dropped      LV-909 "Terrier"
+        □ Also what stage 1 drops             no engine
+  › FL-T400 Fuel Tank ×4       RP1 + LOX, feeds 1 more   100%
   › FL-T400 Fuel Tank          ○ no engine draws from it  empty
+  › FL-T200 Fuel Tank                  emptied by hand   empty
 ```
 
-- **One row per tank**, with what it holds and how much of its volume is taken. A symmetry group loaded alike is one row (`×2`) and is changed as one, in one command. A member loaded differently is a row of its own (`1 of 2`), so nothing is changed that is not shown (`loadout/loadout-closed.png`).
-- **The bar is the tank, to scale.** Each slice is its capacity in its resource's hue, with its code and litres, then its insulation hatched in the same hue; what is free is a tile that says so. This is the one place colour means "which resource" (§4).
+- **One row per tank**, with what it holds and how full it starts (what its slices start with over their capacity, TANK-34; how much of the volume is taken is under the bar, open). A symmetry group loaded alike is one row (`×2`) and is changed as one, in one command. A member loaded differently is a row of its own (`1 of 2`), so nothing is changed that is not shown (`loadout/loadout-closed.png`).
+- **The bar is the tank, to scale.** Each slice is its capacity in its resource's hue, solid as far as it starts filled and outlined in the hue beyond, with its code and litres (drawn twice, dark over the solid part and light over the outline, each cut to its part, so the label reads across both), then its insulation hatched in the same hue; what is free is a tile that says so. Filled against capacity reads at a glance. This is the one place colour means "which resource" (§4; `editor9/amounts-open.png`).
+- **A slice's starting amount** (TANK-41) is the old editor's slider, drawn as the vessel view's gauge (white fill, quarter marks; cyan where a hand is on it), then the litres (also typed), its share of the slice, and Empty and Full. Its mass, and the tank's propellant and loaded mass, follow the amounts.
 - **A slice** is a resource, a capacity, its mass and, for a resource that boils off, an insulation tier (`loadout/loadout-open.png`).
 - **What is free** and the tank's volume; **mass**: dry, propellant, loaded, each part's.
 - **The propulsion rows above it** are the document's too: one per propellant over the craft, every tank full.
@@ -699,20 +709,22 @@ Empty and partial states, in words: no server address; waiting; no craft; no tan
 
 | To | Do |
 |---|---|
+| Set a starting amount | Press or drag on the slider (sent on release); Left / Right a hundredth, Shift or Page Up / Down a tenth, Home empty, End full; type the litres; Empty, Full (TANK-57) |
+| Mark it as feeding another stage | The stage's switch under Feeds (STAGE-43) |
 | Set a capacity | Type it; Enter or leaving the field sends it. Escape, or anything that is not a capacity, puts back what the tank holds. |
 | Grow or shrink a slice | Drag its right edge on the bar, or focus the edge and press Left / Right (Shift: a tenth of the tank). Only that slice changes, against what is free; the slices after it shift along. |
 | Grow a slice into all that is free | Fill |
 | Change insulation | Pick the tier (§18.4) |
 | Add a resource | Its button after "Add": it takes what is free. Only fluids the tank may hold are offered. |
 | Give a slice to another resource | Change, then the resource: the slice's litres are kept (`loadout/loadout-change-resource.png`). |
-| Remove a slice | Remove. The last slice stays (§18.8). |
+| Remove a slice | Remove. The last slice can go too: the tank is then emptied by hand (TANK-39). |
 | Fill it with what an engine burns | Balance, on that engine's row (§18.5) |
 | Hand it back to the server | Automatic (§18.5) |
 
 - **Every change sends the whole loadout once** and the editor is redrawn from the server's document when it answers. The field shows what the tank holds, never what was typed.
 - **The editor does not decide whether a loadout fits.** It shows what is free, sends what was asked, and gives the server's reason if it is refused: "Not done. 3890.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for." (`loadout/loadout-refused.png`). The refusal is said inside the tank it is about, and that tank opens if it was closed.
 - **One change at a time.** While one is on its way every control of every tank waits; its bar is dashed, and past 400 ms it says "Sent. Waiting for nova-server." (`loadout/loadout-pending.png`).
-- **Two things are drawn ahead of the server**, both under the pointer: the edge being dragged (the bar and the capacity follow it, and the command is sent on release: `loadout/loadout-drag.png`) and the tier being pointed at (§18.4).
+- **Three things are drawn ahead of the server**, all under the pointer: the edge being dragged (the bar and the capacity follow it, and the command is sent on release: `loadout/loadout-drag.png`), the starting amount being dragged (the slider, the litres and the bar follow it, sent on release), and the tier being pointed at (§18.4).
 - Right-clicking a tank in the scene opens its row and brings it into view. Hovering a row lights its parts.
 - Any change can be undone from the craft bar (§19): it is a step of the document's history.
 
@@ -726,6 +738,17 @@ Its row carries the grey ring of an advisory, the reason, and "empty" where the 
 - *no engine draws from it*: there are engines, and none leaves the craft in the same stage as this tank. "It is balanced for one when one does, by attaching one or by changing the staging."
 
 Both end "Left like this it launches empty." It can be filled by hand at once: the Add buttons read "Or fill it by hand". Nothing is amber: launching a tank empty may be what the player wants. (The craft no longer carries a list of warnings; the tank's own row is where this is said.)
+
+**An emptied tank is another state** (TANK-39, TANK-56): the player chose it. Its row reads "emptied by hand" with no mark, and open, the bar is the empty track, solid, reading "Emptied by hand", and a line says it launches empty and what would fill it again (Automatic, Reset for a fixed part, or adding a resource). The heading counts both kinds apart ("1 not loaded: it launches empty; 1 emptied by hand; 2 start part full"; `editor9/amounts-empty-kinds.png`).
+
+### 18.3.1 Feed marks
+
+A tank feeds the engines that leave the craft with it, and can be marked as feeding the engines of other stages, one-way (STAGE-20). Under the engines, "Feeds" lists the craft's stages for propellant in the order they drain: its own first, a grey square that is not a choice, then a cyan switch for each other stage, filled when marked. A stage is named by what drops it in the staging stack ("what stage 3 drops", "what is never dropped"), with the engines that leave with it under its name, because what a player wants to say is "the boosters' tanks feed the Mainsail", and the engine's name is what they will look for (`editor9/fed-loadout.png`). A line under the switches says how marked tanks drain (STAGE-23).
+
+- A kerolox core on four boosters is set up with one switch on the boosters' row (one command for the symmetry group), and seen in three places: the switch, the boosters' row ("RP1 + LOX, feeds 1 more"), and the staging stack, under the stage that drops them (§17.1).
+- A mark that a reordering has left pointing at no stage is listed as feeding nothing, with Remove (STAGE-42).
+- A solid motor's grain has no Feeds: it feeds only its motor (ENG-14).
+- Marks are numbers on the wire (`leaves_with`, `tank_feeds`); the UI turns them into the stack's stages (`staging/build.ts` `feedStages`), and a mark means whatever stage has that number after a reorder, as the server says.
 
 ### 18.4 Insulation
 
@@ -780,9 +803,8 @@ Tests: `loadout/loadout.test.ts` (grouping, the arithmetic, every change, every 
 
 Not verified: nothing has been seen in the game. In particular typing into a field in CEF (keys must not reach KSP's own bindings; the field stops them from bubbling in the page, which may not be enough), pointer capture on the bar (the old editor found that CEF dropped captured moves and listened on the document instead; this one captures, which works in Chrome), hovering a tier, and that a right-click's part id reaches the editor as the server's id.
 
-Waiting on the server:
+Waiting on the server: see §20.2 for the editor as a whole.
 
-- *(Served since protocol 9, 2026-12-13; plain controls stand in until this section is redesigned.)* **Starting amounts**: `LoadoutSlice.amount`. Each slice row has a typed "starts with" field and Empty and Full buttons, and the mass figures follow the amounts; the old editor's slider is not drawn yet. **An empty tank by hand**: the last slice can be removed, and Automatic and Reset are a command of their own. **Feed marks** (STAGE-20): a row of checkboxes, one per stage number the tank could feed.
 - **The cooler's heat going somewhere.** It is reported and shown; nothing absorbs it until there is a thermal model, and there is no thermal section on the server's path to list it under.
 
 ### 18.9 The old editor, feature by feature
@@ -797,7 +819,7 @@ Waiting on the server:
 | "Add resource" on the free tile (context menu) | Kept, as buttons. Only fluids the tank may hold, from the catalogue. |
 | "Change to" another resource in place (context menu) | Restored this round. |
 | "Balance" to engine ratios | Restored this round under its name, for an engine that draws from the tank, with its ratios from the document. |
-| Starting amount per slice: slider, empty and full pegs, litres | The server has it (protocol 9). A typed field with Empty and Full; **the slider waits on the UI design**. |
+| Starting amount per slice: slider, empty and full pegs, litres | Restored (protocol 9): the slider, Empty and Full, litres typed or dragged, the share, the mass; the bar shows the fill. |
 | Mass per slice, and dry and wet in the footer | Per slice restored this round; the footer kept. |
 | Insulation tier track per cryogenic slice | Kept; tier names from the catalogue. |
 | Tier swap keeps the slice's footprint | Restored this round (the first port kept the capacity, so a full tank refused). |
@@ -827,25 +849,32 @@ Under the craft's name and part count, at the top of the editor's rack (the vess
 
 - **Undo, Redo** are lit when the server's history has a step that way, and say how many in their titles. Every change to the craft is a step, whichever side made it: a part placed in KSP's editor, a staging move, a loadout (`craft/craft-undo-redo.png`).
 - **Save** writes the craft under its own name. **Save as** opens a name field, starting at the craft's name; under it one line says what will happen: "Replaces the saved craft of that name", "A new craft file. The craft in the editor keeps its name", or why the name will not do. After a save the bar says what the server wrote: Saved as "Kerbal X Heavy" (`craft/craft-save-as-new-name.png`, `craft-saved.png`).
-- **New** and **Open** replace the craft in the editor and its history, which cannot be undone. The server does not say whether the craft has unsaved changes, so the bar asks whenever there is a craft to replace, in terms of what will happen: "Start a new craft? It replaces "Kerbal X" in the editor and its undo history. What is saved stays saved." With an empty editor it does not ask (`craft/craft-new-asks.png`).
+- **The craft as a file** is the line under the buttons: "Not saved yet.", "Saved as "Kerbal X".", or "Changed since saved as "Kerbal X"." (white, the one state where something would be lost; no colour, it is not a fault). It is the server's comparison (`EditorCraft.unsaved`), so undoing back to the saved craft says "Saved as" again.
+- **New** and **Open** replace the craft in the editor and its history, which cannot be undone. They ask only when the craft has changes no file holds, saying what is lost: "Start a new craft? "Kerbal X" has changes no file holds (since it was saved as "Kerbal X"). They are lost, with its undo history." Otherwise they act at once (`editor9/craft-new-asks.png`).
+- **Rename** opens a name field in place, with what it does and does not touch ("The file "X" keeps its name; Save then writes one under the new name"). **Describe** (or **Edit description**) opens a text area of several lines: Enter is a new line, Ctrl+Enter sets it, Escape leaves it; a count says how many of the 2000 characters are used, and past them the button is off and the line says by how much. The description is shown under the bar as written, line breaks kept (`editor9/craft-bar-describe.png`, `craft-bar-described.png`).
 - One action at a time; the button that was pressed is dashed until the server answers, and a refusal is shown in its words.
 
 ### 19.2 The browser
 
 ```
 Open a craft   6 saved                               Close
-Name                       Parts  Stages  Dry mass
-Eve Ascent and Return        111      15    45.0 t   Open
-Kerbal X       in editor      19       4    8.63 t   Open
-Tanker                        11       2    2.50 t   Open
-  Opening it replaces the craft in the editor and
-  its undo history.                       Open  Cancel
+Name                       Parts  Stages      Mass
+Eve Ascent and Return        111      15     155 t   Open
+  dry 45.0 t, saved 11 Dec 2026 06:40   Rename  Delete
+Kerbal X       in editor      19       4    34.9 t   Open
+  dry 8.63 t, saved 11 Dec 2026 06:40   Rename  Delete
+  A three-stage launcher for the Mun.
+Tanker                        11       2    11.7 t   Open
+  Opening it replaces "Kerbal X" in the editor, which
+  has changes no file holds. ...          Open  Cancel
 ```
 
 Opens in the rack, under the bar, and pushes the rest down; it follows the UI scale because it is part of the view (`craft/craft-browser.png`, `real-server-craft-browser.png`).
 
-- A row is what the server's list says of a file: name, parts, stages, mass with tanks empty. The file of the craft in the editor is marked.
-- Open on a row asks in place when there is a craft to replace (`craft/craft-browser-asks.png`), and opens at once into an empty editor. The browser closes when the craft has arrived.
+- A row is what the server's list says of a file: name, parts, stages and its mass as launched (dry and starting amounts); under it, its dry mass and when it was saved (the player's local time), Rename and Delete; then its description, up to three lines. The file the craft in the editor was saved to or opened from (`saved_file`) is marked "in editor"; a file that only shares the craft's name is not.
+- Open on a row asks in place when the craft in the editor has changes no file holds, and opens at once otherwise. The browser closes when the craft has arrived.
+- **Delete** asks in place, saying whether it is the open craft's file ("The craft in the editor stays open, and no file holds it then"); the filled Delete is the answer (`editor9/craft-browser-delete.png`).
+- **Rename** opens a field in the row. A name another file has is refused before anything is sent, with why: renaming never replaces a file (`editor9/craft-browser-rename-taken.png`). If the server refuses anyway (the list changed under the click), its words are shown in that row, or under the bar if the row has gone.
 - Past a dozen files there is a filter; every word typed must be in the name.
 - Empty: "No craft has been saved yet. Save puts the craft in the editor here." (`craft/craft-browser-empty.png`).
 
@@ -858,15 +887,15 @@ The old mod kept stock's craft browser and fed it from the craft file's metadata
 | Stock's browser, as the old mod fed it | Now |
 |---|---|
 | Name, part count, stage count | In the list. |
-| Mass | Dry mass is in the list; loaded mass is served (protocol 9) and shown on a plain second line. |
+| Mass | The mass as launched in the list, dry mass under it (protocol 9). |
 | Cost | **Waits on the server.** |
-| Description | Served (protocol 9): set from the bar ("Describe") or stock's own field, shown under the bar and in the list. Plain controls. |
+| Description | Served (protocol 9): written in the bar, several lines, shown under the bar and in the list. |
 | Thumbnail | Not provided: KSP has to render it and the file has to carry it (architecture §9). |
 | VAB or SPH | **Waits on the server.** |
 | Crafts of other saves ("all games") | **Waits on the server**: one directory of craft files. |
-| Delete | Served (protocol 9): a plain Delete on the row's second line, asked in place. |
-| Rename a file; rename the craft in the editor | Served (protocol 9): Rename on the row, and Rename on the bar. Plain controls. |
-| "Unsaved changes" before Load and New | Served (protocol 9): `EditorCraft.unsaved`. The bar shows "Not saved" and says so in the New question; it still asks every time, until this section is redesigned around the flag. |
+| Delete | Served (protocol 9): on the row, asked in place. |
+| Rename a file; rename the craft in the editor | Served (protocol 9): Rename on the row, in place, a taken name refused beforehand; Rename on the bar. |
+| "Unsaved changes" before Load and New | Served (protocol 9): `EditorCraft.unsaved`. The bar says how the craft stands to its file; New and Open ask only when something would be lost. |
 | Overwrite confirmation on save | "Save as" says beforehand that the name is taken. Plain Save writes the craft's own file. |
 
 ### 19.4 Not verified
@@ -877,5 +906,44 @@ Nothing has been seen in the game: that the bar clears stock's editor buttons, t
 
 1. **Where the bar is**: in the rack under the craft's name, not over stock's button row.
 2. **The browser opens inline** in the rack, not as a window. It is 400 px wide; a wider list with a picture and a description wants a window, when the files carry those.
-3. **Asking every time** before New and Open over a craft, until the server can say whether anything is unsaved.
-4. **Sorted by name**, as the server sends it; there is no date to sort by.
+3. **Asking only when changes would be lost** (the server's `unsaved`).
+4. **Sorted by name**, as the server sends it. `saved_at` is there to sort by date; a choice of order is not built.
+5. **Mass as launched in the list**, dry mass on the second line (stock's browser showed one mass).
+
+## 20. The editor on the craft document alone
+
+Status: **implemented** (topic protocol 9, 2026-12-13). Seen in a browser against the mock and tested against a real `nova-server`. Not seen in the game. Screenshots: [`docs/ui-design/editor9`](ui-design/editor9) (untracked, like the other screenshot directories); the list is `ui/tools/hud-shots/editor9.json`.
+
+### 20.1 What changed
+
+The editor's vessel view used to be the old mod's per-part topics (`NovaPart`, `NovaEditorShipStructure`) in design mode, with the server's document laid over it. Under the new client nothing serves those topics, so in the game its power section, its engines, the part popup and the right-click menu were empty. Now the view is built from the document alone (`vessel/adapters/editor.svelte.ts`, `editor-build.ts`), and no editor code reads a topic of the old mod:
+
+- **Identity**: the craft's name and part count; "Design".
+- **Propulsion**: one row per resource over the craft at its starting amounts (the PRP tile is how full the craft starts); the engines at rated thrust with their specific impulse, one row per definition with a count, a solid motor said to be one (ENG-27); the craft's dry mass and mass at launch; the tank loadout editor (§18).
+- **Staging**: the stack (§17), with what each stage drops and feeds.
+- **The craft bar** (§19).
+- **Power and comms** are named in one line, "No data from nova-server yet for power and comms.", so their absence is not read as "none".
+- **The right-click** on a part still opens its tank (Dragonglass's `PawTopic`, which is not the old mod's). The part menu is built from the document and has no item: its one item, a decoupler's full separation, waits on the server (STAGE-12). With no item, no menu opens.
+- **The parts list's popup** (ENG-22) is not mounted: it read the old mod's `NovaPartInfo`. `components/editor/PartInfoPopup.svelte` is kept as the old design of what it showed.
+
+### 20.2 What waits on the server, by rule
+
+| Rule | What the player had | What is missing |
+|---|---|---|
+| STAGE-29 | Delta-v and thrust-to-weight per stage, in the stack, refreshed about once a second | A preview from the server: per stage, in firing order, the delta-v (m/s) and the thrust-to-weight at ignition against 9.80665 m/s², from its own simulation of the burn with its reach and drain-order rules (`EDITOR_PREVIEW`, topic-protocol §5.4 "not on the topic yet"). The document has thrust, Isp, dry mass and amounts, but which tanks each stage's engines drain, in which order, is the solver's: the UI does not work it out. |
+| STAGE-12 | Full separation on a stack decoupler, from the part menu | A decoupler option in the document (`CraftPart`), a command to set it, and its flight behaviour. The menu's place is kept (EditorHud `itemsFor`). |
+| ENG-22, ENG-26 | Pointing at a part in the parts list: class, thrust, Isp, gimbal, propellants with proportions; and for every kind of part its own figures (battery capacity, solar output, probe-core command store, decoupler impulse, crossfeed list, ...) | Part definitions in `CATALOG` (DEC-87 item 3: everything a definition states, keyed by part name), and from the client which part of stock's parts list is pointed at (a pointer topic like `NovaVesselPointer`, by part name). The engine's class is in no message. |
+| Power (no spec yet; TANK-13, TANK-52) | The power section in the editor: batteries full, solar arrays and RTGs at rated output, fuel cells, avionics, reaction wheels, lights, cryocoolers at their rated draw | Per-part rated power on the document ("per-part rated power", topic-protocol §5.4 "not on the topic yet"): each part's batteries (J), producers and consumers (W) with their kind, and each cooled slice's rated cooler draw. A power budget (supply against demand at rated figures, time on batteries) would be the server's preview. |
+| Comms (no spec yet) | Antennas and their reach, a probe core's command store, in design | Antennas and command parts in the document, or the catalogue's definitions of them. |
+| ENG-21 | Engines grouped by the tanks they reach, with what is left of each propellant | In the editor the reverse is served (a tank's engines). For flight, an engine topic. |
+| TANK-14, TANK-52 | A cooler's heat among the heat sources | A thermal model and topic. |
+| Craft files (DEC-93) | Cost; VAB or SPH; crafts of other saves; a thumbnail | Not in `CraftFileSummary`. No place is left for a thumbnail. |
+
+### 20.3 Dragging in KSP's browser
+
+The old editor found that KSP's CEF dropped a captured pointer's moves, and listened on the document instead. Every drag here (a slice's edge, the starting-amount slider, a part or stage in the stack) now goes through `ui/drag.ts`: it asks for pointer capture, and listens for moves, release and cancel on the document only, never on the element. A captured event bubbles to the document too, so each move is handled exactly once whether capture works or not; the drag also ends if the window loses focus or the component goes. `loadout/editor.test.ts` drives the slider with moves sent to the document alone, as CEF would deliver them. Not checked in the game.
+
+### 20.4 Not verified
+
+Nothing here has been seen in the game: the drags in CEF, typing in the description's text area (keys are stopped from bubbling, which may not be enough to keep them from KSP), the right-click reaching the tank by the server's id, and how the clipped double label looks at the game's UI scales.
+
