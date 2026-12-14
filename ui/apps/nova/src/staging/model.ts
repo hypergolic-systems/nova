@@ -66,6 +66,23 @@ export interface DocPart {
   tankVolume: number;
   /** The only resources its tank may be given; empty: any. */
   tankHolds: string[];
+  /** Its rated electrical figures (POW-28): watts, positive for
+   *  generation, negative for consumption; by the server's device kind. */
+  ratedPower: { kind: number; watts: number }[];
+  /** Joules; 0 for no battery. */
+  batteryCapacity: number;
+}
+
+/** What a stage gives when the server burns the craft stage by stage
+ *  (STAGE-29). */
+export interface StagePreview {
+  /** m/s. */
+  deltaV: number;
+  /** Thrust over weight at ignition, against 9.80665 m/s²; 0 if it burns
+   *  nothing. */
+  twr: number;
+  /** Seconds. */
+  burnTime: number;
 }
 
 export interface DocTank {
@@ -85,6 +102,8 @@ export interface DocStage {
   /** Detached parts holding a place in the stage (not in `parts`). A
    *  stage can be removed only when it has neither. */
   looseParts: number;
+  /** The server's preview; undefined until it has one. */
+  preview?: StagePreview;
 }
 
 export interface CraftDoc {
@@ -113,6 +132,11 @@ export interface CraftDoc {
   unsaved: boolean;
   /** The craft file it was last saved to or opened from; '' if none. */
   savedFile: string;
+  /** The craft's power budget from rated figures (POW-28), the server's
+   *  sums; undefined until it has one. */
+  powerBudget?: { generation: number; consumption: number; storage: number };
+  /** Why the stages have no preview; '' otherwise. */
+  previewProblem: string;
 }
 
 /** A craft file the server keeps. Its name is its key. */
@@ -173,6 +197,8 @@ export interface StageRow {
   /** The tanks this stage drops when it fires, and what else they feed
    *  (STAGE-16, STAGE-20). Empty when it drops no tank. */
   drops: StageDrop[];
+  /** Its delta-v and thrust-to-weight, from the server (STAGE-29). */
+  preview?: StagePreview;
 }
 
 /** Tanks of one kind that one stage drops, alike in what they feed. */

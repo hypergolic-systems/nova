@@ -2286,3 +2286,186 @@ fn a_decoupler_cuts_the_joint_at_its_explosive_node_and_stays_if_that_faces_away
         }
     }
 }
+
+// ---- Previews: delta-v, thrust-to-weight and the power budget ------------
+
+/// The latest EDITOR_CRAFT frame the UI was sent.
+fn last_craft(s: &Session) -> tp::EditorCraft {
+    s.outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter().rev())
+        .flat_map(|(_, m)| m.events.iter().rev())
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::EditorCraft(c)) => Some(c.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("an EDITOR_CRAFT frame")
+}
+
+fn subscribe_craft(s: &mut Session) {
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 77, topic: Some(tp::TopicRef { kind: TopicKind::EditorCraft as i32, id: 0 }) }));
+}
+
+#[test]
+fn stage29_one_stage_gives_the_rocket_equation_and_its_thrust_to_weight_at_ignition() {
+    let mut s = Session::new("dv-one", Catalog::builtin().clone());
+    subscribe_craft(&mut s);
+    let ids = build(&mut s, "One", &[("probeCore", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    let doc = s.core.world().editor.clone().unwrap();
+    let catalog = s.core.catalog().clone();
+    let m0 = doc.loaded_mass(&catalog);
+    let dry: f64 = doc.craft_parts().map(|p| p.def.as_ref().unwrap().dry_mass).sum();
+    let engine = doc.part(ids[2]).unwrap().engine().unwrap().clone();
+    let craft = last_craft(&s);
+    let stage = craft.stages.iter().find(|st| st.parts.contains(&ids[2])).expect("the engine's stage");
+    let p = stage.preview.clone().expect("a preview");
+    let g0 = nova_server::preview::G0;
+    let rocket = engine.isp * g0 * (m0 / dry).ln();
+    // The rocket equation, to what the cryogens boil off in the burn.
+    assert!((p.delta_v - rocket).abs() < 1e-4 * rocket, "{} m/s against {rocket} m/s", p.delta_v);
+    assert!((p.twr - engine.max_thrust / (m0 * g0)).abs() < 1e-12, "{}", p.twr);
+    assert!((p.start_mass - m0).abs() < 1e-9 && (p.end_mass - dry).abs() < 1e-3, "{p:?}");
+    assert!((p.burn_time - (m0 - dry) / engine.max_mass_flow()).abs() < 1e-3 * p.burn_time);
+    assert!(craft.preview_problem.is_empty());
+}
+
+#[test]
+fn stage29_a_staged_craft_gives_per_stage_what_a_burn_of_it_in_flight_gives() {
+    // The two-stage fixture: the booster burns its tank, the decoupler
+    // drops it, the upper stage burns. The preview's delta-v per stage
+    // against the same craft launched and flown through the control
+    // channel at full throttle, its delta-v integrated from the server's
+    // masses and thrust frame by frame.
+    let mut s = Session::new("dv-two", Catalog::builtin().clone());
+    subscribe_craft(&mut s);
+    let ids = build(
+        &mut s,
+        "Two",
+        &[("probeCore", None), ("cryoTank", Some(0)), ("vacEngine", Some(1)), ("decoupler", Some(2)), ("boosterTank", Some(3)), ("boosterEngine", Some(4))],
+    );
+    let craft = last_craft(&s);
+    let previews: Vec<(Vec<u32>, tp::StagePreview)> =
+        craft.stages.iter().filter(|st| !st.parts.is_empty()).map(|st| (st.parts.clone(), st.preview.clone().unwrap_or_default())).collect();
+    assert!(previews.len() >= 2, "{previews:?}");
+    let burning: Vec<&(Vec<u32>, tp::StagePreview)> = previews.iter().filter(|p| p.1.delta_v > 0.0).collect();
+    assert_eq!(burning.len(), 2, "the booster's stage and the upper stage burn: {previews:?}");
+    for (parts, p) in &previews {
+        if p.delta_v == 0.0 {
+            assert_eq!((p.twr, p.burn_time), (0.0, 0.0), "a stage that burns nothing shows zero: {parts:?}");
+        }
+    }
+
+    // Fly it.
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    let mut seq = 1;
+    let mut ut = 0.02;
+    frame_at(&mut s, seq, ut, 1.0);
+    let dt = 0.25;
+    for (_, p) in &previews {
+        s.command(cp::command::Op::Stage(cp::Stage {}));
+        let start = ut;
+        let mut dv = 0.0;
+        while ut < start + p.burn_time + 1.0 {
+            let w = s.core.world();
+            let vessel = &w.vessels[&v];
+            let (f, m0, rate) = (vessel.parts.iter().map(|q| q.thrust()).sum::<f64>(), vessel.mass(ut), -vessel.parts.iter().map(|q| q.mass(ut).rate).sum::<f64>());
+            let next = (ut + dt).min(start + p.burn_time);
+            let step = if next > ut { next - ut } else { dt };
+            let next = ut + step;
+            seq += 1;
+            frame_at(&mut s, seq, next, 1.0);
+            let m1 = s.core.world().vessels[&v].mass(next);
+            if f > 0.0 {
+                dv += if rate > 0.0 && m0 > m1 { f / rate * (m0 / m1).ln() } else { f / m0 * step };
+            }
+            ut = next;
+            if ut >= start + p.burn_time {
+                break;
+            }
+        }
+        // Within the frame's resolution: an event inside a frame is taken
+        // at the frame's start.
+        assert!((dv - p.delta_v).abs() <= 2e-3 * p.delta_v.max(1.0), "flown {dv} m/s against the preview's {} m/s", p.delta_v);
+    }
+    let _ = ids;
+}
+
+#[test]
+fn pow28_the_editor_budget_is_every_parts_rated_figures_and_it_is_on_the_frame() {
+    // Shipped parts: an OKTO (5 W of avionics, 360 kJ; its 1000 W test load
+    // is not counted), a fixed panel (90 W), an RTG at its 125 W when new,
+    // a spotlight (50 W), a Z-100 (900 kJ).
+    let mut s = Session::new("budget", common::shipped_catalog());
+    subscribe_craft(&mut s);
+    let ids = build(
+        &mut s,
+        "Budget",
+        &[("probeCoreOcto.v2", None), ("solarPanels5", Some(0)), ("rtg", Some(0)), ("spotLight1.v2", Some(0)), ("batteryPack", Some(0))],
+    );
+    let craft = last_craft(&s);
+    let budget = craft.power_budget.expect("a budget");
+    // The OKTO's wheel draws 15 W to recharge (rated, not simulated yet).
+    assert_eq!((budget.generation, budget.consumption, budget.storage), (90.0 + 125.0, 5.0 + 15.0 + 50.0, 360_000.0 + 900_000.0));
+    let part = |id: u32| craft.parts.iter().find(|p| p.id == id).unwrap();
+    let kinds = |id: u32| part(id).rated_power.iter().map(|r| (r.kind, r.watts)).collect::<Vec<_>>();
+    use tp::PowerDeviceKind as K;
+    assert_eq!(kinds(ids[0]), vec![(K::Load as i32, -5.0), (K::ReactionWheel as i32, -15.0)]);
+    assert_eq!(kinds(ids[2]), vec![(K::Rtg as i32, 125.0)]);
+    assert_eq!(part(ids[4]).battery_capacity, 900_000.0);
+}
+
+#[test]
+fn stage29_what_a_preview_of_a_large_craft_costs() {
+    // Thirty stages of decoupler, tank and engine under a probe core: 91
+    // parts and 60 stages, recomputed once per change of the document.
+    let mut s = Session::new("dv-large", Catalog::builtin().clone());
+    let mut parts: Vec<(&str, Option<usize>)> = vec![("probeCore", None)];
+    for k in 0..30 {
+        let parent = if k == 0 { 0 } else { parts.len() - 1 };
+        parts.push(("decoupler", Some(parent)));
+        parts.push(("boosterTank", Some(parts.len() - 1)));
+        parts.push(("boosterEngine", Some(parts.len() - 1)));
+    }
+    build(&mut s, "Large", &parts);
+    let doc = s.core.world().editor.clone().unwrap();
+    let catalog = s.core.catalog().clone();
+    let wall = std::time::Instant::now();
+    let p = nova_server::preview::Preview::of(&doc, &catalog);
+    let took = wall.elapsed();
+    let burning = p.stages.iter().filter(|x| x.delta_v > 0.0).count();
+    eprintln!("preview of {} parts, {} stages ({burning} burning): {took:?}", doc.craft_parts().count(), p.stages.len());
+    assert!(p.problem.is_none() && burning >= 1, "{:?}", p.problem);
+    assert_eq!(nova_server::preview::Preview::of(&doc, &catalog), p, "deterministic");
+}
+
+#[test]
+fn eng22_the_catalogue_says_what_an_engine_is_before_it_is_placed() {
+    let mut s = Session::new("catalog-parts", common::shipped_catalog());
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 9, topic: Some(tp::TopicRef { kind: TopicKind::Catalog as i32, id: 0 }) }));
+    let catalog = s
+        .outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter())
+        .flat_map(|(_, m)| &m.events)
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::Catalog(c)) => Some(c.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the catalogue");
+    let lvt45 = catalog.parts.iter().find(|p| p.name == "liquidEngine2.v2").expect("the LV-T45");
+    let e = lvt45.engine.clone().expect("an engine");
+    assert_eq!((e.class.as_str(), e.max_thrust, e.isp, e.gimbal_range, e.solid_motor), ("booster", 215_000.0, 315.0, 3.0, false));
+    let shares: Vec<(String, f64)> = e.propellants.iter().map(|p| (p.resource.clone(), p.fraction)).collect();
+    assert_eq!(shares, vec![("RP-1".to_string(), 0.4), ("Liquid Oxygen".to_string(), 0.6)]);
+    assert_eq!(lvt45.dry_mass, 1500.0);
+    // Every part the server simulates is there, and only those.
+    assert_eq!(catalog.parts.len(), s.core.catalog().parts().count());
+}

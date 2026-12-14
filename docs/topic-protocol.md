@@ -248,7 +248,15 @@ What a UI can rely on:
 
 Dragging one part out of a stage that holds only it into a new stage is one command (`new_stage_at`); the emptied stage goes in the same step, and `new_stage_at` is counted before it goes.
 
-Not on the topic yet: previews (delta-v, TWR, power: `EDITOR_PREVIEW`), decoupler options, per-part rated power, part definitions for a part-info view, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id).
+Previews (protocol 11): the server burns the document stage by stage on its own simulation and puts each stage's delta-v and thrust-to-weight on it (`CraftStage.preview`), and each part's rated electrical figures (`CraftPart.rated_power`, `battery_capacity`) and their sums (`EditorCraft.power_budget`) on the frame; `preview_problem` says why there is no burn. They are recomputed when the document changes (its revision), not per frame. docs/design/staging.md STAGE-29, power.md POW-28.
+
+Not on the topic yet: decoupler options, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id).
+
+Changes from protocol version 10 to 11 (2026-12-13), the editor's previews:
+- `CraftStage` gained `preview` (`StagePreview`: delta-v, thrust-to-weight at ignition, thrust, burn time, start and end mass).
+- `CraftPart` gained `rated_power` (`RatedPower`: device kind and watts) and `battery_capacity`; `EditorCraft` gained `power_budget` (`PowerBudget`) and `preview_problem`.
+- `PowerDeviceKind` gained `REACTION_WHEEL`, `ION_ENGINE`, `RADIATOR_PUMP` and `LANDING_LEG`, for rated figures only.
+- `Catalog` gained `parts` (`PartInfo`, `EngineInfo`): every part the server simulates, before it is placed (§5.5).
 
 Changes from protocol version 8 to 9 (2026-12-13):
 - *Starting amounts.* `LoadoutSlice` gained `amount` (litres at launch), in frames and in `SetTankLoadout`, where it is required: a slice sent without one launches empty. `LoadTanksForEngine` keeps the fill fraction of each resource that stays.
@@ -305,7 +313,7 @@ What is simulated and what is not:
 
 A slice is launched with its cooler at its highest stage; `SetTankCooling` sets the stage in flight.
 
-Part definitions are not here yet.
+Part definitions (protocol 11): `parts`, every part the server simulates as `PartInfo`: title, dry mass, whether it commands or decouples, tank volume, rated electrical figures and battery, and for an engine `EngineInfo` (class, vacuum thrust and specific impulse, gimbal range, propellants by volume, solid or not). For a parts-list popup (ENG-22, EDIT-36); the hover itself is not on the topic.
 
 ### 5.6 Craft files: `CRAFT_FILES`
 

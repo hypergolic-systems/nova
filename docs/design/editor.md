@@ -137,11 +137,11 @@ Each of these is a rule of its own elsewhere, or here; this list is the porting 
 
 | What | Rule |
 |---|---|
-| The power budget: rated generation against consumption, and battery capacity | POW-28 |
-| Delta-v and thrust-to-weight per stage | STAGE-29 |
+| ~~The power budget: rated generation against consumption, and battery capacity~~ (served and shown, 2026-12-13) | POW-28 |
+| ~~Delta-v and thrust-to-weight per stage~~ (served and shown, 2026-12-13) | STAGE-29 |
 | A decoupler's Full Separation | STAGE-12 |
 | Staging anything but engines and decouplers (landing legs set to wait for staging) | STAGE-3 |
-| What an engine is, on pointing at it in the parts list | ENG-22, EDIT-36 |
+| What an engine is, on pointing at it in the parts list (the data is on `CATALOG`; the hover is not) | ENG-22, EDIT-36 |
 | The part-info popup in place of stock's tooltip, with a turning 3-D picture of the part | EDIT-36 |
 | The right-click menu on a part | EDIT-37 |
 | Setting a part's starting pose in the editor (landing legs extended at launch, or waiting for staging) | EDIT-38 |
@@ -162,7 +162,7 @@ Source: `Nova/Telemetry/NovaPartTopic.cs` ops `setLandingLegStartsDeployed`, `se
 
 ## 10. Noted, not rules
 
-- **The editor's vessel view** is the flight view in "design" mode: name, part count, staging, propellant and tank loadouts come from the server; engines, power and comms from the old mod's part topics (new UI `EditorHud.svelte`, `vessel/adapters/legacy.svelte.ts`; `docs/ui-design.md` §16), so on the server path those three are empty. That is a stopgap of the new UI, not a behaviour; the behaviours it stands in for are POW-28, ENG-22 and STAGE-29.
+- **The editor's vessel view** is the flight view in "design" mode: name, part count, staging with each stage's delta-v and thrust-to-weight (STAGE-29), propellant and tank loadouts, engines, and the power budget (POW-28) come from the server; comms is named as not served.
 - **Stock's save confirmation.** Stock's Save asks before replacing a file of the same name, but checks for a `.craft` file (`EditorLogic.saveShip`, `ShipConstruction.GetSavePath`); under the old mod, which wrote `.nvc` files, it is not clear the question was ever asked. The new Save as says beforehand that a name is taken (EDIT-20); plain Save replaces the craft's own file without asking.
 - **Subassemblies.** Stock's subassemblies were not looked at for this extraction; nothing of Nova's handles them, old or new.
 - **`docs/architecture.md` §9** still says an unloaded tank "says so in `notices`"; the field was removed in topic protocol 8 (TANK-30).

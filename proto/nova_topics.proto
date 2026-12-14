@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 10;
+  PROTOCOL_VERSION_CURRENT = 11;
 }
 
 // ---------------------------------------------------------------------------
@@ -530,6 +530,19 @@ enum PowerDeviceKind {
   // An RTG: a generator whose output decays (`rtg`). Its rated power is
   // what it can give now.
   POWER_DEVICE_KIND_RTG = 8;
+  // Rated figures the editor's budget counts though the server does not
+  // simulate the device yet (docs/design/power.md POW-22, POW-24, ENG-18).
+  POWER_DEVICE_KIND_REACTION_WHEEL = 9;
+  POWER_DEVICE_KIND_ION_ENGINE = 10;
+  POWER_DEVICE_KIND_RADIATOR_PUMP = 11;
+  POWER_DEVICE_KIND_LANDING_LEG = 12;
+}
+
+// A device's rated power as the editor's budget counts it (POW-28).
+message RatedPower {
+  PowerDeviceKind kind = 1;
+  // Watts: positive for generation, negative for consumption.
+  double watts = 2;
 }
 
 // How far a panel that unfolds is unfolded.
@@ -646,6 +659,36 @@ message EditorCraft {
   // It follows a RenameCraftFile. Not necessarily the craft's own name:
   // SaveCraft can name another.
   string saved_file = 14;
+  // The craft's power budget from rated figures (docs/design/power.md
+  // POW-28): every part's generation and consumption (CraftPart.rated_power)
+  // and battery capacity, summed. Panels at their full rating whatever
+  // their orientation; test loads not counted.
+  PowerBudget power_budget = 15;
+  // Why the stages have no delta-v (CraftStage.preview is zero): the craft
+  // cannot be launched, so it cannot be burnt. Empty otherwise.
+  string preview_problem = 16;
+}
+
+message PowerBudget {
+  double generation = 1;   // watts
+  double consumption = 2;  // watts, positive
+  double storage = 3;      // joules
+}
+
+// What a stage gives when the craft is burnt stage by stage on the
+// server's own simulation (docs/design/staging.md STAGE-29): each stage
+// fired in order at full throttle, burning until the tanks the next
+// stage with a decoupler drops have stopped feeding (or nothing gives
+// thrust), what it drops counting for nothing after. Vacuum figures.
+message StagePreview {
+  double delta_v = 1;     // m/s
+  // Thrust at ignition over weight at ignition, against 9.80665 m/s².
+  // Zero for a stage that burns nothing.
+  double twr = 2;
+  double thrust = 3;      // newtons, at ignition
+  double burn_time = 4;   // seconds
+  double start_mass = 5;  // kilograms, after what the stage drops
+  double end_mass = 6;    // kilograms
 }
 
 message CraftPart {
@@ -727,6 +770,10 @@ message CraftPart {
   // anything else. The definition's figures, for display.
   double max_thrust = 23;
   double isp = 24;
+  // Its rated electrical figures (POW-28), and its battery's capacity,
+  // joules (zero for none).
+  repeated RatedPower rated_power = 25;
+  double battery_capacity = 26;
 }
 
 message EnginePropellant {
@@ -757,6 +804,9 @@ message CraftStage {
   // `parts`. A stage is empty, and RemoveStage takes it, only when both
   // are nothing.
   uint32 loose_parts = 3;
+  // Its delta-v and thrust-to-weight (StagePreview). Recomputed by the
+  // server whenever the document changes.
+  StagePreview preview = 4;
 }
 
 // CRAFT_FILES: the craft files the server keeps (docs/topic-protocol.md
@@ -789,6 +839,32 @@ message Catalog {
   repeated Resource resources = 1;
   // Indexed by InsulationTier.
   repeated Insulation insulation = 2;
+  // Every part the server simulates, by name: what it is before it is
+  // placed (docs/design/engines.md ENG-22; editor.md EDIT-36).
+  repeated PartInfo parts = 3;
+}
+
+message PartInfo {
+  string name = 1;   // KSP's part name
+  string title = 2;
+  double dry_mass = 3;  // kilograms
+  bool command = 4;
+  bool decoupler = 5;
+  double tank_volume = 6;  // litres; zero for no tank
+  EngineInfo engine = 7;   // absent for no engine
+  repeated RatedPower rated_power = 8;
+  double battery_capacity = 9;  // joules
+}
+
+message EngineInfo {
+  // booster, sustainer, vacuum or ionic: a label (ENG-26); empty if the
+  // definition gives none.
+  string class = 1;
+  double max_thrust = 2;     // newtons, vacuum
+  double isp = 3;            // seconds, vacuum
+  double gimbal_range = 4;   // degrees; zero for none
+  repeated EnginePropellant propellants = 5;
+  bool solid_motor = 6;
 }
 
 message Resource {

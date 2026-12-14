@@ -497,6 +497,13 @@
                 {/if}
               </div>
             {/each}
+            {#if r.stage.preview && r.stage.partCount > 0}
+              <!-- What the server's burn of the craft gives this stage
+                   (STAGE-29): delta-v, and thrust-to-weight at ignition. -->
+              <div class="stk__dv">
+                {Math.round(r.stage.preview.deltaV)} m/s{r.stage.preview.twr > 0 ? `, TWR ${r.stage.preview.twr.toFixed(2)}` : ''}
+              </div>
+            {/if}
             {#each r.stage.drops as d (`${d.title}|${d.feeds.join('|')}`)}
               <!-- What this stage drops, for propellant: tanks, and the
                    other stages they are marked to feed (STAGE-20). -->
@@ -666,6 +673,7 @@
   }
 
   /* A quiet line, not a row: it cannot be carried. */
+  .stk__dv { padding: 0 6px 3px 26px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; font-variant-numeric: tabular-nums; }
   .stk__drop { padding: 0 6px 3px 26px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; }
   .stk__drop--feeds { color: var(--nv-fg-2); }
 

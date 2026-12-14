@@ -193,3 +193,9 @@ pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
 pub fn close(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol
 }
+
+/// Every definition Nova ships, every part taken on trust (no KSP, no
+/// configs): for tests that build with any shipped part.
+pub fn shipped_catalog() -> nova_server::catalog::Catalog {
+    nova_server::catalog::Catalog::from_dirs(None, &[shipped_definitions()])
+}

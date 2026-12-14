@@ -1,0 +1,313 @@
+//! What the editor shows of a craft before it flies, worked out by the
+//! server from the document alone (docs/topic-protocol.md §5.4): its
+//! power budget from rated figures (docs/design/power.md POW-28), and the
+//! delta-v and thrust-to-weight of each stage from a burn of the craft on
+//! the server's own simulation (docs/design/staging.md STAGE-29).
+//!
+//! The burn is the flight's: the document is launched into a scratch world
+//! ([`World::launch_craft`]), so reach, feed marks and drain order are the
+//! solver's, exactly as they will be in flight, and staging fires engines
+//! and cuts decouplers by the flight's rules ([`World::separate`],
+//! [`crate::world::Vessel::decoupler_cuts`]). Nothing is worked out a
+//! second way.
+//!
+//! The assumptions are the old editor's (`Nova.Core/Resources/
+//! DeltaVSimulation.cs`, `Nova/Telemetry/NovaStageTopic.cs`):
+//! - every stage fires in order, its engines at full throttle;
+//! - a stage burns until the tanks the next stage with a decoupler drops
+//!   have stopped feeding anything (or, with no such stage, until nothing
+//!   gives thrust): the moment a player would stage;
+//! - what is dropped counts for nothing after;
+//! - thrust and specific impulse are the vacuum figures (ENG-7);
+//! - the thrust-to-weight ratio is against 9.80665 m/s² (standard
+//!   gravity, as the old editor and stock's VAB had it).
+//!
+//! Where the old code is silent the choices are provisional (staging.md
+//! STAGE-50 to STAGE-52): the ratio is the stage's thrust at ignition over
+//! its mass at ignition; the delta-v integrates the thrust over the mass
+//! the vessel actually loses, boil-off included (`F/ṁ · ln(m0/m1)`
+//! between events, exact on the solver's piecewise-constant rates); a
+//! stage that fires and then burns nothing shows zero.
+//!
+//! It is recomputed only when the document changes (its revision), never
+//! per frame: [`Preview::of`] is pure and deterministic, a function of the
+//! document and the catalogue.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::catalog::{Catalog, PartDef};
+use crate::craft::{CraftDoc, DocPart, StageId};
+use crate::resources::Sims;
+use crate::world::{Kinematics, PartId, Situation, World};
+
+/// Standard gravity, m/s²: what the editor's thrust-to-weight ratio is
+/// against (STAGE-29).
+pub const G0: f64 = 9.80665;
+
+/// A burn longer than this is taken as one that never ends: a cap on the
+/// simulation, seconds (about 116 days).
+const MAX_BURN: f64 = 1.0e7;
+
+/// Thrust below this, newtons, is none.
+const NO_THRUST: f64 = 1e-6;
+
+/// A tank flowing slower than this to what draws on it, litres per
+/// second, has stopped.
+const STOPPED: f64 = 1e-9;
+
+/// Events one stage may take before the burn is given up as unbounded.
+const MAX_EVENTS: usize = 100_000;
+
+/// One stage of the craft as the burn found it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StagePreview {
+    /// The document's stage.
+    pub stage: StageId,
+    /// m/s.
+    pub delta_v: f64,
+    /// At ignition, against [`G0`]. Zero for a stage that burns nothing.
+    pub twr: f64,
+    /// Newtons at ignition.
+    pub thrust: f64,
+    /// Seconds.
+    pub burn_time: f64,
+    /// Kilograms, at the stage's firing (after what it drops) and at its
+    /// end.
+    pub start_mass: f64,
+    pub end_mass: f64,
+}
+
+/// A part's rated electrical figures (POW-28).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartPower {
+    /// Watts each, by kind: generation positive, consumption negative.
+    pub devices: Vec<(RatedKind, f64)>,
+    /// Joules.
+    pub battery: f64,
+}
+
+/// What a rated figure is (POW-28): the kinds of the power view, and those
+/// the server does not simulate yet but whose rating the design gives.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RatedKind {
+    Avionics,
+    Solar,
+    FuelCell,
+    Rtg,
+    Generator,
+    Cryocooler,
+    Light,
+    ReactionWheel,
+    IonEngine,
+    RadiatorPump,
+    LandingLeg,
+}
+
+/// The editor's previews of one revision of the document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preview {
+    pub revision: u64,
+    pub stages: Vec<StagePreview>,
+    /// By part, for the craft's parts that have any.
+    pub power: BTreeMap<PartId, PartPower>,
+    /// Watts and joules over the craft (POW-28).
+    pub generation: f64,
+    pub consumption: f64,
+    pub storage: f64,
+    /// Why the burn could not be worked out, if it could not (a craft that
+    /// cannot be launched).
+    pub problem: Option<String>,
+}
+
+impl Preview {
+    /// The previews of `doc` as it is now.
+    pub fn of(doc: &CraftDoc, catalog: &Catalog) -> Preview {
+        let mut p = Preview { revision: doc.revision, ..Preview::default() };
+        for part in doc.craft_parts() {
+            if let Some(power) = rated(part, catalog) {
+                p.generation += power.devices.iter().map(|d| d.1).filter(|w| *w > 0.0).sum::<f64>();
+                p.consumption -= power.devices.iter().map(|d| d.1).filter(|w| *w < 0.0).sum::<f64>();
+                p.storage += power.battery;
+                p.power.insert(part.id, power);
+            }
+        }
+        match burn(doc, catalog) {
+            Ok(stages) => p.stages = stages,
+            Err(why) => {
+                p.problem = Some(why);
+                p.stages = doc.stages.iter().map(|s| StagePreview { stage: s.id, ..StagePreview::default() }).collect();
+            }
+        }
+        p
+    }
+}
+
+/// A part's rated power, from its definition and loadout (POW-28): each
+/// panel's rating whatever its orientation, each fuel cell's, each RTG's
+/// when new; avionics, each wheel's recharge rating, lights, ion engines
+/// at full, cryocoolers at their highest stage, radiator pumps at full,
+/// landing-leg motors at full. Test loads are not counted.
+pub fn rated(part: &DocPart, catalog: &Catalog) -> Option<PartPower> {
+    rated_def(part.def.as_deref()?, part.loadout(), catalog)
+}
+
+/// [`rated`] for a definition and the tank loadout it is given.
+pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &Catalog) -> Option<PartPower> {
+    let mut devices = Vec::new();
+    if def.load_watts > 0.0 {
+        devices.push((RatedKind::Avionics, -def.load_watts));
+    }
+    if let Some(s) = def.solar.as_ref().filter(|s| s.watts > 0.0) {
+        devices.push((RatedKind::Solar, s.watts));
+    }
+    if let Some(c) = &def.fuel_cell {
+        devices.push((RatedKind::FuelCell, c.watts));
+    }
+    if def.generator_watts > 0.0 {
+        devices.push((if def.rtg_half_life.is_some() { RatedKind::Rtg } else { RatedKind::Generator }, def.generator_watts));
+    }
+    if def.light_watts > 0.0 {
+        devices.push((RatedKind::Light, -def.light_watts));
+    }
+    let inert = |table: &str, key: &str| def.inert.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)));
+    if let Some(w) = inert("reaction_wheel", "power_w").filter(|w| *w > 0.0) {
+        devices.push((RatedKind::ReactionWheel, -w));
+    }
+    if let Some(w) = inert("ion_engine", "rated_power_w").filter(|w| *w > 0.0) {
+        devices.push((RatedKind::IonEngine, -w));
+    }
+    if let Some(per) = inert("radiator", "power_per_cooling_w").filter(|w| *w > 0.0) {
+        // At full: its larger cooling, in an atmosphere (POW-24's table).
+        let cooling = inert("radiator", "vacuum_cooling_w").unwrap_or(0.0).max(inert("radiator", "atm_cooling_w").unwrap_or(0.0));
+        devices.push((RatedKind::RadiatorPump, -per * cooling));
+    }
+    if let Some(w) = inert("landing_leg", "motor_power_w").filter(|w| *w > 0.0) {
+        devices.push((RatedKind::LandingLeg, -w));
+    }
+    // Cryocoolers at the highest stage each slice's tier has.
+    let cooling: f64 = loadout
+        .iter()
+        .map(|t| {
+            let top = crate::catalog::cooling_max_stage(t.tier);
+            let r = catalog.resource(&t.resource);
+            r.map_or(0.0, |r| crate::catalog::cooler_watts_per_litre(r, t.tier, top).0 * t.capacity)
+        })
+        .sum();
+    if cooling > 0.0 {
+        devices.push((RatedKind::Cryocooler, -cooling));
+    }
+    let battery = def.battery.unwrap_or(0.0);
+    (!devices.is_empty() || battery > 0.0).then_some(PartPower { devices, battery })
+}
+
+/// Burn the craft stage by stage (see the module notes).
+fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> {
+    let craft = doc.to_craft(catalog)?;
+    // The document's stages that hold parts of the craft, in firing order:
+    // the craft's stage indices count those (`CraftDoc::to_craft`).
+    let in_craft: BTreeSet<PartId> = doc.craft_parts().map(|p| p.id).collect();
+    let fired: Vec<StageId> = doc.stages.iter().filter(|s| s.parts.iter().any(|p| in_craft.contains(p))).map(|s| s.id).collect();
+    let mut out: BTreeMap<StageId, StagePreview> = doc.stages.iter().map(|s| (s.id, StagePreview { stage: s.id, ..Default::default() })).collect();
+
+    let mut world = World::new("preview");
+    // Nowhere in particular: no body, always lit, nothing to orbit.
+    let kinematics = Kinematics {
+        body: u32::MAX,
+        position: [0.0; 3],
+        velocity: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        angular_velocity: [0.0; 3],
+        situation: Situation::Orbiting,
+    };
+    let v = world.launch_craft(catalog, &craft, kinematics).map_err(|e| e.to_string())?;
+    world.vessels.get_mut(&v).ok_or("no vessel")?.throttle = 1.0;
+    let bodies = nova_sim::Ephemeris::new(Vec::new());
+    let mut sims = Sims::with_workers(1);
+    sims.sync(&mut world, &bodies);
+
+    for stage_id in fired {
+        // Fire it, as `core::op_stage` does.
+        let Some(vessel) = world.vessels.get_mut(&v) else { break };
+        if vessel.stages.is_empty() {
+            break;
+        }
+        let stage = vessel.stages.remove(0);
+        let cuts = vessel.decoupler_cuts();
+        let mut separate = Vec::new();
+        for id in &stage {
+            let Some(part) = vessel.part_mut(*id) else { continue };
+            if part.def().is_some_and(|d| d.engine.is_some()) {
+                part.ignited = true;
+            }
+            if let Some(cut) = cuts.get(id) {
+                separate.push(*cut);
+            }
+        }
+        vessel.dirty = true;
+        for part in separate {
+            if world.find_part(part) != Some(v) || world.vessels.get(&v).is_some_and(|x| x.root() == part) {
+                continue;
+            }
+            // What is dropped counts for nothing after.
+            if let Ok(piece) = world.separate(v, part) {
+                world.vessels.remove(&piece);
+            }
+        }
+        sims.sync(&mut world, &bodies);
+        let preview = out.get_mut(&stage_id).ok_or("no stage")?;
+        burn_stage(&mut world, &mut sims, &bodies, v, preview)?;
+    }
+    Ok(doc.stages.iter().filter_map(|s| out.remove(&s.id)).collect())
+}
+
+/// Burn the vessel's current stage until the next stage that drops tanks
+/// would be fired, or nothing gives thrust.
+fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: crate::world::VesselId, p: &mut StagePreview) -> Result<(), String> {
+    let mass = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.mass(w.ut));
+    let thrust = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.thrust()).sum::<f64>());
+    p.start_mass = mass(world);
+    // The tanks whose emptying ends the stage: those the next firing that
+    // cuts something drops; without one, every tank.
+    let trigger: BTreeSet<PartId> = {
+        let x = world.vessels.get(&v).ok_or("no vessel")?;
+        let cuts = x.decoupler_cuts();
+        let discard = x.discard_stages();
+        let next = x.stages.iter().enumerate().find(|(_, s)| s.iter().any(|id| cuts.contains_key(id))).map(|(i, _)| x.stage_number(i));
+        x.parts.iter().filter(|q| next.is_none_or(|n| discard.get(&q.id) == Some(&n))).map(|q| q.id).collect()
+    };
+    let flowing = |w: &World| -> bool {
+        w.vessels.get(&v).is_some_and(|x| {
+            x.parts.iter().filter(|q| trigger.contains(&q.id)).flat_map(|q| &q.tanks).any(|t| t.density > 0.0 && (t.level.rate + t.boiloff_rate).abs() > STOPPED)
+        })
+    };
+    let started = world.ut;
+    let mut first = true;
+    for _ in 0..MAX_EVENTS {
+        let f = thrust(world);
+        if !(f > NO_THRUST) || !flowing(world) {
+            break;
+        }
+        if first {
+            p.thrust = f;
+            p.twr = f / (p.start_mass * G0);
+            first = false;
+        }
+        let m0 = mass(world);
+        let rate = -world.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.mass(world.ut).rate).sum::<f64>());
+        let next = sims.next_event(v).filter(|t| t.is_finite() && *t > world.ut).unwrap_or(started + MAX_BURN).min(started + MAX_BURN);
+        let ut = world.ut;
+        sims.advance(world, bodies, next);
+        let m1 = mass(world);
+        p.delta_v += if rate > 0.0 && m1 > 0.0 && m0 > m1 { f / rate * (m0 / m1).ln() } else if m0 > 0.0 { f / m0 * (next - ut) } else { 0.0 };
+        if next >= started + MAX_BURN {
+            return Err("a stage burns without end".into());
+        }
+    }
+    p.burn_time = world.ut - started;
+    p.end_mass = mass(world);
+    if p.delta_v == 0.0 {
+        p.twr = 0.0;
+        p.thrust = 0.0;
+    }
+    Ok(())
+}

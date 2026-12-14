@@ -33,6 +33,7 @@ pub mod logging;
 pub mod net;
 pub mod orbit;
 pub mod pool;
+pub mod preview;
 pub mod resources;
 pub mod save;
 pub mod topics;

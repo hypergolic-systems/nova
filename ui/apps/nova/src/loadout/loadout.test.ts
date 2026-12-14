@@ -305,7 +305,8 @@ describe('the editor\'s view from the document alone', () => {
     expect(loaded).toBeCloseTo(dry + fuel, 9);
     expect(fuel).toBeLessThan(doc.parts.flatMap((p) => p.tanks).reduce((a, t) => a + t.capacity * density(t.resource), 0));
     expect(craftMass(doc, undefined).loaded).toBeUndefined();
-    expect(EDITOR_UNSERVED).toEqual(['pwr', 'com']);
+    // Power comes from the server's budget (POW-28); comms is not served yet.
+    expect(EDITOR_UNSERVED).toEqual(['com']);
   });
 
   it('STAGE-16, STAGE-23: names the stages for propellant by what drops them, in drain order, with their engines', () => {

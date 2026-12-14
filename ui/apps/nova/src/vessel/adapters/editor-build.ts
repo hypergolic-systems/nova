@@ -7,13 +7,14 @@
 // (the old mod's part topics are not served under the new client):
 // docs/ui-design.md §20 lists what each missing piece needs from the server.
 
-import { sampleRamp, type Fact, type Subsystem, type SubsystemId, type Unit } from '../../design/model';
+import { PowerDeviceKind } from '@nova/topic-client/proto';
+import { sampleRamp, type Fact, type Store, type Subsystem, type SubsystemId, type Unit } from '../../design/model';
 import { designTankRows, propellantMass } from '../../loadout/build';
 import type { CatalogDoc, LoadoutModel } from '../../loadout/model';
 import type { CraftDoc } from '../../staging/model';
 import { fmtMass } from '../../components/loadout/codes';
 import { fmtPercent } from '../../ui/format';
-import { groupUnits, qty, tankStores, totalOf } from '../build';
+import { batteryStore, groupUnits, powerSubsystem, qty, tankStores, totalOf } from '../build';
 import type { Instrument, SectionExtras } from '../view-model';
 
 export interface DesignPropulsion {
@@ -24,7 +25,48 @@ export interface DesignPropulsion {
 
 /** The subsystems of a craft in the editor that the document does not
  *  describe yet, named so their absence is not read as "none". */
-export const EDITOR_UNSERVED: SubsystemId[] = ['pwr', 'com'];
+export const EDITOR_UNSERVED: SubsystemId[] = ['com'];
+
+/** What each rated device is, as the power view names it. */
+const RATED_KIND: Record<number, string> = {
+  [PowerDeviceKind.LOAD]: 'avionics',
+  [PowerDeviceKind.SOLAR_PANEL]: 'solar panel',
+  [PowerDeviceKind.FUEL_CELL]: 'fuel cell',
+  [PowerDeviceKind.RTG]: 'RTG, when new',
+  [PowerDeviceKind.GENERATOR]: 'generator',
+  [PowerDeviceKind.CRYOCOOLER]: 'cryocoolers at full',
+  [PowerDeviceKind.LIGHT]: 'light',
+  [PowerDeviceKind.REACTION_WHEEL]: 'reaction wheel, recharging',
+  [PowerDeviceKind.ION_ENGINE]: 'ion engine at full',
+  [PowerDeviceKind.RADIATOR_PUMP]: 'radiator pump at full',
+  [PowerDeviceKind.LANDING_LEG]: 'landing-leg motor',
+};
+
+/** The editor's power section from the server's rated figures (POW-28):
+ *  each part's generation and consumption, the batteries' capacity, and
+ *  the server's sums. Nothing is worked out here but grouping. */
+export function designPower(doc: CraftDoc | undefined): { subsystem: Subsystem | undefined; extras: SectionExtras } {
+  if (!doc?.powerBudget) return { subsystem: undefined, extras: {} };
+  const supply: Unit[] = [];
+  const demand: Unit[] = [];
+  const batteries: Store[] = [];
+  const parts: Record<string, string[]> = {};
+  for (const p of doc.parts) {
+    p.ratedPower.forEach((r, i) => {
+      const id = `pwr/rated/${p.id}:${i}`;
+      const u: Unit = { id, name: p.title, count: 1, active: 1, state: 'on', value: Math.abs(r.watts), note: RATED_KIND[r.kind] };
+      parts[id] = [String(p.id)];
+      (r.watts > 0 ? supply : demand).push(u);
+    });
+    if (p.batteryCapacity > 0) {
+      const id = `pwr/ec/${p.id}`;
+      batteries.push({ id, code: 'EC', name: p.title, unit: 'J', count: 1, amount: { ut: 0, value: p.batteryCapacity, rate: 0, min: 0, max: p.batteryCapacity } });
+      parts[id] = [String(p.id)];
+    }
+  }
+  const sub = powerSubsystem(batteryStore(batteries, 0), supply, demand, doc.powerBudget.generation, 'design');
+  return { subsystem: sub, extras: sub ? { parts } : {} };
+}
 
 /** The engines of the craft as rated-thrust rows: one row per engine,
  *  engines of one definition as one group that opens to them. A solid

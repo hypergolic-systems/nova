@@ -2,7 +2,9 @@
 // mode, from nova-server's craft document alone (EDITOR_CRAFT, CATALOG,
 // CRAFT_FILES): its name and part count, whether it can be launched, its
 // propulsion (tanks at their starting amounts, engines at rated thrust and
-// specific impulse, the craft's mass), staging, and the craft bar.
+// specific impulse, the craft's mass), its power budget from rated figures
+// (POW-28), staging with each stage's delta-v and thrust-to-weight
+// (STAGE-29), and the craft bar.
 //
 // Nothing here reads the old mod's topics (`NovaPart`, `NovaEditorShipStructure`,
 // `NovaPartInfo`): nothing serves them under the new client. What the
@@ -16,7 +18,7 @@ import type { CraftFilesModel } from '../../craft/model';
 import { useEditorCraft, type EditorCraft } from '../../staging/editor.svelte';
 import { stagingHeadline } from '../../staging/model';
 import type { VesselViewModel } from '../view-model';
-import { EDITOR_UNSERVED, designPropulsion } from './editor-build';
+import { EDITOR_UNSERVED, designPower, designPropulsion } from './editor-build';
 
 export interface EditorModelRef {
   readonly current: VesselViewModel;
@@ -30,6 +32,7 @@ export interface EditorModelRef {
 export function editorModel(craft: EditorCraft, focusPart: number | null, highlight: (ids: string[]) => void): VesselViewModel {
   const doc = craft.doc;
   const prp = designPropulsion(doc, craft.loadout, focusPart);
+  const pwr = designPower(doc);
   const parts = doc?.parts.length ?? 0;
   return {
     vessel: {
@@ -42,7 +45,7 @@ export function editorModel(craft: EditorCraft, focusPart: number | null, highli
       parts,
       launchedUt: Number.NaN,
       orbit: { body: '', ap: null, pe: null, period: null, inclination: null },
-      subsystems: prp.subsystem ? { prp: prp.subsystem } : {},
+      subsystems: { ...(prp.subsystem ? { prp: prp.subsystem } : {}), ...(pwr.subsystem ? { pwr: pwr.subsystem } : {}) },
     },
     loaded: true,
     notices: [],
@@ -50,7 +53,7 @@ export function editorModel(craft: EditorCraft, focusPart: number | null, highli
     mode: 'design',
     craft: craft.status,
     forecasts: false,
-    extras: { prp: prp.extras },
+    extras: { prp: prp.extras, pwr: pwr.extras },
     extraSections: [
       {
         id: 'staging',

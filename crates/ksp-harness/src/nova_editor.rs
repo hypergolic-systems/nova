@@ -49,6 +49,11 @@ pub const ALL: &[Scenario] = &[
         run: power,
     },
     Scenario {
+        name: "nova-editor-preview",
+        about: "the editor's previews (STAGE-29, POW-28): the slice craft built in the editor has a power budget and a delta-v and thrust-to-weight on each stage from the server; launched and flown at full throttle, staged as each stage's tanks run dry, the delta-v KSP's own thrust and mass give each burning stage is the preview's within 1 %",
+        run: preview,
+    },
+    Scenario {
         name: "nova-editor-loadout",
         about: "starting amounts, the craft's name and description, craft files renamed and deleted, the explosive node: a craft with its decoupler upside down and its tank a quarter full is renamed and described from the UI's channel (stock's fields follow), saved, its file renamed and deleted, opened again, launched at the mass the document gave, burnt to the predicted burn-out, and staged: the decoupler stays with the pod",
         run: loadout,
@@ -1508,5 +1513,89 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("fuel_cell_on_off", format!("on at UT {:.0} at {:.4} of the total, off at UT {:.0} at {:.4}", s.0, s.1 / capacity, e.0, e.1 / capacity));
     ctx.check((s.1 / capacity - 0.2).abs() < 1e-3, format!("it started at a fifth of the batteries' total ({:.4})", s.1 / capacity))?;
     ctx.check((e.1 / capacity - 0.8).abs() < 1e-3, format!("and stopped at four fifths ({:.4})", e.1 / capacity))?;
+    crate::nova::finish(ctx, log_from, warnings)
+}
+
+/// One sample of the flown vessel: KSP's UT, the thrust KSP applied and
+/// its mass, kilograms.
+fn thrust_and_mass(ctx: &mut Ctx, id: u32) -> Result<(f64, f64, f64)> {
+    let all = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&all, id)?;
+    Ok((f(&all["ut"]), f(&v["applied_thrust"]), f(&v["mass"])))
+}
+
+/// Burn at full throttle until the vessel has given no thrust for a
+/// second of game time after giving some; the delta-v KSP's thrust and
+/// mass give over the burn, by the trapezoid rule.
+fn burn_out(ctx: &mut Ctx, id: u32, limit_s: u64) -> Result<f64> {
+    let deadline = Instant::now() + Duration::from_secs(limit_s);
+    let mut last = thrust_and_mass(ctx, id)?;
+    let (mut dv, mut burnt, mut quiet_since) = (0.0, false, f64::NAN);
+    loop {
+        if Instant::now() > deadline {
+            bail!("the stage did not burn out in {limit_s} s (delta-v so far {dv:.1} m/s)");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let now = thrust_and_mass(ctx, id)?;
+        if now.0 > last.0 && now.2 > 0.0 && last.2 > 0.0 {
+            dv += 0.5 * (last.1 / last.2 + now.1 / now.2) * (now.0 - last.0);
+        }
+        if now.1 > 0.0 {
+            burnt = true;
+            quiet_since = f64::NAN;
+        } else if burnt && quiet_since.is_nan() {
+            quiet_since = now.0;
+        }
+        last = now;
+        if burnt && !quiet_since.is_nan() && now.0 - quiet_since > 1.0 {
+            return Ok(dv);
+        }
+    }
+}
+
+fn preview(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    ctx.step("build the slice craft in the editor");
+    enter_editor(ctx)?;
+    let core = pick(ctx, "probeCoreOcto.v2")?;
+    let battery = add(ctx, "batteryBankMini", core, stack("bottom"))?[0];
+    let upper_tank = add(ctx, "fuelTankSmallFlat", battery, stack("bottom"))?[0];
+    let upper = add(ctx, "liquidEngine3.v2", upper_tank, stack("bottom"))?[0];
+    let decoupler = add(ctx, "Decoupler.1", upper, stack("bottom"))?[0];
+    let lower_tank = add(ctx, "fuelTank", decoupler, stack("bottom"))?[0];
+    let lower = add(ctx, "liquidEngine2.v2", lower_tank, stack("bottom"))?[0];
+    let doc = document(ctx)?;
+    let stage_of = |part: u32| doc.stages.iter().position(|st| st.parts.contains(&part));
+    let order = (stage_of(lower), stage_of(decoupler), stage_of(upper));
+    ctx.check(order == (Some(0), Some(1), Some(2)), format!("the LV-T45 fires first, then the decoupler, then the LV-909 ({order:?})"))?;
+    let previews: Vec<tp::StagePreview> = doc.stages.iter().map(|st| st.preview.clone().unwrap_or_default()).collect();
+    ctx.metric("preview", previews.iter().map(|p| format!("{:.1} m/s TWR {:.2} over {:.1} s", p.delta_v, p.twr, p.burn_time)).collect::<Vec<_>>().join("; "));
+    ctx.check(previews[0].delta_v > 0.0 && previews[0].twr > 1.0, format!("the first stage lifts off: {:?}", previews[0]))?;
+    ctx.check(previews[1].delta_v == 0.0 && previews[1].twr == 0.0, "the decoupler's stage burns nothing and shows zero")?;
+    ctx.check(previews[2].delta_v > 0.0, format!("the upper stage burns: {:?}", previews[2]))?;
+    let budget = doc.power_budget.clone().unwrap_or_default();
+    // The OKTO's 5 W and its wheel's 15 W against nothing; 360 kJ and 1.8 MJ.
+    ctx.check(
+        budget.generation == 0.0 && budget.consumption == 20.0 && budget.storage == 360_000.0 + 1_800_000.0,
+        format!("the power budget is the parts' rated figures ({budget:?})"),
+    )?;
+    let _ = (core, upper_tank, lower_tank);
+
+    ctx.step("fly it: full throttle, staging as each stage's tanks run dry");
+    let id = launch(ctx)?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let first = burn_out(ctx, id, 240)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let second = burn_out(ctx, id, 600)?;
+    set_throttle(ctx, 0.0)?;
+    ctx.metric("flown", format!("{first:.1} m/s, then {second:.1} m/s"));
+    for (flown, p, what) in [(first, &previews[0], "the LV-T45's stage"), (second, &previews[2], "the LV-909's stage")] {
+        let off = (flown - p.delta_v) / p.delta_v;
+        ctx.check(off.abs() < 0.01, format!("{what}: flown {flown:.1} m/s, the preview said {:.1} m/s ({:+.2} %)", p.delta_v, off * 100.0))?;
+    }
     crate::nova::finish(ctx, log_from, warnings)
 }

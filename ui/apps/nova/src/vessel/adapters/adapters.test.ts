@@ -340,3 +340,30 @@ describe('what every adapter owes the view', () => {
     expect(Object.keys(tilesFor(model.vessel, model.notices, model.ut)).sort()).toEqual(['com', 'crw', 'lss', 'prp', 'pwr', 'sci', 'thm']);
   });
 });
+
+describe('the editor shows the server\'s previews (POW-28, STAGE-29)', () => {
+  it('the power section is the parts\' rated figures and the server\'s budget, and each stage carries its delta-v', async () => {
+    const { designPower } = await import('./editor-build');
+    const { craftFromWire } = await import('../../staging/wire');
+    const { buildStaging } = await import('../../staging/build');
+    const { create } = await import('@bufbuild/protobuf');
+    const { EditorCraftSchema } = await import('@nova/topic-client/proto');
+    const wire = create(EditorCraftSchema, {
+      revision: 3n,
+      name: 'Budget',
+      root: 1,
+      parts: [
+        { id: 1, title: 'OKTO', ratedPower: [{ kind: PowerDeviceKind.LOAD, watts: -5 }], batteryCapacity: 360_000 },
+        { id: 2, parent: 1, title: 'OX-STAT', ratedPower: [{ kind: PowerDeviceKind.SOLAR_PANEL, watts: 90 }] },
+      ],
+      stages: [{ id: 7, parts: [1], preview: { deltaV: 1234.4, twr: 1.52, burnTime: 60 } }],
+      powerBudget: { generation: 90, consumption: 5, storage: 360_000 },
+    });
+    const doc = craftFromWire(wire);
+    const pwr = designPower(doc).subsystem!;
+    expect(pwr.flows[0].units.map((u) => u.value)).toEqual([90]);
+    expect(pwr.flows[1].units.map((u) => u.value)).toEqual([5]);
+    expect(pwr.stores[0].amount.max).toBe(360_000);
+    expect(buildStaging(doc).stages[0].preview).toEqual({ deltaV: 1234.4, twr: 1.52, burnTime: 60 });
+  });
+});

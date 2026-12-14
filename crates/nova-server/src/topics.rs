@@ -36,6 +36,8 @@ pub struct View<'a> {
     pub saved_file: &'a str,
     /// The craft files there are.
     pub craft_files: &'a [nova_proto::control::CraftSummary],
+    /// The editor's previews of the open document, as of its revision.
+    pub preview: Option<&'a crate::preview::Preview>,
 }
 
 pub type ConnId = u64;
@@ -561,7 +563,7 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::EditorCraft => match &world.editor {
-            Some(doc) => data(sub, false, editor_payload(doc, view.history, view.unsaved, view.saved_file)),
+            Some(doc) => data(sub, false, editor_payload(doc, view.history, view.unsaved, view.saved_file, view.preview)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::Catalog => data(sub, false, catalog_payload(view.catalog)),
@@ -642,13 +644,17 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
                 }
             })
             .collect(),
+        parts: catalog.parts().map(|p| part_info(p, catalog)).collect(),
     })
 }
 
 /// The open craft document as a UI draws it: the craft's parts and the
 /// staging order (docs/topic-protocol.md §5.4). Loose parts are counted,
 /// not listed.
-pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, saved_file: &str) -> Payload {
+pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, saved_file: &str, preview: Option<&crate::preview::Preview>) -> Payload {
+    // A preview of another revision is not this document's.
+    let preview = preview.filter(|p| p.revision == doc.revision);
+    let stage_preview: BTreeMap<u32, &crate::preview::StagePreview> = preview.map(|p| p.stages.iter().map(|s| (s.stage, s)).collect()).unwrap_or_default();
     let in_craft: BTreeSet<PartId> = doc.craft_parts().map(|p| p.id).collect();
     let stage_of: BTreeMap<PartId, u32> =
         doc.stages.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
@@ -692,6 +698,8 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     tank_feeds: p.config.feeds.clone(),
                     max_thrust: p.engine().map_or(0.0, |e| e.max_thrust),
                     isp: p.engine().map_or(0.0, |e| e.isp),
+                    rated_power: preview.and_then(|x| x.power.get(&p.id)).map(|x| rated_power(&x.devices)).unwrap_or_default(),
+                    battery_capacity: def.and_then(|d| d.battery).unwrap_or(0.0),
                 }
             })
             .collect(),
@@ -702,6 +710,14 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                 id: s.id,
                 parts: s.parts.iter().copied().filter(|p| in_craft.contains(p)).collect(),
                 loose_parts: s.parts.iter().filter(|p| !in_craft.contains(p)).count() as u32,
+                preview: stage_preview.get(&s.id).map(|x| pb::StagePreview {
+                    delta_v: x.delta_v,
+                    twr: x.twr,
+                    thrust: x.thrust,
+                    burn_time: x.burn_time,
+                    start_mass: x.start_mass,
+                    end_mass: x.end_mass,
+                }),
             })
             .collect(),
         loose_parts: doc.loose_parts().count() as u32,
@@ -712,7 +728,63 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
         description: doc.description.clone(),
         unsaved,
         saved_file: saved_file.to_string(),
+        power_budget: preview.map(|x| pb::PowerBudget { generation: x.generation, consumption: x.consumption, storage: x.storage }),
+        preview_problem: preview.and_then(|x| x.problem.clone()).unwrap_or_default(),
     })
+}
+
+/// Rated figures as the wire has them.
+fn rated_power(devices: &[(crate::preview::RatedKind, f64)]) -> Vec<pb::RatedPower> {
+    use crate::preview::RatedKind as R;
+    use pb::PowerDeviceKind as K;
+    devices
+        .iter()
+        .map(|(kind, watts)| pb::RatedPower {
+            kind: match kind {
+                R::Avionics => K::Load,
+                R::Solar => K::SolarPanel,
+                R::FuelCell => K::FuelCell,
+                R::Rtg => K::Rtg,
+                R::Generator => K::Generator,
+                R::Cryocooler => K::Cryocooler,
+                R::Light => K::Light,
+                R::ReactionWheel => K::ReactionWheel,
+                R::IonEngine => K::IonEngine,
+                R::RadiatorPump => K::RadiatorPump,
+                R::LandingLeg => K::LandingLeg,
+            } as i32,
+            watts: *watts,
+        })
+        .collect()
+}
+
+/// What a part is, for the parts list (ENG-22, EDIT-36).
+fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
+    let loadout: &[crate::catalog::TankDef] = if crate::craft::fixed_contents(def) { &def.tanks } else { &[] };
+    let power = crate::preview::rated_def(def, loadout, catalog);
+    pb::PartInfo {
+        name: def.name.clone(),
+        title: def.title.clone(),
+        dry_mass: def.dry_mass,
+        command: def.command,
+        decoupler: def.decoupler.is_some(),
+        tank_volume: crate::craft::tank_volume(def).unwrap_or(0.0),
+        engine: def.engine.as_ref().map(|e| pb::EngineInfo {
+            class: def.unused.get("engine.class").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            max_thrust: e.max_thrust,
+            isp: e.isp,
+            gimbal_range: def
+                .unused
+                .get("engine.gimbal")
+                .and_then(|g| g.get("range_deg"))
+                .and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)))
+                .unwrap_or(0.0),
+            propellants: engine_propellants(e),
+            solid_motor: e.solid,
+        }),
+        rated_power: power.as_ref().map(|p| rated_power(&p.devices)).unwrap_or_default(),
+        battery_capacity: def.battery.unwrap_or(0.0),
+    }
 }
 
 /// What an engine burns, as shares by volume.

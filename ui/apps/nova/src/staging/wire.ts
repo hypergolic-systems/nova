@@ -50,8 +50,15 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       tankEngines: [...p.tankEngines],
       tankLoadedFor: p.tankLoadedFor,
       tankFixed: p.tankFixed,
+      ratedPower: p.ratedPower.map((r) => ({ kind: r.kind, watts: r.watts })),
+      batteryCapacity: p.batteryCapacity,
     })),
-    stages: w.stages.map((s) => ({ id: s.id, parts: [...s.parts], looseParts: s.looseParts })),
+    stages: w.stages.map((s) => ({
+      id: s.id,
+      parts: [...s.parts],
+      looseParts: s.looseParts,
+      preview: s.preview ? { deltaV: s.preview.deltaV, twr: s.preview.twr, burnTime: s.preview.burnTime } : undefined,
+    })),
     looseParts: w.looseParts,
     launchable: w.launchable,
     problem: w.problem,
@@ -60,6 +67,10 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
     description: w.description,
     unsaved: w.unsaved,
     savedFile: w.savedFile,
+    powerBudget: w.powerBudget
+      ? { generation: w.powerBudget.generation, consumption: w.powerBudget.consumption, storage: w.powerBudget.storage }
+      : undefined,
+    previewProblem: w.previewProblem,
   };
 }
 

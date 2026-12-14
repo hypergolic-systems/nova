@@ -435,6 +435,8 @@ pub struct Core {
     /// session and this timeline: not saved, and started afresh by a new
     /// document, an opened file and a new world.
     history: craft::History,
+    /// The editor's previews of the open document (`refresh_preview`).
+    preview: Option<crate::preview::Preview>,
     /// What the open document was when it was last saved to a craft file
     /// or opened from one, and which file: what "unsaved" is measured
     /// against. `None`: nothing was saved or opened since the document
@@ -506,6 +508,7 @@ impl Core {
             pending_saves: Vec::new(),
             next_snapshot: 1,
             history: craft::History::default(),
+            preview: None,
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
@@ -672,11 +675,28 @@ impl Core {
         self.send_control(cp::server_to_client::Kind::Notice(cp::Notice { text }));
     }
 
+    /// The editor's previews, worked out again when the open document is
+    /// not the one they are of (`preview::Preview::of`): on a change, never
+    /// per frame.
+    fn refresh_preview(&mut self) {
+        let Some(doc) = &self.world.editor else {
+            self.preview = None;
+            return;
+        };
+        if self.preview.as_ref().is_some_and(|p| p.revision == doc.revision) {
+            return;
+        }
+        self.preview = Some(crate::preview::Preview::of(doc, &self.catalog));
+    }
+
     fn flush_topics(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         let mut results = std::mem::take(&mut self.topic_results);
         if pending.is_empty() && results.is_empty() {
             return;
+        }
+        if pending.editor {
+            self.refresh_preview();
         }
         let clock = self.clock_frame();
         let view = topics::View {
@@ -689,6 +709,7 @@ impl Core {
             unsaved: self.unsaved(),
             saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
+            preview: self.preview.as_ref(),
         };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
@@ -2889,6 +2910,9 @@ impl Core {
                 if self.world.vessels.contains_key(&topic.id) && self.sims.time_of(topic.id).is_some_and(|t| t < self.world.ut) {
                     self.catch_up();
                 }
+                if kind == tp::TopicKind::EditorCraft {
+                    self.refresh_preview();
+                }
                 let view = topics::View {
             world: &self.world,
             catalog: &self.catalog,
@@ -2899,6 +2923,7 @@ impl Core {
             unsaved: self.unsaved(),
             saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
+            preview: self.preview.as_ref(),
         };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
