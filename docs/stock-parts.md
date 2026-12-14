@@ -63,8 +63,8 @@ The four *analysis only* rows are about **stock's behaviour, not about Nova part
 | …… offered to the player, of 461 | 144 |
 | …… not offered (`HighGainAntenna5`, `Size2LFB`) | 2 |
 | … ReStock Plus parts (`data/Parts/Restock`) | 77 |
-| Of the 144 player stock parts with a design: everything in the definition is simulated today | 0 |
-| … every component is simulated; some attributes are declared and unused | 78 |
+| Of the 144 player stock parts with a design: everything in the definition is simulated today | 4 |
+| … every component is simulated; some attributes are declared and unused | 74 |
 | … at least one component is declared and inert | 66 |
 | Player stock parts the old design removed from the game (`!PART`) | 16 |
 | Player stock parts with no design: not Nova parts (the backlog) | 301 |
@@ -72,7 +72,7 @@ The four *analysis only* rows are about **stock's behaviour, not about Nova part
 
 Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were removed from the game by the old design, and **301 have none**: they are the backlog for the owner to design (§1.3). Two more designed stock parts are not offered to the player (`HighGainAntenna5`, the old model of the HG-5; `Size2LFB`, the old Twin-Boar). 77 further definitions are for ReStock Plus parts; they are kept apart in `data/Parts/Restock`, and on an install without ReStock Plus the server warns once for each and does not use it.
 
-"Everything in the definition is simulated" is **0**, because every ported definition declares at least one thing the server does not act on yet, if only a battery's rate limit or a tank's volume. The useful split is the next two rows: **78** player parts have every *component* simulated (tanks, engines, batteries, decouplers, the two fuel cells, the fixed solar panel, the RTG as a constant generator) and only attributes unused; **66** carry at least one component that is inert.
+"Everything in the definition is simulated" is **4** (the four stack decouplers, now that the explosive node is acted on); every other ported definition declares at least one thing the server does not act on yet, if only a battery's rate limit or a tank's volume. The useful split is the next two rows: **78** player parts (those 4 and 74 more) have every *component* simulated (tanks, engines, batteries, decouplers, the two fuel cells, the fixed solar panel, the RTG as a constant generator) and only attributes unused; **66** carry at least one component that is inert.
 
 <!-- census:designed-categories -->
 | Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | Removed by the old design | No design |
@@ -81,7 +81,7 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Cargo | 20 | 0 | 0 | 0 | 0 | 0 | 20 |
 | Communication | 9 | 9 | 0 | 0 | 9 | 0 | 0 |
 | Control | 9 | 8 | 0 | 0 | 8 | 0 | 1 |
-| Coupling | 30 | 13 | 0 | 7 | 6 | 4 | 13 |
+| Coupling | 30 | 13 | 4 | 3 | 6 | 4 | 13 |
 | Electrical | 19 | 16 | 0 | 9 | 7 | 0 | 3 |
 | Engine | 42 | 27 | 0 | 25 | 2 | 6 | 9 |
 | FuelTank | 55 | 29 | 0 | 29 | 0 | 3 | 23 |
@@ -94,7 +94,7 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Structural | 51 | 0 | 0 | 0 | 0 | 0 | 51 |
 | Thermal | 12 | 6 | 0 | 0 | 6 | 0 | 6 |
 | Utility | 32 | 1 | 0 | 0 | 1 | 0 | 31 |
-| **All** | **461** | **144** | **0** | **78** | **66** | **16** | **301** |
+| **All** | **461** | **144** | **4** | **74** | **66** | **16** | **301** |
 <!-- /census:designed-categories -->
 
 No part of the airframe has a design: no wing, fin, nose cone, adapter without propellant, strut, truss, fairing, bay or wheel. The old design covered what its simulation covered (propulsion, power, command, comms, a little science and thermal) and left structure to stock.
@@ -130,16 +130,15 @@ The definition format (`crates/nova-server/src/defs.rs`) states everything that 
 | unused `engine.gimbal` | 15 | 10 | `SSME`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `engineLargeSkipper.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `smallRadialEngine.v2` |
 | unused `fuel_cell.manifold_l` | 2 | 0 | `FuelCell`, `FuelCellArray` |
 | unused `fuel_cell.manifold_refill_l_per_s` | 2 | 0 | `FuelCell`, `FuelCellArray` |
-| unused `decoupler.explosive_node` | 7 | 7 | `Decoupler.0`, `Decoupler.1`, `Decoupler.2`, `Decoupler.3`, `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
 | unused `decoupler.crossfeed` | 3 | 0 | `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
 | unused `rtg.*` (all but `power_w`) | 1 | 0 | `rtg` |
 <!-- /census:inert -->
 
-Three of these change what a player sees today and are worth knowing before flying the ported parts:
+Two of these change what a player sees today and are worth knowing before flying the ported parts:
 
 - **A solar panel that unfolds is inert whole** (7 of the 8 panels). A folded panel making power would be worse than one making none.
 - **The ion engine is inert**: its thrust depends on electrical power and heat rejection the server does not model, and an engine that ignored them would be free thrust.
-- **`decoupler.explosive_node` is unused**: the server separates at the joint above the decoupler. That is right for `top` on a decoupler mounted the usual way and for `srf`; it is wrong for `bottom` (ReStock Plus's `restock-engine-les-2` and `restock-airlock-1`) and for a decoupler mounted upside down.
+- (`decoupler.explosive_node` is acted on since 2026-12-13: the server cuts the joint on that node, so a decoupler mounted upside down, and ReStock Plus's two `bottom` parts, separate as the old design had them. `docs/design/staging.md` STAGE-10.)
 
 ### 1.3 The backlog: stock parts with no design
 
@@ -927,7 +926,7 @@ The old design's data needed more than the schema had, and the schema now states
 
 | Added | For |
 |---|---|
-| `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds` | A tank as a volume the craft divides (§3.2). Checked against the `[[tank]]` slices and their insulation. |
+| `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank as a volume the craft divides (§3.2). Checked against the `[[tank]]` slices and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty. |
 | `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. `boiloff_per_day` is simulated (as `boiloff_per_s` was). |
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass`, the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. (The old nuclear engine is not carried over: §1.3.) |
@@ -1267,7 +1266,7 @@ What the converter noticed and did not change:
 These are unfinished rather than mis-scaled, and stay as the old design had them:
 
 1. **Only kerolox engines can burn a default tank.** Every LF/Ox tank defaults to RP-1 and oxygen; the methane, hydrogen and hypergolic engines burn nothing until a tank is filled for them, which no editor can do yet (§3.3).
-2. **Tank contents were reconfigurable in the old editor with no limits**: any tank, any registered resource (solid propellant in a fuel tank, oxygen in a booster), presets that lived in the UI and were not finished, tiers reset by every edit (issue #20). The format now has `holds` to limit a volume, and the converter sets it on the solid boosters only; that line is not the old design's.
+2. **Tank contents were reconfigurable in the old editor with no limits**: any tank, any registered resource (solid propellant in a fuel tank, oxygen in a booster), presets that lived in the UI and were not finished, tiers reset by every edit (issue #20). The format now has `holds` to limit a volume, and the converter sets it on the solid boosters only; that line is not the old design's. Nor is `fixed_contents`, which the converter sets wherever the old patch listed a single resource (30 definitions: 14 solid motors, 13 hydrazine tanks and pods, 3 xenon tanks), so that those start with their contents while every other tank starts empty (`docs/design/tanks.md` TANK-29).
 3. **Stock propellant left on parts.** Eight cockpits and the Mk2 docking port keep stock MonoPropellant; the MPO probe keeps its LiquidFuel and Oxidizer, the MTM stage its 3800 units of xenon, ReStock Plus's Pug its built-in LF/Ox; the two fuel cells keep their stock ElectricCharge buffer. The pods that *were* converted (Mk1, Mk1-3, and ReStock Plus's) show what was intended. Under the new architecture the client strips every stock resource, so these parts simply hold nothing: the definitions should gain tanks or the omission should be confirmed.
 4. **The OKTO2 is the only part with the probe model** (`NovaProbeModule`: SAS level and the stored-command ledger). Every other core has `NovaCommandModule`, which has neither: most were left with stock's `ModuleSAS` still on the part, and three ReStock Plus drone cores have it removed with no SAS level stated. Because the built-in antenna patch matched `NovaCommandModule`, the OKTO2 alone has **no antenna**, and because its patch removes stock's ElectricCharge and adds no battery, **no battery** either.
 5. **Decoupler crossfeed lists** (`ALLOWED_RESOURCE`: RP-1 and oxygen, upward) are on the three stock radial decouplers only, and name only kerolox. Staging-derived reach (D8) replaces them; they are kept as `decoupler.crossfeed` and unused.

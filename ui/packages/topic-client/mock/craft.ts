@@ -583,6 +583,8 @@ export class MockCraft {
         tankFixed: p.tankVolume > 0 && !p.auto,
         leavesWith: this.leavesWith(p),
         tankFeeds: [...(p.feeds ?? [])],
+        maxThrust: 0,
+        isp: 0,
       })),
       stages: this.stages.map((s) => ({
         id: s.id,

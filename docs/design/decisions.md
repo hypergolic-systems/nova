@@ -40,7 +40,7 @@ Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-sp
 | Id | Question | Where it stands now | Rules |
 |---|---|---|---|
 | DEC-24 | Stock's delta-v readout is patched off. Is that right while Nova has none of its own? | Off; nothing replaces it. | STAGE-29 |
-| DEC-28 | Are feed marks made by stage number or by decoupler? Per part or per tank? Can they change in flight? | By stage number, per part, fixed at launch; and the player cannot make one at all yet. | STAGE-20, STAGE-21 |
+| DEC-28 | Are feed marks made by stage number or by decoupler? Per part or per tank? Can they change in flight? | By stage number, per part, fixed at launch. The player sets marks in the editor (`SetTankFeeds`; STAGE-42). | STAGE-20, STAGE-21 |
 | DEC-29 | Do boosters dropped by the same event share propellant? | They do. In the old design they did not. | STAGE-22 |
 | DEC-32 | Are loadout changes sent per change, or drafted and applied? | Per change. | TANK-42 |
 | DEC-33 | Does the server refuse a bad loadout, or does the UI grey out what would be refused? | The server refuses and the UI shows its reason. | TANK-43 |
@@ -48,7 +48,7 @@ Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-sp
 | DEC-35 | Do only engines load tanks, or also RCS thrusters and fuel cells? | Only engines. | TANK-27 |
 | DEC-36 | May a staging change connect an engine to a tank and so load it? | Yes. | TANK-28 |
 | DEC-37 | Cooling hydrogen costs about 125 W per 2000 L under BAC by the old formulas. Is that the intended cost? | The old formulas stand. | TANK-13 |
-| DEC-40 | Which class are cryocoolers in when power is short? | Below avionics, with engines. In the old design they shared avionics' class. | TANK-15 |
+| DEC-40 | Which class are cryocoolers in when power is short? | With avionics, as in the old design (restored 2026-12-13, TANK-15): a shortage is shared between them. | TANK-15 |
 | DEC-41 | Does a copy take its source's stage as well as its configuration? | Both. | TANK-32, STAGE-36 |
 | DEC-43 | Is an empty tank in the editor shown dim, or as a caution? | Dim, with a grey mark and "empty". | TANK-30 |
 | DEC-46 | Which tank outputs vent by default, and is venting automatic or a valve the player works? | Not designed. | TANK-21 |
@@ -66,12 +66,14 @@ Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-sp
 | DEC-70 | Which resources may a general tank be given? The old UI offered six and left out NTO; the old code took anything. | Any fluid, NTO included; not solid propellant. | TANK-3, TANK-37 |
 | DEC-71 | "5 L per stock unit" has no stated exception, but monopropellant is 4 L per unit, xenon 0.05 L, and solids keep stock's mass. Are those intended? | As the old data had them. | TANK-6, TANK-7 |
 | DEC-72 | Is a tank that was loaded *automatically* frozen too, or is it reloaded when its engine is replaced by one that burns something else? | Frozen. | TANK-25 |
-| DEC-73 | Which tanks have fixed contents? Should single-resource tanks (monopropellant, xenon) be reconfigurable as every tank was in the old editor? | Solid motors and single-resource tanks are treated as fixed by the UI; the server restricts only solid motors. | TANK-29 |
+| DEC-73 | Which tanks have fixed contents? Should single-resource tanks (monopropellant, xenon) be reconfigurable as every tank was in the old editor? | Declared per part (`fixed_contents` in its definition): solid motors and the single-resource tanks. The UI treats them as fixed; the server restricts only solid motors. | TANK-29 |
 | DEC-74 | What does Balance do to the rest of the tank? The old one rebalanced fuel and oxygen within the room they had and left other slices alone; the new one fills the whole tank for one engine and removes what that engine does not burn. | The new behaviour. | TANK-44 |
-| DEC-75 | Which joint does a decoupler cut: the one at its explosive node (old), or the one to its parent (new)? | The parent's. | STAGE-10 |
+| DEC-75 | Which joint does a decoupler cut: the one at its explosive node (old), or the one to its parent (new)? | The one at its explosive node, as in the old design (restored 2026-12-13, STAGE-10). Where a craft does not say how the decoupler is attached: the parent's. | STAGE-10 |
 | DEC-76 | Hydrolox: the old UI balanced at 74 : 26, the old engines burn 75 : 25. Confirm the engines' figure. | The engine's definition is the one source. | ENG-2, TANK-46 |
 | DEC-77 | Flight tanks view: is the by-part arrangement wanted back, and should a low tank raise a caution by level alone (old: below 30 % and 10 %)? | By resource only; no caution from level. | TANK-48, TANK-51 |
 | DEC-78 | What can be staged besides engines and decouplers? The old design staged landing legs that were set to wait for it. | Engines and decouplers only. | STAGE-3 |
+| DEC-95 | Does setting only a starting amount make a tank "the player's" (never loaded automatically again, no longer shown as balanced for its engine)? | It does: any `SetTankLoadout` with slices does. | TANK-55 |
+| DEC-96 | The editor's craft and its files have no spec. Choices made while building them: the craft's description is not a step of undo (like its name); renaming a file does not rename the open craft; deleting the open craft's file leaves the craft open and unsaved; "unsaved" compares the craft with what was last saved or opened and is true for any craft never saved. | As described (`docs/topic-protocol.md` §5.4, §5.6). | The editor's craft (no spec yet) |
 
 ## 3. Open: other systems
 

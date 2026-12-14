@@ -782,8 +782,7 @@ Not verified: nothing has been seen in the game. In particular typing into a fie
 
 Waiting on the server:
 
-- **Starting amounts.** The old editor set how full each slice starts (a slider per slice, with empty and full pegs). `LoadoutSlice` has a capacity and no contents, and `SetTankLoadout` takes none: every slice launches full. When the slice carries a starting amount, each slice row gains its level and the mass line follows it.
-- **An empty tank by hand.** An empty loadout means "automatic", so the last slice cannot be removed.
+- *(Served since protocol 9, 2026-12-13; plain controls stand in until this section is redesigned.)* **Starting amounts**: `LoadoutSlice.amount`. Each slice row has a typed "starts with" field and Empty and Full buttons, and the mass figures follow the amounts; the old editor's slider is not drawn yet. **An empty tank by hand**: the last slice can be removed, and Automatic and Reset are a command of their own. **Feed marks** (STAGE-20): a row of checkboxes, one per stage number the tank could feed.
 - **The cooler's heat going somewhere.** It is reported and shown; nothing absorbs it until there is a thermal model, and there is no thermal section on the server's path to list it under.
 
 ### 18.9 The old editor, feature by feature
@@ -798,7 +797,7 @@ Waiting on the server:
 | "Add resource" on the free tile (context menu) | Kept, as buttons. Only fluids the tank may hold, from the catalogue. |
 | "Change to" another resource in place (context menu) | Restored this round. |
 | "Balance" to engine ratios | Restored this round under its name, for an engine that draws from the tank, with its ratios from the document. |
-| Starting amount per slice: slider, empty and full pegs, litres | **Waits on the server** (§18.8). |
+| Starting amount per slice: slider, empty and full pegs, litres | The server has it (protocol 9). A typed field with Empty and Full; **the slider waits on the UI design**. |
 | Mass per slice, and dry and wet in the footer | Per slice restored this round; the footer kept. |
 | Insulation tier track per cryogenic slice | Kept; tier names from the catalogue. |
 | Tier swap keeps the slice's footprint | Restored this round (the first port kept the capacity, so a full tank refused). |
@@ -859,15 +858,15 @@ The old mod kept stock's craft browser and fed it from the craft file's metadata
 | Stock's browser, as the old mod fed it | Now |
 |---|---|
 | Name, part count, stage count | In the list. |
-| Mass | Dry mass is in the list. **Loaded mass waits on the server** (`CraftFileSummary` has `dry_mass` only). |
+| Mass | Dry mass is in the list; loaded mass is served (protocol 9) and shown on a plain second line. |
 | Cost | **Waits on the server.** |
-| Description | **Waits on the server** (the file has none, and no command sets one). |
-| Thumbnail | **Waits on the server** (and on KSP, which renders it). |
+| Description | Served (protocol 9): set from the bar ("Describe") or stock's own field, shown under the bar and in the list. Plain controls. |
+| Thumbnail | Not provided: KSP has to render it and the file has to carry it (architecture §9). |
 | VAB or SPH | **Waits on the server.** |
 | Crafts of other saves ("all games") | **Waits on the server**: one directory of craft files. |
-| Delete | **Waits on the server**: no command. The row has no place for it yet. |
-| Rename a file; rename the craft in the editor | **Waits on the server**: no command (the craft's name is KSP's editor's). |
-| "Unsaved changes" before Load and New | **Waits on the server**: the document has no flag that says so. The bar asks every time instead. |
+| Delete | Served (protocol 9): a plain Delete on the row's second line, asked in place. |
+| Rename a file; rename the craft in the editor | Served (protocol 9): Rename on the row, and Rename on the bar. Plain controls. |
+| "Unsaved changes" before Load and New | Served (protocol 9): `EditorCraft.unsaved`. The bar shows "Not saved" and says so in the New question; it still asks every time, until this section is redesigned around the flag. |
 | Overwrite confirmation on save | "Save as" says beforehand that the name is taken. Plain Save writes the craft's own file. |
 
 ### 19.4 Not verified

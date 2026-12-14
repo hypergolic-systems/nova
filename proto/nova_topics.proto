@@ -653,6 +653,11 @@ message CraftPart {
   // a position in the order, not a stage: reordering the stages changes
   // what a mark means.
   repeated sint32 tank_feeds = 22;
+  // An engine: its thrust at full throttle, newtons, and its specific
+  // impulse, seconds (vacuum: the server models no other). Zero for
+  // anything else. The definition's figures, for display.
+  double max_thrust = 23;
+  double isp = 24;
 }
 
 message EnginePropellant {
@@ -687,7 +692,7 @@ message CraftStage {
 
 // CRAFT_FILES: the craft files the server keeps (docs/topic-protocol.md
 // §5.6). World scope (id 0). Never a delta: resent whole when a file is
-// written.
+// written, renamed or deleted.
 message CraftFiles {
   repeated CraftFileSummary crafts = 1;  // by name
 }

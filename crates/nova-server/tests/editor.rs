@@ -622,6 +622,12 @@ fn check_loadouts(craft: &tp::EditorCraft, catalog: &tp::Catalog) {
             assert!((p.propellants.iter().map(|x| x.fraction).sum::<f64>() - 1.0).abs() < 1e-12);
         }
         assert!(!p.solid_motor || p.engine);
+        // Exactly an engine has a thrust and a specific impulse: its definition's.
+        assert_eq!(p.engine, p.max_thrust > 0.0 && p.isp > 0.0);
+        if let Some(def) = nova_server::catalog::part_def(&p.name).and_then(|d| d.engine.clone()) {
+            assert_eq!((p.max_thrust, p.isp), (def.max_thrust, def.isp));
+        }
+        assert!(p.leaves_with >= -1 && p.tank_feeds.iter().all(|s| *s >= -1 && *s != p.leaves_with));
         // The engines a tank names are engines of the craft that are not
         // solid motors; only a tank names any; fixed contents are never
         // uninitialised.

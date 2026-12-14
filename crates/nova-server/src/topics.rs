@@ -625,6 +625,8 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     tank_fixed: def.is_some_and(crate::craft::fixed_contents),
                     leaves_with: leaves.get(&p.id).copied().unwrap_or(crate::world::NEVER_DISCARDED),
                     tank_feeds: p.config.feeds.clone(),
+                    max_thrust: p.engine().map_or(0.0, |e| e.max_thrust),
+                    isp: p.engine().map_or(0.0, |e| e.isp),
                 }
             })
             .collect(),

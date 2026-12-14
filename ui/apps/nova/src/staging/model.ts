@@ -40,6 +40,10 @@ export interface DocPart {
   /** A tank: the other stages it is marked as feeding, as stage numbers
    *  in the sense of `leavesWith`. */
   tankFeeds: number[];
+  /** An engine: thrust at full throttle, newtons, and specific impulse,
+   *  seconds. 0 for anything else. */
+  maxThrust: number;
+  isp: number;
   /** Its tank has nothing in it and nobody has chosen a loadout: the
    *  server loads it for the first engine connected to it. */
   tanksUninitialised: boolean;

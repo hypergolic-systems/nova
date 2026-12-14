@@ -39,6 +39,8 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       tanks: p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier, amount: t.amount })),
       leavesWith: p.leavesWith,
       tankFeeds: [...p.tankFeeds],
+      maxThrust: p.maxThrust,
+      isp: p.isp,
       dryMass: p.dryMass,
       tankVolume: p.tankVolume,
       tankHolds: [...p.tankHolds],
