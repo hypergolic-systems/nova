@@ -67,6 +67,16 @@ Decisions that are settled (details in `docs/architecture.md` §2):
 - The client owns SAS and the fast attitude loop for now; the server owns the mode, the targets and the resource accounting. Not built.
 - No backwards compatibility for save or craft files, or for the protocol. Old files can break freely.
 
+## Design specs
+
+What the game does for the player is specified in `docs/design/`: start at [`docs/design/README.md`](docs/design/README.md). Specs exist for tanks, staging and engines; `docs/design/decisions.md` is the one log of open and decided design questions.
+
+- **Read the spec for a system before changing it.** Every rule has a stable id (`TANK-7`), a status (Designed, Inherited, Provisional) and a port state (Ported, Not ported, Differs).
+- **A change to player-visible behaviour changes the spec in the same commit**, including the rule's port state and the test it cites.
+- **Never alter or drop a Designed or Inherited rule without the owner.** You may add Provisional rules for choices you had to make; log the question in `decisions.md`. Only the owner marks a rule Designed or closes a decision.
+- **A designed feature the new side cannot support yet is a porting gap to build**, not something to drop or to ask about: mark the rule Not ported and say what is missing.
+- **Tests cite rule ids** where the behaviour is testable. Numbers come from `data/` and the old mod, never from test fixtures.
+
 ## Build and test
 
 ```
