@@ -15,8 +15,6 @@
 #     this one was 1)
 #   - Hydrazine 20 L → 80 L (a monopropellant tank is 4 L per stock unit;
 #     this one was 1)
-#   - battery 3600000 J → 900000 J, and its rate 1000 W → 250 W (a battery
-#     is 9 kJ per stock unit of ElectricCharge; this one was 36)
 part = "restock-mk2-pod"
 dry_mass_kg = 1560         # ReStock Plus's mass: the patch leaves it alone
 command = true
@@ -27,8 +25,8 @@ power_w = 75               # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 900000        # stock: 100 units of ElectricCharge (9 kJ each)
-max_rate_w = 250           # in or out
+capacity_j = 3600000       # stock: 100 units of ElectricCharge (36 kJ each)
+max_rate_w = 1000          # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 5000

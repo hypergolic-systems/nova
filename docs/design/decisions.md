@@ -79,7 +79,7 @@ Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-sp
 
 | Id | Question | Where it stands now | Rules |
 |---|---|---|---|
-| DEC-22 | Old pod and probe-core battery sizes: 27 "scaling corrections" put every battery at 9 kJ per stock unit, which may have undone a deliberate re-spec by class of part. | Corrected; deleting the 27 rows restores the old sizes (`docs/stock-parts.md` §10.1). | POW-5 |
+| DEC-22 | Old pod and probe-core battery sizes: 27 "scaling corrections" put every battery at 9 kJ per stock unit, which may have undone a deliberate re-spec by class of part. | Restored, 2026-12-13: every battery in `data/` holds the old design's capacity and rate again. The correction had been ordered by mistake; the old sizes are designed (a round mass of battery at 50 Wh/kg chosen by class of part, commits `83e8a03`, `582d622`, `dcfa3bf`; POW-5), and a port does not change designed values. The 27 `BatteryPerCharge` rows and the rule are gone from `CORRECTIONS`. Left open for the owner to close. | POW-5 |
 | DEC-65 | How many priority classes are there, and are they fixed per kind of component or set by the player? | Two in use (`docs/solver-spec.md` §9 question 4). See DEC-40. | POW-18 |
 | DEC-66 | Producer preference: a fixed rule (free before fuelled) or a rank the player sets? | Fixed (`docs/solver-spec.md` §9 question 3). | POW-17 |
 | DEC-79 | Fairness within a class: equal satisfaction, or equal rate? | Satisfaction (`docs/solver-spec.md` §9 question 1). | POW-18 |

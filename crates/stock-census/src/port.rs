@@ -437,12 +437,6 @@ pub enum Rule {
     /// in the old data); a monopropellant tank is 4 L of hydrazine per
     /// stock unit, which is stock's mass exactly (7 of 13).
     TankScale(f64),
-    /// The battery holds 9 kJ per unit of the stock ElectricCharge it
-    /// replaces, as all five battery parts and the MPO probe do (6 of 33;
-    /// the other 27 follow eleven different rates from 0.9 to 60 kJ with
-    /// no comment saying why), and charges or discharges in an hour
-    /// (`maxRate` = capacity / 3600 s, which all 33 follow).
-    BatteryPerCharge,
     /// The reaction wheel draws 50 W per kN·m of torque, averaged over its
     /// three axes (24 of 27).
     WheelPower,
@@ -469,35 +463,11 @@ pub const CORRECTIONS: &[(&str, Rule, &str)] = &[
     ("restock-fuel-tank-rcs-radial-tiny-1", Rule::TankScale(0.8), "a monopropellant tank is 4 L per stock unit; this one was 5"),
     // 20 L for 20 units: units read as litres, as on the Twin-Boar.
     ("restock-mk2-pod", Rule::TankScale(4.0), "a monopropellant tank is 4 L per stock unit; this one was 1"),
-    // Batteries of pods and cores. No patch comments on its battery, so
-    // none is taken to be deliberate.
-    ("HECS2_ProbeCore", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 0.9"),
-    ("mk2DroneCore", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 3.6"),
-    ("MtmStage", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 4.5"),
-    ("roverBody_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 7.5"),
-    ("probeStackLarge", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 12"),
-    ("probeStackSmall", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 12"),
-    ("mk1pod_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
-    ("mk3Cockpit_Shuttle", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
-    ("restock-drone-core-0625-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
-    ("restock-drone-core-1875-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
-    ("restock-pod-sphere-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 18"),
-    ("restock-drone-core-375-1", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 22.5"),
-    ("mk2Cockpit_Standard", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 24"),
-    ("cupola", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 27"),
-    ("mk2Cockpit_Inline", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 30"),
-    ("Mark1Cockpit", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("Mark2Cockpit", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("mk2LanderCabin_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("probeCoreCube", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("probeCoreHex_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("probeCoreOcto_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("probeCoreSphere_v2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("restock-mk2-pod", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("restock-pod-sphere-2", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 36"),
-    ("landerCabinSmall", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 54"),
-    ("restock-pod-sphere-3", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 54"),
-    ("mk1-3pod", Rule::BatteryPerCharge, "a battery is 9 kJ per stock unit of ElectricCharge; this one was 60"),
+    // No battery is corrected. The pods' and cores' batteries are not 9 kJ
+    // per stock unit, as the five battery parts are, and are not meant to
+    // be: each is a round mass of battery at 50 Wh/kg sized by class of
+    // part (commits 83e8a03, 582d622, dcfa3bf; docs/design/power.md POW-5,
+    // DEC-22). A 9 kJ rule applied to them in an earlier port was undone.
     // Wheel power taken from ReStock Plus's ElectricCharge rate at 1 kW per
     // unit a second, where every other wheel is sized from its torque.
     ("restock-drone-core-0625-1", Rule::WheelPower, "a reaction wheel draws 50 W per kN·m; this one drew 100"),
@@ -523,7 +493,7 @@ fn number_of(node: &PNode, key: &str) -> Result<f64> {
 
 /// Apply the part's corrections to its modules. Returns one line per
 /// value changed: what, old and new, and the rule.
-fn correct(cfg_name: &str, modules: &mut [PNode], base: &Part) -> Result<Vec<String>> {
+fn correct(cfg_name: &str, modules: &mut [PNode]) -> Result<Vec<String>> {
     let mut changed = Vec::new();
     for (_, rule, why) in CORRECTIONS.iter().filter(|c| c.0 == cfg_name) {
         let find = |name: &str, modules: &[PNode]| -> Result<usize> {
@@ -544,22 +514,6 @@ fn correct(cfg_name: &str, modules: &mut [PNode], base: &Part) -> Result<Vec<Str
                         set(tank, "value", capacity.clone())?;
                     }
                     changed.push(format!("{} {old} L → {capacity} L", tank.get("resource").unwrap_or("?")));
-                }
-            }
-            Rule::BatteryPerCharge => {
-                let units = base
-                    .resources
-                    .iter()
-                    .find(|r| r.name == "ElectricCharge")
-                    .map(|r| r.max_amount)
-                    .with_context(|| format!("{cfg_name} holds no stock ElectricCharge to size a battery from"))?;
-                let m = &mut modules[find("NovaBatteryModule", modules)?];
-                let (capacity, rate) = (num(units * 9000.0), num(units * 9000.0 / 3600.0));
-                let old = set(m, "capacity", capacity.clone())?;
-                set(m, "value", capacity.clone())?;
-                let old_rate = set(m, "maxRate", rate.clone())?;
-                if old != capacity {
-                    changed.push(format!("battery {old} J → {capacity} J, and its rate {old_rate} W → {rate} W"));
                 }
             }
             Rule::WheelPower => {
@@ -697,7 +651,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
             }
         }
     }
-    let corrections = correct(cfg_name, &mut patched, base)?;
+    let corrections = correct(cfg_name, &mut patched)?;
     let modules: Vec<&PNode> = patched.iter().collect();
     let module_name = |m: &PNode| m.get("name").unwrap_or("").to_string();
     let named = |name: &str| modules.iter().copied().find(|m| module_name(m) == name);
