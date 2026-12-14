@@ -4,7 +4,7 @@
 
 mod common;
 use common::strict_sim;
-use nova_solver::sim::{Action, Cause, ConditionId, Drive, Event, Options, Sim, Tolerance, Trajectory};
+use nova_solver::sim::{Action, Cause, ConditionId, Direction, Drive, Event, Options, Sim, Tolerance, Trajectory};
 use nova_solver::{Builder, Process, ProcessId, Store, StoreId};
 
 /// Low orbit: 92.56 minutes, 38% of it in shadow.
@@ -249,6 +249,37 @@ fn a_hysteresis_controller_inside_the_pattern_and_its_fuel_running_out() {
     let s = skipping.sim.stats();
     eprintln!(
         "hysteresis: hydrogen out at orbit {:.2}; {} events without skipping, {} with ({} periods skipped in {} skips)",
+        dry_a / PERIOD,
+        plain.sim.stats().events,
+        s.events,
+        s.skipped_periods,
+        s.skips
+    );
+    assert!(dry_a > 20.0 * PERIOD && dry_a < 580.0 * PERIOD);
+    assert!(s.skips >= 2 && s.skipped_periods > 500, "{s:?}");
+}
+
+#[test]
+fn a_controller_on_a_total_inside_the_pattern_skips_and_equals_event_by_event() {
+    // As above, with the controller on the two batteries together (a fuel
+    // cell on the vessel's total charge: docs/design/power.md POW-15).
+    let end = 600.0 * PERIOD;
+    let make = |skipping: bool| {
+        let mut v = vessel(&[(1000.0, f64::INFINITY)], 0.0, skipping);
+        let both = v.batteries;
+        v.sim.watch_total(&both, 0.2 * 1400.0, Direction::Falling, vec![Action::SetDemand(v.cell, 1.0)]).unwrap();
+        v.sim.watch_total(&both, 0.8 * 1400.0, Direction::Rising, vec![Action::SetDemand(v.cell, 0.0)]).unwrap();
+        v
+    };
+    let (mut plain, mut skipping) = (make(false), make(true));
+    let (ea, eb) = (run(&mut plain, end), run(&mut skipping, end));
+    let worst = compare(&plain, &skipping);
+    let h2 = plain.hydrogen;
+    let (dry_a, dry_b) = (time_of(&ea, Cause::StoreEmpty(h2)), time_of(&eb, Cause::StoreEmpty(h2)));
+    assert!((dry_a - dry_b).abs() < 1e-6, "{dry_a} against {dry_b}");
+    let s = skipping.sim.stats();
+    eprintln!(
+        "controller on a total: hydrogen out at orbit {:.2}; {} events without skipping, {} with ({} periods skipped in {} skips); worst {worst:.2e}",
         dry_a / PERIOD,
         plain.sim.stats().events,
         s.events,

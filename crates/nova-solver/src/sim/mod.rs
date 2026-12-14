@@ -20,7 +20,8 @@
 //!   exactly its capacity (§6.2). Nothing but the forecast decides this;
 //! - a watched level is crossed ([`Sim::watch`]): the store is set to
 //!   exactly that level and the watch's actions are applied. Hysteresis
-//!   controllers and hazards are watches;
+//!   controllers and hazards are watches. A watch on the total of several
+//!   stores ([`Sim::watch_total`]) fires on the sum and sets nothing;
 //! - a scheduled action falls due ([`Sim::schedule`],
 //!   [`Sim::schedule_periodic`]): a demand, an external condition such as
 //!   sunlight, a link capacity;
@@ -413,12 +414,21 @@ struct Condition {
 
 #[derive(Clone, Debug)]
 struct Watch {
+    /// The store watched; for a watch on a total, the first of its members.
     store: usize,
+    /// A watch on the total level of several stores ([`Sim::watch_total`]):
+    /// every member, `store` among them. Empty for a watch on one store.
+    members: Vec<usize>,
     level: f64,
     direction: Direction,
     actions: Vec<Action>,
     due: f64,
     alive: bool,
+    /// A watch on a total has fired and the total has not yet turned away
+    /// from its level. (A watch on one store needs no flag: the store is
+    /// set to exactly the level, and is not forecast to reach it again
+    /// until it has moved away.)
+    spent: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -792,15 +802,117 @@ impl Sim {
         let id = self.watches.len();
         self.watches.push(Watch {
             store: store.0,
+            members: Vec::new(),
             level,
             direction,
             actions,
             due: f64::INFINITY,
             alive: true,
+            spent: false,
         });
         self.watches_of_store[store.0].push(id);
         self.refresh_due(store.0);
         Ok(WatchId(id))
+    }
+
+    /// Watch the total level of several stores of one resource: when the
+    /// sum of their levels reaches `level` moving in `direction`, the
+    /// instant's [`Event`] carries [`Cause::Threshold`] (naming the first
+    /// member) and `actions` are applied before the re-solve. A fuel cell
+    /// that starts when a vessel's batteries together fall to a fifth of
+    /// what they hold (spec §9 question 16).
+    ///
+    /// Unlike [`Sim::watch`] no store is set to anything: the total is a
+    /// sum, and which member would carry the difference is not defined.
+    /// The instant is exact to the time resolution, so the total is off its
+    /// level by at most its rate times [`window`]. The watch fires again
+    /// only after the total has turned back from its level (for a falling
+    /// watch: after it has been rising).
+    ///
+    /// Members are distinct, not vents. With one member this is the same
+    /// as [`Sim::watch`] but for the setting of the store.
+    pub fn watch_total(
+        &mut self,
+        stores: &[StoreId],
+        level: f64,
+        direction: Direction,
+        actions: Vec<Action>,
+    ) -> Result<WatchId, SimError> {
+        let mut members: Vec<usize> = stores.iter().map(|s| s.0).collect();
+        members.sort_unstable();
+        members.dedup();
+        if members.is_empty()
+            || members.len() != stores.len()
+            || members.iter().any(|&i| i >= self.seg.len() || self.vent[i])
+            || !level.is_finite()
+        {
+            return invalid("watch_total: no stores, a store twice, no such store, a vent, or a level that is not finite");
+        }
+        let resource = self.solver.problem().resource_of_store(StoreId(members[0]));
+        if members.iter().any(|&i| self.solver.problem().resource_of_store(StoreId(i)) != resource) {
+            return invalid("watch_total: stores of different resources");
+        }
+        for a in &actions {
+            self.check_action(a)?;
+        }
+        let id = self.watches.len();
+        self.watches.push(Watch {
+            store: members[0],
+            members: members.clone(),
+            level,
+            direction,
+            actions,
+            due: f64::INFINITY,
+            alive: true,
+            spent: false,
+        });
+        for &i in &members {
+            self.watches_of_store[i].push(id);
+        }
+        self.refresh_total(id);
+        Ok(WatchId(id))
+    }
+
+    /// The total level of a watch's members at `t`, and its rate.
+    fn total_at(&self, members: &[usize], t: f64) -> (f64, f64) {
+        let mut level = 0.0;
+        let mut net = 0.0;
+        for &i in members {
+            level += self.level_at_unchecked(i, t);
+            net += self.seg[i].net();
+        }
+        (level, net)
+    }
+
+    /// Forecast a watch on a total from its members' segments.
+    fn refresh_total(&mut self, w: usize) {
+        let watch = &self.watches[w];
+        if !watch.alive {
+            self.watches[w].due = f64::INFINITY;
+            return;
+        }
+        // From the latest anchor among the members: every member is on its
+        // segment from there on, and nothing is extrapolated backwards.
+        let t = watch.members.iter().map(|&i| self.seg[i].t0).fold(f64::NEG_INFINITY, f64::max);
+        let (total, net) = self.total_at(&watch.members, t);
+        let (level, direction, spent) = (watch.level, watch.direction, watch.spent);
+        let turned = match direction {
+            Direction::Falling => net > 0.0,
+            Direction::Rising => net < 0.0,
+        };
+        let spent = spent && !turned;
+        let due = if spent {
+            f64::INFINITY
+        } else {
+            match direction {
+                Direction::Falling if net < 0.0 && total > level => t + (total - level) / -net,
+                Direction::Rising if net > 0.0 && total < level => t + (level - total) / net,
+                _ => f64::INFINITY,
+            }
+        };
+        let watch = &mut self.watches[w];
+        watch.spent = spent;
+        watch.due = due;
     }
 
     pub fn unwatch(&mut self, watch: WatchId) {
@@ -1067,6 +1179,28 @@ impl Sim {
         self.vented = vented;
         let mut watches = std::mem::take(&mut self.watches);
         for (id, w) in watches.iter_mut().enumerate() {
+            if !w.members.is_empty() {
+                // A watch on a total keeps going only if every member does:
+                // a total of fewer stores is another total.
+                let moved: Option<Vec<usize>> =
+                    w.members.iter().map(|&m| remap.stores.get(m).copied().flatten().map(|s| s.0)).collect();
+                match moved {
+                    Some(mut members) if w.alive => {
+                        members.sort_unstable();
+                        w.store = members[0];
+                        for &m in &members {
+                            self.watches_of_store[m].push(id);
+                        }
+                        w.members = members;
+                        w.actions = w.actions.iter().filter_map(|a| remap.action(a)).collect();
+                    }
+                    _ => {
+                        w.alive = false;
+                        w.due = f64::INFINITY;
+                    }
+                }
+                continue;
+            }
             match remap.stores.get(w.store).copied().flatten() {
                 Some(s) if w.alive => {
                     w.store = s.0;
@@ -1212,7 +1346,12 @@ impl Sim {
         self.due[i] = self.forecast(i);
         let s = self.seg[i];
         let net = if self.vent[i] { 0.0 } else { s.net() };
-        for &w in &self.watches_of_store[i] {
+        for k in 0..self.watches_of_store[i].len() {
+            let w = self.watches_of_store[i][k];
+            if !self.watches[w].members.is_empty() {
+                self.refresh_total(w);
+                continue;
+            }
             let watch = &mut self.watches[w];
             watch.due = if !watch.alive {
                 f64::INFINITY
@@ -1370,9 +1509,14 @@ impl Sim {
         for w in due_watches {
             let (i, level) = (self.watches[w].store, self.watches[w].level);
             self.stats.snapped = self.stats.snapped.max(self.watches[w].due - t);
+            let total = !self.watches[w].members.is_empty();
             let on_boundary =
                 self.seg[i].t0 == t && (self.seg[i].level == 0.0 || self.seg[i].level == self.cap[i]);
-            if !on_boundary {
+            if total {
+                // Nothing is set (see `watch_total`); the watch is spent
+                // until the total turns back.
+                self.watches[w].spent = true;
+            } else if !on_boundary {
                 self.reanchor(i, t, level.clamp(0.0, self.cap[i]));
                 if let Some(rec) = self.rec.as_mut() {
                     rec.pin(i);

@@ -407,6 +407,83 @@ fn a_watch_at_zero_fires_with_the_emptying_and_rearms_only_after_leaving() {
     assert!(ev.iter().all(|e| !e.causes.contains(&Cause::Threshold { watch: here, store: battery })));
 }
 
+#[test]
+fn a_controller_on_the_total_of_two_batteries_switches_on_the_sum_and_sets_nothing() {
+    // Spec §9 question 16 (docs/design/power.md POW-15): a fuel cell on
+    // when two batteries together fall to 20 % of what they hold, off
+    // when they rise to 80 %. The booster battery (rank 1) drains first
+    // and charges last, so the two are never at the same fraction and no
+    // watch on either alone gives the controller.
+    let mut b = Builder::new();
+    let (ec, h2) = (b.resource("EC"), b.resource("H2"));
+    let (bus, nh) = (b.node(ec), b.node(h2));
+    let booster = b.store(bus, Store::new(500.0, 1000.0).rank(1));
+    let core = b.store(bus, Store::new(500.0, 1000.0));
+    b.store(nh, Store::new(1000.0, 1000.0));
+    b.process(Process::load(0).input(bus, 10.0));
+    let cell = b.process(Process::producer(0).demand(0.0).input(nh, 0.01).output(bus, 30.0));
+    let mut sim = sim(b);
+    let on = sim.watch_total(&[booster, core], 400.0, Direction::Falling, vec![Action::SetDemand(cell, 1.0)]).unwrap();
+    let off = sim.watch_total(&[core, booster], 1600.0, Direction::Rising, vec![Action::SetDemand(cell, 0.0)]).unwrap();
+    assert!(sim.watch_total(&[core, core], 1.0, Direction::Rising, vec![]).is_err());
+    assert!(sim.watch_total(&[], 1.0, Direction::Rising, vec![]).is_err());
+    let ev = events(&mut sim, 1000.0);
+    let fired: Vec<(f64, bool)> = ev
+        .iter()
+        .filter_map(|e| {
+            e.causes.iter().find_map(|c| match c {
+                Cause::Threshold { watch, .. } => Some((e.time, *watch == on)),
+                _ => None,
+            })
+        })
+        .collect();
+    // t=50 the booster battery is empty; t=60 the core has 400 J: on. The
+    // core fills first (t=90), the booster to 600 by t=120: off. The
+    // booster's 600 J go by t=180 and the core's 600 by t=240: on.
+    let expected = [(60.0, true), (120.0, false), (240.0, true), (300.0, false), (420.0, true), (480.0, false)];
+    for (k, (t, which)) in expected.iter().enumerate() {
+        near(fired[k].0, *t);
+        assert_eq!(fired[k].1, *which, "{k}");
+    }
+    let _ = off;
+    // t=1000: on at 960 (every 180 s from 240) at 400 J, then +20 W.
+    let total = sim.level(booster) + sim.level(core);
+    assert!((total - (400.0 + 20.0 * 40.0)).abs() < 1e-6, "{total}");
+}
+
+#[test]
+fn a_watch_on_a_total_fires_once_per_crossing_and_dies_with_a_member() {
+    // The total goes on falling past the level after the watch fires,
+    // which must not fire it again; it fires again after the total has
+    // turned and come back.
+    let mut b = Builder::new();
+    let ec = b.resource("EC");
+    let bus = b.node(ec);
+    let a = b.store(bus, Store::new(100.0, 100.0));
+    let c = b.store(bus, Store::new(100.0, 100.0));
+    let lamp = b.process(Process::load(0).input(bus, 5.0));
+    let panel = b.process(Process::producer(0).demand(0.0).output(bus, 40.0));
+    let mut sim = sim(b);
+    let w = sim.watch_total(&[a, c], 150.0, Direction::Falling, vec![]).unwrap();
+    sim.schedule(20.0, Action::SetDemand(panel, 1.0)).unwrap();
+    sim.schedule(22.0, Action::SetDemand(panel, 0.0)).unwrap();
+    let ev = events(&mut sim, 40.0);
+    let fires: Vec<f64> =
+        ev.iter().filter(|e| e.causes.contains(&Cause::Threshold { watch: w, store: a })).map(|e| e.time).collect();
+    // 200 → 150 at t=10; 100 at t=20; +35 W for 2 s to 170; 150 again at
+    // t=26.
+    assert_eq!(fires.len(), 2, "{fires:?}");
+    near(fires[0], 10.0);
+    near(fires[1], 26.0);
+    // A rebuild without one member ends the watch.
+    let mut q = sim.problem_now();
+    q.stores.remove(c.0);
+    let remap = Remap { stores: vec![Some(a), None], processes: vec![Some(lamp), Some(panel)], limits: vec![] };
+    sim.rebuild(&q, &remap).unwrap();
+    let ev = events(&mut sim, 60.0);
+    assert!(ev.iter().all(|e| e.causes.iter().all(|c| !matches!(c, Cause::Threshold { .. }))));
+}
+
 // ---------------------------------------------------------------------------
 // Conditions, limits, structure
 // ---------------------------------------------------------------------------

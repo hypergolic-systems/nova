@@ -64,7 +64,10 @@
 //!
 //! A drifting store limits the number of periods: its recorded low and
 //! high water marks, moved by `n` periods of drift, must stay clear of
-//! zero, of capacity, and of every watched level on it. One period of
+//! zero, of capacity, and of every watched level on it. A watch on a total
+//! ([`Sim::watch_total`]) limits it the same way, the total's marks taken
+//! as the sums of its members' and its drift as the sum of theirs; whether
+//! such a watch is spent is part of the discrete state that must repeat. One period of
 //! margin is kept. The periods beyond are simulated event by event, which
 //! is where a tank that runs out in period 40 of 1,000 is caught: periods
 //! 3 to about 38 are skipped, the rest are simulated until the pattern
@@ -115,6 +118,8 @@ pub(super) struct Recorder {
     limits: Vec<f64>,
     held: Vec<f64>,
     boundary: Vec<(bool, bool)>,
+    /// Which watches on a total are spent (fired, not yet turned back).
+    spent: Vec<bool>,
 }
 
 impl Recorder {
@@ -139,6 +144,7 @@ impl Recorder {
             limits: Vec::new(),
             held: Vec::new(),
             boundary: Vec::new(),
+            spent: Vec::new(),
         };
         rec.rates(sim);
         rec
@@ -209,6 +215,7 @@ impl Recorder {
         self.held = sim.drivers.iter().map(|d| d.held).collect();
         self.boundary =
             (0..ns).map(|i| (self.level_end[i] == 0.0, self.level_end[i] == sim.cap[i])).collect();
+        self.spent = sim.watches.iter().map(|w| w.spent).collect();
     }
 }
 
@@ -364,6 +371,7 @@ impl Sim {
             || a.limits != b.limits
             || a.held != b.held
             || a.boundary != b.boundary
+            || a.spent != b.spent
         {
             return None;
         }
@@ -441,7 +449,7 @@ impl Sim {
             let mut above = self.cap[i];
             for &w in &self.watches_of_store[i] {
                 let watch = &self.watches[w];
-                if !watch.alive {
+                if !watch.alive || !watch.members.is_empty() {
                     continue;
                 }
                 if watch.level < lo {
@@ -455,6 +463,30 @@ impl Sim {
             }
             let n = if d < 0.0 { (lo - below) / -d } else { (above - hi) / d };
             // One period of margin, and never onto the limit itself.
+            periods = periods.min((n - 1.0).floor());
+        }
+        // A watch on a total: the total moves by the sum of its members'
+        // drifts each period, and must stay clear of the watched level.
+        // The total's own low and high water marks are not recorded; the
+        // sums of its members' marks bound them.
+        for watch in self.watches.iter().filter(|w| w.alive && !w.members.is_empty()) {
+            let d: f64 = watch.members.iter().map(|&i| delta[i]).sum();
+            if d == 0.0 {
+                // The total repeats exactly: so does the watch's firing.
+                continue;
+            }
+            let lo: f64 = watch.members.iter().map(|&i| b.lo[i]).sum();
+            let hi: f64 = watch.members.iter().map(|&i| b.hi[i]).sum();
+            let n = if watch.level < lo && d < 0.0 {
+                (lo - watch.level) / -d
+            } else if watch.level > hi && d > 0.0 {
+                (watch.level - hi) / d
+            } else if watch.level < lo || watch.level > hi {
+                // Drifting away from it.
+                continue;
+            } else {
+                return None;
+            };
             periods = periods.min((n - 1.0).floor());
         }
         if !(periods >= 1.0) {
