@@ -9,7 +9,7 @@
 
 import { CatalogTopic, CraftFilesTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
-import { buildStaging, craftStatus } from './build';
+import { buildStaging, craftStatus, feedStages } from './build';
 import { engineGroups, tankGroups } from '../loadout/build';
 import type { CraftAction, CraftFilesModel } from '../craft/model';
 import type { LoadoutModel } from '../loadout/model';
@@ -87,6 +87,7 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
   const catalog = $derived(catalogTopic.data ? catalogFromWire(catalogTopic.data) : undefined);
   const tanks = $derived(doc ? tankGroups(doc) : []);
   const engines = $derived(doc ? engineGroups(doc) : []);
+  const feeds = $derived(doc ? feedStages(doc) : []);
   const solidMotors = $derived(doc ? doc.parts.filter((p) => p.solidMotor).length : 0);
   const loads = useCommands();
   let sentTank = $state<string | null>(null);
@@ -123,10 +124,8 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       sentTank = tank.key;
       void loads.run(tank.key, automaticLoadoutCommand(tank.parts));
     },
-    feedable(tank) {
-      const all = new Set((doc?.parts ?? []).map((p) => p.leavesWith));
-      all.delete(tank.leavesWith);
-      return [...all].sort((a, b) => b - a);
+    get feedStages() {
+      return feeds;
     },
     setFeeds(tank, stages) {
       if (loads.busy) return;

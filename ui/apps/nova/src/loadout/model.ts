@@ -9,7 +9,7 @@
 // is the server's; the UI uses it to draw the bar and to say how much is
 // free, and lets the server be the one to refuse.
 
-import type { DocTank, StagingStatus } from '../staging/model';
+import type { DocTank, FeedStage, StagingStatus } from '../staging/model';
 
 export interface CatalogResource {
   /** The key used wherever a resource is named. */
@@ -71,6 +71,9 @@ export interface TankGroup {
   /** Not loaded yet: nothing in it, and no loadout chosen. The server
    *  loads it for the first engine connected to it. */
   uninitialised: boolean;
+  /** The player emptied it (TANK-39): no slices, and not waiting to be
+   *  loaded. It launches empty and nothing loads it until Automatic. */
+  emptied: boolean;
   /** The engines that draw from it (part ids), the server's choice
    *  first: the first is the one automatic loading would take, and a
    *  balance is accepted for exactly these. */
@@ -119,10 +122,11 @@ export interface LoadoutModel {
   /** Hand the group back to automatic loading (for the engine that draws
    *  from it, if one does; a fixed part's own contents). */
   automatic(tank: TankGroup): void;
-  /** The stage numbers a tank could be marked as feeding: those some part
-   *  of the craft leaves with (-1: the parts nothing drops), but for its own. */
-  feedable(tank: TankGroup): number[];
-  /** Mark every part of the group as feeding these stages (numbers). */
+  /** The craft's stages for propellant, in drain order: what a tank can
+   *  be marked as feeding (all but its own) and what each would reach. */
+  feedStages: FeedStage[];
+  /** Mark every part of the group as feeding these stages (numbers), in
+   *  place of the marks it has; an empty list removes them. */
   setFeeds(tank: TankGroup, stages: number[]): void;
   /** The liquid engines of the craft, first to fire first. Which of them
    *  draw from a tank is the tank's to say (`TankGroup.engines`). */

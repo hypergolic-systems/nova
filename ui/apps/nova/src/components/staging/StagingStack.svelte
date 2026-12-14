@@ -10,10 +10,13 @@
   //   live     flight. The same rows, read-only.
   //
   // Drawn like the rocket: the stage that fires first is at the bottom.
+  // A stage that drops tanks says so under its parts, and what else those
+  // tanks are marked to feed (STAGE-20): what feeds what is read here.
   //
   //    3 │ ▽ LV-909 "Terrier" Liquid Fuel Engine
   //    2 │ ═ TD-12 Decoupler
   //    1 │ ═ TT-38K Radial Decoupler             ×4
+  //      │   drops FL-T400 Fuel Tank ×4, also feeding what is never dropped
   //      │ ▽ RT-10 "Hammer" Solid Fuel Booster   ×4
   //      │ ▽ LV-T45 "Swivel" Liquid Fuel Engine
   //   Fires first
@@ -33,7 +36,8 @@
   // holds still (dashed) until the server's document comes back, and a
   // refusal is shown in the server's words.
 
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { startDrag, type Drag } from '../../ui/drag';
   import { splitGroup } from '../../staging/build';
   import { intentFor, nextTarget, targetAt, targetKey, type Carried, type DropTarget, type RowBox } from '../../staging/drop';
   import type { StageGroup, StageRow, StagingModel } from '../../staging/model';
@@ -305,12 +309,20 @@
     cancel();
     current = node.dataset.key;
     press = { key: node.dataset.key, x: e.clientX, y: e.clientY, id: e.pointerId, scroller: scrollerOf(root) };
-    try {
-      node.setPointerCapture(e.pointerId);
-    } catch {
-      /* not a live pointer (a scripted event): moves still bubble here */
-    }
+    // Moves are heard on the document, capture or not (ui/drag.ts: KSP's
+    // CEF was found to drop a captured pointer's moves).
+    drag?.stop();
+    drag = startDrag(e, {
+      move: onpointermove,
+      end: (done, up) => {
+        drag = null;
+        if (done && up) onpointerup(up);
+        else onpointercancel();
+      },
+    });
   }
+  let drag: Drag | null = null;
+  onDestroy(() => drag?.stop());
   function onpointermove(e: PointerEvent): void {
     if (!press || e.pointerId !== press.id) return;
     if (!carried) {
@@ -432,9 +444,6 @@
   aria-busy={busy}
   {onkeydown}
   {onpointerdown}
-  {onpointermove}
-  {onpointerup}
-  {onpointercancel}
 >
   {#if nothing}
     <p class="stk__nothing">{nothing}</p>
@@ -486,6 +495,13 @@
                 {#if design && r.stage.looseParts === 0}
                   <Button label="Remove" disabled={!editable} pending={sentKey === `s${r.stage.id}` && busy} onclick={() => removeStage(r.stage)} />
                 {/if}
+              </div>
+            {/each}
+            {#each r.stage.drops as d (`${d.title}|${d.feeds.join('|')}`)}
+              <!-- What this stage drops, for propellant: tanks, and the
+                   other stages they are marked to feed (STAGE-20). -->
+              <div class="stk__drop" class:stk__drop--feeds={d.feeds.length > 0}>
+                drops {d.title}{d.count > 1 ? ` ×${d.count}` : ''}{d.feeds.length > 0 ? `, also feeding ${d.feeds.join(' and ')}` : ''}
               </div>
             {/each}
           </div>
@@ -648,6 +664,10 @@
     padding: 0 6px;
     color: var(--nv-fg-3);
   }
+
+  /* A quiet line, not a row: it cannot be carried. */
+  .stk__drop { padding: 0 6px 3px 26px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; }
+  .stk__drop--feeds { color: var(--nv-fg-2); }
 
   .stk__first { padding-left: 1px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; }
 

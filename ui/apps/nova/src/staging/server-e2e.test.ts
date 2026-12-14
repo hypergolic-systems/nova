@@ -319,7 +319,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     await done(CRYO, 'the capacity', () => tanks().slices(CRYO)[0] === 'LH₂ 1800 ZBO');
     expect(tanks().text(CRYO)).not.toContain('Not done.');
     expect(tanks().text(CRYO)).toContain('94.1 L free');
-    expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 97%');
+    expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
     expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 1800 3, Liquid Oxygen 725.9 0']);
   });
 
@@ -332,7 +332,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(loaded('FL-T800 Booster Tank', false)).toEqual(['RP-1 1350 0, Liquid Oxygen 1650 0']);
     // One change to the document: all four, or none.
     expect(doc!.revision).toBe(revision + 1n);
-    expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 88%');
+    expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
     expect(tanks().text(BOOSTERS)).toContain('350 L free of 3.00 kL');
     expect(tanks().text(BOOSTERS)).toMatch(/Loaded 3\.18 t each/);
   });

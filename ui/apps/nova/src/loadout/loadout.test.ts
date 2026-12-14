@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES, MOCK_CATALOG, buildCraftFixture } from '../../../../packages/topic-client/mock/craft';
 import type { CraftDoc } from '../staging/model';
 import { catalogFromWire, craftFromWire } from '../staging/wire';
-import { designPropulsion } from '../vessel/adapters/editor-build';
+import { EDITOR_UNSERVED, craftMass, designEngines, designPropulsion } from '../vessel/adapters/editor-build';
+import { feedStages } from '../staging/build';
 import {
   addable, capacityUnder, designTankRows, engineGroups, filled, footprint, freeVolume, propellantMass, sliceFootprint, tankEngines, tankGroups, tankOf, tierPreview,
   withAdded, withAmount, withCapacity, withFootprint, withResource, withTier, without,
@@ -273,12 +274,46 @@ describe('the editor\'s propulsion section from the document', () => {
     expect(prp.extras.instruments).toEqual([{ kind: 'tank-loadout', id: 'prp/loadout', model, focusPart: null }]);
   });
 
-  it('is absent for a craft with neither tanks nor engines, and keeps the other source\'s rows with no document', () => {
+  it('is absent for a craft with neither tanks nor engines, and with no document: no other source fills it in', () => {
     expect(designPropulsion(fixture('probe'), model, null).subsystem).toBeUndefined();
-    const other = designPropulsion(fixture('tanks'), model, null).subsystem!;
-    const offline = designPropulsion(undefined, model, 7, { subsystem: other, extras: {} });
-    expect(offline.subsystem).toBe(other);
-    expect(offline.extras.instruments?.map((i) => i.kind)).toEqual(['tank-loadout']);
-    expect(designPropulsion(undefined, model, null).subsystem).toBeUndefined();
+    expect(designPropulsion(undefined, model, 7).subsystem).toBeUndefined();
   });
 });
+
+describe('the editor\'s view from the document alone', () => {
+  it('ENG-6, ENG-14: lists the engines at rated thrust with their specific impulse, a solid motor said to be one, one group per definition', () => {
+    const doc = fixture('three-stage');
+    const { units, parts } = designEngines(doc);
+    expect(units.map((u) => [u.name, u.count, u.value, u.note])).toEqual([
+      ['LV-909 "Terrier" Liquid Fuel Engine', 1, 60_000, '360 s'],
+      ['LV-T45 "Swivel" Liquid Fuel Engine', 1, 215_000, '315 s'],
+      ['RT-10 "Hammer" Solid Fuel Booster', 4, 4 * 227_000, 'solid motor, 235 s'],
+    ]);
+    // Pointing at a group lights its parts.
+    expect(parts[units[2].id]).toHaveLength(4);
+    const prp = designPropulsion(doc, { status: 'ready' } as LoadoutModel, null).subsystem!;
+    expect(prp.flows).toEqual([{ label: 'Rated thrust', unit: 'N', units }]);
+  });
+
+  it('TANK-10, TANK-41: gives the craft\'s mass dry and at launch, from the starting amounts', () => {
+    const doc = fixture('amounts');
+    const catalog = catalogFromWire(create(CatalogSchema, MOCK_CATALOG));
+    const { dry, loaded } = craftMass(doc, catalog);
+    expect(dry).toBe(doc.parts.reduce((a, p) => a + p.dryMass, 0));
+    const density = (r: string) => catalog.resources.find((x) => x.name === r)!.density;
+    const fuel = doc.parts.flatMap((p) => p.tanks).reduce((a, t) => a + t.amount * density(t.resource), 0);
+    expect(loaded).toBeCloseTo(dry + fuel, 9);
+    expect(fuel).toBeLessThan(doc.parts.flatMap((p) => p.tanks).reduce((a, t) => a + t.capacity * density(t.resource), 0));
+    expect(craftMass(doc, undefined).loaded).toBeUndefined();
+    expect(EDITOR_UNSERVED).toEqual(['pwr', 'com']);
+  });
+
+  it('STAGE-16, STAGE-23: names the stages for propellant by what drops them, in drain order, with their engines', () => {
+    expect(feedStages(fixture('boosters')).map((f) => [f.number, f.droppedAt, f.engines.map((e) => `${e.title} ×${e.count}`), f.tanks])).toEqual([
+      [2, 2, ['LV-T30 "Reliant" Liquid Fuel Engine ×4'], 4],
+      [1, 3, ['RE-M3 "Mainsail" Liquid Fuel Engine ×1'], 1],
+      [-1, 0, ['LV-909 "Terrier" Liquid Fuel Engine ×1'], 1],
+    ]);
+  });
+});
+

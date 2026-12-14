@@ -74,6 +74,8 @@ Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-sp
 | DEC-78 | What can be staged besides engines and decouplers? The old design staged landing legs that were set to wait for it. | Engines and decouplers only. | STAGE-3 |
 | DEC-95 | Does setting only a starting amount make a tank "the player's" (never loaded automatically again, no longer shown as balanced for its engine)? | It does: any `SetTankLoadout` with slices does. | TANK-55 |
 | DEC-96 | The editor's craft and its files have no spec. Choices made while building them: the craft's description is not a step of undo (like its name); renaming a file does not rename the open craft; deleting the open craft's file leaves the craft open and unsaved; "unsaved" compares the craft with what was last saved or opened and is true for any craft never saved. | As described (`docs/topic-protocol.md` §5.4, §5.6). | The editor's craft (no spec yet) |
+| DEC-97 | How the editor shows feed marks and empty tanks: marks as a switch per stage on the tank's row, stages named by what drops them in the stack with their engines, and a line under each stage of the stack for the tanks it drops and what they feed; an emptied tank told from an unloaded one by the bar (solid against dashed) and by "emptied by hand" with no mark. | As described. | STAGE-43, TANK-56 |
+| DEC-98 | The starting-amount slider: one command per key press and per release, steps of a hundredth and a tenth, snapping to empty and full within half a percent. | As described. | TANK-57 |
 
 ## 3. Open: other systems
 
@@ -117,7 +119,7 @@ Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-sp
 | DEC-90 | Visual-system choices awaiting the owner: no resource colours, no brand colour, default UI scale, the 400 px view, the tile set and its order. | `docs/ui-design.md` §13 items 3, 4, 7, 8, 9. | Visual system |
 | DEC-91 | Tracking station layout: where the selected vessel docks; four stores and three notices at a glance; 70 ms before the first card. | `docs/ui-design.md` §14.9 items 2, 3, 5. | Tracking station |
 | DEC-92 | Vessel view choices: key stores at every depth; sections closed by default; engines and tanks in one section; a map-selected vessel docks as a summary; derived time left; finer power-device kinds. | `docs/ui-design.md` §16.9 items 1 to 5, 7. (Item 6, the reactor's bar, fell with DEC-5.) | Vessel view |
-| DEC-93 | Craft bar and browser: where the bar is; the browser inline; asking before New and Open every time; sorted by name. | `docs/ui-design.md` §19.5. | Editor |
+| DEC-93 | Craft bar and browser: where the bar is; the browser inline; New and Open ask only when the craft has changes no file holds (`EditorCraft.unsaved`); sorted by name; the list shows the mass as launched, with dry mass and the date under it. | `docs/ui-design.md` §19.5. | Editor |
 | DEC-94 | Ablator, parachute drag, and where career data (tech, cost) comes from. | `docs/stock-parts.md` §11 items 16, 17, 18. | Part definitions |
 
 ## 4. Systems with no spec yet

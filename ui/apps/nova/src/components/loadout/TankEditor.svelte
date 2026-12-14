@@ -4,8 +4,11 @@
   // balanced for. The old editor's design (TankRowEditor on `main`), on
   // nova-server's craft document.
   //
-  //   ▮▮▮LH₂ 1800 L▮▮▮▮▮▮▮▒│▮LOX 760 L▮│ Free 150 L    the tank, to scale
+  //   ▮▮▮LH₂ 1800 L▮▮▯▯▯▯▒│▮LOX 760 L▮│ Free 150 L    the tank, to scale:
+  //                                                     solid as far as it starts
+  //                                                     filled, outlined beyond
   //   LH₂  [ 1800 ] L   126 kg            Fill  Change  Remove
+  //     starts ▮▮▮▮▮▮▮▮▮▯▯▯▯▯ [ 1200 ] L  67%   Empty  Full
   //        MLI  Heavy MLI  BAC  ZBO
   //        Broad-area cooling          holds 1800 L, hardware 90 L
   //          cooler off   0.300 %/d
@@ -17,6 +20,24 @@
   //     LV-909 "Terrier"   stage 3, automatic's choice     Balance
   //     LV-T45 "Swivel"    stage 3                  balanced for this
   //     Or leave it to the server ...                    Automatic
+  //   Feeds
+  //     its own: what stage 2 drops         LV-T45 Engine ×4
+  //     [x] also what is never dropped      RE-M3 Mainsail
+  //
+  // Starting amount (TANK-41). Each slice starts somewhere between empty
+  // and full: the old editor's slider, drawn as the vessel view's gauge
+  // (white, quarter marks), with Empty and Full at its end and the litres
+  // typed exactly if wanted. The bar above draws the same thing to scale,
+  // so how full each slice starts reads at a glance. A press on the
+  // slider sets the amount under the pointer and a drag follows it; the
+  // command goes on release. From the keyboard: Left and Right a
+  // hundredth, Shift or Page Up and Down a tenth, Home empty, End full.
+  //
+  // Feed marks (STAGE-20). A tank feeds the engines that leave the craft
+  // with it; it can be marked as feeding the engines of other stages
+  // too, one-way. Each stage is named by what drops it in the stack, with
+  // its engines, so "the boosters' tanks feed the core" is one switch on
+  // the boosters' row.
   //
   // The bar. Each slice is its capacity in its resource's hue and then its
   // insulation, hatched; what is free is a tile that says so. The right
@@ -47,11 +68,15 @@
   // and the tier being pointed at. The server decides whether a loadout
   // fits, and its reason is shown if it refuses.
 
+  import { onDestroy } from 'svelte';
   import {
-    addable, filled, freeVolume, penalty, resourceOf, sliceFootprint, tankEngines, tierPreview,
+    addable, amountAt, fillFraction, filled, freeVolume, penalty, resourceOf, sliceFootprint, tankEngines, tierPreview,
     withAdded, withAmount, withCapacity, withFootprint, withResource, withTier, without, propellantMass,
   } from '../../loadout/build';
   import type { CatalogDoc, EngineGroup, LoadoutSlice, TankGroup } from '../../loadout/model';
+  import { feedStageName, type FeedStage } from '../../staging/model';
+  import { startDrag, type Drag } from '../../ui/drag';
+  import { fmtPercent } from '../../ui/format';
   import { qty } from '../../vessel/build';
   import Button from '../../ui/Button.svelte';
   import Refusal from '../../ui/Refusal.svelte';
@@ -73,22 +98,30 @@
     onapply: (slices: LoadoutSlice[]) => void;
     /** Hand it back to automatic loading. */
     onautomatic: () => void;
-    /** The stage numbers it could be marked as feeding, and the marking. */
-    feedable: number[];
+    /** The craft's stages for propellant, in drain order (its own among
+     *  them), and the marking. */
+    feedStages: FeedStage[];
     onfeeds: (stages: number[]) => void;
     /** Balance it for this engine (a part id). */
     onengine: (engine: number) => void;
     ondismiss: () => void;
   }
-  let { tank, catalog, engines, solidMotors, editable, pending, refusal, onapply, onautomatic, feedable, onfeeds, onengine, ondismiss }: Props = $props();
+  let { tank, catalog, engines, solidMotors, editable, pending, refusal, onapply, onautomatic, feedStages, onfeeds, onengine, ondismiss }: Props = $props();
 
   // Without the catalogue there are no penalties and no resource list:
   // the loadout can be read, not changed.
   const can = $derived(editable && !!catalog);
 
-  // ---- The edge being dragged: shown ahead of the server while held.
+  // ---- What is under the pointer while it is held, drawn ahead of the
+  // server: the edge being dragged, or the starting amount being set.
   let drag = $state<{ at: number; slices: LoadoutSlice[] } | null>(null);
-  const shown = $derived(drag?.slices ?? tank.slices);
+  let fillDrag = $state<{ at: number; amount: number } | null>(null);
+  const shown = $derived.by(() => {
+    const base = drag?.slices ?? tank.slices;
+    return fillDrag ? withAmount(base, fillDrag.at, fillDrag.amount) : base;
+  });
+  let live: Drag | null = null;
+  onDestroy(() => live?.stop());
 
   const free = $derived(freeVolume(tank, shown, catalog));
   const pct = (litres: number): string => `${Math.max(0, (litres / tank.volume) * 100)}%`;
@@ -147,11 +180,64 @@
       (e.currentTarget as HTMLInputElement).blur();
     }
   }
-  // ---- Feed marks (STAGE-20): the stages this tank also feeds.
-  const stageName = (n: number): string => (n < 0 ? 'the parts nothing drops' : `stage ${n}`);
+  // ---- Feed marks (STAGE-20, STAGE-42).
+  /** A solid motor's grain feeds only its motor (ENG-14): no marks. */
+  const grain = $derived(tank.holds.length > 0 && tank.holds.every((h) => resourceOf(h, catalog)?.fluid === false));
+  const ownStage = $derived(feedStages.find((f) => f.number === tank.leavesWith));
+  const otherStages = $derived(feedStages.filter((f) => f.number !== tank.leavesWith));
+  /** Marks naming a stage no part of the craft now leaves with: they stay
+   *  on the tank and feed nothing (STAGE-42). */
+  const staleMarks = $derived(tank.feeds.filter((n) => !feedStages.some((f) => f.number === n)));
   function togglefeed(n: number): void {
     if (!can) return;
     onfeeds(tank.feeds.includes(n) ? tank.feeds.filter((x) => x !== n) : [...tank.feeds, n]);
+  }
+  const enginesOf = (f: FeedStage | undefined): string =>
+    !f || f.engines.length === 0 ? 'no engine' : f.engines.map((e) => (e.count > 1 ? `${e.title} ×${e.count}` : e.title)).join(', ');
+
+  // ---- The starting amount: a slider over each slice's capacity.
+  function fractionAt(track: HTMLElement, clientX: number): number {
+    const r = track.getBoundingClientRect();
+    return r.width > 0 ? (clientX - r.left) / r.width : 0;
+  }
+  function onfilldown(e: PointerEvent, at: number): void {
+    if (e.button !== 0 || !can) return;
+    e.preventDefault();
+    const track = e.currentTarget as HTMLElement;
+    track.focus();
+    const capacity = tank.slices[at].capacity;
+    fillDrag = { at, amount: amountAt(capacity, fractionAt(track, e.clientX)) };
+    live?.stop();
+    live = startDrag(e, {
+      move: (m) => {
+        if (fillDrag) fillDrag = { at, amount: amountAt(capacity, fractionAt(track, m.clientX)) };
+      },
+      end: (done) => {
+        live = null;
+        const d = fillDrag;
+        fillDrag = null;
+        if (done && d && tank.slices[at] && d.amount !== tank.slices[at].amount) send(withAmount(tank.slices, at, d.amount));
+      },
+    });
+  }
+  function onfillkey(e: KeyboardEvent, at: number): void {
+    const s = tank.slices[at];
+    if (!s || !can) return;
+    const big = e.shiftKey ? 0.1 : 0.01;
+    const now = fillFraction(s);
+    const to =
+      e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? now - big
+      : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? now + big
+      : e.key === 'PageDown' ? now - 0.1
+      : e.key === 'PageUp' ? now + 0.1
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? 1
+      : null;
+    if (to === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const amount = amountAt(s.capacity, Math.round(to * 1000) / 1000);
+    if (amount !== s.amount) send(withAmount(tank.slices, at, amount));
   }
 
   function onkey(e: KeyboardEvent, at: number): void {
@@ -169,36 +255,27 @@
 
   // ---- Dragging the right edge of a slice.
   let bar = $state<HTMLElement | null>(null);
-  let grip: { id: number; at: number } | null = null;
   function litresAt(clientX: number): number {
     const r = bar!.getBoundingClientRect();
     return ((clientX - r.left) / Math.max(1, r.width)) * tank.volume;
   }
   function ondown(e: PointerEvent, at: number): void {
     if (e.button !== 0 || !can) return;
-    grip = { id: e.pointerId, at };
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {
-      /* not a live pointer */
-    }
     e.preventDefault();
-  }
-  function onmove(e: PointerEvent): void {
-    if (!grip || e.pointerId !== grip.id || !bar) return;
-    const before = tank.slices.slice(0, grip.at).reduce((a, s) => a + sliceFootprint(s, catalog), 0);
-    drag = { at: grip.at, slices: withFootprint(tank, tank.slices, grip.at, litresAt(e.clientX) - before, catalog) };
-  }
-  function onup(e: PointerEvent): void {
-    if (!grip || e.pointerId !== grip.id) return;
-    grip = null;
-    const d = drag;
-    drag = null;
-    if (d && d.slices.some((s, i) => s.capacity !== tank.slices[i].capacity)) send(d.slices);
-  }
-  function oncancel(): void {
-    grip = null;
-    drag = null;
+    live?.stop();
+    live = startDrag(e, {
+      move: (m) => {
+        if (!bar) return;
+        const before = tank.slices.slice(0, at).reduce((a, s) => a + sliceFootprint(s, catalog), 0);
+        drag = { at, slices: withFootprint(tank, tank.slices, at, litresAt(m.clientX) - before, catalog) };
+      },
+      end: (done) => {
+        live = null;
+        const d = drag;
+        drag = null;
+        if (done && d && d.slices.some((s, i) => s.capacity !== tank.slices[i]?.capacity)) send(d.slices);
+      },
+    });
   }
   /** The same edge from the keyboard: a hundredth of the tank a press. */
   function onhandlekey(e: KeyboardEvent, at: number): void {
@@ -234,20 +311,31 @@
 </script>
 
 <div class="te" class:te--pending={pending} aria-busy={pending}>
-  <!-- The tank, to scale. -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="te__bar" class:te__bar--unloaded={tank.uninitialised} bind:this={bar} onpointermove={onmove} onpointerup={onup} onpointercancel={oncancel}>
+  <!-- The tank, to scale. Each slice is solid as far as it starts filled
+       and outlined beyond: filled against capacity reads at a glance. -->
+  <div class="te__bar" class:te__bar--unloaded={tank.uninitialised} class:te__bar--emptied={tank.emptied} bind:this={bar}>
     {#if tank.uninitialised}<span class="te__nothing">Nothing in it yet</span>{/if}
+    {#if tank.emptied}<span class="te__nothing">Emptied by hand</span>{/if}
     {#each shown as s, i (s.resource)}
+      {@const f = fillFraction(s)}
       <div
         class="te__seg"
         style:width={pct(sliceFootprint(s, catalog))}
         style:--hue={resourceHue(s.resource)}
-        title="{s.resource}: {fmtLitres(s.capacity)} L{insulation(s) > 0 ? `, and ${fmtLitres(insulation(s))} L of insulation` : ''}"
+        title="{s.resource}: starts with {fmtLitres(s.amount)} of {fmtLitres(s.capacity)} L{insulation(s) > 0 ? `, and ${fmtLitres(insulation(s))} L of insulation` : ''}"
       >
         <span class="te__fill" style:flex-grow={s.capacity}>
-          <span class="te__code">{resourceCode(s.resource, catalog)}</span>
-          <span class="te__cap">{fmtLitres(s.capacity)} L</span>
+          <span class="te__amt" style:width="{f * 100}%"></span>
+          <!-- The label twice: light over the outline, dark over the
+               solid fill, each cut to its part, so it reads across both. -->
+          <span class="te__label" aria-hidden="true">
+            <span class="te__code">{resourceCode(s.resource, catalog)}</span>
+            <span class="te__cap">{fmtLitres(s.capacity)} L</span>
+          </span>
+          <span class="te__label te__label--ink" style:clip-path="inset(0 {100 - f * 100}% 0 0)">
+            <span class="te__code">{resourceCode(s.resource, catalog)}</span>
+            <span class="te__cap">{fmtLitres(s.capacity)} L</span>
+          </span>
         </span>
         {#if insulation(s) > 0}<span class="te__ins" style:flex-grow={insulation(s)}></span>{/if}
         <button
@@ -261,7 +349,7 @@
         ></button>
       </div>
     {/each}
-    {#if !tank.uninitialised && catalog && free > 0.5}
+    {#if !tank.uninitialised && !tank.emptied && catalog && free > 0.5}
       <div class="te__freetile" title="{fmtLitres(free)} L of the tank is free">
         <!-- Said in the tile where there is room for the words; the line under the slices says it always. -->
         {#if free / tank.volume >= 0.2}<span>Free</span> <span class="te__cap">{fmtLitres(free)} L</span>{/if}
@@ -271,6 +359,7 @@
 
   {#each shown as s, i (s.resource)}
     {@const r = resourceOf(s.resource, catalog)}
+    {@const f = fillFraction(s)}
     <div class="te__slice">
       <div class="te__line">
         <span class="te__swatch" style:background={resourceHue(s.resource)}></span>
@@ -289,23 +378,6 @@
           onkeydown={(e) => onkey(e, i)}
         />
         <span class="te__unit">L</span>
-        <span class="te__add">starts with</span>
-        <input
-          class="te__input"
-          type="text"
-          inputmode="decimal"
-          spellcheck="false"
-          autocomplete="off"
-          aria-label="{s.resource} starting amount, litres"
-          disabled={!can}
-          value={typedAmount[i] ?? fmtLitres(s.amount)}
-          oninput={(e) => (typedAmount[i] = e.currentTarget.value)}
-          onblur={(e) => commitAmount(i, e.currentTarget)}
-          onkeydown={(e) => onamountkey(e, i)}
-        />
-        <span class="te__unit">L</span>
-        <Button label="Empty" disabled={!can || s.amount === 0} title="Launch with none of it" onclick={() => send(withAmount(tank.slices, i, 0))} />
-        <Button label="Full" disabled={!can || s.amount === s.capacity} title="Launch with the slice full" onclick={() => send(withAmount(tank.slices, i, s.capacity))} />
         <span class="te__with" title="What this slice weighs at launch">{catalog ? fmtMass(massOf(s)) : ''}</span>
         <Button label="Fill" disabled={!can || free < 0.1} title="Grow this slice into what is free" onclick={() => send(filled(tank, tank.slices, i, catalog))} />
         {#if !tank.fixed}
@@ -323,6 +395,45 @@
           disabled={!can}
           onclick={() => send(without(tank.slices, i))}
         />
+      </div>
+      <!-- The starting amount (TANK-41): a slider over the slice's capacity. -->
+      <div class="te__line te__start">
+        <span class="te__startlabel">starts</span>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class="te__track"
+          class:te__track--held={fillDrag?.at === i}
+          role="slider"
+          tabindex={can ? 0 : -1}
+          aria-label="{s.resource} starting amount"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(s.capacity * 10) / 10}
+          aria-valuenow={Math.round(s.amount * 10) / 10}
+          aria-valuetext="{fmtLitres(s.amount)} litres, {fmtPercent(f)} of {fmtLitres(s.capacity)}"
+          aria-disabled={!can}
+          onpointerdown={(e) => onfilldown(e, i)}
+          onkeydown={(e) => onfillkey(e, i)}
+        >
+          <span class="te__trackfill" style:transform="scaleX({f.toFixed(4)})"></span>
+          <span class="te__thumb" style:left="{f * 100}%"></span>
+        </div>
+        <input
+          class="te__input te__input--amount"
+          type="text"
+          inputmode="decimal"
+          spellcheck="false"
+          autocomplete="off"
+          aria-label="{s.resource} starting amount, litres"
+          disabled={!can}
+          value={typedAmount[i] ?? fmtLitres(s.amount)}
+          oninput={(e) => (typedAmount[i] = e.currentTarget.value)}
+          onblur={(e) => commitAmount(i, e.currentTarget)}
+          onkeydown={(e) => onamountkey(e, i)}
+        />
+        <span class="te__unit">L</span>
+        <span class="te__pct">{fmtPercent(f)}</span>
+        <Button label="Empty" disabled={!can || s.amount === 0} title="Launch with none of it" onclick={() => send(withAmount(tank.slices, i, 0))} />
+        <Button label="Full" disabled={!can || s.amount === s.capacity} title="Launch with the slice full" onclick={() => send(withAmount(tank.slices, i, s.capacity))} />
       </div>
       {#if changing === i}
         <div class="te__line te__change">
@@ -388,7 +499,10 @@
         Left like this it <b>launches empty</b>.
       </p>
     {:else}
-      <p class="te__none">Nothing in this tank: it was emptied by hand and launches empty. Nothing loads it until it is handed back to Automatic.</p>
+      <p class="te__why">
+        Nothing in this tank: it was <b>emptied by hand</b> and launches empty. Nothing loads it until it is handed back to
+        {tank.fixed ? 'what this part comes with (Reset)' : 'the server (Automatic)'}, or something is added.
+      </p>
     {/if}
   {/each}
 
@@ -479,16 +593,50 @@
     </div>
   {/if}
 
-  {#if feedable.length > 0 || tank.feeds.length > 0}
-    <!-- Feed marks: plain controls, awaiting a design. -->
-    <div class="te__line te__feeds">
-      <span class="te__add">Also feeds</span>
-      {#each [...new Set([...feedable, ...tank.feeds])] as n (n)}
-        <label class="te__feed">
-          <input type="checkbox" checked={tank.feeds.includes(n)} disabled={!can} onchange={() => togglefeed(n)} />
-          {stageName(n)}
-        </label>
+  {#if !grain && (otherStages.length > 0 || tank.feeds.length > 0)}
+    <!-- Feed marks (STAGE-20): one-way, by stage. Each stage is named by
+         what drops it in the stack, with the engines it would reach. -->
+    <div class="te__feeds" role="group" aria-label="Which engines this tank feeds">
+      <div class="te__eng-head">
+        Feeds
+        <span class="te__eng-sub">the engines that draw from this tank</span>
+      </div>
+      <div class="te__feed te__feed--own">
+        <span class="te__box te__box--own" aria-hidden="true"></span>
+        <span class="te__feedwhat">
+          <span class="te__feedname">Its own: {ownStage ? feedStageName(ownStage) : 'its stage'}</span>
+          <span class="te__feedeng" title={enginesOf(ownStage)}>{enginesOf(ownStage)}</span>
+        </span>
+      </div>
+      {#each otherStages as f (f.number)}
+        {@const on = tank.feeds.includes(f.number)}
+        <button
+          type="button"
+          class="te__feed"
+          class:te__feed--on={on}
+          role="switch"
+          aria-checked={on}
+          disabled={!can}
+          title={on ? `Stop feeding ${feedStageName(f)}` : `Also feed the engines of ${feedStageName(f)}`}
+          onclick={() => togglefeed(f.number)}
+        >
+          <span class="te__box" aria-hidden="true"></span>
+          <span class="te__feedwhat">
+            <span class="te__feedname">Also {feedStageName(f)}</span>
+            <span class="te__feedeng" title={enginesOf(f)}>{enginesOf(f)}</span>
+          </span>
+        </button>
       {/each}
+      {#each staleMarks as n (n)}
+        <div class="te__feed te__feed--stale">
+          <span class="te__feedwhat">
+            <span class="te__feedname">A mark that feeds nothing now</span>
+            <span class="te__feedeng">the staging changed: no part leaves with that stage</span>
+          </span>
+          <Button label="Remove" disabled={!can} onclick={() => togglefeed(n)} />
+        </div>
+      {/each}
+      <p class="te__feednote">Tanks dropped earlier drain first: a marked tank is drawn down before the tanks of a stage dropped later.</p>
     </div>
   {/if}
 
@@ -520,16 +668,20 @@
   }
   .te--pending .te__bar { outline: 1px dashed var(--nv-rule-strong); }
   .te__seg { position: relative; display: flex; min-width: 0; height: 100%; }
+  /* A slice: solid in its hue as far as it starts filled, outlined in
+     its hue beyond, so filled against capacity reads at a glance. */
   .te__fill {
+    position: relative;
     display: flex;
     align-items: center;
     flex-basis: 0;
     min-width: 0;
-    padding-left: 5px;
-    background: var(--hue);
-    color: var(--nv-on-ink);
+    box-shadow: inset 0 0 0 1px var(--hue);
     overflow: hidden;
   }
+  .te__amt { position: absolute; top: 0; bottom: 0; left: 0; background: var(--hue); }
+  .te__label { position: absolute; inset: 0; display: flex; align-items: center; min-width: 0; padding-left: 5px; color: var(--nv-fg); overflow: hidden; }
+  .te__label--ink { color: var(--nv-on-ink); }
   .te__code { font-size: var(--nv-t-micro); font-weight: 700; white-space: nowrap; }
   .te__cap { margin-left: 5px; font-size: var(--nv-t-micro); white-space: nowrap; }
   /* What is free: a tile that says so, in the track's own grey. */
@@ -625,6 +777,75 @@
     outline-offset: -1px;
   }
   .te__nothing { color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
+  /* Emptied by the player: the empty track itself, solid, not the dashed
+     outline of a tank waiting to be loaded. */
+  .te__bar--emptied { align-items: center; justify-content: center; }
+
+  /* The starting amount: the vessel view's gauge (white, quarter marks)
+     made a slider. Cyan where a hand is on it. */
+  .te__start { padding-left: 14px; gap: 6px; }
+  .te__startlabel { flex: 0 0 auto; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
+  .te__track {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 48px;
+    height: 14px;
+    cursor: ew-resize;
+    outline: 0;
+    touch-action: none;
+  }
+  .te__track[aria-disabled='true'] { cursor: default; opacity: 0.5; }
+  .te__track::before, .te__trackfill {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 3px;
+    height: 8px;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 1px), transparent 0);
+    -webkit-mask-size: 25% 100%;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 1px), transparent 0);
+    mask-size: 25% 100%;
+  }
+  .te__track::before { background: var(--nv-well); }
+  .te__trackfill { background: var(--nv-fg-2); transform-origin: left center; }
+  .te__thumb { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--nv-fg); }
+  .te__track:hover:not([aria-disabled='true']) .te__thumb,
+  .te__track:focus-visible .te__thumb,
+  .te__track--held .te__thumb { width: 3px; background: var(--nv-select); }
+  .te__track:focus-visible::before { box-shadow: 0 0 0 1px var(--nv-select); }
+  .te__input--amount { flex-basis: 54px; width: 54px; }
+  .te__pct { flex: 0 0 34px; text-align: right; color: var(--nv-fg-2); font-size: var(--nv-t-micro); }
+
+  /* Feed marks: a switch per stage, the engines it would reach under its
+     name. The box is cyan (it can be pressed) and filled when marked. */
+  .te__feeds { display: flex; flex-direction: column; margin-top: 2px; padding-top: 2px; border-top: 1px solid var(--nv-rule); }
+  .te__feed {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 2px 4px 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--nv-fg);
+    font: inherit;
+    text-align: left;
+  }
+  button.te__feed { cursor: pointer; }
+  button.te__feed:hover:not(:disabled) { background: var(--nv-raise); }
+  button.te__feed:focus-visible { outline: 1px solid var(--nv-select); outline-offset: -1px; }
+  button.te__feed:disabled { cursor: default; opacity: 0.5; }
+  .te__box { flex: 0 0 10px; width: 10px; height: 10px; box-shadow: inset 0 0 0 1px var(--nv-select); }
+  .te__feed--on .te__box { background: var(--nv-select); }
+  .te__box--own { box-shadow: inset 0 0 0 1px var(--nv-fg-3); background: var(--nv-fg-3); }
+  .te__feedwhat { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+  .te__feedname { line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .te__feed--own .te__feedname { color: var(--nv-fg-2); }
+  .te__feedeng { color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .te__feed--on .te__feedeng { color: var(--nv-fg-2); }
+  .te__feednote { margin: 2px 0 0; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 1.35; }
   .te__why { margin: 2px 0; color: var(--nv-fg-2); line-height: 1.4; }
   .te__why b { color: var(--nv-fg); }
 

@@ -9,10 +9,10 @@
 // therefore already loaded, as if each had met its engine, except where a
 // fixture leaves one uninitialised on purpose.
 //
-// One simplification: which engine draws from which tank. The server asks
-// which stage each leaves the craft with (solver-spec §3.5). Here an engine
-// draws from the tanks with no decoupler between them and it, which is the
-// same thing for a craft staged in the default order.
+// Which engine draws from which tank is the server's rule (solver-spec
+// §3.5): both leave the craft with the same stage, or the tank is marked as
+// feeding the engine's. One simplification: a decoupler here always cuts
+// the joint to its parent (the server follows its explosive node).
 
 export interface MockCraftPart {
   id: number;
@@ -47,6 +47,9 @@ export interface MockCraftPart {
   /** An engine: what it burns, as shares by volume. */
   propellants: { resource: string; fraction: number }[];
   solidMotor: boolean;
+  /** An engine: newtons at full throttle, seconds (vacuum). 0 otherwise. */
+  maxThrust: number;
+  isp: number;
   /** The engine its tanks were last loaded for; 0 once loaded by hand. */
   loadedFor?: number;
   /** Stage numbers its tanks are marked as feeding (SetTankFeeds). */
@@ -245,17 +248,6 @@ export class MockCraft {
     return '';
   }
 
-  /** The decoupler a part hangs below (itself, if it is one that is not
-   *  the root); 0 for what stays with the root. See the note at the top. */
-  private segment(part: MockCraftPart): number {
-    let p: MockCraftPart | undefined = part;
-    while (p) {
-      if (p.decoupler && p.parent !== 0) return p.id;
-      p = p.parent === 0 ? undefined : this.part(p.parent);
-    }
-    return 0;
-  }
-
   /** The stage number a part leaves the craft with: the stages that fire
    *  after the one that drops it (stages holding no craft part are not
    *  counted); -1 if nothing drops it. */
@@ -305,10 +297,10 @@ export class MockCraft {
       const at = this.stages.findIndex((s) => s.parts.includes(p.id));
       return at < 0 ? Number.MAX_SAFE_INTEGER : at;
     };
-    const segment = this.segment(tank);
+    const own = this.leavesWith(tank);
     const feeds = tank.feeds ?? [];
     return this.craftParts()
-      .filter((p) => p.engine && !p.solidMotor && p.propellants.length > 0 && (this.segment(p) === segment || feeds.includes(this.leavesWith(p))))
+      .filter((p) => p.engine && !p.solidMotor && p.propellants.length > 0 && (this.leavesWith(p) === own || feeds.includes(this.leavesWith(p))))
       .map((p, i) => ({ p, i, at: fires(p) }))
       .sort((a, b) => a.at - b.at || a.i - b.i)
       .map((x) => x.p);
@@ -583,8 +575,8 @@ export class MockCraft {
         tankFixed: p.tankVolume > 0 && !p.auto,
         leavesWith: this.leavesWith(p),
         tankFeeds: [...(p.feeds ?? [])],
-        maxThrust: 0,
-        isp: 0,
+        maxThrust: p.maxThrust,
+        isp: p.isp,
       })),
       stages: this.stages.map((s) => ({
         id: s.id,
@@ -619,6 +611,9 @@ interface MockDef {
   burns?: [string, number][];
   /** An engine that burns its own grain. */
   solid?: boolean;
+  /** An engine: kN at full throttle and seconds (docs/design/engines.md ENG-6, ENG-14). */
+  kn?: number;
+  isp?: number;
 }
 const KEROLOX: [string, number][] = [['RP-1', 2], ['Liquid Oxygen', 3]];
 const METHALOX: [string, number][] = [['Methane', 4], ['Liquid Oxygen', 5]];
@@ -638,14 +633,15 @@ const CATALOGUE: Record<string, MockDef> = {
   solar: d('OX-STAT Photovoltaic Panels', 'plain', 5),
   rtg: d('PB-NUK Radioisotope Generator', 'plain', 80),
   antenna: d('Communotron 16', 'plain', 5),
-  terrier: d('LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX }),
-  swivel: d('LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500, { burns: KEROLOX }),
-  mainsail: d('RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX }),
-  spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX }),
-  hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true }),
-  sepratron: d('Sepratron I', 'engine', 12, { solid: true }),
+  terrier: d('LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX, kn: 60, isp: 360 }),
+  swivel: d('LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315 }),
+  reliant: d('LV-T30 "Reliant" Liquid Fuel Engine', 'engine', 1250, { burns: KEROLOX, kn: 240, isp: 304 }),
+  mainsail: d('RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX, kn: 1500, isp: 304 }),
+  spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX, kn: 20, isp: 350 }),
+  hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true, kn: 227, isp: 235 }),
+  sepratron: d('Sepratron I', 'engine', 12, { solid: true, kn: 18, isp: 180 }),
   // A solid motor with its grain as a tank the definition fixes.
-  flea: d('RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
+  flea: d('RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, kn: 192, isp: 225, burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
   decoupler: d('TD-12 Decoupler', 'decoupler', 40),
   bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
   radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
@@ -660,7 +656,7 @@ class Builder {
     this.craft = new MockCraft(name);
   }
   add(def: string, parent = 0): number {
-    const { title, kind, dryMass, tanks = [], tankVolume, holds = [], burns = [], solid = false } = CATALOGUE[def];
+    const { title, kind, dryMass, tanks = [], tankVolume, holds = [], burns = [], solid = false, kn = 0, isp = 0 } = CATALOGUE[def];
     const id = this.craft.parts.length + 1;
     // A tank the player fills: nothing restricts it, and its definition's
     // loadout is a mixture, not one resource it was built for.
@@ -675,6 +671,8 @@ class Builder {
       auto, tanks: auto ? tanks.map((x) => ({ ...x })) : undefined,
       propellants: burns.map(([resource, ratio]) => ({ resource, fraction: ratio / total })),
       solidMotor: solid,
+      maxThrust: kn * 1000,
+      isp,
     });
     return id;
   }
@@ -710,6 +708,7 @@ class Builder {
 
 export const CRAFT_FIXTURES = [
   'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks', 'engines', 'no-engine',
+  'boosters', 'fed', 'amounts',
 ] as const;
 export type CraftFixture = (typeof CRAFT_FIXTURES)[number];
 
@@ -823,6 +822,52 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
       b.add('monoTank', tank);
       b.ring(2, tank, ['radial', 'flea']);
       b.craft.stageByDefault();
+      return b.craft;
+    }
+
+    case 'boosters':
+    case 'fed': {
+      // A kerolox core with four boosters on radial decouplers, staged so
+      // that the core lights with the boosters at lift-off (the player has
+      // moved it: STAGE-6 would light it last). `fed`: the boosters' tanks
+      // are marked as feeding the core, which then draws from them first
+      // (STAGE-20, STAGE-23).
+      const b = new Builder('Nova Heavy');
+      const core = b.add('probe');
+      const upperTank = b.add('tank', core);
+      const upper = b.add('terrier', upperTank);
+      const sep = b.add('bigDecoupler', upper);
+      const coreTank = b.add('bigTank', sep);
+      const main = b.add('mainsail', coreTank);
+      const [radials, tanks, engines] = b.ring(4, coreTank, ['radial', 'tank', 'reliant']);
+      b.craft.arrange([[...engines, main], radials, [sep], [upper]]);
+      // The upper tank was loaded for the Terrier, the rest for kerolox.
+      b.craft.parts[upperTank - 1].tanks = MockCraft.engineLoadout(b.craft.parts[upperTank - 1].tankVolume, b.craft.parts[upper - 1]);
+      if (name === 'fed') b.craft.setTankFeeds(tanks, [b.craft.leavesWith(b.craft.parts[coreTank - 1])]);
+      return b.craft;
+    }
+
+    case 'amounts': {
+      // Starting amounts (TANK-41) and a tank emptied by hand (TANK-39):
+      // a stage launched part full, a tank the player emptied, a slice
+      // set to start empty, and one still waiting to be loaded.
+      const b = new Builder('Lander');
+      const core = b.add('probe');
+      const cryo = b.add('cryoTank', core);
+      const tank = b.add('tank', cryo);
+      b.add('terrier', tank);
+      const emptied = b.add('tank', cryo);
+      b.unloaded(b.add('tank', b.add('decoupler', cryo)));
+      b.craft.stageByDefault();
+      b.craft.setTankLoadout([cryo], [
+        { resource: 'Liquid Hydrogen', capacity: 1800, tier: 2, amount: 1200 },
+        { resource: 'Liquid Oxygen', capacity: 760, tier: 0, amount: 190 },
+      ]);
+      b.craft.setTankLoadout([tank], [
+        { resource: 'Methane', capacity: 888.9, tier: 0, amount: 0 },
+        { resource: 'Liquid Oxygen', capacity: 1111.1, tier: 0, amount: 1111.1 },
+      ]);
+      b.craft.setTankLoadout([emptied], []);
       return b.craft;
     }
 

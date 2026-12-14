@@ -37,6 +37,7 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
       dryMass: p.dryMass,
       slices: p.tanks.map((t) => ({ ...t })),
       uninitialised: p.tanksUninitialised,
+      emptied: !p.tanksUninitialised && p.tanks.length === 0,
       engines: p.tankEngines,
       loadedFor: p.tankLoadedFor,
       fixed: p.tankFixed,
@@ -84,6 +85,23 @@ export function propellantMass(slices: LoadoutSlice[], catalog: CatalogDoc | und
 /** How full a slice starts, 0 to 1. A slice of no capacity is empty. */
 export function fillFraction(s: LoadoutSlice): number {
   return s.capacity > 0 ? Math.min(1, Math.max(0, s.amount / s.capacity)) : 0;
+}
+
+/** How full a tank starts, over all its slices: litres in it over
+ *  litres it could hold (TANK-34, TANK-41). 0 with no slices. */
+export function tankFill(slices: LoadoutSlice[]): number {
+  const room = slices.reduce((a, s) => a + s.capacity, 0);
+  return room > 0 ? Math.min(1, slices.reduce((a, s) => a + s.amount, 0) / room) : 0;
+}
+
+/** A starting amount on a slider's scale: kept to a tenth of a litre, and
+ *  snapped to empty and full within half a percent, so a drag to either
+ *  end lands there exactly. */
+export function amountAt(capacity: number, fraction: number): number {
+  const f = Math.min(1, Math.max(0, fraction));
+  if (f <= 0.005) return 0;
+  if (f >= 0.995) return capacity;
+  return Math.min(capacity, Math.round(capacity * f * 10) / 10);
 }
 
 /** A slice at another capacity, as full as it was (TANK-41: resizing a

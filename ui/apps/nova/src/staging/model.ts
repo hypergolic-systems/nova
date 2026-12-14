@@ -170,6 +170,42 @@ export interface StageRow {
   partCount: number;
   /** Detached parts that keep their place here. */
   looseParts: number;
+  /** The tanks this stage drops when it fires, and what else they feed
+   *  (STAGE-16, STAGE-20). Empty when it drops no tank. */
+  drops: StageDrop[];
+}
+
+/** Tanks of one kind that one stage drops, alike in what they feed. */
+export interface StageDrop {
+  title: string;
+  count: number;
+  /** The other stages they are marked as feeding, by name
+   *  (`feedStageName`), in drain order. */
+  feeds: string[];
+}
+
+/**
+ * What one staging event takes off the craft, for propellant: the parts
+ * that leave together share their tanks (STAGE-16, STAGE-22). Named by the
+ * stage in the stack whose firing drops them; the parts nothing drops are
+ * one more.
+ */
+export interface FeedStage {
+  /** The server's stage number (`DocPart.leavesWith`): the stages that
+   *  fire after the one that drops it; -1: nothing drops it. */
+  number: number;
+  /** The stack's number of the stage that drops it (1 fires first); 0:
+   *  never dropped. */
+  droppedAt: number;
+  /** The liquid engines that leave with it: what a mark on a tank feeds. */
+  engines: { title: string; count: number }[];
+  /** How many tank parts leave with it. */
+  tanks: number;
+}
+
+/** "what stage 2 drops", "what is never dropped". */
+export function feedStageName(s: Pick<FeedStage, 'droppedAt'>): string {
+  return s.droppedAt > 0 ? `what stage ${s.droppedAt} drops` : 'what is never dropped';
 }
 
 /**

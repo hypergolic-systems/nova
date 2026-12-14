@@ -148,7 +148,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     await done(SERVICE, 'the tier', () => tanks().slices(SERVICE)[0] === 'LH₂ 269.4 ZBO');
     // Changed by hand: balanced for no engine now, and nothing warns of losing the tier.
     expect(tanks().engines(SERVICE).every((e) => e.endsWith('Balance'))).toBe(true);
-    expect(tanks().text(SERVICE)).not.toMatch(/dropped|discard/i);
+    expect(tanks().text(SERVICE)).not.toMatch(/discard|(tier|insulation)[^.]*(dropped|lost)/i);
 
     // Balanced for the kerosene engine and back for the hydrogen one: the
     // hydrogen that returns is new to the tank and plain; so first prove
@@ -200,18 +200,137 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(service().tanks.every((t) => t.amount === t.capacity)).toBe(true);
   });
 
-  it('STAGE-20: marks a tank as feeding another stage', async () => {
+  it('TANK-41, TANK-40: starts a slice part full, from the slider and typed, with the masses following the amounts', async () => {
+    const LOWER = 'FL-T800 Booster Tank RP1';
+    const lower = () => s.doc().parts.filter((p) => p.title === 'FL-T800 Booster Tank')[1];
+    tanks().open(LOWER);
+    expect(tanks().amounts(LOWER)).toEqual(['RP1 1350 L 100%', 'LOX 1650 L 100%']);
+    // A tenth down from the keyboard: one command, the server's answer drawn.
+    tanks().slide(LOWER, 'LOX', 'PageDown');
+    await done(LOWER, 'nine tenths', () => lower().tanks[1].amount === 1485);
+    expect(tanks().amounts(LOWER)[1]).toBe('LOX 1485 L 90%');
+    // Typed exactly, then Home for empty.
+    tanks().typeAmount(LOWER, 'RP1', '337.5');
+    await done(LOWER, 'a quarter', () => lower().tanks[0].amount === 337.5);
+    expect(tanks().amounts(LOWER)[0]).toBe('RP1 337.5 L 25%');
+    // The figures are the starting amounts times the catalogue's densities.
+    const density = (r: string) => s.catalog().resources.find((x) => x.name === r)!.density;
+    const propellant = 337.5 * density('RP-1') + 1485 * density('Liquid Oxygen');
+    expect(tanks().text(LOWER)).toContain(`Propellant ${(propellant / 1000).toPrecision(3)} t`);
+    expect(tanks().text(LOWER)).toContain(`Loaded ${((lower().dryMass + propellant) / 1000).toPrecision(3)} t`);
+    // The row says how full it starts, over both slices.
+    expect(tanks().rows()[2]).toBe(`FL-T800 Booster Tank RP1 + LOX ${Math.round(((337.5 + 1485) / 3000) * 100)}%`);
+    expect(tanks().all()).toContain('1 starts part full');
+    // A change of capacity keeps the fill fraction (TANK-41): the UI sends it.
+    tanks().type(LOWER, 'RP1', '1000');
+    await done(LOWER, 'the capacity', () => lower().tanks[0].capacity === 1000);
+    expect(lower().tanks[0].amount).toBeCloseTo(250, 6);
+    tanks().slide(LOWER, 'RP1', 'End');
+    await done(LOWER, 'full kerosene', () => lower().tanks[0].amount === lower().tanks[0].capacity);
+    tanks().slide(LOWER, 'LOX', 'End');
+    await done(LOWER, 'full again', () => lower().tanks.every((t) => t.amount === t.capacity));
+  });
+
+  it('TANK-39, TANK-22: an emptied tank and a tank not loaded yet are told apart', async () => {
+    // The service tank emptied by hand; the solid motors' grain stays.
+    while (tanks().slices(SERVICE).length > 0) {
+      const n = tanks().slices(SERVICE).length;
+      tanks().click(SERVICE, 'Remove', tanks().slices(SERVICE)[0].split(' ')[0]);
+      await done(SERVICE, 'a slice fewer', () => tanks().slices(SERVICE).length === n - 1);
+    }
+    expect(tanks().rows()[1]).toBe('SM-2 Service Tank emptied by hand empty');
+    expect(tanks().all()).toContain('1 emptied by hand');
+    expect(tanks().all()).not.toContain('not loaded');
+    expect(tanks().text(SERVICE)).toContain('Emptied by hand');
+    expect(tanks().text(SERVICE)).not.toContain('Nothing in it yet');
+    // Automatic: the server's again, loaded for the engine that draws from it.
+    tanks().click(SERVICE, 'Automatic');
+    await done(SERVICE, 'loaded', () => tanks().slices(SERVICE).length === 2);
+    expect(tanks().rows()[1]).toMatch(/^SM-2 Service Tank \S+ \+ LOX 100%$/);
+  });
+
+  it('STAGE-20, STAGE-42: marks a tank as feeding another stage, named by what drops it, and the stack says so', async () => {
     // The first stage's tank leaves with the decoupler; the upper stage is never dropped.
     const lower = () => s.doc().parts.filter((p) => p.title === 'FL-T800 Booster Tank')[1];
-    // One stage (the upper engine's) fires after the decoupler that drops it.
+    const LOWER = 'FL-T800 Booster Tank RP1';
     expect([lower().leavesWith, lower().tankFeeds]).toEqual([1, []]);
-    const row = [...document.querySelectorAll<HTMLElement>('.tl__tank')].filter((t) => t.textContent!.includes('FL-T800 Booster Tank'))[1];
-    if (!row.querySelector('.te')) row.querySelector<HTMLElement>('.tl__row')!.click();
-    await until('the row to open', () => !!row.querySelector('.te__feed input'));
-    row.querySelector<HTMLInputElement>('.te__feed input')!.click();
-    await until('the mark', () => lower().tankFeeds.length === 1);
+    tanks().open(LOWER);
+    expect(tanks().feeds(LOWER)).toEqual([
+      '[own] Its own: what stage 2 drops LV-T45 Engine',
+      '[ ] Also what is never dropped LV-T45 Engine, LV-H Vacuum Engine',
+    ]);
+    tanks().feed(LOWER, 'Also what is never dropped');
+    await done(LOWER, 'the mark', () => lower().tankFeeds.length === 1);
     expect(lower().tankFeeds).toEqual([-1]);
+    expect(tanks().feeds(LOWER)[1]).toBe('[x] Also what is never dropped LV-T45 Engine, LV-H Vacuum Engine');
     // Its own stage's engine, and now the upper stage's too.
-    expect(lower().tankEngines.length).toBeGreaterThan(1);
+    expect(lower().tankEngines.length).toBe(3);
+    expect(tanks().rows()[2]).toBe('FL-T800 Booster Tank RP1 + LOX, feeds 1 more 100%');
+    expect(s.stack.text('.stk__drop--feeds')).toBe('drops FL-T800 Booster Tank, also feeding what is never dropped');
+    // And off again.
+    tanks().feed(LOWER, 'Also what is never dropped');
+    await done(LOWER, 'no mark', () => lower().tankFeeds.length === 0);
+    expect(document.querySelector('.stk__drop--feeds')).toBeNull();
+  });
+});
+
+describe.skipIf(!serverAvailable)('a kerolox core fed by its boosters, against the real nova-server', () => {
+  let s: EditorSession;
+  const tanks = () => s.stack.tanks;
+  const BOOSTERS = 'FL-T800 Booster Tank ×4';
+  const title = (id: number) => s.doc().parts.find((p) => p.id === id)?.title;
+  const boosters = () => s.doc().parts.filter((p) => p.title === 'FL-T800 Booster Tank' && p.symmetry.length > 0);
+  const coreEngine = () => s.doc().parts.find((p) => p.title === 'LV-T45 Engine' && p.symmetry.length === 0)!;
+
+  beforeAll(async () => {
+    s = await startEditor('boosters');
+  }, 30_000);
+  afterAll(() => s?.stop());
+
+  it('STAGE-6, STAGE-17: by default the core lights after the boosters drop, and each draws only from its own stage', () => {
+    expect(s.stack.rows()).toEqual([
+      '5: LV-H Vacuum Engine',
+      '4: TD-25 Decoupler',
+      '3: LV-T45 Engine',
+      '2: TD-25 Decoupler ×4',
+      '1: LV-T45 Engine ×4',
+    ]);
+    expect(s.stack.text('.stk__list')).toContain('drops FL-T800 Booster Tank ×4');
+    expect(boosters().every((b) => b.tankEngines.map(title).every((t) => t === 'LV-T45 Engine') && !b.tankEngines.includes(coreEngine().id))).toBe(true);
+  });
+
+  it('STAGE-20, STAGE-30: the core moved to light at lift-off, and the boosters\' tanks marked to feed it in one switch', async () => {
+    // The core engine into the first stage, with the boosters.
+    s.stack.focus('LV-T45 Engine');
+    s.stack.press('Enter');
+    for (let i = 0; i < 10 && s.stack.text('.stk__summary') !== 'Into stage 1.'; i++) s.stack.press('ArrowDown');
+    s.stack.press('Enter');
+    await s.stack.settled('the move', () => s.stack.rows().length === 4);
+    expect(s.stack.rows()).toEqual(['4: LV-H Vacuum Engine', '3: TD-25 Decoupler', '2: TD-25 Decoupler ×4', '1: LV-T45 Engine ×4 | LV-T45 Engine']);
+
+    tanks().open(BOOSTERS);
+    expect(tanks().feeds(BOOSTERS)).toEqual([
+      '[own] Its own: what stage 2 drops LV-T45 Engine ×4',
+      '[ ] Also what stage 3 drops LV-T45 Engine',
+      '[ ] Also what is never dropped LV-H Vacuum Engine',
+    ]);
+    tanks().feed(BOOSTERS, 'Also what stage 3 drops');
+    await until('the marks', () => !tanks().busy(BOOSTERS) && boosters().every((b) => b.tankFeeds.length === 1));
+    // All four in one command, by the core's stage number.
+    expect(new Set(boosters().map((b) => b.tankFeeds[0]))).toEqual(new Set([coreEngine().leavesWith]));
+    // The core now draws from the boosters' tanks too.
+    expect(boosters().every((b) => b.tankEngines.includes(coreEngine().id))).toBe(true);
+    // Seen where it is set, and in the stack where the boosters drop.
+    expect(tanks().rows()).toContain('FL-T800 Booster Tank ×4 RP1 + LOX, feeds 1 more 100%');
+    expect(s.stack.text('.stk__drop--feeds')).toBe('drops FL-T800 Booster Tank ×4, also feeding what stage 3 drops');
+  });
+
+  it('STAGE-37: a mark is one step of the craft\'s history', async () => {
+    s.stack.craft.click('Undo');
+    await until('the undo', () => !s.stack.busy() && boosters().every((b) => b.tankFeeds.length === 0));
+    expect(document.querySelector('.stk__drop--feeds')).toBeNull();
+    s.stack.craft.click('Redo');
+    await until('the redo', () => boosters().every((b) => b.tankFeeds.length === 1));
+    expect(s.stack.text('.stk__drop--feeds')).toContain('also feeding what stage 3 drops');
   });
 });

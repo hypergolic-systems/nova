@@ -69,8 +69,11 @@ function checkFrame(c: EditorCraft): void {
   for (const p of c.parts) expect(p.stage === 0 || staged.has(p.id)).toBe(true);
   // Protocol 6: a part with a tank says its volume, and its loadout fits it.
   // Protocol 7: or it says that it is not loaded yet, and a notice says so.
+  // Protocol 9: or the player emptied it (no slices, not uninitialised):
+  // so slices only ever come with a volume.
   for (const p of c.parts) {
-    expect(p.tankVolume > 0, `${p.title}: tanks and a volume go together`).toBe(p.tanks.length > 0 || p.tanksUninitialised);
+    if (p.tanks.length > 0 || p.tanksUninitialised) expect(p.tankVolume > 0, `${p.title}: tanks and a volume go together`).toBe(true);
+    for (const t of p.tanks) expect(t.amount >= 0 && t.amount <= t.capacity + 1e-6, `${p.title}: a starting amount within its slice`).toBe(true);
     if (p.tanksUninitialised) expect(p.tanks).toEqual([]);
     if (p.propellants.length > 0) {
       expect(p.engine).toBe(true);

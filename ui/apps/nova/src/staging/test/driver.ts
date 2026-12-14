@@ -55,6 +55,17 @@ export interface CraftBarDriver {
   open(file: string): void;
   /** Type into the name field (save as) or the filter. */
   type(text: string): void;
+  /** Type into the description's text area. */
+  describe(text: string): void;
+  /** Everything a saved craft's row says (and what opened under it). */
+  file(name: string): string;
+  /** Press a button in a saved craft's row ("Rename", "Delete", and the
+   *  answers under it); the second "Delete" is the confirmation. */
+  fileButton(name: string, label: string, nth?: number): void;
+  /** Type into the field open in a saved craft's row. */
+  typeFile(name: string, text: string): void;
+  /** Whether a button in a saved craft's row can be pressed. */
+  fileEnabled(name: string, label: string, nth?: number): boolean;
 }
 
 /** The tank loadout editor, as a player meets it. A tank is named by the
@@ -81,6 +92,17 @@ export interface Tanks {
   point(tank: string, code: string, tier: string | null): void;
   /** What the insulation block under a slice's tiers says, a line each. */
   thermal(tank: string, code: string): string[];
+  /** The open tank's starting amounts: "LOX 1200 L 73%". */
+  amounts(tank: string): string[];
+  /** Press keys on a slice's starting-amount slider. */
+  slide(tank: string, code: string, ...keys: string[]): void;
+  /** Type a starting amount for a slice and leave the field. */
+  typeAmount(tank: string, code: string, litres: string): void;
+  /** The open tank's feed rows: "[own] Its own: what stage 2 drops LV-T45 Engine ×4",
+   *  "[x] Also what stage 3 drops LV-T45 Engine", "[ ] Also …". */
+  feeds(tank: string): string[];
+  /** Press the feed switch whose words start with `label` ("Also what stage 3 drops"). */
+  feed(tank: string, label: string): void;
   all(): string;
 }
 
@@ -157,12 +179,49 @@ export function mountStack(client: TopicClient): Stack {
       clean(sliceEl(name, code).querySelector('.te__tierhead')?.textContent),
       ...[...sliceEl(name, code).querySelectorAll<HTMLElement>('.te__stage')].map((r) => [...r.children].map((c) => clean(c.textContent)).filter(Boolean).join(' | ')),
     ],
+    amounts: (name) =>
+      [...tankEl(name).querySelectorAll<HTMLElement>('.te__slice')].map((sl) =>
+        clean(`${sl.querySelector('.te__name')?.textContent} ${sl.querySelector<HTMLInputElement>('.te__input--amount')?.value} L ${sl.querySelector('.te__pct')?.textContent}`),
+      ),
+    slide(name, code, ...keys) {
+      const track = sliceEl(name, code).querySelector<HTMLElement>('.te__track')!;
+      track.focus();
+      for (const key of keys) {
+        track.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        flushSync();
+      }
+    },
+    typeAmount(name, code, litres) {
+      const input = sliceEl(name, code).querySelector<HTMLInputElement>('.te__input--amount')!;
+      input.focus();
+      input.value = litres;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('blur'));
+      flushSync();
+    },
+    feeds: (name) =>
+      [...tankEl(name).querySelectorAll<HTMLElement>('.te__feed')].map((f) =>
+        clean(`${f.classList.contains('te__feed--own') ? '[own]' : f.getAttribute('aria-checked') === 'true' ? '[x]' : f.getAttribute('role') === 'switch' ? '[ ]' : '[stale]'} ${f.textContent}`),
+      ),
+    feed(name, label) {
+      const el = [...tankEl(name).querySelectorAll<HTMLButtonElement>('button.te__feed')].find((b) => clean(b.querySelector('.te__feedname')?.textContent).startsWith(label));
+      if (!el || el.disabled) throw new Error(`no enabled feed switch of ${name} reads ${JSON.stringify(label)}: ${tanks.feeds(name).join(' / ')}`);
+      el.click();
+      flushSync();
+    },
     all: () => clean(target.querySelector('.tl')?.textContent),
   };
 
   const bar = (): HTMLElement => target.querySelector<HTMLElement>('.cb')!;
   const barButton = (label: string): HTMLButtonElement | undefined =>
     [...(bar()?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((b) => clean(b.textContent) === label);
+  const fileRow = (name: string): HTMLElement => {
+    const el = q('.cf__item').find((r) => clean(r.querySelector('.cf__name')?.textContent).replace(/ in editor$/, '') === name);
+    if (!el) throw new Error(`no saved craft row ${JSON.stringify(name)}: ${craft.files().join(' / ')}`);
+    return el;
+  };
+  const fileButtons = (name: string, label: string): HTMLButtonElement[] =>
+    [...fileRow(name).querySelectorAll<HTMLButtonElement>('button')].filter((b) => clean(b.textContent) === label);
   const craft: CraftBarDriver = {
     text: () => clean(bar()?.textContent),
     enabled: (label) => !!barButton(label) && !barButton(label)!.disabled,
@@ -186,6 +245,31 @@ export function mountStack(client: TopicClient): Stack {
       input.value = text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
+    },
+    describe(text) {
+      const area = bar().querySelector<HTMLTextAreaElement>('.cb__text');
+      if (!area) throw new Error('the craft bar has no description open');
+      area.value = text;
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    },
+    file: (name) => clean(fileRow(name).textContent),
+    fileButton(name, label, nth = 0) {
+      const b = fileButtons(name, label)[nth];
+      if (!b || b.disabled) throw new Error(`the row of ${name} has no enabled ${JSON.stringify(label)} (${nth}): ${craft.file(name)}`);
+      b.click();
+      flushSync();
+    },
+    typeFile(name, text) {
+      const input = fileRow(name).querySelector<HTMLInputElement>('.tf__input');
+      if (!input) throw new Error(`the row of ${name} has no field open`);
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    },
+    fileEnabled: (name, label, nth = 0) => {
+      const b = fileButtons(name, label)[nth];
+      return !!b && !b.disabled;
     },
   };
 

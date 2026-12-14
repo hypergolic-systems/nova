@@ -7,6 +7,7 @@
 
 import { TopicClient, type SocketLike } from '@nova/topic-client/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { flushSync } from 'svelte';
 import { MockHost } from '../../../../packages/topic-client/mock/session';
 import { mountStack, until, type Stack } from '../staging/test/driver';
 
@@ -75,15 +76,15 @@ const held = (o: { host: MockHost }, id: number) => {
 };
 
 describe('what the loadout editor shows', () => {
-  it('lists the craft\'s tanks, a symmetry group loaded alike as one row, with what each holds and how full its volume is', async () => {
+  it('lists the craft\'s tanks, a symmetry group loaded alike as one row, with what each holds and how full it starts (TANK-34, TANK-41)', async () => {
     const { tanks } = await ready();
     expect(tanks.rows()).toEqual([
-      'CT-2 Cryogenic Tank LH₂ + LOX 95%',
+      'CT-2 Cryogenic Tank LH₂ + LOX 100%',
       'FL-R25 RCS Fuel Tank N₂H₄ 100%',
       'PB-X150 Xenon Container Xe 100%',
       'FL-T400 Fuel Tank ×2 RP1 + LOX 100%',
-      'CT-2 Cryogenic Tank 1 of 2 LH₂ + LOX 95%',
-      'CT-2 Cryogenic Tank 1 of 2 CH₄ + LOX 84%',
+      'CT-2 Cryogenic Tank 1 of 2 LH₂ + LOX 100%',
+      'CT-2 Cryogenic Tank 1 of 2 CH₄ + LOX 100%',
       'FL-T400 Fuel Tank no engine draws from it empty',
     ]);
     expect(tanks.all()).toContain('1 not loaded: it launches empty');
@@ -94,7 +95,7 @@ describe('what the loadout editor shows', () => {
     tanks.open(CRYO);
     expect(tanks.slices(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
     const segs = [...document.querySelectorAll<HTMLElement>('.te__seg')];
-    expect(segs.map((s) => s.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['LH₂ 1800 L', 'LOX 760 L']);
+    expect(segs.map((s) => s.querySelector('.te__label--ink')!.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['LH₂ 1800 L', 'LOX 760 L']);
     const widths = segs.map((s) => parseFloat(s.style.width));
     expect(widths[0]).toBeCloseTo((1890 / 2800) * 100, 6);
     expect(widths[1]).toBeCloseTo((760 / 2800) * 100, 6);
@@ -163,7 +164,7 @@ describe('changing a loadout', () => {
     o.tanks.type(CRYO, 'LOX', '500');
     await settled(o, CRYO, 'the change', () => o.tanks.slices(CRYO)[1] === 'LOX 500 MLI');
     expect(o.tanks.text(CRYO)).toContain('410 L free');
-    expect(o.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 85%');
+    expect(o.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
     expect(o.commands).toEqual([1]);
   });
 
@@ -276,7 +277,7 @@ describe('changing a loadout', () => {
     expect(o.commands).toEqual([2]);
     for (const id of pair) expect(held(o, id)).toEqual(['RP-1 500 0', 'Liquid Oxygen 1200 0']);
     // Still one row: the pair is still loaded alike.
-    expect(o.tanks.rows()[3]).toBe('FL-T400 Fuel Tank ×2 RP1 + LOX 85%');
+    expect(o.tanks.rows()[3]).toBe('FL-T400 Fuel Tank ×2 RP1 + LOX 100%');
   });
 
   it('changes only the member shown when a group is loaded differently', async () => {
@@ -374,7 +375,7 @@ describe('balancing a tank for an engine', () => {
     // methane engine: oxygen stays and keeps its tier, methane arrives plain.
     tanks.click(CRYO2, 'ZBO', 'LOX');
     await settled(o, CRYO2, 'the tier', () => tanks.slices(CRYO2)[1]?.endsWith('ZBO'));
-    expect(tanks.text(CRYO2)).not.toMatch(/dropped|discard/i);
+    expect(tanks.text(CRYO2)).not.toMatch(/discard|(tier|insulation)[^.]*(dropped|lost)/i);
     tanks.balance(CRYO2, 'LV-909');
     await settled(o, CRYO2, 'the balance', () => tanks.slices(CRYO2).some((s) => s.startsWith('CH₄')));
     expect(tanks.slices(CRYO2).find((s) => s.startsWith('LOX'))).toMatch(/ZBO$/);
@@ -457,5 +458,122 @@ describe('a change that is not made', () => {
     expect([...document.querySelectorAll<HTMLButtonElement>('.te button')].every((b) => b.disabled)).toBe(true);
     await until('the reconnect', () => !o.tanks.all().includes('Connection lost.'));
     expect([...document.querySelectorAll<HTMLButtonElement>('.te button')].some((b) => !b.disabled)).toBe(true);
+  });
+});
+
+describe('starting amounts and an emptied tank (TANK-41, TANK-39)', () => {
+  /** A track as wide as 100 px from x = 0, since the test DOM lays nothing out. */
+  function track(slice: Element): HTMLElement {
+    const el = slice.querySelector<HTMLElement>('.te__track')!;
+    el.getBoundingClientRect = () => ({ left: 0, right: 100, width: 100, top: 0, bottom: 14, height: 14, x: 0, y: 0, toJSON: () => ({}) });
+    return el;
+  }
+  const pointer = (type: string, x: number) => new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, button: 0, pointerId: 7 });
+
+  it('says how full each tank starts, tells an emptied tank from one not loaded yet, and counts both', async () => {
+    const o = await ready('amounts');
+    expect(o.tanks.rows()).toEqual([
+      'CT-2 Cryogenic Tank LH₂ + LOX 54%',
+      'FL-T400 Fuel Tank CH₄ + LOX 56%',
+      'FL-T400 Fuel Tank emptied by hand empty',
+      'FL-T400 Fuel Tank no engine draws from it empty',
+    ]);
+    expect(o.tanks.all()).toContain('1 not loaded: it launches empty; 1 emptied by hand; 2 start part full');
+    // Open, the two empty tanks are drawn differently: an outline waiting
+    // for the server, and the empty track the player chose.
+    o.tanks.open('FL-T400 Fuel Tank emptied');
+    o.tanks.open('FL-T400 Fuel Tank no engine');
+    const bars = [...document.querySelectorAll('.te__bar')];
+    expect(bars.map((b) => [b.classList.contains('te__bar--emptied'), b.classList.contains('te__bar--unloaded'), b.textContent!.trim()])).toEqual([
+      [true, false, 'Emptied by hand'],
+      [false, true, 'Nothing in it yet'],
+    ]);
+    expect(o.tanks.text('FL-T400 Fuel Tank emptied')).toContain('emptied by hand and launches empty');
+  });
+
+  it('draws each slice solid as far as it starts filled, and gives the amount, its share and its mass', async () => {
+    const o = await ready('amounts');
+    o.tanks.open(CRYO);
+    expect(o.tanks.amounts(CRYO)).toEqual(['LH₂ 1200 L 67%', 'LOX 190 L 25%']);
+    const amt = [...document.querySelectorAll<HTMLElement>('.te__amt')].map((a) => parseFloat(a.style.width));
+    expect(amt[0]).toBeCloseTo((1200 / 1800) * 100, 6);
+    expect(amt[1]).toBeCloseTo(25, 6);
+    // Mass follows the amounts: 1200 L × 0.07 + 190 L × 1.2.
+    expect(o.tanks.text(CRYO)).toContain('Propellant 312 kg');
+    const sliders = [...document.querySelectorAll('.te__track')];
+    expect(sliders.map((s) => [s.getAttribute('role'), s.getAttribute('aria-valuenow'), s.getAttribute('aria-valuetext')])).toEqual([
+      ['slider', '1200', '1200 litres, 67% of 1800'],
+      ['slider', '190', '190 litres, 25% of 760'],
+    ]);
+  });
+
+  it('sets an amount by dragging, with the moves heard on the document, and sends one command on release', async () => {
+    const o = await ready('amounts');
+    o.tanks.open(CRYO);
+    const lox = [...document.querySelectorAll('.te__slice')][1];
+    const t = track(lox);
+    const before = o.commands.length;
+    t.dispatchEvent(pointer('pointerdown', 50));
+    flushSync();
+    // Drawn under the pointer at once, nothing sent.
+    expect(o.tanks.amounts(CRYO)[1]).toBe('LOX 380 L 50%');
+    // As KSP's browser delivers them: to the document, not the element.
+    document.dispatchEvent(pointer('pointermove', 80));
+    flushSync();
+    expect(o.tanks.amounts(CRYO)[1]).toBe('LOX 608 L 80%');
+    expect(o.commands.length).toBe(before);
+    document.dispatchEvent(pointer('pointerup', 80));
+    await settled(o, CRYO, 'the amount', () => held(o, 3).length > 0 && o.host.world.craft!.parts[1].tanks![1].amount === 608);
+    expect(o.commands.length).toBe(before + 1);
+    expect(o.tanks.amounts(CRYO)[1]).toBe('LOX 608 L 80%');
+    // Dragged past the end: full, exactly; a cancelled drag sends nothing.
+    t.dispatchEvent(pointer('pointerdown', 140));
+    document.dispatchEvent(pointer('pointerup', 140));
+    await settled(o, CRYO, 'full', () => o.host.world.craft!.parts[1].tanks![1].amount === 760);
+    const sent = o.commands.length;
+    t.dispatchEvent(pointer('pointerdown', 10));
+    document.dispatchEvent(pointer('pointercancel', 10));
+    flushSync();
+    expect(o.commands.length).toBe(sent);
+    expect(o.tanks.amounts(CRYO)[1]).toBe('LOX 760 L 100%');
+  });
+
+  it('sets an amount from the keyboard: a hundredth, a tenth, empty and full', async () => {
+    const o = await ready('amounts');
+    o.tanks.open(CRYO);
+    const lox = () => o.host.world.craft!.parts[1].tanks![1].amount;
+    o.tanks.slide(CRYO, 'LOX', 'ArrowRight');
+    await settled(o, CRYO, 'a hundredth', () => lox() === 197.6);
+    o.tanks.slide(CRYO, 'LOX', 'PageUp');
+    await settled(o, CRYO, 'a tenth', () => lox() === 273.6);
+    o.tanks.slide(CRYO, 'LOX', 'Home');
+    await settled(o, CRYO, 'empty', () => lox() === 0);
+    o.tanks.slide(CRYO, 'LOX', 'End');
+    await settled(o, CRYO, 'full', () => lox() === 760);
+  });
+});
+
+describe('feed marks (STAGE-20)', () => {
+  it('names each stage a tank could feed by what drops it, with its engines, and marks it with one switch', async () => {
+    const o = await ready('boosters');
+    const B = 'FL-T400 Fuel Tank ×4';
+    o.tanks.open(B);
+    expect(o.tanks.feeds(B)).toEqual([
+      '[own] Its own: what stage 2 drops LV-T30 "Reliant" Liquid Fuel Engine ×4',
+      '[ ] Also what stage 3 drops RE-M3 "Mainsail" Liquid Fuel Engine',
+      '[ ] Also what is never dropped LV-909 "Terrier" Liquid Fuel Engine',
+    ]);
+    expect(document.querySelector('.stk__drop--feeds')).toBeNull();
+    o.tanks.feed(B, 'Also what stage 3 drops');
+    await settled(o, B, 'the mark', () => o.tanks.feeds(B)[1].startsWith('[x]'));
+    expect(o.stack.text('.stk__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
+    expect(o.tanks.rows()).toContain('FL-T400 Fuel Tank ×4 RP1 + LOX, feeds 1 more 100%');
+  });
+
+  it('shows a craft already marked, in the stack and on the tank', async () => {
+    const o = await ready('fed');
+    expect(o.stack.text('.stk__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
+    o.tanks.open('FL-T400 Fuel Tank ×4');
+    expect(o.tanks.feeds('FL-T400 Fuel Tank ×4')[1]).toMatch(/^\[x\] Also what stage 3 drops/);
   });
 });
