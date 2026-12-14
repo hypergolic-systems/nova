@@ -9,15 +9,15 @@
   //   Nova Explorer                7       3    1.47 t   Open
   //
   // What a row says is what the server's list says of a file: its name,
-  // how many parts and stages, its mass with tanks empty. (Stock's
-  // browser also showed a picture, a description, cost and loaded mass;
-  // the files do not carry those yet.)
+  // how many parts and stages, its mass with tanks empty and loaded, when
+  // it was saved and its description. (Stock's browser also showed a
+  // picture and a cost; the files do not carry those.)
   //
   // Opening replaces the craft in the editor and its history, and cannot
   // be undone. When there is a craft to replace, the row asks first, in
   // place, saying what will happen.
 
-  import { filterFiles } from '../../craft/model';
+  import { filterFiles, nameProblem } from '../../craft/model';
   import type { CraftFileEntry } from '../../staging/model';
   import Button from '../../ui/Button.svelte';
   import TextField from '../../ui/TextField.svelte';
@@ -35,15 +35,25 @@
     /** The file being opened. */
     opening: string | null;
     onopen: (name: string) => void;
+    /** Delete a file; give a file another name. Plain controls, awaiting a design. */
+    ondelete: (name: string) => void;
+    onrename: (name: string, to: string) => void;
     onclose: () => void;
   }
-  let { files, current, replacing, busy, opening, onopen, onclose }: Props = $props();
+  let { files, current, replacing, busy, opening, onopen, ondelete, onrename, onclose }: Props = $props();
 
   let filter = $state('');
   let asking = $state<string | null>(null);
   const shown = $derived(files ? filterFiles(files, filter) : []);
   /** Past this many, a filter is worth its row. */
   const FILTER_FROM = 12;
+
+  // ---- Delete and rename a file: asked in place.
+  let deleting = $state<string | null>(null);
+  let renaming = $state<string | null>(null);
+  let newName = $state('');
+  const renameProblem = $derived(nameProblem(newName) || (files?.some((f) => f.name === newName) ? 'There is already a craft of that name.' : ''));
+  const savedOn = (seconds: number): string => (seconds > 0 ? new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '');
 
   function pick(name: string): void {
     if (replacing) asking = asking === name ? null : name;
@@ -87,6 +97,28 @@
               onclick={() => pick(f.name)}
             />
           </div>
+          <div class="cf__more">
+            <span>Loaded {fmtMass(f.loadedMass)}</span>
+            {#if f.savedAt > 0}<span>saved {savedOn(f.savedAt)}</span>{/if}
+            <Button label="Rename" disabled={busy} title="Give the file {f.name} another name" onclick={() => { renaming = renaming === f.name ? null : f.name; newName = f.name; deleting = null; }} />
+            <Button label="Delete" disabled={busy} title="Delete the file {f.name}" onclick={() => { deleting = deleting === f.name ? null : f.name; renaming = null; }} />
+          </div>
+          {#if f.description}<p class="cf__desc">{f.description}</p>{/if}
+          {#if deleting === f.name}
+            <div class="cf__ask">
+              <span>Delete the saved craft "{f.name}"? This cannot be undone. The craft in the editor is not touched.</span>
+              <Button primary label="Delete" disabled={busy} onclick={() => { deleting = null; ondelete(f.name); }} />
+              <Button label="Cancel" onclick={() => (deleting = null)} />
+            </div>
+          {/if}
+          {#if renaming === f.name}
+            <div class="cf__ask">
+              <TextField bind:value={newName} label="New name for the file {f.name}" placeholder="Name" disabled={busy} onenter={() => { if (!renameProblem) { renaming = null; onrename(f.name, newName); } }} onescape={() => (renaming = null)} />
+              <Button primary label="Rename" disabled={busy || !!renameProblem} onclick={() => { renaming = null; onrename(f.name, newName); }} />
+              <Button label="Cancel" onclick={() => (renaming = null)} />
+            </div>
+            {#if renameProblem && newName !== f.name}<p class="cf__desc">{renameProblem}</p>{/if}
+          {/if}
           {#if asking === f.name}
             <div class="cf__ask">
               <span>Opening it replaces the craft in the editor and its undo history.</span>

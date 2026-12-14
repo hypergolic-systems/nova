@@ -39,9 +39,11 @@
   const parts = $derived(model.parts);
   const name = $derived(model.name);
   const files = $derived(model.files);
+  const unsaved = $derived(model.unsaved);
+  const description = $derived(model.description);
   const can = $derived(status === 'ready' && !stale && pending === null);
 
-  type Panel = 'open' | 'save-as' | 'new' | null;
+  type Panel = 'open' | 'save-as' | 'new' | 'rename' | 'describe' | null;
   let panel = $state<Panel>(null);
   /** What the server last confirmed it wrote, until something else is done. */
   let saved = $state<string | null>(null);
@@ -50,7 +52,8 @@
     saved = null;
     model.dismissRefusal();
     panel = panel === p ? null : p;
-    if (panel === 'save-as') typedName = name;
+    if (panel === 'save-as' || panel === 'rename') typedName = name;
+    if (panel === 'describe') typedDescription = description;
   }
   const steps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
 
@@ -80,13 +83,24 @@
     await (back ? model.undo() : model.redo());
   }
 
+  // ---- Rename the craft; describe it. Plain fields, awaiting a design.
+  let typedDescription = $state('');
+  async function rename(): Promise<void> {
+    saved = null;
+    if (await model.rename(typedName)) panel = null;
+  }
+  async function describe(): Promise<void> {
+    saved = null;
+    if (await model.describe(typedDescription)) panel = null;
+  }
+
   // ---- Save as.
   let typedName = $state('');
   let nameField = $state<HTMLInputElement | null>(null);
   const problem = $derived(nameProblem(typedName));
   const replaces = $derived(!!files?.some((f) => f.name === typedName));
   $effect(() => {
-    if (panel === 'save-as') nameField?.focus();
+    if (panel === 'save-as' || panel === 'rename') nameField?.focus();
   });
 </script>
 
@@ -124,10 +138,30 @@
         onclick={() => show('save-as')}
       />
     </div>
+    <div class="cb__row">
+      <Button label="Rename" disabled={!can} title="Rename the craft in the editor" onclick={() => show('rename')} />
+      <Button label="Describe" disabled={!can} title="Write what the craft is for" onclick={() => show('describe')} />
+      <span class="cb__gap"></span>
+      {#if unsaved}<span class="cb__note" role="status">Not saved</span>{/if}
+    </div>
+    {#if description && panel !== 'describe'}<p class="cb__note">{description}</p>{/if}
 
-    {#if panel === 'new'}
+    {#if panel === 'rename'}
+      <div class="cb__saveas">
+        <TextField bind:value={typedName} bind:el={nameField} label="The craft's name" placeholder="Name" disabled={!can} onenter={() => !problem && rename()} onescape={() => (panel = null)} />
+        <Button primary label="Rename" disabled={!can || !!problem} pending={pending === 'rename'} onclick={rename} />
+        <Button label="Cancel" onclick={() => (panel = null)} />
+      </div>
+      <p class="cb__note">{problem || 'Renames the craft in the editor. Its saved file keeps its name until the craft is saved.'}</p>
+    {:else if panel === 'describe'}
+      <div class="cb__saveas">
+        <TextField bind:value={typedDescription} label="The craft's description" placeholder="Description" disabled={!can} onenter={describe} onescape={() => (panel = null)} />
+        <Button primary label="Set" disabled={!can || [...typedDescription].length > 2000} pending={pending === 'describe'} onclick={describe} />
+        <Button label="Cancel" onclick={() => (panel = null)} />
+      </div>
+    {:else if panel === 'new'}
       <div class="cb__ask">
-        <span>Start a new craft? It replaces {name ? `"${name}"` : 'the craft'} in the editor and its undo history. What is saved stays saved.</span>
+        <span>Start a new craft? It replaces {name ? `"${name}"` : 'the craft'} in the editor and its undo history. {unsaved ? 'It has changes that are not saved.' : 'What is saved stays saved.'}</span>
         <Button primary label="New craft" disabled={!can} pending={pending === 'new'} onclick={startNew} />
         <Button label="Cancel" onclick={() => (panel = null)} />
       </div>
@@ -156,6 +190,8 @@
         busy={!can}
         opening={pending?.startsWith('open:') ? pending.slice(5) : null}
         onopen={open}
+        ondelete={(file) => void model.deleteFile(file)}
+        onrename={(file, to) => void model.renameFile(file, to)}
         onclose={() => (panel = null)}
       />
     {/if}

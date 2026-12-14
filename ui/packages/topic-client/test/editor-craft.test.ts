@@ -255,8 +255,9 @@ describe('the mock craft document', () => {
     doc = sub.state.data;
     const of = (name: string) => doc!.parts.filter((p) => p.name === name);
     const tanksOf = (id: number) => doc!.parts.find((p) => p.id === id)!.tanks.map((t) => [t.resource, t.capacity, t.tier]);
-    const load = (parts: number[], tanks: { resource: string; capacity: number; tier?: number }[]) =>
-      status(client, { case: 'setTankLoadout', value: { parts, tanks } });
+    // Each slice full, as a player's first loadout is; `automatic` hands the tank back.
+    const load = (parts: number[], tanks: { resource: string; capacity: number; tier?: number }[], automatic = false) =>
+      status(client, { case: 'setTankLoadout', value: { parts, tanks: tanks.map((t) => ({ ...t, amount: t.capacity })), automatic } });
     const pair = of('tank').filter((p) => p.symmetry.length > 0).map((p) => p.id);
     const [cryo] = of('cryoTank').map((p) => p.id);
     const xenon = of('xenonTank')[0].id;
@@ -289,11 +290,19 @@ describe('the mock craft document', () => {
     expect(MOCK_CATALOG.resources.filter((r) => !r.fluid).map((r) => r.name)).toEqual(['Electric Charge', 'Solid Propellant']);
     expect(await load([cryo], [{ resource: 'Electric Charge', capacity: 10 }])).toBe(CommandStatus.REFUSED);
 
-    // An empty list is automatic loading: for the engine that draws from
+    // A starting amount is between nothing and the capacity; no slices
+    // at all is a tank emptied by hand, which nothing loads (TANK-39, TANK-41).
+    expect(await status(client, { case: 'setTankLoadout', value: { parts: [cryo], tanks: [{ resource: 'RP-1', capacity: 10, tier: 0, amount: 11 }], automatic: false } })).toBe(CommandStatus.INVALID_ARGUMENT);
+    expect(await status(client, { case: 'setTankLoadout', value: { parts: [cryo], tanks: [{ resource: 'RP-1', capacity: 10, tier: 0, amount: 4 }], automatic: false } })).toBe('ok');
+    expect(doc!.parts.find((p) => p.id === cryo)!.tanks.map((t) => t.amount)).toEqual([4]);
+    expect(await load([cryo], [])).toBe('ok');
+    expect(doc!.parts.find((p) => p.id === cryo)).toMatchObject({ tanks: [], tanksUninitialised: false });
+
+    // Automatic loading: for the engine that draws from
     // the tanks, in the proportions it burns, filling the volume.
     const terrier = of('terrier')[0];
     expect(terrier.propellants.map((x) => x.resource)).toEqual(['Methane', 'Liquid Oxygen']);
-    expect(await load(pair, [])).toBe('ok');
+    expect(await load(pair, [], true)).toBe('ok');
     for (const id of pair) {
       expect(tanksOf(id)).toEqual(terrier.propellants.map((x) => [x.resource, 2000 * x.fraction, 0]));
     }
@@ -314,7 +323,7 @@ describe('the mock craft document', () => {
     expect(await forEngine([waiting[0].id])).toBe(CommandStatus.REFUSED);
     // Loaded by hand, then returned to automatic: uninitialised again.
     expect(await load([waiting[0].id], [{ resource: 'RP-1', capacity: 10 }])).toBe('ok');
-    expect(await load([waiting[0].id], [])).toBe('ok');
+    expect(await load([waiting[0].id], [], true)).toBe('ok');
     expect(doc!.parts.find((p) => p.id === waiting[0].id)!.tanksUninitialised).toBe(true);
     checkFrame(doc!);
     client.destroy();
@@ -334,7 +343,7 @@ describe('the mock craft document', () => {
     const tank = doc!.parts.find((p) => p.name === 'tank')!.id;
     await client.command({ case: 'setPartStage', value: { parts: [engine], to: { case: 'unstaged', value: true } } });
     states.push(shape());
-    await client.command({ case: 'setTankLoadout', value: { parts: [tank], tanks: [{ resource: 'RP-1', capacity: 5, tier: 0 }] } });
+    await client.command({ case: 'setTankLoadout', value: { parts: [tank], tanks: [{ resource: 'RP-1', capacity: 5, tier: 0, amount: 5 }], automatic: false } });
     states.push(shape());
     await client.command({ case: 'addStage', value: { at: 0 } });
     states.push(shape());

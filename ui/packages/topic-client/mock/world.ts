@@ -14,7 +14,7 @@
 //
 // The only thing the player can change is a cryocooler stage.
 
-import { buildCraftFixture, MockCraft } from './craft';
+import { buildCraftFixture, MOCK_CATALOG, MockCraft } from './craft';
 
 export const SCRIPT_START_UT = 1000;
 const SCRIPT_LENGTH = 90;
@@ -250,6 +250,65 @@ export class MockWorld {
 
   /** The craft files that have been saved, by name. */
   craftFiles = new Map<string, MockCraft>();
+  /** When each was saved, seconds since 1970. */
+  private savedAt = new Map<string, number>();
+  /** The open craft as it was last saved or opened, and to which file. */
+  private saved: { file: string; fingerprint: string } | undefined;
+
+  /** Bring the open craft's `unsaved` and `savedFile` up to date. */
+  private markSaved(): void {
+    const craft = this.craft;
+    if (!craft) return;
+    craft.savedFile = this.saved?.file ?? '';
+    craft.unsaved = craft.craftParts().length > 0 && this.saved?.fingerprint !== craft.fingerprint();
+  }
+
+  /** Delete a craft file (DeleteCraftFile). */
+  deleteCraftFile(name: string): string | undefined {
+    if (name.trim() === '') return 'a craft needs a name to be saved under';
+    if (!this.craftFiles.delete(name)) return `there is no craft named ${JSON.stringify(name)}`;
+    this.savedAt.delete(name);
+    if (this.saved?.file === name) this.saved = undefined;
+    this.markSaved();
+    this.changes.push({ kind: 'craft-files' }, { kind: 'craft' });
+    return undefined;
+  }
+  /** Give a craft file another name (RenameCraftFile). */
+  renameCraftFile(name: string, to: string): string | undefined {
+    if (name.trim() === '' || to.trim() === '') return 'a craft needs a name to be saved under';
+    const file = this.craftFiles.get(name);
+    if (!file) return `there is no craft named ${JSON.stringify(name)}`;
+    if (name === to) return undefined;
+    if (this.craftFiles.has(to)) return `there is already a craft named ${JSON.stringify(to)}`;
+    this.craftFiles.delete(name);
+    file.name = to;
+    this.craftFiles.set(to, file);
+    this.savedAt.set(to, this.savedAt.get(name) ?? 0);
+    this.savedAt.delete(name);
+    if (this.saved?.file === name) this.saved.file = to;
+    this.markSaved();
+    this.changes.push({ kind: 'craft-files' }, { kind: 'craft' });
+    return undefined;
+  }
+  /** Rename or describe the open craft (RenameCraft, SetCraftDescription). */
+  setCraftInfo(info: { name?: string; description?: string }): string | undefined {
+    const craft = this.craft;
+    if (!craft) return 'no craft is open in the editor';
+    if (info.name !== undefined) {
+      if (info.name.trim() === '') return 'a craft needs a name to be saved under';
+      if (info.name.trim() !== info.name) return "a craft's name cannot begin or end with a space";
+      if ([...info.name].length > 120) return "a craft's name can be 120 characters long";
+      if (craft.name !== info.name) craft.revision += 1;
+      craft.name = info.name;
+    }
+    if (info.description !== undefined) {
+      if ([...info.description].length > 2000) return 'a description can be 2000 characters long';
+      if (craft.description !== info.description) craft.revision += 1;
+      craft.description = info.description;
+    }
+    this.craftChanged();
+    return undefined;
+  }
 
   /** Put a few crafts on the shelf, as a player some way into a game
    *  would have; `false` empties it. A dev and test convenience. */
@@ -258,7 +317,10 @@ export class MockWorld {
     if (on) {
       for (const name of ['three-stage', 'two-stage', 'large', 'tanks', 'satellite', 'engines']) {
         const craft = buildCraftFixture(name);
-        if (craft) this.craftFiles.set(craft.name, craft);
+        if (craft) {
+          this.craftFiles.set(craft.name, craft);
+          this.savedAt.set(craft.name, 1_797_000_000);
+        }
       }
     }
     this.changes.push({ kind: 'craft-files' });
@@ -275,7 +337,10 @@ export class MockWorld {
     copy.name = as;
     copy.parts = copy.parts.filter((p) => !p.loose);
     this.craftFiles.set(as, copy);
-    this.changes.push({ kind: 'craft-files' });
+    this.savedAt.set(as, Math.floor(Date.now() / 1000));
+    this.saved = { file: as, fingerprint: craft.fingerprint() };
+    this.markSaved();
+    this.changes.push({ kind: 'craft-files' }, { kind: 'craft' });
     return undefined;
   }
   /** Open a saved craft as the document (OpenCraft). */
@@ -283,6 +348,8 @@ export class MockWorld {
     const file = this.craftFiles.get(name);
     if (!file) return `there is no craft named ${JSON.stringify(name)}`;
     this.craft = file.copy();
+    this.saved = { file: name, fingerprint: this.craft.fingerprint() };
+    this.markSaved();
     this.changes.push({ kind: 'craft' });
     return undefined;
   }
@@ -294,6 +361,12 @@ export class MockWorld {
         parts: c.craftParts().length,
         stages: c.stages.filter((s) => s.parts.length > 0).length,
         dryMass: c.craftParts().reduce((a, p) => a + p.dryMass, 0),
+        loadedMass: c.craftParts().reduce(
+          (a, p) => a + p.dryMass + (p.tanks ?? (p.auto ? [] : p.defaultTanks)).reduce((m, t) => m + t.amount * (MOCK_CATALOG.resources.find((r) => r.name === t.resource)?.density ?? 0), 0),
+          0,
+        ),
+        description: c.description,
+        savedAt: BigInt(this.savedAt.get(name) ?? 0),
       })),
     };
   }
@@ -301,15 +374,20 @@ export class MockWorld {
   /** Open a craft fixture in the editor; a name that is not one closes it. */
   openCraft(name: string): void {
     this.craft = buildCraftFixture(name);
+    this.saved = undefined;
+    this.markSaved();
     this.changes.push({ kind: 'craft' });
   }
   /** A new, empty document (NewCraft). */
   newCraft(): void {
     this.craft = new MockCraft('Untitled Space Craft');
+    this.saved = undefined;
+    this.markSaved();
     this.changes.push({ kind: 'craft' });
   }
   /** The document changed (a staging command). */
   craftChanged(): void {
+    this.markSaved();
     this.changes.push({ kind: 'craft' });
   }
 

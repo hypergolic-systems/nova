@@ -9,7 +9,7 @@ import type { CatalogDoc, CatalogResource, EngineGroup, LoadoutSlice, TankGroup 
 
 const sameIds = (a: number[], b: number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const sameLoadout = (a: LoadoutSlice[], b: LoadoutSlice[]): boolean =>
-  a.length === b.length && a.every((s, i) => s.resource === b[i].resource && s.capacity === b[i].capacity && s.tier === b[i].tier);
+  a.length === b.length && a.every((s, i) => s.resource === b[i].resource && s.capacity === b[i].capacity && s.tier === b[i].tier && s.amount === b[i].amount);
 
 /**
  * The craft's tanks, in craft order. Members of a symmetry group that are
@@ -24,7 +24,7 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
     if (p.tankVolume <= 0 || done.has(p.id)) continue;
     const mates = p.symmetry
       .map((id) => byId.get(id))
-      .filter((o): o is DocPart => !!o && !done.has(o.id) && o.id !== p.id && o.name === p.name && o.tankVolume === p.tankVolume && o.tanksUninitialised === p.tanksUninitialised && sameLoadout(o.tanks, p.tanks) && sameIds(o.tankEngines, p.tankEngines) && o.tankLoadedFor === p.tankLoadedFor && o.tankFixed === p.tankFixed);
+      .filter((o): o is DocPart => !!o && !done.has(o.id) && o.id !== p.id && o.name === p.name && o.tankVolume === p.tankVolume && o.tanksUninitialised === p.tanksUninitialised && sameLoadout(o.tanks, p.tanks) && sameIds(o.tankEngines, p.tankEngines) && o.tankLoadedFor === p.tankLoadedFor && o.tankFixed === p.tankFixed && o.leavesWith === p.leavesWith && sameIds(o.tankFeeds, p.tankFeeds));
     const parts = [p.id, ...mates.map((o) => o.id)].sort((a, b) => a - b);
     for (const id of parts) done.add(id);
     out.push({
@@ -40,6 +40,8 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
       engines: p.tankEngines,
       loadedFor: p.tankLoadedFor,
       fixed: p.tankFixed,
+      leavesWith: p.leavesWith,
+      feeds: p.tankFeeds,
     });
   }
   return out;
@@ -74,9 +76,25 @@ export function resourceOf(name: string, catalog: CatalogDoc | undefined): Catal
   return catalog?.resources.find((r) => r.name === name);
 }
 
-/** Kilograms of what the slices hold, full. */
+/** Kilograms of what the slices hold at launch: their starting amounts. */
 export function propellantMass(slices: LoadoutSlice[], catalog: CatalogDoc | undefined): number {
-  return slices.reduce((a, s) => a + s.capacity * (resourceOf(s.resource, catalog)?.density ?? 0), 0);
+  return slices.reduce((a, s) => a + s.amount * (resourceOf(s.resource, catalog)?.density ?? 0), 0);
+}
+
+/** How full a slice starts, 0 to 1. A slice of no capacity is empty. */
+export function fillFraction(s: LoadoutSlice): number {
+  return s.capacity > 0 ? Math.min(1, Math.max(0, s.amount / s.capacity)) : 0;
+}
+
+/** A slice at another capacity, as full as it was (TANK-41: resizing a
+ *  slice, or changing its tier, keeps its fill fraction). */
+function resized(s: LoadoutSlice, capacity: number): LoadoutSlice {
+  return { ...s, capacity, amount: capacity * fillFraction(s) };
+}
+
+/** Slice `at` starting with `amount` litres, held to what it can hold. */
+export function withAmount(slices: LoadoutSlice[], at: number, amount: number): LoadoutSlice[] {
+  return slices.map((s, i) => (i === at ? { ...s, amount: Math.min(s.capacity, Math.max(0, amount)) } : s));
 }
 
 /** Capacities are kept to a tenth of a litre, rounded down, so a slice
@@ -99,7 +117,7 @@ export function addable(tank: TankGroup, slices: LoadoutSlice[], catalog: Catalo
 // server decides, and says why not.
 
 export function withCapacity(slices: LoadoutSlice[], at: number, capacity: number): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? { ...s, capacity } : s));
+  return slices.map((s, i) => (i === at ? resized(s, capacity) : s));
 }
 
 /**
@@ -109,7 +127,7 @@ export function withCapacity(slices: LoadoutSlice[], at: number, capacity: numbe
  * what is free, so a change of tier always fits.
  */
 export function withTier(slices: LoadoutSlice[], at: number, tier: number, catalog: CatalogDoc | undefined): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? { ...s, tier, capacity: capacityUnder(s, tier, catalog) } : s));
+  return slices.map((s, i) => (i === at ? { ...resized(s, capacityUnder(s, tier, catalog)), tier } : s));
 }
 
 /** What a slice would hold under another tier, in the room it takes now. */
@@ -121,18 +139,12 @@ export function capacityUnder(s: LoadoutSlice, tier: number, catalog: CatalogDoc
 }
 
 /**
- * Slice `at` given to another resource, the litres it was allotted kept.
- * Its insulation is kept if the new resource boils off too, and is plain
- * otherwise.
+ * Slice `at` given to another resource: the litres it was allotted, what
+ * it starts with and its insulation tier are all kept, whatever the new
+ * resource is (TANK-38: the old editor's `changeSliceResource`).
  */
-export function withResource(slices: LoadoutSlice[], at: number, resource: string, catalog: CatalogDoc | undefined): LoadoutSlice[] {
-  const cryogenic = !!resourceOf(resource, catalog)?.cryogenic;
-  return slices.map((s, i) => {
-    if (i !== at) return s;
-    if (cryogenic) return { ...s, resource };
-    // Plain insulation takes no room: the footprint it gives up is free again.
-    return { resource, capacity: s.capacity, tier: 0 };
-  });
+export function withResource(slices: LoadoutSlice[], at: number, resource: string, _catalog?: CatalogDoc | undefined): LoadoutSlice[] {
+  return slices.map((s, i) => (i === at ? { ...s, resource } : s));
 }
 
 export function without(slices: LoadoutSlice[], at: number): LoadoutSlice[] {
@@ -143,7 +155,7 @@ export function without(slices: LoadoutSlice[], at: number): LoadoutSlice[] {
  *  insulation. Null when nothing is free. */
 export function withAdded(tank: TankGroup, slices: LoadoutSlice[], resource: string, catalog: CatalogDoc | undefined): LoadoutSlice[] | null {
   const capacity = tenth(freeVolume(tank, slices, catalog));
-  return capacity > 0 ? [...slices, { resource, capacity, tier: 0 }] : null;
+  return capacity > 0 ? [...slices, { resource, capacity, tier: 0, amount: capacity }] : null;
 }
 
 /** Slice `at` grown into all that is free. Null when nothing is free. */
@@ -192,7 +204,7 @@ export function engineGroups(doc: CraftDoc): EngineGroup[] {
 /** The loadout that fills a tank for an engine: its propellants in their
  *  proportions, under plain insulation. What the server would make. */
 export function engineLoadout(volume: number, propellants: EngineGroup['propellants']): LoadoutSlice[] {
-  return propellants.map((x) => ({ resource: x.resource, capacity: volume * x.fraction, tier: 0 }));
+  return propellants.map((x) => ({ resource: x.resource, capacity: volume * x.fraction, tier: 0, amount: volume * x.fraction }));
 }
 
 /** An engine a tank can be balanced for, as a row of its editor. */
@@ -266,7 +278,7 @@ export function tierPreview(s: LoadoutSlice, tier: number, catalog: CatalogDoc |
 // ---- For the vessel view --------------------------------------------------------
 
 /** The document's tanks as the propulsion section's rows: one per
- *  resource per part, loaded full, nothing flowing. */
+ *  resource per part, at its starting amount, nothing flowing. */
 export function designTankRows(doc: CraftDoc): TankRow[] {
   const rows: TankRow[] = [];
   for (const p of doc.parts) {
@@ -279,7 +291,7 @@ export function designTankRows(doc: CraftDoc): TankRow[] {
         byResource.set(t.resource, row);
         rows.push(row);
       }
-      row.amount.value += t.capacity;
+      row.amount.value += t.amount;
       row.amount.max += t.capacity;
     }
   }

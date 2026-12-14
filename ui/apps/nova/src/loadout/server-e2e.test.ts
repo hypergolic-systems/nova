@@ -178,4 +178,40 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(text).not.toContain('Balance for');
     expect(loaded('RT-10 Solid Booster')).toEqual(Array(2).fill('Solid Propellant 1565 0'));
   });
+
+  it('TANK-41, TANK-39: sets a starting amount, empties a tank by hand, and hands it back', async () => {
+    const grain = () => s.doc().parts.filter((p) => p.title === 'RT-10 Solid Booster').map((p) => p.tanks.map((t) => t.amount));
+    tanks().click(SOLID, 'Empty', 'SP');
+    await done(SOLID, 'the empty grain', () => grain().every((g) => g[0] === 0));
+    expect(tanks().text(SOLID)).toMatch(/Propellant 0 kg/);
+    tanks().click(SOLID, 'Full', 'SP');
+    await done(SOLID, 'the full grain', () => grain().every((g) => g[0] === 1565));
+    // The last slice removed: nothing in it, by the player's choice, and
+    // the server does not call it unloaded.
+    tanks().click(SERVICE, 'Remove', 'LH₂');
+    await done(SERVICE, 'one slice', () => tanks().slices(SERVICE).length === 1);
+    tanks().click(SERVICE, 'Remove', 'LOX');
+    await done(SERVICE, 'no slice', () => tanks().slices(SERVICE).length === 0);
+    const service = () => s.doc().parts.find((p) => p.title === 'SM-2 Service Tank')!;
+    expect([service().tanks.length, service().tanksUninitialised]).toEqual([0, false]);
+    expect(tanks().text(SERVICE)).toContain('emptied by hand');
+    tanks().click(SERVICE, 'Automatic');
+    await done(SERVICE, 'the server\'s loading', () => tanks().slices(SERVICE).length === 2);
+    expect(service().tanks.every((t) => t.amount === t.capacity)).toBe(true);
+  });
+
+  it('STAGE-20: marks a tank as feeding another stage', async () => {
+    // The first stage's tank leaves with the decoupler; the upper stage is never dropped.
+    const lower = () => s.doc().parts.filter((p) => p.title === 'FL-T800 Booster Tank')[1];
+    // One stage (the upper engine's) fires after the decoupler that drops it.
+    expect([lower().leavesWith, lower().tankFeeds]).toEqual([1, []]);
+    const row = [...document.querySelectorAll<HTMLElement>('.tl__tank')].filter((t) => t.textContent!.includes('FL-T800 Booster Tank'))[1];
+    if (!row.querySelector('.te')) row.querySelector<HTMLElement>('.tl__row')!.click();
+    await until('the row to open', () => !!row.querySelector('.te__feed input'));
+    row.querySelector<HTMLInputElement>('.te__feed input')!.click();
+    await until('the mark', () => lower().tankFeeds.length === 1);
+    expect(lower().tankFeeds).toEqual([-1]);
+    // Its own stage's engine, and now the upper stage's too.
+    expect(lower().tankEngines.length).toBeGreaterThan(1);
+  });
 });

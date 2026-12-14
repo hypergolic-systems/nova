@@ -30,9 +30,16 @@ export interface DocPart {
   command: boolean;
   /** The rest of its symmetry group that is in the craft. */
   symmetry: number[];
-  /** What its tanks hold at launch, every slice full. Empty while the
-   *  tank is not loaded yet (`tanksUninitialised`). */
+  /** How its tank is divided and what each slice holds at launch. Empty
+   *  while the tank is not loaded yet (`tanksUninitialised`), and for a
+   *  tank the player emptied. */
   tanks: DocTank[];
+  /** The stage that takes it off the craft, as a stage number (the
+   *  stages that fire after it; the last is 0); -1: nothing drops it. */
+  leavesWith: number;
+  /** A tank: the other stages it is marked as feeding, as stage numbers
+   *  in the sense of `leavesWith`. */
+  tankFeeds: number[];
   /** Its tank has nothing in it and nobody has chosen a loadout: the
    *  server loads it for the first engine connected to it. */
   tanksUninitialised: boolean;
@@ -63,6 +70,8 @@ export interface DocTank {
   capacity: number;
   /** Insulation tier, as the server numbers it. */
   tier: number;
+  /** Litres in it at launch: 0 to `capacity`. */
+  amount: number;
 }
 
 export interface DocStage {
@@ -93,6 +102,13 @@ export interface CraftDoc {
    *  from here; 0: the command would be refused. */
   undoSteps: number;
   redoSteps: number;
+  /** What the player wrote about the craft. */
+  description: string;
+  /** The craft differs from what was last saved or opened (or was never
+   *  saved): the server's word. */
+  unsaved: boolean;
+  /** The craft file it was last saved to or opened from; '' if none. */
+  savedFile: string;
 }
 
 /** A craft file the server keeps. Its name is its key. */
@@ -102,6 +118,12 @@ export interface CraftFileEntry {
   stages: number;
   /** Kilograms, tanks empty. */
   dryMass: number;
+  /** Kilograms as it would be launched: dry mass and starting amounts. */
+  loadedMass: number;
+  /** What the player wrote about it; may be empty. */
+  description: string;
+  /** When the file was written, seconds since 1970 (UTC); 0: unknown. */
+  savedAt: number;
 }
 
 /** Where parts can be sent. */

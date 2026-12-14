@@ -9,8 +9,11 @@
 //   loadForEngineCommand(..) "load for engine"  -> the command to send
 //   catalogFromWire(payload) Catalog            -> CatalogDoc (resources, tiers)
 //   historyCommand(back)     undo / redo        -> the command to send
-//   craftFilesFromWire(p), saveCraftCommand, openCraftCommand, newCraftCommand
+//   craftFilesFromWire(p), saveCraftCommand, openCraftCommand, newCraftCommand,
+//   deleteCraftFileCommand, renameCraftFileCommand
 //                            the server's craft files (CRAFT_FILES)
+//   renameCraftCommand, describeCraftCommand   the open craft's name and description
+//   tankFeedsCommand(...)    feed marks        -> the command to send
 
 import type { CommandOp } from '@nova/topic-client/core';
 import type { Catalog, CraftFiles, EditorCraft } from '@nova/topic-client/proto';
@@ -33,7 +36,9 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       decoupler: p.decoupler,
       command: p.command,
       symmetry: [...p.symmetry],
-      tanks: p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier })),
+      tanks: p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier, amount: t.amount })),
+      leavesWith: p.leavesWith,
+      tankFeeds: [...p.tankFeeds],
       dryMass: p.dryMass,
       tankVolume: p.tankVolume,
       tankHolds: [...p.tankHolds],
@@ -50,6 +55,9 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
     problem: w.problem,
     undoSteps: w.undoSteps,
     redoSteps: w.redoSteps,
+    description: w.description,
+    unsaved: w.unsaved,
+    savedFile: w.savedFile,
   };
 }
 
@@ -76,14 +84,27 @@ export function commandFor(intent: StagingIntent): CommandOp {
   }
 }
 
-/** Divide the tank volume of every part named the same way, all or none.
- *  An empty list returns them to automatic loading: loaded for the engine
- *  that draws from them, or not loaded yet if none does. */
+/** Divide the tank volume of every part named the same way, each slice
+ *  filled at launch to its amount; all or none. An empty list empties the
+ *  tank: it is the player's, and nothing loads it. */
 export function loadoutCommand(parts: number[], tanks: DocTank[]): CommandOp {
   return {
     case: 'setTankLoadout',
-    value: { parts, tanks: tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier })) },
+    value: { parts, tanks: tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier, amount: t.amount })), automatic: false },
   };
+}
+
+/** Return the tanks named to automatic loading: loaded for the engine
+ *  that draws from them, or not loaded yet if none does; a part with
+ *  fixed contents holds its definition's again. */
+export function automaticLoadoutCommand(parts: number[]): CommandOp {
+  return { case: 'setTankLoadout', value: { parts, tanks: [], automatic: true } };
+}
+
+/** Mark the tanks named as feeding these stages (stage numbers, as
+ *  `DocPart.leavesWith` gives them); an empty list removes the marks. */
+export function tankFeedsCommand(parts: number[], stages: number[]): CommandOp {
+  return { case: 'setTankFeeds', value: { parts, stages } };
 }
 
 /** Load the tanks named for an engine that draws from them, in the
@@ -126,7 +147,15 @@ export function historyCommand(back: boolean): CommandOp {
 }
 
 export function craftFilesFromWire(w: CraftFiles): CraftFileEntry[] {
-  return w.crafts.map((c) => ({ name: c.name, parts: c.parts, stages: c.stages, dryMass: c.dryMass }));
+  return w.crafts.map((c) => ({
+    name: c.name,
+    parts: c.parts,
+    stages: c.stages,
+    dryMass: c.dryMass,
+    loadedMass: c.loadedMass,
+    description: c.description,
+    savedAt: Number(c.savedAt),
+  }));
 }
 
 /** Save the craft as a craft file; with no name, under its own. */
@@ -137,6 +166,26 @@ export function saveCraftCommand(name = ''): CommandOp {
 /** Open a craft file as the document, replacing the open one. */
 export function openCraftCommand(name: string): CommandOp {
   return { case: 'openCraft', value: { name } };
+}
+
+/** Delete a craft file. The craft in the editor is not touched. */
+export function deleteCraftFileCommand(name: string): CommandOp {
+  return { case: 'deleteCraftFile', value: { name } };
+}
+
+/** Give a craft file another name. Refused if that name is taken. */
+export function renameCraftFileCommand(name: string, to: string): CommandOp {
+  return { case: 'renameCraftFile', value: { name, to } };
+}
+
+/** Rename the craft in the editor (no file is touched). */
+export function renameCraftCommand(name: string): CommandOp {
+  return { case: 'renameCraft', value: { name } };
+}
+
+/** Set the description of the craft in the editor. */
+export function describeCraftCommand(description: string): CommandOp {
+  return { case: 'setCraftDescription', value: { description } };
 }
 
 /** A new, empty document. */

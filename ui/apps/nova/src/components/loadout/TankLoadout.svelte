@@ -127,6 +127,9 @@
             pending={pending === t.key}
             refusal={refusal?.tank === t.key ? refusal.text : null}
             onapply={(slices) => model.apply(t, slices)}
+            onautomatic={() => model.automatic(t)}
+            feedable={model.feedable(t)}
+            onfeeds={(stages) => model.setFeeds(t, stages)}
             onengine={(engine) => model.loadForEngine(t, engine)}
             ondismiss={model.dismissRefusal}
           />

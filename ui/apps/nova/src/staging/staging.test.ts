@@ -235,8 +235,8 @@ describe('the wire adapter', () => {
     expect(commandFor({ kind: 'move-stage', stage: 9, to: 2 })).toEqual({ case: 'moveStage', value: { stage: 9, to: 2 } });
     expect(commandFor({ kind: 'add-stage', at: 3 })).toEqual({ case: 'addStage', value: { at: 3 } });
     expect(commandFor({ kind: 'remove-stage', stage: 9 })).toEqual({ case: 'removeStage', value: { stage: 9 } });
-    const tanks = [{ resource: 'RP-1', capacity: 10, tier: 0 }];
-    expect(loadoutCommand([4, 5], tanks)).toEqual({ case: 'setTankLoadout', value: { parts: [4, 5], tanks } });
+    const tanks = [{ resource: 'RP-1', capacity: 10, tier: 0, amount: 4 }];
+    expect(loadoutCommand([4, 5], tanks)).toEqual({ case: 'setTankLoadout', value: { parts: [4, 5], tanks, automatic: false } });
   });
 
   it('carries the document across unchanged', () => {
@@ -246,6 +246,6 @@ describe('the wire adapter', () => {
     expect(doc.parts.map((p) => [p.id, p.parent, p.stage, p.stageable])).toEqual(wire.parts.map((p) => [p.id, p.parent, p.stage, p.stageable]));
     expect(doc.stages).toEqual(wire.stages.map((s) => ({ id: s.id, parts: s.parts, looseParts: s.looseParts })));
     expect(doc.stages.map((s) => s.looseParts)).toEqual([1, 1, 0]);
-    expect(doc.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks])).toEqual(wire.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, tier: t.tier }))]));
+    expect(doc.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks])).toEqual(wire.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, amount: t.amount, tier: t.tier }))]));
   });
 });

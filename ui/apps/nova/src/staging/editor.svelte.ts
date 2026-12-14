@@ -14,7 +14,7 @@ import { engineGroups, tankGroups } from '../loadout/build';
 import type { CraftAction, CraftFilesModel } from '../craft/model';
 import type { LoadoutModel } from '../loadout/model';
 import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
-import { catalogFromWire, commandFor, craftFilesFromWire, craftFromWire, historyCommand, loadForEngineCommand, loadoutCommand, newCraftCommand, openCraftCommand, saveCraftCommand } from './wire';
+import { catalogFromWire, commandFor, craftFilesFromWire, craftFromWire, historyCommand, automaticLoadoutCommand, deleteCraftFileCommand, describeCraftCommand, renameCraftCommand, renameCraftFileCommand, tankFeedsCommand, loadForEngineCommand, loadoutCommand, newCraftCommand, openCraftCommand, saveCraftCommand } from './wire';
 
 export interface EditorCraft {
   /** Undefined until the server has a document open and has sent it. */
@@ -118,6 +118,21 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       sentTank = tank.key;
       void loads.run(tank.key, loadoutCommand(tank.parts, slices));
     },
+    automatic(tank) {
+      if (loads.busy) return;
+      sentTank = tank.key;
+      void loads.run(tank.key, automaticLoadoutCommand(tank.parts));
+    },
+    feedable(tank) {
+      const all = new Set((doc?.parts ?? []).map((p) => p.leavesWith));
+      all.delete(tank.leavesWith);
+      return [...all].sort((a, b) => b - a);
+    },
+    setFeeds(tank, stages) {
+      if (loads.busy) return;
+      sentTank = tank.key;
+      void loads.run(tank.key, tankFeedsCommand(tank.parts, stages));
+    },
     get engines() {
       return engines;
     },
@@ -165,6 +180,15 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     get redoSteps() {
       return doc?.redoSteps ?? 0;
     },
+    get description() {
+      return doc?.description ?? '';
+    },
+    get unsaved() {
+      return doc?.unsaved ?? false;
+    },
+    get savedFile() {
+      return doc?.savedFile ?? '';
+    },
     get files() {
       return savedCrafts;
     },
@@ -179,6 +203,10 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     newCraft: () => file('new', newCraftCommand()),
     save: (name) => file('save', saveCraftCommand(name ?? '')),
     open: (name) => file(`open:${name}`, openCraftCommand(name)),
+    rename: (name) => file('rename', renameCraftCommand(name)),
+    describe: (description) => file('describe', describeCraftCommand(description)),
+    deleteFile: (name) => file(`delete:${name}`, deleteCraftFileCommand(name)),
+    renameFile: (name, to) => file(`rename-file:${name}`, renameCraftFileCommand(name, to)),
     dismissRefusal: () => filing.dismiss(),
   };
 

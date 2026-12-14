@@ -11,7 +11,7 @@ import { catalogFromWire, craftFromWire } from '../staging/wire';
 import { designPropulsion } from '../vessel/adapters/editor-build';
 import {
   addable, capacityUnder, designTankRows, engineGroups, filled, footprint, freeVolume, propellantMass, sliceFootprint, tankEngines, tankGroups, tankOf, tierPreview,
-  withAdded, withCapacity, withFootprint, withResource, withTier, without,
+  withAdded, withAmount, withCapacity, withFootprint, withResource, withTier, without,
 } from './build';
 import type { LoadoutModel, LoadoutSlice, TankGroup } from './model';
 
@@ -90,7 +90,16 @@ describe('the changes a player can make', () => {
   const cryo = named('CT-2');
 
   it('each returns the whole loadout, changed in one place and nowhere else', () => {
-    expect(withCapacity(cryo.slices, 1, 500)).toEqual([cryo.slices[0], { ...cryo.slices[1], capacity: 500 }]);
+    // TANK-41: a slice resized stays as full as it was (here: full).
+    expect(withCapacity(cryo.slices, 1, 500)).toEqual([cryo.slices[0], { ...cryo.slices[1], capacity: 500, amount: 500 }]);
+    const half = withAmount(cryo.slices, 1, cryo.slices[1].capacity / 2);
+    expect(half).toEqual([cryo.slices[0], { ...cryo.slices[1], amount: cryo.slices[1].capacity / 2 }]);
+    expect(withCapacity(half, 1, 500)[1]).toMatchObject({ capacity: 500, amount: 250 });
+    expect(withTier(half, 1, 3, catalog)[1].amount / withTier(half, 1, 3, catalog)[1].capacity).toBeCloseTo(0.5, 12);
+    // An amount is held to what the slice can hold.
+    expect(withAmount(cryo.slices, 1, 1e9)[1].amount).toBe(cryo.slices[1].capacity);
+    expect(withAmount(cryo.slices, 1, -5)[1].amount).toBe(0);
+    expect(propellantMass(half, catalog)).toBeCloseTo(propellantMass(cryo.slices, catalog) - (cryo.slices[1].capacity / 2) * 1.2, 9);
     expect(without(cryo.slices, 0)).toEqual([cryo.slices[1]]);
     // The tank's own slices are never touched.
     expect(cryo.slices).toEqual(named('CT-2').slices);
@@ -98,7 +107,7 @@ describe('the changes a player can make', () => {
 
   it('adding and filling take what is free, and what they make always fits', () => {
     const added = withAdded(cryo, cryo.slices, 'RP-1', catalog)!;
-    expect(added[2]).toEqual({ resource: 'RP-1', capacity: 150, tier: 0 });
+    expect(added[2]).toEqual({ resource: 'RP-1', capacity: 150, tier: 0, amount: 150 });
     expect(freeVolume(cryo, added, catalog)).toBeCloseTo(0, 9);
     expect(withAdded(cryo, added, 'Xenon', catalog)).toBeNull();
 
@@ -130,16 +139,16 @@ describe('the changes a player can make', () => {
     for (const via of [0, 1, 3]) expect(withTier(withTier(cryo.slices, 0, via, catalog), 0, 2, catalog)[0].capacity).toBeCloseTo(1800, 9);
   });
 
-  it('another resource takes a slice\'s litres; its insulation stays only if the new one boils off too', () => {
-    expect(withResource(cryo.slices, 0, 'Methane', catalog)).toEqual([{ resource: 'Methane', capacity: 1800, tier: 2 }, cryo.slices[1]]);
-    expect(withResource(cryo.slices, 0, 'RP-1', catalog)).toEqual([{ resource: 'RP-1', capacity: 1800, tier: 0 }, cryo.slices[1]]);
+  it('TANK-38: another resource takes a slice\'s litres, what it starts with and its insulation tier, whatever it is', () => {
+    expect(withResource(cryo.slices, 0, 'Methane', catalog)).toEqual([{ resource: 'Methane', capacity: 1800, tier: 2, amount: 1800 }, cryo.slices[1]]);
+    expect(withResource(cryo.slices, 0, 'RP-1', catalog)).toEqual([{ resource: 'RP-1', capacity: 1800, tier: 2, amount: 1800 }, cryo.slices[1]]);
   });
 
   it('the edge of a slice moved anywhere changes that slice alone, against what is free, and always fits', () => {
     const loadouts: LoadoutSlice[][] = [
       cryo.slices,
       withAdded(cryo, cryo.slices, 'RP-1', catalog)!,
-      [{ resource: 'Liquid Hydrogen', capacity: 900, tier: 3 }, { resource: 'Methane', capacity: 600, tier: 1 }, { resource: 'Liquid Oxygen', capacity: 700, tier: 0 }],
+      [{ resource: 'Liquid Hydrogen', capacity: 900, tier: 3, amount: 900 }, { resource: 'Methane', capacity: 600, tier: 1, amount: 600 }, { resource: 'Liquid Oxygen', capacity: 700, tier: 0, amount: 700 }],
     ];
     for (const slices of loadouts) {
       const room = Math.max(0, freeVolume(cryo, slices, catalog));
@@ -240,7 +249,7 @@ describe('what insulation does, before it is chosen', () => {
   });
 
   it('has no stages to show for a resource the catalogue says nothing of, or without the catalogue', () => {
-    expect(tierPreview({ resource: 'RP-1', capacity: 100, tier: 0 }, 2, catalog).stages).toEqual([]);
+    expect(tierPreview({ resource: 'RP-1', capacity: 100, tier: 0, amount: 100 }, 2, catalog).stages).toEqual([]);
     expect(tierPreview(hydrogen, 2, undefined)).toMatchObject({ capacity: 1800, hardware: 0, stages: [] });
   });
 });

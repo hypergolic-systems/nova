@@ -181,7 +181,7 @@ export class MockSession {
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
-      cmd.op.case === 'loadTanksForEngine'
+      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -199,7 +199,8 @@ export class MockSession {
                   : to?.case === 'unstaged' ? { unstaged: true }
                   : undefined,
               )
-            : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks)
+            : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks, op.value.automatic)
+            : op.case === 'setTankFeeds' ? craft.setTankFeeds(op.value.parts, op.value.stages)
             : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
@@ -229,6 +230,20 @@ export class MockSession {
       status = !why ? CommandStatus.OK
         : why.startsWith('no craft is open') || why.startsWith('there is no craft named') ? CommandStatus.UNAVAILABLE
         : why.startsWith('there is no craft to save') ? CommandStatus.REFUSED
+        : CommandStatus.INVALID_ARGUMENT;
+      message = why ?? '';
+    } else if (
+      cmd.op.case === 'deleteCraftFile' || cmd.op.case === 'renameCraftFile' ||
+      cmd.op.case === 'renameCraft' || cmd.op.case === 'setCraftDescription'
+    ) {
+      const why = cmd.op.case === 'deleteCraftFile' ? this.world.deleteCraftFile(cmd.op.value.name)
+        : cmd.op.case === 'renameCraftFile' ? this.world.renameCraftFile(cmd.op.value.name, cmd.op.value.to)
+        : cmd.op.case === 'renameCraft' ? this.world.setCraftInfo({ name: cmd.op.value.name })
+        : this.world.setCraftInfo({ description: cmd.op.value.description });
+      status = !why ? CommandStatus.OK
+        : why.startsWith('no craft is open') ? CommandStatus.UNAVAILABLE
+        : why.startsWith('there is no craft named') ? CommandStatus.UNKNOWN_TARGET
+        : why.startsWith('there is already') ? CommandStatus.REFUSED
         : CommandStatus.INVALID_ARGUMENT;
       message = why ?? '';
     }

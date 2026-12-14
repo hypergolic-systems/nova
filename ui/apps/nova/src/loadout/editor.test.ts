@@ -47,9 +47,9 @@ function open(fixture: string, opts: { connect?: boolean; catalog?: boolean } = 
   const craft = host.world.craft;
   if (craft) {
     const real = craft.setTankLoadout.bind(craft);
-    craft.setTankLoadout = (parts, tanks) => {
+    craft.setTankLoadout = (parts, tanks, automatic) => {
       commands.push(parts.length);
-      return real(parts, tanks);
+      return real(parts, tanks, automatic);
     };
   }
   if (opts.connect !== false) client.connect('mem://mock');
@@ -209,23 +209,61 @@ describe('changing a loadout', () => {
     expect(tanks.text(CRYO)).toMatch(/Change LH₂ to ?CH₄ ?N₂H₄ ?Xe/);
     tanks.click(CRYO, 'CH₄');
     await settled(o, CRYO, 'the change', () => tanks.slices(CRYO)[0] === 'CH₄ 1800 BAC');
-    // And to hydrazine: storable, so plain insulation, and its hardware's room is free again.
+    // And to hydrazine: storable, and the slice keeps its insulation
+    // tier all the same (TANK-38), so no room comes free.
     tanks.click(CRYO, 'Change', 'CH₄');
     tanks.click(CRYO, 'N₂H₄');
     await settled(o, CRYO, 'the change', () => tanks.slices(CRYO)[0] === 'N₂H₄ 1800');
-    expect(tanks.text(CRYO)).toContain('90 L free');
+    expect(tanks.text(CRYO)).toContain('0 L free');
+    expect(held(o, o.host.world.craft!.parts.find((p) => p.name === 'cryoTank')!.id)[0]).toBe('Hydrazine 1800 2');
 
     tanks.click(CRYO, 'Remove', 'LOX');
     await settled(o, CRYO, 'the removal', () => tanks.slices(CRYO).length === 2);
     tanks.click(CRYO, 'Fill', 'RP1');
-    await settled(o, CRYO, 'the fill', () => tanks.slices(CRYO)[1] === 'RP1 1000');
+    await settled(o, CRYO, 'the fill', () => tanks.slices(CRYO)[1] === 'RP1 910');
     expect(o.commands).toEqual([1, 1, 1, 1, 1]);
   });
 
-  it('never empties a tank by hand: its last slice cannot be removed', async () => {
-    const { tanks } = await ready();
+  it('TANK-39: the last slice can be removed, and the tank is then empty by the player\'s choice', async () => {
+    const o = await ready();
+    const { tanks } = o;
     tanks.open('FL-R25');
-    expect(() => tanks.click('FL-R25', 'Remove', 'N₂H₄')).toThrow(/no enabled button/);
+    tanks.click('FL-R25', 'Remove', 'N₂H₄');
+    await settled(o, 'FL-R25', 'the removal', () => tanks.slices('FL-R25').length === 0);
+    expect(tanks.text('FL-R25')).toContain('emptied by hand');
+    const mono = o.host.world.craft!.parts.find((p) => p.name === 'monoTank')!;
+    expect(mono.tanks).toEqual([]);
+    // Reset hands it back: what the part comes with, full.
+    tanks.click('FL-R25', 'Reset');
+    await settled(o, 'FL-R25', 'the reset', () => tanks.slices('FL-R25').length === 1);
+    expect(held(o, mono.id)).toEqual(['Hydrazine 250 0']);
+  });
+
+  it('TANK-41: a slice starts with the amount typed, or empty, or full, and its mass follows', async () => {
+    const o = await ready();
+    const { tanks } = o;
+    tanks.open(CRYO);
+    const cryo = o.host.world.craft!.parts.find((p) => p.name === 'cryoTank')!;
+    const amounts = () => (cryo.tanks ?? []).map((t) => t.amount);
+    const field = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Liquid Oxygen starting amount, litres"]')][0];
+    expect(field().value).toBe('760');
+    field().value = '380';
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    field().dispatchEvent(new FocusEvent('blur'));
+    await settled(o, CRYO, 'the amount', () => amounts()[1] === 380);
+    expect(tanks.text(CRYO)).toContain('456 kg');
+    tanks.click(CRYO, 'Empty', 'LOX');
+    await settled(o, CRYO, 'empty', () => amounts()[1] === 0);
+    tanks.click(CRYO, 'Full', 'LOX');
+    await settled(o, CRYO, 'full', () => amounts()[1] === 760);
+    // Resized, it stays as full as it was.
+    field().value = '190';
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    field().dispatchEvent(new FocusEvent('blur'));
+    await settled(o, CRYO, 'a quarter', () => amounts()[1] === 190);
+    tanks.type(CRYO, 'LOX', '400');
+    await settled(o, CRYO, 'the resize', () => tanks.slices(CRYO)[1] === 'LOX 400 MLI');
+    expect(amounts()[1]).toBe(100);
   });
 
   it('loads a whole symmetry group in one command', async () => {

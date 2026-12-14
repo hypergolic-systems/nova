@@ -117,7 +117,7 @@ describe('the craft browser', () => {
   });
 
   it('filters a long list by every word typed', () => {
-    const files = ['Duna Relay 1', 'Duna Lander', 'Mun Relay', 'Kerbal X'].map((name) => ({ name, parts: 1, stages: 1, dryMass: 1 }));
+    const files = ['Duna Relay 1', 'Duna Lander', 'Mun Relay', 'Kerbal X'].map((name) => ({ name, parts: 1, stages: 1, dryMass: 1, loadedMass: 1, description: '', savedAt: 0 }));
     expect(filterFiles(files, '').map((f) => f.name)).toHaveLength(4);
     expect(filterFiles(files, 'relay').map((f) => f.name)).toEqual(['Duna Relay 1', 'Mun Relay']);
     expect(filterFiles(files, 'RELAY duna').map((f) => f.name)).toEqual(['Duna Relay 1']);
@@ -179,7 +179,9 @@ describe('a new craft', () => {
     const s = await ready('three-stage');
     const { craft } = s.stack;
     craft.click('New');
-    expect(craft.text()).toContain('Start a new craft? It replaces "Kerbal X" in the editor and its undo history. What is saved stays saved.');
+    // The server's word: this craft was never saved.
+    expect(craft.text()).toContain('Not saved');
+    expect(craft.text()).toContain('Start a new craft? It replaces "Kerbal X" in the editor and its undo history. It has changes that are not saved.');
     expect(s.sent).not.toContain('newCraft');
     craft.click('Cancel');
     expect(s.stack.rows()).toHaveLength(4);

@@ -2,8 +2,8 @@
 // Nothing here is the wire (see staging/wire.ts, the one adapter).
 //
 // A tank is a volume the craft divides between resources. Each division is
-// a slice: a resource, a capacity, an insulation tier. Every slice launches
-// full. Insulation takes room too: a slice's footprint in the tank is its
+// a slice: a resource, a capacity, an insulation tier, and the amount it
+// starts with. Insulation takes room too: a slice's footprint in the tank is its
 // capacity times (1 + its tier's volume penalty), and a loadout fits when
 // the footprints together are no more than the tank's volume. That rule
 // is the server's; the UI uses it to draw the bar and to say how much is
@@ -81,6 +81,10 @@ export interface TankGroup {
   /** Its contents are fixed by its definition: it is offered neither an
    *  engine nor another resource. */
   fixed: boolean;
+  /** The stage that takes it off the craft, as a stage number; -1: none. */
+  leavesWith: number;
+  /** The other stages it is marked as feeding, as stage numbers. */
+  feeds: number[];
 }
 
 /** An engine of the craft a tank could be loaded for, or the members of a
@@ -109,9 +113,17 @@ export interface LoadoutModel {
   pending: string | null;
   /** Why the last change was not made, and to which tank. */
   refusal: { tank: string; text: string } | null;
-  /** Load every part of the group this way; an empty list returns it to
-   *  automatic loading (for the engine that draws from it, if one does). */
+  /** Load every part of the group this way; an empty list empties it
+   *  (the player's choice: nothing loads it again). */
   apply(tank: TankGroup, slices: LoadoutSlice[]): void;
+  /** Hand the group back to automatic loading (for the engine that draws
+   *  from it, if one does; a fixed part's own contents). */
+  automatic(tank: TankGroup): void;
+  /** The stage numbers a tank could be marked as feeding: those some part
+   *  of the craft leaves with (-1: the parts nothing drops), but for its own. */
+  feedable(tank: TankGroup): number[];
+  /** Mark every part of the group as feeding these stages (numbers). */
+  setFeeds(tank: TankGroup, stages: number[]): void;
   /** The liquid engines of the craft, first to fire first. Which of them
    *  draw from a tank is the tank's to say (`TankGroup.engines`). */
   engines: EngineGroup[];

@@ -8,7 +8,7 @@
 import type { CraftFileEntry, StagingStatus } from '../staging/model';
 
 /** What is being asked of the server; `open:<name>` for a file. */
-export type CraftAction = 'undo' | 'redo' | 'new' | 'save' | `open:${string}`;
+export type CraftAction = 'undo' | 'redo' | 'new' | 'save' | 'rename' | 'describe' | `open:${string}` | `delete:${string}` | `rename-file:${string}`;
 
 export interface CraftFilesModel {
   /** As the staging stack's: why nothing can be done, or `ready`. */
@@ -20,6 +20,12 @@ export interface CraftFilesModel {
   /** How many steps can be undone and redone from here. */
   undoSteps: number;
   redoSteps: number;
+  /** What the player wrote about the craft. */
+  description: string;
+  /** The craft differs from what was last saved or opened: the server's word. */
+  unsaved: boolean;
+  /** The file it was last saved to or opened from; '' if none. */
+  savedFile: string;
   /** The craft files, by name. Undefined until the server has sent the list. */
   files: CraftFileEntry[] | undefined;
   /** The action on its way; null when none is. */
@@ -34,6 +40,12 @@ export interface CraftFilesModel {
   /** Under this name; with none, under the craft's own. */
   save(name?: string): Promise<boolean>;
   open(name: string): Promise<boolean>;
+  /** Rename the craft in the editor; no file is touched. */
+  rename(name: string): Promise<boolean>;
+  describe(description: string): Promise<boolean>;
+  /** Delete a craft file, or give it another name. */
+  deleteFile(name: string): Promise<boolean>;
+  renameFile(name: string, to: string): Promise<boolean>;
   dismissRefusal(): void;
 }
 

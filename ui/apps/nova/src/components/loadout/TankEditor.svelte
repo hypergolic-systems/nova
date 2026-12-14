@@ -49,7 +49,7 @@
 
   import {
     addable, filled, freeVolume, penalty, resourceOf, sliceFootprint, tankEngines, tierPreview,
-    withAdded, withCapacity, withFootprint, withResource, withTier, without, propellantMass,
+    withAdded, withAmount, withCapacity, withFootprint, withResource, withTier, without, propellantMass,
   } from '../../loadout/build';
   import type { CatalogDoc, EngineGroup, LoadoutSlice, TankGroup } from '../../loadout/model';
   import { qty } from '../../vessel/build';
@@ -71,11 +71,16 @@
     /** Why this tank's last change was not made. */
     refusal: string | null;
     onapply: (slices: LoadoutSlice[]) => void;
+    /** Hand it back to automatic loading. */
+    onautomatic: () => void;
+    /** The stage numbers it could be marked as feeding, and the marking. */
+    feedable: number[];
+    onfeeds: (stages: number[]) => void;
     /** Balance it for this engine (a part id). */
     onengine: (engine: number) => void;
     ondismiss: () => void;
   }
-  let { tank, catalog, engines, solidMotors, editable, pending, refusal, onapply, onengine, ondismiss }: Props = $props();
+  let { tank, catalog, engines, solidMotors, editable, pending, refusal, onapply, onautomatic, feedable, onfeeds, onengine, ondismiss }: Props = $props();
 
   // Without the catalogue there are no penalties and no resource list:
   // the loadout can be read, not changed.
@@ -91,7 +96,7 @@
   const fuel = $derived(propellantMass(shown, catalog));
   const each = $derived(tank.parts.length > 1 ? ' each' : '');
   const tiers = $derived(catalog?.tiers ?? []);
-  const massOf = (s: LoadoutSlice): number => s.capacity * (resourceOf(s.resource, catalog)?.density ?? 0);
+  const massOf = (s: LoadoutSlice): number => s.amount * (resourceOf(s.resource, catalog)?.density ?? 0);
 
   // A change is answered in milliseconds. Only one that is not gets words.
   let slow = $state(false);
@@ -123,6 +128,32 @@
     if (!Number.isFinite(litres) || litres <= 0 || litres === tank.slices[at]?.capacity) return;
     send(withCapacity(tank.slices, at, litres));
   }
+  // ---- Starting amount: typed the same way (TANK-41).
+  let typedAmount = $state<Record<number, string>>({});
+  function commitAmount(at: number, field: HTMLInputElement): void {
+    const text = typedAmount[at];
+    delete typedAmount[at];
+    if (tank.slices[at]) field.value = fmtLitres(tank.slices[at].amount);
+    if (text === undefined) return;
+    const litres = Number(text.replace(',', '.'));
+    if (!Number.isFinite(litres) || litres < 0 || litres === tank.slices[at]?.amount) return;
+    send(withAmount(tank.slices, at, litres));
+  }
+  function onamountkey(e: KeyboardEvent, at: number): void {
+    e.stopPropagation();
+    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+    else if (e.key === 'Escape') {
+      delete typedAmount[at];
+      (e.currentTarget as HTMLInputElement).blur();
+    }
+  }
+  // ---- Feed marks (STAGE-20): the stages this tank also feeds.
+  const stageName = (n: number): string => (n < 0 ? 'the parts nothing drops' : `stage ${n}`);
+  function togglefeed(n: number): void {
+    if (!can) return;
+    onfeeds(tank.feeds.includes(n) ? tank.feeds.filter((x) => x !== n) : [...tank.feeds, n]);
+  }
+
   function onkey(e: KeyboardEvent, at: number): void {
     // Keys typed here are numbers, not game or page shortcuts.
     e.stopPropagation();
@@ -258,7 +289,24 @@
           onkeydown={(e) => onkey(e, i)}
         />
         <span class="te__unit">L</span>
-        <span class="te__with" title="What this slice weighs, full">{catalog ? fmtMass(massOf(s)) : ''}</span>
+        <span class="te__add">starts with</span>
+        <input
+          class="te__input"
+          type="text"
+          inputmode="decimal"
+          spellcheck="false"
+          autocomplete="off"
+          aria-label="{s.resource} starting amount, litres"
+          disabled={!can}
+          value={typedAmount[i] ?? fmtLitres(s.amount)}
+          oninput={(e) => (typedAmount[i] = e.currentTarget.value)}
+          onblur={(e) => commitAmount(i, e.currentTarget)}
+          onkeydown={(e) => onamountkey(e, i)}
+        />
+        <span class="te__unit">L</span>
+        <Button label="Empty" disabled={!can || s.amount === 0} title="Launch with none of it" onclick={() => send(withAmount(tank.slices, i, 0))} />
+        <Button label="Full" disabled={!can || s.amount === s.capacity} title="Launch with the slice full" onclick={() => send(withAmount(tank.slices, i, s.capacity))} />
+        <span class="te__with" title="What this slice weighs at launch">{catalog ? fmtMass(massOf(s)) : ''}</span>
         <Button label="Fill" disabled={!can || free < 0.1} title="Grow this slice into what is free" onclick={() => send(filled(tank, tank.slices, i, catalog))} />
         {#if !tank.fixed}
           <Button
@@ -268,12 +316,11 @@
             onclick={() => (changing = changing === i ? null : i)}
           />
         {/if}
-        <!-- The last slice stays: an empty loadout is how the protocol
-             says "automatic", so a tank cannot be emptied by hand. -->
+        <!-- The last slice can go too: a tank with no slices is empty by
+             the player's choice (TANK-39), and nothing loads it again. -->
         <Button
           label="Remove"
-          disabled={!can || tank.slices.length < 2}
-          title={tank.slices.length < 2 ? 'A tank holds at least one thing' : undefined}
+          disabled={!can}
           onclick={() => send(without(tank.slices, i))}
         />
       </div>
@@ -341,7 +388,7 @@
         Left like this it <b>launches empty</b>.
       </p>
     {:else}
-      <p class="te__none">Nothing in this tank.</p>
+      <p class="te__none">Nothing in this tank: it was emptied by hand and launches empty. Nothing loads it until it is handed back to Automatic.</p>
     {/if}
   {/each}
 
@@ -378,7 +425,7 @@
     <div class="te__engines">
       <div class="te__line">
         <span class="te__eng-note">This part's contents are fixed: it is not balanced for an engine, and holds nothing else.</span>
-        <Button label="Reset" disabled={!can} title="Return it to what this part comes with" onclick={() => send([])} />
+        <Button label="Reset" disabled={!can} title="Return it to what this part comes with" onclick={() => can && onautomatic()} />
       </div>
     </div>
   {:else}
@@ -426,9 +473,22 @@
           {/if}
         </span>
         {#if !tank.uninitialised}
-          <Button label="Automatic" disabled={!can} title="Hand this tank back to the server" onclick={() => send([])} />
+          <Button label="Automatic" disabled={!can} title="Hand this tank back to the server" onclick={() => can && onautomatic()} />
         {/if}
       </div>
+    </div>
+  {/if}
+
+  {#if feedable.length > 0 || tank.feeds.length > 0}
+    <!-- Feed marks: plain controls, awaiting a design. -->
+    <div class="te__line te__feeds">
+      <span class="te__add">Also feeds</span>
+      {#each [...new Set([...feedable, ...tank.feeds])] as n (n)}
+        <label class="te__feed">
+          <input type="checkbox" checked={tank.feeds.includes(n)} disabled={!can} onchange={() => togglefeed(n)} />
+          {stageName(n)}
+        </label>
+      {/each}
     </div>
   {/if}
 
