@@ -2,7 +2,7 @@
 // VESSEL_POWER (and VESSEL_TANKS for what each cryocooler cools). Pure.
 //
 // It is the old flight power view (`power/PowerView.svelte` on `main`) on
-// the shared rows (docs/design/power.md POW-26, POW-27):
+// the shared rows (specs/design/power.md POW-26, POW-27):
 //
 //   EC ×2   ▮▮▮▯  230 kJ  −42.0 W  1h 31m     the bus, opening to each
 //                                             battery, each with its gauge
@@ -74,7 +74,7 @@ export interface PowerBuilt {
 const EPS = 0.005;
 
 /** POW-18: the class a consumer is served in. Fixed per kind; the server
- *  does not send it (docs/ui-design.md §21: a contract gap). */
+ *  does not send it (specs/ui-design.md §21: a contract gap). */
 export function powerClass(kind: PowerDeviceKind): 'first' | 'after' {
   return kind === PowerDeviceKind.LOAD || kind === PowerDeviceKind.CRYOCOOLER ? 'first' : 'after';
 }

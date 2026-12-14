@@ -1,8 +1,8 @@
 # Mk3 Cockpit (stock `mk3Cockpit.Shuttle`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/mk3Cockpit_Shuttle.cfg and
-# configs/overrides/propulsion/mk3Cockpit_Shuttle.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/mk3Cockpit_Shuttle.cfg and
+# legacy/configs/overrides/propulsion/mk3Cockpit_Shuttle.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCommand, ModuleDataTransmitter,
 # ModuleInventoryPart, ModuleReactionWheel, ModuleScienceContainer,

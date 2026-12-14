@@ -1,7 +1,7 @@
 # RA-100 Relay Antenna (stock `RelayAntenna100`).
 # Nova's design for it, ported from
-# configs/overrides/communications/RelayAntenna100.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/RelayAntenna100.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # RA-100 — relay-role, tier 7. Top-tier interplanetary relay.
 # Knee ≈ 5 Gm vs KSC, two-of-itself at 1.58 Gm.

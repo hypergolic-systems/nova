@@ -1,7 +1,7 @@
 # Medium Reaction Wheel Assembly (ReStock Plus `restock-reactionwheel-1875-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-reactionwheel-1875-1.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-reactionwheel-1875-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleReactionWheel. It left the part's
 # ModuleCargoPart in place.

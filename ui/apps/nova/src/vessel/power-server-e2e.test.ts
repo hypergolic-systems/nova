@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The flight power section against the real nova-server, over a real
-// WebSocket (docs/design/power.md).
+// WebSocket (specs/design/power.md).
 //
 // `nova-server` runs on the shipped definitions with no KSP, and
 // `nova-scripted-client --flight power` stands in for KSP: it launches an

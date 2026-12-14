@@ -4,7 +4,7 @@
 // every other row of the vessel view writes it), otherwise the catalogue's
 // abbreviation, otherwise the name. The hue is for the split bar alone:
 // a composition diagram, the one place where telling resources apart by
-// colour is the point (docs/ui-design.md §4).
+// colour is the point (specs/ui-design.md §4).
 
 import type { CatalogDoc } from '../../loadout/model';
 import { resourceMeta } from '../resource/resource-codes';

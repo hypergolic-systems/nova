@@ -1,8 +1,8 @@
 # Probodobodyne OKTO2 (stock `probeCoreOcto2.v2`).
 # Nova's design for it, ported from
-# configs/overrides/command/probeCoreOcto2_v2.cfg and
-# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/command/probeCoreOcto2_v2.cfg and
+# legacy/configs/overrides/science/probe-storage.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleSAS. It left the part's ModuleKerbNetAccess in place.

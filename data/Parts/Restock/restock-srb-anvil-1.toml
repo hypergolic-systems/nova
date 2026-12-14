@@ -1,7 +1,7 @@
 # STS-1 'Anvil' Solid Rocket Booster (ReStock Plus `restock-srb-anvil-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-srb-anvil.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-srb-anvil.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 1.875m heavy SRB.
 # Solid Propellant volume ≈ stockSF(u) × 7.5(kg/u) / 1.8(kg/L) = 7200 × 4.167.

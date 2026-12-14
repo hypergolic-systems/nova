@@ -1,5 +1,5 @@
 // TEMPORARY (see world.ts). A vessel's electrical bus, as nova-server keeps
-// it (docs/design/power.md; crates/nova-server/src/resources.rs, topics.rs),
+// it (specs/design/power.md; server/nova-server/src/resources.rs, topics.rs),
 // re-stated small enough to read, so the power view can be developed with no
 // server. It is exact between events, as the server is: every level is a
 // ramp (value, rate, ut), and the rates change only at an event of the bus.

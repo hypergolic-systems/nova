@@ -1,7 +1,7 @@
 # LV-303 'Pug' Liquid Fuel Engine (ReStock Plus `restock-engine-125-pug`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-engine-pug.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-engine-pug.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 1.25m kerolox upper.
 # Waterfall plume comes from WaterfallRestock's own MM patch.

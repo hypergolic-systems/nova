@@ -1,7 +1,7 @@
 # LT-2 Landing Strut (stock `landingLeg1-2`).
 # Nova's design for it, ported from
-# configs/overrides/structural/LandingLegs.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/structural/LandingLegs.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # Stock landing-leg override. Strips ONLY ModuleWheelDeployment —
 # the rest of the wheel stack (Base / Suspension / Bogey / Damage /

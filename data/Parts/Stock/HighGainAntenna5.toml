@@ -1,7 +1,7 @@
 # HG-5 High Gain Antenna (stock `HighGainAntenna5`).
 # Nova's design for it, ported from
-# configs/overrides/communications/HighGainAntenna5.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/HighGainAntenna5.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # HG-5 — direct, tier 2 (slightly above C16). Knee ≈ 474 km vs
 # KSC, two-of-itself at 15 km. Both stock and KSP 1.12 cargo

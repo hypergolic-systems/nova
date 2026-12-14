@@ -1,7 +1,7 @@
 # TT-14 Radial Decoupler (ReStock Plus `restock-decoupler-radial-tiny-1`).
 # Nova's design for it, ported from
-# configs/overrides/structural/restock-decoupler-radial-tiny-1.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/structural/restock-decoupler-radial-tiny-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleAnchoredDecoupler. It left the part's
 # ModuleCargoPart, ModuleTestSubject, ModuleToggleCrossfeed in place.

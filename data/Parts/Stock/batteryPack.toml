@@ -1,7 +1,7 @@
 # Z-100 Rechargeable Battery Pack (stock `batteryPack`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/z-100Battery.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/z-100Battery.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart in place.
 part = "batteryPack"

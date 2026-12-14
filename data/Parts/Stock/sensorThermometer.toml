@@ -1,7 +1,7 @@
 # 2HOT Thermometer (stock `sensorThermometer`).
 # Nova's design for it, ported from
-# configs/overrides/science/sensorThermometer.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/science/sensorThermometer.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleEnviroSensor,
 # ModuleScienceExperiment.

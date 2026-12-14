@@ -5,7 +5,7 @@
 //
 // What the document cannot say yet is not filled in from anywhere else
 // (the old mod's part topics are not served under the new client):
-// docs/ui-design.md §20 lists what each missing piece needs from the server.
+// specs/ui-design.md §20 lists what each missing piece needs from the server.
 
 import { PowerDeviceKind } from '@nova/topic-client/proto';
 import { sampleRamp, type Fact, type Store, type Subsystem, type SubsystemId, type Unit } from '../../design/model';

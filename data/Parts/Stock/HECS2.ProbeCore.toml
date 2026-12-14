@@ -1,9 +1,9 @@
 # Probodobodyne HECS2 (stock `HECS2.ProbeCore`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/HECS2_ProbeCore.cfg and
-# configs/overrides/propulsion/HECS2_ProbeCore.cfg and
-# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/HECS2_ProbeCore.cfg and
+# legacy/configs/overrides/propulsion/HECS2_ProbeCore.cfg and
+# legacy/configs/overrides/science/probe-storage.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleReactionWheel, ModuleScienceContainer. It left the part's

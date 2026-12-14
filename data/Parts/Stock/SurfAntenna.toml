@@ -1,7 +1,7 @@
 # Communotron 16-S (stock `SurfAntenna`).
 # Nova's design for it, ported from
-# configs/overrides/communications/SurfAntenna.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/SurfAntenna.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # Communotron 16-S — first Nova-side antenna. Power calibrated so
 # Shannon falloff is visible during early-flight (sub-orbital) ops

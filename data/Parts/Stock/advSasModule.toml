@@ -1,7 +1,7 @@
 # Advanced Inline Stabilizer (stock `advSasModule`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/advSasModule.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/advSasModule.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleReactionWheel. It left the part's
 # ModuleCargoPart in place.

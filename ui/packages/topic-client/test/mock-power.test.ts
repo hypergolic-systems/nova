@@ -1,6 +1,6 @@
 // The mock topic server's electrical bus and editor previews (protocol 11),
-// held to the server's rules as invariants (docs/design/power.md,
-// docs/design/staging.md). The client is joined to the mock in memory with
+// held to the server's rules as invariants (specs/design/power.md,
+// specs/design/staging.md). The client is joined to the mock in memory with
 // a manual clock; what it holds is what a UI would see.
 
 import { describe, expect, it } from 'vitest';

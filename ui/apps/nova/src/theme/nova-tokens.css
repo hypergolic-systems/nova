@@ -1,4 +1,4 @@
-/* Nova design tokens and global primitives. See docs/ui-design.md.
+/* Nova design tokens and global primitives. See specs/ui-design.md.
  *
  * Adopted once by init.ts onto document.adoptedStyleSheets, after
  * Dragonglass's runtime.css, so the `:root` block below also re-points

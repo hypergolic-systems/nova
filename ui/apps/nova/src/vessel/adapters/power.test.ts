@@ -1,6 +1,6 @@
 // The power section as the server's data makes it, in flight and in the
 // editor, and the editor's other previews: each test names the rule it
-// holds (docs/design/power.md, staging.md, editor.md, engines.md).
+// holds (specs/design/power.md, staging.md, editor.md, engines.md).
 
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';

@@ -1,7 +1,7 @@
 // Nova control channel: KSP mod (client) <-> nova-server.
 //
 // STATUS: the normative definition of the control channel, implemented by
-// crates/nova-server and crates/scripted-client. docs/architecture.md §5
+// server/nova-server and tools/scripted-client. specs/architecture.md §5
 // summarises it. The places where it had to choose beyond what the
 // architecture review agreed are marked CHOICE.
 //
@@ -131,7 +131,7 @@ message Welcome {
   string build = 2;
   string instance = 3;  // unique per server process start
   // Where the UI finds the topic channel; the mod republishes these on the
-  // Dragonglass `NovaServer` topic (docs/topic-protocol.md §2).
+  // Dragonglass `NovaServer` topic (specs/topic-protocol.md §2).
   string topics_url = 4;
   string topics_token = 5;
   // Path of the server's log file, to show the player when something breaks.
@@ -543,7 +543,7 @@ message RequestScene {
 }
 message Launch {
   // Empty: the craft document open in the editor. Otherwise the name of one
-  // of the server's fixture crafts (crates/nova-server/src/crafts.rs), for
+  // of the server's fixture crafts (server/nova-server/src/crafts.rs), for
   // tests and development.
   string craft = 1;
   string site = 2;   // "LaunchPad" or "Runway"
@@ -825,7 +825,7 @@ message CommandResult {
 // ---------------------------------------------------------------------------
 //
 // Parts and resources are defined in Nova's own files (TOML; the format is
-// documented in crates/nova-server/src/defs.rs), which the server reads at
+// documented in server/nova-server/src/defs.rs), which the server reads at
 // start. Each part definition names the KSP part it is the simulation of.
 // The client sends no simulation data and the server sends none back.
 //
@@ -858,7 +858,7 @@ message CommandResult {
 //
 // Crafts are the server's: the document open in the editor (see "The
 // editor"), and, for tests and development, fixtures compiled into the
-// server (crates/nova-server/src/crafts.rs).
+// server (server/nova-server/src/crafts.rs).
 
 message ReportInstall {
   // Every part KSP's part loader holds.
@@ -1175,7 +1175,7 @@ message Separate {
 // when the active vessel ends (its root part is destroyed, it is recovered
 // or terminated). KSP follows, and never keeps a choice of its own.
 //
-// The rule when the active vessel ends (crates/nova-server/src/world.rs,
+// The rule when the active vessel ends (server/nova-server/src/world.rs,
 // choose_active):
 // 1. a piece of that break-up that can be controlled (it has a command
 //    part): the most massive, then the lowest id. "That break-up" is the

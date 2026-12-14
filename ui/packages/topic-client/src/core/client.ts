@@ -1,4 +1,4 @@
-// Client for the Nova topic channel (docs/topic-protocol.md).
+// Client for the Nova topic channel (specs/topic-protocol.md).
 //
 // Framework-agnostic: no Svelte, no DOM beyond a WebSocket-shaped object.
 // The Svelte bindings in ../svelte wrap this.
@@ -305,7 +305,7 @@ export class TopicClient {
    * is down it rejects at once with status 'disconnected'.
    *
    * When the promise resolves, every topic frame describing the command's
-   * immediate effect has already been applied (docs/topic-protocol.md §8).
+   * immediate effect has already been applied (specs/topic-protocol.md §8).
    */
   command(op: CommandOp): Promise<void> {
     if (this.conn.status !== 'open') {

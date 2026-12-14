@@ -1,7 +1,7 @@
 # Fuel Cell Array (stock `FuelCellArray`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/FuelCellArray.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/FuelCellArray.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # Shuttle-class four-stack fuel cell array. Same 50 W/kg specific power
 # as the single stack — a 240 kg unit produces ~12 kW continuous, with

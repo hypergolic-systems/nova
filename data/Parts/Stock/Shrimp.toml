@@ -1,7 +1,7 @@
 # F3S0 "Shrimp" Solid Fuel Booster (stock `Shrimp`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/solidBoosterShrimp.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/solidBoosterShrimp.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
 # the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,

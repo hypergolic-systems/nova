@@ -1,7 +1,7 @@
 # Launch Escape System Jr. (ReStock Plus `restock-engine-les-2`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-engine-les-2.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-engine-les-2.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 0.625m Launch Escape System (LES-2).
 # Combines a solid-propellant escape motor with a bottom decoupler.

@@ -18,18 +18,12 @@ env:
   DRAGONGLASS_PATH: ${{ github.workspace }}/dragonglass
 
 jobs:
-  mod:
-    name: C# build + tests
+  csharp:
+    name: C# build (plugins, legacy)
     runs-on: ubuntu-latest
-    # Tests run through Mono's net48 testhost so we exercise the
-    # same runtime KSP uses.
-    env:
-      MONO_LOG_LEVEL: warning
-      MONO_LOG_MASK: asm,dll,cfg
-      VSTEST_CONNECTION_TIMEOUT: "300"
     steps:
-      # Waterfall (external/waterfall) is a compile dependency of
-      # Nova.csproj; `just mod-build` fails without it.
+      # Waterfall (external/waterfall) is a compile dependency of the
+      # legacy Nova.csproj; `just legacy-build` fails without it.
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -55,33 +49,23 @@ jobs:
           restore-keys: |
             nuget-${{ runner.os }}-
 
-      - name: Install Mono (net48 test host)
-        run: sudo apt-get update && sudo apt-get install -y mono-complete
-
       - uses: extractions/setup-just@v2
 
       # Build Dragonglass first to produce Dragonglass.{Hud,Telemetry}.dll,
       # then sync them into Nova's stubs/dragonglass/ for the
-      # <Reference> resolution Nova.csproj relies on.
+      # <Reference> resolution the projects rely on.
       - name: Build Dragonglass mod (sibling)
         working-directory: dragonglass
-        run: just mod-build
+        run: just legacy-build
 
       - name: Sync Dragonglass stubs
         run: just sync-dragonglass-stubs
 
-      # Mono PInvoke for [DllImport("google-ortools-native")] resolves
-      # via the assembly directory + LD_LIBRARY_PATH. The csproj copies
-      # the .so into the test bin dir; pinning LD_LIBRARY_PATH ensures
-      # the testhost subprocess inherits it.
-      - name: Build
-        run: just mod-build
+      - name: Build plugins
+        run: just plugins-build && just client-dragonglass-build
 
-      - name: Pin LD_LIBRARY_PATH to the test bin directory
-        run: echo "LD_LIBRARY_PATH=$PWD/mod/Nova.Tests/bin/Release:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Test
-        run: just mod-test
+      - name: Build legacy
+        run: just legacy-build
 
   ui:
     name: UI typecheck + build

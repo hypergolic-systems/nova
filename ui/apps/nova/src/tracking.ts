@@ -9,7 +9,7 @@
 // The mod does not register this entry yet. NovaUiOverrideAddon needs
 //   topic.SetOverride("TRACKSTATION", "@nova/tracking");
 // and the mod must publish the `NovaVesselPointer` topic
-// (src/design/model.ts; docs/ui-design.md §14).
+// (src/design/model.ts; specs/ui-design.md §14).
 
 import './init';
 import TrackingOverlay from './components/tracking/TrackingOverlay.svelte';

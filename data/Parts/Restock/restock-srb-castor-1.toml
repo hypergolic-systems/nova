@@ -1,7 +1,7 @@
 # TCK-2 'Castor' Solid Rocket Booster (ReStock Plus `restock-srb-castor-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-srb-castor.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-srb-castor.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 1.875m mid SRB.
 # Solid Propellant volume ≈ stockSF(u) × 7.5(kg/u) / 1.8(kg/L) = 5800 × 4.167.

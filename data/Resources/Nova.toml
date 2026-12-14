@@ -1,11 +1,11 @@
 # Nova's resources: the old design's registry
-# (mod/Nova.Core/Resources/Resource.cs), carried over as it stood. The
-# format: crates/nova-server/src/defs.rs.
+# (legacy/Nova.Core/Resources/Resource.cs), carried over as it stood. The
+# format: server/nova-server/src/defs.rs.
 #
 # Fluids are litres and kg/L; electric charge and heat are joules, their
 # rates watts, and neither has mass. These are gameplay densities, round
 # and near the real ones: the stock parts' tank volumes and the engines'
-# mixture ratios (configs/overrides/_finalize/chemistry.cfg) were balanced
+# mixture ratios (legacy/configs/overrides/_finalize/chemistry.cfg) were balanced
 # against them. Do not correct one toward its real value without rebalancing
 # both.
 #

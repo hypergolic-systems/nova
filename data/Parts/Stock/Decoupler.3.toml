@@ -1,7 +1,7 @@
 # TD-37 Decoupler (stock `Decoupler.3`).
 # Nova's design for it, ported from
-# configs/overrides/structural/decouplerTD-37.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/structural/decouplerTD-37.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleDecouple. It left the part's ModulePartVariants,
 # ModuleTestSubject, ModuleToggleCrossfeed in place.

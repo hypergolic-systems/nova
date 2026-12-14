@@ -1,7 +1,7 @@
 # Communotron DTS-M1 (stock `mediumDishAntenna`).
 # Nova's design for it, ported from
-# configs/overrides/communications/mediumDishAntenna.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/mediumDishAntenna.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # DTS-M1 — direct, tier 4 (parallel to HG-55). Knee ≈ 15 Mm
 # vs KSC, two-of-itself at 1.5 Mm.

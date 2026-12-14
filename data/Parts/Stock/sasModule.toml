@@ -1,6 +1,7 @@
 # Small Inline Reaction Wheel (stock `sasModule`).
-# Nova's design for it, ported from configs/overrides/propulsion/sasModule.cfg
-# by `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# Nova's design for it, ported from
+# legacy/configs/overrides/propulsion/sasModule.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleReactionWheel. It left the part's
 # ModuleCargoPart in place.

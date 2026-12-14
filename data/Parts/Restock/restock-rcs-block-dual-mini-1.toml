@@ -1,7 +1,7 @@
 # RC-12 RCS Thruster Block (ReStock Plus `restock-rcs-block-dual-mini-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-rcs-block-dual-mini-1.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-rcs-block-dual-mini-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleRCSFX. It left the part's ModuleCargoPart,
 # ModuleRestockDepthMask in place.

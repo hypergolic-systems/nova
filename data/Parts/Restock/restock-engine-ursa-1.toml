@@ -1,7 +1,7 @@
 # RK-107 'Ursa' Liquid Fuel Engine (ReStock Plus `restock-engine-ursa-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-engine-ursa.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-engine-ursa.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 1.875m kerolox lower.
 # Waterfall plume comes from WaterfallRestock's own MM patch.

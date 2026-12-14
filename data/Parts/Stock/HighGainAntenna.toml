@@ -1,7 +1,7 @@
 # Communotron HG-55 (stock `HighGainAntenna`).
 # Nova's design for it, ported from
-# configs/overrides/communications/HighGainAntenna.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/HighGainAntenna.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # HG-55 — direct, tier 4. First "gain" antenna (G=10). Knee
 # ≈ 15 Mm vs KSC, two-of-itself at 1.5 Mm (Mun-scale relays).

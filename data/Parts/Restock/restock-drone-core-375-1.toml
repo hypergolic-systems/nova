@@ -1,15 +1,15 @@
 # RC-XL001 Remote Guidance Unit (ReStock Plus `restock-drone-core-375-1`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/restock-drone-core-375-1.cfg and
-# configs/overrides/propulsion/restock-drone-core-375-1.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/restock-drone-core-375-1.cfg and
+# legacy/configs/overrides/propulsion/restock-drone-core-375-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCommand, ModuleDataTransmitter,
 # ModuleProbeControlPoint, ModuleReactionWheel, ModuleSAS,
 # ModuleScienceContainer. It left the part's ModuleKerbNetAccess in place.
 #
 # CORRECTED in porting (the table CORRECTIONS in
-# crates/stock-census/src/port.rs), against the old design's own rules:
+# tools/stock-census/src/port.rs), against the old design's own rules:
 #   - reaction wheel power 600 W → 1500 W (a reaction wheel draws 50 W per
 #     kN·m; this one drew 20)
 part = "restock-drone-core-375-1"

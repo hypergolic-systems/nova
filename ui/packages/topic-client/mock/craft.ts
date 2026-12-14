@@ -1,5 +1,5 @@
 // TEMPORARY (see world.ts). The editor's craft document, as nova-server
-// keeps it (crates/nova-server/src/craft.rs; docs/topic-protocol.md §5.4),
+// keeps it (server/nova-server/src/craft.rs; specs/topic-protocol.md §5.4),
 // re-stated in TypeScript so the staging stack can be developed and looked
 // at with no server: the same commands, the same refusals in the same
 // words, the same default firing order.
@@ -85,7 +85,7 @@ const TIERS = [
 ];
 
 /** What each tier does for a slice of a resource, as the server works it
- *  out (crates/nova-server/src/catalog.rs): boil-off a day and the
+ *  out (server/nova-server/src/catalog.rs): boil-off a day and the
  *  cooler's power and heat per litre, at each stage. */
 function insulationOf(r: { density: number; boiloffPerSecond: number; boilingPointK?: number; latentHeat?: number }) {
   if (!(r.boiloffPerSecond > 0)) return [];
@@ -800,7 +800,7 @@ interface MockDef {
   burns?: [string, number][];
   /** An engine that burns its own grain. */
   solid?: boolean;
-  /** An engine: kN at full throttle and seconds (docs/design/engines.md ENG-6, ENG-14). */
+  /** An engine: kN at full throttle and seconds (specs/design/engines.md ENG-6, ENG-14). */
   kn?: number;
   isp?: number;
   /** An engine's class and gimbal range, degrees. */

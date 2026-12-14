@@ -1,4 +1,4 @@
-// The simulation clock as the UI sees it (docs/topic-protocol.md §6.1).
+// The simulation clock as the UI sees it (specs/topic-protocol.md §6.1).
 //
 // The server states "UT was `ut` at server time `serverTime`, advancing at
 // `rate` unless paused". The client knows the offset between the server's

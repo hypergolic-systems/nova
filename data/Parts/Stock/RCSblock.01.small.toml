@@ -1,7 +1,7 @@
 # RV-1X Variable Thruster Block (stock `RCSblock.01.small`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/rcsBlockRV-1X.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/rcsBlockRV-1X.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's FXModuleAnimateRCS, ModuleRCSFX. It left the part's
 # ModuleCargoPart, ModulePartVariants in place.

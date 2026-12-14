@@ -1,8 +1,9 @@
 # Mk1 Command Pod (stock `mk1pod.v2`).
-# Nova's design for it, ported from configs/overrides/electrical/mk1pod_v2.cfg
-# and configs/overrides/propulsion/mk1pod_v2.cfg and
-# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# Nova's design for it, ported from
+# legacy/configs/overrides/electrical/mk1pod_v2.cfg and
+# legacy/configs/overrides/propulsion/mk1pod_v2.cfg and
+# legacy/configs/overrides/science/probe-storage.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # Crewed pods get a small science drive too — enough that a player
 # flying a thermometer-equipped Mk1 from the launchpad can actually

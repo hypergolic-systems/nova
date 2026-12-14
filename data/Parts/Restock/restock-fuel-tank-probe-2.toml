@@ -1,7 +1,7 @@
 # PRBE-4 Liquid Fuel Tank (ReStock Plus `restock-fuel-tank-probe-2`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-fueltank-probe-2.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-fueltank-probe-2.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart in place.
 part = "restock-fuel-tank-probe-2"

@@ -1,7 +1,7 @@
 # Stratus-V Roundified Monopropellant Tank (stock `radialRCSTank`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/rcsTankRadial.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/rcsTankRadial.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart in place.
 part = "radialRCSTank"

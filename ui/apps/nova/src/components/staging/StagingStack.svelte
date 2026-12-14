@@ -28,7 +28,7 @@
   // G splits a symmetry group into its parts and joins it again.
   //
   // Nothing follows the pointer. The page is composited into the game a
-  // frame or more behind the cursor (docs/ui-design.md §14.2), so a ghost
+  // frame or more behind the cursor (specs/ui-design.md §14.2), so a ghost
   // would trail it. What is carried is marked where it stands and the
   // place it would go is marked; both change only when the answer changes.
   //

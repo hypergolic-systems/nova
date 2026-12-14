@@ -1,4 +1,4 @@
-// The editor's craft document (docs/topic-protocol.md §5.4): the topic as
+// The editor's craft document (specs/topic-protocol.md §5.4): the topic as
 // the client holds it, and the mock's re-statement of the server's
 // document, checked against what the protocol promises of every frame.
 
@@ -36,7 +36,7 @@ describe('EditorCraftTopic', () => {
 });
 
 /** What the topic promises of every frame (§5.4), as the server's own test
- *  states it (crates/nova-server/tests/editor.rs). */
+ *  states it (server/nova-server/tests/editor.rs). */
 function checkFrame(c: EditorCraft): void {
   const ids = c.parts.map((p) => p.id);
   expect(new Set(ids).size, 'part ids are distinct').toBe(ids.length);

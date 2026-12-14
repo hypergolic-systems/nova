@@ -1,7 +1,7 @@
 # BACC "Thumper" Solid Fuel Booster (stock `solidBooster1-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/solidBoosterBACC.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/solidBoosterBACC.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
 # the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,

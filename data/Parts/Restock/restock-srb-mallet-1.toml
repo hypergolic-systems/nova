@@ -1,7 +1,7 @@
 # RT-1 'Mallet' Solid Rocket Booster (ReStock Plus `restock-srb-mallet-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-srb-mallet.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-srb-mallet.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 0.625m sep motor.
 # Solid Propellant volume ≈ stockSF(u) × 7.5(kg/u) / 1.8(kg/L) = 80 × 4.167.

@@ -1,7 +1,7 @@
 # FL-XA160 Fuel Tank Adapter (ReStock Plus `restock-fueltank-adapter-1875-125-2`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-fueltank-adapter-1875-125-2.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-fueltank-adapter-1875-125-2.cfg
+# by `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart, ModulePartVariants in place.
 part = "restock-fueltank-adapter-1875-125-2"

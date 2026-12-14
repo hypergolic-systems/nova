@@ -1,7 +1,7 @@
 # S2-33 "Clydesdale" Solid Fuel Booster (stock `Clydesdale`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/solidBoosterS2-33.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/solidBoosterS2-33.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # On the KSP side the old patch set `stagingIcon = SOLID_BOOSTER`. It removed
 # the part's ModuleEngines, ModuleGimbal. It left the part's

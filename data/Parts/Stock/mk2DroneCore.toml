@@ -1,8 +1,8 @@
 # MK2 Drone Core (stock `mk2DroneCore`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/mk2DroneCore.cfg and
-# configs/overrides/propulsion/mk2DroneCore.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/mk2DroneCore.cfg and
+# legacy/configs/overrides/propulsion/mk2DroneCore.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleReactionWheel. It left the part's ModuleKerbNetAccess, ModuleSAS in

@@ -3,7 +3,7 @@
   // mission control for the whole programme. Not shipped: no scene entry
   // imports it. What ships is the vessel view over the stock tracking
   // station (components/tracking). Runs in `vite dev` as
-  // ?scene=mission-control; docs/ui-design.md §15 has the design and what
+  // ?scene=mission-control; specs/ui-design.md §15 has the design and what
   // it would take.
   //
   //

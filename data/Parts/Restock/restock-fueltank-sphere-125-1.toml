@@ -1,7 +1,7 @@
 # FL-T50-R Hemispherical Liquid Fuel Tank (ReStock Plus `restock-fueltank-sphere-125-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-fuel-tank-sphere-125-1.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-fuel-tank-sphere-125-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart, ModulePartVariants in place.
 part = "restock-fueltank-sphere-125-1"

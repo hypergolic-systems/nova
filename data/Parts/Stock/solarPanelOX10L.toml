@@ -1,7 +1,7 @@
 # OX-10L 1x5 Photovoltaic Panels (stock `solarPanelOX10L`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/solarPanelOx10L.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/solarPanelOx10L.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleDeployableSolarPanel. It left the part's
 # ModuleCargoPart in place.

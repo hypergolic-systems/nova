@@ -1,7 +1,7 @@
 # Communotron HG-61 (ReStock Plus `restock-antenna-stack-3`).
 # Nova's design for it, ported from
-# configs/overrides/communications/restock-antenna-stack-3.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/restock-antenna-stack-3.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # HG-61 (ReStockPlus) — direct, tier 4 (mirrors HG-55).
 # Knee ≈ 15 Mm vs KSC, two-of-itself at 1.5 Mm.

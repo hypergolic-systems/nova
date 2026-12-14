@@ -1,4 +1,4 @@
-// Closed-form evaluation of time-varying values (docs/topic-protocol.md §6).
+// Closed-form evaluation of time-varying values (specs/topic-protocol.md §6).
 // Pure functions of (frame, universal time): nothing here keeps state, so a
 // view can sample the same frame at any UT, in any order.
 

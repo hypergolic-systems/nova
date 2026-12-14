@@ -14,22 +14,26 @@ Supporting these shifts is an overhaul of the game's UI, leveraging [Dragonglass
 
 ## Build
 
-Requires `dotnet`, `cargo`, `just`, and a copy of KSP 1.12.5 (for `just install`).
+Requires `dotnet`, `cargo`, `just`, `npm`, and a copy of KSP 1.12.5 for anything that runs the game.
 
 ```sh
-just mod-build         # build the C# mod (Nova.Core + Nova + Nova.Tests)
-just test              # run the test suite
-just save-cli-build    # build the Rust save-file inspector
-just dist              # produce release/Nova.zip
-just install ~/KSP_osx # build + install into a KSP directory
+just server-build      # build nova-server
+just test              # run the Rust test suites
+just plugins-build     # build the KSP plugins (Nova.Client, the test driver)
+just ui-build          # build the UI (needs $DRAGONGLASS_PATH)
+just harness-smoke     # boot KSP headless and launch a vessel
 ```
 
 ## Layout
 
-- `mod/` — C# (Nova.Core, Nova, Nova.Tests).
-- `crates/save-cli/` — Rust binary (`nova-save-cli`) for inspecting `.nvs` / `.nvc` files.
-- `proto/nova.proto` — persistence schema, single source of truth for both C# and Rust bindings.
-- `configs/overrides/` — ModuleManager patches that swap stock modules for Nova's.
+- `specs/` — the game design, the behaviour specs (`specs/design/`), the architecture and protocols.
+- `server/` — Rust: `nova-server`, which owns the simulation, and its crates.
+- `plugins/` — KSP mods: `Nova.Client` (KSP as a client of the server) and the test driver.
+- `ui/` — the Svelte UI, hosted by Dragonglass.
+- `tools/` — Rust: the KSP test harness, the scripted client, the save inspector, the stock part census.
+- `legacy/` — the old in-game engine and mod, kept as the reference for porting.
+- `proto/` — schemas shared by the server, the plugins and the UI.
+- `data/` — Nova's part and resource definitions.
 - `stubs/` — stripped KSP/Unity managed DLLs used as build references.
 
 ## License

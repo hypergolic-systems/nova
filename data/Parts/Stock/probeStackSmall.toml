@@ -1,9 +1,9 @@
 # RC-001S Remote Guidance Unit (stock `probeStackSmall`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/probeStackSmall.cfg and
-# configs/overrides/propulsion/probeStackSmall.cfg and
-# configs/overrides/science/probe-storage.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/probeStackSmall.cfg and
+# legacy/configs/overrides/propulsion/probeStackSmall.cfg and
+# legacy/configs/overrides/science/probe-storage.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleReactionWheel, ModuleScienceContainer. It left the part's

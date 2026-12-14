@@ -1,4 +1,4 @@
-// Closed-form evaluation of the VESSEL_ORBIT topic (docs/topic-protocol.md
+// Closed-form evaluation of the VESSEL_ORBIT topic (specs/topic-protocol.md
 // §6.6). Like values.ts, pure functions of (frame, universal time): a patch
 // is exact between its start and its end, so a view computes where a vessel
 // is, and when its next event comes, from the last frame and its own clock.

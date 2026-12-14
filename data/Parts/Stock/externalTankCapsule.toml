@@ -1,7 +1,7 @@
 # R-11 'Baguette' External Tank (stock `externalTankCapsule`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/externalTankCapsule.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/externalTankCapsule.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart, ModulePartVariants in place.
 part = "externalTankCapsule"

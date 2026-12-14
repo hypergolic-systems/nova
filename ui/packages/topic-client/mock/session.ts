@@ -160,7 +160,7 @@ export class MockSession {
   }
 
   // The command's effect and its result travel in one ServerMessage, effect
-  // first (docs/topic-protocol.md §8).
+  // first (specs/topic-protocol.md §8).
   private command(cmd: Command): void {
     const delay = this.world.commandDelayMs;
     if (delay > 0) setTimeout(() => this.answer(cmd), delay);
@@ -172,7 +172,7 @@ export class MockSession {
     let status = CommandStatus.INVALID_ARGUMENT;
     let message = 'no op';
     if (cmd.op.case === 'setSolarDeployed' || cmd.op.case === 'setTestLoad') {
-      // The power view's controls (docs/design/power.md POW-12, POW-21, POW-27).
+      // The power view's controls (specs/design/power.md POW-12, POW-21, POW-27).
       const op = cmd.op;
       const out = this.world.powerCommand((bus) =>
         op.case === 'setSolarDeployed'
@@ -226,7 +226,7 @@ export class MockSession {
       }
     }
     else if (cmd.op.case === 'undoCraft' || cmd.op.case === 'redoCraft') {
-      // History (docs/topic-protocol.md §5.4): one step back, or forward.
+      // History (specs/topic-protocol.md §5.4): one step back, or forward.
       const craft = this.world.craft;
       const err = !craft ? undefined : cmd.op.case === 'undoCraft' ? craft.undo() : craft.redo();
       status = !craft ? CommandStatus.UNAVAILABLE : err ? CommandStatus.REFUSED : CommandStatus.OK;

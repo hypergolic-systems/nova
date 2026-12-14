@@ -6,7 +6,7 @@
 // (so it can hold still, dashed, and ignore a second click) and "what was
 // I last told no about, and why" (so it can say so beside the control).
 // The tracker keeps both. It adds no optimism: the effect of a command is
-// in the topic frame that precedes its result (docs/topic-protocol.md §8).
+// in the topic frame that precedes its result (specs/topic-protocol.md §8).
 //
 //   const commands = new CommandTracker((op) => client.command(op));
 //   commands.run('stage/7', { case: 'removeStage', value: { stage: 7 } });

@@ -5,7 +5,7 @@
 // One set of per-part subscriptions feeds every section (the views this
 // replaced each held their own). Where a server address is known, the
 // tanks and the power section come from nova-server instead
-// (docs/design/power.md POW-26, POW-27).
+// (specs/design/power.md POW-26, POW-27).
 
 import { getKsp, useStageOps } from '@dragonglass/telemetry/svelte';
 import { SessionTopic } from '@nova/topic-client/core';

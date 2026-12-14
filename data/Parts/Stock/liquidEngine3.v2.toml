@@ -1,7 +1,7 @@
 # LV-909 "Terrier" Liquid Fuel Engine (stock `liquidEngine3.v2`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/liquidEngineLV-909.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/liquidEngineLV-909.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
 # the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,

@@ -1,6 +1,7 @@
 # O-10 "Puff" MonoPropellant Fuel Engine (stock `omsEngine`).
-# Nova's design for it, ported from configs/overrides/propulsion/omsEngine.cfg
-# by `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# Nova's design for it, ported from
+# legacy/configs/overrides/propulsion/omsEngine.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # On the KSP side the old patch set `stagingIcon = LIQUID_ENGINE`. It removed
 # the part's ModuleEnginesFX. It left the part's FXModuleAnimateThrottle,

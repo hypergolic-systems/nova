@@ -1,7 +1,7 @@
 # Mk2 Rocket Fuel Fuselage Short (stock `mk2FuselageShortLFO`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/mk2FuselageShortLFO.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/mk2FuselageShortLFO.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart, ModuleLiftingSurface in place.
 part = "mk2FuselageShortLFO"

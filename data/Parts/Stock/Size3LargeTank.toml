@@ -1,7 +1,7 @@
 # Kerbodyne S3-14400 Tank (stock `Size3LargeTank`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/fuelTankS3-14400.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/fuelTankS3-14400.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModulePartVariants in place.
 part = "Size3LargeTank"

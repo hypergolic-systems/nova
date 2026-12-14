@@ -4,12 +4,12 @@
 // `nova-server` is started the way the mod starts it (random ports, a
 // token, announced on stdout), on the shipped definitions (`data/`) with
 // no KSP, and with a GameData directory holding just the craft's PART
-// configs (crates/scripted-client/fixtures/power), which is where stock's
+// configs (tools/scripted-client/fixtures/power), which is where stock's
 // titles come from: titles on VESSEL_STRUCTURE and in refusals are stock's
 // ("OX-4L 1x6 Photovoltaic Panels cannot be retracted once extended"). `nova-scripted-client --flight <craft>` stands in for KSP: it
 // builds the craft in the editor, reports the panels' geometry, launches
 // it, and then holds it, moving time on only when told (lines on its
-// standard input; crates/scripted-client/src/flight_session.rs):
+// standard input; tools/scripted-client/src/flight_session.rs):
 //
 //   run <seconds>                      advance UT exactly that much
 //   until <condition> [<max seconds>]  sun | shade | bus-below <f> |
@@ -70,7 +70,7 @@ export async function startFlight(craft = 'power'): Promise<FlightSession> {
     serverBin,
     [
       '--data-dir', dataDir, '--linger-secs', '600',
-      '--gamedata', join(repo, 'crates/scripted-client/fixtures/power/GameData'),
+      '--gamedata', join(repo, 'tools/scripted-client/fixtures/power/GameData'),
       '--definitions', join(repo, 'data'),
     ],
     { stdio: ['pipe', 'pipe', 'inherit'] },

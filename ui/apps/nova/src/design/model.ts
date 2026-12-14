@@ -27,12 +27,12 @@
 //     VESSEL_ORBIT  = `OrbitSummary` (item 3)        orbit one-liner
 //   Items 2, 5, 6, 7 below (BODIES, WARP, fleet commands, the stop rule)
 //   are needed only by the parked full tracking station
-//   (components/mission-control, docs/ui-design.md §15) and can wait.
+//   (components/mission-control, specs/ui-design.md §15) and can wait.
 // ===========================================================================
 
 // ===========================================================================
 // CHANGES 2026-12-10, FOR THE TRACKING STATION. Server side: read this block.
-// (docs/ui-design.md §14 has the reasoning; §14.9 lists it as a table.)
+// (specs/ui-design.md §14 has the reasoning; §14.9 lists it as a table.)
 //
 // On the wire every id here is the server's uint32 (vessel, notice, body);
 // the fixtures use strings and the adapter stringifies. Zero / '' is "none".

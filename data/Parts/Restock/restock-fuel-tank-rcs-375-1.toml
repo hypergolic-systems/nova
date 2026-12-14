@@ -1,10 +1,10 @@
 # FL-S1 RCS Fuel Tank (ReStock Plus `restock-fuel-tank-rcs-375-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-fuel-tank-rcs-375-1.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-fuel-tank-rcs-375-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # CORRECTED in porting (the table CORRECTIONS in
-# crates/stock-census/src/port.rs), against the old design's own rules:
+# tools/stock-census/src/port.rs), against the old design's own rules:
 #   - tank volume 8250 L → 6600 L (a monopropellant tank is 4 L per stock
 #     unit; this one was 5)
 #   - Hydrazine 8250 L → 6600 L (a monopropellant tank is 4 L per stock

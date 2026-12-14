@@ -111,7 +111,7 @@ export const VesselOrbitTopic: TopicDef<VesselOrbit, 'orbit'> =
   plain(TopicKind.VESSEL_ORBIT, 'vessel', 'orbit');
 
 /**
- * The craft document open in the editor (docs/topic-protocol.md §5.4): its
+ * The craft document open in the editor (specs/topic-protocol.md §5.4): its
  * parts and its staging. World scope. Never a delta: the whole document is
  * resent on every change. Absent (UNKNOWN) until the editor has been entered.
  */
@@ -119,7 +119,7 @@ export const EditorCraftTopic: TopicDef<EditorCraft, 'editorCraft'> =
   plain(TopicKind.EDITOR_CRAFT, 'world', 'editorCraft');
 
 /**
- * What things are (docs/topic-protocol.md §5.5): resources and insulation
+ * What things are (specs/topic-protocol.md §5.5): resources and insulation
  * tiers so far. Static: sent on subscribing, and again only if the
  * definitions in use change.
  */
@@ -127,7 +127,7 @@ export const CatalogTopic: TopicDef<Catalog, 'catalog'> =
   plain(TopicKind.CATALOG, 'world', 'catalog');
 
 /**
- * The craft files the server keeps (docs/topic-protocol.md §5.6). World
+ * The craft files the server keeps (specs/topic-protocol.md §5.6). World
  * scope. Never a delta: resent whole when a file is written.
  */
 export const CraftFilesTopic: TopicDef<CraftFiles, 'craftFiles'> =

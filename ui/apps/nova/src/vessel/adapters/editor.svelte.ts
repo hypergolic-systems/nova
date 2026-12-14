@@ -9,7 +9,7 @@
 // Nothing here reads the old mod's topics (`NovaPart`, `NovaEditorShipStructure`,
 // `NovaPartInfo`): nothing serves them under the new client. What the
 // document does not describe yet is named as unserved, so its absence is
-// not read as "none" (`EDITOR_UNSERVED`); docs/ui-design.md §20 lists what
+// not read as "none" (`EDITOR_UNSERVED`); specs/ui-design.md §20 lists what
 // each piece waits for.
 
 import { useStageOps } from '@dragonglass/telemetry/svelte';

@@ -1,7 +1,7 @@
 # TD-12 Decoupler (stock `Decoupler.1`).
 # Nova's design for it, ported from
-# configs/overrides/structural/decouplerTD-12.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/structural/decouplerTD-12.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleDecouple. It left the part's ModuleCargoPart,
 # ModulePartVariants, ModuleTestSubject, ModuleToggleCrossfeed in place.

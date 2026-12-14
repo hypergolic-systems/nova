@@ -1,7 +1,7 @@
 # LT-05 Micro Landing Strut (stock `miniLandingLeg`).
 # Nova's design for it, ported from
-# configs/overrides/structural/LandingLegs.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/structural/LandingLegs.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # Stock landing-leg override. Strips ONLY ModuleWheelDeployment —
 # the rest of the wheel stack (Base / Suspension / Bogey / Damage /

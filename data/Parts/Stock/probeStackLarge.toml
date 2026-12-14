@@ -1,8 +1,8 @@
 # RC-L01 Remote Guidance Unit (stock `probeStackLarge`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/probeStackLarge.cfg and
-# configs/overrides/propulsion/probeStackLarge.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/probeStackLarge.cfg and
+# legacy/configs/overrides/propulsion/probeStackLarge.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleReactionWheel, ModuleScienceContainer. It left the part's

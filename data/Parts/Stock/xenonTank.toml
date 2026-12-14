@@ -1,6 +1,7 @@
 # PB-X150 Xenon Container (stock `xenonTank`).
-# Nova's design for it, ported from configs/overrides/propulsion/xenonTank.cfg
-# by `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# Nova's design for it, ported from
+# legacy/configs/overrides/propulsion/xenonTank.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart in place.
 part = "xenonTank"

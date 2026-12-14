@@ -1,6 +1,6 @@
 // Nova topic channel: UI <-> nova-server, over WebSocket.
 //
-// STATUS: accepted in outline; implemented by crates/nova-server. See docs/topic-protocol.md, which is the
+// STATUS: accepted in outline; implemented by server/nova-server. See specs/topic-protocol.md, which is the
 // normative description; this file is the schema it refers to. Both ends are
 // generated from this file (prost on the server, protobuf-es in the UI).
 //
@@ -8,7 +8,7 @@
 // server) or one ServerMessage (server -> UI).
 //
 // Only the topics and commands needed so far (the fleet and its orbits,
-// tanks, electrical power) are defined. The planned catalogue is listed in docs/topic-protocol.md §5.
+// tanks, electrical power) are defined. The planned catalogue is listed in specs/topic-protocol.md §5.
 
 syntax = "proto3";
 package nova.topics;
@@ -481,7 +481,7 @@ message VesselPower {
   BusCharge bus = 3;
 }
 
-// A charge gauge (docs/design/power.md POW-8): below 30 % of capacity a
+// A charge gauge (specs/design/power.md POW-8): below 30 % of capacity a
 // caution, below 10 % an alert. A level exactly on a threshold is below it
 // while it is falling.
 enum ChargeGauge {
@@ -531,7 +531,7 @@ enum PowerDeviceKind {
   // what it can give now.
   POWER_DEVICE_KIND_RTG = 8;
   // Rated figures the editor's budget counts though the server does not
-  // simulate the device yet (docs/design/power.md POW-22, POW-24, ENG-18).
+  // simulate the device yet (specs/design/power.md POW-22, POW-24, ENG-18).
   POWER_DEVICE_KIND_REACTION_WHEEL = 9;
   POWER_DEVICE_KIND_ION_ENGINE = 10;
   POWER_DEVICE_KIND_RADIATOR_PUMP = 11;
@@ -597,7 +597,7 @@ message PowerDevice {
   double start_below = 5;
   double stop_above = 6;
   // Watts it could give now, at most `rated_power`: a solar panel's
-  // rating times the share its vessel's layout gives (docs/design/power.md
+  // rating times the share its vessel's layout gives (specs/design/power.md
   // POW-11), zero in shadow or while it is not making power. For every
   // other kind, `rated_power`.
   double available_power = 7;
@@ -607,7 +607,7 @@ message PowerDevice {
 }
 
 // ---------------------------------------------------------------------------
-// The editor's craft (docs/topic-protocol.md §5.4)
+// The editor's craft (specs/topic-protocol.md §5.4)
 // ---------------------------------------------------------------------------
 
 // EDITOR_CRAFT: the craft document open in the editor, as a UI needs it to
@@ -659,7 +659,7 @@ message EditorCraft {
   // It follows a RenameCraftFile. Not necessarily the craft's own name:
   // SaveCraft can name another.
   string saved_file = 14;
-  // The craft's power budget from rated figures (docs/design/power.md
+  // The craft's power budget from rated figures (specs/design/power.md
   // POW-28): every part's generation and consumption (CraftPart.rated_power)
   // and battery capacity, summed. Panels at their full rating whatever
   // their orientation; test loads not counted.
@@ -676,7 +676,7 @@ message PowerBudget {
 }
 
 // What a stage gives when the craft is burnt stage by stage on the
-// server's own simulation (docs/design/staging.md STAGE-29): each stage
+// server's own simulation (specs/design/staging.md STAGE-29): each stage
 // fired in order at full throttle, burning until the tanks the next
 // stage with a decoupler drops have stopped feeding (or nothing gives
 // thrust), what it drops counting for nothing after. Vacuum figures.
@@ -809,7 +809,7 @@ message CraftStage {
   StagePreview preview = 4;
 }
 
-// CRAFT_FILES: the craft files the server keeps (docs/topic-protocol.md
+// CRAFT_FILES: the craft files the server keeps (specs/topic-protocol.md
 // §5.6). World scope (id 0). Never a delta: resent whole when a file is
 // written, renamed or deleted.
 message CraftFiles {
@@ -840,7 +840,7 @@ message Catalog {
   // Indexed by InsulationTier.
   repeated Insulation insulation = 2;
   // Every part the server simulates, by name: what it is before it is
-  // placed (docs/design/engines.md ENG-22; editor.md EDIT-36).
+  // placed (specs/design/engines.md ENG-22; editor.md EDIT-36).
   repeated PartInfo parts = 3;
 }
 
@@ -1093,7 +1093,7 @@ message SetTankFeeds {
 }
 
 // One step back in the open document's history, or forward again
-// (docs/topic-protocol.md §5.4, "History"). The EDITOR_CRAFT frame showing
+// (specs/topic-protocol.md §5.4, "History"). The EDITOR_CRAFT frame showing
 // the craft as it now is precedes the result; KSP's editor is told
 // separately and rebuilds its craft to match. REFUSED when there is no
 // step to take (EditorCraft.undo_steps, redo_steps).
@@ -1165,7 +1165,7 @@ message Quicksave {}
 
 // Quickload, LoadGame and both reverts replace the timeline: the result is
 // preceded, in the same ServerMessage, by the Clock frame with the new epoch
-// and a fresh answer for every subscription (docs/topic-protocol.md §6.5).
+// and a fresh answer for every subscription (specs/topic-protocol.md §6.5).
 message Quickload {}
 
 message LoadGame {
@@ -1197,7 +1197,7 @@ message TerminateVessel {
   uint32 vessel = 1;
 }
 
-// Extend or retract panels that unfold (docs/design/power.md POW-12,
+// Extend or retract panels that unfold (specs/design/power.md POW-12,
 // POW-27), on vessels in flight. Each named part must be such a panel
 // (UNKNOWN_TARGET); retracting one that cannot be retracted in flight is
 // REFUSED, and then nothing changes. A panel already where it is asked to

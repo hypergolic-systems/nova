@@ -4,7 +4,7 @@
 // commands with pending and refused states.
 //
 // Nothing is optimistic. A command's effect is in the frame that precedes
-// its result (docs/topic-protocol.md §8), so the stack redraws from the
+// its result (specs/topic-protocol.md §8), so the stack redraws from the
 // server's document and the control is released in the same step.
 
 import { CatalogTopic, CraftFilesTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';

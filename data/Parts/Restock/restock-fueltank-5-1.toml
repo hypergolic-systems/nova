@@ -1,7 +1,7 @@
 # Kerbodyne SIV-512K Liquid Fuel Tank (ReStock Plus `restock-fueltank-5-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-fueltank-5-1.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-fueltank-5-1.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModulePartVariants in place.
 part = "restock-fueltank-5-1"

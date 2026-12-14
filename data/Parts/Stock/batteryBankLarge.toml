@@ -1,7 +1,7 @@
 # Z-4K Rechargeable Battery Bank (stock `batteryBankLarge`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/z-4kBattery.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/z-4kBattery.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart in place.
 part = "batteryBankLarge"

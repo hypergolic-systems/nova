@@ -1,7 +1,7 @@
 # HG-20 High Gain Antenna (ReStock Plus `restock-relay-radial-2`).
 # Nova's design for it, ported from
-# configs/overrides/communications/restock-relay-radial-2.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/communications/restock-relay-radial-2.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # HG-20 (ReStockPlus) — relay-role, tier 3. Knee ≈ 2.2 Mm
 # vs KSC, two-of-itself at 120 km. Bridges the gap between

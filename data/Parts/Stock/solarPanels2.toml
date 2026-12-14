@@ -1,7 +1,7 @@
 # SP-L 1x6 Photovoltaic Panels (stock `solarPanels2`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/solarPanelSp100Shroud.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/solarPanelSp100Shroud.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleDeployableSolarPanel. It left the part's
 # ModuleCargoPart in place.

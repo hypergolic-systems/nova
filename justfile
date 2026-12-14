@@ -150,46 +150,29 @@ ui-test-server: ui-proto server-build
     cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/topic-client run test -- test/server-e2e.test.ts
     cd ui && NOVA_REQUIRE_SERVER=1 npm -w @nova/app run test -- src/staging/server-e2e.test.ts src/loadout/server-e2e.test.ts src/craft/server-e2e.test.ts src/vessel/power-server-e2e.test.ts src/vessel/editor-preview-server-e2e.test.ts
 
-# --- Proto (proto/ → mod/Nova.Core/Persistence/Protos/Generated/) ---
+# --- Proto (proto/ → legacy/Nova.Core/Persistence/Protos/Generated/) ---
 
 # Regenerate C# proto bindings via protobuf-net's protogen.
 # Output is gitignored — every fresh checkout must run this before build.
 proto:
-    mkdir -p mod/Nova.Core/Persistence/Protos/Generated
-    rm -f mod/Nova.Core/Persistence/Protos/Generated/*.cs
+    mkdir -p legacy/Nova.Core/Persistence/Protos/Generated
+    rm -f legacy/Nova.Core/Persistence/Protos/Generated/*.cs
     dotnet tool restore
-    dotnet protogen --csharp_out=mod/Nova.Core/Persistence/Protos/Generated --proto_path=proto '+oneof=enum' nova.proto
+    dotnet protogen --csharp_out=legacy/Nova.Core/Persistence/Protos/Generated --proto_path=proto '+oneof=enum' nova.proto
 
-# --- C# (mod/) ---
+# --- Legacy: the old mod (legacy/), kept as the porting reference ---
 
-mod-build config="Release": proto (waterfall-build config)
-    cd mod && dotnet build Nova.sln -c {{config}}
+legacy-build config="Release": proto (waterfall-build config)
+    dotnet build legacy/Nova/Nova.csproj -c {{config}}
 
-mod-clean:
-    cd mod && dotnet clean Nova.sln
-    rm -rf mod/Nova.Core/build mod/Nova/build mod/Nova.Tests/bin mod/Nova.Tests/obj
+legacy-clean:
+    dotnet clean legacy/Nova/Nova.csproj
+    rm -rf legacy/Nova.Core/build legacy/Nova/build
 
-# Run all test suites — C# (mod/) + Rust (crates/).
-test config="Release": (mod-build config) rust-test
-    cd mod && dotnet test Nova.sln -c {{config}} --no-build
+# Run the Rust test suites (server/, tools/).
+test: rust-test
 
-# C#-only tests.
-mod-test config="Release": (mod-build config)
-    cd mod && dotnet test Nova.sln -c {{config}} --no-build
-
-# --- Nova.Sim (headless simulator) ---
-
-# Build the Nova.Sim binary. Depends on a full mod build because Nova.Sim
-# references Nova.Core and lives in the same solution.
-sim-build config="Release": proto
-    cd mod && dotnet build Nova.Sim/Nova.Sim.csproj -c {{config}}
-
-# Run nova-sim with forwarded args.
-#   just sim-run -- --ksp-path ~/KSP_osx --craft fixtures/test.nvc
-sim-run *args: sim-build
-    mod/Nova.Sim/build/Nova.Sim.exe "$@"
-
-# --- Rust (crates/) ---
+# --- Rust (server/, tools/) ---
 
 # Build the save-cli binary in release mode.
 save-cli-build:
@@ -199,7 +182,7 @@ save-cli-build:
 save-cli *args: save-cli-build
     target/release/nova-save-cli "$@"
 
-# The census of stock parts behind docs/stock-parts.md: what every stock
+# The census of stock parts behind specs/stock-parts.md: what every stock
 # part is made of, what Nova must do about each stock module, which parts
 # have a Nova design (data/Parts) and how much of it is simulated, and the
 # delta-v of stock stacks against Nova's. Draft definitions for other parts
@@ -210,9 +193,9 @@ save-cli *args: save-cli-build
 # `just stock-census --with keep,defs,srb` instead answers "how many parts
 # work if these are built".
 stock-census *args:
-    cargo run --release -q -p stock-census -- --doc docs/stock-parts.md "$@"
+    cargo run --release -q -p stock-census -- --doc specs/stock-parts.md "$@"
 
-# Port the old design's part data (configs/overrides) into Nova's
+# Port the old design's part data (legacy/configs/overrides) into Nova's
 # definition files (data/Parts/Stock, data/Parts/Restock). The files are
 # checked in and hand-owned; this is how they were first written, and a
 # test holds them to it until a file is marked `# Hand-ported`.
@@ -223,7 +206,7 @@ stock-census *args:
 port-parts *args:
     cargo run --release -q -p stock-census -- port "$@"
 
-# --- nova-server (crates/nova-server, crates/scripted-client) ---
+# --- nova-server (server/nova-server, tools/scripted-client) ---
 
 # Build the server and the scripted client that stands in for KSP.
 server-build:
@@ -243,8 +226,8 @@ server-dev *args: server-build
 # definition in data/ and does not use it.
 server-dev-stock *args: server-build
     target/debug/nova-server --dev --log-stderr \
-        --gamedata crates/nova-server/fixtures/stock-shaped/GameData \
-        --definitions data --definitions crates/nova-server/fixtures/extracted "$@"
+        --gamedata server/nova-server/fixtures/stock-shaped/GameData \
+        --definitions data --definitions server/nova-server/fixtures/extracted "$@"
 
 # Fly the scripted demonstration flight against a running `just server-dev`,
 # on a loop (forward args, e.g. `--speed 10 --passes 1`).
@@ -266,9 +249,9 @@ save-cli-test:
 
 # Install nova-save-cli to ~/.cargo/bin/ for use anywhere on PATH.
 save-cli-install:
-    cargo install --path crates/save-cli
+    cargo install --path tools/save-cli
 
-# --- KSP-in-the-loop harness (mod/Nova.TestDriver + crates/ksp-harness) ---
+# --- KSP-in-the-loop harness (plugins/Nova.TestDriver + tools/ksp-harness) ---
 #
 # Nova.TestDriver is a stock-only KSPAddon that executes line-delimited JSON
 # commands from 127.0.0.1 on KSP's main thread. ksp-harness launches KSP
@@ -283,13 +266,13 @@ harness_fast_dir := env_var_or_default('KSP_HARNESS_FAST_DIR', justfile_director
 
 # Build the in-game test driver.
 test-driver-build config="Release":
-    dotnet build mod/Nova.TestDriver/Nova.TestDriver.csproj -c {{config}}
+    dotnet build plugins/Nova.TestDriver/Nova.TestDriver.csproj -c {{config}}
 
 # Install the test driver into a KSP directory (default ./game). It is
 # inert unless KSP is started with NOVA_TESTDRIVER_PORT set.
 test-driver-install ksp_path=harness_ksp_dir: test-driver-build
     mkdir -p "{{ksp_path}}/GameData/NovaTestDriver"
-    cp mod/Nova.TestDriver/build/Nova.TestDriver.dll "{{ksp_path}}/GameData/NovaTestDriver/"
+    cp plugins/Nova.TestDriver/build/Nova.TestDriver.dll "{{ksp_path}}/GameData/NovaTestDriver/"
     @echo "Installed → {{ksp_path}}/GameData/NovaTestDriver"
 
 # Build the harness client.
@@ -327,27 +310,30 @@ harness-run-fast scenario="smoke" crafts="Jumping Flea": (harness-fast-install c
 
 harness-smoke-fast: (harness-run-fast "smoke")
 
-# --- Nova.Client: the KSP mod as a client of nova-server (mod/Nova.Client) ---
+# --- Nova.Client: the KSP mod as a client of nova-server (plugins/Nova.Client) ---
 #
-# Replaces mod/Nova (the old design); never install the two together.
+# Replaces legacy/Nova (the old design); never install the two together.
 
 # Regenerate the client's C# bindings for the persistence and control
 # schemas (output is gitignored).
 client-proto:
-    mkdir -p mod/Nova.Client/Generated
-    rm -f mod/Nova.Client/Generated/*.cs
+    mkdir -p plugins/Nova.Client/Generated
+    rm -f plugins/Nova.Client/Generated/*.cs
     dotnet tool restore
-    dotnet protogen --csharp_out=mod/Nova.Client/Generated --proto_path=proto '+oneof=enum' nova.proto nova_control.proto
+    dotnet protogen --csharp_out=plugins/Nova.Client/Generated --proto_path=proto '+oneof=enum' nova.proto nova_control.proto
 
 client-build config="Release": client-proto
-    dotnet build mod/Nova.Client/Nova.Client.csproj -c {{config}}
+    dotnet build plugins/Nova.Client/Nova.Client.csproj -c {{config}}
+
+# Build the KSP plugins that run without Dragonglass: Nova.Client and the test driver.
+plugins-build config="Release": (client-build config) (test-driver-build config)
 
 # The NovaVesselPointer topic on Dragonglass's in-game telemetry
-# (mod/Nova.Client.Dragonglass): needs $DRAGONGLASS_PATH with a built
+# (plugins/Nova.Client.Dragonglass): needs $DRAGONGLASS_PATH with a built
 # Dragonglass.Telemetry.dll. Installed by client-install only where
 # Dragonglass is. Not exercised headless: Dragonglass does not run there.
 client-dragonglass-build config="Release": _dragonglass-check client-build
-    dotnet build mod/Nova.Client.Dragonglass/Nova.Client.Dragonglass.csproj -c {{config}}
+    dotnet build plugins/Nova.Client.Dragonglass/Nova.Client.Dragonglass.csproj -c {{config}}
 
 # Install Nova.Client and a release nova-server into a KSP directory as
 # GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server, and
@@ -363,17 +349,17 @@ client-install ksp_path: client-build
     fi
     rm -rf "$ksp/GameData/Nova"
     mkdir -p "$ksp/GameData/Nova/bin"
-    cp mod/Nova.Client/build/Nova.Client.dll mod/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
+    cp plugins/Nova.Client/build/Nova.Client.dll plugins/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
     # KSP loads a folder's assemblies in name order and logs an error for one
     # whose reference is not loaded yet; the library has to sort first.
-    cp mod/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
+    cp plugins/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
     # Where Dragonglass is installed, the bridge that publishes Nova's
     # in-game topic on it (NovaVesselPointer). Nova.Client runs without.
     if [ -d "$ksp/GameData/Dragonglass" ] && [ -n "{{dragonglass_path}}" ]; then
         just client-dragonglass-build
-        cp mod/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
+        cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
         echo "Dragonglass is installed: added Nova.Client.Dragonglass.dll"
     fi
     echo "Installed → $ksp/GameData/Nova"
@@ -402,14 +388,14 @@ harness-nova-install: test-driver-install harness-build
         cp "data/Parts/Stock/$part.toml" "$parts/Stock/"
     done
 
-# KSP-in-the-loop scenarios for Nova.Client (crates/ksp-harness/src/nova.rs):
+# KSP-in-the-loop scenarios for Nova.Client (tools/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
 #   just harness-nova nova-connect        one scenario
 harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
-# The scenarios for the world beyond one flight (crates/ksp-harness/src/nova_fleet.rs):
+# The scenarios for the world beyond one flight (tools/ksp-harness/src/nova_fleet.rs):
 # ghosts, the tracking station, time warp on rails, sphere-of-influence
 # changes, physics range, saves with several vessels, the active-vessel
 # rule. Their vessels are put straight into orbit by the server's
@@ -433,7 +419,7 @@ harness-nova-full scenarios="nova-full-install nova-scenes": test-driver-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
         --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
-# The editor (crates/ksp-harness/src/nova_editor.rs), on the same full
+# The editor (tools/ksp-harness/src/nova_editor.rs), on the same full
 # install: a craft is built in stock's editor from stock parts, with a
 # symmetric pair, staged by the server, launched from the document and
 # flown; then a wider sample of the defined parts is put into vessels.
@@ -467,12 +453,12 @@ harness-nova-failures: harness-nova-install
         --fast-boot stub-textures run nova-server-lost --allow-log-errors
 
 # Regenerate the attach nodes checked in for servers that run with no KSP
-# (crates/nova-server/fixtures/extracted/attach-nodes.toml): boot KSP, and
+# (server/nova-server/fixtures/extracted/attach-nodes.toml): boot KSP, and
 # write out what its part loader compiled for the parts Nova simulates.
 # `just extract-attach-nodes all <file>` writes every loaded part's instead
 # (from the pruned test install: point KSP_HARNESS_NOVA_DIR at a full one
 # with Nova.Client for all of stock).
-extract-attach-nodes parts="simulated" out=(justfile_directory() / "crates/nova-server/fixtures/extracted/attach-nodes.toml"): harness-nova-install
+extract-attach-nodes parts="simulated" out=(justfile_directory() / "server/nova-server/fixtures/extracted/attach-nodes.toml"): harness-nova-install
     NOVA_EXTRACT_OUT="{{out}}" NOVA_EXTRACT_PARTS="{{parts}}" target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" \
         --run-dir target/ksp-harness-nova --fast-boot stub-textures run nova-extract-nodes
 
@@ -484,7 +470,7 @@ extract-attach-nodes parts="simulated" out=(justfile_directory() / "crates/nova-
 #   Google.OrTools managed + osx-x64 native dylib
 #   ModuleManager Patches/
 #   UI/ — Vite-built Dragonglass UI bundle (hud.js + chunks)
-dist: (mod-build "Release") ui-build
+dist: (legacy-build "Release") ui-build
     #!/usr/bin/env bash
     set -euo pipefail
     stage=$(mktemp -d)
@@ -492,12 +478,12 @@ dist: (mod-build "Release") ui-build
     mkdir -p "$root/Patches" "$root/UI"
 
     # Managed assemblies
-    cp mod/Nova.Core/build/Nova.Core.dll  "$root/"
-    cp mod/Nova/build/Nova.dll            "$root/"
-    cp mod/Nova/build/0Harmony.dll        "$root/"
-    cp mod/Nova.Core/build/Google.OrTools.dll "$root/"
-    cp mod/Nova.Core/build/Google.Protobuf.dll "$root/" 2>/dev/null || true
-    cp mod/Nova.Core/build/protobuf-net.dll "$root/" 2>/dev/null || true
+    cp legacy/Nova.Core/build/Nova.Core.dll  "$root/"
+    cp legacy/Nova/build/Nova.dll            "$root/"
+    cp legacy/Nova/build/0Harmony.dll        "$root/"
+    cp legacy/Nova.Core/build/Google.OrTools.dll "$root/"
+    cp legacy/Nova.Core/build/Google.Protobuf.dll "$root/" 2>/dev/null || true
+    cp legacy/Nova.Core/build/protobuf-net.dll "$root/" 2>/dev/null || true
 
     # OR-Tools native (osx-x64)
     ortools_native="${HOME}/.nuget/packages/google.ortools.runtime.osx-x64/9.8.3296/runtimes/osx-x64/native"
@@ -513,7 +499,7 @@ dist: (mod-build "Release") ui-build
     fi
 
     # ModuleManager config overrides
-    cp -R configs/overrides/. "$root/Patches/"
+    cp -R legacy/configs/overrides/. "$root/Patches/"
 
     # UI bundle — Dragonglass importmap exposes these as @nova/<file>
     cp -R ui/apps/nova/dist/. "$root/UI/"
@@ -543,6 +529,6 @@ install ksp_path: dist
 
 # --- All ---
 
-build: mod-build save-cli-build
+build: legacy-build plugins-build save-cli-build
 
 check: build test

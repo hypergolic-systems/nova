@@ -1,8 +1,8 @@
 # Mk1 Inline Cockpit (stock `Mark2Cockpit`).
 # Nova's design for it, ported from
-# configs/overrides/electrical/Mark2Cockpit.cfg and
-# configs/overrides/propulsion/Mark2Cockpit.cfg by `stock-census port`. The
-# format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/electrical/Mark2Cockpit.cfg and
+# legacy/configs/overrides/propulsion/Mark2Cockpit.cfg by `stock-census port`.
+# The format: server/nova-server/src/defs.rs.
 #
 # It removed the part's ModuleCargoPart, ModuleCommand, ModuleDataTransmitter,
 # ModuleInventoryPart, ModuleReactionWheel, ModuleScienceContainer,

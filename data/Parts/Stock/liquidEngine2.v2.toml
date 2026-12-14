@@ -1,7 +1,7 @@
 # LV-T45 "Swivel" Liquid Fuel Engine (stock `liquidEngine2.v2`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/liquidEngineLV-T45.cfg by `stock-census port`.
-# The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/liquidEngineLV-T45.cfg by `stock-census
+# port`. The format: server/nova-server/src/defs.rs.
 #
 # The stock LV-T45 cfg doesn't declare stagingIcon at the part
 # level; stock relies on ModuleEngines.OnStart to set it. Since we

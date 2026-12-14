@@ -1,7 +1,7 @@
 # UR-2 'Caravel' Liquid Fuel Engine (ReStock Plus `restock-engine-caravel-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-engine-caravel.cfg by `stock-census
-# port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-engine-caravel.cfg by
+# `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # ReStockPlus — 1.875m hydrolox sustainer.
 # Waterfall plume comes from WaterfallRestock's own MM patch.

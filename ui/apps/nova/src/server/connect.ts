@@ -11,7 +11,7 @@
 //   The `NovaServer` topic      published by the Nova mod through Dragonglass
 //                               once it has started the server. In game.
 //                               (Mod side not written yet: see
-//                               docs/topic-protocol.md §2.)
+//                               specs/topic-protocol.md §2.)
 //
 // Until an address is known the topic client stays idle and views that have
 // an old-path fallback use it.

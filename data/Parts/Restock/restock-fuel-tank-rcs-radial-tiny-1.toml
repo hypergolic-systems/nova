@@ -1,12 +1,12 @@
 # Stratus-V Miniature Monopropellant Tank (ReStock Plus `restock-fuel-tank-rcs-radial-tiny-1`).
 # Nova's design for it, ported from
-# configs/overrides/propulsion/restock-fuel-tank-rcs-radial-tiny-1.cfg by
-# `stock-census port`. The format: crates/nova-server/src/defs.rs.
+# legacy/configs/overrides/propulsion/restock-fuel-tank-rcs-radial-tiny-1.cfg
+# by `stock-census port`. The format: server/nova-server/src/defs.rs.
 #
 # It left the part's ModuleCargoPart in place.
 #
 # CORRECTED in porting (the table CORRECTIONS in
-# crates/stock-census/src/port.rs), against the old design's own rules:
+# tools/stock-census/src/port.rs), against the old design's own rules:
 #   - tank volume 37.5 L → 30 L (a monopropellant tank is 4 L per stock
 #     unit; this one was 5)
 #   - Hydrazine 37.5 L → 30 L (a monopropellant tank is 4 L per stock unit;
