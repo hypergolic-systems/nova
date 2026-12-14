@@ -17,7 +17,7 @@
   // player compares between two parts. No picture (the old popup's turning
   // 3-D preview is not built).
 
-  import { PART_INFO_WAITING, type PartSheet } from '../../craft/part-info';
+  import type { PartSheet } from '../../craft/part-info';
   import Button from '../../ui/Button.svelte';
 
   interface Props {
@@ -58,7 +58,7 @@
       {/if}
     </div>
   {/each}
-  <p class="pi__waiting">Not in the server's catalogue yet: {PART_INFO_WAITING.join(', ')}.</p>
+  <p class="pi__waiting">Not in the server's catalogue yet: {sheet.waiting.join('; ')}.</p>
 </section>
 
 <style>

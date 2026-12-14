@@ -64,8 +64,8 @@ describe.skipIf(!serverAvailable)('the flight power view against the real nova-s
       expect(view.buttons(name).map((b) => b.label)).toEqual(['Extend']);
     }
     expect(view.buttons('Solar panels').map((b) => b.label)).toEqual(['Extend all']);
-    expect(view.unit(CELL)).toMatch(/standing by/);
-    expect(view.sub(CELL)).toMatch(/^reactants .*1\.4\d L.*starts when charge falls below 20%/);
+    expect(view.unit(CELL)).toMatch(/starts below 20%/);
+    expect(view.sub(CELL)).toMatch(/^reactants .*1\.4\d ?L/);
     expect(device('FuelCell', PowerDeviceKind.FUEL_CELL)?.on).toBe(false);
     // The OKTO's avionics, served first (POW-18, POW-19).
     expect(view.units().find((u) => u.startsWith(OKTO) && /avionics/.test(u))).toMatch(/5\.00 ?W$/);
@@ -97,7 +97,7 @@ describe.skipIf(!serverAvailable)('the flight power view against the real nova-s
     view.press('Solar panels', 'Extend all');
     await until('the OX-4L extending', () => /extending/.test(view.unit(OX4)));
     await step('run 6.5');
-    await until('the OX-4L out', () => /does not retract/.test(view.unit(OX4)));
+    await until('the OX-4L out', () => /does not retract/.test(view.sub(OX4)));
     expect(view.buttons(OX4)).toEqual([]);
     // Retract all now names only the panel that retracts.
     expect(view.buttons('Solar panels').map((b) => b.label)).toEqual(['Retract all']);
@@ -110,12 +110,12 @@ describe.skipIf(!serverAvailable)('the flight power view against the real nova-s
     await until('the refusal', () => view.refusal() !== '');
     expect(view.refusal()).toBe('Not done. OX-4L 1x6 Photovoltaic Panels cannot be retracted once extended.');
     expect(device('solarPanels4', PowerDeviceKind.SOLAR_PANEL)!.deploy!.state).toBe(DeployState.EXTENDED);
-    expect(view.unit(OX4)).toMatch(/does not retract/);
+    expect(view.sub(OX4)).toMatch(/does not retract/);
   });
 
   it('POW-12: a retracting panel goes on giving power until it is folded', async () => {
     view.press(SPW, 'Retract');
-    await until('the panel retracting', () => /retracting, still giving power/.test(view.unit(SPW)));
+    await until('the panel retracting', () => /retracting/.test(view.unit(SPW)) && /still giving power/.test(view.sub(SPW)));
     // A new command answers the old complaint.
     expect(view.refusal()).toBe('');
     expect(device('solarPanels1', PowerDeviceKind.SOLAR_PANEL)!.availablePower).toBeGreaterThan(0);
@@ -126,7 +126,7 @@ describe.skipIf(!serverAvailable)('the flight power view against the real nova-s
 
   it('POW-21: the test load is a switch; on, it draws and the batteries run down', async () => {
     const load = (): string => view.units().find((u) => u.startsWith(OKTO) && /Switch (on|off)/.test(u)) ?? '';
-    expect(load()).toMatch(/off, 1\.00 kW.*Switch on/);
+    expect(load()).toMatch(/test load.*off, 1\.00 ?kW.*Switch on/);
     view.press(OKTO, 'Switch on');
     await until('the test load on', () => /Switch off/.test(load()));
     expect(device('probeCoreOcto.v2', PowerDeviceKind.TEST_LOAD)!.on).toBe(true);
@@ -146,14 +146,13 @@ describe.skipIf(!serverAvailable)('the flight power view against the real nova-s
   it('POW-15: the fuel cell starts below 20 % and stops above 80 %, and says why', async () => {
     await step('until cell-on');
     await until('the cell running', () => /running/.test(view.unit(CELL)));
-    expect(view.sub(CELL)).toMatch(/charge fell below 20%; stops above 80%/);
+    expect(view.unit(CELL)).toMatch(/running, stops above 80%/);
     expect(device('FuelCell', PowerDeviceKind.FUEL_CELL)!.on).toBe(true);
     // Running, it carries the test load: the batteries charge again.
     view.press(OKTO, 'Switch off');
     await until('the test load off', () => view.units().some((u) => u.startsWith(OKTO) && /Switch on/.test(u)));
     await step('until cell-off');
-    await until('the cell standing by', () => /standing by/.test(view.unit(CELL)));
-    expect(view.sub(CELL)).toMatch(/starts when charge falls below 20%/);
+    await until('the cell standing by', () => /starts below 20%/.test(view.unit(CELL)));
     expect(view.stores()[0].severity).toBe('nominal');
   });
 
@@ -166,6 +165,6 @@ describe.skipIf(!serverAvailable)('the flight power view against the real nova-s
     expect(power!.bus!.gauge).toBe(ChargeGauge.ALERT);
     expect(view.all()).toContain('Charge below 10 %');
     // Short of power, the test load (served after) is what is shed (POW-18).
-    expect(view.units().find((u) => u.startsWith(OKTO) && /Switch off/.test(u))).toMatch(/gets .* of 1\.00 kW/);
+    expect(view.all()).toMatch(/gets [\d.]+ ?W of 1\.00 ?kW/);
   }, 20_000);
 });

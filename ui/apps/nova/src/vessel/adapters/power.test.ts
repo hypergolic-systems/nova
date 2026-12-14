@@ -140,10 +140,10 @@ describe('the flight power section from the server (POW-26)', () => {
   it('POW-12, POW-27: a folded panel offers Extend; an extended one Retract only if it retracts', () => {
     const b = vessel({ spw: DeployState.FOLDED, ox4: DeployState.EXTENDED });
     const spw = row(supply(b), TITLES[SPW]);
-    expect(spw).toMatchObject({ state: 'standby', note: 'folded', control: { label: 'Extend' } });
+    expect(spw).toMatchObject({ state: 'standby', idle: 'folded', control: { label: 'Extend' } });
     const ox4 = row(supply(b), TITLES[OX4]);
     expect(ox4.control).toBeUndefined();
-    expect(ox4.note).toMatch(/does not retract/);
+    expect(ox4.sub?.label).toMatch(/^does not retract/);
     // The server is the one that refuses it: the command exists.
     expect(b.solar.get(`solar/${OX4}/retract`)).toEqual({ parts: [OX4], extended: false });
     // The group extends every folded panel.
@@ -160,18 +160,19 @@ describe('the flight power section from the server (POW-26)', () => {
   it('POW-12: a moving panel shows how far it is unfolded and when it will be out; no button while it moves', () => {
     const b = vessel({ spw: DeployState.EXTENDING });
     const spw = row(supply(b), TITLES[SPW]);
-    expect(spw.note).toBe('extending');
+    expect(spw.idle).toBe('extending');
     expect(spw.control).toBeUndefined();
     expect(spw.sub).toMatchObject({ label: 'unfolded', unit: '%', heading: 'out' });
     expect(sampleRamp(spw.sub!.level!, UT + 1)).toBeCloseTo(0.75);
     const back = row(supply(vessel({ spw: DeployState.RETRACTING })), TITLES[SPW]);
-    expect(back.note).toMatch(/^retracting, still giving power/);
+    expect(back.note).toBe('retracting');
+    expect(back.sub?.text).toMatch(/^still giving power/);
     expect(back.sub?.heading).toBe('folded');
   });
 
   it('POW-10, POW-11: a panel in shadow says so; one turned down says what it could give', () => {
-    expect(row(supply(vessel({ sun: false })), TITLES[STAT])).toMatchObject({ state: 'standby', note: 'in shadow' });
-    expect(row(supply(vessel()), TITLES[OX4]).note).toMatch(/^turned down, 230 W available/);
+    expect(row(supply(vessel({ sun: false })), TITLES[STAT])).toMatchObject({ state: 'standby', idle: 'in shadow' });
+    expect(row(supply(vessel()), TITLES[OX4]).sub?.label).toBe('does not retract; turned down, 230 W available');
   });
 
   it('POW-13: an RTG shows its output against new and its loss over a Kerbin year', () => {
@@ -179,21 +180,21 @@ describe('the flight power section from the server (POW-26)', () => {
     expect(rtg.value).toBe(120);
     expect(rtg.sub).toMatchObject({ label: 'output', unit: '%' });
     expect(rtg.sub!.level!.value / rtg.sub!.level!.max).toBeCloseTo(0.96);
-    expect(rtg.sub!.text).toBe('of 125 W new; −1.20 W in a Kerbin year');
+    expect(rtg.sub!.text).toBe('of 125 W new, −1.20 W a year');
   });
 
   it('POW-15, POW-16: a fuel cell says whether it runs and why, with its reactant store', () => {
     const idle = row(supply(vessel()), TITLES[CELL]);
-    expect(idle).toMatchObject({ state: 'standby', note: 'standing by' });
-    expect(idle.sub).toMatchObject({ label: 'reactants', unit: 'L', text: 'starts when charge falls below 20%' });
+    expect(idle).toMatchObject({ state: 'standby', note: 'starts below 20%' });
+    expect(idle.sub).toMatchObject({ label: 'reactants', unit: 'L' });
     const running = row(supply(vessel({ cellOn: true, cellPower: 2500 })), TITLES[CELL]);
-    expect(running).toMatchObject({ state: 'on', note: 'running', value: 2500 });
-    expect(running.sub!.text).toBe('charge fell below 20%; stops above 80%');
+    expect(running).toMatchObject({ state: 'on', note: 'running, stops above 80%', value: 2500 });
+    expect(running.sub!.text).toBeUndefined();
   });
 
   it('POW-41: a running cell given less than its rating is turned down, panels first', () => {
     const cell = row(supply(vessel({ cellOn: true, cellPower: 105 })), TITLES[CELL]);
-    expect(cell.note).toBe('running, turned down: panels first');
+    expect(cell.sub?.text).toBe('turned down');
     // Sources are listed in the order they are used: panels, RTGs, cells.
     expect(vessel().subsystems.pwr!.flows[0].units.map((u) => u.name)).toEqual(['Solar panels', TITLES[RTG], TITLES[CELL]]);
   });
@@ -204,7 +205,8 @@ describe('the flight power section from the server (POW-26)', () => {
     expect(b.subsystems.pwr!.flows[1].units.map((u) => u.name)).toEqual([TITLES[OKTO], TITLES[LIGHT], TITLES[OKTO]]);
     expect(demand(b)[0].note).toBe('avionics');
     const test = demand(b)[2];
-    expect(test.note).toBe('gets 325 W of 1.00 kW');
+    expect(test.note).toBe('test load');
+    expect(test.sub?.label).toBe('gets 325 W of 1.00 kW');
     expect(b.subsystems.pwr!.facts[0]).toMatchObject({ value: '675', unit: 'W' });
   });
 

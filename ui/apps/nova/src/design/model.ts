@@ -238,6 +238,9 @@ export interface Unit {
   value: number;
   /** Why it is not doing what it should: "bed saturated". */
   note?: string;
+  /** What the value column says while it gives or takes nothing, in place
+   *  of its state: "folded", "in shadow". */
+  idle?: string;
   control?: Control;
   /** A second line under the row: a level that belongs to the unit (a
    *  fuel cell's reactant store, an RTG's output against new, a panel

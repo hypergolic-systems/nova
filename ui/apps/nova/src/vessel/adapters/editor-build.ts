@@ -77,6 +77,12 @@ export function designPower(doc: CraftDoc | undefined): { subsystem: Subsystem |
     const units = byKind.get(kind);
     if (!units) continue;
     const rows = groupUnits(`pwr/rated/${kind}`, name, units);
+    // A group is named for its kind: its members need not say it again.
+    for (const r of rows) {
+      if (!r.children) continue;
+      r.note = RATED_KIND.find(([k]) => k === kind)?.[2].split(', ')[1];
+      r.children = r.children.map((c) => ({ ...c, note: undefined }));
+    }
     (producing.has(kind) ? supply : demand).push(...rows);
     for (const r of rows) if (r.children) parts[r.id] = r.children.flatMap((c) => parts[c.id] ?? []);
   }

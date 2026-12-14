@@ -222,6 +222,8 @@ Dev URLs (`just ui-dev`):
 | `/?scene=editor&doc=boosters`, `fed` | A kerolox core on four boosters, lit together; `fed`: the boosters' tanks marked to feed the core (§18.3.1). |
 | `/?scene=editor&doc=tanks` | One of each kind of tank, for the loadout editor (§18). `&catalog=off`: before the server's catalogue arrives. |
 | `/?scene=staging&doc=…` | The staging stack alone, design and live side by side. |
+| `/?fixture=off&power=default` | The flight rack on the server's path, its power from the mock server (§21): `default` (full, day, panels folded), `low` (caution), `alert`, `fuelcell` (the cell running), `shortage` (the test load shed), `night`. |
+| `/?scene=editor&doc=power` | One part of every rated electrical kind, for the editor's power section (§21). In the browser `__novaPartInfo('<mock part key>')` opens a part's card as the part menu does. |
 | `/?scene=tracking` | The vessel view over a mock of the stock tracking station. Hover its rows and icons for a glance; click one for the full view. `&fixture=quiet`, `urgent`, `many`, `empty`; `&fixture=off` for nova-server's topics (the mock server). |
 | `/?scene=mission-control` | The parked full tracking station (§15). `&select=<vessel id>`, same fixtures. |
 | `&density=compact`, `&scale=1.5` | Settings. |
@@ -928,6 +930,8 @@ The editor's vessel view used to be the old mod's per-part topics (`NovaPart`, `
 
 ### 20.2 What waits on the server, by rule
 
+Superseded for STAGE-29, ENG-22 and power by protocol 11 and §21; the rest stands.
+
 | Rule | What the player had | What is missing |
 |---|---|---|
 | STAGE-29 | Delta-v and thrust-to-weight per stage, in the stack, refreshed about once a second | A preview from the server: per stage, in firing order, the delta-v (m/s) and the thrust-to-weight at ignition against 9.80665 m/s², from its own simulation of the burn with its reach and drain-order rules (`EDITOR_PREVIEW`, topic-protocol §5.4 "not on the topic yet"). The document has thrust, Isp, dry mass and amounts, but which tanks each stage's engines drain, in which order, is the solver's: the UI does not work it out. |
@@ -947,3 +951,62 @@ The old editor found that KSP's CEF dropped a captured pointer's moves, and list
 
 Nothing here has been seen in the game: the drags in CEF, typing in the description's text area (keys are stopped from bubbling, which may not be enough to keep them from KSP), the right-click reaching the tank by the server's id, and how the clipped double label looks at the game's UI scales.
 
+
+## 21. Power, the editor's previews and part information (topic protocol 11)
+
+Status: **implemented**, on `VESSEL_POWER` (protocol 10) and on the editor's previews and the catalogue's part definitions (protocol 11). Tested against the mock and, mounted, against a real `nova-server` with `nova-scripted-client --flight power` and `--editor two-stage` standing in for KSP. Seen in headless Chrome at UI scale 1 and 1.5. Not seen in the game. Screenshots: [`docs/ui-design/power11`](ui-design/power11) (untracked; the list is `ui/tools/hud-shots/power11.json`).
+
+### 21.1 The flight power section
+
+The old flight `PowerView` (on `main`) on the shared rows, one model at three depths (§16): at a glance the PWR tile and the charge in the key stores with its time; in summary the headline (`−350 W  60%  empty 35m 53s`); in full the section. Rules: `docs/design/power.md` POW-4, -8, -12, -13, -15, -16, -18, -21, -26, -27, -41, -61, -62.
+
+```
+⌄ Power ■                              Charge below 30 %  now
+                         amount    rate   time left
+  EC ×2 ▮▯▯▯▯             0.23 MJ  +350 W   full 49m     the bus, opening to each battery
+  Supply ▬▬▬▬                                  405 W     sources in the order they are used
+  ○ Solar panels ×3   0 W available  standby [Extend all]
+     ○ SP-W 3x2 Photovoltaic Panels   folded  [Extend]   state in the value column
+     ○ OX-4L 1x6 Photovoltaic Panels  extending           and how far, under it:
+       unfolded ▮▮▯▯ 40%                       out 2s
+  ● Fuel Cell        running, stops above 80%  405 W
+    reactants ▮▮▮▯ 0.88 L  turned down      empty 2h 04m
+  Demand ▬                                      55.0 W    consumers in the order they are served
+  ● Probodobodyne OKTO               avionics   5.00 W
+  ○ Probodobodyne OKTO   test load  off, 1.00 kW [Switch on]
+  Batteries charge or give at most              350 W
+```
+
+- **A level under a row** (`Unit.sub`, `UnitRow`) is new to the shared rows: a slim gauge, its amount and the time to its bound, for what belongs to a producer (a cell's reactants, a moving panel, an RTG against new). Slim, indented and quieter than a store, so it is not read as a store of the vessel. The old view drew segment gauges with no time; these have the time.
+- **The row says a state in a word; the line under it says the rest.** A panel's long title cut its note in the first draft ("SP-W 3x2 Photovoltaic Pane… fol…"). Now a unit giving nothing says why in the value column (`Unit.idle`: folded, extending, in shadow, off), and details (does not retract, turned down and what is available, still giving power, what a starved load gets) go under the row.
+- **Order means something.** Supply is listed panels, RTGs, fuel cells (the order they are used, POW-41); demand avionics and cryocoolers, then lights and test loads (the order they are served, POW-18), each group saying "served first" or "served after". A shortage adds a fact: how much is not served.
+- **Controls** say what a click does (Extend, Retract, Extend all, Retract all, Switch on, Switch off, Cooler to stage 1); none is offered that the server would refuse, a moving panel offers none, and a non-retractable panel says "does not retract". A button is dashed until the server answers; a refusal (from a stale view, or a path the test drives) is shown under the section in the server's words with Dismiss.
+- **Colour**: only the gauges the server flags (POW-8): the bus colours the charge row, its time and the PWR tile, and raises a notice; a battery's own gauge colours its member row. A running fuel cell is not coloured: it is equipment working as designed.
+- In the game today the rack is the old mod's path with the server's tanks; where the server serves power, its section replaces the mod's whole.
+
+### 21.2 The editor's power section
+
+The old editor view: generation (panels gathered at full rating, RTGs when new, fuel cells at full), consumption (avionics, wheels, lights, ion engines, cryocoolers, radiator pumps, leg motors, each kind gathered), storage (each battery's capacity and their total), and the budget in two lines: the surplus or deficit at rated figures, and how long the batteries alone carry the loads (POW-28, POW-60). The headline: `3.25 kW against 2.71 kW  1.26 MJ stored`.
+
+### 21.3 Delta-v in the staging stack
+
+Under each stage, as the old stack read: `Δv 2,887 m/s  total 2,887 m/s  TWR 0.46` (STAGE-60): its own delta-v, what is left from its ignition on, and thrust-to-weight at ignition, dashes for a stage that burns nothing. The craft's in all is in the section headline and beside "Fires first" (STAGE-61). A craft the server cannot burn says "No Δv:" and the server's reason above the stages, and shows no figures (STAGE-52). The 15-stage `large` fixture fits a 1080p rack in compact density.
+
+### 21.4 Part information
+
+A card of what a part definition is, from `CATALOG.parts` (`craft/part-info.ts`, `components/editor/PartInfoCard.svelte`): the title, what it is in words (an engine by its class), up to three headline figures set large (the figures a player compares), dry mass, then a group per thing it has, and one line naming what the catalogue does not carry yet for that part. It opens from the right-click part menu ("Part information") in the rack under the craft bar, so it follows the UI scale and needs no placement. The card knows nothing of where it is shown: the parts-list hover can host it once the client reports which entry is pointed at.
+
+### 21.5 What waits on the server or the client
+
+| Rule | What | Missing |
+|---|---|---|
+| EDIT-36, ENG-22 | The card on pointing at stock's parts list | The client's report of which parts-list entry is pointed at (a pointer topic, by part name). |
+| EDIT-36 | Manufacturer, description, cost; a battery's rate; a fuel cell's reactant rates; whether a panel tracks or unfolds; an RTG's half-life and heat; a wheel's torque; a decoupler's impulse and crossfeed; a tank's own loadout and flow rate; crew seats, command store; antennas, radiators, data storage, docking ports | Fields on `PartInfo`. |
+| POW-18, POW-61 | The priority class of a consumer | A class on `PowerDevice`; the UI maps kind to class meanwhile (DEC-141). |
+| POW-26 | Wheel, ion engine, radiator pump and landing-leg rows in flight; the OKTO2's command store | Those devices simulated (POW-22 to POW-24, command and control). |
+| STAGE-40 | Delta-v per stage in flight | A flight staging topic. |
+| ENG-26 | An engine's class on the craft's own rows | `class` on `CraftPart`. |
+
+### 21.6 Not verified
+
+Nothing here has been seen in the game. In particular: the flight rack's merge of the mod's sections with the server's power, the part menu's new item in Dragonglass's context menu, and the real figures of stock parts in every row at the game's UI scales. The mock's previews are a simplification (its upper stages read zero in some fixtures); the real server's figures were checked only through the tests.

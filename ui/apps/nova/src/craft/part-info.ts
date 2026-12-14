@@ -90,6 +90,8 @@ export interface PartSheet {
   headline: PartFigure[];
   dryMass: string;
   groups: PartGroup[];
+  /** What the catalogue does not say of it yet (`partWaiting`). */
+  waiting: string[];
 }
 
 const G0 = 9.80665;
@@ -206,20 +208,23 @@ export function partSheet(def: PartDef): PartSheet {
       headline.push({ label: 'Draws', value: q(-power[0].watts, 'W') });
     }
   }
-  return { title: def.title, kind, headline: headline.slice(0, 3), dryMass: q(def.dryMass, 'kg'), groups };
+  return { title: def.title, kind, headline: headline.slice(0, 3), dryMass: q(def.dryMass, 'kg'), groups, waiting: partWaiting(def) };
 }
 
-/** What the old popup showed that the server's catalogue does not carry,
- *  by rule (EDIT-36, ENG-22, ENG-26): a request to the server, listed in
- *  docs/ui-design.md §21. */
-export const PART_INFO_WAITING = [
-  'manufacturer, description and cost',
-  'a battery\'s rate',
-  'a fuel cell\'s reactant rates',
-  'whether a panel tracks the sun or unfolds',
-  'an RTG\'s half-life and heat',
-  'a wheel\'s torque',
-  'a decoupler\'s impulse',
-  'the tank\'s own loadout',
-  'antennas, radiators, crew seats, data storage and docking ports',
-];
+/** What the old popup showed of this part that the server's catalogue does
+ *  not carry, by rule (EDIT-36, ENG-22): said under the card so its absence
+ *  is not read as "none"; a request to the server (docs/ui-design.md §21). */
+export function partWaiting(def: PartDef): string[] {
+  const out = ['manufacturer, description and cost'];
+  const kinds = new Set(def.ratedPower.map((p) => p.kind));
+  if (def.batteryCapacity > 0) out.push('the battery\'s rate');
+  if (kinds.has(PowerDeviceKind.FUEL_CELL)) out.push('its reactant rates');
+  if (kinds.has(PowerDeviceKind.SOLAR_PANEL)) out.push('whether it tracks the sun or unfolds');
+  if (kinds.has(PowerDeviceKind.RTG)) out.push('its half-life and heat');
+  if (kinds.has(PowerDeviceKind.REACTION_WHEEL)) out.push('the wheel\'s torque');
+  if (kinds.has(PowerDeviceKind.RADIATOR_PUMP)) out.push('its cooling');
+  if (def.decoupler) out.push('its impulse and crossfeed');
+  if (def.tankVolume > 0) out.push('the tank\'s own loadout and flow rate');
+  if (def.command) out.push('crew seats and command store');
+  return out;
+}

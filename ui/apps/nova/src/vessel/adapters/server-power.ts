@@ -22,7 +22,7 @@
 
 import type { PartPower, PartTanks, PowerDevice } from '@nova/topic-client/proto';
 import { ChargeGauge, DeployState, PowerDeviceKind, type BusCharge } from '@nova/topic-client/proto';
-import { type Fact, type Notice, type Ramp, type Severity, type Store, type Subsystem, type Unit } from '../../design/model';
+import { sampleRamp, type Fact, type Notice, type Ramp, type Severity, type Store, type Subsystem, type Unit } from '../../design/model';
 import { fmtPercent, fmtQty } from '../../ui/format';
 import { resourceMeta } from '../../components/resource/resource-codes';
 import { batteryStore, coolerAction, coolerState, groupUnits, nextCoolerStage, powerSubsystem, qty } from '../build';
@@ -100,7 +100,7 @@ function panelState(d: PowerDevice): { note?: string; sub?: Unit['sub']; generat
       return { note: 'extending', sub: position && { label: 'unfolded', level: position, unit: '%', heading: 'out' }, generating: false };
     case DeployState.RETRACTING:
       // POW-12: it goes on making power until it is folded.
-      return { note: 'retracting, still giving power', sub: position && { label: 'unfolded', level: position, unit: '%', heading: 'folded' }, generating: true };
+      return { note: 'retracting', sub: position && { label: 'unfolded', level: position, unit: '%', heading: 'folded' }, generating: true };
     default:
       return { generating: true };
   }
@@ -154,9 +154,12 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
         // its rating. What it gives below that was not wanted (POW-2, POW-41).
         const could = d.kind === PowerDeviceKind.SOLAR_PANEL ? d.availablePower : d.ratedPower;
         if (d.kind === PowerDeviceKind.SOLAR_PANEL) {
+          // The row says the state in a word; what more there is to say
+          // goes on the line under it, where a long title cannot cut it.
           const p = panelState(d);
+          const details: string[] = [];
           u.note = p.note;
-          u.sub = p.sub;
+          if (d.deploy?.state === DeployState.RETRACTING) details.push('still giving power');
           if (!p.generating || could <= EPS) {
             u.state = 'standby';
             u.active = 0;
@@ -166,10 +169,7 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
             u.active = 1;
             capacity += could;
             solarAvailable += could;
-            if (magnitude < could - EPS) {
-              const down = `turned down, ${qty(could, 'W')} available`;
-              u.note = p.note ? `${p.note}; ${down}` : down;
-            }
+            if (magnitude < could - EPS) details.push(`turned down, ${qty(could, 'W')} available`);
           }
           const dep = d.deploy;
           if (dep && dep.state !== DeployState.FIXED) {
@@ -187,30 +187,39 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
                 retractable.push(part);
                 u.control = { id: retract, label: 'Retract', pending: pending(retract) };
               } else {
-                u.note = u.note ? `${u.note}; does not retract` : 'does not retract';
+                details.unshift('does not retract');
               }
             }
           }
+          // Giving nothing, the value column says why in a word.
+          if (u.state !== 'on' && u.note) {
+            u.idle = u.note;
+            u.note = undefined;
+          }
+          if (p.sub) u.sub = { ...p.sub, text: details.join('; ') || undefined };
+          else if (details.length > 0) u.sub = { label: details.join('; ') };
           solar.push(u);
         } else if (d.kind === PowerDeviceKind.FUEL_CELL) {
           // POW-15: it runs by itself on the batteries' total.
           const m = d.manifold;
           const noBattery = !input.bus || input.bus.capacity <= 0;
-          const why = noBattery
-            ? 'no battery: runs all the time'
+          // Running: it started because the charge fell below the one
+          // threshold and stops at the other; standing by, the reverse.
+          u.note = noBattery
+            ? 'no battery: always on'
             : d.on
-              ? `charge fell below ${fmtPercent(d.startBelow)}; stops above ${fmtPercent(d.stopAbove)}`
-              : `starts when charge falls below ${fmtPercent(d.startBelow)}`;
-          if (d.on) {
-            capacity += d.ratedPower;
-            u.note = magnitude < d.ratedPower - EPS ? `running, turned down: panels first` : 'running';
-          } else {
-            u.state = 'standby';
-            u.note = 'standing by';
-          }
+              ? `running, stops above ${fmtPercent(d.stopAbove)}`
+              : `starts below ${fmtPercent(d.startBelow)}`;
+          if (d.on) capacity += d.ratedPower;
+          else u.state = 'standby';
+          // Short of its rating while running: either its store is dry, or
+          // what it could give is not all taken (POW-41: panels and RTGs
+          // are used first).
+          const dry = !!m?.level && m.capacity > 0 && sampleRamp(rampOf(m.level, m.capacity), ut) <= 1e-9;
+          const down = !d.on || magnitude >= d.ratedPower - EPS ? undefined : dry ? 'out of reactants' : 'turned down';
           u.sub = m?.level && m.capacity > 0
-            ? { label: m.refilling ? 'reactants, refilling' : 'reactants', level: rampOf(m.level, m.capacity), unit: 'L', text: why }
-            : { label: why };
+            ? { label: m.refilling ? 'reactants, refilling' : 'reactants', level: rampOf(m.level, m.capacity), unit: 'L', text: down }
+            : down ? { label: down } : undefined;
           cells.push(u);
         } else {
           // An RTG: what it gives now against when new (POW-13).
@@ -220,7 +229,7 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
               label: 'output',
               level: { ut, value: d.ratedPower, rate: 0, min: 0, max: d.rtg.newPower },
               unit: '%',
-              text: `of ${qty(d.rtg.newPower, 'W')} new; −${qty(d.rtg.yearLoss, 'W')} in a Kerbin year`,
+              text: `of ${qty(d.rtg.newPower, 'W')} new, −${qty(d.rtg.yearLoss, 'W')} a year`,
             };
           }
           capacity += d.on ? could : 0;
@@ -232,31 +241,36 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
       // A consumer. Short of power it gets less than it asks (POW-18).
       const short = d.on && d.ratedPower - magnitude > EPS;
       if (short) shortW += d.ratedPower - magnitude;
-      const shortNote = short ? `gets ${qty(magnitude, 'W')} of ${qty(d.ratedPower, 'W')}` : undefined;
+      // Under the row, where a long title cannot cut it.
+      const shortSub = short ? { label: `gets ${qty(magnitude, 'W')} of ${qty(d.ratedPower, 'W')}` } : undefined;
       if (d.kind === PowerDeviceKind.TEST_LOAD) {
         const id2 = `testload/${part}/${d.on ? 'off' : 'on'}`;
         testCommands.set(id2, { part, on: !d.on });
         u.state = d.on ? 'on' : 'off';
         u.value = d.on ? magnitude : 0;
-        u.note = d.on ? shortNote ?? `${qty(d.ratedPower, 'W')}` : `off, ${qty(d.ratedPower, 'W')}`;
+        u.note = 'test load';
+        u.sub = shortSub;
+        if (!d.on) u.idle = `off, ${qty(d.ratedPower, 'W')}`;
         u.control = { id: id2, label: d.on ? 'Switch off' : 'Switch on', on: d.on, pending: pending(id2) };
         testLoads.push(u);
       } else if (d.kind === PowerDeviceKind.CRYOCOOLER) {
         const c = coolerOf(input, part);
-        u.note = shortNote ?? c?.state ?? 'cryocooler';
+        u.note = 'cryocooler';
         if (c) {
-          u.sub = { label: c.detail };
+          u.sub = { label: shortSub ? `${shortSub.label}; ${c.state}` : c.state, text: c.detail };
           if (c.control) u.control = { ...c.control, pending: pending(c.control.id) };
         }
         coolers.push(u);
       } else if (d.kind === PowerDeviceKind.LOAD) {
-        u.note = shortNote ?? 'avionics';
+        u.note = 'avionics';
+        u.sub = shortSub;
         avionics.push(u);
       } else if (d.kind === PowerDeviceKind.LIGHT) {
-        u.note = shortNote ?? 'light';
+        u.note = 'light';
+        u.sub = shortSub;
         lights.push(u);
       } else {
-        u.note = shortNote;
+        u.sub = shortSub;
         others.push(u);
       }
     });
@@ -276,7 +290,9 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
   if (solar.length > 1) {
     // The group says what the panels could give now, beside what they give.
     const g = solarRows[0];
-    g.note = g.note ? `${g.note}; ${qty(solarAvailable, 'W')} available` : `${qty(solarAvailable, 'W')} available`;
+    // What is not running is the exception to name; otherwise, what the
+    // panels could give now beside what they give.
+    if (!g.note) g.note = `${qty(solarAvailable, 'W')} available`;
   }
   // POW-41: sources in the order they are used.
   const supply = [...solarRows, ...groupUnits('pwr/rtg', 'RTGs', rtgs), ...groupUnits('pwr/cell', 'Fuel cells', cells)];

@@ -1,0 +1,411 @@
+[
+ {
+  "name": "flight-power-default",
+  "url": "http://localhost:5273/?fixture=off&power=default&scale=1",
+  "bg": "kerbin",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-power-extending",
+  "url": "http://localhost:5273/?fixture=off&power=default&scale=1",
+  "bg": "kerbin",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400,
+   "(()=>{[...document.querySelectorAll('button.b')].find(b=>b.textContent.trim()==='Extend all')?.click();return 1})()",
+   1500
+  ]
+ },
+ {
+  "name": "flight-power-low",
+  "url": "http://localhost:5273/?fixture=off&power=low&scale=1",
+  "bg": "pad",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-power-fuelcell",
+  "url": "http://localhost:5273/?fixture=off&power=fuelcell&scale=1",
+  "bg": "space",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-power-shortage",
+  "url": "http://localhost:5273/?fixture=off&power=shortage&scale=1",
+  "bg": "kerbin",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-power-alert",
+  "url": "http://localhost:5273/?fixture=off&power=alert&scale=1",
+  "bg": "plume",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-power-night",
+  "url": "http://localhost:5273/?fixture=off&power=night&scale=1",
+  "bg": "space",
+  "h": 1300,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1490,
+   "y": 40,
+   "width": 430,
+   "height": 1200
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "flight-power-fuelcell-scale1.5",
+  "url": "http://localhost:5273/?fixture=off&power=fuelcell&scale=1.5",
+  "bg": "kerbin",
+  "h": 1800,
+  "ls": {
+   "nova.rack.open": {
+    "pwr": true
+   }
+  },
+  "clip": {
+   "x": 1265.0,
+   "y": 40,
+   "width": 655.0,
+   "height": 1740
+  },
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   400
+  ]
+ },
+ {
+  "name": "editor-power",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=power",
+  "bg": "grey",
+  "h": 1500,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": true,
+    "staging": false,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1440
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300
+  ]
+ },
+ {
+  "name": "editor-power-scale1.5",
+  "url": "http://localhost:5273/?scene=editor&scale=1.5&doc=power",
+  "bg": "grey",
+  "h": 2000,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": true,
+    "staging": false,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1265,
+   "y": 40,
+   "width": 655,
+   "height": 1940
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300
+  ]
+ },
+ {
+  "name": "editor-staging-two",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=two-stage",
+  "bg": "grey",
+  "h": 1500,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": true,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1440
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300
+  ]
+ },
+ {
+  "name": "editor-staging-boosters",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=boosters",
+  "bg": "grey",
+  "h": 1500,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": true,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1440
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300
+  ]
+ },
+ {
+  "name": "editor-staging-large",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=large&density=compact",
+  "bg": "grey",
+  "h": 1900,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": true,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1840
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300
+  ]
+ },
+ {
+  "name": "editor-staging-undefined",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=undefined-part",
+  "bg": "grey",
+  "h": 1500,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": true,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1440
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300
+  ]
+ },
+ {
+  "name": "editor-partinfo-engine",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=two-stage",
+  "bg": "grey",
+  "h": 1500,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": false,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1440
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300,
+   "window.__novaPartInfo('swivel')",
+   400
+  ]
+ },
+ {
+  "name": "editor-partinfo-probe",
+  "url": "http://localhost:5273/?scene=editor&scale=1&doc=satellite",
+  "bg": "grey",
+  "h": 1500,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": false,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1480,
+   "y": 40,
+   "width": 440,
+   "height": 1440
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300,
+   "window.__novaPartInfo('probe')",
+   400
+  ]
+ },
+ {
+  "name": "editor-partinfo-engine-scale1.5",
+  "url": "http://localhost:5273/?scene=editor&scale=1.5&doc=two-stage",
+  "bg": "grey",
+  "h": 1600,
+  "ls": {
+   "nova.editor.rack.open": {
+    "pwr": false,
+    "staging": false,
+    "prp": false
+   }
+  },
+  "clip": {
+   "x": 1265,
+   "y": 40,
+   "width": 655,
+   "height": 1540
+  },
+  "clipScale": 1,
+  "eval": [
+   1500,
+   "(()=>{[...document.querySelectorAll('.ur__main--expandable')].forEach(b=>{if(b.getAttribute('aria-expanded')==='false')b.click()});return 1})()",
+   300,
+   "window.__novaPartInfo('terrier')",
+   400
+  ]
+ }
+]

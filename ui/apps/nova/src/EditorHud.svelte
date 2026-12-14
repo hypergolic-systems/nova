@@ -66,6 +66,10 @@
     return def ? partSheet(def) : undefined;
   });
 
+  // Dev only: open a part's card by definition name, as the part menu does
+  // (the browser has no KSP to right-click in). __novaPartInfo('rtg')
+  if (import.meta.env.DEV) (window as unknown as { __novaPartInfo: (n: string) => void }).__novaPartInfo = (n) => (infoOf = n);
+
   /** One-shot actions on a part, from the document and the catalogue.
    *  STAGE-12 (full separation) waits on decoupler options. */
   function itemsFor(part: DocPart): MenuItem[] {

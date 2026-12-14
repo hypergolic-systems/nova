@@ -83,7 +83,7 @@
   {:else if unit.state === 'on' || unit.value > 0}
     <span class="ur__value">{q.text}<span class="nv-unit"> {q.unit}</span></span>
   {:else}
-    <span class="ur__value ur__value--idle">{unit.state === 'fault' ? 'fault' : unit.state}</span>
+    <span class="ur__value ur__value--idle">{unit.idle ?? unit.state}</span>
   {/if}
   {#if unit.control}
     <Button
