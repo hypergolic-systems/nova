@@ -316,7 +316,13 @@ describe('what every adapter owes the view', () => {
     (s.power.get(20)!.devices[0] as { kind: PowerDeviceKind }).kind = PowerDeviceKind.CRYOCOOLER;
     const built = buildServer({ vesselId: '1', ...s });
     const demand = built.subsystems.pwr!.flows.find((f) => f.label === 'Demand')!;
-    expect(demand.units.find((u) => u.id.startsWith('pwr/cooler') || u.note?.startsWith('cryocooler'))).toMatchObject({ name: 'CT-2 Cryogenic Tank', note: 'cryocooler', value: 210 });
+    // Named for its part, saying what it cools and how (POW-26), with the
+    // cooler's stage control (TANK-53) and its loss and heat under it.
+    const row = demand.units.find((u) => u.name === 'CT-2 Cryogenic Tank')!;
+    expect(row).toMatchObject({ value: 210 });
+    expect(row.note).toMatch(/^LH₂ BAC cooler (running|at stage \d)/);
+    expect(row.control?.id).toMatch(/^cooler\/20:/);
+    expect(row.sub?.label).toMatch(/^LH₂ boil-off [\d.]+ %\/d, heat/);
     // A load, not a source: supply is what it was.
     expect(built.subsystems.pwr!.supplyCapacity).toBe(server.subsystems.pwr!.supplyCapacity);
   });

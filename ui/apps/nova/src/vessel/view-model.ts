@@ -76,6 +76,9 @@ export interface SectionExtras {
   parts?: Record<string, string[]>;
   /** The numbers are from a lost connection and are not advancing. */
   stale?: boolean;
+  /** The last command of this section that was not carried out, in the
+   *  server's words, until dismissed or the next command. */
+  refusal?: { message: string; dismiss: () => void };
 }
 
 /** A section that is not one of the seven subsystems (editor staging). */

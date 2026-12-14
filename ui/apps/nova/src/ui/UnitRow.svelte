@@ -8,9 +8,10 @@
   // The lamp is the state; the button is the action. They are never the
   // same element, so a control cannot be misread as a status.
 
-  import type { Unit } from '../design/model';
+  import { effectiveRate, sampleRamp, timeToBound, type Unit } from '../design/model';
   import Button from './Button.svelte';
-  import { fmtQty } from './format';
+  import Gauge from './Gauge.svelte';
+  import { fmtEta, fmtPercent, fmtQty } from './format';
 
   interface Props {
     unit: Unit;
@@ -21,8 +22,24 @@
     oncontrol?: (controlId: string) => void;
     onenter?: () => void;
     onleave?: () => void;
+    /** Simulation time, for a level under the row. */
+    ut?: number;
   }
-  let { unit, flowUnit, member = false, open, ontoggle, oncontrol, onenter, onleave }: Props = $props();
+  let { unit, flowUnit, member = false, open, ontoggle, oncontrol, onenter, onleave, ut = 0 }: Props = $props();
+
+  // The level under the row: how full, how much, and when it gets there.
+  const sub = $derived.by(() => {
+    const s = unit.sub;
+    if (!s) return undefined;
+    if (!s.level) return { label: s.label, text: s.text };
+    const r = s.level;
+    const v = sampleRamp(r, ut);
+    const f = r.max > 0 ? v / r.max : 0;
+    const amount = s.unit === '%' || !s.unit ? fmtPercent(f) : (() => { const q = fmtQty(v, s.unit, r.max); return `${q.text} ${q.unit}`; })();
+    const eta = effectiveRate(r, ut) !== 0 ? timeToBound(r, ut) : null;
+    const heading = s.heading ?? (effectiveRate(r, ut) > 0 ? 'full' : 'empty');
+    return { label: s.label, text: s.text, fraction: f, amount, eta: eta === null ? null : `${heading} ${fmtEta(eta)}` };
+  });
 
   const expandable = $derived(open !== undefined);
   const q = $derived(fmtQty(unit.value, flowUnit));
@@ -76,6 +93,17 @@
     />
   {/if}
 </div>
+{#if sub}
+  <div class="ur__sub" class:ur__sub--member={member}>
+    <span class="ur__sub-label">{sub.label}</span>
+    {#if sub.fraction !== undefined}
+      <span class="ur__sub-gauge"><Gauge fraction={sub.fraction} slim /></span>
+      <span class="ur__sub-amount">{sub.amount}</span>
+    {/if}
+    {#if sub.text}<span class="ur__sub-text">{sub.text}</span>{/if}
+    {#if sub.eta}<span class="ur__sub-eta">{sub.eta}</span>{/if}
+  </div>
+{/if}
 
 <style>
   .ur {
@@ -135,4 +163,23 @@
   .ur__value { flex: 0 0 auto; min-width: 62px; text-align: right; white-space: nowrap; }
   .ur__value--idle { color: var(--nv-fg-3); }
   .ur--bare .ur__value { min-width: 0; }
+
+  /* A level that belongs to the row above: quieter, indented under the
+     name, the gauge slim so it is not read as a store of the vessel. */
+  .ur__sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: calc(var(--nv-row) - 6px);
+    margin-top: -3px;
+    padding-left: 12px;
+    color: var(--nv-fg-2);
+    font-size: var(--nv-t-micro);
+  }
+  .ur__sub--member { padding-left: 22px; }
+  .ur__sub-label { flex: 0 0 auto; white-space: nowrap; }
+  .ur__sub-gauge { flex: 0 1 72px; min-width: 32px; }
+  .ur__sub-amount { flex: 0 0 auto; color: var(--nv-fg); white-space: nowrap; }
+  .ur__sub-text { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ur__sub-eta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; }
 </style>

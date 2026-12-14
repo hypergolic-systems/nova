@@ -16,6 +16,15 @@ import { plainModel, type VesselViewModel } from '../view-model';
 import type { ModelRef } from './legacy.svelte';
 import { useServerVessel } from './server.svelte';
 
+/** The server's refusal, said in the section whose control sent it. */
+export function withRefusal(
+  extras: VesselViewModel['extras'],
+  refusal: { section: 'pwr' | 'prp'; message: string; dismiss: () => void } | undefined,
+): VesselViewModel['extras'] {
+  if (!refusal) return extras;
+  return { ...extras, [refusal.section]: { ...(extras[refusal.section] ?? {}), refusal: { message: refusal.message, dismiss: refusal.dismiss } } };
+}
+
 export function useWorldVesselModel(vesselId: () => string | undefined, opts: { detail?: () => boolean } = {}): ModelRef {
   const wanted = (): number | undefined => {
     const id = vesselId();
@@ -40,7 +49,10 @@ export function useWorldVesselModel(vesselId: () => string | undefined, opts: { 
     return plainModel({ ...vessel, subsystems: s.subsystems }, sortNotices([...notices, ...s.notices], hud.ut), hud.ut, {
       loaded: !server.pending,
       forecasts: false,
-      extras: { ...s.extras, prp: s.extras.prp ? { ...s.extras.prp, stale: server.stale } : undefined },
+      extras: withRefusal(
+        { ...s.extras, prp: s.extras.prp ? { ...s.extras.prp, stale: server.stale } : undefined },
+        server.refusal,
+      ),
       unserved: s.unserved,
       unservedBy: 'the server',
       control: (controlId) => void server.command(controlId),

@@ -24,8 +24,10 @@
     oncontrol?: (controlId: string) => void;
     /** Pointer over a row (its unit id), or off it (null). */
     onhover?: (unitId: string | null) => void;
+    /** Simulation time, for levels under rows. */
+    ut?: number;
   }
-  let { flow, scale, capacity, against, peer, oncontrol, onhover }: Props = $props();
+  let { flow, scale, capacity, against, peer, oncontrol, onhover, ut = 0 }: Props = $props();
 
   const PAGE = 8;
   let open = $state<Record<string, boolean>>({});
@@ -36,7 +38,7 @@
   const covered = $derived(against !== undefined && total > against * 1.0001 ? against : total);
   // Faults first, then by size: what matters floats to the top.
   const units = $derived(
-    [...flow.units].sort((a, b) => Number(b.state === 'fault') - Number(a.state === 'fault') || b.value - a.value),
+    flow.ordered ? flow.units : [...flow.units].sort((a, b) => Number(b.state === 'fault') - Number(a.state === 'fault') || b.value - a.value),
   );
 </script>
 
@@ -70,6 +72,7 @@
       flowUnit={flow.unit}
       open={expandable ? !!open[u.id] : undefined}
       ontoggle={() => (open[u.id] = !open[u.id])}
+      {ut}
       {oncontrol}
       onenter={onhover ? () => onhover(u.id) : undefined}
       onleave={onhover ? () => onhover(null) : undefined}
@@ -83,6 +86,7 @@
             unit={c}
             flowUnit={flow.unit}
             member
+            {ut}
             {oncontrol}
             onenter={onhover ? () => onhover(c.id) : undefined}
             onleave={onhover ? () => onhover(null) : undefined}

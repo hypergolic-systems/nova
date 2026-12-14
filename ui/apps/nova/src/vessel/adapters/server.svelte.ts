@@ -9,7 +9,8 @@
 // mapping; this file is the subscriptions and the commands.
 
 import { VesselPowerTopic, VesselStructureTopic, VesselTanksTopic } from '@nova/topic-client/core';
-import { getNovaClient, useSimClock, useTopic } from '@nova/topic-client/svelte';
+import { describeFailure } from '@nova/topic-client/core';
+import { useCommands, useSimClock, useTopic } from '@nova/topic-client/svelte';
 import { buildServer, type ServerBuilt } from './server-build';
 
 export interface ServerVessel {
@@ -22,15 +23,17 @@ export interface ServerVessel {
   readonly ut: number;
   /** Send a control this adapter owns. False: not one of its controls. */
   command(controlId: string): boolean;
+  /** The last command not carried out, in the server's words, and which
+   *  section sent it; undefined once dismissed or after the next one. */
+  readonly refusal: { section: 'pwr' | 'prp'; message: string; dismiss: () => void } | undefined;
 }
 
 export function useServerVessel(vesselId: () => number | undefined, opts: { power?: boolean } = {}): ServerVessel {
-  const client = getNovaClient();
+  const commands = useCommands();
   const clock = useSimClock();
   const structure = useTopic(VesselStructureTopic, vesselId);
   const tanks = useTopic(VesselTanksTopic, vesselId);
   const power = useTopic(VesselPowerTopic, () => (opts.power ? vesselId() : undefined));
-  const sent = $state<Record<string, true>>({});
 
   const built = $derived.by(() => {
     const id = vesselId();
@@ -43,7 +46,7 @@ export function useServerVessel(vesselId: () => number | undefined, opts: { powe
         power: opts.power ? power.data : undefined,
         bus: opts.power ? power.data?.bus : undefined,
       },
-      { pending: (c) => !!sent[c] },
+      { pending: (c) => commands.isPending(c) },
     );
   });
 
@@ -65,17 +68,23 @@ export function useServerVessel(vesselId: () => number | undefined, opts: { powe
       const solar = built?.solar.get(controlId);
       const test = built?.testLoads.get(controlId);
       if (!cooler && !solar && !test) return false;
-      if (sent[controlId]) return true;
       // The server answers after the frames that show the effect, so
       // the button is released exactly when the change is on screen.
-      sent[controlId] = true;
-      const op = cooler
-        ? client.command({ case: 'setTankCooling', value: cooler })
-        : solar
-          ? client.command({ case: 'setSolarDeployed', value: solar })
-          : client.command({ case: 'setTestLoad', value: test! });
-      op.catch((err: unknown) => console.warn('[nova] command:', err)).finally(() => delete sent[controlId]);
+      // Nothing is shown ahead of it; a refusal is said in its words.
+      void commands.run(
+        controlId,
+        cooler
+          ? { case: 'setTankCooling', value: cooler }
+          : solar
+            ? { case: 'setSolarDeployed', value: solar }
+            : { case: 'setTestLoad', value: test! },
+      );
       return true;
+    },
+    get refusal() {
+      const f = commands.failure;
+      if (!f) return undefined;
+      return { section: (f.key.startsWith('cooler/') ? 'prp' : 'pwr') as 'prp' | 'pwr', message: describeFailure(f), dismiss: () => commands.dismiss() };
     },
   };
 }

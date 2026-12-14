@@ -8,6 +8,7 @@
 import {
   effectiveRate,
   sampleRamp,
+  timeToBound,
   type Control,
   type Flow,
   type Ramp,
@@ -16,7 +17,7 @@ import {
   type Unit,
   type UnitState,
 } from '../design/model';
-import { fmtPercent, fmtQty, fmtSigned } from '../ui/format';
+import { fmtEta, fmtPercent, fmtQty, fmtSigned } from '../ui/format';
 import { resourceMeta, resourceSortKey } from '../components/resource/resource-codes';
 import type { StoreAction, ViewMode } from './view-model';
 
@@ -269,7 +270,11 @@ export function powerSubsystem(
       }
       // With a battery, its rate is the net the solver arrived at.
       const flow = s ? effectiveRate(s.amount, ut) : net(self);
-      return s ? `${signedWatts(flow)}  ${fmtPercent(fraction(s, ut))}` : signedWatts(flow);
+      if (!s) return signedWatts(flow);
+      // Time is first-class: when the charge reaches empty or full.
+      const t = timeToBound(s.amount, ut);
+      const when = t === null ? '' : `  ${flow < 0 ? 'empty' : 'full'} ${fmtEta(t)}`;
+      return `${signedWatts(flow)}  ${fmtPercent(fraction(s, ut))}${when}`;
     },
     // The same question in both modes: how charged. A craft launches full.
     tile: (ut, self) => {

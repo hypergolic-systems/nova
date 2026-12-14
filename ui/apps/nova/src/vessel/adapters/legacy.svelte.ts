@@ -4,7 +4,8 @@
 //
 // One set of per-part subscriptions feeds every section (the views this
 // replaced each held their own). Where a server address is known, the
-// tanks come from nova-server instead, as before.
+// tanks and the power section come from nova-server instead
+// (docs/design/power.md POW-26, POW-27).
 
 import { getKsp, useStageOps } from '@dragonglass/telemetry/svelte';
 import { SessionTopic } from '@nova/topic-client/core';
@@ -20,6 +21,7 @@ import type { VesselViewModel } from '../view-model';
 import { buildLegacy, type LegacyBuilt, type WireOp } from './legacy-build';
 import { createPending } from './pending.svelte';
 import { useServerVessel } from './server.svelte';
+import { withRefusal } from './world.svelte';
 
 export interface ModelRef {
   readonly current: VesselViewModel | undefined;
@@ -60,7 +62,7 @@ export function useLegacyVesselModel(vesselId: () => string | undefined): ModelR
   const nova = useNovaConnection();
   const connected = $derived(nova.current.status !== 'idle');
   const session = useTopic(SessionTopic);
-  const server = useServerVessel(() => (connected ? session.data?.activeVessel || undefined : undefined));
+  const server = useServerVessel(() => (connected ? session.data?.activeVessel || undefined : undefined), { power: true });
   // The mod's values are "now" and carry no UT. With a server clock they
   // are anchored at it, so both sources are sampled at one time.
   const ut = $derived(connected && !Number.isNaN(server.ut) ? server.ut : 0);
@@ -90,22 +92,29 @@ export function useLegacyVesselModel(vesselId: () => string | undefined): ModelR
       const subsystems = { ...b.vessel.subsystems };
       if (prp && (prp.stores.length > 0 || prp.flows.length > 0)) subsystems.prp = prp;
       else delete subsystems.prp;
+      // The server's power replaces the mod's whole: batteries, every
+      // device, the panels' and test loads' controls.
+      if (s.subsystems.pwr) subsystems.pwr = s.subsystems.pwr;
       vessel = { ...b.vessel, subsystems };
-      extras = {
-        ...b.extras,
-        prp: {
-          ...b.extras.prp,
-          storeActions: s.extras.prp?.storeActions,
-          parts: { ...b.extras.prp?.parts, ...s.extras.prp?.parts },
-          stale: server.stale,
+      extras = withRefusal(
+        {
+          ...b.extras,
+          prp: {
+            ...b.extras.prp,
+            storeActions: s.extras.prp?.storeActions,
+            parts: { ...b.extras.prp?.parts, ...s.extras.prp?.parts },
+            stale: server.stale,
+          },
+          ...(s.subsystems.pwr ? { pwr: { ...s.extras.pwr, stale: server.stale } } : {}),
         },
-      };
+        server.refusal,
+      );
     }
     const open = filesOpen ? b.files.get(filesOpen) : undefined;
     return {
       vessel,
       loaded: true,
-      notices: [],
+      notices: connected && server.current ? server.current.notices : [],
       ut,
       mode: 'live',
       // The mod reports what is, not what will be.

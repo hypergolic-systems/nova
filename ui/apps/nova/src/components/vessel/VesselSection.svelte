@@ -10,6 +10,8 @@
   import { noticeSeverity, type Notice, type Severity, type Store, type Subsystem } from '../../design/model';
   import Facts from '../../ui/Facts.svelte';
   import FlowList from '../../ui/FlowList.svelte';
+  import Refusal from '../../ui/Refusal.svelte';
+  import Button from '../../ui/Button.svelte';
   import StoreList from '../../ui/StoreList.svelte';
   import type { SectionExtras } from '../../vessel/view-model';
   import Instruments from './instruments/Instruments.svelte';
@@ -28,7 +30,8 @@
   let { subsystem, notices, ut, extras, design = false, oncontrol, onhighlight }: Props = $props();
 
   function severityOf(store: Store): Severity {
-    let w: Severity = 'nominal';
+    if (store.severity === 'warning') return 'warning';
+    let w: Severity = store.severity === 'caution' ? 'caution' : 'nominal';
     for (const n of notices) {
       if (n.ref !== store.id) continue;
       const s = noticeSeverity(n, ut);
@@ -73,10 +76,17 @@
       capacity={balanced && i === 0 ? subsystem.supplyCapacity : undefined}
       against={balanced && i === 1 ? total(0) : undefined}
       peer={balanced && i < 2 ? subsystem.flows[1 - i].label : undefined}
+      {ut}
       {oncontrol}
       onhover={parts ? light : undefined}
     />
   {/each}
+  {#if extras?.refusal}
+    <div class="vs__refusal">
+      <Refusal message={extras.refusal.message} />
+      <Button label="Dismiss" onclick={extras.refusal.dismiss} />
+    </div>
+  {/if}
   {#if subsystem.facts.length > 0}
     <Facts facts={subsystem.facts} />
   {/if}
@@ -90,4 +100,6 @@
   /* Stale: the numbers are not advancing. Dim them and say why. */
   .vs--stale :global(.sl) { opacity: 0.55; }
   .vs__stale { color: var(--nv-caution); }
+  .vs__refusal { display: flex; align-items: flex-start; gap: var(--nv-s2); }
+  .vs__refusal :global(.rf) { flex: 1 1 auto; }
 </style>

@@ -209,6 +209,9 @@ export interface Store {
   note?: string;
   /** Where it is: stage or module name, shown when listing members. */
   where?: string;
+  /** The source's own verdict on this store (a battery's charge gauge,
+   *  power.md POW-8), beside any notice that points at it. */
+  severity?: Severity;
   children?: Store[];
 }
 
@@ -236,13 +239,35 @@ export interface Unit {
   /** Why it is not doing what it should: "bed saturated". */
   note?: string;
   control?: Control;
+  /** A second line under the row: a level that belongs to the unit (a
+   *  fuel cell's reactant store, an RTG's output against new, a panel
+   *  unfolding). */
+  sub?: UnitSub;
   children?: Unit[];
+}
+
+/** A level that belongs to a producer or consumer, drawn as a slim gauge
+ *  with what it says and, when it is moving, the time to its bound. */
+export interface UnitSub {
+  /** What the level is: "reactants", "unfolded". */
+  label: string;
+  /** The level; its gauge is value over max. Absent: words only. */
+  level?: Ramp;
+  /** Unit of the level's amount; '%' shows it as a percentage. */
+  unit?: string;
+  /** Words after the gauge: "refilling", "of 125 W when new". */
+  text?: string;
+  /** What reaching the bound means: "full", "out", "empty". Shown before
+   *  the time while the level moves. */
+  heading?: string;
 }
 
 export interface Flow {
   label: string;
   unit: string;
   units: Unit[];
+  /** Rows in the order given (a priority order), not by size. */
+  ordered?: boolean;
 }
 
 export interface Fact {
