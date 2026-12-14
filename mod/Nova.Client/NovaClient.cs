@@ -339,6 +339,13 @@ namespace Nova.Client {
         if (result.Install != null) installWarnings.AddRange(result.Install.Warnings);
         foreach (string warning in installWarnings) Log.Warn("a Nova definition is not in use: " + warning);
         Install.TakeOver(result.Install != null ? result.Install.Parts : new List<P.SimulatedPart>());
+        if (Install.Geometry.Count > 0) {
+          var geometry = new P.ReportPartGeometry();
+          geometry.Parts.AddRange(Install.Geometry);
+          Send("report_part_geometry", new P.Command { ReportPartGeometry = geometry }, r => {
+            if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the solar panels' geometry: " + r.Message);
+          });
+        }
         // The editor lists craft files from these folders and logs an error
         // if they are missing. They stay empty: craft files are the
         // server's, and KSP's save path writes nothing.

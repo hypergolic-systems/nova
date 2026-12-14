@@ -332,15 +332,75 @@ pub struct PartDef {
     pub unused: BTreeMap<String, toml::Value>,
     /// Joules.
     pub battery: Option<f64>,
+    /// The most a battery charges or discharges at, watts (power.md POW-4);
+    /// `None`: no limit.
+    pub battery_max_rate: Option<f64>,
     /// Constant electrical load, watts (a probe core's avionics).
     pub load_watts: f64,
-    /// Constant electrical generation, watts (an RTG).
+    /// A load the player switches on in flight to exercise the bus, watts
+    /// (power.md POW-21); zero for none.
+    pub test_load_watts: f64,
+    /// Constant electrical generation, watts (an RTG: its output when new).
     pub generator_watts: f64,
-    /// Electrical generation in sunlight, watts.
-    pub solar_watts: f64,
+    /// An RTG's half-life, seconds: its output falls in steps (POW-13).
+    pub rtg_half_life: Option<f64>,
+    /// A solar panel (POW-9 to POW-12).
+    pub solar: Option<SolarDef>,
+    /// A light's constant draw, watts (POW-23); zero for none.
+    pub light_watts: f64,
     pub fuel_cell: Option<FuelCellDef>,
     pub decoupler: Option<DecouplerDef>,
 }
+
+/// A solar panel as its definition and KSP describe it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolarDef {
+    /// In full sun, watts.
+    pub watts: f64,
+    /// It turns about an axis to face the sun as well as it can.
+    pub tracking: bool,
+    /// The model transform that must see the sun (as written; the old
+    /// design measured a tracking panel's axis on [`TRACKING_PIVOT`]).
+    pub sun_transform: String,
+    /// A panel that unfolds; `None` for a fixed one.
+    pub deploy: Option<DeployDef>,
+    /// From KSP: in the part's own axes, the face of a fixed panel or the
+    /// axis a tracking panel turns about (`ReportPartGeometry`). `None`
+    /// until KSP has said. The zero vector where the model has no such
+    /// transform, as the old design took it.
+    pub axis: Option<[f64; 3]>,
+}
+
+/// A panel's unfolding.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeployDef {
+    /// The model's animation, by name.
+    pub animation: String,
+    /// It can be folded again in flight.
+    pub retractable: bool,
+    /// From KSP: how long the animation takes, seconds (`None` until KSP
+    /// has said; zero where the model has no animation, which unfolds the
+    /// panel at once, as the old design did).
+    pub seconds: Option<f64>,
+}
+
+/// The transform whose up axis a tracking panel turns about: the old
+/// design's `NovaSolarModule.pivotName`, which no part's configuration set.
+pub const TRACKING_PIVOT: &str = "sunPivot";
+
+/// A fuel cell's own store of reactants (POW-16): mixed litres, refilled
+/// from the tanks when it falls to [`MANIFOLD_REFILL_BELOW`] of its
+/// capacity until it is full.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ManifoldDef {
+    pub capacity: f64,
+    /// Litres per second of mix, drawn in the reactants' proportions.
+    pub refill_rate: f64,
+}
+
+/// The old design's `Accumulator.RefillOnFraction`; it refilled to full
+/// (`RefillOffFraction` 1.00).
+pub const MANIFOLD_REFILL_BELOW: f64 = 0.10;
 
 impl PartDef {
     /// The stack or dock node with this id, and its index.
@@ -349,8 +409,10 @@ impl PartDef {
     }
 }
 
-/// A fuel cell on a two-level controller: it starts when a battery falls to
-/// `start_below` of its capacity and stops when one rises to `stop_above`.
+/// A fuel cell on a two-level controller: it starts when the vessel's
+/// batteries together fall to `start_below` of what they hold and stops
+/// when they rise to `stop_above` (POW-15); on a vessel with no battery it
+/// runs all the time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FuelCellDef {
     /// Electrical output at full activity, watts.
@@ -359,12 +421,51 @@ pub struct FuelCellDef {
     pub reactants: Vec<(String, f64)>,
     pub start_below: f64,
     pub stop_above: f64,
+    /// Its own store of reactants; `None`: it draws on the tanks directly.
+    pub manifold: Option<ManifoldDef>,
 }
 
 /// A battery raises its low-charge alarm when it falls to this fraction of
 /// its capacity, and clears it when it has risen back to [`BATTERY_OK`].
 pub const BATTERY_LOW: f64 = 0.10;
 pub const BATTERY_OK: f64 = 0.15;
+
+/// Charge gauges (POW-8): a battery, or the vessel's batteries together,
+/// below this fraction of capacity is a caution, and below
+/// [`GAUGE_ALERT`] an alert (the old UI's `SegmentGauge`).
+pub const GAUGE_CAUTION: f64 = 0.30;
+pub const GAUGE_ALERT: f64 = 0.10;
+
+/// What an RTG gives at `ut`, as a fraction of its output when new, and
+/// when that next changes (POW-13): steps of 0.1 % of its output, one
+/// every `half_life × log2(1 / 0.999)`, counted from `since` (the old
+/// design's `Rtg.DecayFactor`, `StepDurationSeconds`). Before `since` it
+/// is new.
+pub fn rtg_decay(half_life: f64, since: f64, ut: f64) -> (f64, f64) {
+    let step = rtg_step_seconds(half_life);
+    if !(step > 0.0 && step.is_finite()) || !(ut > since) {
+        return (1.0, if step > 0.0 && step.is_finite() { since + step } else { f64::INFINITY });
+    }
+    let mut k = ((ut - since) / step).floor();
+    // The boundary is `since + k·step`, computed the same way wherever it
+    // is asked for, so that at a boundary the step has been taken.
+    if since + (k + 1.0) * step <= ut {
+        k += 1.0;
+    }
+    (RTG_STEP_KEEP.powf(k), since + (k + 1.0) * step)
+}
+
+/// What one step of an RTG's decay keeps of its output.
+pub const RTG_STEP_KEEP: f64 = 0.999;
+
+/// Seconds between two steps of an RTG's decay.
+pub fn rtg_step_seconds(half_life: f64) -> f64 {
+    half_life * (1.0 / RTG_STEP_KEEP).ln() / std::f64::consts::LN_2
+}
+
+/// The length of a Kerbin year, seconds: the old power view's unit for an
+/// RTG's expected loss (`PartFormatter.KerbinYearSeconds`).
+pub const KERBIN_YEAR_SECONDS: f64 = 9_203_545.0;
 
 /// One part of a craft.
 #[derive(Clone, Debug, PartialEq)]
@@ -440,6 +541,9 @@ pub struct Catalog {
     configs: Option<BTreeMap<String, ConfigPart>>,
     /// What a connected KSP reported: its parts and their attach nodes.
     reported: Option<BTreeMap<String, NodeSet>>,
+    /// What KSP's models say of solar panels: the axis, in part axes, and
+    /// how long the deploy animation takes (`ReportPartGeometry`).
+    solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
 
     /// What is wrong with the definition files. Not empty: no game starts.
     problems: Vec<String>,
@@ -452,6 +556,23 @@ pub struct Catalog {
 impl Catalog {
     pub fn resource(&self, name: &str) -> Option<&ResourceDef> {
         self.resources.get(name).map(Arc::as_ref)
+    }
+
+    /// Take what KSP's model says of a solar panel: the axis of its face
+    /// or of its turning, in the part's axes, and how long it takes to
+    /// unfold. Whether the part is a simulated panel.
+    pub fn set_solar_geometry(&mut self, name: &str, axis: [f64; 3], deploy_seconds: f64) -> bool {
+        let Some(part) = self.parts.get(name).filter(|p| p.solar.is_some()) else { return false };
+        let mut part = PartDef::clone(part);
+        if let Some(solar) = part.solar.as_mut() {
+            solar.axis = Some(axis);
+            if let Some(deploy) = solar.deploy.as_mut() {
+                deploy.seconds = Some(deploy_seconds);
+            }
+        }
+        self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
+        self.parts.insert(name.to_string(), Arc::new(part));
+        true
     }
 
     /// The simulated part with this KSP name.
@@ -626,6 +747,12 @@ impl Catalog {
                 part.attach_nodes = nodes.nodes.clone();
                 part.surface_node = nodes.surface.clone();
                 part.variant_nodes = nodes.variants.clone();
+            }
+            if let (Some(solar), Some((axis, seconds))) = (part.solar.as_mut(), self.solar_geometry.get(&def.name)) {
+                solar.axis = Some(*axis);
+                if let Some(deploy) = solar.deploy.as_mut() {
+                    deploy.seconds = Some(*seconds);
+                }
             }
             self.parts.insert(part.name.clone(), Arc::new(part));
         }

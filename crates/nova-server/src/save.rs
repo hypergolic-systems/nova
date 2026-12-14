@@ -226,10 +226,19 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     segment: segment(&b.level),
                     low_alarm: b.low,
                 }),
-                fuel_cell: p
-                    .def()
-                    .is_some_and(|d| d.fuel_cell.is_some())
-                    .then(|| pb::FuelCellState { is_active: p.fuel_cell_running, ..Default::default() }),
+                fuel_cell: p.def().is_some_and(|d| d.fuel_cell.is_some()).then(|| pb::FuelCellState {
+                    is_active: p.fuel_cell_running,
+                    refill_active: p.manifold.as_ref().is_some_and(|m| m.refilling),
+                    manifold: p.manifold.as_ref().map(|m| pb::AccumulatorState {
+                        contents: m.level.at(ut, m.capacity),
+                        segment: segment(&m.level),
+                    }),
+                }),
+                rtg: p.rtg_since.map(|since| pb::RtgState { reference_ut: since }),
+                solar_panel: p.deploy.as_ref().map(|d| pb::SolarPanelState {
+                    is_deployed: d.generating(),
+                    position: segment(&d.position),
+                }),
                 engine: p
                     .def()
                     .is_some_and(|d| d.engine.is_some())
@@ -362,11 +371,43 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
                     capacity,
                     level: level_from(bs.and_then(|s| s.segment.as_ref()), value, capacity, ut),
                     low: bs.is_some_and(|s| s.low_alarm),
+                    gauge: Default::default(),
                 })
             }
             None => None,
         };
         let def = catalog.part(&ps.part_name).cloned();
+        let cell = st.and_then(|s| s.fuel_cell.as_ref());
+        let manifold = match def.as_deref().and_then(|d| d.fuel_cell.as_ref()).and_then(|c| c.manifold) {
+            Some(m) => {
+                let saved = cell.and_then(|c| c.manifold.as_ref());
+                let value = finite(saved.map_or(m.capacity, |s| s.contents), "manifold level")?.clamp(0.0, m.capacity);
+                Some(crate::world::Manifold {
+                    capacity: m.capacity,
+                    level: level_from(saved.and_then(|s| s.segment.as_ref()), value, m.capacity, ut),
+                    refilling: cell.is_some_and(|c| c.refill_active),
+                })
+            }
+            None => None,
+        };
+        let rtg_since = match def.as_deref().and_then(|d| d.rtg_half_life) {
+            Some(_) => Some(finite(st.and_then(|s| s.rtg.as_ref()).map_or(ut, |r| r.reference_ut), "RTG reference")?),
+            None => None,
+        };
+        let deploy = match def.as_deref().and_then(|d| d.solar.as_ref()).and_then(|s| s.deploy.as_ref()) {
+            Some(_) => {
+                let saved = st.and_then(|s| s.solar_panel.as_ref());
+                let at = |v: f64| crate::world::Deploy { position: Level::constant(ut, v) };
+                Some(match saved.and_then(|s| s.position.as_ref()) {
+                    Some(seg) => {
+                        let (t, v, r) = (finite(seg.ut, "panel")?, finite(seg.value, "panel")?, finite(seg.rate, "panel")?);
+                        crate::world::Deploy { position: Level { ut: t, value: v.clamp(0.0, 1.0), rate: r } }
+                    }
+                    None => at(if saved.is_some_and(|s| s.is_deployed) { 1.0 } else { 0.0 }),
+                })
+            }
+            None => None,
+        };
         parts.push(Part {
             id: ps.id,
             parent,
@@ -381,7 +422,12 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             battery,
             feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
             ignited: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.active)),
-            fuel_cell_running: st.is_some_and(|s| s.fuel_cell.as_ref().is_some_and(|f| f.is_active)),
+            fuel_cell_running: cell.is_some_and(|f| f.is_active),
+            manifold,
+            rtg_since,
+            deploy,
+            // Never saved: off at every load (POW-21).
+            test_load: false,
             thrust_fraction: 0.0,
             devices: Devices::default(),
         });
@@ -444,6 +490,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
 
     let mut vessel = Vessel {
         id,
+        bus_gauge: Default::default(),
         name: state.name.clone(),
         revision: 1,
         stages: state

@@ -61,7 +61,12 @@ fn data_dir(name: &str) -> PathBuf {
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let core = Core::new(Config {
+        Rig::with(name, None)
+    }
+
+    /// With a catalogue of its own in place of the built-in fixture.
+    fn with(name: &str, catalog: Option<nova_server::catalog::Catalog>) -> Rig {
+        let config = Config {
             data_dir: data_dir(name),
             dev: true,
             dev_commands: true,
@@ -70,7 +75,11 @@ impl Rig {
             instance: "i".into(),
             topics_url: String::new(),
             log_path: String::new(),
-        });
+        };
+        let core = match catalog {
+            Some(c) => Core::with_catalog(config, c),
+            None => Core::new(config),
+        };
         let mut rig = Rig {
             core,
             now: 0.0,
@@ -166,11 +175,17 @@ impl Rig {
     }
 
     fn ui_command(&mut self, op: tp::command::Op) {
+        let result = self.ui_try(op);
+        assert_eq!(result.status, tp::CommandStatus::Ok as i32, "{}", result.message);
+    }
+
+    fn ui_try(&mut self, op: tp::command::Op) -> tp::CommandResult {
         let id = self.next_command;
         self.next_command += 1;
         self.topic(tp::client_message::Kind::Command(tp::Command { id, op: Some(op) }));
-        let result = self.results.last().expect("a result");
-        assert_eq!((result.id, result.status), (id, tp::CommandStatus::Ok as i32), "{}", result.message);
+        let result = self.results.last().expect("a result").clone();
+        assert_eq!(result.id, id);
+        result
     }
 
     fn subscribe(&mut self, sub: u32, kind: TopicKind, id: u32) {
@@ -324,27 +339,30 @@ fn a_battery_and_its_fuel_cell_on_the_power_topic() {
         }
         was_on = cell.on;
     }
-    // The controller: on at exactly 20%, off at exactly 80%, once a night.
+    // The controller: on at 20%, off at 80% of the batteries together, once
+    // a night (POW-15). The total is not set at the crossing: it is there
+    // to the time resolution.
     // The frames carry the instant of the event, which is between two of
     // KSP's frames, not the frame at which the server noticed.
     assert_eq!((starts.len(), stops.len()), (2, 2));
     let night_to_start = 0.8 * 18_000.0 / bus_load();
     for (k, ramp) in starts.iter().enumerate() {
-        assert_eq!(ramp.value, 3_600.0);
+        assert!((ramp.value - 3_600.0).abs() < 1e-6, "{ramp:?}");
         assert!((ramp.rate - (50.0 - bus_load())).abs() < 1e-9, "the cell against the avionics and the cooler: {ramp:?}");
         assert!((ramp.ut - (sunset + k as f64 * d.period + night_to_start)).abs() < 1e-6, "{ramp:?}");
     }
     for ramp in &stops {
-        assert_eq!(ramp.value, 14_400.0);
+        assert!((ramp.value - 14_400.0).abs() < 1e-6, "{ramp:?}");
         assert!((ramp.rate - (60.0 - bus_load())).abs() < 1e-9, "the panel alone, charging: {ramp:?}");
     }
-    assert!(lowest >= 3_600.0 - 1e-9 && lowest < 3_600.0 + bus_load() * 5.0, "down to the threshold and no further: {lowest}");
+    assert!(lowest >= 3_600.0 - 1e-6 && lowest < 3_600.0 + bus_load() * 5.0, "down to the threshold and no further: {lowest}");
     assert!(!rig.battery().low);
 
-    // Event-driven: five events an orbit (sunset, cell on, sunrise, cell
-    // off, full), each one message, against hundreds of frames.
+    // Event-driven: seven events an orbit (sunset, the gauge's caution at
+    // 30 % (POW-8), cell on, back above 30 %, sunrise, cell off, full), each
+    // one message, against hundreds of frames.
     assert!(frames > 700, "{frames}");
-    assert_eq!(rig.power_messages(from), 10);
+    assert_eq!(rig.power_messages(from), 14);
     // The cell burned hydrogen for exactly as long as it ran.
     let ran: f64 = starts.iter().zip(&stops).map(|(a, b)| b.ut - a.ut).sum();
     let burned = hydrogen_before - rig.hydrogen(rig.ut);
@@ -362,8 +380,12 @@ fn a_battery_alarm_is_raised_at_its_threshold_and_cleared_above_it() {
     assert!(!rig.battery().low);
     let from = rig.messages.len();
 
-    rig.run(539.5, 0.7);
+    rig.run(419.5, 0.7);
     assert_eq!(rig.power_messages(from), 0, "nothing to say while the battery runs down");
+    // POW-8: the gauge's caution at 30 %, on the battery and on the bus.
+    rig.run(539.5, 0.7);
+    assert_eq!(rig.power_messages(from), 1);
+    assert_eq!(rig.battery().gauge, tp::ChargeGauge::Caution as i32);
     assert!((rig.charge(rig.ut) - (18_000.0 - 30.0 * rig.ut)).abs() < 1e-6);
 
     rig.run(545.0, 0.7);
@@ -371,7 +393,8 @@ fn a_battery_alarm_is_raised_at_its_threshold_and_cleared_above_it() {
     let ramp = b.charge.unwrap();
     assert!(b.low, "the alarm is raised");
     assert_eq!((ramp.ut, ramp.value, ramp.rate), (540.0, b.low_below, -30.0), "at the threshold, at the instant it was crossed");
-    assert_eq!(rig.power_messages(from), 1);
+    assert_eq!(b.gauge, tp::ChargeGauge::Alert as i32, "and the gauge's alert at 10 %");
+    assert_eq!(rig.power_messages(from), 2);
 
     rig.run(700.0, 0.7);
     let ramp = rig.battery().charge.unwrap();
@@ -380,7 +403,7 @@ fn a_battery_alarm_is_raised_at_its_threshold_and_cleared_above_it() {
     let load = *rig.device(PowerDeviceKind::Load);
     assert!(load.on && load.power == 0.0, "wanted, and starved: {load:?}");
     assert!(rig.battery().low);
-    assert_eq!(rig.power_messages(from), 2, "the alarm, then empty");
+    assert_eq!(rig.power_messages(from), 3, "the caution, the alarm, then empty");
     rig.assert_bus_balances();
 
     // Clearing, from a save made by hand: a craft with a generator (10 W
@@ -449,9 +472,9 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
     rig.assert_bus_balances();
     let ramp = rig.battery().charge.unwrap();
     assert!(ramp.ut <= clock.ut && ramp.ut > clock.ut - d.period, "anchored in the last orbit: {ramp:?}");
-    assert!(ramp.value >= 3_600.0 - 1e-9 && ramp.value <= 18_000.0, "{ramp:?}");
+    assert!(ramp.value >= 3_600.0 - 1e-6 && ramp.value <= 18_000.0, "{ramp:?}");
     let now = rig.charge(clock.ut);
-    assert!((3_600.0 - 1e-9..=18_000.0).contains(&now), "the battery is where its controller keeps it: {now}");
+    assert!((3_600.0 - 1e-6..=18_000.0).contains(&now), "the battery is where its controller keeps it: {now}");
     // What the UI shows agrees with the day or night it is.
     // (The shadow has gone once round the orbit in the year: the schedule
     // is the one for this UT, not the one the year began with.)
@@ -483,7 +506,7 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
         let on = rig.device(PowerDeviceKind::FuelCell).on;
         if on && !was_on {
             let ramp = rig.battery().charge.unwrap();
-            assert_eq!(ramp.value, 3_600.0);
+            assert!((ramp.value - 3_600.0).abs() < 1e-6, "{ramp:?}");
             assert!((ramp.rate - (50.0 - bus_load())).abs() < 1e-9);
             let phase = (ramp.ut - (d.sunset + 0.8 * 18_000.0 / bus_load())).rem_euclid(d.period);
             assert!(phase.min(d.period - phase) < 1e-4, "{phase}");
@@ -544,4 +567,122 @@ fn a_quickload_mid_cycle_puts_the_ui_and_the_simulation_back_exactly() {
     let mut expect = first_world;
     expect.vessels.get_mut(&v).unwrap().revision = 1;
     assert_eq!(rig.core.world(), &expect);
+}
+
+/// The definitions Nova ships, every part taken on trust (no KSP).
+fn shipped() -> nova_server::catalog::Catalog {
+    nova_server::catalog::Catalog::from_dirs(None, &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")])
+}
+
+#[test]
+fn panels_unfold_and_fold_on_the_uis_command_and_a_test_load_switches_pow12_pow21_pow27() {
+    // An OKTO with a retractable SP-W 3x2 and an OX-4L that does not
+    // retract, in sunlight, from a save made by hand on the shipped parts.
+    let catalog = shipped();
+    let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+    let sun = nova_server::trajectory::sun_direction(&bodies, 1, 0.0).unwrap();
+    let mut world = nova_server::world::World::new("panels");
+    let part = |name: &str, parent: Option<usize>| nova_server::catalog::CraftPart {
+        part: name.into(),
+        parent,
+        stage: None,
+        feeds: vec![],
+        placement: Default::default(),
+        tanks: None,
+    };
+    let craft = nova_server::catalog::CraftDef {
+        name: "panels".into(),
+        title: "panels".into(),
+        parts: vec![part("probeCoreOcto.v2", None), part("solarPanels1", Some(0)), part("solarPanels4", Some(0))],
+        root_height: 0.0,
+    };
+    let kinematics = nova_server::world::Kinematics {
+        body: 1,
+        position: [sun[0] * 700_000.0, sun[1] * 700_000.0, sun[2] * 700_000.0],
+        velocity: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        angular_velocity: [0.0; 3],
+        situation: nova_server::world::Situation::Orbiting,
+    };
+    let v = world.launch_craft(&catalog, &craft, kinematics).unwrap();
+    world.scene = nova_server::world::Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with("panels", Some(catalog));
+    let path = std::env::temp_dir().join(format!("nova-power-test-{}-panels", std::process::id())).join("saves").join("panels.nvs");
+    nova_server::save::write_atomic(&path, &nova_server::save::encode(&world)).unwrap();
+    // KSP's word on the panels (ReportPartGeometry): each turns about its
+    // part's +Y; the SP-W takes 4 s to unfold, the OX-4L 6 s.
+    let geometry = |name: &str, seconds: f64| cp::PartGeometry {
+        name: name.into(),
+        sun_axis: Some(cp::Vec3d { x: 0.0, y: 1.0, z: 0.0 }),
+        deploy_seconds: seconds,
+    };
+    rig.command(cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry {
+        parts: vec![geometry("solarPanels1", 4.0), geometry("solarPanels4", 6.0)],
+    }));
+    rig.command(cp::command::Op::LoadGame(cp::LoadGame { name: "panels".into() }));
+    rig.subscribe(POWER, TopicKind::VesselPower, v);
+    rig.ut = 0.0;
+    let ids: Vec<u32> = rig.core.world().vessels[&v].parts.iter().map(|p| p.id).collect();
+    let (okto, spw, ox4) = (ids[0], ids[1], ids[2]);
+    let panel = |rig: &Rig, id: u32| *rig.power[&id].devices.iter().find(|d| d.kind == PowerDeviceKind::SolarPanel as i32).unwrap();
+    let state = |rig: &Rig, id: u32| panel(rig, id).deploy.unwrap().state;
+    // A fresh flight starts with every panel folded: nothing to give.
+    assert_eq!(state(&rig, spw), tp::DeployState::Folded as i32);
+    assert_eq!((panel(&rig, spw).available_power, panel(&rig, spw).power), (0.0, 0.0));
+    assert!(panel(&rig, spw).deploy.unwrap().retractable && !panel(&rig, ox4).deploy.unwrap().retractable);
+    let battery = rig.battery().charge.unwrap();
+    assert!((battery.rate + 5.0).abs() < 1e-9, "the avionics alone: {battery:?}");
+
+    // Extend both (the solar group's Extend all).
+    rig.frame(1.0);
+    rig.ui_command(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: vec![spw, ox4], extended: true }));
+    let d = panel(&rig, spw).deploy.unwrap();
+    assert_eq!(d.state, tp::DeployState::Extending as i32);
+    let ramp = d.position.unwrap();
+    assert_eq!((ramp.ut, ramp.value, ramp.rate), (1.0, 0.0, 0.25));
+    // KSP is told where to pose the animation.
+    let out = rig.frame(2.0);
+    let _ = out;
+    let frame = rig.last_frame.clone().unwrap();
+    let posed = frame.vessels.iter().flat_map(|vo| &vo.parts).find(|p| p.part == spw).and_then(|p| p.deploy.clone());
+    assert_eq!(posed.map(|r| (r.ut, r.value, r.rate)), Some((1.0, 0.0, 0.25)));
+    assert_eq!(panel(&rig, spw).power, 0.0, "nothing while it unfolds");
+    // The SP-W is out at t=5; the battery is full, so both panels are
+    // turned down to what the avionics take, and each could give its
+    // rating (alone along its axis, a tracking panel faces the sun).
+    rig.run(8.0, 1.0);
+    assert_eq!(state(&rig, spw), tp::DeployState::Extended as i32);
+    assert_eq!(state(&rig, ox4), tp::DeployState::Extended as i32);
+    let (a, b) = (panel(&rig, spw), panel(&rig, ox4));
+    assert!(a.available_power > 149.0 && b.available_power > 229.0, "{a:?} {b:?}");
+    assert!((a.power + b.power - 5.0).abs() < 1e-6, "{a:?} {b:?}");
+    rig.assert_bus_balances();
+
+    // The OX-4L cannot be retracted; asking changes nothing.
+    let refused = rig.ui_try(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: vec![spw, ox4], extended: false }));
+    assert_eq!(refused.status, tp::CommandStatus::Refused as i32, "{}", refused.message);
+    assert_eq!(state(&rig, spw), tp::DeployState::Extended as i32);
+    // The SP-W can; it goes on making power until it is folded (t=12).
+    rig.ui_command(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: vec![spw], extended: false }));
+    assert_eq!(state(&rig, spw), tp::DeployState::Retracting as i32);
+    assert!(panel(&rig, spw).available_power > 149.0);
+    rig.run(13.0, 1.0);
+    assert_eq!(state(&rig, spw), tp::DeployState::Folded as i32);
+    assert_eq!(panel(&rig, spw).available_power, 0.0);
+
+    // The test load: 1000 W against the OX-4L's 230 and the battery.
+    let load = |rig: &Rig| *rig.power[&okto].devices.iter().find(|d| d.kind == PowerDeviceKind::TestLoad as i32).unwrap();
+    assert!(!load(&rig).on && load(&rig).power == 0.0);
+    rig.ui_command(tp::command::Op::SetTestLoad(tp::SetTestLoad { part: okto, on: true }));
+    rig.frame(14.0);
+    // The battery gives at most its 100 W (POW-4): 330 W in all, for the
+    // avionics' 5 W first and the test load the rest (POW-18).
+    let ramp = rig.battery().charge.unwrap();
+    assert!((ramp.rate + 100.0).abs() < 1e-6, "{ramp:?}");
+    // (The panel gives its rating to the sampling of the sun's directions.)
+    assert!(load(&rig).on && (load(&rig).power + 325.0).abs() < 0.01, "{:?}", load(&rig));
+    rig.assert_bus_balances();
+    rig.ui_command(tp::command::Op::SetTestLoad(tp::SetTestLoad { part: okto, on: false }));
+    assert!(!load(&rig).on);
 }

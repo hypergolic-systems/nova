@@ -280,6 +280,7 @@ fn part_output(p: &world::Part, ut: f64) -> cp::PartOutput {
         mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
         thrust_fraction: p.thrust_fraction,
         thrust: p.thrust(),
+        deploy: p.deploy.map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
         ..Default::default()
     }
 }
@@ -2105,6 +2106,7 @@ impl Core {
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
             Op::ReportInstall(r) => self.op_report_install(r),
+            Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
             Op::StructureChanged(s) => self.op_structure_changed(&s),
             Op::OpenCraft(o) => self.op_open_craft(&o.name),
@@ -2662,6 +2664,13 @@ impl Core {
                 name: p.name.clone(),
                 command: p.command,
                 thrust_transform: p.engine.as_ref().map(|e| e.thrust_transform.clone()).unwrap_or_default(),
+                solar: p.solar.as_ref().map(|s| cp::SolarModel {
+                    // The old design measured a tracking panel on its
+                    // pivot, a fixed one on its face (`NovaSolarModule`).
+                    axis_transform: if s.tracking { crate::catalog::TRACKING_PIVOT.to_string() } else { s.sun_transform.clone() },
+                    tracking: s.tracking,
+                    deploy_animation: s.deploy.as_ref().map(|d| d.animation.clone()).unwrap_or_default(),
+                }),
             })
             .collect();
         // Not a refusal: the definition is left out and the game goes on.
@@ -2688,6 +2697,35 @@ impl Core {
             install: Some(cp::InstallCheck { parts: simulated, warnings: self.catalog.warnings().to_vec(), problems: vec![] }),
             ..Outcome::ok()
         }
+    }
+
+    /// What KSP's models say of the solar panels the server named in its
+    /// answer to the install report: where each faces and how long it takes
+    /// to unfold. Parts of the world and of the editor's document take it
+    /// up at once.
+    fn op_report_part_geometry(&mut self, report: &cp::ReportPartGeometry) -> Outcome {
+        let mut taken = 0;
+        for g in &report.parts {
+            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+            if axis.iter().any(|x| !x.is_finite()) || !(g.deploy_seconds.is_finite() && g.deploy_seconds >= 0.0) {
+                return Outcome::new(cp::Status::InvalidArgument, format!("the geometry of {} is not a number", g.name));
+            }
+            if self.catalog.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
+                taken += 1;
+            }
+        }
+        // Parts hold their definition: give them the new one.
+        let catalog = &self.catalog;
+        for v in self.world.vessels.values_mut() {
+            for p in &mut v.parts {
+                if let Some(def) = catalog.part(&p.name).filter(|d| d.solar.is_some()) {
+                    p.def = Some(def.clone());
+                    v.dirty = true;
+                }
+            }
+        }
+        log::info!(target: "install", "KSP described {taken} solar panel(s) of {}", report.parts.len());
+        Outcome::ok()
     }
 
     /// Fire the active vessel's next stage. Engines ignite; for each
@@ -2886,6 +2924,8 @@ impl Core {
         };
         let outcome = match op {
             Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
+            Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
+            Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
             Op::LoadGame(_) if self.refusal().is_some() => {
@@ -2923,6 +2963,65 @@ impl Core {
             Op::SetTankFeeds(c) => self.op_document(|doc, _| doc.set_tank_feeds(&c.parts, &c.stages)),
         };
         self.reply(origin, outcome);
+    }
+
+    /// Extend or retract panels that unfold (power.md POW-12, POW-27).
+    fn op_set_solar_deployed(&mut self, c: &tp::SetSolarDeployed) -> Outcome {
+        if c.parts.is_empty() {
+            return Outcome::new(cp::Status::InvalidArgument, "no panel named");
+        }
+        // Check everything before changing anything.
+        let mut found: Vec<(VesselId, PartId, f64)> = Vec::new();
+        for &part in &c.parts {
+            let Some(v) = self.world.find_part(part).and_then(|id| self.world.vessels.get(&id)) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            let Some(p) = v.part(part) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            let Some(deploy) = p.def().and_then(|d| d.solar.as_ref()).and_then(|s| s.deploy.as_ref()) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("{} is not a solar panel that unfolds", p.title()));
+            };
+            if !c.extended && !deploy.retractable {
+                return Outcome::new(cp::Status::Refused, format!("{} cannot be retracted once extended", p.title()));
+            }
+            found.push((v.id, part, deploy.seconds.unwrap_or(0.0)));
+        }
+        let ut = self.world.ut;
+        for (vessel, part, seconds) in found {
+            let Some(v) = self.world.vessels.get_mut(&vessel) else { continue };
+            let Some(d) = v.part_mut(part).and_then(|p| p.deploy.as_mut()) else { continue };
+            // The old module ignored a panel that was moving.
+            let at = d.position.at(ut, 1.0);
+            if d.moving() || at == if c.extended { 1.0 } else { 0.0 } {
+                continue;
+            }
+            d.start(c.extended, seconds, ut);
+            v.dirty = true;
+            self.pending.power_changed(vessel, [part]);
+            self.out_parts.entry(vessel).or_default().insert(part);
+        }
+        Outcome::ok()
+    }
+
+    /// Switch a command part's test load (power.md POW-21).
+    fn op_set_test_load(&mut self, c: &tp::SetTestLoad) -> Outcome {
+        let Some(v) = self.world.find_part(c.part).and_then(|id| self.world.vessels.get_mut(&id)) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let Some(p) = v.part_mut(c.part) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        if !p.def().is_some_and(|d| d.test_load_watts > 0.0) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("{} has no test load", p.title()));
+        }
+        if p.test_load != c.on {
+            p.test_load = c.on;
+            v.dirty = true;
+            let vessel = v.id;
+            self.pending.power_changed(vessel, [c.part]);
+        }
+        Outcome::ok()
     }
 
     fn op_set_tank_cooling(&mut self, c: &tp::SetTankCooling) -> Outcome {

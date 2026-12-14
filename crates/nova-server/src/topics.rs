@@ -378,19 +378,42 @@ fn has_power(p: &crate::world::Part) -> bool {
     p.battery.is_some()
         || p.tanks.iter().any(|t| !t.cooler_stages.is_empty())
         || p.def().is_some_and(|d| {
-            d.load_watts > 0.0 || d.generator_watts > 0.0 || d.solar_watts > 0.0 || d.fuel_cell.is_some()
+            d.load_watts > 0.0
+                || d.test_load_watts > 0.0
+                || d.light_watts > 0.0
+                || d.generator_watts > 0.0
+                || d.solar.is_some()
+                || d.fuel_cell.is_some()
         })
 }
 
-fn part_power(v: &Vessel, p: &crate::world::Part) -> pb::PartPower {
+fn ramp(l: &crate::world::Level, max: f64) -> pb::Ramp {
+    pb::Ramp { ut: l.ut, value: l.value, rate: l.rate, min: Some(0.0), max: Some(max) }
+}
+
+fn gauge(g: crate::world::Gauge) -> i32 {
+    (match g {
+        crate::world::Gauge::Nominal => pb::ChargeGauge::Nominal,
+        crate::world::Gauge::Caution => pb::ChargeGauge::Caution,
+        crate::world::Gauge::Alert => pb::ChargeGauge::Alert,
+    }) as i32
+}
+
+/// The vessel's batteries together, for `VesselPower.bus`.
+fn bus(v: &Vessel) -> Option<pb::BusCharge> {
+    let capacity: f64 = v.parts.iter().filter_map(|p| p.battery.as_ref()).map(|b| b.capacity).sum();
+    v.parts.iter().any(|p| p.battery.is_some()).then(|| pb::BusCharge { capacity, gauge: gauge(v.bus_gauge) })
+}
+
+fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
     use pb::PowerDeviceKind as Kind;
     let device = |kind: Kind, rated: f64, activity: f64, sign: f64, on: bool| pb::PowerDevice {
         kind: kind as i32,
         power: if activity == 0.0 { 0.0 } else { sign * rated * activity },
         rated_power: rated,
         on,
-        start_below: 0.0,
-        stop_above: 0.0,
+        available_power: rated,
+        ..Default::default()
     };
     let mut devices = Vec::new();
     if let Some(d) = p.def() {
@@ -398,16 +421,61 @@ fn part_power(v: &Vessel, p: &crate::world::Part) -> pb::PartPower {
         if d.load_watts > 0.0 {
             devices.push(device(Kind::Load, d.load_watts, p.devices.load, -1.0, running));
         }
-        if d.generator_watts > 0.0 {
-            devices.push(device(Kind::Generator, d.generator_watts, p.devices.generator, 1.0, running));
+        if d.test_load_watts > 0.0 {
+            devices.push(device(Kind::TestLoad, d.test_load_watts, p.devices.test_load, -1.0, running && p.test_load));
         }
-        if d.solar_watts > 0.0 {
-            devices.push(device(Kind::SolarPanel, d.solar_watts, p.devices.solar, 1.0, running && v.sunlit));
+        if d.light_watts > 0.0 {
+            devices.push(device(Kind::Light, d.light_watts, p.devices.light, -1.0, running));
+        }
+        if d.generator_watts > 0.0 {
+            match (d.rtg_half_life, p.rtg_since) {
+                (Some(half_life), Some(since)) => {
+                    // What it can give now; the solver's activity is a
+                    // fraction of its output when new.
+                    let factor = crate::catalog::rtg_decay(half_life, since, ut).0;
+                    let now = d.generator_watts * factor;
+                    devices.push(pb::PowerDevice {
+                        power: d.generator_watts * p.devices.generator,
+                        rtg: Some(pb::RtgDecay {
+                            new_power: d.generator_watts,
+                            year_loss: now * (1.0 - 2f64.powf(-crate::catalog::KERBIN_YEAR_SECONDS / half_life)),
+                        }),
+                        ..device(Kind::Rtg, now, 0.0, 1.0, running)
+                    });
+                }
+                _ => devices.push(device(Kind::Generator, d.generator_watts, p.devices.generator, 1.0, running)),
+            }
+        }
+        if let Some(solar) = &d.solar {
+            let making = p.deploy.as_ref().is_none_or(|x| x.generating());
+            let available = if running && v.sunlit && making { solar.watts * crate::world::solar_fraction(v) } else { 0.0 };
+            devices.push(pb::PowerDevice {
+                available_power: available,
+                deploy: solar.deploy.as_ref().map(|dd| {
+                    let x = p.deploy.unwrap_or(crate::world::Deploy::extended(0.0));
+                    let state = if x.position.rate > 0.0 {
+                        pb::DeployState::Extending
+                    } else if x.position.rate < 0.0 {
+                        pb::DeployState::Retracting
+                    } else if x.position.value >= 1.0 {
+                        pb::DeployState::Extended
+                    } else {
+                        pb::DeployState::Folded
+                    };
+                    pb::Deploy { state: state as i32, position: Some(ramp(&x.position, 1.0)), retractable: dd.retractable }
+                }),
+                ..device(Kind::SolarPanel, solar.watts, p.devices.solar, 1.0, running && v.sunlit && making)
+            });
         }
         if let Some(cell) = &d.fuel_cell {
             devices.push(pb::PowerDevice {
                 start_below: cell.start_below,
                 stop_above: cell.stop_above,
+                manifold: p.manifold.as_ref().map(|m| pb::Manifold {
+                    level: Some(ramp(&m.level, m.capacity)),
+                    capacity: m.capacity,
+                    refilling: m.refilling,
+                }),
                 ..device(Kind::FuelCell, cell.watts, p.devices.fuel_cell, 1.0, running && p.fuel_cell_running)
             });
         }
@@ -419,25 +487,21 @@ fn part_power(v: &Vessel, p: &crate::world::Part) -> pb::PartPower {
             kind: Kind::Cryocooler as i32,
             power: if now == 0.0 { 0.0 } else { -now },
             rated_power: rated,
+            available_power: rated,
             on: v.fault.is_none() && rated > 0.0,
-            start_below: 0.0,
-            stop_above: 0.0,
+            ..Default::default()
         });
     }
     pb::PartPower {
         part: p.id,
         battery: p.battery.as_ref().map(|b| pb::BatteryCharge {
-            charge: Some(pb::Ramp {
-                ut: b.level.ut,
-                value: b.level.value,
-                rate: b.level.rate,
-                min: Some(0.0),
-                max: Some(b.capacity),
-            }),
+            charge: Some(ramp(&b.level, b.capacity)),
             capacity: b.capacity,
             low: b.low,
             low_below: crate::catalog::BATTERY_LOW * b.capacity,
             ok_above: crate::catalog::BATTERY_OK * b.capacity,
+            gauge: gauge(b.gauge),
+            max_rate: p.def().and_then(|d| d.battery_max_rate).unwrap_or(0.0),
         }),
         devices,
     }
@@ -489,8 +553,9 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
                 sub,
                 false,
                 Payload::Power(pb::VesselPower {
-                    parts: v.parts.iter().filter(|p| has_power(p)).map(|p| part_power(v, p)).collect(),
+                    parts: v.parts.iter().filter(|p| has_power(p)).map(|p| part_power(v, p, world.ut)).collect(),
                     removed: vec![],
+                    bus: bus(v),
                 }),
             ),
             None => absent(sub, AbsentReason::Unknown, 0),
@@ -736,11 +801,11 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                         .parts
                         .iter()
                         .filter(|p| parts.contains(&p.id) && has_power(p))
-                        .map(|p| part_power(v, p))
+                        .map(|p| part_power(v, p, world.ut))
                         .collect();
                     let removed: Vec<u32> = removed.iter().copied().filter(|p| v.part(*p).is_none()).collect();
                     if !entries.is_empty() || !removed.is_empty() {
-                        out.push(data(sub, true, Payload::Power(pb::VesselPower { parts: entries, removed })));
+                        out.push(data(sub, true, Payload::Power(pb::VesselPower { parts: entries, removed, bus: bus(v) })));
                     }
                 }
             }

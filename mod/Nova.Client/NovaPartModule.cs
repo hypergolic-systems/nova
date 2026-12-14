@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using P = Nova.Protocol.Control;
@@ -22,6 +23,10 @@ namespace Nova.Client {
   public class NovaPartModule : PartModule, IPartMassModifier {
     public string thrustTransformName = "";
     public bool command;
+    // A panel that unfolds: the clip that unfolds it (Install.Solar).
+    public string deployAnimation = "";
+
+    Animation deployAnim;
 
     Transform[] thrustTransforms;
 
@@ -33,6 +38,13 @@ namespace Nova.Client {
     public double AppliedThrust { get; private set; }
 
     public override void OnStart(StartState state) {
+      if (!string.IsNullOrEmpty(deployAnimation)) {
+        Animation[] found = part.FindModelAnimators(deployAnimation);
+        deployAnim = found != null && found.Length > 0 ? found[0] : null;
+        // In the editor a panel that unfolds is shown extended (power.md
+        // POW-12); in flight it is posed from the server.
+        Pose(HighLogic.LoadedSceneIsEditor ? 1f : 0f);
+      }
       if (!HighLogic.LoadedSceneIsFlight) return;
       Register();
       if (!string.IsNullOrEmpty(thrustTransformName)) thrustTransforms = part.FindModelTransforms(thrustTransformName);
@@ -53,6 +65,31 @@ namespace Nova.Client {
     }
 
     void OnDestroy() => Unregister();
+
+    // The deploy animation held at `fraction` of its length. Sampled, not
+    // played: the position is the server's, read every frame.
+    float posed = -1f;
+    void Pose(float fraction) {
+      if (deployAnim == null || fraction == posed) return;
+      AnimationState s = deployAnim[deployAnimation];
+      if (s == null) return;
+      s.enabled = true;
+      s.weight = 1f;
+      s.speed = 0f;
+      s.normalizedTime = fraction;
+      deployAnim.Sample();
+      s.enabled = false;
+      posed = fraction;
+    }
+
+    void Update() {
+      if (deployAnim == null || !HighLogic.LoadedSceneIsFlight || part == null) return;
+      P.PartOutput output = NovaClient.Output(part.persistentId);
+      if (output == null || output.Deploy == null) return;
+      P.Ramp r = output.Deploy;
+      double at = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);
+      Pose((float)Math.Min(1.0, Math.Max(0.0, at)));
+    }
 
     void FixedUpdate() {
       if (!HighLogic.LoadedSceneIsFlight || part == null || part.vessel == null) return;

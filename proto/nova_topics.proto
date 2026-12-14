@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 9;
+  PROTOCOL_VERSION_CURRENT = 10;
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +476,23 @@ message TankSlice {
 message VesselPower {
   repeated PartPower parts = 1;
   repeated uint32 removed = 2;
+  // The vessel's batteries together. In every frame, delta or not; it
+  // replaces what the client holds. Absent when the vessel has none.
+  BusCharge bus = 3;
+}
+
+// A charge gauge (docs/design/power.md POW-8): below 30 % of capacity a
+// caution, below 10 % an alert. A level exactly on a threshold is below it
+// while it is falling.
+enum ChargeGauge {
+  CHARGE_GAUGE_NOMINAL = 0;
+  CHARGE_GAUGE_CAUTION = 1;
+  CHARGE_GAUGE_ALERT = 2;
+}
+
+message BusCharge {
+  double capacity = 1;  // joules, every battery's together
+  ChargeGauge gauge = 2;
 }
 
 message PartPower {
@@ -492,6 +509,9 @@ message BatteryCharge {
   bool low = 3;
   double low_below = 4;
   double ok_above = 5;
+  ChargeGauge gauge = 6;
+  // The most it charges or discharges at, watts; zero: no limit.
+  double max_rate = 7;
 }
 
 enum PowerDeviceKind {
@@ -503,6 +523,46 @@ enum PowerDeviceKind {
   // The cryocoolers of a part's tanks, as one consumer. Rated power is
   // what they draw at the stages they are set to.
   POWER_DEVICE_KIND_CRYOCOOLER = 5;
+  // A command part's test load: off until the player switches it on
+  // (SetTestLoad), in flight only; never saved.
+  POWER_DEVICE_KIND_TEST_LOAD = 6;
+  POWER_DEVICE_KIND_LIGHT = 7;          // draws all the time; no switch
+  // An RTG: a generator whose output decays (`rtg`). Its rated power is
+  // what it can give now.
+  POWER_DEVICE_KIND_RTG = 8;
+}
+
+// How far a panel that unfolds is unfolded.
+enum DeployState {
+  DEPLOY_STATE_FIXED = 0;       // it does not unfold
+  DEPLOY_STATE_FOLDED = 1;
+  DEPLOY_STATE_EXTENDING = 2;
+  DEPLOY_STATE_EXTENDED = 3;
+  DEPLOY_STATE_RETRACTING = 4;  // still making power until it is folded
+}
+
+message Deploy {
+  DeployState state = 1;
+  // 0 folded to 1 extended; moving at a constant rate while it moves.
+  Ramp position = 2;
+  // It can be folded again in flight.
+  bool retractable = 3;
+}
+
+message RtgDecay {
+  double new_power = 1;   // watts when new
+  // Watts its output is expected to lose over the next Kerbin year
+  // (9 203 545 s), at the half-life.
+  double year_loss = 2;
+}
+
+// A fuel cell's own store of reactants, litres of the mix.
+message Manifold {
+  Ramp level = 1;  // min 0, max capacity
+  double capacity = 2;
+  // Being refilled from the tanks: from when it fell to a tenth until it
+  // is full.
+  bool refilling = 3;
 }
 
 // One consumer or producer of electric charge. Its power is constant
@@ -518,10 +578,19 @@ message PowerDevice {
   // wanted may still deliver less than its rating (no reactants, or nowhere
   // for the power to go).
   bool on = 4;
-  // Fuel cells: the controller switches the cell on when a battery falls to
-  // `start_below` of its capacity and off when one rises to `stop_above`.
+  // Fuel cells: the controller switches the cell on when the vessel's
+  // batteries together fall to `start_below` of their capacity and off
+  // when they rise to `stop_above`. With no battery it is always on.
   double start_below = 5;
   double stop_above = 6;
+  // Watts it could give now, at most `rated_power`: a solar panel's
+  // rating times the share its vessel's layout gives (docs/design/power.md
+  // POW-11), zero in shadow or while it is not making power. For every
+  // other kind, `rated_power`.
+  double available_power = 7;
+  Deploy deploy = 8;           // solar panels
+  RtgDecay rtg = 9;            // RTGs
+  Manifold manifold = 10;      // fuel cells with one
 }
 
 // ---------------------------------------------------------------------------
@@ -792,6 +861,8 @@ message Command {
   uint32 id = 1;  // chosen by the client, unique among its unanswered commands
   oneof op {
     SetTankCooling set_tank_cooling = 10;
+    SetSolarDeployed set_solar_deployed = 11;
+    SetTestLoad set_test_load = 12;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1048,6 +1119,23 @@ message RecoverVessel {
 
 message TerminateVessel {
   uint32 vessel = 1;
+}
+
+// Extend or retract panels that unfold (docs/design/power.md POW-12,
+// POW-27), on vessels in flight. Each named part must be such a panel
+// (UNKNOWN_TARGET); retracting one that cannot be retracted in flight is
+// REFUSED, and then nothing changes. A panel already where it is asked to
+// be, or moving, is left as it is. Each move takes the length of the
+// panel's animation.
+message SetSolarDeployed {
+  repeated uint32 parts = 1;
+  bool extended = 2;
+}
+
+// Switch a command part's test load (POW-21), in flight.
+message SetTestLoad {
+  uint32 part = 1;
+  bool on = 2;
 }
 
 message SetTankCooling {

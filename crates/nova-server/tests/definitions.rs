@@ -170,7 +170,7 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     let core = part("probeCore");
     assert_eq!((core.title.as_str(), core.dry_mass, core.battery, core.load_watts, core.command), ("OKTO Probe Core", 100.0, Some(18_000.0), 30.0, true));
     assert_eq!(part("rtg").generator_watts, 40.0);
-    assert_eq!(part("solarPanel").solar_watts, 60.0);
+    assert_eq!(part("solarPanel").solar.as_ref().map(|s| s.watts), Some(60.0));
     assert_eq!((part("solarPanel").dry_mass, part("monoTank").dry_mass, part("cryoTank").dry_mass), (5.0, 40.0, 350.0));
 
     let cryo: Vec<(&str, f64, i32)> = part("cryoTank").tanks.iter().map(|t| (t.resource.as_str(), t.capacity, t.tier)).collect();
@@ -279,11 +279,16 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.command), 29);
     assert_eq!(with(&|p| p.decoupler.is_some()), 15);
     assert_eq!(with(&|p| p.fuel_cell.is_some()), 2);
-    assert_eq!(with(&|p| p.solar_watts > 0.0), 1, "the one fixed panel; the seven that unfold are inert");
-    assert_eq!(with(&|p| p.generator_watts > 0.0), 1, "the RTG, as a constant generator");
+    // Every panel is simulated (power.md POW-12): one fixed, seven that unfold.
+    assert_eq!(with(&|p| p.solar.is_some()), 8);
+    assert_eq!(with(&|p| p.solar.as_ref().is_some_and(|s| s.deploy.is_some())), 7);
+    assert_eq!(with(&|p| p.generator_watts > 0.0 && p.rtg_half_life.is_some()), 1, "the RTG, decaying (POW-13)");
+    assert_eq!(with(&|p| p.light_watts > 0.0), 1, "the spotlight's draw (POW-23)");
+    assert_eq!(with(&|p| p.test_load_watts > 0.0), 29, "a test load on every command part (POW-21)");
+    assert_eq!(with(&|p| p.fuel_cell.as_ref().is_some_and(|c| c.manifold.is_some())), 2, "both fuel cells' manifolds (POW-16)");
     assert_eq!(with(&|p| p.crew_capacity > 0), 14);
     let inert = |kind: &str| with(&|p| p.inert.contains_key(kind));
-    let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).chain([("solar", inert("solar"))]).collect();
+    let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).collect();
     assert_eq!(
         counts,
         vec![
@@ -294,13 +299,11 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("antenna", 42),
             ("docking_port", 8),
             ("data_storage", 8),
-            ("light", 1),
             ("thermometer", 1),
             ("mystery_goo", 1),
             ("landing_leg", 3),
             ("radiator", 6),
             ("effects", 2),
-            ("solar", 7),
         ]
     );
 }
@@ -324,7 +327,9 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     // Declared and kept, not simulated yet.
     assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["antenna", "data_storage", "reaction_wheel"]);
     assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));
-    assert_eq!(core.unused.keys().map(String::as_str).collect::<Vec<_>>(), vec!["battery.max_rate_w", "load.test_power_w"]);
+    // Its battery's rate (POW-4) and its test load (POW-21) are simulated.
+    assert!(core.unused.is_empty());
+    assert_eq!((core.battery_max_rate, core.test_load_watts), (Some(100.0), 1000.0));
     assert_eq!(part("batteryBankMini").battery, Some(1_800_000.0));
     assert!(!part("batteryBankMini").command);
     let tanks = |name: &str| part(name).tanks.iter().map(|t| (t.resource.as_str(), t.capacity, t.tier)).collect::<Vec<_>>();

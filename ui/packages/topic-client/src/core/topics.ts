@@ -13,6 +13,7 @@ import {
   type Clock,
   type CraftFiles,
   type EditorCraft,
+  type BusCharge,
   type PartPower,
   type PartTanks,
   type Session,
@@ -80,8 +81,22 @@ export const VesselStructureTopic: TopicDef<VesselStructure, 'structure'> =
 export const VesselTanksTopic: TopicDef<ReadonlyMap<number, PartTanks>, 'tanks'> =
   keyed(TopicKind.VESSEL_TANKS, 'vessel', 'tanks', (p) => p.parts, (p) => p.removed, (e) => e.part);
 
-export const VesselPowerTopic: TopicDef<ReadonlyMap<number, PartPower>, 'power'> =
-  keyed(TopicKind.VESSEL_POWER, 'vessel', 'power', (p) => p.parts, (p) => p.removed, (e) => e.part);
+/**
+ * A vessel's power by part, and its batteries together (`bus`: in every
+ * frame, delta or not, replacing the last; absent with no battery).
+ */
+export type VesselPowerState = ReadonlyMap<number, PartPower> & { readonly bus?: BusCharge };
+
+const powerParts = keyed(TopicKind.VESSEL_POWER, 'vessel', 'power', (p) => p.parts, (p) => p.removed, (e) => e.part);
+
+export const VesselPowerTopic: TopicDef<VesselPowerState, 'power'> = {
+  ...powerParts,
+  reduce(prev, p, delta) {
+    const next = powerParts.reduce(prev, p, delta) as Map<number, PartPower> & { bus?: BusCharge };
+    next.bus = p.bus;
+    return next;
+  },
+};
 
 /** The celestial bodies, as KSP reported them. Never a delta. */
 export const BodiesTopic: TopicDef<BodyList, 'bodies'> =

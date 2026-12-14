@@ -130,6 +130,112 @@ pub struct Battery {
     pub level: Level,
     /// The low-charge alarm is raised (see [`catalog::BATTERY_LOW`]).
     pub low: bool,
+    /// Its charge gauge (power.md POW-8).
+    pub gauge: Gauge,
+}
+
+/// A charge gauge (power.md POW-8): below [`catalog::GAUGE_CAUTION`] of
+/// capacity a caution, below [`catalog::GAUGE_ALERT`] an alert.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Gauge {
+    #[default]
+    Nominal,
+    Caution,
+    Alert,
+}
+
+impl Gauge {
+    /// For a charge `level` of `capacity` changing at `rate`. A level
+    /// exactly on a threshold is below it while it is falling.
+    pub fn of(level: f64, rate: f64, capacity: f64) -> Gauge {
+        let below = |fraction: f64| {
+            let at = fraction * capacity;
+            level < at || (level == at && rate < 0.0)
+        };
+        if !(capacity > 0.0) {
+            Gauge::Nominal
+        } else if below(catalog::GAUGE_ALERT) {
+            Gauge::Alert
+        } else if below(catalog::GAUGE_CAUTION) {
+            Gauge::Caution
+        } else {
+            Gauge::Nominal
+        }
+    }
+}
+
+/// A fuel cell's own store of reactants (power.md POW-16): litres of the
+/// mix, launched full, refilled from the tanks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Manifold {
+    pub capacity: f64,
+    pub level: Level,
+    /// Being refilled: from when it fell to a tenth until it is full.
+    pub refilling: bool,
+}
+
+/// How far a panel that unfolds is unfolded (power.md POW-12): 0 folded,
+/// 1 extended, moving at `±1 / seconds` while it unfolds or folds.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Deploy {
+    pub position: Level,
+}
+
+impl Deploy {
+    pub fn folded(ut: f64) -> Deploy {
+        Deploy { position: Level::constant(ut, 0.0) }
+    }
+
+    pub fn extended(ut: f64) -> Deploy {
+        Deploy { position: Level::constant(ut, 1.0) }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.position.rate != 0.0
+    }
+
+    /// It makes power: extended, or folding and not yet folded (the old
+    /// design's `IsDeployed`, which turned false when the animation
+    /// ended).
+    pub fn generating(&self) -> bool {
+        self.position.rate < 0.0 || (self.position.rate == 0.0 && self.position.value >= 1.0)
+    }
+
+    /// When the move under way ends, if one is.
+    pub fn ends(&self) -> Option<f64> {
+        let p = &self.position;
+        if p.rate > 0.0 {
+            Some(p.ut + (1.0 - p.value) / p.rate)
+        } else if p.rate < 0.0 {
+            Some(p.ut + p.value / -p.rate)
+        } else {
+            None
+        }
+    }
+
+    /// Start moving towards `extended` at `ut`, taking `seconds` for the
+    /// whole way; at once if `seconds` is zero.
+    pub fn start(&mut self, extended: bool, seconds: f64, ut: f64) {
+        let from = self.position.at(ut, 1.0);
+        let to = if extended { 1.0 } else { 0.0 };
+        self.position = if seconds > 0.0 && from != to {
+            Level { ut, value: from, rate: if extended { 1.0 / seconds } else { -1.0 / seconds } }
+        } else {
+            Level::constant(ut, to)
+        };
+    }
+
+    /// Settle a move that has ended by `ut`. Whether it did.
+    pub fn settle(&mut self, ut: f64) -> bool {
+        match self.ends() {
+            Some(end) if end <= ut => {
+                let to = if self.position.rate > 0.0 { 1.0 } else { 0.0 };
+                self.position = Level::constant(end, to);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// What a part's electrical devices are doing: fraction of rated power,
@@ -140,6 +246,10 @@ pub struct Devices {
     pub generator: f64,
     pub solar: f64,
     pub fuel_cell: f64,
+    pub test_load: f64,
+    pub light: f64,
+    /// A fuel cell's manifold being refilled, as a fraction of its rate.
+    pub refill: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +277,14 @@ pub struct Part {
     pub ignited: bool,
     /// Fuel cells: switched on by the controller.
     pub fuel_cell_running: bool,
+    /// Fuel cells: their own store of reactants.
+    pub manifold: Option<Manifold>,
+    /// RTGs: the UT their decay counts from, the first moment they flew.
+    pub rtg_since: Option<f64>,
+    /// Panels that unfold.
+    pub deploy: Option<Deploy>,
+    /// Command parts: the test load is switched on. Never saved.
+    pub test_load: bool,
     /// Engines: fraction of maximum thrust being delivered, from the solver.
     pub thrust_fraction: f64,
     pub devices: Devices,
@@ -303,6 +421,8 @@ pub struct Vessel {
     pub dirty: bool,
     /// Solar arrays are lit. From the simulation.
     pub sunlit: bool,
+    /// The gauge of its batteries together (power.md POW-8).
+    pub bus_gauge: Gauge,
     /// Why the resource simulation of this vessel has stopped, if it has
     /// (solver-spec §6.6). Nothing flows on a vessel in this state.
     pub fault: Option<String>,
@@ -732,10 +852,21 @@ impl World {
                         tank
                     })
                     .collect(),
-                battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
+                battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false, gauge: Gauge::Nominal }),
                 feeds: cp.feeds.to_vec(),
                 ignited: false,
                 fuel_cell_running: false,
+                // Primed (the old `ComponentFactory.CreateFuelCell`).
+                manifold: pd.fuel_cell.as_ref().and_then(|c| c.manifold).map(|m| Manifold {
+                    capacity: m.capacity,
+                    level: Level::constant(ut, m.capacity),
+                    refilling: false,
+                }),
+                // Its age counts from its first moment in flight.
+                rtg_since: pd.rtg_half_life.map(|_| ut),
+                // A fresh flight starts with every panel folded.
+                deploy: pd.solar.as_ref().and_then(|s| s.deploy.as_ref()).map(|_| Deploy::folded(ut)),
+                test_load: false,
                 thrust_fraction: 0.0,
                 devices: Devices::default(),
             });
@@ -766,6 +897,7 @@ impl World {
                 static_pressure_kpa: 0.0,
                 dirty: true,
                 sunlit: true,
+                bus_gauge: Gauge::Nominal,
                 fault: None,
             },
         );
@@ -843,6 +975,7 @@ impl World {
                 s.retain(|id| members.contains(id));
             }
             let mut new = Vessel {
+                bus_gauge: Default::default(),
                 id,
                 name: format!("{} Debris", v.name),
                 revision: 1,
@@ -1052,6 +1185,64 @@ pub fn orbit_situation(bodies: &nova_sim::Ephemeris, orbit: &Orbit) -> Situation
     } else {
         Situation::Orbiting
     }
+}
+
+/// Samples of the sun's direction over the sphere in [`solar_fraction`]
+/// (the old `SolarOptimizer.SampleCount`).
+const SUN_SAMPLES: usize = 200;
+
+/// What a vessel's panels give together, as a fraction of their ratings,
+/// with the vessel held at the best attitude for its own layout (power.md
+/// POW-11; the old design's `SolarOptimizer.ComputeOptimalRate` and
+/// `VirtualVessel.ComputeSolarRates`). Of the panels that are making
+/// power: a fixed panel gives its rating times the cosine of the sun's
+/// angle to its face, a tracking panel its rating times the sine of the
+/// sun's angle to its axis; the vessel's output is the best total over
+/// 200 directions of the sun spread evenly over the sphere (a Fibonacci
+/// spiral), and every panel is given the same fraction of its rating.
+///
+/// A panel's face or axis is KSP's ([`catalog::SolarDef::axis`]), turned
+/// into the vessel's axes by the part's rest pose. Until KSP has said
+/// where every such panel faces the layout is not known, and every panel
+/// gives its full rating (power.md POW-40, provisional).
+pub fn solar_fraction(v: &Vessel) -> f64 {
+    let mut panels: Vec<([f64; 3], f64, bool)> = Vec::new();
+    let mut rated = 0.0;
+    for p in &v.parts {
+        let Some(solar) = p.def().and_then(|d| d.solar.as_ref()) else { continue };
+        if !p.deploy.as_ref().is_none_or(Deploy::generating) || !(solar.watts > 0.0) {
+            continue;
+        }
+        let Some(axis) = solar.axis else { return 1.0 };
+        let rot = p.placement.org_rot.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
+        panels.push((quat_rotate(quat_unit(rot), axis), solar.watts, solar.tracking));
+        rated += solar.watts;
+    }
+    if !(rated > 0.0) {
+        return 0.0;
+    }
+    let golden = std::f64::consts::PI * (3.0 - 5.0f64.sqrt());
+    let mut best = 0.0f64;
+    for i in 0..SUN_SAMPLES {
+        let y = 1.0 - (2.0 * i as f64 + 1.0) / SUN_SAMPLES as f64;
+        let r = (1.0 - y * y).sqrt();
+        let theta = golden * i as f64;
+        let d = [theta.cos() * r, y, theta.sin() * r];
+        let mut total = 0.0;
+        for (axis, watts, tracking) in &panels {
+            let dot = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+            if *tracking {
+                let perp = 1.0 - dot * dot;
+                if perp > 0.0 {
+                    total += watts * perp.sqrt();
+                }
+            } else if dot > 0.0 {
+                total += watts * dot;
+            }
+        }
+        best = best.max(total);
+    }
+    (best / rated).clamp(0.0, 1.0)
 }
 
 /// `root` and everything below it.

@@ -39,6 +39,9 @@ pub mod topics;
 pub mod trajectory;
 pub mod world;
 
+#[cfg(test)]
+mod power_tests;
+
 /// Build id: stamped by the release process through `NOVA_BUILD_ID` at
 /// compile time, otherwise the crate version marked as a development build.
 pub const BUILD: &str = match option_env!("NOVA_BUILD_ID") {

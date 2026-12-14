@@ -135,6 +135,43 @@ namespace Nova.Client {
       }
     }
 
+    // A solar panel's model, as the server needs it (power.md POW-11,
+    // POW-12): the direction of its face (a fixed panel: the transform's
+    // forward axis) or of the axis it turns about (a tracking panel: the
+    // transform's up axis), in the part's own axes; and how long its
+    // deploy animation takes. The clip is the named one, else the model's
+    // first animation's first clip (the old NovaDeployableSolarModule's
+    // ResolveAnimation: mods that replace meshes rename clips).
+    static P.PartGeometry Solar(Part prefab, string name, P.SolarModel model, out string clip) {
+      var g = new P.PartGeometry { Name = name, SunAxis = new P.Vec3d() };
+      Transform t = string.IsNullOrEmpty(model.AxisTransform) ? null : prefab.FindModelTransform(model.AxisTransform);
+      if (t != null) {
+        Vector3 axis = prefab.transform.InverseTransformDirection(model.Tracking ? t.up : t.forward);
+        g.SunAxis = Vec(axis.normalized);
+      }
+      clip = "";
+      if (!string.IsNullOrEmpty(model.DeployAnimation)) {
+        Animation[] animations = prefab.FindModelAnimators(model.DeployAnimation);
+        Animation found = animations != null && animations.Length > 0 ? animations[0] : null;
+        if (found != null) {
+          clip = model.DeployAnimation;
+        } else {
+          foreach (Animation a in prefab.FindModelComponents<Animation>()) {
+            foreach (AnimationState state in a) {
+              clip = state.name;
+              found = a;
+              break;
+            }
+            if (found != null) break;
+          }
+        }
+        AnimationClip c = found != null && !string.IsNullOrEmpty(clip) ? found.GetClip(clip) : null;
+        g.DeploySeconds = c != null ? c.length : 0.0;
+        if (c == null) clip = "";
+      }
+      return g;
+    }
+
     // Take stock behaviour off the prefabs of the parts the server
     // simulates: every stock module and every stock resource goes, and one
     // NovaPartModule goes on. From then on no instance of the part runs any
@@ -143,7 +180,12 @@ namespace Nova.Client {
     //
     // STAND-IN: with parts of Nova's own the config would carry the Nova
     // module itself and there would be nothing to take off.
+    // What the server asked to have measured on the solar panels' models,
+    // answered with ReportPartGeometry once the parts are taken over.
+    public static readonly List<P.PartGeometry> Geometry = new List<P.PartGeometry>();
+
     public static void TakeOver(IEnumerable<P.SimulatedPart> parts) {
+      Geometry.Clear();
       foreach (P.SimulatedPart simulated in parts) {
         AvailablePart info = PartLoader.getPartInfoByName(simulated.Name);
         if (info == null || info.partPrefab == null) {
@@ -152,6 +194,9 @@ namespace Nova.Client {
         }
         Part prefab = info.partPrefab;
         if (prefab.FindModuleImplementing<NovaPartModule>() != null) continue;
+        // Measured before anything comes off: the model as it loaded.
+        string clip = "";
+        if (simulated.Solar != null) Geometry.Add(Solar(prefab, simulated.Name, simulated.Solar, out clip));
 
         // Presentation only: the engine shroud is the stock module's to
         // show and drop; without the module it would stay on for ever.
@@ -171,6 +216,7 @@ namespace Nova.Client {
         var nova = (NovaPartModule)prefab.AddModule(node, true);
         nova.thrustTransformName = simulated.ThrustTransform ?? "";
         nova.command = simulated.Command;
+        nova.deployAnimation = clip;
         // Stock staging has nothing to stage on this part.
         prefab.stagingIcon = "";
         prefab.inverseStage = -1;

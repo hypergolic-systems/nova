@@ -10,7 +10,7 @@
 // adapter names them as unserved; it does not guess at them.
 
 import type { PartPower, PartTanks } from '@nova/topic-client/proto';
-import { PowerDeviceKind } from '@nova/topic-client/proto';
+import { ChargeGauge, DeployState, PowerDeviceKind, type BusCharge } from '@nova/topic-client/proto';
 import {
   type Notice,
   type Ramp,
@@ -39,6 +39,20 @@ export interface ServerInput {
   parts?: { id: number; title: string }[];
   tanks?: ReadonlyMap<number, PartTanks>;
   power?: ReadonlyMap<number, PartPower>;
+  /** The vessel's batteries together (VesselPower.bus). */
+  bus?: BusCharge;
+}
+
+/** SetSolarDeployed: these panels, extended or retracted. */
+export interface SolarCommand {
+  parts: number[];
+  extended: boolean;
+}
+
+/** SetTestLoad. */
+export interface TestLoadCommand {
+  part: number;
+  on: boolean;
 }
 
 export interface CoolerCommand {
@@ -54,6 +68,10 @@ export interface ServerBuilt {
   notices: Notice[];
   /** Control id to the SetTankCooling command it sends. */
   coolers: Map<string, CoolerCommand>;
+  /** Control id to the SetSolarDeployed command it sends. */
+  solar: Map<string, SolarCommand>;
+  /** Control id to the SetTestLoad command it sends. */
+  testLoads: Map<string, TestLoadCommand>;
   /** What the server has no topic for. */
   unserved: SubsystemId[];
 }
@@ -78,6 +96,8 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
   const extras: ServerBuilt['extras'] = {};
   const notices: Notice[] = [];
   const coolers: ServerBuilt['coolers'] = new Map();
+  const solarCommands: ServerBuilt['solar'] = new Map();
+  const testLoads: ServerBuilt['testLoads'] = new Map();
   const titles = new Map(input.parts?.map((p) => [p.id, p.title]));
   const title = (id: number): string => titles.get(id) ?? `Part ${id}`;
   // Structure order where there is one; the topic's own order until then.
@@ -169,29 +189,65 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
     const parts: Record<string, string[]> = {};
     let capacity = 0;
     let low = false;
+    // Panels that unfold: the folded ones Extend all takes out, the
+    // extended ones that retract, Retract all.
+    const folded: number[] = [];
+    const retractable: number[] = [];
+    const gaugeNote = (g: ChargeGauge): string | undefined =>
+      g === ChargeGauge.ALERT ? 'below 10 %' : g === ChargeGauge.CAUTION ? 'below 30 %' : undefined;
     for (const [part, entry] of ordered(input.power)) {
       const b = entry.battery;
       if (b?.charge) {
         const id = `pwr/ec/${part}`;
-        batteries.push({ id, code: 'EC', name: title(part), unit: 'J', count: 1, amount: ramp(b.charge, b.capacity) });
+        batteries.push({ id, code: 'EC', name: title(part), unit: 'J', count: 1, amount: ramp(b.charge, b.capacity), note: gaugeNote(b.gauge) });
         parts[id] = [String(part)];
         if (b.low) low = true;
       }
       entry.devices.forEach((d, i) => {
-        const producer = d.kind !== PowerDeviceKind.LOAD && d.kind !== PowerDeviceKind.CRYOCOOLER;
+        const producer =
+          d.kind === PowerDeviceKind.SOLAR_PANEL || d.kind === PowerDeviceKind.FUEL_CELL || d.kind === PowerDeviceKind.GENERATOR || d.kind === PowerDeviceKind.RTG;
         const magnitude = Math.abs(d.power);
         const u: Unit = { id: `pwr/dev/${part}:${i}`, name: title(part), count: 1, active: d.on ? 1 : 0, state: d.on ? 'on' : 'off', value: magnitude };
         parts[u.id] = [String(part)];
-        if (producer) capacity += d.on ? d.ratedPower : 0;
-        if (d.on && magnitude < d.ratedPower - 0.005) u.note = `of ${qty(d.ratedPower, 'W')}`;
+        // What it could give now: a panel's share of its rating in sun.
+        const could = d.kind === PowerDeviceKind.SOLAR_PANEL ? d.availablePower : d.ratedPower;
+        if (producer) capacity += d.on ? could : 0;
+        if (d.on && magnitude < could - 0.005) u.note = `of ${qty(could, 'W')}`;
         if (d.kind === PowerDeviceKind.SOLAR_PANEL) {
-          if (!d.on) Object.assign(u, { state: 'standby', note: 'no sun' });
+          const deploy = d.deploy;
+          const moving = deploy && (deploy.state === DeployState.EXTENDING || deploy.state === DeployState.RETRACTING);
+          if (deploy?.state === DeployState.FOLDED) {
+            Object.assign(u, { state: 'standby', note: 'folded' });
+            folded.push(part);
+            const id = `solar/${part}/extend`;
+            solarCommands.set(id, { parts: [part], extended: true });
+            u.control = { id, label: 'Extend', pending: opts.pending?.(id) };
+          } else if (moving) {
+            Object.assign(u, { state: deploy.state === DeployState.EXTENDING ? 'standby' : u.state, note: deploy.state === DeployState.EXTENDING ? 'extending' : 'retracting' });
+          } else if (!d.on) {
+            Object.assign(u, { state: 'standby', note: 'no sun' });
+          }
+          if (deploy?.state === DeployState.EXTENDED && deploy.retractable) {
+            retractable.push(part);
+            const id = `solar/${part}/retract`;
+            solarCommands.set(id, { parts: [part], extended: false });
+            u.control = { id, label: 'Retract', pending: opts.pending?.(id) };
+          }
           solar.push(u);
         } else if (d.kind === PowerDeviceKind.FUEL_CELL) {
           if (!d.on) Object.assign(u, { state: 'standby', note: `starts below ${fmtPercent(d.startBelow)}` });
+          const m = d.manifold;
+          if (m?.level && m.capacity > 0) {
+            const store = `store ${fmtPercent(Math.max(0, Math.min(1, (m.level.value + m.level.rate * Math.max(0, ut - m.level.ut)) / m.capacity)))}${m.refilling ? ', refilling' : ''}`;
+            u.note = u.note ? `${u.note}, ${store}` : store;
+          }
           capacity += d.on ? 0 : d.ratedPower;
           cells.push(u);
-        } else if (d.kind === PowerDeviceKind.GENERATOR) {
+        } else if (d.kind === PowerDeviceKind.GENERATOR || d.kind === PowerDeviceKind.RTG) {
+          if (d.rtg && d.rtg.newPower > 0) {
+            const left = `${fmtPercent(d.ratedPower / d.rtg.newPower)} of new, −${qty(d.rtg.yearLoss, 'W')} a year`;
+            u.note = u.note ? `${u.note}, ${left}` : left;
+          }
           generators.push(u);
         } else if (d.kind === PowerDeviceKind.CRYOCOOLER) {
           // One per part with cooled tanks. Short of power it runs less:
@@ -200,23 +256,54 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
           u.note = u.note ? `cryocooler, ${u.note}` : 'cryocooler';
           coolerLoads.push(u);
         } else {
+          if (d.kind === PowerDeviceKind.TEST_LOAD) {
+            const id = `testload/${part}/${d.on ? 'off' : 'on'}`;
+            testLoads.set(id, { part, on: !d.on });
+            u.note = u.note ? `test load, ${u.note}` : 'test load';
+            u.control = { id, label: 'Load', on: d.on, pending: opts.pending?.(id) };
+          } else if (d.kind === PowerDeviceKind.LIGHT) {
+            u.note = u.note ? `light, ${u.note}` : 'light';
+          }
           loads.push(u);
         }
       });
     }
+    let solarGroup: Unit['control'];
+    if (folded.length > 0) {
+      const id = 'solar/all/extend';
+      solarCommands.set(id, { parts: folded, extended: true });
+      solarGroup = { id, label: 'Extend all', pending: opts.pending?.(id) };
+    } else if (retractable.length > 0) {
+      const id = 'solar/all/retract';
+      solarCommands.set(id, { parts: retractable, extended: false });
+      solarGroup = { id, label: 'Retract all', pending: opts.pending?.(id) };
+    }
     const supply = [
-      ...groupUnits('pwr/solar', 'Solar arrays', solar),
+      ...groupUnits('pwr/solar', 'Solar arrays', solar, solarGroup),
       ...groupUnits('pwr/rtg', 'RTGs', generators),
       ...groupUnits('pwr/cell', 'Fuel cells', cells),
     ];
-    // Cryocoolers have a kind of their own; every other consumer shares
-    // one, so they cannot be sorted into avionics, wheels and the rest as
-    // the mod path does.
+    // Cryocoolers have a kind of their own; avionics, test loads and lights
+    // are kinds of their own too, and share the Loads group by part.
     const demand = [...groupUnits('pwr/cooler', 'Cryocoolers', coolerLoads), ...groupUnits('pwr/load', 'Loads', loads)];
     const sub = powerSubsystem(batteryStore(batteries, ut), supply, demand, capacity, 'live');
     if (sub) {
       subsystems.pwr = sub;
       extras.pwr = { parts };
+      // The charge gauge of the batteries together (power.md POW-8).
+      const bus = input.bus?.gauge ?? ChargeGauge.NOMINAL;
+      if (bus !== ChargeGauge.NOMINAL) {
+        notices.push({
+          id: `${input.vesselId}/pwr/gauge`,
+          vesselId: input.vesselId,
+          subsystem: 'pwr',
+          title: bus === ChargeGauge.ALERT ? 'Charge below 10 %' : 'Charge below 30 %',
+          kind: 'condition',
+          severity: bus === ChargeGauge.ALERT ? 'warning' : 'caution',
+          ut: null,
+          ref: sub.stores[0]?.id,
+        });
+      }
       // The server raises this one itself, with its own thresholds.
       if (low) {
         notices.push({
@@ -233,5 +320,5 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
     }
   }
 
-  return { subsystems, extras, notices, coolers, unserved: ['thm', 'lss', 'com', 'crw', 'sci'] };
+  return { subsystems, extras, notices, coolers, solar: solarCommands, testLoads, unserved: ['thm', 'lss', 'com', 'crw', 'sci'] };
 }

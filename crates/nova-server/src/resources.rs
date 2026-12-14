@@ -78,18 +78,35 @@
 //!   solver-spec §3.5). No fuel lines.
 //! - Drain rank is the staging order: a store discarded earlier is drawn
 //!   first and refilled last, wherever a consumer reaches both.
-//! - An engine is a load in class 1 whose demand is the throttle; avionics
-//!   and cryocoolers are loads in class 0 (the old design's `Priority.High`
-//!   for both: a shortage of power is shared between them); an RTG and a solar panel are producers; a fuel
-//!   cell is a producer that is curtailed before them. Boil-off is a class 0
-//!   load on a private node of its tank, so that it drains that tank and no
-//!   other; its demand is the fraction the cryocooler leaves.
-//! - A solar panel's demand is bound to the vessel's sunlight condition,
-//!   which a periodic schedule switches at shadow entry and exit while the
-//!   vessel is on rails.
-//! - A fuel cell is switched by watches on every battery (provisional: the
-//!   time layer has no watch on a sum of stores); a battery's low-charge
-//!   alarm is a pair of watches.
+//! - Loads are served by class (power.md POW-18): avionics, cryocoolers and
+//!   boil-off in [`CLASS_HIGH`] (the old design's `Priority.High`: a
+//!   shortage of power is shared between avionics and coolers); engines in
+//!   [`CLASS_ENGINE`], whose demand is the throttle; the test load, lights
+//!   and the refilling of a fuel cell's manifold in [`CLASS_LOW`] (the old
+//!   `Priority.Low`, the default). Boil-off sits on a private node of its
+//!   tank, so that it drains that tank and no other; its demand is the
+//!   fraction the cryocooler leaves.
+//! - Solar panels, RTGs and fuel cells are producers; a fuel cell is
+//!   curtailed before panels and RTGs (POW-17 differs: DEC-120).
+//! - A battery charges and discharges at most at its rate (POW-4).
+//! - A solar panel's demand is the fraction of its rating its vessel's
+//!   layout gives ([`crate::world::solar_fraction`], POW-11), zero while it
+//!   is folded or unfolding (POW-12), and is bound to the vessel's sunlight
+//!   condition, which a periodic schedule switches at shadow entry and exit
+//!   while the vessel is on rails.
+//! - An RTG's demand is what its decay has left of it, a step every 46
+//!   days ([`catalog::rtg_decay`], POW-13).
+//! - A fuel cell is switched by watches on the vessel's batteries together
+//!   ([`Sim::watch_total`], POW-15), and runs all the time on a vessel with
+//!   no battery. It draws from its manifold, a store of its own, which a
+//!   load refills from the tanks of its stage when the manifold falls to a
+//!   tenth, until it is full (POW-16).
+//! - A battery's low-charge alarm is a pair of watches; its charge gauge,
+//!   and the gauge of the batteries together, are told by watches at the
+//!   gauge's thresholds (POW-7, POW-8).
+//! - Panels that unfold and RTGs change on their own at known times (a
+//!   move ending, a decay step). Those times bound each advance like the
+//!   end of a sunlight window, and the vessel is brought in line there.
 //!
 //! Sunlight follows the vessel's rails ([`sunlight`]): day and night in a
 //! cycle for a closed orbit (the shadow of the body orbited) and for a
@@ -119,6 +136,25 @@ use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NE
 
 /// A boil-off rate below this, litres per second, is solver noise.
 const RATE_EPS: f64 = 1e-9;
+/// Priority classes of loads (power.md POW-18): lower is served first.
+/// The old design's `Critical` class held radiator pumps only, which are
+/// not simulated (POW-24).
+pub const CLASS_HIGH: i32 = 0;
+/// Engines: they draw propellant, never power, so they meet the power
+/// classes only where propellant is shared with a fuel cell's manifold.
+pub const CLASS_ENGINE: i32 = 1;
+pub const CLASS_LOW: i32 = 2;
+/// Curtail ranks of generators: a fuel cell is turned down before solar
+/// panels and RTGs, which turn down only once it is at nothing, so that
+/// reactants are not burnt while free power is thrown away (solver-spec
+/// R3). The old design turned every generator down by the same fraction
+/// (power.md POW-17, Differs; the owner is deciding: DEC-120).
+const GENERATOR_RANK: i32 = 0;
+const FUEL_CELL_RANK: i32 = 1;
+/// How close the batteries' total must be to a gauge's threshold to count
+/// as on it: the total is not set at a crossing (`Sim::watch_total`), so
+/// it is off by up to its rate times the time resolution.
+const TOTAL_ON_THRESHOLD: f64 = 1e-9;
 /// An activity this close to 0, 1 or its demand is that value.
 const ACTIVITY_EPS: f64 = 1e-9;
 /// Events one vessel may produce in one advance before the server stops and
@@ -183,6 +219,8 @@ pub struct GroupId(pub VesselId);
 enum StoreKey {
     Tank(PartId, usize),
     Battery(PartId),
+    /// A fuel cell's own store of reactants.
+    Manifold(PartId),
     /// Where the boil-off a cooler stage could have kept goes when it is
     /// not kept: part, slice, stage (from 1).
     Vent(PartId, usize, u32),
@@ -201,14 +239,24 @@ enum ProcessKey {
     Generator(PartId),
     Solar(PartId),
     FuelCell(PartId),
+    /// Refilling a fuel cell's manifold from the tanks.
+    Refill(PartId),
+    TestLoad(PartId),
+    Light(PartId),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum WatchKey {
-    CellStart { cell: PartId, battery: PartId },
-    CellStop { cell: PartId, battery: PartId },
+    /// A fuel cell's controller, on the total of these batteries.
+    CellStart { cell: PartId, batteries: Vec<PartId> },
+    CellStop { cell: PartId, batteries: Vec<PartId> },
+    RefillStart(PartId),
+    RefillStop(PartId),
     LowRaise(PartId),
     LowClear(PartId),
+    /// A gauge threshold (POW-8), crossed either way, on one battery or
+    /// (`None`) on these batteries together; `alert` for the lower one.
+    Gauge { battery: Option<PartId>, batteries: Vec<PartId>, alert: bool, rising: bool },
 }
 
 /// A vessel as a solver problem, and which solver entity is which.
@@ -327,7 +375,7 @@ impl Layout {
                     let stages = tank.cooler_stages.len() as u32;
                     let floor = catalog::boiloff_fraction(tank.tier, stages);
                     if floor > 0.0 {
-                        b.process(Process::load(0).named("boiloff").input(own, boiloff * floor));
+                        b.process(Process::load(CLASS_HIGH).named("boiloff").input(own, boiloff * floor));
                         processes.push((ProcessKey::Boiloff(part.id, ti), boiloff * floor));
                     }
                     for stage in 1..=stages {
@@ -340,10 +388,10 @@ impl Layout {
                         let boiled = b.node_named(vapour, &format!("vapour {}/{ti}/{stage}", part.id));
                         b.vent(boiled);
                         stores.push(StoreKey::Vent(part.id, ti, stage));
-                        b.process(Process::load(0).named("boiloff").input(own, kept).output(boiled, kept));
+                        b.process(Process::load(CLASS_HIGH).named("boiloff").input(own, kept).output(boiled, kept));
                         processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
                         let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
-                        b.process(Process::load(0).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
+                        b.process(Process::load(CLASS_HIGH).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
                         processes.push((ProcessKey::Cooler(part.id, ti, stage), kept));
                     }
                     continue;
@@ -353,34 +401,75 @@ impl Layout {
             }
             if let Some(battery) = part.battery.as_ref().filter(|x| x.capacity > 0.0) {
                 let level = battery.level.at(ut, battery.capacity);
-                b.store(bus, Store::new(level, battery.capacity).named(&format!("battery {}", part.id)).rank(rank));
+                let mut store = Store::new(level, battery.capacity).named(&format!("battery {}", part.id)).rank(rank);
+                if let Some(rate) = part.def().and_then(|d| d.battery_max_rate) {
+                    store = store.max_rate(rate);
+                }
+                b.store(bus, store);
                 stores.push(StoreKey::Battery(part.id));
             }
             let Some(def) = part.def() else { continue };
             if def.load_watts > 0.0 {
-                b.process(Process::load(0).named("avionics").input(bus, def.load_watts));
+                b.process(Process::load(CLASS_HIGH).named("avionics").input(bus, def.load_watts));
                 processes.push((ProcessKey::Avionics(part.id), def.load_watts));
             }
+            if def.test_load_watts > 0.0 {
+                let demand = if part.test_load { 1.0 } else { 0.0 };
+                b.process(Process::load(CLASS_LOW).named("test load").demand(demand).input(bus, def.test_load_watts));
+                processes.push((ProcessKey::TestLoad(part.id), def.test_load_watts));
+            }
+            if def.light_watts > 0.0 {
+                b.process(Process::load(CLASS_LOW).named("light").input(bus, def.light_watts));
+                processes.push((ProcessKey::Light(part.id), def.light_watts));
+            }
             if def.generator_watts > 0.0 {
-                b.process(Process::producer(0).named("generator").output(bus, def.generator_watts));
+                let demand = generator_demand(part, ut);
+                b.process(Process::producer(GENERATOR_RANK).named("generator").demand(demand).output(bus, def.generator_watts));
                 processes.push((ProcessKey::Generator(part.id), def.generator_watts));
             }
-            if def.solar_watts > 0.0 {
-                b.process(Process::producer(0).named("solar").output(bus, def.solar_watts));
-                processes.push((ProcessKey::Solar(part.id), def.solar_watts));
+            if let Some(solar) = def.solar.as_ref().filter(|s| s.watts > 0.0) {
+                b.process(Process::producer(GENERATOR_RANK).named("solar").demand(solar_demand(vessel, part)).output(bus, solar.watts));
+                processes.push((ProcessKey::Solar(part.id), solar.watts));
             }
             if let Some(cell) = &def.fuel_cell {
                 let demand = if part.fuel_cell_running { 1.0 } else { 0.0 };
-                let mut p = Process::producer(1).named("fuel cell").demand(demand).output(bus, cell.watts);
-                for (name, flow) in &cell.reactants {
-                    p = p.input(fluids.stage(&mut b, stage, name), *flow);
+                let mut p = Process::producer(FUEL_CELL_RANK).named("fuel cell").demand(demand).output(bus, cell.watts);
+                match (&part.manifold, cell.manifold) {
+                    (Some(m), Some(md)) if m.capacity > 0.0 && cell.reactants.iter().map(|r| r.1).sum::<f64>() > 0.0 => {
+                        // The cell burns from its manifold; a load fills
+                        // the manifold from the tanks of its stage, the
+                        // reactants in the proportions the cell burns them
+                        // (the old `FuelCell.OnBuildSystems`).
+                        let mix = b.resource(&format!("fuel cell reactants {}", part.id));
+                        let node = b.node_named(mix, &format!("manifold {}", part.id));
+                        b.store(node, Store::new(m.level.at(ut, m.capacity), m.capacity).named(&format!("manifold {}", part.id)));
+                        stores.push(StoreKey::Manifold(part.id));
+                        let burn: f64 = cell.reactants.iter().map(|(_, flow)| flow).sum();
+                        p = p.input(node, burn);
+                        let mut refill = Process::load(CLASS_LOW)
+                            .named("manifold refill")
+                            .demand(if m.refilling { 1.0 } else { 0.0 })
+                            .output(node, md.refill_rate);
+                        for (name, flow) in &cell.reactants {
+                            refill = refill.input(fluids.stage(&mut b, stage, name), md.refill_rate * flow / burn);
+                        }
+                        b.process(refill);
+                        processes.push((ProcessKey::Refill(part.id), md.refill_rate));
+                    }
+                    _ => {
+                        for (name, flow) in &cell.reactants {
+                            p = p.input(fluids.stage(&mut b, stage, name), *flow);
+                        }
+                    }
                 }
+                // The refill, when there is one, comes before the cell, so
+                // that the cell's process index follows it.
                 b.process(p);
                 processes.push((ProcessKey::FuelCell(part.id), cell.watts));
             }
             if let Some(engine) = &def.engine {
                 let demand = crate::world::engine_demand(vessel, part);
-                let mut p = Process::load(1).named("engine").demand(demand);
+                let mut p = Process::load(CLASS_ENGINE).named("engine").demand(demand);
                 for (name, flow) in engine.max_volume_flows() {
                     p = p.input(fluids.stage(&mut b, stage, name), flow);
                 }
@@ -392,6 +481,53 @@ impl Layout {
         // simulation, not by a panic.
         Layout { problem: b.problem().clone(), stores, processes, part_index }
     }
+}
+
+/// What a generator is asked for at `ut`: all of it, or what an RTG's
+/// decay has left (POW-13).
+fn generator_demand(part: &crate::world::Part, ut: f64) -> f64 {
+    match (part.def().and_then(|d| d.rtg_half_life), part.rtg_since) {
+        (Some(half_life), Some(since)) => catalog::rtg_decay(half_life, since, ut).0,
+        _ => 1.0,
+    }
+}
+
+/// A solar panel's setpoint, before sunlight: the fraction of its rating
+/// its vessel's layout gives, while it is making power (POW-11, POW-12).
+fn solar_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    if part.deploy.as_ref().is_some_and(|d| !d.generating()) {
+        return 0.0;
+    }
+    crate::world::solar_fraction(vessel)
+}
+
+/// The next time a part of `vessel` changes on its own after `ut`: a panel
+/// ends a move, an RTG takes a step of decay.
+fn next_local_change(vessel: &Vessel, ut: f64) -> f64 {
+    let mut next = f64::INFINITY;
+    for p in &vessel.parts {
+        if let Some(end) = p.deploy.as_ref().and_then(|d| d.ends()) {
+            next = next.min(end);
+        }
+        if let (Some(half_life), Some(since), true) =
+            (p.def().and_then(|d| d.rtg_half_life), p.rtg_since, p.def().is_some_and(|d| d.generator_watts > 0.0))
+        {
+            next = next.min(catalog::rtg_decay(half_life, since, ut).1);
+        }
+    }
+    next
+}
+
+/// Settle the moves of `vessel`'s panels that have ended by `ut`. The
+/// parts that did.
+fn settle_deploys(vessel: &mut Vessel, ut: f64) -> Vec<PartId> {
+    let mut settled = Vec::new();
+    for p in &mut vessel.parts {
+        if p.deploy.as_mut().is_some_and(|d| d.settle(ut)) {
+            settled.push(p.id);
+        }
+    }
+    settled
 }
 
 /// When a vessel on rails is in shadow: from `sunset + k·period` to
@@ -763,6 +899,7 @@ impl GroupSim {
             let level = match *key {
                 StoreKey::Tank(part, ti) => vessel.part(part).and_then(|p| p.tanks.get(ti)).map(|t| t.level),
                 StoreKey::Battery(part) => vessel.part(part).and_then(|p| p.battery.as_ref()).map(|b| b.level),
+                StoreKey::Manifold(part) => vessel.part(part).and_then(|p| p.manifold.as_ref()).map(|m| m.level),
                 StoreKey::Vent(..) => None,
             };
             if let Some(level) = level {
@@ -779,47 +916,123 @@ impl GroupSim {
                 touched.note(&self.sim.bind(ProcessId(i), self.sun)?);
             }
         }
-        self.sync_watches(vessel)?;
         self.sync_sun(vessel, bodies, touched)?;
-        self.sync_demands(vessel, touched)
+        self.sync_demands(vessel, touched)?;
+        self.sync_watches(vessel, touched)
     }
 
-    fn sync_watches(&mut self, vessel: &Vessel) -> Result<(), SimError> {
+    fn sync_watches(&mut self, vessel: &Vessel, touched: &mut Touched) -> Result<(), SimError> {
         let store_of: BTreeMap<StoreKey, usize> = self.layout.stores.iter().enumerate().map(|(i, k)| (*k, i)).collect();
-        let mut wanted: BTreeMap<WatchKey, (StoreId, f64, Direction, Vec<Action>)> = BTreeMap::new();
+        let process_of: BTreeMap<ProcessKey, usize> =
+            self.layout.processes.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
+        // What each watch is on: one store, or the total of several.
+        struct Wanted {
+            stores: Vec<StoreId>,
+            level: f64,
+            direction: Direction,
+            actions: Vec<Action>,
+        }
+        let mut wanted: BTreeMap<WatchKey, Wanted> = BTreeMap::new();
+        let one = |store: StoreId, level: f64, direction: Direction, actions: Vec<Action>| Wanted { stores: vec![store], level, direction, actions };
+        let mut batteries: Vec<(PartId, StoreId, f64)> = Vec::new();
         for part in &vessel.parts {
             let Some(battery) = &part.battery else { continue };
             let Some(store) = store_of.get(&StoreKey::Battery(part.id)).map(|i| StoreId(*i)) else { continue };
             let cap = battery.capacity;
-            wanted.insert(WatchKey::LowRaise(part.id), (store, catalog::BATTERY_LOW * cap, Direction::Falling, vec![]));
-            wanted.insert(WatchKey::LowClear(part.id), (store, catalog::BATTERY_OK * cap, Direction::Rising, vec![]));
-            for (i, (key, _)) in self.layout.processes.iter().enumerate() {
-                let ProcessKey::FuelCell(cell) = *key else { continue };
-                let Some(def) = vessel.part(cell).and_then(|p| p.def()).and_then(|d| d.fuel_cell.as_ref()) else {
-                    continue;
-                };
-                wanted.insert(
-                    WatchKey::CellStart { cell, battery: part.id },
-                    (store, def.start_below * cap, Direction::Falling, vec![Action::SetDemand(ProcessId(i), 1.0)]),
-                );
-                wanted.insert(
-                    WatchKey::CellStop { cell, battery: part.id },
-                    (store, def.stop_above * cap, Direction::Rising, vec![Action::SetDemand(ProcessId(i), 0.0)]),
-                );
+            batteries.push((part.id, store, cap));
+            wanted.insert(WatchKey::LowRaise(part.id), one(store, catalog::BATTERY_LOW * cap, Direction::Falling, vec![]));
+            wanted.insert(WatchKey::LowClear(part.id), one(store, catalog::BATTERY_OK * cap, Direction::Rising, vec![]));
+            for (alert, fraction) in [(false, catalog::GAUGE_CAUTION), (true, catalog::GAUGE_ALERT)] {
+                for (rising, direction) in [(false, Direction::Falling), (true, Direction::Rising)] {
+                    let key = WatchKey::Gauge { battery: Some(part.id), batteries: vec![], alert, rising };
+                    wanted.insert(key, one(store, fraction * cap, direction, vec![]));
+                }
             }
         }
-        let stale: Vec<WatchKey> = self.watches.keys().copied().filter(|k| !wanted.contains_key(k)).collect();
+        let members: Vec<PartId> = batteries.iter().map(|b| b.0).collect();
+        let stores: Vec<StoreId> = batteries.iter().map(|b| b.1).collect();
+        let total: f64 = batteries.iter().map(|b| b.2).sum();
+        let total_watch = |level: f64, direction: Direction, actions: Vec<Action>| Wanted { stores: stores.clone(), level, direction, actions };
+        if !stores.is_empty() {
+            for (alert, fraction) in [(false, catalog::GAUGE_CAUTION), (true, catalog::GAUGE_ALERT)] {
+                for (rising, direction) in [(false, Direction::Falling), (true, Direction::Rising)] {
+                    let key = WatchKey::Gauge { battery: None, batteries: members.clone(), alert, rising };
+                    wanted.insert(key, total_watch(fraction * total, direction, vec![]));
+                }
+            }
+        }
+        for (i, (key, _)) in self.layout.processes.iter().enumerate() {
+            let ProcessKey::FuelCell(cell) = *key else { continue };
+            let Some(def) = vessel.part(cell).and_then(|p| p.def()).and_then(|d| d.fuel_cell.as_ref()) else {
+                continue;
+            };
+            // The vessel's batteries together (POW-15). With none there is
+            // nothing to watch: the cell runs all the time (`sync_demands`).
+            if !stores.is_empty() {
+                wanted.insert(
+                    WatchKey::CellStart { cell, batteries: members.clone() },
+                    total_watch(def.start_below * total, Direction::Falling, vec![Action::SetDemand(ProcessId(i), 1.0)]),
+                );
+                wanted.insert(
+                    WatchKey::CellStop { cell, batteries: members.clone() },
+                    total_watch(def.stop_above * total, Direction::Rising, vec![Action::SetDemand(ProcessId(i), 0.0)]),
+                );
+            }
+            let (Some(manifold), Some(refill)) =
+                (store_of.get(&StoreKey::Manifold(cell)), process_of.get(&ProcessKey::Refill(cell)))
+            else {
+                continue;
+            };
+            let cap = vessel.part(cell).and_then(|p| p.manifold.as_ref()).map_or(0.0, |m| m.capacity);
+            let (manifold, refill) = (StoreId(*manifold), ProcessId(*refill));
+            wanted.insert(
+                WatchKey::RefillStart(cell),
+                one(manifold, catalog::MANIFOLD_REFILL_BELOW * cap, Direction::Falling, vec![Action::SetDemand(refill, 1.0)]),
+            );
+            wanted.insert(WatchKey::RefillStop(cell), one(manifold, cap, Direction::Rising, vec![Action::SetDemand(refill, 0.0)]));
+        }
+        let stale: Vec<WatchKey> = self.watches.keys().filter(|k| !wanted.contains_key(k)).cloned().collect();
         for key in stale {
             if let Some(id) = self.watches.remove(&key) {
                 self.sim.unwatch(id);
                 self.watch_keys.remove(&id.0);
             }
         }
-        for (key, (store, level, direction, actions)) in wanted {
-            if !self.watches.contains_key(&key) {
-                let id = self.sim.watch(store, level, direction, actions)?;
-                self.watches.insert(key, id);
-                self.watch_keys.insert(id.0, key);
+        // A controller that is new (a new vessel, a structure change, a
+        // loaded game) is first set as the old design's set it on every
+        // solve: on below its low level, off above its high one.
+        let mut settle: Vec<(ProcessId, f64)> = Vec::new();
+        for (key, w) in wanted {
+            if self.watches.contains_key(&key) {
+                continue;
+            }
+            let level: f64 = w.stores.iter().map(|s| self.sim.level(*s)).sum();
+            match &key {
+                WatchKey::CellStart { .. } | WatchKey::RefillStart(_) if level < w.level => {
+                    settle.extend(w.actions.iter().filter_map(|a| match a {
+                        Action::SetDemand(p, d) => Some((*p, *d)),
+                        _ => None,
+                    }));
+                }
+                WatchKey::CellStop { .. } if level > w.level => {
+                    settle.extend(w.actions.iter().filter_map(|a| match a {
+                        Action::SetDemand(p, d) => Some((*p, *d)),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+            let id = if w.stores.len() == 1 && !matches!(key, WatchKey::CellStart { .. } | WatchKey::CellStop { .. } | WatchKey::Gauge { battery: None, .. }) {
+                self.sim.watch(w.stores[0], w.level, w.direction, w.actions)?
+            } else {
+                self.sim.watch_total(&w.stores, w.level, w.direction, w.actions)?
+            };
+            self.watches.insert(key.clone(), id);
+            self.watch_keys.insert(id.0, key);
+        }
+        for (process, demand) in settle {
+            if self.sim.setpoint(process) != demand {
+                touched.note(&self.sim.set_demand(process, demand)?);
             }
         }
         Ok(())
@@ -867,9 +1080,29 @@ impl GroupSim {
     /// Bring the demands the player and the world set in line with the
     /// vessel. Fuel cells are left alone: their controller owns them.
     fn sync_demands(&mut self, vessel: &Vessel, touched: &mut Touched) -> Result<(), SimError> {
+        let now = self.sim.time();
+        let batteries = self.layout.stores.iter().any(|k| matches!(k, StoreKey::Battery(_)));
+        let fraction = crate::world::solar_fraction(vessel);
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
                 ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p)),
+                ProcessKey::Generator(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
+                ProcessKey::Solar(part) => match vessel.part(part) {
+                    Some(p) if p.deploy.as_ref().is_none_or(|d| d.generating()) => fraction,
+                    _ => 0.0,
+                },
+                ProcessKey::TestLoad(part) => {
+                    if vessel.part(part).is_some_and(|p| p.test_load) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                // With no battery a fuel cell runs all the time (POW-15);
+                // otherwise its controller owns it, and the manifold's
+                // refill is its watches'.
+                ProcessKey::FuelCell(_) if !batteries => 1.0,
+                ProcessKey::FuelCell(_) | ProcessKey::Refill(_) => continue,
                 ProcessKey::Cooler(part, ti, stage) => {
                     let set = vessel.part(part).and_then(|p| p.tanks.get(ti)).map_or(0, |t| t.cooling_stage);
                     if stage <= set {
@@ -878,8 +1111,7 @@ impl GroupSim {
                         0.0
                     }
                 }
-                ProcessKey::Boiloff(..) | ProcessKey::Leak(..) | ProcessKey::Avionics(_) | ProcessKey::Generator(_) | ProcessKey::Solar(_) => 1.0,
-                ProcessKey::FuelCell(_) => continue,
+                ProcessKey::Boiloff(..) | ProcessKey::Leak(..) | ProcessKey::Avionics(_) | ProcessKey::Light(_) => 1.0,
             };
             if self.sim.setpoint(ProcessId(i)) != wanted {
                 touched.note(&self.sim.set_demand(ProcessId(i), wanted)?);
@@ -891,10 +1123,21 @@ impl GroupSim {
     /// Copy the simulation's current state into the vessel for everything
     /// `touched` names.
     fn refresh(&self, vessel: &mut Vessel, touched: &Touched, changes: &mut Changes) {
+        // Gauges to work out again: of these batteries, and of the total.
+        let mut gauges: BTreeSet<PartId> = BTreeSet::new();
+        let mut bus_gauge = touched.all;
         for w in &touched.watches {
             let (part, low) = match self.watch_keys.get(w) {
                 Some(WatchKey::LowRaise(part)) => (*part, true),
                 Some(WatchKey::LowClear(part)) => (*part, false),
+                Some(WatchKey::Gauge { battery: Some(part), .. }) => {
+                    gauges.insert(*part);
+                    continue;
+                }
+                Some(WatchKey::Gauge { battery: None, .. }) => {
+                    bus_gauge = true;
+                    continue;
+                }
                 _ => continue,
             };
             if let Some(battery) = vessel.part_mut(part).and_then(|p| p.battery.as_mut()) {
@@ -924,9 +1167,18 @@ impl GroupSim {
                     }
                 }
                 StoreKey::Battery(part) => {
+                    gauges.insert(part);
+                    bus_gauge = true;
                     let Some(battery) = self.part_mut(vessel, part).and_then(|p| p.battery.as_mut()) else { continue };
                     if battery.level != level {
                         battery.level = level;
+                        changes.power.insert(part);
+                    }
+                }
+                StoreKey::Manifold(part) => {
+                    let Some(m) = self.part_mut(vessel, part).and_then(|p| p.manifold.as_mut()) else { continue };
+                    if m.level != level {
+                        m.level = level;
                         changes.power.insert(part);
                     }
                 }
@@ -975,7 +1227,13 @@ impl GroupSim {
                     let _ = (activity, rated);
                     cooled.insert((part, ti));
                 }
-                ProcessKey::Avionics(part) | ProcessKey::Generator(part) | ProcessKey::Solar(part) | ProcessKey::FuelCell(part) => {
+                ProcessKey::Avionics(part)
+                | ProcessKey::Generator(part)
+                | ProcessKey::Solar(part)
+                | ProcessKey::FuelCell(part)
+                | ProcessKey::Refill(part)
+                | ProcessKey::TestLoad(part)
+                | ProcessKey::Light(part) => {
                     let running = self.sim.setpoint(id) > 0.0;
                     let Some(p) = self.part_mut(vessel, part) else { continue };
                     let mut devices = p.devices;
@@ -983,12 +1241,23 @@ impl GroupSim {
                         ProcessKey::Avionics(_) => devices.load = snap(activity),
                         ProcessKey::Generator(_) => devices.generator = snap(activity),
                         ProcessKey::Solar(_) => devices.solar = snap(activity),
+                        ProcessKey::Refill(_) => devices.refill = snap(activity),
+                        ProcessKey::TestLoad(_) => devices.test_load = snap(activity),
+                        ProcessKey::Light(_) => devices.light = snap(activity),
                         _ => devices.fuel_cell = snap(activity),
                     }
-                    let cell_changed = matches!(key, ProcessKey::FuelCell(_)) && p.fuel_cell_running != running;
-                    if cell_changed {
+                    let mut changed = false;
+                    if matches!(key, ProcessKey::FuelCell(_)) && p.fuel_cell_running != running {
                         p.fuel_cell_running = running;
+                        changed = true;
                     }
+                    if let (ProcessKey::Refill(_), Some(m)) = (key, p.manifold.as_mut()) {
+                        if m.refilling != running {
+                            m.refilling = running;
+                            changed = true;
+                        }
+                    }
+                    let cell_changed = changed;
                     if p.devices != devices || cell_changed {
                         p.devices = devices;
                         changes.power.insert(part);
@@ -1026,6 +1295,42 @@ impl GroupSim {
                     changes.tanks.insert(part);
                     changes.power.insert(part);
                 }
+            }
+        }
+
+        let now = self.sim.time();
+        for part in gauges {
+            let Some(battery) = self.part_mut(vessel, part).and_then(|p| p.battery.as_mut()) else { continue };
+            let gauge = crate::world::Gauge::of(battery.level.at(now, battery.capacity), battery.level.rate, battery.capacity);
+            // The level is the store's exactly at the watch's instant.
+            if battery.gauge != gauge {
+                battery.gauge = gauge;
+                changes.power.insert(part);
+            }
+        }
+        if bus_gauge {
+            let (mut level, mut rate, mut capacity) = (0.0, 0.0, 0.0);
+            let mut members = Vec::new();
+            for p in &vessel.parts {
+                if let Some(b) = &p.battery {
+                    level += b.level.at(now, b.capacity);
+                    rate += b.level.rate;
+                    capacity += b.capacity;
+                    members.push(p.id);
+                }
+            }
+            // A total is not set at its watch's instant: within a hair of a
+            // threshold it is on it.
+            for fraction in [catalog::GAUGE_CAUTION, catalog::GAUGE_ALERT] {
+                let at = fraction * capacity;
+                if (level - at).abs() <= TOTAL_ON_THRESHOLD * capacity {
+                    level = at;
+                }
+            }
+            let gauge = crate::world::Gauge::of(level, rate, capacity);
+            if vessel.bus_gauge != gauge {
+                vessel.bus_gauge = gauge;
+                changes.power.extend(members);
             }
         }
 
@@ -1115,7 +1420,11 @@ impl GroupSim {
             if !(ut > self.sim.time()) {
                 break;
             }
-            let target = ut.min(self.sun_until.max(self.sim.time()));
+            // Parts that change on their own (a panel ending a move, an
+            // RTG's decay) are brought in line at the time they do.
+            let now = self.sim.time();
+            let local = next_local_change(vessel, now);
+            let target = ut.min(self.sun_until.max(now)).min(local.max(now));
             let skips = self.sim.stats().skips;
             let result = self.sim.advance_with(target, &mut |e| touched.note(e));
             if self.sim.stats().skips != skips {
@@ -1124,7 +1433,14 @@ impl GroupSim {
                 touched = Touched::everything();
             }
             let result = match result {
-                Ok(_) if target < ut => self.sync_sun(vessel, bodies, &mut touched).map(|()| true),
+                Ok(_) if target < ut => {
+                    let settled = settle_deploys(vessel, self.sim.time());
+                    out.changes.power.extend(settled.iter().copied());
+                    out.changes.output.extend(settled);
+                    self.sync_sun(vessel, bodies, &mut touched)
+                        .and_then(|()| self.sync_demands(vessel, &mut touched))
+                        .map(|()| true)
+                }
                 Ok(_) => Ok(false),
                 Err(e) => Err(e),
             };
@@ -1457,7 +1773,7 @@ impl Sims {
 #[cfg(test)]
 impl Sims {
     /// Switch cycle skipping on or off for the simulations that exist now.
-    fn set_cycle_skipping(&mut self, on: bool) {
+    pub(crate) fn set_cycle_skipping(&mut self, on: bool) {
         for vs in self.groups.values_mut() {
             let o = Options { cycle_skipping: on, ..*vs.sim.options() };
             vs.sim.set_options(o);
@@ -1466,7 +1782,7 @@ impl Sims {
 
     /// With the oracle as fallback a failure of the fast solver alone is
     /// not a failure of the simulation. This switches the fallback off.
-    fn strict() -> Sims {
+    pub(crate) fn strict() -> Sims {
         let solver = nova_solver::fast::Options { fallback: false, ..Default::default() };
         Sims { options: Options { solver, ..options() }, ..Sims::new() }
     }
@@ -1947,8 +2263,18 @@ mod tests {
         // No generator: 18 kJ at 30 W lasts 600 s; the alarm is at 10%.
         let (mut w, mut sims, v) = running("probe");
         assert!((w.vessels[&v].parts[0].battery.as_ref().unwrap().level.rate + 30.0).abs() < 1e-9);
+        // POW-8: the gauge turns to a caution at 30 % (t=420) and to an
+        // alert at 10 % (t=540), with the alarm (POW-7).
+        assert!(sims.advance(&mut w, &bodies(), 419.0).is_empty());
+        let changes = sims.advance(&mut w, &bodies(), 421.0);
+        assert_eq!(changes[&v].power.len(), 1);
+        let b = w.vessels[&v].parts[0].battery.clone().unwrap();
+        assert_eq!((b.gauge, w.vessels[&v].bus_gauge, b.low), (crate::world::Gauge::Caution, crate::world::Gauge::Caution, false));
+        assert_eq!((b.level.ut, b.level.value), (420.0, 0.3 * 18_000.0));
         assert!(sims.advance(&mut w, &bodies(), 539.0).is_empty());
         let changes = sims.advance(&mut w, &bodies(), 541.0);
+        assert_eq!(w.vessels[&v].parts[0].battery.as_ref().unwrap().gauge, crate::world::Gauge::Alert);
+        assert_eq!(w.vessels[&v].bus_gauge, crate::world::Gauge::Alert);
         let b = w.vessels[&v].parts[0].battery.clone().unwrap();
         assert!(b.low, "the alarm is raised");
         assert_eq!((b.level.ut, b.level.value), (540.0, 1800.0), "at exactly the threshold, at the instant it was crossed");
@@ -2443,10 +2769,16 @@ mod tests {
         // At 20% the controller starts the cell: 50 W against 30 W.
         let start = d.sunset + 0.8 * 18_000.0 / load;
         assert!(start < d.sunrise, "the night is long enough to need the cell");
+        // First the gauge's caution at 30 % (POW-8), then the controller.
+        let caution = d.sunset + 0.7 * 18_000.0 / load;
+        assert!((sims.next_event(v).unwrap() - caution).abs() < 1e-6);
+        sims.advance(&mut w, &bodies(), caution + 1.0);
         assert!((sims.next_event(v).unwrap() - start).abs() < 1e-6);
         sims.advance(&mut w, &bodies(), start + 1.0);
         let b = battery(&w);
-        assert_eq!(b.level.value, 0.2 * 18_000.0, "exactly at the threshold");
+        // The controller is on the batteries' total (POW-15), which is not
+        // set at the crossing: it is there to the time resolution.
+        assert!((b.level.value - 0.2 * 18_000.0).abs() < 1e-6, "at the threshold");
         assert!((b.level.rate - (50.0 - load)).abs() < 1e-9);
         assert_eq!(cell(&w), (true, 1.0));
         assert!(!b.low, "the alarm level is never reached");
@@ -2460,7 +2792,7 @@ mod tests {
         let stop = d.sunrise + (0.8 * 18_000.0 - at_sunrise) / (110.0 - load);
         sims.advance(&mut w, &bodies(), stop + 1.0);
         let b = battery(&w);
-        assert_eq!(b.level.value, 0.8 * 18_000.0);
+        assert!((b.level.value - 0.8 * 18_000.0).abs() < 1e-6);
         assert!((b.level.ut - stop).abs() < 1e-6 && (b.level.rate - (60.0 - load)).abs() < 1e-9);
         assert_eq!(cell(&w), (false, 0.0));
         assert!((part(&w, v, "cryoTank").tanks[0].level.rate + boiloff).abs() < 1e-15);

@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 8;
+  PROTOCOL_VERSION_CURRENT = 9;
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +327,10 @@ message PartOutput {
   Vec3d gimbal = 5;
   repeated double rcs_throttles = 6;
   Vec3d wheel_torque = 7;
+  // Panels that unfold: how far, 0 folded to 1 extended, as a ramp in UT
+  // (clamp to 0..1). The client poses the part's deploy animation at this
+  // fraction of its length; in the editor it shows such a panel extended.
+  Ramp deploy = 8;
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +511,7 @@ message Command {
     Stage stage = 26;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
+    ReportPartGeometry report_part_geometry = 31;
     // DEVELOPMENT AND TESTS ONLY: see DevPlace.
     DevPlace dev_place = 50;
     // Editor (see "The editor" below).
@@ -916,6 +921,39 @@ message SimulatedPart {
   string name = 1;
   bool command = 2;             // the vessel can be controlled from it
   string thrust_transform = 3;  // engines: the model transform thrust acts along
+  // Solar panels: what the server needs measured on the model, answered
+  // with ReportPartGeometry.
+  SolarModel solar = 4;
+}
+
+message SolarModel {
+  // The transform whose axis gives the panel's direction: a fixed panel's
+  // face is its forward (+Z) axis, a tracking panel turns about its up
+  // (+Y) axis.
+  string axis_transform = 1;
+  bool tracking = 2;
+  // The animation that unfolds it; empty for a fixed panel. If the model
+  // has no clip of that name, its first animation's first clip (the old
+  // design's ResolveAnimation).
+  string deploy_animation = 3;
+}
+
+// What KSP's models say about the parts the server named in
+// InstallCheck.parts[].solar, sent once after InstallCheck. Accepted at
+// any time; it replaces what was said before for the parts it names.
+message ReportPartGeometry {
+  repeated PartGeometry parts = 1;
+}
+
+message PartGeometry {
+  string name = 1;
+  // In the part's own axes (as AttachNode): the face of a fixed panel or
+  // the axis a tracking panel turns about. Zero if the model has no such
+  // transform.
+  Vec3d sun_axis = 2;
+  // How long the deploy animation takes at its own speed, seconds; zero
+  // if the model has no animation (the panel then unfolds at once).
+  double deploy_seconds = 3;
 }
 
 message BodyDef {

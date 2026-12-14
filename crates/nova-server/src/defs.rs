@@ -105,18 +105,21 @@
 //!
 //! [battery]
 //! capacity_j = 18000
-//! max_rate_w = 100           # unused: charge and discharge limit
+//! max_rate_w = 100           # optional: charge and discharge limit
 //!
 //! [load]
 //! power_w = 30
-//! test_power_w = 1000        # unused: a switchable load for exercising the bus
+//! test_power_w = 1000        # optional: a load the player switches in flight
 //!
 //! [solar]
 //! power_w = 60
-//! tracking = true            # unused
-//! sun_transform = "suncatcher"   # unused: what must see the sun
-//! deploy_animation = "solarpanels"   # a panel that unfolds is inert whole,
-//! retractable = false        # folded panels making power being worse than none
+//! tracking = true            # it turns about an axis to face the sun
+//! sun_transform = "suncatcher"   # what must see the sun
+//! deploy_animation = "solarpanels"   # optional: it unfolds (KSP times it),
+//! retractable = false        # and may not fold again (default true)
+//!
+//! [light]
+//! power_w = 50               # drawn all the time
 //!
 //! [engine]
 //! class = "booster"          # unused: booster, sustainer or vacuum
@@ -125,7 +128,7 @@
 //! transform = "Gimbal"       # optional
 //!
 //! [fuel_cell]
-//! manifold_l = 1.466         # unused: reactants held inside, both together,
+//! manifold_l = 1.466         # optional: reactants held inside, both together,
 //! manifold_refill_l_per_s = 0.1466   # and how fast the tanks refill them
 //!
 //! [decoupler]
@@ -137,8 +140,8 @@
 //! resource = "RP-1"
 //! direction = "up"           # optional: up, or both (default)
 //!
-//! [rtg]                      # in place of [generator]: simulated as a
-//! power_w = 125              # constant generator; the rest is unused
+//! [rtg]                      # in place of [generator]: a generator whose
+//! power_w = 125              # output decays; its heat is unused
 //! half_life_days = 32032
 //! thermal_output_w = 2000
 //! max_operating_temp_c = 525
@@ -189,9 +192,6 @@
 //!
 //! [data_storage]
 //! capacity_bytes = 102400
-//!
-//! [light]
-//! power_w = 50
 //!
 //! [thermometer]
 //! power_w = 10
@@ -281,8 +281,7 @@ use crate::catalog::{
 };
 
 /// Components a definition can declare that the server does not simulate
-/// yet. A part carrying one loads with it inert ([`PartDef::inert`]). A
-/// `[solar]` with a `deploy_animation` is inert too.
+/// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
 pub const INERT_COMPONENTS: &[&str] = &[
     "probe",
     "reaction_wheel",
@@ -291,7 +290,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
     "antenna",
     "docking_port",
     "data_storage",
-    "light",
     "thermometer",
     "mystery_goo",
     "landing_leg",
@@ -300,18 +298,13 @@ pub const INERT_COMPONENTS: &[&str] = &[
 ];
 
 /// Attributes that are read and checked but that nothing acts on yet
-/// ([`PartDef::unused`]). Of an `[rtg]`, everything but `power_w`.
+/// ([`PartDef::unused`]). Of an `[rtg]`, everything but `power_w` and
+/// `half_life_days` (its heat waits for a thermal model).
 pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "crew_capacity",
     "tank_volume",
-    "battery.max_rate_w",
-    "load.test_power_w",
-    "solar.tracking",
-    "solar.sun_transform",
     "engine.class",
     "engine.gimbal",
-    "fuel_cell.manifold_l",
-    "fuel_cell.manifold_refill_l_per_s",
     "decoupler.crossfeed",
 ];
 
@@ -946,13 +939,13 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
     if let Some(battery) = &doc.battery {
         def.battery = Some(place.positive(&battery.capacity_j, "capacity_j")?);
         if let Some(rate) = &battery.max_rate_w {
-            place.positive(rate, "max_rate_w")?;
+            def.battery_max_rate = Some(place.positive(rate, "max_rate_w")?);
         }
     }
     if let Some(load) = &doc.load {
         def.load_watts = place.finite_at_least(&load.power_w, 0.0, "power_w")?;
         if let Some(test) = &load.test_power_w {
-            place.finite_at_least(test, 0.0, "test_power_w")?;
+            def.test_load_watts = place.finite_at_least(test, 0.0, "test_power_w")?;
         }
     }
     if let Some(generator) = &doc.generator {
@@ -960,16 +953,25 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
     }
     if let Some(solar) = &doc.solar {
         let watts = place.finite_at_least(&solar.power_w, 0.0, "power_w")?;
-        match (&solar.deploy_animation, &solar.retractable) {
-            // A panel that unfolds is not simulated: see the module documentation.
-            (Some(_), _) => {
-                def.inert.insert("solar".to_string(), raw["solar"].clone());
-            }
+        let deploy = match (&solar.deploy_animation, &solar.retractable) {
+            (Some(animation), retractable) => Some(crate::catalog::DeployDef {
+                animation: animation.clone(),
+                // The old module's `retractable` defaulted to true.
+                retractable: retractable.as_ref().is_none_or(|r| *r.get_ref()),
+                seconds: None,
+            }),
             (None, Some(retractable)) => {
                 return Err(place.problem(retractable.span(), "`retractable` is for a panel with a `deploy_animation`"));
             }
-            (None, None) => def.solar_watts = watts,
-        }
+            (None, None) => None,
+        };
+        def.solar = Some(crate::catalog::SolarDef {
+            watts,
+            tracking: solar.tracking.unwrap_or(false),
+            sun_transform: solar.sun_transform.clone().unwrap_or_default(),
+            deploy,
+            axis: None,
+        });
     }
     let propellants = |list: &[PropellantDoc], span: Range<usize>, what: &str| -> Result<Vec<Propellant>, String> {
         let mut propellants = Vec::new();
@@ -1016,14 +1018,21 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
         if !(start_below < stop_above && stop_above <= 1.0) {
             return Err(place.problem(span, "the fuel cell must start below where it stops, within 0..1"));
         }
-        if let Some(manifold) = &cell.manifold_l {
-            place.positive(manifold, "manifold_l")?;
-        }
-        if let Some(refill) = &cell.manifold_refill_l_per_s {
-            place.positive(refill, "manifold_refill_l_per_s")?;
-        }
-        def.fuel_cell =
-            Some(FuelCellDef { watts: place.positive(&cell.power_w, "power_w")?, reactants, start_below, stop_above });
+        let manifold = match (&cell.manifold_l, &cell.manifold_refill_l_per_s) {
+            (Some(capacity), Some(refill)) => Some(crate::catalog::ManifoldDef {
+                capacity: place.positive(capacity, "manifold_l")?,
+                refill_rate: place.positive(refill, "manifold_refill_l_per_s")?,
+            }),
+            (None, None) => None,
+            _ => return Err(place.problem(span, "a fuel cell's manifold needs both `manifold_l` and `manifold_refill_l_per_s`")),
+        };
+        def.fuel_cell = Some(FuelCellDef {
+            watts: place.positive(&cell.power_w, "power_w")?,
+            reactants,
+            start_below,
+            stop_above,
+            manifold,
+        });
     }
     if let Some(decoupler) = &doc.decoupler {
         for feed in &decoupler.crossfeed {
@@ -1055,9 +1064,15 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
         if let Some(generator) = &doc.generator {
             return Err(place.problem(generator.span(), "a part has a [generator] or an [rtg], not both"));
         }
-        // Simulated as far as the server can: a constant generator.
+        // Simulated as far as the server can: a generator whose output
+        // decays (POW-13). Its heat waits for a thermal model.
         def.generator_watts = rtg.get_ref().power_w;
-        for (key, value) in table.as_table().into_iter().flatten().filter(|(key, _)| *key != "power_w") {
+        let half_life = rtg.get_ref().half_life_days;
+        if !(half_life > 0.0) {
+            return Err(place.problem(rtg.span(), format!("`rtg.half_life_days = {half_life}` is not a number above zero")));
+        }
+        def.rtg_half_life = Some(half_life * SECONDS_PER_DAY);
+        for (key, value) in table.as_table().into_iter().flatten().filter(|(key, _)| *key != "power_w" && *key != "half_life_days") {
             def.unused.insert(format!("rtg.{key}"), value.clone());
         }
     }
@@ -1067,7 +1082,14 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
     if let Some(engine) = &doc.ion_engine {
         propellants(&engine.get_ref().propellant, engine.span(), "ion engine")?;
     }
-    let spans: [(&str, Option<Range<usize>>); 13] = [
+    if let Some(light) = &doc.light {
+        let watts = light.get_ref().power_w;
+        if !(watts.is_finite() && watts >= 0.0) {
+            return Err(place.problem(light.span(), format!("`light.power_w = {watts}` is not a number of at least 0")));
+        }
+        def.light_watts = watts;
+    }
+    let spans: [(&str, Option<Range<usize>>); 12] = [
         ("probe", doc.probe.as_ref().map(Spanned::span)),
         ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
         ("rcs", doc.rcs.as_ref().map(Spanned::span)),
@@ -1075,7 +1097,6 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
         ("antenna", doc.antenna.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
         ("data_storage", doc.data_storage.as_ref().map(Spanned::span)),
-        ("light", doc.light.as_ref().map(Spanned::span)),
         ("thermometer", doc.thermometer.as_ref().map(Spanned::span)),
         ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
         ("landing_leg", doc.landing_leg.as_ref().map(Spanned::span)),
@@ -1585,36 +1606,37 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         let d = part_with(DECLARED);
         assert_eq!(d.problems, Vec::<String>::new());
         let p = &d.parts[0];
-        // Every component the format lists as inert is here, and a panel
-        // that unfolds with them: kept whole, as the file has them.
+        // Every component the format lists as inert is here, kept whole,
+        // as the file has them.
         let mut inert: Vec<&str> = INERT_COMPONENTS.to_vec();
-        inert.push("solar");
         inert.sort_unstable();
         assert_eq!(p.inert.keys().map(String::as_str).collect::<Vec<_>>(), inert);
         assert_eq!(p.inert["reaction_wheel"]["power_w"].as_integer(), Some(250));
         assert_eq!(p.inert["rcs"]["propellant"][0]["resource"].as_str(), Some("Fuel"));
         assert_eq!(p.inert["radiator"]["power_per_cooling_w"].as_float(), Some(2.5e-6));
         assert_eq!(p.inert["mystery_goo"]["initial_samples"].as_array().map(Vec::len), Some(3));
-        assert_eq!(p.inert["solar"]["deploy_animation"].as_str(), Some("solarpanels"));
         // Every attribute the format lists as unused is here too.
-        let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| !a.starts_with("solar.") && a != "tank_volume").collect();
-        unused.extend(["half_life_days", "thermal_output_w", "max_operating_temp_c", "thermal_mass_j_per_k", "max_heat_out_w", "vacuum_rejection_w", "atm_rejection_w"].map(|k| format!("rtg.{k}")));
+        let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| a != "tank_volume").collect();
+        unused.extend(["thermal_output_w", "max_operating_temp_c", "thermal_mass_j_per_k", "max_heat_out_w", "vacuum_rejection_w", "atm_rejection_w"].map(|k| format!("rtg.{k}")));
         unused.sort_unstable();
         assert_eq!(p.unused.keys().cloned().collect::<Vec<_>>(), unused);
         assert_eq!(p.unused["engine.gimbal"]["range_deg"].as_integer(), Some(3));
         assert_eq!(p.unused["decoupler.crossfeed"][0]["direction"].as_str(), Some("up"));
         // What the server does simulate of the part is as if the rest were
-        // not there. A panel that unfolds makes no power; an RTG is a
-        // constant generator.
-        assert_eq!((p.crew_capacity, p.battery, p.load_watts, p.solar_watts, p.generator_watts), (2, Some(100.0), 5.0, 0.0, 125.0));
+        // not there: power (power.md POW-4, POW-12, POW-13, POW-16, POW-21, POW-23).
+        assert_eq!((p.crew_capacity, p.battery, p.load_watts, p.generator_watts), (2, Some(100.0), 5.0, 125.0));
+        assert_eq!((p.battery_max_rate, p.test_load_watts, p.light_watts), (Some(10.0), 1000.0, 50.0));
+        assert_eq!(p.rtg_half_life, Some(32032.0 * SECONDS_PER_DAY));
+        let solar = p.solar.as_ref().unwrap();
+        assert_eq!((solar.watts, solar.tracking, solar.deploy.as_ref().map(|d| (d.animation.as_str(), d.retractable))), (60.0, true, Some(("solarpanels", false))));
         assert_eq!(p.engine.as_ref().map(|e| (e.max_thrust, e.isp)), Some((1000.0, 300.0)));
         assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 10.0, explosive_node: crate::catalog::ExplosiveNode::Surface }));
-        assert_eq!(p.fuel_cell.as_ref().map(|c| c.watts), Some(50.0));
-        // A fixed panel with the same attributes is simulated, and they are unused.
+        assert_eq!(p.fuel_cell.as_ref().map(|c| (c.watts, c.manifold.map(|m| (m.capacity, m.refill_rate)))), Some((50.0, Some((1.5, 0.1)))));
+        // A fixed panel is simulated with its attributes.
         let d = part_with("[solar]\npower_w = 60\ntracking = false\nsun_transform = \"suncatcher\"");
         let p = &d.parts[0];
-        assert_eq!((p.solar_watts, p.inert.is_empty()), (60.0, true));
-        assert_eq!(p.unused.keys().map(String::as_str).collect::<Vec<_>>(), vec!["solar.sun_transform", "solar.tracking"]);
+        let solar = p.solar.as_ref().unwrap();
+        assert_eq!((solar.watts, solar.tracking, solar.sun_transform.as_str(), solar.deploy.is_none(), p.inert.is_empty(), p.unused.is_empty()), (60.0, false, "suncatcher", true, true, true));
     }
 
     #[test]

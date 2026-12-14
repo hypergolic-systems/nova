@@ -6,7 +6,7 @@
 //   VESSEL_POWER       batteries as ramps, devices   (only when asked)
 //
 // An undefined id subscribes to nothing. See server-build.ts for the
-// mapping; this file is the subscriptions and the one command.
+// mapping; this file is the subscriptions and the commands.
 
 import { VesselPowerTopic, VesselStructureTopic, VesselTanksTopic } from '@nova/topic-client/core';
 import { getNovaClient, useSimClock, useTopic } from '@nova/topic-client/svelte';
@@ -41,6 +41,7 @@ export function useServerVessel(vesselId: () => number | undefined, opts: { powe
         parts: structure.data?.parts.map((n) => ({ id: n.id, title: n.title })),
         tanks: tanks.data,
         power: opts.power ? power.data : undefined,
+        bus: opts.power ? power.data?.bus : undefined,
       },
       { pending: (c) => !!sent[c] },
     );
@@ -60,16 +61,20 @@ export function useServerVessel(vesselId: () => number | undefined, opts: { powe
       return clock.utAt(4);
     },
     command(controlId) {
-      const c = built?.coolers.get(controlId);
-      if (!c) return false;
+      const cooler = built?.coolers.get(controlId);
+      const solar = built?.solar.get(controlId);
+      const test = built?.testLoads.get(controlId);
+      if (!cooler && !solar && !test) return false;
       if (sent[controlId]) return true;
       // The server answers after the frames that show the effect, so
-      // the button is released exactly when the new stage is on screen.
+      // the button is released exactly when the change is on screen.
       sent[controlId] = true;
-      client
-        .command({ case: 'setTankCooling', value: c })
-        .catch((err: unknown) => console.warn('[nova] setTankCooling:', err))
-        .finally(() => delete sent[controlId]);
+      const op = cooler
+        ? client.command({ case: 'setTankCooling', value: cooler })
+        : solar
+          ? client.command({ case: 'setSolarDeployed', value: solar })
+          : client.command({ case: 'setTestLoad', value: test! });
+      op.catch((err: unknown) => console.warn('[nova] command:', err)).finally(() => delete sent[controlId]);
       return true;
     },
   };

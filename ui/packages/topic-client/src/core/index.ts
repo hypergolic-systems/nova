@@ -26,6 +26,7 @@ export {
   VesselStructureTopic,
   VesselTanksTopic,
   VesselPowerTopic,
+  type VesselPowerState,
   BodiesTopic,
   VesselOrbitTopic,
   EditorCraftTopic,

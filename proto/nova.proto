@@ -371,6 +371,8 @@ message BatteryState {
 // electricRate) takes effect on next vessel load.
 message AccumulatorState {
   double contents = 1;
+  // nova-server: the store's segment, as StoreSegment of a tank.
+  StoreSegment segment = 2;
 }
 
 message FuelCellState {
@@ -410,6 +412,9 @@ message RadiatorState {
 // a ConfigNode tree our save format bypasses.
 message SolarPanelState {
   bool is_deployed = 1;
+  // nova-server: how far the panel is unfolded, 0 folded to 1 extended,
+  // as a ramp (value at ut, changing at rate per second while it moves).
+  StoreSegment position = 2;
 }
 
 // Antenna deploy state. Fixed antennas keep this true and never touch

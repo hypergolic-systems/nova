@@ -91,7 +91,7 @@ function asServer(): { parts: { id: number; title: string }[]; tanks: Map<number
     } as unknown as PartTanks);
   }
   const power = new Map<number, PartPower>();
-  const device = (kind: PowerDeviceKind, watts: number, rated: number): unknown => ({ kind, power: watts, ratedPower: rated, on: true, startBelow: 0, stopAbove: 0 });
+  const device = (kind: PowerDeviceKind, watts: number, rated: number): unknown => ({ kind, power: watts, ratedPower: rated, availablePower: rated, on: true, startBelow: 0, stopAbove: 0 });
   power.set(c.pod.part, { part: c.pod.part, devices: [device(PowerDeviceKind.LOAD, -c.pod.draw, c.pod.draw)] } as unknown as PartPower);
   for (const b of c.batteries) {
     power.set(b.part, { part: b.part, devices: [], battery: { capacity: b.capacity, low: false, lowBelow: 0, okAbove: 0, charge: { ut: UT, value: b.charge, rate: b.rate, min: 0, max: b.capacity } } } as unknown as PartPower);
