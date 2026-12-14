@@ -319,7 +319,8 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     assert_eq!(dry, vec![100.0, 10.0, 62.5, 500.0, 40.0, 250.0, 1500.0]);
     assert_eq!(dry.iter().sum::<f64>(), SLICE_DRY);
     let core = part("probeCoreOcto.v2");
-    assert_eq!((core.battery, core.load_watts, core.command), (Some(90_000.0), 5.0, true));
+    // The old patch's battery: 100 Wh, a core's class, not stock's 10 units at 9 kJ (POW-5).
+    assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
     // Declared and kept, not simulated yet.
     assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["antenna", "data_storage", "reaction_wheel"]);
     assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));

@@ -306,7 +306,7 @@ What stock's resources are to Nova:
 | MonoPropellant | Hydrazine. |
 | XenonGas | Xenon. |
 | SolidFuel | Solid Propellant, in a tank volume that holds nothing else (`holds`, added in porting: the old editor would have let a booster be refilled with oxygen). It still joins its stage's propellant node like any tank; a tank *private to its part* does not exist yet (§7). |
-| ElectricCharge | Electric Charge in a `[battery]`, in joules. There is no fixed rate of exchange: the old design re-specced each battery (§10 lists 9 to 60 kJ per stock unit). |
+| ElectricCharge | Electric Charge in a `[battery]`, in joules. There is no fixed rate of exchange: the old design sized each battery by class of part (§10.2 lists 0.9 to 60 kJ per stock unit; `docs/design/power.md` POW-5). |
 | IntakeAir | Nothing: the old design removed the jets. |
 | Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (§11); the heat shields are in the backlog. |
 
@@ -1161,54 +1161,31 @@ The owner's instruction: correct what is a scaling error or an inconsistency aga
 |---|---|---|
 | An LF/Ox tank is **5 L per stock unit** (stock's own `volume`), 40 % RP-1 and 60 % oxygen | 53 of 55 tanks | The Twin-Boar, both models: 1 L per unit (units read as litres) |
 | A monopropellant tank is **4 L of hydrazine per stock unit** (stock's mass exactly) | 7 of 13 | The Mk2 and Mk3 monopropellant fuselages and ReStock Plus's three RCS tanks at 5 L per unit (25 % over); ReStock Plus's Mk2 pod at 1 L per unit |
-| A battery holds **9 kJ per stock unit of ElectricCharge**, and charges or discharges in an hour (`maxRate` = capacity ÷ 3600 s) | The rate: all five battery parts and the MPO probe, 6 of 33. The hour: all 33 | The other 27, pods and cores, at eleven different rates from 0.9 to 60 kJ per unit. No patch comments on its battery, so none was taken to be deliberate; each keeps the hour |
+| A battery charges or discharges in an hour (`maxRate` = capacity ÷ 3600 s) | all 33 | none. *Not a rule:* 9 kJ per stock unit of ElectricCharge, which only the five battery parts and the MPO probe follow; see below |
 | A reaction wheel draws **50 W per kN·m** of torque, averaged over its axes | 24 of 27 | ReStock Plus's three drone cores, sized from ReStock's own ElectricCharge rate instead |
 | A solid booster holds stock's propellant mass at 1.8 kg/L, **rounded up to 5 L** | 12 of 14 | *Not corrected:* ReStock Plus's Castor and Striker are rounded to the nearest 5 L instead (5 L short, under 1 %): rounding, not scale |
 | A xenon tank holds stock's mass at 2 kg/L (**0.05 L per unit**) | 3 of 3 | none |
 | Dry mass is the part's own | all | none |
 | Tank pipe rate is one value per kind (LF/Ox 1000, monopropellant 100, xenon 10 L/s) | all but engines' own tanks, which are sized to the engine | none; a rate is not rescaled with a corrected volume |
 
-One caution on the batteries, which are the largest change here: the old pod and core values are round numbers of watt-hours per class of part (a small core 50 or 100 Wh, a one-seat pod 250 or 500 Wh, the Mk1-3 2500 Wh), which reads more like a deliberate re-spec than like 27 slips. Nothing in the patches says so, and the instruction was to apply one rule without such a comment; the HECS2 (0.9 kJ per unit, a tenth of the battery rule) is the only one that looks like a slip by itself. If the classes were meant, deleting the 27 `BatteryPerCharge` rows of `CORRECTIONS` restores them.
+The batteries are not corrected. An earlier port applied a rule of 9 kJ per stock unit to the 27 pods and cores that do not follow it; that was ordered by mistake and undone on 2026-12-13. The old sizes are designed: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, which the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ a unit. Every battery's value and the evidence are in `docs/design/power.md` POW-5; DEC-22 records it for the owner.
 
 Every value changed, old → new. Each is also written into the head of the definition it changes.
 
 <!-- census:corrections -->
 | Part | Corrected: old → new (the rule) |
 |---|---|
-| `restock-drone-core-0625-1` | battery 180000 J → 90000 J, and its rate 50 W → 25 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 18); reaction wheel power 25 W → 12.5 W (a reaction wheel draws 50 W per kN·m; this one drew 100) |
-| `restock-drone-core-1875-1` | battery 360000 J → 180000 J, and its rate 100 W → 50 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 18); reaction wheel power 100 W → 50 W (a reaction wheel draws 50 W per kN·m; this one drew 100) |
-| `restock-drone-core-375-1` | battery 1800000 J → 720000 J, and its rate 500 W → 200 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 22.5); reaction wheel power 600 W → 1500 W (a reaction wheel draws 50 W per kN·m; this one drew 20) |
+| `restock-drone-core-0625-1` | reaction wheel power 25 W → 12.5 W (a reaction wheel draws 50 W per kN·m; this one drew 100) |
+| `restock-drone-core-1875-1` | reaction wheel power 100 W → 50 W (a reaction wheel draws 50 W per kN·m; this one drew 100) |
+| `restock-drone-core-375-1` | reaction wheel power 600 W → 1500 W (a reaction wheel draws 50 W per kN·m; this one drew 20) |
 | `restock-fuel-tank-rcs-1875-1` | tank volume 2000 L → 1600 L (a monopropellant tank is 4 L per stock unit; this one was 5); Hydrazine 2000 L → 1600 L (a monopropellant tank is 4 L per stock unit; this one was 5) |
 | `restock-fuel-tank-rcs-375-1` | tank volume 8250 L → 6600 L (a monopropellant tank is 4 L per stock unit; this one was 5); Hydrazine 8250 L → 6600 L (a monopropellant tank is 4 L per stock unit; this one was 5) |
 | `restock-fuel-tank-rcs-radial-tiny-1` | tank volume 37.5 L → 30 L (a monopropellant tank is 4 L per stock unit; this one was 5); Hydrazine 37.5 L → 30 L (a monopropellant tank is 4 L per stock unit; this one was 5) |
-| `restock-mk2-pod` | tank volume 20 L → 80 L (a monopropellant tank is 4 L per stock unit; this one was 1); Hydrazine 20 L → 80 L (a monopropellant tank is 4 L per stock unit; this one was 1); battery 3600000 J → 900000 J, and its rate 1000 W → 250 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `restock-pod-sphere-1` | battery 900000 J → 450000 J, and its rate 250 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 18) |
-| `restock-pod-sphere-2` | battery 1800000 J → 450000 J, and its rate 500 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `restock-pod-sphere-3` | battery 2700000 J → 450000 J, and its rate 750 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 54) |
-| `HECS2.ProbeCore` | battery 900000 J → 9000000 J, and its rate 250 W → 2500 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 0.9) |
-| `Mark1Cockpit` | battery 1800000 J → 450000 J, and its rate 500 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `Mark2Cockpit` | battery 1800000 J → 450000 J, and its rate 500 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `MtmStage` | battery 18000000 J → 36000000 J, and its rate 5000 W → 10000 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 4.5) |
+| `restock-mk2-pod` | tank volume 20 L → 80 L (a monopropellant tank is 4 L per stock unit; this one was 1); Hydrazine 20 L → 80 L (a monopropellant tank is 4 L per stock unit; this one was 1) |
 | `Size2LFB` | tank volume 6400 L → 32000 L (an LF/Ox tank is 5 L per stock unit; this one was 1); RP-1 2560 L → 12800 L (an LF/Ox tank is 5 L per stock unit; this one was 1); Liquid Oxygen 3840 L → 19200 L (an LF/Ox tank is 5 L per stock unit; this one was 1) |
 | `Size2LFB.v2` | tank volume 6400 L → 32000 L (an LF/Ox tank is 5 L per stock unit; this one was 1); RP-1 2560 L → 12800 L (an LF/Ox tank is 5 L per stock unit; this one was 1); Liquid Oxygen 3840 L → 19200 L (an LF/Ox tank is 5 L per stock unit; this one was 1) |
-| `cupola` | battery 5400000 J → 1800000 J, and its rate 1500 W → 500 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 27) |
-| `landerCabinSmall` | battery 2700000 J → 450000 J, and its rate 750 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 54) |
-| `mk1-3pod` | battery 9000000 J → 1350000 J, and its rate 2500 W → 375 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 60) |
-| `mk1pod.v2` | battery 900000 J → 450000 J, and its rate 250 W → 125 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 18) |
-| `mk2Cockpit.Inline` | battery 4500000 J → 1350000 J, and its rate 1250 W → 375 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 30) |
-| `mk2Cockpit.Standard` | battery 3600000 J → 1350000 J, and its rate 1000 W → 375 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 24) |
-| `mk2DroneCore` | battery 900000 J → 2250000 J, and its rate 250 W → 625 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 3.6) |
 | `mk2FuselageShortMono` | tank volume 2000 L → 1600 L (a monopropellant tank is 4 L per stock unit; this one was 5); Hydrazine 2000 L → 1600 L (a monopropellant tank is 4 L per stock unit; this one was 5) |
-| `mk2LanderCabin.v2` | battery 3600000 J → 900000 J, and its rate 1000 W → 250 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `mk3Cockpit.Shuttle` | battery 9000000 J → 4500000 J, and its rate 2500 W → 1250 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 18) |
 | `mk3FuselageMONO` | tank volume 10500 L → 8400 L (a monopropellant tank is 4 L per stock unit; this one was 5); Hydrazine 10500 L → 8400 L (a monopropellant tank is 4 L per stock unit; this one was 5) |
-| `probeCoreCube` | battery 180000 J → 45000 J, and its rate 50 W → 12.5 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `probeCoreHex.v2` | battery 360000 J → 90000 J, and its rate 100 W → 25 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `probeCoreOcto.v2` | battery 360000 J → 90000 J, and its rate 100 W → 25 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `probeCoreSphere.v2` | battery 360000 J → 90000 J, and its rate 100 W → 25 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 36) |
-| `probeStackLarge` | battery 360000 J → 270000 J, and its rate 100 W → 75 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 12) |
-| `probeStackSmall` | battery 180000 J → 135000 J, and its rate 50 W → 37.5 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 12) |
-| `roverBody.v2` | battery 900000 J → 1080000 J, and its rate 250 W → 300 W (a battery is 9 kJ per stock unit of ElectricCharge; this one was 7.5) |
 <!-- /census:corrections -->
 
 ### 10.2 Left half-done
@@ -1260,7 +1237,20 @@ What the converter noticed and did not change:
 
 | Battery: kJ per unit of the stock ElectricCharge it replaces | Parts | Which |
 |---:|---:|---|
-| 9 | 33 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-drone-core-375-1`, `restock-mk2-pod`, `restock-pod-sphere-1`, `restock-pod-sphere-2`, `restock-pod-sphere-3`, `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `batteryBank`, `batteryBankLarge`, `batteryBankMini`, `batteryPack`, `cupola`, `ksp.r.largeBatteryPack`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
+| 0.9 | 1 | `HECS2.ProbeCore` |
+| 3.6 | 1 | `mk2DroneCore` |
+| 4.5 | 1 | `MtmStage` |
+| 7.5 | 1 | `roverBody.v2` |
+| 9 | 6 | `MpoProbe`, `batteryBank`, `batteryBankLarge`, `batteryBankMini`, `batteryPack`, `ksp.r.largeBatteryPack` |
+| 12 | 2 | `probeStackLarge`, `probeStackSmall` |
+| 18 | 5 | `restock-drone-core-0625-1`, `restock-drone-core-1875-1`, `restock-pod-sphere-1`, `mk1pod.v2`, `mk3Cockpit.Shuttle` |
+| 22.5 | 1 | `restock-drone-core-375-1` |
+| 24 | 1 | `mk2Cockpit.Standard` |
+| 27 | 1 | `cupola` |
+| 30 | 1 | `mk2Cockpit.Inline` |
+| 36 | 9 | `restock-mk2-pod`, `restock-pod-sphere-2`, `Mark1Cockpit`, `Mark2Cockpit`, `mk2LanderCabin.v2`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2` |
+| 54 | 2 | `restock-pod-sphere-3`, `landerCabinSmall` |
+| 60 | 1 | `mk1-3pod` |
 <!-- /census:port-notes -->
 
 These are unfinished rather than mis-scaled, and stay as the old design had them:
@@ -1306,7 +1296,7 @@ Still open:
 | # | Question | Recommendation |
 |---|---|---|
 | 13 | **What §10.2 leaves half-done**: the unconverted stock propellant on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. | Design decisions, one file each; a file edited by hand is then `# Hand-ported`. |
-| 14 | **The pod and core batteries** (§10.1): one rule now, 9 kJ per stock unit. Were the old per-class sizes deliberate? | The owner's; restoring them is deleting rows of the table. |
+| 14 | **The pod and core batteries** (§10.1): were the old per-class sizes deliberate? | Yes, by the old repository's commits; restored 2026-12-13 (`docs/design/decisions.md` DEC-22, for the owner to close). |
 | 15 | **The parts the old design removed** (§1.4): still removed? | Hide them in the client until jets and separators have a design. |
 | 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
 | 17 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |

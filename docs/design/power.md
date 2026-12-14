@@ -28,7 +28,7 @@ Source: `Components/Electrical/Battery.cs` (constructor: "default: full"); every
 **POW-4 · Inherited · Not ported.** A battery charges and discharges at most at its rated rate, which is its capacity over one hour (a Z-100: 900 kJ, 250 W). A vessel's batteries together supply at most the sum of their rates, so a small pod's battery alone cannot carry a large load.
 Source: `ComponentFactory.cs` `CreateBattery` (`maxRate` is the buffer's `MaxRateIn` and `MaxRateOut`); `ProcessFlowSystem.cs` `ResetPerTickBounds` (supply bounded by the sum of `MaxRateOut` over batteries with charge); old data (every `maxRate` = `capacity` ÷ 3600); commit `582d622` ("Per-cfg `maxRate` at 1C, capped at the 10 kW LP envelope ceiling"). Port: the definitions carry `[battery] max_rate_w` and nothing reads it (`defs.rs` `UNUSED_ATTRIBUTES`); a battery can supply any rate.
 
-**POW-5 · Inherited · Differs.** Each part's battery holds the old design's capacity:
+**POW-5 · Inherited · Ported.** Each part's battery holds the old design's capacity:
 
 | Kind | Part | Stock units of ElectricCharge | Old, kJ | Old, Wh | Old ÷ 180 kJ/kg, kg | Old, kJ per stock unit | `data/` now, kJ | Avionics, W (POW-19) | Old: hours on avionics alone | Now: hours |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -37,44 +37,44 @@ Source: `ComponentFactory.cs` `CreateBattery` (`maxRate` is the buffer's `MaxRat
 | Battery | Z-400 Rechargeable Battery (`ksp.r.largeBatteryPack`) | 400 | 3600 | 1000 | 20 | 9 | same | — | — | — |
 | Battery | Z-1k Rechargeable Battery Bank (`batteryBank`) | 1000 | 9000 | 2500 | 50 | 9 | same | — | — | — |
 | Battery | Z-4K Rechargeable Battery Bank (`batteryBankLarge`) | 4000 | 36000 | 10000 | 200 | 9 | same | — | — | — |
-| Probe core | Probodobodyne QBE (`probeCoreCube`) | 5 | 180 | 50 | 1 | 36 | 45 | 2 | 25.0 | 6.2 |
-| Probe core | RC-XS1 Remote Guidance Unit (`restock-drone-core-0625-1`) | 10 | 180 | 50 | 1 | 18 | 90 | 2 | 25.0 | 12.5 |
-| Probe core | RC-001S Remote Guidance Unit (`probeStackSmall`) | 15 | 180 | 50 | 1 | 12 | 135 | 8 | 6.2 | 4.7 |
-| Probe core | Probodobodyne Stayputnik (`probeCoreSphere.v2`) | 10 | 360 | 100 | 2 | 36 | 90 | 10 | 10.0 | 2.5 |
-| Probe core | Probodobodyne OKTO (`probeCoreOcto.v2`) | 10 | 360 | 100 | 2 | 36 | 90 | 5 | 20.0 | 5.0 |
-| Probe core | Probodobodyne HECS (`probeCoreHex.v2`) | 10 | 360 | 100 | 2 | 36 | 90 | 8 | 12.5 | 3.1 |
-| Probe core | RC-L01 Remote Guidance Unit (`probeStackLarge`) | 30 | 360 | 100 | 2 | 12 | 270 | 25 | 4.0 | 3.0 |
-| Probe core | RC-M001 Remote Guidance Unit (`restock-drone-core-1875-1`) | 20 | 360 | 100 | 2 | 18 | 180 | 8 | 12.5 | 6.2 |
-| Probe core | Probodobodyne HECS2 (`HECS2.ProbeCore`) | 1000 | 900 | 250 | 5 | 0.9 | 9000 | 15 | 16.7 | 166.7 |
-| Probe core | MK2 Drone Core (`mk2DroneCore`) | 250 | 900 | 250 | 5 | 3.6 | 2250 | 20 | 12.5 | 31.2 |
-| Probe core | Probodobodyne RoveMate (`roverBody.v2`) | 120 | 900 | 250 | 5 | 7.5 | 1080 | 25 | 10.0 | 12.0 |
-| Probe core | RC-XL001 Remote Guidance Unit (`restock-drone-core-375-1`) | 80 | 1800 | 500 | 10 | 22.5 | 720 | 40 | 12.5 | 5.0 |
+| Probe core | Probodobodyne QBE (`probeCoreCube`) | 5 | 180 | 50 | 1 | 36 | same | 2 | 25.0 | 25.0 |
+| Probe core | RC-XS1 Remote Guidance Unit (`restock-drone-core-0625-1`) | 10 | 180 | 50 | 1 | 18 | same | 2 | 25.0 | 25.0 |
+| Probe core | RC-001S Remote Guidance Unit (`probeStackSmall`) | 15 | 180 | 50 | 1 | 12 | same | 8 | 6.2 | 6.2 |
+| Probe core | Probodobodyne Stayputnik (`probeCoreSphere.v2`) | 10 | 360 | 100 | 2 | 36 | same | 10 | 10.0 | 10.0 |
+| Probe core | Probodobodyne OKTO (`probeCoreOcto.v2`) | 10 | 360 | 100 | 2 | 36 | same | 5 | 20.0 | 20.0 |
+| Probe core | Probodobodyne HECS (`probeCoreHex.v2`) | 10 | 360 | 100 | 2 | 36 | same | 8 | 12.5 | 12.5 |
+| Probe core | RC-L01 Remote Guidance Unit (`probeStackLarge`) | 30 | 360 | 100 | 2 | 12 | same | 25 | 4.0 | 4.0 |
+| Probe core | RC-M001 Remote Guidance Unit (`restock-drone-core-1875-1`) | 20 | 360 | 100 | 2 | 18 | same | 8 | 12.5 | 12.5 |
+| Probe core | Probodobodyne HECS2 (`HECS2.ProbeCore`) | 1000 | 900 | 250 | 5 | 0.9 | same | 15 | 16.7 | 16.7 |
+| Probe core | MK2 Drone Core (`mk2DroneCore`) | 250 | 900 | 250 | 5 | 3.6 | same | 20 | 12.5 | 12.5 |
+| Probe core | Probodobodyne RoveMate (`roverBody.v2`) | 120 | 900 | 250 | 5 | 7.5 | same | 25 | 10.0 | 10.0 |
+| Probe core | RC-XL001 Remote Guidance Unit (`restock-drone-core-375-1`) | 80 | 1800 | 500 | 10 | 22.5 | same | 40 | 12.5 | 12.5 |
 | Probe core | MPO Probe (`MpoProbe`) | 1000 | 9000 | 2500 | 50 | 9 | same | 30 | 83.3 | 83.3 |
-| Probe core | MTM Stage (`MtmStage`) | 4000 | 18000 | 5000 | 100 | 4.5 | 36000 | 40 | 125.0 | 250.0 |
-| Crewed | Mk1 Command Pod (`mk1pod.v2`) | 50 | 900 | 250 | 5 | 18 | 450 | 75 | 3.3 | 1.7 |
-| Crewed | SP-1 'Clementine' Reentry Module (`restock-pod-sphere-1`) | 50 | 900 | 250 | 5 | 18 | 450 | 75 | 3.3 | 1.7 |
-| Crewed | Mk1 Cockpit (`Mark1Cockpit`) | 50 | 1800 | 500 | 10 | 36 | 450 | 50 | 10.0 | 2.5 |
-| Crewed | Mk1 Inline Cockpit (`Mark2Cockpit`) | 50 | 1800 | 500 | 10 | 36 | 450 | 75 | 6.7 | 1.7 |
-| Crewed | SP-2 'Tangerine' Reentry Module (`restock-pod-sphere-2`) | 50 | 1800 | 500 | 10 | 36 | 450 | 100 | 5.0 | 1.2 |
-| Crewed | Mk1 Lander Can (`landerCabinSmall`) | 50 | 2700 | 750 | 15 | 54 | 450 | 60 | 12.5 | 2.1 |
-| Crewed | SP-3 'Mandarin' Reentry Module (`restock-pod-sphere-3`) | 50 | 2700 | 750 | 15 | 54 | 450 | 125 | 6.0 | 1.0 |
-| Crewed | Mk2 Cockpit (`mk2Cockpit.Standard`) | 150 | 3600 | 1000 | 20 | 24 | 1350 | 75 | 13.3 | 5.0 |
-| Crewed | Mk2 Lander Can (`mk2LanderCabin.v2`) | 100 | 3600 | 1000 | 20 | 36 | 900 | 75 | 13.3 | 3.3 |
-| Crewed | Mk2 'Acorn' Command Pod (`restock-mk2-pod`) | 100 | 3600 | 1000 | 20 | 36 | 900 | 75 | 13.3 | 3.3 |
-| Crewed | Mk2 Inline Cockpit (`mk2Cockpit.Inline`) | 150 | 4500 | 1250 | 25 | 30 | 1350 | 75 | 16.7 | 5.0 |
-| Crewed | PPD-12 Cupola Module (`cupola`) | 200 | 5400 | 1500 | 30 | 27 | 1800 | 100 | 15.0 | 5.0 |
-| Crewed | Mk1-3 Command Pod (`mk1-3pod`) | 150 | 9000 | 2500 | 50 | 60 | 1350 | 150 | 16.7 | 2.5 |
-| Crewed | Mk3 Cockpit (`mk3Cockpit.Shuttle`) | 500 | 9000 | 2500 | 50 | 18 | 4500 | 100 | 25.0 | 12.5 |
+| Probe core | MTM Stage (`MtmStage`) | 4000 | 18000 | 5000 | 100 | 4.5 | same | 40 | 125.0 | 125.0 |
+| Crewed | Mk1 Command Pod (`mk1pod.v2`) | 50 | 900 | 250 | 5 | 18 | same | 75 | 3.3 | 3.3 |
+| Crewed | SP-1 'Clementine' Reentry Module (`restock-pod-sphere-1`) | 50 | 900 | 250 | 5 | 18 | same | 75 | 3.3 | 3.3 |
+| Crewed | Mk1 Cockpit (`Mark1Cockpit`) | 50 | 1800 | 500 | 10 | 36 | same | 50 | 10.0 | 10.0 |
+| Crewed | Mk1 Inline Cockpit (`Mark2Cockpit`) | 50 | 1800 | 500 | 10 | 36 | same | 75 | 6.7 | 6.7 |
+| Crewed | SP-2 'Tangerine' Reentry Module (`restock-pod-sphere-2`) | 50 | 1800 | 500 | 10 | 36 | same | 100 | 5.0 | 5.0 |
+| Crewed | Mk1 Lander Can (`landerCabinSmall`) | 50 | 2700 | 750 | 15 | 54 | same | 60 | 12.5 | 12.5 |
+| Crewed | SP-3 'Mandarin' Reentry Module (`restock-pod-sphere-3`) | 50 | 2700 | 750 | 15 | 54 | same | 125 | 6.0 | 6.0 |
+| Crewed | Mk2 Cockpit (`mk2Cockpit.Standard`) | 150 | 3600 | 1000 | 20 | 24 | same | 75 | 13.3 | 13.3 |
+| Crewed | Mk2 Lander Can (`mk2LanderCabin.v2`) | 100 | 3600 | 1000 | 20 | 36 | same | 75 | 13.3 | 13.3 |
+| Crewed | Mk2 'Acorn' Command Pod (`restock-mk2-pod`) | 100 | 3600 | 1000 | 20 | 36 | same | 75 | 13.3 | 13.3 |
+| Crewed | Mk2 Inline Cockpit (`mk2Cockpit.Inline`) | 150 | 4500 | 1250 | 25 | 30 | same | 75 | 16.7 | 16.7 |
+| Crewed | PPD-12 Cupola Module (`cupola`) | 200 | 5400 | 1500 | 30 | 27 | same | 100 | 15.0 | 15.0 |
+| Crewed | Mk1-3 Command Pod (`mk1-3pod`) | 150 | 9000 | 2500 | 50 | 60 | same | 150 | 16.7 | 16.7 |
+| Crewed | Mk3 Cockpit (`mk3Cockpit.Shuttle`) | 500 | 9000 | 2500 | 50 | 18 | same | 100 | 25.0 | 25.0 |
 
-Source: old data `electrical/*.cfg` (`NovaBatteryModule` `capacity`); stock units as the definitions' comments give them (`data/Parts`, `[battery]`). Port: 27 of the 33 differ: `stock-census` applied a "scaling correction" to every battery that is not 9 kJ per stock unit (`crates/stock-census/src/port.rs` `CORRECTIONS`, `BatteryPerCharge` rows; `docs/stock-parts.md` §10.1), and each definition's header records the change. The rate was corrected with the capacity, so every battery is still one hour (POW-4). Whether the old sizes stand is DEC-22. The evidence, for the owner:
+Source: old data `electrical/*.cfg` (`NovaBatteryModule` `capacity`); stock units as the definitions' comments give them (`data/Parts`, `[battery]`). Port: every battery in `data/Parts` holds the old capacity and the old rate. Until 2026-12-13 27 of the 33 did not: `stock-census` had applied a "scaling correction" putting every battery at 9 kJ per stock unit (a `BatteryPerCharge` rule in `crates/stock-census/src/port.rs` `CORRECTIONS`). That correction had been ordered by mistake; it was removed and the definitions regenerated, because the evidence below shows the old sizes were designed, and a port does not change designed values. Tests: `stock-census` `the_checked_in_definitions_are_what_the_converter_writes_and_it_writes_the_same_twice` (every battery a whole number of kilograms at 180 kJ/kg, and an hour), `nova-server` `tests/definitions.rs` `the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them` (the OKTO, 360 kJ). DEC-22 records it for the owner. The evidence:
 
 - *The old sizes follow one rule, and it is not stock's units.* Every old capacity, batteries included, is a round mass of battery at 50 Wh/kg (180 kJ/kg): 1, 2, 5, 10, 15, 20, 25, 30, 50, 100 or 200 kg (the table's sixth column). For the five battery parts that mass is the part's own, which is why they are also 9 kJ per stock unit: stock's batteries hold 20 units per kilogram. Pods and cores were never mass-based in stock, so the 9 kJ rule the converter inferred from the battery parts does not describe them.
 - *The commits say the sizes were chosen by class.* `83e8a03`: "Embedded batteries on probe cores, drone cores, rover body, cockpits, and crew pods sized by a representative battery mass (5–50 kg depending on part role; cockpits get more headroom for life support than probe cores). Specialty BepiColombo-class probes (MpoProbe, MtmStage) sized for science orbiter mission profiles." `582d622`: "Batteries — rebalanced to 50 Wh/kg … Capacities quartered across the board" (every value is exactly a quarter of `83e8a03`'s). `dcfa3bf`, adding the ReStock Plus pods and cores: "Battery capacity hand-tuned per size class (not from stock units — mirrors mk1pod_v2/HECS2 sizing, which doesn't scale linearly from stock either)", and the three SP pods' avionics "scaled with crew slot count (75/100/125 W)", with batteries 250, 500 and 750 Wh to match.
 - *The classes are consistent:* small cores 50 Wh (QBE, RC-XS1, RC-001S); cores 100 Wh (Stayputnik, OKTO, HECS, RC-L01, RC-M001); large cores 250 Wh (HECS2, MK2 Drone Core, RoveMate) and 500 Wh (RC-XL001); one-seat capsules 250 Wh (Mk1, SP-1); cockpits and larger cabins in steps of 250 Wh up to 2500 Wh (Mk1-3, Mk3 Cockpit); the two science probes 2500 and 5000 Wh.
-- *What the correction does to them:* the SP-1, SP-2 and SP-3 now hold the same 450 kJ although they seat one, two and three; the HECS2 (a probe core) holds 9 MJ, more than the Mk1-3 pod (1.35 MJ) and as much as a Z-1k; the MTM stage holds as much as a Z-4K; a Mk1 pod's battery carries its own avionics for 1.7 h instead of 3.3 h.
+- *What the correction did to them:* the SP-1, SP-2 and SP-3 held the same 450 kJ although they seat one, two and three; the HECS2 (a probe core) held 9 MJ, more than the Mk1-3 pod (1.35 MJ) and as much as a Z-1k; the MTM stage held as much as a Z-4K; a Mk1 pod's battery carried its own avionics for 1.7 h instead of 3.3 h.
 - *Nothing in the patch files comments on a battery*, which is why the converter did not treat them as deliberate. The HECS2 (0.9 kJ per stock unit) was the one value `docs/stock-parts.md` §10.1 thought "looks like a slip by itself"; `dcfa3bf` names it as a deliberate reference size.
 
-Read this way, all 27 corrected values look deliberate and none looks like a scaling slip. Deleting the 27 `BatteryPerCharge` rows of `CORRECTIONS` and running `just port-parts` restores them.
+Read this way, all 27 corrected values were deliberate and none was a scaling slip; they are the values in the table above.
 
 **POW-6 · Inherited · Differs.** Where a vessel has several batteries, they are one pool: they discharge in proportion to the charge each holds and charge in proportion to the room each has left.
 Source: `ProcessFlowSystem.cs` `DistributeBufferRates`. Port: superseded in part by STAGE-25 (Designed): a battery that staging drops earlier is drawn on first and charged last. Among batteries of the same stage, discharge is in proportion to charge (`docs/solver-spec.md` R5); how charging is split among batteries of the same stage was not checked for this extraction.

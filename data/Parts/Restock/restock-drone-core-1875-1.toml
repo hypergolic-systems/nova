@@ -10,8 +10,6 @@
 #
 # CORRECTED in porting (the table CORRECTIONS in
 # crates/stock-census/src/port.rs), against the old design's own rules:
-#   - battery 360000 J → 180000 J, and its rate 100 W → 50 W (a battery is
-#     9 kJ per stock unit of ElectricCharge; this one was 18)
 #   - reaction wheel power 100 W → 50 W (a reaction wheel draws 50 W per
 #     kN·m; this one drew 100)
 part = "restock-drone-core-1875-1"
@@ -23,8 +21,8 @@ power_w = 8                # avionics, always on
 test_power_w = 1000        # a load to exercise the bus with, off by default
 
 [battery]
-capacity_j = 180000        # stock: 20 units of ElectricCharge (9 kJ each)
-max_rate_w = 50            # in or out
+capacity_j = 360000        # stock: 20 units of ElectricCharge (18 kJ each)
+max_rate_w = 100           # in or out
 
 [reaction_wheel]
 pitch_torque_nm = 1000
