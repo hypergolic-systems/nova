@@ -1,0 +1,11 @@
+[package]
+name = "ksp-cfg"
+description = "A parser for KSP's ConfigNode text format (.cfg), following stock KSP 1.12.5's own parser line for line, quirks included."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "ksp_cfg"
+path = "src/lib.rs"

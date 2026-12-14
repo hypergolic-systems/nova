@@ -669,7 +669,7 @@ export interface ScienceFile {
 }
 
 export interface AtmExperimentState {
-  /** "atm-profile". Used by ScienceView to match this state to the
+  /** "atm-profile". Used by the legacy adapter to match this state to the
    *  matching experiment-id from the instrument's capability list. */
   experimentId: string;
   /** True iff the instrument is observing right now (drives orange
@@ -1227,7 +1227,7 @@ export type TankCustomEntry = [resource: string, capacity: number, contents: num
 
 /**
  * Inbound ops the UI can fire at a per-part NovaPart topic. Keep in
- * sync with `NovaPartTopic.HandleOp` in mod/Nova/Telemetry — adding
+ * sync with `NovaPartTopic.HandleOp` in legacy/Nova/Telemetry — adding
  * a method here without a matching C# case will silently no-op.
  */
 export interface NovaPartOps {
@@ -1373,7 +1373,7 @@ export const NovaPartTopic = (partId: string): Topic<NovaPartFrame, NovaPartOps>
 
 /**
  * Inbound ops the UI can fire at a NovaScience topic. Keep in sync
- * with `NovaScienceTopic.HandleOp` in mod/Nova/Telemetry — adding a
+ * with `NovaScienceTopic.HandleOp` in legacy/Nova/Telemetry — adding a
  * method here without a matching C# case will silently no-op.
  */
 export interface NovaScienceOps {
@@ -1901,7 +1901,7 @@ export interface NovaSceneState {
 
 /**
  * Inbound ops the UI can fire at the NovaScene topic. Keep in sync
- * with `NovaSceneTopic.HandleOp` in mod/Nova/Telemetry.
+ * with `NovaSceneTopic.HandleOp` in legacy/Nova/Telemetry.
  */
 export interface NovaSceneOps {
   /** Set the virtual scene. Pass `""` to clear (i.e. exit the Nova

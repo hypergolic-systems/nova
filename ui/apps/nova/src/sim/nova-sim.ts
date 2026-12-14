@@ -29,6 +29,10 @@ import type {
   NovaAtmExperimentFrame,
   NovaLtsExperimentFrame,
   NovaScienceFileFrame,
+  NovaVesselStateFrame,
+  NovaOrbitFrame,
+  NovaCommsFrame,
+  NovaCrewRosterFrame,
   TankCustomEntry,
 } from '../telemetry/nova-topics';
 
@@ -42,6 +46,31 @@ const EDITOR_STRUCT_TOPIC  = 'NovaEditorShipStructure/editor';
 const PART_PREFIX     = 'NovaPart/';
 const SCIENCE_PREFIX  = 'NovaScience/';
 const STORAGE_PREFIX  = 'NovaStorage/';
+const STATE_PREFIX    = 'NovaVesselState/';
+const ORBIT_PREFIX    = 'NovaOrbit/';
+const COMMS_PREFIX    = 'NovaComms/';
+const CREW_PREFIX     = 'NovaCrewRoster/';
+
+// `?craft=full` flies a second fixture vessel that carries one of every
+// kind of hardware the mod reports, so every section of the vessel view
+// and every control can be exercised in a browser. The default stays the
+// small probe stack.
+const FULL_CRAFT = new URLSearchParams(globalThis.location?.search ?? '').get('craft') === 'full';
+
+// What the controls of the full craft switch. The mod's topics answer no
+// command; the state changing in the next frame is the answer.
+const sw = {
+  solarOut: [true, false] as boolean[],
+  radiatorOut: false,
+  antennaOut: false,
+  engineOn: true,
+  reactorOn: false,
+  reactorThrottle: 0.4,
+  ionTripped: true,
+  testLoad: false,
+  coolerStage: 1,
+  gooOpen: false,
+};
 
 // ---------- Time + environment simulation -------------------------
 
@@ -364,7 +393,40 @@ interface EditorTankFixture {
   tanks: { resource: string; capacity: number; contents: number; tier: number }[];
 }
 
-const EDITOR_TANK_FIXTURES: EditorTankFixture[] = [
+// `?scene=editor&craft=pelican` builds the Pelican lander of the design
+// fixtures (design/fixtures.ts) instead of the test stack, so the same
+// vessel can be looked at in the editor, in flight and in the tracking
+// station.
+const PELICAN_CRAFT = new URLSearchParams(globalThis.location?.search ?? '').get('craft') === 'pelican';
+
+const PELICAN_TANKS: EditorTankFixture[] = [
+  {
+    id: '7201',
+    name: 'cryoTank',
+    title: 'CT-4 Cryogenic Tank',
+    parentId: '7200',
+    volume: 4300,
+    tanks: [
+      { resource: 'Liquid Hydrogen', capacity: 3200, contents: 3200, tier: 0 },
+      { resource: 'Liquid Oxygen',   capacity: 1100, contents: 1100, tier: 0 },
+    ],
+  },
+];
+
+// The rest of the Pelican: parts with no tank. Figures are the rated ones
+// the mod reports in the editor, where no solver runs.
+const PELICAN_PARTS: { id: string; name: string; title: string; parentId: string | null; build: () => NovaComponentFrame[] }[] = [
+  { id: '7200', name: 'landerCabinSmall', title: 'Mk2 Lander Can', parentId: null, build: () => [['C', 0, 0, 0, 0, 38]] },
+  { id: '7202', name: 'batteryBank', title: 'Z-1K Battery', parentId: '7200', build: () => [['B', 1, 300_000, 0]] },
+  { id: '7203', name: 'batteryBank', title: 'Z-1K Battery', parentId: '7200', build: () => [['B', 1, 300_000, 0]] },
+  { id: '7204', name: 'solarPanels5', title: 'OX-STAT Panel', parentId: '7200', build: () => [['S', 0, 0, 1, 0, 0, 30]] },
+  { id: '7205', name: 'solarPanels5', title: 'OX-STAT Panel', parentId: '7200', build: () => [['S', 0, 0, 1, 0, 0, 30]] },
+  { id: '7206', name: 'liquidEngine3', title: 'LV-909 Terrier', parentId: '7201', build: () => [['E', 0, 3, 0, 0, 0, 60, 345]] },
+  { id: '7207', name: 'longAntenna', title: 'Communotron 16', parentId: '7200', build: () => [['A', 1_100_000, 1.2e7, 30, 12, 0, 1, 1]] },
+  { id: '7208', name: 'advSasModule', title: 'Small Reaction Wheel', parentId: '7200', build: () => [['W', 0, 0, 1, 0, 30, 12]] },
+];
+
+const TEST_STACK_TANKS: EditorTankFixture[] = [
   {
     id: '7001',
     name: 'fuelTank4-2',
@@ -413,7 +475,8 @@ const EDITOR_TANK_FIXTURES: EditorTankFixture[] = [
   },
 ];
 
-const EDITOR_SHIP_NAME = 'Editor Test Stack';
+const EDITOR_TANK_FIXTURES: EditorTankFixture[] = PELICAN_CRAFT ? PELICAN_TANKS : TEST_STACK_TANKS;
+const EDITOR_SHIP_NAME = PELICAN_CRAFT ? 'Pelican' : 'Editor Test Stack';
 
 function findEditorTank(partId: string): EditorTankFixture | undefined {
   return EDITOR_TANK_FIXTURES.find((p) => p.id === partId);
@@ -454,10 +517,16 @@ const FIXTURE_PARTS: PartFixture[] = [
     name: 'probeCoreOcto_v2',
     title: 'OKTO2 Probe Core',
     parentId: '5001',
-    build: () => [
-      // Command idle draw.
-      ['C', 0.02, 0, 0, 0, 0.02],
-    ],
+    build: () =>
+      FULL_CRAFT
+        ? [
+            // Probe core with a stored-commands ledger and a test load.
+            ['P', 0.02, sw.testLoad ? 1000 : 0, 1000, sw.testLoad ? 1 : 0, 0.02, 3, 5200, 8192, sw.antennaOut ? 40 : 0, 0.17, 12],
+          ]
+        : [
+            // Command idle draw.
+            ['C', 0.02, 0, 0, 0, 0.02],
+          ],
     // Larger drive on the probe core — holds the LTS files.
     buildStorage: () => [
       storageDisplayedBytes(OKTO2_FILES),
@@ -468,9 +537,192 @@ const FIXTURE_PARTS: PartFixture[] = [
   },
 ];
 
-const FIXTURE_VESSEL_NAME = 'Probe Lab I';
+const FIXTURE_VESSEL_NAME = FULL_CRAFT ? 'Kestrel' : 'Probe Lab I';
+
+// One of everything. Figures are plausible, not simulated.
+const FULL_PARTS: PartFixture[] = [
+  {
+    id: '6001', name: 'solarPanels4', title: 'OX-4L Solar Array A', parentId: '5001',
+    build: () => [['S', sw.solarOut[0] ? 142 : 0, sw.solarOut[0] ? 160 : 0, sw.solarOut[0] ? 1 : 0, 1, 1, 160]],
+  },
+  {
+    id: '6002', name: 'solarPanels4', title: 'OX-4L Solar Array B', parentId: '5001',
+    build: () => [['S', sw.solarOut[1] ? 142 : 0, sw.solarOut[1] ? 160 : 0, sw.solarOut[1] ? 1 : 0, 1, 1, 160]],
+  },
+  {
+    id: '6003', name: 'rtg', title: 'PB-NUK Generator', parentId: '5001',
+    build: () => [['R', 68, 68, 75, 0.6, 1180, sw.radiatorOut ? 900 : 0, sw.radiatorOut ? 0 : 310, sw.radiatorOut ? 212 : 388, 600, sw.radiatorOut ? -0.04 : 0.012]],
+  },
+  {
+    id: '6004', name: 'fuelCell', title: 'Fuel Cell', parentId: '5001',
+    build: () => [['F', 0, 1500, 0, Infinity, 0.82, 0]],
+  },
+  {
+    id: '6005', name: 'batteryBankMini', title: 'Z-200 Battery', parentId: '5001',
+    build: () => [['B', 0.64, 720_000, 96]],
+  },
+  {
+    id: '6006', name: 'batteryBankMini', title: 'Z-200 Battery', parentId: '5001',
+    build: () => [['B', 0.58, 720_000, 96]],
+  },
+  {
+    id: '6007', name: 'advSasModule', title: 'Advanced Reaction Wheel', parentId: '5001',
+    build: () => [['W', 22, 0, 0.71, 0, 150, 60]],
+  },
+  {
+    id: '6008', name: 'foldingRadSmall', title: 'Folding Radiator', parentId: '5001',
+    build: () => [['X', sw.radiatorOut ? 1420 : 0, sw.radiatorOut ? 2500 : 0, sw.radiatorOut ? 1 : 0, 1, 1, sw.radiatorOut ? 17 : 0, 30]],
+  },
+  {
+    id: '6009', name: 'HighGainAntenna', title: 'HG-55 High Gain Antenna', parentId: '5001',
+    build: () => [['A', 5_700_000, 2.5e10, 240, 40, sw.antennaOut ? 1 : 0, 1, 1]],
+  },
+  {
+    id: '6010', name: 'liquidEngine3', title: 'LV-909 Terrier', parentId: '5001',
+    build: () => [['E', sw.engineOn ? 1 : 0, sw.engineOn ? 0 : 3, 0, sw.engineOn ? 0.5 : 0, sw.engineOn ? 30 : 0, 60, 345]],
+  },
+  {
+    id: '6011', name: 'nuclearEngine', title: 'LV-N Nerv', parentId: '5001',
+    build: () => [['N', sw.reactorOn ? 3 : 0, sw.reactorOn ? 2140 : 310, sw.reactorOn ? Math.max(0, sw.reactorThrottle - 0.12) : 0, sw.reactorOn ? sw.reactorThrottle : 0,
+      sw.reactorOn ? 60 * Math.max(0, sw.reactorThrottle - 0.12) : 0, 60, sw.reactorOn ? 0.9 : 0, sw.reactorOn ? 4.1e7 : 0, 0]],
+  },
+  {
+    id: '6012', name: 'ionEngine', title: 'IX-6315 Dawn', parentId: '5001',
+    build: () => [['I', sw.ionTripped ? 1 : 0, sw.ionTripped ? 1 : 0, sw.ionTripped ? 0 : 0.6, 1, sw.ionTripped ? 0.2 : 1, sw.ionTripped ? 402 : 512, 620, sw.ionTripped ? 0 : 5200, sw.ionTripped ? 0 : 1700, sw.ionTripped ? 0 : 1700, 8700]],
+  },
+  {
+    id: '6013', name: 'landingLeg1', title: 'LT-1 Landing Strut', parentId: '5001',
+    build: () => [['J', 0, 0, 1, 0, 0, 0, 0, 45], ['J', 0, 0, 1, 0, 0, 0, 0, 45], ['J', 0, 0, 1, 0, 0, 0, 0, 45]],
+  },
+  {
+    id: '6014', name: 'cryoTank', title: 'CT-2 Cryogenic Tank', parentId: '5001',
+    build: () => [['T', 3000, [
+      ['Liquid Hydrogen', 2000, 1310, 2, sw.coolerStage, 1, sw.coolerStage > 0 ? 0 : 0.012, sw.coolerStage > 0 ? 210 : 0, sw.coolerStage > 0 ? 260 : 0],
+      ['Liquid Oxygen', 1000, 640, 0, 0, 0, 0, 0, 0],
+    ]]],
+  },
+  {
+    id: '6015', name: 'GooExperiment', title: 'Mystery Goo Containment Unit', parentId: '5001',
+    build: () => [['G', sw.gooOpen ? 1 : 0, 2, sw.gooOpen ? 0 : -1, sw.gooOpen ? 0.35 : 0, sw.gooOpen ? 42 : 0, [
+      ['mystery-goo-prime', 0, 0, '', 0.004],
+      ['mystery-goo-dark', 0, 0, '', 0.004],
+    ]]],
+  },
+];
+
+
+const flightParts = (): PartFixture[] => (FULL_CRAFT ? [...FIXTURE_PARTS, ...FULL_PARTS] : FIXTURE_PARTS);
+
+// Per-vessel topics the mod publishes beside the per-part ones.
+const SIM_T0 = realTimeSec();
+function vesselStateFrame(): NovaVesselStateFrame {
+  // situation 5 = orbiting.
+  return [SIM_VESSEL_ID, FIXTURE_VESSEL_NAME, 5, 'Kerbin', FULL_CRAFT ? 18_400 : 2_100, flightParts().length, 1, 1];
+}
+function orbitFrame(): NovaOrbitFrame {
+  const met = 3 * 3600 + 12 * 60 + (realTimeSec() - SIM_T0);
+  return [SIM_VESSEL_ID, 'Kerbin', 252_000, 248_000, 0.003, 0.4, 2 * 3600 + 2 * 60, met, 0];
+}
+function commsFrame(): NovaCommsFrame {
+  const up = !FULL_CRAFT || sw.antennaOut;
+  return [SIM_VESSEL_ID, up ? 1 : 0, up ? 48_000 : 0, up ? 420 : 0, up ? 64_000 : 0, 96_000, 8, up ? 'KSC' : '', 0, 0, 0, 0];
+}
+function crewFrame(): NovaCrewRosterFrame {
+  return [SIM_VESSEL_ID, [['5001', 'Jebediah Kerman', 'P', 0, 1]]];
+}
+
+/** The full craft's switches. True when the op was one of them. */
+function applySwitch(partId: string, op: string, args: unknown[]): boolean {
+  const on = args[0] === true;
+  switch (op) {
+    case 'setSolarDeployed':
+      if (partId === '6001') sw.solarOut[0] = on;
+      else if (partId === '6002') sw.solarOut[1] = on;
+      return true;
+    case 'setRadiatorDeployed': sw.radiatorOut = on; return true;
+    case 'setAntennaDeployed': sw.antennaOut = on; return true;
+    case 'setEngineActive': sw.engineOn = on; return true;
+    case 'setReactorActive': sw.reactorOn = on; return true;
+    case 'setReactorPlayerThrottle': sw.reactorThrottle = Number(args[0]) || 0; return true;
+    case 'setIonResetTrip': sw.ionTripped = false; return true;
+    case 'setCommandTestLoad': sw.testLoad = on; return true;
+    case 'setGooCoverOpen': sw.gooOpen = on; return true;
+    case 'setTankCooler': sw.coolerStage = Number((args[0] as number[])[0]) || 0; return true;
+    default: return false;
+  }
+}
 
 // ---------- The wrapper ---------------------------------------------
+
+// --- Science archive fixture ---------------------------------------
+// A programme a few years in: the home system well studied, the inner
+// planets started, the outer system untouched. Enough to judge the R&D
+// scene with real density (16 bodies, about 700 subjects).
+
+const SCIENCE_ARCHIVE_TOPIC = 'NovaScienceArchive';
+
+type ArchiveSubjectTuple = [variant: string, slice: number, fidelity: number, receivedAtUt: number, sourceVessel: string];
+
+function buildScienceArchive(): [unknown[], unknown[]] {
+  const LTS = ['SrfLanded', 'SrfSplashed', 'FlyingLow', 'FlyingHigh', 'InSpaceLow', 'InSpaceHigh'];
+  // [body, parent, atmosphere layers, how thoroughly studied 0..1, vessel]
+  const bodies: [string, string, string[], number, string][] = [
+    ['Sun', '', [], 0.05, 'Jool Explorer'],
+    ['Moho', 'Sun', [], 0, ''],
+    ['Eve', 'Sun', ['troposphere', 'stratosphere', 'mesosphere', 'thermosphere'], 0.12, 'Eve Atmospheric Probe'],
+    ['Gilly', 'Eve', [], 0, ''],
+    ['Kerbin', 'Sun', ['troposphere', 'stratosphere', 'mesosphere', 'thermosphere'], 0.92, 'KSS Meridian'],
+    ['Mun', 'Kerbin', [], 0.64, 'Pelican'],
+    ['Minmus', 'Kerbin', [], 0.48, 'Minmus Base Alpha'],
+    ['Duna', 'Sun', ['troposphere', 'stratosphere', 'mesosphere'], 0.27, 'Tumbleweed'],
+    ['Ike', 'Duna', [], 0.18, 'Ike Survey Sat'],
+    ['Dres', 'Sun', [], 0.09, 'Dres Surveyor 2'],
+    ['Jool', 'Sun', ['troposphere', 'stratosphere', 'mesosphere', 'thermosphere'], 0, ''],
+    ['Laythe', 'Jool', ['troposphere', 'stratosphere', 'mesosphere'], 0, ''],
+    ['Vall', 'Jool', [], 0, ''],
+    ['Tylo', 'Jool', [], 0, ''],
+    ['Bop', 'Jool', [], 0, ''],
+    ['Eeloo', 'Sun', [], 0, ''],
+  ];
+  // Deterministic pseudo-random in 0..1 so the fixture is stable.
+  const noise = (i: number): number => {
+    const x = Math.sin(i * 12.9898) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  const summaries: unknown[] = [];
+  const grids: unknown[] = [];
+  let seed = 1;
+  for (const [body, parent, layers, coverage, vessel] of bodies) {
+    let archived = 0;
+    let possible = 0;
+    const subject = (variant: string, slice: number, bias: number): ArchiveSubjectTuple => {
+      possible++;
+      const r = noise(seed++);
+      if (r > coverage * bias) return [variant, slice, 0, 0, ''];
+      archived++;
+      const fidelity = Math.min(1, 0.35 + noise(seed++) * 0.75);
+      return [variant, slice, fidelity, 9_201_600 * (1 + noise(seed++) * 1.2), vessel];
+    };
+    if (layers.length > 0) {
+      grids.push([body, 'atm-profile', layers.map((l, i) => subject(l, -1, 1.2 - i * 0.2))]);
+    }
+    const situations = LTS.filter((sit) => {
+      if (body === 'Sun' || body === 'Jool') return sit.startsWith('InSpace') || (body === 'Jool' && sit.startsWith('Flying'));
+      if (sit === 'SrfSplashed') return body === 'Kerbin' || body === 'Eve' || body === 'Laythe';
+      if (sit.startsWith('Flying')) return layers.length > 0;
+      return true;
+    });
+    const lts: ArchiveSubjectTuple[] = [];
+    situations.forEach((sit, si) => {
+      for (let slice = 0; slice < 12; slice++) lts.push(subject(sit, slice, sit.startsWith('InSpace') ? 1.25 : 0.8 - si * 0.05));
+    });
+    grids.push([body, 'lts', lts]);
+    summaries.push([body, parent, archived, possible]);
+  }
+  return [summaries, grids];
+}
+
+const SCIENCE_ARCHIVE_FRAME = buildScienceArchive();
 
 export class NovaSimulatedKsp implements Ksp {
   private inner = new SimulatedKsp();
@@ -508,6 +760,16 @@ export class NovaSimulatedKsp implements Ksp {
   }
 
   send: Ksp['send'] = (topic, op, ...args) => {
+    // The full craft's switches. Answered like the mod answers: after a
+    // moment, by the state in the topic changing.
+    if (FULL_CRAFT && topic.name.startsWith(PART_PREFIX) && FULL_PARTS.concat(FIXTURE_PARTS).some((p) => PART_PREFIX + p.id === topic.name)) {
+      const partId = topic.name.slice(PART_PREFIX.length);
+      const immediate = op === 'setReactorPlayerThrottle';
+      setTimeout(() => {
+        if (applySwitch(partId, op as string, args as unknown[])) this.tickEmit();
+      }, immediate ? 0 : 600);
+      return;
+    }
     // Intercept editor tank reconfigures. setTankCustom carries the
     // resolved [resource, capacity, contents] triples; rewrite the
     // fixture's tanks array in place and force-emit so the UI sees
@@ -589,10 +851,15 @@ export class NovaSimulatedKsp implements Ksp {
 
   private isNovaTopic(name: string): boolean {
     return name === EDITOR_STRUCT_TOPIC
+        || name === SCIENCE_ARCHIVE_TOPIC
         || name.startsWith(VESSEL_STRUCT_PREFIX)
         || name.startsWith(PART_PREFIX)
         || name.startsWith(SCIENCE_PREFIX)
-        || name.startsWith(STORAGE_PREFIX);
+        || name.startsWith(STORAGE_PREFIX)
+        || name.startsWith(STATE_PREFIX)
+        || name.startsWith(ORBIT_PREFIX)
+        || name.startsWith(COMMS_PREFIX)
+        || name.startsWith(CREW_PREFIX);
   }
 
   // --- Nova topic dispatch ---
@@ -630,12 +897,18 @@ export class NovaSimulatedKsp implements Ksp {
   }
 
   private frameFor(topicName: string): unknown | undefined {
+    if (topicName === SCIENCE_ARCHIVE_TOPIC) return SCIENCE_ARCHIVE_FRAME;
     if (topicName === VESSEL_STRUCT_PREFIX + SIM_VESSEL_ID) {
       return this.vesselStructureFrame();
     }
     if (topicName === EDITOR_STRUCT_TOPIC) {
       return this.editorShipStructureFrame();
     }
+    if (topicName === STATE_PREFIX + SIM_VESSEL_ID) return vesselStateFrame();
+    if (topicName === ORBIT_PREFIX + SIM_VESSEL_ID) return orbitFrame();
+    if (topicName === COMMS_PREFIX + SIM_VESSEL_ID) return commsFrame();
+    if (topicName === CREW_PREFIX + SIM_VESSEL_ID) return crewFrame();
+    if (topicName.startsWith(STATE_PREFIX) || topicName.startsWith(ORBIT_PREFIX) || topicName.startsWith(COMMS_PREFIX) || topicName.startsWith(CREW_PREFIX)) return undefined;
     if (topicName.startsWith(PART_PREFIX)) {
       return this.partFrame(topicName.slice(PART_PREFIX.length));
     }
@@ -649,14 +922,15 @@ export class NovaSimulatedKsp implements Ksp {
   }
 
   private vesselStructureFrame(): NovaVesselStructureFrame {
-    const parts: NovaPartStructFrame[] = FIXTURE_PARTS.map((p) => [
+    const parts: NovaPartStructFrame[] = flightParts().map((p) => [
       p.id, p.name, p.title, p.parentId,
     ]);
     return [SIM_VESSEL_ID, FIXTURE_VESSEL_NAME, parts];
   }
 
   private editorShipStructureFrame(): NovaVesselStructureFrame {
-    const parts: NovaPartStructFrame[] = EDITOR_TANK_FIXTURES.map((p) => [
+    const all = PELICAN_CRAFT ? [...PELICAN_PARTS, ...EDITOR_TANK_FIXTURES] : EDITOR_TANK_FIXTURES;
+    const parts: NovaPartStructFrame[] = all.map((p) => [
       p.id, p.name, p.title, p.parentId,
     ]);
     return ['editor', EDITOR_SHIP_NAME, parts];
@@ -691,20 +965,20 @@ export class NovaSimulatedKsp implements Ksp {
       ];
       return [partId, resources, components];
     }
-    const p = FIXTURE_PARTS.find((q) => q.id === partId);
+    const p = flightParts().find((q) => q.id === partId) ?? (PELICAN_CRAFT ? PELICAN_PARTS.find((q) => q.id === partId) : undefined);
     if (!p) return undefined;
     return [partId, [], p.build()];
   }
 
   private scienceFrame(partId: string): NovaScienceFrame | undefined {
-    const p = FIXTURE_PARTS.find((q) => q.id === partId);
+    const p = flightParts().find((q) => q.id === partId);
     if (!p?.buildScience) return undefined;
     const [instruments] = p.buildScience();
     return [partId, instruments];
   }
 
   private storageFrame(partId: string): NovaStorageFrame | undefined {
-    const p = FIXTURE_PARTS.find((q) => q.id === partId);
+    const p = flightParts().find((q) => q.id === partId);
     if (!p?.buildStorage) return undefined;
     const [used, cap, count, files] = p.buildStorage();
     return [partId, used, cap, count, files];

@@ -43,7 +43,7 @@
 
 <div class="sa">
   <header class="sa__strip">
-    <span class="sa__strip-label">SCIENCE PROGRAM</span>
+    <span class="sa__strip-label">Science program</span>
     <span class="sa__strip-count">
       <span class="sa__strip-num">{totals.archived}</span>
       <span class="sa__strip-sep">/</span>
@@ -86,17 +86,17 @@
   }
   .sa__strip-label {
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.24em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
-    text-transform: uppercase;
+    text-transform: none;
   }
   .sa__strip-count {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     font-variant-numeric: tabular-nums;
     color: var(--fg);
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
   }
   .sa__strip-num   { color: var(--accent); }
   .sa__strip-sep,
@@ -118,10 +118,10 @@
   }
   .sa__strip-pct {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
     min-width: 4ch;
     text-align: right;
   }

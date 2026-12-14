@@ -1,0 +1,478 @@
+[
+{
+"name": "amounts-closed",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=amounts",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 700
+},
+"clipScale": 2,
+"eval": [
+300
+]
+},
+{
+"name": "amounts-open",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=amounts",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1100
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"CT-2\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+},
+{
+"name": "amounts-empty-kinds",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=amounts",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1100
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"emptied\")).slice(0,1).forEach(b=>b.click());return 1})()",
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"no engine draws\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+},
+{
+"name": "amounts-slider-held",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=amounts",
+"bg": "pad",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1100
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"CT-2\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300,
+"(()=>{const t=[...document.querySelectorAll('.te__track')][1];const r=t.getBoundingClientRect();window.__x=r.left+r.width*0.4;window.__y=r.top+r.height/2;return [window.__x,window.__y]})()"
+]
+},
+{
+"name": "fed-loadout",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=fed",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1300
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"\\u00d74\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+},
+{
+"name": "fed-stack",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=fed",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": true,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 700
+},
+"clipScale": 2,
+"eval": [
+300
+]
+},
+{
+"name": "boosters-loadout-unmarked",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=boosters",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1300
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"\\u00d74\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+},
+{
+"name": "editor-overview",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=fed",
+"bg": "pad",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 700
+},
+"clipScale": 2,
+"eval": [
+300
+]
+},
+{
+"name": "editor-propulsion",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=fed",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1300
+},
+"clipScale": 2,
+"eval": [
+300
+]
+},
+{
+"name": "craft-bar-saved",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 500
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Save\"&&!b.disabled);b&&b.click();return !!b})()",
+500
+]
+},
+{
+"name": "craft-bar-describe",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 500
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Describe\"&&!b.disabled);b&&b.click();return !!b})()",
+200,
+"(()=>{const a=document.querySelector('.cb__text');a.value='Four boosters around a kerolox core.\\nThe core lights at lift-off with them.';a.dispatchEvent(new Event('input',{bubbles:true}));return 1})()",
+200
+]
+},
+{
+"name": "craft-bar-described",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 500
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Describe\"&&!b.disabled);b&&b.click();return !!b})()",
+200,
+"(()=>{const a=document.querySelector('.cb__text');a.value='Four boosters around a kerolox core.\\nThe core lights at lift-off with them.';a.dispatchEvent(new Event('input',{bubbles:true}));return 1})()",
+200,
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Set\"&&!b.disabled);b&&b.click();return !!b})()",
+500
+]
+},
+{
+"name": "craft-browser",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1000
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Open\"&&!b.disabled);b&&b.click();return !!b})()",
+400
+]
+},
+{
+"name": "craft-browser-delete",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1000
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Open\"&&!b.disabled);b&&b.click();return !!b})()",
+300,
+"(()=>{const r=[...document.querySelectorAll('.cf__item')].find(r=>r.textContent.includes('Tanker'));[...r.querySelectorAll('button')].find(b=>b.textContent.trim()==='Delete').click();return 1})()",
+300
+]
+},
+{
+"name": "craft-browser-rename-taken",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 1000
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"Open\"&&!b.disabled);b&&b.click();return !!b})()",
+300,
+"(()=>{const r=[...document.querySelectorAll('.cf__item')].find(r=>r.textContent.includes('Tanker'));[...r.querySelectorAll('button')].find(b=>b.textContent.trim()==='Rename').click();return 1})()",
+200,
+"(()=>{const i=document.querySelector('.cf__item .tf__input');i.value='Relay 1';i.dispatchEvent(new Event('input',{bubbles:true}));return 1})()",
+300
+]
+},
+{
+"name": "craft-new-asks",
+"url": "http://localhost:5173/?scene=editor&scale=1&doc=three-stage",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": false,
+"pwr": false
+}
+},
+"h": 1500,
+"clip": {
+"x": 1490,
+"y": 50,
+"width": 430,
+"height": 500
+},
+"clipScale": 2,
+"eval": [
+"(()=>{const b=[...document.querySelectorAll(\".cb\"+' button')].find(b=>b.textContent.trim()===\"New\"&&!b.disabled);b&&b.click();return !!b})()",
+300
+]
+},
+{
+"name": "amounts-open-1.5",
+"url": "http://localhost:5173/?scene=editor&scale=1.5&doc=amounts",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 2000,
+"clip": {
+"x": 1300,
+"y": 70,
+"width": 620,
+"height": 1650
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"CT-2\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+},
+{
+"name": "fed-loadout-1.5",
+"url": "http://localhost:5173/?scene=editor&scale=1.5&doc=fed",
+"bg": "grey",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"h": 2400,
+"clip": {
+"x": 1300,
+"y": 70,
+"width": 620,
+"height": 1900
+},
+"clipScale": 2,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"\\u00d74\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+},
+{
+"name": "fed-4k",
+"url": "http://localhost:5173/?scene=editor&doc=fed",
+"bg": "pad",
+"ls": {
+"nova.editor.rack.open": {
+"staging": true,
+"prp": true,
+"pwr": false
+}
+},
+"w": 3840,
+"h": 2160,
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"\\u00d74\")).slice(0,1).forEach(b=>b.click());return 1})()",
+400
+]
+},
+{
+"name": "amounts-1080-auto",
+"url": "http://localhost:5173/?scene=editor&doc=amounts",
+"bg": "kerbin",
+"ls": {
+"nova.editor.rack.open": {
+"staging": false,
+"prp": true,
+"pwr": false
+}
+},
+"eval": [
+"(()=>{[...document.querySelectorAll('.tl__row')].filter(r=>r.textContent.includes(\"CT-2\")).slice(0,1).forEach(b=>b.click());return 1})()",
+300
+]
+}
+]

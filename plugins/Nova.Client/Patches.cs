@@ -1,0 +1,417 @@
+using System;
+using HarmonyLib;
+using KSP.UI.Screens;
+
+namespace Nova.Client {
+
+  // Every Harmony patch Nova.Client makes, and why. They fall into two
+  // groups; none touches how vessels are built or torn down, and none
+  // touches a stock behaviour module (those are removed from the prefabs
+  // instead: Install.TakeOver).
+  //
+  // All of them stand aside until Nova is in charge (NovaClient.Active), so
+  // a game whose server did not start is plain stock.
+  //
+  // A. KSP's save path is a no-op (decision D4).
+  //    1-3. GamePersistence.SaveGame, all three overloads: nothing is
+  //         written. The world is the server's and so are the saves.
+  //    4.   Game.Updated: stock's "snapshot the whole scene into the Game"
+  //         (every vessel to a ProtoVessel). It runs after every launch and
+  //         before every save; with no stock save to feed it is only cost.
+  //
+  //    5.   GamePersistence.LoadGame: the space centre, the tracking
+  //         station and the editor each re-read persistent.sfs when they
+  //         start and call Game.Load on what they get (which is what starts
+  //         the scene's scenario modules). They are given the Game Nova
+  //         built for the scene instead; there is no file.
+  //
+  // B. What the player asks for goes to the server (architecture §5.3).
+  //    6.   HighLogic.LoadScene: a change to a game scene that Nova did not
+  //         start is the player asking for it (a building, a pause-menu
+  //         button). It becomes RequestScene; the scene changes when the
+  //         server answers with EnterScene and the desired world.
+  //    7.   StageManager.ActivateNextStage: the one funnel for the staging
+  //         key and button. It becomes the Stage command; stock staging
+  //         decides nothing.
+  //    8-9. QuickSaveLoad.quickSave / quickLoad: F5 and F9 (and the pause
+  //         menu's entries, which call the same methods) become Quicksave
+  //         and Quickload.
+  //    10-11. FlightDriver.RevertToLaunch / RevertToPrelaunch: the pause
+  //         menu's revert buttons become RevertToLaunch / RevertToEditor.
+  //
+  // C. Which vessel is flown is the server's choice (SetActiveVessel).
+  //    12.  FlightGlobals.setActiveVessel, the one funnel under
+  //         SetActiveVessel and ForceSetActiveVessel: the vessel-switch
+  //         keys, the map view's "switch to", a double click on a vessel.
+  //         A switch Nova did not make becomes the SwitchTo command and
+  //         KSP stays where it is; it follows when the server grants it.
+  //         (Stock modules that switch by themselves, docking ports and
+  //         the claw, are not on any part Nova simulates; a kerbal on EVA
+  //         is not supported yet and would arrive here as a request.)
+  //    13.  FlightLogger.AttemptVesselSwitch: stock's own choice of the
+  //         next vessel, half a second after the active one's root part is
+  //         destroyed. It does nothing: the server has chosen already.
+  //    14-15. FlightDriver.StartAndFocusVessel, both overloads: the
+  //         tracking station's "fly" and its like. The vessel becomes
+  //         SwitchTo, the scene RequestScene. UNVERIFIED in the game: no
+  //         vessel is shown outside flight yet, so nothing can be picked.
+  //
+  // D. The trajectory of a vessel on rails is the server's (decision D11).
+  //    16.  OrbitDriver.CheckDominantBody, for a packed vessel of the
+  //         server's (materialised and on rails, or a ghost): stock's own
+  //         change of a vessel's body when it finds it inside another
+  //         sphere of influence. It does nothing: the server's propagation
+  //         makes the change, at the instant of the crossing, and sends the
+  //         orbit on the other side (SetOrbit). A vessel under physics is
+  //         left to stock: where it is, is KSP's to say.
+  //    17.  Vessel.CheckKill, for a ghost: stock destroys a vessel on rails
+  //         that is in more than a kilopascal of atmosphere. What becomes of
+  //         a vessel in the background is the server's to decide (it
+  //         destroys one that reaches the surface).
+  //    18-19. SpaceTracking.OnVesselDeleteConfirm / OnRecoverConfirm: the
+  //         tracking station's Terminate and Recover, once the player has
+  //         confirmed. They become the Terminate and Recover commands; the
+  //         vessel leaves the list when the server's next desired world no
+  //         longer has it. (Fly is patch 14: stock's FlyVessel ends in
+  //         FlightDriver.StartAndFocusVessel.)
+  //
+  // E. What the player points at (Pointer.cs), for Nova's hover cards.
+  //    20-21. MapNode.OnPointerEnter / OnPointerExit, postfixes: the vessel
+  //         whose map icon the pointer is over, in the tracking station and
+  //         the flight map view.
+  //    22-23. TrackingStationWidget.OnMouseEnter / OnMouseExit, postfixes:
+  //         the vessel whose row of the tracking station's list it is over.
+  //         Stock's own hover behaviour is not changed by any of the four.
+  //
+  // F. The editor (architecture §9; Editor.cs).
+  //    24.  EditorLogic.launchVessel(string): the one funnel under the
+  //         launch button and the launch-site picker. Stock would save a
+  //         craft file, run its pre-flight checks and start a flight from
+  //         the file; instead the server is asked to launch the craft
+  //         document, and the scene changes when it answers.
+  //    25.  StageManager.ShowHideStageStack, in the editor: stock's staging
+  //         stack stays hidden there. Staging is the server's (the
+  //         document's order, drawn by Nova's UI); nothing of Nova's is in
+  //         stock's stack.
+  //    25a. EditorLogic.RestoreState(int): the one funnel under stock's
+  //         undo and redo (Ctrl-Z, Ctrl-Y, in every tool). Stock would
+  //         rebuild the craft from its own list of snapshots; the history
+  //         is the document's, on the server, and holds configuration too.
+  //         The server is asked for one step and says what the editor is
+  //         to hold (SetEditorCraft).
+  //    25b. EditorLogic.OnNewShipConfirm: stock's New button, after its
+  //         "unsaved changes" dialog. The server starts a new document and
+  //         says the editor is to hold nothing.
+  //    25c. ShipConstruction.SaveShipToPath(name, path): the funnel under
+  //         the Save button and "save and exit". Stock would write a
+  //         .craft file; the server saves the document's craft instead.
+  //    25e. Part.OnCopy, a postfix: stock tells a part it was made as a
+  //         copy of another (Alt-click, a symmetry counterpart). The
+  //         client notes of which, so that the report can say (copy_of)
+  //         and the server give the copy its source's configuration.
+  //    25d. EditorLogic.loadShip: stock's Load button opens its browser of
+  //         .craft files. The button is not shown (Editor.cs); should
+  //         anything else call it, it does nothing.
+  //
+  // G. Stock simulation that has nothing to simulate.
+  //    26.  VesselDeltaV.CheckDirtyAndRun: stock's delta-v calculation, run
+  //         a little after any change to a vessel or to the editor's craft.
+  //         It works from stock engine modules, which no part Nova
+  //         simulates has; and its completion handler in StageManager
+  //         throws if the scene has been left in the meantime (seen on a
+  //         revert to the editor straight after staging). The setting that
+  //         is meant to switch it off (DELTAV_CALCULATIONS_ENABLED, which
+  //         the client clears) only keeps it from being switched on again.
+  static class Patches {
+    public const string HarmonyId = "systems.hypergolic.nova.client";
+
+    public static void Install() {
+      var harmony = new Harmony(HarmonyId);
+      harmony.PatchAll(typeof(Patches).Assembly);
+      int count = 0;
+      foreach (var method in harmony.GetPatchedMethods()) {
+        count++;
+        Log.Info("patched " + method.DeclaringType.Name + "." + method.Name);
+      }
+      Log.Info(count + " stock methods patched");
+    }
+
+    static bool InCharge => NovaClient.Instance != null && NovaClient.Instance.Active;
+
+    [HarmonyPatch(typeof(GamePersistence), nameof(GamePersistence.SaveGame), new[] { typeof(string), typeof(string), typeof(SaveMode), typeof(GameScenes) })]
+    static class SaveGameByName {
+      static bool Prefix(ref string __result) {
+        if (!InCharge) return true;
+        __result = string.Empty;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(GamePersistence), nameof(GamePersistence.SaveGame), new[] { typeof(Game), typeof(string), typeof(string), typeof(SaveMode) })]
+    static class SaveGameOfGame {
+      static bool Prefix(ref string __result) {
+        if (!InCharge) return true;
+        __result = string.Empty;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(GamePersistence), nameof(GamePersistence.SaveGame), new[] { typeof(GameBackup), typeof(string), typeof(string), typeof(SaveMode) })]
+    static class SaveGameOfBackup {
+      static bool Prefix(ref string __result) {
+        if (!InCharge) return true;
+        __result = string.Empty;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(Game), nameof(Game.Updated), new[] { typeof(GameScenes) })]
+    static class GameUpdated {
+      static bool Prefix(Game __instance, ref Game __result) {
+        if (!InCharge) return true;
+        __result = __instance;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(GamePersistence), nameof(GamePersistence.LoadGame), new[] { typeof(string), typeof(string), typeof(bool), typeof(bool) })]
+    static class LoadGame {
+      static bool Prefix(string saveFolder, ref Game __result) {
+        if (!InCharge || saveFolder != NovaClient.SaveFolder || HighLogic.CurrentGame == null) return true;
+        __result = HighLogic.CurrentGame;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(HighLogic), nameof(HighLogic.LoadScene), new[] { typeof(GameScenes) })]
+    static class LoadScene {
+      static bool Prefix(GameScenes scene) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.LoadingByNova) return true;
+        Protocol.Control.Scene wanted = NovaClient.FromKsp(scene);
+        if (wanted == Protocol.Control.Scene.SceneUnspecified) return true;
+        // To the main menu from outside a game (boot, settings, credits)
+        // is not a change of the server's scene.
+        if (scene == GameScenes.MAINMENU && !HighLogic.LoadedSceneIsGame) return true;
+        Log.Info("scene " + scene + " asked for; requesting it from the server");
+        nova.RequestScene(wanted);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightGlobals), "setActiveVessel", new[] { typeof(Vessel), typeof(bool), typeof(bool) })]
+    static class SetActiveVessel {
+      static bool Prefix(Vessel v, ref bool __result) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.SwitchingByNova) return true;
+        // A flight scene starting: nothing is flown yet, and stock focuses
+        // the vessel the Game names, which is the one the server named.
+        if (ReferenceEquals(FlightGlobals.ActiveVessel, null)) return true;
+        __result = false;
+        uint id = nova.ServerIdOf(v);
+        if (id == 0) {
+          Log.Info("a switch to a vessel the server does not know was asked for; ignored");
+          return false;
+        }
+        Log.Info("a switch to vessel " + id + " asked for; requesting it from the server");
+        nova.SwitchTo(id);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightLogger), nameof(FlightLogger.AttemptVesselSwitch))]
+    static class AttemptVesselSwitch {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.StartAndFocusVessel), new[] { typeof(string), typeof(int) })]
+    static class StartAndFocusVesselFromFile {
+      static bool Prefix(int vesselToFocusIdx) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.LoadingByNova) return true;
+        var vessels = FlightGlobals.Vessels;
+        if (vessels != null && vesselToFocusIdx >= 0 && vesselToFocusIdx < vessels.Count && vessels[vesselToFocusIdx] != null)
+          nova.SwitchTo(vessels[vesselToFocusIdx].persistentId);
+        nova.RequestScene(Protocol.Control.Scene.SceneFlight);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.StartAndFocusVessel), new[] { typeof(Game), typeof(int) })]
+    static class StartAndFocusVesselFromGame {
+      static bool Prefix(Game stateToLoad, int vesselToFocusIdx) {
+        NovaClient nova = NovaClient.Instance;
+        if (!InCharge || nova.LoadingByNova) return true;
+        var vessels = stateToLoad != null && stateToLoad.flightState != null ? stateToLoad.flightState.protoVessels : null;
+        if (vessels != null && vesselToFocusIdx >= 0 && vesselToFocusIdx < vessels.Count && vessels[vesselToFocusIdx] != null)
+          nova.SwitchTo(vessels[vesselToFocusIdx].persistentId);
+        nova.RequestScene(Protocol.Control.Scene.SceneFlight);
+        return false;
+      }
+    }
+
+    // D. The trajectory of a vessel on rails is the server's (decision D11).
+    [HarmonyPatch(typeof(OrbitDriver), nameof(OrbitDriver.CheckDominantBody))]
+    static class CheckDominantBody {
+      static bool Prefix(OrbitDriver __instance, ref bool __result) {
+        if (!InCharge) return true;
+        Vessel vessel = __instance.vessel;
+        if (vessel == null || !vessel.packed || !NovaClient.Instance.Knows(vessel)) return true;
+        __result = false;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(Vessel), nameof(Vessel.CheckKill))]
+    static class CheckKill {
+      static bool Prefix(Vessel __instance) => !(InCharge && NovaClient.Instance.IsGhost(__instance));
+    }
+
+    [HarmonyPatch(typeof(SpaceTracking), "OnVesselDeleteConfirm")]
+    static class TrackingStationTerminate {
+      static bool Prefix(SpaceTracking __instance) {
+        if (!InCharge) return true;
+        NovaClient.Instance.FromTrackingStation(__instance, false);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(SpaceTracking), "OnRecoverConfirm")]
+    static class TrackingStationRecover {
+      static bool Prefix(SpaceTracking __instance) {
+        if (!InCharge) return true;
+        NovaClient.Instance.FromTrackingStation(__instance, true);
+        return false;
+      }
+    }
+
+    // E. What the player points at, for Nova's hover cards (Pointer.cs).
+    //    Postfixes: stock's own hover is untouched.
+    [HarmonyPatch(typeof(KSP.UI.Screens.Mapview.MapNode), nameof(KSP.UI.Screens.Mapview.MapNode.OnPointerEnter))]
+    static class MapNodeEnter {
+      static void Postfix(KSP.UI.Screens.Mapview.MapNode __instance) => Pointer.EnterMapNode(__instance);
+    }
+
+    [HarmonyPatch(typeof(KSP.UI.Screens.Mapview.MapNode), nameof(KSP.UI.Screens.Mapview.MapNode.OnPointerExit))]
+    static class MapNodeExit {
+      static void Postfix(KSP.UI.Screens.Mapview.MapNode __instance) => Pointer.ExitMapNode(__instance);
+    }
+
+    [HarmonyPatch(typeof(TrackingStationWidget), nameof(TrackingStationWidget.OnMouseEnter))]
+    static class ListRowEnter {
+      static void Postfix(TrackingStationWidget __instance) => Pointer.EnterListRow(__instance);
+    }
+
+    [HarmonyPatch(typeof(TrackingStationWidget), nameof(TrackingStationWidget.OnMouseExit))]
+    static class ListRowExit {
+      static void Postfix(TrackingStationWidget __instance) => Pointer.ExitListRow(__instance);
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), nameof(EditorLogic.launchVessel), new[] { typeof(string) })]
+    static class EditorLaunch {
+      static bool Prefix(string siteName) {
+        if (!InCharge) return true;
+        NovaClient.Instance.LaunchFromEditor(siteName);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(StageManager), nameof(StageManager.ShowHideStageStack))]
+    static class ShowHideStageStack {
+      static bool Prefix() => !(InCharge && HighLogic.LoadedSceneIsEditor);
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), "RestoreState")]
+    static class EditorRestoreState {
+      static bool Prefix(int offset) {
+        if (!InCharge) return true;
+        if (offset != 0) NovaClient.Instance.EditorHistory(offset < 0);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), "OnNewShipConfirm")]
+    static class EditorNewShip {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        // What stock's own confirmation does first: the dialog's lock goes.
+        InputLockManager.RemoveControlLock("SaveConfirmationDialog");
+        GameEvents.onEditorNewShipDialogDismiss.Fire();
+        NovaClient.Instance.EditorNewCraft();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(ShipConstruction), nameof(ShipConstruction.SaveShipToPath), new[] { typeof(string), typeof(string) })]
+    static class EditorSaveShip {
+      static bool Prefix(string shipName, string path, ref string __result) {
+        if (!InCharge) return true;
+        NovaClient.Instance.EditorSaveCraft(shipName);
+        __result = path;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(Part), nameof(Part.OnCopy))]
+    static class PartCopied {
+      static void Postfix(Part __instance, Part original) {
+        if (InCharge && HighLogic.LoadedSceneIsEditor) NovaClient.Instance.NoteCopy(__instance, original);
+      }
+    }
+
+    [HarmonyPatch(typeof(EditorLogic), "loadShip")]
+    static class EditorLoadShip {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(VesselDeltaV), "CheckDirtyAndRun")]
+    static class DeltaVCalculations {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(StageManager), nameof(StageManager.ActivateNextStage))]
+    static class ActivateNextStage {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.Stage();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(QuickSaveLoad), "quickSave", new[] { typeof(bool) })]
+    static class QuickSave {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.Quicksave();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(QuickSaveLoad), "quickLoad", new[] { typeof(string), typeof(string) })]
+    static class QuickLoad {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.Quickload();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.RevertToLaunch))]
+    static class RevertToLaunch {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.RevertToLaunch();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.RevertToPrelaunch))]
+    static class RevertToPrelaunch {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.RevertToEditor();
+        return false;
+      }
+    }
+  }
+}

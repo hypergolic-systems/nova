@@ -1,0 +1,279 @@
+//! The resource simulations on worker threads (architecture §6, D26), with
+//! the core driven directly through both protocols.
+//!
+//! The invariant: what the server sends and what it holds are the same,
+//! byte for byte, on any number of worker threads, and the same every time.
+//! Checked over a session that has everything the threads touch: many
+//! vessels on rails at high warp, some watched by a UI and so kept at the
+//! clock while the rest lag and catch up once a second; an event budget
+//! too small for the warp rate, so that the server asks KSP to slow down
+//! and later lifts the limit; a save and a quicksave (each a catch-up of
+//! everything first); a quickload.
+
+mod common;
+
+use std::path::PathBuf;
+
+use nova_proto::control as cp;
+use nova_proto::topics as tp;
+use nova_server::core::{Config, Core, Input, Output};
+use nova_server::save;
+use tp::TopicKind;
+
+const KSP: u64 = 1;
+const UI: u64 = 2;
+const KERBIN: u32 = 1;
+
+fn data_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nova-threads-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Everything the session produced, exactly: each output as its messages'
+/// encoded bytes, and the encoded world wherever the script looked.
+#[derive(PartialEq, Default)]
+struct Record {
+    steps: Vec<(String, Vec<Vec<u8>>, Vec<Vec<u8>>)>,
+    worlds: Vec<(String, Vec<u8>)>,
+    warp_limits: Vec<(f64, f64)>,
+    stats: (u64, u64, u64),
+}
+
+impl Record {
+    fn first_difference(&self, other: &Record) -> Option<String> {
+        for (i, (a, b)) in self.steps.iter().zip(&other.steps).enumerate() {
+            if a != b {
+                return Some(format!("output {i} ({} / {}) differs", a.0, b.0));
+            }
+        }
+        if self.steps.len() != other.steps.len() {
+            return Some(format!("{} outputs against {}", self.steps.len(), other.steps.len()));
+        }
+        for (a, b) in self.worlds.iter().zip(&other.worlds) {
+            if a != b {
+                return Some(format!("the world at {:?} differs", a.0));
+            }
+        }
+        (self != other).then(|| "counters or warp limits differ".to_string())
+    }
+}
+
+struct Rig {
+    core: Core,
+    now: f64,
+    seq: u64,
+    next_command: u32,
+    next_sub: u32,
+    record: Record,
+}
+
+impl Rig {
+    fn new(name: &str, workers: usize) -> Rig {
+        let mut core = Core::new(Config {
+            data_dir: data_dir(name),
+            dev: false,
+            dev_commands: true,
+            token: String::new(),
+            build: "b".into(),
+            instance: "i".into(),
+            topics_url: String::new(),
+            log_path: String::new(),
+        });
+        core.set_sim_workers(workers);
+        let mut rig = Rig { core, now: 0.0, seq: 0, next_command: 1, next_sub: 1, record: Record::default() };
+        rig.feed("open", Input::ControlOpened(KSP));
+        rig.control("hello", cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
+        rig.feed("ui", Input::TopicOpened(UI));
+        rig.feed(
+            "ui hello",
+            Input::Topic(UI, tp::ClientMessage { kind: Some(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, ..Default::default() })) }),
+        );
+        rig.command("new game", cp::command::Op::NewGame(cp::NewGame::default()));
+        rig
+    }
+
+    fn feed(&mut self, label: &str, input: Input) -> Output {
+        use prost::Message;
+        self.now += 0.02;
+        let out = self.core.handle(self.now, input);
+        for (_, m) in &out.control {
+            if let Some(cp::server_to_client::Kind::WarpLimit(w)) = &m.kind {
+                self.record.warp_limits.push((w.ut, w.max_rate));
+            }
+        }
+        self.record.steps.push((
+            label.to_string(),
+            out.control.iter().map(|(_, m)| m.encode_to_vec()).collect(),
+            out.topics.iter().map(|(_, m)| m.encode_to_vec()).collect(),
+        ));
+        out
+    }
+
+    fn control(&mut self, label: &str, kind: cp::client_to_server::Kind) -> Output {
+        self.feed(label, Input::Control(KSP, cp::ClientToServer { kind: Some(kind) }))
+    }
+
+    fn command(&mut self, label: &str, op: cp::command::Op) -> cp::CommandResult {
+        let id = self.next_command;
+        self.next_command += 1;
+        let out = self.control(label, cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
+        let result = out
+            .control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("a command result");
+        assert_eq!(result.status, cp::Status::Ok as i32, "{label}: {}", result.message);
+        result
+    }
+
+    fn subscribe(&mut self, kind: TopicKind, id: u32) {
+        let sub = self.next_sub;
+        self.next_sub += 1;
+        self.feed(
+            "subscribe",
+            Input::Topic(
+                UI,
+                tp::ClientMessage {
+                    kind: Some(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) })),
+                },
+            ),
+        );
+    }
+
+    fn place(&mut self, craft: &str, i: usize) -> u32 {
+        let orbit = cp::Orbit {
+            body: KERBIN,
+            semi_major_axis: 680_000.0 + 11_000.0 * (i % 29) as f64,
+            inclination: 0.05 * (i % 9) as f64,
+            lan: 0.3 * (i % 13) as f64,
+            mean_anomaly_at_epoch: 0.5 * i as f64,
+            ..Default::default()
+        };
+        self.command(
+            "place",
+            cp::command::Op::DevPlace(cp::DevPlace { craft: craft.into(), name: format!("V{i}"), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: false }),
+        )
+        .vessel
+    }
+
+    /// A frame at `ut` and warp `rate`, `wall` seconds of real time after
+    /// the last input.
+    fn frame(&mut self, ut: f64, rate: f64, wall: f64) -> Output {
+        self.seq += 1;
+        self.now += wall - 0.02;
+        let frame = cp::FrameInput { seq: self.seq, epoch: self.core.epoch(), ut, warp_rate: rate, separations_applied: u32::MAX, ..Default::default() };
+        self.control("frame", cp::client_to_server::Kind::Frame(frame))
+    }
+
+    fn look(&mut self, label: &str) {
+        self.record.worlds.push((label.to_string(), save::encode(self.core.world())));
+    }
+}
+
+/// The session. Returns its record and how often groups were fanned out.
+fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
+    let mut rig = Rig::new(name, workers);
+    let crafts = ["power-sat", "power-sat", "probe", "power-sat", "two-stage"];
+    let ids: Vec<u32> = (0..vessels).map(|i| rig.place(crafts[i % crafts.len()], i)).collect();
+    rig.command("tracking station", cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::TrackingStation as i32 }));
+    // A UI watches a few of them: those are kept at the clock.
+    for id in ids.iter().step_by(7) {
+        rig.subscribe(TopicKind::VesselPower, *id);
+        rig.subscribe(TopicKind::VesselTanks, *id);
+    }
+    let mut ut = 0.0;
+    // Ordinary rates: everything every frame.
+    for _ in 0..40 {
+        ut += 0.5;
+        rig.frame(ut, 25.0, 0.02);
+    }
+    rig.look("after ordinary rates");
+    // High warp: the watched every frame, the rest once a second of real
+    // time (fifty frames), each in one span with whole orbits skipped.
+    for _ in 0..260 {
+        ut += 2_000.0;
+        rig.frame(ut, 100_000.0, 0.02);
+    }
+    rig.look("lagging at high warp");
+    assert!(rig.core.world().vessels.len() == vessels);
+    // A save is the whole world at the clock.
+    rig.command("save", cp::command::Op::SaveAs(cp::SaveAs { name: "threads".into() }));
+    rig.look("saved");
+    let skipped = rig.core.sim_stats().1;
+    assert!(skipped > 1_000, "whole orbits were meant to be skipped: {skipped}");
+    // Too few events allowed for the rate: the background falls behind and
+    // KSP is asked to slow down.
+    rig.core.set_event_budget(2);
+    let before = rig.record.warp_limits.len();
+    for _ in 0..40 {
+        ut += 20_000.0;
+        rig.frame(ut, 1_000_000.0, 1.0);
+    }
+    assert!(rig.record.warp_limits[before..].iter().any(|(_, max)| *max > 0.0), "the server was meant to fall behind");
+    rig.look("behind");
+    rig.core.set_event_budget(10_000);
+    let before = rig.record.warp_limits.len();
+    for _ in 0..40 {
+        ut += 1.0;
+        rig.frame(ut, 50.0, 1.0);
+    }
+    assert!(rig.record.warp_limits[before..].iter().any(|(_, max)| *max == 0.0), "the limit was meant to be lifted");
+    rig.look("caught up");
+    // Quicksave, carry on, and come back to it.
+    rig.command("quicksave", cp::command::Op::Quicksave(cp::Quicksave {}));
+    rig.look("quicksaved");
+    for _ in 0..60 {
+        ut += 2_000.0;
+        rig.frame(ut, 100_000.0, 0.02);
+    }
+    rig.look("carried on");
+    rig.command("quickload", cp::command::Op::Quickload(cp::Quickload {}));
+    rig.look("quickloaded");
+    for _ in 0..60 {
+        ut += 2_000.0;
+        rig.frame(ut, 100_000.0, 0.02);
+    }
+    rig.command("save again", cp::command::Op::SaveAs(cp::SaveAs { name: "threads-2".into() }));
+    rig.look("the end");
+    rig.record.stats = rig.core.sim_stats();
+    let fan_outs = rig.core.sim_fan_outs();
+    (rig.record, fan_outs)
+}
+
+fn assert_same(a: &Record, b: &Record, what: &str) {
+    if let Some(d) = a.first_difference(b) {
+        panic!("{what}: {d}");
+    }
+}
+
+#[test]
+fn the_server_sends_and_holds_the_same_bytes_on_one_thread_and_on_many() {
+    let (serial, fan_outs) = session("serial", 1, 36);
+    assert_eq!(fan_outs, 0);
+    for workers in [3, 0] {
+        let (parallel, fan_outs) = session(&format!("parallel-{workers}"), workers, 36);
+        assert!(fan_outs > 20, "{workers} workers: the groups were meant to be fanned out ({fan_outs})");
+        assert_same(&serial, &parallel, &format!("1 worker against {workers}"));
+    }
+}
+
+#[test]
+fn a_session_on_many_threads_is_the_same_every_time() {
+    let (first, _) = session("again-0", 8, 24);
+    for i in 1..3 {
+        let (next, _) = session(&format!("again-{i}"), 8, 24);
+        assert_same(&first, &next, &format!("run {i}"));
+    }
+}
+
+#[test]
+fn many_more_groups_than_workers_through_the_protocol() {
+    let (serial, _) = session("stress-serial", 1, 150);
+    let (parallel, fan_outs) = session("stress-parallel", 4, 150);
+    assert!(fan_outs > 20);
+    assert_same(&serial, &parallel, "150 groups: 1 worker against 4");
+}

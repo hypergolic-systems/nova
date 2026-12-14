@@ -220,7 +220,7 @@
             class:fl__sort--active={sortBy === 'fidelity'}
             onclick={() => clickSort('fidelity')}
           >FID{#if sortBy === 'fidelity'}<em>{sortDir === 'asc' ? '↑' : '↓'}</em>{/if}</button>
-          <span class="fl__col fl__col--size">SIZE</span>
+          <span class="fl__col fl__col--size">Size</span>
           <button
             type="button"
             class="fl__col fl__col--age fl__sort"
@@ -275,7 +275,7 @@
     text-align: center;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    letter-spacing: 0.22em;
+    letter-spacing: 0;
   }
 
   /* Six-column grid: body · experiment · regime (flexes) · fid · size · t+.
@@ -315,8 +315,8 @@
     text-align: left;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     padding: 0;
     cursor: pointer;
     transition: color 140ms ease;
@@ -326,13 +326,13 @@
   .fl__sort em {
     font-style: normal;
     margin-left: 4px;
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
   }
   .fl__col--size {
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.20em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     text-align: right;
   }
 
@@ -354,7 +354,7 @@
       border-color 140ms ease;
   }
   .fl__row:hover {
-    background: rgba(126, 245, 184, 0.04);
+    background: rgba(255, 255, 255, 0.04);
     border-left-color: var(--accent-dim);
   }
   .fl__col--instrument {
@@ -388,7 +388,7 @@
   .fl__col--age {
     color: var(--fg-dim);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     text-align: right;
     white-space: nowrap;
   }
@@ -396,7 +396,7 @@
   .fl__row .fl__col--size {
     color: var(--fg-dim);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     letter-spacing: 0;
     text-transform: none;
     font-variant-numeric: tabular-nums;
@@ -417,12 +417,12 @@
     border-left: 1px solid var(--line);
   }
   .fl__rows::-webkit-scrollbar-thumb {
-    background: rgba(126, 245, 184, 0.18);
+    background: rgba(255, 255, 255, 0.18);
     border: 1px solid transparent;
     background-clip: padding-box;
   }
   .fl__rows::-webkit-scrollbar-thumb:hover {
-    background: rgba(126, 245, 184, 0.42);
+    background: rgba(255, 255, 255, 0.42);
     background-clip: padding-box;
   }
 </style>

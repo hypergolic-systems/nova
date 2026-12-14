@@ -89,17 +89,17 @@
     margin: 0;
     font-family: var(--font-display);
     font-size: 22px;
-    letter-spacing: 0.16em;
+    letter-spacing: 0;
     color: var(--accent);
-    text-shadow: 0 0 8px var(--accent-glow);
-    text-transform: uppercase;
+    text-shadow: none;
+    text-transform: none;
   }
   .bd__parent {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-mute);
-    letter-spacing: 0.10em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
   }
   .bd__roll {
     margin-left: auto;
@@ -107,14 +107,14 @@
     align-items: baseline;
     gap: 4px;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     color: var(--fg-dim);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
   }
   .bd__roll-num {
     color: var(--accent);
-    font-size: 14px;
+    font-size: var(--nv-t-title);
   }
   .bd__roll-sep,
   .bd__roll-den {
@@ -131,10 +131,10 @@
   .bd__section-title {
     margin: 0 0 8px;
     font-family: var(--font-display);
-    font-size: 11px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     color: var(--fg-dim);
-    text-transform: uppercase;
+    text-transform: none;
     border-bottom: 1px dashed var(--line);
     padding-bottom: 4px;
   }
@@ -142,8 +142,8 @@
   .bd__empty {
     margin: 24px 4px;
     color: var(--fg-mute);
-    font-size: 11px;
-    letter-spacing: 0.04em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
   }
 
   /* Themed scrollbar — matches the vessel-panel scroll treatment. */
@@ -156,12 +156,12 @@
     border-left: 1px solid var(--line);
   }
   .bd::-webkit-scrollbar-thumb {
-    background: rgba(126, 245, 184, 0.18);
+    background: rgba(255, 255, 255, 0.18);
     border: 1px solid transparent;
     background-clip: padding-box;
   }
   .bd::-webkit-scrollbar-thumb:hover {
-    background: rgba(126, 245, 184, 0.42);
+    background: rgba(255, 255, 255, 0.42);
     background-clip: padding-box;
   }
 </style>

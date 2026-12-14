@@ -19,7 +19,6 @@
 
 import type { Topic } from '@dragonglass/telemetry/core';
 import { useNovaVesselStructure } from './use-nova-vessel-structure.svelte';
-import { useNovaEditorShipStructure } from './use-nova-editor-ship-structure.svelte';
 import { useKeyedSubscriptions } from './use-keyed-subscriptions.svelte';
 import {
   NovaPartTopic,
@@ -106,17 +105,3 @@ export function useNovaStorageParts(
   );
 }
 
-// Editor-scene parallel of useNovaParts. The editor topic is single-
-// instance (no vesselId routing). Per-part NovaPart/<partId>
-// subscriptions still resolve in the editor — NovaSubscriptionManager
-// falls back to the live ShipConstruct, and NovaPartTopic
-// reads from NovaPartModule.Components when there's no VirtualVessel.
-export function useNovaEditorParts(): {
-  readonly current: NovaPartEntry<NovaPart>[];
-} {
-  return useEveryPartWithStructure(
-    useNovaEditorShipStructure(),
-    (id) => NovaPartTopic(id),
-    decodePart,
-  );
-}

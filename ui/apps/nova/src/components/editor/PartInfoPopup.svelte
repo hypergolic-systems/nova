@@ -210,9 +210,9 @@
       const n = i.nuclear[0];
       return {
         kind: 'nuclear',
-        classLine: 'NUCLEAR ENGINE',
+        classLine: 'Nuclear engine',
         stats: [
-          { label: 'THRUST', value: `${fmtMag(n.thrustKn)} kN` },
+          { label: 'Thrust', value: `${fmtMag(n.thrustKn)} kN` },
           { label: 'ISP',    value: `${fmtMag(n.ispS)} s` },
           { label: 'PWR',    value: `${fmtPower(n.idlePowerW)} → ${fmtPower(n.maxPowerW)}` },
         ],
@@ -222,9 +222,9 @@
       const x = i.ion[0];
       return {
         kind: 'ion',
-        classLine: 'ION ENGINE',
+        classLine: 'Ion engine',
         stats: [
-          { label: 'THRUST', value: `${fmtMag(x.thrustKn)} kN` },
+          { label: 'Thrust', value: `${fmtMag(x.thrustKn)} kN` },
           { label: 'ISP',    value: `${fmtMag(x.ispS)} s` },
           { label: 'PWR',    value: fmtPower(x.ratedPowerW) },
         ],
@@ -235,11 +235,11 @@
       const cls = (e.class || '').toUpperCase();
       return {
         kind: 'engine',
-        classLine: cls ? `${cls} ENGINE` : 'ENGINE',
+        classLine: cls ? `${cls} ENGINE` : 'Engine',
         stats: [
-          { label: 'THRUST', value: `${fmtMag(e.thrustKn)} kN` },
+          { label: 'Thrust', value: `${fmtMag(e.thrustKn)} kN` },
           { label: 'ISP',    value: `${fmtMag(e.ispS)} s` },
-          { label: 'PROP',   value: propellantFamily(e.propellants) },
+          { label: 'Prop',   value: propellantFamily(e.propellants) },
         ],
       };
     }
@@ -247,11 +247,11 @@
       const r = i.rcs[0];
       return {
         kind: 'rcs',
-        classLine: 'RCS THRUSTERS',
+        classLine: 'RCS thrusters',
         stats: [
-          { label: 'TOTAL', value: `${fmtMag(r.thrusterPowerKn * r.thrusterCount)} kN (${r.thrusterCount}×)` },
+          { label: 'Total', value: `${fmtMag(r.thrusterPowerKn * r.thrusterCount)} kN (${r.thrusterCount}×)` },
           { label: 'ISP',   value: `${fmtMag(r.ispS)} s` },
-          { label: 'PROP',  value: propellantFamily(r.propellants) },
+          { label: 'Prop',  value: propellantFamily(r.propellants) },
         ],
       };
     }
@@ -262,11 +262,11 @@
         : `${t.slices.length} slices`;
       return {
         kind: 'tank',
-        classLine: 'FUEL TANK',
+        classLine: 'Fuel tank',
         stats: [
-          { label: 'VOLUME', value: fmtVolume(t.volumeL) },
-          { label: 'RATE',   value: `${fmtMag(t.maxRateLps)} L/s` },
-          { label: 'STORE',  value: sliceSummary },
+          { label: 'Volume', value: fmtVolume(t.volumeL) },
+          { label: 'Rate',   value: `${fmtMag(t.maxRateLps)} L/s` },
+          { label: 'Store',  value: sliceSummary },
         ],
       };
     }
@@ -274,10 +274,10 @@
       const s = i.solar[0];
       return {
         kind: 'solar',
-        classLine: 'SOLAR ARRAY',
+        classLine: 'Solar array',
         stats: [
-          { label: 'OUTPUT', value: `${fmtPower(s.chargeRateW)} @ 1AU` },
-          { label: 'TRACK',  value: s.isTracking ? 'yes' : (s.isDeployable ? 'deploy' : 'fixed') },
+          { label: 'Output', value: `${fmtPower(s.chargeRateW)} @ 1AU` },
+          { label: 'Track',  value: s.isTracking ? 'yes' : (s.isDeployable ? 'deploy' : 'fixed') },
         ],
       };
     }
@@ -288,8 +288,8 @@
         kind: 'rtg',
         classLine: 'RTG',
         stats: [
-          { label: 'BOL',       value: fmtPower(r.referencePowerW) },
-          { label: 'HALF-LIFE', value: `${fmtMag(r.halfLifeDays / 365.25)} yr` },
+          { label: 'Bol',       value: fmtPower(r.referencePowerW) },
+          { label: 'Half-life', value: `${fmtMag(r.halfLifeDays / 365.25)} yr` },
           { label: 'EOL Y+1',   value: `${(eolY * 100).toFixed(1)}%` },
         ],
       };
@@ -298,9 +298,9 @@
       const f = i.fuelCell[0];
       return {
         kind: 'fuelCell',
-        classLine: 'FUEL CELL',
+        classLine: 'Fuel cell',
         stats: [
-          { label: 'OUTPUT', value: fmtPower(f.maxOutputW) },
+          { label: 'Output', value: fmtPower(f.maxOutputW) },
           { label: 'LH₂',    value: `${fmtMag(f.lh2RateKgs * 1000)} g/s` },
           { label: 'LOX',    value: `${fmtMag(f.loxRateKgs * 1000)} g/s` },
         ],
@@ -310,10 +310,10 @@
       const b = i.battery[0];
       return {
         kind: 'battery',
-        classLine: 'BATTERY',
+        classLine: 'Battery',
         stats: [
-          { label: 'CAPACITY', value: fmtEnergy(b.capacityJ) },
-          { label: 'RATE',     value: `${fmtPower(b.maxRateW)} ⇋` },
+          { label: 'Capacity', value: fmtEnergy(b.capacityJ) },
+          { label: 'Rate',     value: `${fmtPower(b.maxRateW)} ⇋` },
         ],
       };
     }
@@ -322,9 +322,9 @@
       const maxAxis = Math.max(w.pitchTorqueKnm, w.yawTorqueKnm, w.rollTorqueKnm);
       return {
         kind: 'wheel',
-        classLine: 'REACTION WHEEL',
+        classLine: 'Reaction wheel',
         stats: [
-          { label: 'TORQUE', value: `${fmtMag(maxAxis)} kN·m` },
+          { label: 'Torque', value: `${fmtMag(maxAxis)} kN·m` },
           { label: 'EC',     value: fmtPower(w.electricRateW) },
         ],
       };
@@ -333,10 +333,10 @@
       const x = i.radiator[0];
       return {
         kind: 'radiator',
-        classLine: 'RADIATOR',
+        classLine: 'Radiator',
         stats: [
-          { label: 'COOLING', value: fmtPower(x.vacuumCoolingW) },
-          { label: 'PUMP',    value: x.ecPerWattCooling > 0 ? 'active' : 'passive' },
+          { label: 'Cooling', value: fmtPower(x.vacuumCoolingW) },
+          { label: 'Pump',    value: x.ecPerWattCooling > 0 ? 'active' : 'passive' },
         ],
       };
     }
@@ -344,11 +344,11 @@
       const a = i.antenna[0];
       return {
         kind: 'antenna',
-        classLine: 'ANTENNA',
+        classLine: 'Antenna',
         stats: [
           { label: 'TX',  value: fmtPower(a.txPowerW) },
-          { label: 'MAX', value: fmtRate(a.maxRateBps) },
-          { label: 'REF', value: fmtDistance(a.refDistanceM) },
+          { label: 'Max', value: fmtRate(a.maxRateBps) },
+          { label: 'Ref', value: fmtDistance(a.refDistanceM) },
         ],
       };
     }
@@ -356,18 +356,18 @@
       const c = i.command[0];
       const crew = i.crew[0]?.crewCapacity ?? 0;
       const stats: MarqueeStat[] = [];
-      if (crew > 0) stats.push({ label: 'CREW', value: `${crew}` });
-      stats.push({ label: 'IDLE', value: fmtPower(c.idleDrawW) });
-      return { kind: 'command', classLine: 'COMMAND POD', stats };
+      if (crew > 0) stats.push({ label: 'Crew', value: `${crew}` });
+      stats.push({ label: 'Idle', value: fmtPower(c.idleDrawW) });
+      return { kind: 'command', classLine: 'Command pod', stats };
     }
     if (i.probe.length > 0) {
       const p = i.probe[0];
       return {
         kind: 'probe',
-        classLine: 'PROBE CORE',
+        classLine: 'Probe core',
         stats: [
           { label: 'SAS',  value: `lv ${p.sasLevel}` },
-          { label: 'IDLE', value: fmtPower(p.idleDrawW) },
+          { label: 'Idle', value: fmtPower(p.idleDrawW) },
         ],
       };
     }
@@ -375,10 +375,10 @@
       const d = i.decoupler[0];
       return {
         kind: 'decoupler',
-        classLine: 'DECOUPLER',
+        classLine: 'Decoupler',
         stats: [
-          { label: 'FORCE', value: `${fmtMag(d.ejectionForceKn)} kN` },
-          { label: 'TYPE',  value: d.canFullSeparate ? 'separator' : 'radial' },
+          { label: 'Force', value: `${fmtMag(d.ejectionForceKn)} kN` },
+          { label: 'Type',  value: d.canFullSeparate ? 'separator' : 'radial' },
         ],
       };
     }
@@ -386,43 +386,43 @@
       const k = i.docking[0];
       return {
         kind: 'docking',
-        classLine: 'DOCKING PORT',
-        stats: [{ label: 'SIZE', value: k.nodeType || '—' }],
+        classLine: 'Docking port',
+        stats: [{ label: 'Size', value: k.nodeType || '—' }],
       };
     }
     if (i.crew.length > 0) {
       const c = i.crew[0];
       return {
         kind: 'crew',
-        classLine: 'CREW CABIN',
-        stats: [{ label: 'CAPACITY', value: `${c.crewCapacity}` }],
+        classLine: 'Crew cabin',
+        stats: [{ label: 'Capacity', value: `${c.crewCapacity}` }],
       };
     }
     if (i.light.length > 0) {
       const l = i.light[0];
       return {
         kind: 'light',
-        classLine: 'LIGHT',
-        stats: [{ label: 'DRAW', value: fmtPower(l.drawW) }],
+        classLine: 'Light',
+        stats: [{ label: 'Draw', value: fmtPower(l.drawW) }],
       };
     }
     if (i.storage.length > 0) {
       const z = i.storage[0];
       return {
         kind: 'dataStorage',
-        classLine: 'DATA STORAGE',
-        stats: [{ label: 'CAPACITY', value: fmtBytes(z.capacityBytes) }],
+        classLine: 'Data storage',
+        stats: [{ label: 'Capacity', value: fmtBytes(z.capacityBytes) }],
       };
     }
     if (i.thermometer.length > 0) {
       const h = i.thermometer[0];
       return {
         kind: 'thermometer',
-        classLine: 'INSTRUMENT',
+        classLine: 'Instrument',
         stats: [{ label: 'EC', value: fmtPower(h.ecRateW) }],
       };
     }
-    return { kind: null, classLine: 'STRUCTURAL', stats: [] };
+    return { kind: null, classLine: 'Structural', stats: [] };
   }
 
   const marquee = $derived(info ? summarize(info) : null);
@@ -501,41 +501,41 @@
     <!-- COMPONENT GROUPS ------------------------------------------ -->
     <div class="pip__groups">
       {#each info.engine as e, i (i)}
-        {@render group('E', e.class ? `${e.class.toUpperCase()} ENGINE` : 'ENGINE', null)}
+        {@render group('E', e.class ? `${e.class.toUpperCase()} ENGINE` : 'Engine', null)}
         <div class="pip__grid">
-          {@render kv('THRUST', `${fmtMag(e.thrustKn)} kN`)}
+          {@render kv('Thrust', `${fmtMag(e.thrustKn)} kN`)}
           {@render kv('ISP',    `${fmtMag(e.ispS)} s`)}
           {#if e.gimbalDeg > 0}
-            {@render kv('GIMBAL', `±${fmtMag(e.gimbalDeg)}°`)}
+            {@render kv('Gimbal', `±${fmtMag(e.gimbalDeg)}°`)}
           {/if}
-          {@render kv('FLOW',
+          {@render kv('Flow',
             `${fmtMag(e.thrustKn * 1000 / (e.ispS * 9.80665))} kg/s`)}
         </div>
         {@render propellants(e.propellants)}
       {/each}
 
       {#each info.nuclear as n, i (i)}
-        {@render group('N', 'NUCLEAR', null)}
+        {@render group('N', 'Nuclear', null)}
         <div class="pip__grid">
-          {@render kv('THRUST', `${fmtMag(n.thrustKn)} kN`)}
+          {@render kv('Thrust', `${fmtMag(n.thrustKn)} kN`)}
           {@render kv('ISP',    `${fmtMag(n.ispS)} s`)}
-          {@render kv('IDLE T', `${fmtMag(n.idleTempK)} K`)}
-          {@render kv('OP T',   `${fmtMag(n.opTempK)} K`)}
+          {@render kv('Idle T', `${fmtMag(n.idleTempK)} K`)}
+          {@render kv('Op T',   `${fmtMag(n.opTempK)} K`)}
           {@render kv('PWR',    `${fmtPower(n.idlePowerW)} → ${fmtPower(n.maxPowerW)}`)}
-          {@render kv('WARMUP', fmtDuration(n.warmupSec))}
+          {@render kv('Warmup', fmtDuration(n.warmupSec))}
         </div>
         {@render propellants(n.propellants)}
       {/each}
 
       {#each info.ion as x, i (i)}
-        {@render group('I', x.class ? `${x.class.toUpperCase()} ENGINE` : 'ION ENGINE', null)}
+        {@render group('I', x.class ? `${x.class.toUpperCase()} ENGINE` : 'Ion engine', null)}
         <div class="pip__grid">
-          {@render kv('THRUST', `${fmtMag(x.thrustKn)} kN`)}
+          {@render kv('Thrust', `${fmtMag(x.thrustKn)} kN`)}
           {@render kv('ISP',    `${fmtMag(x.ispS)} s`)}
-          {@render kv('POWER',  fmtPower(x.ratedPowerW))}
-          {@render kv('EFF',    `${(x.jetEfficiency * 100).toFixed(0)}%`)}
-          {@render kv('MAX T',  `${fmtMag(x.maxOperatingTempK)} K`)}
-          {@render kv('REJECT', fmtPower(x.maxHeatRejectionW))}
+          {@render kv('Power',  fmtPower(x.ratedPowerW))}
+          {@render kv('Eff',    `${(x.jetEfficiency * 100).toFixed(0)}%`)}
+          {@render kv('Max T',  `${fmtMag(x.maxOperatingTempK)} K`)}
+          {@render kv('Reject', fmtPower(x.maxHeatRejectionW))}
         </div>
         {@render propellants(x.propellants)}
       {/each}
@@ -543,15 +543,15 @@
       {#each info.rcs as r, i (i)}
         {@render group('M', 'RCS', `${r.thrusterCount}× nozzle`)}
         <div class="pip__grid">
-          {@render kv('THRUST', `${fmtMag(r.thrusterPowerKn)} kN ea`)}
-          {@render kv('TOTAL',  `${fmtMag(r.thrusterPowerKn * r.thrusterCount)} kN`)}
+          {@render kv('Thrust', `${fmtMag(r.thrusterPowerKn)} kN ea`)}
+          {@render kv('Total',  `${fmtMag(r.thrusterPowerKn * r.thrusterCount)} kN`)}
           {@render kv('ISP',    `${fmtMag(r.ispS)} s`)}
         </div>
         {@render propellants(r.propellants)}
       {/each}
 
       {#each info.tank as t, i (i)}
-        {@render group('T', 'TANK', `${fmtVolume(t.volumeL)} · ${fmtMag(t.maxRateLps)} L/s`)}
+        {@render group('T', 'Tank', `${fmtVolume(t.volumeL)} · ${fmtMag(t.maxRateLps)} L/s`)}
         <ul class="pip__slices">
           {#each t.slices as s (`${s.resource}-${i}`)}
             {@const meta = resourceMeta(s.resource)}
@@ -567,27 +567,27 @@
       {/each}
 
       {#each info.battery as b, i (i)}
-        {@render group('B', 'BATTERY', null)}
+        {@render group('B', 'Battery', null)}
         <div class="pip__grid">
-          {@render kv('CAPACITY', fmtEnergy(b.capacityJ))}
-          {@render kv('RATE',     `${fmtPower(b.maxRateW)} ⇋`)}
+          {@render kv('Capacity', fmtEnergy(b.capacityJ))}
+          {@render kv('Rate',     `${fmtPower(b.maxRateW)} ⇋`)}
         </div>
       {/each}
 
       {#each info.fuelCell as f, i (i)}
-        {@render group('F', 'FUEL CELL', null)}
+        {@render group('F', 'Fuel cell', null)}
         <div class="pip__grid">
-          {@render kv('OUTPUT', fmtPower(f.maxOutputW))}
+          {@render kv('Output', fmtPower(f.maxOutputW))}
           {@render kv('LH₂',    `${fmtMag(f.lh2RateKgs * 1000)} g/s`)}
           {@render kv('LOX',    `${fmtMag(f.loxRateKgs * 1000)} g/s`)}
         </div>
       {/each}
 
       {#each info.solar as s, i (i)}
-        {@render group('S', 'SOLAR',
+        {@render group('S', 'Solar',
           s.isTracking ? 'tracking' : (s.isDeployable ? 'deployable' : 'fixed'))}
         <div class="pip__grid">
-          {@render kv('OPTIMAL', `${fmtPower(s.chargeRateW)} @ 1AU`)}
+          {@render kv('Optimal', `${fmtPower(s.chargeRateW)} @ 1AU`)}
         </div>
       {/each}
 
@@ -595,80 +595,80 @@
         {@const eolYr = rtgEolFraction(r.halfLifeDays)}
         {@render group('R', 'RTG', null)}
         <div class="pip__grid">
-          {@render kv('BOL',      fmtPower(r.referencePowerW))}
+          {@render kv('Bol',      fmtPower(r.referencePowerW))}
           {@render kv('EOL Y+1',  `${(eolYr * 100).toFixed(1)}%`)}
-          {@render kv('HALF-LIFE', `${fmtMag(r.halfLifeDays / 365.25)} yr`)}
-          {@render kv('WASTE',    fmtPower(r.thermalOutputW))}
-          {@render kv('MAX T',    `${r.maxOpTempC}°C`)}
-          {@render kv('REJECT',   `${fmtPower(r.vacuumRejectionW)} ‧ ${fmtPower(r.atmRejectionW)}`)}
+          {@render kv('Half-life', `${fmtMag(r.halfLifeDays / 365.25)} yr`)}
+          {@render kv('Waste',    fmtPower(r.thermalOutputW))}
+          {@render kv('Max T',    `${r.maxOpTempC}°C`)}
+          {@render kv('Reject',   `${fmtPower(r.vacuumRejectionW)} ‧ ${fmtPower(r.atmRejectionW)}`)}
         </div>
       {/each}
 
       {#each info.wheel as w, i (i)}
-        {@render group('W', 'REACTION WHEEL', null)}
+        {@render group('W', 'Reaction wheel', null)}
         <div class="pip__grid">
-          {@render kv('PITCH',  `${fmtMag(w.pitchTorqueKnm)} kN·m`)}
-          {@render kv('YAW',    `${fmtMag(w.yawTorqueKnm)} kN·m`)}
-          {@render kv('ROLL',   `${fmtMag(w.rollTorqueKnm)} kN·m`)}
+          {@render kv('Pitch',  `${fmtMag(w.pitchTorqueKnm)} kN·m`)}
+          {@render kv('Yaw',    `${fmtMag(w.yawTorqueKnm)} kN·m`)}
+          {@render kv('Roll',   `${fmtMag(w.rollTorqueKnm)} kN·m`)}
           {@render kv('EC',     `${fmtPower(w.electricRateW)} /int`)}
         </div>
       {/each}
 
       {#each info.radiator as x, i (i)}
-        {@render group('X', 'RADIATOR', x.isDeployable ? 'deployable' : 'fixed')}
+        {@render group('X', 'Radiator', x.isDeployable ? 'deployable' : 'fixed')}
         <div class="pip__grid">
-          {@render kv('VAC',  fmtPower(x.vacuumCoolingW))}
+          {@render kv('Vac',  fmtPower(x.vacuumCoolingW))}
           {@render kv('ATM',  fmtPower(x.atmCoolingW))}
           {#if x.ecPerWattCooling > 0}
-            {@render kv('PUMP', `${fmtPower(x.ecPerWattCooling * x.vacuumCoolingW)}`)}
+            {@render kv('Pump', `${fmtPower(x.ecPerWattCooling * x.vacuumCoolingW)}`)}
           {:else}
-            {@render kv('PUMP', 'passive')}
+            {@render kv('Pump', 'passive')}
           {/if}
         </div>
       {/each}
 
       {#each info.antenna as a, i (i)}
-        {@render group('A', 'ANTENNA', null)}
+        {@render group('A', 'Antenna', null)}
         <div class="pip__grid">
           {@render kv('TX',      fmtPower(a.txPowerW))}
-          {@render kv('GAIN',    `${fmtMag(a.gain)}×`)}
-          {@render kv('MAX',     fmtRate(a.maxRateBps))}
-          {@render kv('REF',     fmtDistance(a.refDistanceM))}
+          {@render kv('Gain',    `${fmtMag(a.gain)}×`)}
+          {@render kv('Max',     fmtRate(a.maxRateBps))}
+          {@render kv('Ref',     fmtDistance(a.refDistanceM))}
         </div>
       {/each}
 
       {#each info.command as c, i (i)}
-        {@render group('C', 'COMMAND POD', null)}
+        {@render group('C', 'Command pod', null)}
         <div class="pip__grid">
-          {@render kv('IDLE',  fmtPower(c.idleDrawW))}
+          {@render kv('Idle',  fmtPower(c.idleDrawW))}
           {#if c.testLoadRateW > 0}
-            {@render kv('TEST', `${fmtPower(c.testLoadRateW)} ⌃`)}
+            {@render kv('Test', `${fmtPower(c.testLoadRateW)} ⌃`)}
           {/if}
         </div>
       {/each}
 
       {#each info.probe as p, i (i)}
-        {@render group('P', 'PROBE CORE', `SAS lv ${p.sasLevel}`)}
+        {@render group('P', 'Probe core', `SAS lv ${p.sasLevel}`)}
         <div class="pip__grid">
-          {@render kv('IDLE',     fmtPower(p.idleDrawW))}
-          {@render kv('CMD CAP',  fmtBytes(p.commandCapBytes))}
-          {@render kv('DECAY',    fmtRate(p.commandDecayBps))}
-          {@render kv('RECEIVE',  fmtRate(p.commandReceiveBps))}
-          {@render kv('INPUT',    `${fmtRate(p.inputCostBps)} /unit`)}
+          {@render kv('Idle',     fmtPower(p.idleDrawW))}
+          {@render kv('Cmd cap',  fmtBytes(p.commandCapBytes))}
+          {@render kv('Decay',    fmtRate(p.commandDecayBps))}
+          {@render kv('Receive',  fmtRate(p.commandReceiveBps))}
+          {@render kv('Input',    `${fmtRate(p.inputCostBps)} /unit`)}
           {#if p.testLoadRateW > 0}
-            {@render kv('TEST',   `${fmtPower(p.testLoadRateW)} ⌃`)}
+            {@render kv('Test',   `${fmtPower(p.testLoadRateW)} ⌃`)}
           {/if}
         </div>
       {/each}
 
       {#each info.decoupler as d, i (i)}
-        {@render group('D', 'DECOUPLER', d.canFullSeparate ? null : 'radial')}
+        {@render group('D', 'Decoupler', d.canFullSeparate ? null : 'radial')}
         <div class="pip__grid">
-          {@render kv('FORCE', `${fmtMag(d.ejectionForceKn)} kN`)}
+          {@render kv('Force', `${fmtMag(d.ejectionForceKn)} kN`)}
         </div>
         {#if d.allowedResources.length > 0}
           <div class="pip__crossfeed">
-            <span class="pip__crossfeed-label">CROSSFEED</span>
+            <span class="pip__crossfeed-label">Crossfeed</span>
             <span class="pip__crossfeed-list">
               {#each d.allowedResources as r, j (j)}
                 {@const meta = resourceMeta(r)}
@@ -682,31 +682,31 @@
       {/each}
 
       {#each info.docking as k, i (i)}
-        {@render group('K', 'DOCKING PORT', k.nodeType || null)}
+        {@render group('K', 'Docking port', k.nodeType || null)}
       {/each}
 
       {#each info.crew as c, i (i)}
-        {@render group('Y', 'CABIN', `${c.crewCapacity} crew`)}
+        {@render group('Y', 'Cabin', `${c.crewCapacity} crew`)}
       {/each}
 
       {#each info.storage as z, i (i)}
-        {@render group('Z', 'DATA STORAGE', null)}
+        {@render group('Z', 'Data storage', null)}
         <div class="pip__grid">
-          {@render kv('CAPACITY', fmtBytes(z.capacityBytes))}
+          {@render kv('Capacity', fmtBytes(z.capacityBytes))}
         </div>
       {/each}
 
       {#each info.thermometer as h, i (i)}
-        {@render group('H', 'INSTRUMENT', h.instrumentName)}
+        {@render group('H', 'Instrument', h.instrumentName)}
         <div class="pip__grid">
           {@render kv('EC', fmtPower(h.ecRateW))}
         </div>
       {/each}
 
       {#each info.light as l, i (i)}
-        {@render group('L', 'LIGHT', null)}
+        {@render group('L', 'Light', null)}
         <div class="pip__grid">
-          {@render kv('DRAW', fmtPower(l.drawW))}
+          {@render kv('Draw', fmtPower(l.drawW))}
         </div>
       {/each}
     </div>
@@ -734,7 +734,7 @@
     {#snippet propellants(p: PropellantSpec[])}
       {#if p.length > 0}
         <div class="pip__prop">
-          <span class="pip__prop-label">PROPELLANT</span>
+          <span class="pip__prop-label">Propellant</span>
           <span class="pip__prop-list">
             {#each p as e, i (i)}
               {@const meta = resourceMeta(e.resource)}
@@ -769,11 +769,11 @@
     /* No outward box-shadows — they'd render alpha>0 pixels in CEF
        outside the popup's box and steal raycasts away from icons under
        the halo. Inset 1px stays inside the box and is safe. */
-    box-shadow: inset 0 0 0 1px rgba(126, 245, 184, 0.045);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.045);
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.02em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     backdrop-filter: blur(14px) saturate(125%);
     -webkit-backdrop-filter: blur(14px) saturate(125%);
     transition: opacity 160ms cubic-bezier(0.2, 0.8, 0.25, 1),
@@ -810,26 +810,26 @@
     padding: 0 12px;
     background:
       linear-gradient(90deg,
-        rgba(126, 245, 184, 0.07) 0,
-        rgba(126, 245, 184, 0.03) 60%,
+        rgba(255, 255, 255, 0.07) 0,
+        rgba(255, 255, 255, 0.03) 60%,
         transparent 100%);
     border-bottom: 1px solid var(--line);
   }
   .pip__diamond {
     color: var(--accent);
     font-family: var(--font-display);
-    font-size: 10px;
-    text-shadow: 0 0 4px var(--accent-glow);
-    letter-spacing: 0.2em;
+    font-size: var(--nv-t-micro);
+    text-shadow: none;
+    letter-spacing: 0;
   }
   .pip__title {
     margin: 0;
     font-family: var(--font-display);
-    font-size: 14px;
+    font-size: var(--nv-t-title);
     line-height: 1.05;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
     color: var(--fg);
-    text-shadow: 0 0 6px rgba(126, 245, 184, 0.08);
+    text-shadow: 0 0 6px rgba(255, 255, 255, 0.08);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -847,7 +847,7 @@
   .pip--pinned .pip__pin {
     color: var(--accent);
     opacity: 1;
-    text-shadow: 0 0 4px var(--accent-glow);
+    text-shadow: none;
   }
   .pip__pin-svg {
     width: 12px;
@@ -887,15 +887,15 @@
     width: 14px;
     height: 14px;
     color: var(--accent);
-    text-shadow: 0 0 4px var(--accent-glow);
+    text-shadow: none;
   }
   .pip__class-text {
     font-family: var(--font-display);
-    font-size: 13px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-title);
+    letter-spacing: 0;
+    text-transform: none;
     color: var(--accent);
-    text-shadow: 0 0 6px var(--accent-glow);
+    text-shadow: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -914,9 +914,9 @@
   }
   .pip__marquee-grid dt {
     font-family: var(--font-mono);
-    font-size: 7px;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     color: var(--fg-dim);
     align-self: baseline;
     padding-top: 2px;
@@ -924,11 +924,11 @@
   .pip__marquee-grid dd {
     margin: 0;
     font-family: var(--font-display);
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     line-height: 1.1;
     color: var(--fg);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -943,9 +943,9 @@
     border-bottom: 1px solid var(--line);
     color: var(--fg-dim);
     font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
   }
   .pip__meta-slot {
     overflow: hidden;
@@ -956,14 +956,14 @@
   .pip__meta-slot--num {
     color: var(--fg);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
   }
   .pip__meta-slot em {
     font-style: normal;
-    font-size: 7.5px;
+    font-size: var(--nv-t-micro);
     margin-left: 2px;
     color: var(--fg-dim);
-    letter-spacing: 0.1em;
+    letter-spacing: 0;
   }
   .pip__meta-sep {
     color: var(--fg-mute);
@@ -976,7 +976,7 @@
     padding: 8px 14px 12px;
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--nv-t-micro);
     line-height: 1.42;
     border-bottom: 1px solid var(--line);
   }
@@ -1009,26 +1009,26 @@
     align-items: center;
     justify-content: center;
     color: var(--accent);
-    background: rgba(126, 245, 184, 0.08);
+    background: rgba(255, 255, 255, 0.08);
     border: 1px solid var(--line-accent);
-    text-shadow: 0 0 6px var(--accent-glow);
+    text-shadow: none;
   }
   .pip__group-label {
     flex: 0 1 auto;
     font-family: var(--font-display);
-    font-size: 12px;
-    letter-spacing: 0.2em;
+    font-size: var(--nv-t-body);
+    letter-spacing: 0;
     color: var(--fg);
-    text-transform: uppercase;
+    text-transform: none;
   }
   .pip__group-hint {
     flex: 1 1 auto;
     text-align: right;
     font-family: var(--font-mono);
-    font-size: 8.5px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
-    text-transform: uppercase;
+    text-transform: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1051,19 +1051,19 @@
   }
   .pip__cell-label {
     font-family: var(--font-mono);
-    font-size: 7px;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
+    text-transform: none;
     color: var(--fg-dim);
     flex: 0 0 auto;
   }
   .pip__cell-value {
     font-family: var(--font-display);
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     line-height: 1;
     color: var(--fg);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
+    letter-spacing: 0;
     text-align: right;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1085,29 +1085,29 @@
     align-items: center;
     gap: 8px;
     padding: 3px 6px;
-    background: var(--slice-tint, rgba(126, 245, 184, 0.04));
+    background: var(--slice-tint, rgba(255, 255, 255, 0.04));
     border-left: 2px solid var(--slice-color, var(--accent));
   }
   .pip__slice-code {
     font-family: var(--font-display);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--slice-color, var(--accent));
-    letter-spacing: 0.06em;
+    letter-spacing: 0;
     text-shadow: 0 0 4px rgba(0, 0, 0, 0.6);
   }
   .pip__slice-cap {
     font-family: var(--font-display);
-    font-size: 12px;
+    font-size: var(--nv-t-body);
     color: var(--fg);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
+    letter-spacing: 0;
   }
   .pip__slice-tier {
     font-family: var(--font-mono);
-    font-size: 8px;
-    letter-spacing: 0.16em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
-    text-transform: uppercase;
+    text-transform: none;
   }
 
   /* PROPELLANT CHIPS ------------------------------------------- */
@@ -1121,10 +1121,10 @@
   .pip__prop-label {
     flex: 0 0 auto;
     font-family: var(--font-mono);
-    font-size: 7px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
-    text-transform: uppercase;
+    text-transform: none;
   }
   .pip__prop-list {
     flex: 1 1 auto;
@@ -1142,20 +1142,20 @@
     background: var(--slice-tint);
     border-left: 1px solid var(--slice-color);
     font-family: var(--font-display);
-    font-size: 11px;
+    font-size: var(--nv-t-body);
     color: var(--slice-color);
-    letter-spacing: 0.06em;
+    letter-spacing: 0;
   }
   .pip__prop-chip em {
     font-style: normal;
     font-family: var(--font-mono);
-    font-size: 9px;
+    font-size: var(--nv-t-micro);
     color: var(--fg-dim);
   }
   .pip__prop-plus {
     color: var(--fg-mute);
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     user-select: none;
   }
 
@@ -1170,10 +1170,10 @@
   .pip__crossfeed-label {
     flex: 0 0 auto;
     font-family: var(--font-mono);
-    font-size: 7px;
-    letter-spacing: 0.22em;
+    font-size: var(--nv-t-micro);
+    letter-spacing: 0;
     color: var(--fg-dim);
-    text-transform: uppercase;
+    text-transform: none;
   }
   .pip__crossfeed-list {
     flex: 1 1 auto;
@@ -1187,8 +1187,8 @@
     border: 1px solid var(--slice-color);
     border-radius: 0;
     font-family: var(--font-display);
-    font-size: 10px;
+    font-size: var(--nv-t-micro);
     color: var(--slice-color);
-    letter-spacing: 0.08em;
+    letter-spacing: 0;
   }
 </style>

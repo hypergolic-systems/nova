@@ -7,7 +7,7 @@
     "external/dragonglass/ui/packages/*"
   ],
   "scripts": {
-    "dev": "npm -w @nova/app run dev",
+    "dev": "npm -w @nova/app run dev --",
     "build": "npm -w @nova/app run build",
     "typecheck": "tsc -b"
   }

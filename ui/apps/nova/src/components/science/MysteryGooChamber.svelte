@@ -280,7 +280,7 @@
 </li>
 
 <style>
-  /* The chamber row mounts as a list item inside ScienceView's
+  /* The chamber row mounts as a list item inside the science section's
      `.sci__instr-rows`. Matching class hierarchy lets it share spacing
      and indent with thermometer rows. */
   .goo {

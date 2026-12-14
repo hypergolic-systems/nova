@@ -1,0 +1,40 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova.Core", "legacy\Nova.Core\Nova.Core.csproj", "{EF81465C-DE9C-47CF-B77B-A142FF333732}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova", "legacy\Nova\Nova.csproj", "{06E3C9E2-929A-4E60-A49E-E10EE5097D50}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova.Client", "plugins\Nova.Client\Nova.Client.csproj", "{4FDF2B96-E1BC-4EAF-AD1A-C2D7304AA2D8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova.TestDriver", "plugins\Nova.TestDriver\Nova.TestDriver.csproj", "{1830FBD1-9D87-42C7-AC82-50254A4E655D}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{EF81465C-DE9C-47CF-B77B-A142FF333732}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EF81465C-DE9C-47CF-B77B-A142FF333732}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EF81465C-DE9C-47CF-B77B-A142FF333732}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EF81465C-DE9C-47CF-B77B-A142FF333732}.Release|Any CPU.Build.0 = Release|Any CPU
+		{06E3C9E2-929A-4E60-A49E-E10EE5097D50}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{06E3C9E2-929A-4E60-A49E-E10EE5097D50}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{06E3C9E2-929A-4E60-A49E-E10EE5097D50}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{06E3C9E2-929A-4E60-A49E-E10EE5097D50}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4FDF2B96-E1BC-4EAF-AD1A-C2D7304AA2D8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4FDF2B96-E1BC-4EAF-AD1A-C2D7304AA2D8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4FDF2B96-E1BC-4EAF-AD1A-C2D7304AA2D8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4FDF2B96-E1BC-4EAF-AD1A-C2D7304AA2D8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

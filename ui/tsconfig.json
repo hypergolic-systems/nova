@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
-    { "path": "./apps/nova" }
+    { "path": "./apps/nova" },
+    { "path": "./packages/topic-client" }
   ]
 }
