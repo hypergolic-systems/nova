@@ -61,20 +61,22 @@ describe('undo and redo', () => {
 });
 
 describe('the craft browser', () => {
-  it('lists the saved crafts with their parts, stages and dry mass, and marks the one in the editor', async () => {
+  it('lists the saved crafts with their parts, stages and mass as launched, then dry mass and when saved, and marks the file of the craft in the editor', async () => {
     const s = await ready('three-stage');
     const { craft } = s.stack;
     craft.click('Open');
     expect(craft.text()).toContain('Open a craft');
     expect(craft.text()).toContain('6 saved');
+    // Never saved: a file of the same name is not its file.
     expect(craft.files()).toEqual([
-      'Eve Ascent and Return 111 15 45.0 t',
-      'Kerbal X in editor 19 4 8.63 t',
-      'Nova Explorer 7 3 2.72 t',
+      'Eve Ascent and Return 111 15 155 t',
+      'Kerbal X 19 4 34.9 t',
+      'Nova Explorer 7 3 6.88 t',
       'Relay 1 7 0 205 kg',
-      'Tanker 11 2 2.50 t',
-      'Two Burners 11 3 3.94 t',
+      'Tanker 11 2 11.7 t',
+      'Two Burners 11 3 8.70 t',
     ]);
+    expect(craft.text()).toMatch(/Kerbal X 19 4 34\.9 t Open dry 8\.63 t, saved \d+ \w{3} \d{4} \d\d:\d\d Rename Delete/);
     craft.click('Close');
     expect(craft.files()).toEqual([]);
   });
@@ -86,7 +88,7 @@ describe('the craft browser', () => {
     craft.open('Tanker');
     // Nothing sent yet: the row asks.
     expect(s.sent).not.toContain('openCraft');
-    expect(craft.text()).toContain('Opening it replaces the craft in the editor and its undo history.');
+    expect(craft.text()).toContain('Opening it replaces "Kerbal X" in the editor, which has changes no file holds. They are lost, with its undo history.');
     craft.click('Cancel');
     expect(craft.text()).not.toContain('Opening it replaces');
     craft.open('Tanker');
@@ -95,7 +97,7 @@ describe('the craft browser', () => {
     yes.click();
     await idle(s, 'the tanker', () => s.stack.tanks.rows().length === 7);
     expect(s.sent.filter((c) => c === 'openCraft')).toHaveLength(1);
-    expect(s.stack.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 95%');
+    expect(s.stack.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
     // The browser closed itself, and the history started afresh.
     expect(craft.files()).toEqual([]);
     expect(craft.enabled('Undo')).toBe(false);
@@ -133,7 +135,7 @@ describe('saving', () => {
     await idle(s, 'the save', () => craft.text().includes('Saved as'));
     expect(craft.text()).toContain('Saved as "Kerbal X".');
     craft.click('Open');
-    expect(craft.files()).toEqual(['Kerbal X in editor 19 3 8.63 t']);
+    expect(craft.files()).toEqual(['Kerbal X in editor 19 3 34.9 t']);
   });
 
   it('saves a copy under another name, typed, and warns when the name is taken', async () => {
@@ -151,7 +153,8 @@ describe('saving', () => {
     expect(craft.text()).toContain('Saved as "Kerbal X Heavy".');
     expect(s.host.world.craftFiles.has('Kerbal X Heavy')).toBe(true);
     craft.click('Open');
-    expect(craft.files()).toContain('Kerbal X Heavy 19 4 8.63 t');
+    // Saved as that name: that file is now the craft's.
+    expect(craft.files()).toContain('Kerbal X Heavy in editor 19 4 34.9 t');
   });
 
   it('does not send a name the server would not take', async () => {
@@ -180,8 +183,8 @@ describe('a new craft', () => {
     const { craft } = s.stack;
     craft.click('New');
     // The server's word: this craft was never saved.
-    expect(craft.text()).toContain('Not saved');
-    expect(craft.text()).toContain('Start a new craft? It replaces "Kerbal X" in the editor and its undo history. It has changes that are not saved.');
+    expect(craft.text()).toContain('Not saved yet.');
+    expect(craft.text()).toContain('Start a new craft? "Kerbal X" has changes no file holds. They are lost, with its undo history.');
     expect(s.sent).not.toContain('newCraft');
     craft.click('Cancel');
     expect(s.stack.rows()).toHaveLength(4);
@@ -237,5 +240,75 @@ describe('the bar when things are not as usual', () => {
     // With no server there is nothing the bar could do: it is not drawn.
     await until('the bar to go', () => offline.stack.all().includes('no server address is known'));
     expect(offline.stack.all()).not.toContain('Undo');
+  });
+});
+
+describe('the craft as a file (EditorCraft.unsaved)', () => {
+  it('opens and starts afresh without asking when a file holds the craft, and asks again once it changes', async () => {
+    const s = await ready('three-stage', { files: false });
+    const { craft } = s.stack;
+    expect(craft.text()).toContain('Not saved yet.');
+    craft.click('Save');
+    await idle(s, 'the save', () => craft.text().includes('Saved as "Kerbal X".'));
+    s.stack.click('Add stage');
+    await idle(s, 'the change', () => craft.text().includes('Changed since saved as "Kerbal X".'));
+    craft.click('New');
+    expect(craft.text()).toContain('Start a new craft? "Kerbal X" has changes no file holds (since it was saved as "Kerbal X").');
+    craft.click('Cancel');
+    // Back to what the file holds: nothing would be lost, nothing is asked.
+    craft.click('Undo');
+    await idle(s, 'the undo', () => craft.text().includes('Saved as "Kerbal X".'));
+    craft.click('Open');
+    craft.open('Kerbal X');
+    await idle(s, 'the open', () => s.sent.includes('openCraft'));
+    expect(craft.text()).not.toContain('Opening it replaces');
+  });
+
+  it('renames the craft and describes it in place, over several lines', async () => {
+    const s = await ready('three-stage');
+    const { craft } = s.stack;
+    craft.click('Rename');
+    expect(craft.enabled('Rename')).toBe(true);
+    craft.type('Kerbal Y');
+    [...document.querySelectorAll<HTMLButtonElement>('.cb__saveas button')].find((b) => b.textContent?.trim() === 'Rename')!.click();
+    await idle(s, 'the name', () => s.host.world.craft!.name === 'Kerbal Y');
+    craft.click('Describe');
+    craft.describe('Line one.\nLine two.');
+    craft.click('Set');
+    await idle(s, 'the description', () => s.host.world.craft!.description === 'Line one.\nLine two.');
+    expect(document.querySelector('.cb__desc')!.textContent).toBe('Line one.\nLine two.');
+    expect(craft.enabled('Edit description')).toBe(true);
+  });
+
+  it('shows a refused rename of a file in its row, in the server\'s words, when the list changed under the click', async () => {
+    const s = await ready('three-stage');
+    const { craft } = s.stack;
+    craft.click('Open');
+    craft.fileButton('Tanker', 'Rename');
+    craft.typeFile('Tanker', 'Spare');
+    expect(craft.fileEnabled('Tanker', 'Rename', 1)).toBe(true);
+    // Another file takes the name before the click reaches the server.
+    s.host.world.renameCraftFile('Relay 1', 'Spare');
+    craft.fileButton('Tanker', 'Rename', 1);
+    await idle(s, 'the refusal', () => craft.file('Tanker').includes('Not done'));
+    expect(craft.file('Tanker')).toContain('Not done. There is already a craft named "Spare".');
+    expect(s.host.world.craftFiles.has('Tanker')).toBe(true);
+  });
+
+  it('deletes a file only when asked twice; a delete whose file has gone is said under the bar', async () => {
+    const s = await ready('three-stage');
+    const { craft } = s.stack;
+    craft.click('Open');
+    craft.fileButton('Tanker', 'Delete');
+    expect(craft.file('Tanker')).toContain('Delete the saved craft "Tanker"? It cannot be undone. The craft in the editor is not touched.');
+    expect(s.sent).not.toContain('deleteCraftFile');
+    craft.fileButton('Tanker', 'Delete', 1);
+    await idle(s, 'the delete', () => !s.host.world.craftFiles.has('Tanker'));
+    expect(craft.files().some((f) => f.startsWith('Tanker'))).toBe(false);
+    craft.fileButton('Relay 1', 'Delete');
+    s.host.world.deleteCraftFile('Relay 1');
+    craft.fileButton('Relay 1', 'Delete', 1);
+    await idle(s, 'the refusal', () => craft.text().includes('Not done'));
+    expect(craft.files().some((f) => f.startsWith('Relay 1'))).toBe(false);
   });
 });

@@ -4,43 +4,53 @@
   //
   //   Open a craft                                   Close
   //   [ filter                                  ]    (past a dozen)
-  //   Name                    Parts  Stages  Dry mass
-  //   Kerbal X     in editor     19       4    6.21 t   Open
-  //   Nova Explorer                7       3    1.47 t   Open
+  //   Name                    Parts  Stages      Mass
+  //   Kerbal X     in editor     19       4    8.63 t   Open
+  //     dry 6.21 t, saved 13 Dec 2026 20:15     Rename  Delete
+  //     A three-stage launcher for the Mun.
   //
   // What a row says is what the server's list says of a file: its name,
-  // how many parts and stages, its mass with tanks empty and loaded, when
-  // it was saved and its description. (Stock's browser also showed a
-  // picture and a cost; the files do not carry those.)
+  // how many parts and stages, its mass as launched and with its tanks
+  // empty, when it was saved and its description. (Stock's browser also
+  // showed a picture and a cost; the files do not carry those.)
   //
   // Opening replaces the craft in the editor and its history, and cannot
-  // be undone. When there is a craft to replace, the row asks first, in
-  // place, saying what will happen.
+  // be undone. When that would lose changes no file holds, the row asks
+  // first, in place, saying what will happen; otherwise it opens at once.
+  // Deleting a file asks in place; renaming one opens a field in place and
+  // says beforehand why a name will not do. A refusal from the server
+  // (the list changed under the click) is said in the row it is about.
 
   import { filterFiles, nameProblem } from '../../craft/model';
   import type { CraftFileEntry } from '../../staging/model';
   import Button from '../../ui/Button.svelte';
   import TextField from '../../ui/TextField.svelte';
+  import Refusal from '../../ui/Refusal.svelte';
   import { fmtMass } from '../loadout/codes';
 
   interface Props {
     /** Undefined: the list has not arrived. */
     files: CraftFileEntry[] | undefined;
-    /** The name of the craft in the editor, to mark its own file. */
+    /** The file the craft in the editor was saved to or opened from, to
+     *  mark it; '' if none. */
     current: string;
-    /** There is a craft in the editor that opening would replace. */
+    /** The craft in the editor's name, for the question. */
+    craftName: string;
+    /** Opening would lose changes no file holds: ask first. */
     replacing: boolean;
+    /** Why the last delete or rename of a file was not done. */
+    refusal: { action: string; text: string } | null;
     /** Nothing can be opened right now. */
     busy: boolean;
     /** The file being opened. */
     opening: string | null;
     onopen: (name: string) => void;
-    /** Delete a file; give a file another name. Plain controls, awaiting a design. */
-    ondelete: (name: string) => void;
-    onrename: (name: string, to: string) => void;
+    /** Delete a file; give a file another name. Each resolves true when done. */
+    ondelete: (name: string) => Promise<boolean>;
+    onrename: (name: string, to: string) => Promise<boolean>;
     onclose: () => void;
   }
-  let { files, current, replacing, busy, opening, onopen, ondelete, onrename, onclose }: Props = $props();
+  let { files, current, craftName, replacing, refusal, busy, opening, onopen, ondelete, onrename, onclose }: Props = $props();
 
   let filter = $state('');
   let asking = $state<string | null>(null);
@@ -52,8 +62,26 @@
   let deleting = $state<string | null>(null);
   let renaming = $state<string | null>(null);
   let newName = $state('');
-  const renameProblem = $derived(nameProblem(newName) || (files?.some((f) => f.name === newName) ? 'There is already a craft of that name.' : ''));
-  const savedOn = (seconds: number): string => (seconds > 0 ? new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '');
+  const renameProblem = $derived(
+    newName === renaming ? ''
+    : nameProblem(newName) || (files?.some((f) => f.name === newName) ? 'Another saved craft has that name. Renaming does not replace a file: rename or delete that one first.' : ''),
+  );
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  /** When a file was written, in the player's own time: "13 Dec 2026 20:15". */
+  function savedOn(seconds: number): string {
+    const d = new Date(seconds * 1000);
+    const two = (n: number): string => String(n).padStart(2, '0');
+    return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  }
+  const refusalFor = (file: string): string | null =>
+    refusal && (refusal.action === `delete:${file}` || refusal.action === `rename-file:${file}`) ? refusal.text : null;
+  async function rename(file: string): Promise<void> {
+    if (renameProblem || newName === file) return;
+    if (await onrename(file, newName)) renaming = null;
+  }
+  async function remove(file: string): Promise<void> {
+    if (await ondelete(file)) deleting = null;
+  }
 
   function pick(name: string): void {
     if (replacing) asking = asking === name ? null : name;
@@ -77,7 +105,7 @@
       <TextField bind:value={filter} label="Filter saved crafts by name" placeholder="Filter by name" clearable />
     {/if}
     <div class="cf__cols" aria-hidden="true">
-      <span>Name</span><span>Parts</span><span>Stages</span><span>Dry mass</span><span></span>
+      <span>Name</span><span>Parts</span><span>Stages</span><span>Mass</span><span></span>
     </div>
     <ul class="cf__list">
       {#each shown as f (f.name)}
@@ -88,7 +116,7 @@
             </span>
             <span class="cf__num">{f.parts}</span>
             <span class="cf__num">{f.stages}</span>
-            <span class="cf__num">{fmtMass(f.dryMass)}</span>
+            <span class="cf__num" title="As launched: dry, and what its tanks start with">{fmtMass(f.loadedMass)}</span>
             <Button
               label="Open"
               disabled={busy}
@@ -98,30 +126,32 @@
             />
           </div>
           <div class="cf__more">
-            <span>Loaded {fmtMass(f.loadedMass)}</span>
-            {#if f.savedAt > 0}<span>saved {savedOn(f.savedAt)}</span>{/if}
-            <Button label="Rename" disabled={busy} title="Give the file {f.name} another name" onclick={() => { renaming = renaming === f.name ? null : f.name; newName = f.name; deleting = null; }} />
-            <Button label="Delete" disabled={busy} title="Delete the file {f.name}" onclick={() => { deleting = deleting === f.name ? null : f.name; renaming = null; }} />
+            <span class="cf__facts">dry {fmtMass(f.dryMass)}{f.savedAt > 0 ? `, saved ${savedOn(f.savedAt)}` : ''}</span>
+            <Button label="Rename" disabled={busy} title="Give the file {f.name} another name" onclick={() => { renaming = renaming === f.name ? null : f.name; newName = f.name; deleting = null; asking = null; }} />
+            <Button label="Delete" disabled={busy} title="Delete the file {f.name}" onclick={() => { deleting = deleting === f.name ? null : f.name; renaming = null; asking = null; }} />
           </div>
           {#if f.description}<p class="cf__desc">{f.description}</p>{/if}
           {#if deleting === f.name}
             <div class="cf__ask">
-              <span>Delete the saved craft "{f.name}"? This cannot be undone. The craft in the editor is not touched.</span>
-              <Button primary label="Delete" disabled={busy} onclick={() => { deleting = null; ondelete(f.name); }} />
+              <span>Delete the saved craft "{f.name}"? It cannot be undone. {f.name === current ? `The craft in the editor stays open, and no file holds it then.` : 'The craft in the editor is not touched.'}</span>
+              <Button primary label="Delete" disabled={busy} pending={busy && deleting === f.name} onclick={() => remove(f.name)} />
               <Button label="Cancel" onclick={() => (deleting = null)} />
             </div>
           {/if}
           {#if renaming === f.name}
             <div class="cf__ask">
-              <TextField bind:value={newName} label="New name for the file {f.name}" placeholder="Name" disabled={busy} onenter={() => { if (!renameProblem) { renaming = null; onrename(f.name, newName); } }} onescape={() => (renaming = null)} />
-              <Button primary label="Rename" disabled={busy || !!renameProblem} onclick={() => { renaming = null; onrename(f.name, newName); }} />
+              <TextField bind:value={newName} label="New name for the file {f.name}" placeholder="Name" disabled={busy} onenter={() => rename(f.name)} onescape={() => (renaming = null)} />
+              <Button primary label="Rename" disabled={busy || !!renameProblem || newName === f.name} onclick={() => rename(f.name)} />
               <Button label="Cancel" onclick={() => (renaming = null)} />
             </div>
-            {#if renameProblem && newName !== f.name}<p class="cf__desc">{renameProblem}</p>{/if}
+            <p class="cf__note">{renameProblem || (f.name === current ? 'Renames the file. The craft in the editor keeps its own name, and is still this file\'s craft.' : 'Renames the file. Its craft, description and date are kept.')}</p>
+          {/if}
+          {#if refusalFor(f.name)}
+            <div class="cf__ask"><Refusal message={refusalFor(f.name)!} /></div>
           {/if}
           {#if asking === f.name}
             <div class="cf__ask">
-              <span>Opening it replaces the craft in the editor and its undo history.</span>
+              <span>Opening it replaces {craftName ? `"${craftName}"` : 'the craft'} in the editor, which has changes no file holds. They are lost, with its undo history.</span>
               <Button primary label="Open" disabled={busy} pending={opening === f.name} onclick={() => onopen(f.name)} />
               <Button label="Cancel" onclick={() => (asking = null)} />
             </div>
@@ -160,5 +190,10 @@
   .cf__here { margin-left: 8px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
   .cf__num { text-align: right; color: var(--nv-fg-2); white-space: nowrap; }
   .cf__ask { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0 6px; line-height: 1.35; }
-  .cf__ask span { flex: 1 1 auto; min-width: 0; }
+  .cf__ask > span { flex: 1 1 auto; min-width: 0; }
+  .cf__ask :global(.tf), .cf__ask :global(.rf) { flex: 1 1 auto; min-width: 0; }
+  .cf__more { display: flex; align-items: center; gap: 4px; min-height: var(--nv-row); }
+  .cf__facts { flex: 1 1 auto; min-width: 0; color: var(--nv-fg-3); font-size: var(--nv-t-micro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cf__desc { margin: 0 0 4px; color: var(--nv-fg-2); font-size: var(--nv-t-micro); line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .cf__note { margin: 0 0 4px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 1.35; }
 </style>

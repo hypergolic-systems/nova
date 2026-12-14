@@ -8,12 +8,20 @@
   // and its Ctrl-Z, Ctrl-Y, Save and New go to the server too; this bar is
   // where a craft is opened, and where those can be seen and reached.
   //
+  //   Changed since saved as "Kerbal X"        Rename  Describe
+  //   A three-stage launcher for the Mun. (the description, as written)
+  //
+  // The second line is the craft as a file: whether what is in the editor
+  // is what a file holds (`EditorCraft.unsaved`, the server's comparison,
+  // not a dirty bit: undoing back to the saved craft clears it), and
+  // under which name. Then the craft's name and its description, each
+  // changed in place.
+  //
   // One thing at a time opens under the bar: the list of saved crafts
-  // (CraftBrowser), the name to save under, or the question before the
-  // open craft is replaced. The server does not say whether the craft
-  // has changes that are not saved, so the question is asked whenever
-  // there is a craft to lose, in terms of what will happen and not of
-  // what might be lost.
+  // (CraftBrowser), the name to save under, the craft's new name, its
+  // description, or the question before the open craft is replaced. New
+  // and Open ask only when something would be lost: when the craft has
+  // changes no file holds. Otherwise they act at once.
   //
   // Nothing is optimistic: an action is one command, the bar waits for
   // its answer, and a refusal is shown in the server's words.
@@ -45,11 +53,24 @@
 
   type Panel = 'open' | 'save-as' | 'new' | 'rename' | 'describe' | null;
   let panel = $state<Panel>(null);
-  /** What the server last confirmed it wrote, until something else is done. */
-  let saved = $state<string | null>(null);
+  const savedFile = $derived(model.savedFile);
+  /** Something would be lost by replacing the craft. */
+  const losing = $derived(parts > 0 && unsaved);
+  /** A refused delete or rename of a file is said in that file's row;
+   *  if the row has gone (the list changed under the click), here. */
+  const fileRefusal = $derived.by(() => {
+    const m = refusal ? /^(delete|rename-file):(.*)$/.exec(refusal.action) : null;
+    return m && panel === 'open' && files?.some((f) => f.name === m[2]) ? refusal : null;
+  });
+  /** The craft as a file, in a few words. */
+  const fileState = $derived(
+    parts === 0 ? ''
+    : !unsaved && savedFile ? `Saved as "${savedFile}".`
+    : savedFile ? `Changed since saved as "${savedFile}".`
+    : 'Not saved yet.',
+  );
 
   function show(p: Panel): void {
-    saved = null;
     model.dismissRefusal();
     panel = panel === p ? null : p;
     if (panel === 'save-as' || panel === 'rename') typedName = name;
@@ -58,39 +79,42 @@
   const steps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
 
   async function save(as?: string): Promise<void> {
-    saved = null;
-    if (await model.save(as)) {
-      saved = as ?? name;
-      panel = null;
-    }
+    if (await model.save(as)) panel = null;
   }
   async function startNew(): Promise<void> {
-    saved = null;
     if (await model.newCraft()) panel = null;
   }
   function askNew(): void {
     // Nothing to lose: no question.
-    if (parts === 0) void startNew();
+    if (!losing) void startNew();
     else show('new');
   }
   async function open(file: string): Promise<void> {
-    saved = null;
     if (await model.open(file)) panel = null;
   }
   async function step(back: boolean): Promise<void> {
-    saved = null;
     panel = null;
     await (back ? model.undo() : model.redo());
   }
 
-  // ---- Rename the craft; describe it. Plain fields, awaiting a design.
+  // ---- Rename the craft; describe it.
   let typedDescription = $state('');
+  let descriptionField = $state<HTMLTextAreaElement | null>(null);
+  const DESCRIPTION_MAX = 2000;
+  const descriptionLength = $derived([...typedDescription].length);
+  function ondescriptionkey(e: KeyboardEvent): void {
+    // Keys typed here are text, not game or page shortcuts. Enter is a
+    // new line; Ctrl+Enter sets it; Escape leaves it as it was.
+    e.stopPropagation();
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (descriptionLength <= DESCRIPTION_MAX) void describe();
+    } else if (e.key === 'Escape') panel = null;
+  }
   async function rename(): Promise<void> {
-    saved = null;
     if (await model.rename(typedName)) panel = null;
   }
   async function describe(): Promise<void> {
-    saved = null;
     if (await model.describe(typedDescription)) panel = null;
   }
 
@@ -101,6 +125,7 @@
   const replaces = $derived(!!files?.some((f) => f.name === typedName));
   $effect(() => {
     if (panel === 'save-as' || panel === 'rename') nameField?.focus();
+    if (panel === 'describe') descriptionField?.focus();
   });
 </script>
 
@@ -138,30 +163,44 @@
         onclick={() => show('save-as')}
       />
     </div>
-    <div class="cb__row">
-      <Button label="Rename" disabled={!can} title="Rename the craft in the editor" onclick={() => show('rename')} />
-      <Button label="Describe" disabled={!can} title="Write what the craft is for" onclick={() => show('describe')} />
-      <span class="cb__gap"></span>
-      {#if unsaved}<span class="cb__note" role="status">Not saved</span>{/if}
+    <div class="cb__row cb__row--file">
+      <span class="cb__state" class:cb__state--changed={losing} role="status">{fileState}</span>
+      <Button label="Rename" disabled={!can || parts === 0} title="Give the craft in the editor another name" onclick={() => show('rename')} />
+      <Button label={description ? 'Edit description' : 'Describe'} disabled={!can || parts === 0} title="Write what the craft is for" onclick={() => show('describe')} />
     </div>
-    {#if description && panel !== 'describe'}<p class="cb__note">{description}</p>{/if}
+    {#if description && panel !== 'describe'}<p class="cb__desc">{description}</p>{/if}
 
     {#if panel === 'rename'}
       <div class="cb__saveas">
-        <TextField bind:value={typedName} bind:el={nameField} label="The craft's name" placeholder="Name" disabled={!can} onenter={() => !problem && rename()} onescape={() => (panel = null)} />
-        <Button primary label="Rename" disabled={!can || !!problem} pending={pending === 'rename'} onclick={rename} />
+        <TextField bind:value={typedName} bind:el={nameField} label="The craft's name" placeholder="Name" disabled={!can} onenter={() => !problem && typedName !== name && rename()} onescape={() => (panel = null)} />
+        <Button primary label="Rename" disabled={!can || !!problem || typedName === name} pending={pending === 'rename'} onclick={rename} />
         <Button label="Cancel" onclick={() => (panel = null)} />
       </div>
-      <p class="cb__note">{problem || 'Renames the craft in the editor. Its saved file keeps its name until the craft is saved.'}</p>
+      <p class="cb__note">{problem || (savedFile ? `Renames the craft in the editor. The file "${savedFile}" keeps its name; Save then writes one under the new name.` : 'Renames the craft in the editor. No file is touched.')}</p>
     {:else if panel === 'describe'}
-      <div class="cb__saveas">
-        <TextField bind:value={typedDescription} label="The craft's description" placeholder="Description" disabled={!can} onenter={describe} onescape={() => (panel = null)} />
-        <Button primary label="Set" disabled={!can || [...typedDescription].length > 2000} pending={pending === 'describe'} onclick={describe} />
-        <Button label="Cancel" onclick={() => (panel = null)} />
+      <div class="cb__describe">
+        <textarea
+          class="cb__text"
+          bind:value={typedDescription}
+          bind:this={descriptionField}
+          aria-label="The craft's description"
+          placeholder="What the craft is for"
+          rows="4"
+          spellcheck="false"
+          disabled={!can}
+          onkeydown={ondescriptionkey}
+        ></textarea>
+        <div class="cb__row">
+          <span class="cb__note" class:cb__note--over={descriptionLength > DESCRIPTION_MAX}>
+            {descriptionLength > DESCRIPTION_MAX ? `${descriptionLength - DESCRIPTION_MAX} characters over the ${DESCRIPTION_MAX} a description can have` : `${descriptionLength} of ${DESCRIPTION_MAX} characters. Ctrl+Enter sets it.`}
+          </span>
+          <Button primary label="Set" disabled={!can || descriptionLength > DESCRIPTION_MAX || typedDescription === description} pending={pending === 'describe'} onclick={describe} />
+          <Button label="Cancel" onclick={() => (panel = null)} />
+        </div>
       </div>
     {:else if panel === 'new'}
       <div class="cb__ask">
-        <span>Start a new craft? It replaces {name ? `"${name}"` : 'the craft'} in the editor and its undo history. {unsaved ? 'It has changes that are not saved.' : 'What is saved stays saved.'}</span>
+        <span>Start a new craft? {name ? `"${name}"` : 'The craft'} has changes no file holds{savedFile ? ` (since it was saved as "${savedFile}")` : ''}. They are lost, with its undo history.</span>
         <Button primary label="New craft" disabled={!can} pending={pending === 'new'} onclick={startNew} />
         <Button label="Cancel" onclick={() => (panel = null)} />
       </div>
@@ -185,21 +224,20 @@
     {:else if panel === 'open'}
       <CraftBrowser
         {files}
-        current={name}
-        replacing={parts > 0}
+        current={savedFile}
+        replacing={losing}
+        craftName={name}
+        refusal={fileRefusal}
         busy={!can}
         opening={pending?.startsWith('open:') ? pending.slice(5) : null}
         onopen={open}
-        ondelete={(file) => void model.deleteFile(file)}
-        onrename={(file, to) => void model.renameFile(file, to)}
+        ondelete={(file) => model.deleteFile(file)}
+        onrename={(file, to) => model.renameFile(file, to)}
         onclose={() => (panel = null)}
       />
     {/if}
 
-    {#if saved !== null && !refusal}
-      <p class="cb__saved" role="status">Saved as "{saved}".</p>
-    {/if}
-    {#if refusal}
+    {#if refusal && !fileRefusal}
       <div class="cb__refusal">
         <Refusal message={refusal.text} />
         <Button label="Dismiss" onclick={model.dismissRefusal} />
@@ -216,8 +254,31 @@
   .cb__ask span { flex: 1 1 auto; min-width: 0; }
   .cb__saveas { display: flex; align-items: center; gap: 6px; }
   .cb__saveas :global(.tf) { flex: 1 1 auto; }
-  .cb__note { margin: 0; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
-  .cb__saved { margin: 0; color: var(--nv-fg-2); }
+  .cb__note { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--nv-fg-3); font-size: var(--nv-t-micro); }
+  .cb__note--over { color: var(--nv-fg); font-weight: 700; }
+  /* The craft as a file: quiet when a file holds it, plain white when
+     something would be lost. No colour: it is not a fault. */
+  .cb__state { flex: 1 1 auto; min-width: 0; color: var(--nv-fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cb__state--changed { color: var(--nv-fg); }
+  .cb__desc { margin: 0; color: var(--nv-fg-2); line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; }
+  .cb__describe { display: flex; flex-direction: column; gap: 4px; }
+  .cb__text {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 62px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--nv-radius);
+    outline: 0;
+    background: var(--nv-well);
+    box-shadow: inset 0 0 0 1px transparent;
+    color: var(--nv-fg);
+    font: inherit;
+    line-height: 1.4;
+    resize: vertical;
+    user-select: text;
+  }
+  .cb__text:focus { box-shadow: inset 0 0 0 1px var(--nv-select); }
   .cb__refusal { display: flex; align-items: flex-start; gap: 8px; }
   .cb__refusal :global(.rf) { flex: 1 1 auto; min-width: 0; }
 </style>

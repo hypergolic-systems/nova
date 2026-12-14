@@ -77,7 +77,7 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
 
     craft().click('Redo');
     await idle('the redo', () => tanks().slices(BOOSTERS)[0] === 'RP1 1000');
-    expect(tanks().rows().at(-1)).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 88%');
+    expect(tanks().rows().at(-1)).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
   });
 
   it('saves the craft under a name typed, and lists it with its parts, stages and dry mass', async () => {
@@ -96,14 +96,28 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
     // The server's list, and the browser's row from it.
     expect(s.files()?.crafts.map((c) => [c.name, c.parts, c.stages])).toEqual([['Heavy, staged', 20, 4]]);
     craft().click('Open');
-    const dry = s.files()!.crafts[0].dryMass;
-    expect(craft().files()).toEqual([`Heavy, staged 20 4 ${(dry / 1000).toPrecision(3)} t`]);
+    // The mass as launched: dry, and what the tanks start with.
+    const { dryMass, loadedMass } = s.files()!.crafts[0];
+    expect(loadedMass).toBeGreaterThan(dryMass);
+    expect(craft().files()).toEqual([`Heavy, staged in editor 20 4 ${(loadedMass / 1000).toPrecision(3)} t`]);
     craft().click('Close');
   });
 
-  it('starts a new craft only when told to, and the editor is then empty with no history', async () => {
+  it('starts a new craft, asking first only when changes would be lost, and the editor is then empty with no history', async () => {
+    // Saved: the file holds it. A change the file does not hold (an empty
+    // stage) makes it unsaved, and New asks; undoing it makes it saved
+    // again (a comparison, not a dirty bit).
+    expect(s.doc().unsaved).toBe(false);
+    s.stack.click('Add stage');
+    await idle('the stage', () => s.doc().unsaved);
+    expect(craft().text()).toContain('Changed since saved as "Heavy, staged".');
+    craft().click('Undo');
+    await idle('the undo', () => !s.doc().unsaved);
+    expect(craft().text()).toContain('Saved as "Heavy, staged".');
+    s.stack.click('Add stage');
+    await idle('the stage again', () => s.doc().unsaved);
     craft().click('New');
-    expect(craft().text()).toContain('Start a new craft? It replaces "Nova Heavy" in the editor and its undo history.');
+    expect(craft().text()).toContain('Start a new craft? "Nova Heavy" has changes no file holds (since it was saved as "Heavy, staged"). They are lost, with its undo history.');
     expect(s.doc().parts).toHaveLength(20);
     craft().click('New craft');
     await idle('the empty editor', () => s.stack.all().includes('No parts yet.'));
@@ -124,7 +138,7 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
     // In particular the staging the player made and the loadout the
     // boosters were given, not the defaults a new craft would get.
     expect(s.stack.rows()).toContain('2: LV-T45 Engine | LV-T45 Engine ×4');
-    expect(tanks().rows().at(-1)).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 88%');
+    expect(tanks().rows().at(-1)).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
     expect(held().parts).toHaveLength(20);
     // An opened craft's history starts afresh, and it is its own file's craft.
     expect([craft().enabled('Undo'), craft().enabled('Redo')]).toEqual([false, false]);
@@ -132,18 +146,87 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
     expect(craft().files()[0]).toMatch(/^Heavy, staged in editor 20 4 /);
   });
 
-  it('asks before opening over that craft, and refuses nothing: Save then writes the file of its name', async () => {
+  it('opens at once over a craft a file holds, asks once it has changes, and Save then writes the file of its name', async () => {
+    // Just opened: the file holds it, nothing would be lost.
+    expect(s.doc().unsaved).toBe(false);
+    expect(craft().text()).toContain('Saved as "Heavy, staged".');
     craft().open('Heavy, staged');
-    expect(craft().text()).toContain('Opening it replaces the craft in the editor and its undo history.');
-    craft().click('Cancel');
-    craft().click('Close');
+    expect(craft().text()).not.toContain('Opening it replaces');
+    await idle('the reopened craft', () => !craft().text().includes('Open a craft'));
     const before = s.files()!.crafts[0];
     s.stack.click('Add stage');
-    await idle('the stage', () => s.stack.rows().length === 5);
+    await idle('the stage', () => s.stack.rows().length === 5 && s.doc().unsaved);
+    expect(craft().text()).toContain('Changed since saved as "Heavy, staged".');
+    craft().click('Open');
+    craft().open('Heavy, staged');
+    expect(craft().text()).toContain('which has changes no file holds');
+    craft().click('Cancel');
+    craft().click('Close');
     craft().click('Save');
     await idle('the save', () => craft().text().includes('Saved as "Heavy, staged".'));
     // Empty stages are not counted by a file's summary; the file was written again all the same.
     expect(s.files()!.crafts).toHaveLength(1);
     expect(s.files()!.crafts[0]).toMatchObject({ name: before.name, parts: 20 });
+  });
+
+  it('renames the craft in the editor, which a file does not hold until it is saved again', async () => {
+    expect(s.doc().unsaved).toBe(false);
+    craft().click('Rename');
+    craft().type('Nova Super Heavy');
+    expect(craft().text()).toContain('The file "Heavy, staged" keeps its name');
+    [...document.querySelectorAll<HTMLButtonElement>('.cb__saveas button')].find((b) => b.textContent?.trim() === 'Rename')!.click();
+    await idle('the name', () => s.doc().name === 'Nova Super Heavy');
+    // The name is part of what a file holds: it is unsaved now.
+    expect(s.doc().unsaved).toBe(true);
+    expect(craft().text()).toContain('Changed since saved as "Heavy, staged".');
+    expect(s.files()!.crafts.map((c) => c.name)).toEqual(['Heavy, staged']);
+  });
+
+  it('describes the craft over several lines, shown under the bar and, once saved, in the list', async () => {
+    craft().click('Describe');
+    craft().describe('Four boosters around a kerolox core.\nThe core lights at lift-off.');
+    craft().click('Set');
+    await idle('the description', () => s.doc().description.startsWith('Four boosters'));
+    expect(s.doc().description).toBe('Four boosters around a kerolox core.\nThe core lights at lift-off.');
+    expect(document.querySelector('.cb__desc')!.textContent).toBe('Four boosters around a kerolox core.\nThe core lights at lift-off.');
+    // Over the limit: said, and not sent.
+    craft().click('Edit description');
+    craft().describe('x'.repeat(2001));
+    expect(craft().text()).toContain('1 characters over the 2000 a description can have');
+    expect(craft().enabled('Set')).toBe(false);
+    craft().click('Cancel');
+    craft().click('Save');
+    await idle('the save', () => !s.doc().unsaved && s.files()!.crafts.some((c) => c.name === 'Nova Super Heavy'));
+    craft().click('Open');
+    expect(craft().file('Nova Super Heavy')).toContain('Four boosters around a kerolox core.');
+    expect(craft().files()).toContain(`Nova Super Heavy in editor 20 4 ${(s.files()!.crafts.find((c) => c.name === 'Nova Super Heavy')!.loadedMass / 1000).toPrecision(3)} t`);
+  });
+
+  it('renames a file in place, and will not rename one onto another: it says why and sends nothing', async () => {
+    craft().fileButton('Heavy, staged', 'Rename');
+    craft().typeFile('Heavy, staged', 'Nova Super Heavy');
+    // Refused before it is sent: renaming never replaces a file.
+    expect(craft().file('Heavy, staged')).toContain('Another saved craft has that name. Renaming does not replace a file');
+    expect(craft().fileEnabled('Heavy, staged', 'Rename', 1)).toBe(false);
+    craft().typeFile('Heavy, staged', 'Heavy, first try');
+    craft().fileButton('Heavy, staged', 'Rename', 1);
+    await idle('the rename', () => s.files()!.crafts.some((c) => c.name === 'Heavy, first try'));
+    expect(s.files()!.crafts.map((c) => c.name)).toEqual(['Heavy, first try', 'Nova Super Heavy']);
+    expect(craft().files().map((f) => f.split(' 20 ')[0])).toEqual(['Heavy, first try', 'Nova Super Heavy in editor']);
+  });
+
+  it('deletes a file only when asked twice, in place; deleting the open craft\'s file leaves it open and unsaved', async () => {
+    craft().fileButton('Nova Super Heavy', 'Delete');
+    expect(craft().file('Nova Super Heavy')).toContain('Delete the saved craft "Nova Super Heavy"? It cannot be undone. The craft in the editor stays open, and no file holds it then.');
+    expect(s.files()!.crafts).toHaveLength(2);
+    craft().fileButton('Nova Super Heavy', 'Cancel');
+    expect(craft().file('Nova Super Heavy')).not.toContain('Delete the saved craft');
+    craft().fileButton('Nova Super Heavy', 'Delete');
+    craft().fileButton('Nova Super Heavy', 'Delete', 1);
+    await idle('the delete', () => s.files()!.crafts.length === 1);
+    expect(craft().files().map((f) => f.split(' 20 ')[0])).toEqual(['Heavy, first try']);
+    expect(s.doc().parts).toHaveLength(20);
+    expect(s.doc().unsaved).toBe(true);
+    expect(craft().text()).toContain('Not saved yet.');
   });
 });
