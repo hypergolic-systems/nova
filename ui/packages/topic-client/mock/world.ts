@@ -15,6 +15,10 @@
 // The only thing the player can change is a cryocooler stage.
 
 import { buildCraftFixture, MOCK_CATALOG, MockCraft } from './craft';
+import {
+  MockBus, battery, coolerWatts, deploy, fuelCell, hasCooler, noOutput, rtgFactor,
+  type CommandOutcome, type MockPower,
+} from './power';
 
 export const SCRIPT_START_UT = 1000;
 const SCRIPT_LENGTH = 90;
@@ -45,6 +49,8 @@ export interface MockPart {
   title: string;
   stage: number;
   slices: MockSlice[];
+  /** What it has on the electrical bus (./power.ts). */
+  power?: MockPower;
 }
 
 export interface MockVessel {
@@ -63,7 +69,8 @@ export type Change =
   | { kind: 'craft' }
   | { kind: 'craft-files' }
   | { kind: 'structure'; vessel: number }
-  | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] };
+  | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] }
+  | { kind: 'power'; vessel: number; parts: number[]; removed: number[] };
 
 function slice(
   tank: number, index: number, resource: string, capacity: number,
@@ -77,36 +84,107 @@ function slice(
   };
 }
 
-function launchVessel(): MockVessel {
-  return {
-    id: 1,
-    name: 'Mock Explorer',
-    revision: 1,
-    parts: [
-      { id: 1, parent: 0, name: 'probeCore', title: 'OKTO Probe Core', stage: 2, slices: [] },
-      {
-        id: 2, parent: 1, name: 'cryoTank', title: 'CT-2 Cryogenic Tank', stage: 2,
-        slices: [
-          slice(0, 0, 'Liquid Hydrogen', 2000, 60, { boiloff: 0.01, tier: 2, coolingMaxStage: 2 }),
-          slice(0, 1, 'Liquid Oxygen', 700, 21),
-        ],
-      },
-      {
-        id: 3, parent: 2, name: 'monoTank', title: 'FL-R25 RCS Tank', stage: 2,
-        slices: [slice(0, 0, 'Hydrazine', 250, 0)],
-      },
-      { id: 4, parent: 2, name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, slices: [] },
-      { id: 5, parent: 4, name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, slices: [] },
-      {
-        id: 6, parent: 5, name: 'boosterTank', title: 'FL-T800 Booster Tank', stage: 1,
-        slices: [
-          slice(0, 0, 'Liquid Fuel', 1350, 45),
-          slice(0, 1, 'Oxidizer', 1650, 55),
-        ],
-      },
-      { id: 7, parent: 6, name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, slices: [] },
-    ],
-  };
+/** How a power fixture starts (`/nova-mock/power?name=`). */
+interface PowerSetup {
+  /** Every battery's charge, as a fraction of its capacity. */
+  charge: number;
+  sun: 'day' | 'night';
+  rtg: boolean;
+  /** The panels that unfold start extended (a flight already under way). */
+  extended: boolean;
+  testLoad: boolean;
+  cell: { running: boolean; manifold: number; fed: boolean };
+}
+
+export const POWER_FIXTURES: Record<string, PowerSetup> = {
+  // Just launched in daylight: panels folded, batteries full, the fuel
+  // cell standing by, the RTG carrying the avionics and the light.
+  default: { charge: 1, sun: 'day', rtg: true, extended: false, testLoad: false, cell: { running: false, manifold: 1, fed: true } },
+  // Night, no RTG: the bus below 30 % and falling (POW-8 caution); the
+  // fuel cell starts at 20 % (POW-15).
+  low: { charge: 0.25, sun: 'night', rtg: false, extended: false, testLoad: false, cell: { running: false, manifold: 1, fed: true } },
+  // Below 10 % (POW-8 alert, POW-7 alarm), the fuel cell switched on with
+  // nothing left to burn.
+  alert: { charge: 0.08, sun: 'night', rtg: false, extended: false, testLoad: false, cell: { running: true, manifold: 0, fed: false } },
+  // The fuel cell running since the batteries fell below 20 %, turned down
+  // to what the loads and the batteries' rates take (POW-15, POW-41).
+  fuelcell: { charge: 0.18, sun: 'night', rtg: false, extended: false, testLoad: false, cell: { running: true, manifold: 0.6, fed: true } },
+  // The test load on at night with nothing to generate: the batteries give
+  // their 350 W, the avionics are served first and the light and the test
+  // load share the rest (POW-4, POW-18, POW-21).
+  shortage: { charge: 0.6, sun: 'night', rtg: false, extended: false, testLoad: true, cell: { running: false, manifold: 0, fed: false } },
+  // Panels out, in the planet's shadow: they give nothing (POW-10).
+  night: { charge: 0.7, sun: 'night', rtg: true, extended: true, testLoad: false, cell: { running: false, manifold: 1, fed: true } },
+};
+
+/** Sunlight: a day and a night of this many seconds each orbit. */
+export const SUN_PERIOD = 4000;
+export const SUN_DAY = 2000;
+
+function launchVessel(setup: PowerSetup = POWER_FIXTURES.default): MockVessel {
+  const ut = SCRIPT_START_UT;
+  const power = (p: Omit<MockPower, 'out'>): MockPower => ({ ...p, out: noOutput() });
+  const parts: MockPart[] = [
+    {
+      id: 1, parent: 0, name: 'probeCoreOcto.v2', title: 'Probodobodyne OKTO', stage: 2, slices: [],
+      power: power({ avionics: 5, testLoad: { watts: 1000, on: setup.testLoad }, battery: battery(360_000, 100, setup.charge, ut) }),
+    },
+    {
+      id: 2, parent: 1, name: 'cryoTank', title: 'CT-2 Cryogenic Tank', stage: 2,
+      slices: [
+        slice(0, 0, 'Liquid Hydrogen', 2000, 60, { boiloff: 0.01, tier: 2, coolingMaxStage: 2 }),
+        slice(0, 1, 'Liquid Oxygen', 700, 21),
+      ],
+    },
+    {
+      id: 3, parent: 2, name: 'monoTank', title: 'FL-R25 RCS Tank', stage: 2,
+      slices: [slice(0, 0, 'Hydrazine', 250, 0)],
+    },
+    { id: 4, parent: 2, name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, slices: [] },
+    { id: 5, parent: 4, name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, slices: [] },
+    {
+      id: 6, parent: 5, name: 'boosterTank', title: 'FL-T800 Booster Tank', stage: 1,
+      slices: [
+        slice(0, 0, 'Liquid Fuel', 1350, 45),
+        slice(0, 1, 'Oxidizer', 1650, 55),
+      ],
+    },
+    { id: 7, parent: 6, name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, slices: [] },
+    // The electrical parts, all on the upper stage.
+    {
+      id: 8, parent: 1, name: 'batteryPack', title: 'Z-100 Rechargeable Battery Pack', stage: 2, slices: [],
+      power: power({ battery: battery(900_000, 250, setup.charge, ut) }),
+    },
+    {
+      id: 9, parent: 2, name: 'solarPanels1', title: 'SP-W 3x2 Photovoltaic Panels', stage: 2, slices: [],
+      power: power({ solar: { watts: 150, deploy: deploy(4, true, setup.extended, ut) } }),
+    },
+    {
+      id: 10, parent: 2, name: 'solarPanels4', title: 'OX-4L 1x6 Photovoltaic Panels', stage: 2, slices: [],
+      power: power({ solar: { watts: 230, deploy: deploy(6, false, setup.extended, ut) } }),
+    },
+    {
+      id: 11, parent: 1, name: 'solarPanels5', title: 'OX-STAT Photovoltaic Panels', stage: 2, slices: [],
+      power: power({ solar: { watts: 90 } }),
+    },
+    {
+      id: 13, parent: 2, name: 'FuelCell', title: 'Fuel Cell', stage: 2, slices: [],
+      power: power({ fuelCell: fuelCell(ut, setup.cell) }),
+    },
+    {
+      id: 14, parent: 1, name: 'spotLight1.v2', title: 'Illuminator Mk1', stage: 2, slices: [],
+      power: power({ light: 50 }),
+    },
+  ];
+  if (setup.rtg) {
+    // Some years old: its output has stepped down from 125 W.
+    parts.push({
+      id: 12, parent: 1, name: 'rtg', title: 'PB-NUK Radioisotope Thermoelectric Generator', stage: 2, slices: [],
+      power: power({ rtg: { newPower: 125, factor: rtgFactor(8 * 9_203_545) } }),
+    });
+    parts.sort((a, b) => a.id - b.id);
+  }
+  return { id: 1, name: 'Mock Explorer', revision: 1, parts };
 }
 
 interface ScriptStep {
@@ -137,6 +215,18 @@ export class MockWorld {
   /** Hold every command's answer this long, so a pending state can be seen. */
   commandDelayMs = 0;
 
+  /** The power fixture vessel 1 is launched with, and whether the flight
+   *  script plays (the default fixture) or the vessel is left alone. */
+  powerFixture = 'default';
+  scripted = true;
+  /** UT at which the sun last rose for every vessel (see SUN_PERIOD). */
+  sunEpoch = SCRIPT_START_UT;
+  /** Each vessel's electrical bus (./power.ts). */
+  private buses = new Map<number, MockBus>();
+  /** The power entries and coolers last sent, to send only what changed. */
+  private sentPower = new Map<number, Map<number, string>>();
+  private sentGauge = new Map<number, number>();
+
   private burning = 0;
   private step = 0;
   private nextVesselId = 2;
@@ -158,13 +248,16 @@ export class MockWorld {
     if (this.paused) return;
     let target = this.ut + realSeconds * this.rate;
     for (let guard = 0; guard < 10_000; guard++) {
-      const script = this.step < SCRIPT.length ? SCRIPT_START_UT + SCRIPT[this.step].at : Infinity;
+      const script = this.scripted && this.step < SCRIPT.length ? SCRIPT_START_UT + SCRIPT[this.step].at : Infinity;
       const dry = this.nextDryUt();
-      const next = Math.min(script, dry);
+      const power = this.nextPowerUt();
+      const next = Math.min(script, dry, power);
       if (next > target) break;
       this.ut = next;
-      if (dry <= script) {
+      if (dry <= script && dry <= power) {
         this.settleDry();
+      } else if (power <= script) {
+        this.settlePower();
       } else {
         const epoch = this.epoch;
         SCRIPT[this.step++].run(this);
@@ -200,9 +293,103 @@ export class MockWorld {
       s.coolingStage = stage;
       this.setRate(s, part);
       this.changes.push({ kind: 'tanks', vessel: v.id, parts: [part.id], removed: [] });
+      this.settlePower();
       return undefined;
     }
     return 'unknown-target';
+  }
+
+  // ---- Power ---------------------------------------------------------------
+
+  /** Choose the power fixture and launch it again (a dev control). */
+  setPowerFixture(name: string): void {
+    this.powerFixture = POWER_FIXTURES[name] ? name : 'default';
+    this.scripted = this.powerFixture === 'default';
+    this.revert();
+  }
+
+  /** Is a vessel in sunlight at `ut` (one schedule for every vessel). */
+  sunlit(ut = this.ut): boolean {
+    const phase = (((ut - this.sunEpoch) % SUN_PERIOD) + SUN_PERIOD) % SUN_PERIOD;
+    return phase < SUN_DAY - 1e-9;
+  }
+
+  private nextSunUt(): number {
+    const phase = (((this.ut - this.sunEpoch) % SUN_PERIOD) + SUN_PERIOD) % SUN_PERIOD;
+    return this.ut + (phase < SUN_DAY - 1e-9 ? SUN_DAY - phase : SUN_PERIOD - phase);
+  }
+
+  bus(vessel: number): MockBus | undefined {
+    const v = this.vessels.get(vessel);
+    if (!v) return undefined;
+    let b = this.buses.get(vessel);
+    if (!b) {
+      b = new MockBus(() => this.vessels.get(vessel)?.parts ?? []);
+      this.buses.set(vessel, b);
+    }
+    return b;
+  }
+
+  /** The VESSEL_POWER payload of a vessel: every part on its bus. */
+  powerPayload(vessel: number) {
+    const b = this.bus(vessel);
+    if (!b) return undefined;
+    const bus = b.bus();
+    return { parts: b.entries(), bus: bus ? { capacity: bus.capacity, gauge: bus.gauge } : undefined };
+  }
+
+  private nextPowerUt(): number {
+    let t = this.nextSunUt();
+    for (const id of this.vessels.keys()) t = Math.min(t, this.bus(id)!.nextEvent(this.ut));
+    return t;
+  }
+
+  /** Bring every bus to now and note what changed for the topics. */
+  private settlePower(): void {
+    for (const v of this.vessels.values()) {
+      const b = this.bus(v.id)!;
+      b.settle(this.ut, this.sunlit());
+      const sent = this.sentPower.get(v.id) ?? new Map<number, string>();
+      this.sentPower.set(v.id, sent);
+      const changed: number[] = [];
+      const coolers: number[] = [];
+      for (const p of v.parts) {
+        const now = b.entry(p);
+        if (!p.power && !hasCooler(p)) continue;
+        const key = JSON.stringify(now);
+        if (sent.get(p.id) !== key) {
+          changed.push(p.id);
+          if (hasCooler(p)) coolers.push(p.id);
+          sent.set(p.id, key);
+        }
+      }
+      const gauge = b.bus()?.gauge ?? 0;
+      if (changed.length || this.sentGauge.get(v.id) !== gauge) {
+        this.sentGauge.set(v.id, gauge);
+        this.changes.push({ kind: 'power', vessel: v.id, parts: changed, removed: [] });
+      }
+      // A cooler short of power shows on its tank's slices too.
+      if (coolers.length) this.changes.push({ kind: 'tanks', vessel: v.id, parts: coolers, removed: [] });
+    }
+  }
+
+  /** The player's SetSolarDeployed and SetTestLoad, on any vessel. */
+  powerCommand(run: (bus: MockBus) => CommandOutcome | undefined): CommandOutcome {
+    for (const v of this.vessels.values()) {
+      const out = run(this.bus(v.id)!);
+      if (!out) continue;
+      if (out.status === 'unknown-target' && /^no part /.test(out.message)) continue;
+      if (out.status === 'ok') this.settlePower();
+      return out;
+    }
+    return run(new MockBus(() => [])) ?? { status: 'unknown-target', message: 'no such part' };
+  }
+
+  /** What a cooled slice's cooler draws now, and at its stage, watts. */
+  coolerOf(part: MockPart, s: MockSlice): { power: number; rated: number; heat: number } {
+    const w = coolerWatts(s);
+    const f = part.power?.out.coolerFraction ?? 1;
+    return { power: w.power * f, rated: w.power, heat: w.heat * f };
   }
 
   // ---- Script actions ------------------------------------------------------
@@ -241,6 +428,7 @@ export class MockWorld {
     };
     for (const p of debris.parts) for (const s of p.slices) { this.settle(s); this.setRate(s, p); }
     this.vessels.set(debris.id, debris);
+    this.settlePower();
     this.changes.push(
       { kind: 'vessels', upserted: [debris.id], removed: [] },
       { kind: 'structure', vessel: v.id },
@@ -402,11 +590,21 @@ export class MockWorld {
   // ---- Internals -----------------------------------------------------------
 
   private load(): void {
-    this.vessels = new Map([[1, launchVessel()]]);
+    const setup = POWER_FIXTURES[this.powerFixture] ?? POWER_FIXTURES.default;
+    this.vessels = new Map([[1, launchVessel(setup)]]);
     this.activeVessel = 1;
     this.burning = 0;
     this.step = 0;
     this.nextVesselId = 2;
+    this.sunEpoch = setup.sun === 'day' ? SCRIPT_START_UT : SCRIPT_START_UT - SUN_DAY;
+    this.buses.clear();
+    this.sentPower.clear();
+    this.sentGauge.clear();
+    // Settle the bus at launch; what it is now goes out with the snapshot.
+    const before = this.changes;
+    this.changes = [];
+    this.settlePower();
+    this.changes = before;
   }
 
   /** Bring (value, ut) up to now at the old rate. */

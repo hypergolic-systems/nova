@@ -86,7 +86,8 @@ import('./design/pointer.svelte').then(({ setPointer }) => {
 // The editor's craft document is nova-server's. Against the mock server
 // the page picks a fixture (packages/topic-client/mock/craft.ts):
 //   ?scene=editor&doc=three-stage|two-stage|large|empty|probe|satellite|
-//                     detached|undefined-part|unstaged|none
+//                     detached|undefined-part|unstaged|power|none
+//     (`power` has one part of every rated electrical kind)
 //     (`tanks` has one of each kind of tank, for the loadout editor)
 //   &delay=3000     hold every command's answer, to see a pending control
 //   &catalog=off    the server has not sent its catalogue yet
@@ -100,6 +101,14 @@ if ((scene === 'editor' || scene === 'staging') && !nova) {
   await fetch(`/nova-mock/delay?ms=${delay}`).catch(() => {});
   await fetch(`/nova-mock/catalog?serve=${params.get('catalog') === 'off' ? 0 : 1}`).catch(() => {});
   await fetch(`/nova-mock/files?set=${params.get('files') === 'none' ? 'none' : 'some'}`).catch(() => {});
+}
+
+// The flight vessel's power on the mock server (packages/topic-client/mock/
+// power.ts), with `?fixture=off` (the flight rack on the server's path):
+//   ?power=default|low|alert|fuelcell|shortage|night
+// `default` plays the 90 s flight script; any other holds it.
+if (scene === 'flight' && !nova && params.has('power')) {
+  await fetch(`/nova-mock/power?name=${encodeURIComponent(params.get('power')!)}`).catch(() => {});
 }
 
 const loader: Record<string, () => Promise<{ default: any }>> = {

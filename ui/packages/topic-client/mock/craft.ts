@@ -50,6 +50,15 @@ export interface MockCraftPart {
   /** An engine: newtons at full throttle, seconds (vacuum). 0 otherwise. */
   maxThrust: number;
   isp: number;
+  /** An engine: its class (a label, ENG-26) and gimbal range, degrees. */
+  engineClass: string;
+  gimbal: number;
+  /** Its rated electrical figures (POW-28): watts by PowerDeviceKind,
+   *  positive for generation, negative for consumption. Cryocoolers are
+   *  not here: they follow the loadout (see `ratedPower`). */
+  power: { kind: number; watts: number }[];
+  /** Joules; 0 for no battery. */
+  battery: number;
   /** The engine its tanks were last loaded for; 0 once loaded by hand. */
   loadedFor?: number;
   /** Stage numbers its tanks are marked as feeding (SetTankFeeds). */
@@ -115,6 +124,8 @@ export const MOCK_CATALOG = {
     tier: t.tier, volumePenalty: t.volumePenalty, coolingMaxStage: t.stages.length, name: t.name, abbreviation: t.abbreviation,
     boiloffFraction: [t.passive, ...t.stages.map((st) => st.active)],
   })),
+  /** Filled in once the fixtures' definitions below are made. */
+  parts: [] as ReturnType<typeof catalogueParts>,
 };
 
 /** Capacity and insulation together: what a loadout takes of a tank. */
@@ -548,6 +559,9 @@ export class MockCraft {
     const stageOf = new Map<number, number>();
     for (const s of this.stages) for (const id of s.parts) stageOf.set(id, s.id);
     const problem = this.problem();
+    const preview = this.preview();
+    const rated = new Map(craft.map((p) => [p.id, ratedPower(p, p.tanks ?? (p.auto ? [] : p.defaultTanks))]));
+    const all = [...rated.values()].flat();
     return {
       revision: BigInt(this.revision),
       name: this.name,
@@ -577,11 +591,14 @@ export class MockCraft {
         tankFeeds: [...(p.feeds ?? [])],
         maxThrust: p.maxThrust,
         isp: p.isp,
+        ratedPower: rated.get(p.id) ?? [],
+        batteryCapacity: p.battery,
       })),
-      stages: this.stages.map((s) => ({
+      stages: this.stages.map((s, i) => ({
         id: s.id,
         parts: s.parts.filter((id) => inCraft.has(id)),
         looseParts: s.parts.filter((id) => !inCraft.has(id)).length,
+        preview: preview.stages[i],
       })),
       looseParts: this.looseParts,
       launchable: problem === '',
@@ -591,8 +608,180 @@ export class MockCraft {
       description: this.description,
       unsaved: this.unsaved,
       savedFile: this.savedFile,
+      // POW-28: the rated figures summed; test loads are not among them.
+      powerBudget: {
+        generation: all.filter((r) => r.watts > 0).reduce((a, r) => a + r.watts, 0),
+        consumption: -all.filter((r) => r.watts < 0).reduce((a, r) => a + r.watts, 0),
+        storage: craft.reduce((a, p) => a + p.battery, 0),
+      },
+      previewProblem: preview.problem,
     };
   }
+
+  // ---- The previews (STAGE-29, STAGE-50 to STAGE-52) ------------------------
+
+  /**
+   * Burn the craft stage by stage, as the server does (preview.rs): each
+   * stage that holds parts of the craft fired in order, its engines at full
+   * throttle, vacuum figures; a stage burns until the tanks the next stage
+   * with a decoupler drops have stopped feeding anything (with no such
+   * stage, until nothing gives thrust); what it drops counts for nothing
+   * after. Delta-v is F/ṁ · ln(m0/m1) between events; the ratio is the
+   * thrust at ignition over the mass at ignition, against 9.80665 m/s². A
+   * craft that cannot be launched has no burn, and says why.
+   */
+  preview(): { stages: StagePreviewInit[]; problem: string } {
+    const zero = (): StagePreviewInit => ({ deltaV: 0, twr: 0, thrust: 0, burnTime: 0, startMass: 0, endMass: 0 });
+    const out = this.stages.map(zero);
+    const problem = this.problem();
+    if (problem) return { stages: out, problem };
+    const craft = this.craftParts();
+    const byId = new Map(craft.map((p) => [p.id, p]));
+    const present = new Set(craft.map((p) => p.id));
+    const amounts = new Map<number, Map<string, number>>();
+    for (const p of craft) {
+      const tanks = p.tanks ?? (p.auto ? [] : p.defaultTanks);
+      if (tanks.length) amounts.set(p.id, new Map(tanks.map((t) => [t.resource, t.amount])));
+    }
+    const leaves = new Map(craft.map((p) => [p.id, this.leavesWith(p)]));
+    const subtree = (id: number): number[] => {
+      const out = [id];
+      for (let i = 0; i < out.length; i++) for (const p of craft) if (p.parent === out[i]) out.push(p.id);
+      return out;
+    };
+    const cuts = (p: MockCraftPart): boolean => p.decoupler && p.parent !== 0 && present.has(p.id);
+    const mass = (): number => {
+      let m = 0;
+      for (const id of present) {
+        m += byId.get(id)!.dryMass;
+        for (const [r, l] of amounts.get(id) ?? []) m += l * density(r);
+      }
+      return m;
+    };
+    // The tanks an engine draws from (STAGE-17, STAGE-20); a solid motor
+    // burns only its own grain.
+    const feeds = (engine: MockCraftPart, tank: MockCraftPart): boolean => {
+      if (engine.solidMotor) return tank.id === engine.id;
+      const own = leaves.get(tank.id)!;
+      const at = leaves.get(engine.id)!;
+      return own === at || (tank.feeds ?? []).includes(at);
+    };
+    const lit = new Set<number>();
+    const fired = this.stages.map((st, i) => ({ st, i })).filter(({ st }) => st.parts.some((id) => byId.has(id)));
+    for (let k = 0; k < fired.length; k++) {
+      const { st, i } = fired[k];
+      const p = out[i];
+      for (const id of st.parts) {
+        const part = byId.get(id);
+        if (!part || !present.has(id)) continue;
+        if (part.engine) lit.add(id);
+      }
+      for (const id of st.parts) {
+        const part = byId.get(id);
+        if (part && cuts(part)) for (const x of subtree(id)) present.delete(x);
+      }
+      // The tanks whose emptying ends the stage.
+      const next = fired.slice(k + 1).find(({ st: n }) => n.parts.some((id) => byId.get(id) && cuts(byId.get(id)!)));
+      const trigger = new Set<number>();
+      if (next) {
+        for (const id of next.st.parts) {
+          const part = byId.get(id);
+          if (part && cuts(part)) for (const x of subtree(id)) if (present.has(x)) trigger.add(x);
+        }
+      } else for (const id of present) trigger.add(id);
+      p.startMass = mass();
+      let elapsed = 0;
+      let first = true;
+      for (let guard = 0; guard < 10_000; guard++) {
+        // What each running engine draws, litres a second, by tank and resource.
+        const draws = new Map<string, number>();
+        let thrust = 0;
+        let flow = 0;
+        for (const id of lit) {
+          const e = byId.get(id)!;
+          if (!present.has(id) || e.propellants.length === 0 || e.isp <= 0) continue;
+          const mdot = e.maxThrust / (e.isp * 9.80665);
+          const perVolume = e.propellants.reduce((a, x) => a + x.fraction * density(x.resource), 0);
+          if (!(perVolume > 0)) continue;
+          const litres = mdot / perVolume;
+          const plan: [string, number][] = [];
+          let starved = false;
+          for (const x of e.propellants) {
+            const holding = [...present]
+              .map((t) => byId.get(t)!)
+              .filter((t) => (amounts.get(t.id)?.get(x.resource) ?? 0) > 1e-9 && feeds(e, t));
+            if (!holding.length) { starved = true; break; }
+            // A tank discarded earlier drains first (STAGE-23); tanks of one
+            // standing in proportion to what each holds (STAGE-24).
+            const rank = Math.max(...holding.map((t) => leaves.get(t.id)!));
+            const first = holding.filter((t) => leaves.get(t.id) === rank);
+            const held = first.reduce((a, t) => a + amounts.get(t.id)!.get(x.resource)!, 0);
+            for (const t of first) plan.push([`${t.id}|${x.resource}`, (x.fraction * litres * amounts.get(t.id)!.get(x.resource)!) / held]);
+          }
+          if (starved) continue;
+          thrust += e.maxThrust;
+          flow += mdot;
+          for (const [key, r] of plan) draws.set(key, (draws.get(key) ?? 0) + r);
+        }
+        const flowing = [...draws.keys()].some((key) => trigger.has(Number(key.split('|')[0])));
+        if (!(thrust > 1e-6) || !flowing) break;
+        if (first) {
+          p.thrust = thrust;
+          p.twr = thrust / (p.startMass * 9.80665);
+          first = false;
+        }
+        let dt = 1e7 - elapsed;
+        for (const [key, r] of draws) {
+          const [id, res] = key.split('|');
+          dt = Math.min(dt, amounts.get(Number(id))!.get(res)! / r);
+        }
+        const m0 = mass();
+        for (const [key, r] of draws) {
+          const [id, res] = key.split('|');
+          const tank = amounts.get(Number(id))!;
+          const left = tank.get(res)! - r * dt;
+          tank.set(res, left < 1e-9 ? 0 : left);
+        }
+        elapsed += dt;
+        const m1 = mass();
+        if (m1 > 0 && m0 > m1) p.deltaV += (thrust / flow) * Math.log(m0 / m1);
+        if (elapsed >= 1e7) return { stages: this.stages.map(zero), problem: 'a stage burns without end' };
+      }
+      p.burnTime = elapsed;
+      p.endMass = mass();
+      if (p.deltaV === 0) {
+        p.twr = 0;
+        p.thrust = 0;
+      }
+    }
+    return { stages: out, problem: '' };
+  }
+}
+
+export interface StagePreviewInit {
+  deltaV: number;
+  twr: number;
+  thrust: number;
+  burnTime: number;
+  startMass: number;
+  endMass: number;
+}
+
+const density = (resource: string): number => MOCK_CATALOG.resources.find((r) => r.name === resource)?.density ?? 0;
+
+/** A part's rated figures (POW-28): its definition's, and its cryocoolers
+ *  at the highest stage each slice's tier has. */
+export function ratedPower(p: { power: { kind: number; watts: number }[] }, loadout: readonly MockTank[]): { kind: number; watts: number }[] {
+  const out = p.power.map((r) => ({ ...r }));
+  let cooling = 0;
+  for (const t of loadout) {
+    const r = MOCK_CATALOG.resources.find((x) => x.name === t.resource);
+    const stages = r?.insulation[t.tier]?.stages ?? [];
+    const top = Math.min(MOCK_CATALOG.insulation[t.tier]?.coolingMaxStage ?? 0, stages.length - 1);
+    if (top > 0) cooling += stages[top].powerPerLitre * t.capacity;
+  }
+  if (cooling > 0) out.push({ kind: K.CRYOCOOLER, watts: -cooling });
+  return out;
 }
 
 // ---- Fixtures ---------------------------------------------------------------
@@ -614,15 +803,26 @@ interface MockDef {
   /** An engine: kN at full throttle and seconds (docs/design/engines.md ENG-6, ENG-14). */
   kn?: number;
   isp?: number;
+  /** An engine's class and gimbal range, degrees. */
+  class?: string;
+  gimbal?: number;
+  /** Rated electrical figures, watts by PowerDeviceKind (POW-28). */
+  power?: [number, number][];
+  /** Battery, joules. */
+  battery?: number;
 }
+/** PowerDeviceKind, as numbers (nova_topics.proto). */
+const K = { LOAD: 1, SOLAR_PANEL: 3, FUEL_CELL: 4, CRYOCOOLER: 5, LIGHT: 7, RTG: 8, REACTION_WHEEL: 9, ION_ENGINE: 10, RADIATOR_PUMP: 11, LANDING_LEG: 12 } as const;
 const KEROLOX: [string, number][] = [['RP-1', 2], ['Liquid Oxygen', 3]];
 const METHALOX: [string, number][] = [['Methane', 4], ['Liquid Oxygen', 5]];
 const d = (title: string, kind: Kind, dryMass: number, more: Partial<MockDef> = {}): MockDef => ({ title, kind, dryMass, ...more });
 const t = (resource: string, capacity: number, tier = 0): MockTank => ({ resource, capacity, tier, amount: capacity });
 
 const CATALOGUE: Record<string, MockDef> = {
-  probe: d('Probodobodyne OKTO', 'command', 100),
-  pod: d('Mk1 Command Pod', 'command', 800),
+  // Avionics, battery and reaction wheel as data/Parts gives them (POW-5,
+  // POW-19, POW-22).
+  probe: d('Probodobodyne OKTO', 'command', 100, { power: [[K.LOAD, -5], [K.REACTION_WHEEL, -15]], battery: 360_000 }),
+  pod: d('Mk1 Command Pod', 'command', 800, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -250]], battery: 900_000 }),
   tank: d('FL-T400 Fuel Tank', 'plain', 250, { tanks: [t('RP-1', 800), t('Liquid Oxygen', 1200)] }),
   bigTank: d('Rockomax X200-32 Fuel Tank', 'plain', 2000, { tanks: [t('RP-1', 6400), t('Liquid Oxygen', 9600)] }),
   // Cryogenic, with its hydrogen under an active cooler, and not full:
@@ -630,24 +830,68 @@ const CATALOGUE: Record<string, MockDef> = {
   cryoTank: d('CT-2 Cryogenic Tank', 'plain', 350, { tankVolume: 2800, tanks: [t('Liquid Hydrogen', 1800, 2), t('Liquid Oxygen', 760)] }),
   monoTank: d('FL-R25 RCS Fuel Tank', 'plain', 40, { tanks: [t('Hydrazine', 250)], holds: ['Hydrazine'], tankVolume: 250 }),
   xenonTank: d('PB-X150 Xenon Container', 'plain', 24, { tanks: [t('Xenon', 400)], holds: ['Xenon'], tankVolume: 400 }),
-  solar: d('OX-STAT Photovoltaic Panels', 'plain', 5),
-  rtg: d('PB-NUK Radioisotope Generator', 'plain', 80),
+  solar: d('OX-STAT Photovoltaic Panels', 'plain', 5, { power: [[K.SOLAR_PANEL, 90]] }),
+  spw: d('SP-W 3x2 Photovoltaic Panels', 'plain', 25, { power: [[K.SOLAR_PANEL, 150]] }),
+  ox4l: d('OX-4L 1x6 Photovoltaic Panels', 'plain', 17.5, { power: [[K.SOLAR_PANEL, 230]] }),
+  rtg: d('PB-NUK Radioisotope Thermoelectric Generator', 'plain', 80, { power: [[K.RTG, 125]] }),
+  battery: d('Z-100 Rechargeable Battery Pack', 'plain', 5, { battery: 900_000 }),
+  fuelCell: d('Fuel Cell', 'plain', 50, { power: [[K.FUEL_CELL, 2500]] }),
+  light: d('Illuminator Mk1', 'plain', 15, { power: [[K.LIGHT, -50]] }),
+  wheel: d('Small Inline Reaction Wheel', 'plain', 50, { power: [[K.REACTION_WHEEL, -250]] }),
+  // Its pump at its larger cooling, 35 kW, at 2.5 µW a watt (POW-24).
+  radiator: d('Thermal Control System (medium)', 'plain', 125, { power: [[K.RADIATOR_PUMP, -0.0875]] }),
+  leg: d('LT-1 Landing Struts', 'plain', 50, { power: [[K.LANDING_LEG, -30]] }),
   antenna: d('Communotron 16', 'plain', 5),
-  terrier: d('LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX, kn: 60, isp: 360 }),
-  swivel: d('LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315 }),
-  reliant: d('LV-T30 "Reliant" Liquid Fuel Engine', 'engine', 1250, { burns: KEROLOX, kn: 240, isp: 304 }),
-  mainsail: d('RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX, kn: 1500, isp: 304 }),
-  spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX, kn: 20, isp: 350 }),
-  hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true, kn: 227, isp: 235 }),
-  sepratron: d('Sepratron I', 'engine', 12, { solid: true, kn: 18, isp: 180 }),
+  terrier: d('LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX, kn: 60, isp: 360, class: 'vacuum', gimbal: 4 }),
+  swivel: d('LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
+  reliant: d('LV-T30 "Reliant" Liquid Fuel Engine', 'engine', 1250, { burns: KEROLOX, kn: 240, isp: 304, class: 'booster' }),
+  mainsail: d('RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX, kn: 1500, isp: 304, class: 'booster', gimbal: 2 }),
+  spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX, kn: 20, isp: 350, class: 'vacuum', gimbal: 3 }),
+  dawn: d('IX-6315 "Dawn" Electric Propulsion System', 'engine', 250, { burns: [['Xenon', 1]], kn: 0.09, isp: 3100, class: 'ionic', power: [[K.ION_ENGINE, -2300]] }),
+  hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true, kn: 227, isp: 235, class: 'booster' }),
+  sepratron: d('Sepratron I', 'engine', 12, { solid: true, kn: 18, isp: 180, class: 'booster' }),
   // A solid motor with its grain as a tank the definition fixes.
-  flea: d('RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, kn: 192, isp: 225, burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
+  flea: d('RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, kn: 192, isp: 225, class: 'booster', burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
   decoupler: d('TD-12 Decoupler', 'decoupler', 40),
   bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
   radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
   // A part Nova has no definition for.
   unknownPod: d('Mk1-3 Command Pod', 'command', 0),
 };
+
+/** The CATALOG's part definitions (ENG-22, EDIT-36): every part the mock's
+ *  fixtures use that has a Nova definition, by name. */
+function catalogueParts() {
+  return Object.entries(CATALOGUE)
+    .filter(([name]) => name !== 'unknownPod')
+    .map(([name, def]) => {
+      const tanks = def.tanks ?? [];
+      const fixed = (def.holds ?? []).length > 0 || new Set(tanks.map((x) => x.resource)).size <= 1;
+      const total = (def.burns ?? []).reduce((a, [, r]) => a + r, 0);
+      return {
+        name,
+        title: def.title,
+        dryMass: def.dryMass,
+        command: def.kind === 'command',
+        decoupler: def.kind === 'decoupler',
+        tankVolume: def.tankVolume ?? tankFootprint(tanks),
+        engine: def.kind === 'engine'
+          ? {
+              class: def.class ?? '',
+              maxThrust: (def.kn ?? 0) * 1000,
+              isp: def.isp ?? 0,
+              gimbalRange: def.gimbal ?? 0,
+              propellants: (def.burns ?? []).map(([resource, r]) => ({ resource, fraction: r / total })),
+              solidMotor: def.solid ?? false,
+            }
+          : undefined,
+        ratedPower: ratedPower({ power: (def.power ?? []).map(([kind, watts]) => ({ kind, watts })) }, fixed ? tanks : []),
+        batteryCapacity: def.battery ?? 0,
+      };
+    });
+}
+
+MOCK_CATALOG.parts.push(...catalogueParts());
 
 /** Builds a craft part by part, as the editor would report it. */
 class Builder {
@@ -656,7 +900,7 @@ class Builder {
     this.craft = new MockCraft(name);
   }
   add(def: string, parent = 0): number {
-    const { title, kind, dryMass, tanks = [], tankVolume, holds = [], burns = [], solid = false, kn = 0, isp = 0 } = CATALOGUE[def];
+    const { title, kind, dryMass, tanks = [], tankVolume, holds = [], burns = [], solid = false, kn = 0, isp = 0, power = [], battery = 0 } = CATALOGUE[def];
     const id = this.craft.parts.length + 1;
     // A tank the player fills: nothing restricts it, and its definition's
     // loadout is a mixture, not one resource it was built for.
@@ -673,6 +917,10 @@ class Builder {
       solidMotor: solid,
       maxThrust: kn * 1000,
       isp,
+      engineClass: CATALOGUE[def].class ?? '',
+      gimbal: CATALOGUE[def].gimbal ?? 0,
+      power: power.map(([kind, watts]) => ({ kind, watts })),
+      battery,
     });
     return id;
   }
@@ -708,7 +956,7 @@ class Builder {
 
 export const CRAFT_FIXTURES = [
   'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks', 'engines', 'no-engine',
-  'boosters', 'fed', 'amounts',
+  'boosters', 'fed', 'amounts', 'power',
 ] as const;
 export type CraftFixture = (typeof CRAFT_FIXTURES)[number];
 
@@ -731,6 +979,31 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
       b.add('rtg', core);
       b.add('antenna', core);
       b.ring(4, core, ['solar']);
+      return b.craft;
+    }
+
+    case 'power': {
+      // One of every kind the editor's power budget counts (POW-28): a
+      // probe core's avionics and wheel, a battery, panels, an RTG, a fuel
+      // cell, a light, a wheel, a radiator pump, a landing leg, an ion
+      // engine with its xenon, and a cryogenic tank whose cooler counts at
+      // its highest stage.
+      const b = new Builder('Power Survey');
+      const core = b.add('probe');
+      b.add('battery', core);
+      b.add('rtg', core);
+      b.add('fuelCell', core);
+      b.add('light', core);
+      b.add('wheel', core);
+      b.add('radiator', core);
+      b.ring(2, core, ['spw']);
+      b.add('ox4l', core);
+      b.add('solar', core);
+      b.ring(3, core, ['leg']);
+      const cryo = b.add('cryoTank', core);
+      const xenon = b.add('xenonTank', cryo);
+      b.add('dawn', xenon);
+      b.craft.stageByDefault();
       return b.craft;
     }
 

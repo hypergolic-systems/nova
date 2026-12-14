@@ -171,7 +171,19 @@ export class MockSession {
     this.sync();
     let status = CommandStatus.INVALID_ARGUMENT;
     let message = 'no op';
-    if (cmd.op.case === 'setTankCooling') {
+    if (cmd.op.case === 'setSolarDeployed' || cmd.op.case === 'setTestLoad') {
+      // The power view's controls (docs/design/power.md POW-12, POW-21, POW-27).
+      const op = cmd.op;
+      const out = this.world.powerCommand((bus) =>
+        op.case === 'setSolarDeployed'
+          ? bus.setSolarDeployed(op.value.parts, op.value.extended, this.world.ut)
+          : bus.setTestLoad(op.value.part, op.value.on));
+      status = out.status === 'ok' ? CommandStatus.OK
+        : out.status === 'refused' ? CommandStatus.REFUSED
+        : out.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+        : CommandStatus.INVALID_ARGUMENT;
+      message = out.status === 'ok' ? '' : out.message;
+    } else if (cmd.op.case === 'setTankCooling') {
       const { part, tank, slice, stage } = cmd.op.value;
       const err = this.world.setTankCooling(part, tank, slice, stage);
       status = err === undefined ? CommandStatus.OK
@@ -281,7 +293,7 @@ export class MockSession {
       case 'vessels':
         // A vessel coming into or going out of existence answers the
         // subscriptions that were waiting on it or were watching it.
-        if (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS) {
+        if (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS || topic.kind === TopicKind.VESSEL_POWER) {
           if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
           if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
           return undefined;
@@ -309,8 +321,24 @@ export class MockSession {
         return data(sub, true, {
           case: 'tanks',
           value: {
-            parts: vessel.parts.filter((p) => change.parts.includes(p.id)).map(partTanks),
+            parts: vessel.parts.filter((p) => change.parts.includes(p.id)).map((p) => partTanks(this.world, p)),
             removed: change.removed,
+          },
+        });
+      }
+      case 'power': {
+        // Keyed by part; `bus` in every frame, delta or not.
+        if (topic.kind !== TopicKind.VESSEL_POWER || topic.id !== change.vessel) return undefined;
+        const vessel = this.world.vessels.get(change.vessel);
+        const bus = this.world.bus(change.vessel);
+        if (!vessel || !bus) return undefined;
+        const b = bus.bus();
+        return data(sub, true, {
+          case: 'power',
+          value: {
+            parts: vessel.parts.filter((p) => change.parts.includes(p.id)).map((p) => bus.entry(p)),
+            removed: change.removed,
+            bus: b ? { capacity: b.capacity, gauge: b.gauge } : undefined,
           },
         });
       }
@@ -351,8 +379,12 @@ export class MockSession {
             })
           : data(sub, false, {
               case: 'tanks',
-              value: { parts: vessel.parts.filter((p) => p.slices.length).map(partTanks) },
+              value: { parts: vessel.parts.filter((p) => p.slices.length).map((p) => partTanks(w, p)) },
             });
+      }
+      case TopicKind.VESSEL_POWER: {
+        const power = w.powerPayload(topic.id);
+        return power ? data(sub, false, { case: 'power', value: power }) : absent(sub);
       }
       case TopicKind.CATALOG:
         return w.serveCatalog ? data(sub, false, { case: 'catalog', value: MOCK_CATALOG }) : absent(sub);
@@ -388,10 +420,16 @@ function summary(v: MockVessel) {
   return { id: v.id, name: v.name };
 }
 
-function partTanks(p: MockPart) {
+function partTanks(world: MockWorld, p: MockPart) {
   return {
     part: p.id,
     slices: p.slices.map((s) => ({
+      ...(s.coolingMaxStage > 0
+        ? (() => {
+            const c = world.coolerOf(p, s);
+            return { coolerPower: c.power, coolerRatedPower: c.rated, coolerHeat: c.heat };
+          })()
+        : {}),
       tank: s.tank,
       slice: s.slice,
       resource: s.resource,
