@@ -97,6 +97,7 @@ namespace Nova.Client {
       if (editor == null || !HighLogic.LoadedSceneIsEditor) return result;
       result["state"] = editor.currentStateName;
       result["ship_name"] = editor.ship != null ? editor.ship.shipName : "";
+      result["ship_description"] = ShipDescription(editor);
       Part held = EditorLogic.SelectedPart;
       result["held"] = Exists(held) ? ClaimedId(held) : 0u;
       result["held_name"] = Exists(held) && held.partInfo != null ? held.partInfo.name : "";

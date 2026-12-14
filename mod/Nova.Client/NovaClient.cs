@@ -211,6 +211,9 @@ namespace Nova.Client {
           warpLimit = message.WarpLimit;
           stats.WarpLimits++;
           break;
+        case P.ServerToClient.KindOneofCase.SetCraftInfo:
+          OnSetCraftInfo(message.SetCraftInfo);
+          break;
         case P.ServerToClient.KindOneofCase.Notice:
           OnNotice(message.Notice);
           break;

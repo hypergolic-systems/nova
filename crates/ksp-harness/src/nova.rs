@@ -137,7 +137,7 @@ const G0: f64 = 9.80665;
 const PAD_LATITUDE: f64 = -0.0972;
 const PAD_LONGITUDE: f64 = -74.5577;
 /// KSP's physics step, seconds.
-const DT: f64 = 0.02;
+pub(crate) const DT: f64 = 0.02;
 
 fn dry_mass() -> f64 {
     CRAFT.iter().map(|(_, m)| m).sum()
@@ -382,7 +382,7 @@ pub(crate) fn set_throttle(ctx: &mut Ctx, value: f64) -> Result<()> {
 }
 
 /// Sample the active vessel at the first physics frame at or after `ut`.
-fn sample_at(ctx: &mut Ctx, ut: f64) -> Result<Value> {
+pub(crate) fn sample_at(ctx: &mut Ctx, ut: f64) -> Result<Value> {
     let before = nova(ctx, "samples", json!({}))?.as_array().map_or(0, Vec::len);
     nova(ctx, "watch", json!({"ut": ut}))?;
     let deadline = Instant::now() + Duration::from_secs(120);

@@ -19,7 +19,7 @@ use nova_proto::topics as tp;
 use nova_scripted_client::TopicProbe;
 use serde_json::{json, Value};
 
-use crate::nova::{command_ok, f, new_game, nova, ready, server_log_lines, server_log_problems, set_throttle, status, topics, vessel, wait_status, wait_vessels};
+use crate::nova::{command_ok, f, new_game, nova, ready, sample_at, server_log_lines, server_log_problems, set_throttle, status, topics, vessel, wait_status, wait_vessels, DT};
 use crate::scenario::{Ctx, Scenario};
 
 pub const ALL: &[Scenario] = &[
@@ -42,6 +42,11 @@ pub const ALL: &[Scenario] = &[
         name: "nova-editor-history",
         about: "undo and redo are the document's history on the server, behind stock's keys: a placement, a staging change (the editor is not rebuilt), the deletion of a configured part; a copied part has its source's configuration; the root, offset and rotate tools are followed and undone",
         run: history,
+    },
+    Scenario {
+        name: "nova-editor-loadout",
+        about: "starting amounts, the craft's name and description, craft files renamed and deleted, the explosive node: a craft with its decoupler upside down and its tank a quarter full is renamed and described from the UI's channel (stock's fields follow), saved, its file renamed and deleted, opened again, launched at the mass the document gave, burnt to the predicted burn-out, and staged: the decoupler stays with the pod",
+        run: loadout,
     },
 ];
 
@@ -1149,5 +1154,196 @@ fn history(ctx: &mut Ctx) -> Result<()> {
     ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;
     let problems = server_log_problems(ctx, log_from)?;
     ctx.check(problems.is_empty(), format!("no WARN or ERROR in the server log ({problems:?})"))?;
+    finish(ctx, log_from, warnings)
+}
+
+// ---- nova-editor-loadout ---------------------------------------------------------
+
+/// A topic command that the server is expected to turn down this way.
+fn ui_refused(ctx: &mut Ctx, op: tp::command::Op, want: tp::CommandStatus, what: &str) -> Result<()> {
+    let mut probe = ui(ctx)?;
+    let (result, _) = probe.command(op)?;
+    ctx.check(result.status == want as i32, format!("{what} ({:?}: {})", tp::CommandStatus::try_from(result.status).ok(), result.message))
+}
+
+/// The craft files this scenario made: those whose names begin "Nova
+/// Quarter" or "Nova Spare" (an earlier scenario of the run may have left
+/// its own).
+fn craft_files(ctx: &mut Ctx) -> Result<Vec<tp::CraftFileSummary>> {
+    let list = topics(ctx, &[(tp::TopicKind::CraftFiles, 0)])?;
+    Ok(list.craft_files.as_ref().map(|c| c.crafts.iter().filter(|c| c.name.starts_with("Nova Quarter") || c.name.starts_with("Nova Spare")).cloned().collect()).unwrap_or_default())
+}
+
+fn craft_files_on_disk(ctx: &Ctx) -> usize {
+    let dir = ctx.ksp.ksp_dir.join("NovaData").join("crafts");
+    std::fs::read_dir(dir).map(|d| d.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("Nova Quarter") || f.file_name().to_string_lossy().starts_with("Nova Spare")).count()).unwrap_or(0)
+}
+
+/// TANK-41, TANK-39 (starting amounts), STAGE-10 (the explosive node) and
+/// the craft's name, description and files, in the game.
+fn loadout(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    enter_editor(ctx)?;
+    let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+
+    ctx.step("build: a pod, a decoupler upside down (its top, where it lets go, away from the pod), a tank, an engine");
+    let pod = pick(ctx, "mk1pod.v2")?;
+    let decoupler = add(ctx, "Decoupler.1", pod, json!({"node": "bottom", "child_node": "bottom"}))?[0];
+    let tank = add(ctx, "fuelTank", decoupler, json!({"node": "top", "child_node": "top"}))?[0];
+    let engine = add(ctx, "liquidEngine2.v2", tank, stack("bottom"))?[0];
+    let (_, built) = check_same(ctx, "the craft built")?;
+    let part = |doc: &tp::EditorCraft, id: u32| doc.parts.iter().find(|p| p.id == id).cloned().unwrap_or_default();
+    let leaves: Vec<i32> = [pod, decoupler, tank, engine].iter().map(|id| part(&built, *id).leaves_with).collect();
+    ctx.check(leaves == vec![-1, -1, 0, 0], format!("the document says the decoupler stays with the pod and the tank and engine leave: {leaves:?}"))?;
+    let full = part(&built, tank).tanks;
+    ctx.check(full.len() == 2 && full.iter().all(|t| t.amount == t.capacity) && part(&built, tank).tank_loaded_for == engine, format!("the tank was loaded for the engine, full: {full:?}"))?;
+    ctx.check(built.unsaved && built.saved_file.is_empty(), "a craft never saved is unsaved")?;
+
+    ctx.step("a quarter of each propellant: the starting amounts");
+    let quarter: Vec<tp::LoadoutSlice> = full.iter().map(|t| tp::LoadoutSlice { amount: t.capacity * 0.25, ..t.clone() }).collect();
+    let set = ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: quarter.clone(), automatic: false }), "the tank is to start a quarter full")?;
+    ctx.check(part(&set, tank).tanks == quarter, "the document holds the amounts")?;
+    let catalog = topics(ctx, &[(tp::TopicKind::Catalog, 0)])?.catalog.clone().ok_or_else(|| anyhow!("no catalogue"))?;
+    let density = |name: &str| catalog.resources.iter().find(|r| r.name == name).map_or(0.0, |r| r.density);
+    let mass_of = |doc: &tp::EditorCraft| -> f64 { doc.parts.iter().map(|p| p.dry_mass + p.tanks.iter().map(|t| t.amount * density(&t.resource)).sum::<f64>()).sum() };
+    let dry: f64 = set.parts.iter().map(|p| p.dry_mass).sum();
+    let propellant: f64 = quarter.iter().map(|t| t.amount * density(&t.resource)).sum();
+
+    ctx.step("rename and describe the craft from the UI's channel: stock's fields follow");
+    let name = "Nova Quarter Full";
+    ui_command(ctx, tp::command::Op::RenameCraft(tp::RenameCraft { name: name.into() }), "the craft is renamed")?;
+    ui_command(ctx, tp::command::Op::SetCraftDescription(tp::SetCraftDescription { description: "A quarter of a tank.".into() }), "the craft is described")?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let e = loop {
+        let e = synced(ctx)?;
+        if e["ship_name"] == name && e["ship_description"] == "A quarter of a tank." {
+            break e;
+        }
+        if Instant::now() > deadline {
+            bail!("stock's fields did not follow: {} / {}", e["ship_name"], e["ship_description"]);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let (_, named) = check_same(ctx, "after the rename")?;
+    ctx.check(named.name == name && named.description == "A quarter of a tank." && named.undo_steps == set.undo_steps, format!("stock's name and description fields show them ({}), its report restates them, and neither is a step of history", e["ship_name"]))?;
+    let rebuilds_now = f(&state(ctx)?["rebuilds"]);
+    ctx.check(f(&e["rebuilds"]) == rebuilds_now, "the editor's craft was not rebuilt for it")?;
+
+    ctx.step("save with stock's Save button; the list says what was saved");
+    editor_op(ctx, "editor_save", json!({}))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while state(ctx)?["last_save"] != name {
+        if Instant::now() > deadline {
+            bail!("the craft was not saved as {name:?}: {}", state(ctx)?["last_save"]);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let saved = document(ctx)?;
+    ctx.check(!saved.unsaved && saved.saved_file == name, "saved, the document is not unsaved, and says which file holds it")?;
+    let listed = craft_files(ctx)?;
+    let file = listed.iter().find(|c| c.name == name).cloned().unwrap_or_default();
+    ctx.check(listed.len() == 1 && file.description == "A quarter of a tank." && file.saved_at > 1_600_000_000, format!("the list has its description and when it was saved ({})", file.saved_at))?;
+    let contents = mass_of(&saved) - dry;
+    ctx.check((file.dry_mass - dry).abs() < 0.01 && (file.loaded_mass - (dry + contents)).abs() < 0.01 && contents > propellant, format!("and its masses: {:.1} kg dry, {:.1} kg loaded (dry plus the {contents:.1} kg its tanks start with, {propellant:.1} kg of it the quarter tank)", file.dry_mass, file.loaded_mass))?;
+
+    ctx.step("a change, and its undo: unsaved, and saved again");
+    let changed = ui_command(ctx, tp::command::Op::AddStage(tp::AddStage { at: 0 }), "a stage is added")?;
+    ctx.check(changed.unsaved, "a change makes it unsaved")?;
+    editor_op(ctx, "editor_undo", json!({}))?;
+    let undone = document(ctx)?;
+    ctx.check(!undone.unsaved, "undone back to what was saved, it is not")?;
+
+    ctx.step("craft files: saved under another name, renamed, deleted; what cannot be done is refused");
+    ui_command(ctx, tp::command::Op::SaveCraft(tp::SaveCraft { name: "Nova Spare".into() }), "saved as a second file")?;
+    ui_refused(ctx, tp::command::Op::RenameCraftFile(tp::RenameCraftFile { name: name.into(), to: "Nova Spare".into() }), tp::CommandStatus::Refused, "renaming onto a file that exists is refused")?;
+    ui_refused(ctx, tp::command::Op::RenameCraftFile(tp::RenameCraftFile { name: "Never".into(), to: "Other".into() }), tp::CommandStatus::UnknownTarget, "renaming a file that is not there is refused")?;
+    ui_refused(ctx, tp::command::Op::DeleteCraftFile(tp::DeleteCraftFile { name: "Never".into() }), tp::CommandStatus::UnknownTarget, "deleting a file that is not there is refused")?;
+    let renamed = "Nova Quarter (renamed)";
+    ui_command(ctx, tp::command::Op::RenameCraftFile(tp::RenameCraftFile { name: name.into(), to: renamed.into() }), "the first file is renamed")?;
+    let listed = craft_files(ctx)?;
+    let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
+    let kept = listed.iter().find(|c| c.name == renamed).cloned().unwrap_or_default();
+    ctx.check(names == vec![renamed, "Nova Spare"] && kept.saved_at == file.saved_at && kept.loaded_mass == file.loaded_mass, format!("the list has it under its new name, saved when it was: {names:?}"))?;
+    let on_disk = craft_files_on_disk(ctx);
+    ctx.check(on_disk == 2, format!("two files in the server's crafts directory ({on_disk})"))?;
+    let before = document(ctx)?;
+    ctx.check(before.saved_file == "Nova Spare" && !before.unsaved && before.name == name, "the open craft was last saved to the second file, and kept its own name")?;
+    ui_command(ctx, tp::command::Op::DeleteCraftFile(tp::DeleteCraftFile { name: "Nova Spare".into() }), "the second file is deleted")?;
+    let after = document(ctx)?;
+    ctx.check(after.unsaved && after.saved_file.is_empty() && after.revision == before.revision, "with its file deleted the open craft is unsaved, and is otherwise untouched")?;
+    let on_disk = craft_files_on_disk(ctx);
+    let left = craft_files(ctx)?.len();
+    ctx.check(left == 1 && on_disk == 1, "one file is left, in the list and on disk")?;
+
+    ctx.step("new, and open the renamed file: the name, the description and the amounts come back");
+    editor_op(ctx, "editor_new", json!({}))?;
+    nova(ctx, "editor_open", json!({"name": renamed}))?;
+    let e = synced(ctx)?;
+    ctx.check(e["open_result"].as_str().is_some_and(|r| r.starts_with("StatusOk")), format!("the server opened it ({})", e["open_result"]))?;
+    let (e, opened) = check_same(ctx, "the craft opened")?;
+    let tank_now = opened.parts.iter().find(|p| p.name == "fuelTank").cloned().unwrap_or_default();
+    ctx.check(opened.name == renamed && e["ship_name"] == renamed && opened.description == "A quarter of a tank." && e["ship_description"] == "A quarter of a tank.", "named as its file, with its description, in the document and in stock's fields")?;
+    ctx.check(tank_now.tanks == quarter && !opened.unsaved && opened.saved_file == renamed, "a quarter full, as saved; and not unsaved")?;
+    let expected_mass = mass_of(&opened);
+
+    ctx.step("launch: KSP's mass is the server's, and both are dry mass plus the starting amounts");
+    let id = launch(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&vessels, id)?.clone();
+    let (mass, server_mass) = (f(&v["mass"]), f(&v["server_mass"]));
+    ctx.metric("quarter_full_mass_kg", format!("{mass:.2}"));
+    ctx.check((mass - server_mass).abs() < 0.5 && (server_mass - expected_mass).abs() < 0.5, format!("KSP has {mass:.1} kg, the server {server_mass:.1} kg, the document said {expected_mass:.1} kg ({dry:.1} dry + {:.1})", expected_mass - dry))?;
+    let flown = v["parts"].as_array().cloned().unwrap_or_default();
+    let flight_id = |name: &str| flown.iter().find(|p| p["name"] == name).map(|p| f(&p["id"]) as u32).unwrap_or(0);
+    let (tank_part, engine_part) = (flight_id("fuelTank"), flight_id("liquidEngine2.v2"));
+
+    ctx.step("burn it out: the engine stops when the starting amounts are gone");
+    let mut tanks = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    nova(ctx, "reset_measurements", json!({}))?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_vessels(ctx, "thrust on the engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    tanks.sync()?;
+    let ramps: Vec<tp::Ramp> = (0..2).filter_map(|i| tanks.slice(id, tank_part, i).and_then(|t| t.amount.clone())).collect();
+    ctx.check(ramps.len() == 2 && ramps.iter().all(|r| r.rate < 0.0), format!("both propellants are being drawn: {:?}", ramps.iter().map(|r| r.rate).collect::<Vec<_>>()))?;
+    // The server's prediction: the first slice to reach nothing ends the burn.
+    let depletion = ramps.iter().map(|r| r.ut + r.value / -r.rate).fold(f64::INFINITY, f64::min);
+    let ignition = ramps[0].ut;
+    let burn_time = depletion - ignition;
+    let by_mass = propellant / (-ramps.iter().zip(&quarter).map(|(r, t)| r.rate * density(&t.resource)).sum::<f64>());
+    ctx.metric("quarter_full_burn_s", format!("{burn_time:.3}"));
+    ctx.check((burn_time - by_mass).abs() < 0.05, format!("the server expects {burn_time:.3} s of burn, which is the starting {propellant:.1} kg at the engine's flow ({by_mass:.3} s)"))?;
+    drop(tanks);
+    let after = sample_at(ctx, depletion + 1.0)?;
+    let changes = nova(ctx, "thrust_changes", json!({}))?;
+    let burnout = changes
+        .as_array()
+        .and_then(|a| a.iter().rev().find(|c| f(&c["part"]) as u32 == engine_part && f(&c["thrust"]) == 0.0))
+        .cloned()
+        .ok_or_else(|| anyhow!("the engine never stopped: {changes}"))?;
+    let late = f(&burnout["ut"]) - depletion;
+    ctx.metric("quarter_full_burnout_after_prediction_s", format!("{late:.3}"));
+    ctx.check((0.0..=4.0 * DT).contains(&late), format!("KSP stopped applying thrust within a few frames of the predicted burn-out ({late:.3} s after)"))?;
+    let burnt_out = expected_mass - propellant;
+    ctx.check((f(&after["mass"]) - burnt_out).abs() < 1.0, format!("and the vessel has lost exactly what the tank started with: {:.1} kg, of {burnt_out:.1}", f(&after["mass"])))?;
+
+    ctx.step("stage the decoupler: it lets go at its top, so it stays with the pod (STAGE-10)");
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let split = wait_vessels(ctx, "two vessels", 30, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2))?;
+    let names = |v: &Value| -> Vec<String> { v["parts"].as_array().map(|a| a.iter().map(|p| p["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default() };
+    let kept = names(vessel(&split, id)?);
+    let dropped: Vec<Vec<String>> = split["vessels"].as_array().into_iter().flatten().filter(|v| f(&v["id"]) as u32 != id).map(names).collect();
+    ctx.check(kept == vec!["mk1pod.v2", "Decoupler.1"] && dropped == vec![vec!["fuelTank".to_string(), "liquidEngine2.v2".to_string()]], format!("the pod keeps the decoupler ({kept:?}); the tank and engine are the piece that left ({dropped:?})"))?;
+
+    // Leave no craft file behind for the scenarios that list them.
+    let mut probe = topics(ctx, &[(tp::TopicKind::CraftFiles, 0)])?;
+    let (result, _) = probe.command(tp::command::Op::DeleteCraftFile(tp::DeleteCraftFile { name: renamed.into() }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32 && craft_files_on_disk(ctx) == 0, "the last file is deleted, from the flight scene")?;
+    drop(probe);
+
+    let editor_errors = errors_since(ctx, &errors_from)?;
+    ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;
     finish(ctx, log_from, warnings)
 }

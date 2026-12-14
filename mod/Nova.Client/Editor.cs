@@ -312,7 +312,7 @@ namespace Nova.Client {
       EditorLogic editor = EditorLogic.fetch;
       var parts = new List<Part>();
       var treeRoot = new List<Part>();
-      var report = new P.StructureChanged { Name = editor.ship.shipName ?? "" };
+      var report = new P.StructureChanged { Name = editor.ship.shipName ?? "", Description = ShipDescription(editor) };
 
       Part root = EditorLogic.RootPart;
       int craftCount = 0;
@@ -482,7 +482,7 @@ namespace Nova.Client {
       var node = new ConfigNode();
       node.AddValue("ship", craft.Name ?? "");
       node.AddValue("version", Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision);
-      node.AddValue("description", "");
+      node.AddValue("description", (craft.Description ?? "").Replace("\n", "¨"));
       node.AddValue("type", facility.ToString());
       node.AddValue("size", KSPUtil.WriteVector(Vector3.zero));
       node.AddValue("persistentId", "0");
@@ -601,7 +601,7 @@ namespace Nova.Client {
       if (held && (!craft.Fresh || LooseRoots(editor).Count == 0)) {
         editorKept++;
         editorRevision = craft.Revision;
-        SetShipName(editor, craft.Name);
+        SetShipText(editor, craft.Name, craft.Description);
         return;
       }
       editorRebuilds++;
@@ -658,7 +658,7 @@ namespace Nova.Client {
       ShipConstruction.ShipType = ship.shipFacility;
       AdoptLoadedCraft(editor, craft);
       ShipConstruction.ShipConfig = ship.SaveShip();
-      SetShipName(editor, craft.Name);
+      SetShipText(editor, craft.Name, craft.Description);
       GameEvents.onEditorRestoreState.Fire();
       GameEvents.onEditorShipModified.Fire(ship);
       GameEvents.onEditorUndo.Fire(ship);
@@ -666,9 +666,28 @@ namespace Nova.Client {
       Log.Info("the editor holds the server's craft: " + craft.Parts.Count + " part(s), rebuilt");
     }
 
-    static void SetShipName(EditorLogic editor, string name) {
+    // The craft's name and description are the document's: written into
+    // the ship and into stock's two text fields.
+    static void SetShipText(EditorLogic editor, string name, string description) {
       if (editor.ship != null) editor.ship.shipName = name ?? "";
       if (editor.shipNameField != null && editor.shipNameField.text != (name ?? "")) editor.shipNameField.text = name ?? "";
+      if (editor.ship != null) editor.ship.shipDescription = description ?? "";
+      if (editor.shipDescriptionField != null && editor.shipDescriptionField.text != (description ?? "")) editor.shipDescriptionField.text = description ?? "";
+    }
+
+    // What stock's description field holds: stock copies it to the ship
+    // only as it saves (EditorLogic.SetBackup), so the field is read.
+    static string ShipDescription(EditorLogic editor) {
+      if (editor.shipDescriptionField != null) return editor.shipDescriptionField.text ?? "";
+      return editor.ship != null ? editor.ship.shipDescription ?? "" : "";
+    }
+
+    // SetCraftInfo: Nova's UI renamed or described the craft. Nothing of
+    // the parts is touched; the report that follows restates both.
+    void OnSetCraftInfo(P.SetCraftInfo info) {
+      if (!HighLogic.LoadedSceneIsEditor || EditorLogic.fetch == null) return;
+      SetShipText(EditorLogic.fetch, info.Name, info.Description);
+      editorDirty = true;
     }
 
     // ---- History and craft files: the server's -------------------------------
