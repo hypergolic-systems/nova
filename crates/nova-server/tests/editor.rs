@@ -2091,3 +2091,192 @@ fn craft_files_are_deleted_and_renamed_and_what_cannot_be_done_is_refused_and_ch
     assert_eq!(on_disk().len(), 1);
     assert_eq!(status(&mut ui, delete("Two")), S::UnknownTarget, "it is deleted once");
 }
+
+// ---- Feed marks (STAGE-20, STAGE-21) and the explosive node (STAGE-10) --------
+
+fn feeds(parts: Vec<u32>, stages: Vec<i32>) -> Op {
+    Op::SetTankFeeds(tp::SetTankFeeds { parts, stages })
+}
+
+/// STAGE-20: the player marks drop tanks as feeding the core, and the
+/// craft then flies as the `drop-tanks` fixture does: the marked tanks
+/// drain first, one way.
+#[test]
+fn a_tank_marked_as_feeding_a_stage_supplies_its_engines_and_the_mark_is_configuration() {
+    let (_server, mut c, mut ui) = in_the_editor();
+    let mut e = Editor::new("Hauler");
+    let probe = e.pick("probeCore");
+    e.sync(&mut c).unwrap();
+    let mut add = |e: &mut Editor, name: &str, parent: Key| {
+        let key = e.add(name, parent);
+        e.sync(&mut c).unwrap();
+        key
+    };
+    add(&mut e, "rtg", probe);
+    let core = add(&mut e, "boosterTank", probe);
+    let engine = add(&mut e, "boosterEngine", core);
+    let left = add(&mut e, "decoupler", core);
+    let drop_left = add(&mut e, "boosterTank", left);
+    let right = add(&mut e, "decoupler", core);
+    let drop_right = add(&mut e, "boosterTank", right);
+    let (core, engine, drops) = (e.id(core), e.id(engine), vec![e.id(drop_left), e.id(drop_right)]);
+    // The engine first, then the drop tanks go.
+    ok(&mut ui, set_stage(vec![engine], tp::set_part_stage::To::NewStageAt(0)));
+    let built = craft(&mut ui);
+    let part = |frame: &tp::EditorCraft, id: u32| frame.parts.iter().find(|p| p.id == id).unwrap().clone();
+    assert_eq!((part(&built, core).leaves_with, part(&built, engine).leaves_with), (-1, -1), "nothing drops the core");
+    assert!(drops.iter().all(|d| part(&built, *d).leaves_with == 0), "the drop tanks leave with the last stage");
+    // No engine shares their stage: nothing loaded them, nothing draws from them.
+    assert!(drops.iter().all(|d| part(&built, *d).tanks_uninitialised && part(&built, *d).tank_engines.is_empty()));
+
+    // What cannot be marked is refused and changes nothing.
+    use tp::CommandStatus as S;
+    for (op, want) in [
+        (feeds(drops.clone(), vec![5]), S::Refused),
+        (feeds(drops.clone(), vec![-2]), S::InvalidArgument),
+        (feeds(drops.clone(), vec![-1, -1]), S::InvalidArgument),
+        (feeds(vec![e.id(probe)], vec![-1]), S::Refused),
+        (feeds(vec![], vec![-1]), S::InvalidArgument),
+        (feeds(vec![drops[0], 999_999], vec![-1]), S::UnknownTarget),
+    ] {
+        let (r, _) = ui.command(op.clone()).unwrap();
+        assert_eq!(S::try_from(r.status).unwrap(), want, "{op:?}: {}", r.message);
+        no_ids(&r.message);
+    }
+    assert_eq!(craft(&mut ui), built);
+
+    // Marked for the core: the core's engine draws from them, and they are
+    // loaded for it at once, full. One step of history.
+    ok(&mut ui, feeds(drops.clone(), vec![-1, 0]));
+    let marked = craft(&mut ui);
+    check_frame(&marked);
+    assert_eq!(marked.undo_steps, built.undo_steps + 1);
+    for d in &drops {
+        let p = part(&marked, *d);
+        assert_eq!(p.tank_feeds, vec![-1], "its own stage is not a mark");
+        assert_eq!((p.tank_engines.clone(), p.tank_loaded_for, p.tanks_uninitialised), (vec![engine], engine, false));
+        assert!(p.tanks.iter().all(|t| t.amount == t.capacity) && !p.tanks.is_empty());
+    }
+    assert!(part(&marked, core).tank_feeds.is_empty(), "a mark is one-way and the core has none");
+    // Undone and redone exactly.
+    ok(&mut ui, Op::UndoCraft(tp::UndoCraft {}));
+    assert_eq!(craft_of(&craft(&mut ui)), craft_of(&built));
+    ok(&mut ui, Op::RedoCraft(tp::RedoCraft {}));
+    assert_eq!(craft_of(&craft(&mut ui)), craft_of(&marked));
+    // A copy takes its source's marks.
+    let copies = e.copy(drop_left);
+    e.attach(copies[0], left).unwrap();
+    e.sync(&mut c).unwrap();
+    assert_eq!(part(&craft(&mut ui), e.id(copies[0])).tank_feeds, vec![-1]);
+    e.delete(copies[0]);
+    e.sync(&mut c).unwrap();
+    // Saved and opened, the marks are there.
+    ok(&mut ui, Op::SaveCraft(tp::SaveCraft { name: String::new() }));
+    c.new_craft().unwrap();
+    let mut e = Editor::new("");
+    e.follow(&mut c).unwrap();
+    assert_eq!(c.open_craft("Hauler").unwrap().status, cp::Status::Ok as i32);
+    e.follow(&mut c).unwrap();
+    let opened = craft(&mut ui);
+    assert_eq!(opened.parts.iter().map(|p| p.tank_feeds.clone()).collect::<Vec<_>>(), marked.parts.iter().map(|p| p.tank_feeds.clone()).collect::<Vec<_>>());
+
+    // In flight: the drop tanks drain, the core tank waits.
+    let v = c.launch_document().unwrap();
+    ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(1.0).unwrap();
+    ui.sync().unwrap();
+    let tanks: Vec<u32> = c.vessels[&v].parts.iter().filter(|p| p.name == "boosterTank").map(|p| p.id).collect();
+    let rate = |ui: &TopicProbe, part: u32| ui.slice(v, part, 0).unwrap().amount.unwrap().rate;
+    let flow = nova_server::catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows()[0].1;
+    assert_eq!(rate(&ui, tanks[0]), 0.0, "the core tank waits");
+    for d in &tanks[1..] {
+        assert!((rate(&ui, *d) + flow / 2.0).abs() < 1e-9, "each drop tank gives half");
+    }
+}
+
+/// STAGE-10: a decoupler cuts the joint on its explosive node. The stock
+/// TD-12's is its top node.
+#[test]
+fn a_decoupler_cuts_the_joint_at_its_explosive_node_and_stays_if_that_faces_away_from_the_root() {
+    let node = |parent: i32, child: i32| Some(pb::Attachment { parent_node_index: parent, child_node_index: child, ..Default::default() });
+    let surface = Some(pb::Attachment {
+        parent_node_index: -1,
+        child_node_index: -1,
+        srf_attach_pos: Some(pb::Vec3 { x: 0.6, y: 0.0, z: 0.0 }),
+        srf_attach_normal: Some(pb::Vec3 { x: 1.0, y: 0.0, z: 0.0 }),
+    });
+    let catalog = stock_catalog();
+    let nodes = &catalog.part("Decoupler.1").expect("the TD-12").attach_nodes;
+    let (top, bottom) = (nodes.iter().position(|n| n.id == "top").unwrap() as i32, nodes.iter().position(|n| n.id == "bottom").unwrap() as i32);
+    // (how the decoupler hangs from the probe, how the tank hangs from the
+    // decoupler, which part the staging cuts loose: 1 the decoupler, 2 the tank)
+    let cases = [
+        ("its top to the root", node(1, top), node(bottom, 0), Some(1)),
+        ("upside down", node(1, bottom), node(top, 0), Some(2)),
+        ("nothing on its top", node(1, bottom), surface.clone(), None),
+    ];
+    for (i, (what, decoupler_joint, tank_joint, cut)) in cases.into_iter().enumerate() {
+        let mut s = Session::new(&format!("explosive-{i}"), catalog.clone());
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+        s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
+        let mut e = Editor::new("Cut");
+        let probe = e.pick("probeCoreOcto.v2");
+        let decoupler = e.add("Decoupler.1", probe);
+        e.place(decoupler, [0.0, -0.3, 0.0], decoupler_joint);
+        let tank = e.add("fuelTank", decoupler);
+        e.place(tank, [0.0, -1.3, 0.0], tank_joint);
+        let engine = e.add("liquidEngine3.v2", tank);
+        e.place(engine, [0.0, -2.5, 0.0], node(1, 0));
+        let answer = s.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
+        e.take_ids(&answer.part_ids).unwrap();
+        let ids = answer.part_ids;
+
+        // The editor and the flight have one rule: what leaves with the
+        // decoupler's stage is what the staging will cut loose.
+        let doc = s.core.world().editor.clone().unwrap();
+        let leaves = doc.leaves_with();
+        let dropped: Vec<u32> = ids.iter().copied().filter(|id| leaves[id] != -1).collect();
+        let expected: Vec<u32> = match cut {
+            Some(at) => ids[at..].to_vec(),
+            None => vec![],
+        };
+        assert_eq!(dropped, expected, "{what}: what the document says leaves");
+
+        let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+        frame_at(&mut s, 1, 0.02, 0.0);
+        // The decoupler's stage, whichever comes first.
+        let before = s.outs.len();
+        while !s.core.world().vessels[&v].stages.is_empty() {
+            s.command(cp::command::Op::Stage(cp::Stage {}));
+        }
+        let directives: Vec<cp::Separate> = s.outs[before..]
+            .iter()
+            .flat_map(|o| &o.control)
+            .filter_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Separate(d)) => Some(d.clone()),
+                _ => None,
+            })
+            .collect();
+        let world = s.core.world();
+        let launched: Vec<u32> = world.vessels[&v].parts.iter().map(|p| p.id).collect();
+        let names = |vessel: &Vessel| vessel.parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        match cut {
+            None => {
+                assert_eq!(world.vessels.len(), 1, "{what}: nothing separates");
+                assert!(directives.is_empty() && launched.len() == 4);
+            }
+            Some(at) => {
+                assert_eq!(world.vessels.len(), 2, "{what}");
+                let piece = world.vessels.values().find(|x| x.id != v).unwrap();
+                let all = ["probeCoreOcto.v2", "Decoupler.1", "fuelTank", "liquidEngine3.v2"];
+                assert_eq!(names(&world.vessels[&v]), all[..at].to_vec(), "{what}: what stays");
+                assert_eq!(names(piece), all[at..].to_vec(), "{what}: what goes");
+                // The client is told the joint that was cut, and the push.
+                assert_eq!(directives.len(), 1);
+                assert_eq!((directives[0].part, directives[0].impulse), (piece.parts[0].id, 1000.0), "{what}");
+            }
+        }
+    }
+}

@@ -79,7 +79,8 @@
 //! - Drain rank is the staging order: a store discarded earlier is drawn
 //!   first and refilled last, wherever a consumer reaches both.
 //! - An engine is a load in class 1 whose demand is the throttle; avionics
-//!   are a load in class 0; an RTG and a solar panel are producers; a fuel
+//!   and cryocoolers are loads in class 0 (the old design's `Priority.High`
+//!   for both: a shortage of power is shared between them); an RTG and a solar panel are producers; a fuel
 //!   cell is a producer that is curtailed before them. Boil-off is a class 0
 //!   load on a private node of its tank, so that it drains that tank and no
 //!   other; its demand is the fraction the cryocooler leaves.
@@ -342,7 +343,7 @@ impl Layout {
                         b.process(Process::load(0).named("boiloff").input(own, kept).output(boiled, kept));
                         processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
                         let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
-                        b.process(Process::load(1).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
+                        b.process(Process::load(0).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
                         processes.push((ProcessKey::Cooler(part.id, ti, stage), kept));
                     }
                     continue;
@@ -2083,11 +2084,11 @@ mod tests {
         assert_eq!(lh2.cooler_power().0, 0.0);
         assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15, "{}", lh2.boiloff_rate);
 
-        // A generator that makes the avionics' 30 W and half of what the
-        // cooler wants, and a flat battery. The avionics are the more
-        // important load and are served whole; the cooler runs at half,
-        // and the loss is half way between the two shares: it is linear
-        // in what the cooler gets.
+        // TANK-15: coolers are in the avionics' class, so a shortage is
+        // shared between them. A generator that makes the avionics' 30 W
+        // and half of what the cooler wants, and a flat battery: each gets
+        // the same fraction of what it asks, and the loss lies that far
+        // between the two shares (it is linear in what the cooler gets).
         let (mut w, v) = launched("two-stage");
         part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
         let rtg = part_mut(&mut w, v, "rtg");
@@ -2096,11 +2097,13 @@ mod tests {
         rtg.def = Some(std::sync::Arc::new(weaker));
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
-        assert_eq!(part(&w, v, "probeCore").devices.load, 1.0);
+        let served = (30.0 + cooler_watts() / 2.0) / (30.0 + cooler_watts());
+        assert!((part(&w, v, "probeCore").devices.load - served).abs() < 1e-9, "{}", part(&w, v, "probeCore").devices.load);
         let lh2 = &part(&w, v, "cryoTank").tanks[0];
-        assert!((lh2.cooler_stages[0].activity - 0.5).abs() < 1e-9, "{}", lh2.cooler_stages[0].activity);
-        assert!((lh2.cooler_power().0 - cooler_watts() / 2.0).abs() < 1e-9 && (lh2.cooler_power().1 - cooler_watts()).abs() < 1e-12);
-        assert!((lh2.boiloff_rate - (lh2_boiloff(0.10) + lh2_boiloff(0.01)) / 2.0).abs() < 1e-12, "{}", lh2.boiloff_rate);
+        assert!((lh2.cooler_stages[0].activity - served).abs() < 1e-9, "{}", lh2.cooler_stages[0].activity);
+        assert!((lh2.cooler_power().0 - cooler_watts() * served).abs() < 1e-9 && (lh2.cooler_power().1 - cooler_watts()).abs() < 1e-12);
+        let loss = lh2_boiloff(0.10) - (lh2_boiloff(0.10) - lh2_boiloff(0.01)) * served;
+        assert!((lh2.boiloff_rate - loss).abs() < 1e-12, "{}", lh2.boiloff_rate);
         // Conservation: what the tank loses is what boils off, and nothing
         // is made by the cooler; over time the level falls by exactly that.
         let (mut w, mut sims, v) = running("two-stage");

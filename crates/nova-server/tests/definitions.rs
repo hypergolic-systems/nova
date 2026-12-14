@@ -186,7 +186,7 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     let cell = part("fuelCell").fuel_cell.as_ref().unwrap();
     assert_eq!((cell.watts, cell.start_below, cell.stop_above), (50.0, 0.20, 0.80));
     assert_eq!(cell.reactants, vec![("Liquid Hydrogen".to_string(), 1.25e-5), ("Liquid Oxygen".to_string(), 5.8e-6)]);
-    assert_eq!(part("decoupler").decoupler, Some(DecouplerDef { ejection_impulse: 500.0 }));
+    assert_eq!(part("decoupler").decoupler, Some(DecouplerDef { ejection_impulse: 500.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert!(part("boosterTank").decoupler.is_none() && !part("boosterTank").command);
 
     let hydrogen = c.resource("Liquid Hydrogen").unwrap();
@@ -340,7 +340,7 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     let gimbal = &part("liquidEngine2.v2").unused["engine.gimbal"];
     assert_eq!((gimbal["range_deg"].as_integer(), gimbal["transform"].as_str()), (Some(3), Some("Gimbal")));
     assert_eq!((booster.chemistry.as_str(), booster.solid), ("kerolox", false));
-    assert_eq!(part("Decoupler.1").decoupler, Some(DecouplerDef { ejection_impulse: 1000.0 }));
+    assert_eq!(part("Decoupler.1").decoupler, Some(DecouplerDef { ejection_impulse: 1000.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert_eq!(c.resource("Electric Charge").map(|r| r.density), Some(0.0), "charge has no mass: a part holds it in a battery");
 
     // Titles are KSP's: stock's localisation tags, resolved from its dictionary.

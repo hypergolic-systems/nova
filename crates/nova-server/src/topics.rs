@@ -589,6 +589,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
         doc.stages.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
     let problem = doc.problem();
     let drawing = doc.engines_drawing_from();
+    let leaves = doc.leaves_with();
     Payload::EditorCraft(pb::EditorCraft {
         revision: doc.revision,
         name: doc.name.clone(),
@@ -622,6 +623,8 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     tank_engines: drawing.get(&p.id).cloned().unwrap_or_default(),
                     tank_loaded_for: if in_craft.contains(&p.config.loaded_for) { p.config.loaded_for } else { 0 },
                     tank_fixed: def.is_some_and(crate::craft::fixed_contents),
+                    leaves_with: leaves.get(&p.id).copied().unwrap_or(crate::world::NEVER_DISCARDED),
+                    tank_feeds: p.config.feeds.clone(),
                 }
             })
             .collect(),

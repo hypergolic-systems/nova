@@ -2713,8 +2713,23 @@ impl Core {
                 v.dirty = true;
             }
         }
-        for part in decouplers {
-            self.separate_at(part);
+        // Each releases at its explosive node (STAGE-10): the joint there
+        // may be a child's, and then the decoupler stays. Worked out
+        // before anything is cut, as the stage found the vessel.
+        let cuts = self.world.vessels.get(&id).map(|v| v.decoupler_cuts()).unwrap_or_default();
+        for decoupler in decouplers {
+            let impulse = self
+                .world
+                .find_part(decoupler)
+                .and_then(|v| self.world.vessels.get(&v))
+                .and_then(|v| v.part(decoupler))
+                .and_then(|p| p.def())
+                .and_then(|d| d.decoupler.as_ref())
+                .map_or(0.0, |d| d.ejection_impulse);
+            match cuts.get(&decoupler) {
+                Some(part) => self.separate_at(*part, impulse),
+                None => log::info!(target: "control", "decoupler {decoupler} has nothing attached where it releases: nothing separates"),
+            }
         }
         Outcome::ok()
     }
@@ -2723,15 +2738,14 @@ impl Core {
     /// its parent: the server's own decision (staging now; undocking and
     /// action groups later come through here too). The world is split
     /// before anything is sent, and the directive carries the result.
-    fn separate_at(&mut self, part: PartId) {
+    fn separate_at(&mut self, part: PartId, impulse: f64) {
         // An earlier separation in the same stage may have moved it.
         let Some(vessel) = self.world.find_part(part) else { return };
         let Some(v) = self.world.vessels.get(&vessel) else { return };
         if v.root() == part {
-            log::info!(target: "control", "decoupler {part} is the root of vessel {vessel}: nothing to separate it from");
+            log::info!(target: "control", "part {part} is the root of vessel {vessel}: nothing to separate it from");
             return;
         }
-        let impulse = v.part(part).and_then(|p| p.def()).and_then(|d| d.decoupler.as_ref()).map_or(0.0, |d| d.ejection_impulse);
         let Some(pose) = world::relative_pose(v, part) else { return };
         let before = v.part_ids();
         let new = match self.world.separate(vessel, part) {
@@ -2906,6 +2920,7 @@ impl Core {
             Op::RenameCraftFile(c) => self.op_rename_craft_file(&c.name, &c.to),
             Op::RenameCraft(c) => self.op_craft_info(|doc| doc.rename(&c.name)),
             Op::SetCraftDescription(c) => self.op_craft_info(|doc| doc.describe(&c.description)),
+            Op::SetTankFeeds(c) => self.op_document(|doc, _| doc.set_tank_feeds(&c.parts, &c.stages)),
         };
         self.reply(origin, outcome);
     }

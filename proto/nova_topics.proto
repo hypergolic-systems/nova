@@ -640,6 +640,19 @@ message CraftPart {
   // for an engine or to add another resource. (The server still takes a
   // SetTankLoadout for it that its `tank_holds` allows.)
   bool tank_fixed = 20;
+  // The staging event that takes the part off the craft, as a stage
+  // number: the number of stages that fire after it (the last stage is 0;
+  // stages that hold no part of the craft are not counted). -1: nothing
+  // drops it. Parts with the same number leave together and are one
+  // stage for propellant: a tank feeds the engines that share its number.
+  sint32 leaves_with = 21;
+  // A tank: the other stages it is marked as feeding (SetTankFeeds), as
+  // stage numbers in the sense of `leaves_with` (-1: the parts nothing
+  // drops). One-way: the engines that leave with those stages draw from
+  // this tank, and it is drained before the tanks that stay. A number is
+  // a position in the order, not a stage: reordering the stages changes
+  // what a mark means.
+  repeated sint32 tank_feeds = 22;
 }
 
 message EnginePropellant {
@@ -800,6 +813,7 @@ message Command {
     RenameCraftFile rename_craft_file = 62;
     RenameCraft rename_craft = 63;
     SetCraftDescription set_craft_description = 64;
+    SetTankFeeds set_tank_feeds = 65;
   }
 }
 
@@ -906,6 +920,24 @@ message SetTankLoadout {
 message LoadTanksForEngine {
   repeated uint32 parts = 1;
   uint32 engine = 2;
+}
+
+// Mark the tank of each of `parts` as feeding other stages: the list
+// replaces the marks each part had; empty removes them. A stage is named
+// by its number as CraftPart.leaves_with gives it (-1: the parts nothing
+// drops). Asparagus staging is booster tanks marked for the core's
+// number; a drop tank is marked for the stage whose engine it feeds. A
+// mark can connect an engine to a tank that nobody has loaded, which the
+// server then loads for it. One step of the history; saved with the
+// craft; a copy takes its source's marks. All of the parts or none.
+//
+// REFUSED: a part has no tank; no part of the craft leaves with a stage
+// named; INVALID_ARGUMENT: no parts, a stage named twice, a number below
+// -1. A part's own stage may be named and is not kept: a tank feeds its
+// own stage anyway.
+message SetTankFeeds {
+  repeated uint32 parts = 1;
+  repeated sint32 stages = 2;
 }
 
 // One step back in the open document's history, or forward again

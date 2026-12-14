@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::catalog::{self, Catalog, CraftDef, LaunchSite, PartDef, Placement};
+use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef, Placement};
 use crate::craft::CraftDoc;
 use crate::trajectory::{self, Trajectory};
 
@@ -446,8 +446,8 @@ impl Vessel {
     /// leave together and are one *stage* for propellant reach and drain
     /// order (decision D8, solver-spec §3.5).
     ///
-    /// A decoupler takes everything below it. A decoupler in no stage never
-    /// fires. (One that has fired is not here to ask about: the server
+    /// A decoupler takes what hangs from the joint it cuts
+    /// ([`decoupler_cuts`]). A decoupler in no stage never fires. (One that has fired is not here to ask about: the server
     /// separates the vessel in the same step as it fires the stage.)
     pub fn discard_stages(&self) -> BTreeMap<PartId, i32> {
         let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
@@ -456,7 +456,12 @@ impl Vessel {
                 own.insert(*id, self.stage_number(i));
             }
         }
-        discard_stages_of(self.parts.iter().map(|p| (p.id, p.parent, p.is_decoupler())), &own)
+        discard_stages_of(self.parts.iter().map(|p| (p.id, p.parent)), &self.decoupler_cuts(), &own)
+    }
+
+    /// What each of the vessel's decouplers cuts loose ([`decoupler_cuts`]).
+    pub fn decoupler_cuts(&self) -> BTreeMap<PartId, PartId> {
+        decoupler_cuts(&self.parts.iter().map(|p| Joint { id: p.id, parent: p.parent, placement: &p.placement, def: p.def() }).collect::<Vec<_>>())
     }
 
     /// Restores the "root first, parents before children" order, keeping
@@ -492,20 +497,88 @@ impl Vessel {
     }
 }
 
+/// A part as the separation rule sees it: a vessel's, or one of the craft
+/// in the editor's document.
+pub struct Joint<'a> {
+    pub id: PartId,
+    /// Zero for the root.
+    pub parent: PartId,
+    pub placement: &'a Placement,
+    pub def: Option<&'a PartDef>,
+}
+
+/// For each decoupler, the part whose joint to its parent the decoupler's
+/// firing cuts: that part and everything below it leave (the old design's
+/// `NovaDecouplerModule.DecoupleSingle`; docs/design/staging.md STAGE-10).
+///
+/// A decoupler releases at its explosive node. If its parent is attached
+/// there, the joint to the parent goes and the decoupler leaves with what
+/// is below it. If a child is attached there, that child's joint goes and
+/// the decoupler stays. If nothing is attached there the decoupler is not
+/// listed: staging it separates nothing.
+///
+/// Which node a joint is on is the craft's to say (`Attachment`, with the
+/// part's attach nodes from KSP). Where a craft does not say how the
+/// decoupler is attached, or the definition has no node list to find the
+/// node in, the joint to the parent is the one that goes: a craft stacked
+/// without attach nodes (a test's) separates as a decoupler placed the
+/// usual way does.
+pub fn decoupler_cuts(parts: &[Joint<'_>]) -> BTreeMap<PartId, PartId> {
+    let mut cuts = BTreeMap::new();
+    for d in parts {
+        let Some(decoupler) = d.def.and_then(|def| def.decoupler.as_ref()) else { continue };
+        let own = d.placement.attachment.as_ref();
+        let node = match decoupler.explosive_node {
+            ExplosiveNode::Surface => {
+                // The face it is surface-attached by: only ever its parent's.
+                match own {
+                    Some(a) if a.child_node_index >= 0 => {}
+                    _ if d.parent != 0 => {
+                        cuts.insert(d.id, d.id);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            ExplosiveNode::Stack(id) => d.def.and_then(|def| def.attach_nodes.iter().position(|n| n.id == id)),
+        };
+        let (Some(node), true) = (node, own.is_some() || d.parent == 0) else {
+            // Not said: the joint to the parent.
+            if d.parent != 0 {
+                cuts.insert(d.id, d.id);
+            }
+            continue;
+        };
+        if own.is_some_and(|a| a.child_node_index == node as i32) {
+            cuts.insert(d.id, d.id);
+        } else if let Some(child) =
+            parts.iter().find(|c| c.parent == d.id && c.placement.attachment.as_ref().is_some_and(|a| a.child_node_index >= 0 && a.parent_node_index == node as i32))
+        {
+            cuts.insert(d.id, child.id);
+        }
+    }
+    cuts
+}
+
 /// [`Vessel::discard_stages`] for any tree of parts: a vessel's, or the
 /// craft in the editor's document, so that the editor and a flight have one
-/// rule for which stage a part leaves with. `parts` is `(id, parent, is a
-/// decoupler)`, parents before children; `own` gives a staged part the
-/// number of its stage (the stages still to fire after it).
-pub fn discard_stages_of(parts: impl Iterator<Item = (PartId, PartId, bool)>, own: &BTreeMap<PartId, i32>) -> BTreeMap<PartId, i32> {
+/// rule for which stage a part leaves with. `parts` is `(id, parent)`,
+/// parents before children; `cuts` is [`decoupler_cuts`] of the same tree;
+/// `own` gives a staged part the number of its stage (the stages still to
+/// fire after it).
+pub fn discard_stages_of(parts: impl Iterator<Item = (PartId, PartId)>, cuts: &BTreeMap<PartId, PartId>, own: &BTreeMap<PartId, i32>) -> BTreeMap<PartId, i32> {
+    // For each part cut loose, the latest stage that does it.
+    let mut cut_at: BTreeMap<PartId, i32> = BTreeMap::new();
+    for (decoupler, cut) in cuts {
+        if let Some(n) = own.get(decoupler) {
+            let at = cut_at.entry(*cut).or_insert(NEVER_DISCARDED);
+            *at = (*at).max(*n);
+        }
+    }
     let mut out: BTreeMap<PartId, i32> = BTreeMap::new();
-    for (id, parent, decoupler) in parts {
+    for (id, parent) in parts {
         let inherited = out.get(&parent).copied().unwrap_or(NEVER_DISCARDED);
-        let separates = parent != 0 && decoupler;
-        let here = match (separates, own.get(&id)) {
-            (true, Some(n)) => *n,
-            _ => NEVER_DISCARDED,
-        };
+        let here = if parent != 0 { cut_at.get(&id).copied().unwrap_or(NEVER_DISCARDED) } else { NEVER_DISCARDED };
         out.insert(id, inherited.max(here));
     }
     out

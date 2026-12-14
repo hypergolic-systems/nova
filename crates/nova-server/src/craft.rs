@@ -766,10 +766,15 @@ impl CraftDoc {
         doc
     }
 
+    /// What each decoupler of the craft cuts loose ([`world::decoupler_cuts`]).
+    fn cuts(&self) -> BTreeMap<PartId, PartId> {
+        world::decoupler_cuts(&self.craft_parts().map(|p| world::Joint { id: p.id, parent: p.parent, placement: &p.placement, def: p.def.as_deref() }).collect::<Vec<_>>())
+    }
+
     /// For every part of the craft, the stage it leaves with, as a flight
     /// will number them ([`world::discard_stages_of`]): stages that hold no
     /// part of the craft are skipped, as launching skips them.
-    fn discard_stages(&self) -> BTreeMap<PartId, i32> {
+    pub fn leaves_with(&self) -> BTreeMap<PartId, i32> {
         let in_craft: BTreeSet<PartId> = self.craft_parts().map(|p| p.id).collect();
         let fired: Vec<&DocStage> = self.stages.iter().filter(|s| s.parts.iter().any(|id| in_craft.contains(id))).collect();
         let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
@@ -778,10 +783,7 @@ impl CraftDoc {
                 own.insert(*id, (fired.len() - 1 - i) as i32);
             }
         }
-        world::discard_stages_of(
-            self.craft_parts().map(|p| (p.id, p.parent, p.def.as_deref().is_some_and(|d| d.decoupler.is_some()))),
-            &own,
-        )
+        world::discard_stages_of(self.craft_parts().map(|p| (p.id, p.parent)), &self.cuts(), &own)
     }
 
     /// The engines of the craft that draw from each tank part of the
@@ -789,7 +791,7 @@ impl CraftDoc {
     /// craft order. Solid motors are not listed: one burns its own grain
     /// and no tank is loaded for it.
     pub fn engines_drawing_from(&self) -> BTreeMap<PartId, Vec<PartId>> {
-        let stage_of = self.discard_stages();
+        let stage_of = self.leaves_with();
         let stage = |id: PartId| stage_of.get(&id).copied().unwrap_or(NEVER_DISCARDED);
         let fires: BTreeMap<PartId, usize> =
             self.stages.iter().enumerate().flat_map(|(i, s)| s.parts.iter().map(move |p| (*p, i))).collect();
@@ -1074,6 +1076,48 @@ impl CraftDoc {
             configs.push((*part, Some(tanks), chosen));
         }
         self.put_loadouts(configs);
+        Ok(())
+    }
+
+    /// Mark the tank of each of `parts` as feeding the stages numbered
+    /// `stages` (docs/design/staging.md STAGE-20, STAGE-21), in place of
+    /// the marks it had. Numbers are a flight's: what
+    /// [`Self::leaves_with`] gives the parts of the craft. All of the
+    /// parts or none.
+    pub fn set_tank_feeds(&mut self, parts: &[PartId], stages: &[i32]) -> Result<(), DocError> {
+        self.tank_parts(parts)?;
+        let mut named = BTreeSet::new();
+        for stage in stages {
+            if *stage < NEVER_DISCARDED {
+                return Err(DocError::Invalid("a stage number below that of the parts nothing drops".to_string()));
+            }
+            if !named.insert(*stage) {
+                return Err(DocError::Invalid("a stage is named twice".to_string()));
+            }
+        }
+        let leaves = self.leaves_with();
+        let there: BTreeSet<i32> = self.craft_parts().filter_map(|p| leaves.get(&p.id).copied()).collect();
+        if let Some(missing) = stages.iter().find(|s| !there.contains(s)) {
+            return Err(DocError::Refused(if *missing == NEVER_DISCARDED {
+                "every part of the craft is dropped by some stage: there is nothing left to feed".to_string()
+            } else {
+                "no part of the craft leaves with that stage".to_string()
+            }));
+        }
+        let mut changed = false;
+        for part in parts {
+            let own = leaves.get(part).copied();
+            let feeds: Vec<i32> = named.iter().copied().filter(|s| Some(*s) != own).collect();
+            if let Some(p) = self.part_mut(*part) {
+                changed |= p.config.feeds != feeds;
+                p.config.feeds = feeds;
+            }
+        }
+        if changed {
+            // A mark can connect an engine to a tank nobody has loaded.
+            self.load_new_tanks();
+            self.revision += 1;
+        }
         Ok(())
     }
 

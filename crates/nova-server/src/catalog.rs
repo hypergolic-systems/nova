@@ -274,11 +274,23 @@ pub struct AttachNode {
     pub size: i32,
 }
 
-/// A decoupler: staging it separates the vessel at the joint above it.
+/// A decoupler: staging it separates the vessel at the joint on its
+/// explosive node ([`crate::world::decoupler_cuts`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecouplerDef {
     /// Newton-seconds applied to each side, pushing them apart.
     pub ejection_impulse: f64,
+    /// The face it releases at: stock's `explosiveNodeID`.
+    pub explosive_node: ExplosiveNode,
+}
+
+/// Which face of a decoupler lets go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExplosiveNode {
+    /// The attach node of this id (`top`, `bottom`).
+    Stack(&'static str),
+    /// The face it is surface-attached by: a radial decoupler.
+    Surface,
 }
 
 /// A part the server simulates: its Nova definition, with the title and

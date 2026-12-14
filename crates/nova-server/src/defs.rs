@@ -129,7 +129,10 @@
 //! manifold_refill_l_per_s = 0.1466   # and how fast the tanks refill them
 //!
 //! [decoupler]
-//! explosive_node = "top"     # unused: top (default), bottom, srf
+//! explosive_node = "top"     # the face that lets go: top (default), bottom,
+//!                            # or srf (where it is surface-attached). The
+//!                            # joint with whatever is attached there is
+//!                            # the one staging cuts.
 //! [[decoupler.crossfeed]]    # unused: resources allowed across it
 //! resource = "RP-1"
 //! direction = "up"           # optional: up, or both (default)
@@ -309,7 +312,6 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "engine.gimbal",
     "fuel_cell.manifold_l",
     "fuel_cell.manifold_refill_l_per_s",
-    "decoupler.explosive_node",
     "decoupler.crossfeed",
 ];
 
@@ -527,7 +529,6 @@ struct ReactantDoc {
 #[serde(deny_unknown_fields)]
 struct DecouplerDoc {
     ejection_impulse_ns: Option<Spanned<f64>>,
-    #[allow(dead_code)]
     explosive_node: Option<ExplosiveNode>,
     #[serde(default)]
     crossfeed: Vec<CrossfeedDoc>,
@@ -1033,6 +1034,11 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
                 Some(impulse) => place.finite_at_least(impulse, 0.0, "ejection_impulse_ns")?,
                 None => 0.0,
             },
+            explosive_node: match decoupler.explosive_node {
+                None | Some(ExplosiveNode::Top) => crate::catalog::ExplosiveNode::Stack("top"),
+                Some(ExplosiveNode::Bottom) => crate::catalog::ExplosiveNode::Stack("bottom"),
+                Some(ExplosiveNode::Srf) => crate::catalog::ExplosiveNode::Surface,
+            },
         });
     }
 
@@ -1361,7 +1367,7 @@ mod tests {
         let e = p.engine.as_ref().unwrap();
         assert_eq!((e.max_thrust, e.isp, e.thrust_transform.as_str()), (1000.0, 300.0, "thrustTransform"));
         assert_eq!(e.propellants[0].density, 0.8);
-        assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 40.0 }));
+        assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 40.0, explosive_node: crate::catalog::ExplosiveNode::Stack("top") }));
         assert!(p.attach_nodes.is_empty(), "attach nodes are KSP's to say");
     }
 
@@ -1372,7 +1378,7 @@ mod tests {
         let p = &d.parts[0];
         assert!(p.engine.is_none() && p.tanks.is_empty() && !p.command && !p.stand_in && p.decoupler.is_none());
         // A decoupler with nothing said about it pushes nothing.
-        assert_eq!(part_with("[decoupler]").parts[0].decoupler, Some(DecouplerDef { ejection_impulse: 0.0 }));
+        assert_eq!(part_with("[decoupler]").parts[0].decoupler, Some(DecouplerDef { ejection_impulse: 0.0, explosive_node: crate::catalog::ExplosiveNode::Stack("top") }));
     }
 
     /// Every kind of wrong part file: what is wrong with it, the body, and
@@ -1602,7 +1608,7 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         // constant generator.
         assert_eq!((p.crew_capacity, p.battery, p.load_watts, p.solar_watts, p.generator_watts), (2, Some(100.0), 5.0, 0.0, 125.0));
         assert_eq!(p.engine.as_ref().map(|e| (e.max_thrust, e.isp)), Some((1000.0, 300.0)));
-        assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 10.0 }));
+        assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 10.0, explosive_node: crate::catalog::ExplosiveNode::Surface }));
         assert_eq!(p.fuel_cell.as_ref().map(|c| c.watts), Some(50.0));
         // A fixed panel with the same attributes is simulated, and they are unused.
         let d = part_with("[solar]\npower_w = 60\ntracking = false\nsun_transform = \"suncatcher\"");
