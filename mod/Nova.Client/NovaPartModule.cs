@@ -69,6 +69,9 @@ namespace Nova.Client {
     // The deploy animation held at `fraction` of its length. Sampled, not
     // played: the position is the server's, read every frame.
     float posed = -1f;
+    // For the test hooks: the fraction the deploy animation is held at, or
+    // -1 for a part with none.
+    public double DeployPosed => deployAnim == null ? -1.0 : posed;
     void Pose(float fraction) {
       if (deployAnim == null || fraction == posed) return;
       AnimationState s = deployAnim[deployAnimation];

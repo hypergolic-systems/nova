@@ -44,6 +44,11 @@ pub const ALL: &[Scenario] = &[
         run: history,
     },
     Scenario {
+        name: "nova-editor-power",
+        about: "electrical power in the game (docs/design/power.md): a craft with two retractable panels, one that does not retract, a fuel cell with hydrogen and oxygen, a Z-100 and an OKTO is built and launched; the panels start folded, are extended and retracted from the UI's channel while KSP poses their animation from the server's ramp and they make power only once out; the OKTO's test load then drains the batteries under warp until the fuel cell starts at a fifth of their total and stops at four fifths",
+        run: power,
+    },
+    Scenario {
         name: "nova-editor-loadout",
         about: "starting amounts, the craft's name and description, craft files renamed and deleted, the explosive node: a craft with its decoupler upside down and its tank a quarter full is renamed and described from the UI's channel (stock's fields follow), saved, its file renamed and deleted, opened again, launched at the mass the document gave, burnt to the predicted burn-out, and staged: the decoupler stays with the pod",
         run: loadout,
@@ -1346,4 +1351,162 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     let editor_errors = errors_since(ctx, &errors_from)?;
     ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;
     finish(ctx, log_from, warnings)
+}
+
+/// A panel's power device on the topic, by part.
+fn panel(ui: &TopicProbe, vessel: u32, part: u32) -> Option<tp::PowerDevice> {
+    ui.power.get(&vessel)?.get(&part)?.devices.iter().find(|d| d.kind == tp::PowerDeviceKind::SolarPanel as i32).cloned()
+}
+
+/// How far KSP has posed each part's deploy animation (-1: it has none).
+fn posed(ctx: &mut Ctx, vessel_id: u32) -> Result<BTreeMap<u32, f64>> {
+    let all = nova(ctx, "vessels", json!({}))?;
+    let v = vessel(&all, vessel_id)?.clone();
+    Ok(v["parts"].as_array().into_iter().flatten().map(|p| (id_of(p), f(&p["deploy"]))).collect())
+}
+
+fn power(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    // Said once, when KSP reported its install.
+    let lines = crate::nova::server_log_since(ctx, 0)?;
+    let described = lines.iter().find(|l| l.contains("KSP described") && l.contains("solar panel"));
+    ctx.check(described.is_some_and(|l| l.contains("described 8 solar")), format!("KSP measured the eight panels' models for the server ({described:?})"))?;
+
+    ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell, two SP-W 3x2 and an OX-4L");
+    enter_editor(ctx)?;
+    let core = pick(ctx, "probeCoreOcto.v2")?;
+    let tank = add(ctx, "fuelTankSmall", core, stack("bottom"))?[0];
+    let battery = add(ctx, "batteryPack", tank, surface(0.0, 0.2, 1))?[0];
+    let cell = add(ctx, "FuelCell", tank, surface(90.0, 0.0, 1))?[0];
+    let spw = add(ctx, "solarPanels1", tank, surface(180.0, 0.0, 2))?;
+    let ox4 = add(ctx, "solarPanels4", tank, surface(45.0, -0.2, 1))?[0];
+    let slice = |resource: &str, capacity: f64| tp::LoadoutSlice { resource: resource.into(), capacity, tier: 0, amount: capacity };
+    ui_command(
+        ctx,
+        tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: vec![slice("Liquid Hydrogen", 600.0), slice("Liquid Oxygen", 400.0)], automatic: false }),
+        "the tank is given the fuel cell's reactants",
+    )?;
+    let _ = battery;
+
+    ctx.step("launch: every panel starts folded");
+    let id = launch(ctx)?;
+    // Parts keep their editor ids into flight? No: a launch mints new ones;
+    // find the panels by name.
+    let all = nova(ctx, "vessels", json!({}))?;
+    let parts = vessel(&all, id)?["parts"].as_array().cloned().unwrap_or_default();
+    let named = |name: &str| -> Vec<u32> { parts.iter().filter(|p| p["name"] == name).map(id_of).collect() };
+    let (spw, ox4, core, cell) = {
+        let _ = (spw, ox4, core, cell);
+        (named("solarPanels1"), named("solarPanels4")[0], named("probeCoreOcto.v2")[0], named("FuelCell")[0])
+    };
+    ctx.check(spw.len() == 2, format!("two SP-W panels in flight ({spw:?})"))?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselPower, id)])?;
+    for p in spw.iter().chain([&ox4]) {
+        let d = panel(&ui, id, *p).ok_or_else(|| anyhow!("panel {p} has no power entry"))?;
+        let deploy = d.deploy.clone().unwrap_or_default();
+        ctx.check(deploy.state == tp::DeployState::Folded as i32 && d.available_power == 0.0 && d.power == 0.0, format!("panel {p} is folded and gives nothing ({d:?})"))?;
+    }
+    let pose = posed(ctx, id)?;
+    ctx.check(spw.iter().chain([&ox4]).all(|p| pose.get(p) == Some(&0.0)), format!("KSP holds each panel's animation folded ({pose:?})"))?;
+
+    ctx.step("extend all from the UI's channel: the server times the move, KSP poses the animation from its ramp");
+    let (result, _) = ui.command(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: spw.iter().copied().chain([ox4]).collect(), extended: true }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("extend all ({})", result.message))?;
+    let d = panel(&ui, id, spw[0]).unwrap_or_default();
+    let ramp = d.deploy.clone().unwrap_or_default().position.unwrap_or_default();
+    ctx.check(d.deploy.as_ref().is_some_and(|x| x.state == tp::DeployState::Extending as i32) && ramp.rate > 0.0, format!("the SP-W is extending at {:.3} a second", ramp.rate))?;
+    let seconds = 1.0 / ramp.rate;
+    ctx.metric("sp_w_deploy_seconds", format!("{seconds:.2}"));
+    // Half way: KSP's pose follows the server's ramp.
+    let half = ramp.ut + 0.5 * seconds;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while f(&status(ctx)?["ut"]) < half {
+        if Instant::now() > deadline {
+            bail!("half the deploy time did not pass");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mid = posed(ctx, id)?;
+    let at = mid.get(&spw[0]).copied().unwrap_or(-1.0);
+    ctx.check(at > 0.2 && at < 0.95, format!("half way through, the SP-W's animation is part way out ({at:.2})"))?;
+    ui.sync()?;
+    ctx.check(panel(&ui, id, spw[0]).is_some_and(|d| d.power == 0.0), "no power while it unfolds")?;
+    let done = ramp.ut + seconds.max(1.0 / panel(&ui, id, ox4).and_then(|d| d.deploy).and_then(|x| x.position).map_or(1.0, |r| r.rate.max(1e-3))) + 1.0;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while f(&status(ctx)?["ut"]) < done {
+        if Instant::now() > deadline {
+            bail!("the panels did not finish unfolding");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselPower, id)])?;
+    let pose = posed(ctx, id)?;
+    for p in spw.iter().chain([&ox4]) {
+        let d = panel(&ui, id, *p).unwrap_or_default();
+        ctx.check(d.deploy.as_ref().is_some_and(|x| x.state == tp::DeployState::Extended as i32), format!("panel {p} is extended ({d:?})"))?;
+        ctx.check(pose.get(p) == Some(&1.0), format!("and KSP holds its animation out ({:?})", pose.get(p)))?;
+    }
+    let sun = panel(&ui, id, ox4).map_or(0.0, |d| d.available_power);
+    ctx.metric("ox4l_available_w", format!("{sun:.1}"));
+
+    ctx.step("retract: the OX-4L refuses; the SP-W folds and makes power until it has");
+    let (refused, _) = ui.command(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: vec![ox4], extended: false }))?;
+    ctx.check(refused.status == tp::CommandStatus::Refused as i32, format!("the OX-4L cannot be retracted ({})", refused.message))?;
+    let (result, _) = ui.command(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: spw.clone(), extended: false }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("retract the SP-Ws ({})", result.message))?;
+    let d = panel(&ui, id, spw[0]).unwrap_or_default();
+    ctx.check(d.deploy.as_ref().is_some_and(|x| x.state == tp::DeployState::Retracting as i32), format!("retracting ({d:?})"))?;
+    let back = f(&status(ctx)?["ut"]) + seconds + 1.0;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while f(&status(ctx)?["ut"]) < back {
+        if Instant::now() > deadline {
+            bail!("the SP-W did not fold");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselPower, id)])?;
+    let pose = posed(ctx, id)?;
+    ctx.check(
+        panel(&ui, id, spw[0]).is_some_and(|d| d.deploy.is_some_and(|x| x.state == tp::DeployState::Folded as i32)) && pose.get(&spw[0]) == Some(&0.0),
+        format!("folded again, on the server and in KSP ({:?})", pose.get(&spw[0])),
+    )?;
+
+    ctx.step("the test load drains the batteries under warp: the fuel cell starts at a fifth of their total and stops at four fifths");
+    let (result, _) = ui.command(tp::command::Op::SetTestLoad(tp::SetTestLoad { part: core, on: true }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("test load on ({})", result.message))?;
+    let total = |ui: &TopicProbe, ut: f64| -> f64 {
+        ui.power.get(&id).into_iter().flat_map(|m| m.values()).filter_map(|p| p.battery.as_ref()).map(|b| {
+            let r = b.charge.clone().unwrap_or_default();
+            (r.value + r.rate * (ut - r.ut).max(0.0)).clamp(0.0, b.capacity)
+        }).sum()
+    };
+    let capacity: f64 = ui.power.get(&id).into_iter().flat_map(|m| m.values()).filter_map(|p| p.battery.as_ref()).map(|b| b.capacity).sum();
+    let start_ut = f(&status(ctx)?["ut"]);
+    crate::nova_fleet::set_warp(ctx, 3)?;
+    let (mut started, mut stopped): (Option<(f64, f64)>, Option<(f64, f64)>) = (None, None);
+    let deadline = Instant::now() + Duration::from_secs(400);
+    let mut was = false;
+    while stopped.is_none() {
+        if Instant::now() > deadline {
+            bail!("the fuel cell did not cycle (started {started:?}, from UT {start_ut})");
+        }
+        ui = topics(ctx, &[(tp::TopicKind::VesselPower, id)])?;
+        let on = ui.power.get(&id).and_then(|m| m.get(&cell)).and_then(|p| p.devices.iter().find(|d| d.kind == tp::PowerDeviceKind::FuelCell as i32)).is_some_and(|d| d.on);
+        if on != was {
+            // The batteries' ramps are anchored at the switch.
+            let at = ui.power.get(&id).and_then(|m| m.values().filter_map(|p| p.battery.as_ref()).filter_map(|b| b.charge.as_ref()).map(|r| r.ut).reduce(f64::max)).unwrap_or(0.0);
+            let level = total(&ui, at);
+            if on { started = Some((at, level)) } else { stopped = Some((at, level)) }
+            was = on;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    crate::nova_fleet::set_warp(ctx, 0)?;
+    let (s, e) = (started.unwrap_or_default(), stopped.unwrap_or_default());
+    ctx.metric("fuel_cell_on_off", format!("on at UT {:.0} at {:.4} of the total, off at UT {:.0} at {:.4}", s.0, s.1 / capacity, e.0, e.1 / capacity));
+    ctx.check((s.1 / capacity - 0.2).abs() < 1e-3, format!("it started at a fifth of the batteries' total ({:.4})", s.1 / capacity))?;
+    ctx.check((e.1 / capacity - 0.8).abs() < 1e-3, format!("and stopped at four fifths ({:.4})", e.1 / capacity))?;
+    crate::nova::finish(ctx, log_from, warnings)
 }

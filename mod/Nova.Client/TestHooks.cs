@@ -717,6 +717,8 @@ namespace Nova.Client {
                 ["server_mass_rate"] = output != null && output.Mass != null ? output.Mass.Rate : 0.0,
                 ["thrust"] = output != null ? output.Thrust : 0.0,
                 ["applied_thrust"] = nova != null ? nova.AppliedThrust : 0.0,
+                // Where the deploy animation is posed, 0..1; -1 if none.
+                ["deploy"] = nova != null ? nova.DeployPosed : -1.0,
                 ["modules"] = modules,
                 ["resources"] = part.Resources.Count,
                 ["state"] = part.State.ToString(),

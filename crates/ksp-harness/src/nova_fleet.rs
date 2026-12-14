@@ -572,7 +572,7 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
 /// altitude allows, and nothing at all in the first moments after a vessel
 /// comes off rails (it is "under acceleration" while stock eases it in):
 /// asked again until some warp is on.
-fn set_warp(ctx: &mut Ctx, index: u32) -> Result<()> {
+pub(crate) fn set_warp(ctx: &mut Ctx, index: u32) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let got = ctx.call("warp", json!({"index": index}))?;
@@ -588,7 +588,7 @@ fn set_warp(ctx: &mut Ctx, index: u32) -> Result<()> {
 
 /// Warp at `index` until KSP's UT passes `until`, then drop out and wait for
 /// physics to have the active vessel again.
-fn warp_until(ctx: &mut Ctx, index: u32, until: f64, secs: u64) -> Result<()> {
+pub(crate) fn warp_until(ctx: &mut Ctx, index: u32, until: f64, secs: u64) -> Result<()> {
     set_warp(ctx, index)?;
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {

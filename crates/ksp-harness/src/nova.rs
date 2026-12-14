@@ -295,6 +295,14 @@ pub(crate) fn server_log_problems(ctx: &mut Ctx, from_line: usize) -> Result<Vec
         .collect())
 }
 
+/// Every line of the server log from `from_line` on, as written.
+pub(crate) fn server_log_since(ctx: &mut Ctx, from_line: usize) -> Result<Vec<String>> {
+    let s = status(ctx)?;
+    let path = s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?;
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+    Ok(text.lines().skip(from_line).map(str::to_string).collect())
+}
+
 pub(crate) fn server_log_lines(ctx: &mut Ctx) -> Result<usize> {
     let s = status(ctx)?;
     let path = s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?;
