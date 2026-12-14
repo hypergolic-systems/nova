@@ -98,7 +98,7 @@ Source: `world.rs` `Part::feeds`, `stage_number`. Open (by stage number or by de
 Source: `craft.rs` `set_tank_feeds`, `leaves_with`. Open: DEC-28.
 
 **STAGE-43 · Provisional · Ported.** In the editor a tank's marks are set on its row under "Feeds": its own stage first (not a choice), then a switch for each other stage, named by what drops it in the staging stack ("what stage 3 drops", "what is never dropped") with the engines that leave with it, in the order they drain (STAGE-23). A mark that no longer names a stage any part leaves with is listed as feeding nothing, with Remove. A marked tank's row says how many other stages it feeds ("feeds 1 more"), and the staging stack says under a stage what tanks it drops and what else they feed ("drops FL-T800 Booster Tank ×4, also feeding what stage 3 drops").
-Source: new UI `TankEditor.svelte`, `TankLoadout.svelte`, `StagingStack.svelte`; `staging/build.ts` `feedStages`, `dropsOf`; tests as STAGE-20. Open: DEC-97.
+Source: new UI `TankEditor.svelte`, `TankLoadout.svelte`, `StagingStack.svelte`; `staging/build.ts` `feedStages`, `dropsOf`; tests as STAGE-20. Open: DEC-108.
 
 **STAGE-22 · Provisional · Differs.** Parts dropped by the same staging event are one stage and share propellant: two boosters that leave together feed each other's engines.
 Source: `docs/solver-spec.md` §3.5; `world.rs` `discard_stages`. Port: differs from the old design, where each decoupler's subtree was a pool of its own and two boosters shared nothing (`VirtualVessel.cs` `WalkPartTree`: a new node per decoupler). Open: DEC-29.

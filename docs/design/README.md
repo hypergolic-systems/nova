@@ -21,6 +21,8 @@ A spec does not describe visual styling (colour, type, layout, spacing) or imple
 | Tanks, loadouts, resources, insulation, boil-off | [`tanks.md`](tanks.md) | `TANK-` |
 | Stages, firing order, decouplers, feed and drain order, the staging stack | [`staging.md`](staging.md) | `STAGE-` |
 | Engines, propellants, thrust, throttle, ignition, gimbal, flameout | [`engines.md`](engines.md) | `ENG-` |
+| Electrical power: batteries, generation, consumers and who is served first, the power view | [`power.md`](power.md) | `POW-` |
+| The editor's craft: building, name, undo and redo, craft files, launch, revert | [`editor.md`](editor.md) | `EDIT-` |
 | Decisions, open and decided | [`decisions.md`](decisions.md) | `DEC-` |
 
 Systems with no spec yet are listed at the end of `decisions.md`, with the open decisions that wait for them.

@@ -186,10 +186,10 @@ Source: old UI `TankRowEditor.svelte` (the live-apply effect, `revert`). Port: e
 Source: `craft.rs` `check_fits`; `docs/ui-design.md` §18.2. Open (the server refusing, against the UI greying out what would be refused): DEC-33.
 
 **TANK-56 · Provisional · Ported.** In the editor a tank the player emptied and a tank not loaded yet look different. Not loaded: a grey advisory ring and the reason on its row, and open, a dashed outline reading "Nothing in it yet". Emptied: "emptied by hand" on its row with no mark, and open, the empty bar reading "Emptied by hand" and what would fill it again. Both read "empty" where the percentage would be, and the tanks heading counts each ("1 not loaded: it launches empty; 1 emptied by hand").
-Source: new UI `TankLoadout.svelte`, `TankEditor.svelte`; `loadout/server-e2e.test.ts` "TANK-39, TANK-22 …". Open: DEC-97.
+Source: new UI `TankLoadout.svelte`, `TankEditor.svelte`; `loadout/server-e2e.test.ts` "TANK-39, TANK-22 …". Open: DEC-108.
 
 **TANK-57 · Provisional · Ported.** The starting-amount slider sends one change when it is let go, and one per key: Left and Right a hundredth of the slice, Shift or Page Up and Down a tenth, Home empty, End full. Within half a percent of either end it lands on that end exactly; otherwise amounts are kept to a tenth of a litre. While the pointer holds it, the slider and the tank's bar follow the pointer ahead of the server; nothing else does.
-Source: new UI `TankEditor.svelte` (`onfilldown`, `onfillkey`), `loadout/build.ts` `amountAt`; `editor.test.ts` "sets an amount by dragging …", "sets an amount from the keyboard …". Open: DEC-98.
+Source: new UI `TankEditor.svelte` (`onfilldown`, `onfillkey`), `loadout/build.ts` `amountAt`; `editor.test.ts` "sets an amount by dragging …", "sets an amount from the keyboard …". Open: DEC-109.
 
 **TANK-47 · Provisional · Ported.** In the editor, symmetric tanks that are loaded alike are one row with a count and are changed together in one step; a member loaded differently is a row of its own. (The old editor listed every tank separately and changed one at a time.)
 Source: new UI `loadout/build.ts` `tankGroups`; `SetTankLoadout { parts }` is all or nothing (`craft.rs` `set_tank_loadout`).
