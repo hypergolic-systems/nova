@@ -8,7 +8,7 @@ They were first extracted on 2026-12-13 from the old mod (`mod/Nova.Core`, `mod/
 
 | Layer | Answers | Where |
 |---|---|---|
-| Vision | Why Nova exists, who it is for, the order mechanics are built in | `docs/game-design.md`. Not yet in the repository: it is an untracked draft in the owner's working copy. |
+| Vision | Why Nova exists, who it is for, the order mechanics are built in | `docs/game-design.md` |
 | Behaviour specs | What the player sees and can do, and what the game does, with numbers and units | `docs/design/` (these documents) |
 | Architecture and visual system | How it is built; how it looks | `docs/architecture.md`, `docs/solver-spec.md`, `docs/topic-protocol.md`; `docs/ui-design.md` |
 

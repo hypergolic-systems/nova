@@ -5,7 +5,7 @@ One log of design decisions, open and decided. How it is used: [`README.md`](REA
 - An id (`DEC-n`) is stable and never reused. New entries take the next free number.
 - *Rules* names the rules a decision affects. "No spec yet" means the system has no behaviour spec (§4); the decision waits there.
 - This log does not repeat the architecture's own decision table (`docs/architecture.md` §2, D1 to D26) except where a decision fixes what the player sees or can do.
-- The vision document's open questions (`docs/game-design.md` §7, not yet in the repository) stay with that document.
+- The vision document's open questions (`docs/game-design.md` §7) stay with that document.
 
 Sources seeded from, on 2026-12-13: `docs/architecture.md` §13; `docs/solver-spec.md` §9; `docs/topic-protocol.md` §12; `docs/ui-design.md` §13, §14.9, §16.9, §17.9, §19.5; `docs/stock-parts.md` §11; the owner's working sessions of 2026-12-09 to 2026-12-13; and what the extraction of the first three specs found.
 
