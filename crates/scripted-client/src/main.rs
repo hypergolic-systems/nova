@@ -56,6 +56,15 @@ struct Args {
     editor: Option<String>,
     #[arg(long)]
     editor_hold: bool,
+    /// Instead of flying the demonstration: build this craft (power) of
+    /// Nova's stock parts in the editor, launch it to the pad and hold it
+    /// there, moving time on only when asked: `run <seconds>`,
+    /// `until <condition> [<max seconds>]`, `state` and `quit` as lines on
+    /// standard input. The server must run on the shipped definitions, with
+    /// the craft's PART configs for stock's titles (`--gamedata
+    /// crates/scripted-client/fixtures/power/GameData --definitions data`).
+    #[arg(long)]
+    flight: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -79,6 +88,12 @@ fn main() -> Result<()> {
                 std::thread::park();
             }
         }
+        return session.serve(&mut client, std::io::stdin().lock(), std::io::stdout());
+    }
+    if let Some(craft) = &args.flight {
+        let mut session = nova_scripted_client::flight_session::open(&mut client, &token, craft)?;
+        // One line a test can wait for: the vessel and its parts' ids.
+        println!("{}", session.announce());
         return session.serve(&mut client, std::io::stdin().lock(), std::io::stdout());
     }
     let remote = match args.commands.as_deref().map(scenario::Remote::listen).transpose()? {

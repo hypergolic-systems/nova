@@ -15,6 +15,9 @@
 //!   reported to the server after each change.
 //! - [`editor_session`]: a craft built in that editor and held open, for UI
 //!   development and UI tests of the staging stack.
+//! - [`flight_session`]: a craft of stock parts launched to the pad and
+//!   held there, time moved on only when asked, for UI tests of the power
+//!   view.
 //! - [`topics`]: [`TopicProbe`], a minimal topic-channel client, so a test
 //!   can watch what the UI would see during a scripted flight.
 //! - [`scenario`]: the looping demonstration flight the binary plays for UI
@@ -29,6 +32,7 @@ pub mod client;
 pub mod control;
 pub mod editor;
 pub mod editor_session;
+pub mod flight_session;
 pub mod physics;
 pub mod scenario;
 pub mod server;
