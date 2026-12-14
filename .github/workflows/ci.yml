@@ -56,7 +56,7 @@ jobs:
       # <Reference> resolution the projects rely on.
       - name: Build Dragonglass mod (sibling)
         working-directory: dragonglass
-        run: just legacy-build
+        run: just mod-build
 
       - name: Sync Dragonglass stubs
         run: just sync-dragonglass-stubs
