@@ -1,3 +1,4 @@
+import { partDefFromWire } from '../craft/part-info';
 // THE WIRE ADAPTER for the editor's craft. The only file in the app that
 // knows the shape of nova-server's EDITOR_CRAFT payload and of the editor
 // commands (proto/nova_topics.proto; docs/topic-protocol.md §5.4). If the
@@ -150,6 +151,7 @@ export function catalogFromWire(w: Catalog): CatalogDoc {
       abbreviation: i.abbreviation,
       boiloffFraction: [...i.boiloffFraction],
     })),
+    parts: new Map(w.parts.map((p) => [p.name, partDefFromWire(p)])),
   };
 }
 

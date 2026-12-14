@@ -21,6 +21,8 @@
     get partCount() { return design.partCount; },
     get stageableCount() { return design.stageableCount; },
     looseParts: 0,
+    get deltaV() { return design.deltaV; },
+    get previewProblem() { return design.previewProblem; },
     busy: false,
     refusal: null,
     act: () => {},

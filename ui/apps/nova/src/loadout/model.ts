@@ -1,3 +1,4 @@
+import type { PartDef } from '../craft/part-info';
 // The tank loadout of a craft in the editor, as Nova's views know it.
 // Nothing here is the wire (see staging/wire.ts, the one adapter).
 //
@@ -48,6 +49,8 @@ export interface CatalogTier {
 export interface CatalogDoc {
   resources: CatalogResource[];
   tiers: CatalogTier[];
+  /** Every part the server simulates, by name (EDIT-36, ENG-22). */
+  parts?: Map<string, PartDef>;
 }
 
 export type LoadoutSlice = DocTank;

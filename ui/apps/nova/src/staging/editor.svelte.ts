@@ -68,6 +68,12 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     get looseParts() {
       return doc?.looseParts ?? 0;
     },
+    get deltaV() {
+      return built?.deltaV;
+    },
+    get previewProblem() {
+      return doc?.previewProblem ?? '';
+    },
     get busy() {
       return commands.busy;
     },

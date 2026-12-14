@@ -16,9 +16,10 @@ import { useStageOps } from '@dragonglass/telemetry/svelte';
 import { onDestroy } from 'svelte';
 import type { CraftFilesModel } from '../../craft/model';
 import { useEditorCraft, type EditorCraft } from '../../staging/editor.svelte';
-import { stagingHeadline } from '../../staging/model';
 import type { VesselViewModel } from '../view-model';
-import { EDITOR_UNSERVED, designPower, designPropulsion } from './editor-build';
+import { editorModel } from './editor-model';
+
+export { editorModel };
 
 export interface EditorModelRef {
   readonly current: VesselViewModel;
@@ -26,50 +27,6 @@ export interface EditorModelRef {
   /** The document and its models, for what the editor's HUD draws beside
    *  the view (the part menu). */
   readonly craft: EditorCraft;
-}
-
-/** A pure function of the document and its models: the editor's view. */
-export function editorModel(craft: EditorCraft, focusPart: number | null, highlight: (ids: string[]) => void): VesselViewModel {
-  const doc = craft.doc;
-  const prp = designPropulsion(doc, craft.loadout, focusPart);
-  const pwr = designPower(doc);
-  const parts = doc?.parts.length ?? 0;
-  return {
-    vessel: {
-      id: 'editor',
-      name: doc?.name || 'Unnamed craft',
-      kind: 'Vessel',
-      situation: doc ? `${parts} ${parts === 1 ? 'part' : 'parts'}` : '',
-      body: '',
-      crew: 0,
-      parts,
-      launchedUt: Number.NaN,
-      orbit: { body: '', ap: null, pe: null, period: null, inclination: null },
-      subsystems: { ...(prp.subsystem ? { prp: prp.subsystem } : {}), ...(pwr.subsystem ? { pwr: pwr.subsystem } : {}) },
-    },
-    loaded: true,
-    notices: [],
-    ut: 0,
-    mode: 'design',
-    craft: craft.status,
-    forecasts: false,
-    extras: { prp: prp.extras, pwr: pwr.extras },
-    extraSections: [
-      {
-        id: 'staging',
-        title: 'Staging',
-        headline: stagingHeadline(craft.staging),
-        instruments: [{ kind: 'staging', id: 'staging', model: craft.staging }],
-      },
-    ],
-    // Only with a document: before one, nothing is known either way.
-    unserved: doc && parts > 0 ? EDITOR_UNSERVED : [],
-    unservedBy: 'nova-server',
-    // Design mode has no switches: the craft is configured by the loadout
-    // editor, the staging stack and the craft bar.
-    control: () => {},
-    highlight,
-  };
 }
 
 export function useEditorCraftModel(focusPartId: () => string | null): EditorModelRef {

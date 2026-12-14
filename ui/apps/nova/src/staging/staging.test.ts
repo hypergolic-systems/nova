@@ -96,7 +96,9 @@ describe('craftStatus and the headline', () => {
   });
 
   it('answers the closed section in a few words', () => {
-    const head = (name: string) => stagingHeadline({ status: 'ready', ...buildStaging(fixture(name)) });
+    // The count, then the craft's delta-v where the server has burnt it
+    // (STAGE-60), checked in power.test.ts.
+    const head = (name: string) => stagingHeadline({ status: 'ready', ...buildStaging(fixture(name)) }).replace(/ {2}Δv [\d,]+ m\/s$/, '');
     expect(head('three-stage')).toBe('4 stages');
     expect(head('unstaged')).toBe('3 stages, 1 not staged');
     expect(head('satellite')).toBe('Nothing to stage');
@@ -244,7 +246,10 @@ describe('the wire adapter', () => {
     const doc = craftFromWire(wire);
     expect(doc).toMatchObject({ name: 'Nova Explorer', looseParts: 3, launchable: true, problem: '', root: wire.root });
     expect(doc.parts.map((p) => [p.id, p.parent, p.stage, p.stageable])).toEqual(wire.parts.map((p) => [p.id, p.parent, p.stage, p.stageable]));
-    expect(doc.stages).toEqual(wire.stages.map((s) => ({ id: s.id, parts: s.parts, looseParts: s.looseParts })));
+    expect(doc.stages).toEqual(wire.stages.map((s) => ({
+      id: s.id, parts: s.parts, looseParts: s.looseParts,
+      preview: s.preview ? { deltaV: s.preview.deltaV, twr: s.preview.twr, burnTime: s.preview.burnTime } : undefined,
+    })));
     expect(doc.stages.map((s) => s.looseParts)).toEqual([1, 1, 0]);
     expect(doc.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks])).toEqual(wire.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, amount: t.amount, tier: t.tier }))]));
   });

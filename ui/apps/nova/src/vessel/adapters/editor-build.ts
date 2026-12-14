@@ -13,7 +13,7 @@ import { designTankRows, propellantMass } from '../../loadout/build';
 import type { CatalogDoc, LoadoutModel } from '../../loadout/model';
 import type { CraftDoc } from '../../staging/model';
 import { fmtMass } from '../../components/loadout/codes';
-import { fmtPercent } from '../../ui/format';
+import { fmtEta, fmtPercent, fmtQty } from '../../ui/format';
 import { batteryStore, groupUnits, powerSubsystem, qty, tankStores, totalOf } from '../build';
 import type { Instrument, SectionExtras } from '../view-model';
 
@@ -27,36 +27,42 @@ export interface DesignPropulsion {
  *  describe yet, named so their absence is not read as "none". */
 export const EDITOR_UNSERVED: SubsystemId[] = ['com'];
 
-/** What each rated device is, as the power view names it. */
-const RATED_KIND: Record<number, string> = {
-  [PowerDeviceKind.LOAD]: 'avionics',
-  [PowerDeviceKind.SOLAR_PANEL]: 'solar panel',
-  [PowerDeviceKind.FUEL_CELL]: 'fuel cell',
-  [PowerDeviceKind.RTG]: 'RTG, when new',
-  [PowerDeviceKind.GENERATOR]: 'generator',
-  [PowerDeviceKind.CRYOCOOLER]: 'cryocoolers at full',
-  [PowerDeviceKind.LIGHT]: 'light',
-  [PowerDeviceKind.REACTION_WHEEL]: 'reaction wheel, recharging',
-  [PowerDeviceKind.ION_ENGINE]: 'ion engine at full',
-  [PowerDeviceKind.RADIATOR_PUMP]: 'radiator pump at full',
-  [PowerDeviceKind.LANDING_LEG]: 'landing-leg motor',
-};
+/** What each rated device is, as the power view names it: a group's name
+ *  and, for a row standing alone, its note. In the order the old editor's
+ *  power view listed them (POW-26, POW-28). */
+const RATED_KIND: [PowerDeviceKind, string, string][] = [
+  [PowerDeviceKind.SOLAR_PANEL, 'Solar panels', 'solar panel, full rating'],
+  [PowerDeviceKind.RTG, 'RTGs', 'RTG, when new'],
+  [PowerDeviceKind.GENERATOR, 'Generators', 'generator'],
+  [PowerDeviceKind.FUEL_CELL, 'Fuel cells', 'fuel cell, full output'],
+  [PowerDeviceKind.LOAD, 'Avionics', 'avionics'],
+  [PowerDeviceKind.REACTION_WHEEL, 'Reaction wheels', 'reaction wheel, recharging'],
+  [PowerDeviceKind.LIGHT, 'Lights', 'light'],
+  [PowerDeviceKind.ION_ENGINE, 'Ion engines', 'ion engine at full'],
+  [PowerDeviceKind.CRYOCOOLER, 'Cryocoolers', 'cryocoolers at full'],
+  [PowerDeviceKind.RADIATOR_PUMP, 'Radiator pumps', 'radiator pump at full'],
+  [PowerDeviceKind.LANDING_LEG, 'Landing-leg motors', 'landing-leg motor'],
+];
 
 /** The editor's power section from the server's rated figures (POW-28):
- *  each part's generation and consumption, the batteries' capacity, and
- *  the server's sums. Nothing is worked out here but grouping. */
+ *  generation, consumption and storage as the old editor's power view
+ *  showed them, each kind a group with its total, and the budget the
+ *  server summed. The one figure worked out here is how long the
+ *  batteries alone carry the rated loads (POW-60). */
 export function designPower(doc: CraftDoc | undefined): { subsystem: Subsystem | undefined; extras: SectionExtras } {
   if (!doc?.powerBudget) return { subsystem: undefined, extras: {} };
-  const supply: Unit[] = [];
-  const demand: Unit[] = [];
+  const byKind = new Map<number, Unit[]>();
   const batteries: Store[] = [];
   const parts: Record<string, string[]> = {};
+  const producing = new Set<number>();
   for (const p of doc.parts) {
     p.ratedPower.forEach((r, i) => {
       const id = `pwr/rated/${p.id}:${i}`;
-      const u: Unit = { id, name: p.title, count: 1, active: 1, state: 'on', value: Math.abs(r.watts), note: RATED_KIND[r.kind] };
+      const kind = RATED_KIND.find(([k]) => k === r.kind);
+      const u: Unit = { id, name: p.title, count: 1, active: 1, state: 'on', value: Math.abs(r.watts), note: kind?.[2] };
       parts[id] = [String(p.id)];
-      (r.watts > 0 ? supply : demand).push(u);
+      if (r.watts > 0) producing.add(r.kind);
+      byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), u]);
     });
     if (p.batteryCapacity > 0) {
       const id = `pwr/ec/${p.id}`;
@@ -64,8 +70,46 @@ export function designPower(doc: CraftDoc | undefined): { subsystem: Subsystem |
       parts[id] = [String(p.id)];
     }
   }
+  const supply: Unit[] = [];
+  const demand: Unit[] = [];
+  const known = new Set(RATED_KIND.map(([k]) => k));
+  for (const [kind, name] of RATED_KIND) {
+    const units = byKind.get(kind);
+    if (!units) continue;
+    const rows = groupUnits(`pwr/rated/${kind}`, name, units);
+    (producing.has(kind) ? supply : demand).push(...rows);
+    for (const r of rows) if (r.children) parts[r.id] = r.children.flatMap((c) => parts[c.id] ?? []);
+  }
+  for (const [kind, units] of byKind) {
+    if (known.has(kind)) continue;
+    (producing.has(kind) ? supply : demand).push(...units);
+  }
   const sub = powerSubsystem(batteryStore(batteries, 0), supply, demand, doc.powerBudget.generation, 'design');
+  if (sub) {
+    sub.flows[0].ordered = true;
+    sub.flows[1].ordered = true;
+    sub.facts = budgetFacts(doc.powerBudget);
+  }
   return { subsystem: sub, extras: sub ? { parts } : {} };
+}
+
+/** The budget in words: the server's sums, the balance, and how long the
+ *  batteries alone would carry the loads at their rated draw (POW-60).
+ *  Test loads are not counted (POW-21). */
+export function budgetFacts(b: { generation: number; consumption: number; storage: number }): Fact[] {
+  const facts: Fact[] = [];
+  const w = (v: number): { value: string; unit: string } => {
+    const q = fmtQty(Math.abs(v), 'W');
+    return { value: q.text, unit: q.unit };
+  };
+  const net = b.generation - b.consumption;
+  facts.push({ label: net >= 0 ? 'Surplus at rated figures' : 'Deficit at rated figures', ...w(net) });
+  if (b.consumption > 0 && b.storage > 0) {
+    facts.push({ label: 'Batteries alone carry the loads for', value: fmtEta(b.storage / b.consumption) });
+  } else if (b.consumption > 0) {
+    facts.push({ label: 'Batteries alone carry the loads for', value: 'no battery' });
+  }
+  return facts;
 }
 
 /** The engines of the craft as rated-thrust rows: one row per engine,

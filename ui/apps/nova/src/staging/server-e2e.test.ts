@@ -137,7 +137,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
       '2: TD-25 Decoupler ×4',
       '1: LV-T45 Engine ×4',
     ]);
-    expect(stack.text('[data-test=headline]')).toBe('5 stages');
+    expect(stack.text('[data-test=headline]')).toMatch(/^5 stages Δv [\d,]+ m\/s$/);
     expect(stack.text('[data-test=launch]')).toBe('launchable');
     showsTheDocument();
   });
@@ -216,7 +216,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(stack.unstaged()).toEqual(['LV-T45 Engine 1 of 4']);
     expect(document.activeElement?.closest('.stk__un')).not.toBeNull();
     expect(stack.rows()[3]).toBe('1: LV-T45 Engine | LV-T45 Engine ×3 of 4');
-    expect(stack.text('[data-test=headline]')).toBe('4 stages, 1 not staged');
+    expect(stack.text('[data-test=headline]')).toMatch(/^4 stages, 1 not staged Δv [\d,]+ m\/s$/);
     const out = doc!.parts.filter((p) => p.stageable && p.stage === 0);
     expect(out).toHaveLength(1);
     expect(out[0].symmetry).toHaveLength(3);
@@ -246,7 +246,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
       '1: 5 detached parts keep this place',
     ]);
     expect(doc!.stages.map((s) => s.looseParts)).toEqual([5, 1, 4, 0]);
-    expect(stack.text('[data-test=headline]')).toBe('1 stage');
+    expect(stack.text('[data-test=headline]')).toMatch(/^1 stage Δv [\d,]+ m\/s$/);
 
     // The server would refuse to remove such a stage, so the stack does
     // not offer to: no Remove button, and Delete sends nothing.

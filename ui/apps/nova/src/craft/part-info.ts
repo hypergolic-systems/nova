@@ -1,0 +1,225 @@
+// A part definition as the player reads it (EDIT-36, ENG-22, ENG-26): what
+// the part is, its headline figures, and a group per thing it has. From the
+// server's catalogue (`CATALOG.parts`, topic protocol 11) and nothing else,
+// so it can describe a part on the craft (the part menu) as well as one
+// pointed at in the parts list, once the client reports that hover.
+//
+// It is the old parts-list popup (`components/editor/PartInfoPopup.svelte`
+// on `main`) on the data the server has. What the old popup showed and the
+// catalogue does not carry is listed in `PART_INFO_WAITING` and said in
+// one line under the figures, so its absence is not read as "none".
+//
+// Pure: no Svelte, no transport.
+
+import { PowerDeviceKind, type PartInfo as PartInfoWire } from '@nova/topic-client/proto';
+import { resourceMeta } from '../components/resource/resource-codes';
+import { fmtQty } from '../ui/format';
+
+/** What the view needs of a part definition. No wire types. */
+export interface PartDef {
+  name: string;
+  title: string;
+  /** Kilograms, tanks empty. */
+  dryMass: number;
+  command: boolean;
+  decoupler: boolean;
+  /** Litres; 0 for no tank. */
+  tankVolume: number;
+  engine?: {
+    /** booster, sustainer, vacuum, ionic: a label (ENG-26); '' if none. */
+    class: string;
+    /** Newtons, vacuum. */
+    maxThrust: number;
+    /** Seconds, vacuum. */
+    isp: number;
+    /** Degrees; 0 for none. */
+    gimbalRange: number;
+    /** Shares by volume, summing to 1. */
+    propellants: { resource: string; fraction: number }[];
+    solidMotor: boolean;
+  };
+  /** Watts: positive for generation, negative for consumption. */
+  ratedPower: { kind: number; watts: number }[];
+  /** Joules; 0 for none. */
+  batteryCapacity: number;
+}
+
+export function partDefFromWire(w: PartInfoWire): PartDef {
+  return {
+    name: w.name,
+    title: w.title,
+    dryMass: w.dryMass,
+    command: w.command,
+    decoupler: w.decoupler,
+    tankVolume: w.tankVolume,
+    engine: w.engine
+      ? {
+          class: w.engine.class,
+          maxThrust: w.engine.maxThrust,
+          isp: w.engine.isp,
+          gimbalRange: w.engine.gimbalRange,
+          propellants: w.engine.propellants.map((p) => ({ resource: p.resource, fraction: p.fraction })),
+          solidMotor: w.engine.solidMotor,
+        }
+      : undefined,
+    ratedPower: w.ratedPower.map((r) => ({ kind: r.kind, watts: r.watts })),
+    batteryCapacity: w.batteryCapacity,
+  };
+}
+
+export interface PartFigure {
+  label: string;
+  value: string;
+}
+
+export interface PartGroup {
+  /** What the part has: "Engine", "Battery". */
+  label: string;
+  /** A word beside it: "booster", "solid motor". */
+  hint?: string;
+  figures: PartFigure[];
+  /** An engine's propellants: code and share by volume. */
+  propellants?: { code: string; share: string }[];
+}
+
+export interface PartSheet {
+  title: string;
+  /** What it is, in words: "Booster engine", "Probe core", "Fuel tank". */
+  kind: string;
+  /** Up to three figures that say the most about it. */
+  headline: PartFigure[];
+  dryMass: string;
+  groups: PartGroup[];
+}
+
+const G0 = 9.80665;
+
+const q = (v: number, unit: string): string => {
+  const x = fmtQty(v, unit);
+  return `${x.text} ${x.unit}`;
+};
+
+const POWER_LABEL: Partial<Record<number, string>> = {
+  [PowerDeviceKind.LOAD]: 'Avionics',
+  [PowerDeviceKind.SOLAR_PANEL]: 'Solar panel',
+  [PowerDeviceKind.FUEL_CELL]: 'Fuel cell',
+  [PowerDeviceKind.GENERATOR]: 'Generator',
+  [PowerDeviceKind.RTG]: 'RTG',
+  [PowerDeviceKind.CRYOCOOLER]: 'Cryocoolers',
+  [PowerDeviceKind.LIGHT]: 'Light',
+  [PowerDeviceKind.REACTION_WHEEL]: 'Reaction wheel',
+  [PowerDeviceKind.ION_ENGINE]: 'Ion engine',
+  [PowerDeviceKind.RADIATOR_PUMP]: 'Radiator pump',
+  [PowerDeviceKind.LANDING_LEG]: 'Landing-leg motor',
+};
+
+/** What a figure of rated power means, beside its watts. */
+const POWER_HINT: Partial<Record<number, string>> = {
+  [PowerDeviceKind.SOLAR_PANEL]: 'in full sun',
+  [PowerDeviceKind.RTG]: 'when new',
+  [PowerDeviceKind.FUEL_CELL]: 'at full output',
+  [PowerDeviceKind.LOAD]: 'all the time',
+  [PowerDeviceKind.REACTION_WHEEL]: 'recharging',
+  [PowerDeviceKind.ION_ENGINE]: 'at full thrust',
+  [PowerDeviceKind.CRYOCOOLER]: 'at their highest stage',
+  [PowerDeviceKind.RADIATOR_PUMP]: 'at full cooling',
+  [PowerDeviceKind.LANDING_LEG]: 'while moving',
+};
+
+function capitalised(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/** The sheet the popup draws for one part definition. */
+export function partSheet(def: PartDef): PartSheet {
+  const groups: PartGroup[] = [];
+  const headline: PartFigure[] = [];
+  let kind = 'Structural part';
+  const e = def.engine;
+  const power = def.ratedPower;
+  const producing = power.filter((p) => p.watts > 0);
+
+  if (e) {
+    const cls = e.class.trim();
+    kind = e.solidMotor ? 'Solid rocket motor' : cls ? `${capitalised(cls)} engine` : 'Engine';
+    const flow = e.isp > 0 ? e.maxThrust / (e.isp * G0) : 0;
+    const figures: PartFigure[] = [
+      { label: 'Thrust', value: q(e.maxThrust, 'N') },
+      { label: 'Specific impulse', value: `${Math.round(e.isp)} s` },
+    ];
+    if (e.gimbalRange > 0) figures.push({ label: 'Gimbal', value: `±${e.gimbalRange.toFixed(1)}°` });
+    // What it burns at full throttle (ENG-8): thrust over Isp times g₀.
+    if (flow > 0) figures.push({ label: 'Mass flow', value: `${q(flow, 'kg')}/s` });
+    groups.push({
+      label: e.solidMotor ? 'Solid rocket motor' : 'Engine',
+      hint: cls && !e.solidMotor ? cls : e.solidMotor ? 'burns to empty once lit' : undefined,
+      figures,
+      propellants: e.propellants.map((p) => ({ code: resourceMeta(p.resource).code, share: `${Math.round(p.fraction * 100)}%` })),
+    });
+    headline.push({ label: 'Thrust', value: q(e.maxThrust, 'N') }, { label: 'Isp', value: `${Math.round(e.isp)} s` });
+    if (e.propellants.length > 0) headline.push({ label: 'Burns', value: e.propellants.map((p) => resourceMeta(p.resource).code).join(' + ') });
+  }
+  if (def.tankVolume > 0) {
+    if (!e) {
+      kind = 'Tank';
+      headline.push({ label: 'Volume', value: q(def.tankVolume, 'L') });
+    }
+    groups.push({ label: 'Tank', figures: [{ label: 'Volume', value: q(def.tankVolume, 'L') }] });
+  }
+  if (def.batteryCapacity > 0) {
+    // A battery's rate is its capacity over an hour (POW-4); the server's
+    // catalogue does not carry it, so it is not shown.
+    groups.push({ label: 'Battery', figures: [{ label: 'Capacity', value: `${q(def.batteryCapacity, 'J')} (${q(def.batteryCapacity / 3600, 'Wh')})` }] });
+  }
+  for (const p of power) {
+    groups.push({
+      label: POWER_LABEL[p.kind] ?? 'Electrical device',
+      hint: POWER_HINT[p.kind],
+      figures: [{ label: p.watts > 0 ? 'Gives' : 'Draws', value: q(Math.abs(p.watts), 'W') }],
+    });
+  }
+  if (def.command) {
+    groups.push({ label: 'Command', figures: [], hint: 'the vessel can be flown from it' });
+  }
+  if (def.decoupler) {
+    groups.push({ label: 'Decoupler', figures: [], hint: 'separates the vessel when its stage fires' });
+  }
+
+  if (!e) {
+    if (def.command) {
+      kind = 'Command part';
+      const avionics = power.find((p) => p.kind === PowerDeviceKind.LOAD);
+      if (avionics) headline.push({ label: 'Avionics', value: q(-avionics.watts, 'W') });
+      if (def.batteryCapacity > 0) headline.push({ label: 'Battery', value: q(def.batteryCapacity, 'J') });
+    } else if (producing.length > 0) {
+      const main = producing[0];
+      kind = POWER_LABEL[main.kind] ?? 'Generator';
+      headline.push({ label: 'Gives', value: q(main.watts, 'W') });
+      if (POWER_HINT[main.kind]) headline.push({ label: 'When', value: POWER_HINT[main.kind]! });
+    } else if (def.batteryCapacity > 0 && def.tankVolume === 0) {
+      kind = 'Battery';
+      headline.push({ label: 'Capacity', value: q(def.batteryCapacity, 'J') });
+    } else if (def.decoupler) {
+      kind = 'Decoupler';
+    } else if (power.length > 0 && def.tankVolume === 0) {
+      kind = POWER_LABEL[power[0].kind] ?? 'Electrical part';
+      headline.push({ label: 'Draws', value: q(-power[0].watts, 'W') });
+    }
+  }
+  return { title: def.title, kind, headline: headline.slice(0, 3), dryMass: q(def.dryMass, 'kg'), groups };
+}
+
+/** What the old popup showed that the server's catalogue does not carry,
+ *  by rule (EDIT-36, ENG-22, ENG-26): a request to the server, listed in
+ *  docs/ui-design.md §21. */
+export const PART_INFO_WAITING = [
+  'manufacturer, description and cost',
+  'a battery\'s rate',
+  'a fuel cell\'s reactant rates',
+  'whether a panel tracks the sun or unfolds',
+  'an RTG\'s half-life and heat',
+  'a wheel\'s torque',
+  'a decoupler\'s impulse',
+  'the tank\'s own loadout',
+  'antennas, radiators, crew seats, data storage and docking ports',
+];

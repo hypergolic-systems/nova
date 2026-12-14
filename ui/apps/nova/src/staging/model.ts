@@ -199,6 +199,9 @@ export interface StageRow {
   drops: StageDrop[];
   /** Its delta-v and thrust-to-weight, from the server (STAGE-29). */
   preview?: StagePreview;
+  /** Its delta-v and that of every stage that fires after it, m/s: what
+   *  is left from its ignition on (STAGE-60). Undefined with no preview. */
+  deltaVFromHere?: number;
 }
 
 /** Tanks of one kind that one stage drops, alike in what they feed. */
@@ -255,6 +258,11 @@ export interface StagingModel {
   partCount: number;
   stageableCount: number;
   looseParts: number;
+  /** The craft's delta-v, every stage's together (STAGE-60); undefined
+   *  until the server has burnt the craft, or when it cannot be. */
+  deltaV?: number;
+  /** Why the stages have no delta-v (STAGE-52); '' otherwise. */
+  previewProblem: string;
   /** A command is on its way: the stack holds still until it is answered. */
   busy: boolean;
   /** Why the last command was not carried out; null when it was. */
@@ -277,11 +285,28 @@ export interface CraftStatus {
 }
 
 /** "3 stages", for a section's headline. */
-export function stagingHeadline(m: Pick<StagingModel, 'status' | 'stages' | 'unstaged' | 'stageableCount'>): string {
+/** Delta-v as the old stack wrote it: whole metres a second, thousands
+ *  grouped; a dash for none (STAGE-60). */
+export function fmtDeltaV(v: number | undefined): string {
+  if (v === undefined || !Number.isFinite(v) || v <= 0) return '—';
+  return Math.round(v).toLocaleString('en-US');
+}
+
+/** Thrust-to-weight as the old stack wrote it: two decimals below 10, one
+ *  below 100, none above; a dash for a stage that burns nothing. */
+export function fmtTwr(v: number | undefined): string {
+  if (v === undefined || !Number.isFinite(v) || v <= 0) return '—';
+  if (v >= 100) return String(Math.round(v));
+  if (v >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+}
+
+export function stagingHeadline(m: Pick<StagingModel, 'status' | 'stages' | 'unstaged' | 'stageableCount'> & Partial<Pick<StagingModel, 'deltaV'>>): string {
   if (m.status !== 'ready') return m.status === 'waiting' ? '' : m.status === 'offline' ? 'No server' : 'No craft';
   if (m.stageableCount === 0 && m.stages.length === 0) return 'Nothing to stage';
   const filled = m.stages.filter((s) => s.partCount > 0).length;
   const loose = m.unstaged.reduce((n, g) => n + g.parts.length, 0);
   const stages = `${filled} ${filled === 1 ? 'stage' : 'stages'}`;
-  return loose > 0 ? `${stages}, ${loose} not staged` : stages;
+  const counted = loose > 0 ? `${stages}, ${loose} not staged` : stages;
+  return m.deltaV !== undefined && m.deltaV > 0 ? `${counted}  Δv ${fmtDeltaV(m.deltaV)} m/s` : counted;
 }

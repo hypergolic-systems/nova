@@ -40,7 +40,7 @@
   import { startDrag, type Drag } from '../../ui/drag';
   import { splitGroup } from '../../staging/build';
   import { intentFor, nextTarget, targetAt, targetKey, type Carried, type DropTarget, type RowBox } from '../../staging/drop';
-  import type { StageGroup, StageRow, StagingModel } from '../../staging/model';
+  import { fmtDeltaV, fmtTwr, type StageGroup, type StageRow, type StagingModel } from '../../staging/model';
   import Button from '../../ui/Button.svelte';
   import Refusal from '../../ui/Refusal.svelte';
   import StageGlyph from './StageGlyph.svelte';
@@ -461,6 +461,10 @@
       {/if}
     </div>
 
+    {#if model.previewProblem && rows.length > 0}
+      <!-- STAGE-52: no delta-v anywhere, and why, in the server's words. -->
+      <p class="stk__nodv" data-test="preview-problem">No Δv: {model.previewProblem}</p>
+    {/if}
     <div class="stk__list" role="list" aria-label="Stages, last to fire at the top">
       {#each rows as r (r.stage.id)}
         {@render gap(r.stage.index + 1)}
@@ -497,11 +501,16 @@
                 {/if}
               </div>
             {/each}
-            {#if r.stage.preview && r.stage.partCount > 0}
+            {#if r.stage.preview && r.stage.partCount > 0 && !model.previewProblem}
               <!-- What the server's burn of the craft gives this stage
-                   (STAGE-29): delta-v, and thrust-to-weight at ignition. -->
-              <div class="stk__dv">
-                {Math.round(r.stage.preview.deltaV)} m/s{r.stage.preview.twr > 0 ? `, TWR ${r.stage.preview.twr.toFixed(2)}` : ''}
+                   (STAGE-29), as the old stack read: its delta-v, what is
+                   left from its ignition on, and thrust-to-weight at
+                   ignition (STAGE-60). A stage that burns nothing reads a
+                   dash. -->
+              <div class="stk__dv" data-test="stage-dv">
+                <span class="stk__dvk">Δv</span><span class="stk__dvv">{fmtDeltaV(r.stage.preview.deltaV)}{#if r.stage.preview.deltaV > 0}<span class="nv-unit"> m/s</span>{/if}</span>
+                <span class="stk__dvk">total</span><span class="stk__dvv">{fmtDeltaV(r.stage.deltaVFromHere)}{#if (r.stage.deltaVFromHere ?? 0) > 0}<span class="nv-unit"> m/s</span>{/if}</span>
+                <span class="stk__dvk">TWR</span><span class="stk__dvv">{fmtTwr(r.stage.preview.twr)}</span>
               </div>
             {/if}
             {#each r.stage.drops as d (`${d.title}|${d.feeds.join('|')}`)}
@@ -517,7 +526,12 @@
       {@render gap(0)}
     </div>
     {#if rows.length > 0}
-      <div class="stk__first">{design ? 'Fires first' : 'Fires next'}</div>
+      <div class="stk__first">
+        <span>{design ? 'Fires first' : 'Fires next'}</span>
+        {#if model.deltaV !== undefined && model.deltaV > 0}
+          <span class="stk__alldv" data-test="craft-dv">Δv in all <b>{fmtDeltaV(model.deltaV)}</b><span class="nv-unit"> m/s</span></span>
+        {/if}
+      </div>
     {/if}
 
     {#if unstaged.length > 0 || (carried?.kind === 'parts' && carried.from !== 0)}
@@ -673,11 +687,27 @@
   }
 
   /* A quiet line, not a row: it cannot be carried. */
-  .stk__dv { padding: 0 6px 3px 26px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; font-variant-numeric: tabular-nums; }
+  /* The stage's figures: three label and value pairs on one line, the
+     values in the row colour so they read at a glance down the stack. */
+  .stk__dv {
+    display: grid;
+    grid-template-columns: auto minmax(52px, auto) auto minmax(60px, auto) auto minmax(28px, auto);
+    justify-content: start;
+    column-gap: 5px;
+    padding: 0 6px 3px 26px;
+    font-size: var(--nv-t-micro);
+    line-height: 15px;
+    font-variant-numeric: tabular-nums;
+  }
+  .stk__dvk { color: var(--nv-fg-3); }
+  .stk__dvv { color: var(--nv-fg); text-align: right; white-space: nowrap; margin-right: 8px; }
+  .stk__nodv { margin: 0 0 4px; color: var(--nv-fg-2); line-height: 1.35; }
+  .stk__alldv { margin-left: auto; color: var(--nv-fg-2); }
+  .stk__alldv b { color: var(--nv-fg); }
   .stk__drop { padding: 0 6px 3px 26px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; }
   .stk__drop--feeds { color: var(--nv-fg-2); }
 
-  .stk__first { padding-left: 1px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; }
+  .stk__first { display: flex; align-items: baseline; gap: 8px; padding-left: 1px; color: var(--nv-fg-3); font-size: var(--nv-t-micro); line-height: 14px; }
 
   .stk__un {
     margin-top: 8px;

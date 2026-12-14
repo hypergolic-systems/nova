@@ -62,7 +62,7 @@ describe('what the stack shows', () => {
       '2: TT-38K Radial Decoupler ×4',
       '1: RT-10 "Hammer" Solid Fuel Booster ×4 | LV-T45 "Swivel" Liquid Fuel Engine',
     ]);
-    expect(stack.text('[data-test=headline]')).toBe('4 stages');
+    expect(stack.text('[data-test=headline]')).toMatch(/^4 stages Δv [\d,]+ m\/s$/);
     expect(stack.text('[data-test=launch]')).toBe('launchable');
     expect(stack.all()).toContain('Fires first');
     expect(stack.unstaged()).toEqual([]);
@@ -124,7 +124,7 @@ describe('what the stack shows', () => {
   it('lists parts that could fire and are in no stage, apart from the stages', async () => {
     const { stack } = await ready('unstaged');
     expect(stack.unstaged()).toEqual(['LV-909 "Terrier" Liquid Fuel Engine']);
-    expect(stack.text('[data-test=headline]')).toBe('3 stages, 1 not staged');
+    expect(stack.text('[data-test=headline]')).toMatch(/^3 stages, 1 not staged Δv [\d,]+ m\/s$/);
     expect(stack.rows()[0]).toBe('4: Empty');
   });
 
@@ -238,7 +238,7 @@ describe('changing the order from the keyboard', () => {
     expect(stack.unstaged()).toEqual(['TT-38K Radial Decoupler 1 of 4']);
     // The three that stayed are a group again, and say they are three of four.
     expect(stack.rows()[2]).toBe('2: TT-38K Radial Decoupler ×3 of 4');
-    expect(stack.text('[data-test=headline]')).toBe('4 stages, 1 not staged');
+    expect(stack.text('[data-test=headline]')).toMatch(/^4 stages, 1 not staged Δv [\d,]+ m\/s$/);
   });
 
   it('opens and joins a symmetry group from its count, with the pointer', async () => {

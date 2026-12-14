@@ -10,17 +10,16 @@
   //      section opens and the tank loadout editor scrolls to that part's
   //      tank and opens it.
   //   2. The part menu at the pointer: one-shot actions on that part that
-  //      do not merit a row of the view. Its items come from the craft
-  //      document. Today there are none: the one the old editor had, a
+  //      do not merit a row of the view. "Part information" opens what the
+  //      part is, from the server's catalogue (EDIT-36, ENG-22), in the
+  //      rack under the craft bar. The old menu's other item, a
   //      decoupler's full separation (STAGE-12), needs decoupler options
-  //      on the document, which the server does not have. With no item
-  //      the menu does not open.
+  //      on the document, which the server does not have.
   //
-  // The parts list's hover popup (ENG-22) is not mounted: it read the old
-  // mod's NovaPartInfo topic, which nothing serves under the new client,
-  // and the server's catalogue has no part definitions yet
-  // (docs/ui-design.md §20). `components/editor/PartInfoPopup.svelte` is
-  // kept as the old design of what it showed.
+  // The parts list's hover popup shows the same card once the client
+  // reports which entry of stock's parts list is pointed at; it does not
+  // yet (EDIT-36). `components/editor/PartInfoPopup.svelte` is kept as the
+  // old design of what it showed.
 
   import { onDestroy } from 'svelte';
   import { getKsp } from '@dragonglass/telemetry/svelte';
@@ -29,6 +28,8 @@
   import SideRack from './components/SideRack.svelte';
   import CraftBar from './components/craft/CraftBar.svelte';
   import VesselView from './components/vessel/VesselView.svelte';
+  import PartInfoCard from './components/editor/PartInfoCard.svelte';
+  import { partSheet } from './craft/part-info';
   import type { DocPart } from './staging/model';
   import { useEditorCraftModel } from './vessel/adapters/editor.svelte';
 
@@ -58,10 +59,21 @@
     return () => document.removeEventListener('mousedown', onDown, true);
   });
 
-  /** One-shot actions on a part, from the document. None yet: see the
-   *  note at the top (STAGE-12 waits on decoupler options). */
-  function itemsFor(_part: DocPart): MenuItem[] {
-    return [];
+  // The part whose information is open, by definition name.
+  let infoOf = $state<string | null>(null);
+  const info = $derived.by(() => {
+    const def = infoOf ? editor.craft.loadout.catalog?.parts?.get(infoOf) : undefined;
+    return def ? partSheet(def) : undefined;
+  });
+
+  /** One-shot actions on a part, from the document and the catalogue.
+   *  STAGE-12 (full separation) waits on decoupler options. */
+  function itemsFor(part: DocPart): MenuItem[] {
+    const items: MenuItem[] = [];
+    if (editor.craft.loadout.catalog?.parts?.has(part.name)) {
+      items.push({ label: 'Part information', onSelect: () => (infoOf = part.name) });
+    }
+    return items;
   }
 
   const unsubPaw = ksp.subscribe(PawTopic, (raw) => {
@@ -88,6 +100,7 @@
   >
     {#snippet banner()}
       <CraftBar model={editor.files} />
+      {#if info}<PartInfoCard sheet={info} onclose={() => (infoOf = null)} />{/if}
     {/snippet}
   </VesselView>
 </SideRack>

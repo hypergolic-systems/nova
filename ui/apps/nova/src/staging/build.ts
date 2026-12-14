@@ -12,6 +12,8 @@ export interface BuiltStaging {
   unstaged: StageGroup[];
   partCount: number;
   stageableCount: number;
+  /** Every stage's delta-v together; undefined with no preview. */
+  deltaV?: number;
 }
 
 function kindOf(p: DocPart): StagePartKind {
@@ -53,8 +55,17 @@ export function buildStaging(doc: CraftDoc): BuiltStaging {
     const groups = groupsOf(s.parts, byId);
     return { id: s.id, index, groups, partCount: groups.reduce((n, g) => n + g.parts.length, 0), looseParts: s.looseParts, drops: dropsOf(doc, index + 1, feeds), preview: s.preview };
   });
+  // What is left from each stage's ignition: its own and every later
+  // stage's delta-v, as the old stack's running total (STAGE-60).
+  const previewed = stages.every((s) => s.preview) && stages.length > 0 && !doc.previewProblem;
+  let left = 0;
+  for (let i = stages.length - 1; i >= 0 && previewed; i--) {
+    left += stages[i].preview!.deltaV;
+    stages[i].deltaVFromHere = left;
+  }
   const unstaged = groupsOf(doc.parts.filter((p) => p.stageable && p.stage === 0).map((p) => p.id), byId);
   return {
+    deltaV: previewed ? left : undefined,
     stages,
     unstaged,
     partCount: doc.parts.length,
