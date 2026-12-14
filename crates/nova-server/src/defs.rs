@@ -91,6 +91,15 @@
 //!                            # slices in proportion to their capacity.
 //! holds = ["Solid Propellant"]   # optional: the only resources it may be
 //!                            # configured to hold; absent, any fluid.
+//! fixed_contents = true      # optional: the part is built for what its
+//!                            # [[tank]]s list (a monopropellant or xenon
+//!                            # tank, a solid motor's grain). In the editor
+//!                            # it holds that from the start, full, and is
+//!                            # never loaded for an engine. Absent: a tank
+//!                            # the player fills. It joins a craft empty
+//!                            # and is loaded for the first engine
+//!                            # connected to it; its [[tank]]s are then
+//!                            # only what a fixture craft's tank holds.
 //! # Σ capacity_l × (1 + the insulation's volume penalty) ≤ volume_l:
 //! # heavy_mli and bac take 5 % of a slice, zbo 10 %.
 //!
@@ -401,6 +410,7 @@ struct TankVolumeDoc {
     volume_l: Spanned<f64>,
     max_rate_l_per_s: Spanned<f64>,
     holds: Option<Vec<Spanned<String>>>,
+    fixed_contents: Option<Spanned<bool>>,
 }
 
 #[derive(Deserialize)]
@@ -895,11 +905,11 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
         def.crew_capacity = seats as u32;
     }
     for tank in &doc.tank {
-        def.tanks.push(TankDef {
-            resource: known(&tank.resource)?.name.clone(),
-            capacity: place.finite_at_least(&tank.capacity_l, 0.0, "capacity_l")?,
-            tier: tier(tank.insulation),
-        });
+        def.tanks.push(TankDef::full(
+            known(&tank.resource)?.name.clone(),
+            place.finite_at_least(&tank.capacity_l, 0.0, "capacity_l")?,
+            tier(tank.insulation),
+        ));
     }
     if let Some(volume) = &doc.tank_volume {
         let span = volume.span();
@@ -921,10 +931,15 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
                 return Err(place.problem(tank.resource.span(), format!("the tank volume does not hold {:?}", tank.resource.get_ref())));
             }
         }
+        let fixed_contents = volume.fixed_contents.as_ref().is_some_and(|f| *f.get_ref());
+        if let (true, Some(fixed), true) = (fixed_contents, &volume.fixed_contents, def.tanks.is_empty()) {
+            return Err(place.problem(fixed.span(), "`fixed_contents = true` with no [[tank]]: there are no contents to fix"));
+        }
         def.tank_volume = Some(TankVolumeDef {
             volume: total,
             max_rate: place.positive(&volume.max_rate_l_per_s, "max_rate_l_per_s")?,
             holds: volume.holds.as_ref().map(|_| holds),
+            fixed_contents,
         });
     }
     if let Some(battery) = &doc.battery {
@@ -1341,7 +1356,7 @@ mod tests {
         assert_eq!((p.name.as_str(), p.file.as_str()), ("thing.one", "Parts/p.toml"));
         assert!(p.command && p.stand_in);
         assert_eq!(p.dry_mass, 500.0);
-        assert_eq!(p.tanks, vec![TankDef { resource: "Fuel".into(), capacity: 100.0, tier: TIER_ZBO }]);
+        assert_eq!(p.tanks, vec![TankDef::full("Fuel", 100.0, TIER_ZBO)]);
         assert_eq!((p.battery, p.load_watts), (Some(5.0), 2.0));
         let e = p.engine.as_ref().unwrap();
         assert_eq!((e.max_thrust, e.isp, e.thrust_transform.as_str()), (1000.0, 300.0, "thrustTransform"));
@@ -1404,14 +1419,19 @@ mod tests {
         let d = part_with("[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 60\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 40");
         assert_eq!(d.problems, Vec::<String>::new());
         let p = &d.parts[0];
-        assert_eq!(p.tank_volume, Some(TankVolumeDef { volume: 100.0, max_rate: 10.0, holds: None }));
+        assert_eq!(p.tank_volume, Some(TankVolumeDef { volume: 100.0, max_rate: 10.0, holds: None, fixed_contents: false }));
         assert_eq!(p.tanks.iter().map(|t| t.capacity).collect::<Vec<_>>(), vec![60.0, 40.0], "the tanks are the default loadout, as before");
         assert!(p.unused.contains_key("tank_volume") && p.inert.is_empty());
         // A volume with nothing in it by default, and one that holds one thing only.
         let d = part_with("[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Fuel\"]");
         assert_eq!(d.problems, Vec::<String>::new());
         assert_eq!(d.parts[0].tank_volume.as_ref().unwrap().holds, Some(vec!["Fuel".to_string()]));
+        assert!(!d.parts[0].tank_volume.as_ref().unwrap().fixed_contents, "what it may hold is not what it does hold");
         assert!(d.parts[0].tanks.is_empty());
+        // A tank built for what it lists.
+        let d = part_with("[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nfixed_contents = true\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 100");
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert!(d.parts[0].tank_volume.as_ref().unwrap().fixed_contents);
 
         let wrong: &[(&str, &str, &str, &str)] = &[
             ("tanks that overflow it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 101", "Parts/p.toml:3:1", "take 101 L, more than the tank volume's 100 L"),
@@ -1419,6 +1439,7 @@ mod tests {
             ("insulation that overflows it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 96\ninsulation = \"zbo\"", "Parts/p.toml:3:1", "more than the tank volume's 100 L"),
             ("a tank of what it does not hold", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Charge\"]\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1", "Parts/p.toml:8:12", "the tank volume does not hold \"Fuel\""),
             ("holding an unknown resource", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Unobtainium\"]", "Parts/p.toml:6:10", "resource \"Unobtainium\" is not defined"),
+            ("fixed contents with no contents", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nfixed_contents = true", "Parts/p.toml:6:18", "`fixed_contents = true` with no [[tank]]"),
             ("no volume", "[tank_volume]\nmax_rate_l_per_s = 10", "Parts/p.toml:3:1", "missing field `volume_l`"),
             ("no rate", "[tank_volume]\nvolume_l = 10", "Parts/p.toml:3:1", "missing field `max_rate_l_per_s`"),
             ("a volume of nothing", "[tank_volume]\nvolume_l = 0\nmax_rate_l_per_s = 10", "Parts/p.toml:4:12", "`volume_l = 0` is not a number above zero"),

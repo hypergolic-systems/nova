@@ -2044,7 +2044,7 @@ mod tests {
                         stage: None,
                         feeds: Vec::new(),
                         placement: Default::default(),
-                        tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 2000.0, tier }]),
+                        tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef::full("Liquid Hydrogen".to_string(), 2000.0, tier)]),
                     })
                     .collect(),
             };

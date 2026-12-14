@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 7;
+  PROTOCOL_VERSION_CURRENT = 8;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,6 +109,7 @@ message ServerToClient {
     SetActiveVessel set_active_vessel = 16;
     Notice notice = 17;
     SetEditorCraft set_editor_craft = 18;
+    SetCraftInfo set_craft_info = 19;
   }
 }
 
@@ -704,6 +705,13 @@ message CraftSummary {
   uint32 stages = 3;
   // Kilograms, tanks empty; of the parts the server has definitions for.
   double dry_mass = 4;
+  // Kilograms as the craft would be launched: dry mass and what its tanks
+  // start with.
+  double loaded_mass = 5;
+  string description = 6;
+  // When the file was written: seconds since 1970-01-01 UTC, from the
+  // file's modification time. 0: the file system did not say.
+  uint64 saved_at = 7;
 }
 
 // Directive: what the editor is to hold (see above). `parts` is the craft
@@ -723,6 +731,19 @@ message SetEditorCraft {
   // Unset: the same craft at another point of its history (Undo, Redo):
   // the editor's tool, its camera and what is held stay as they are.
   bool fresh = 5;
+  // What the player wrote about the craft (stock's description field).
+  string description = 6;
+}
+
+// Directive: the craft's name and description are these now (a rename or
+// a description from Nova's UI). The client writes them into stock's
+// editor (the ship and the two text fields) and touches nothing else; it
+// then reports, as after any change. Unlike SetEditorCraft it says
+// nothing of the parts, so it cannot undo an assembly the server has not
+// heard of yet.
+message SetCraftInfo {
+  string name = 1;
+  string description = 2;
 }
 
 message StructureChanged {
@@ -730,6 +751,9 @@ message StructureChanged {
   // index into this list.
   repeated EditorPart parts = 1;
   string name = 2;  // the craft's name as the editor has it
+  // What stock's description field holds. Like the name, the document
+  // takes it from every report.
+  string description = 5;
   // Height of the craft root's origin above the craft's lowest point,
   // metres, measured from KSP's colliders: what the server cannot know.
   // 0: not measured; the server then uses the lowest attach node.

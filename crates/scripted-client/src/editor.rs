@@ -44,6 +44,8 @@ pub struct Held {
 #[derive(Clone, Debug, Default)]
 pub struct Editor {
     pub name: String,
+    /// What stock's description field holds.
+    pub description: String,
     pub parts: BTreeMap<Key, Held>,
     /// The craft's root.
     pub root: Option<Key>,
@@ -56,6 +58,8 @@ pub struct Editor {
     /// How many of the client's SetEditorCraft directives have been
     /// carried out ([`Editor::follow`]).
     followed: usize,
+    /// The same for the client's name-and-description directives.
+    infos_followed: usize,
     next: Key,
     /// The keys of the last report, in its order.
     reported: Vec<Key>,
@@ -306,6 +310,7 @@ impl Editor {
         }
         self.root = keys.first().copied();
         self.name = craft.name.clone();
+        self.description = craft.description.clone();
         if craft.root_position.is_some() {
             self.root_position = craft.root_position.clone();
         }
@@ -319,6 +324,13 @@ impl Editor {
         if self.followed < client.editor_crafts.len() {
             let directive = client.editor_crafts[client.editor_crafts.len() - 1].clone();
             self.hold(&directive);
+        }
+        // The name and description as the server last gave them (with a
+        // craft, or by themselves: SetCraftInfo).
+        if self.infos_followed < client.craft_infos.len() {
+            let info = client.craft_infos[client.craft_infos.len() - 1].clone();
+            self.name = info.name;
+            self.description = info.description;
         }
         self.sync(client)
     }
@@ -373,6 +385,7 @@ impl Editor {
         self.reported = order.iter().map(|(k, _)| *k).collect();
         cp::StructureChanged {
             name: self.name.clone(),
+            description: self.description.clone(),
             root_height: self.root_height,
             root_position: self.root_position.clone(),
             parts: order
@@ -432,6 +445,7 @@ impl Editor {
         // What the editor was told to hold before now it either holds
         // ([`Self::follow`]) or was told before it held anything.
         self.followed = client.editor_crafts.len();
+        self.infos_followed = client.craft_infos.len();
         let report = self.report();
         let answer = client.structure_changed(report)?;
         self.take_ids(&answer.part_ids)?;

@@ -45,8 +45,8 @@ pub const SLICE: &str = "slice";
 /// the LV-909's 4:5 by volume, in round numbers.
 pub fn slice_upper_tanks() -> Vec<TankDef> {
     vec![
-        TankDef { resource: "Methane".to_string(), capacity: 220.0, tier: TIER_MLI },
-        TankDef { resource: "Liquid Oxygen".to_string(), capacity: 275.0, tier: TIER_MLI },
+        TankDef::full("Methane".to_string(), 220.0, TIER_MLI),
+        TankDef::full("Liquid Oxygen".to_string(), 275.0, TIER_MLI),
     ]
 }
 

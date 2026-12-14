@@ -30,6 +30,10 @@ pub struct View<'a> {
     /// The open craft document's history: how far it can be undone and
     /// redone.
     pub history: (usize, usize),
+    /// Whether it differs from what was last saved or opened, and the
+    /// file that was (`EditorCraft.unsaved`, `saved_file`).
+    pub unsaved: bool,
+    pub saved_file: &'a str,
     /// The craft files there are.
     pub craft_files: &'a [nova_proto::control::CraftSummary],
 }
@@ -492,7 +496,7 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::EditorCraft => match &world.editor {
-            Some(doc) => data(sub, false, editor_payload(doc, view.history)),
+            Some(doc) => data(sub, false, editor_payload(doc, view.history, view.unsaved, view.saved_file)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::Catalog => data(sub, false, catalog_payload(view.catalog)),
@@ -503,7 +507,15 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
                 crafts: view
                     .craft_files
                     .iter()
-                    .map(|c| pb::CraftFileSummary { name: c.name.clone(), parts: c.parts, stages: c.stages, dry_mass: c.dry_mass })
+                    .map(|c| pb::CraftFileSummary {
+                        name: c.name.clone(),
+                        parts: c.parts,
+                        stages: c.stages,
+                        dry_mass: c.dry_mass,
+                        loaded_mass: c.loaded_mass,
+                        description: c.description.clone(),
+                        saved_at: c.saved_at,
+                    })
                     .collect(),
             }),
         ),
@@ -571,7 +583,7 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
 /// The open craft document as a UI draws it: the craft's parts and the
 /// staging order (docs/topic-protocol.md §5.4). Loose parts are counted,
 /// not listed.
-pub fn editor_payload(doc: &CraftDoc, history: (usize, usize)) -> Payload {
+pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, saved_file: &str) -> Payload {
     let in_craft: BTreeSet<PartId> = doc.craft_parts().map(|p| p.id).collect();
     let stage_of: BTreeMap<PartId, u32> =
         doc.stages.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
@@ -599,7 +611,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize)) -> Payload {
                     tanks: p
                         .loadout()
                         .iter()
-                        .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier })
+                        .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount })
                         .collect(),
                     dry_mass: def.map_or(0.0, |d| d.dry_mass),
                     tank_volume: def.and_then(crate::craft::tank_volume).unwrap_or(0.0),
@@ -627,6 +639,9 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize)) -> Payload {
         problem: problem.unwrap_or_default(),
         undo_steps: history.0 as u32,
         redo_steps: history.1 as u32,
+        description: doc.description.clone(),
+        unsaved,
+        saved_file: saved_file.to_string(),
     })
 }
 

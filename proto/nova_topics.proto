@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 8;
+  PROTOCOL_VERSION_CURRENT = 9;
 }
 
 // ---------------------------------------------------------------------------
@@ -558,6 +558,25 @@ message EditorCraft {
   // take from here; zero: the command would be REFUSED.
   uint32 undo_steps = 10;
   uint32 redo_steps = 11;
+  // What the player wrote about the craft (SetCraftDescription, or stock's
+  // description field). Saved with the craft; like the name, not a step
+  // of the history.
+  string description = 12;
+  // The craft differs from what was last saved to or opened from a craft
+  // file: SaveCraft would write something no file holds. Precisely: the
+  // craft has parts, and either nothing was saved or opened since the
+  // document began (NewCraft, entering the editor, a loaded game), or the
+  // file it was saved to or opened from has been deleted, or its parts,
+  // their configuration, the staging order, the name or the description
+  // are not what they were at that save or open. Detached parts do not
+  // count (they are not saved). Undoing back to the saved craft clears
+  // it; so does making the same craft again by other steps.
+  bool unsaved = 13;
+  // The craft file the document was last saved to or opened from
+  // (CraftFileSummary.name); empty if none, or if that file was deleted.
+  // It follows a RenameCraftFile. Not necessarily the craft's own name:
+  // SaveCraft can name another.
+  string saved_file = 14;
 }
 
 message CraftPart {
@@ -575,10 +594,13 @@ message CraftPart {
   bool command = 9;
   // The other parts of its symmetry group that are in the craft.
   repeated uint32 symmetry = 10;
-  // What its tanks hold when the craft is launched, all full: what the
-  // first engine connected to the tank loaded it with, or what the player
-  // chose (SetTankLoadout, LoadTanksForEngine). Empty for a part with no
-  // tank, and for a tank that is not loaded yet (`tanks_uninitialised`).
+  // How its tank volume is divided and how much of each slice is filled
+  // when the craft is launched: what the first engine connected to the
+  // tank loaded it with (full), or what the player chose (SetTankLoadout,
+  // LoadTanksForEngine). Empty for a part with no tank, for a tank that
+  // is not loaded yet (`tanks_uninitialised`), and for a tank the player
+  // has emptied (no slices, `tanks_uninitialised` unset: the server never
+  // loads it).
   repeated LoadoutSlice tanks = 11;
   // Kilograms, with nothing in its tanks.
   double dry_mass = 12;
@@ -631,6 +653,10 @@ message LoadoutSlice {
   string resource = 1;
   double capacity = 2;  // litres
   InsulationTier tier = 3;
+  // Litres in the slice when the craft is launched: 0 (it launches empty)
+  // to `capacity` (full). Always stated, in both directions: a
+  // SetTankLoadout slice with no amount is a slice that launches empty.
+  double amount = 4;
 }
 
 message CraftStage {
@@ -659,6 +685,14 @@ message CraftFileSummary {
   uint32 stages = 3;
   // Kilograms, tanks empty; of the parts the server has definitions for.
   double dry_mass = 4;
+  // Kilograms as the craft would be launched: dry mass and what its tanks
+  // start with (LoadoutSlice.amount).
+  double loaded_mass = 5;
+  // What the player wrote about the craft; empty if nothing.
+  string description = 6;
+  // When the file was written: seconds since 1970-01-01 UTC (the file's
+  // modification time). 0: unknown. A RenameCraftFile keeps it.
+  uint64 saved_at = 7;
 }
 
 // CATALOG: what things are, for display and for checking a choice before
@@ -762,6 +796,10 @@ message Command {
     NewCraft new_craft = 58;
     SaveCraft save_craft = 59;
     OpenCraft open_craft = 60;
+    DeleteCraftFile delete_craft_file = 61;
+    RenameCraftFile rename_craft_file = 62;
+    RenameCraft rename_craft = 63;
+    SetCraftDescription set_craft_description = 64;
   }
 }
 
@@ -813,31 +851,43 @@ message RemoveStage {
 }
 
 // Divide the tank volume of each of `parts` between resources, the same
-// way for all of them; every slice is full at launch. All of the parts or
-// none: a symmetry group is changed in one command that names all of it.
+// way for all of them, and say how much of each slice is filled at launch
+// (LoadoutSlice.amount). All of the parts or none: a symmetry group is
+// changed in one command that names all of it.
 //
-// An empty list returns the parts to automatic loading. A tank the player
-// fills becomes uninitialised again (CraftPart.tanks_uninitialised): the
-// server loads it at once for an engine that draws from it, if one does,
-// and otherwise it is empty until one is connected. A part whose
-// definition fixes its contents holds those again.
+// What the command states is the player's: capacities, resources,
+// insulation and amounts alike. A tank given a loadout this way is never
+// loaded automatically again.
+//
+// No slices, `automatic` unset: the tank is emptied. It holds nothing, is
+// launched with nothing, and is the player's: no engine loads it.
+//
+// `automatic` (with no slices; INVALID_ARGUMENT with any): the parts
+// return to automatic loading. A tank the player fills becomes
+// uninitialised again (CraftPart.tanks_uninitialised): the server loads it
+// at once, full, for an engine that draws from it, if one does, and
+// otherwise it is empty until one is connected. A part whose definition
+// fixes its contents holds those again, full.
 //
 // REFUSED if the slices, with their insulation, do not fit a part's tank
 // volume (CraftPart.tank_volume), its tank cannot hold a resource named
 // (CraftPart.tank_holds), or a resource is not a fluid (Resource.fluid);
-// INVALID_ARGUMENT for a resource that does not exist. A refusal's message
-// is written for the player: titles, no ids.
+// INVALID_ARGUMENT for a resource that does not exist, and for an amount
+// that is not between nothing and the slice's capacity. A refusal's
+// message is written for the player: titles, no ids.
 message SetTankLoadout {
   repeated uint32 parts = 1;
   repeated LoadoutSlice tanks = 2;
+  bool automatic = 3;
 }
 
 // Balance the tank of each of `parts` for an engine that draws from it:
 // the engine's propellants in the proportions it burns them
 // (CraftPart.propellants), filling the tank's volume. A resource the tank
-// already holds keeps the insulation tier the player gave it; one the
-// engine brings in gets plain insulation; the capacities are what fits
-// with those tiers' insulation counted. Resources the engine does not
+// already holds keeps the insulation tier the player gave it and stays as
+// full as it was (the same fraction of its new capacity); one the engine
+// brings in gets plain insulation and is full; the capacities are what
+// fits with those tiers' insulation counted. Resources the engine does not
 // burn go. It is what the server does by itself the first time an engine
 // is connected to a tank that nobody has touched, asked for by the
 // player. All of the parts or none.
@@ -884,6 +934,45 @@ message SaveCraft {
 // game is in the editor, and if there is no file of that name.
 message OpenCraft {
   string name = 1;
+}
+
+// Delete a craft file. The CRAFT_FILES frame without it precedes the
+// result. The open document is not touched, whatever its name; if it was
+// last saved to or opened from that file it is unsaved from now on
+// (EditorCraft.unsaved, saved_file). Not undoable.
+// INVALID_ARGUMENT for a name that cannot be one; UNKNOWN_TARGET if there
+// is no file of that name.
+message DeleteCraftFile {
+  string name = 1;
+}
+
+// Give a craft file another name: the file `name` becomes the file `to`,
+// with the same craft, description and time saved. The open document is
+// not renamed (RenameCraft does that); if it was last saved to or opened
+// from the file, EditorCraft.saved_file follows.
+// INVALID_ARGUMENT for a name that cannot be one (either); UNKNOWN_TARGET
+// if there is no file `name`; REFUSED if there is already a file `to`
+// (nothing is replaced). `to` equal to `name` changes nothing.
+message RenameCraftFile {
+  string name = 1;
+  string to = 2;
+}
+
+// Rename the craft open in the editor. KSP's editor is told and shows the
+// name in its own field. No file is touched: the craft's file keeps its
+// name until the craft is saved (which writes a file of the new name and
+// leaves the old one). Not a step of the history.
+// INVALID_ARGUMENT for a name a craft file could not have (empty, longer
+// than 120 characters, control characters, a leading or trailing space).
+message RenameCraft {
+  string name = 1;
+}
+
+// Set what the craft's description says. Saved with the craft and listed
+// in CRAFT_FILES. Not a step of the history. INVALID_ARGUMENT beyond 2000
+// characters, and for control characters other than a line break.
+message SetCraftDescription {
+  string description = 1;
 }
 
 // The result arrives once the save is on disk. With a KSP client connected

@@ -32,14 +32,16 @@ message CraftMetadata {
   int32  part_count = 4;
   int32  stage_count = 5;
   float  total_cost = 6;
-  float  total_mass = 7;
+  float  total_mass = 7;    // kg; nova-server: loaded, as the craft would be launched
   int32  vessel_type = 8;
   bytes  thumbnail = 9;      // PNG bytes, 256x256
   Vec3   size = 10;          // bounding box size (X,Y,Z)
+  float  dry_mass = 11;      // kg, tanks empty (nova-server)
 }
 
-// A craft file (.nvc). nova-server writes `metadata` (name, part and stage
-// counts, dry mass) and `document`, and reads nothing else: `vessel`,
+// A craft file (.nvc). nova-server writes `metadata` (name, description,
+// part and stage counts, loaded and dry mass) and `document`, and reads
+// nothing else: `vessel`,
 // `rotation` and `editor_position` are the old mod's craft, which it still
 // compiles against.
 message CraftFile {
@@ -96,6 +98,9 @@ message CraftDocument {
   // reported it. Carried for the client, which puts a craft it rebuilds
   // from the document back where it stood; unset if it did not say.
   Vec3 root_position = 7;
+  // What the player wrote about the craft. Like the name, it is not part
+  // of the document's history.
+  string description = 8;
 }
 
 message DocumentPart {
@@ -140,15 +145,25 @@ message EditorPlacement {
 // What the player has chosen for one part. Everything absent is the
 // definition's default.
 message PartConfiguration {
-  // How the part's tank volume is divided, where that is not the default
-  // loadout. All full.
+  // How the part's tank volume is divided and how much of each slice is
+  // filled at launch, where somebody has chosen: an engine connected to
+  // the tank, or the player. `has_tanks` with no `tanks` is a tank the
+  // player emptied: it holds nothing and is not loaded automatically.
   bool has_tanks = 1;
-  repeated TankStructure tanks = 2;
+  repeated LoadoutTank tanks = 2;
   // Stages its tanks are marked as feeding (TankVolumeStructure.feeds_stages).
   repeated sint32 feeds_stages = 3;
   // The engine (part id) its tanks were last loaded for; 0 once the player
   // has set a loadout by hand.
   uint32 loaded_for = 4;
+}
+
+// One slice of a tank's loadout in a craft document.
+message LoadoutTank {
+  string         resource   = 1;
+  double         capacity   = 2;  // litres
+  InsulationTier insulation = 3;
+  double         amount     = 4;  // litres in it at launch, 0 to capacity
 }
 
 message DocumentStage {

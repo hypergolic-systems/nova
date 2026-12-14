@@ -1,5 +1,5 @@
 # RT-10 Solid Booster (fixture). The format: crates/nova-server/src/defs.rs.
-# A solid motor, and a tank whose contents the definition fixes (`holds`).
+# A solid motor, and a tank whose contents the definition fixes (`fixed_contents`).
 part = "solidBooster"
 dry_mass_kg = 750
 
@@ -7,6 +7,7 @@ dry_mass_kg = 750
 volume_l = 1565
 max_rate_l_per_s = 100
 holds = ["Solid Propellant"]   # a cast grain: not reconfigurable
+fixed_contents = true
 
 [[tank]]
 resource = "Solid Propellant"

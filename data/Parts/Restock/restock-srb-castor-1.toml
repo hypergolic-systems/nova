@@ -23,6 +23,7 @@ dry_mass_kg = 8000         # ReStock Plus's mass: the patch leaves it alone
 volume_l = 24165
 max_rate_l_per_s = 655     # in or out, shared by the slices
 holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
+fixed_contents = true      # built for this: never starts empty (added in porting)
 
 [[tank]]
 resource = "Solid Propellant"

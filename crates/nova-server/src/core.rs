@@ -118,6 +118,29 @@ struct PendingSave {
 /// A separation the server has made and the client has not yet said it
 /// carried out (proto/nova_control.proto, Separate): the client's frames
 /// still describe `original` as one vessel.
+/// The open document as a craft file holds it (see `Core::saved`).
+#[derive(Clone, Debug)]
+struct SavedCraft {
+    /// The file's name ([`craft::file_stem`] of it is the file).
+    file: String,
+    /// [`CraftDoc::craft_only`] of the document then.
+    craft: CraftDoc,
+    name: String,
+    description: String,
+}
+
+impl SavedCraft {
+    fn of(doc: &CraftDoc, file: &str) -> SavedCraft {
+        SavedCraft { file: file.to_string(), craft: doc.craft_only(), name: doc.name.clone(), description: doc.description.clone() }
+    }
+
+    /// Whether `doc` is still what was saved: the same craft (parts,
+    /// configuration, staging order), name and description.
+    fn is(&self, doc: &CraftDoc) -> bool {
+        self.name == doc.name && self.description == doc.description && self.craft == doc.craft_only()
+    }
+}
+
 struct PendingSeparation {
     id: u32,
     original: VesselId,
@@ -411,6 +434,16 @@ pub struct Core {
     /// session and this timeline: not saved, and started afresh by a new
     /// document, an opened file and a new world.
     history: craft::History,
+    /// What the open document was when it was last saved to a craft file
+    /// or opened from one, and which file: what "unsaved" is measured
+    /// against. `None`: nothing was saved or opened since the document
+    /// began, or that file has been deleted. Of this session, like the
+    /// history; unlike it, a revert to the editor leaves it alone, since
+    /// the files are not rewound.
+    saved: Option<SavedCraft>,
+    /// `unsaved()` as last worked out, and the document revision it was
+    /// worked out for. Emptied whenever `saved` or the world is replaced.
+    unsaved_at: std::cell::Cell<Option<(u64, bool)>>,
     /// The craft files there are, as last read from the data directory:
     /// what the CRAFT_FILES topic serves.
     craft_files: Vec<cp::CraftSummary>,
@@ -472,6 +505,8 @@ impl Core {
             pending_saves: Vec::new(),
             next_snapshot: 1,
             history: craft::History::default(),
+            saved: None,
+            unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
             pending_separations: Vec::new(),
             last_separation: 0,
@@ -650,6 +685,8 @@ impl Core {
             bubble: &self.bubble,
             osculating: &self.osculating,
             history: (self.history.undo_steps(), self.history.redo_steps()),
+            unsaved: self.unsaved(),
+            saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
         };
         for (&conn, state) in &self.topic_conns {
@@ -824,6 +861,7 @@ impl Core {
     fn replace_world(&mut self, world: World) {
         self.world = world;
         self.history.clear();
+        self.set_saved(None);
         self.sims.clear();
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
@@ -923,9 +961,12 @@ impl Core {
     /// Back to the editor as it was when the craft was launched: the
     /// world, the document in it, and the document's history.
     fn op_revert_to_editor(&mut self) -> Outcome {
+        // The files are not rewound: what was saved stays what was saved.
+        let saved = self.saved.clone();
         let outcome = self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor));
         if outcome.status == cp::Status::Ok {
             self.history = self.prelaunch_history.clone();
+            self.set_saved(saved);
         }
         outcome
     }
@@ -990,6 +1031,7 @@ impl Core {
             if scene == Scene::Editor {
                 self.world.editor = Some(CraftDoc::new());
                 self.history.clear();
+                self.set_saved(None);
                 self.pending.editor = true;
             }
         }
@@ -2093,6 +2135,7 @@ impl Core {
         }
         self.world.editor = Some(CraftDoc::new());
         self.history.clear();
+        self.set_saved(None);
         self.pending.editor = true;
         self.send_editor_craft(true);
         Outcome { editor: self.editor_answer(Vec::new()), ..Outcome::ok() }
@@ -2128,6 +2171,7 @@ impl Core {
                 .collect(),
             root_position: doc.root_position.clone(),
             fresh,
+            description: doc.description.clone(),
         };
         self.send_control(cp::server_to_client::Kind::SetEditorCraft(directive));
     }
@@ -2169,7 +2213,21 @@ impl Core {
             match file {
                 Ok(file) if file.document.is_some() => {
                     let m = file.metadata.unwrap_or_default();
-                    crafts.push(cp::CraftSummary { name: m.name, parts: m.part_count.max(0) as u32, stages: m.stage_count.max(0) as u32, dry_mass: f64::from(m.total_mass) });
+                    // When it was written is the file system's to say.
+                    let saved_at = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    crafts.push(cp::CraftSummary {
+                        name: m.name,
+                        parts: m.part_count.max(0) as u32,
+                        stages: m.stage_count.max(0) as u32,
+                        dry_mass: f64::from(m.dry_mass),
+                        loaded_mass: f64::from(m.total_mass),
+                        description: m.description,
+                        saved_at,
+                    });
                 }
                 Ok(_) => log::warn!(target: "craft", "{} is not a craft file of this server's; it is not listed", path.display()),
                 Err(e) => log::warn!(target: "craft", "{} cannot be read ({e}); it is not listed", path.display()),
@@ -2196,7 +2254,7 @@ impl Core {
         if doc.root().is_none() {
             return Outcome::new(cp::Status::Refused, "there is no craft to save: the editor is empty");
         }
-        let mut file = doc.to_file();
+        let mut file = doc.to_file(&self.catalog);
         if let Some(m) = file.metadata.as_mut() {
             m.name = name.clone();
         }
@@ -2207,6 +2265,10 @@ impl Core {
         match save::write_atomic(&path, &file.encode_to_vec()) {
             Ok(()) => {
                 log::info!(target: "craft", "saved craft {name:?} as {}", path.display());
+                // The document, as it is and under its own name, is what
+                // that file now holds.
+                self.set_saved(Some(SavedCraft::of(doc, &name)));
+                self.pending.editor = true;
                 self.read_craft_files();
                 Outcome::ok()
             }
@@ -2252,6 +2314,7 @@ impl Core {
                 log::info!(target: "craft", "opened craft {name:?} ({} parts) from {}", doc.parts.len(), path.display());
                 let ids: Vec<PartId> = doc.parts.iter().map(|p| p.id).collect();
                 self.world.next_part_id = next;
+                self.set_saved(Some(SavedCraft::of(&doc, name)));
                 self.world.editor = Some(doc);
                 self.history.clear();
                 self.pending.editor = true;
@@ -2265,6 +2328,132 @@ impl Core {
         }
     }
 
+    /// The path of the craft file of this name; or the refusal, if it is
+    /// not a name a craft file can have.
+    fn craft_path(&self, name: &str) -> Result<PathBuf, Outcome> {
+        match craft::file_stem(name) {
+            Ok(stem) => Ok(self.craft_dir().join(format!("{stem}.nvc"))),
+            Err(why) => Err(Outcome::new(cp::Status::InvalidArgument, why)),
+        }
+    }
+
+    /// Delete a craft file. The open document is not touched; it is
+    /// unsaved from now on if that was its file.
+    fn op_delete_craft_file(&mut self, name: &str) -> Outcome {
+        let path = match self.craft_path(name) {
+            Ok(path) => path,
+            Err(refused) => return refused,
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                log::info!(target: "craft", "deleted craft {name:?} ({})", path.display());
+                if self.saved.as_ref().is_some_and(|s| s.file == name) {
+                    self.set_saved(None);
+                    self.pending.editor = true;
+                }
+                self.read_craft_files();
+                Outcome::ok()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outcome::new(cp::Status::UnknownTarget, format!("there is no craft named {name:?}")),
+            Err(e) => {
+                log::error!(target: "craft", "deleting {} failed: {e}", path.display());
+                Outcome::new(cp::Status::Internal, format!("could not delete the craft {name:?}: {e}"))
+            }
+        }
+    }
+
+    /// Give a craft file another name. The file's name is in the file
+    /// (its metadata and its document), so it is written again under the
+    /// new name, with the time the old one was written, and the old one
+    /// removed. Nothing is replaced.
+    fn op_rename_craft_file(&mut self, name: &str, to: &str) -> Outcome {
+        use prost::Message;
+        let (from, into) = match (self.craft_path(name), self.craft_path(to)) {
+            (Ok(from), Ok(into)) => (from, into),
+            (Err(refused), _) | (_, Err(refused)) => return refused,
+        };
+        let bytes = match std::fs::read(&from) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Outcome::new(cp::Status::UnknownTarget, format!("there is no craft named {name:?}"));
+            }
+            Err(e) => {
+                log::error!(target: "craft", "reading {} failed: {e}", from.display());
+                return Outcome::new(cp::Status::Internal, format!("could not read the craft {name:?}: {e}"));
+            }
+        };
+        if name == to {
+            return Outcome::ok();
+        }
+        if into.exists() {
+            return Outcome::new(cp::Status::Refused, format!("there is already a craft named {to:?}"));
+        }
+        let mut file = match nova_proto::save::CraftFile::decode(bytes.as_slice()) {
+            Ok(file) if file.document.is_some() => file,
+            Ok(_) => return Outcome::new(cp::Status::Internal, format!("the craft {name:?} cannot be renamed: it is not one of this server's")),
+            Err(e) => return Outcome::new(cp::Status::Internal, format!("the craft {name:?} cannot be renamed: {e}")),
+        };
+        file.metadata.get_or_insert_with(Default::default).name = to.to_string();
+        if let Some(d) = file.document.as_mut() {
+            d.name = to.to_string();
+        }
+        let written_at = std::fs::metadata(&from).and_then(|m| m.modified()).ok();
+        if let Err(e) = save::write_atomic(&into, &file.encode_to_vec()) {
+            log::error!(target: "craft", "writing {} failed: {e}", into.display());
+            return Outcome::new(cp::Status::Internal, format!("could not rename the craft {name:?}: {e}"));
+        }
+        // The craft was saved when it was saved, whatever its file is called.
+        if let Some(at) = written_at {
+            let kept = std::fs::File::options().write(true).open(&into).and_then(|f| f.set_modified(at));
+            if let Err(e) = kept {
+                log::warn!(target: "craft", "{} could not be given the time it was saved: {e}", into.display());
+            }
+        }
+        if let Err(e) = std::fs::remove_file(&from) {
+            log::error!(target: "craft", "removing {} failed: {e}", from.display());
+        }
+        log::info!(target: "craft", "renamed craft {name:?} to {to:?} ({})", into.display());
+        if let Some(saved) = self.saved.as_mut().filter(|s| s.file == name) {
+            saved.file = to.to_string();
+            self.pending.editor = true;
+        }
+        self.read_craft_files();
+        Outcome::ok()
+    }
+
+    /// The craft's name or description changed on the server's side: the
+    /// control client is told, so that stock's editor shows them and its
+    /// next report restates them.
+    fn op_craft_info(&mut self, change: impl FnOnce(&mut CraftDoc) -> Result<(), craft::DocError>) -> Outcome {
+        let outcome = self.op_document(|doc, _| change(doc));
+        if outcome.status == cp::Status::Ok && self.control.is_some() && self.world.scene == Scene::Editor {
+            if let Some(doc) = self.world.editor.as_ref() {
+                let info = cp::SetCraftInfo { name: doc.name.clone(), description: doc.description.clone() };
+                self.send_control(cp::server_to_client::Kind::SetCraftInfo(info));
+            }
+        }
+        outcome
+    }
+
+    /// Whether the open document's craft differs from what was last saved
+    /// or opened (proto/nova_topics.proto, EditorCraft.unsaved).
+    fn unsaved(&self) -> bool {
+        let Some(doc) = self.world.editor.as_ref() else { return false };
+        if let Some((revision, unsaved)) = self.unsaved_at.get() {
+            if revision == doc.revision {
+                return unsaved;
+            }
+        }
+        let unsaved = doc.root().is_some() && !self.saved.as_ref().is_some_and(|s| s.is(doc));
+        self.unsaved_at.set(Some((doc.revision, unsaved)));
+        unsaved
+    }
+
+    fn set_saved(&mut self, saved: Option<SavedCraft>) {
+        self.saved = saved;
+        self.unsaved_at.set(None);
+    }
+
     /// What KSP's editor holds, whole, after a change.
     fn op_structure_changed(&mut self, changed: &cp::StructureChanged) -> Outcome {
         if let Some(refused) = self.not_in_editor() {
@@ -2272,6 +2461,7 @@ impl Core {
         }
         let report = craft::Report {
             name: changed.name.clone(),
+            description: changed.description.clone(),
             root_height: changed.root_height,
             root_position: changed.root_position.clone(),
             parts: changed
@@ -2359,8 +2549,8 @@ impl Core {
 
     fn op_set_tank_loadout(&mut self, c: &tp::SetTankLoadout) -> Outcome {
         let tanks: Vec<catalog::TankDef> =
-            c.tanks.iter().map(|t| catalog::TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier }).collect();
-        self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, &c.parts, &tanks))
+            c.tanks.iter().map(|t| catalog::TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount }).collect();
+        self.op_document(|doc, catalog| doc.set_tank_loadout(catalog, &c.parts, &tanks, c.automatic))
     }
 
     fn op_load_tanks_for_engine(&mut self, c: &tp::LoadTanksForEngine) -> Outcome {
@@ -2654,6 +2844,8 @@ impl Core {
             bubble: &self.bubble,
             osculating: &self.osculating,
             history: (self.history.undo_steps(), self.history.redo_steps()),
+            unsaved: self.unsaved(),
+            saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
         };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
@@ -2710,6 +2902,10 @@ impl Core {
             Op::NewCraft(_) => self.op_new_craft(),
             Op::SaveCraft(c) => self.op_save_craft(&c.name),
             Op::OpenCraft(c) => self.op_open_craft(&c.name),
+            Op::DeleteCraftFile(c) => self.op_delete_craft_file(&c.name),
+            Op::RenameCraftFile(c) => self.op_rename_craft_file(&c.name, &c.to),
+            Op::RenameCraft(c) => self.op_craft_info(|doc| doc.rename(&c.name)),
+            Op::SetCraftDescription(c) => self.op_craft_info(|doc| doc.describe(&c.description)),
         };
         self.reply(origin, outcome);
     }

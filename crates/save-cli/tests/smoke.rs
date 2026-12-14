@@ -44,6 +44,7 @@ fn dump_craft_roundtrip() {
         stage_count: 1,
         total_cost: 1234.0,
         total_mass: 5.5,
+        dry_mass: 0.0,
         vessel_type: 0,
         thumbnail: vec![],
         size: Some(Vec3 {

@@ -912,6 +912,13 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
             // Not in the old data: its editor let any tank hold anything.
             out.key("holds", "[\"Solid Propellant\"]", Some("a cast grain: not reconfigurable (added in porting)"));
         }
+        // Not in the old data either: its tanks all started as their patch
+        // filled them. Nova's start empty unless built for one thing, which
+        // is what a patch that lists a single resource describes.
+        let resources: std::collections::BTreeSet<&str> = slices.iter().map(|(r, _)| r.as_str()).collect();
+        if resources.len() == 1 {
+            out.key("fixed_contents", "true", Some("built for this: never starts empty (added in porting)"));
+        }
         for (i, tank) in m.nodes().enumerate() {
             out.blank();
             out.comments(&tank.before);

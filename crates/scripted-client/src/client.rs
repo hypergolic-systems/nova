@@ -118,6 +118,9 @@ pub struct ScriptedClient {
     /// was told to hold ([`crate::editor::Editor::follow`] carries them
     /// out).
     pub editor_crafts: Vec<cp::SetEditorCraft>,
+    /// The craft's name and description each time the server gave them,
+    /// in order: with a SetEditorCraft, or by themselves (SetCraftInfo).
+    pub craft_infos: Vec<cp::SetCraftInfo>,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -202,6 +205,7 @@ impl ScriptedClient {
             active_vessel: 0,
             active_directives: Vec::new(),
             editor_crafts: Vec::new(),
+            craft_infos: Vec::new(),
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -311,7 +315,11 @@ impl ScriptedClient {
                 self.active_vessel = a.vessel;
                 self.active_directives.push(a.vessel);
             }
-            Some(Kind::SetEditorCraft(c)) => self.editor_crafts.push(c),
+            Some(Kind::SetEditorCraft(c)) => {
+                self.craft_infos.push(cp::SetCraftInfo { name: c.name.clone(), description: c.description.clone() });
+                self.editor_crafts.push(c);
+            }
+            Some(Kind::SetCraftInfo(i)) => self.craft_infos.push(i),
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

@@ -887,8 +887,8 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let (_, doc) = check_same(ctx, "the craft built")?;
     let stage = doc.stages[0].id;
     ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine is staged with the boosters")?;
-    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 700.0, tier: 0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1 }];
-    ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone() }), "the tank is loaded the player's way")?;
+    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 700.0, tier: 0, amount: 700.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1, amount: 1100.0 }];
+    ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, built) = check_same(ctx, "the craft configured")?;
     let was = seen(&e);
     ctx.check(was.len() == 8 && was.iter().any(|p| p.id == b.battery && p.att_pos[1].abs() > 0.1), format!("eight parts, the battery moved by the offset tool ({:?})", was.iter().find(|p| p.id == b.battery).map(|p| p.att_pos)))?;
@@ -1032,8 +1032,8 @@ fn history(ctx: &mut Ctx) -> Result<()> {
     ctx.check(restaged.stages == staged.stages, "redone, the engine is with the boosters again")?;
 
     ctx.step("delete a configured part and undo: it comes back with its id and its configuration");
-    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 500.0, tier: 0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1 }];
-    ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone() }), "the tank is loaded the player's way")?;
+    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 500.0, tier: 0, amount: 500.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1, amount: 900.0 }];
+    ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, configured) = check_same(ctx, "the craft configured")?;
     let before = seen(&e);
     // The tank, and with it the engine, the decouplers, the boosters and

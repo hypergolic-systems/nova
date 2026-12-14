@@ -225,6 +225,16 @@ pub struct TankDef {
     /// Litres.
     pub capacity: f64,
     pub tier: i32,
+    /// Litres in it when the craft is launched: 0 to `capacity`. A
+    /// definition's loadout is full; a craft's says for itself.
+    pub amount: f64,
+}
+
+impl TankDef {
+    /// A slice that is launched full.
+    pub fn full(resource: impl Into<String>, capacity: f64, tier: i32) -> TankDef {
+        TankDef { resource: resource.into(), capacity, tier, amount: capacity }
+    }
 }
 
 /// What a part's tanks are slices of: a volume that a craft can divide
@@ -239,6 +249,10 @@ pub struct TankVolumeDef {
     pub max_rate: f64,
     /// The only resources it may be configured to hold; `None`: any fluid.
     pub holds: Option<Vec<String>>,
+    /// The part is built for what its tanks list: in the editor it holds
+    /// that from the start and is never loaded for an engine. Otherwise
+    /// it is a tank the player fills, which joins a craft empty.
+    pub fixed_contents: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -355,7 +369,7 @@ pub struct CraftPart {
     pub placement: Placement,
     /// How the craft divides the part's tank volume, where that is not the
     /// definition's default loadout: what the editor's tank configuration
-    /// will state. All full.
+    /// will state, each slice filled to its `amount`.
     pub tanks: Option<Vec<TankDef>>,
 }
 

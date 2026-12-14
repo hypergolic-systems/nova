@@ -53,6 +53,11 @@ pub type StageId = u32;
 pub const MAX_PARTS: usize = 20_000;
 /// Most stages a document may hold.
 pub const MAX_STAGES: usize = 1_000;
+/// Most characters a craft's description may have.
+pub const MAX_DESCRIPTION: usize = 2000;
+/// Litres by which a starting amount may exceed its slice's capacity and
+/// be taken as the capacity: rounding on the way here.
+pub const AMOUNT_SLACK: f64 = 1e-6;
 
 
 /// What the player has chosen for one part; everything `None` or empty is
@@ -60,11 +65,14 @@ pub const MAX_STAGES: usize = 1_000;
 /// insulation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartConfig {
-    /// How the part's tank volume is divided, all full at launch: what an
-    /// engine loaded it with when the two were first connected, or what the
-    /// player chose. `None`: nobody has yet. Then a tank the player fills
-    /// is uninitialised and holds nothing ([`DocPart::uninitialised`]), and
-    /// a part whose contents its definition fixes holds those.
+    /// How the part's tank volume is divided and how much of each slice is
+    /// filled at launch: what an engine loaded it with when the two were
+    /// first connected (full), or what the player chose. `None`: nobody
+    /// has yet. Then a tank the player fills is uninitialised and holds
+    /// nothing ([`DocPart::uninitialised`]), and a part whose contents its
+    /// definition fixes holds those. `Some` of no slices: the player
+    /// emptied the tank; it holds nothing and is never loaded by the
+    /// server.
     pub tanks: Option<Vec<TankDef>>,
     /// The engine the tanks were last loaded for, by the server when the
     /// two were connected or by the player's asking; 0 once the player has
@@ -133,25 +141,21 @@ impl DocPart {
 }
 
 /// Whether a part of this definition has a tank that starts with nothing in
-/// it, to be loaded for the first engine connected to it or by the player.
-///
-/// The rest keep what their definition lists and are never uninitialised:
-/// a tank the definition restricts (`holds`: a solid motor's grain), and a
-/// tank built for one resource (the definition's loadout is a single
-/// resource: xenon, monopropellant). A definition's two-propellant loadout
-/// is one mixture of many the tank could carry, and is only what the tank
-/// holds for a fixture craft.
+/// it, to be loaded for the first engine connected to it or by the player:
+/// any tank whose definition does not declare its contents fixed
+/// (`[tank_volume] fixed_contents`). Such a definition's loadout is one
+/// mixture of many the tank could carry, and is only what the tank holds
+/// for a fixture craft.
 pub fn starts_uninitialised(def: &PartDef) -> bool {
-    let restricted = def.tank_volume.as_ref().is_some_and(|v| v.holds.is_some());
-    let resources: BTreeSet<&str> = def.tanks.iter().map(|t| t.resource.as_str()).collect();
-    !restricted && resources.len() > 1
+    tank_volume(def).is_some() && !fixed_contents(def)
 }
 
 /// Whether a part of this definition has a tank whose contents the
-/// definition fixes: it holds them from the start and is never
-/// uninitialised. The other half of [`starts_uninitialised`].
+/// definition fixes (`[tank_volume] fixed_contents = true`: a solid
+/// motor's grain, a monopropellant or xenon tank): it holds them from the
+/// start and is never uninitialised.
 pub fn fixed_contents(def: &PartDef) -> bool {
-    tank_volume(def).is_some() && !starts_uninitialised(def)
+    def.tank_volume.as_ref().is_some_and(|v| v.fixed_contents)
 }
 
 /// The loadout that fills `volume` litres for an engine: its propellants in
@@ -169,7 +173,7 @@ pub fn engine_loadout(volume: f64, engine: &EngineDef, tier_of: impl Fn(&str) ->
     if !(weight > 0.0) {
         return Vec::new();
     }
-    burned.into_iter().map(|(resource, ratio, tier)| TankDef { resource: resource.to_string(), capacity: volume * ratio / weight, tier }).collect()
+    burned.into_iter().map(|(resource, ratio, tier)| TankDef::full(resource.to_string(), volume * ratio / weight, tier)).collect()
 }
 
 /// The volume a part's tanks divide, litres: the definition's tank volume,
@@ -198,6 +202,9 @@ pub struct DocStage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CraftDoc {
     pub name: String,
+    /// What the player wrote about the craft. Like the name: saved with
+    /// the craft, not part of its history.
+    pub description: String,
     /// Changes with every change.
     pub revision: u64,
     /// The craft first (root first, parents before children), then each
@@ -235,6 +242,7 @@ pub struct ReportedPart {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub name: String,
+    pub description: String,
     pub root_height: f64,
     pub root_position: Option<pb::Vec3>,
     pub parts: Vec<ReportedPart>,
@@ -344,7 +352,7 @@ impl Default for CraftDoc {
 
 impl CraftDoc {
     pub fn new() -> Self {
-        CraftDoc { name: String::new(), revision: 1, parts: Vec::new(), stages: Vec::new(), next_stage_id: 1, root_height: 0.0, root_position: None }
+        CraftDoc { name: String::new(), description: String::new(), revision: 1, parts: Vec::new(), stages: Vec::new(), next_stage_id: 1, root_height: 0.0, root_position: None }
     }
 
     pub fn part(&self, id: PartId) -> Option<&DocPart> {
@@ -523,6 +531,7 @@ impl CraftDoc {
         let by_id = |parts: &[DocPart]| -> BTreeMap<PartId, DocPart> { parts.iter().map(|p| (p.id, p.clone())).collect() };
         self.parts = if parts.len() == before.parts.len() && by_id(&parts) == by_id(&before.parts) { before.parts.clone() } else { parts };
         self.name = report.name.clone();
+        self.description = report.description.clone();
         if (report.root_height - self.root_height).abs() > HEIGHT_TOLERANCE {
             self.root_height = report.root_height;
         }
@@ -580,6 +589,7 @@ impl CraftDoc {
         let in_craft: BTreeSet<PartId> = self.craft_parts().map(|p| p.id).collect();
         CraftDoc {
             name: String::new(),
+            description: String::new(),
             revision: 0,
             parts: self
                 .craft_parts()
@@ -644,6 +654,7 @@ impl CraftDoc {
         }
         CraftDoc {
             name: self.name.clone(),
+            description: self.description.clone(),
             revision: self.revision + 1,
             parts,
             stages,
@@ -657,7 +668,7 @@ impl CraftDoc {
 
     /// The craft as a craft file holds it: no loose part, the parts
     /// numbered 1..n in order. A file holds no identity.
-    pub fn to_file(&self) -> pb::CraftFile {
+    pub fn to_file(&self, catalog: &Catalog) -> pb::CraftFile {
         let craft = self.craft_only();
         let number: BTreeMap<PartId, PartId> = craft.parts.iter().enumerate().map(|(i, p)| (p.id, i as PartId + 1)).collect();
         let numbered = craft.renumbered(&number);
@@ -667,10 +678,15 @@ impl CraftDoc {
                 name: self.name.clone(),
                 part_count: numbered.parts.len() as i32,
                 stage_count: stages as i32,
-                total_mass: numbered.parts.iter().filter_map(|p| p.def.as_deref()).map(|d| d.dry_mass).sum::<f64>() as f32,
+                description: self.description.clone(),
+                dry_mass: self.dry_mass() as f32,
+                total_mass: self.loaded_mass(catalog) as f32,
                 ..Default::default()
             }),
-            document: Some(CraftDoc { name: self.name.clone(), revision: 1, next_stage_id: self.next_stage_id, ..numbered }.to_proto()),
+            document: Some(
+                CraftDoc { name: self.name.clone(), description: self.description.clone(), revision: 1, next_stage_id: self.next_stage_id, ..numbered }
+                    .to_proto(),
+            ),
             ..Default::default()
         }
     }
@@ -685,6 +701,49 @@ impl CraftDoc {
         }
         let number: BTreeMap<PartId, PartId> = read.parts.iter().map(|p| (p.id, mint())).collect();
         Ok(CraftDoc { revision: 1, ..read.renumbered(&number) })
+    }
+
+    /// Kilograms of the craft with nothing in its tanks; of the parts that
+    /// have definitions.
+    pub fn dry_mass(&self) -> f64 {
+        self.craft_parts().filter_map(|p| p.def.as_deref()).map(|d| d.dry_mass).sum()
+    }
+
+    /// Kilograms of the craft as it would be launched: its dry mass and
+    /// what each tank starts with. What a vessel launched from it weighs.
+    pub fn loaded_mass(&self, catalog: &Catalog) -> f64 {
+        let contents: f64 = self
+            .craft_parts()
+            .flat_map(|p| p.loadout())
+            .map(|t| t.amount * catalog.resource(&t.resource).map_or(0.0, |r| r.density))
+            .sum();
+        self.dry_mass() + contents
+    }
+
+    /// Give the craft a name, from Nova's UI. It must be a name a craft
+    /// file can have, so that the craft can be saved under it.
+    pub fn rename(&mut self, name: &str) -> Result<(), DocError> {
+        file_stem(name).map_err(DocError::Invalid)?;
+        if self.name != name {
+            self.name = name.to_string();
+            self.revision += 1;
+        }
+        Ok(())
+    }
+
+    /// Set the craft's description.
+    pub fn describe(&mut self, description: &str) -> Result<(), DocError> {
+        if description.chars().count() > MAX_DESCRIPTION {
+            return Err(DocError::Invalid(format!("a description can be {MAX_DESCRIPTION} characters long")));
+        }
+        if description.chars().any(|c| c.is_control() && c != '\n') {
+            return Err(DocError::Invalid("a description cannot hold control characters".to_string()));
+        }
+        if self.description != description {
+            self.description = description.to_string();
+            self.revision += 1;
+        }
+        Ok(())
     }
 
     /// The same document with its parts under other ids.
@@ -912,17 +971,32 @@ impl CraftDoc {
         Ok(())
     }
 
-    /// Divide the tank volume of each of `parts` as given. All of them or
-    /// none: a symmetry group is changed in one step.
+    /// Divide the tank volume of each of `parts` as given, each slice
+    /// filled at launch to its `amount`. All of them or none: a symmetry
+    /// group is changed in one step. What is given is the player's: the
+    /// server never loads such a tank again. No slices: the tank is
+    /// emptied, and that too is the player's.
     ///
-    /// No slices at all is the way back to automatic loading: a part whose
-    /// definition fixes its contents holds those again; any other tank is
-    /// uninitialised again, and so is loaded at once for an engine that
-    /// draws from it, if one does, and is empty otherwise.
+    /// `automatic` (with no slices) is the way back to automatic loading:
+    /// a part whose definition fixes its contents holds those again; any
+    /// other tank is uninitialised again, and so is loaded at once for an
+    /// engine that draws from it, if one does, and is empty otherwise.
     ///
     /// Whether slices fit is the definition loader's rule
     /// ([`defs::tank_footprint`]): capacity and insulation together.
-    pub fn set_tank_loadout(&mut self, catalog: &Catalog, parts: &[PartId], tanks: &[TankDef]) -> Result<(), DocError> {
+    pub fn set_tank_loadout(&mut self, catalog: &Catalog, parts: &[PartId], tanks: &[TankDef], automatic: bool) -> Result<(), DocError> {
+        if automatic && !tanks.is_empty() {
+            return Err(DocError::Invalid("automatic loading takes no slices".to_string()));
+        }
+        // An amount is what the slice can hold or less; one over by
+        // rounding is the capacity.
+        let mut tanks = tanks.to_vec();
+        for t in &mut tanks {
+            if t.capacity.is_finite() && t.amount > t.capacity && t.amount <= t.capacity + AMOUNT_SLACK {
+                t.amount = t.capacity;
+            }
+        }
+        let tanks = tanks.as_slice();
         let mut named = BTreeSet::new();
         for t in tanks {
             let Some(resource) = catalog.resource(&t.resource) else {
@@ -940,14 +1014,17 @@ impl CraftDoc {
             if !(TIER_MLI..=TIER_ZBO).contains(&t.tier) {
                 return Err(DocError::Invalid(format!("insulation tier {}", t.tier)));
             }
+            if !t.amount.is_finite() || t.amount < 0.0 || t.amount > t.capacity {
+                return Err(DocError::Invalid(format!("a starting amount of {} L of {} in a slice of {} L", t.amount, t.resource, t.capacity)));
+            }
         }
         let defs = self.tank_parts(parts)?;
         let mut configs: Vec<(PartId, Option<Vec<TankDef>>, PartId)> = Vec::new();
         for (part, def) in parts.iter().zip(&defs) {
             self.check_fits(catalog, *part, def, tanks)?;
-            // A part with fixed contents that is given exactly those has
-            // been given nothing.
-            let default = tanks.is_empty() || (!starts_uninitialised(def) && tanks == def.tanks.as_slice());
+            // A part with fixed contents that is given exactly those, full,
+            // has been given nothing.
+            let default = automatic || (fixed_contents(def) && !tanks.is_empty() && tanks == def.tanks.as_slice());
             configs.push((*part, if default { None } else { Some(tanks.to_vec()) }, 0));
         }
         self.put_loadouts(configs);
@@ -956,8 +1033,10 @@ impl CraftDoc {
 
     /// Load the tank of each of `parts` for an engine that draws from it:
     /// the engine named, or with `None` the one a new tank would have been
-    /// loaded for (the first to fire). What the tank held is replaced.
-    /// All of the parts or none.
+    /// loaded for (the first to fire). What the tank held is replaced, but
+    /// a resource that stays keeps its insulation and stays as full as it
+    /// was (the old editor's Balance kept each slice's fill fraction); a
+    /// resource the engine brings in is full. All of the parts or none.
     pub fn load_tanks_for_engine(&mut self, catalog: &Catalog, parts: &[PartId], engine: Option<PartId>) -> Result<(), DocError> {
         let defs = self.tank_parts(parts)?;
         if let Some(engine) = engine {
@@ -985,7 +1064,12 @@ impl CraftDoc {
             // The insulation the player chose stays, resource by resource.
             let held = self.part(*part).map(|p| p.loadout().to_vec()).unwrap_or_default();
             let tier_of = |resource: &str| held.iter().find(|t| t.resource == resource).map_or(TIER_MLI, |t| t.tier);
-            let tanks = engine_loadout(tank_volume(def).unwrap_or(0.0), engine_def, tier_of);
+            let mut tanks = engine_loadout(tank_volume(def).unwrap_or(0.0), engine_def, tier_of);
+            for t in &mut tanks {
+                if let Some(was) = held.iter().find(|h| h.resource == t.resource && h.capacity > 0.0) {
+                    t.amount = t.capacity * (was.amount / was.capacity).clamp(0.0, 1.0);
+                }
+            }
             self.check_fits(catalog, *part, def, &tanks)?;
             configs.push((*part, Some(tanks), chosen));
         }
@@ -1169,6 +1253,7 @@ impl CraftDoc {
     pub fn to_proto(&self) -> pb::CraftDocument {
         pb::CraftDocument {
             name: self.name.clone(),
+            description: self.description.clone(),
             revision: self.revision,
             parts: self
                 .parts
@@ -1192,7 +1277,7 @@ impl CraftDoc {
                             .tanks
                             .iter()
                             .flatten()
-                            .map(|t| pb::TankStructure { resource: t.resource.clone(), capacity: t.capacity, insulation: t.tier })
+                            .map(|t| pb::LoadoutTank { resource: t.resource.clone(), capacity: t.capacity, insulation: t.tier, amount: t.amount })
                             .collect(),
                         feeds_stages: p.config.feeds.clone(),
                         loaded_for: p.config.loaded_for,
@@ -1216,6 +1301,7 @@ impl CraftDoc {
         }
         let doc = CraftDoc {
             name: d.name.clone(),
+            description: d.description.clone(),
             revision: d.revision.max(1),
             parts: d
                 .parts
@@ -1236,7 +1322,7 @@ impl CraftDoc {
                         editor: p.editor.clone(),
                         config: PartConfig {
                             tanks: c.has_tanks.then(|| {
-                                c.tanks.iter().map(|t| TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.insulation }).collect()
+                                c.tanks.iter().map(|t| TankDef { resource: t.resource.clone(), capacity: t.capacity, tier: t.insulation, amount: t.amount }).collect()
                             }),
                             feeds: c.feeds_stages.clone(),
                             loaded_for: c.loaded_for,
@@ -1256,6 +1342,9 @@ impl CraftDoc {
             for t in p.config.tanks.iter().flatten() {
                 if !t.capacity.is_finite() || t.capacity < 0.0 {
                     return Err(format!("the craft document gives part {} a tank of {} L", p.id, t.capacity));
+                }
+                if !t.amount.is_finite() || t.amount < 0.0 || t.amount > t.capacity {
+                    return Err(format!("the craft document fills part {}'s tank of {} L with {} L", p.id, t.capacity, t.amount));
                 }
             }
         }
@@ -1432,6 +1521,7 @@ mod tests {
     fn two_stage() -> Report {
         Report {
             name: "Test".to_string(),
+            description: String::new(),
             root_height: 0.0,
             root_position: None,
             parts: vec![
@@ -1499,8 +1589,8 @@ mod tests {
         // The player reorders: the decoupler into a new first stage; and
         // fills the booster tank differently.
         doc.set_stage(&[ids[3]], StageTarget::NewAt(0)).unwrap();
-        let loadout = vec![TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 0 }];
-        doc.set_tank_loadout(catalog(), &[ids[4]], &loadout).unwrap();
+        let loadout = vec![TankDef::full("RP-1".to_string(), 10.0, 0)];
+        doc.set_tank_loadout(catalog(), &[ids[4]], &loadout, false).unwrap();
         let order = firing_order(&doc);
         let stage_ids: Vec<StageId> = doc.stages.iter().map(|s| s.id).collect();
 
@@ -1580,6 +1670,7 @@ mod tests {
         let old = [4usize, 5, 3, 2, 1, 0];
         let report = Report {
             name: "Test".to_string(),
+            description: String::new(),
             root_height: 0.0,
             root_position: None,
             parts: (0..6).map(|i| ReportedPart { id: ids[old[i]], ..part(names[i], parents[i]) }).collect(),
@@ -1658,6 +1749,7 @@ mod tests {
         let mut next = 0;
         let mut report = Report {
             name: String::new(),
+            description: String::new(),
             root_height: 0.0,
             root_position: None,
             parts: vec![
@@ -1687,13 +1779,27 @@ mod tests {
         let mut doc = CraftDoc::new();
         let mut next = 0;
         let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
-        doc.set_tank_loadout(catalog(), &[ids[4]], &[TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 1 }]).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[4]], &[TankDef::full("RP-1".to_string(), 10.0, 1)], false).unwrap();
         doc.add_stage(0).unwrap();
         let mut held = with_ids(two_stage(), &ids);
         held.parts[5].parent = None;
         held.parts[5].loose = true;
         doc.apply(catalog(), &held, minter(&mut next)).unwrap();
         assert_eq!(CraftDoc::from_proto(catalog(), &doc.to_proto()).unwrap(), doc);
+        // A starting amount, a tank emptied by hand and a description too;
+        // an emptied tank is not one that waits to be loaded.
+        doc.set_tank_loadout(catalog(), &[ids[4]], &[TankDef { resource: "RP-1".to_string(), capacity: 10.0, tier: 1, amount: 2.5 }], false).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[1]], &[], false).unwrap();
+        doc.describe("Two stages.").unwrap();
+        let read = CraftDoc::from_proto(catalog(), &doc.to_proto()).unwrap();
+        assert_eq!(read, doc);
+        assert_eq!(read.part(ids[4]).unwrap().loadout()[0].amount, 2.5);
+        assert!(read.part(ids[1]).unwrap().loadout().is_empty() && !read.part(ids[1]).unwrap().uninitialised());
+        assert_eq!(read.to_craft(catalog()).unwrap().parts[1].tanks, Some(Vec::new()), "it is launched with nothing");
+        // More in a slice than it holds is a damaged document.
+        let mut damaged = doc.to_proto();
+        damaged.parts[4].configuration.as_mut().unwrap().tanks[0].amount = 10.5;
+        assert!(CraftDoc::from_proto(catalog(), &damaged).is_err());
     }
 
     #[test]
@@ -1703,24 +1809,24 @@ mod tests {
         let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
         let tank = ids[4];
         let default: f64 = doc.part(tank).unwrap().def.as_ref().unwrap().tanks.iter().map(|t| t.capacity).sum();
-        let slice = |resource: &str, capacity: f64| TankDef { resource: resource.to_string(), capacity, tier: 0 };
+        let slice = |resource: &str, capacity: f64| TankDef::full(resource.to_string(), capacity, 0);
         let before = doc.clone();
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("Unobtainium", 1.0)]), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default * 2.0)]), Err(DocError::Refused(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", f64::NAN)]), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[0]], &[slice("RP-1", 1.0)]), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("Unobtainium", 1.0)], false), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default * 2.0)], false), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", f64::NAN)], false), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[0]], &[slice("RP-1", 1.0)], false), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
         // Charge is not a fluid: no tank holds it.
         assert_eq!(
-            doc.set_tank_loadout(catalog(), &[tank], &[slice("Electric Charge", 1.0)]),
+            doc.set_tank_loadout(catalog(), &[tank], &[slice("Electric Charge", 1.0)], false),
             Err(DocError::Refused("Electric Charge is not something a tank holds".to_string()))
         );
         assert_eq!(doc, before);
-        doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default)]).unwrap();
+        doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default)], false).unwrap();
         assert_eq!(doc.to_craft(catalog()).unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
         // No slices: back to automatic loading, which loads it at once for
         // the booster engine that draws from it.
-        doc.set_tank_loadout(catalog(), &[tank], &[]).unwrap();
+        doc.set_tank_loadout(catalog(), &[tank], &[], true).unwrap();
         assert_eq!(doc.part(tank).unwrap().config.tanks.as_deref(), Some(for_engine(&doc, tank, ids[5]).as_slice()));
     }
 
@@ -1796,14 +1902,14 @@ mod tests {
         // The player's own choice is not overwritten either, and an empty
         // choice is not possible: no slices means "automatic" again, which
         // loads it for the engine there now.
-        let own = vec![TankDef { resource: "Hydrazine".to_string(), capacity: 100.0, tier: 1 }];
-        doc.set_tank_loadout(catalog(), &[ids[1]], &own).unwrap();
+        let own = vec![TankDef::full("Hydrazine".to_string(), 100.0, 1)];
+        doc.set_tank_loadout(catalog(), &[ids[1]], &own, false).unwrap();
         let mut again = with_ids(report.clone(), &ids);
         again.parts.push(part("vacEngine", Some(1)));
         doc.apply(catalog(), &again, minter(&mut next)).unwrap();
         assert_eq!(doc.part(ids[1]).unwrap().config.tanks, Some(own));
         doc.apply(catalog(), &with_ids(report, &ids), minter(&mut next)).unwrap();
-        doc.set_tank_loadout(catalog(), &[ids[1]], &[]).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[1]], &[], true).unwrap();
         assert_loaded_for(&doc, ids[1], ids[2]);
         assert_eq!(doc.part(ids[2]).unwrap().name, "boosterEngine");
     }
@@ -1904,9 +2010,9 @@ mod tests {
         );
         assert_eq!(doc.load_tanks_for_engine(catalog(), &[ids[2]], None), Err(DocError::Refused("no engine draws from CT-2 Cryogenic Tank".to_string())));
         // The grain cannot be given anything else, and reset is its own contents.
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[3]], &[TankDef { resource: "RP-1".to_string(), capacity: 1.0, tier: 0 }]), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[3]], &[TankDef::full("RP-1".to_string(), 1.0, 0)], false), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
-        doc.set_tank_loadout(catalog(), &[ids[3]], &[]).unwrap();
+        doc.set_tank_loadout(catalog(), &[ids[3]], &[], true).unwrap();
         assert_eq!(doc, before, "nothing changed, so the revision did not");
     }
 
@@ -1921,7 +2027,7 @@ mod tests {
         let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
         let (tank, vac, booster, mono) = (ids[1], ids[2], ids[3], ids[4]);
         // The player empties it of oxygen; then asks for the kerosene engine.
-        doc.set_tank_loadout(catalog(), &[tank], &[TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 5.0, tier: 3 }]).unwrap();
+        doc.set_tank_loadout(catalog(), &[tank], &[TankDef::full("Liquid Hydrogen".to_string(), 5.0, 3)], false).unwrap();
         let revision = doc.revision;
         doc.load_tanks_for_engine(catalog(), &[tank], Some(booster)).unwrap();
         assert_loaded_for(&doc, tank, booster);
@@ -1931,8 +2037,8 @@ mod tests {
         // balanced for the hydrogen engine both keep their tiers, the
         // split is the engine's, and it fills the volume with the
         // insulation counted.
-        let own = [TankDef { resource: "Liquid Hydrogen".to_string(), capacity: 50.0, tier: TIER_ZBO }, TankDef { resource: "Liquid Oxygen".to_string(), capacity: 5.0, tier: 1 }];
-        doc.set_tank_loadout(catalog(), &[tank], &own).unwrap();
+        let own = [TankDef::full("Liquid Hydrogen".to_string(), 50.0, TIER_ZBO), TankDef::full("Liquid Oxygen".to_string(), 5.0, 1)];
+        doc.set_tank_loadout(catalog(), &[tank], &own, false).unwrap();
         doc.load_tanks_for_engine(catalog(), &[tank], Some(vac)).unwrap();
         let balanced = doc.part(tank).unwrap().config.tanks.clone().unwrap();
         assert_eq!(balanced.iter().map(|t| (t.resource.as_str(), t.tier)).collect::<Vec<_>>(), vec![("Liquid Hydrogen", TIER_ZBO), ("Liquid Oxygen", 1)]);
@@ -1946,7 +2052,7 @@ mod tests {
         assert_eq!(balanced.iter().map(|t| (t.resource.as_str(), t.tier)).collect::<Vec<_>>(), vec![("RP-1", TIER_MLI), ("Liquid Oxygen", 1)]);
         assert!((defs::tank_footprint(&balanced) - volume).abs() < 1e-9 * volume);
         assert!((balanced[0].capacity / balanced[1].capacity - 45.0 / 55.0).abs() < 1e-12);
-        doc.set_tank_loadout(catalog(), &[tank], &[]).unwrap();
+        doc.set_tank_loadout(catalog(), &[tank], &[], true).unwrap();
 
         // No engine named: the one a new tank would have had.
         doc.load_tanks_for_engine(catalog(), &[tank], None).unwrap();
@@ -1956,7 +2062,7 @@ mod tests {
         // may hold what the engine burns (nothing restricts this one).
         doc.load_tanks_for_engine(catalog(), &[mono], Some(vac)).unwrap();
         assert_loaded_for(&doc, mono, vac);
-        doc.set_tank_loadout(catalog(), &[mono], &[]).unwrap();
+        doc.set_tank_loadout(catalog(), &[mono], &[], true).unwrap();
         assert_eq!(doc.part(mono).unwrap().config.tanks, None);
 
         let before = doc.clone();

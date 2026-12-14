@@ -42,6 +42,7 @@ power_w = 250              # with one axis at full torque
 [tank_volume]
 volume_l = 40
 max_rate_l_per_s = 100     # in or out, shared by the slices
+fixed_contents = true      # built for this: never starts empty (added in porting)
 
 [[tank]]
 resource = "Hydrazine"

@@ -651,7 +651,13 @@ impl World {
                     .as_ref()
                     .unwrap_or(&pd.tanks)
                     .iter()
-                    .map(|t| Tank::new(catalog, &t.resource, t.capacity, t.tier, ut))
+                    .map(|t| {
+                        // Filled to what the craft says: a definition's
+                        // loadout is full, a document's states its amounts.
+                        let mut tank = Tank::new(catalog, &t.resource, t.capacity, t.tier, ut);
+                        tank.level = Level::constant(ut, t.amount.clamp(0.0, t.capacity));
+                        tank
+                    })
                     .collect(),
                 battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false }),
                 feeds: cp.feeds.to_vec(),
