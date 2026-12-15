@@ -186,8 +186,12 @@ namespace Nova.Client {
       if (HighLogic.LoadedScene == GameScenes.LOADING || HighLogic.LoadedScene == GameScenes.LOADINGBUFFER || HighLogic.LoadedScene == GameScenes.PSYSTEM) return;
       if (HighLogic.UISkin == null) return;
       failureShown = true;
+      // Attached, the definitions are the server's, on the machine it runs on.
+      string correct = attach != null
+        ? "Correct the definition files it names on the machine nova-server runs on (" + attach.Control + ", from " + attach.Source + "), restart that server, and restart KSP."
+        : "Correct the definition files it names (GameData/Nova/Data) and restart KSP.";
       string text = refused
-        ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. Correct the definition files it names (GameData/Nova/Data) and restart KSP.\n" + ServerLog()
+        ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. " + correct + "\n" + ServerLog()
         : "Nova's simulation server is not available:\n\n" + Failure + "\n\nThe game cannot continue. Restart KSP and load your save.\n" + ServerLog();
       PopupDialog.SpawnPopupDialog(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), "NovaServerFailure", "Nova", text, "OK", true, HighLogic.UISkin);
     }

@@ -144,7 +144,7 @@ The mod as a client of the server (`plugins/Nova.Client`; replaces `legacy/Nova`
 
 ```
 just client-build           # C# bindings for nova.proto + nova_control.proto, then Nova.Client.dll
-just client-install <ksp>   # GameData/Nova: the mod, Harmony, protobuf-net, bin/nova-server (release build), Data/ (from data/)
+just client-install <ksp>   # GameData/Nova: the mod, Harmony, protobuf-net, bin/nova-server (release build), Data/ (from data/); where GameData/Dragonglass_Telemetry exists, also Nova.Client.Dragonglass.dll and UI/
 just harness-nova [scenarios]  # clone ./game with only the simulated stock parts + Nova.Client, run the nova-* scenarios in one KSP (~3 min)
 just harness-nova-fleet [scenarios]  # ghosts, tracking station, warp on rails, SOI change, physics range, saves with several vessels, the wreck rule (~5 min)
 just harness-nova-failures  # the server cannot start; a definition names a part KSP lacks (a warning, the game goes on); the server dies in flight (one KSP each)
@@ -178,6 +178,9 @@ just laptop-server [gamedata]  # nova-server on this box's tailnet address, cont
 
 - `game-laptop/GameData` (gitignored) is the Mac's `~/devbox/nova/game-laptop/GameData`, synced both ways while the owner plays: whatever is written there is installed on the laptop at once. `just laptop` copies file by file (written aside, then renamed), leaves `PluginData/` alone, installs no `bin/` or `Data/` (the server reads the repository's `data/`), and writes `attach.txt` with `tailscale ip -4` and the token in `nova-data/laptop/token` (made once and reused, so a restart does not lock out a KSP holding it). A build takes effect at the next KSP start (the UI at the next page load).
 - `just laptop-server` (`tools/laptop-server.sh`) requires the token, has development commands on, keeps saves, crafts and its log in `nova-data/laptop`, and reads definitions from `data/` and titles from the laptop's GameData. Every second it checks `server/`, `proto/` and `data/`: on a change it rebuilds (release) and restarts the server; a failed build prints the error and leaves the running server alone. KSP's `Goodbye` ends a server and the loop starts a fresh one (one server per KSP session: what was not saved is gone); a dropped connection does not. A server that exits within 2 s (it cannot bind: the tailnet address is gone, or the ports are taken) is retried after 10 s.
+- A KSP that ends without `Goodbye` (a crash, a force-quit) leaves the server running with its world (it lingers 86400 s for a reconnect), and so does using the scripted client against it; the next KSP is then refused (`op_report_install`: "the install cannot be reported while the world holds vessels"). Ctrl-C and restart `just laptop-server` then.
+- A server restart (any change under `server/`, `proto/` or `data/`) ends the laptop's KSP session: there is no resume yet, so restart KSP after one.
+- Rerun `just laptop` whenever `nova-data/laptop/token` is new (a fresh checkout, a deleted token): the laptop's `attach.txt` holds the old one.
 - Logs: the server's is `nova-data/laptop/nova-server.log`; KSP's is copied by the mod to `game-laptop/GameData/Nova/PluginData/ksp.log` (truncated at each KSP start).
 - Every server answer reaches the laptop's KSP about 70 ms (3 to 4 physics frames) late; a local server answers within a frame. Faced with an oddity on the laptop, first ask whether it also happens against a local server.
 

@@ -337,7 +337,8 @@ client-dragonglass-build config="Release": _dragonglass-check client-build
 
 # Install Nova.Client and a release nova-server into a KSP directory as
 # GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server, and
-# Data/: Nova's definition files, from data/).
+# Data/: Nova's definition files, from data/); where Dragonglass is,
+# Nova.Client.Dragonglass.dll and the UI too.
 client-install ksp_path: client-build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -347,6 +348,18 @@ client-install ksp_path: client-build
     if [ -e "$ksp/GameData/Nova/Nova.dll" ]; then
         echo "error: the old Nova mod is installed in $ksp; remove GameData/Nova first" >&2; exit 1
     fi
+    # Where Dragonglass is installed, the bridge that publishes Nova's
+    # in-game topics on it (NovaVesselPointer, NovaServer) and routes KSP's
+    # scenes to Nova's UI, and the UI bundle itself: Dragonglass's import
+    # map names GameData/Nova/UI/<entry>.js @nova/<entry>. Nova.Client runs
+    # without. Built before the old install is removed, so a failed build
+    # leaves it whole.
+    dragonglass=false
+    if [ -d "$ksp/GameData/Dragonglass_Telemetry" ] && [ -n "{{dragonglass_path}}" ]; then
+        dragonglass=true
+        just client-dragonglass-build
+        just ui-build
+    fi
     rm -rf "$ksp/GameData/Nova"
     mkdir -p "$ksp/GameData/Nova/bin"
     cp plugins/Nova.Client/build/Nova.Client.dll plugins/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
@@ -355,15 +368,8 @@ client-install ksp_path: client-build
     cp plugins/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
-    # Where Dragonglass is installed, the bridge that publishes Nova's
-    # in-game topics on it (NovaVesselPointer, NovaServer) and routes KSP's
-    # scenes to Nova's UI, and the UI bundle itself: Dragonglass's import
-    # map names GameData/Nova/UI/<entry>.js @nova/<entry>. Nova.Client runs
-    # without.
-    if [ -d "$ksp/GameData/Dragonglass_Telemetry" ] && [ -n "{{dragonglass_path}}" ]; then
-        just client-dragonglass-build
+    if $dragonglass; then
         cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
-        just ui-build
         mkdir -p "$ksp/GameData/Nova/UI"
         cp -R ui/apps/nova/dist/. "$ksp/GameData/Nova/UI/"
         echo "Dragonglass is installed: added Nova.Client.Dragonglass.dll and the UI (GameData/Nova/UI)"
