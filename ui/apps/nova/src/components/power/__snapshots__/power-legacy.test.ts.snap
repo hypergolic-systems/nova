@@ -1,0 +1,53 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the power section from the old mod's topics > draws every kind of row as the old view did, in flight 1`] = `
+[
+  "# GENERATION 1.48kW",
+  "- SOLAR · 2 180/230W EXT ALL SP-W 3x2 EXT 0.00/0.00W OX-4L 1x6 RET 180/230W",
+  "- SP-W 3x2 EXT 0.00/0.00W [closed]",
+  "- OX-4L 1x6 RET 180/230W",
+  "- PB-NUK 98.7/125W ↓ 1.20W/Ky",
+  "gauge 0.960",
+  "- Fuel Cell ON 1.20/2.50kW",
+  "gauge 0.550",
+  "# CONSUMPTION 1.20kW",
+  "- Mk1 Command Pod LOAD 1.00kW",
+  "- OKTO2 3.00W",
+  "gauge 0.400",
+  "- Reaction Wheel 50.0W",
+  "- Illuminator 50.0W",
+  "- Thermal Radiator 12.0W",
+  "- Dawn TRIP·XE 0.00W",
+  "- Landing Legs (2) 1/2 ▸ 4.00W",
+  "- CT-2 Cryo Tank· LH2 S1 75.0W heat 300W · boil 0.040%/d",
+  "# STORAGE 3.06/3.96 MJ · 15.0 W",
+  "gauge 0.773",
+  "- Z-100 180 /360 kJ ·40.0 W",
+  "gauge 0.500",
+  "- Z-1k 2.88 /3.60 MJ ·25.0 W",
+  "gauge 0.800",
+]
+`;
+
+exports[`the power section from the old mod's topics > draws the rated figures as the old view did, in the editor 1`] = `
+[
+  "# GENERATION 3.00kW",
+  "- SOLAR · 2 380W SP-W 3x2 150W OX-4L 1x6 230W",
+  "- SP-W 3x2 150W",
+  "- OX-4L 1x6 230W",
+  "- PB-NUK 125W",
+  "- Fuel Cell 2.50kW",
+  "# CONSUMPTION 8.22kW",
+  "- Mk1 Command Pod 5.00W",
+  "- OKTO2 3.00W",
+  "- Reaction Wheel 50.0W",
+  "- Illuminator 50.0W",
+  "- Thermal Radiator 20.0W",
+  "- Dawn 8.00kW",
+  "- Landing Legs (2) 1/2 ▸ 16.0W",
+  "- CT-2 Cryo Tank· LH2 75.0W heat 300W · boil 0.040%/d",
+  "# STORAGE 3.96MJ",
+  "- Z-100 360kJ",
+  "- Z-1k 3.60MJ",
+]
+`;
