@@ -9,8 +9,9 @@
 //
 //   ?nova=ws://host:port/path   in the page URL. Plain-browser development.
 //   The `NovaServer` topic      published by the Nova mod through Dragonglass
-//                               once it has started the server. In game.
-//                               (Mod side not written yet: see
+//                               once it is connected to the server, and
+//                               emptied when the link ends. In game.
+//                               (plugins/Nova.Client.Dragonglass/ServerTopic.cs;
 //                               specs/topic-protocol.md §2.)
 //
 // Until an address is known the topic client stays idle and views that have
