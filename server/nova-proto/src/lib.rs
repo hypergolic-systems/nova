@@ -4,30 +4,50 @@
 //! - [`control`]: `proto/nova_control.proto`, KSP client <-> server.
 //! - [`topics`]: `proto/nova_topics.proto`, UI <-> server.
 //! - [`debug`]: `proto/nova_debug.proto`, a development tool <-> server.
+//!
+//! With the `json` feature every generated type is also `Serialize` and
+//! `Deserialize` in protobuf's JSON mapping (pbjson), keeping the `.proto`
+//! field names: a oneof's case is a key under its field name
+//! (`{"dev_place": {...}}`), enums are their value names
+//! (`"TOPIC_KIND_CLOCK"`; numbers are accepted too), 64-bit integers are
+//! strings, bytes base64, and fields at their default value are printed
+//! too.
 
 /// The persistence schema, under its protobuf package name (the generated
 /// control-channel code refers to it as `super::v1`).
+#[allow(clippy::all)] // generated
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/nova.v1.rs"));
+    #[cfg(feature = "json")]
+    include!(concat!(env!("OUT_DIR"), "/nova.v1.serde.rs"));
 }
 pub use v1 as save;
 
+#[allow(clippy::all)] // generated
 pub mod control {
     include!(concat!(env!("OUT_DIR"), "/nova.control.rs"));
+    #[cfg(feature = "json")]
+    include!(concat!(env!("OUT_DIR"), "/nova.control.serde.rs"));
 
     /// Numeric protocol version both ends must agree on.
     pub const PROTOCOL: u32 = ProtocolVersion::Current as u32;
 }
 
+#[allow(clippy::all)] // generated
 pub mod topics {
     include!(concat!(env!("OUT_DIR"), "/nova.topics.rs"));
+    #[cfg(feature = "json")]
+    include!(concat!(env!("OUT_DIR"), "/nova.topics.serde.rs"));
 
     /// Numeric protocol version both ends must agree on.
     pub const PROTOCOL: u32 = ProtocolVersion::Current as u32;
 }
 
+#[allow(clippy::all)] // generated
 pub mod debug {
     include!(concat!(env!("OUT_DIR"), "/nova.debug.rs"));
+    #[cfg(feature = "json")]
+    include!(concat!(env!("OUT_DIR"), "/nova.debug.serde.rs"));
 
     /// Numeric protocol version both ends must agree on.
     pub const PROTOCOL: u32 = ProtocolVersion::Current as u32;

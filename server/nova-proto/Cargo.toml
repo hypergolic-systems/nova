@@ -1,13 +1,22 @@
 [package]
 name = "nova-proto"
-description = "Rust bindings (prost) for Nova's three schemas: persistence (nova.proto), the control channel (nova_control.proto) and the topic channel (nova_topics.proto), plus the control channel's length-prefixed framing."
+description = "Rust bindings (prost) for Nova's schemas: persistence (nova.proto), the control channel (nova_control.proto), the topic channel (nova_topics.proto) and the debug channel (nova_debug.proto), plus the control channel's length-prefixed framing. With the `json` feature, serde impls in protobuf's JSON mapping (pbjson)."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Serialize/Deserialize for every generated type, in protobuf's canonical JSON
+# mapping with the .proto field names (pbjson). Off by default: only tools
+# that print or read JSON pay for it.
+json = ["dep:pbjson", "dep:serde"]
+
 [dependencies]
 prost.workspace = true
+pbjson = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [build-dependencies]
 prost-build.workspace = true
+pbjson-build.workspace = true
