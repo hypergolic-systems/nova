@@ -29,6 +29,7 @@ export {
   type VesselPowerState,
   BodiesTopic,
   VesselOrbitTopic,
+  VesselStagingTopic,
   EditorCraftTopic,
   CatalogTopic,
   CraftFilesTopic,

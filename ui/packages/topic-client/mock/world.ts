@@ -14,7 +14,8 @@
 //
 // The only thing the player can change is a cryocooler stage.
 
-import { buildCraftFixture, MOCK_CATALOG, MockCraft } from './craft';
+import { buildCraftFixture, MOCK_CATALOG, MockCraft, type CraftError } from './craft';
+import { MockStaging, type StagedPart } from './staging';
 import {
   MockBus, battery, coolerWatts, deploy, fuelCell, hasCooler, noOutput, rtgFactor,
   type CommandOutcome, type MockPower,
@@ -58,6 +59,8 @@ export interface MockVessel {
   name: string;
   revision: number;
   parts: MockPart[];
+  /** Its stages still to fire (VESSEL_STAGING). */
+  staging: MockStaging;
 }
 
 /** What changed during one step, for the transport to turn into frames. */
@@ -69,6 +72,7 @@ export type Change =
   | { kind: 'craft' }
   | { kind: 'craft-files' }
   | { kind: 'structure'; vessel: number }
+  | { kind: 'staging'; vessel: number }
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] }
   | { kind: 'power'; vessel: number; parts: number[]; removed: number[] };
 
@@ -184,7 +188,24 @@ function launchVessel(setup: PowerSetup = POWER_FIXTURES.default): MockVessel {
     });
     parts.sort((a, b) => a.id - b.id);
   }
-  return { id: 1, name: 'Mock Explorer', revision: 1, parts };
+  // Firing order: the booster engine; the decoupler; the upper engine.
+  // The figures are made up, in proportion to the script's burns.
+  const staging = new MockStaging([
+    { id: 1, parts: [7], figures: { deltaV: 1850, twr: 1.62, thrust: 215_000, burnTime: 30, startMass: 13_550, endMass: 6_150 } },
+    { id: 2, parts: [5], figures: { deltaV: 0, twr: 0, thrust: 0, burnTime: 0, startMass: 3_550, endMass: 3_550 } },
+    { id: 3, parts: [4], figures: { deltaV: 3900, twr: 0.86, thrust: 30_000, burnTime: 24, startMass: 3_550, endMass: 1_650 } },
+  ]);
+  return { id: 1, name: 'Mock Explorer', revision: 1, parts, staging };
+}
+
+/** A part a stage can hold: an engine or a decoupler. */
+function stageable(p: MockPart): boolean {
+  return /engine|decoupler/i.test(p.name);
+}
+
+/** The player can command it: it has a probe core. */
+function controllable(v: MockVessel): boolean {
+  return v.parts.some((p) => /probeCore/i.test(p.name));
 }
 
 interface ScriptStep {
@@ -193,9 +214,9 @@ interface ScriptStep {
 }
 
 const SCRIPT: ScriptStep[] = [
-  { at: 0, run: (w) => w.setBurning(1) },
+  { at: 0, run: (w) => { w.fireStage(); w.setBurning(1); } },
   { at: 34, run: (w) => w.stage() },
-  { at: 36, run: (w) => w.setBurning(2) },
+  { at: 36, run: (w) => { w.fireStage(); w.setBurning(2); } },
   { at: 60, run: (w) => w.setBurning(0) },
   { at: SCRIPT_LENGTH, run: (w) => w.revert() },
 ];
@@ -410,14 +431,41 @@ export class MockWorld {
     }
   }
 
-  /** Split the first stage off the active vessel into a vessel of its own. */
+  /** Fire the active vessel's next stage, for what only lights engines
+   *  (the script says which burn). */
+  fireStage(): void {
+    const v = this.vessels.get(this.activeVessel);
+    if (!v || !v.staging.fire()) return;
+    this.changes.push({ kind: 'staging', vessel: v.id });
+  }
+
+  /** A staging command addressed to a vessel (STAGE-41). */
+  restage(vessel: number, run: (s: MockStaging, part: (id: number) => StagedPart | undefined) => CraftError | undefined): CraftError | undefined {
+    const v = this.vessels.get(vessel);
+    if (!v) return { status: 'unknown-target', message: 'that vessel no longer exists' };
+    if (!controllable(v)) return { status: 'refused', message: `${v.name} has no command part: its staging cannot be changed` };
+    const err = run(v.staging, (id) => {
+      const p = v.parts.find((x) => x.id === id);
+      return p ? { title: p.title, stageable: stageable(p) } : undefined;
+    });
+    if (!err) this.changes.push({ kind: 'staging', vessel });
+    return err;
+  }
+
+  /** Fire the decoupler: split the first stage off the active vessel into a
+   *  vessel of its own. */
   stage(): void {
     const v = this.vessels.get(this.activeVessel);
     if (!v) return;
     const dropped = v.parts.filter((p) => p.stage === 1);
     if (!dropped.length) return;
     this.burning = 0;
+    // The decoupler's stage fires, wherever it is in the order (the script
+    // drops the booster at T+34 whatever the player has reordered).
+    const whole = v.staging;
+    whole.stages = whole.stages.filter((st) => !st.parts.some((id) => dropped.some((p) => p.id === id && /decoupler/i.test(p.name))));
     v.parts = v.parts.filter((p) => p.stage !== 1);
+    v.staging = whole.keep(new Set(v.parts.map((p) => p.id)));
     v.revision++;
     const droppedIds = new Set(dropped.map((p) => p.id));
     const debris: MockVessel = {
@@ -425,6 +473,7 @@ export class MockWorld {
       name: v.name + ' Debris',
       revision: 1,
       parts: dropped.map((p) => ({ ...p, parent: droppedIds.has(p.parent) ? p.parent : 0 })),
+      staging: whole.keep(droppedIds),
     };
     for (const p of debris.parts) for (const s of p.slices) { this.settle(s); this.setRate(s, p); }
     this.vessels.set(debris.id, debris);

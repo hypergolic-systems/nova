@@ -120,7 +120,7 @@ fn status(ui: &mut TopicProbe, op: Op) -> tp::CommandStatus {
 }
 
 fn set_stage(parts: Vec<u32>, to: tp::set_part_stage::To) -> Op {
-    Op::SetPartStage(tp::SetPartStage { parts, to: Some(to) })
+    Op::SetPartStage(tp::SetPartStage { parts, to: Some(to), vessel: 0 })
 }
 
 #[test]
@@ -182,17 +182,17 @@ fn staging_commands_show_their_effect_before_their_result() {
     assert_eq!(stage_of(&doc, booster), stage_of(&before, booster));
 
     // Reorder the stages; add one, move it, remove it.
-    ok(&mut ui, Op::MoveStage(tp::MoveStage { stage: stage_of(&doc, upper), to: 1 }));
+    ok(&mut ui, Op::MoveStage(tp::MoveStage { stage: stage_of(&doc, upper), to: 1, vessel: 0 }));
     assert_eq!(firing_order(&craft(&mut ui)), vec![vec![booster, decoupler], vec![upper]]);
-    ok(&mut ui, Op::AddStage(tp::AddStage { at: 2 }));
+    ok(&mut ui, Op::AddStage(tp::AddStage { at: 2, vessel: 0 }));
     let doc = craft(&mut ui);
     check_frame(&doc);
     let added = doc.stages[2].id;
     assert!(doc.stages[2].parts.is_empty());
     assert!(!before.stages.iter().any(|s| s.id == added), "a stage id is not reused");
-    ok(&mut ui, Op::MoveStage(tp::MoveStage { stage: added, to: 0 }));
+    ok(&mut ui, Op::MoveStage(tp::MoveStage { stage: added, to: 0, vessel: 0 }));
     assert_eq!(craft(&mut ui).stages[0].id, added);
-    ok(&mut ui, Op::RemoveStage(tp::RemoveStage { stage: added }));
+    ok(&mut ui, Op::RemoveStage(tp::RemoveStage { stage: added, vessel: 0 }));
 
     // Unstaged: the upper engine never fires.
     ok(&mut ui, set_stage(vec![upper], tp::set_part_stage::To::Unstaged(true)));
@@ -210,11 +210,11 @@ fn staging_commands_show_their_effect_before_their_result() {
         (set_stage(vec![upper], tp::set_part_stage::To::Stage(9999)), S::UnknownTarget),
         (set_stage(vec![upper], tp::set_part_stage::To::NewStageAt(7)), S::InvalidArgument),
         (set_stage(vec![], tp::set_part_stage::To::Stage(only)), S::InvalidArgument),
-        (Op::SetPartStage(tp::SetPartStage { parts: vec![upper], to: None }), S::InvalidArgument),
-        (Op::MoveStage(tp::MoveStage { stage: only, to: 1 }), S::InvalidArgument),
-        (Op::MoveStage(tp::MoveStage { stage: 9999, to: 0 }), S::UnknownTarget),
-        (Op::RemoveStage(tp::RemoveStage { stage: only }), S::Refused),
-        (Op::AddStage(tp::AddStage { at: 5 }), S::InvalidArgument),
+        (Op::SetPartStage(tp::SetPartStage { parts: vec![upper], to: None, vessel: 0 }), S::InvalidArgument),
+        (Op::MoveStage(tp::MoveStage { stage: only, to: 1, vessel: 0 }), S::InvalidArgument),
+        (Op::MoveStage(tp::MoveStage { stage: 9999, to: 0, vessel: 0 }), S::UnknownTarget),
+        (Op::RemoveStage(tp::RemoveStage { stage: only, vessel: 0 }), S::Refused),
+        (Op::AddStage(tp::AddStage { at: 5, vessel: 0 }), S::InvalidArgument),
         (Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![probe], tanks: vec![], automatic: true }), S::Refused),
     ] {
         let text = format!("{op:?}");
@@ -255,7 +255,7 @@ fn a_detached_subtree_keeps_its_ids_and_configuration_and_a_deleted_part_loses_t
     // A UI can tell that stage from an empty one: it holds two detached
     // parts, and is not to be removed.
     assert_eq!(held.stages.iter().map(|s| s.loose_parts).collect::<Vec<_>>(), vec![2, 0]);
-    let (refused, _) = ui.command(Op::RemoveStage(tp::RemoveStage { stage: held.stages[0].id })).unwrap();
+    let (refused, _) = ui.command(Op::RemoveStage(tp::RemoveStage { stage: held.stages[0].id, vessel: 0 })).unwrap();
     assert_eq!(refused.status, tp::CommandStatus::Refused as i32);
     assert_eq!(refused.message, "the stage still holds 2 detached parts; move them to another stage first");
     assert!(held.launchable, "what is held is not part of the craft");
@@ -419,7 +419,7 @@ fn what_the_editor_cannot_do_is_refused_and_nothing_a_client_sends_breaks_the_do
     assert_eq!(c.command(C::NewCraft(cp::NewCraft {})).unwrap().status, unavailable);
     assert_eq!(c.command(C::StructureChanged(cp::StructureChanged::default())).unwrap().status, unavailable);
     assert_eq!(c.command(C::Launch(cp::Launch { site: "LaunchPad".into(), ..Default::default() })).unwrap().status, unavailable);
-    assert_eq!(status(&mut ui, Op::AddStage(tp::AddStage { at: 0 })), tp::CommandStatus::Unavailable);
+    assert_eq!(status(&mut ui, Op::AddStage(tp::AddStage { at: 0, vessel: 0 })), tp::CommandStatus::Unavailable);
     for op in [C::Undo(cp::Undo {}), C::Redo(cp::Redo {}), C::SaveCraft(cp::SaveCraft { name: "x".into() }), C::OpenCraft(cp::OpenCraft { name: "x".into() })] {
         assert_eq!(c.command(op).unwrap().status, unavailable);
     }
@@ -503,7 +503,7 @@ fn refusals_and_problems_are_worded_for_the_player() {
     let stage = doc.stages[0].id;
     let (r, _) = ui.command(set_stage(vec![e.id(k.probe)], tp::set_part_stage::To::Stage(stage))).unwrap();
     assert_eq!(r.message, format!("{} does nothing when staged", title(k.probe)));
-    let (r, _) = ui.command(Op::RemoveStage(tp::RemoveStage { stage })).unwrap();
+    let (r, _) = ui.command(Op::RemoveStage(tp::RemoveStage { stage, vessel: 0 })).unwrap();
     assert_eq!(r.message, "the stage still holds 1 part; move it to another stage first");
     for op in [
         set_stage(vec![4242], tp::set_part_stage::To::Stage(stage)),
@@ -896,7 +896,7 @@ fn renumbered(v: &Vessel) -> Vessel {
         }
     }
     for stage in &mut v.stages {
-        for id in stage {
+        for id in &mut stage.parts {
             *id -= base;
         }
     }
@@ -985,7 +985,7 @@ fn the_same_editor_session_gives_the_same_bytes() {
             topic: Some(tp::TopicRef { kind: TopicKind::EditorCraft as i32, id: 0 }),
         }));
         build_slice(&mut s);
-        s.ui(Op::AddStage(tp::AddStage { at: 1 }));
+        s.ui(Op::AddStage(tp::AddStage { at: 1, vessel: 0 }));
         s.command(cp::command::Op::Launch(cp::Launch { site: "LaunchPad".into(), ..Default::default() }));
         (s.transcript(), nova_server::save::encode(s.core.world()))
     };
@@ -1250,7 +1250,7 @@ fn undo_and_redo_walk_the_history_and_restore_ids_staging_and_loadouts_exactly()
     let boosters = e.add_symmetric("solidBooster", decoupler, 2);
     step(&mut s, &mut e, &mut |s, e| report(s, e));
     let (tank_id, engine_id, decoupler_id) = (e.id(tank), e.id(engine), e.id(decoupler));
-    step(&mut s, &mut e, &mut |s, _| s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![decoupler_id], to: Some(tp::set_part_stage::To::NewStageAt(0)) })));
+    step(&mut s, &mut e, &mut |s, _| s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![decoupler_id], to: Some(tp::set_part_stage::To::NewStageAt(0)), vessel: 0 })));
     let own = vec![tp::LoadoutSlice { resource: "Liquid Hydrogen".into(), capacity: 100.0, tier: 3, amount: 100.0 }];
     step(&mut s, &mut e, &mut |s, _| s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank_id], tanks: own.clone(), automatic: false })));
     e.offset(boosters[0], [0.25, 0.0, -0.5]);
@@ -1338,7 +1338,7 @@ fn history_holds_the_last_64_steps_and_forgets_the_oldest() {
     // Seventy more changes, each its own step.
     let mut states = vec![s.doc()];
     for i in 0..70 {
-        s.ui(Op::AddStage(tp::AddStage { at: 0 }));
+        s.ui(Op::AddStage(tp::AddStage { at: 0, vessel: 0 }));
         states.push(s.doc());
         assert_eq!(s.doc().stages.len(), i + 2);
     }
@@ -1441,9 +1441,9 @@ fn a_copied_part_starts_with_its_sources_configuration_and_place_in_the_order() 
     // The player loads the tank their own way and stages the engine apart.
     let own = vec![tp::LoadoutSlice { resource: "Hydrazine".into(), capacity: 321.0, tier: 1, amount: 321.0 }];
     s.ui(Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(tank)], tanks: own, automatic: false }));
-    s.ui(Op::AddStage(tp::AddStage { at: 0 }));
+    s.ui(Op::AddStage(tp::AddStage { at: 0, vessel: 0 }));
     let stage = s.doc().stages[0].id;
-    s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![e.id(engine)], to: Some(tp::set_part_stage::To::Stage(stage)) }));
+    s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![e.id(engine)], to: Some(tp::set_part_stage::To::Stage(stage)), vessel: 0 }));
     let source = s.doc();
 
     // Alt-click on the tank: it and the engine on it are copied, and held.
@@ -1509,7 +1509,7 @@ fn a_craft_saved_and_opened_again_is_the_same_craft_under_new_ids() {
     let built = craft(&mut ui);
     ok(&mut ui, set_stage(vec![e.id(k.decoupler)], tp::set_part_stage::To::Stage(built.parts.iter().find(|p| p.id == e.id(k.booster)).unwrap().stage)));
     ok(&mut ui, Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![e.id(k.upper_tank)], tanks: vec![tp::LoadoutSlice { resource: "Liquid Hydrogen".into(), capacity: 900.0, tier: 2, amount: 900.0 }], automatic: false }));
-    ok(&mut ui, Op::AddStage(tp::AddStage { at: 1 }));
+    ok(&mut ui, Op::AddStage(tp::AddStage { at: 1, vessel: 0 }));
     let saved = craft(&mut ui);
     assert_eq!(saved.loose_parts, 1);
 
@@ -1805,7 +1805,7 @@ fn starting_amounts_and_an_emptied_tank_are_the_players_and_survive_undo_copy_ba
     let emptied = craft(&mut ui);
     let upper = emptied.parts.iter().find(|p| p.id == upper_tank).unwrap().clone();
     assert!(upper.tanks.is_empty() && !upper.tanks_uninitialised && !upper.tank_engines.is_empty());
-    ok(&mut ui, Op::AddStage(tp::AddStage { at: 0 }));
+    ok(&mut ui, Op::AddStage(tp::AddStage { at: 0, vessel: 0 }));
     e.sync(&mut c).unwrap();
     let still = craft(&mut ui);
     assert!(tanks_of(&still, upper_tank).is_empty() && !still.parts.iter().any(|p| p.tanks_uninitialised));
@@ -1929,14 +1929,14 @@ fn unsaved_means_the_craft_differs_from_what_was_last_saved_or_opened() {
 
     // Any change to the craft; undone, it is the saved craft again; and
     // so it is when the same craft is reached by other steps.
-    ok(&mut ui, Op::AddStage(tp::AddStage { at: 0 }));
+    ok(&mut ui, Op::AddStage(tp::AddStage { at: 0, vessel: 0 }));
     let added = craft(&mut ui).stages[0].id;
     assert!(unsaved(&mut ui).0);
     ok(&mut ui, Op::UndoCraft(tp::UndoCraft {}));
     assert!(!unsaved(&mut ui).0, "undone back to what was saved");
     ok(&mut ui, Op::RedoCraft(tp::RedoCraft {}));
     assert!(unsaved(&mut ui).0);
-    ok(&mut ui, Op::RemoveStage(tp::RemoveStage { stage: added }));
+    ok(&mut ui, Op::RemoveStage(tp::RemoveStage { stage: added, vessel: 0 }));
     assert!(!unsaved(&mut ui).0, "the same craft by another road");
     let tank = e.id(k.booster_tank);
     let full = tanks_of(&craft(&mut ui), tank);
@@ -2015,7 +2015,7 @@ fn unsaved_means_the_craft_differs_from_what_was_last_saved_or_opened() {
     c.command_ok(cp::command::Op::RevertToEditor(cp::RevertToEditor {})).unwrap();
     e.follow(&mut c).unwrap();
     assert_eq!(unsaved(&mut ui), (false, "Kept".to_string()), "a revert does not rewind the files");
-    ok(&mut ui, Op::AddStage(tp::AddStage { at: 0 }));
+    ok(&mut ui, Op::AddStage(tp::AddStage { at: 0, vessel: 0 }));
     assert!(unsaved(&mut ui).0);
     // A game loaded or started has saved nothing of its document yet.
     c.new_game().unwrap();

@@ -44,6 +44,8 @@ pub struct TopicProbe {
     /// Vessel id to part id to electrical state.
     pub power: BTreeMap<u32, BTreeMap<u32, tp::PartPower>>,
     pub orbits: BTreeMap<u32, tp::VesselOrbit>,
+    /// VESSEL_STAGING, by vessel.
+    pub staging: BTreeMap<u32, tp::VesselStaging>,
     pub bodies: Vec<tp::Body>,
     /// The craft document open in the editor, as last sent.
     pub editor_craft: Option<tp::EditorCraft>,
@@ -112,6 +114,7 @@ impl TopicProbe {
                 tanks: BTreeMap::new(),
                 power: BTreeMap::new(),
                 orbits: BTreeMap::new(),
+                staging: BTreeMap::new(),
                 bodies: Vec::new(),
                 editor_craft: None,
                 catalog: None,
@@ -250,6 +253,9 @@ impl TopicProbe {
             TopicKind::VesselOrbit => {
                 self.orbits.remove(&id);
             }
+            TopicKind::VesselStaging => {
+                self.staging.remove(&id);
+            }
             _ => {}
         }
     }
@@ -314,6 +320,9 @@ impl TopicProbe {
             Some(topic_data::Payload::Orbit(o)) => {
                 self.orbits.insert(id, o.clone());
                 *self.orbit_frames.entry(id).or_default() += 1;
+            }
+            Some(topic_data::Payload::Staging(s)) => {
+                self.staging.insert(id, s.clone());
             }
             Some(topic_data::Payload::Bodies(b)) => self.bodies = b.bodies.clone(),
             Some(topic_data::Payload::EditorCraft(c)) => self.editor_craft = Some(c.clone()),

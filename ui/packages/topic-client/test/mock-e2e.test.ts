@@ -7,6 +7,7 @@ import { CommandStatus } from '../src/gen/nova_topics_pb';
 import {
   SessionTopic,
   TopicClient,
+  VesselStagingTopic,
   VesselStructureTopic,
   VesselTanksTopic,
   VesselsTopic,
@@ -178,5 +179,45 @@ describe('client against the mock server', () => {
     expect(host.world.vessels.has(2)).toBe(true);
     expect(debris.state.status).toBe('live');
     expect([...debris.state.data!.keys()]).toEqual([6]);
+  });
+
+  it("serves the vessel's stages still to fire, and the editor's staging commands change them in flight (STAGE-40, STAGE-41)", async () => {
+    const { t, host, client } = setup();
+    await Promise.resolve();
+    t.now = 1; // the booster has been staged at T+0
+    host.tick();
+    const staging = client.subscribe(VesselStagingTopic, 1, () => {});
+    const ids = () => staging.state.data!.stages.map((s) => s.id);
+    expect(staging.state.status).toBe('live');
+    expect(ids()).toEqual([2, 3]);
+    expect(staging.state.data!.next).toBe(2);
+    expect(staging.state.data!.stages[1].preview!.deltaV).toBeGreaterThan(0);
+
+    await client.command({ case: 'moveStage', value: { stage: 3, to: 0, vessel: 1 } });
+    expect(ids()).toEqual([3, 2]);
+    expect(staging.state.data!.next).toBe(3);
+    await client.command({ case: 'addStage', value: { at: 2, vessel: 1 } });
+    const added = ids()[2];
+    await client.command({ case: 'setPartStage', value: { parts: [5], to: { case: 'stage', value: added }, vessel: 1 } });
+    expect(staging.state.data!.stages.map((s) => s.parts)).toEqual([[4], [5]]);
+    await client.command({ case: 'addStage', value: { at: 0, vessel: 1 } });
+    await client.command({ case: 'removeStage', value: { stage: ids()[0], vessel: 1 } });
+    expect(ids()).toEqual([3, added]);
+
+    await expect(client.command({ case: 'moveStage', value: { stage: 3, to: 0, vessel: 99 } }))
+      .rejects.toMatchObject({ status: CommandStatus.UNKNOWN_TARGET });
+    await expect(client.command({ case: 'removeStage', value: { stage: 3, vessel: 1 } }))
+      .rejects.toMatchObject({ status: CommandStatus.REFUSED });
+    expect(ids()).toEqual([3, added]);
+
+    // The decoupler fires at T+34: the upper engine's stage is left; the
+    // debris has none and cannot be commanded.
+    t.now = 35;
+    host.tick();
+    expect(ids()).toEqual([3]);
+    const debris = client.subscribe(VesselStagingTopic, 2, () => {});
+    expect(debris.state.data!.stages).toEqual([]);
+    await expect(client.command({ case: 'addStage', value: { at: 0, vessel: 2 } }))
+      .rejects.toMatchObject({ status: CommandStatus.REFUSED });
   });
 });

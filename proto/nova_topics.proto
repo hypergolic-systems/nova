@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 11;
+  PROTOCOL_VERSION_CURRENT = 12;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +116,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
   TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
   TOPIC_KIND_VESSEL_ORBIT = 23;      // payload: VesselOrbit
+  TOPIC_KIND_VESSEL_STAGING = 24;    // payload: VesselStaging
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -152,6 +153,7 @@ message TopicData {
     VesselTanks tanks = 21;
     VesselPower power = 22;
     VesselOrbit orbit = 23;
+    VesselStaging staging = 24;
   }
 }
 
@@ -327,6 +329,34 @@ message Elements {
 // ---------------------------------------------------------------------------
 // Vessel-scope payloads
 // ---------------------------------------------------------------------------
+
+// VESSEL_STAGING: a vessel's stages still to fire, in firing order
+// (specs/design/staging.md STAGE-40), the same shapes as the editor's
+// (CraftStage, StagePreview), so that one staging stack draws both.
+//
+// Never a delta: resent whole when the vessel's stages change (a stage
+// fired, a separation, a break-up, docking, a reorder by the commands
+// below).
+message VesselStaging {
+  uint32 vessel = 1;
+  // The stages still to fire: the first fires next. A stage is its id,
+  // stable while the stage exists and never reused on the vessel; one
+  // fired is gone. `loose_parts` is always zero (a vessel has no detached
+  // parts). A stage can be empty: one the player added in flight and has
+  // not filled; firing it does nothing.
+  //
+  // `preview` is what the stage gives from here on, by the editor's rule
+  // (STAGE-29) on the vessel as it is now: what is already burning burns
+  // until the next stage would be fired, then each stage fires in order
+  // and burns. Vacuum figures; the ratio against 9.80665 m/s².
+  repeated CraftStage stages = 2;
+  // The id of the stage that fires next (stages[0]); zero when nothing is
+  // left to fire.
+  uint32 next = 3;
+  // Why the stages have no figures (their preview is zero); empty
+  // otherwise.
+  string preview_problem = 4;
+}
 
 // Never sent as a delta: a structure change resends the whole structure.
 message VesselStructure {
@@ -949,7 +979,8 @@ message Command {
     FlyVessel fly_vessel = 36;
     RecoverVessel recover_vessel = 37;
     TerminateVessel terminate_vessel = 38;
-    // The editor's craft document (UNAVAILABLE while none is open).
+    // The editor's craft document (UNAVAILABLE while none is open). The
+    // four staging commands also act on a vessel in flight (their `vessel`).
     SetPartStage set_part_stage = 50;
     MoveStage move_stage = 51;
     AddStage add_stage = 52;
@@ -969,10 +1000,18 @@ message Command {
   }
 }
 
-// Staging commands. They change the open craft document; the EDITOR_CRAFT
-// frame showing the result precedes the CommandResult in the same
-// ServerMessage. Positions are indices into EditorCraft.stages (firing
-// order, 0 fires first).
+// Staging commands. With `vessel` zero they change the open craft document;
+// the EDITOR_CRAFT frame showing the result precedes the CommandResult in
+// the same ServerMessage. Positions are indices into EditorCraft.stages
+// (firing order, 0 fires first).
+//
+// With `vessel` set they change that vessel's stages still to fire, in
+// flight (specs/design/staging.md STAGE-41), by the same rules: positions
+// are indices into VesselStaging.stages and the VESSEL_STAGING frame
+// precedes the result. UNKNOWN_TARGET if there is no such vessel; REFUSED
+// if it is not one the player can command (it has no command part). A
+// tank's feed marks stay with the stages they name, whatever numbers
+// those then have (STAGE-21).
 //
 // A stage that loses its last part to one of these commands, or to the
 // part being deleted, is removed. A stage added empty stays until it is
@@ -995,6 +1034,8 @@ message SetPartStage {
     // No stage: the parts never fire. (The value is ignored.)
     bool unstaged = 4;
   }
+  // The vessel whose stages to change; zero: the editor's craft.
+  uint32 vessel = 5;
 }
 
 // Move a stage to position `to` of the order: the index it has when the
@@ -1002,18 +1043,22 @@ message SetPartStage {
 message MoveStage {
   uint32 stage = 1;
   uint32 to = 2;
+  uint32 vessel = 3;  // zero: the editor's craft
 }
 
 // Insert an empty stage at position `at` (0 to the number of stages). The
-// new stage's id is in the EDITOR_CRAFT frame that precedes the result.
+// new stage's id is in the EDITOR_CRAFT (or VESSEL_STAGING) frame that
+// precedes the result.
 message AddStage {
   uint32 at = 1;
+  uint32 vessel = 2;  // zero: the editor's craft
 }
 
 // Remove an empty stage. REFUSED if it holds parts, detached ones included
 // (CraftStage.loose_parts): move them first.
 message RemoveStage {
   uint32 stage = 1;
+  uint32 vessel = 2;  // zero: the editor's craft
 }
 
 // Divide the tank volume of each of `parts` between resources, the same

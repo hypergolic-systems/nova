@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef, Placement};
 use crate::craft::CraftDoc;
+pub use crate::staging::{Stage, StageId};
 use crate::trajectory::{self, Trajectory};
 
 pub type VesselId = u32;
@@ -21,6 +22,10 @@ pub type PartId = u32;
 
 /// The stage number of the part of a vessel that staging never discards.
 pub const NEVER_DISCARDED: i32 = -1;
+
+/// A feed mark that names no stage: the stage it named has gone
+/// (specs/design/staging.md STAGE-42). It feeds nothing.
+pub const NO_STAGE: i32 = i32::MIN;
 
 /// A quantity linear in UT between solver events: `value` at `ut`, changing
 /// at `rate` per second. For a store this is exactly the simulation's
@@ -396,8 +401,11 @@ pub struct Vessel {
     pub revision: u64,
     /// Root first, parents before children.
     pub parts: Vec<Part>,
-    /// Remaining stages in firing order; the first fires next.
-    pub stages: Vec<Vec<PartId>>,
+    /// Remaining stages in firing order; the first fires next. A stage
+    /// keeps its id while it exists; one that has fired is gone.
+    pub stages: Vec<Stage>,
+    /// The id the next stage made on this vessel will have.
+    pub next_stage_id: StageId,
     /// 0..1, from the client's controls.
     pub throttle: f64,
     pub kinematics: Kinematics,
@@ -572,7 +580,7 @@ impl Vessel {
     pub fn discard_stages(&self) -> BTreeMap<PartId, i32> {
         let mut own: BTreeMap<PartId, i32> = BTreeMap::new();
         for (i, stage) in self.stages.iter().enumerate() {
-            for id in stage {
+            for id in &stage.parts {
                 own.insert(*id, self.stage_number(i));
             }
         }
@@ -609,11 +617,56 @@ impl Vessel {
                 self.parts.append(&mut rest);
             }
         }
+        let before = self.stage_numbers();
         for stage in &mut self.stages {
-            stage.retain(|id| ids.contains(id));
+            stage.parts.retain(|id| ids.contains(id));
         }
-        self.stages.retain(|s| !s.is_empty());
+        self.stages.retain(|s| !s.parts.is_empty());
+        self.keep_marks(&before);
         self.part_kinematics.retain(|k| ids.contains(&k.part));
+    }
+
+    /// The number each remaining stage has ([`Self::stage_number`]), by id.
+    pub fn stage_numbers(&self) -> BTreeMap<StageId, i32> {
+        self.stages.iter().enumerate().map(|(i, s)| (s.id, self.stage_number(i))).collect()
+    }
+
+    /// Keep every feed mark on the stage it named when the stages had the
+    /// numbers `before` (specs/design/staging.md STAGE-21): after the
+    /// order changed, a mark names that stage by its new number. A mark
+    /// whose stage is gone, or that named none, names no stage
+    /// ([`NO_STAGE`], STAGE-42). The parts nothing drops keep their
+    /// number.
+    pub fn keep_marks(&mut self, before: &BTreeMap<StageId, i32>) {
+        let after = self.stage_numbers();
+        if before == &after {
+            return;
+        }
+        let renumber: BTreeMap<i32, i32> = before.iter().filter_map(|(id, old)| after.get(id).map(|new| (*old, *new))).collect();
+        for p in &mut self.parts {
+            if p.feeds.is_empty() {
+                continue;
+            }
+            let mut feeds: Vec<i32> = p
+                .feeds
+                .iter()
+                .map(|n| if *n == NEVER_DISCARDED { *n } else { renumber.get(n).copied().unwrap_or(NO_STAGE) })
+                .collect();
+            feeds.sort_unstable();
+            feeds.dedup();
+            p.feeds = feeds;
+        }
+    }
+
+    /// Change the stages still to fire by one of the staging commands
+    /// (specs/design/staging.md STAGE-41; [`crate::staging`]), feed marks
+    /// staying with their stages (STAGE-21). On an error nothing changed.
+    pub fn restage<R>(&mut self, change: impl FnOnce(&mut Vec<Stage>, &mut StageId) -> Result<R, crate::craft::DocError>) -> Result<R, crate::craft::DocError> {
+        let before = self.stage_numbers();
+        let r = change(&mut self.stages, &mut self.next_stage_id)?;
+        self.keep_marks(&before);
+        self.dirty = true;
+        Ok(r)
     }
 }
 
@@ -885,7 +938,8 @@ impl World {
                 name: def.title.to_string(),
                 revision: 1,
                 parts,
-                stages,
+                next_stage_id: stages.len() as StageId + 1,
+                stages: stages.into_iter().enumerate().map(|(i, parts)| Stage { id: i as StageId + 1, parts }).collect(),
                 throttle: 0.0,
                 kinematics,
                 part_kinematics: Vec::new(),
@@ -972,8 +1026,9 @@ impl World {
             }
             let mut stages = v.stages.clone();
             for s in &mut stages {
-                s.retain(|id| members.contains(id));
+                s.parts.retain(|id| members.contains(id));
             }
+            let next_stage_id = v.next_stage_id;
             let mut new = Vessel {
                 bus_gauge: Default::default(),
                 id,
@@ -981,6 +1036,7 @@ impl World {
                 revision: 1,
                 parts: gone,
                 stages,
+                next_stage_id,
                 throttle: 0.0,
                 kinematics: kin.unwrap_or(v.kinematics),
                 part_kinematics: v.part_kinematics.iter().filter(|k| members.contains(&k.part)).cloned().collect(),
@@ -1080,7 +1136,11 @@ impl World {
         }
         let Some(va) = self.vessels.get_mut(&a) else { return Err(WorldError::UnknownVessel(a)) };
         va.parts.append(&mut vb.parts);
-        va.stages.append(&mut vb.stages);
+        // Its stages take ids of this vessel's.
+        for mut stage in std::mem::take(&mut vb.stages) {
+            stage.id = crate::staging::mint(&mut va.next_stage_id);
+            va.stages.push(stage);
+        }
         va.part_kinematics.append(&mut vb.part_kinematics);
         va.revision += 1;
         va.dirty = true;
@@ -1446,7 +1506,7 @@ mod tests {
                 placed.insert(p.id);
             }
             for s in &v.stages {
-                for id in s {
+                for id in &s.parts {
                     assert!(placed.contains(id));
                 }
             }
@@ -1553,7 +1613,7 @@ mod tests {
         let merged = &w.vessels[&v];
         assert_eq!(merged.part(booster_engine).unwrap().parent, engine);
         assert_eq!(merged.part(decoupler).unwrap().parent, merged.parts[6].id);
-        assert_eq!(merged.stages.iter().map(Vec::len).sum::<usize>(), 3);
+        assert_eq!(merged.stages.iter().map(|s| s.parts.len()).sum::<usize>(), 3);
     }
 
     #[test]
@@ -1682,5 +1742,46 @@ mod tests {
         let v2 = w.launch("two-stage", kin()).unwrap();
         assert_ne!(v, v2);
         assert!(all_parts(&w).is_disjoint(&first));
+    }
+
+    /// STAGE-21: a feed mark names a stage, and stays with it when the
+    /// stages still to fire are reordered in flight; STAGE-42: a mark
+    /// whose stage goes names none and feeds nothing.
+    #[test]
+    fn stage_21_a_mark_stays_with_its_stage_when_the_order_changes_in_flight() {
+        let mut w = World::new("t");
+        let v = w.launch("two-stage", kin()).unwrap();
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        let id = |vessel: &Vessel, name: &str| vessel.parts.iter().find(|p| p.name == name).unwrap().id;
+        let (tank, booster) = (id(vessel, "cryoTank"), id(vessel, "boosterEngine"));
+        // The upper tank marked as feeding what the decoupler's stage
+        // drops: the booster engine.
+        let dropped = vessel.discard_stages()[&booster];
+        vessel.part_mut(tank).unwrap().feeds = vec![dropped];
+        let feeds = |vessel: &Vessel| {
+            let stages = vessel.discard_stages();
+            crate::world::tank_feeds_stage(stages[&tank], &vessel.part(tank).unwrap().feeds, stages[&booster])
+        };
+        assert!(feeds(vessel));
+
+        // Every order of the three stages: the mark follows the decoupler's
+        // stage, whatever its number.
+        let decoupler_stage = vessel.stages[1].id;
+        for to in [0, 2, 1, 0] {
+            vessel.restage(|stages, _| crate::staging::move_stage(stages, decoupler_stage, to)).unwrap();
+            let number = vessel.stage_numbers()[&decoupler_stage];
+            assert_eq!(vessel.part(tank).unwrap().feeds, vec![number]);
+            assert!(feeds(vessel), "the tank still feeds the booster after moving its stage to {to}");
+        }
+        // An empty stage added last renumbers every stage before it.
+        let added = vessel.restage(|stages, next| crate::staging::add_stage(stages, next, 3)).unwrap();
+        assert!(feeds(vessel));
+
+        // A mark on a stage that is then removed names no stage.
+        let number = vessel.stage_numbers()[&added];
+        vessel.part_mut(tank).unwrap().feeds = vec![number, NEVER_DISCARDED];
+        vessel.restage(|stages, _| crate::staging::remove_stage(stages, added, |_| String::new())).unwrap();
+        assert_eq!(vessel.part(tank).unwrap().feeds, vec![NO_STAGE, NEVER_DISCARDED]);
+        assert!(!vessel.discard_stages().values().any(|s| *s == NO_STAGE), "it names nothing a part leaves with");
     }
 }

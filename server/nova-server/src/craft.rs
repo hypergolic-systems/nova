@@ -46,13 +46,11 @@ use crate::crafts::LAUNCH_CLEARANCE;
 use crate::defs;
 use crate::world::{self, PartId, NEVER_DISCARDED};
 
-pub type StageId = u32;
+pub use crate::staging::{StageId, StageTarget, MAX_STAGES};
 
 /// Most parts one report may hold. A craft of the scale target is about a
 /// thousand.
 pub const MAX_PARTS: usize = 20_000;
-/// Most stages a document may hold.
-pub const MAX_STAGES: usize = 1_000;
 /// Most characters a craft's description may have.
 pub const MAX_DESCRIPTION: usize = 2000;
 /// Litres by which a starting amount may exceed its slice's capacity and
@@ -192,12 +190,9 @@ pub fn stageable(def: &PartDef) -> bool {
     def.engine.is_some() || def.decoupler.is_some()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct DocStage {
-    pub id: StageId,
-    /// Loose parts included: a held part keeps its place.
-    pub parts: Vec<PartId>,
-}
+/// A stage of the document. Its parts include loose ones: a held part
+/// keeps its place.
+pub type DocStage = crate::staging::Stage;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CraftDoc {
@@ -314,16 +309,6 @@ fn editor_close(a: &Option<pb::EditorPlacement>, b: &Option<pb::EditorPlacement>
     }
 }
 
-/// Where a staging command puts parts.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum StageTarget {
-    Stage(StageId),
-    /// A new stage at this position of the order as it is before the
-    /// command.
-    NewAt(usize),
-    Unstaged,
-}
-
 /// Why a command on the document was not carried out. Nothing changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocError {
@@ -383,9 +368,7 @@ impl CraftDoc {
     }
 
     fn mint_stage(&mut self) -> StageId {
-        let id = self.next_stage_id.max(1);
-        self.next_stage_id = id + 1;
-        id
+        crate::staging::mint(&mut self.next_stage_id)
     }
 
     /// Bring the document in line with what the editor holds. Returns the
@@ -870,48 +853,10 @@ impl CraftDoc {
 
     /// Put `parts` in a stage, taking each out of the one it is in.
     pub fn set_stage(&mut self, parts: &[PartId], target: StageTarget) -> Result<(), DocError> {
-        if parts.is_empty() {
-            return Err(DocError::Invalid("no parts named".to_string()));
-        }
-        let mut seen = BTreeSet::new();
-        for id in parts {
-            let part = self.part(*id).ok_or(DocError::UnknownPart(*id))?;
-            if !part.stageable() {
-                return Err(DocError::Refused(format!("{} does nothing when staged", part.title)));
-            }
-            if !seen.insert(*id) {
-                return Err(DocError::Invalid(format!("{} is named twice", part.title)));
-            }
-        }
-        match target {
-            StageTarget::Stage(stage) if !self.stages.iter().any(|s| s.id == stage) => return Err(DocError::UnknownStage(stage)),
-            StageTarget::NewAt(at) if at > self.stages.len() => {
-                return Err(DocError::Invalid(format!("position {at} is beyond the {} stages there are", self.stages.len())));
-            }
-            StageTarget::NewAt(_) if self.stages.len() >= MAX_STAGES => {
-                return Err(DocError::Refused(format!("a craft may have {MAX_STAGES} stages")));
-            }
-            _ => {}
-        }
-        let target_id = match target {
-            StageTarget::Stage(stage) => Some(stage),
-            StageTarget::NewAt(at) => {
-                let stage = self.mint_stage();
-                self.stages.insert(at, DocStage { id: stage, parts: Vec::new() });
-                Some(stage)
-            }
-            StageTarget::Unstaged => None,
-        };
-        // Out of where they are; a stage emptied by that is removed, unless
-        // it is where they are going.
-        self.stages.retain_mut(|s| {
-            let before = s.parts.len();
-            s.parts.retain(|id| !seen.contains(id));
-            before == 0 || !s.parts.is_empty() || Some(s.id) == target_id
-        });
-        if let Some(stage) = target_id.and_then(|id| self.stages.iter_mut().find(|s| s.id == id)) {
-            stage.parts.extend_from_slice(parts);
-        }
+        let lookup: BTreeMap<PartId, (String, bool)> = parts.iter().filter_map(|id| self.part(*id).map(|p| (*id, (p.title.clone(), p.stageable())))).collect();
+        crate::staging::set_stage(&mut self.stages, &mut self.next_stage_id, parts, target, |id| {
+            lookup.get(&id).map(|(title, stageable)| crate::staging::Named { title, stageable: *stageable })
+        })?;
         for id in parts {
             if let Some(p) = self.part_mut(*id) {
                 p.staging_decided = true;
@@ -926,13 +871,7 @@ impl CraftDoc {
 
     /// Move a stage to position `to` of the order.
     pub fn move_stage(&mut self, stage: StageId, to: usize) -> Result<(), DocError> {
-        let from = self.stages.iter().position(|s| s.id == stage).ok_or(DocError::UnknownStage(stage))?;
-        if to >= self.stages.len() {
-            return Err(DocError::Invalid(format!("position {to} is beyond the {} stages there are", self.stages.len())));
-        }
-        if from != to {
-            let s = self.stages.remove(from);
-            self.stages.insert(to, s);
+        if crate::staging::move_stage(&mut self.stages, stage, to)? {
             self.load_new_tanks();
             self.revision += 1;
         }
@@ -941,34 +880,26 @@ impl CraftDoc {
 
     /// Insert an empty stage at position `at`.
     pub fn add_stage(&mut self, at: usize) -> Result<StageId, DocError> {
-        if at > self.stages.len() {
-            return Err(DocError::Invalid(format!("position {at} is beyond the {} stages there are", self.stages.len())));
-        }
-        if self.stages.len() >= MAX_STAGES {
-            return Err(DocError::Refused(format!("a craft may have {MAX_STAGES} stages")));
-        }
-        let id = self.mint_stage();
-        self.stages.insert(at, DocStage { id, parts: Vec::new() });
+        let id = crate::staging::add_stage(&mut self.stages, &mut self.next_stage_id, at)?;
         self.revision += 1;
         Ok(id)
     }
 
     /// Remove an empty stage.
     pub fn remove_stage(&mut self, stage: StageId) -> Result<(), DocError> {
-        let at = self.stages.iter().position(|s| s.id == stage).ok_or(DocError::UnknownStage(stage))?;
-        if !self.stages[at].parts.is_empty() {
-            let held = self.stages[at].parts.len();
-            let loose = self.stages[at].parts.iter().filter(|id| self.part(**id).is_some_and(|p| p.loose)).count();
+        let loose_of = |ids: &[PartId]| ids.iter().filter(|id| self.part(**id).is_some_and(|p| p.loose)).count();
+        let loose = self.stages.iter().find(|s| s.id == stage).map_or(0, |s| loose_of(&s.parts));
+        crate::staging::remove_stage(&mut self.stages, stage, |held| {
+            let held = held.len();
             let which = if loose == held {
                 format!("{} detached part{}", held, if held == 1 { "" } else { "s" })
             } else if loose == 0 {
-                format!("{} part{}", held, if held == 1 { "" } else { "s" })
+                crate::staging::count(held)
             } else {
                 format!("{held} parts, {loose} of them detached")
             };
-            return Err(DocError::Refused(format!("the stage still holds {which}; move {} to another stage first", if held == 1 { "it" } else { "them" })));
-        }
-        self.stages.remove(at);
+            format!("the stage still holds {which}; move {} to another stage first", crate::staging::them(held))
+        })?;
         self.revision += 1;
         Ok(())
     }

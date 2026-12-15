@@ -358,7 +358,7 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     let (_, doc) = check_same(ctx, "before staging")?;
     let mut probe = ui(ctx)?;
     let booster_stage = doc.stages[0].id;
-    let (result, _) = probe.command(tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![engine], to: Some(tp::set_part_stage::To::Stage(booster_stage)) }))?;
+    let (result, _) = probe.command(tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![engine], to: Some(tp::set_part_stage::To::Stage(booster_stage)), vessel: 0 }))?;
     ctx.check(result.status == tp::CommandStatus::Ok as i32, "SetPartStage: the engine into the boosters' stage")?;
     let staged = probe.editor_craft.clone().unwrap_or_default();
     let first = sorted(staged.stages[0].parts.clone());
@@ -901,7 +901,7 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     editor_op(ctx, "editor_offset", json!({"part": b.battery, "dy": 0.25}))?;
     let (_, doc) = check_same(ctx, "the craft built")?;
     let stage = doc.stages[0].id;
-    ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine is staged with the boosters")?;
+    ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)), vessel: 0 }), "the engine is staged with the boosters")?;
     let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 700.0, tier: 0, amount: 700.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1, amount: 1100.0 }];
     ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, built) = check_same(ctx, "the craft configured")?;
@@ -1034,7 +1034,7 @@ fn history(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("undo a staging change: the editor is not touched");
     let stage = built.stages[0].id;
-    let staged = ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine into the boosters' stage")?;
+    let staged = ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)), vessel: 0 }), "the engine into the boosters' stage")?;
     ctx.check(staged.stages.len() == 2, "two stages")?;
     let e = synced(ctx)?;
     let (rebuilds, kept) = (f(&e["rebuilds"]), f(&e["kept"]));
@@ -1259,7 +1259,7 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     ctx.check((file.dry_mass - dry).abs() < 0.01 && (file.loaded_mass - (dry + contents)).abs() < 0.01 && contents > propellant, format!("and its masses: {:.1} kg dry, {:.1} kg loaded (dry plus the {contents:.1} kg its tanks start with, {propellant:.1} kg of it the quarter tank)", file.dry_mass, file.loaded_mass))?;
 
     ctx.step("a change, and its undo: unsaved, and saved again");
-    let changed = ui_command(ctx, tp::command::Op::AddStage(tp::AddStage { at: 0 }), "a stage is added")?;
+    let changed = ui_command(ctx, tp::command::Op::AddStage(tp::AddStage { at: 0, vessel: 0 }), "a stage is added")?;
     ctx.check(changed.unsaved, "a change makes it unsaved")?;
     editor_op(ctx, "editor_undo", json!({}))?;
     let undone = document(ctx)?;

@@ -191,6 +191,31 @@ export class MockSession {
         : CommandStatus.INVALID_ARGUMENT;
       message = err ?? '';
     } else if (
+      (cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' || cmd.op.case === 'addStage' || cmd.op.case === 'removeStage') &&
+      cmd.op.value.vessel !== 0
+    ) {
+      // The staging commands addressed to a vessel in flight (STAGE-41).
+      const op = cmd.op;
+      const to = op.case === 'setPartStage' ? op.value.to : undefined;
+      const err = this.world.restage(op.value.vessel, (s, part) =>
+        op.case === 'setPartStage'
+          ? s.setPartStage(
+              op.value.parts,
+              to?.case === 'stage' ? { stage: to.value }
+                : to?.case === 'newStageAt' ? { newStageAt: to.value }
+                : to?.case === 'unstaged' ? { unstaged: true }
+                : undefined,
+              part,
+            )
+          : op.case === 'moveStage' ? s.moveStage(op.value.stage, op.value.to)
+          : op.case === 'addStage' ? s.addStage(op.value.at)
+          : s.removeStage(op.value.stage));
+      status = !err ? CommandStatus.OK
+        : err.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+        : err.status === 'refused' ? CommandStatus.REFUSED
+        : CommandStatus.INVALID_ARGUMENT;
+      message = err?.message ?? '';
+    } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
       cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds'
@@ -293,7 +318,10 @@ export class MockSession {
       case 'vessels':
         // A vessel coming into or going out of existence answers the
         // subscriptions that were waiting on it or were watching it.
-        if (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS || topic.kind === TopicKind.VESSEL_POWER) {
+        if (
+          topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS ||
+          topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING
+        ) {
           if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
           if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
           return undefined;
@@ -311,7 +339,12 @@ export class MockSession {
       case 'craft-files':
         return topic.kind === TopicKind.CRAFT_FILES ? this.snapshot(sub, topic) : undefined;
       case 'structure':
-        return topic.kind === TopicKind.VESSEL_STRUCTURE && topic.id === change.vessel
+        // A change of structure is a change of staging too.
+        return (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_STAGING) && topic.id === change.vessel
+          ? this.snapshot(sub, topic)
+          : undefined;
+      case 'staging':
+        return topic.kind === TopicKind.VESSEL_STAGING && topic.id === change.vessel
           ? this.snapshot(sub, topic)
           : undefined;
       case 'tanks': {
@@ -381,6 +414,10 @@ export class MockSession {
               case: 'tanks',
               value: { parts: vessel.parts.filter((p) => p.slices.length).map((p) => partTanks(w, p)) },
             });
+      }
+      case TopicKind.VESSEL_STAGING: {
+        const vessel = w.vessels.get(topic.id);
+        return vessel ? data(sub, false, { case: 'staging', value: vessel.staging.payload(vessel.id) }) : absent(sub);
       }
       case TopicKind.VESSEL_POWER: {
         const power = w.powerPayload(topic.id);

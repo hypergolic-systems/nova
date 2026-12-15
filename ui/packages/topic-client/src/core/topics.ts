@@ -19,6 +19,7 @@ import {
   type Session,
   type TopicData,
   type VesselOrbit,
+  type VesselStaging,
   type VesselStructure,
   type VesselSummary,
 } from '../gen/nova_topics_pb';
@@ -97,6 +98,15 @@ export const VesselPowerTopic: TopicDef<VesselPowerState, 'power'> = {
     return next;
   },
 };
+
+/**
+ * A vessel's stages still to fire, first to fire first, which fires next,
+ * and each stage's figures (specs/topic-protocol.md §5.7). Never a delta:
+ * resent whole when the stages change (staging, a separation, a break-up,
+ * a reorder). The editor's staging commands act on it with `vessel` set.
+ */
+export const VesselStagingTopic: TopicDef<VesselStaging, 'staging'> =
+  plain(TopicKind.VESSEL_STAGING, 'vessel', 'staging');
 
 /** The celestial bodies, as KSP reported them. Never a delta. */
 export const BodiesTopic: TopicDef<BodyList, 'bodies'> =

@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7) | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -206,7 +206,7 @@ What a UI can rely on:
 - **Stage numbers.** `leaves_with` names the staging event that takes a part off the craft by the number of stages that fire after it (stages that hold no part of the craft do not count); the parts nothing drops have -1. Parts with the same number share propellant: a tank feeds the engines with its own number, and those of the numbers in its `tank_feeds`. A decoupler cuts the joint on its explosive node, so one mounted upside down stays with the root side and has the root side's number. A number is a position in the firing order, not a stage id: after the stages are reordered a mark means whatever stage now has that number.
 - **Symmetry is information, not behaviour.** `symmetry` lists a part's counterparts so a UI can draw and move a group as one; the server moves exactly the parts a command names.
 
-**Commands** (§8; `UNAVAILABLE` while no document is open). Positions are indices into `stages` as it is when the command is processed. Use stage ids and part ids from the latest frame; a command naming one that has since gone is `UNKNOWN_TARGET` and changes nothing. The frame showing the result precedes the `CommandResult` in the same message, so no optimistic state is needed.
+**Commands** (§8; `UNAVAILABLE` while no document is open). `SetPartStage`, `MoveStage`, `AddStage` and `RemoveStage` act on the document when their `vessel` is zero, and on that vessel's stages in flight otherwise (§5.7). Positions are indices into `stages` as it is when the command is processed. Use stage ids and part ids from the latest frame; a command naming one that has since gone is `UNKNOWN_TARGET` and changes nothing. The frame showing the result precedes the `CommandResult` in the same message, so no optimistic state is needed.
 
 | Command | Effect | Refusals |
 |---|---|---|
@@ -298,6 +298,26 @@ CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg), loa
 - **`RenameCraftFile { name, to }`** gives a file another name, keeping its craft, its description and `saved_at`. Nothing is replaced: `REFUSED` if there is already a file `to`. `UNKNOWN_TARGET`: no file `name`; `INVALID_ARGUMENT`: either is not a name. `to` equal to `name` changes nothing. The open craft is not renamed (`RenameCraft` is for that); its `saved_file` follows the file.
 - Both work in any scene. Neither is on the control channel: stock's editor has no way to ask for them.
 - A picture of each craft, its cost, VAB or SPH, and other games' crafts: `design/editor.md` EDIT-21, EDIT-22, EDIT-61.
+
+### 5.7 A vessel's staging: `VESSEL_STAGING`
+
+`TopicRef { kind: VESSEL_STAGING, id: vessel }`. A vessel's stages still to fire, in firing order, and which fires next (`design/staging.md` STAGE-40), in the editor's shapes, so that one staging stack draws the editor's document and a vessel in flight. Never a delta: resent whole when the vessel's stages change: a stage fired, a separation, a break-up, a docking, a reorder.
+
+```
+VesselStaging {
+  vessel
+  stages: [CraftStage]     // still to fire: stages[0] fires next; loose_parts always 0
+  next                     // the id of stages[0]; 0 when nothing is left to fire
+  preview_problem          // why the stages have no figures; "" otherwise
+}
+```
+
+- **A stage is its id.** It keeps its id while it exists, through reorders, separations and break-ups (each piece of a vessel keeps the ids of the stages it takes with it); a stage that has fired is gone. Ids are never 0 and not reused on a vessel. A stage's parts are the vessel's part ids; what they are (title, engine, decoupler) is on `VESSEL_STRUCTURE` and `CATALOG`.
+- **A stage can be empty**: one the player added in flight and has not filled. Firing it does nothing.
+- **Figures** (`CraftStage.preview`) are the editor's (§5.4, STAGE-29), from a burn of the vessel as it is now on the server's simulation: what is burning already burns until the next stage would be fired (those figures are no stage's: that stage has fired), then each stage fires in order and burns. Vacuum figures, the ratio against 9.80665 m/s²; the conditions a player chooses (STAGE-62) are the editor's. They are worked out when the stages change and when a UI subscribes, not as propellant burns.
+- **Commands.** The editor's four staging commands with `vessel` set: `SetPartStage { parts, stage | new_stage_at | unstaged, vessel }`, `MoveStage { stage, to, vessel }`, `AddStage { at, vessel }`, `RemoveStage { stage, vessel }`, by the rules and with the refusals of §5.4 (STAGE-41), positions being indices into `VesselStaging.stages`. The frame showing the result precedes the result. `UNKNOWN_TARGET`: no such vessel, or a part or stage that is not on it (a stage that has fired). `REFUSED`: a vessel the player cannot command (one with no command part, such as debris), named by its name. A part that is not stageable is refused as in the editor.
+- **Feed marks stay with their stages** (STAGE-21): a tank marked as feeding a stage goes on feeding that stage whatever number a reorder gives it, and a mark whose stage is removed names none and feeds nothing (STAGE-42). Marks themselves do not change in flight.
+- The order a reorder makes is the one the next `Stage` fires and the one the resource simulation drains by (solver-spec §3.5).
 
 ## 6. Time-varying values
 

@@ -18,6 +18,7 @@ use nova_proto::topics as tp;
 
 use crate::resources::{self, Sims};
 use crate::save;
+use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::world::{
     self, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, VesselId, VesselKind, World,
@@ -663,7 +664,7 @@ impl Core {
         self.topic_conns
             .values()
             .flat_map(|c| c.subs.values())
-            .filter(|(kind, _)| matches!(kind, K::VesselStructure | K::VesselTanks | K::VesselPower | K::VesselOrbit))
+            .filter(|(kind, _)| matches!(kind, K::VesselStructure | K::VesselTanks | K::VesselPower | K::VesselOrbit | K::VesselStaging))
             .map(|(_, id)| *id)
             .collect()
     }
@@ -689,6 +690,18 @@ impl Core {
         self.preview = Some(crate::preview::Preview::of(doc, &self.catalog));
     }
 
+    /// The figures of the stages still to fire of `vessels`
+    /// (`preview::vessel_stages`), for the `VESSEL_STAGING` frames about to
+    /// be sent: worked out when a vessel's stages change or a UI
+    /// subscribes, never per frame.
+    fn vessel_previews(&self, vessels: BTreeSet<VesselId>) -> BTreeMap<VesselId, topics::VesselPreview> {
+        vessels
+            .into_iter()
+            .filter(|v| self.world.vessels.contains_key(v))
+            .map(|v| (v, crate::preview::vessel_stages(&self.world, v)))
+            .collect()
+    }
+
     fn flush_topics(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         let mut results = std::mem::take(&mut self.topic_results);
@@ -698,6 +711,7 @@ impl Core {
         if pending.editor {
             self.refresh_preview();
         }
+        let staging = self.vessel_previews(topics::staging_owed(self.topic_conns.values(), &pending));
         let clock = self.clock_frame();
         let view = topics::View {
             world: &self.world,
@@ -710,6 +724,7 @@ impl Core {
             saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
             preview: self.preview.as_ref(),
+            staging: &staging,
         };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
@@ -2570,7 +2585,52 @@ impl Core {
             Some(To::Unstaged(_)) => craft::StageTarget::Unstaged,
             None => return Outcome::new(cp::Status::InvalidArgument, "SetPartStage does not say where to"),
         };
+        if c.vessel != 0 {
+            return self.op_restage(c.vessel, |stages, next, parts| {
+                staging::set_stage(stages, next, &c.parts, target, |id| {
+                    parts.iter().find(|p| p.id == id).map(|p| staging::Named { title: p.title(), stageable: p.def().is_some_and(craft::stageable) })
+                })
+                .map(drop)
+            });
+        }
         self.op_document(|doc, _| doc.set_stage(&c.parts, target))
+    }
+
+    /// A staging command addressed to a vessel in flight
+    /// (specs/design/staging.md STAGE-41): the editor's rule on the
+    /// vessel's stages still to fire, its feed marks staying with their
+    /// stages (STAGE-21). Only a vessel the player can command (it has a
+    /// command part). The resource simulation is rebuilt on the new order:
+    /// drain order follows it.
+    fn op_restage(
+        &mut self,
+        vessel: VesselId,
+        change: impl FnOnce(&mut Vec<world::Stage>, &mut world::StageId, &[world::Part]) -> Result<(), craft::DocError>,
+    ) -> Outcome {
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "that vessel no longer exists");
+        };
+        if !v.controllable() {
+            return Outcome::new(cp::Status::Refused, format!("{} has no command part: its staging cannot be changed", v.name));
+        }
+        let name = v.name.clone();
+        let parts = v.parts.clone();
+        match v.restage(|stages, next| change(stages, next, &parts)) {
+            Ok(()) => {
+                self.sims.restructure(vessel);
+                self.pending.staging.insert(vessel);
+                Outcome::ok()
+            }
+            Err(e) => {
+                let (status, message) = match e {
+                    craft::DocError::UnknownPart(_) => (cp::Status::UnknownTarget, format!("that part is no longer on {name}")),
+                    craft::DocError::UnknownStage(_) => (cp::Status::UnknownTarget, format!("that stage is no longer in the staging order of {name}")),
+                    craft::DocError::Invalid(m) => (cp::Status::InvalidArgument, m),
+                    craft::DocError::Refused(m) => (cp::Status::Refused, m),
+                };
+                Outcome::new(status, message)
+            }
+        }
     }
 
     fn op_set_tank_loadout(&mut self, c: &tp::SetTankLoadout) -> Outcome {
@@ -2764,8 +2824,9 @@ impl Core {
             return Outcome::new(cp::Status::Refused, "nothing left to stage");
         }
         let stage = v.stages.remove(0);
+        self.pending.staging.insert(id);
         let mut decouplers = Vec::new();
-        for part_id in stage {
+        for part_id in stage.parts {
             let Some(part) = v.part_mut(part_id) else { continue };
             if part.is_decoupler() {
                 decouplers.push(part_id);
@@ -2916,6 +2977,7 @@ impl Core {
                 if kind == tp::TopicKind::EditorCraft {
                     self.refresh_preview();
                 }
+                let staging = if kind == tp::TopicKind::VesselStaging { self.vessel_previews([topic.id].into()) } else { BTreeMap::new() };
                 let view = topics::View {
             world: &self.world,
             catalog: &self.catalog,
@@ -2927,6 +2989,7 @@ impl Core {
             saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
             preview: self.preview.as_ref(),
+            staging: &staging,
         };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
@@ -2974,8 +3037,15 @@ impl Core {
             Op::RecoverVessel(r) => self.op_recover(r.vessel),
             Op::TerminateVessel(t) => self.op_terminate(t.vessel),
             Op::SetPartStage(c) => self.op_set_part_stage(&c),
+            Op::MoveStage(c) if c.vessel != 0 => self.op_restage(c.vessel, |stages, _, _| staging::move_stage(stages, c.stage, c.to as usize).map(drop)),
             Op::MoveStage(c) => self.op_document(|doc, _| doc.move_stage(c.stage, c.to as usize)),
+            Op::AddStage(c) if c.vessel != 0 => self.op_restage(c.vessel, |stages, next, _| staging::add_stage(stages, next, c.at as usize).map(drop)),
             Op::AddStage(c) => self.op_document(|doc, _| doc.add_stage(c.at as usize).map(drop)),
+            Op::RemoveStage(c) if c.vessel != 0 => self.op_restage(c.vessel, |stages, _, _| {
+                staging::remove_stage(stages, c.stage, |held| {
+                    format!("the stage still holds {}; move {} to another stage first", staging::count(held.len()), staging::them(held.len()))
+                })
+            }),
             Op::RemoveStage(c) => self.op_document(|doc, _| doc.remove_stage(c.stage)),
             Op::SetTankLoadout(c) => self.op_set_tank_loadout(&c),
             Op::LoadTanksForEngine(c) => self.op_load_tanks_for_engine(&c),

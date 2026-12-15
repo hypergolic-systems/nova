@@ -300,6 +300,8 @@ message VesselState {
 
 message Stage {
   repeated uint32 part_ids = 1;
+  // Its id on the vessel (nova-server): stable while the stage exists.
+  uint32 id = 2;
 }
 
 message PartState {
@@ -653,6 +655,9 @@ message FlightState {
   // nova-server: set for a vessel on rails on the ground. Then it is where
   // the vessel is, and `kinematics` is that place at the save's UT.
   SurfaceState surface = 9;
+  // nova-server: the id the next stage made on the vessel will have
+  // (VesselState.stages hold the ids of the stages it has).
+  uint32 next_stage_id = 10;
 }
 
 // Where a vessel stands, in the frame that turns with its body: +X through

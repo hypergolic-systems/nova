@@ -822,8 +822,9 @@ struct GroupSim {
     /// the layout below is built from all of them.
     vessel: VesselId,
     sim: Sim,
-    /// The vessel revision the layout was built from.
-    revision: u64,
+    /// The vessel revision the layout was built from; `None` once its
+    /// staging order changed without its structure ([`Sims::restructure`]).
+    revision: Option<u64>,
     layout: Layout,
     watches: BTreeMap<WatchKey, WatchId>,
     watch_keys: BTreeMap<usize, WatchKey>,
@@ -850,7 +851,7 @@ impl GroupSim {
         let mut vs = GroupSim {
             vessel: vessel.id,
             sim,
-            revision: vessel.revision,
+            revision: Some(vessel.revision),
             layout,
             watches: BTreeMap::new(),
             watch_keys: BTreeMap::new(),
@@ -882,7 +883,7 @@ impl GroupSim {
         };
         self.sim.rebuild(&layout.problem, &remap)?;
         self.layout = layout;
-        self.revision = vessel.revision;
+        self.revision = Some(vessel.revision);
         self.settle(vessel, bodies, touched)?;
         // A rebuild re-anchors every store. Those the change did not affect
         // go back on the segments they had, which the mirror holds; so do
@@ -1618,7 +1619,7 @@ impl Sims {
         let behind: BTreeSet<GroupId> = world
             .vessels
             .values()
-            .filter(|v| self.sim_of(v.id).is_some_and(|vs| (v.dirty || vs.revision != v.revision) && vs.sim.time() < ut))
+            .filter(|v| self.sim_of(v.id).is_some_and(|vs| (v.dirty || vs.revision != Some(v.revision)) && vs.sim.time() < ut))
             .filter_map(|v| self.group_of(v.id))
             .collect();
         let mut out = self.advance_groups(world, bodies, &behind, ut);
@@ -1636,7 +1637,7 @@ impl Sims {
                         changes.summary = true;
                     }
                 }),
-                Some(vs) if vs.revision != vessel.revision => vs.restructure(vessel, bodies, &mut touched),
+                Some(vs) if vs.revision != Some(vessel.revision) => vs.restructure(vessel, bodies, &mut touched),
                 Some(vs) if dirty => {
                     vs.sync_sun(vessel, bodies, &mut touched).and_then(|()| vs.sync_demands(vessel, &mut touched))
                 }
@@ -1683,6 +1684,15 @@ impl Sims {
         for vs in self.groups.values_mut() {
             let o = Options { max_events: Some(events), ..*vs.sim.options() };
             vs.sim.set_options(o);
+        }
+    }
+
+    /// Rebuild `vessel`'s problem at the next [`Self::sync`], as for a
+    /// change of structure: its staging order changed, which decides
+    /// reach and drain order (solver-spec §3.5).
+    pub fn restructure(&mut self, vessel: VesselId) {
+        if let Some(vs) = self.sim_of_mut(vessel) {
+            vs.revision = None;
         }
     }
 
