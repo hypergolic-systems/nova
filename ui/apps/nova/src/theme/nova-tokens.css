@@ -45,7 +45,8 @@
   --nv-on-ink:   #0d0f12;  /* text on a filled status colour */
 
   /* --- Type --------------------------------------------------------- */
-  --nv-font: 'B612', 'DejaVu Sans', 'Segoe UI', system-ui, sans-serif;
+  --nv-font: 'IBM Plex Sans', system-ui, sans-serif;
+  --nv-font-tab: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
   --nv-t-micro: 11px;   /* units, tile codes, axis labels */
   --nv-t-body:  12px;   /* rows */
   --nv-t-title: 13px;   /* section titles, emphasised values */
@@ -89,7 +90,7 @@
   --info-glow: transparent;
   --font-display: var(--nv-font);
   --font-mono:    var(--nv-font);
-  --font-tab:     var(--nv-font);
+  --font-tab:     var(--nv-font-tab);
 }
 
 /* Density: set on <html> by the settings store. */
@@ -101,7 +102,7 @@
 body {
   font-family: var(--nv-font);
   font-size: var(--nv-t-body);
-  font-feature-settings: 'tnum' 1;
+  font-feature-settings: 'tnum' 1, 'ss01' 1;
   letter-spacing: 0;
 }
 
