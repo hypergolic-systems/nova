@@ -2,7 +2,7 @@
 
 These documents say what the game does: what the player sees, what the player can do, and what the game does in response, with the numbers. They exist so that a designed behaviour is not changed or dropped by someone who did not know it was designed.
 
-They were first extracted on 2026-12-13 from the old mod (`legacy/Nova.Core`, `legacy/Nova`, `legacy/configs/overrides`, and the old UI on the `main` branch), from choices made while building the new server and UI (as they stood at `26c59cd`; recorded as Provisional rules), and from the owner's decisions of 2026-12-09 to 2026-12-13.
+They were first extracted on 2026-12-13 from the old mod (`legacy/Nova.Core`, `legacy/Nova`, `legacy/configs/overrides`, and the old UI at commit `e18fcaa`), from choices made while building the new server and UI (as they stood at `26c59cd`; recorded as Provisional rules), and from the owner's decisions of 2026-12-09 to 2026-12-13.
 
 They state intent only: what the game does, as designed, in the present tense. They do not say how far the code has got. Where the implementation stands against a rule is tracked in GitHub issues labelled `porting`, each titled with the id of the rule it concerns.
 
@@ -36,7 +36,7 @@ Every statement is a numbered rule. A rule is written as:
 > **TANK-7 · Inherited.** One or two sentences in the player's terms, with numbers and units.
 > Source: where the rule's intent comes from.
 
-- **The id** is stable. It is never renumbered and never reused; a new rule takes the next free number in its file, wherever it is placed. A rule that is withdrawn keeps its line, marked *Withdrawn* with the decision that withdrew it: `**X-n · Withdrawn (DEC-n).**`.
+- **The id** is stable. It is never renumbered and never reused; a new rule takes the next free number in its file, wherever it is placed. A rule that no longer holds is deleted; its id is not used again. Specs never record what a rule used to say: git holds the history.
 - **The status** says who stands behind the rule:
 
 | Status | Meaning | Who sets it |

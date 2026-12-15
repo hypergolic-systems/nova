@@ -4,20 +4,17 @@ This document describes how the Nova UI looks, how it is organised, and why. §1
 
 Component names refer to `ui/apps/nova/src/`: tokens in `theme/`, primitives in `ui/`, the vessel view in `components/vessel/` with its model in `vessel/`, the rest of the flight HUD in `components/flight/`, and the shapes nova-server serves to the UI in `design/`.
 
-## 1. What was wrong
+## 1. What the design must do
 
-Measured on the old UI:
+- **Colour means status and nothing else**, so that a glance can tell a problem from decoration (§2).
+- **Every word is readable**: few sizes, none under 11 px (§5), and a UI scale that keeps them so at 4K (§8).
+- **Answer "am I OK?"**: a summary of the vessel, and when anything will run out, which the simulation knows exactly.
+- **Show every vessel**, not only the one being flown: background multi-mission play needs a place for a second mission (§7).
+- **Take little of the screen**: panels sized to their content, nothing across the whole of an edge.
+- **Fetch nothing at run time**: the fonts are bundled.
+- **One language in every scene**: the main menu, the editor and R&D share it.
 
-- **Colour meant nothing in particular.** Mint green was the brand colour, the "open section" colour, the glow, and "OK". Amber was "consuming power", which is normal operation, as well as "low". Each resource had its own hue, so a full hydrazine tank was magenta and a draining one was amber. A glance could not tell decoration from a problem.
-- **Too small to read.** 17 different font sizes from 5.5 px to 22 px; more than half of all text rules were under 11 px. Ten different letter-spacings, most on upper-case labels.
-- **No answer to "am I OK?"** The rack was a stack of sections, each a list of parts. Nothing summarised the vessel. Nothing said when anything would run out, though the simulation knows exactly.
-- **No other vessels.** The UI knew about the active vessel only. A mod built for background multi-mission play had nowhere to show a second mission.
-- **Screen taken and not used.** A 48 px bar across the whole top edge held three readouts. The rack was a full-height slab whatever it contained; in the editor it was almost entirely empty.
-- **Fonts fetched from Google at run time.** Offline, the UI fell back to a system face.
-- **Scenes disagreed.** The main menu badge was neon orange with three endless glow animations; the editor header had its own layout; R&D had its own chips.
-- No UI scale: at 4K everything was half the size.
-
-What was good, and kept: the rack as a place (right edge, resizable, collapsible), accordion sections with a summary in the header, a single control primitive with a pending state, the presentational split in the Tanks panel (a view fed a model by an adapter), and the science instrument drawings.
+The rack is a place (right edge, resizable, collapsible), sections are accordions with a summary in the header, there is a single control primitive with a pending state, a view is fed a model by an adapter, and the science instruments are drawings.
 
 ## 2. Principles
 
@@ -120,7 +117,7 @@ Weight carries hierarchy: bold for names, totals and times; regular for everythi
 | `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor (§18) and the staging stack (§17). |
 | `loadout/TankLoadout`, `TankEditor` | **The tank loadout editor** (§18): the craft's tanks, each opening to how its volume is divided. |
 | `craft/CraftBar`, `CraftBrowser` | **The craft bar** (§19): undo and redo, new, open, save, and the list of saved crafts. |
-| `staging/StagingStack` | **The staging stack** (§17): stages in firing order from a `StagingModel`, editable in the editor (`design`), read-only in flight (`live`). |
+| `staging/StagingStack` | **The staging stack** (§17): stages in firing order from a `StagingModel`, editable in the editor (`design`) and in flight (`live`). |
 | `vessel/VesselViewLayer` | The view for what the player points at in KSP's own UI: a glance beside the thing hovered, and the selected vessel docked (§14). |
 | `common/AccordionSection` | A section: title, status mark, headline. |
 | `SideRack` | The frame for a docked full view: content height, resizable, collapsible. |
@@ -177,7 +174,7 @@ The page is an offscreen Chromium composited into the game frame, with a transpa
 ## 11. Open design work
 
 - The R&D tech tree is not designed.
-- What a live staging stack adds in flight (what has fired, Δv per stage, time to burn-out) is not designed (§17.5).
+- What else the live staging stack shows in flight (what has fired, time to burn-out) is not designed (§17.5).
 - The map view has the vessel view at a glance and in summary (§14) and nothing else.
 - B612 lacks subscript digits, Δ and arrows; those glyphs come from a system fallback font.
 
@@ -194,7 +191,7 @@ The UI must read at 1080p, 1440p and 4K over four backdrops: black space with a 
 5. **Who sets severity thresholds.** The design has the server attach lead times to each forecast. Defaults, and whether the player tunes them per vessel, are open.
 6. **Acknowledge** hides a notice from the annunciator for the session only. Whether it should persist, or snooze, is open.
 7. **Default UI scale** is proportional to screen height. The alternative is 1× everywhere with a manual setting.
-8. **The vessel view is 400 px wide** (the old rack was 320), to fit level, amount, rate and time on one line. The rack can be dragged wider; a card cannot.
+8. **The vessel view is 400 px wide**, to fit level, amount, rate and time on one line. The rack can be dragged wider; a card cannot.
 9. **Tile set and order**: PWR, PRP, THM, LSS, COM, CRW, SCI. Fixed positions mean adding one later moves the others.
 
 ## 14. Tracking station: the vessel view over the stock UI
@@ -392,7 +389,7 @@ Every subsystem body is the same things in the same order (`VesselSection`): sto
 | Section | Stores | Flows | Facts and instruments | Controls |
 |---|---|---|---|---|
 | Power | EC, opening to each battery | Supply: solar arrays, RTGs, fuel cells. Demand: avionics, ion engines, reaction wheels, cryocoolers, radiator pumps, lights, landing legs. | | Extend / Retract per array and for all; Start / Stop test load; cooler stage |
-| Propulsion | One row per propellant, opening to its tanks, a cooler line under a cooled tank | Thrust: chemical and nuclear engines. Ion engines. | Reactor instrument: core temperature against idle, operating and limit, and the throttle. Editor: the tank loadout editor. | Start / Shut down; Start reactor; throttle (drag); Reset trip; cooler stage |
+| Propulsion | Tanks by part or by resource (TANK-48), a cooler line under a cooled tank | Thrust: engines (§16.4.1). Ion engines. | Reactor instrument: core temperature against idle, operating and limit, and the throttle. Editor: the tank loadout editor. | Start / Stop per engine; Start reactor; throttle (drag); Reset trip; cooler stage |
 | Thermal | Temperatures toward their limits (RTG, ion core, reactor core), with time to the limit where the rate is known | Rejection: radiators. Heat load: RTGs, ion engines, cryocoolers. | | Extend / Retract radiator; cooler stage |
 | Comms | A probe's stored commands | Commands in and out. Antennas. | Link; and while there is one, link rate, slowest hop, signal to noise. With no link, "Link: None". | Extend / Retract antenna |
 | Crew | | | One line per kerbal: trait and part | |
@@ -404,7 +401,7 @@ A cryocooler is three things, so it is in three places with one control: a line 
 
 Controls keep the rule of §2: the lamp is the state, the button is the action. A button is dashed while its command is pending, until the server answers; a refusal is shown in the server's words.
 
-**What the shared rows leave out**, and why:
+**What the shared rows do not show**, and why:
 
 - *Current against maximum on one line* (`0.50/1.20 kW`). A row has one value. The maximum is in the note (`of 1.20 kW`) when the unit is producing less than it could.
 - *Per-row gauges that are not stores*: the fuel cell's reactant manifold, the reaction wheel's energy buffer, the RTG's decay. They are not store rows: they are words in the note (`buffer 71%`), or a level under the row (§21.1: a cell's reactants, an RTG against new).
@@ -417,21 +414,32 @@ Controls keep the rule of §2: the lamp is the state, the button is the action. 
 - *Part icons* on every row.
 - *Per-resource colour* on cooler rows (§13, decision 3).
 
+#### 16.4.1 Engines in flight
+
+**ENG-20 (presentation) · Inherited.** In flight every engine has a row: its name, its state in a word (burning, flamed out, idle, off: ENG-20), a Start / Stop control (ENG-11), and its thrust now over its rated thrust in kN.
+Source: old UI `prp/PrpView.svelte` (`engineLabel`: BURN, FLAME, IDLE, OFF; Start / Stop on each engine row).
+
+**ENG-21 (presentation) · Inherited.** For each engine the player sees the propellant it can still reach, per propellant, as the amount left over the capacity of all the tanks it draws from (ENG-21). Engines that draw from the same tanks are shown as one group.
+Source: `Nova/Telemetry/NovaEngineTopic.cs` `RebuildStructure`; `Nova.Core/Telemetry/EngineFrameFormatter.cs`.
+
 ### 16.5 The editor is a mode
 
 A craft being built has no rates, no forecasts and nothing to switch. That is `mode: 'design'` in the model, and the view differs in exactly these ways:
 
 - The horizon and notices give way to one line: "Rated figures. Rates and forecasts begin at launch."
 - Flows show rated figures (an array's rated output, a wheel's rated draw). Stores show what is loaded: batteries full, tanks as filled. Rate and time columns are blank and their captions are dropped.
-- There are no control buttons. The craft is configured by the tank loadout editor (an instrument of Propulsion) and the part menu.
-- Nothing is amber or red. A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
-- It shows what the craft document, its previews and the catalogue describe: propulsion, power at rated figures, comms, and staging. Thermal needs a solver; crew and science need a flight.
-- It adds the staging section (§17), and its kind reads "Design".
-- With a server it says whether the craft can be launched. A craft that cannot is the one amber line a design has: "Cannot launch" and the server's reason. An empty craft is not a fault and gets no colour. Detached parts are counted in one grey line.
+- There are no control buttons. The craft is configured by the tank loadout editor (an instrument of Propulsion), the staging stack and the part menu.
+- Nothing is amber or red but "Cannot launch" (EDIT-28, below). A tank loaded empty is dim: it is a choice, and there is no simulation yet to say otherwise.
+- It shows what the craft document, its previews and the catalogue describe (§20.1): the craft's name and part count; staging (§17), with each stage's delta-v and thrust-to-weight; propellant and the tank loadouts; engines; the power budget at rated figures; and comms (antennas, their reach, command). Thermal needs a solver; crew and science need a flight.
+- Its kind reads "Design".
+- An empty craft is not a fault and gets no colour. Detached parts are counted in one grey line under the staging stack (§17.3).
+
+**EDIT-28 (presentation) · Provisional.** When a launch would be refused (EDIT-28), the vessel view says "Cannot launch" and the server's reason, at its top: the one amber line a design has (DEC-52).
+Source: chosen while building. Open: DEC-52.
 
 ### 16.9 Decisions for the owner
 
-1. **Key stores at every depth.** The alternative keeps the rack as it was and makes the glance a different arrangement of it.
+1. **Key stores at every depth.** The alternative makes the glance a different arrangement of the rack.
 2. **Sections closed by default**, in flight too. This puts the controls one click away. The alternative is Power open in flight.
 3. **Engines and tanks in one section** called Propulsion, under the PRP tile.
 4. **A map-selected vessel in flight docks as a summary** beside the rack. The alternatives: it replaces the rack's vessel (intrusive when all the player did was set a target), or nothing.
@@ -442,36 +450,54 @@ A craft being built has no rates, no forecasts and nothing to switch. That is `m
 
 ## 17. The staging stack
 
-Staging is Nova's own. The stack reads nothing of stock's staging and sends nothing to it; Dragonglass's stack, which drives stock's, is not used. The server holds the firing order in the craft document (`EDITOR_CRAFT`, topic-protocol §5.4) and the UI changes it with five commands.
+Staging is Nova's own (STAGE-1). The stack shows and changes the firing order that the server holds, in the editor and in flight; it reads nothing of KSP's staging and sends nothing to it. In the editor the order is in the craft document (`EDITOR_CRAFT`, topic-protocol §5.4), in flight in the vessel's staging topic (`VESSEL_STAGING`), and the UI changes it with five commands.
 
 ### 17.1 What it shows
 
 ```
-› Staging                                   4 stages
+› Staging                         4 stages  Δv 4,750 m/s
   Fires last                             [Add stage]
   4 │ ▽ LV-909 "Terrier" Liquid Fuel Engine
+    │   Δv 1,203 m/s  total 1,203 m/s  TWR 0.84
   3 │ ═ TD-12 Decoupler
+    │   Δv —  total 1,203 m/s  TWR —
   2 │ ═ TT-38K Radial Decoupler                   ×4
     │   drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops
+    │   Δv 1,460 m/s  total 2,663 m/s  TWR 1.12
   1 │ ▽ RT-10 "Hammer" Solid Fuel Booster         ×4
     │ ▽ LV-T45 "Swivel" Liquid Fuel Engine
-  Fires first
+    │   Δv 2,087 m/s  total 4,750 m/s  TWR 1.71
+  Fires first                              Δv 4,750 m/s
   Not staged  never fires          (only when there are such parts)
   3 parts detached. They keep their place in the order and return to it when attached again.
 ```
 
-- **Drawn like the rocket.** The stage that fires first is at the bottom, as on the pad and as stock draws it. Each end says which it is, in words. A stage's number is its place in the firing order, 1 first.
-- **A stage is a block; its parts are rows** in the rack's row pitch, with the full title. Rows, not icons: a name is read faster than a glyph is decoded, and the rack is 400 px wide. Titles longer than the row are cut with an ellipsis and given in full on hover.
-- **Engines and decouplers are told apart by shape** (`StageGlyph`): a nozzle, two bars pulled apart, or both for a part that is both. A solid motor is the nozzle filled in (§18.5). No colour.
-- **Symmetric parts that share a stage are one row** with a count (`×4`). Members the player has sent to different stages are a row in each, saying how many of the whole (`×3 of 4`, `1 of 4`). Grouping is by the editor's symmetry and never by name alone, and symmetry is trusted only among parts of one definition and kind in one stage.
+**STAGE-27 · Provisional.** The stack is drawn like the rocket: the stage that fires first (stage 1) is at the bottom, and each end says which it is in words ("Fires first", "Fires last"). A stage's number is its place in the firing order (STAGE-26).
+Source: DEC-49 (numbering). Open: DEC-155 (which way up).
+
+**STAGE-28 · Inherited.** A stage lists its parts, each marked by kind: engine, decoupler, or both; a solid motor's mark is filled in. Symmetry counterparts that share a stage are one entry, with a count ("×4"). Within a stage, decouplers come first, then engines, then the rest.
+Source: `Nova/Telemetry/NovaStageTopic.cs` `BuildPartsByStage`, `ClassifyKind`, `ComparePresentation`, `BuildCousinsInStage`. Open: DEC-50.
+
+**STAGE-31 (presentation) · Provisional.** A symmetry group whose members are in different stages is an entry in each stage, saying how many of the whole ("×3 of 4", "1 of 4").
+Source: DEC-158.
+
+**STAGE-39 · Provisional.** The stack is a section of the editor's vessel view. Closed, it says in a few words what is there: "4 stages", "3 stages, 1 not staged", "Nothing to stage".
+Source: DEC-51.
+
+- **A stage is a block; its parts are rows** in the rack's row pitch, with the full title. A name is read faster than a glyph is decoded, and the rack is 400 px wide. Titles longer than the row are cut with an ellipsis and given in full on hover.
+- **The kind is a shape** (`StageGlyph`): a nozzle, two bars pulled apart, or both for a part that is both. A solid motor is the nozzle filled in (§18.5). No colour.
+- **Symmetry** is the editor's: grouping is never by name alone, and symmetry is trusted only among parts of one definition and kind in one stage.
 - **Scale.** A craft of 15 stages and 85 parts that fire is 25 rows, fits a 1080p rack in compact density, and scrolls in the rack otherwise.
-- **The closed section answers in a few words:** "4 stages", "3 stages, 1 not staged", "Nothing to stage".
-- **What a stage drops, for propellant.** Under the parts of a stage that drops tanks, one quiet line: which tanks, and what else they are marked to feed (STAGE-20, STAGE-43). It is not a row and cannot be carried. A line that names a feed is a shade brighter than one that does not.
+- **What a stage drops, for propellant.** Under the parts of a stage that drops tanks, one quiet line names the tanks and what else they are marked to feed (STAGE-43, §18.3.1). It is not a row and cannot be carried. A line that names a feed is a shade brighter than one that does not.
+- **Figures.** Under each stage, its delta-v, the delta-v left from its ignition on, and its thrust-to-weight ratio; the craft's in all in the headline and beside "Fires first" (§21.3).
 - **Whether the craft can be launched** is said at the top of the vessel view, not in the stack, because it is about the craft (§16.5).
 
 Empty states, each in words: no server address; waiting for the first frame; no craft open; no parts yet; one part that does not fire; nothing on the craft fires.
 
 ### 17.2 Changing the order
+
+**STAGE-30 (presentation) · Inherited.** Every change to the order (STAGE-30) can be made by pointer and by keyboard.
+Source: Dragonglass `StageTopic.cs` ops `movePart`, `movePartToNewStage`, `moveStage`.
 
 | To | Pointer | Keyboard |
 |---|---|---|
@@ -480,21 +506,30 @@ Empty states, each in words: no server address; waiting for the first frame; no 
 | Take it out of staging | Drag to "Not staged" (shown while a part is carried) | Delete |
 | Move one member of a symmetry group | Click the count, then as above | G, then as above |
 | Reorder a stage | Drag its number | Enter on the number, Up/Down, Enter |
-| Add a stage | "Add stage" (it fires last; then move it) | The same |
+| Add a stage | "Add stage" | The same |
 | Remove an empty stage | "Remove" | Delete on its number |
 | Cancel | Escape | Escape |
 
+**STAGE-32 (presentation) · Provisional.** "Add stage" adds the new stage, which fires last; the player then moves it. Remove is offered only on a stage that holds nothing, attached or detached; a refused removal is shown with the reason ("the stage still holds 2 parts; move them to another stage first").
+Source: DEC-48, DEC-62.
+
+**STAGE-33 · Provisional.** A change to the order is shown only when the server has made it. Nothing follows the pointer while a part is carried: the place it would go is marked, and a line says in words what the drop would do. A refused change is shown in the server's words.
+Source: DEC-53.
+
 - **One tab stop.** Arrows walk the stack; Home and End jump.
-- **Nothing follows the pointer** (§14.2). The page is composited a frame or more behind the cursor, so a ghost would trail it. What is carried is outlined in cyan where it stands; the place it would go is filled (a stage) or drawn as a line (between stages); the line at the top of the stack says it in words: "A new stage: fires between stage 1 and stage 2." All three change only when the answer changes.
+- **What is carried** is outlined in cyan where it stands; the place it would go is filled (a stage) or drawn as a line (between stages); the line at the top of the stack says it in words: "A new stage: fires between stage 1 and stage 2." All three change only when the answer changes. The page is composited a frame or more behind the cursor (§14.2), so a ghost would trail it.
 - **Only places that change something are offered.** Dropping a part on its own stage, or a stage beside itself, is not a target. Pointer and keyboard share one rule for this.
-- **Nothing is optimistic.** A drop sends one command. The row is dashed and the stack takes no second change until the server's document comes back, which is in the same message as the result. Past 400 ms the top line says "Sent. Waiting for nova-server."
-- **A refusal is shown in the server's words**, under the stack, until dismissed or the next command: "Not done. The stage still holds 1 part; move it to another stage first." The server writes these for the player (titles, no ids). The stack offers nothing it knows would be refused, so one is seen only when the craft changed between the frame and the click. Other failures (connection lost, no answer, a fault) have a sentence each and never blame the player.
+- **One change at a time.** A drop sends one command. The row is dashed and the stack takes no second change until the server's document comes back, which is in the same message as the result. Past 400 ms the top line says "Sent. Waiting for nova-server."
+- **A refusal** stays under the stack until dismissed or the next command: "Not done. The stage still holds 1 part; move it to another stage first." The server writes these for the player (titles, no ids). The stack offers nothing it knows would be refused, so one is seen only when the craft changed between the frame and the click. Other failures (connection lost, no answer, a fault) have a sentence each and never blame the player.
 - **Opening a symmetry group is for one move.** After it, what stayed joins again. The keyboard stays on the part that moved, whatever row it is in afterwards.
 - Hovering a row lights its parts in the scene, through Dragonglass, by the same part ids.
 
 ### 17.3 Detached parts
 
-A subtree the player has pulled off is not in the craft and not listed, but its parts keep their stages. The server says how many each stage holds (`CraftStage.loose_parts`), so such a stage reads "2 detached parts keep this place" and offers no Remove: the server would refuse it. A line under the stack counts them all.
+**STAGE-35 · Provisional.** Detached parts are not listed in the stack. A stage whose parts are all detached says how many keep the place ("2 detached parts keep this place") and offers no Remove. One line under the stack counts all detached parts.
+Source: `specs/topic-protocol.md` §5.4 (`CraftStage.loose_parts`). Open: DEC-165.
+
+A subtree the player has pulled off is not in the craft, but its parts keep their stages (EDIT-1); the server says how many each stage holds.
 
 ### 17.4 The models and the wire
 
@@ -504,22 +539,28 @@ The stack is an instrument of the vessel view's Staging section (`Instrument` ki
 
 ### 17.5 One stack for every context
 
-`StagingModel.mode` is `design` or `live`. `live` is the same rows with nothing to carry and no buttons, the bottom caption reading "Fires next". In flight a `StagingModel` is built from the vessel's staging topic (`VESSEL_STAGING`) and mounts this component. What a live stack adds (what has fired, Δv per stage, time to burn-out) is not designed.
+**STAGE-40 (presentation) · Inherited.** In flight the stack shows the stages still to fire, which is next, and their parts, with each stage's figures (STAGE-29).
+Source: `NovaStageTopic.cs` `CollectStageScalars`.
+
+**STAGE-41 (presentation) · Designed.** Flight uses Nova's live staging stack, and the firing order can be changed from it in flight as in the editor (§17.2).
+Source: owner, 2026-12-14 (DEC-150). Open: DEC-154.
+
+`StagingModel.mode` is `design` or `live`. `live` is the same rows and the same changes, built from the vessel's staging topic (`VESSEL_STAGING`), with the bottom caption reading "Fires next". What else it shows in flight (what has fired, time to burn-out) is not designed.
 
 ### 17.9 Decisions for the owner
 
-1. **Which way up.** First to fire at the bottom, as stock and as the rocket stands. The alternative reads as a list: first at the top.
-2. **Stage numbers.** 1 fires first. Stock numbers the other way (0 fires last), so a stock player's "stage 0" is this stack's highest number.
-3. **Rows with full titles, not icons.** The stack is taller than stock's icon strip and needs no decoding.
-4. **Where it lives.** A section of the editor's rack, so the editor stays one view. It is not on screen while the section is closed; the headline is. The alternative is a second panel at the left edge, as in flight.
-5. **"Add stage" adds one that fires last**, to be moved. There is no "insert here" button; dragging a part between two stages makes a stage there.
-6. **Amber for "Cannot launch".** §16.5 says a design shows nothing amber or red. This is the exception: it needs action before launch, and the server, not the UI, says so.
-7. **A carried row has no ghost.** If the game shows the lag is small enough, a ghost could follow the pointer.
-8. **Removing a stage that still holds parts** is refused by the server (topic-protocol §12, Q4). The UI offers Remove only on stages that hold nothing, attached or detached.
+1. **Which way up** (DEC-155). First to fire at the bottom, as the rocket stands. The alternative reads as a list: first at the top.
+2. **Stage numbers.** Decided: 1 fires first (DEC-49, STAGE-26).
+3. **Rows with full titles, not icons** (DEC-50). The stack is taller than an icon strip and needs no decoding.
+4. **Where it lives** (DEC-51). A section of the editor's rack, so the editor stays one view. It is not on screen while the section is closed; the headline is. The alternative is a second panel at the left edge, as in flight.
+5. **"Add stage" adds one that fires last** (DEC-62), to be moved. There is no "insert here" button; dragging a part between two stages makes a stage there.
+6. **Amber for "Cannot launch"** (DEC-52). §16.5 says a design shows nothing amber or red. This is the exception: it needs action before launch, and the server, not the UI, says so.
+7. **A carried row has no ghost** (DEC-53). If the game shows the lag is small enough, a ghost could follow the pointer.
+8. **Removing a stage that still holds parts** is refused by the server (DEC-48; topic-protocol §12, Q4). The UI offers Remove only on stages that hold nothing, attached or detached.
 
 ## 18. The tank loadout editor
 
-It follows the old editor's design (`TankRowEditor` and `TanksView` in the old UI) on the server's data: the craft document and the catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`, `LoadTanksForEngine`; topic-protocol §5.4, §5.5). The old one carried its own tables of resources, densities, cryogenic properties, tier penalties, boil-off physics and engine mixture ratios, sent two operations per change on a timer, and had endless animations and a context menu outside the UI scale. This one has no such tables: what a resource is and what insulation does come from the catalogue, what an engine burns and which engines draw from a tank come from the document, and whether a loadout fits is the server's to say. The UI keeps one table: each resource's short code and hue, shared with every row of the vessel view; for a resource it does not know, the catalogue's abbreviation is used.
+The tank loadout editor is on the server's data: the craft document and the catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`, `LoadTanksForEngine`; topic-protocol §5.4, §5.5). It holds no tables of resources, densities, cryogenic properties, tier penalties, boil-off physics or engine mixtures: what a resource is and what insulation does come from the catalogue, what an engine burns and which engines draw from a tank come from the document, and whether a loadout fits is the server's to say. The UI keeps one table: each resource's short code and hue, shared with every row of the vessel view; for a resource it does not know, the catalogue's abbreviation is used.
 
 ### 18.1 What it shows
 
@@ -550,12 +591,25 @@ It follows the old editor's design (`TankRowEditor` and `TanksView` in the old U
   › FL-T200 Fuel Tank                  emptied by hand   empty
 ```
 
-- **One row per tank**, with what it holds and how full it starts (what its slices start with over their capacity, TANK-34; how much of the volume is taken is under the bar, open). A symmetry group loaded alike is one row (`×2`) and is changed as one, in one command. A member loaded differently is a row of its own (`1 of 2`), so nothing is changed that is not shown.
-- **The bar is the tank, to scale.** Each slice is its capacity in its resource's hue, solid as far as it starts filled and outlined in the hue beyond, with its code and litres (drawn twice, dark over the solid part and light over the outline, each cut to its part, so the label reads across both), then its insulation hatched in the same hue; what is free is a tile that says so. Filled against capacity reads at a glance. This is the one place colour means "which resource" (§4).
-- **A slice's starting amount** (TANK-41) is the old editor's slider, drawn as the vessel view's gauge (white fill, quarter marks; cyan where a hand is on it), then the litres (also typed), its share of the slice, and Empty and Full. Its mass, and the tank's propellant and loaded mass, follow the amounts.
-- **A slice** is a resource, a capacity, its mass and, for a resource that boils off, an insulation tier.
-- **What is free** and the tank's volume; **mass**: dry, propellant, loaded, each part's.
-- **The propulsion rows above it** are the document's too: one per propellant over the craft, every tank full.
+**TANK-34 · Inherited.** The editor lists every tank on the craft, one row each: its name, the resources it holds ("RP1 + LOX"), and a percentage: how full the tank starts (what its slices start with over their capacity). Right-clicking a tank in the scene opens its row and brings it into view.
+Source: legacy UI `editor/TanksView.svelte` (`mixSummary`, `fillFraction`, `focusPartId`).
+
+**TANK-47 (presentation) · Provisional.** Symmetric tanks that are loaded alike are one row with a count ("×2"), changed as one in one command; a member loaded differently is a row of its own ("1 of 2"), so nothing is changed that is not shown.
+Source: DEC-162.
+
+**TANK-35 · Inherited.** Open, a tank shows a bar to scale: each slice by the room it takes (capacity and insulation), with its resource code and its litres, and what is free as a labelled tile with its litres. The bar draws each slice solid as far as it starts filled.
+Source: legacy UI `TankRowEditor.svelte` (`footprintOf`, `unused`); TANK-41.
+
+**TANK-40 · Inherited.** The editor shows the mass of each slice's contents and the tank's total.
+Source: legacy UI `TankRowEditor.svelte` (`sumMass`).
+
+**TANK-41 (presentation) · Inherited.** Each slice's starting amount is shown and set with a slider, an Empty and a Full button, and the amount in litres (which can be typed) and tonnes, with its share of the slice. The craft's mass at launch, in the vessel view and in the craft browser (§19.2), counts the starting amounts.
+Source: legacy UI `TankRowEditor.svelte` (`setContents`, `onFillPointerDown`).
+
+- **The bar** draws each slice in its resource's hue, solid as far as it starts filled and outlined in the hue beyond, its code and litres drawn twice (dark over the solid part, light over the outline, each cut to its part, so the label reads across both), then its insulation hatched in the same hue. Filled against capacity reads at a glance. This is the one place colour means "which resource" (§4). How much of the volume is taken is under the bar.
+- **The slider** is drawn as the vessel view's gauge (white fill, quarter marks; cyan where a hand is on it).
+- **A slice** is a resource, a capacity, its mass and, for a resource that boils off, an insulation tier. Under the slices: what is free and the tank's volume; the tank's dry, propellant and loaded mass.
+- **The propulsion rows above it** are the document's too: one per propellant over the craft, at the starting amounts.
 
 Empty and partial states, in words: no server address; waiting; no craft; no tanks on the craft; the catalogue not yet arrived (the loadout can be read, not changed, and no "free" figure is given because insulation cannot be priced).
 
@@ -563,7 +617,7 @@ Empty and partial states, in words: no server address; waiting; no craft; no tan
 
 | To | Do |
 |---|---|
-| Set a starting amount | Press or drag on the slider (sent on release); Left / Right a hundredth, Shift or Page Up / Down a tenth, Home empty, End full; type the litres; Empty, Full (TANK-57) |
+| Set a starting amount | Press or drag on the slider; the keys of TANK-57; type the litres; Empty, Full |
 | Mark it as feeding another stage | The stage's switch under Feeds (STAGE-43) |
 | Set a capacity | Type it; Enter or leaving the field sends it. Escape, or anything that is not a capacity, puts back what the tank holds. |
 | Grow or shrink a slice | Drag its right edge on the bar, or focus the edge and press Left / Right (Shift: a tenth of the tank). Only that slice changes, against what is free; the slices after it shift along. |
@@ -575,35 +629,54 @@ Empty and partial states, in words: no server address; waiting; no craft; no tan
 | Fill it with what an engine burns | Balance, on that engine's row (§18.5) |
 | Hand it back to the server | Automatic (§18.5) |
 
-- **Every change sends the whole loadout once** and the editor is redrawn from the server's document when it answers. The field shows what the tank holds, never what was typed.
-- **The editor does not decide whether a loadout fits.** It shows what is free, sends what was asked, and gives the server's reason if it is refused: "Not done. 3890.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for." The refusal is said inside the tank it is about, and that tank opens if it was closed.
+**TANK-36 (presentation) · Inherited.** A slice is grown or shrunk by dragging its right edge on the bar, from the keyboard, or by typing a capacity.
+Source: legacy UI `TankRowEditor.svelte` `onCapHandlePointerMove`.
+
+**TANK-42 · Inherited.** Each change to a loadout is applied a quarter of a second after the last edit, and a Revert puts back the loadout the tank had when its row was opened.
+Source: legacy UI `TankRowEditor.svelte` (the live-apply effect, `revert`). Open: DEC-32.
+
+**TANK-43 (presentation) · Provisional.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused ("Not done. 3890.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for"). The refusal is said inside the tank it is about, and that tank opens if it was closed.
+Source: DEC-33.
+
+**TANK-57 · Provisional.** The starting-amount slider sends one change when it is let go, and one per key: Left and Right a hundredth of the slice, Shift or Page Up and Down a tenth, Home empty, End full. Within half a percent of either end it lands on that end exactly; otherwise amounts are kept to a tenth of a litre.
+Source: DEC-109.
+
+- **Every change sends the whole loadout** and the editor is redrawn from the server's document when it answers. The field shows what the tank holds, never what was typed.
 - **One change at a time.** While one is on its way every control of every tank waits; its bar is dashed, and past 400 ms it says "Sent. Waiting for nova-server."
-- **Three things are drawn ahead of the server**, all under the pointer: the edge being dragged (the bar and the capacity follow it, and the command is sent on release), the starting amount being dragged (the slider, the litres and the bar follow it, sent on release), and the tier being pointed at (§18.4).
-- Right-clicking a tank in the scene opens its row and brings it into view. Hovering a row lights its parts.
-- Any change can be undone from the craft bar (§19): it is a step of the document's history. (The old editor's Revert is this: the server's history, not a local copy.)
+- **Three things are drawn ahead of the server**, all under the pointer, and nothing else is: the edge being dragged (the bar and the capacity follow it, and the command is sent on release), the starting amount being dragged (the slider, the litres and the bar follow it, sent on release), and the tier being pointed at (§18.4).
+- Hovering a row lights its parts.
+- Any change can be undone from the craft bar (§19): it is a step of the craft's history (EDIT-13).
 - Typing in a field does not reach KSP's own key bindings.
 
 ### 18.3 Tanks that start empty
 
-A tank the player is to fill joins the craft with nothing in it. The server balances it, once, for the first engine that comes to draw from it; after that it is the player's (topic-protocol §5.4).
+**TANK-22 (presentation) · Designed.** An uninitialised tank's row says that it is not loaded.
+Source: owner, 2026-12-11 (DEC-10).
 
-Its row carries the grey ring of an advisory, the reason, and "empty" where the percentage would be; the heading counts them ("2 not loaded: they launch empty"). Open, the bar is a dashed outline reading "Nothing in it yet", and a paragraph says why and what would change it:
+**TANK-30 (presentation) · Designed.** There is no list of warnings or notices about a craft. A tank that is not loaded says so in its own row, and the tanks heading counts them ("2 not loaded: they launch empty").
+Source: owner, 2026-12-11 (DEC-11). Open: DEC-43 (dim, or a caution).
+
+**TANK-56 · Provisional.** In the editor a tank the player emptied and a tank not loaded yet look different. Not loaded: a grey advisory ring and the reason on its row, and open, a dashed outline reading "Nothing in it yet". Emptied: "emptied by hand" on its row with no mark, and open, the empty bar reading "Emptied by hand" and what would fill it again. Both read "empty" where the percentage would be, and the tanks heading counts each ("1 not loaded: it launches empty; 1 emptied by hand").
+Source: DEC-108.
+
+A tank that is not loaded, open, has a paragraph that says why and what would change it:
 
 - *no engine yet*: the craft has no engine that burns from tanks.
 - *no engine draws from it*: there are engines, and none leaves the craft in the same stage as this tank. "It is balanced for one when one does, by attaching one or by changing the staging."
 
-Both end "Left like this it launches empty." It can be filled by hand at once: the Add buttons read "Or fill it by hand". Nothing is amber: launching a tank empty may be what the player wants. The craft carries no list of warnings; the tank's own row is where this is said.
+Both end "Left like this it launches empty." It can be filled by hand at once: the Add buttons read "Or fill it by hand". Nothing is amber: launching a tank empty may be what the player wants.
 
-**An emptied tank is another state** (TANK-39, TANK-56): the player chose it. Its row reads "emptied by hand" with no mark, and open, the bar is the empty track, solid, reading "Emptied by hand", and a line says it launches empty and what would fill it again (Automatic, Reset for a fixed part, or adding a resource). The heading counts both kinds apart ("1 not loaded: it launches empty; 1 emptied by hand; 2 start part full").
+An emptied tank (TANK-39), open, has a line saying it launches empty and what would fill it again: Automatic, Reset for a fixed part, or adding a resource. The heading also counts tanks that start part full ("2 start part full").
 
 ### 18.3.1 Feed marks
 
-A tank feeds the engines that leave the craft with it, and can be marked as feeding the engines of other stages, one-way (STAGE-20). Under the engines, "Feeds" lists the craft's stages for propellant in the order they drain: its own first, a grey square that is not a choice, then a cyan switch for each other stage, filled when marked. A stage is named by what drops it in the staging stack ("what stage 3 drops", "what is never dropped"), with the engines that leave with it under its name, because what a player wants to say is "the boosters' tanks feed the Mainsail", and the engine's name is what they will look for. A line under the switches says how marked tanks drain (STAGE-23).
+**STAGE-43 · Provisional.** In the editor a tank's marks are set on its row under "Feeds": its own stage first (not a choice), then a switch for each other stage, named by what drops it in the staging stack ("what stage 3 drops", "what is never dropped") with the engines that leave with it, in the order they drain (STAGE-23). A mark that no longer names a stage any part leaves with is listed as feeding nothing, with Remove (STAGE-42). A marked tank's row says how many other stages it feeds ("feeds 1 more"). The staging stack says under a stage what tanks it drops and what else they feed ("drops FL-T800 Booster Tank ×4, also feeding what stage 3 drops").
+Source: DEC-108.
 
+- Its own stage is a grey square; each other stage is a cyan switch, filled when marked. A stage is named by what drops it, with its engines under the name, because what a player wants to say is "the boosters' tanks feed the Mainsail", and the engine's name is what they will look for. A line under the switches says how marked tanks drain (STAGE-23).
 - A kerolox core on four boosters is set up with one switch on the boosters' row (one command for the symmetry group), and seen in three places: the switch, the boosters' row ("RP1 + LOX, feeds 1 more"), and the staging stack, under the stage that drops them (§17.1).
-- A mark that a reordering has left pointing at no stage is listed as feeding nothing, with Remove (STAGE-42).
 - A solid motor's grain has no Feeds: it feeds only its motor (ENG-14).
-- Marks are numbers on the wire (`leaves_with`, `tank_feeds`); the UI turns them into the stack's stages, and a mark means whatever stage has that number after a reorder, as the server says.
+- Marks are numbers on the wire (`leaves_with`, `tank_feeds`); the UI turns them into the stack's stages, and a mark means whatever stage has that number after a reorder, as the server says (STAGE-21).
 
 ### 18.4 Insulation
 
@@ -617,34 +690,58 @@ Zero boil-off                 holds 1718.2 L, hardware 171.8 L
   stage 2      0.000 %/d   EC 7.7 W   heat 7.8 W
 ```
 
-- **Pointing at a tier, or focusing it, shows that tier before it is chosen**, its name in cyan: what the slice would hold under it, the hardware's share of the room, and for every stage of its cooler the boil-off, the cooler's electrical power and its heat. With nothing pointed at it shows the tier the slice has.
-- **Boil-off is percent of capacity a day of 86 400 s**, three decimals, as the old editor wrote it ("%/d"); power and heat are watts for this slice (the catalogue's watts per litre times what the slice would hold). Every figure is the catalogue's (`Resource.insulation`); nothing is worked out in the UI.
+**TANK-18 (presentation) · Inherited.** Pointing at a tier, or focusing it, shows what that tier would do before it is chosen: its name, the slice's boil-off, the cooler's electrical power and heat in watts (one line per cooler stage), the litres its hardware takes, and what the slice would hold. With nothing pointed at, the figures are those of the tier the slice has. The tier choice is offered only on slices of a resource that boils off.
+Source: legacy UI `TankRowEditor.svelte` (`hovered`, `predictTier`, `cryoSlices`).
+
+**TANK-19 (presentation) · Designed.** Boil-off is written as a percentage of capacity per day to three decimals ("0.300 %/d") and, in flight, also as litres per day.
+Source: owner, 2026-12-11 (DEC-12); legacy UI `TankRowEditor.svelte` `fmtFracPctPerDay`, `tanks/TanksView.svelte` `fmtBoiloff`.
+
+- The tier pointed at has its name in cyan. Power and heat are watts for this slice (the catalogue's watts per litre times what the slice would hold). Every figure is the catalogue's (`Resource.insulation`); nothing is worked out in the UI.
 - **A change of tier keeps the room the slice takes.** What it holds becomes what that room holds under the new tier (1 800 L under BAC is 1 718.2 L under ZBO); no other slice moves and nothing free is taken, so a change of tier always fits, on a full tank too. There and back again is where it started.
 - A resource that cannot be cooled shows one line per tier ("no cooler").
 
 ### 18.5 Balance
 
-"Balance" fills the tank with what an engine burns, in its proportions (the old editor's word and button). Under the mass line there is one row per engine that draws from this tank, the server's choice first: its name and count, the stage it fires in, what it burns as percentages by volume.
+"Balance" fills the tank with what an engine burns, in its proportions (TANK-44).
 
-- **Only engines that draw from the tank are listed** (`CraftPart.tank_engines`). An engine elsewhere on the craft is not offered: the server would refuse it. Engines of one definition firing in one stage are one row.
-- **Balance** sends `LoadTanksForEngine` naming that engine. Insulation chosen for a resource that stays in the tank is kept, and the capacities are fitted with it counted; a resource new to the tank arrives under plain insulation.
-- **"balanced for this"** stands in place of the button on the row of the engine the tank was last balanced for (`tank_loaded_for`). It goes when the loadout is changed by hand.
-- **Automatic** is the last row and names what it would do: "Automatic leaves it to the server: balanced for LV-909 "Terrier" Liquid Fuel Engine, the first of these to fire." It sends `SetTankLoadout` with no slices. With no engine drawing, it says the tank is emptied to wait for one. On a tank that is not loaded the row says "Automatic is on" and has no button.
-- **A tank whose contents the definition fixes** (`tank_fixed`: a solid motor's grain, a tank built for one resource) has no engine rows, no Add and no Change: "This part's contents are fixed", and Reset.
-- **Solid motors** are drawn in the staging stack as the engine's nozzle filled in: an engine is hollow because tanks feed it, a solid motor carries its grain. The row's title says it burns to empty whatever the throttle.
+**TANK-45 (presentation) · Provisional.** Balance is offered on a row per engine that draws from the tank, the engine automatic loading would choose (TANK-26) first, each with the stage it fires in and what it burns as percentages by volume. The engine a tank was last balanced for is marked until the loadout is changed by hand. *Automatic* is offered as the last row.
+Source: DEC-163.
+
+**ENG-24 · Provisional.** In the editor an engine's propellants are shown as percentages by volume where a tank offers to be balanced for it ("CH₄ 44% + LOX 56%"), and a solid motor is drawn differently from an engine that tanks feed.
+Source: DEC-164.
+
+**TANK-29 (presentation) · Provisional.** A fixed part's row offers no other resource and no Balance, only Reset.
+Source: DEC-73.
+
+- **Only engines that draw from the tank are listed** (`CraftPart.tank_engines`). An engine elsewhere on the craft is not offered: the server would refuse it. Engines of one definition firing in one stage are one row, with their count.
+- **Balance** sends `LoadTanksForEngine` naming that engine.
+- **"balanced for this"** stands in place of the button on the row of the engine the tank was last balanced for (`tank_loaded_for`).
+- **Automatic** names what it would do: "Automatic leaves it to the server: balanced for LV-909 "Terrier" Liquid Fuel Engine, the first of these to fire." It sends `SetTankLoadout` with no slices. With no engine drawing, it says the tank is emptied to wait for one. On a tank that is not loaded the row says "Automatic is on" and has no button.
+- **A tank whose contents the definition fixes** (`tank_fixed`: a solid motor's grain, a tank built for one resource) has no Add and no Change either: "This part's contents are fixed", and Reset.
+- **A solid motor** is drawn in the staging stack as the engine's nozzle filled in: an engine is hollow because tanks feed it, a solid motor carries its grain. Its row's title says it burns to empty whatever the throttle.
 
 ### 18.6 In flight
 
-- A cooled slice's line says what its cooler draws against what it needs: "BAC cooler running, 210 W", or "84.0 W of 210 W" when the vessel cannot power it and the slice is losing more (`TankSlice.cooler_power`, `cooler_rated_power`). The cooling line carries the tier and a stage stepper.
-- Cryocoolers are their own rows of electrical demand (`PowerDeviceKind.CRYOCOOLER`).
-- A cooler's heat is among the heat load of the Thermal section (§16.4).
-- Boil-off on a propellant row is litres and percent of capacity a day, as the old tanks view wrote it.
+**TANK-48 (presentation) · Inherited.** In flight the tanks view shows, for each resource in each tank part, the amount held over its capacity and the rate at which it is changing. It has two arrangements the player switches between: by part (the default) and by resource, where each resource shows its total, its total rate, and then each part.
+Source: legacy UI `tanks/TanksView.svelte` (`byResource`, `partTankResources`, `resourceGroups`). Open: DEC-77.
+
+**TANK-49 · Inherited.** A resource that is boiling off shows the loss under its row, in litres per day and percent of capacity per day (TANK-19), for each part and for the resource as a whole.
+Source: legacy UI `tanks/TanksView.svelte` `partBoiloff`, `groupBoiloff`.
+
+**TANK-50 (presentation) · Inherited.** A slice with insulation above plain shows a cooling line with its tier. On BAC and ZBO the line carries the cooler's stage and a control that steps it: off and on for BAC; off, stage 1, stage 2 for ZBO. The line also says what the cooler draws against what it needs ("84.0 W of 210 W").
+Source: legacy UI `tanks/TanksView.svelte` (`coolingSubLine`, `tankStageLabel`, `cycleCoolingFor`).
+
+**TANK-51 · Inherited.** A tank row turns to a caution below 30 % full and to an alert below 10 %.
+Source: legacy UI `tanks/TanksView.svelte` `fillColor`. Open: DEC-77.
+
+**TANK-52 (presentation) · Inherited.** A running cryocooler appears among the vessel's electrical loads in the power view (`PowerDeviceKind.CRYOCOOLER`), and its heat among the heat sources in the thermal view (§16.4).
+Source: legacy UI `power/PowerView.svelte`, `thermal/ThermalView.svelte`.
+
+- A cooler running in full says so with what it draws: "BAC cooler running, 210 W"; one the vessel cannot power says what it gets of what it needs (`TankSlice.cooler_power`, `cooler_rated_power`), and its slice is losing more.
 
 ## 19. The craft bar and the craft browser
 
-The bar and the browser are on `EDITOR_CRAFT` (`undo_steps`, `redo_steps`), `CRAFT_FILES` and the commands `UndoCraft`, `RedoCraft`, `NewCraft`, `SaveCraft`, `OpenCraft` (topic-protocol §5.4, §5.6).
-
-Stock's Load button and craft browser are not shown. Stock's Ctrl-Z, Ctrl-Y, Save and New go to the server; the bar is where those are seen and reached, and where a craft is opened.
+The bar and the browser are on `EDITOR_CRAFT` (`undo_steps`, `redo_steps`), `CRAFT_FILES` and the commands `UndoCraft`, `RedoCraft`, `NewCraft`, `SaveCraft`, `OpenCraft` (topic-protocol §5.4, §5.6). KSP's editor keys and buttons for undo, redo, save and new go to the server; the bar is where those are seen and reached, and where a craft is opened.
 
 ### 19.1 The bar
 
@@ -654,12 +751,24 @@ Kerbal X                                            Design
 Undo  Redo                       New  Open  Save  Save as
 ```
 
-Under the craft's name and part count, at the top of the editor's rack (the vessel view's banner), clear of stock's editor buttons. Not drawn with no server.
+Under the craft's name and part count, at the top of the editor's rack (the vessel view's banner), clear of KSP's editor buttons. Not drawn with no server.
 
-- **Undo, Redo** are lit when the server's history has a step that way, and say how many in their titles. Every change to the craft is a step, whichever side made it: a part placed in KSP's editor, a staging move, a loadout. KSP's editor rebuilds its scene when the UI opens, undoes or starts a craft.
-- **Save** writes the craft under its own name. **Save as** opens a name field, starting at the craft's name; under it one line says what will happen: "Replaces the saved craft of that name", "A new craft file. The craft in the editor keeps its name", or why the name will not do. After a save the bar says what the server wrote: Saved as "Kerbal X Heavy".
-- **The craft as a file** is the line under the buttons: "Not saved yet.", "Saved as "Kerbal X".", or "Changed since saved as "Kerbal X"." (white, the one state where something would be lost; no colour, it is not a fault). It is the server's comparison (`EditorCraft.unsaved`), so undoing back to the saved craft says "Saved as" again.
-- **New** and **Open** replace the craft in the editor and its history, which cannot be undone. They ask only when the craft has changes no file holds, saying what is lost: "Start a new craft? "Kerbal X" has changes no file holds (since it was saved as "Kerbal X"). They are lost, with its undo history." Otherwise they act at once.
+**EDIT-9 (presentation) · Inherited.** The player types the craft's name and description in KSP's name and description fields or in the craft bar (Rename, Describe). Each craft file's name and description are shown in the craft browser (§19.2).
+Source: stock `EditorLogic` (`shipNameField`, `shipDescriptionField`); old `Nova/Patches/CraftFilePatches.cs` `BuildCraftFile`.
+
+**EDIT-13 (presentation) · Provisional.** Ctrl-Z and Ctrl-Y in KSP's editor walk the same history as the craft bar's Undo and Redo; the bar says how many steps each way.
+Source: chosen while building. Open: DEC-103.
+
+**EDIT-20 (presentation) · Provisional.** Save as asks for a name, starting from the craft's own, and says before anything is written whether that name will replace a craft file of the save or make a new file. After the save the bar says what was written ("Saved as …").
+Source: chosen while building. Open: DEC-105.
+
+**EDIT-26 (presentation) · Provisional.** The bar says how the craft stands to its file: "Not saved yet." for a craft never saved or opened, "Changed since saved as "Kerbal X"." while it is unsaved (EDIT-26), and "Saved as "Kerbal X"." otherwise.
+Source: chosen while building. Open: DEC-96.
+
+- **Undo, Redo** are lit when the server's history has a step that way, and say how many in their titles. Every change to the craft is a step, whichever side made it: a part placed in KSP's editor, a staging move, a loadout (EDIT-13). KSP's editor rebuilds its scene when the UI opens, undoes or starts a craft.
+- **Save** writes the craft under its own name. Under **Save as**'s name field one line says what will happen: "Replaces the saved craft of that name", "A new craft file. The craft in the editor keeps its name", or why the name will not do. After a save the bar says what the server wrote: Saved as "Kerbal X Heavy".
+- **The craft as a file.** "Changed since saved as" is white, the one state where something would be lost; it has no colour, because it is not a fault. It is the server's comparison (`EditorCraft.unsaved`), so undoing back to the saved craft says "Saved as" again.
+- **New** and **Open** replace the craft in the editor and its history, which cannot be undone. They ask only when the craft has changes no file holds, saying what is lost: "Start a new craft? "Kerbal X" has changes no file holds (since it was saved as "Kerbal X"). They are lost, with its undo history." Otherwise they act at once (EDIT-23).
 - **Rename** opens a name field in place, with what it does and does not touch ("The file "X" keeps its name; Save then writes one under the new name"). **Describe** (or **Edit description**) opens a text area of several lines: Enter is a new line, Ctrl+Enter sets it, Escape leaves it; a count says how many of the 2000 characters are used, and past them the button is off and the line says by how much. The description is shown under the bar as written, line breaks kept. Keys typed in a field do not reach KSP.
 - One action at a time; the button that was pressed is dashed until the server answers, and a refusal is shown in its words.
 
@@ -678,55 +787,60 @@ Tanker                        11       2    11.7 t   Open
   has changes no file holds. ...          Open  Cancel
 ```
 
+**EDIT-22 (presentation) · Inherited.** The player opens a craft file from Nova's craft browser, which lists the save's craft files only, never other saves' crafts (EDIT-61). KSP's own Load button and craft browser are not shown.
+Source: old `Nova/Patches/CraftBrowserPatches.cs`; owner, 2026-12-14.
+
+**EDIT-24 (presentation) · Provisional.** Deleting a craft file is confirmed in place, in the file's row.
+Source: chosen while building. Open: DEC-96.
+
 Opens in the rack, under the bar, and pushes the rest down; it follows the UI scale because it is part of the view.
 
-- A row is what the server's list says of a file: name, parts, stages and its mass as launched (dry and starting amounts); under it, its dry mass and when it was saved (the player's local time), Rename and Delete; then its description, up to three lines. The file the craft in the editor was saved to or opened from (`saved_file`) is marked "in editor"; a file that only shares the craft's name is not.
+- A row is what the server's list says of a file (EDIT-21): name, parts, stages and its mass as launched (dry and starting amounts); under it, its dry mass and when it was saved (the player's local time), Rename and Delete; then its description, up to three lines. The file the craft in the editor was saved to or opened from (`saved_file`) is marked "in editor"; a file that only shares the craft's name is not.
 - Open on a row asks in place when the craft in the editor has changes no file holds, and opens at once otherwise. The browser closes when the craft has arrived.
 - **Delete** asks in place, saying whether it is the open craft's file ("The craft in the editor stays open, and no file holds it then"); the filled Delete is the answer.
 - **Rename** opens a field in the row. A name another file has is refused before anything is sent, with why: renaming never replaces a file. If the server refuses anyway (the list changed under the click), its words are shown in that row, or under the bar if the row has gone.
 - Past a dozen files there is a filter; every word typed must be in the name.
 - Empty: "No craft has been saved yet. Save puts the craft in the editor here."
 
-### 19.3 What stock's browser showed, and Nova's
+### 19.3 What the list does not show
 
-The old mod kept stock's craft browser and fed it from the craft file's metadata (`legacy/Nova/Patches/CraftBrowserPatches.cs`).
+Whether a craft file carries a picture, its cost, vessel type or size, and whether VAB and SPH crafts are kept apart, are not decided (DEC-107); until they are, the list shows none of them.
 
-| Stock's browser, as the old mod fed it | Nova's |
-|---|---|
-| Name, part count, stage count | In the list. |
-| Mass | The mass as launched in the list, dry mass under it. |
-| Cost | In the list, from the file summary. |
-| Description | Written in the bar, several lines, shown under the bar and in the list. |
-| Thumbnail | None: KSP has to render it and the file has to carry it (architecture §9). |
-| VAB or SPH | In the list, from the file summary. |
-| Crafts of other saves ("all games") | Listed, from the server's craft files. |
-| Delete | On the row, asked in place. |
-| Rename a file; rename the craft in the editor | Rename on the row, in place, a taken name refused beforehand; Rename on the bar. |
-| "Unsaved changes" before Load and New | `EditorCraft.unsaved`. The bar says how the craft stands to its file; New and Open ask only when something would be lost. |
-| Overwrite confirmation on save | "Save as" says beforehand that the name is taken. Plain Save writes the craft's own file. |
+### 19.5 Decisions for the owner
 
-### 19.5 New choices
-
-1. **Where the bar is**: in the rack under the craft's name, not over stock's button row.
-2. **The browser opens inline** in the rack, not as a window. It is 400 px wide; a wider list with a picture and a description wants a window, when the files carry those.
+1. **Where the bar is**: in the rack under the craft's name, not over KSP's button row.
+2. **The browser opens inline** in the rack, not as a window. It is 400 px wide; if files come to carry a picture (DEC-107), a wider list would want a window.
 3. **Asking only when changes would be lost** (the server's `unsaved`).
 4. **Sorted by name**, as the server sends it. `saved_at` would allow sorting by date; no choice of order is offered.
-5. **Mass as launched in the list**, dry mass on the second line (stock's browser showed one mass).
+5. **Mass as launched in the list**, dry mass on the second line.
 
 ## 20. The editor on the craft document
 
 ### 20.1 What it shows
 
-The editor's vessel view is built from nova-server's craft document, its previews and the catalogue alone; no editor view reads a per-part topic of the KSP mod.
+The editor's vessel view is built from nova-server's craft document, its previews and the catalogue alone; no editor view reads a per-part topic of the KSP mod. It is the flight view in its design mode (§16.5): the craft's name and part count, staging with each stage's figures, propellant and tank loadouts, engines, the power budget, and comms.
 
 - **Identity**: the craft's name and part count; "Design".
-- **Propulsion**: one row per resource over the craft at its starting amounts (the PRP tile is how full the craft starts); the engines at rated thrust with their specific impulse, one row per definition with a count, a solid motor said to be one (ENG-27); the craft's dry mass and mass at launch; the tank loadout editor (§18).
+- **Propulsion**: one row per resource over the craft at its starting amounts (the PRP tile is how full the craft starts); the engines (ENG-27, below); the tank loadout editor (§18).
 - **Power**: at rated figures, from the server's preview (§21.2).
-- **Comms**: antennas and their reach, a probe core's command store, at rated figures.
+- **Comms**: antennas and their reach, and command (a probe core's command store), at rated figures.
 - **Staging**: the stack (§17), with what each stage drops and feeds, and Δv per stage (§21.3).
 - **The craft bar** (§19).
-- **The right-click** on a part opens its tank, and the part menu built from the document: "Part information" (§21.4) and, on a stack decoupler, full separation (STAGE-12). A part menu with no item does not open.
-- **The parts list**: pointing at an entry shows the part information card (§21.4; ENG-22).
+
+**ENG-27 (presentation) · Provisional.** In the editor the propulsion section lists the craft's engines with their rated thrust and specific impulse, engines of one definition as one row with a count, a solid motor said to be one; under them the craft's dry mass and its mass at launch (ENG-27).
+Source: chosen while building. Open: DEC-145.
+
+**EDIT-3 (presentation) · Inherited.** Parts are placed, attached, mirrored, moved, offset, rotated, re-rooted, copied (Alt-click) and deleted with KSP's own editor controls.
+Source: stock `EditorLogic`.
+
+**EDIT-4 (presentation) · Designed.** KSP's parts list shows only parts Nova has a definition for.
+Source: owner, 2026-12-10 (DEC-6).
+
+**EDIT-34 (presentation) · Inherited.** Kerbals are assigned to a crewed craft's seats in KSP's crew panel before launch.
+Source: stock `CrewAssignmentDialog`.
+
+**EDIT-37 (presentation) · Inherited.** Right-clicking a part in the editor opens Nova's menu of what can be set on that part (a stack decoupler's full separation, STAGE-12), in place of KSP's part window, and opens that part's row in the tanks list (TANK-34). The menu also offers "Part information" (EDIT-60). A part menu with no item does not open.
+Source: old UI `EditorHud.svelte` (`buildItems`), commit `e18fcaa`.
 
 ### 20.2 Where the editor's figures come from
 
@@ -736,7 +850,7 @@ The UI works out no figure that needs the solver.
 |---|---|---|
 | STAGE-29 | Delta-v and thrust-to-weight per stage, in the stack | The server's preview (`EDITOR_PREVIEW`, topic-protocol §5.4): per stage, in firing order, the delta-v (m/s) and the thrust-to-weight at ignition against 9.80665 m/s², from its own simulation of the burn with its reach and drain-order rules. The document has thrust, Isp, dry mass and amounts, but which tanks each stage's engines drain, in which order, is the solver's. |
 | STAGE-12 | Full separation on a stack decoupler, from the part menu | A decoupler option in the document (`CraftPart`), a command to set it, and its flight behaviour. |
-| ENG-22, ENG-26 | Pointing at a part in the parts list: class, thrust, Isp, gimbal, propellants with proportions; and for every kind of part its own figures (battery capacity, solar output, probe-core command store, decoupler impulse, crossfeed list, ...) | Part definitions in `CATALOG` (everything a definition states, keyed by part name), and from the client which entry of stock's parts list is pointed at (a pointer topic like `NovaVesselPointer`, by part name). |
+| ENG-22, ENG-26 | Pointing at a part in the parts list: class, thrust, Isp, gimbal, propellants with proportions; and for every kind of part its own figures (battery capacity, solar output, probe-core command store, decoupler impulse, crossfeed list, ...) | Part definitions in `CATALOG` (everything a definition states, keyed by part name), and from the client which entry of KSP's parts list is pointed at (a pointer topic like `NovaVesselPointer`, by part name). |
 | Power (TANK-13, TANK-52) | The power section: batteries full, solar arrays and RTGs at rated output, fuel cells, avionics, reaction wheels, lights, cryocoolers at their rated draw; the budget | Per-part rated power: each part's batteries (J), producers and consumers (W) with their kind, and each cooled slice's rated cooler draw. The budget (supply against demand at rated figures, time on batteries) is the server's preview. |
 | Comms | Antennas and their reach, a probe core's command store | Antennas and command parts in the document, or the catalogue's definitions of them. |
 | ENG-21 | Engines grouped by the tanks they reach, with what is left of each propellant | In the editor, a tank's engines (`CraftPart.tank_engines`). In flight, an engine topic. |
@@ -744,47 +858,79 @@ The UI works out no figure that needs the solver.
 
 ### 20.3 Dragging in KSP's browser
 
-KSP's CEF drops a captured pointer's moves (the old editor found this, and listened on the document instead). Every drag (a slice's edge, the starting-amount slider, a part or stage in the stack) goes through one helper (`ui/drag.ts`): it asks for pointer capture, and listens for moves, release and cancel on the document only, never on the element. A captured event bubbles to the document too, so each move is handled exactly once whether capture works or not; the drag also ends if the window loses focus or the component goes.
+KSP's CEF drops a captured pointer's moves. Every drag (a slice's edge, the starting-amount slider, a part or stage in the stack) goes through one helper (`ui/drag.ts`): it asks for pointer capture, and listens for moves, release and cancel on the document only, never on the element. A captured event bubbles to the document too, so each move is handled exactly once whether capture works or not; the drag also ends if the window loses focus or the component goes.
 
 ## 21. Power, the editor's previews and part information
 
 ### 21.1 The flight power section
 
-The old flight power view's content on the shared rows, one model at three depths (§16): at a glance the PWR tile and the charge in the key stores with its time; in summary the headline (`−350 W  60%  empty 35m 53s`); in full the section. Rules: `specs/design/power.md` POW-4, -8, -12, -13, -15, -16, -18, -21, -26, -27, -41, -61, -62.
+The power section on the shared rows, one model at three depths (§16): at a glance the PWR tile and the charge in the key stores with its time; in summary the headline (`−350 W  60%  empty 35m 53s`); in full the section. Rules: `specs/design/power.md` POW-4, -8, -12, -13, -15, -16, -18, -21, -26, -27, -41, -61, -62, and those below. The order of the groups, and of the sources within supply, is open (DEC-147).
 
-```
-⌄ Power ■                              Charge below 30 %  now
-                         amount    rate   time left
-  EC ×2 ▮▯▯▯▯             0.23 MJ  +350 W   full 49m     the bus, opening to each battery
-  Supply ▬▬▬▬                                  405 W     sources in the order they are used
-  ○ Solar panels ×3   0 W available  standby [Extend all]
-     ○ SP-W 3x2 Photovoltaic Panels   folded  [Extend]   state in the value column
-     ○ OX-4L 1x6 Photovoltaic Panels  extending           and how far, under it:
-       unfolded ▮▮▯▯ 40%                       out 2s
-  ● Fuel Cell        running, stops above 80%  405 W
-    reactants ▮▮▮▯ 0.88 L  turned down      empty 2h 04m
-  Demand ▬                                      55.0 W    consumers in the order they are served
-  ● Probodobodyne OKTO               avionics   5.00 W
-  ○ Probodobodyne OKTO   test load  off, 1.00 kW [Switch on]
-  Batteries charge or give at most              350 W
-```
+**POW-26 (presentation) · Inherited.** The power section has three groups, each with its total:
+- *Generation*: solar panels, gathered into a group with its total and its rating now when there is more than one; each panel with what it gives now over what it could give now; each RTG with its output, a gauge of what is left of its output when new, and the loss expected over the next Kerbin year; each fuel cell with its output over its rating, running or standing by, and a gauge of its reactant store, lit while refilling.
+- *Consumption*: a row for every device: each pod's or core's avionics with its test-load switch, and for the OKTO2 its stored-commands gauge; each reaction wheel, opening to its torque and its energy store; lights; ion engines, with the reason when tripped; radiator pumps; cryocoolers, with their stage control, heat and boil-off; and all landing legs as one row ("Landing Legs (4)") with how many are moving.
+- *Storage*: a gauge of the vessel's total charge, stored over capacity and the net rate; then each battery with its gauge, charge and rate.
 
-- **A level under a row** (`Unit.sub`, `UnitRow`) is part of the shared rows: a slim gauge, its amount and the time to its bound, for what belongs to a producer (a cell's reactants, a moving panel, an RTG against new). Slim, indented and quieter than a store, so it is not read as a store of the vessel. Unlike the old view's segment gauges, it has the time.
+Rates are shown without a sign: colour says whether power is coming or going. Pointing at a row lights up its part in the scene.
+Source: old UI `power/PowerView.svelte`; `Nova.Core/Telemetry/PartFormatter.cs`. Open: DEC-147.
+
+**POW-27 (presentation) · Inherited.** Each deployable panel's row has Extend or Retract; the solar group has Extend all (every folded panel) and Retract all (every extended panel that can be retracted). A panel that is moving shows so until the move ends, and offers no control. Each test load and each cryocooler's stage are switched from their rows.
+Source: old UI `power/PowerView.svelte` (`setSolarDeployed`, `bulkSetSolarDeployed`, `setCommandTestLoad`, `cycleCoolerRow`).
+
+**POW-61 (presentation) · Provisional.** In flight the loads are listed in the order they are served (POW-18): avionics and cryocoolers first, then lights and test loads; a group says "served first" or "served after"; a consumer that gets less than it asks says so ("gets 325 W of 1.00 kW"), and a fact says how much is not served.
+Source: chosen while building. Open: DEC-141.
+
+**POW-62 (presentation) · Provisional.** A level that belongs to a producer is drawn under its row with the time to its bound: a fuel cell's reactant store (litres, "empty" or "full" in), a moving panel's position ("out" or "folded" in), an RTG's output against new (a percentage).
+Source: chosen while building. Open: DEC-144.
+
+**POW-7 (presentation) · Provisional.** While any battery's low-charge alarm is raised (POW-7), the vessel view shows a "Battery charge low" caution on the power section's charge row.
+Source: chosen while building. Open: DEC-97.
+
+**POW-8 (presentation) · Inherited.** In flight the vessel's total charge and each battery have a gauge, coloured by POW-8's severity: a caution below 30 %, an alert below 10 %.
+Source: old UI `SegmentGauge.svelte` (`severity`), used by `power/PowerView.svelte` for the storage total and each battery. Open: DEC-97.
+
+- **A level under a row** (`Unit.sub`, `UnitRow`) is part of the shared rows: a slim gauge, its amount and the time to its bound. Slim, indented and quieter than a store, so it is not read as a store of the vessel.
 - **The row says a state in a word; the line under it says the rest.** A long title must not cut the note, so a unit giving nothing says why in the value column (`Unit.idle`: folded, extending, in shadow, off), and details (does not retract, turned down and what is available, still giving power, what a starved load gets) go under the row.
-- **Order means something.** Supply is listed panels, RTGs, fuel cells (the order they are used, POW-41); demand avionics and cryocoolers, then lights and test loads (the order they are served, POW-18), each group saying "served first" or "served after". A shortage adds a fact: how much is not served.
 - **Controls** say what a click does (Extend, Retract, Extend all, Retract all, Switch on, Switch off, Cooler to stage 1); none is offered that the server would refuse, a moving panel offers none, and a non-retractable panel says "does not retract". A button is dashed until the server answers; a refusal (from a stale view) is shown under the section in the server's words with Dismiss.
-- **Colour**: only the gauges the server flags (POW-8): the bus colours the charge row, its time and the PWR tile, and raises a notice; a battery's own gauge colours its member row. A running fuel cell is not coloured: it is equipment working as designed.
+- **Colour** is only on the gauges POW-8 flags: the vessel's charge colours its row, its time and the PWR tile, and raises a notice; a battery's own gauge colours its member row. A running fuel cell is not coloured: it is equipment working as designed.
 
 ### 21.2 The editor's power section
 
-Generation (panels gathered at full rating, RTGs when new, fuel cells at full), consumption (avionics, wheels, lights, ion engines, cryocoolers, radiator pumps, leg motors, each kind gathered), storage (each battery's capacity and their total), and the budget in two lines: the surplus or deficit at rated figures, and how long the batteries alone carry the loads (POW-28, POW-60), as the old editor view showed them. The headline: `3.25 kW against 2.71 kW  1.26 MJ stored`.
+Generation (panels gathered at full rating, RTGs when new, fuel cells at full), consumption (avionics, wheels, lights, ion engines, cryocoolers, radiator pumps, leg motors, each kind gathered), storage (each battery's capacity and their total), and the budget (POW-28). The headline: `3.25 kW against 2.71 kW  1.26 MJ stored`.
+
+**POW-60 (presentation) · Provisional.** The editor's budget says, beside the totals, the balance at rated figures ("Surplus at rated figures 270 W", or a deficit) and how long the batteries alone carry the rated loads, in the Kerbin calendar; "no battery" with none.
+Source: chosen while building. Open: DEC-140.
 
 ### 21.3 Delta-v in the staging stack
 
-Under each stage, as the old stack read: `Δv 2,887 m/s  total 2,887 m/s  TWR 0.46` (STAGE-60): its own delta-v, what is left from its ignition on, and thrust-to-weight at ignition, dashes for a stage that burns nothing. The craft's in all is in the section headline and beside "Fires first" (STAGE-61). A craft the server cannot burn says "No Δv:" and the server's reason above the stages, and shows no figures (STAGE-52). A 15-stage craft fits a 1080p rack in compact density.
+**STAGE-29 (presentation) · Inherited.** Each stage shows its delta-v and its thrust-to-weight ratio. The figures are recomputed when the craft changes, never per frame, and refreshed about once a second.
+Source: `NovaStageTopic.cs` `CacheTtlSeconds`, `RecomputeEditor`, `RecomputeFlight`. Open: DEC-24 (KSP's own delta-v readout is off), DEC-153 (at what pressure).
+
+**STAGE-60 (presentation) · Inherited.** Under each stage the stack shows three figures: its delta-v, the delta-v left from its ignition on ("total"), and its thrust-to-weight ratio. Delta-v is in whole metres a second with thousands grouped ("2,747"); the ratio has two decimals below 10, one below 100 and none above; a stage that burns nothing reads a dash for both.
+Source: Dragonglass `ui/packages/instruments/src/flight/StageCard.svelte`, `StagingStack.svelte`, `format.ts` (`formatDeltaV`, `formatTwr`).
+
+**STAGE-61 (presentation) · Provisional.** The craft's delta-v in all is in the staging section's headline ("3 stages  Δv 4,750 m/s") and under the stack beside "Fires first".
+Source: DEC-142.
+
+**STAGE-52 (presentation) · Provisional.** A craft with no stage figures (STAGE-52) shows "No Δv: " and the reason above the stages, no figures under any stage, and no total.
+Source: DEC-124.
+
+A stage's line reads `Δv 2,887 m/s  total 2,887 m/s  TWR 0.46`. A 15-stage craft fits a 1080p rack in compact density.
 
 ### 21.4 Part information
 
-A card of what a part definition is, from `CATALOG.parts`: the title, what it is in words (an engine by its class), up to three headline figures set large (the figures a player compares), dry mass, then a group per thing it has, and one line naming what the catalogue does not carry for that part. It opens from the right-click part menu ("Part information") in the rack under the craft bar, so it follows the UI scale and needs no placement. The card knows nothing of where it is shown: it is also shown on pointing at an entry of stock's parts list, which the client reports by part name (EDIT-36, ENG-22).
+**EDIT-36 (presentation) · Inherited.** Pointing at a part in KSP's parts list shows Nova's part information card in place of KSP's tooltip: what the part is and its Nova figures, with a picture of the part turning in it.
+Source: old `Nova/Patches/PartListTooltipPatches.cs`; `Nova/Telemetry/NovaPartPreviewCapture.cs`; old UI `components/editor/PartInfoPopup.svelte` (commit `e18fcaa`).
 
-The card's content is everything a definition states (EDIT-36): manufacturer, description, cost; a battery's rate; a fuel cell's reactant rates; whether a panel tracks or unfolds; an RTG's half-life and heat; a wheel's torque; a decoupler's impulse and crossfeed; a tank's own loadout and flow rate; crew seats, command store; antennas, radiators, data storage, docking ports. An engine's class is shown on the craft's own rows too (ENG-26).
+**EDIT-60 (presentation) · Provisional.** The part menu (EDIT-37) offers "Part information" for any part with a Nova definition; it opens the part's card (EDIT-36) in the rack under the craft bar, until closed or another part's is opened.
+Source: chosen while building. Open: DEC-143.
+
+**ENG-22 (presentation) · Inherited.** For an engine the card shows its class, thrust in kN, specific impulse in s, gimbal range in degrees, and its propellants with their proportions (ENG-22).
+Source: `Nova.Core/Telemetry/PartInfoFormatter.cs` (the `E` frame); old UI `editor/PartInfoPopup.svelte`.
+
+**ENG-26 (presentation) · Inherited.** An engine's class (booster, sustainer, vacuum, ionic) is shown with the part: on its part information and on the craft's own engine rows.
+Source: `Engine.cs` `Class`; `Nova/Components/ComponentFactory.cs` `CreateEngine`.
+
+The card is what a part definition is, from `CATALOG.parts`: the title, what it is in words (an engine by its class), up to three headline figures set large (the figures a player compares), dry mass, then a group per thing it has, and one line naming what the catalogue does not carry for that part. Opened from the part menu it is in the rack, so it follows the UI scale and needs no placement. The card knows nothing of where it is shown: the parts list is reported by the client by part name.
+
+Its content is everything a definition states: manufacturer, description, cost; a battery's rate; a fuel cell's reactant rates; whether a panel tracks or unfolds; an RTG's half-life and heat; a wheel's torque; a decoupler's impulse and crossfeed; a tank's own loadout and flow rate; crew seats, command store; antennas, radiators, data storage, docking ports.

@@ -284,7 +284,7 @@ A slice is launched with its cooler at its highest stage; `SetTankCooling` sets 
 
 ### 5.6 Craft files: `CRAFT_FILES`
 
-`TopicRef { kind: CRAFT_FILES, id: 0 }`. The craft files the server keeps (`<data directory>/crafts/*.nvc`), for a list a player opens a craft from. Never a delta: the whole list, by name, resent when a file is written, renamed or deleted.
+`TopicRef { kind: CRAFT_FILES, id: 0 }`. The craft files of the save being played (EDIT-61), for a list a player opens a craft from. Never a delta: the whole list, by name, resent when a file is written, renamed or deleted.
 
 ```
 CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg), loaded_mass (kg), description, saved_at }] }
