@@ -294,9 +294,11 @@ namespace Nova.Client {
 
     void Str(string s) {
       if (s == null) { sb.Append("null"); return; }
-      bool cut = s.Length > StringCap;
+      // No longer than the budget left (a few hundred characters at least).
+      int cap = Math.Min(StringCap, Math.Max(256, maxBytes - sb.Length));
+      bool cut = s.Length > cap;
       if (cut) {
-        s = s.Substring(0, StringCap);
+        s = s.Substring(0, cap);
         Truncated = true;
       }
       sb.Append('"');

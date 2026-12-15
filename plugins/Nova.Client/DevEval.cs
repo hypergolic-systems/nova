@@ -87,6 +87,21 @@ namespace Nova.Client {
       string remains;
       try {
         remains = evaluator.Evaluate(code, out result, out hasResult);
+        // The evaluator's parser reads `a * b` at the start of the input as
+        // the declaration of a pointer `b` of type `a*`, and fails on
+        // `n * 10`. Code that did not compile ran not at all; as an
+        // expression in parentheses it may compile, and its own errors are
+        // the ones shown if it does not.
+        string trimmed = code.Trim();
+        if (errors.Count > 0 && trimmed.Length > 0 && !trimmed.EndsWith(";", StringComparison.Ordinal) && !trimmed.EndsWith("}", StringComparison.Ordinal)) {
+          string first = errors.Text;
+          errors.Clear();
+          remains = evaluator.Evaluate("(" + trimmed + ")", out result, out hasResult);
+          if (errors.Count > 0) {
+            errors.Clear();
+            return new Outcome { Error = "compile error:\n" + first };
+          }
+        }
       } catch (Exception e) {
         return new Outcome { Error = "exception: " + Describe(e, true) };
       }

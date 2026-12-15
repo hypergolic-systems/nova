@@ -470,7 +470,7 @@ harness-nova-install: test-driver-install harness-build
 # KSP-in-the-loop scenarios for Nova.Client (tools/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
 #   just harness-nova nova-connect        one scenario
-harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves": harness-nova-install
+harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves nova-debug": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
