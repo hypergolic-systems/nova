@@ -108,7 +108,7 @@ export interface TankCooler {
   pending?: boolean;
   /** What the cooler draws now and what it draws at full at the stage it
    *  is set to, watts. Absent: the source does not say. Less than rated:
-   *  the vessel cannot power it, and the slice loses more. */
+   *  the vessel cannot power it, and the tank loses more. */
   power?: number;
   ratedPower?: number;
 }

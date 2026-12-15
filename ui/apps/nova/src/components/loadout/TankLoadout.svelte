@@ -64,10 +64,10 @@
     if (refusal) open[refusal.tank] = true;
   });
 
-  const mix = (t: TankGroup): string => t.slices.map((s) => resourceCode(s.resource, catalog)).join(' + ');
-  // How full it starts: what its slices hold over what they could
+  const mix = (t: TankGroup): string => t.tanks.map((s) => resourceCode(s.resource, catalog)).join(' + ');
+  // How full it starts: what its tanks hold over what they could
   // (TANK-34, as the old editor's figure; TANK-41).
-  const fill = (t: TankGroup): string => fmtPercent(tankFill(t.slices));
+  const fill = (t: TankGroup): string => fmtPercent(tankFill(t.tanks));
   const feedNote = (t: TankGroup): string => {
     const n = t.feeds.filter((x) => feedStages.some((f) => f.number === x)).length;
     return n > 0 ? `, feeds ${n} more` : '';
@@ -77,7 +77,7 @@
   const waiting = $derived(engines.length === 0 ? 'no engine yet' : 'no engine draws from it');
   const unloaded = $derived(tanks.filter((t) => t.uninitialised).reduce((n, t) => n + t.parts.length, 0));
   const emptied = $derived(tanks.filter((t) => t.emptied).reduce((n, t) => n + t.parts.length, 0));
-  const partFull = $derived(tanks.filter((t) => t.slices.some((s) => s.amount < s.capacity)).reduce((n, t) => n + t.parts.length, 0));
+  const partFull = $derived(tanks.filter((t) => t.tanks.some((s) => s.amount < s.capacity)).reduce((n, t) => n + t.parts.length, 0));
   const heading = $derived(
     [
       unloaded > 0 ? `${unloaded} not loaded: ${unloaded === 1 ? 'it launches' : 'they launch'} empty` : '',
@@ -139,14 +139,14 @@
         </button>
         {#if isOpen}
           <TankEditor
-            tank={t}
+            group={t}
             {catalog}
             {engines}
             {solidMotors}
             editable={!stale && pending === null}
             pending={pending === t.key}
             refusal={refusal?.tank === t.key ? refusal.text : null}
-            onapply={(slices) => model.apply(t, slices)}
+            onapply={(tanks) => model.apply(t, tanks)}
             onautomatic={() => model.automatic(t)}
             {feedStages}
             onfeeds={(stages) => model.setFeeds(t, stages)}

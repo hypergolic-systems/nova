@@ -90,20 +90,20 @@ describe('what the loadout editor shows', () => {
     expect(tanks.all()).toContain('1 not loaded: it launches empty');
   });
 
-  it('draws the tank to scale: each slice with its capacity, its insulation, and what is free', async () => {
+  it('draws the tank volume to scale: each tank with its capacity, its insulation, and what is free', async () => {
     const { tanks } = await ready();
     tanks.open(CRYO);
-    expect(tanks.slices(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
+    expect(tanks.loadout(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
     const segs = [...document.querySelectorAll<HTMLElement>('.te__seg')];
     expect(segs.map((s) => s.querySelector('.te__label--ink')!.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['LH₂ 1800 L', 'LOX 760 L']);
     const widths = segs.map((s) => parseFloat(s.style.width));
     expect(widths[0]).toBeCloseTo((1890 / 2800) * 100, 6);
     expect(widths[1]).toBeCloseTo((760 / 2800) * 100, 6);
-    // 150 L of 2 800 L is free: a tile, and the line under the slices.
-    expect(document.querySelector('.te__freetile')?.getAttribute('title')).toBe('150 L of the tank is free');
+    // 150 L of 2 800 L is free: a tile, and the line under the tanks.
+    expect(document.querySelector('.te__freetile')?.getAttribute('title')).toBe('150 L of the tank volume is free');
     const text = tanks.text(CRYO);
     expect(text).toContain('150 L free of 2.80 kL');
-    // Each slice's own mass, and the part's.
+    // Each tank's own mass, and the part's.
     expect(text).toContain('126 kg');
     expect(text).toContain('912 kg');
     expect(text).toMatch(/Dry 350 kg Propellant 1\.04 t Loaded 1\.39 t/);
@@ -113,7 +113,7 @@ describe('what the loadout editor shows', () => {
     const { tanks } = await ready();
     tanks.open('FL-T400');
     // Kerosene is storable: no tiers. Oxygen boils off: tiers.
-    expect(tanks.slices('FL-T400')).toEqual(['RP1 800', 'LOX 1200 MLI']);
+    expect(tanks.loadout('FL-T400')).toEqual(['RP1 800', 'LOX 1200 MLI']);
     tanks.open(CRYO);
     // Not electric charge, and not a solid motor's grain: neither is a fluid.
     expect(tanks.text(CRYO)).toMatch(/Add ?CH₄ ?RP1 ?N₂H₄ ?Xe ?Dry/);
@@ -141,7 +141,7 @@ describe('what the loadout editor shows', () => {
   it('shows a loadout it cannot yet change while the catalogue has not arrived', async () => {
     const { tanks, commands } = await ready('tanks', { catalog: false });
     tanks.open(CRYO);
-    expect(tanks.slices(CRYO)).toEqual(['LH₂ 1800', 'LOX 760']);
+    expect(tanks.loadout(CRYO)).toEqual(['LH₂ 1800', 'LOX 760']);
     expect(tanks.text(CRYO)).toContain('the loadout can be read, not changed');
     expect([...document.querySelectorAll<HTMLButtonElement>('.te button')].every((b) => b.disabled)).toBe(true);
     expect(document.querySelector<HTMLInputElement>('.te__input')!.disabled).toBe(true);
@@ -162,7 +162,7 @@ describe('changing a loadout', () => {
     const o = await ready();
     o.tanks.open(CRYO);
     o.tanks.type(CRYO, 'LOX', '500');
-    await settled(o, CRYO, 'the change', () => o.tanks.slices(CRYO)[1] === 'LOX 500 MLI');
+    await settled(o, CRYO, 'the change', () => o.tanks.loadout(CRYO)[1] === 'LOX 500 MLI');
     expect(o.tanks.text(CRYO)).toContain('410 L free');
     expect(o.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
     expect(o.commands).toEqual([1]);
@@ -173,74 +173,74 @@ describe('changing a loadout', () => {
     o.tanks.open(CRYO);
     for (const text of ['', '0', '-5', '760', 'abc']) o.tanks.type(CRYO, 'LOX', text);
     expect(o.commands).toEqual([]);
-    expect(o.tanks.slices(CRYO)[1]).toBe('LOX 760 MLI');
+    expect(o.tanks.loadout(CRYO)[1]).toBe('LOX 760 MLI');
   });
 
-  it('changes a tier in the room the slice already takes: it holds less, nothing else moves, and it always fits', async () => {
+  it('changes a tier in the room the tank already takes: it holds less, nothing else moves, and it always fits', async () => {
     const o = await ready();
     const { tanks } = o;
     tanks.open(CRYO);
     tanks.click(CRYO, 'Fill', 'LOX');
-    await settled(o, CRYO, 'the fill', () => tanks.slices(CRYO)[1] === 'LOX 910 MLI');
+    await settled(o, CRYO, 'the fill', () => tanks.loadout(CRYO)[1] === 'LOX 910 MLI');
     expect(tanks.text(CRYO)).toContain('0 L free');
     // A full tank, and zero boil-off insulation all the same: the
     // hydrogen's 1 890 L of room holds 1 718.2 L under it.
     tanks.click(CRYO, 'ZBO', 'LH₂');
-    await settled(o, CRYO, 'the tier', () => tanks.slices(CRYO)[0] === 'LH₂ 1718.2 ZBO');
-    expect(tanks.slices(CRYO)[1]).toBe('LOX 910 MLI');
+    await settled(o, CRYO, 'the tier', () => tanks.loadout(CRYO)[0] === 'LH₂ 1718.2 ZBO');
+    expect(tanks.loadout(CRYO)[1]).toBe('LOX 910 MLI');
     expect(tanks.text(CRYO)).not.toContain('Not done.');
     // And back: what it held before.
     tanks.click(CRYO, 'BAC', 'LH₂');
-    await settled(o, CRYO, 'the tier', () => tanks.slices(CRYO)[0] === 'LH₂ 1800 BAC');
+    await settled(o, CRYO, 'the tier', () => tanks.loadout(CRYO)[0] === 'LH₂ 1800 BAC');
   });
 
-  it('fills what is free, adds a resource, gives a slice to another resource, removes one', async () => {
+  it('fills what is free, adds a resource, gives a tank to another resource, removes one', async () => {
     const o = await ready();
     const { tanks } = o;
     tanks.open(CRYO);
 
     tanks.click(CRYO, 'RP1');
-    await settled(o, CRYO, 'the new slice', () => tanks.slices(CRYO).length === 3);
-    expect(tanks.slices(CRYO)[2]).toBe('RP1 150');
+    await settled(o, CRYO, 'the new tank', () => tanks.loadout(CRYO).length === 3);
+    expect(tanks.loadout(CRYO)[2]).toBe('RP1 150');
     expect(tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX + RP1 100%');
 
-    // Hydrogen's slice to methane: the same litres, and the same cooler,
+    // Hydrogen's tank to methane: the same litres, and the same cooler,
     // since methane boils off too.
     tanks.click(CRYO, 'Change', 'LH₂');
     expect(tanks.text(CRYO)).toMatch(/Change LH₂ to ?CH₄ ?N₂H₄ ?Xe/);
     tanks.click(CRYO, 'CH₄');
-    await settled(o, CRYO, 'the change', () => tanks.slices(CRYO)[0] === 'CH₄ 1800 BAC');
-    // And to hydrazine: storable, and the slice keeps its insulation
+    await settled(o, CRYO, 'the change', () => tanks.loadout(CRYO)[0] === 'CH₄ 1800 BAC');
+    // And to hydrazine: storable, and the tank keeps its insulation
     // tier all the same (TANK-38), so no room comes free.
     tanks.click(CRYO, 'Change', 'CH₄');
     tanks.click(CRYO, 'N₂H₄');
-    await settled(o, CRYO, 'the change', () => tanks.slices(CRYO)[0] === 'N₂H₄ 1800');
+    await settled(o, CRYO, 'the change', () => tanks.loadout(CRYO)[0] === 'N₂H₄ 1800');
     expect(tanks.text(CRYO)).toContain('0 L free');
     expect(held(o, o.host.world.craft!.parts.find((p) => p.name === 'cryoTank')!.id)[0]).toBe('Hydrazine 1800 2');
 
     tanks.click(CRYO, 'Remove', 'LOX');
-    await settled(o, CRYO, 'the removal', () => tanks.slices(CRYO).length === 2);
+    await settled(o, CRYO, 'the removal', () => tanks.loadout(CRYO).length === 2);
     tanks.click(CRYO, 'Fill', 'RP1');
-    await settled(o, CRYO, 'the fill', () => tanks.slices(CRYO)[1] === 'RP1 910');
+    await settled(o, CRYO, 'the fill', () => tanks.loadout(CRYO)[1] === 'RP1 910');
     expect(o.commands).toEqual([1, 1, 1, 1, 1]);
   });
 
-  it('TANK-39: the last slice can be removed, and the tank is then empty by the player\'s choice', async () => {
+  it('TANK-39: the last tank can be removed, and the tank volume is then empty by the player\'s choice', async () => {
     const o = await ready();
     const { tanks } = o;
     tanks.open('FL-R25');
     tanks.click('FL-R25', 'Remove', 'N₂H₄');
-    await settled(o, 'FL-R25', 'the removal', () => tanks.slices('FL-R25').length === 0);
+    await settled(o, 'FL-R25', 'the removal', () => tanks.loadout('FL-R25').length === 0);
     expect(tanks.text('FL-R25')).toContain('emptied by hand');
     const mono = o.host.world.craft!.parts.find((p) => p.name === 'monoTank')!;
     expect(mono.tanks).toEqual([]);
     // Reset hands it back: what the part comes with, full.
     tanks.click('FL-R25', 'Reset');
-    await settled(o, 'FL-R25', 'the reset', () => tanks.slices('FL-R25').length === 1);
+    await settled(o, 'FL-R25', 'the reset', () => tanks.loadout('FL-R25').length === 1);
     expect(held(o, mono.id)).toEqual(['Hydrazine 250 0']);
   });
 
-  it('TANK-41: a slice starts with the amount typed, or empty, or full, and its mass follows', async () => {
+  it('TANK-41: a tank starts with the amount typed, or empty, or full, and its mass follows', async () => {
     const o = await ready();
     const { tanks } = o;
     tanks.open(CRYO);
@@ -263,7 +263,7 @@ describe('changing a loadout', () => {
     field().dispatchEvent(new FocusEvent('blur'));
     await settled(o, CRYO, 'a quarter', () => amounts()[1] === 190);
     tanks.type(CRYO, 'LOX', '400');
-    await settled(o, CRYO, 'the resize', () => tanks.slices(CRYO)[1] === 'LOX 400 MLI');
+    await settled(o, CRYO, 'the resize', () => tanks.loadout(CRYO)[1] === 'LOX 400 MLI');
     expect(amounts()[1]).toBe(100);
   });
 
@@ -273,7 +273,7 @@ describe('changing a loadout', () => {
     expect(pair).toHaveLength(2);
     o.tanks.open('FL-T400');
     o.tanks.type('FL-T400', 'RP1', '500');
-    await settled(o, 'FL-T400', 'the change', () => o.tanks.slices('FL-T400')[0] === 'RP1 500');
+    await settled(o, 'FL-T400', 'the change', () => o.tanks.loadout('FL-T400')[0] === 'RP1 500');
     expect(o.commands).toEqual([2]);
     for (const id of pair) expect(held(o, id)).toEqual(['RP-1 500 0', 'Liquid Oxygen 1200 0']);
     // Still one row: the pair is still loaded alike.
@@ -298,12 +298,12 @@ describe('changing a loadout', () => {
 });
 
 describe('what insulation does, before it is chosen', () => {
-  it('shows the tier a slice has: what it holds, the hardware\'s room, and each cooler stage\'s loss, power and heat', async () => {
+  it('shows the tier a tank has: what it holds, the hardware\'s room, and each cooler stage\'s loss, power and heat', async () => {
     const { tanks } = await ready();
     tanks.open(CRYO);
     const lines = tanks.thermal(CRYO, 'LH₂');
     expect(lines[0]).toBe('Broad-area cooling holds 1800 L, hardware 90 L');
-    // Percent of capacity a day of 86 400 s; the cooler's draw in watts for this slice.
+    // Percent of capacity a day of 86 400 s; the cooler's draw in watts for this tank.
     expect(lines[1]).toBe('cooler off | 4.320 %/d');
     expect(lines[2]).toMatch(/^cooler on \| 0\.432 %\/d \| EC \d+\.\d W \| heat \d+\.\d W$/);
     expect(tanks.thermal(CRYO, 'LOX')).toEqual(['Multi-layer insulation holds 760 L', 'no cooler | 1.037 %/d']);
@@ -311,7 +311,7 @@ describe('what insulation does, before it is chosen', () => {
     expect(tanks.text('FL-R25')).not.toContain('%/d');
   });
 
-  it('shows the tier pointed at instead, with what the slice would hold under it, and sends nothing', async () => {
+  it('shows the tier pointed at instead, with what the tank would hold under it, and sends nothing', async () => {
     const o = await ready();
     const { tanks } = o;
     tanks.open(CRYO);
@@ -329,7 +329,7 @@ describe('what insulation does, before it is chosen', () => {
     expect(tanks.thermal(CRYO, 'LH₂')[0]).toBe('Broad-area cooling holds 1800 L, hardware 90 L');
     expect(document.querySelector('.te__tierinfo--preview')).toBeNull();
     expect(o.commands).toEqual([]);
-    expect(tanks.slices(CRYO)[0]).toBe('LH₂ 1800 BAC');
+    expect(tanks.loadout(CRYO)[0]).toBe('LH₂ 1800 BAC');
   });
 });
 
@@ -341,7 +341,7 @@ describe('balancing a tank for an engine', () => {
     const { tanks } = await ready('engines');
     tanks.open(FUEL);
     // The server balanced this tank for the first engine to fire.
-    expect(tanks.slices(FUEL)).toEqual(['CH₄ 888.9 MLI', 'LOX 1111.1 MLI']);
+    expect(tanks.loadout(FUEL)).toEqual(['CH₄ 888.9 MLI', 'LOX 1111.1 MLI']);
     expect(tanks.engines(FUEL)).toEqual([
       'LV-909 "Terrier" Liquid Fuel Engine stage 3 CH₄ 44% + LOX 56% balanced for this',
       'LV-T45 "Swivel" Liquid Fuel Engine stage 3 RP1 40% + LOX 60% Balance',
@@ -354,16 +354,16 @@ describe('balancing a tank for an engine', () => {
     const { tanks } = o;
     tanks.open(FUEL);
     tanks.balance(FUEL, 'LV-T45');
-    await settled(o, FUEL, 'the kerosene', () => tanks.slices(FUEL)[0]?.startsWith('RP1'));
-    expect(tanks.slices(FUEL)).toEqual(['RP1 800', 'LOX 1200 MLI']);
+    await settled(o, FUEL, 'the kerosene', () => tanks.loadout(FUEL)[0]?.startsWith('RP1'));
+    expect(tanks.loadout(FUEL)).toEqual(['RP1 800', 'LOX 1200 MLI']);
     expect(tanks.engines(FUEL).map((e) => e.replace(/^.*% /, ''))).toEqual(['Balance', 'balanced for this']);
     // A capacity typed: it is the player's loadout now, balanced for neither.
     tanks.type(FUEL, 'RP1', '700');
-    await settled(o, FUEL, 'the change', () => tanks.slices(FUEL)[0] === 'RP1 700');
+    await settled(o, FUEL, 'the change', () => tanks.loadout(FUEL)[0] === 'RP1 700');
     expect(tanks.engines(FUEL).map((e) => e.replace(/^.*% /, ''))).toEqual(['Balance', 'Balance']);
     // Automatic hands it back: the server's choice, the first to fire.
     tanks.click(FUEL, 'Automatic');
-    await settled(o, FUEL, 'the methane', () => tanks.slices(FUEL)[0]?.startsWith('CH₄'));
+    await settled(o, FUEL, 'the methane', () => tanks.loadout(FUEL)[0]?.startsWith('CH₄'));
     expect(tanks.engines(FUEL)[0]).toMatch(/balanced for this$/);
   });
 
@@ -374,12 +374,12 @@ describe('balancing a tank for an engine', () => {
     // Oxygen under zero boil-off, in its own room; then balanced for the
     // methane engine: oxygen stays and keeps its tier, methane arrives plain.
     tanks.click(CRYO2, 'ZBO', 'LOX');
-    await settled(o, CRYO2, 'the tier', () => tanks.slices(CRYO2)[1]?.endsWith('ZBO'));
+    await settled(o, CRYO2, 'the tier', () => tanks.loadout(CRYO2)[1]?.endsWith('ZBO'));
     expect(tanks.text(CRYO2)).not.toMatch(/discard|(tier|insulation)[^.]*(dropped|lost)/i);
     tanks.balance(CRYO2, 'LV-909');
-    await settled(o, CRYO2, 'the balance', () => tanks.slices(CRYO2).some((s) => s.startsWith('CH₄')));
-    expect(tanks.slices(CRYO2).find((s) => s.startsWith('LOX'))).toMatch(/ZBO$/);
-    expect(tanks.slices(CRYO2).find((s) => s.startsWith('CH₄'))).toMatch(/MLI$/);
+    await settled(o, CRYO2, 'the balance', () => tanks.loadout(CRYO2).some((s) => s.startsWith('CH₄')));
+    expect(tanks.loadout(CRYO2).find((s) => s.startsWith('LOX'))).toMatch(/ZBO$/);
+    expect(tanks.loadout(CRYO2).find((s) => s.startsWith('CH₄'))).toMatch(/MLI$/);
     expect(tanks.text(CRYO2)).toContain('0 L free');
   });
 
@@ -399,7 +399,7 @@ describe('balancing a tank for an engine', () => {
     // Filled by hand instead: it is the player's from then on.
     expect(text).toContain('Or fill it by hand');
     tanks.click(EMPTY, 'RP1');
-    await until('the slice', () => tanks.rows().at(-1) === 'FL-T400 Fuel Tank RP1 100%');
+    await until('the tank', () => tanks.rows().at(-1) === 'FL-T400 Fuel Tank RP1 100%');
     expect(tanks.all()).toContain('every tank launches full');
   });
 
@@ -423,7 +423,7 @@ describe('a change that is not made', () => {
     tanks.type(CRYO, 'LOX', '2000');
     await settled(o, CRYO, 'the refusal', () => tanks.text(CRYO).includes('Not done.'));
     expect(tanks.text(CRYO)).toContain('Not done. 3890.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for.');
-    expect(tanks.slices(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
+    expect(tanks.loadout(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
     // Only that tank says so.
     tanks.open('FL-T400');
     expect(tanks.text('FL-T400')).not.toContain('Not done.');
@@ -440,13 +440,13 @@ describe('a change that is not made', () => {
     tanks.click(CRYO, 'ZBO', 'LH₂');
     expect(tanks.busy(CRYO)).toBe(true);
     expect(tanks.busy('FL-T400')).toBe(false);
-    expect(tanks.slices(CRYO)[0]).toBe('LH₂ 1800 BAC');
+    expect(tanks.loadout(CRYO)[0]).toBe('LH₂ 1800 BAC');
     // Every control of every tank waits for it.
     expect([...document.querySelectorAll<HTMLButtonElement>('.te button')].every((b) => b.disabled)).toBe(true);
     tanks.type('FL-T400', 'RP1', '500');
-    await settled(o, CRYO, 'the answer', () => tanks.slices(CRYO)[0] === 'LH₂ 1718.2 ZBO');
+    await settled(o, CRYO, 'the answer', () => tanks.loadout(CRYO)[0] === 'LH₂ 1718.2 ZBO');
     expect(o.commands).toEqual([1]);
-    expect(tanks.slices('FL-T400')[0]).toBe('RP1 800');
+    expect(tanks.loadout('FL-T400')[0]).toBe('RP1 800');
   });
 
   it('says the connection is lost and takes no changes, keeping the last loadout on show', async () => {
@@ -454,7 +454,7 @@ describe('a change that is not made', () => {
     o.tanks.open(CRYO);
     o.drop();
     await until('the stale text', () => o.tanks.all().includes('Connection lost.'));
-    expect(o.tanks.slices(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
+    expect(o.tanks.loadout(CRYO)).toEqual(['LH₂ 1800 BAC', 'LOX 760 MLI']);
     expect([...document.querySelectorAll<HTMLButtonElement>('.te button')].every((b) => b.disabled)).toBe(true);
     await until('the reconnect', () => !o.tanks.all().includes('Connection lost.'));
     expect([...document.querySelectorAll<HTMLButtonElement>('.te button')].some((b) => !b.disabled)).toBe(true);
@@ -463,8 +463,8 @@ describe('a change that is not made', () => {
 
 describe('starting amounts and an emptied tank (TANK-41, TANK-39)', () => {
   /** A track as wide as 100 px from x = 0, since the test DOM lays nothing out. */
-  function track(slice: Element): HTMLElement {
-    const el = slice.querySelector<HTMLElement>('.te__track')!;
+  function track(tank: Element): HTMLElement {
+    const el = tank.querySelector<HTMLElement>('.te__track')!;
     el.getBoundingClientRect = () => ({ left: 0, right: 100, width: 100, top: 0, bottom: 14, height: 14, x: 0, y: 0, toJSON: () => ({}) });
     return el;
   }
@@ -491,7 +491,7 @@ describe('starting amounts and an emptied tank (TANK-41, TANK-39)', () => {
     expect(o.tanks.text('FL-T400 Fuel Tank emptied')).toContain('emptied by hand and launches empty');
   });
 
-  it('draws each slice solid as far as it starts filled, and gives the amount, its share and its mass', async () => {
+  it('draws each tank solid as far as it starts filled, and gives the amount, its share and its mass', async () => {
     const o = await ready('amounts');
     o.tanks.open(CRYO);
     expect(o.tanks.amounts(CRYO)).toEqual(['LH₂ 1200 L 67%', 'LOX 190 L 25%']);
@@ -510,7 +510,7 @@ describe('starting amounts and an emptied tank (TANK-41, TANK-39)', () => {
   it('sets an amount by dragging, with the moves heard on the document, and sends one command on release', async () => {
     const o = await ready('amounts');
     o.tanks.open(CRYO);
-    const lox = [...document.querySelectorAll('.te__slice')][1];
+    const lox = [...document.querySelectorAll('.te__tank')][1];
     const t = track(lox);
     const before = o.commands.length;
     t.dispatchEvent(pointer('pointerdown', 50));

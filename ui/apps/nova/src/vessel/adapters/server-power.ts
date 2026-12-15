@@ -41,8 +41,8 @@ export interface TestLoadCommand {
 
 export interface CoolerCommand {
   part: number;
+  /** The tank's index within the part's tank volume. */
   tank: number;
-  slice: number;
   stage: number;
 }
 
@@ -344,12 +344,12 @@ export function buildServerPower(input: PowerInput): PowerBuilt {
   return { subsystem: sub, parts, notices, solar: solarCommands, testLoads: testCommands };
 }
 
-/** A part's cryocooler as the power view shows it: the cooled slice's
+/** A part's cryocooler as the power view shows it: the cooled tank's
  *  tier and stage, its loss and heat, and the button that moves its stage
  *  (the same command as the propulsion section's, TANK-53). */
 function coolerOf(input: PowerInput, part: number): { state: string; detail: string; control?: { id: string; label: string } } | undefined {
   const entry = input.tanks?.get(part);
-  const s = entry?.slices.find((x) => x.coolingMaxStage > 0) ?? entry?.slices.find((x) => x.tier > 0);
+  const s = entry?.tanks.find((x) => x.coolingMaxStage > 0) ?? entry?.tanks.find((x) => x.tier > 0);
   if (!s) return undefined;
   const c = { tier: s.tier, stage: s.coolingStage, maxStage: s.coolingMaxStage, power: s.coolerPower, ratedPower: s.coolerRatedPower };
   const code = resourceMeta(s.resource).code;
@@ -358,8 +358,8 @@ function coolerOf(input: PowerInput, part: number): { state: string; detail: str
   let control: { id: string; label: string } | undefined;
   if (s.coolingMaxStage > 0) {
     const stage = nextCoolerStage(c);
-    const id = `cooler/${part}:${s.tank}:${s.slice}/stage/${stage}`;
-    input.coolers.set(id, { part, tank: s.tank, slice: s.slice, stage });
+    const id = `cooler/${part}:${s.index}/stage/${stage}`;
+    input.coolers.set(id, { part, tank: s.index, stage });
     control = { id, label: coolerAction(c) };
   }
   return { state: `${code} ${coolerState(c)}`, detail, control };

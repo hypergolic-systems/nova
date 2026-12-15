@@ -74,29 +74,29 @@ export interface Tanks {
   /** The rows: "CT-2 Cryogenic Tank ×2 LH₂ + LOX 95%". */
   rows(): string[];
   open(tank: string): void;
-  /** The open tank's slices: "LH₂ 1800 BAC", "LOX 760". */
-  slices(tank: string): string[];
+  /** The open tank volume's tanks: "LH₂ 1800 BAC", "LOX 760". */
+  loadout(tank: string): string[];
   /** Everything the open tank's editor says. */
   text(tank: string): string;
   /** Type a capacity for a resource (by its code) and leave the field. */
   type(tank: string, code: string, litres: string): void;
-  /** Press a button of the tank's editor; `code` narrows it to one slice. */
+  /** Press a button of the tank's editor; `code` narrows it to one tank. */
   click(tank: string, label: string, code?: string): void;
   busy(tank: string): boolean;
   /** The open tank's engine rows: "LV-909 … stage 2 CH₄ 44% + LOX 56% Load". */
   engines(tank: string): string[];
   /** Press Balance on the engine row that starts with `engine`. */
   balance(tank: string, engine: string): void;
-  /** Point at an insulation tier of a slice (by its short name), as a
+  /** Point at an insulation tier of a tank (by its short name), as a
    *  pointer resting on it would; null takes the pointer away. */
   point(tank: string, code: string, tier: string | null): void;
-  /** What the insulation block under a slice's tiers says, a line each. */
+  /** What the insulation block under a tank's tiers says, a line each. */
   thermal(tank: string, code: string): string[];
   /** The open tank's starting amounts: "LOX 1200 L 73%". */
   amounts(tank: string): string[];
-  /** Press keys on a slice's starting-amount slider. */
+  /** Press keys on a tank's starting-amount slider. */
   slide(tank: string, code: string, ...keys: string[]): void;
-  /** Type a starting amount for a slice and leave the field. */
+  /** Type a starting amount for a tank and leave the field. */
   typeAmount(tank: string, code: string, litres: string): void;
   /** The open tank's feed rows: "[own] Its own: what stage 2 drops LV-T45 Engine ×4",
    *  "[x] Also what stage 3 drops LV-T45 Engine", "[ ] Also …". */
@@ -128,9 +128,9 @@ export function mountStack(client: TopicClient): Stack {
     if (!el) throw new Error(`no tank reads ${JSON.stringify(name)}: ${q('.tl__row').map((r) => clean(r.textContent)).join(' / ')}`);
     return el;
   };
-  const sliceEl = (name: string, code: string): HTMLElement => {
-    const el = [...tankEl(name).querySelectorAll<HTMLElement>('.te__slice')].find((s) => clean(s.querySelector('.te__name')?.textContent) === code);
-    if (!el) throw new Error(`${name} has no slice ${code}`);
+  const resourceEl = (name: string, code: string): HTMLElement => {
+    const el = [...tankEl(name).querySelectorAll<HTMLElement>('.te__tank')].find((s) => clean(s.querySelector('.te__name')?.textContent) === code);
+    if (!el) throw new Error(`${name} has no tank ${code}`);
     return el;
   };
   const tanks: Tanks = {
@@ -140,13 +140,13 @@ export function mountStack(client: TopicClient): Stack {
       if (!el.querySelector('.te')) el.querySelector<HTMLElement>('.tl__row')!.click();
       flushSync();
     },
-    slices: (name) =>
-      [...tankEl(name).querySelectorAll<HTMLElement>('.te__slice')].map((s) =>
+    loadout: (name) =>
+      [...tankEl(name).querySelectorAll<HTMLElement>('.te__tank')].map((s) =>
         clean(`${s.querySelector('.te__name')?.textContent} ${s.querySelector<HTMLInputElement>('.te__input')?.value} ${s.querySelector('.te__tier--on')?.textContent ?? ''}`),
       ),
     text: (name) => clean(tankEl(name).querySelector('.te')?.textContent),
     type(name, code, litres) {
-      const input = sliceEl(name, code).querySelector<HTMLInputElement>('.te__input')!;
+      const input = resourceEl(name, code).querySelector<HTMLInputElement>('.te__input')!;
       input.focus();
       input.value = litres;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -154,7 +154,7 @@ export function mountStack(client: TopicClient): Stack {
       flushSync();
     },
     click(name, label, code) {
-      const within = code ? sliceEl(name, code) : tankEl(name).querySelector<HTMLElement>('.te')!;
+      const within = code ? resourceEl(name, code) : tankEl(name).querySelector<HTMLElement>('.te')!;
       const el = [...within.querySelectorAll<HTMLButtonElement>('button')].find((b) => clean(b.textContent) === label && !b.disabled);
       if (!el) throw new Error(`no enabled button reads ${JSON.stringify(label)} in ${name}${code ? ` / ${code}` : ''}`);
       el.click();
@@ -170,21 +170,21 @@ export function mountStack(client: TopicClient): Stack {
       flushSync();
     },
     point(name, code, tier) {
-      for (const b of sliceEl(name, code).querySelectorAll<HTMLElement>('.te__tier')) {
+      for (const b of resourceEl(name, code).querySelectorAll<HTMLElement>('.te__tier')) {
         b.dispatchEvent(new Event(tier !== null && clean(b.textContent) === tier ? 'pointerenter' : 'pointerleave'));
       }
       flushSync();
     },
     thermal: (name, code) => [
-      clean(sliceEl(name, code).querySelector('.te__tierhead')?.textContent),
-      ...[...sliceEl(name, code).querySelectorAll<HTMLElement>('.te__stage')].map((r) => [...r.children].map((c) => clean(c.textContent)).filter(Boolean).join(' | ')),
+      clean(resourceEl(name, code).querySelector('.te__tierhead')?.textContent),
+      ...[...resourceEl(name, code).querySelectorAll<HTMLElement>('.te__stage')].map((r) => [...r.children].map((c) => clean(c.textContent)).filter(Boolean).join(' | ')),
     ],
     amounts: (name) =>
-      [...tankEl(name).querySelectorAll<HTMLElement>('.te__slice')].map((sl) =>
+      [...tankEl(name).querySelectorAll<HTMLElement>('.te__tank')].map((sl) =>
         clean(`${sl.querySelector('.te__name')?.textContent} ${sl.querySelector<HTMLInputElement>('.te__input--amount')?.value} L ${sl.querySelector('.te__pct')?.textContent}`),
       ),
     slide(name, code, ...keys) {
-      const track = sliceEl(name, code).querySelector<HTMLElement>('.te__track')!;
+      const track = resourceEl(name, code).querySelector<HTMLElement>('.te__track')!;
       track.focus();
       for (const key of keys) {
         track.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
@@ -192,7 +192,7 @@ export function mountStack(client: TopicClient): Stack {
       }
     },
     typeAmount(name, code, litres) {
-      const input = sliceEl(name, code).querySelector<HTMLInputElement>('.te__input--amount')!;
+      const input = resourceEl(name, code).querySelector<HTMLInputElement>('.te__input--amount')!;
       input.focus();
       input.value = litres;
       input.dispatchEvent(new Event('input', { bubbles: true }));

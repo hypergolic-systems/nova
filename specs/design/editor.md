@@ -20,6 +20,8 @@ The craft in the editor: what a craft is, building it, its name and description,
 
 **EDIT-7.** A copy (a part the player copies, or a symmetry counterpart) starts as its source is configured: its tank loadout with its starting amounts, its feed marks, and its source's stage.
 
+**EDIT-63.** A change to a part's configuration applies, in one step, to its symmetry counterparts that are configured alike. A counterpart configured differently is changed by itself.
+
 **EDIT-8.** A part added to the craft gets a place in the staging order (STAGE-6, STAGE-7), and a tank joins empty, to be loaded for its engine (TANK-22 to TANK-28).
 
 **STAGE-6.** A part is given a place in the firing order when it joins the craft. With *k* decouplers between the part and the root, and counting back from the stage that fires last (which is 0 back): an engine is placed 2*k* stages back, and a decoupler 2*k* + 1. So an engine fires before the decoupler above it drops it. A consequence: a core engine with radial boosters on decouplers is placed in the stage that fires last, after the boosters have fired and been dropped, and the player has to move it to light it at lift-off.

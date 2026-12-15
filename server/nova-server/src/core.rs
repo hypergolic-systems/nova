@@ -3059,13 +3059,9 @@ impl Core {
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
             return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
         };
-        let tank = if c.tank == 0 {
-            v.part_mut(c.part).and_then(|p| p.tanks.get_mut(c.slice as usize))
-        } else {
-            None
-        };
+        let tank = v.part_mut(c.part).and_then(|p| p.tanks.get_mut(c.tank as usize));
         let Some(tank) = tank else {
-            return Outcome::new(cp::Status::UnknownTarget, format!("part {} has no tank {}/{}", c.part, c.tank, c.slice));
+            return Outcome::new(cp::Status::UnknownTarget, format!("part {} has no tank {}", c.part, c.tank));
         };
         if c.stage > tank.cooling_max_stage() {
             return Outcome::new(

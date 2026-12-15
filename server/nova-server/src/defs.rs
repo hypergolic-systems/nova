@@ -88,7 +88,7 @@
 //! [tank_volume]              # unused, but checked against the [[tank]]s:
 //! volume_l = 2000            # what the part holds, however it is divided.
 //! max_rate_l_per_s = 1000    # Pipe capacity in and out, shared by the
-//!                            # slices in proportion to their capacity.
+//!                            # tanks in proportion to their capacity.
 //! holds = ["Solid Propellant"]   # optional: the only resources it may be
 //!                            # configured to hold; absent, any fluid.
 //! fixed_contents = true      # optional: the part is built for what its
@@ -101,7 +101,7 @@
 //!                            # connected to it; its [[tank]]s are then
 //!                            # only what a fixture craft's tank holds.
 //! # Σ capacity_l × (1 + the insulation's volume penalty) ≤ volume_l:
-//! # heavy_mli and bac take 5 % of a slice, zbo 10 %.
+//! # heavy_mli and bac take 5 % of a tank, zbo 10 %.
 //!
 //! [battery]
 //! capacity_j = 18000
@@ -234,7 +234,7 @@
 //!                            # both, `boiloff_per_s`.
 //! boiling_point_k = 20.3     # optional: what a cryocooler works against, and
 //! latent_heat_j_per_kg = 446000  # what the heat leaking in boils off. With both
-//!                            # a slice can run a cooler; without, it cannot.
+//!                            # a tank can run a cooler; without, it cannot.
 //! fluid = true               # optional: a tank that takes any fluid can be
 //!                            # loaded with it. Default: true for whatever
 //!                            # has density. False for a solid propellant,
@@ -308,10 +308,10 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "decoupler.crossfeed",
 ];
 
-/// What a set of tank slices takes of a tank volume, litres: each slice's
+/// What a set of tanks takes of a tank volume, litres: each tank's
 /// capacity and its insulation's share on top. The one rule for whether a
 /// loadout fits, for a definition's default loadout and for a loadout a
-/// craft is given in the editor: `tank_footprint(slices) <= volume +
+/// craft is given in the editor: `tank_footprint(tanks) <= volume +
 /// FOOTPRINT_SLACK`.
 pub fn tank_footprint(tanks: &[TankDef]) -> f64 {
     tanks.iter().map(|t| t.capacity * (1.0 + insulation_volume_penalty(t.tier))).sum()
@@ -320,7 +320,7 @@ pub fn tank_footprint(tanks: &[TankDef]) -> f64 {
 /// Litres by which a footprint may exceed its volume: rounding.
 pub const FOOTPRINT_SLACK: f64 = 1e-6;
 
-/// Fraction of a slice's capacity its insulation takes up
+/// Fraction of a tank's capacity its insulation takes up
 /// (`legacy/Nova.Core/Components/Propulsion/InsulationTier.cs`).
 pub fn insulation_volume_penalty(tier: i32) -> f64 {
     crate::catalog::tier_data(tier).penalty

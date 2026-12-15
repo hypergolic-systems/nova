@@ -116,7 +116,7 @@ export function clock(
   };
 }
 
-export interface SliceInit {
+export interface TankInit {
   ut: number;
   value: number;
   rate: number;
@@ -125,7 +125,7 @@ export interface SliceInit {
 
 export function tanks(
   sub: number,
-  parts: Record<number, SliceInit>,
+  parts: Record<number, TankInit>,
   opts: { delta?: boolean; removed?: number[] } = {},
 ): EventInit {
   return {
@@ -140,7 +140,7 @@ export function tanks(
             removed: opts.removed ?? [],
             parts: Object.entries(parts).map(([part, s]) => ({
               part: Number(part),
-              slices: [{
+              tanks: [{
                 resource: 'Liquid Fuel',
                 capacity: s.capacity ?? 100,
                 amount: { ut: s.ut, value: s.value, rate: s.rate, min: 0, max: s.capacity ?? 100 },

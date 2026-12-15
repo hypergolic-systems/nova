@@ -257,16 +257,16 @@
     }
     if (i.tank.length > 0) {
       const t = i.tank[0];
-      const sliceSummary = t.slices.length === 1
-        ? resourceMeta(t.slices[0].resource).code
-        : `${t.slices.length} slices`;
+      const tankSummary = t.tanks.length === 1
+        ? resourceMeta(t.tanks[0].resource).code
+        : `${t.tanks.length} tanks`;
       return {
         kind: 'tank',
         classLine: 'Fuel tank',
         stats: [
           { label: 'Volume', value: fmtVolume(t.volumeL) },
           { label: 'Rate',   value: `${fmtMag(t.maxRateLps)} L/s` },
-          { label: 'Store',  value: sliceSummary },
+          { label: 'Store',  value: tankSummary },
         ],
       };
     }
@@ -552,15 +552,15 @@
 
       {#each info.tank as t, i (i)}
         {@render group('T', 'Tank', `${fmtVolume(t.volumeL)} · ${fmtMag(t.maxRateLps)} L/s`)}
-        <ul class="pip__slices">
-          {#each t.slices as s (`${s.resource}-${i}`)}
+        <ul class="pip__tanks">
+          {#each t.tanks as s (`${s.resource}-${i}`)}
             {@const meta = resourceMeta(s.resource)}
-            <li class="pip__slice"
-                style:--slice-color={meta.color}
-                style:--slice-tint={meta.tint}>
-              <span class="pip__slice-code">{meta.code}</span>
-              <span class="pip__slice-cap">{fmtVolume(s.capacityL)}</span>
-              <span class="pip__slice-tier">{TIER_LABEL[s.tier]}</span>
+            <li class="pip__tank"
+                style:--tank-color={meta.color}
+                style:--tank-tint={meta.tint}>
+              <span class="pip__tank-code">{meta.code}</span>
+              <span class="pip__tank-cap">{fmtVolume(s.capacityL)}</span>
+              <span class="pip__tank-tier">{TIER_LABEL[s.tier]}</span>
             </li>
           {/each}
         </ul>
@@ -673,8 +673,8 @@
               {#each d.allowedResources as r, j (j)}
                 {@const meta = resourceMeta(r)}
                 <span class="pip__crossfeed-chip"
-                      style:--slice-color={meta.color}
-                      style:--slice-tint={meta.tint}>{meta.code}</span>
+                      style:--tank-color={meta.color}
+                      style:--tank-tint={meta.tint}>{meta.code}</span>
               {/each}
             </span>
           </div>
@@ -739,8 +739,8 @@
             {#each p as e, i (i)}
               {@const meta = resourceMeta(e.resource)}
               <span class="pip__prop-chip"
-                    style:--slice-color={meta.color}
-                    style:--slice-tint={meta.tint}>
+                    style:--tank-color={meta.color}
+                    style:--tank-tint={meta.tint}>
                 <em>{e.ratio}×</em>{meta.code}
               </span>
               {#if i < p.length - 1}
@@ -1071,7 +1071,7 @@
   }
 
   /* TANK SLICES ------------------------------------------------- */
-  .pip__slices {
+  .pip__tanks {
     list-style: none;
     margin: 0;
     padding: 0 14px 8px;
@@ -1079,30 +1079,30 @@
     flex-direction: column;
     gap: 2px;
   }
-  .pip__slice {
+  .pip__tank {
     display: grid;
     grid-template-columns: 42px 1fr auto;
     align-items: center;
     gap: 8px;
     padding: 3px 6px;
-    background: var(--slice-tint, rgba(255, 255, 255, 0.04));
-    border-left: 2px solid var(--slice-color, var(--accent));
+    background: var(--tank-tint, rgba(255, 255, 255, 0.04));
+    border-left: 2px solid var(--tank-color, var(--accent));
   }
-  .pip__slice-code {
+  .pip__tank-code {
     font-family: var(--font-display);
     font-size: var(--nv-t-body);
-    color: var(--slice-color, var(--accent));
+    color: var(--tank-color, var(--accent));
     letter-spacing: 0;
     text-shadow: 0 0 4px rgba(0, 0, 0, 0.6);
   }
-  .pip__slice-cap {
+  .pip__tank-cap {
     font-family: var(--font-display);
     font-size: var(--nv-t-body);
     color: var(--fg);
     font-variant-numeric: tabular-nums;
     letter-spacing: 0;
   }
-  .pip__slice-tier {
+  .pip__tank-tier {
     font-family: var(--font-mono);
     font-size: var(--nv-t-micro);
     letter-spacing: 0;
@@ -1139,11 +1139,11 @@
     align-items: baseline;
     gap: 3px;
     padding: 2px 6px;
-    background: var(--slice-tint);
-    border-left: 1px solid var(--slice-color);
+    background: var(--tank-tint);
+    border-left: 1px solid var(--tank-color);
     font-family: var(--font-display);
     font-size: var(--nv-t-body);
-    color: var(--slice-color);
+    color: var(--tank-color);
     letter-spacing: 0;
   }
   .pip__prop-chip em {
@@ -1183,12 +1183,12 @@
   }
   .pip__crossfeed-chip {
     padding: 1px 6px;
-    background: var(--slice-tint);
-    border: 1px solid var(--slice-color);
+    background: var(--tank-tint);
+    border: 1px solid var(--tank-color);
     border-radius: 0;
     font-family: var(--font-display);
     font-size: var(--nv-t-micro);
-    color: var(--slice-color);
+    color: var(--tank-color);
     letter-spacing: 0;
   }
 </style>

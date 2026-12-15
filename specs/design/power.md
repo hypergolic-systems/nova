@@ -1,116 +1,91 @@
 # Power
 
-Electrical power: the vessel's bus, batteries, what generates power (solar panels, RTGs, fuel cells), what consumes it and who is served first when there is not enough, what each kind of device does when it is short, and what the player can control. How rules are written and kept: [`README.md`](README.md). Cryocoolers are in [`tanks.md`](tanks.md) (TANK-13 to TANK-15); the ion engine is ENG-18 in [`engines.md`](engines.md).
+Electrical power: the vessel's bus, the three kinds of component on it (storage, producers, consumers), the order producers are used in and consumers are served in, what each kind of device does, and what the player can control. How rules are written and kept: [`README.md`](README.md). Cryocoolers are in [`tanks.md`](tanks.md) (TANK-12 to TANK-18, TANK-52); the ion engine is ENG-18 in [`engines.md`](engines.md).
 
 Units: electric charge is joules (J), its rate watts (W). 1 Wh = 3600 J.
 
-## 1. The bus
+This spec names no part. What a part has on the bus, and every figure of it (a battery's capacity and rate, a panel's rating, an avionics draw), is in the part's definition (`specs/part-data.md`); the rules here say what those figures mean. Examples use hypothetical parts.
 
-**POW-1.** A vessel has one electrical bus. Every battery, generator and consumer on the vessel is on it, wherever it sits on the craft; there is no wiring. Stored charge is joules; every flow is watts.
+## 1. The system
 
-**POW-2.** Generation is used before batteries are drawn on. Surplus generation charges the batteries; once they are full, generators are turned down to what is used. Power is never wasted or vented.
+**POW-1.** A vessel has one electrical bus. Every battery, producer and consumer on the vessel is on it, wherever it sits on the craft; there is no wiring. Stored charge is joules; every flow is watts.
+
+**POW-63.** Every component on the bus is one of three kinds:
+- *storage*: a battery (§2), which holds charge and gives it back;
+- a *producer*, which gives power: a solar panel, an RTG, a fuel cell, or a constant generator (§3);
+- a *consumer*, which asks for power and is served according to its class (§4).
+
+A part may carry any number of them: a command pod may have a battery and avionics, a panel only its generation.
+
+**POW-2.** Generation is used before batteries are drawn on. Surplus generation charges the batteries; once they are full, producers are turned down to what is used. Power is never wasted or vented.
+
+**POW-64.** Every rate on the bus is held constant between the moments the simulation chooses to change it. A quantity that changes continuously and feeds a rate (a vessel's distance from the Sun, an isotope's decay) is handed over in steps, and the size of the step is part of the rule that names it (`specs/solver-spec.md` §6.3).
 
 ## 2. Batteries
 
 **POW-3.** A battery is launched full.
 
-**POW-4.** A battery charges and discharges at most at its rated rate, which is its capacity over one hour (a Z-100: 900 kJ, 250 W). A vessel's batteries together supply at most the sum of their rates, so a small pod's battery alone cannot carry a large load.
-
-**POW-5.** Each part's battery holds:
-
-| Kind | Part | Capacity, kJ | Capacity, Wh | Battery mass at 180 kJ/kg, kg | Avionics, W (POW-19) | Hours on avionics alone |
-|---|---|---:|---:|---:|---:|---:|
-| Battery | Z-100 Rechargeable Battery Pack (`batteryPack`) | 900 | 250 | 5 | — | — |
-| Battery | Z-200 Rechargeable Battery Bank (`batteryBankMini`) | 1800 | 500 | 10 | — | — |
-| Battery | Z-400 Rechargeable Battery (`ksp.r.largeBatteryPack`) | 3600 | 1000 | 20 | — | — |
-| Battery | Z-1k Rechargeable Battery Bank (`batteryBank`) | 9000 | 2500 | 50 | — | — |
-| Battery | Z-4K Rechargeable Battery Bank (`batteryBankLarge`) | 36000 | 10000 | 200 | — | — |
-| Probe core | Probodobodyne QBE (`probeCoreCube`) | 180 | 50 | 1 | 2 | 25.0 |
-| Probe core | RC-XS1 Remote Guidance Unit (`restock-drone-core-0625-1`) | 180 | 50 | 1 | 2 | 25.0 |
-| Probe core | RC-001S Remote Guidance Unit (`probeStackSmall`) | 180 | 50 | 1 | 8 | 6.2 |
-| Probe core | Probodobodyne Stayputnik (`probeCoreSphere.v2`) | 360 | 100 | 2 | 10 | 10.0 |
-| Probe core | Probodobodyne OKTO (`probeCoreOcto.v2`) | 360 | 100 | 2 | 5 | 20.0 |
-| Probe core | Probodobodyne HECS (`probeCoreHex.v2`) | 360 | 100 | 2 | 8 | 12.5 |
-| Probe core | RC-L01 Remote Guidance Unit (`probeStackLarge`) | 360 | 100 | 2 | 25 | 4.0 |
-| Probe core | RC-M001 Remote Guidance Unit (`restock-drone-core-1875-1`) | 360 | 100 | 2 | 8 | 12.5 |
-| Probe core | Probodobodyne HECS2 (`HECS2.ProbeCore`) | 900 | 250 | 5 | 15 | 16.7 |
-| Probe core | MK2 Drone Core (`mk2DroneCore`) | 900 | 250 | 5 | 20 | 12.5 |
-| Probe core | Probodobodyne RoveMate (`roverBody.v2`) | 900 | 250 | 5 | 25 | 10.0 |
-| Probe core | RC-XL001 Remote Guidance Unit (`restock-drone-core-375-1`) | 1800 | 500 | 10 | 40 | 12.5 |
-| Probe core | MPO Probe (`MpoProbe`) | 9000 | 2500 | 50 | 30 | 83.3 |
-| Probe core | MTM Stage (`MtmStage`) | 18000 | 5000 | 100 | 40 | 125.0 |
-| Crewed | Mk1 Command Pod (`mk1pod.v2`) | 900 | 250 | 5 | 75 | 3.3 |
-| Crewed | SP-1 'Clementine' Reentry Module (`restock-pod-sphere-1`) | 900 | 250 | 5 | 75 | 3.3 |
-| Crewed | Mk1 Cockpit (`Mark1Cockpit`) | 1800 | 500 | 10 | 50 | 10.0 |
-| Crewed | Mk1 Inline Cockpit (`Mark2Cockpit`) | 1800 | 500 | 10 | 75 | 6.7 |
-| Crewed | SP-2 'Tangerine' Reentry Module (`restock-pod-sphere-2`) | 1800 | 500 | 10 | 100 | 5.0 |
-| Crewed | Mk1 Lander Can (`landerCabinSmall`) | 2700 | 750 | 15 | 60 | 12.5 |
-| Crewed | SP-3 'Mandarin' Reentry Module (`restock-pod-sphere-3`) | 2700 | 750 | 15 | 125 | 6.0 |
-| Crewed | Mk2 Cockpit (`mk2Cockpit.Standard`) | 3600 | 1000 | 20 | 75 | 13.3 |
-| Crewed | Mk2 Lander Can (`mk2LanderCabin.v2`) | 3600 | 1000 | 20 | 75 | 13.3 |
-| Crewed | Mk2 'Acorn' Command Pod (`restock-mk2-pod`) | 3600 | 1000 | 20 | 75 | 13.3 |
-| Crewed | Mk2 Inline Cockpit (`mk2Cockpit.Inline`) | 4500 | 1250 | 25 | 75 | 16.7 |
-| Crewed | PPD-12 Cupola Module (`cupola`) | 5400 | 1500 | 30 | 100 | 15.0 |
-| Crewed | Mk1-3 Command Pod (`mk1-3pod`) | 9000 | 2500 | 50 | 150 | 16.7 |
-| Crewed | Mk3 Cockpit (`mk3Cockpit.Shuttle`) | 9000 | 2500 | 50 | 100 | 25.0 |
-
-Every capacity is a round mass of battery at 50 Wh/kg (180 kJ/kg), chosen by the part's class and role, and its rate is one hour (POW-4). For the battery parts that mass is the part's own. For pods and cores it is set by class: small cores 50 Wh (QBE, RC-XS1, RC-001S); cores 100 Wh (Stayputnik, OKTO, HECS, RC-L01, RC-M001); large cores 250 Wh (HECS2, MK2 Drone Core, RoveMate) and 500 Wh (RC-XL001); one-seat capsules 250 Wh (Mk1, SP-1); cockpits and larger cabins in steps of 250 Wh up to 2500 Wh (Mk1-3, Mk3 Cockpit), with more headroom than probe cores of the same size; the SP pods scale with their seats (250, 500, 750 Wh); the two science probes, sized for orbiter missions, 2500 and 5000 Wh. Every value is deliberate. None is derived from another figure of the part, and none is to be put on a rule of so many joules per unit of anything.
+**POW-4.** A battery charges and discharges at most at its rate, which its definition states beside its capacity. The two are independent: neither is worked out from the other. A vessel's batteries together supply at most the sum of their rates, so a battery that holds a great deal at a low rate cannot carry a large load alone: a 1 MJ battery rated at 100 W gives 100 W to a 300 W load, and the rest must come from elsewhere.
 
 **POW-6.** All of a vessel's batteries are one pool and drain equally. No battery is drawn on before another, whatever stage it is on and whatever staging drops first: they discharge in proportion to the charge each holds and charge in proportion to the room each has left, each within its rate (POW-4).
 
 **POW-7.** A vessel has a low-charge alarm, raised while its total charge is below a level the player sets.
 
-## 3. Generation
+## 3. Producers
 
-**POW-9.** Solar panels and their rated power in full sun:
+### 3.1 The order producers are used in
 
-| Panel | Power, W | Tracks the sun | Deploys | Retracts in flight |
-|---|---:|---|---|---|
-| OX-STAT (`solarPanels5`) | 90 | no | no (fixed) | |
-| SP-W 3x2 (`solarPanels1`) | 150 | yes | yes | yes |
-| SP-L 1x6 (`solarPanels2`) | 150 | yes | yes | yes |
-| OX-4L 1x6 (`solarPanels4`) | 230 | yes | yes | no |
-| OX-4W 3x2 (`solarPanels3`) | 230 | yes | yes | no |
-| OX-10C (`solarPanelOX10C`) | 430 | yes | yes | no |
-| OX-10L 1x5 (`solarPanelOX10L`) | 430 | yes | yes | no |
-| Gigantor XL (`largeSolarPanel`) | 4000 | yes | yes | yes |
+**POW-41.** Producers are in two groups, used in a fixed order; the player does not set it:
+- the *first group* gives power that costs nothing to make: solar panels, RTGs and constant generators;
+- the *second group* spends something to make it: fuel cells, which burn reactants.
 
-The ratings are calibrated at 290 W/m², space-grade gallium arsenide.
+When more power is available than is wanted, the second group is turned down before the first, including while a fuel cell is switched on: if the sun returns while a cell runs, the panels carry what they can and the cell is turned down by as much. Precisely:
+- Loads are served first, by class (POW-18). Producers then run as hard as their output can be taken, the first group before the second. Within a group every producer is turned down by the same fraction of what it is asked for (a solar panel is asked for its layout's share of what the sunlight gives, POW-10, POW-11; an RTG for its decayed output, POW-13).
+- "Taken" means by a load or by a battery charging. A battery charges at most at its rate (POW-4), and the batteries charge as one pool (POW-6). So a switched-on fuel cell gives the loads' demand plus what the batteries can take, less what the first group gives: with the sun back, the cell is turned down by the panels' output. It reaches nothing only when the first group alone covers the loads and every battery's charge rate (or the batteries are full). It does not charge batteries in preference to the first group.
+- Batteries are drawn on last: never while a producer could still give more, so no battery discharges while a switched-on cell has output to spare; a battery discharges only for what the producers cannot give at their limits, the cell's included. A battery is never charged from another.
+- Whether a fuel cell is switched on is POW-15's, on the batteries' total, and is not affected by any of this.
 
-**POW-10.** A panel makes power only while its vessel is in sunlight. A vessel is in shadow while any body stands between it and the Sun: the body it orbits, that body's moons, its parent, or any other, each taken as a sphere. Eclipses by moons are included. On the ground it is night while the Sun is below the horizon. Output does not depend on distance from the Sun.
+### 3.2 Sunlight
+
+**POW-10.** A solar panel's rating is its output in full sun at the reference distance, Kerbin's mean distance from the Sun. Elsewhere sunlight falls off with the inverse square of the vessel's distance from the Sun: at twice the reference distance a panel gives a quarter of its rating, at half the distance four times it. The sunlight a vessel's panels see is handed to the simulation in steps (POW-64), not continuously.
+Open: the size of the step.
+
+**POW-65.** A panel makes power only while its vessel is in sunlight. A vessel is eclipsed while a body stands between it and the Sun, and the bodies that can eclipse it are those of the planetary system it is in: the planet it orbits, or whose moon it orbits, and every moon of that planet, each taken as a sphere. A vessel orbiting the Mun can be eclipsed by Kerbin, the Mun or Minmus; one orbiting Kerbin by the same three; one orbiting the Sun by nothing. No other body eclipses a vessel, wherever it stands.
+
+**POW-66.** A vessel on the ground is also in shadow while the ground stands between it and the Sun: it is night while the Sun is below its horizon, and terrain (a ridge, a crater wall) shades it as a body does. POW-65 applies on the ground too.
 
 **POW-11.** How much a vessel's panels give depends on how they face each other, not on where the vessel is actually pointing. The vessel is taken to be held at the best attitude for its own panel layout:
-- a fixed panel gives its rating times the cosine of the sun's angle to its face;
-- a tracking panel turns about its axis and gives its rating times the sine of the sun's angle to that axis;
+- a fixed panel gives its share of the sunlight times the cosine of the sun's angle to its face;
+- a tracking panel turns about its axis and gives its share times the sine of the sun's angle to that axis;
 - the vessel's output is the best total over every direction the sun could be in (200 directions sampled), and each panel is credited a share of it in proportion to its rating;
 - only panels that are making power count (deployed, in sunlight).
 
-One panel alone gives its full rating, to the resolution of the sampled directions (over 99 % for a fixed panel); four OX-STATs round a stack give between 120 and 128 W of their 360.
+One panel alone gives its full share, to the resolution of the sampled directions (over 99 % for a fixed panel). Four identical fixed panels facing out round a stack at right angles to each other give at most √2 of their four ratings, about 35 % of their total.
 
-**POW-12.** A deployable panel (all but the OX-STAT) is extended in the editor, and every launch starts with it folded. It makes power only once fully extended. In flight the player extends it, and retracts it if it is retractable; each takes the length of its animation, and a retracting panel goes on making power until it is folded. A panel that is moving takes no command until the move ends. The player acts on one panel at a time, or on all the vessel's panels at once (POW-27); acting on a panel does not act on its symmetry counterparts.
+**POW-12.** A panel whose definition says it deploys starts every launch folded and makes power only once fully extended. In flight the player extends it, and retracts it if its definition says it retracts; each takes the length of its animation, and a retracting panel goes on making power until it is folded. A panel that is moving takes no command until the move ends. The player acts on one panel at a time, or on all the vessel's panels at once (POW-27); acting on a panel does not act on its symmetry counterparts. A panel that does not deploy is always making power in sunlight.
 
-**POW-13.** The PB-NUK RTG gives 125 W when new and decays with plutonium-238's half-life of 32 032 days (87.7 years), in steps of 0.1 % of its output, one about every 46.2 days: its output is 125 W × 0.999 to the power of the whole steps since it first flew, a step every half-life × log₂(1/0.999). Its age counts from the first moment it flies, and is saved. Its 1875 W of waste heat belongs to the thermal model.
-
-**POW-14.** Fuel cells burn liquid hydrogen and liquid oxygen from the tanks their stage can draw from (STAGE-17):
-
-| Part | Power, W | Liquid hydrogen at full power, L/s | Liquid oxygen at full power, L/s |
-|---|---:|---:|---:|
-| Fuel Cell (`FuelCell`) | 2500 | 0.000496 | 0.000231 |
-| Fuel Cell Array (`FuelCellArray`) | 12000 | 0.002381 | 0.001111 |
-
-**POW-15.** A fuel cell runs by itself. It starts when the vessel's total battery charge falls below 20 % and stops when it rises above 80 %. On a vessel with no battery it runs all the time. The player has no switch and cannot change the thresholds; they are per part, in its definition. The thresholds are gameplay in their own right. Their purpose: a fuel cell is not used through an ordinary night. While the panels give nothing the batteries take up the slack until the sun comes back, and the cell starts only when the load is too great for them to last. When the vessel's structure changes or a game is loaded, the cell is set afresh against the thresholds: on below 20 %, off above 80 %.
-
-**POW-16.** A fuel cell holds a small store of reactants of its own, launched full: 1.466 L for the single cell, 5.864 L for the array. It runs from that store and refills it from the tanks at 0.1466 L/s (array 0.5864 L/s) whenever it falls to 10 %, until full. So a cell keeps running for about half an hour after its tanks run dry (33 min for the single cell, 28 min for the array). The store is saved. Refilling is a load of the low class (POW-18), drawing the reactants from the tanks of the cell's stage in the cell's proportions.
-
-**POW-41.** Sources are used in a fixed order; the player does not set it. When more power is available than is wanted, a fuel cell is turned down before solar panels and RTGs, including while the cell is switched on: if the sun returns while it runs, the panels carry what they can and the cell is turned down by as much. Precisely:
-- Loads are served first, by class (POW-18). Producers then run as hard as their output can be taken, in order: solar panels and RTGs first, fuel cells after them. Within each of the two every producer is turned down by the same fraction of what it is asked for (a solar panel is asked for its layout's share in sunlight, POW-11; an RTG for its decayed output, POW-13).
-- "Taken" means by a load or by a battery charging. A battery charges at most at its rate (POW-4), and the batteries charge as one pool (POW-6). So a switched-on fuel cell gives the loads' demand plus what the batteries can take, less what panels and RTGs give: with the sun back, the cell is turned down by the panels' output. It reaches nothing only when panels and RTGs alone cover the loads and every battery's charge rate (or the batteries are full). It does not charge batteries in preference to the panels.
-- Batteries are drawn on last: never while a producer could still give more, so no battery discharges while a switched-on cell has output to spare; a battery discharges only for what the producers cannot give at their limits, the cell's included. A battery is never charged from another.
-- The switch itself is POW-15's, on the batteries' total, and is not affected by any of this.
-
-**POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full rating in sunlight.
+**POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full share of the sunlight.
 
 **POW-42.** A panel whose animation KSP has not described unfolds and folds at once.
+
+### 3.3 RTGs
+
+**POW-13.** An RTG is powered by the decay of a radioactive isotope. Its definition gives its electrical output when new and the isotope's half-life; its output falls as the isotope decays, halving every half-life. That output is handed to the simulation in steps of 0.1 % of itself (POW-64): it is the output when new × 0.999 to the power of the whole steps since it first flew, a step every half-life × log₂(1/0.999). Its age counts from the first moment it flies, and is saved.
+
+**POW-67.** The same decay makes heat, more of it than electricity, and it falls with the same law. The definition gives the heat when new; the thermal model takes it, and an RTG that cannot reject its heat grows hot.
+Open: whether an RTG's electrical output depends on its temperature (a thermoelectric converter gives less as its cold side warms), so that a poorly cooled RTG gives less power.
+
+### 3.4 Fuel cells
+
+**POW-14.** A fuel cell turns reactants into power. Its definition names each reactant and the rate it draws at full output; it draws them in that fixed proportion and in proportion to its output, so a cell turned down to half draws half of each. It takes them from the tanks its stage can draw from (STAGE-17), through its own store (POW-16).
+
+**POW-15.** A fuel cell runs by itself. It starts when the vessel's total battery charge falls below one threshold and stops when it rises above another; both are in its definition, the first below the second. On a vessel with no battery it runs all the time. The player has no switch and cannot change the thresholds. The thresholds are gameplay in their own right. Their purpose: a fuel cell is not used through an ordinary night. While the panels give nothing the batteries take up the slack until the sun comes back, and the cell starts only when the load is too great for them to last. (A cell that starts below 20 % and stops above 80 % sits out any night that costs the batteries less than four fifths of their charge.) When the vessel's structure changes or a game is loaded, the cell is set afresh against its thresholds: on below the lower, off above the upper.
+
+**POW-16.** A fuel cell holds a small store of reactants of its own, launched full, whose size and refill rate are in its definition. It runs from that store and refills it from the tanks whenever it falls to 10 %, until full. So a cell keeps running after its tanks run dry for as long as its store lasts at its output: a store sized for half an hour at full output keeps it at full output half an hour. The store is saved. Refilling is a load of the third class (POW-18), drawing the reactants from the tanks of the cell's stage in the cell's proportions. A fuel cell holds no charge of its own: its only store is its reactants.
+
+### 3.5 Constant generators
+
+**POW-68.** A constant generator gives the output its definition states whenever it can be taken, and is turned down as the first group is (POW-41).
 
 ## 4. Consumers and who is served first
 
@@ -119,7 +94,7 @@ One panel alone gives its full rating, to the resolution of the sampled directio
 | Class | Electrical consumers in it |
 |---|---|
 | First (served first; the last to drop out) | avionics of pods and cores (POW-19) |
-| Second | radiator pumps (POW-24); cryocoolers (TANK-15); landing-leg motors (POW-24) |
+| Second | radiator pumps (POW-24); cryocoolers (TANK-52); landing-leg motors (POW-24) |
 | Third (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); ion engines (ENG-18); the thermometer (POW-24); the refilling of a fuel cell's reactant store (POW-16) |
 | Lights | lights (POW-23) |
 
@@ -127,57 +102,36 @@ Open: where the lights' class is served among the other three.
 
 Engines draw propellant, not power, and for propellant they are served between the second and third classes: where a fuel cell's reactant refill and an engine draw on the same tanks, the engine is served first.
 
-**POW-19.** Every pod, cockpit and probe core draws power for its avionics all the time, in flight and on the pad: from 2 W (QBE, RC-XS1) to 150 W (Mk1-3). The values are in POW-5's table, and also: OKTO2 5 W.
+**POW-19.** Every pod, cockpit and probe core draws power for its avionics all the time, in flight and on the pad, at the rate its definition states.
 
 **POW-20.** A pod or probe core whose avionics get less power than they ask cannot control the vessel. A vessel with no pod or core whose avionics are fully powered is out of control until power returns.
 Open: what being out of control takes away (attitude, throttle, staging), and whether a crewed pod differs from a probe core.
 
-**POW-22.** A reaction wheel draws its rated power for each axis at full torque, so up to three times its rating with all three axes at full. Each wheel has its own energy store of 10 s at its rating, launched full, which it runs from; it recharges from the bus at its rating, starting when the store falls to 10 % and stopping when full. Recharging is in the low class. A wheel loses torque only when its store is empty and the bus cannot keep up, in proportion to what it gets. Ratings are 50 W per kN·m of torque, averaged over the axes:
+**POW-22.** A reaction wheel draws its rated power for each axis at full torque, so up to three times its rating with all three axes at full; the rating is its definition's, for one axis at full torque. Each wheel has its own energy store of 10 s at its rating, launched full, which it runs from; it recharges from the bus at its rating, starting when the store falls to 10 % and stopping when full. Recharging is in the third class. A wheel loses torque only when its store is empty and the bus cannot keep up, in proportion to what it gets. What drains a wheel's store is the torque attitude control asks of it.
 
-| Wheel | Torque, kN·m (pitch / yaw / roll) | Power, W |
-|---|---|---:|
-| OKTO | 0.3 | 15 |
-| HECS, RC-001S | 0.5 | 25 |
-| RC-L01 | 1.5 | 75 |
-| Mk1 Lander Can | 3 | 150 |
-| Mk1 pod, Mk2 'Acorn', Small Inline Reaction Wheel | 5 | 250 |
-| MPO | 6 | 300 |
-| MK2 Drone Core | 15 / 3 / 3 | 350 |
-| Cupola | 9 | 450 |
-| HECS2, Mk1 Cockpit, Mk1 Inline Cockpit | 10 | 500 |
-| MTM | 12 | 600 |
-| Mk1-3, Mk2 Cockpit, Mk2 Inline Cockpit, Mk2 Lander Can, Advanced Inline Stabilizer | 15 | 750 |
-| ReStock Plus: Small Radial Gyroscope | 2.5 | 125 |
-| ReStock Plus: Medium Reaction Wheel Assembly | 22.5 | 1125 |
-| Advanced Reaction Wheel Module, Large | 30 | 1500 |
-| Mk3 Cockpit | 40 / 40 / 20 | 1666 |
-| ReStock Plus: RC-XS1, RC-M001, RC-XL001 | 0.25, 1, 30 | 12.5, 50, 1500 |
-
-What drains a wheel's store is the torque attitude control asks of it.
-
-**POW-23.** A light is switched on and off by the player, gives light in the scene while on, and draws its power only while on: the Illuminator Mk1 spotlight 50 W. Lights are served in a class of their own (POW-18). Lights are otherwise largely undesigned.
+**POW-23.** A light is switched on and off by the player, gives light in the scene while on, and draws the power its definition states only while on. Lights are served in a class of their own (POW-18). Lights are otherwise largely undesigned.
 
 **POW-24.** Other consumers, and what a shortage does to each:
 
-| Device | Draw | Class | Short of power |
-|---|---|---|---|
-| Landing legs (LT-1, LT-2, LT-05) | 30, 80, 200 W while moving, nothing at rest | High | the leg moves slower, and stops where it is with no power |
-| Radiator pumps (folding radiators) | 2.5 × 10⁻⁶ W per W of cooling: at most 0.0175, 0.0875 and 0.175 W for the three sizes; fixed panels none | Critical | cooling falls with it |
-| Thermometer | 10 W while it is observing | Low | nothing: the observation goes on |
-| Ion engine | ENG-18 | Low | thrust falls (ENG-18) |
-| Avionics | POW-19 | High | the vessel is out of control (POW-20) |
-| Cryocoolers | TANK-13 | High | boil-off rises toward the passive figure (TANK-14) |
-| Lights | POW-23 | Lights | not yet designed (POW-23) |
+| Device | Draws | Short of power |
+|---|---|---|
+| Landing leg | its motor's power while it moves, nothing at rest | the leg moves slower, and stops where it is with no power |
+| Radiator pump | its definition's watts per watt of heat it rejects; a radiator with no pump nothing | cooling falls with it |
+| Thermometer | its draw while it is observing | nothing: the observation goes on |
+| Ion engine | ENG-18 | thrust falls (ENG-18) |
+| Avionics | POW-19 | the vessel is out of control (POW-20) |
+| Cryocooler | TANK-13 | boil-off rises toward the passive figure (TANK-14) |
+| Light | POW-23 | not yet designed (POW-23) |
 
-Each draw is set by another system: a leg draws only while it moves (the landing legs'); a radiator pump's draw is per watt of heat it rejects (the thermal model's); the thermometer draws while it observes (science's).
+When each draws is set by another system: a leg while it moves (the landing legs'); a radiator pump by the heat it rejects (the thermal model's); the thermometer while it observes (science's). Each one's class is POW-18's.
 
 **POW-25.** Antennas draw no power: their transmit power is a figure in the link budget, not a load on the bus. (Engines generate none either: ENG-25.)
 
 ## 5. What there is to know, and what the player controls, in flight
 
 **POW-26.** In flight these figures exist for the player to read:
-- *Generation*: for each solar panel, what it gives now and what it could give now (zero in shadow or folded), and the panels' total and their rating now; for each RTG, its output, what is left of its output when new, and the loss expected over the next Kerbin year; for each fuel cell, its output against its rating, whether it is running or standing by, and the level of its reactant store and whether it is refilling.
-- *Consumption*: for every consumer, its draw; for the OKTO2, its store of commands; for each reaction wheel, its torque and its energy store; for an ion engine, why it tripped; for each cryocooler, its stage, heat and boil-off; for the landing legs, how many are moving.
+- *Generation*: for each solar panel, what it gives now and what it could give now (zero in shadow or folded), and the panels' total and their rating now; for each RTG, its output, what is left of its output when new, and the loss expected over the next Kerbin year; for each fuel cell, its output against its rating, whether it is running or standing by, and the level of its reactant store and whether it is refilling; for each constant generator, its output.
+- *Consumption*: for every consumer, its draw; for each reaction wheel, its torque and its energy store; for an ion engine, why it tripped; for each cryocooler, its stage, heat and boil-off; for the landing legs, how many are moving.
 - *Storage*: the vessel's total charge, stored against capacity, and its net rate; each battery's charge and rate.
 
 **POW-61.** Each consumer has what it asks and what it gets; when the bus is short, there is how much of the demand is not served.
@@ -188,11 +142,8 @@ Each draw is set by another system: a leg draws only while it moves (the landing
 
 ## 6. In the editor
 
-**POW-28.** In the editor the craft has a power budget from rated figures: generation (each panel's rating, each fuel cell's rating, each RTG's power when new) against consumption (avionics, each wheel's recharge rating, lights, ion engines at full, cryocoolers at their highest stage, radiator pumps at full, at their larger cooling, landing-leg motors at full), and storage as each battery's capacity and their total. Panels are counted at their full rating whatever their orientation.
+**POW-69.** In the editor a deployable panel is folded when the player places it. The player can extend or fold it there, to see the craft either way; this changes nothing else, and it launches folded (POW-12).
+
+**POW-28.** In the editor the craft has a power budget from rated figures: generation (each panel's rating, each fuel cell's rating, each RTG's power when new, each constant generator's output) against consumption (avionics, each wheel's recharge rating, lights, ion engines at full, cryocoolers at their highest stage, radiator pumps at full, at their larger cooling, landing-leg motors at full), and storage as each battery's capacity and their total. Panels are counted at their full rating whatever their orientation and however they are posed.
 
 **POW-60.** The editor's budget also has the balance at rated figures (a surplus or a deficit) and how long the batteries alone carry the rated loads with no generation (their capacity over the rated consumption; none with no battery).
-
-## 7. Noted, not rules
-
-- **The OKTO2** is the only part with a SAS level and a store of commands from the ground (`NovaProbeModule`), and has no battery (`tools/stock-census/README.md` §10.2 item 4). Its store of commands is command and control, not power (ENG-12).
-- **Fuel cells hold no charge of their own.** Their only store is their reactants (POW-16) (`tools/stock-census/README.md` §10.2).

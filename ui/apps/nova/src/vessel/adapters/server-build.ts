@@ -68,7 +68,7 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
   // Sums are anchored at the newest frame, not at the clock: the result
   // then changes only when the server says something.
   let ut = 0;
-  for (const entry of input.tanks?.values() ?? []) for (const s of entry.slices) ut = Math.max(ut, s.amount?.ut ?? 0);
+  for (const entry of input.tanks?.values() ?? []) for (const s of entry.tanks) ut = Math.max(ut, s.amount?.ut ?? 0);
   for (const entry of input.power?.values() ?? []) ut = Math.max(ut, entry.battery?.charge?.ut ?? 0);
   const subsystems: ServerBuilt['subsystems'] = {};
   const extras: ServerBuilt['extras'] = {};
@@ -86,15 +86,15 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
     const rows: TankRow[] = [];
     for (const [part, entry] of ordered(input.tanks)) {
       const byResource = new Map<string, { row: TankRow; ramps: Ramp[] }>();
-      for (const s of entry.slices) {
+      for (const s of entry.tanks) {
         if (!s.amount) continue;
         let g = byResource.get(s.resource);
         if (!g) {
           let controlId: string | undefined;
           if (s.coolingMaxStage > 0) {
             const stage = nextCoolerStage({ stage: s.coolingStage, maxStage: s.coolingMaxStage });
-            controlId = `cooler/${part}:${s.tank}:${s.slice}/stage/${stage}`;
-            coolers.set(controlId, { part, tank: s.tank, slice: s.slice, stage });
+            controlId = `cooler/${part}:${s.index}/stage/${stage}`;
+            coolers.set(controlId, { part, tank: s.index, stage });
           }
           g = {
             row: {
@@ -103,7 +103,7 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
               resource: s.resource,
               amount: ramp(s.amount, s.capacity),
               boiloff: 0,
-              // With several slices of one resource, the first one's
+              // With several tanks of one resource, the first one's
               // cooler is the one shown and switched.
               cooler:
                 s.tier > 0
@@ -123,7 +123,7 @@ export function buildServer(input: ServerInput, opts: { pending?: (controlId: st
       }
       for (const g of byResource.values()) {
         if (g.ramps.length > 1) {
-          // Slices of one resource on one part are one tank to the player.
+          // Tanks of one resource on one part are one store to the player.
           const at = Math.max(...g.ramps.map((r) => r.ut));
           g.row.amount = {
             ut: at,

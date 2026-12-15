@@ -187,7 +187,7 @@ What tolerance justifies a re-solve for each kind of component is open (§9).
 
 ### 6.4 Eclipses
 
-Sunlight is occluded by the body being orbited and by its daughter bodies (decision D9). Transitions are events. A vessel orbiting the Sun is not assumed to be always lit if a body can occlude it.
+Sunlight is occluded by the bodies of the planetary system a vessel is in: its planet and that planet's moons (decision D9, `design/power.md` POW-65). A vessel orbiting the Sun is never occluded. Transitions are events. The strength of sunlight, which falls with the square of the distance from the Sun, is handed over in steps (`design/power.md` POW-10, POW-64).
 
 ### 6.5 Long spans
 

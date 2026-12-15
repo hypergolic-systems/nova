@@ -37,7 +37,7 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     let mut other = server.probe();
     other.subscribe(TopicKind::VesselTanks, v).unwrap();
 
-    let before = ui.slice(v, cryo, 0).unwrap().clone();
+    let before = ui.tank(v, cryo, 0).unwrap().clone();
     // Launched with its cooler running: a hundredth of what plain
     // insulation would lose, for about 4 W.
     assert_eq!((before.cooling_stage, before.cooling_max_stage), (1, 1));
@@ -46,7 +46,7 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     let level_before = ui.amount(v, "Liquid Hydrogen", c.ut);
 
     let (result, index) = ui
-        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 0 }))
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, stage: 0 }))
         .unwrap();
     assert_eq!(result.status, tp::CommandStatus::Ok as i32);
     // One message: the tank delta, then the result.
@@ -63,7 +63,7 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     assert_eq!(kinds, ["tanks-delta", "result"]);
     // So when the result is in hand the view already shows the effect,
     // with no optimistic state.
-    let after = ui.slice(v, cryo, 0).unwrap().clone();
+    let after = ui.tank(v, cryo, 0).unwrap().clone();
     // The cooler off: the insulation alone, ten times the loss, no power.
     assert_eq!((after.cooling_stage, after.cooler_power, after.cooler_rated_power, after.cooler_heat), (0, 0.0, 0.0, 0.0));
     assert!(close(after.boiloff_rate, 2000.0 * 5.0e-6 * 0.10, 1e-15) && close(after.amount.unwrap().rate, -after.boiloff_rate, 1e-15));
@@ -75,17 +75,17 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
 
     // The other UI saw the effect and no result.
     other.sync().unwrap();
-    assert_eq!(other.slice(v, cryo, 0).unwrap().cooling_stage, 0);
+    assert_eq!(other.tank(v, cryo, 0).unwrap().cooling_stage, 0);
     assert!(other.messages.iter().all(|m| m.events.iter().all(|e| !matches!(e.kind, Some(Ev::Result(_))))));
 
     // Out of range is refused and changes nothing.
     let (result, _) = ui
-        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 2 }))
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, stage: 2 }))
         .unwrap();
     assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32);
-    assert_eq!(ui.slice(v, cryo, 0).unwrap().cooling_stage, 0);
+    assert_eq!(ui.tank(v, cryo, 0).unwrap().cooling_stage, 0);
     let (result, _) = ui
-        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 9, stage: 0 }))
+        .command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 9, stage: 0 }))
         .unwrap();
     assert_eq!(result.status, tp::CommandStatus::UnknownTarget as i32);
     c.run_for(0.1).unwrap();
@@ -101,7 +101,7 @@ fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches()
     ui.subscribe(TopicKind::Session, 0).unwrap();
     ui.subscribe(TopicKind::Vessels, 0).unwrap();
     // With the cooler on, nothing on this vessel has a rate.
-    ui.command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 1 })).unwrap();
+    ui.command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, stage: 1 })).unwrap();
     ui.sync().unwrap();
 
     // 500 frames (10 s of UT): only the Pong.
@@ -294,7 +294,7 @@ fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_ex
     ui.sync().unwrap();
     assert!(!ui.clock.unwrap().paused);
     let flows = nova_server::catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows();
-    let ignition = ui.slice(v, part_named(&c, v, "boosterTank"), 0).unwrap().amount.unwrap().ut;
+    let ignition = ui.tank(v, part_named(&c, v, "boosterTank"), 0).unwrap().amount.unwrap().ut;
     let expect = |ut: f64| 1350.0 - flows[0].1 * (ut - ignition);
 
     // Paused: frames keep coming, UT holds, and the UI is told once.

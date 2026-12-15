@@ -295,7 +295,7 @@ fn topic_channel_rejects_bad_handshakes_and_closes_on_protocol_errors() {
     ui.subscribe(TopicKind::Unspecified, 0).unwrap();
     assert!(matches!(ui.states[&(TopicKind::Unspecified, 0)], TopicState::Absent { .. }));
     for (op, status) in [
-        (tp::command::Op::SetTankCooling(tp::SetTankCooling { part: 999, tank: 0, slice: 0, stage: 1 }), tp::CommandStatus::UnknownTarget),
+        (tp::command::Op::SetTankCooling(tp::SetTankCooling { part: 999, tank: 0, stage: 1 }), tp::CommandStatus::UnknownTarget),
         (tp::command::Op::Quickload(tp::Quickload {}), tp::CommandStatus::Unavailable),
         (tp::command::Op::RevertToLaunch(tp::RevertToLaunch {}), tp::CommandStatus::Unavailable),
         (tp::command::Op::RevertToEditor(tp::RevertToEditor {}), tp::CommandStatus::Unavailable),

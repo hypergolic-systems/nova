@@ -123,12 +123,12 @@ export const noOutput = (): PowerOut => ({
   avionics: 0, testLoad: 0, light: 0, rtg: 0, solar: 0, solarAvailable: 0, cell: 0, cooler: 0, coolerRated: 0, coolerFraction: 0,
 });
 
-/** What the solver needs of a part: its power and its cooled slices. */
+/** What the solver needs of a part: its power and its cooled tanks. */
 export interface PowerPart {
   id: number;
   title: string;
   power?: MockPower;
-  slices: { resource: string; capacity: number; tier: number; coolingStage: number; coolingMaxStage: number }[];
+  tanks: { resource: string; capacity: number; tier: number; coolingStage: number; coolingMaxStage: number }[];
 }
 
 const EPS = 1e-9;
@@ -153,16 +153,16 @@ function snap(l: Level, ut: number, to: number): void {
   l.ut = ut;
 }
 
-/** A cooled slice's cooler, watts, at the stage it is set to: what the
+/** A cooled tank's cooler, watts, at the stage it is set to: what the
  *  catalogue says its tier costs per litre (topic-protocol §5.5). */
-export function coolerWatts(s: PowerPart['slices'][number]): { power: number; heat: number } {
+export function coolerWatts(s: PowerPart['tanks'][number]): { power: number; heat: number } {
   if (s.coolingMaxStage === 0 || s.coolingStage === 0) return { power: 0, heat: 0 };
   const r = MOCK_CATALOG.resources.find((x) => x.name === s.resource);
   const stage = r?.insulation[s.tier]?.stages[s.coolingStage];
   return stage ? { power: stage.powerPerLitre * s.capacity, heat: stage.heatPerLitre * s.capacity } : { power: 0, heat: 0 };
 }
 
-export const hasCooler = (p: PowerPart): boolean => p.slices.some((s) => s.coolingMaxStage > 0);
+export const hasCooler = (p: PowerPart): boolean => p.tanks.some((s) => s.coolingMaxStage > 0);
 export const onBus = (p: PowerPart): boolean => !!p.power || hasCooler(p);
 
 /** Is a panel making power: fixed, extended, or still folding (POW-12)? */
@@ -340,7 +340,7 @@ export class MockBus {
     let low = 0;
     for (const p of parts) {
       const pw = p.power!;
-      pw.out.coolerRated = p.slices.reduce((a, s) => a + coolerWatts(s).power, 0);
+      pw.out.coolerRated = p.tanks.reduce((a, s) => a + coolerWatts(s).power, 0);
       high += (pw.avionics ?? 0) + pw.out.coolerRated;
       low += (pw.light ?? 0) + (pw.testLoad?.on ? pw.testLoad.watts : 0);
     }

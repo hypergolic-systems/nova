@@ -14,7 +14,7 @@ dry_mass_kg = 10000        # stock's mass: the patch leaves it alone
 # Propellant (60003 kg).
 [tank_volume]
 volume_l = 33335
-max_rate_l_per_s = 600     # in or out, shared by the slices
+max_rate_l_per_s = 600     # in or out, shared by the tanks
 holds = ["Solid Propellant"] # a cast grain: not reconfigurable (added in porting)
 fixed_contents = true      # built for this: never starts empty (added in porting)
 

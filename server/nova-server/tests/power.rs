@@ -38,7 +38,7 @@ struct Rig {
     last_frame: Option<cp::FrameOutput>,
 }
 
-/// What the cryocooler of the fixture's 2000 L hydrogen slice draws
+/// What the cryocooler of the fixture's 2000 L hydrogen tank draws
 /// (broad-area cooling, about 4 W: `resources.rs`, `cooler_watts`), and
 /// what a satellite or a two-stage craft with that tank therefore draws
 /// with its 30 W of avionics.
@@ -50,7 +50,7 @@ fn bus_load() -> f64 {
     30.0 + cooler()
 }
 
-/// What that slice boils off with its cooler running, litres per second.
+/// What that tank boils off with its cooler running, litres per second.
 const BOILOFF: f64 = 2000.0 * 5.0e-6 * 0.01;
 
 fn data_dir(name: &str) -> PathBuf {
@@ -248,7 +248,7 @@ impl Rig {
         rig.subscribe(POWER, TopicKind::VesselPower, v);
         rig.subscribe(TANKS, TopicKind::VesselTanks, v);
         rig.subscribe(CLOCK, TopicKind::Clock, 0);
-        rig.ui_command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, slice: 0, stage: 1 }));
+        rig.ui_command(tp::command::Op::SetTankCooling(tp::SetTankCooling { part: cryo, tank: 0, stage: 1 }));
         let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
         let orbit = rig.core.world().vessels[&v].orbit.expect("on rails");
         let d = daylight(&bodies, &orbit, 10.0).expect("a low orbit has a night");
@@ -271,7 +271,7 @@ impl Rig {
     fn hydrogen(&self, ut: f64) -> f64 {
         self.tanks
             .values()
-            .flat_map(|p| &p.slices)
+            .flat_map(|p| &p.tanks)
             .filter(|s| s.resource == "Liquid Hydrogen")
             .map(|s| sample(s.amount.as_ref().unwrap(), ut))
             .sum()

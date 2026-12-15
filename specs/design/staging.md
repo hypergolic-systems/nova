@@ -1,6 +1,6 @@
 # Staging
 
-What a stage is, the order stages fire in, what staging a part does, which tanks feed which engines and in what order they drain, and what figures a stage has. How rules are written and kept: [`README.md`](README.md). What an engine does once ignited is in [`engines.md`](engines.md); what a tank holds is in [`tanks.md`](tanks.md). How stages are shown and edited is in `specs/ui-design.md` §17.
+What a stage is, the order stages fire in, what staging a part does, which tanks feed which engines and in what order they drain, and what figures a stage has. How rules are written and kept: [`README.md`](README.md). What an engine does once ignited is in [`engines.md`](engines.md); a vessel that breaks apart without staging is in [`vessels.md`](vessels.md); what a tank holds is in [`tanks.md`](tanks.md). How stages are shown and edited is in `specs/ui-design.md` §17.
 
 ## 1. Whose staging it is
 
@@ -34,28 +34,15 @@ What a stage is, the order stages fire in, what staging a part does, which tanks
 
 **STAGE-9.** Staging a decoupler separates the vessel. The separation is decided in that instant: the piece is a vessel of its own, with its own resources, before anything has moved.
 
-**STAGE-10.** A decoupler releases at one particular face, its *explosive node*: the top node for stack decouplers, the surface-attach face for radial ones (ReStock Plus's inflatable airlock: the bottom node). It cuts the joint with whatever is attached there. If that is the decoupler's parent, the decoupler leaves with the discarded side; if it is a child, the decoupler stays and the child leaves. With nothing attached at that face, nothing separates and the decoupler is spent. Where a craft does not say how a decoupler is attached, the joint to its parent is cut. What leaves with a decoupler's stage (STAGE-16) is what its explosive node cuts loose.
+**STAGE-10.** A decoupler releases at one particular face, its *explosive node*, which its definition names: usually the top node for a stack decoupler and the surface-attach face for a radial one, but any face a part's design calls for. It cuts the joint with whatever is attached there. If that is the decoupler's parent, the decoupler leaves with the discarded side; if it is a child, the decoupler stays and the child leaves. With nothing attached at that face, nothing separates and the decoupler is spent. Where a craft does not say how a decoupler is attached, the joint to its parent is cut. What leaves with a decoupler's stage (STAGE-16) is what its explosive node cuts loose.
 
-**STAGE-11.** A decoupler pushes the two sides apart with an equal impulse on each:
-
-| Decoupler | Impulse on each side, N·s |
-|---|---:|
-| TD-06 | 500 |
-| TD-12 | 1000 |
-| TD-25 | 1500 |
-| TD-37 | 2000 |
-| TT-38K Radial | 2500 |
-| TT-70 Radial | 2600 |
-| Hydraulic Detachment Manifold | 4500 |
-| ReStock Plus: TT-14 Radial 700; TD-18, TD-18T, TS-18 1250; TD-50, TS-50 2500; AL-1 airlock 250 | |
+**STAGE-11.** A decoupler pushes the two sides apart with an equal impulse on each, the impulse its definition states.
 
 **STAGE-12.** The player can set a stack decoupler to *full separation* in the editor: when staged it releases every part attached to it, its parent and all its children, and is left as debris between them; each neighbour gets the impulse of STAGE-11. A radial decoupler has one face and cannot be set to it. There are no separator parts: full separation does their work.
 
 **STAGE-13.** A decoupler that is its vessel's root separates nothing when staged. A decoupler in no stage never fires.
 
 **STAGE-14.** After a staged separation the player goes on flying the side that has the vessel's root part; the dropped side is a new vessel.
-
-**STAGE-15.** A break-up that physics causes (a collision, a joint failing) is reported to the simulation piece by piece, as it happened; the simulation works nothing out. If the vessel being flown ends in a break-up, the game chooses what the player flies next: a piece of that break-up that can be controlled (the most massive); otherwise the nearest controllable, stable vessel; otherwise the flight ends at the tracking station. Wreckage that cannot be controlled is never flown. A piece of "that break-up" is one split off in the 2 s before the vessel ended.
 
 ## 4. Which tanks feed which engines
 

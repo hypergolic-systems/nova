@@ -1,7 +1,7 @@
 // The simulation clock as reactive state.
 //
 //   const clock = useSimClock();
-//   const litres = $derived(sampleRamp(slice.amount, clock.ut));
+//   const litres = $derived(sampleRamp(tank.amount, clock.ut));
 //
 // `clock.ut` is live: anything that reads it inside an effect or a derived
 // re-runs as UT advances, at display frame rate. `clock.utAt(hz)` is the same

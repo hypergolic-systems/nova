@@ -33,7 +33,7 @@ const CRAFT = {
     {
       part: 20,
       title: 'CT-2 Cryogenic Tank',
-      slices: [
+      tanks: [
         { resource: 'Liquid Hydrogen', capacity: 2000, amount: 1310, rate: -0.5, tier: 2, stage: 1, maxStage: 1 },
         { resource: 'Liquid Oxygen', capacity: 1000, amount: 640, rate: -0.25, tier: 0, stage: 0, maxStage: 0 },
       ],
@@ -41,7 +41,7 @@ const CRAFT = {
     {
       part: 21,
       title: 'FL-T400 Tank',
-      slices: [{ resource: 'Liquid Oxygen', capacity: 400, amount: 100, rate: -0.25, tier: 0, stage: 0, maxStage: 0 }],
+      tanks: [{ resource: 'Liquid Oxygen', capacity: 400, amount: 100, rate: -0.25, tier: 0, stage: 0, maxStage: 0 }],
     },
   ],
 };
@@ -67,10 +67,10 @@ function asMod(): PartEntry<NovaPart>[] {
     }),
     ...c.tanks.map((t) =>
       part(t.part, t.title, {
-        resources: t.slices.map((s) => ({ resourceId: s.resource, amount: s.amount, capacity: s.capacity, rate: s.rate })),
+        resources: t.tanks.map((s) => ({ resourceId: s.resource, amount: s.amount, capacity: s.capacity, rate: s.rate })),
         tank: [{
-          volume: t.slices.reduce((a, s) => a + s.capacity, 0),
-          slices: t.slices.map((s) => ({ resource: s.resource, capacity: s.capacity, contents: s.amount, tier: s.tier, stage: s.stage, maxStage: s.maxStage, boiloffFractionPerDay: 0, coolerEcW: s.stage > 0 ? 210 : 0, coolerHeatW: s.stage > 0 ? 260 : 0 })),
+          volume: t.tanks.reduce((a, s) => a + s.capacity, 0),
+          tanks: t.tanks.map((s) => ({ resource: s.resource, capacity: s.capacity, contents: s.amount, tier: s.tier, stage: s.stage, maxStage: s.maxStage, boiloffFractionPerDay: 0, coolerEcW: s.stage > 0 ? 210 : 0, coolerHeatW: s.stage > 0 ? 260 : 0 })),
         }],
       }),
     ),
@@ -84,8 +84,8 @@ function asServer(): { parts: { id: number; title: string }[]; tanks: Map<number
   for (const t of c.tanks) {
     tanks.set(t.part, {
       part: t.part,
-      slices: t.slices.map((s, i) => ({
-        tank: 0, slice: i, resource: s.resource, capacity: s.capacity, tier: s.tier, coolingStage: s.stage, coolingMaxStage: s.maxStage, boiloffRate: 0,
+      tanks: t.tanks.map((s, i) => ({
+        index: i, resource: s.resource, capacity: s.capacity, tier: s.tier, coolingStage: s.stage, coolingMaxStage: s.maxStage, boiloffRate: 0,
         amount: { ut: UT, value: s.amount, rate: s.rate, min: 0, max: s.capacity },
       })),
     } as unknown as PartTanks);
@@ -186,7 +186,7 @@ describe('the mod and the server describe the same craft the same way', () => {
     expect(mine.control?.label).toBe('Stop cooler');
     // And it sends the same change, each in its own protocol.
     expect(mod.ops.get(mine.control!.id)!()).toEqual([{ topic: 'part', partId: '20', op: 'setTankCooler', args: [[0, 0]] }]);
-    expect(server.coolers.get(theirs.control!.id)).toEqual({ part: 20, tank: 0, slice: 0, stage: 0 });
+    expect(server.coolers.get(theirs.control!.id)).toEqual({ part: 20, tank: 0, stage: 0 });
   });
 
   it('the server says what it cannot describe; it does not leave it looking absent', () => {
@@ -301,7 +301,7 @@ describe('what every adapter owes the view', () => {
 
   it('a cooler\'s line says what it draws against what it needs, and coolers are their own kind of load', () => {
     const s = asServer();
-    const cooled = [...s.tanks.values()].flatMap((t) => t.slices).find((x) => x.coolingStage > 0)!;
+    const cooled = [...s.tanks.values()].flatMap((t) => t.tanks).find((x) => x.coolingStage > 0)!;
     const lineOf = (b: typeof server): string => Object.values(b.extras.prp?.storeActions ?? {}).map((a) => a.state).find((t) => /cooler (running|at stage)/.test(t))!;
     // The server says nothing of power: the state alone.
     expect(lineOf(server)).not.toMatch(/ W/);
@@ -330,8 +330,8 @@ describe('what every adapter owes the view', () => {
 
   it('boil-off is written per day of 86 400 s, in litres and in percent of capacity', () => {
     const s = asServer();
-    const slice = [...s.tanks.values()].flatMap((t) => t.slices)[0];
-    Object.assign(slice, { boiloffRate: slice.capacity * 0.003 / 86_400 });
+    const tank = [...s.tanks.values()].flatMap((t) => t.tanks)[0];
+    Object.assign(tank, { boiloffRate: tank.capacity * 0.003 / 86_400 });
     const note = allStores(vesselOf(buildServer({ vesselId: '1', ...s }).subsystems)).map((x) => x.note).find((n) => n?.startsWith('boil-off'))!;
     expect(note).toMatch(/^boil-off .* L\/d, 0\.\d{3} %\/d$/);
   });

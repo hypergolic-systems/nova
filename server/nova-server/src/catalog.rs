@@ -51,7 +51,7 @@ pub struct ResourceDef {
     pub abbreviation: String,
     /// kg per litre. Zero for electric charge (joules).
     pub density: f64,
-    /// Fraction of a slice's capacity that boils off per second with no
+    /// Fraction of a tank's capacity that boils off per second with no
     /// cooling. Zero for storables.
     pub boiloff_per_second: f64,
     /// Kelvin, at storage pressure; zero for storables. Not used yet.
@@ -118,12 +118,12 @@ pub const TIER_HEAVY_MLI: i32 = 1;
 pub const TIER_BAC: i32 = 2;
 pub const TIER_ZBO: i32 = 3;
 
-/// What an insulation tier does, per slice
+/// What an insulation tier does, per tank
 /// (`legacy/Nova.Core/Components/Propulsion/InsulationTier.cs`, whose numbers
-/// these are). A slice loses `passive` of its resource's boil-off under
+/// these are). A tank loses `passive` of its resource's boil-off under
 /// the insulation alone and `active` with its cryocooler at full; the
 /// cooler reaches `carnot` of the Carnot coefficient of performance; the
-/// insulation and the cooler's plumbing take `penalty` of the slice's
+/// insulation and the cooler's plumbing take `penalty` of the tank's
 /// capacity out of the tank's volume, on top of the capacity.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TierData {
@@ -146,7 +146,7 @@ pub fn tier_data(tier: i32) -> TierData {
 /// as in the old design.
 pub const AMBIENT_K: f64 = 280.0;
 
-/// The cooler a slice of `tier` runs at `stage` (1 and up): zero boil-off's
+/// The cooler a tank of `tier` runs at `stage` (1 and up): zero boil-off's
 /// first stage is the broad-area cooler, its second its own cold finger.
 /// `None`: no such stage.
 pub fn active_profile(tier: i32, stage: u32) -> Option<TierData> {
@@ -160,13 +160,13 @@ pub fn active_profile(tier: i32, stage: u32) -> Option<TierData> {
     }
 }
 
-/// The share of a resource's boil-off a slice of `tier` loses with its
+/// The share of a resource's boil-off a tank of `tier` loses with its
 /// cooler running fully at `stage` (0: off, the insulation alone).
 pub fn boiloff_fraction(tier: i32, stage: u32) -> f64 {
     active_profile(tier, stage.min(cooling_max_stage(tier))).map_or(tier_data(tier).passive, |p| p.active)
 }
 
-/// The share of a resource's boil-off that stage `stage` of a slice's
+/// The share of a resource's boil-off that stage `stage` of a tank's
 /// cooler removes on top of the stage below it.
 pub fn stage_removal(tier: i32, stage: u32) -> f64 {
     if stage == 0 || stage > cooling_max_stage(tier) {
@@ -175,9 +175,9 @@ pub fn stage_removal(tier: i32, stage: u32) -> f64 {
     boiloff_fraction(tier, stage - 1) - boiloff_fraction(tier, stage)
 }
 
-/// Electrical power a slice's cooler draws with every stage up to `stage`
-/// at full, watts per litre of the slice's capacity; and the heat it then
-/// gives off. Zero where the slice cannot run a cooler: a passive tier, a
+/// Electrical power a tank's cooler draws with every stage up to `stage`
+/// at full, watts per litre of the tank's capacity; and the heat it then
+/// gives off. Zero where the tank cannot run a cooler: a passive tier, a
 /// resource that does not boil, or one whose definition gives no boiling
 /// point and latent heat.
 ///
@@ -200,7 +200,7 @@ pub fn cooler_watts_per_litre(r: &ResourceDef, tier: i32, stage: u32) -> (f64, f
     (power, power * (1.0 + cop))
 }
 
-/// Highest cryocooler stage a slice of this tier can run.
+/// Highest cryocooler stage a tank of this tier can run.
 pub fn cooling_max_stage(tier: i32) -> u32 {
     match tier {
         2 => 1,
@@ -231,20 +231,20 @@ pub struct TankDef {
 }
 
 impl TankDef {
-    /// A slice that is launched full.
+    /// A tank that is launched full.
     pub fn full(resource: impl Into<String>, capacity: f64, tier: i32) -> TankDef {
         TankDef { resource: resource.into(), capacity, tier, amount: capacity }
     }
 }
 
-/// What a part's tanks are slices of: a volume that a craft can divide
+/// What a part's tanks share: a volume that a craft can divide
 /// between resources as it likes. Declared; the server does not let a
 /// craft reconfigure it yet, nor limit flow by `max_rate`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TankVolumeDef {
     /// Litres, insulation included.
     pub volume: f64,
-    /// Litres per second in or out, shared by the slices in proportion to
+    /// Litres per second in or out, shared by the tanks in proportion to
     /// their capacity.
     pub max_rate: f64,
     /// The only resources it may be configured to hold; `None`: any fluid.
@@ -317,7 +317,7 @@ pub struct PartDef {
     /// A command part: the vessel can be controlled from it.
     pub command: bool,
     pub engine: Option<EngineDef>,
-    /// Default loadout: one tank volume, these slices, all full.
+    /// Default loadout: one tank volume, these tanks, all full.
     pub tanks: Vec<TankDef>,
     /// The volume the tanks divide, where the definition gives one.
     pub tank_volume: Option<TankVolumeDef>,
@@ -332,8 +332,8 @@ pub struct PartDef {
     pub unused: BTreeMap<String, toml::Value>,
     /// Joules.
     pub battery: Option<f64>,
-    /// The most a battery charges or discharges at, watts (power.md POW-4);
-    /// `None`: no limit.
+    /// The most a battery charges or discharges at, watts: its definition's
+    /// (power.md POW-4); `None`: no limit.
     pub battery_max_rate: Option<f64>,
     /// Constant electrical load, watts (a probe core's avionics).
     pub load_watts: f64,
@@ -344,7 +344,7 @@ pub struct PartDef {
     pub generator_watts: f64,
     /// An RTG's half-life, seconds: its output falls in steps (POW-13).
     pub rtg_half_life: Option<f64>,
-    /// A solar panel (POW-9 to POW-12).
+    /// A solar panel (POW-10 to POW-12).
     pub solar: Option<SolarDef>,
     /// A light's constant draw, watts (POW-23); zero for none.
     pub light_watts: f64,
@@ -482,7 +482,7 @@ pub struct CraftPart {
     pub placement: Placement,
     /// How the craft divides the part's tank volume, where that is not the
     /// definition's default loadout: what the editor's tank configuration
-    /// will state, each slice filled to its `amount`.
+    /// will state, each tank filled to its `amount`.
     pub tanks: Option<Vec<TankDef>>,
 }
 

@@ -160,7 +160,7 @@ export function designPropulsion(doc: CraftDoc | undefined, loadout: LoadoutMode
   if (!doc) return { subsystem: undefined, extras: {} };
   const rows = designTankRows(doc);
   const tanks = tankStores(rows, 0);
-  // A tank's slices are litres, whatever the resource (the app's table
+  // A tank volume's tanks are litres, whatever the resource (the app's table
   // of units knows only the resources it has met).
   for (const s of tanks.stores) {
     s.unit = 'L';

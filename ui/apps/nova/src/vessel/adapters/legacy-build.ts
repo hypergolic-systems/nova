@@ -187,15 +187,17 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
   const tankRows: TankRow[] = [];
   for (const p of parts) {
     const byResource = new Map<string, TankRow>();
-    p.state.tank.forEach((tank, t) => {
-      const stages = tank.slices.map((s) => s.stage);
-      tank.slices.forEach((s, i) => {
+    p.state.tank.forEach((tank) => {
+      const stages = tank.tanks.map((s) => s.stage);
+      tank.tanks.forEach((s, i) => {
         let cooler: Cooler | undefined;
         if (s.maxStage > 0) {
           const next = nextCoolerStage(s);
           const vector = stages.map((v, j) => (j === i ? next : v));
+          // Named as the server names it: a part has one tank volume, and
+          // a tank is its index in it.
           cooler = {
-            key: `${p.struct.id}:${t}:${i}`,
+            key: `${p.struct.id}:${i}`,
             partId: p.struct.id,
             name: `${p.struct.title}, ${resourceMeta(s.resource).code}`,
             stage: s.stage,
@@ -204,7 +206,7 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
             ecW: s.coolerEcW,
             heatW: s.coolerHeatW,
             boiloffPerDay: s.boiloffFractionPerDay,
-            control: control(`cooler/${p.struct.id}:${t}:${i}/stage/${next}`, coolerAction(s), () => [
+            control: control(`cooler/${p.struct.id}:${i}/stage/${next}`, coolerAction(s), () => [
               partOp(p.struct.id, 'setTankCooler', vector),
             ]),
           };
@@ -212,7 +214,7 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
         }
         let row = byResource.get(s.resource);
         if (!row) {
-          // The solver's rate is per resource on the part: slices of one
+          // The solver's rate is per resource on the part: tanks of one
           // resource share it.
           const rate = live ? (p.state.resources.find((r) => r.resourceId === s.resource)?.rate ?? 0) : 0;
           row = {
@@ -221,7 +223,7 @@ export function buildLegacy(input: LegacyInput, opts: LegacyOptions): LegacyBuil
             resource: s.resource,
             amount: rampAt(ut, 0, rate, 0),
             boiloff: 0,
-            // With several slices of one resource, the first one's
+            // With several tanks of one resource, the first one's
             // cooler is the one shown and switched.
             cooler:
               s.tier > 0

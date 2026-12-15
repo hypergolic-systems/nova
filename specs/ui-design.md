@@ -537,7 +537,7 @@ The stack is an instrument of the vessel view's Staging section (`Instrument` ki
 
 ## 18. The tank loadout editor
 
-The tank loadout editor is on the server's data: the craft document and the catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`, `LoadTanksForEngine`; topic-protocol §5.4, §5.5). It holds no tables of resources, densities, cryogenic properties, tier penalties, boil-off physics or engine mixtures: what a resource is and what insulation does come from the catalogue, what an engine burns and which engines draw from a tank come from the document, and whether a loadout fits is the server's to say. The UI keeps one table: each resource's short code and hue, shared with every row of the vessel view; for a resource it does not know, the catalogue's abbreviation is used.
+The tank loadout editor is on the server's data: the craft document and the catalogue (`EDITOR_CRAFT`, `CATALOG`, `SetTankLoadout`, `LoadTanksForEngine`; topic-protocol §5.4, §5.5). It holds no tables of resources, densities, cryogenic properties, tier penalties, boil-off physics or engine mixtures: what a resource is and what insulation does come from the catalogue, what an engine burns and which engines draw from a tank come from the document, and whether a loadout fits is the server's to say. A part's tank volume is divided into tanks, one resource each; its loadout is those tanks (`design/tanks.md`). The UI keeps one table: each resource's short code and hue, shared with every row of the vessel view; for a resource it does not know, the catalogue's abbreviation is used.
 
 ### 18.1 What it shows
 
@@ -568,19 +568,19 @@ The tank loadout editor is on the server's data: the craft document and the cata
   › FL-T200 Fuel Tank                  emptied by hand   empty
 ```
 
-**TANK-34.** The editor lists every tank on the craft, one row each: its name, the resources it holds ("RP1 + LOX"), and a percentage: how full the tank starts (what its slices start with over their capacity). Right-clicking a tank in the scene opens its row and brings it into view.
+**TANK-34.** The editor lists every tank volume on the craft, one row each: its part's name, the resources it holds ("RP1 + LOX"), and a percentage: how full the tank volume starts (what its tanks start with over their capacity). Right-clicking a tank part in the scene opens its row and brings it into view.
 
-**TANK-47.** Symmetric tanks that are loaded alike are one row with a count ("×2"), changed as one in one command; a member loaded differently is a row of its own ("1 of 2"), so nothing is changed that is not shown.
+**EDIT-63.** Symmetric tanks that are loaded alike are one row with a count ("×2"), changed as one in one command; a member loaded differently is a row of its own ("1 of 2"), so nothing is changed that is not shown.
 
-**TANK-35.** Open, a tank shows a bar to scale: each slice by the room it takes (capacity and insulation), with its resource code and its litres, and what is free as a labelled tile with its litres. The bar draws each slice solid as far as it starts filled.
+**TANK-35.** Open, a tank volume shows a bar to scale: each tank by the room it takes (capacity and insulation), with its resource code and its litres, and what is free as a labelled tile with its litres. The bar draws each tank solid as far as it starts filled.
 
-**TANK-40.** The editor shows the mass of each slice's contents and the tank's total.
+**TANK-40.** The editor shows the mass of each tank's contents and the tank volume's total.
 
-**TANK-41.** Each slice's starting amount is shown and set with a slider, an Empty and a Full button, and the amount in litres (which can be typed) and tonnes, with its share of the slice. The craft's mass at launch, in the vessel view and in the craft browser (§19.2), counts the starting amounts.
+**TANK-41.** Each tank's starting amount is shown and set with a slider, an Empty and a Full button, and the amount in litres (which can be typed) and tonnes, with its share of the tank. The craft's mass at launch, in the vessel view and in the craft browser (§19.2), counts the starting amounts.
 
-- **The bar** draws each slice in its resource's hue, solid as far as it starts filled and outlined in the hue beyond, its code and litres drawn twice (dark over the solid part, light over the outline, each cut to its part, so the label reads across both), then its insulation hatched in the same hue. Filled against capacity reads at a glance. This is the one place colour means "which resource" (§4). How much of the volume is taken is under the bar.
+- **The bar** draws each tank in its resource's hue, solid as far as it starts filled and outlined in the hue beyond, its code and litres drawn twice (dark over the solid part, light over the outline, each cut to its part, so the label reads across both), then its insulation hatched in the same hue. Filled against capacity reads at a glance. This is the one place colour means "which resource" (§4). How much of the volume is taken is under the bar.
 - **The slider** is drawn as the vessel view's gauge (white fill, quarter marks; cyan where a hand is on it).
-- **A slice** is a resource, a capacity, its mass and, for a resource that boils off, an insulation tier. Under the slices: what is free and the tank's volume; the tank's dry, propellant and loaded mass.
+- **A tank** is a resource, a capacity, its mass and, for a resource that boils off, an insulation tier. Under the tanks: what is free and the tank volume's litres; the part's dry, propellant and loaded mass.
 - **The propulsion rows above it** are the document's too: one per propellant over the craft, at the starting amounts.
 
 Empty and partial states, in words: no server address; waiting; no craft; no tanks on the craft; the catalogue not yet arrived (the loadout can be read, not changed, and no "free" figure is given because insulation cannot be priced).
@@ -592,25 +592,25 @@ Empty and partial states, in words: no server address; waiting; no craft; no tan
 | Set a starting amount | Press or drag on the slider; the keys of TANK-57; type the litres; Empty, Full |
 | Mark it as feeding another stage | The stage's switch under Feeds (STAGE-43) |
 | Set a capacity | Type it; Enter or leaving the field sends it. Escape, or anything that is not a capacity, puts back what the tank holds. |
-| Grow or shrink a slice | Drag its right edge on the bar, or focus the edge and press Left / Right (Shift: a tenth of the tank). Only that slice changes, against what is free; the slices after it shift along. |
-| Grow a slice into all that is free | Fill |
+| Grow or shrink a tank | Drag its right edge on the bar, or focus the edge and press Left / Right (Shift: a tenth of the tank volume). Only that tank changes, against what is free; the tanks after it shift along. |
+| Grow a tank into all that is free | Fill |
 | Change insulation | Pick the tier (§18.4) |
-| Add a resource | Its button after "Add": it takes what is free. Only fluids the tank may hold are offered. |
-| Give a slice to another resource | Change, then the resource: the slice's litres are kept. |
-| Remove a slice | Remove. The last slice can go too: the tank is then emptied by hand (TANK-39). |
+| Add a resource | Its button after "Add": it takes what is free. Only fluids the tank volume may hold are offered. |
+| Give a tank to another resource | Change, then the resource: the tank's litres are kept. |
+| Remove a tank | Remove. The last tank can go too: the tank volume is then emptied by hand (TANK-39). |
 | Fill it with what an engine burns | Balance, on that engine's row (§18.5) |
 | Hand it back to the server | Automatic (§18.5) |
 
-**TANK-36.** A slice is grown or shrunk by dragging its right edge on the bar, from the keyboard, or by typing a capacity.
+**TANK-36.** A tank is grown or shrunk by dragging its right edge on the bar, from the keyboard, or by typing a capacity.
 
 **TANK-42.** A change to a loadout is applied after a short pause following the player's last edit (a quarter of a second), so a run of edits is applied once. Undo steps back through the editor's history.
 
-**TANK-43.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused ("Not done. 3890.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for"). The refusal is said inside the tank it is about, and that tank opens if it was closed.
+**TANK-43.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused ("Not done. 3890.0 L with its insulation is more than the 2800.0 L CT-2 Cryogenic Tank has room for"). The refusal is said inside the tank volume it is about, and that tank volume opens if it was closed.
 
-**TANK-57.** The starting-amount slider sends one change when it is let go, and one per key: Left and Right a hundredth of the slice, Shift or Page Up and Down a tenth, Home empty, End full. Within half a percent of either end it lands on that end exactly; otherwise amounts are kept to a tenth of a litre.
+**TANK-57.** The starting-amount slider sends one change when it is let go, and one per key: Left and Right a hundredth of the tank, Shift or Page Up and Down a tenth, Home empty, End full. Within half a percent of either end it lands on that end exactly; otherwise amounts are kept to a tenth of a litre.
 
 - **Every change sends the whole loadout** and the editor is redrawn from the server's document when it answers. The field shows what the tank holds, never what was typed.
-- **One change at a time.** While one is on its way every control of every tank waits; its bar is dashed, and past 400 ms it says "Sent. Waiting for nova-server."
+- **One change at a time.** While one is on its way every control of every tank volume waits; its bar is dashed, and past 400 ms it says "Sent. Waiting for nova-server."
 - **Three things are drawn ahead of the server**, all under the pointer, and nothing else is: the edge being dragged (the bar and the capacity follow it, and the command is sent on release), the starting amount being dragged (the slider, the litres and the bar follow it, sent on release), and the tier being pointed at (§18.4).
 - Hovering a row lights its parts.
 - Any change can be undone from the craft bar (§19): it is a step of the craft's history (EDIT-13).
@@ -644,7 +644,7 @@ An emptied tank (TANK-39), open, has a line saying it launches empty and what wo
 
 ### 18.4 Insulation
 
-The tiers are a choice of one under each slice that boils off. Under them is what the tier does, for this slice:
+The tiers are a choice of one under each tank that boils off. Under them is what the tier does, for this tank:
 
 ```
 MLI  Heavy MLI  BAC  ZBO
@@ -654,17 +654,17 @@ Zero boil-off                 holds 1718.2 L, hardware 171.8 L
   stage 2      0.000 %/d   EC 7.7 W   heat 7.8 W
 ```
 
-**TANK-18.** Pointing at a tier, or focusing it, shows what that tier would do before it is chosen: its name, the slice's boil-off, the cooler's electrical power and heat in watts (one line per cooler stage), the litres its hardware takes, and what the slice would hold. With nothing pointed at, the figures are those of the tier the slice has. The tier choice is offered only on slices of a resource that boils off.
+**TANK-18.** Pointing at a tier, or focusing it, shows what that tier would do before it is chosen: its name, the tank's boil-off, the cooler's electrical power and heat in watts (one line per cooler stage), the litres its hardware takes, and what the tank would hold. With nothing pointed at, the figures are those of the tier the tank has. The tier choice is offered only on tanks of a resource that boils off.
 
 **TANK-19.** Boil-off is written as a percentage of capacity per day to three decimals ("0.300 %/d") and, in flight, also as litres per day.
 
-- The tier pointed at has its name in cyan. Power and heat are watts for this slice (the catalogue's watts per litre times what the slice would hold). Every figure is the catalogue's (`Resource.insulation`); nothing is worked out in the UI.
-- **A change of tier keeps the room the slice takes.** What it holds becomes what that room holds under the new tier (1 800 L under BAC is 1 718.2 L under ZBO); no other slice moves and nothing free is taken, so a change of tier always fits, on a full tank too. There and back again is where it started.
+- The tier pointed at has its name in cyan. Power and heat are watts for this tank (the catalogue's watts per litre times what the tank would hold). Every figure is the catalogue's (`Resource.insulation`); nothing is worked out in the UI.
+- **A change of tier keeps the room the tank takes.** What it holds becomes what that room holds under the new tier (1 800 L under BAC is 1 718.2 L under ZBO); no other tank moves and nothing free is taken, so a change of tier always fits, on a full tank volume too. There and back again is where it started.
 - A resource that cannot be cooled shows one line per tier ("no cooler").
 
 ### 18.5 Balance
 
-"Balance" fills the tank with what an engine burns, in its proportions (TANK-44).
+"Balance" fills the tank volume with what an engine burns, in its proportions (TANK-44).
 
 **TANK-45.** Balance is offered on a row per engine that draws from the tank, the engine automatic loading would choose (TANK-26) first, each with the stage it fires in and what it burns as percentages by volume. The engine a tank was last balanced for is marked until the loadout is changed by hand. *Automatic* is offered as the last row.
 
@@ -675,7 +675,7 @@ Zero boil-off                 holds 1718.2 L, hardware 171.8 L
 - **Only engines that draw from the tank are listed** (`CraftPart.tank_engines`). An engine elsewhere on the craft is not offered: the server would refuse it. Engines of one definition firing in one stage are one row, with their count.
 - **Balance** sends `LoadTanksForEngine` naming that engine.
 - **"balanced for this"** stands in place of the button on the row of the engine the tank was last balanced for (`tank_loaded_for`).
-- **Automatic** names what it would do: "Automatic leaves it to the server: balanced for LV-909 "Terrier" Liquid Fuel Engine, the first of these to fire." It sends `SetTankLoadout` with no slices. With no engine drawing, it says the tank is emptied to wait for one. On a tank that is not loaded the row says "Automatic is on" and has no button.
+- **Automatic** names what it would do: "Automatic leaves it to the server: balanced for LV-909 "Terrier" Liquid Fuel Engine, the first of these to fire." It sends `SetTankLoadout` with no tanks. With no engine drawing, it says the tank volume is emptied to wait for one. On a tank that is not loaded the row says "Automatic is on" and has no button.
 - **A tank whose contents the definition fixes** (`tank_fixed`: a solid motor's grain, a tank built for one resource) has no Add and no Change either: "This part's contents are fixed", and Reset.
 - **A solid motor** is drawn in the staging stack as the engine's nozzle filled in: an engine is hollow because tanks feed it, a solid motor carries its grain. Its row's title says it burns to empty whatever the throttle.
 
@@ -686,14 +686,14 @@ Open: two arrangements (by part, by resource), or by resource only, one row per 
 
 **TANK-49.** A resource that is boiling off shows the loss under its row, in litres per day and percent of capacity per day (TANK-19), for each part and for the resource as a whole.
 
-**TANK-50.** A slice with insulation above plain shows a cooling line with its tier. On BAC and ZBO the line carries the cooler's stage and a control that steps it: off and on for BAC; off, stage 1, stage 2 for ZBO. The line also says what the cooler draws against what it needs ("84.0 W of 210 W").
+**TANK-50.** A tank with insulation above plain shows a cooling line with its tier. On BAC and ZBO the line carries the cooler's stage and a control that steps it: off and on for BAC; off, stage 1, stage 2 for ZBO. The line also says what the cooler draws against what it needs ("84.0 W of 210 W").
 
 **TANK-51.** A tank row turns to a caution below 30 % full and to an alert below 10 %.
 Open: does a low tank raise a caution by its level alone, or only through the simulation's notices and forecasts?
 
 **TANK-52.** A running cryocooler appears among the vessel's electrical loads in the power view (`PowerDeviceKind.CRYOCOOLER`), and its heat among the heat sources in the thermal view (§16.4).
 
-- A cooler running in full says so with what it draws: "BAC cooler running, 210 W"; one the vessel cannot power says what it gets of what it needs (`TankSlice.cooler_power`, `cooler_rated_power`), and its slice is losing more.
+- A cooler running in full says so with what it draws: "BAC cooler running, 210 W"; one the vessel cannot power says what it gets of what it needs (`Tank.cooler_power`, `cooler_rated_power`), and its tank is losing more.
 
 ## 19. The craft bar and the craft browser
 
@@ -790,14 +790,14 @@ The UI works out no figure that needs the solver.
 | STAGE-29 | Delta-v and thrust-to-weight per stage, in the stack | The server's preview (`EDITOR_PREVIEW`, topic-protocol §5.4): per stage, in firing order, the delta-v (m/s) and the thrust-to-weight at ignition against 9.80665 m/s², from its own simulation of the burn with its reach and drain-order rules. The document has thrust, Isp, dry mass and amounts, but which tanks each stage's engines drain, in which order, is the solver's. |
 | STAGE-12 | Full separation on a stack decoupler, from the part menu | A decoupler option in the document (`CraftPart`), a command to set it, and its flight behaviour. |
 | ENG-22, ENG-26 | Pointing at a part in the parts list: class, thrust, Isp, gimbal, propellants with proportions; and for every kind of part its own figures (battery capacity, solar output, probe-core command store, decoupler impulse, crossfeed list, ...) | Part definitions in `CATALOG` (everything a definition states, keyed by part name), and from the client which entry of KSP's parts list is pointed at (a pointer topic like `NovaVesselPointer`, by part name). |
-| Power (TANK-13, TANK-52) | The power section: batteries full, solar arrays and RTGs at rated output, fuel cells, avionics, reaction wheels, lights, cryocoolers at their rated draw; the budget | Per-part rated power: each part's batteries (J), producers and consumers (W) with their kind, and each cooled slice's rated cooler draw. The budget (supply against demand at rated figures, time on batteries) is the server's preview. |
+| Power (TANK-13, TANK-52) | The power section: batteries full, solar arrays and RTGs at rated output, fuel cells, avionics, reaction wheels, lights, cryocoolers at their rated draw; the budget | Per-part rated power: each part's batteries (J), producers and consumers (W) with their kind, and each cooled tank's rated cooler draw. The budget (supply against demand at rated figures, time on batteries) is the server's preview. |
 | Comms | Antennas and their reach, a probe core's command store | Antennas and command parts in the document, or the catalogue's definitions of them. |
 | ENG-21 | Engines grouped by the tanks they reach, with what is left of each propellant | In the editor, a tank's engines (`CraftPart.tank_engines`). In flight, an engine topic. |
 | TANK-14, TANK-52 | A cooler's heat among the heat sources | A thermal model and topic. |
 
 ### 20.3 Dragging in KSP's browser
 
-KSP's CEF drops a captured pointer's moves. Every drag (a slice's edge, the starting-amount slider, a part or stage in the stack) goes through one helper (`ui/drag.ts`): it asks for pointer capture, and listens for moves, release and cancel on the document only, never on the element. A captured event bubbles to the document too, so each move is handled exactly once whether capture works or not; the drag also ends if the window loses focus or the component goes.
+KSP's CEF drops a captured pointer's moves. Every drag (a tank's edge, the starting-amount slider, a part or stage in the stack) goes through one helper (`ui/drag.ts`): it asks for pointer capture, and listens for moves, release and cancel on the document only, never on the element. A captured event bubbles to the document too, so each move is handled exactly once whether capture works or not; the drag also ends if the window loses focus or the component goes.
 
 ## 21. Power, the editor's previews and part information
 
