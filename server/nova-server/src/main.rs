@@ -6,9 +6,13 @@
 //! nova-server --data-dir <dir> --gamedata <KSP>/GameData --definitions <KSP>/GameData/Nova/Data
 //! ```
 //!
-//! - It binds two loopback ports of its own choosing and **announces** them
-//!   as one line of JSON on standard output, which the parent reads:
+//! - It binds two ports of its own choosing on `--listen` (default
+//!   `127.0.0.1`; never every interface) and **announces** them as one line
+//!   of JSON on standard output, which the parent reads:
 //!   `{"nova_server":{"control":"127.0.0.1:41873","topics":"ws://127.0.0.1:38211/topics","token":"…","log":"…",…}}`
+//!   The announced addresses, and the topic URL the `Welcome` gives the mod,
+//!   name the host `--advertise` (default: the listen address), for a server
+//!   reached from another machine under a name of its own.
 //! - It exits when the parent dies (standard input reaches end of file: the
 //!   parent must start it with a pipe on stdin and keep it open), when the
 //!   control client says Goodbye, when the control connection has been gone
@@ -32,6 +36,7 @@
 //! token, build id and Origin, and runs until killed.
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -69,10 +74,17 @@ struct Args {
     /// definitions compiled in.
     #[arg(long = "definitions")]
     definitions: Vec<PathBuf>,
-    /// Control-channel port on 127.0.0.1. Default: any free port (47600 with --dev).
+    /// The one address both channels listen on.
+    #[arg(long, default_value_t = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))]
+    listen: std::net::IpAddr,
+    /// The host the announcement and the Welcome name for both channels, for
+    /// a client on another machine. Default: the listen address.
+    #[arg(long)]
+    advertise: Option<String>,
+    /// Control-channel port on the listen address. Default: any free port (47600 with --dev).
     #[arg(long)]
     control_port: Option<u16>,
-    /// Topic-channel port on 127.0.0.1. Default: any free port (47601 with --dev).
+    /// Topic-channel port on the listen address. Default: any free port (47601 with --dev).
     #[arg(long)]
     topics_port: Option<u16>,
     /// Token both channels require. Default: random.
@@ -148,10 +160,12 @@ fn main() -> ExitCode {
     runtime.block_on(async move {
         let control_port = args.control_port.unwrap_or(if args.dev { DEV_CONTROL_PORT } else { 0 });
         let topics_port = args.topics_port.unwrap_or(if args.dev { DEV_TOPICS_PORT } else { 0 });
-        let listeners = match Listeners::bind(control_port, topics_port).await {
+        let listen = args.listen;
+        let listeners = match Listeners::bind(listen, control_port, topics_port).await {
             Ok(l) => l,
             Err(e) => {
-                log::error!(target: "server", "cannot bind 127.0.0.1:{control_port} / :{topics_port}: {e}");
+                let (control, topics) = (SocketAddr::new(listen, control_port), SocketAddr::new(listen, topics_port));
+                log::error!(target: "server", "cannot bind {control} / {topics}: {e}");
                 return ExitCode::from(2);
             }
         };
@@ -162,10 +176,16 @@ fn main() -> ExitCode {
 
         let token = args.token.clone().unwrap_or_else(|| if args.dev { String::new() } else { random_hex() });
         let instance = random_hex();
-        let topics_url = format!("ws://{topics_addr}{TOPICS_PATH}");
+        // What a client is told to connect to: the advertised host (an
+        // address of this machine reachable from the client) and the ports
+        // actually bound.
+        let host = args.advertise.clone().unwrap_or_else(|| listen.to_string());
+        let host = if host.parse::<std::net::Ipv6Addr>().is_ok() { format!("[{host}]") } else { host };
+        let control = format!("{host}:{}", control_addr.port());
+        let topics_url = format!("ws://{host}:{}{TOPICS_PATH}", topics_addr.port());
         let announcement = serde_json::json!({
             "nova_server": {
-                "control": control_addr.to_string(),
+                "control": control,
                 "topics": topics_url,
                 "token": token,
                 "pid": std::process::id(),
@@ -183,7 +203,7 @@ fn main() -> ExitCode {
 
         log::info!(
             target: "server",
-            "nova-server {} started: control {control_addr}, topics {topics_url}, data {}, dev {}",
+            "nova-server {} started: listening on {control_addr} and {topics_addr}, control {control}, topics {topics_url}, data {}, dev {}",
             nova_server::BUILD,
             args.data_dir.display(),
             args.dev

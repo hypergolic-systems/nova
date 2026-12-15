@@ -107,3 +107,35 @@ fn dev_mode_runs_standalone_with_no_token_and_does_not_exit_on_its_own() {
     let mut c = server.client();
     c.new_game().unwrap();
 }
+
+#[test]
+fn listens_and_advertises_where_it_is_told() {
+    let server = TestServer::start(&[
+        "--listen", "127.0.0.1", "--advertise", "localhost", "--control-port", "0", "--topics-port", "0",
+    ]);
+    let a = &server.process.announcement;
+    let port = a.control.strip_prefix("localhost:").unwrap_or_else(|| panic!("advertised host: {}", a.control));
+    assert!(a.topics.starts_with("ws://localhost:") && a.topics.ends_with("/topics"), "{}", a.topics);
+
+    let c = nova_scripted_client::ScriptedClient::connect(&format!("127.0.0.1:{port}"), &a.token)
+        .expect("the listen address takes the connection");
+    assert_eq!(c.welcome.topics_url, a.topics, "Welcome names the advertised address");
+}
+
+#[test]
+fn a_listen_address_it_cannot_bind_is_an_error_naming_it() {
+    let dir = std::env::temp_dir().join(format!("nova-server-test-bind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let log = dir.join("nova-server.log");
+    // TEST-NET-1 (RFC 5737): never an address of this machine.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
+        .args(["--data-dir", dir.to_str().unwrap(), "--listen", "192.0.2.1"])
+        .stdin(std::process::Stdio::piped())
+        .output()
+        .expect("run nova-server");
+    assert_eq!(out.status.code(), Some(2), "{:?}", out.status);
+    assert!(out.stdout.is_empty(), "no announcement");
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(text.contains("192.0.2.1"), "the log names the address: {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

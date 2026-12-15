@@ -50,12 +50,12 @@ pub struct Listeners {
 }
 
 impl Listeners {
-    /// Bind both listeners on the loopback interface. Port 0 picks a free one.
-    pub async fn bind(control_port: u16, topics_port: u16) -> std::io::Result<Self> {
-        let loopback = std::net::Ipv4Addr::LOCALHOST;
+    /// Bind both listeners on the one address `ip`, never on every
+    /// interface. Port 0 picks a free one.
+    pub async fn bind(ip: std::net::IpAddr, control_port: u16, topics_port: u16) -> std::io::Result<Self> {
         Ok(Listeners {
-            control: TcpListener::bind(SocketAddr::from((loopback, control_port))).await?,
-            topics: TcpListener::bind(SocketAddr::from((loopback, topics_port))).await?,
+            control: TcpListener::bind(SocketAddr::from((ip, control_port))).await?,
+            topics: TcpListener::bind(SocketAddr::from((ip, topics_port))).await?,
         })
     }
 }
