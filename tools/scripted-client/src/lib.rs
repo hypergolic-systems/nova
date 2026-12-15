@@ -10,6 +10,8 @@
 //! - [`server`]: start a real `nova-server` process and read its
 //!   announcement.
 //! - [`control`]: the control channel's transport.
+//! - [`debug`]: [`DebugPeer`], a client of the debug channel
+//!   (proto/nova_debug.proto), for tests of it.
 //! - [`client`]: [`ScriptedClient`], the stand-in for KSP.
 //! - [`editor`]: [`editor::Editor`], the stand-in for KSP's editor: assembly,
 //!   reported to the server after each change.
@@ -30,6 +32,7 @@
 
 pub mod client;
 pub mod control;
+pub mod debug;
 pub mod editor;
 pub mod editor_session;
 pub mod flight_session;
@@ -39,6 +42,7 @@ pub mod server;
 pub mod topics;
 
 pub use client::{ScriptedClient, SimVessel};
+pub use debug::DebugPeer;
 pub use editor::Editor;
 pub use server::ServerProcess;
 pub use topics::TopicProbe;

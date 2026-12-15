@@ -121,6 +121,11 @@ pub struct ScriptedClient {
     /// The craft's name and description each time the server gave them,
     /// in order: with a SetEditorCraft, or by themselves (SetCraftInfo).
     pub craft_infos: Vec<cp::SetCraftInfo>,
+    /// Every DevEval received, in order.
+    pub dev_evals: Vec<cp::DevEval>,
+    /// Leave DevEval and DevScreenshot unanswered, as a KSP that hangs
+    /// would: for tests of the relay's timeout.
+    pub ignore_dev_requests: bool,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -206,6 +211,8 @@ impl ScriptedClient {
             active_directives: Vec::new(),
             editor_crafts: Vec::new(),
             craft_infos: Vec::new(),
+            dev_evals: Vec::new(),
+            ignore_dev_requests: false,
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -320,6 +327,29 @@ impl ScriptedClient {
                 self.editor_crafts.push(c);
             }
             Some(Kind::SetCraftInfo(i)) => self.craft_infos.push(i),
+            // The debug channel's relays (proto/nova_debug.proto). The
+            // scripted client evaluates no C#: it answers with the code it
+            // was given, as JSON, so that the relay can be tested end to
+            // end; it has no screen either.
+            Some(Kind::DevEval(e)) => {
+                self.dev_evals.push(e.clone());
+                if !self.ignore_dev_requests {
+                    let outcome = if !self.welcome.dev_commands {
+                        cp::dev_eval_result::Outcome::Error("the server did not say development commands are on".into())
+                    } else {
+                        cp::dev_eval_result::Outcome::Json(
+                            serde_json::json!({ "scripted_client": true, "code": e.code, "depth": e.depth }).to_string(),
+                        )
+                    };
+                    self.conn.send(client_to_server::Kind::DevEvalResult(cp::DevEvalResult { id: e.id, outcome: Some(outcome) }))?;
+                }
+            }
+            Some(Kind::DevScreenshot(s)) => {
+                if !self.ignore_dev_requests {
+                    let outcome = cp::dev_screenshot_result::Outcome::Error("no graphics device: the scripted client has no screen".into());
+                    self.conn.send(client_to_server::Kind::DevScreenshotResult(cp::DevScreenshotResult { id: s.id, outcome: Some(outcome) }))?;
+                }
+            }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }
@@ -929,7 +959,17 @@ impl ScriptedClient {
     // ---- Commands ----------------------------------------------------------
 
     /// Send a command without waiting for its result.
-    pub fn send_command(&mut self, op: command::Op) -> Result<u32> {
+    ///
+    /// A StructureChanged that does not say which directive it is based on
+    /// (`based_on` 0) is based on the last SetEditorCraft received: the
+    /// mod holds every directive it is sent, so that is what its editor
+    /// held. A test of a stale report says otherwise.
+    pub fn send_command(&mut self, mut op: command::Op) -> Result<u32> {
+        if let command::Op::StructureChanged(r) = &mut op {
+            if r.based_on == 0 {
+                r.based_on = self.last_directive();
+            }
+        }
         let id = self.next_command;
         self.next_command += 1;
         self.conn.send(client_to_server::Kind::Command(cp::Command { id, op: Some(op) }))?;
@@ -990,6 +1030,11 @@ impl ScriptedClient {
     pub fn new_craft(&mut self) -> Result<u64> {
         let r = self.command_ok(command::Op::NewCraft(cp::NewCraft {}))?;
         Ok(r.editor.map_or(0, |e| e.revision))
+    }
+
+    /// The id of the last SetEditorCraft directive received (0: none).
+    pub fn last_directive(&self) -> u32 {
+        self.editor_crafts.last().map_or(0, |c| c.directive)
     }
 
     /// Report what the editor holds; the answer carries every part's id.

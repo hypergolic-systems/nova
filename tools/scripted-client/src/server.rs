@@ -17,6 +17,8 @@ pub struct Announcement {
     pub log: PathBuf,
     pub pid: u32,
     pub instance: String,
+    /// The debug channel's address, if development commands are on.
+    pub debug: Option<String>,
 }
 
 impl Announcement {
@@ -33,6 +35,7 @@ impl Announcement {
             log: PathBuf::from(text("log")?),
             pid: s["pid"].as_u64().unwrap_or(0) as u32,
             instance: text("instance")?,
+            debug: s["debug"].as_str().map(str::to_string),
         })
     }
 }

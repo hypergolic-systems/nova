@@ -388,6 +388,9 @@ impl Editor {
             description: self.description.clone(),
             root_height: self.root_height,
             root_position: self.root_position.clone(),
+            // Filled in as it is sent: the last directive the client
+            // received (`ScriptedClient::send_command`).
+            based_on: 0,
             parts: order
                 .iter()
                 .map(|(k, loose)| {

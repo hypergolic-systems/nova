@@ -523,6 +523,64 @@ pub struct Sim {
     rec: Option<cycle::Recorder>,
 }
 
+/// What the simulation holds now, for a person reading it (the server's
+/// debug channel): the clock, each store's level and rate, each process's
+/// activity, and what is pending. Reads only.
+impl std::fmt::Debug for Sim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Stores<'a>(&'a Sim);
+        impl std::fmt::Debug for Stores<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let sim = self.0;
+                let problem = sim.solver.problem();
+                let mut list = f.debug_list();
+                for i in 0..sim.seg.len() {
+                    let name = problem.stores.get(i).map_or("", |s| s.name.as_str());
+                    list.entry(&format_args!(
+                        "{i} {name:?}: level {} of {}, rate {}{}",
+                        sim.level_at_unchecked(i, sim.now),
+                        sim.cap[i],
+                        if sim.vent[i] { 0.0 } else { sim.seg[i].net() },
+                        if sim.vent[i] { format!(", vent (taken {})", sim.vented(StoreId(i))) } else { String::new() }
+                    ));
+                }
+                list.finish()
+            }
+        }
+        struct Processes<'a>(&'a Sim);
+        impl std::fmt::Debug for Processes<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let sim = self.0;
+                let problem = sim.solver.problem();
+                let mut list = f.debug_list();
+                for (i, p) in problem.processes.iter().enumerate() {
+                    list.entry(&format_args!(
+                        "{i} {:?}: activity {} of demand {} (setpoint {})",
+                        p.name,
+                        sim.activity.get(i).copied().unwrap_or(f64::NAN),
+                        p.demand,
+                        sim.base.get(i).copied().unwrap_or(f64::NAN)
+                    ));
+                }
+                list.finish()
+            }
+        }
+        f.debug_struct("Sim")
+            .field("now", &self.now)
+            .field("failed", &self.failed)
+            .field("next_event", &self.next_event_time())
+            .field("stores", &Stores(self))
+            .field("processes", &Processes(self))
+            .field("conditions", &self.conditions.iter().map(|c| c.value).collect::<Vec<_>>())
+            .field("watches", &self.watches.len())
+            .field("drivers", &self.drivers.len())
+            .field("schedules", &self.schedules.len())
+            .field("queued", &self.heap.len())
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Sim {
     /// Start a simulation of `problem` at time `t0`.
     pub fn new(problem: &Problem, t0: f64) -> Result<Sim, SimError> {

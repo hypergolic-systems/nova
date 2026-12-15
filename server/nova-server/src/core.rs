@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use nova_proto::control as cp;
+use nova_proto::debug as dp;
 use nova_proto::topics as tp;
 
 use crate::resources::{self, Sims};
@@ -89,6 +90,13 @@ pub enum Input {
     TopicOpened(ConnId),
     Topic(ConnId, tp::ClientMessage),
     TopicClosed(ConnId),
+    /// The debug channel (proto/nova_debug.proto), development only.
+    DebugOpened(ConnId),
+    Debug(ConnId, dp::DebugRequest),
+    DebugClosed(ConnId),
+    /// The clock a debug peer runs (`Run`): advance the world to where
+    /// that clock is at this input's server time.
+    Tick,
 }
 
 #[derive(Debug, Default)]
@@ -98,6 +106,9 @@ pub struct Output {
     pub close_control: Vec<ConnId>,
     pub topics: Vec<(ConnId, tp::ServerMessage)>,
     pub close_topics: Vec<ConnId>,
+    pub debug: Vec<(ConnId, dp::DebugResponse)>,
+    /// Close these debug connections once their messages are written.
+    pub close_debug: Vec<ConnId>,
     /// The control client said Goodbye: the server should exit.
     pub goodbye: bool,
 }
@@ -107,6 +118,8 @@ pub struct Output {
 enum Origin {
     Control(ConnId, u32),
     Topic(ConnId, u32),
+    /// A debug peer's request id.
+    Debug(ConnId, u32),
 }
 
 struct PendingSave {
@@ -456,8 +469,37 @@ pub struct Core {
     /// The id of the last Separate directive sent; ids are never reused.
     last_separation: u32,
 
+    /// Debug connections (proto/nova_debug.proto): whether each has said
+    /// Hello, and what it called itself.
+    debug_conns: BTreeMap<ConnId, DebugConn>,
+    /// The server's announcement (`set_announcement`), for Status.
+    announcement: String,
+    /// What the control client called itself in its Hello.
+    control_client: String,
+    /// A debug peer runs the clock at this rate (`Run`): only while no KSP
+    /// is attached.
+    run: Option<f64>,
+    /// The id of the last SetEditorCraft directive minted; never reused.
+    last_directive: u32,
+    /// The last SetEditorCraft directive sent to the control client in
+    /// this stay in the editor: a StructureChanged based on any other is
+    /// stale. `None` before the first.
+    directive_sent: Option<u32>,
+
     out: Output,
 }
+
+#[derive(Debug, Default)]
+struct DebugConn {
+    welcomed: bool,
+    client: String,
+}
+
+/// The largest jump a debug peer may advance the clock by at once,
+/// seconds: about thirty years.
+const MAX_DEBUG_ADVANCE: f64 = 1.0e9;
+/// The fastest a debug peer may run the clock, times real time.
+const MAX_DEBUG_RATE: f64 = 1.0e7;
 
 impl Core {
     /// A server on the built-in fixture catalogue.
@@ -514,6 +556,12 @@ impl Core {
             craft_files: Vec::new(),
             pending_separations: Vec::new(),
             last_separation: 0,
+            debug_conns: BTreeMap::new(),
+            announcement: String::new(),
+            control_client: String::new(),
+            run: None,
+            last_directive: 0,
+            directive_sent: None,
             out: Output::default(),
         }
     }
@@ -574,6 +622,18 @@ impl Core {
         self.pending_separations.len()
     }
 
+    /// The announcement the server made of itself (JSON), which a debug
+    /// peer's Status repeats.
+    pub fn set_announcement(&mut self, announcement: String) {
+        self.announcement = announcement;
+    }
+
+    /// Whether a debug peer is running the clock (`Run`): the network
+    /// layer then feeds [`Input::Tick`].
+    pub fn clock_running(&self) -> bool {
+        self.run.is_some()
+    }
+
     /// Whether a control client has completed the handshake and is connected.
     pub fn has_control(&self) -> bool {
         self.control.is_some()
@@ -595,6 +655,14 @@ impl Core {
             Input::TopicClosed(conn) => {
                 self.topic_conns.remove(&conn);
             }
+            Input::DebugOpened(conn) => {
+                self.debug_conns.insert(conn, DebugConn::default());
+            }
+            Input::Debug(conn, req) => self.on_debug(conn, req),
+            Input::DebugClosed(conn) => {
+                self.debug_conns.remove(&conn);
+            }
+            Input::Tick => self.on_tick(),
         }
         self.solve_dirty();
         // After everything else this input caused: a vessel named here is
@@ -610,7 +678,8 @@ impl Core {
         ClockFrame {
             ut: self.clock.ut,
             rate: self.clock.rate,
-            paused: self.clock.paused || self.awaiting_frame || self.control.is_none(),
+            // With no KSP the clock stands, unless a debug peer runs it.
+            paused: self.clock.paused || self.awaiting_frame || (self.control.is_none() && self.run.is_none()),
             server_time: self.clock.time,
             epoch: self.epoch,
         }
@@ -742,6 +811,20 @@ impl Core {
                 conn,
                 tp::CommandResult { id, status: topic_status(outcome.status) as i32, message: outcome.message },
             )),
+            Origin::Debug(conn, id) => {
+                if self.debug_conns.contains_key(&conn) {
+                    let result = cp::CommandResult {
+                        id,
+                        status: outcome.status as i32,
+                        message: outcome.message,
+                        vessel: outcome.vessel,
+                        install: outcome.install,
+                        editor: outcome.editor,
+                        crafts: outcome.crafts,
+                    };
+                    self.out.debug.push((conn, dp::DebugResponse { id, kind: Some(dp::debug_response::Kind::Control(result)) }));
+                }
+            }
         }
     }
 
@@ -819,6 +902,10 @@ impl Core {
             }));
             // The editor is told what it is to hold as it is entered.
             self.send_editor_craft(true);
+        }
+        if scene != Scene::Editor {
+            // Out of the editor: what it was told there is over.
+            self.directive_sent = None;
         }
         if scene != Scene::Flight {
             // Nothing is materialised outside flight: there is no joint
@@ -1351,6 +1438,8 @@ impl Core {
         }
         log::info!(target: "control", "control client {conn} disconnected");
         self.control = None;
+        self.control_client.clear();
+        self.directive_sent = None;
         self.client_scene = None;
         self.client_active = None;
         self.awaiting_frame = false;
@@ -1383,7 +1472,8 @@ impl Core {
             Kind::Command(cmd) => self.on_control_command(conn, cmd),
             // KSP's log is IO: the network layer writes it and does not pass
             // it on (net.rs). One that reaches the core changes nothing.
-            Kind::KspLog(_) => {}
+            // So are the answers to the debug channel's relays.
+            Kind::KspLog(_) | Kind::DevEvalResult(_) | Kind::DevScreenshotResult(_) => {}
             Kind::Goodbye(_) => {
                 log::info!(target: "control", "control client said goodbye");
                 self.out.goodbye = true;
@@ -1422,6 +1512,11 @@ impl Core {
         log::info!(target: "control", "control client {conn} connected: {:?} build {:?}", hello.client, hello.build);
         self.control_unwelcomed.remove(&conn);
         self.control = Some(conn);
+        self.control_client = hello.client.chars().take(200).collect();
+        self.directive_sent = None;
+        if self.run.take().is_some() {
+            log::info!(target: "debug", "KSP attached: the debug channel's clock stops; KSP's frames own it");
+        }
         self.client_scene = None;
         self.client_active = None;
         // UT is held until the client's first frame says where it is.
@@ -1434,6 +1529,7 @@ impl Core {
             topics_url: self.cfg.topics_url.clone(),
             topics_token: self.cfg.token.clone(),
             log_path: self.cfg.log_path.clone(),
+            dev_commands: self.cfg.dev || self.cfg.dev_commands,
         }));
         self.send_desired_world(true);
     }
@@ -2085,9 +2181,14 @@ impl Core {
     }
 
     fn on_control_command(&mut self, conn: ConnId, cmd: cp::Command) {
+        self.control_command(Origin::Control(conn, cmd.id), cmd.op);
+    }
+
+    /// A control-channel command, from KSP or from a debug peer: one path
+    /// for both, the answer to `origin`.
+    fn control_command(&mut self, origin: Origin, op: Option<cp::command::Op>) {
         use cp::command::Op;
-        let origin = Origin::Control(conn, cmd.id);
-        let Some(op) = cmd.op else {
+        let Some(op) = op else {
             self.reply(origin, Outcome::new(cp::Status::InvalidArgument, "command without an operation"));
             return;
         };
@@ -2176,7 +2277,10 @@ impl Core {
         }
         let Some(doc) = self.world.editor.as_ref() else { return };
         let index: BTreeMap<PartId, usize> = doc.craft_parts().enumerate().map(|(i, p)| (p.id, i)).collect();
+        self.last_directive = self.last_directive.wrapping_add(1).max(1);
+        self.directive_sent = Some(self.last_directive);
         let directive = cp::SetEditorCraft {
+            directive: self.last_directive,
             revision: doc.revision,
             name: doc.name.clone(),
             parts: doc
@@ -2484,6 +2588,18 @@ impl Core {
     fn op_structure_changed(&mut self, changed: &cp::StructureChanged) -> Outcome {
         if let Some(refused) = self.not_in_editor() {
             return refused;
+        }
+        // A report from an editor that has since been told to hold
+        // something else (another peer changed the document) describes
+        // what is no longer the document: it changes nothing.
+        if let Some(last) = self.directive_sent {
+            if changed.based_on != last {
+                log::info!(target: "craft", "a structure report based on directive {} crossed directive {last}; it changes nothing", changed.based_on);
+                return Outcome::new(
+                    cp::Status::Superseded,
+                    format!("the editor was told to hold directive {last} after this report (based on {})", changed.based_on),
+                );
+            }
         }
         let report = craft::Report {
             name: changed.name.clone(),
@@ -2825,6 +2941,310 @@ impl Core {
             self.pending_separations.push(PendingSeparation { id, original: vessel, new, pose });
             self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result }));
         }
+    }
+
+    // ---- Debug channel (proto/nova_debug.proto; development only) ----------
+
+    fn debug_send(&mut self, conn: ConnId, id: u32, kind: dp::debug_response::Kind) {
+        self.out.debug.push((conn, dp::DebugResponse { id, kind: Some(kind) }));
+    }
+
+    fn debug_error(&mut self, conn: ConnId, id: u32, message: impl Into<String>) {
+        self.debug_send(conn, id, dp::debug_response::Kind::Error(message.into()));
+    }
+
+    fn debug_reject(&mut self, conn: ConnId, id: u32, message: String) {
+        log::warn!(target: "debug", "rejecting debug connection {conn}: {message}");
+        self.debug_send(conn, id, dp::debug_response::Kind::Reject(dp::Reject { message }));
+        self.debug_conns.remove(&conn);
+        self.out.close_debug.push(conn);
+    }
+
+    fn on_debug(&mut self, conn: ConnId, req: dp::DebugRequest) {
+        use dp::debug_request::Kind;
+        let Some(welcomed) = self.debug_conns.get(&conn).map(|c| c.welcomed) else { return };
+        let id = req.id;
+        let Some(kind) = req.kind else {
+            if !welcomed {
+                return self.debug_reject(conn, id, "the first request must be Hello".into());
+            }
+            return self.debug_error(conn, id, "a request with nothing in it");
+        };
+        if let Kind::Hello(hello) = kind {
+            if welcomed {
+                return self.debug_error(conn, id, "this connection has already said Hello");
+            }
+            if !(self.cfg.dev || self.cfg.dev_commands) {
+                return self.debug_reject(conn, id, "development commands are off".into());
+            }
+            if hello.protocol != dp::PROTOCOL {
+                let message = format!("nova-server speaks debug protocol {}, this peer speaks {}", dp::PROTOCOL, hello.protocol);
+                return self.debug_reject(conn, id, message);
+            }
+            if !(self.cfg.dev && hello.token.is_empty()) && hello.token != self.cfg.token {
+                return self.debug_reject(conn, id, "wrong token".into());
+            }
+            let client: String = hello.client.chars().take(200).collect();
+            log::info!(target: "debug", "debug peer {conn} connected: {client:?}");
+            if let Some(c) = self.debug_conns.get_mut(&conn) {
+                c.welcomed = true;
+                c.client = client;
+            }
+            let welcome = dp::Welcome { protocol: dp::PROTOCOL, build: self.cfg.build.clone(), instance: self.cfg.instance.clone() };
+            return self.debug_send(conn, id, dp::debug_response::Kind::Welcome(welcome));
+        }
+        if !welcomed {
+            return self.debug_reject(conn, id, "the first request must be Hello".into());
+        }
+        match kind {
+            Kind::Hello(_) => {}
+            Kind::Status(_) => {
+                let reply = self.debug_status();
+                self.debug_send(conn, id, dp::debug_response::Kind::Status(reply));
+            }
+            Kind::Inspect(i) => match self.inspect(&i.root, i.id) {
+                Ok(text) => self.debug_send(conn, id, dp::debug_response::Kind::Text(text)),
+                Err(why) => self.debug_error(conn, id, why),
+            },
+            Kind::Control(cmd) => {
+                use cp::command::Op;
+                // KSP's reports of its own state are KSP's to make.
+                let ksp_only = match &cmd.op {
+                    Some(Op::ReportInstall(_)) => Some("ReportInstall"),
+                    Some(Op::ReportPartGeometry(_)) => Some("ReportPartGeometry"),
+                    Some(Op::StructureChanged(_)) => Some("StructureChanged"),
+                    _ => None,
+                };
+                match ksp_only {
+                    Some(what) => self.debug_error(conn, id, format!("{what} is KSP's report of its own state; only KSP sends it")),
+                    None => self.control_command(Origin::Debug(conn, id), cmd.op),
+                }
+            }
+            // Relayed to KSP by the network layer, which answers them; one
+            // that reaches the core has no KSP to go to.
+            Kind::Eval(_) | Kind::Screenshot(_) => self.debug_error(conn, id, "this server has no relay to KSP"),
+            Kind::Advance(a) => {
+                let outcome = self.debug_advance(a.seconds);
+                self.debug_clock_answer(conn, id, outcome);
+            }
+            Kind::Run(r) => {
+                let outcome = self.debug_run(r.rate);
+                self.debug_clock_answer(conn, id, outcome);
+            }
+            Kind::Stop(_) => {
+                if self.run.is_some() {
+                    // Where it had got to, then no further.
+                    self.on_tick_to(self.now);
+                    self.run = None;
+                    self.hold_clock();
+                    log::info!(target: "debug", "the debug channel's clock stopped at UT {:.3}", self.world.ut);
+                }
+                self.debug_clock_answer(conn, id, Ok(()));
+            }
+        }
+    }
+
+    fn debug_clock_answer(&mut self, conn: ConnId, id: u32, outcome: Result<(), String>) {
+        match outcome {
+            Ok(()) => {
+                let clock = self.clock_reply();
+                self.debug_send(conn, id, dp::debug_response::Kind::Clock(clock));
+            }
+            Err(why) => self.debug_error(conn, id, why),
+        }
+    }
+
+    fn clock_reply(&self) -> dp::ClockReply {
+        let c = self.clock_frame();
+        dp::ClockReply {
+            ut: self.world.ut,
+            rate: c.rate,
+            paused: c.paused,
+            simulated_through_ut: self.sims.simulated_through().map_or(self.world.ut, |t| t.min(self.world.ut)),
+            running: self.run.is_some(),
+        }
+    }
+
+    fn debug_status(&self) -> dp::StatusReply {
+        dp::StatusReply {
+            announcement: self.announcement.clone(),
+            ksp_attached: self.control.is_some(),
+            ksp_client: self.control_client.clone(),
+            scene: format!("{:?}", self.world.scene),
+            active_vessel: self.world.active_vessel,
+            vessels: self.world.vessels.len() as u32,
+            clock: Some(self.clock_reply()),
+            topic_connections: self.topic_conns.values().filter(|c| c.welcomed).count() as u32,
+            debug_connections: self.debug_conns.values().filter(|c| c.welcomed).count() as u32,
+        }
+    }
+
+    /// The clock belongs to KSP's frames while one is attached.
+    fn debug_clock_refusal(&self) -> Option<String> {
+        self.control.is_some().then(|| "a KSP is attached: its frames own the clock".to_string())
+    }
+
+    fn debug_advance(&mut self, seconds: f64) -> Result<(), String> {
+        if let Some(why) = self.debug_clock_refusal() {
+            return Err(why);
+        }
+        if !(0.0..=MAX_DEBUG_ADVANCE).contains(&seconds) {
+            return Err(format!("cannot advance by {seconds} s: give 0 to {MAX_DEBUG_ADVANCE} s"));
+        }
+        let to = (self.world.ut + seconds).min(MAX_UT);
+        self.advance_without_ksp(to);
+        // A running clock carries on from here.
+        self.hold_clock();
+        Ok(())
+    }
+
+    fn debug_run(&mut self, rate: f64) -> Result<(), String> {
+        if let Some(why) = self.debug_clock_refusal() {
+            return Err(why);
+        }
+        if !(rate.is_finite() && rate > 0.0 && rate <= MAX_DEBUG_RATE) {
+            return Err(format!("cannot run at {rate}x: give a rate above 0, at most {MAX_DEBUG_RATE}"));
+        }
+        // Where a clock already running has got to, first.
+        if self.run.is_some() {
+            self.on_tick_to(self.now);
+        }
+        self.run = Some(rate);
+        self.clock.rate = rate;
+        self.clock.nominal = rate;
+        self.clock.paused = false;
+        self.hold_clock();
+        log::info!(target: "debug", "the debug channel runs the clock at {rate}x from UT {:.3}", self.world.ut);
+        Ok(())
+    }
+
+    fn on_tick(&mut self) {
+        if self.run.is_some() {
+            self.on_tick_to(self.now);
+        }
+    }
+
+    /// Advance the world to where the running clock is at server time
+    /// `now`.
+    fn on_tick_to(&mut self, now: f64) {
+        let Some(rate) = self.run else { return };
+        if self.control.is_some() {
+            return;
+        }
+        let elapsed = (now - self.clock.time).max(0.0);
+        let to = (self.clock.ut + rate * elapsed).min(MAX_UT);
+        if to > self.world.ut {
+            self.advance_without_ksp(to);
+        }
+    }
+
+    /// With no KSP, move the world to `ut` as a frame would: nothing is
+    /// held by KSP's physics, so every vessel rides its rails; the resource
+    /// simulations, trajectories and their events advance.
+    fn advance_without_ksp(&mut self, ut: f64) {
+        if !(ut.is_finite() && ut >= self.world.ut) {
+            return;
+        }
+        let ids: Vec<VesselId> = self.world.vessels.keys().copied().collect();
+        for id in ids {
+            self.put_on_rails(id);
+        }
+        self.solve_dirty();
+        self.advance_to(ut);
+        self.propagate();
+        self.solve_dirty();
+    }
+
+    /// A part of the server's state as text (proto/nova_debug.proto,
+    /// Inspect). Reads only.
+    fn inspect(&self, root: &str, id: u32) -> Result<String, String> {
+        let ut = self.world.ut;
+        Ok(match root {
+            "world" => format!("{:#?}", self.world),
+            "vessel" => {
+                let v = self.world.vessels.get(&id).ok_or_else(|| format!("no vessel {id}"))?;
+                format!("{v:#?}")
+            }
+            "group" => {
+                let group = resources::GroupId(id);
+                let members = self.sims.members(group);
+                let sim = self.sims.describe_group(group).ok_or_else(|| {
+                    match self.sims.group_of(id) {
+                        Some(g) => format!("no group {id}; vessel {id} is in group {}", g.0),
+                        None => format!("no group {id} (simulated groups: {:?})", self.sims.groups().iter().map(|g| g.0).collect::<Vec<_>>()),
+                    }
+                })?;
+                format!("group {id}\nmembers: {members:?}\nworld UT: {ut}\n{sim}")
+            }
+            "trajectory" => {
+                let v = self.world.vessels.get(&id).ok_or_else(|| format!("no vessel {id}"))?;
+                format!("vessel {id} ({})\norbit: {:#?}\nsurface: {:#?}\ntrajectory: {:#?}", v.name, v.orbit, v.surface, v.trajectory)
+            }
+            "proximity" => {
+                let mut text = format!(
+                    "scene: {:?}\nactive vessel: {}\nactive position: {:?}\nmaterialised (bubble): {:?}\nenter below {BUBBLE_ENTER} m, leave above {BUBBLE_LEAVE} m ({BUBBLE_LEAVE_FLYING} m flying)\n",
+                    self.world.scene, self.world.active_vessel, self.active_position, self.bubble
+                );
+                let active = self.world.vessels.get(&self.world.active_vessel).map(|a| a.position_at(&self.bodies, ut));
+                for v in self.world.vessels.values() {
+                    let (b, p) = v.position_at(&self.bodies, ut);
+                    let d = match active {
+                        Some((ab, ap)) if ab == b => format!("{:.1} m", distance(p, ap)),
+                        Some(_) => "another body".to_string(),
+                        None => "-".to_string(),
+                    };
+                    text.push_str(&format!(
+                        "vessel {} {:?}: body {b}, {d} from the active vessel, {}, {:?}, {}\n",
+                        v.id,
+                        v.name,
+                        if self.bubble.contains(&v.id) { "materialised" } else { "ghost" },
+                        v.kinematics.situation,
+                        if v.on_rails() { "on rails" } else { "under physics" },
+                    ));
+                }
+                text
+            }
+            "craft" => format!(
+                "document: {:#?}\nhistory: {} undo, {} redo\nsaved as: {:?}\nunsaved: {}\nlast directive sent: {:?} (minted {})\ncraft files: {:#?}",
+                self.world.editor,
+                self.history.undo_steps(),
+                self.history.redo_steps(),
+                self.saved.as_ref().map(|s| s.file.as_str()),
+                self.unsaved(),
+                self.directive_sent,
+                self.last_directive,
+                self.craft_files
+            ),
+            "clients" => {
+                let mut text = format!(
+                    "control: {:?} ({:?})\ncontrol connections not yet welcomed: {:?}\nscene told: {:?}\nactive told: {:?}\nawaiting frame: {}\n",
+                    self.control, self.control_client, self.control_unwelcomed, self.client_scene, self.client_active, self.awaiting_frame
+                );
+                text.push_str(&format!("topic connections: {:#?}\n", self.topic_conns));
+                text.push_str(&format!("debug connections: {:#?}\n", self.debug_conns));
+                text
+            }
+            "config" => {
+                let mut cfg = self.cfg.clone();
+                if !cfg.token.is_empty() {
+                    cfg.token = "(set)".into();
+                }
+                format!(
+                    "{cfg:#?}\ncatalogue: {}\n  parts: {} ({} stand-ins)\n  resources: {}\n  crafts: {:?}\n  problems: {:#?}\n  warnings: {:#?}\ninstall failure: {:?}\nbodies: {}\nsimulation workers: {}",
+                    self.catalog.origin(),
+                    self.catalog.parts().count(),
+                    self.catalog.parts().filter(|p| p.stand_in).count(),
+                    self.catalog.resources().count(),
+                    self.catalog.crafts().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                    self.catalog.problems(),
+                    self.catalog.warnings(),
+                    self.install_failure,
+                    self.bodies.bodies().len(),
+                    self.sims.workers(),
+                )
+            }
+            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, proximity, craft, clients, config")),
+        })
     }
 
     // ---- Topic channel -----------------------------------------------------

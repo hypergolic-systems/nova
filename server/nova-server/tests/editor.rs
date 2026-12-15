@@ -845,7 +845,28 @@ impl Session {
         self.feed(Input::Topic(UI, tp::ClientMessage { kind: Some(kind) }))
     }
 
+    /// A report that does not say is based on the last directive the
+    /// server sent: the mod holds every one it is sent.
+    fn based(&self, mut op: cp::command::Op) -> cp::command::Op {
+        if let cp::command::Op::StructureChanged(r) = &mut op {
+            if r.based_on == 0 {
+                r.based_on = self
+                    .outs
+                    .iter()
+                    .flat_map(|o| &o.control)
+                    .filter_map(|(_, m)| match &m.kind {
+                        Some(cp::server_to_client::Kind::SetEditorCraft(c)) => Some(c.directive),
+                        _ => None,
+                    })
+                    .last()
+                    .unwrap_or(0);
+            }
+        }
+        op
+    }
+
     fn command(&mut self, op: cp::command::Op) -> cp::CommandResult {
+        let op = self.based(op);
         let id = self.next;
         self.next += 1;
         let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
@@ -1203,6 +1224,7 @@ impl Session {
     }
 
     fn status(&mut self, op: cp::command::Op) -> cp::Status {
+        let op = self.based(op);
         let id = self.next;
         self.next += 1;
         let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
@@ -1838,6 +1860,10 @@ fn starting_amounts_and_an_emptied_tank_are_the_players_and_survive_undo_copy_ba
     assert!(tanks_of(&craft(&mut ui), upper_tank).iter().all(|t| t.amount == t.capacity && t.capacity > 0.0));
     ok(&mut ui, loadout(vec![upper_tank], vec![]));
 
+    // The editor holds what the undos and redos told it to, as the mod
+    // does before its next report (a report based on an older directive
+    // is stale).
+    e.follow(&mut c).unwrap();
     // A copy starts as its source: the same amounts, and emptied if its
     // source was.
     let copies = e.copy(k.upper_tank);
@@ -2169,7 +2195,9 @@ fn a_tank_marked_as_feeding_a_stage_supplies_its_engines_and_the_mark_is_configu
     assert_eq!(craft_of(&craft(&mut ui)), craft_of(&built));
     ok(&mut ui, Op::RedoCraft(tp::RedoCraft {}));
     assert_eq!(craft_of(&craft(&mut ui)), craft_of(&marked));
-    // A copy takes its source's marks.
+    // A copy takes its source's marks; the editor first holds what the
+    // undo and redo told it to.
+    e.follow(&mut c).unwrap();
     let copies = e.copy(drop_left);
     e.attach(copies[0], left).unwrap();
     e.sync(&mut c).unwrap();

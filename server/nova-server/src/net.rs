@@ -1,18 +1,21 @@
-//! IO at the edge: the two listeners, one task per connection, and the single
-//! loop that feeds [`Core`]. Nothing here knows what the messages mean.
+//! IO at the edge: the listeners (control, topics, and with development
+//! commands the debug channel), one task per connection, and the single
+//! loop that feeds [`Core`]. Nothing here knows what the messages mean,
+//! except the two things handled outside the core: KSP's log, and the
+//! debug channel's relays of evaluation and screenshots to KSP.
 //!
 //! A connection is a reader task and a writer task joined to the core loop by
 //! channels. The channel to a connection's writer is bounded: a peer that
 //! stops reading is disconnected when it fills, so it cannot make the server
 //! hold unbounded memory or stall anyone else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use nova_proto::{control as cp, framing, topics as tp};
+use nova_proto::{control as cp, debug as dp, framing, topics as tp};
 use prost::Message as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -34,6 +37,15 @@ const OUT_QUEUE: usize = 1024;
 const TOPIC_IDLE: Duration = Duration::from_secs(30);
 /// Largest topic-channel message accepted from a client.
 const TOPIC_MAX_MESSAGE: usize = 1 << 20;
+/// How long a relay to KSP (evaluation, screenshot) waits for its answer
+/// when the request does not say.
+const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest a request may ask a relay to wait.
+const RELAY_TIMEOUT_MAX: Duration = Duration::from_secs(600);
+/// Relays waiting for KSP at once, over every debug connection.
+const RELAYS_MAX: usize = 256;
+/// How often the clock a debug peer runs (`Run`) is advanced.
+const TICK: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -51,16 +63,30 @@ pub struct Options {
 pub struct Listeners {
     pub control: TcpListener,
     pub topics: TcpListener,
+    /// The debug channel (proto/nova_debug.proto): only with development
+    /// commands on.
+    pub debug: Option<TcpListener>,
 }
 
 impl Listeners {
-    /// Bind both listeners on the one address `ip`, never on every
-    /// interface. Port 0 picks a free one.
-    pub async fn bind(ip: std::net::IpAddr, control_port: u16, topics_port: u16) -> std::io::Result<Self> {
-        Ok(Listeners {
-            control: TcpListener::bind(SocketAddr::from((ip, control_port))).await?,
-            topics: TcpListener::bind(SocketAddr::from((ip, topics_port))).await?,
-        })
+    /// Bind the listeners on the one address `ip`, never on every
+    /// interface. Port 0 picks a free one. `debug_port` is `None` when
+    /// development commands are off: then there is no debug listener.
+    pub async fn bind(ip: std::net::IpAddr, control_port: u16, topics_port: u16, debug_port: Option<u16>) -> std::io::Result<Self> {
+        let control = TcpListener::bind(SocketAddr::from((ip, control_port))).await?;
+        let topics = TcpListener::bind(SocketAddr::from((ip, topics_port))).await?;
+        let debug = match debug_port {
+            Some(port) => Some(TcpListener::bind(SocketAddr::from((ip, port))).await?),
+            None => None,
+        };
+        Ok(Listeners { control, topics, debug })
+    }
+}
+
+async fn accept_debug(listener: &Option<TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
+    match listener {
+        Some(l) => l.accept().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -155,6 +181,51 @@ async fn control_conn(id: ConnId, stream: TcpStream, events: mpsc::Sender<Event>
     write_loop(w, rx).await;
     reader.abort();
     let _ = events.send(Event::Input(Input::ControlClosed(id))).await;
+}
+
+/// A debug connection: framed as the control channel, `DebugRequest` in,
+/// `DebugResponse` out. A frame that does not decode ends it.
+async fn debug_conn(id: ConnId, stream: TcpStream, events: mpsc::Sender<Event>, rx: mpsc::Receiver<Out>) {
+    let _ = stream.set_nodelay(true);
+    let (mut r, w) = stream.into_split();
+    let _ = events.send(Event::Input(Input::DebugOpened(id))).await;
+
+    let reader_events = events.clone();
+    let reader = tokio::spawn(async move {
+        loop {
+            let mut head = [0u8; 4];
+            if r.read_exact(&mut head).await.is_err() {
+                break;
+            }
+            let len = match framing::check_len(u32::from_le_bytes(head)) {
+                Ok(len) => len,
+                Err(e) => {
+                    log::warn!(target: "debug", "connection {id}: {e}");
+                    break;
+                }
+            };
+            let mut body = vec![0u8; len];
+            if r.read_exact(&mut body).await.is_err() {
+                break;
+            }
+            match dp::DebugRequest::decode(body.as_slice()) {
+                Ok(msg) => {
+                    if reader_events.send(Event::Input(Input::Debug(id, msg))).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    log::warn!(target: "debug", "connection {id}: undecodable message: {e}");
+                    break;
+                }
+            }
+        }
+        let _ = reader_events.send(Event::Input(Input::DebugClosed(id))).await;
+    });
+
+    write_loop(w, rx).await;
+    reader.abort();
+    let _ = events.send(Event::Input(Input::DebugClosed(id))).await;
 }
 
 async fn topic_conn(
@@ -254,6 +325,7 @@ async fn topic_conn(
 struct Router {
     control: HashMap<ConnId, mpsc::Sender<Out>>,
     topics: HashMap<ConnId, mpsc::Sender<Out>>,
+    debug: HashMap<ConnId, mpsc::Sender<Out>>,
 }
 
 impl Router {
@@ -287,14 +359,138 @@ impl Router {
                 let _ = tx.try_send(Out::Close);
             }
         }
+        for (conn, msg) in out.debug {
+            follow_up.extend(self.send_debug(conn, &msg));
+        }
+        for conn in out.close_debug {
+            if let Some(tx) = self.debug.remove(&conn) {
+                let _ = tx.try_send(Out::Close);
+            }
+        }
         follow_up
+    }
+
+    /// One response to a debug peer; the peer is dropped if it is not
+    /// reading.
+    fn send_debug(&mut self, conn: ConnId, msg: &dp::DebugResponse) -> Option<Input> {
+        let tx = self.debug.get(&conn)?;
+        if tx.try_send(Out::Bytes(framing::encode(msg))).is_err() {
+            log::warn!(target: "debug", "connection {conn} is not reading; dropping it");
+            self.debug.remove(&conn);
+            return Some(Input::DebugClosed(conn));
+        }
+        None
+    }
+}
+
+/// A debug peer's request relayed to KSP, waiting for its answer.
+struct Relay {
+    conn: ConnId,
+    request: u32,
+    deadline: tokio::time::Instant,
+    what: &'static str,
+}
+
+/// The debug channel's relays to KSP (`DevEval`, `DevScreenshot`): outside
+/// the core, like KSP's log, since they do not touch the world. Each
+/// relayed request gets an id of the server's; the answer goes back to the
+/// debug peer that asked, under its own request id.
+#[derive(Default)]
+struct Relays {
+    next: u32,
+    waiting: BTreeMap<u32, Relay>,
+    /// Debug connections the core has welcomed.
+    welcomed: HashSet<ConnId>,
+}
+
+impl Relays {
+    fn answer(router: &mut Router, conn: ConnId, request: u32, kind: dp::debug_response::Kind) -> Option<Input> {
+        router.send_debug(conn, &dp::DebugResponse { id: request, kind: Some(kind) })
+    }
+
+    /// A debug request to relay; `ksp` is the welcomed control connection.
+    fn relay(&mut self, router: &mut Router, ksp: Option<ConnId>, conn: ConnId, req: dp::DebugRequest) -> Vec<Input> {
+        use dp::debug_request::Kind;
+        let (what, timeout_ms) = match &req.kind {
+            Some(Kind::Eval(e)) => ("evaluation", e.timeout_ms),
+            Some(Kind::Screenshot(s)) => ("screenshot", s.timeout_ms),
+            _ => return Vec::new(),
+        };
+        let error = |router: &mut Router, why: String| Self::answer(router, conn, req.id, dp::debug_response::Kind::Error(why));
+        let Some(ksp) = ksp else {
+            return error(router, format!("no KSP is attached: there is nothing to ask for a {what}")).into_iter().collect();
+        };
+        if self.waiting.len() >= RELAYS_MAX {
+            return error(router, format!("{RELAYS_MAX} requests to KSP are already waiting")).into_iter().collect();
+        }
+        self.next = self.next.wrapping_add(1).max(1);
+        let id = self.next;
+        let kind = match req.kind {
+            Some(Kind::Eval(e)) => cp::server_to_client::Kind::DevEval(cp::DevEval { id, code: e.code, depth: e.depth, max_bytes: e.max_bytes }),
+            Some(Kind::Screenshot(s)) => cp::server_to_client::Kind::DevScreenshot(cp::DevScreenshot { id, max_width: s.max_width }),
+            _ => return Vec::new(),
+        };
+        let timeout = if timeout_ms == 0 { RELAY_TIMEOUT } else { Duration::from_millis(timeout_ms.into()).min(RELAY_TIMEOUT_MAX) };
+        let Some(tx) = router.control.get(&ksp) else {
+            return error(router, format!("no KSP is attached: there is nothing to ask for a {what}")).into_iter().collect();
+        };
+        if tx.try_send(Out::Bytes(framing::encode(&cp::ServerToClient { kind: Some(kind) }))).is_err() {
+            log::warn!(target: "control", "connection {ksp} is not reading; dropping it");
+            router.control.remove(&ksp);
+            let mut follow = vec![Input::ControlClosed(ksp)];
+            follow.extend(error(router, "KSP is not reading its connection".into()));
+            return follow;
+        }
+        log::debug!(target: "debug", "relayed {what} {id} for debug connection {conn} (request {})", req.id);
+        self.waiting.insert(id, Relay { conn, request: req.id, deadline: tokio::time::Instant::now() + timeout, what });
+        Vec::new()
+    }
+
+    /// KSP's answer to a relayed request. One nobody waits for (it came
+    /// too late) is dropped.
+    fn answered(&mut self, router: &mut Router, id: u32, kind: dp::debug_response::Kind) -> Option<Input> {
+        let Some(relay) = self.waiting.remove(&id) else {
+            log::debug!(target: "debug", "KSP answered request {id}, which nobody waits for any more");
+            return None;
+        };
+        Self::answer(router, relay.conn, relay.request, kind)
+    }
+
+    fn next_deadline(&self) -> Option<tokio::time::Instant> {
+        self.waiting.values().map(|r| r.deadline).min()
+    }
+
+    /// Answer every relay past its deadline with an error.
+    fn expire(&mut self, router: &mut Router, now: tokio::time::Instant) -> Vec<Input> {
+        let late: Vec<u32> = self.waiting.iter().filter(|(_, r)| r.deadline <= now).map(|(id, _)| *id).collect();
+        let mut follow = Vec::new();
+        for id in late {
+            if let Some(r) = self.waiting.remove(&id) {
+                let why = format!("KSP did not answer the {} in time", r.what);
+                follow.extend(Self::answer(router, r.conn, r.request, dp::debug_response::Kind::Error(why)));
+            }
+        }
+        follow
+    }
+
+    /// KSP went away: nothing it was asked will be answered.
+    fn abandon(&mut self, router: &mut Router) -> Vec<Input> {
+        let mut follow = Vec::new();
+        for (_, r) in std::mem::take(&mut self.waiting) {
+            let why = format!("KSP disconnected before answering the {}", r.what);
+            follow.extend(Self::answer(router, r.conn, r.request, dp::debug_response::Kind::Error(why)));
+        }
+        follow
     }
 }
 
 /// Serve until told to stop. Returns the reason.
 pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Instant) -> String {
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
-    let mut router = Router { control: HashMap::new(), topics: HashMap::new() };
+    let mut router = Router { control: HashMap::new(), topics: HashMap::new(), debug: HashMap::new() };
+    let mut relays = Relays::default();
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut next_conn: ConnId = 1;
     // KSP's log (`KspLog`) never reaches the core: it is written here, for
     // the connection the core last welcomed, and the file starts again with
@@ -351,7 +547,15 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                 None => std::future::pending().await,
             }
         };
-        let input = tokio::select! {
+        let relay_deadline = relays.next_deadline();
+        let relay_timeout = async {
+            match relay_deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        let running = core.clock_running();
+        let queue: Vec<Input> = tokio::select! {
             accepted = listeners.control.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
                 let id = next_conn;
@@ -370,18 +574,55 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                 tokio::spawn(topic_conn(id, stream, opts.clone(), events_tx.clone(), rx));
                 continue;
             }
+            accepted = accept_debug(&listeners.debug) => {
+                let Ok((stream, _)) = accepted else { continue };
+                let id = next_conn;
+                next_conn += 1;
+                let (tx, rx) = mpsc::channel(OUT_QUEUE);
+                router.debug.insert(id, tx);
+                tokio::spawn(debug_conn(id, stream, events_tx.clone(), rx));
+                continue;
+            }
+            // Inputs only if answering made a debug peer's queue overflow.
+            _ = relay_timeout => relays.expire(&mut router, tokio::time::Instant::now()),
+            _ = tick.tick(), if running => vec![Input::Tick],
             event = events.recv() => match event {
-                Some(Event::Input(input)) => input,
+                Some(Event::Input(input)) => vec![input],
                 Some(Event::Stop(reason)) => break reason,
                 None => break "event channel closed".to_string(),
             },
             _ = linger => break "the KSP client did not come back".to_string(),
         };
 
-        let mut queue = vec![input];
+        let mut queue = queue;
         let mut goodbye = false;
         while let Some(input) = queue.pop() {
             let input = match input {
+                Input::Debug(id, req)
+                    if relays.welcomed.contains(&id)
+                        && matches!(req.kind, Some(dp::debug_request::Kind::Eval(_)) | Some(dp::debug_request::Kind::Screenshot(_))) =>
+                {
+                    queue.extend(relays.relay(&mut router, log_conn, id, req));
+                    continue;
+                }
+                Input::Control(id, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::DevEvalResult(r)) }) if log_conn == Some(id) => {
+                    let kind = match r.outcome {
+                        Some(cp::dev_eval_result::Outcome::Json(json)) => dp::debug_response::Kind::Json(json),
+                        Some(cp::dev_eval_result::Outcome::Error(e)) => dp::debug_response::Kind::Error(e),
+                        None => dp::debug_response::Kind::Error("KSP answered with neither a value nor an error".into()),
+                    };
+                    queue.extend(relays.answered(&mut router, r.id, kind));
+                    continue;
+                }
+                Input::Control(id, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::DevScreenshotResult(r)) }) if log_conn == Some(id) => {
+                    let kind = match r.outcome {
+                        Some(cp::dev_screenshot_result::Outcome::Png(png)) => dp::debug_response::Kind::Png(png),
+                        Some(cp::dev_screenshot_result::Outcome::Error(e)) => dp::debug_response::Kind::Error(e),
+                        None => dp::debug_response::Kind::Error("KSP answered with neither a picture nor an error".into()),
+                    };
+                    queue.extend(relays.answered(&mut router, r.id, kind));
+                    continue;
+                }
                 Input::Control(id, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::KspLog(batch)) }) => {
                     if log_conn == Some(id) {
                         ksp_log.write(batch);
@@ -400,10 +641,15 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                     router.control.remove(id);
                     if log_conn == Some(*id) {
                         log_conn = None;
+                        queue.extend(relays.abandon(&mut router));
                     }
                 }
                 Input::TopicClosed(id) => {
                     router.topics.remove(id);
+                }
+                Input::DebugClosed(id) => {
+                    router.debug.remove(id);
+                    relays.welcomed.remove(id);
                 }
                 _ => {}
             }
@@ -413,6 +659,14 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                     log_conn = Some(*conn);
                     ksp_log.start();
                 }
+            }
+            for (conn, msg) in &out.debug {
+                if matches!(msg.kind, Some(dp::debug_response::Kind::Welcome(_))) {
+                    relays.welcomed.insert(*conn);
+                }
+            }
+            for conn in &out.close_debug {
+                relays.welcomed.remove(conn);
             }
             goodbye |= out.goodbye;
             queue.extend(router.route(out));
@@ -433,7 +687,7 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
     };
 
     // Clean shutdown: close every connection and let the writers finish.
-    for (_, tx) in router.control.drain().chain(router.topics.drain()) {
+    for (_, tx) in router.control.drain().chain(router.topics.drain()).chain(router.debug.drain()) {
         let _ = tx.try_send(Out::Close);
     }
     tokio::time::sleep(Duration::from_millis(50)).await;

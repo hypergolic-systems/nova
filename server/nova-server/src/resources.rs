@@ -260,6 +260,7 @@ enum WatchKey {
 }
 
 /// A vessel as a solver problem, and which solver entity is which.
+#[derive(Debug)]
 struct Layout {
     problem: Problem,
     stores: Vec<StoreKey>,
@@ -817,6 +818,7 @@ impl Touched {
 ///
 /// Everything in here is the group's own, so a `&mut GroupSim` can be given
 /// to a worker thread (it is `Send`: see `nova_highs` for the solver handle).
+#[derive(Debug)]
 struct GroupSim {
     /// The group's one member. With links this becomes the member list, and
     /// the layout below is built from all of them.
@@ -1465,6 +1467,7 @@ impl GroupSim {
 }
 
 /// Every resource group's simulation.
+#[derive(Debug)]
 pub struct Sims {
     groups: BTreeMap<GroupId, GroupSim>,
     /// The group each simulated vessel is in.
@@ -1575,6 +1578,12 @@ impl Sims {
             self.groups.remove(&id);
             self.group_of.retain(|_, g| *g != id);
         }
+    }
+
+    /// One group's simulation as text: its members, the solver problem
+    /// it was built from, the `Sim`'s state and clock (the debug channel).
+    pub fn describe_group(&self, group: GroupId) -> Option<String> {
+        self.groups.get(&group).map(|g| format!("{g:#?}"))
     }
 
     /// The UT every running simulation has reached, if any is running.

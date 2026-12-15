@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # nova-server for KSP on the laptop (`just laptop-server`): on the dev box's
-# tailnet address, fixed ports, the laptop's token, development commands on.
+# tailnet address, fixed ports (debug channel 47603), the laptop's token, development commands on.
 # Rebuilds and restarts it when server/, proto/ or data/ change; a failed
 # build keeps the running server. One server per KSP session: when KSP says
 # Goodbye the server exits and a fresh one is started.
@@ -37,11 +37,11 @@ started=0
 
 start() {
     "$bin" --listen "$ip" --advertise "$ip" --control-port 47600 --topics-port 47601 --token "$token" \
-        --no-parent-watch --linger-secs 86400 --dev-commands --data-dir "$data_dir" \
+        --debug-port 47603 --no-parent-watch --linger-secs 86400 --dev-commands --data-dir "$data_dir" \
         --gamedata "$gamedata" --definitions data &
     server=$!
     started=$(date +%s)
-    say "started nova-server (pid $server) on $ip:47600, topics ws://$ip:47601/topics; logs $data_dir/nova-server.log and KSP's $data_dir/ksp.log"
+    say "started nova-server (pid $server) on $ip:47600, topics ws://$ip:47601/topics, debug $ip:47603; logs $data_dir/nova-server.log and KSP's $data_dir/ksp.log"
 }
 
 stop() {
