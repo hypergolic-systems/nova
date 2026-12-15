@@ -78,13 +78,13 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 
 | Section | What it shows |
 |---|---|
-| System | Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its state and Extend / Retract. |
+| System | Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its state and EXT / RET. |
 | Crew | One group per crewed part, by title, with the number aboard; a row per kerbal with a trait letter (P, E, S, T) and name. |
 | Power | §5.2. |
 | Thermal | Heat producers (RTGs, ion engines) with temperature against limit and rate; radiators with what they reject and EXT / RET where they deploy; cryocoolers with their stage and heat. |
-| Propulsion | Engines with a state badge (BURN, IDLE, FLAME, OFF), thrust, and a switch to shut a staged engine down and start it again (ENG-11, ENG-20); nuclear engines as cards with the reactor's state, temperature and throttle; ion drives as cards with their heat, power and xenon, and a trip with RESET. |
+| Propulsion | Engines with a state badge (BURN, IDLE, FLAME, OFF), thrust, and STOP or START to shut a staged engine down and start it again (ENG-11, ENG-20); nuclear engines as cards with the reactor's state, temperature and throttle; ion drives as cards with their heat, power and xenon, and a trip with RESET. |
 | Tanks | §5.1. |
-| Science | Instruments, each experiment with its state and its drawing (atmospheric profile, temperature plot, orbit coverage, the goo chamber); data storage with its files. |
+| Science | Instruments, each experiment with its state, a switch to run it, and its drawing (atmospheric profile, temperature plot, orbit coverage, the goo chamber); data storage with VIEW for its files. |
 
 ### 5.1 Tanks in flight
 
