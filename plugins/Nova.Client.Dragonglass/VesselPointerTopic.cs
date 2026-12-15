@@ -36,7 +36,7 @@ namespace Nova.Client.Dragonglass {
     public override void WriteData(StringBuilder sb) => Pointer.WriteFrame(sb);
   }
 
-  // Puts Nova's topics (this one and ServerTopic) on Dragonglass's telemetry
+  // Puts Nova's topics (this one, ServerTopic and EditorStateTopic) on Dragonglass's telemetry
   // host. The host is made by Dragonglass's own Instantly addon; the order
   // of two such addons is not given, so wait for it.
   [KSPAddon(KSPAddon.Startup.Instantly, true)]
@@ -51,12 +51,13 @@ namespace Nova.Client.Dragonglass {
         if (host != null) {
           if (host.GetComponent<VesselPointerTopic>() == null) host.AddComponent<VesselPointerTopic>();
           if (host.GetComponent<ServerTopic>() == null) host.AddComponent<ServerTopic>();
-          Debug.Log("[Nova] NovaVesselPointer and NovaServer topics attached to Dragonglass's telemetry host");
+          if (host.GetComponent<EditorStateTopic>() == null) host.AddComponent<EditorStateTopic>();
+          Debug.Log("[Nova] NovaVesselPointer, NovaServer and NovaEditorState topics attached to Dragonglass's telemetry host");
           yield break;
         }
         yield return null;
       }
-      Debug.LogWarning("[Nova] Dragonglass's telemetry host was not found; the NovaVesselPointer and NovaServer topics are not published");
+      Debug.LogWarning("[Nova] Dragonglass's telemetry host was not found; the NovaVesselPointer, NovaServer and NovaEditorState topics are not published");
     }
   }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using KSP.UI.Screens;
 using UnityEngine;
 using P = Nova.Protocol.Control;
 
@@ -86,6 +87,71 @@ namespace Nova.Client {
         case "editor_new": return HookEditorNew();
         case "editor_open": return HookEditorOpen(args);
         case "editor_load_button": return EditorLogic.fetch != null && EditorLogic.fetch.loadBtn != null && EditorLogic.fetch.loadBtn.gameObject.activeInHierarchy;
+        // Stock's toolbar, which Nova's UI replaces (EditorActions.cs): is
+        // it shown, where it is, what the server's directives did to the
+        // editor, and what the editor shows ([tool, symmetry, mirror, snap,
+        // space], as the NovaEditorState topic says it).
+        case "editor_toolbar": {
+          Transform bar = StockToolbar(EditorLogic.fetch);
+          return new Dictionary<string, object> {
+            ["shown"] = StockToolbarShown(),
+            ["path"] = bar == null ? "" : PathOf(bar),
+            ["parts_list_shown"] = EditorPartList.Instance != null && EditorPartList.Instance.gameObject.activeInHierarchy,
+            ["actions"] = editorActionsDone,
+            ["last_action"] = editorLastAction,
+            ["state"] = EditorToolState.Frame(),
+            ["gizmo_tools_locked"] = InputLockManager.IsLocked(ControlTypes.EDITOR_GIZMO_TOOLS),
+            ["locks"] = string.Join(", ", new List<string>(InputLockManager.lockStack.Keys).ToArray()),
+            ["held"] = EditorLogic.SelectedPart != null,
+            ["fsm_state"] = EditorLogic.fetch != null ? EditorLogic.fetch.currentStateName : "",
+          };
+        }
+        // Carry out an EditorAction directive as if the server had sent it
+        // (the client's half alone; the scenarios send it through the
+        // server).
+        case "editor_action":
+          OnEditorAction(new P.EditorAction { Kind = (P.EditorActionKind)Convert.ToInt32(args["kind"]), Arg = args.ContainsKey("arg") ? Convert.ToUInt32(args["arg"]) : 0u });
+          return EditorToolState.Frame();
+        // Close every popup dialog as a player would (a new game's welcome
+        // to the editor holds the editor's locks, among them the offset and
+        // rotate tools', while it is up). Returns their titles.
+        case "dismiss_dialogs": {
+          var titles = new List<object>();
+          foreach (PopupDialog dialog in UnityEngine.Object.FindObjectsOfType<PopupDialog>()) {
+            titles.Add(dialog.dialogToDisplay != null ? dialog.dialogToDisplay.title : dialog.name);
+            dialog.Dismiss();
+          }
+          // The new game's welcome to the editor (ScenarioNewGameIntro)
+          // takes its lock off when its page is left, which dismissing
+          // the window does not do.
+          InputLockManager.RemoveControlLock("intro_Editor");
+          return titles;
+        }
+        // Where each control of stock's editor toolbar is in the UI's tree.
+        case "editor_ui_paths": {
+          EditorLogic e = EditorLogic.fetch;
+          var paths = new Dictionary<string, object>();
+          var named = new Dictionary<string, Component> {
+            ["save"] = e.saveBtn, ["launch"] = e.launchBtn, ["exit"] = e.exitBtn, ["new"] = e.newBtn, ["load"] = e.loadBtn,
+            ["tools"] = e.toolsUI, ["parts_tab"] = e.partPanelBtn, ["actions_tab"] = e.actionPanelBtn, ["crew_tab"] = e.crewPanelBtn,
+            ["cargo_tab"] = e.cargoPanelBtn, ["switch"] = e.switchEditorBtn, ["coords"] = e.coordSpaceBtn, ["radial"] = e.radialSymmetryBtn,
+            ["symmetry"] = e.symmetryButton, ["snap"] = e.angleSnapButton, ["name"] = e.shipNameField, ["description"] = e.shipDescriptionField,
+            ["flag"] = e.flagBrowserButton, ["parts_list"] = EditorPartList.Instance,
+          };
+          foreach (var kv in named) paths[kv.Key] = kv.Value == null ? "" : PathOf(kv.Value.transform);
+          Transform editorRoot = StockToolbar(e);
+          var children = new List<object>();
+          if (editorRoot != null) foreach (Transform child in editorRoot) children.Add(child.name + (child.gameObject.activeSelf ? "" : " (inactive)"));
+          paths["children_of_common"] = children;
+          return paths;
+        }
+        // Stock's staging stack, which Nova's UI replaces in the editor and
+        // in flight.
+        case "stock_stager_shown": {
+          StageManager stages = StageManager.Instance;
+          var anchor = stages == null ? null : HarmonyLib.AccessTools.Field(typeof(StageManager), "mainListAnchor")?.GetValue(stages) as Component;
+          return anchor != null && anchor.gameObject.activeInHierarchy;
+        }
         // Stock's revert to the editor (the pause menu's button).
         case "stock_revert_to_editor": FlightDriver.RevertToPrelaunch(EditorFacility.VAB); return true;
         case "failure_dialog": return failureShown;

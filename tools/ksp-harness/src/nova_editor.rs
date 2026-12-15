@@ -208,9 +208,19 @@ fn sorted(mut v: Vec<u32>) -> Vec<u32> {
 /// Stock's launch button, and the flight scene with the craft under
 /// physics. Returns the vessel's id.
 fn launch(ctx: &mut Ctx) -> Result<u32> {
+    launch_from(ctx, false)
+}
+
+/// The same from Nova's toolbar: the topic channel's EditorAction, which
+/// the server passes on to KSP, whose launch button it presses.
+fn launch_from(ctx: &mut Ctx, toolbar: bool) -> Result<u32> {
     synced(ctx)?;
     let before = f(&status(ctx)?["commands"]["launch"]["id"]);
-    nova(ctx, "editor_launch", json!({}))?;
+    if toolbar {
+        ui_command(ctx, editor_action(tp::EditorActionKind::Launch, 0), "the toolbar's launch is passed on")?;
+    } else {
+        nova(ctx, "editor_launch", json!({}))?;
+    }
     let s = wait_status(ctx, "the server's answer to the launch", 30, |s| {
         let c = &s["commands"]["launch"];
         c["done"] == true && f(&c["id"]) != before
@@ -852,6 +862,72 @@ fn configuration(doc: &tp::EditorCraft) -> (Vec<Vec<usize>>, Vec<Vec<(String, i6
     )
 }
 
+fn editor_action(kind: tp::EditorActionKind, arg: u32) -> tp::command::Op {
+    tp::command::Op::EditorAction(tp::EditorAction { kind: kind as i32, arg })
+}
+
+/// Wait for what stock's editor shows ([tool, symmetry, mirror, snap,
+/// space], as the NovaEditorState topic says it) to satisfy `want`.
+fn toolbar_state(ctx: &mut Ctx, what: &str, want: impl Fn(&[i64]) -> bool) -> Result<Vec<i64>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let t = nova(ctx, "editor_toolbar", json!({}))?;
+        let state: Vec<i64> = serde_json::from_str::<Vec<i64>>(t["state"].as_str().unwrap_or("null")).unwrap_or_default();
+        if state.len() == 5 && want(&state) {
+            ctx.check(true, format!("{what} ({state:?})"))?;
+            return Ok(state);
+        }
+        if Instant::now() > deadline {
+            bail!("{what}: the editor shows {t}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Nova's toolbar in place of stock's: stock's is not shown, and what
+/// Nova's asks of KSP (through the server) is done by stock's editor.
+fn toolbar(ctx: &mut Ctx) -> Result<()> {
+    use tp::EditorActionKind as K;
+    ctx.step("Nova's toolbar: stock's is hidden, and the toolbar's actions reach stock's editor through the server");
+    let t = nova(ctx, "editor_toolbar", json!({}))?;
+    ctx.check(t["shown"] == false && t["path"] != "", format!("stock's editor toolbar is not shown ({})", t["path"]))?;
+    ctx.check(t["parts_list_shown"] == true, "the parts list still is")?;
+    let start = toolbar_state(ctx, "the editor's state is published", |s| s[0] == 0)?;
+    ui_command(ctx, editor_action(K::Symmetry, 0), "one step more symmetry")?;
+    let more = toolbar_state(ctx, "stock's symmetry is one step on", |s| s[1] > start[1])?;
+    ui_command(ctx, editor_action(K::Symmetry, 1), "one step fewer")?;
+    toolbar_state(ctx, "and back", |s| s[1] == start[1])?;
+    ui_command(ctx, editor_action(K::SymmetryMethod, 0), "mirror for radial")?;
+    toolbar_state(ctx, "stock's symmetry method changed", |s| s[2] != more[2])?;
+    ui_command(ctx, editor_action(K::SymmetryMethod, 0), "and back")?;
+    toolbar_state(ctx, "and back", |s| s[2] == start[2])?;
+    ui_command(ctx, editor_action(K::AngleSnap, 0), "angle snap")?;
+    toolbar_state(ctx, "stock's angle snap changed", |s| s[3] != start[3])?;
+    ui_command(ctx, editor_action(K::AngleSnap, 0), "and back")?;
+    toolbar_state(ctx, "and back", |s| s[3] == start[3])?;
+    synced(ctx)?;
+    Ok(())
+}
+
+/// The toolbar's tools, once there is a craft: stock locks the offset and
+/// rotate tools while the editor is empty.
+fn toolbar_tools(ctx: &mut Ctx) -> Result<()> {
+    use tp::EditorActionKind as K;
+    // Stock's welcome to the building locks the tools while it is up; a
+    // player closes it first.
+    nova(ctx, "dismiss_dialogs", json!({}))?;
+    ui_command(ctx, editor_action(K::Tool, tp::EditorTool::Offset as u32), "the offset tool")?;
+    toolbar_state(ctx, "stock's tool is the offset tool", |s| s[0] == 1)?;
+    ui_command(ctx, editor_action(K::Tool, tp::EditorTool::Rotate as u32), "the rotate tool")?;
+    toolbar_state(ctx, "stock's tool is the rotate tool", |s| s[0] == 2)?;
+    ui_command(ctx, editor_action(K::Tool, tp::EditorTool::Place as u32), "the place tool")?;
+    toolbar_state(ctx, "and the place tool again", |s| s[0] == 0)?;
+    let t = nova(ctx, "editor_toolbar", json!({}))?;
+    ctx.check(f(&t["actions"]) >= 9.0, format!("each was carried out by the client ({})", t["actions"]))?;
+    synced(ctx)?;
+    Ok(())
+}
+
 fn ui_command(ctx: &mut Ctx, op: tp::command::Op, what: &str) -> Result<tp::EditorCraft> {
     let mut probe = ui(ctx)?;
     let (result, _) = probe.command(op)?;
@@ -893,9 +969,11 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let errors_from = ctx.driver.status()?["log"]["seq"].clone();
     let load_button = nova(ctx, "editor_load_button", json!({}))?;
     ctx.check(load_button == false, "stock's Load button, and so its craft browser, is not shown: craft files are the server's")?;
+    toolbar(ctx)?;
 
     ctx.step("build a craft and configure it");
     let b = build(ctx)?;
+    toolbar_tools(ctx)?;
     // The offset tool on the battery, so that the craft holds a part the
     // tool has moved.
     editor_op(ctx, "editor_offset", json!({"part": b.battery, "dy": 0.25}))?;
@@ -956,8 +1034,10 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let (e, undone) = check_same(ctx, "the addition undone")?;
     ctx.check(undone.parts.len() == 8 && !undone.parts.iter().any(|p| p.id == extra) && craft_difference(&now, &seen(&e), &identity(&now)).is_none(), "undone, it is the opened craft again")?;
 
-    ctx.step("launch the reopened craft and fly it");
-    let id = launch(ctx)?;
+    ctx.step("launch the reopened craft from Nova's toolbar and fly it");
+    let id = launch_from(ctx, true)?;
+    let stager = nova(ctx, "stock_stager_shown", json!({}))?;
+    ctx.check(stager == false, "stock's staging stack is not shown in flight: Nova's UI draws the vessel's staging")?;
     let vessels = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&vessels, id)?.clone();
     let flown = v["parts"].as_array().cloned().unwrap_or_default();
