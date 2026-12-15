@@ -1,19 +1,25 @@
 <script lang="ts">
-  // Test host: the staging stack and the tank loadout editor on the
-  // page's topic client, as the editor mounts them, with the craft's
-  // launch state beside them.
+  // Test host: the staging stack, the craft bar and the editor rack's
+  // Tanks section (the old TanksView) on the page's topic client, with the
+  // craft's launch state beside them.
   import CraftBar from '../../components/craft/CraftBar.svelte';
-  import TankLoadout from '../../components/loadout/TankLoadout.svelte';
+  import TanksView from '../../components/editor/TanksView.svelte';
   import StagingStack from '../../components/staging/StagingStack.svelte';
   import { useEditorCraft } from '../editor.svelte';
   import { stagingHeadline } from '../model';
 
   let { onhighlight }: { onhighlight?: (parts: number[]) => void } = $props();
   const craft = useEditorCraft({ highlight: (p) => onhighlight?.(p) });
+  // A part right-clicked in the scene, as EditorHud passes it on.
+  let focusPartId = $state<string | null>(null);
+  export function focusPart(id: string): void {
+    focusPartId = null;
+    queueMicrotask(() => (focusPartId = id));
+  }
 </script>
 
 <h1 data-test="headline">{stagingHeadline(craft.staging)}</h1>
 <p data-test="launch">{craft.status ? (craft.status.launchable ? 'launchable' : craft.status.problem) : ''}</p>
 <CraftBar model={craft.files} />
 <StagingStack model={craft.staging} />
-<TankLoadout model={craft.loadout} />
+<TanksView model={craft.loadout} {focusPartId} />

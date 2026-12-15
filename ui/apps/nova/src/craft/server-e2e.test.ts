@@ -67,8 +67,8 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
   it('undoes and redoes a loadout change', async () => {
     tanks().open(BOOSTERS);
     const before = tanks().slices(BOOSTERS);
-    tanks().type(BOOSTERS, 'RP1', '1000');
-    await idle('the loadout', () => tanks().slices(BOOSTERS)[0] === 'RP1 1000');
+    tanks().resize(BOOSTERS, 'RP1', 1000);
+    await idle('the loadout', () => !tanks().busy(BOOSTERS) && tanks().slices(BOOSTERS)[0] === 'RP1 1000');
 
     craft().click('Undo');
     await idle('the undo', () => tanks().slices(BOOSTERS)[0] === before[0]);
@@ -122,7 +122,7 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
     craft().click('New craft');
     await idle('the empty editor', () => s.stack.all().includes('No parts yet.'));
     expect(s.doc().parts).toHaveLength(0);
-    expect(tanks().all()).toBe('No tanks on this craft.');
+    expect(tanks().all()).toBe('NO TANKS');
     expect([craft().enabled('Undo'), craft().enabled('Redo'), craft().enabled('Save')]).toEqual([false, false, false]);
   });
 

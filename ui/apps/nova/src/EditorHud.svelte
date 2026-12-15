@@ -3,53 +3,51 @@
   //
   //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
   //      panel's TANKS view scrolls + auto-expands the matching tank
-  //      row. Tank-loadout editing lives there as one-click chips, so
-  //      the menu doesn't duplicate that surface.
+  //      row. Tank-loadout editing lives there, so the menu doesn't
+  //      duplicate that surface.
   //
   //   2. The right-click ContextMenu (this file) handles per-part
-  //      one-shot actions that don't merit a panel row: the decoupler
-  //      "Full Separation" toggle today, and whatever else gets layered
-  //      on later (engine-plate variant, fairing base mode, …).
+  //      one-shot actions that don't merit a panel row: "Part
+  //      information" today, which opens the part's card from the
+  //      server's catalogue (EDIT-36, ENG-22). The old menu's other
+  //      item, a decoupler's "Full Separation" (STAGE-12), needs
+  //      decoupler options on the craft document, which the server does
+  //      not have: it is not offered.
+  //
+  // Everything here is nova-server's craft document (EDITOR_CRAFT,
+  // CATALOG, through `staging/editor.svelte`); nothing reads the old
+  // mod's topics. Part ids are the server's, which are also KSP's
+  // `persistentId` (D18), so Dragonglass lights the same parts.
   //
   // Dragonglass's UIPartActionController patch vetoes the stock PAW
   // when Nova declares `editor/paw`, so right-clicks fan out via
-  // PawTopic without a stock window opening underneath.
-  //
-  // Flow for the menu:
-  //   1. Track cursor via a capture-phase mousedown listener — each
-  //      PawTopic pulse arrives shortly after the click that produced
-  //      it, so the most-recent mousedown coords anchor the menu at
-  //      the click.
-  //   2. On pulse, subscribe one-shot to NovaPartTopic. The first
-  //      frame's component list decides what items appear.
-  //   3. Items are derived by `buildItems(part)` — decoder kinds map
-  //      to MenuItem entries. Empty list → no menu opens.
-  //   4. Unsubscribe after the first frame: we don't keep the per-part
-  //      feed alive once we've snapshot it for menu-build time.
+  // PawTopic without a stock window opening underneath. The menu is
+  // anchored at the most recent mousedown (a capture-phase listener):
+  // each PawTopic pulse arrives shortly after the click that produced it.
 
   import { onDestroy } from 'svelte';
-  import { getKsp } from '@dragonglass/telemetry/svelte';
+  import { getKsp, useStageOps } from '@dragonglass/telemetry/svelte';
   import { PawTopic } from '@dragonglass/telemetry/core';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
-  import { NovaPartTopic, decodePart, type NovaPart } from './telemetry/nova-topics';
+  import type { DocPart } from './staging/model';
+  import { useEditorCraft } from './staging/editor.svelte';
 
   const ksp = getKsp();
+  const stageOps = useStageOps();
+  onDestroy(() => stageOps.setHighlightParts([]));
+  const craft = useEditorCraft({ highlight: (ids) => stageOps.setHighlightParts(ids.map(String)) });
 
   // ----- focusPartId (TANKS row focus) ---------------------------
 
-  // Most recent right-clicked part id. Reset is automatic: re-clicking
-  // the same part publishes the same id, which the panel sees as a new
-  // pulse via the $effect dependency on `focusPartId`. Cleared back to
-  // null after the panel has had a tick to react — avoids the row
-  // staying anchored after the user has moved on.
+  // Most recent right-clicked part id. Re-clicking the same part is a
+  // new pulse: it goes through null so the panel's effect runs again.
   let focusPartId = $state<string | null>(null);
 
   // ----- ContextMenu state ---------------------------------------
 
   let menu = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
-  let pendingPartSub: (() => void) | null = null;
 
   let cursorX = 0;
   let cursorY = 0;
@@ -62,32 +60,24 @@
     return () => document.removeEventListener('mousedown', onDown, true);
   });
 
+  // The part whose information is open (its definition name) and where.
+  let info = $state<{ name: string; x: number; y: number } | null>(null);
+  const infoDef = $derived(info ? craft.loadout.catalog?.parts?.get(info.name) : undefined);
+
+  // Dev only: open a part's card by definition name, as the part menu does
+  // (the browser has no KSP to right-click in). __novaPartInfo('rtg')
+  if (import.meta.env.DEV) {
+    (window as unknown as { __novaPartInfo: (n: string) => void }).__novaPartInfo = (n) => (info = { name: n, x: 200, y: 120 });
+  }
+
   // ----- Item factory --------------------------------------------
 
-  // Builds the per-component menu rows for a part. Add a block per
-  // virtual-component kind that exposes a player toggle here; each
-  // block is independent so a part with multiple kinds gets a
-  // combined menu in section order.
-  function buildItems(part: NovaPart, partId: string): MenuItem[] {
+  /** One-shot actions on a part, from the document and the catalogue. */
+  function buildItems(part: DocPart, x: number, y: number): MenuItem[] {
     const items: MenuItem[] = [];
-
-    for (const decoupler of part.decoupler) {
-      const on = decoupler.fullSeparation;
-      const usable = decoupler.canFullSeparate;
-      // Checkbox-style item. MenuItem has no native checked state, so
-      // encode it in the label with a leading marker. `[x]` / `[ ]`
-      // reads cleanly in the monospace menu font.
-      const marker = !usable ? '[—]' : on ? '[x]' : '[ ]';
-      const suffix = !usable ? '  (radial — N/A)' : '';
-      items.push({
-        label: `${marker} Full Separation${suffix}`,
-        disabled: !usable,
-        onSelect: () => {
-          ksp.send(NovaPartTopic(partId), 'setFullSeparation', !on);
-        },
-      });
+    if (craft.loadout.catalog?.parts?.has(part.name)) {
+      items.push({ label: 'Part information', onSelect: () => (info = { name: part.name, x, y }) });
     }
-
     return items;
   }
 
@@ -97,44 +87,25 @@
     const partId = Array.isArray(raw) && typeof raw[0] === 'string' ? raw[0] : null;
     if (!partId) return;
 
-    // Focus pulse for the vessel panel — same toggle-through-null
-    // trick so re-clicking the same part fires the $effect again.
+    // Focus pulse for the vessel panel — toggle through null so
+    // re-clicking the same part fires the $effect again.
     focusPartId = null;
     queueMicrotask(() => { focusPartId = partId; });
 
-    // Cancel any in-flight one-shot from a previous click.
-    pendingPartSub?.();
-    pendingPartSub = null;
-
-    const partTopic = NovaPartTopic(partId);
     const x = cursorX;
     const y = cursorY;
-
-    pendingPartSub = ksp.subscribe(partTopic, (frame) => {
-      // Tear down before mutating menu — `pendingPartSub` becomes
-      // stale once we've consumed the first frame.
-      pendingPartSub?.();
-      pendingPartSub = null;
-
-      const part = decodePart(frame);
-      const items = buildItems(part, partId);
-      menu = items.length > 0 ? { x, y, items } : null;
-    });
+    const part = craft.doc?.parts.find((p) => String(p.id) === partId);
+    const items = part ? buildItems(part, x, y) : [];
+    menu = items.length > 0 ? { x, y, items } : null;
   });
-
-  onDestroy(() => {
-    unsubPaw();
-    pendingPartSub?.();
-  });
+  onDestroy(unsubPaw);
 </script>
 
-<EditorVesselPanel {focusPartId} />
+<EditorVesselPanel {craft} {focusPartId} />
 
-<!-- Parts-list hover popup. Stock's `PartListTooltip` is suppressed by
-     a Harmony patch on `PartListTooltipController.OnPointerEnter`; this
-     subscribes to the singleton `NovaPartInfoTopic` that the same patch
-     drives, and renders the Nova-styled readout in its place. -->
-<PartInfoPopup />
+{#if infoDef && info}
+  <PartInfoPopup def={infoDef} x={info.x} y={info.y} onclose={() => (info = null)} />
+{/if}
 
 {#if menu}
   <ContextMenu items={menu.items} x={menu.x} y={menu.y} onDismiss={() => (menu = null)} />

@@ -1,36 +1,30 @@
 <script lang="ts">
-  // Vessel-wide list of tank parts in the editor's current ShipConstruct.
-  // Each tank part is one collapsible row; expanding it reveals the
-  // TankRowEditor body where capacity slices and starting amounts are
-  // edited. Right-click on a tank in the 3-D view scrolls the matching
-  // row into focus and forces it expanded (parent passes `focusPartId`).
+  // The tanks of the craft being built, from nova-server's craft document
+  // (EDITOR_CRAFT, through the loadout model of `staging/editor.svelte`).
+  // Each tank — or symmetry group loaded alike (TANK-47) — is one
+  // collapsible row; expanding it reveals the TankRowEditor body where
+  // capacity slices, starting amounts, insulation, balance and feed
+  // marks are edited. Right-click on a tank in the 3-D view scrolls the
+  // matching row into focus and forces it expanded (parent passes
+  // `focusPartId`).
   //
   // Pattern lifted from PowerView's hierarchical tree: chevron + display-
   // font heading, mono numerics in the totals column, hover wash on rows.
-  // No subgroup nesting — every tank part is a peer at the same level.
   //
-  // Per-part data flows through the same NovaPart/<id> topic the flight
-  // panels use; in the editor scope, NovaPartTopic.ResolveComponents
-  // reads from NovaPartModule.Components rather than the live
-  // VirtualVessel, so resource frames (amount/capacity per buffer) and
-  // the TankVolume kind frame both arrive populated.
-  //
-  // Live-apply: each row's onApply prop fans out via `setTankCustom`.
+  // The row says what the tank holds ("RP1 + LOX"), how many other stages
+  // it is marked to feed, and how full it starts (TANK-34). A tank not
+  // loaded yet and one the player emptied read differently (TANK-56); the
+  // note under the section heading counts them (TANK-30).
 
-  import { getKsp } from '@dragonglass/telemetry/svelte';
-  import { onDestroy, tick } from 'svelte';
-  import { useNovaEditorParts } from '../../telemetry/use-nova-parts.svelte';
-  import {
-    NovaPartTopic,
-    type NovaPart,
-    type TankCustomEntry,
-    type TankSlice,
-    type InsulationTier,
-  } from '../../telemetry/nova-topics';
+  import { tick } from 'svelte';
+  import { tankFill, tankOf } from '../../loadout/build';
+  import type { LoadoutModel, TankGroup } from '../../loadout/model';
   import { resourceMeta } from '../resource/resource-codes';
   import TankRowEditor from './TankRowEditor.svelte';
 
   interface Props {
+    /** The craft document's tanks, with their commands. */
+    model: LoadoutModel;
     /** Part id from the most recent right-click PAW pulse. When this
      *  changes, the matching row scrolls into view and forces open. */
     focusPartId: string | null;
@@ -38,92 +32,83 @@
      *  the ship under construction has no tank parts. */
     hasContent?: boolean;
   }
-  let { focusPartId, hasContent = $bindable(true) }: Props = $props();
+  let { model, focusPartId, hasContent = $bindable(true) }: Props = $props();
 
-  const ksp = getKsp();
-  const editorParts = useNovaEditorParts();
-
-  // Tank parts only — filter by NovaPart frame's tank[] component
-  // presence. Tank parts pop into the list once their first frame
-  // arrives; ordering matches structure publish order (= ship-tree order).
-  const tankParts = $derived(
-    editorParts.current.filter((p) => (p.state?.tank.length ?? 0) > 0),
-  );
+  // Through deriveds: the model's getters are read once per change.
+  const tanks = $derived(model.tanks);
+  const status = $derived(model.status);
+  const catalog = $derived(model.catalog);
+  const stale = $derived(model.stale);
+  const pending = $derived(model.pending);
+  const refusal = $derived(model.refusal);
+  const engines = $derived(model.engines);
+  const feedStages = $derived(model.feedStages);
 
   // Feed the rack's vacant-hide: no tank parts → collapse the whole
-  // TANKS section out of the accordion flow rather than show a
-  // standing "NO TANKS" placeholder.
+  // TANKS section out of the accordion flow (Review Focus 4).
   $effect(() => {
-    hasContent = tankParts.length > 0;
+    hasContent = status === 'ready' && tanks.length > 0;
   });
-
-  // Slice list comes directly from the TankVolume component frame
-  // on the wire — the tank's own buffers, not state.resources (which
-  // mixes EVERY buffer on the part, including unrelated Battery EC).
-  // Order matches Buffer order on the C# side, which mirrors the
-  // proto round-trip — stable across reconfigures.
-  function slicesOf(state: NovaPart | undefined): TankSlice[] {
-    return state?.tank?.[0]?.slices ?? [];
-  }
-  function volumeOf(state: NovaPart | undefined): number {
-    return state?.tank?.[0]?.volume ?? 0;
-  }
 
   // Compact per-row summary for the collapsed head: resource codes
   // separated by `+`, e.g. "RP1 + LOX" or "LH2".
-  function mixSummary(slices: TankSlice[]): string {
-    if (slices.length === 0) return '—';
+  function mixSummary(t: TankGroup): string {
+    if (t.slices.length === 0) return '—';
     const codes = new Set<string>();
-    for (const s of slices) codes.add(resourceMeta(s.resource).code);
+    for (const s of t.slices) codes.add(resourceMeta(s.resource).code);
     return Array.from(codes).join(' + ');
   }
-  // Sum of contents / sum of capacity → fill fraction for the head.
-  function fillFraction(slices: TankSlice[]): number {
-    let cap = 0, fill = 0;
-    for (const s of slices) { cap += s.capacity; fill += s.contents; }
-    return cap > 0 ? fill / cap : 0;
+  function feedNote(t: TankGroup): string {
+    const n = t.feeds.filter((x) => feedStages.some((f) => f.number === x)).length;
+    return n > 0 ? `, feeds ${n} more` : '';
   }
-
-  // Per-row expansion state. New parts default to closed; the focus
-  // pulse from PawTopic forces a row open.
-  let expanded = $state<Record<string, boolean>>({});
-  function toggle(id: string): void {
-    expanded[id] = !(expanded[id] ?? false);
+  function count(t: TankGroup): string {
+    if (t.parts.length > 1) return t.parts.length < t.of ? `×${t.parts.length} of ${t.of}` : `×${t.parts.length}`;
+    return t.of > 1 ? `1 of ${t.of}` : '';
   }
-
-  // Right-click → focus + auto-expand. tick() lets the row mount before
-  // we scroll. `rowEls` is a $state object so `bind:this` writes are
-  // tracked — Svelte 5 warns on `bind:this` to a non-reactive container
-  // (the binding wouldn't fire downstream effects on remount otherwise).
-  let rowEls = $state<Record<string, HTMLLIElement | null>>({});
-  $effect(() => {
-    const id = focusPartId;
-    if (!id) return;
-    expanded[id] = true;
-    tick().then(() => {
-      const el = rowEls[id];
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    });
+  // An unloaded tank is one no engine draws from: the server would have
+  // loaded it otherwise. Which of the two reasons, the craft can say.
+  const waiting = $derived(engines.length === 0 ? 'no engine yet' : 'no engine draws from it');
+  const parts = (pred: (t: TankGroup) => boolean): number => tanks.filter(pred).reduce((n, t) => n + t.parts.length, 0);
+  const note = $derived.by(() => {
+    const unloaded = parts((t) => t.uninitialised);
+    const emptied = parts((t) => t.emptied);
+    const partFull = parts((t) => t.slices.some((s) => s.amount < s.capacity));
+    return [
+      unloaded > 0 ? `${unloaded} not loaded: ${unloaded === 1 ? 'it launches' : 'they launch'} empty` : '',
+      emptied > 0 ? `${emptied} emptied by hand` : '',
+      partFull > 0 ? `${partFull} ${partFull === 1 ? 'starts' : 'start'} part full` : '',
+    ].filter(Boolean).join('; ') || 'every tank launches full';
   });
 
-  function applyTankCustom(partId: string, entries: TankCustomEntry[]): void {
-    ksp.send(NovaPartTopic(partId), 'setTankCustom', entries);
-  }
-  // Tier vector fires right after setTankCustom — the mod-side
-  // `Reconfigure(buffers)` resets every slice's tier to MLI as part of
-  // the loadout swap, so we re-apply the desired tiers in the same
-  // burst. Order is enforced by TankRowEditor's single $effect.
-  function applyTankInsulation(partId: string, tiers: InsulationTier[]): void {
-    ksp.send(NovaPartTopic(partId), 'setTankInsulation', tiers);
+  const nothing = $derived(
+    status === 'offline' ? 'NO SERVER ADDRESS'
+    : status === 'waiting' ? 'WAITING FOR NOVA-SERVER'
+    : status === 'none' ? 'NO CRAFT OPEN'
+    : tanks.length === 0 ? 'NO TANKS'
+    : '',
+  );
+
+  // Per-row expansion state. New rows default to closed; the focus
+  // pulse from PawTopic forces a row open, and so does a refusal (it is
+  // said inside the tank it is about: TANK-43).
+  let expanded = $state<Record<string, boolean>>({});
+  function toggle(key: string): void {
+    expanded[key] = !(expanded[key] ?? false);
   }
 
-  // Highlight tracking — placeholder. The editor scene's stage-highlight
-  // hook isn't wired through Dragonglass yet; logging here lets us trace
-  // the gesture without producing visible behavior. Hover→row reads as
-  // a row-level affordance regardless.
-  function highlightOn(_id: string): void {}
-  function highlightOff(): void {}
-  onDestroy(() => highlightOff());
+  let rowEls = $state<Record<string, HTMLLIElement | null>>({});
+  $effect(() => {
+    const id = Number(focusPartId);
+    if (!focusPartId || !Number.isFinite(id)) return;
+    const tank = tankOf(tanks, id);
+    if (!tank) return;
+    expanded[tank.key] = true;
+    void tick().then(() => rowEls[tank.key]?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }));
+  });
+  $effect(() => {
+    if (refusal) expanded[refusal.tank] = true;
+  });
 </script>
 
 {#snippet chev(open: boolean)}
@@ -135,41 +120,62 @@
 {/snippet}
 
 <section class="tv">
-  {#if tankParts.length === 0}
+  {#if nothing}
     <p class="tv__empty">
       <span class="tv__empty-rule"></span>
-      <span class="tv__empty-text">NO TANKS</span>
+      <span class="tv__empty-text">{nothing}</span>
       <span class="tv__empty-rule"></span>
     </p>
   {:else}
-    <ul class="tv__rows">
-      {#each tankParts as p (p.struct.id)}
-        {@const slices = slicesOf(p.state)}
-        {@const volume = volumeOf(p.state)}
-        {@const isOpen = expanded[p.struct.id] ?? false}
+    <p class="tv__note">{note}</p>
+    {#if stale}
+      <p class="tv__stale">CONNECTION LOST · loadouts as last reported, not to be changed</p>
+    {/if}
+    <ul class="tv__rows" class:tv__rows--stale={stale}>
+      {#each tanks as t (t.key)}
+        {@const isOpen = expanded[t.key] ?? false}
+        {@const fill = tankFill(t.slices)}
         <li class="tv__row"
-            bind:this={rowEls[p.struct.id]}
-            onmouseenter={() => highlightOn(p.struct.id)}
-            onmouseleave={highlightOff}>
+            bind:this={rowEls[t.key]}
+            data-tank={t.key}
+            onmouseenter={() => model.highlight(t.parts)}
+            onmouseleave={() => model.highlight([])}>
           <button type="button" class="tv__row-head"
                   aria-expanded={isOpen}
-                  onclick={() => toggle(p.struct.id)}>
+                  onclick={() => toggle(t.key)}>
             {@render chev(isOpen)}
-            <span class="tv__row-name">{p.struct.title}</span>
-            <span class="tv__row-mix">{mixSummary(slices)}</span>
-            <span class="tv__row-fill"
-                  class:tv__row-fill--low={fillFraction(slices) < 0.05}>
-              {Math.round(fillFraction(slices) * 100)}<em>%</em>
-            </span>
+            <span class="tv__row-name">{t.title}</span>
+            {#if count(t)}<span class="tv__row-count">{count(t)}</span>{/if}
+            {#if t.uninitialised}
+              <span class="tv__row-mix tv__row-mix--why"><span class="tv__ring" aria-hidden="true"></span>{waiting}</span>
+              <span class="tv__row-fill tv__row-fill--empty">empty</span>
+            {:else if t.emptied}
+              <span class="tv__row-mix">emptied by hand</span>
+              <span class="tv__row-fill tv__row-fill--empty">empty</span>
+            {:else}
+              <span class="tv__row-mix">{mixSummary(t)}{feedNote(t)}</span>
+              <span class="tv__row-fill"
+                    class:tv__row-fill--low={fill < 0.05}
+                    title="How full it starts">
+                {Math.round(fill * 100)}<em>%</em>
+              </span>
+            {/if}
           </button>
-          {#if isOpen && volume > 0}
+          {#if isOpen && t.volume > 0}
             <TankRowEditor
-              partId={p.struct.id}
-              partTitle={p.struct.title}
-              {volume}
-              tanks={slices}
-              onApply={(entries) => applyTankCustom(p.struct.id, entries)}
-              onApplyTiers={(tiers) => applyTankInsulation(p.struct.id, tiers)}
+              tank={t}
+              {catalog}
+              {engines}
+              solidMotors={model.solidMotors}
+              {feedStages}
+              editable={!stale && pending === null}
+              pending={pending === t.key}
+              refusal={refusal?.tank === t.key ? refusal.text : null}
+              onApply={(slices) => model.apply(t, slices)}
+              onAutomatic={() => model.automatic(t)}
+              onEngine={(engine) => model.loadForEngine(t, engine)}
+              onFeeds={(stages) => model.setFeeds(t, stages)}
+              onDismiss={() => model.dismissRefusal()}
             />
           {/if}
         </li>
@@ -305,4 +311,35 @@
     background: var(--line);
   }
   .tv__empty-text { flex: 0 0 auto; }
+  /* ---- Added for nova-server's craft document. ---------------- */
+  .tv__note {
+    margin: 2px 0 4px;
+    font-family: var(--font-display);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--fg-dim);
+  }
+  .tv__stale {
+    margin: 0 0 4px;
+    font-family: var(--font-display);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--warn);
+  }
+  .tv__rows--stale { opacity: 0.55; }
+  .tv__row-count {
+    flex: 0 0 auto;
+    font-family: var(--font-display);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--fg-dim);
+  }
+  .tv__row-mix--why { display: inline-flex; align-items: center; gap: 5px; }
+  .tv__ring {
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--fg-mute);
+    border-radius: 50%;
+  }
+  .tv__row-fill--empty { color: var(--fg-dim); font-size: 10px; }
 </style>

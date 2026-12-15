@@ -6,10 +6,10 @@
   // vessel in operation (PWR/THM/PRP/SCI/…); editor sections describe a
   // vessel under construction.
   //
-  // Wired sections: TANKS (per-tank loadout editing), POWER (the flight
-  // PowerView in editor mode — the per-part NovaPart/<id> wire resolves
-  // against the live ShipConstruct), and STAGING (the same StagingStack
-  // instrument flight uses, folded into the rack instead of floating).
+  // Wired sections, both from nova-server's craft document (EDITOR_CRAFT):
+  // TANKS (per-tank loadout editing) and POWER (the flight PowerView in
+  // editor mode, on the server's preview of the craft's rated figures).
+  // Staging is not in the rack: the staging stack stands beside it.
   //
   // Two layout deltas from the flight rack:
   //   • Top inset clears KSP's launch/save/load button row in the
@@ -19,50 +19,43 @@
   //     collapsed disposition is independent of the flight rack's.
 
   import { onMount } from 'svelte';
-  import { StagingStack } from '@dragonglass/instruments';
-  import { useNovaEditorShipStructure } from '../../telemetry/use-nova-editor-ship-structure.svelte';
-  import { useNovaEditorParts } from '../../telemetry/use-nova-parts.svelte';
+  import type { EditorCraft } from '../../staging/editor.svelte';
   import SideRack from '../SideRack.svelte';
   import Accordion from '../common/Accordion.svelte';
   import AccordionSection from '../common/AccordionSection.svelte';
   import TanksView from './TanksView.svelte';
-  import PowerView from '../power/PowerView.svelte';
+  import PowerViewEditor from '../power/PowerViewEditor.svelte';
 
   interface Props {
+    /** The craft document and its models. */
+    craft: EditorCraft;
     /** Part id of the most recent right-click PAW pulse, used by
-     *  TanksView to focus + auto-expand the matching row. */
+     *  TanksView to focus + auto-expand the matching tank row. */
     focusPartId: string | null;
   }
-  const { focusPartId }: Props = $props();
+  const { craft, focusPartId }: Props = $props();
 
   // Clears KSP's editor button row (New/Load/Save/Launch) anchored in
-  // the top-right. Larger than flight's 48-px FlightTopBar inset; tune
-  // against the live VAB if the rack tucks under or floats below the
-  // buttons.
+  // the top-right. Larger than flight's 48-px FlightTopBar inset.
   const EDITOR_RACK_TOP = 56;
 
-  type SectionId = 'tanks' | 'power' | 'staging';
+  type SectionId = 'tanks' | 'power';
 
   const STORAGE_KEY = 'nova.editor.rack.sections';
 
   // Default disposition: tanks + power open (the editor's two primary
-  // readouts), staging collapsed — it's empty for single-stage craft
-  // (StagingStack drops the active stage), so an open-by-default
-  // staging section would show a blank body on simple builds.
+  // readouts).
   const DEFAULTS: Record<SectionId, boolean> = {
     tanks: true,
     power: true,
-    staging: false,
   };
 
   let open = $state<Record<SectionId, boolean>>({ ...DEFAULTS });
 
   // Per-section content presence, mirrored from each view's $bindable
   // hasContent. Default true so sections render optimistically on the
-  // first frame before the view's $effect runs. Staging has no
-  // hasContent feed (StagingStack self-gates internally), so it's not
-  // tracked here — its section is always present.
-  let has = $state<Record<'tanks' | 'power', boolean>>({
+  // first frame before the view's $effect runs.
+  let has = $state<Record<SectionId, boolean>>({
     tanks: true,
     power: true,
   });
@@ -84,7 +77,6 @@
     const snapshot: Record<SectionId, boolean> = {
       tanks: open.tanks,
       power: open.power,
-      staging: open.staging,
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -93,15 +85,14 @@
     }
   });
 
-  const structureRef = useNovaEditorShipStructure();
-  const shipName = $derived(structureRef.current?.name ?? '');
+  const shipName = $derived(craft.doc?.name ?? '');
 </script>
 
 <SideRack top={EDITOR_RACK_TOP} storageKey="nova.editor.rack">
   <!-- IDENTITY — always-visible anchor above the accordion stack.
        Brand differs from flight (`◇ VESSEL · EDIT`) so the rack
        announces its scene context; the ship name comes from the
-       editor ship-structure topic, not per-vessel flight state. -->
+       craft document, not per-vessel flight state. -->
   <header class="evh">
     <span class="evh__brand">◇ VESSEL · EDIT</span>
     <span class="evh__name" title={shipName || 'Unnamed craft'}>
@@ -117,7 +108,7 @@
       bind:open={open.tanks}
       vacant={!has.tanks}
     >
-      <TanksView {focusPartId} bind:hasContent={has.tanks} />
+      <TanksView model={craft.loadout} {focusPartId} bind:hasContent={has.tanks} />
     </AccordionSection>
 
     <!-- POWER — generation/consumption/storage tree for the design
@@ -127,22 +118,7 @@
       bind:open={open.power}
       vacant={!has.power}
     >
-      <PowerView
-        mode="editor"
-        parts={() => useNovaEditorParts()}
-        bind:hasContent={has.power}
-      />
-    </AccordionSection>
-
-    <!-- STAGING — the flight StagingStack folded into the rack
-         (KSP's stock editor stager is suppressed via the
-         `editor/staging` capability in init.ts). Always present;
-         StagingStack renders nothing for craft with no queued
-         stages, so there's no separate vacant gate. -->
-    <AccordionSection id="staging" title="Staging" bind:open={open.staging}>
-      <div class="evh__staging">
-        <StagingStack />
-      </div>
+      <PowerViewEditor {craft} bind:hasContent={has.power} />
     </AccordionSection>
   </Accordion>
 </SideRack>
@@ -192,14 +168,5 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  /* StagingStack authors at 120px @ zoom 0.67 (~80px effective) and
-     left-aligns inside the rack body. The flex wrapper keeps it from
-     stretching and gives the cards a little breathing room from the
-     section's left padding. */
-  .evh__staging {
-    display: flex;
-    justify-content: flex-start;
   }
 </style>

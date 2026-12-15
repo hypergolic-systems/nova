@@ -8,9 +8,16 @@
 // is loaded, so effects run).
 import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   plugins: [svelte()],
-  resolve: { conditions: ['browser'] },
+  // @dragonglass/instruments brings its 3-D instruments (three, threlte),
+  // which do not load here: what the components under test take from it
+  // (the context menu) is a plain stand-in.
+  resolve: {
+    conditions: ['browser'],
+    alias: { '@dragonglass/instruments': fileURLToPath(new URL('./src/test/instruments-stub.ts', import.meta.url)) },
+  },
   test: { include: ['src/**/*.test.ts'], environment: 'node' },
 });

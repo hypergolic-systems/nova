@@ -40,8 +40,8 @@ describe('undo and redo', () => {
     s.stack.click('Add stage');
     await until('the stage', () => s.stack.rows().length === 5);
     tanks.open('CT-2');
-    tanks.type('CT-2', 'LOX', '500');
-    await until('the loadout', () => tanks.slices('CT-2')[1] === 'LOX 500 MLI');
+    tanks.resize('CT-2', 'LOX', 500);
+    await until('the loadout', () => !tanks.busy('CT-2') && tanks.slices('CT-2')[1] === 'LOX 500 MLI');
 
     craft.click('Undo');
     await idle(s, 'the loadout back', () => tanks.slices('CT-2')[1] === 'LOX 760 MLI');
