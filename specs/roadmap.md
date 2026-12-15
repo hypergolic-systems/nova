@@ -36,15 +36,14 @@ Radiators, the heat bus, RTG and ion-engine heat. TANK-14, TANK-52, ENG-18 and P
 Mostly settled in [`architecture.md`](architecture.md); a spec states it in the player's terms.
 
 - Settled: after a break-up the game chooses what the player flies (STAGE-15).
-- Settled: the tracking station is stock's, with Nova's hover cards over it; Nova's UI never tracks moving 3D positions.
+- Settled: the tracking station is stock's; Nova's UI never tracks moving 3D positions. A layer over it (hover cards) is a design issue.
 - Settled: a background vessel's resources may lag the clock only while no UI is subscribed to them and nothing else is changing them, and an event that should stop time warp is never passed.
 - Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or model drag? (`architecture.md` §13 item 4.)
 - Open: which vessels are materialised: by distance from the active vessel, 2.3 km in and 2.5 km out? (`architecture.md` D22.)
 - Open: which events are critical enough to stop warp? (`architecture.md` §13 item 10.)
 - Open: background simulation on the workers, run ahead of the clock to a proven horizon? (`architecture.md` §13 item 10.)
 - Open: approximate cycle skipping (`solver-spec.md` §6.5, §9 question 17).
-- Open: one calendar: durations use the Kerbin six-hour day while boil-off uses the Earth day (`ui-design.md` §13 item 1).
-- The tracking station's presentation questions are in `ui-design.md` §14.9.
+- Open: one calendar: durations use the Kerbin six-hour day while boil-off uses the Earth day (`ui-design.md` §11 item 1).
 
 ### Comms
 
@@ -66,7 +65,7 @@ Docking and undocking (as a separation, STAGE-9), and the landing legs' motors a
 ### Notices
 
 - Open: who raises notices in flight, and with what severity?
-- Open: who sets severity thresholds, and does Acknowledge persist? (`ui-design.md` §13 items 5 and 6.)
+- Open: how notices are presented (alerts, an annunciator) is a design issue.
 
 ### Career
 

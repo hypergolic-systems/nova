@@ -1,6 +1,6 @@
 # Staging
 
-What a stage is, the order stages fire in, what staging a part does, which tanks feed which engines and in what order they drain, and what figures a stage has. How rules are written and kept: [`README.md`](README.md). What an engine does once ignited is in [`engines.md`](engines.md); what a tank holds is in [`tanks.md`](tanks.md). How stages are shown and edited is in `specs/ui-design.md` §17.
+What a stage is, the order stages fire in, what staging a part does, which tanks feed which engines and in what order they drain, and what figures a stage has. How rules are written and kept: [`README.md`](README.md). What an engine does once ignited is in [`engines.md`](engines.md); what a tank holds is in [`tanks.md`](tanks.md). How stages are shown and edited is in `specs/ui-design.md` §6.
 
 ## 1. Whose staging it is
 

@@ -135,7 +135,7 @@ The server sends a frame when the state changes, and only then (§6).
 
 ### 5.4 The editor's craft: `EDITOR_CRAFT`
 
-Status: **stable for the staging stack and the tank loadout** (2026-12-13). The editor's staging stack and tank loadout editor (ui-design §17, §18) read it and send its commands.
+Status: **stable for the staging stack and the tank loadout** (2026-12-13). The staging stack and the tank loadout editor (ui-design §6, §8) read it and send its commands.
 
 The craft being built is a document on the server (architecture §9). KSP's editor reports assembly to the server; everything else about the craft, staging first of all, lives only in the document. A UI draws the document from this topic and changes it with the commands below. It does not read stock's staging, and stock's staging stack is hidden in the editor.
 
@@ -295,7 +295,7 @@ CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg), loa
 
 - A craft's `name` is its key: `SaveCraft` and `OpenCraft` name a craft by it. Any name a player might type is one (the server writes what a file system would not take as `%XX` in the file's name).
 - A file holds the craft and no identity: its parts are numbered 1 to n, and opening it gives every part a new id. Detached parts are not saved.
-- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is the craft browser of the editor's craft bar; ui-design §19.)
+- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is Nova's open dialog, opened from the editor's toolbar; ui-design §7.3.)
 - `loaded_mass` is the craft as it would be launched: `dry_mass` and what its tanks start with. `saved_at` is when the file was written, in seconds since 1970-01-01 UTC (the file's modification time; 0 if the file system does not say). A list can be sorted by it.
 - **`DeleteCraftFile { name }`** deletes a file; the frame without it precedes the result. Not undoable. The open document is not touched; if that was the file it was last saved to or opened from, it is unsaved from then on (`EditorCraft.unsaved`, `saved_file`). `INVALID_ARGUMENT`: not a name; `UNKNOWN_TARGET`: no file of that name.
 - **`RenameCraftFile { name, to }`** gives a file another name, keeping its craft, its description and `saved_at`. Nothing is replaced: `REFUSED` if there is already a file `to`. `UNKNOWN_TARGET`: no file `name`; `INVALID_ARGUMENT`: either is not a name. `to` equal to `name` changes nothing. The open craft is not renamed (`RenameCraft` is for that); its `saved_file` follows the file.

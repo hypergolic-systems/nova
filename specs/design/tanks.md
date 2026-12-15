@@ -1,6 +1,6 @@
 # Tanks
 
-What a tank is, what it can hold, how the player configures it, and what it loses to boil-off. How rules are written and kept: [`README.md`](README.md). Which tank feeds which engine, and in what order tanks drain, is in [`staging.md`](staging.md). How tanks are shown and edited is in `specs/ui-design.md` §18.
+What a tank is, what it can hold, how the player configures it, and what it loses to boil-off. How rules are written and kept: [`README.md`](README.md). Which tank feeds which engine, and in what order tanks drain, is in [`staging.md`](staging.md). How tanks are shown and edited is in `specs/ui-design.md` §5.1 and §8.
 
 ## 1. Resources
 

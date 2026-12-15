@@ -1,6 +1,6 @@
 # The editor's craft
 
-The craft in the editor: what a craft is, building it, its name and description, undo and redo, craft files and whether the craft is saved, launching, reverting to the editor, part information, part options and parts' starting poses. How rules are written and kept: [`README.md`](README.md). Staging is in [`staging.md`](staging.md), except where a part added in the editor first goes in the firing order (STAGE-6, STAGE-7, below); tank loadouts in [`tanks.md`](tanks.md) §5 to §7; the editor's power budget is POW-28 in [`power.md`](power.md). How any of it is shown is `specs/ui-design.md` §19 to §21.
+The craft in the editor: what a craft is, building it, its name and description, undo and redo, craft files and whether the craft is saved, launching, reverting to the editor, part information, part options and parts' starting poses. How rules are written and kept: [`README.md`](README.md). Staging is in [`staging.md`](staging.md), except where a part added in the editor first goes in the firing order (STAGE-6, STAGE-7, below); tank loadouts in [`tanks.md`](tanks.md) §5 to §7; the editor's power budget is POW-28 in [`power.md`](power.md). How any of it is shown is `specs/ui-design.md` §7 and §8.
 
 ## 1. What a craft is
 
@@ -60,7 +60,7 @@ The craft in the editor: what a craft is, building it, its name and description,
 
 **EDIT-19.** The player can save the craft to a craft file of the save under the craft's name. Saving under the craft's own name replaces the save's file of that name without asking.
 
-**EDIT-20.** The player can save the craft under another name, and knows before anything is written whether that name will replace a craft file of the save or make a new one. Saved under another name, the file takes that name and the craft in the editor keeps its own; the editor's craft then counts as saved, against that file.
+**EDIT-20.** The player can save the craft under another name, and knows before anything is written whether that name will replace a craft file of the save or make a new one. Saving under another name renames the craft: the craft in the editor takes that name, the file is written under it, and the craft counts as saved, against that file.
 
 **EDIT-21.** A craft file holds the craft as built: its parts, how they are attached and posed, each part's Nova configuration, the staging order, and the craft's name and description. It holds no part identities: opening it gives every part a new one. With the craft it holds a summary, for the save's list of craft files: a picture of the craft, part count, stage count, mass, and when it was saved. Loading and saving are Nova's own.
 
