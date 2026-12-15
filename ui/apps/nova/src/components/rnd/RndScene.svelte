@@ -4,7 +4,7 @@
   //
   // Tabbed shell: the Science archive ships first; Tech tree is a
   // disabled placeholder while that work is under way. Tab chrome
-  // mirrors the old vessel panel's chip pattern so the visual rhythm matches
+  // mirrors VesselPanel's chip pattern so the visual rhythm matches
   // the rest of Nova's UI.
   //
   // Exiting back to the KSC: the title bar's Exit button (or Esc)
@@ -26,8 +26,8 @@
   }
 
   const tabs: Tab[] = [
-    { id: 'science', short: 'Sci',  label: 'Science',   enabled: true  },
-    { id: 'tech',    short: 'Tech', label: 'Tech tree', enabled: false },
+    { id: 'science', short: 'SCI',  label: 'Science',   enabled: true  },
+    { id: 'tech',    short: 'TECH', label: 'Tech tree', enabled: false },
   ];
 
   let activeTab = $state<TabId>('science');
@@ -51,7 +51,7 @@
   });
 </script>
 
-<div class="rnd nv" role="document">
+<div class="rnd" role="document">
   <header class="rnd__head">
     <div class="rnd__head-text">
       <span class="rnd__title">Research &amp; Development</span>
@@ -62,7 +62,7 @@
       class="rnd__exit"
       aria-label="Exit"
       onclick={exit}
-    >Exit</button>
+    >EXIT</button>
   </header>
 
   <nav class="rnd__tabs" aria-label="R&amp;D sections">
@@ -76,6 +76,7 @@
         title={t.label}
         onclick={() => t.enabled && (activeTab = t.id)}
       >
+        <span class="rnd__chip-short">{t.short}</span>
         <span class="rnd__chip-label">{t.label}</span>
       </button>
     {/each}
@@ -102,8 +103,8 @@
     background: var(--bg-panel-strong);
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: var(--nv-t-body);
-    letter-spacing: 0;
+    font-size: 11px;
+    letter-spacing: 0.02em;
     backdrop-filter: blur(14px) saturate(125%);
     -webkit-backdrop-filter: blur(14px) saturate(125%);
     animation: rnd-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -127,18 +128,18 @@
   }
   .rnd__title {
     font-family: var(--font-display);
-    font-size: var(--nv-t-title);
-    letter-spacing: 0;
+    font-size: 14px;
+    letter-spacing: 0.20em;
     color: var(--accent);
-    text-shadow: none;
-    text-transform: none;
+    text-shadow: 0 0 6px var(--accent-glow);
+    text-transform: uppercase;
   }
   .rnd__subtitle {
     font-family: var(--font-mono);
-    font-size: var(--nv-t-micro);
+    font-size: 10px;
     color: var(--fg-mute);
-    letter-spacing: 0;
-    text-transform: none;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
     white-space: nowrap;
   }
   .rnd__exit {
@@ -148,8 +149,8 @@
     border: 1px solid var(--accent-dim);
     color: var(--accent);
     font-family: var(--font-display);
-    font-size: var(--nv-t-micro);
-    letter-spacing: 0;
+    font-size: 10px;
+    letter-spacing: 0.22em;
     line-height: 1;
     padding: 6px 12px;
     cursor: pointer;
@@ -168,7 +169,7 @@
 
   /* Tab chips. Pinned beneath the title bar — when content scrolls,
      the chips stay visible so the player can pivot tabs without
-     scrolling back. Visual language mirrors the old vessel panel's chip
+     scrolling back. Visual language mirrors VesselPanel's `.vp__chip`
      so the two surfaces read as the same Nova grammar. */
   .rnd__tabs {
     flex: 0 0 auto;
@@ -188,8 +189,8 @@
     border: 1px solid var(--line);
     color: var(--fg-dim);
     font-family: var(--font-display);
-    font-size: var(--nv-t-body);
-    letter-spacing: 0;
+    font-size: 11px;
+    letter-spacing: 0.16em;
     cursor: pointer;
     transition: color 160ms ease, border-color 160ms ease, background 160ms ease;
   }
@@ -200,19 +201,22 @@
   .rnd__chip--active {
     color: var(--accent);
     border-color: var(--accent);
-    background: rgba(255, 255, 255, 0.08);
-    text-shadow: none;
+    background: rgba(126, 245, 184, 0.08);
+    text-shadow: 0 0 6px var(--accent-glow);
   }
   .rnd__chip--disabled {
     color: var(--fg-mute);
     cursor: not-allowed;
     opacity: 0.5;
   }
+  .rnd__chip-short {
+    font-variant-numeric: tabular-nums;
+  }
   .rnd__chip-label {
-    font-size: var(--nv-t-micro);
+    font-size: 9.5px;
     color: var(--fg-mute);
-    letter-spacing: 0;
-    text-transform: none;
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
   }
   .rnd__chip--active .rnd__chip-label {
     color: var(--accent-soft);
@@ -237,9 +241,9 @@
     margin: 0;
     color: var(--fg-mute);
     font-family: var(--font-display);
-    font-size: var(--nv-t-title);
-    letter-spacing: 0;
-    text-transform: none;
+    font-size: 13px;
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
   }
 
   @keyframes rnd-in {

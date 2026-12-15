@@ -51,12 +51,12 @@
   // Compact display labels. Long stock names ("SrfSplashed") wouldn't
   // fit a left rail; pre-shorten here.
   const SITUATION_SHORT: Record<string, string> = {
-    SrfLanded:   'Landed',
-    SrfSplashed: 'Splashed',
-    FlyingLow:   'Flying low',
-    FlyingHigh:  'Flying high',
-    InSpaceLow:  'Space low',
-    InSpaceHigh: 'Space high',
+    SrfLanded:   'SRF·LAND',
+    SrfSplashed: 'SRF·SPLA',
+    FlyingLow:   'FLY·LO',
+    FlyingHigh:  'FLY·HI',
+    InSpaceLow:  'SPC·LO',
+    InSpaceHigh: 'SPC·HI',
   };
   function shortSituation(name: string): string {
     return SITUATION_SHORT[name] ?? name;
@@ -81,8 +81,6 @@
           class="lts__cell"
           class:lts__cell--archived={archived}
           class:lts__cell--active={isActive}
-          style:--f={archived ? (0.3 + 0.7 * s.fidelity).toFixed(2) : undefined}
-          title={archived ? `${Math.round(s.fidelity * 100)}% fidelity` : 'Not studied'}
           aria-label={`${row.situation} slice ${s.slice + 1}${archived ? ` ${Math.round(s.fidelity * 100)}%` : ' unstudied'}`}
           onclick={() => pick(row.situation, s.slice)}
         ></button>
@@ -102,7 +100,6 @@
 
 <style>
   .lts {
-    max-width: 720px;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -115,64 +112,68 @@
   .lts__cols,
   .lts__row {
     display: grid;
-    grid-template-columns: 6.5em repeat(12, 1fr);
+    grid-template-columns: 5.4em repeat(12, 1fr);
     column-gap: 2px;
     align-items: center;
   }
   .lts__cols {
     margin-bottom: 2px;
-    height: 14px;
+    height: 12px;
   }
   .lts__col-label {
     font-family: var(--font-display);
-    font-size: var(--nv-t-micro);
+    font-size: 8px;
     color: var(--fg-mute);
     text-align: center;
-    letter-spacing: 0;
+    letter-spacing: 0.04em;
   }
   .lts__col-label--milestone {
     color: var(--accent-dim);
   }
   .lts__row-label {
     font-family: var(--font-display);
-    font-size: var(--nv-t-micro);
+    font-size: 8.5px;
     color: var(--fg-dim);
-    letter-spacing: 0;
-    text-transform: none;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
   }
-  /* A cell is one slice of the body's year in one situation. Unstudied
-     cells are outlines; studied ones fill, brighter with fidelity. The
-     selected cell is ringed in cyan, the selection colour everywhere. */
   .lts__cell {
     appearance: none;
+    aspect-ratio: 1 / 1;
     min-width: 0;
-    height: 18px;
-    width: 100%;
+    height: 12px;
+    width: 12px;
     background: transparent;
-    border: 1px solid var(--nv-rule);
+    border: 1px solid var(--line);
     cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease,
+                box-shadow 140ms ease, transform 100ms ease;
     padding: 0;
-    transition: border-color var(--nv-fast) var(--nv-ease);
+    justify-self: center;
   }
   .lts__cell:hover,
   .lts__cell:focus-visible {
-    border-color: var(--nv-fg-2);
+    border-color: var(--accent-dim);
+    background: rgba(126, 245, 184, 0.05);
     outline: none;
   }
   .lts__cell--archived {
-    background: rgb(243 241 234 / var(--f, 1));
-    border-color: transparent;
+    background: linear-gradient(135deg, var(--accent-dim) 0%, var(--accent) 100%);
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25),
+                0 0 4px var(--accent-glow);
   }
-  .lts__cell--active,
-  .lts__cell--active:hover {
-    border-color: var(--nv-select);
-    box-shadow: 0 0 0 1px var(--nv-select);
+  .lts__cell--active {
+    transform: scale(1.15);
+    box-shadow: 0 0 8px var(--accent-glow),
+                inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+    border-color: var(--accent-soft);
   }
 
   .lts__detail {
     margin: 6px 0 2px 4px;
     padding: 4px 4px 4px 8px;
-    border-left: 2px solid var(--nv-select);
-    background: rgba(255, 255, 255, 0.03);
+    border-left: 1px solid var(--accent-dim);
+    background: rgba(126, 245, 184, 0.03);
   }
 </style>
