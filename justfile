@@ -210,7 +210,7 @@ port-parts *args:
 
 # Build the server and the scripted client that stands in for KSP.
 server-build:
-    cargo build -p nova-server -p nova-scripted-client
+    cargo build -p nova-server -p nova-scripted-client -p nova-dbg
 
 # Run the server standalone (forward args). With no KSP it holds an empty
 # world; `just server-demo` in another terminal gives it something to do.
@@ -237,7 +237,13 @@ server-demo *args: server-build
 # The server's tests: unit tests, the core driven in-process, and the
 # end-to-end scripted flights against a real server process.
 server-test:
-    cargo test -p nova-proto -p nova-server -p nova-scripted-client
+    cargo build -p nova-server
+    cargo test -p nova-proto -p nova-server -p nova-scripted-client -p nova-dbg
+
+# The debug channel's CLI (tools/nova-dbg): `just dbg --data-dir nova-data/laptop status`.
+# Finds the server through <data dir>/server.json (or NOVA_DATA_DIR).
+dbg *args:
+    cargo run -q -p nova-dbg -- {{args}}
 
 # Run every Rust crate's tests. Building HiGHS needs cmake and libclang.
 rust-test:

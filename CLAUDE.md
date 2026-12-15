@@ -169,6 +169,25 @@ just extract-attach-nodes   # regenerate the checked-in attach nodes from a real
 - Stock facts the editor depends on: stock keeps its own lists of cargo parts (`PartLoader.cargoParts`), and its inventory code destroys a listed part that has lost its `ModuleCargoPart` as the part is attached in the editor, so parts Nova takes over come off the lists; `HighLogic.LoadScene` says the new scene is loaded at once while the old scene's objects live to the end of the frame, so a scene is left after the Update phase (a coroutine), as stock's own UI leaves one; `Game.Start` forgets stock's cached editor craft (`ShipConstruction.ShipConfig`); a part's children are in attach order, so a part attached again is its parent's last child; in the editor a part's colliders are triggers; stock renders a picture of every part picked up, which the null graphics device cannot (blanked under `-batchmode` by the test hooks only); `VesselDeltaV.CheckDirtyAndRun` runs whatever `DELTAV_CALCULATIONS_ENABLED` says and is patched off.
 - Things learned the hard way, all commented where they are handled: a live reconcile happens at the start of a physics frame (before stock computes forces) and a scene is only left from `Update`; stock carries a vessel's velocity in the world frame's own motion above 5 m/s (Krakensbane), so a position read at the end of a physics frame is one step of that motion ahead; the space centre, tracking station and editor re-read `persistent.sfs` on entry (answered with the in-memory `Game`); a library DLL must sort before the mod's in its GameData folder, and protobuf-net must be its `net20` build.
 
+The debug channel and `nova-dbg` (the agent's way into a running server, with or without KSP attached; design in `docs/superpowers/specs/2026-12-15-debug-channel-design.md`, wire in `proto/nova_debug.proto`):
+
+```
+just dbg --data-dir <dir> status            # finds the server by <dir>/server.json (or NOVA_DATA_DIR); --addr/--token override
+just dbg ... inspect world|vessel N|group N|trajectory N|proximity|craft|clients|config [--raw]   # the server's state as {:#?} text, read-only
+just dbg ... control '{"dev_place": {...}}' # any control-channel command as KSP would send it (JSON in the .proto's names; `-` reads stdin)
+just dbg ... op '<topic op JSON>'           # any UI operation, over the topic channel
+just dbg ... topic vessel_tanks 1 [--watch] # a topic as JSON
+just dbg ... ksp 'FlightGlobals.ActiveVessel.parts.Count' [--depth N] [-f file.cs]   # C# evaluated in the attached KSP, value as JSON
+just dbg ... screenshot -o shot.png         # KSP's screen (a real graphics device only: headless answers "no graphics device")
+just dbg ... advance <s> | run <rate> | stop   # the clock, only while no KSP is attached
+```
+
+- The channel exists only with development commands on (`--dev`, `--dev-commands`, `NOVA_DEV_COMMANDS=1`): the laptop server (port 47603, data dir `nova-data/laptop`), the harness clones (`target/ksp-nova/NovaData`, `target/ksp-nova-full/NovaData`), `just server-dev` (47603). A debug connection never keeps a server alive.
+- Data directories: the laptop's is `nova-data/laptop`; a harness clone's is `<clone>/NovaData`. A detached headless KSP to work against: `target/release/ksp-harness --ksp-dir target/ksp-nova --run-dir target/ksp-dbg start --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1` (after `just harness-nova-install`), then `nova-dbg --data-dir target/ksp-nova/NovaData ...`; `... stop` when done.
+- Control commands from the debug channel go through the core's one dispatch (`control_command`); KSP's own reports (ReportInstall, ReportPartGeometry, StructureChanged) are refused from it. Editor commands are allowed: an editor report based on a `SetEditorCraft` other than the last sent (`StructureChanged.based_on`, `SetEditorCraft.directive`) is answered SUPERSEDED and changes nothing.
+- Evaluation is Mono's C# evaluator (NuGet `Mono.CSharp` 4.0, installed as `GameData/Nova/0Mono.CSharp.dll`; `plugins/Nova.Client/DevEval.cs`, the JSON in `DevJson.cs`, relay in `DevTools.cs`), run from `Update`, only when the server's `Welcome.dev_commands` says so. Variables persist for the KSP process; a statement with no value answers `{"$statement":true}`; its parser reads `a * b` as a pointer declaration, so code that fails and does not end in `;` or `}` is retried in parentheses. The test hooks are reachable from it: `Nova.Client.TestHooks.Call("editor_pick", new Dictionary<string, object> { {"part", "fuelTank"} })`, so the editor can be built part by part on the laptop too. The driver's `nova op=eval` evaluates the same way on test installs.
+- The relay (DevEval, DevScreenshot) lives in `net.rs` outside the core, like `KspLog`: 10 s default timeout, refused at once with no KSP. `nova-debug` (`tools/ksp-harness/src/nova_debug.rs`, in `harness-nova`) is its KSP-in-the-loop check.
+
 Nova on the laptop (KSP on the owner's Mac, the server on this box over Tailscale; design in `docs/superpowers/specs/2026-12-15-laptop-dev-loop-design.md`, the Mac's side in `~/dev/workspace/laptop.md`):
 
 ```
