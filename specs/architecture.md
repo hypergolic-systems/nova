@@ -97,6 +97,8 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 
 **Topic channel (UI ↔ server).** WebSocket carrying protobuf, generated for Rust and TypeScript from one schema ([`proto/nova_topics.proto`](../proto/nova_topics.proto), D17) and specified in [`topic-protocol.md`](topic-protocol.md). Topics are cut per vessel subsystem (all tanks on a vessel is one topic), not per part. Operations from the UI go to the server on this channel, including game-level ones: quicksave, load, revert, switch vessel.
 
+**Debug channel (development tool ↔ server).** Development only: the server listens for it only when development commands are on (`--dev`, `--dev-commands`), and announces it as `"debug"` beside the other two, in the announcement and in `<data dir>/server.json`. TCP with the control channel's framing, carrying [`proto/nova_debug.proto`](../proto/nova_debug.proto), which is its normative definition; `tools/nova-dbg` speaks it. Any number of peers, none of which keeps the server alive. It looks into the server (read-only), sends control-channel commands as KSP would (not KSP's own reports), drives the clock when no KSP is attached, and reaches into the attached KSP through the control channel: C# evaluated in the game (`DevEval`) and screenshots (`DevScreenshot`), relayed by the network layer outside the core. Nothing on it is part of the game.
+
 **Subscriptions.** The UI subscribes to the topics it is displaying; the server sends nothing for topics with no subscriber and never sends whole-world snapshots.
 
 **Event-driven frames.** The simulation's state is already "value, rate, time of last change" (§6 of the solver spec), so that is what goes on the wire:
