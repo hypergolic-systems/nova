@@ -1,14 +1,17 @@
 <script lang="ts">
   // Top-of-screen status bar: MET, timewarp, orbit, comms.
   //
-  // Four fixed-width cells separated by etched verticals. Subscribes to:
+  // Four fixed-width cells separated by etched verticals, drawn from a
+  // TopBarModel (topbar/topbar-model.ts). With a nova-server connection
+  // the model is the server's (CLOCK, VESSELS, VESSEL_ORBIT; no comms
+  // yet); without one it is the old mod's topics:
   //   • NovaTimewarp (singleton)            — warp rate + mode
   //   • NovaOrbit/<vesselId> (per-vessel)   — apA/peA/period + missionTime
   //   • NovaComms/<vesselId> (per-vessel)   — KSC link + active xmit
   //
   // Renders nothing while flight data hasn't resolved a vessel id;
-  // individual sections degrade independently if their per-vessel
-  // topic hasn't sent a frame yet. Cell widths are fixed so chips and
+  // individual sections degrade independently if their source hasn't
+  // sent a frame yet. Cell widths are fixed so chips and
   // values appearing/disappearing don't reflow neighbours.
 
   import { Tween } from 'svelte/motion';
@@ -17,11 +20,21 @@
   import { useTimewarp } from '../telemetry/use-timewarp.svelte';
   import { useOrbit } from '../telemetry/use-orbit.svelte';
   import { useComms } from '../telemetry/use-comms.svelte';
+  import { useNovaConnection } from '@nova/topic-client/svelte';
+  import { topBarFromLegacy, type TopBarModel } from './topbar/topbar-model';
+  import { useServerTopBar } from './topbar/server-source.svelte';
 
   const flight = useFlightData();
   const tw = useTimewarp();
   const orbit = useOrbit(() => flight.vesselId);
   const comms = useComms(() => flight.vesselId);
+  const nova = useNovaConnection();
+  const fromServer = useServerTopBar();
+  const model: TopBarModel = $derived(
+    nova.current.status !== 'idle'
+      ? fromServer.current
+      : topBarFromLegacy(tw.current, orbit.current, comms.current),
+  );
 
   // ── Mission clock (T+/T-/T0) ─────────────────────────────────
   function formatMet(missionTime: number): { sign: string; text: string } {
@@ -110,31 +123,33 @@
   }
 
   // ── Reactive readouts ────────────────────────────────────────
-  const met = $derived(formatMet(orbit.current?.missionTime ?? NaN));
-  const orbitReady = $derived(orbit.current !== undefined);
-  const apFmt = $derived(formatOrbitAlt(orbit.current?.apA ?? NaN));
-  const peFmt = $derived(formatOrbitAlt(orbit.current?.peA ?? NaN));
+  const met = $derived(formatMet(model.missionTime ?? NaN));
+  const orbitReady = $derived(model.orbit !== undefined);
+  const apFmt = $derived(formatOrbitAlt(model.orbit?.apA ?? NaN));
+  const peFmt = $derived(formatOrbitAlt(model.orbit?.peA ?? NaN));
   const isSubOrbital = $derived(
-    orbit.current !== undefined && orbit.current.eccentricity >= 1.0,
+    model.orbit !== undefined && model.orbit.eccentricity >= 1.0,
   );
   const periodText = $derived(
-    isSubOrbital ? '' : formatPeriod(orbit.current?.period ?? 0),
+    isSubOrbital ? '' : formatPeriod(model.orbit?.period ?? 0),
   );
   const incText = $derived(
-    orbit.current ? orbit.current.inclination.toFixed(1) + '°' : '',
+    model.orbit && Number.isFinite(model.orbit.inclinationDeg)
+      ? model.orbit.inclinationDeg.toFixed(1) + '°'
+      : '',
   );
 
-  const linkUp = $derived(comms.current?.hasPathToKsc ?? false);
+  const linkUp = $derived(model.comms?.linkUp ?? false);
   const bars = $derived(
     linkUp
-      ? rateBars(comms.current?.linkRateBps ?? 0, comms.current?.linkMaxRateBps ?? 0)
+      ? rateBars(model.comms?.rateBps ?? 0, model.comms?.maxRateBps ?? 0)
       : 0,
   );
-  const snrDb = $derived(formatSnrDb(comms.current?.linkSnr ?? 0));
+  const snrDb = $derived(formatSnrDb(model.comms?.snr ?? 0));
   const warpIdx = $derived(
-    tw.current ? warpIndex(tw.current.rate, tw.current.mode) : 0,
+    model.warp ? warpIndex(model.warp.rate, model.warp.mode) : 0,
   );
-  const warpMode = $derived(tw.current?.mode ?? 'rails');
+  const warpMode = $derived(model.warp?.mode ?? 'rails');
 
   // Short client-side tween on the displayed rate. The wire value
   // snaps instantly when the player triggers a warp change (the C#
@@ -144,11 +159,11 @@
   // text readout slides.
   const warpTween = new Tween(1, { duration: 280, easing: cubicOut });
   $effect(() => {
-    warpTween.target = tw.current?.rate ?? 1;
+    warpTween.target = model.warp?.rate ?? 1;
   });
   const warpDisplayRate = $derived(warpTween.current);
   const warpVisible = $derived(
-    Math.abs(warpDisplayRate - 1) > 0.01 || (tw.current?.rate ?? 1) !== 1,
+    Math.abs(warpDisplayRate - 1) > 0.01 || (model.warp?.rate ?? 1) !== 1,
   );
 </script>
 
@@ -160,7 +175,7 @@
         <span class="ftb__met-sign">{met.sign}</span>
         <span class="ftb__met-text">{met.text}</span>
       </div>
-      <div class="ftb__warp-bar" class:ftb__warp-bar--phys={warpMode === 'physics'} title={warpVisible && tw.current ? formatWarp(tw.current.rate) + ' ' + (warpMode === 'rails' ? 'RAILS' : 'PHYS') : '×1 realtime'}>
+      <div class="ftb__warp-bar" class:ftb__warp-bar--phys={warpMode === 'physics'} title={warpVisible && model.warp ? formatWarp(model.warp.rate) + ' ' + (warpMode === 'rails' ? 'RAILS' : 'PHYS') : '×1 realtime'}>
         {#each [0, 1, 2, 3, 4, 5, 6] as i (i)}
           <span class="ftb__warp-seg" class:ftb__warp-seg--lit={warpIdx > i}></span>
         {/each}
@@ -175,7 +190,7 @@
       <span class="ftb__label">
         ORBIT
         <span class="ftb__body">
-          {orbit.current?.bodyName ? '· ' + orbit.current.bodyName.toUpperCase() : ''}
+          {model.orbit?.body ? '· ' + model.orbit.body.toUpperCase() : ''}
         </span>
       </span>
       <div class="ftb__orbit">

@@ -12,19 +12,13 @@
     ALTITUDE_SCALE,
   } from '@dragonglass/instruments';
   import SideRack from './components/SideRack.svelte';
-  import TopBar from './components/flight/TopBar.svelte';
-  import FleetButton from './components/flight/FleetButton.svelte';
-  import Annunciator from './components/flight/Annunciator.svelte';
-  import WatchPanel from './components/flight/WatchPanel.svelte';
+  import FlightTopBar from './components/FlightTopBar.svelte';
   import VesselView from './components/vessel/VesselView.svelte';
   import VesselViewLayer from './components/vessel/VesselViewLayer.svelte';
   import { commandKey, flyVessel, hud, isRemote, selectVessel, shownVessel } from './design/hud.svelte';
   import type { Rect } from './design/model';
   import { followVesselPointer } from './design/pointer.svelte';
-  import { useTimewarp } from './telemetry/use-timewarp.svelte';
-  import { useOrbit } from './telemetry/use-orbit.svelte';
   import Button from './ui/Button.svelte';
-  import { fmtMet } from './ui/format';
   import { useLegacyVesselModel } from './vessel/adapters/legacy.svelte';
   import { useWorldVesselModel } from './vessel/adapters/world.svelte';
 
@@ -53,8 +47,6 @@
   // clock, and the rack shows any vessel of it. Without one (today: in
   // the game) the rack shows the vessel being flown from what the mod
   // publishes. Both are the same VesselView; only the adapter differs.
-  const tw = useTimewarp();
-  const orbit = useOrbit(() => s.vesselId);
   const activeVessel = $derived(hud.world ? hud.world.vessels[hud.world.activeId] : undefined);
   const shownId = $derived(hud.world ? shownVessel()?.id : undefined);
   const fromWorld = useWorldVesselModel(() => shownId, { detail: () => true });
@@ -69,10 +61,10 @@
   );
 
   /** What is already on the flight screen, as furniture a map-view card
-   *  must not cover: the rack, the time bar, the annunciator, the fleet
-   *  panel, and Dragonglass's staging stack and navball. Panels are 92%
-   *  opaque, so one over another shows both. Read when a card is placed. */
-  const FURNITURE = 'aside.sr, .tb, .an, .wp, .staging-stack, .navball-cluster';
+   *  must not cover: the rack, the top bar, and Dragonglass's staging
+   *  stack and navball. Panels are 92% opaque, so one over another
+   *  shows both. Read when a card is placed. */
+  const FURNITURE = 'aside.sr, .ftb, .staging-stack, .navball-cluster';
   function furniture(): Rect[] {
     const out: Rect[] = [];
     for (const el of document.querySelectorAll(FURNITURE)) {
@@ -83,24 +75,7 @@
   }
 </script>
 
-{#if hud.world}
-  <TopBar
-    ut={hud.ut}
-    rate={hud.rate}
-    paused={hud.paused}
-    met={activeVessel ? fmtMet(hud.ut - activeVessel.launchedUt) : undefined}
-  >
-    <FleetButton />
-  </TopBar>
-  <Annunciator />
-  <WatchPanel />
-{:else if s.vesselId}
-  <TopBar
-    rate={tw.current?.rate ?? 1}
-    physicsWarp={tw.current?.mode === 'physics'}
-    met={orbit.current ? fmtMet(orbit.current.missionTime) : undefined}
-  />
-{/if}
+<FlightTopBar />
 
 <div class="hud hud--navball-only">
   <div class="navslot navslot--bottom-left">
