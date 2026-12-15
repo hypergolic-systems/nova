@@ -80,11 +80,11 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // Hydrogen and oxygen 60 : 21 by volume, filling each tank.
     expect(loaded('FL-T800 Booster Tank')).toEqual(['Liquid Hydrogen 2222.2 0, Liquid Oxygen 777.8 0', 'RP-1 1350 0, Liquid Oxygen 1650 0']);
     expect(loaded('SM-2 Service Tank')).toEqual(['Liquid Hydrogen 296.3 0, Liquid Oxygen 103.7 0']);
-    expect(tanks().rows().slice(0, 2)).toEqual(['FL-T800 Booster Tank LH₂ + LOX 100%', 'SM-2 Service Tank LH₂ + LOX 100%']);
+    expect(tanks().rows().slice(0, 2)).toEqual(['FL-T800 Booster Tank LH2 + LOX 100%', 'SM-2 Service Tank LH2 + LOX 100%']);
     expect(tanks().all()).toContain('every tank launches full');
     // The open editor followed. Only the engine that draws from it is listed.
-    expect(tanks().slices(UPPER)).toEqual(['LH₂ 2222.2 MLI', 'LOX 777.8']);
-    expect(tanks().engines(UPPER)).toEqual(['LV-H Vacuum Engine stage 3 LH₂ 74% + LOX 26% balanced for this']);
+    expect(tanks().slices(UPPER)).toEqual(['LH2 2222.2 MLI', 'LOX 777.8']);
+    expect(tanks().engines(UPPER)).toEqual(['LV-H Vacuum Engine stage 3 LH2 74% + LOX 26% balanced for this']);
     expect(tanks().text(UPPER)).toContain('Automatic leaves it to the server: balanced for LV-H Vacuum Engine, the first of its engines to fire.');
   });
 
@@ -94,17 +94,17 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     const day = (f: number) => `${(f * 100).toFixed(3)} %/d`;
     const watts = (w: number) => (w < 100 ? w.toFixed(1) : w.toFixed(0));
     // The tier it has: plain insulation, no cooler.
-    expect(tanks().thermal(UPPER, 'LH₂')).toEqual(['Multi-layer insulation holds 2222.2 L', `no cooler | ${day(stage(0, 0).boiloffPerDay)}`]);
+    expect(tanks().thermal(UPPER, 'LH2')).toEqual(['Multi-layer insulation holds 2222.2 L', `no cooler | ${day(stage(0, 0).boiloffPerDay)}`]);
 
     // Pointed at, not chosen: heavy insulation loses a tenth, in the same room.
-    tanks().point(UPPER, 'LH₂', 'Heavy MLI');
-    expect(tanks().thermal(UPPER, 'LH₂')).toEqual(['Heavy multi-layer insulation holds 2116.4 L, hardware 105.8 L', `no cooler | ${day(stage(1, 0).boiloffPerDay)}`]);
+    tanks().point(UPPER, 'LH2', 'Heavy MLI');
+    expect(tanks().thermal(UPPER, 'LH2')).toEqual(['Heavy multi-layer insulation holds 2116.4 L, hardware 105.8 L', `no cooler | ${day(stage(1, 0).boiloffPerDay)}`]);
     expect(stage(1, 0).boiloffPerDay / stage(0, 0).boiloffPerDay).toBeCloseTo(0.1, 9);
 
     // Zero boil-off: three stages, each with what its cooler draws for the 2 020.2 L the slice would hold.
-    tanks().point(UPPER, 'LH₂', 'ZBO');
+    tanks().point(UPPER, 'LH2', 'ZBO');
     const held = 2222.2222222222 / 1.1;
-    expect(tanks().thermal(UPPER, 'LH₂')).toEqual([
+    expect(tanks().thermal(UPPER, 'LH2')).toEqual([
       'Zero boil-off holds 2020.2 L, hardware 202 L',
       `cooler off | ${day(stage(3, 0).boiloffPerDay)}`,
       `stage 1 | ${day(stage(3, 1).boiloffPerDay)} | EC ${watts(stage(3, 1).powerPerLitre * held)} W | heat ${watts(stage(3, 1).heatPerLitre * held)} W`,
@@ -112,8 +112,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     ]);
     expect(stage(3, 2).boiloffPerDay).toBe(0);
     expect(stage(3, 2).powerPerLitre).toBeGreaterThan(0);
-    tanks().point(UPPER, 'LH₂', null);
-    expect(tanks().slices(UPPER)[0]).toBe('LH₂ 2222.2 MLI');
+    tanks().point(UPPER, 'LH2', null);
+    expect(tanks().slices(UPPER)[0]).toBe('LH2 2222.2 MLI');
   });
 
   it('is not balanced again when a second engine, burning something else, joins the stage; both are then listed, the server\'s choice first', async () => {
@@ -124,7 +124,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // The first stage's LV-T45 still does not draw from it and is not here.
     expect(tanks().engines(UPPER)).toEqual([
       'LV-T45 Engine stage 3 RP1 45% + LOX 55% Balance',
-      'LV-H Vacuum Engine stage 3 LH₂ 74% + LOX 26% balanced for this',
+      'LV-H Vacuum Engine stage 3 LH2 74% + LOX 26% balanced for this',
     ]);
     expect(tanks().text(UPPER)).toContain('Automatic leaves it to the server: balanced for LV-T45 Engine, the first of these to fire.');
   });
@@ -136,7 +136,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(tanks().engines(UPPER).map((e) => e.replace(/^.*% /, ''))).toEqual(['balanced for this', 'Balance']);
 
     tanks().balance(UPPER, 'LV-H Vacuum Engine');
-    await done(UPPER, 'the hydrogen', () => tanks().slices(UPPER)[0]?.startsWith('LH₂'));
+    await done(UPPER, 'the hydrogen', () => tanks().slices(UPPER)[0]?.startsWith('LH2'));
     expect(loaded('FL-T800 Booster Tank')[0]).toBe('Liquid Hydrogen 2222.2 0, Liquid Oxygen 777.8 0');
     expect(tanks().engines(UPPER).map((e) => e.replace(/^.*% /, ''))).toEqual(['Balance', 'balanced for this']);
   });
@@ -144,8 +144,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
   it('keeps a chosen tier through Balance, with the capacities fitted to it', async () => {
     tanks().open(SERVICE);
     // Zero boil-off for the hydrogen, in the room it has.
-    tanks().click(SERVICE, 'ZBO', 'LH₂');
-    await done(SERVICE, 'the tier', () => tanks().slices(SERVICE)[0] === 'LH₂ 269.4 ZBO');
+    tanks().click(SERVICE, 'ZBO', 'LH2');
+    await done(SERVICE, 'the tier', () => tanks().slices(SERVICE)[0] === 'LH2 269.4 ZBO');
     // Changed by hand: balanced for no engine now, and nothing warns of losing the tier.
     expect(tanks().engines(SERVICE).every((e) => e.endsWith('Balance'))).toBe(true);
     expect(tanks().text(SERVICE)).not.toMatch(/discard|(tier|insulation)[^.]*(dropped|lost)/i);
@@ -153,8 +153,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // Balanced for the kerosene engine and back for the hydrogen one: the
     // hydrogen that returns is new to the tank and plain; so first prove
     // the tier survives a balance that keeps the resource.
-    tanks().type(SERVICE, 'LH₂', '200');
-    await done(SERVICE, 'the capacity', () => tanks().slices(SERVICE)[0] === 'LH₂ 200 ZBO');
+    tanks().type(SERVICE, 'LH2', '200');
+    await done(SERVICE, 'the capacity', () => tanks().slices(SERVICE)[0] === 'LH2 200 ZBO');
     expect(tanks().text(SERVICE)).toContain('76.3 L free of 400 L');
     tanks().balance(SERVICE, 'LV-H Vacuum Engine');
     await done(SERVICE, 'the balance', () => tanks().engines(SERVICE).some((e) => e.endsWith('balanced for this')));
@@ -163,7 +163,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // The engine's proportions, and the tank full with the insulation counted.
     expect(hydrogen.capacity / oxygen.capacity).toBeCloseTo(60 / 21, 6);
     expect(hydrogen.capacity * 1.1 + oxygen.capacity).toBeCloseTo(400, 6);
-    expect(tanks().slices(SERVICE)[0]).toMatch(/^LH₂ 275\.9 ZBO$/);
+    expect(tanks().slices(SERVICE)[0]).toMatch(/^LH2 275\.9 ZBO$/);
     expect(tanks().text(SERVICE)).toContain('0 L free of 400 L');
   });
 
@@ -188,7 +188,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     await done(SOLID, 'the full grain', () => grain().every((g) => g[0] === 1565));
     // The last slice removed: nothing in it, by the player's choice, and
     // the server does not call it unloaded.
-    tanks().click(SERVICE, 'Remove', 'LH₂');
+    tanks().click(SERVICE, 'Remove', 'LH2');
     await done(SERVICE, 'one slice', () => tanks().slices(SERVICE).length === 1);
     tanks().click(SERVICE, 'Remove', 'LOX');
     await done(SERVICE, 'no slice', () => tanks().slices(SERVICE).length === 0);

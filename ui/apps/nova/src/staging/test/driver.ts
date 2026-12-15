@@ -71,10 +71,10 @@ export interface CraftBarDriver {
 /** The tank loadout editor, as a player meets it. A tank is named by the
  *  start of its row: "CT-2 Cryogenic Tank", "FL-T400 Fuel Tank ×2". */
 export interface Tanks {
-  /** The rows: "CT-2 Cryogenic Tank ×2 LH₂ + LOX 95%". */
+  /** The rows: "CT-2 Cryogenic Tank ×2 LH2 + LOX 95%". */
   rows(): string[];
   open(tank: string): void;
-  /** The open tank's slices: "LH₂ 1800 BAC", "LOX 760". */
+  /** The open tank's slices: "LH2 1800 BAC", "LOX 760". */
   slices(tank: string): string[];
   /** Everything the open tank's editor says. */
   text(tank: string): string;
@@ -83,7 +83,7 @@ export interface Tanks {
   /** Press a button of the tank's editor; `code` narrows it to one slice. */
   click(tank: string, label: string, code?: string): void;
   busy(tank: string): boolean;
-  /** The open tank's engine rows: "LV-909 … stage 2 CH₄ 44% + LOX 56% Load". */
+  /** The open tank's engine rows: "LV-909 … stage 2 CH4 44% + LOX 56% Load". */
   engines(tank: string): string[];
   /** Press Balance on the engine row that starts with `engine`. */
   balance(tank: string, engine: string): void;

@@ -97,7 +97,7 @@ describe('the craft browser', () => {
     yes.click();
     await idle(s, 'the tanker', () => s.stack.tanks.rows().length === 7);
     expect(s.sent.filter((c) => c === 'openCraft')).toHaveLength(1);
-    expect(s.stack.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH₂ + LOX 100%');
+    expect(s.stack.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH2 + LOX 100%');
     // The browser closed itself, and the history started afresh.
     expect(craft.files()).toEqual([]);
     expect(craft.enabled('Undo')).toBe(false);

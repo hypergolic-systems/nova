@@ -321,9 +321,9 @@ describe('what every adapter owes the view', () => {
     const row = demand.units.find((u) => u.name === 'CT-2 Cryogenic Tank')!;
     expect(row).toMatchObject({ value: 210 });
     expect(row.note).toBe('cryocooler');
-    expect(row.sub?.label).toMatch(/^LH₂ BAC cooler (running|at stage \d)/);
+    expect(row.sub?.label).toMatch(/^LH2 BAC cooler (running|at stage \d)/);
     expect(row.control?.id).toMatch(/^cooler\/20:/);
-    expect(row.sub?.text).toMatch(/^LH₂ boil-off [\d.]+ %\/d, heat/);
+    expect(row.sub?.text).toMatch(/^LH2 boil-off [\d.]+ %\/d, heat/);
     // A load, not a source: supply is what it was.
     expect(built.subsystems.pwr!.supplyCapacity).toBe(server.subsystems.pwr!.supplyCapacity);
   });
