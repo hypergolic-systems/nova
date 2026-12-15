@@ -1,5 +1,7 @@
 <script lang="ts">
-  // Editor-scene HUD root. Two things share the right-click PAW pulse:
+  // Editor-scene HUD root: the rack (EditorVesselPanel) and, under it at
+  // the right edge, Nova's staging stack. Two things share the right-click
+  // PAW pulse:
   //
   //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
   //      panel's TANKS view scrolls + auto-expands the matching tank
@@ -30,6 +32,8 @@
   import { PawTopic } from '@dragonglass/telemetry/core';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
+  import StagerDock from './components/staging/StagerDock.svelte';
+  import StagingStack from './components/staging/StagingStack.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
   import type { DocPart } from './staging/model';
   import { useEditorCraft } from './staging/editor.svelte';
@@ -102,6 +106,13 @@
 </script>
 
 <EditorVesselPanel {craft} {focusPartId} />
+
+<!-- Nova's staging stack, on the craft document, where stock's stager is:
+     the right edge, under the rack. Stock's own is hidden by Nova.Client
+     (Patches, ShowHideStageStack). -->
+<StagerDock>
+  <StagingStack model={craft.staging} ops={craft.stagingOps} />
+</StagerDock>
 
 {#if infoDef && info}
   <PartInfoPopup def={infoDef} x={info.x} y={info.y} onclose={() => (info = null)} />

@@ -1,51 +1,51 @@
 <!-- Copied from Dragonglass ui/packages/instruments/src/flight/StagingIcon.svelte at cd6764e; Nova's own from here on. -->
 <script lang="ts">
-  // Glyph for a single staged part. `iconName` is KSP's
-  // `DefaultIcons` enum name as it appears in `Part.stagingIcon`
-  // (e.g. "LIQUID_ENGINE", "DECOUPLER_VERT"); we render a procedural
-  // SVG approximation per known name, matching the inline-SVG /
-  // procedurally-drawn icon convention used by the rest of the HUD
-  // (Navball reticle, EngineIcon, Propulsion rosette).
+  // Glyph for a single staged part (or a symmetry group shown as one).
+  // `iconName` is KSP's `DefaultIcons` enum name (e.g. "LIQUID_ENGINE",
+  // "DECOUPLER_VERT"), chosen by `stage-render.iconName` from what the
+  // server says the part does; we render a procedural SVG approximation
+  // per known name. An empty name draws the boxed "?": a part the
+  // catalogue does not describe yet.
   //
-  // The glyphs are not pixel-exact copies of KSP's atlas icons —
-  // they're shape families that read at a glance as
-  // "bell / cylinder / chute / etc." at ~12-14 px. Higher fidelity
-  // (extracting KSP's atlas, or hand-tuned SVGs) can replace the
-  // switch below without changing consumers.
-  //
-  // `persistentId` is forwarded onto the root element as
-  // `data-part-id` so future hover / drag-between-stages handlers
-  // can pick the part out of a parent delegated listener without
-  // prop drilling.
+  // The icon names its part by title (`label`: its accessible name and
+  // tooltip), never by id. `partKey` is forwarded onto the root element as
+  // `data-part-key` for tests and delegated handlers.
 
-  import type { StagingPartKind } from '@dragonglass/telemetry/core';
+  import type { IconKind } from '../../staging/stage-render';
 
   let {
     iconName,
     kind,
-    persistentId,
+    partKey,
+    label,
+    title = label,
     symmetryCount = 1,
+    sent = false,
     oncontext,
     onhover,
     ondragstart,
   }: {
     iconName: string;
-    kind: StagingPartKind;
-    persistentId: string;
+    kind: IconKind;
+    partKey: string;
+    /** What the icon stands for, by title ("RT-10 Solid Booster ×4"). */
+    label: string;
+    /** Its tooltip; the label unless more is to be said. */
+    title?: string;
     /** Number of physically-symmetric parts this icon represents.
      *  When > 1, the glyph shows a small "×N" badge in the
      *  bottom-right corner. */
     symmetryCount?: number;
+    /** A command moving these parts is on its way to the server. */
+    sent?: boolean;
     /** Right-click / ContextMenu-key handler. Called with the
      *  triggering event so the parent can read client coords and
      *  open a positioned menu. */
     oncontext?: (e: MouseEvent | KeyboardEvent) => void;
-    /** Hover-enter / hover-leave bridge. Fires with the part's
-     *  persistentId on enter, `null` on leave. The parent typically
-     *  pipes this straight into `StageOps.setHighlightPart` so the
-     *  matching 3D part glows while the cursor is over the glyph —
-     *  mirrors stock KSP's hover-to-highlight stager behaviour. */
-    onhover?: (persistentId: string | null) => void;
+    /** Hover-enter / hover-leave bridge: true on enter, false on
+     *  leave. The parent lights the parts in the scene, as stock's
+     *  stager does. */
+    onhover?: (on: boolean) => void;
     /** Left-button pointerdown. The parent decides whether this
      *  becomes a drag (tentative until the cursor moves past a
      *  threshold) vs. a no-op click. */
@@ -54,37 +54,12 @@
 
   function onKey(e: KeyboardEvent): void {
     // The ContextMenu key + Shift+F10 are the keyboard parity for
-    // right-click. Enter/Space are reserved for future primary
-    // actions (e.g. activate the part) so we stay keyboard-clean.
+    // right-click.
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       oncontext?.(e);
     }
   }
-
-  // Known glyph names; unknown falls through to the boxed-? fallback
-  // and gets logged once per name so the gap shows up in dev without
-  // spamming the console on every frame.
-  const KNOWN = new Set([
-    'LIQUID_ENGINE',
-    'SOLID_BOOSTER',
-    'SRB',
-    'DECOUPLER_VERT',
-    'DECOUPLER_HOR',
-    'FUEL_TANK',
-    'PARACHUTES',
-    'RCS_MODULE',
-    'COMMAND_POD',
-    'ANTENNA',
-    'STRUT',
-  ]);
-  const warned = new Set<string>();
-  $effect(() => {
-    if (!KNOWN.has(iconName) && !warned.has(iconName)) {
-      warned.add(iconName);
-      console.warn(`[dragonglass] StagingIcon: no glyph for "${iconName}" — using fallback`);
-    }
-  });
 </script>
 
 {#if oncontext || onhover || ondragstart}
@@ -96,8 +71,10 @@
     type="button"
     class="staging-icon-btn staging-icon-btn--{kind}"
     class:staging-icon-btn--symmetric={symmetryCount > 1}
-    data-part-id={persistentId}
-    aria-label={symmetryCount > 1 ? `${iconName} ×${symmetryCount}` : iconName}
+    class:staging-icon-btn--sent={sent}
+    data-part-key={partKey}
+    aria-label={label}
+    {title}
     onclick={(e) => {
       // Swallow left-clicks so focus moves but the page can't
       // navigate anywhere / submit any form.
@@ -109,10 +86,10 @@
       oncontext(e);
     } : undefined}
     onkeydown={oncontext ? onKey : undefined}
-    onmouseenter={onhover ? () => onhover(persistentId) : undefined}
-    onmouseleave={onhover ? () => onhover(null) : undefined}
-    onfocus={onhover ? () => onhover(persistentId) : undefined}
-    onblur={onhover ? () => onhover(null) : undefined}
+    onmouseenter={onhover ? () => onhover(true) : undefined}
+    onmouseleave={onhover ? () => onhover(false) : undefined}
+    onfocus={onhover ? () => onhover(true) : undefined}
+    onblur={onhover ? () => onhover(false) : undefined}
     onpointerdown={ondragstart ? (e) => {
       if (e.button === 0) ondragstart(e);
     } : undefined}
@@ -218,12 +195,6 @@
   .staging-icon--decoupler {
     color: var(--warn);
   }
-  .staging-icon--parachute {
-    color: var(--info);
-  }
-  .staging-icon--clamp {
-    color: var(--fg-mute);
-  }
   .staging-icon--other {
     color: var(--fg-dim);
   }
@@ -276,8 +247,6 @@
      references in the SVG resolve via inherit. */
   .staging-icon-btn--engine { color: var(--accent); }
   .staging-icon-btn--decoupler { color: var(--warn); }
-  .staging-icon-btn--parachute { color: var(--info); }
-  .staging-icon-btn--clamp { color: var(--fg-mute); }
   .staging-icon-btn--other { color: var(--fg-dim); }
 
   .staging-icon-btn:hover,
@@ -295,6 +264,13 @@
      decoupler-amber, etc.) carries through without extra rules. */
   .staging-icon-btn {
     position: relative;
+  }
+  /* Sent, not yet answered: the icon waits, dimmed, until the server's
+     frame moves it. */
+  .staging-icon-btn--sent {
+    opacity: 0.45;
+    outline: 1px dashed currentColor;
+    outline-offset: 1px;
   }
   .staging-icon-btn__count {
     position: absolute;

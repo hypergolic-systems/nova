@@ -21,7 +21,7 @@
 
 import type { Control, Fact, Notice, SubsystemId, VesselSummary } from '../design/model';
 import type { LoadoutModel } from '../loadout/model';
-import type { CraftStatus, StagingModel } from '../staging/model';
+import type { CraftStatus, StagingModel, StagingOps } from '../staging/model';
 import type { AtmExperimentState, GooState, LtsExperimentState, ScienceFile } from '../telemetry/nova-topics';
 
 export type Depth = 'glance' | 'summary' | 'full';
@@ -64,7 +64,7 @@ export type Instrument =
   | { kind: 'tank-loadout'; id: string; model: LoadoutModel; focusPart: number | null }
   /** The staging stack (components/staging): Nova's own, from the
    *  server's craft document. Editable in the editor. */
-  | { kind: 'staging'; id: string; model: StagingModel };
+  | { kind: 'staging'; id: string; model: StagingModel; ops: StagingOps };
 
 /** What a subsystem's body shows beyond stores, flows and facts. */
 export interface SectionExtras {

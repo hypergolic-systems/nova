@@ -45,8 +45,7 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
   it('undoes and redoes a staging change', async () => {
     const before = s.stack.rows();
     // The boosters into the core engine's stage.
-    s.stack.focus('LV-T45 Engine ×4');
-    s.stack.press('Enter', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'Enter');
+    s.stack.drag('LV-T45 Engine ×4', { into: 3 });
     await idle('the move', () => s.stack.rows().length === 4);
     const after = s.stack.rows();
     expect(after).not.toEqual(before);
@@ -108,19 +107,19 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
     // stage) makes it unsaved, and New asks; undoing it makes it saved
     // again (a comparison, not a dirty bit).
     expect(s.doc().unsaved).toBe(false);
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await idle('the stage', () => s.doc().unsaved);
     expect(craft().text()).toContain('Changed since saved as "Heavy, staged".');
     craft().click('Undo');
     await idle('the undo', () => !s.doc().unsaved);
     expect(craft().text()).toContain('Saved as "Heavy, staged".');
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await idle('the stage again', () => s.doc().unsaved);
     craft().click('New');
     expect(craft().text()).toContain('Start a new craft? "Nova Heavy" has changes no file holds (since it was saved as "Heavy, staged"). They are lost, with its undo history.');
     expect(s.doc().parts).toHaveLength(20);
     craft().click('New craft');
-    await idle('the empty editor', () => s.stack.all().includes('No parts yet.'));
+    await idle('the empty editor', () => s.doc().parts.length === 0 && s.stack.rows().length === 0);
     expect(s.doc().parts).toHaveLength(0);
     expect(tanks().all()).toBe('NO TANKS');
     expect([craft().enabled('Undo'), craft().enabled('Redo'), craft().enabled('Save')]).toEqual([false, false, false]);
@@ -154,7 +153,7 @@ describe.skipIf(!serverAvailable)('the craft bar against the real nova-server', 
     expect(craft().text()).not.toContain('Opening it replaces');
     await idle('the reopened craft', () => !craft().text().includes('Open a craft'));
     const before = s.files()!.crafts[0];
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await idle('the stage', () => s.stack.rows().length === 5 && s.doc().unsaved);
     expect(craft().text()).toContain('Changed since saved as "Heavy, staged".');
     craft().click('Open');

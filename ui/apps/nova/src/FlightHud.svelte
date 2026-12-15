@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { useFlightData, useFlightOps } from '@dragonglass/telemetry/svelte';
+  import { onDestroy } from 'svelte';
+  import { useFlightData, useFlightOps, useStageOps } from '@dragonglass/telemetry/svelte';
   import {
     Navball,
     CurvedTape,
     NavballIndicator,
     Propulsion,
-    StagingStack,
     formatSurfaceSpeed,
     formatAltitude,
     SPEED_SCALE,
@@ -13,8 +13,11 @@
   } from '@dragonglass/instruments';
   import VesselPanel from './components/VesselPanel.svelte';
   import FlightTopBar from './components/FlightTopBar.svelte';
+  import StagerDock from './components/staging/StagerDock.svelte';
+  import StagingStack from './components/staging/StagingStack.svelte';
+  import { useVesselStaging } from './staging/flight.svelte';
 
-  // Layout classes (.hud, .navslot, .staging-stack, .navball-cluster)
+  // Layout classes (.hud, .navslot, .navball-cluster)
   // and per-instrument SVG styling come from @dragonglass/instruments/
   // flight.css. Dragonglass's runtime.css no longer ships them (those
   // styles moved out with the stock-UI removal in dragonglass@f1339cc1),
@@ -23,6 +26,15 @@
 
   const s = useFlightData();
   const ops = useFlightOps();
+
+  // Nova's staging stack, live: the flown vessel's stages still to fire,
+  // from nova-server (STAGE-40, STAGE-41), at the right edge under the
+  // rack where stock's stager is. A stage's parts are lit through
+  // Dragonglass's stage topic by the server's part ids, which are KSP's
+  // `persistentId` (Nova.Client writes them).
+  const stageOps = useStageOps();
+  onDestroy(() => stageOps.setHighlightParts([]));
+  const staging = useVesselStaging({ highlight: (ids) => stageOps.setHighlightParts(ids.map(String)) });
 
   const speedVector = $derived(
     s.speedDisplayMode === 'orbit' ? s.orbitalVelocity
@@ -41,10 +53,7 @@
 
 <div class="hud hud--navball-only">
   <div class="navslot navslot--bottom-left">
-    <div class="staging-stack">
-      <Propulsion />
-      <StagingStack />
-    </div>
+    <Propulsion />
     <div class="navball-cluster">
       <Navball />
       <CurvedTape
@@ -76,3 +85,7 @@
 </div>
 
 <VesselPanel />
+
+<StagerDock>
+  <StagingStack model={staging.staging} ops={staging.ops} />
+</StagerDock>

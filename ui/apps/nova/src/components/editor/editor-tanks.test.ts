@@ -631,16 +631,16 @@ describe('feed marks (STAGE-20, STAGE-43)', () => {
       '[ ] Also what stage 3 drops RE-M3 "Mainsail" Liquid Fuel Engine',
       '[ ] Also what is never dropped LV-909 "Terrier" Liquid Fuel Engine',
     ]);
-    expect(document.querySelector('.stk__drop--feeds')).toBeNull();
+    expect(document.querySelector('.stage-card__drop--feeds')).toBeNull();
     o.tanks.feed(B, 'Also what stage 3 drops');
     await settled(o, B, 'the mark', () => o.tanks.feeds(B)[1].startsWith('[x]'));
-    expect(o.stack.text('.stk__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
+    expect(o.stack.text('.stage-card__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
     expect(o.tanks.rows()).toContain('FL-T400 Fuel Tank ×4 RP1 + LOX, feeds 1 more 100%');
   });
 
   it('shows a craft already marked, in the stack and on the tank', async () => {
     const o = await ready('fed');
-    expect(o.stack.text('.stk__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
+    expect(o.stack.text('.stage-card__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
     o.tanks.open('FL-T400 Fuel Tank ×4');
     expect(o.tanks.feeds('FL-T400 Fuel Tank ×4')[1]).toMatch(/^\[x\] Also what stage 3 drops/);
   });

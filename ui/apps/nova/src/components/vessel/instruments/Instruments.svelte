@@ -50,7 +50,7 @@
   {:else if inst.kind === 'tank-loadout'}
     <TankLoadout model={inst.model} focusPart={inst.focusPart} />
   {:else if inst.kind === 'staging'}
-    <StagingStack model={inst.model} />
+    <StagingStack model={inst.model} ops={inst.ops} />
   {/if}
 {/each}
 

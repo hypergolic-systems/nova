@@ -6,7 +6,7 @@ import { create } from '@bufbuild/protobuf';
 import { EditorCraftSchema } from '@nova/topic-client/proto';
 import { describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES, buildCraftFixture } from '../../../../packages/topic-client/mock/craft';
-import { buildStaging, craftStatus, splitGroup } from './build';
+import { buildLiveStaging, buildStaging, craftStatus, splitGroup } from './build';
 import { intentFor, nextTarget, placesTopDown, targetAt, targetKey, type Carried, type DropTarget, type RowBox } from './drop';
 import { stagingHeadline, type CraftDoc, type StagingIntent } from './model';
 import { commandFor, craftFromWire, loadoutCommand } from './wire';
@@ -229,14 +229,61 @@ describe('where a carried thing can go', () => {
   });
 });
 
+describe('buildLiveStaging (STAGE-40)', () => {
+  const parts = new Map([
+    [4, { name: 'lvt45', title: 'LV-T45 Engine', engine: true, solidMotor: false, decoupler: false }],
+    [5, { name: 'td25', title: 'TD-25 Decoupler', engine: false, solidMotor: false, decoupler: true }],
+    [6, { name: 'rt10', title: 'RT-10 Solid Booster', engine: true, solidMotor: true, decoupler: false }],
+    [7, { name: 'lvh', title: 'LV-H Vacuum Engine', engine: true, solidMotor: false, decoupler: false }],
+  ]);
+  const preview = (deltaV: number) => ({ deltaV, twr: 1.5, burnTime: 60 });
+  const live = {
+    vessel: 1, next: 20, previewProblem: '',
+    stages: [
+      { id: 20, parts: [4, 6], looseParts: 0, preview: preview(1000) },
+      { id: 21, parts: [5], looseParts: 0, preview: preview(0) },
+      { id: 22, parts: [7, 99], looseParts: 0, preview: preview(2500) },
+    ],
+  };
+
+  it('draws the stages still to fire in firing order, each part once, by title, with its kind', () => {
+    const b = buildLiveStaging(live, parts);
+    expect(b.stages.map((s) => s.id)).toEqual([20, 21, 22]);
+    expect(b.stages.map((s) => s.groups.map((g) => `${g.title}:${g.kind}`))).toEqual([
+      ['LV-T45 Engine:engine', 'RT-10 Solid Booster:solid-motor'], ['TD-25 Decoupler:decoupler'], ['LV-H Vacuum Engine:engine'],
+    ]);
+    // A part the structure does not name yet is not shown by id.
+    expect(b.partCount).toBe(4);
+    expect(b.unstaged).toEqual([]);
+  });
+
+  it('sums what is left from each stage on (STAGE-60), and gives none when the server gives a reason', () => {
+    const b = buildLiveStaging(live, parts);
+    expect(b.stages.map((s) => s.deltaVFromHere)).toEqual([3500, 2500, 2500]);
+    expect(b.deltaV).toBe(3500);
+    const none = buildLiveStaging({ ...live, previewProblem: 'the vessel cannot be burnt' }, parts);
+    expect(none.deltaV).toBeUndefined();
+    expect(none.stages.every((s) => s.deltaVFromHere === undefined)).toBe(true);
+  });
+
+  it('draws a vessel with nothing left to fire as no stages', () => {
+    const b = buildLiveStaging({ vessel: 1, next: 0, previewProblem: '', stages: [] }, parts);
+    expect(b.stages).toEqual([]);
+    expect(b.deltaV).toBeUndefined();
+  });
+});
+
 describe('the wire adapter', () => {
   it('names each intent as the command the protocol defines for it', () => {
-    expect(commandFor({ kind: 'move-parts', parts: [4, 5], to: { stage: 9 } })).toEqual({ case: 'setPartStage', value: { parts: [4, 5], to: { case: 'stage', value: 9 } } });
-    expect(commandFor({ kind: 'move-parts', parts: [4], to: { newStageAt: 0 } })).toEqual({ case: 'setPartStage', value: { parts: [4], to: { case: 'newStageAt', value: 0 } } });
-    expect(commandFor({ kind: 'move-parts', parts: [4], to: { unstaged: true } })).toEqual({ case: 'setPartStage', value: { parts: [4], to: { case: 'unstaged', value: true } } });
-    expect(commandFor({ kind: 'move-stage', stage: 9, to: 2 })).toEqual({ case: 'moveStage', value: { stage: 9, to: 2 } });
-    expect(commandFor({ kind: 'add-stage', at: 3 })).toEqual({ case: 'addStage', value: { at: 3 } });
-    expect(commandFor({ kind: 'remove-stage', stage: 9 })).toEqual({ case: 'removeStage', value: { stage: 9 } });
+    expect(commandFor({ kind: 'move-parts', parts: [4, 5], to: { stage: 9 } })).toEqual({ case: 'setPartStage', value: { parts: [4, 5], to: { case: 'stage', value: 9 }, vessel: 0 } });
+    expect(commandFor({ kind: 'move-parts', parts: [4], to: { newStageAt: 0 } })).toEqual({ case: 'setPartStage', value: { parts: [4], to: { case: 'newStageAt', value: 0 }, vessel: 0 } });
+    expect(commandFor({ kind: 'move-parts', parts: [4], to: { unstaged: true } })).toEqual({ case: 'setPartStage', value: { parts: [4], to: { case: 'unstaged', value: true }, vessel: 0 } });
+    expect(commandFor({ kind: 'move-stage', stage: 9, to: 2 })).toEqual({ case: 'moveStage', value: { stage: 9, to: 2, vessel: 0 } });
+    expect(commandFor({ kind: 'add-stage', at: 3 })).toEqual({ case: 'addStage', value: { at: 3, vessel: 0 } });
+    expect(commandFor({ kind: 'remove-stage', stage: 9 })).toEqual({ case: 'removeStage', value: { stage: 9, vessel: 0 } });
+    // STAGE-41: the same commands, addressed to a vessel in flight.
+    expect(commandFor({ kind: 'move-stage', stage: 9, to: 0 }, 7)).toEqual({ case: 'moveStage', value: { stage: 9, to: 0, vessel: 7 } });
+    expect(commandFor({ kind: 'move-parts', parts: [4], to: { stage: 9 } }, 7)).toMatchObject({ value: { vessel: 7 } });
     const tanks = [{ resource: 'RP-1', capacity: 10, tier: 0, amount: 4 }];
     expect(loadoutCommand([4, 5], tanks)).toEqual({ case: 'setTankLoadout', value: { parts: [4, 5], tanks, automatic: false } });
   });

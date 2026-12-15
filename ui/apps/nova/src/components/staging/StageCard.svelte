@@ -1,108 +1,94 @@
 <!-- Copied from Dragonglass ui/packages/instruments/src/flight/StageCard.svelte at cd6764e; Nova's own from here on. -->
 <script lang="ts">
-  // One card in the staging stack: stage number badge, two compact
-  // stat rows (ΔV / TWR), and an icon strip for the parts that
-  // activate or separate on this stage.
+  // One card in the staging stack: stage number badge, compact stat rows
+  // (ΔV / TOT / TWR), an icon strip for the parts that fire in this
+  // stage, and what tanks it drops and what else they feed.
   //
-  // Typography + panel treatment mirrors the Propulsion panel exactly
-  // so the stack reads as a single instrument family: same 120-px
-  // width, same 7/8 padding, same bg-panel-strong + line-accent chrome
-  // on the *active* card, same Unica One readout at 13 px with a teal
-  // glow. Inactive / future stages sit one step back on the same
-  // axis — quieter panel (bg-panel + subtle line), values rendered
-  // in --fg without the glow so they're clearly previews rather than
-  // a live telemetry surface.
+  // Typography + panel treatment mirrors Dragonglass's Propulsion panel
+  // so the stack reads as one instrument family: same 120-px width, same
+  // 7/8 padding, Unica One readouts at 13 px. The card that fires next
+  // in flight (`active`) gets Propulsion's accent chrome; the others sit
+  // one step back, values in --fg without the glow.
   //
-  // Section rhythm echoes Propulsion's pattern of `border-top: 1px
-  // solid var(--line)` between logical groups (stats → icon strip),
-  // so the eye sweeps the card with the same cadence it uses on
-  // Propulsion below.
+  // The figures are the server's (STAGE-29, STAGE-60): a stage with no
+  // figure shows a dash.
 
-  import type { StageEntry } from '@dragonglass/telemetry/core';
+  import { fmtDeltaV, fmtTwr, type StageRow } from '../../staging/model';
+  import { expandStageGroups, iconKind, iconName, itemLabel, itemTitle, type PartRenderItem } from '../../staging/stage-render';
   import StagingIcon from './StagingIcon.svelte';
-  import { formatDeltaV, formatTwr } from './format';
-  import { expandStageParts } from './stage-render';
-  import type { PartRenderItem } from './staging-actions';
 
   let {
     stage,
-    cumulativeDeltaV,
     active,
-    dropHint,
+    dropHint = null,
     translateY,
     isDragging = false,
     settling = false,
     ungrouped,
+    sentKey = null,
+    editable = false,
     onPartContext,
     onPartHover,
     onPartDragStart,
     onStageDragStart,
+    onStageContext,
+    onRemove,
   }: {
-    stage: StageEntry;
-    /** Δv (m/s) summed from this stage onward through every stage
-     *  that fires after it — i.e. the running total a pilot watching
-     *  this stage burn would consume + retain to reach orbit. Top of
-     *  the stack (final stage) shows just its own Δv; bottom (first
-     *  to fire) shows the whole vessel's Δv budget. Optional — when
-     *  absent, the TOTAL row hides. */
-    cumulativeDeltaV?: number;
+    stage: StageRow;
+    /** The stage that fires next (flight). */
     active: boolean;
+    /** Drag-target feedback:
+     *    'on'     a part-drag will drop into this stage;
+     *    'above'  a part-drag makes a new stage just above this card;
+     *    'below'  ... just below it;
+     *    null     not a drop target.
+     *  Stage-drag has no per-card hint; the sibling-shift hole IS the
+     *  insertion indicator. */
+    dropHint?: 'on' | 'above' | 'below' | null;
     /** Authored-pixel vertical offset during stage-drag. For the
      *  dragged card itself this is the clamped cursor delta; for
      *  sibling cards it's the shift that opens the drop-slot hole.
      *  Null / absent = rest normally in the flex layout. */
     translateY?: number | null;
-    /** True when this card is the one the user is currently
-     *  dragging. Drives the lift / glow / no-transition chrome —
-     *  sibling cards shift via `translateY` but stay flat. */
+    /** True when this card is the one the user is currently dragging. */
     isDragging?: boolean;
     /** True for a single frame right around a drop. Disables the
-     *  transform transition so cards snap straight to translate(0)
-     *  when `translateY` clears, instead of animating back from
-     *  their drag-time offsets over the content swap. */
+     *  transform transition so cards snap straight to translate(0). */
     settling?: boolean;
-    /** Drag-target feedback:
-     *    'on'  — a part-drag will drop into this stage.
-     *    null  — not a drop target.
-     *  Stage-drag has no per-card hint; the sibling-shift hole IS
-     *  the insertion indicator. */
-    dropHint?: 'on' | null;
-    /** Representative persistentIds the user has toggled "Ungroup"
-     *  on. Passed through so `expandStageParts` can decide whether
-     *  to render a consolidated ×N icon or N individual cousins. */
+    /** Group keys the player has toggled "Ungroup" on. */
     ungrouped: ReadonlySet<string>;
-    /** Right-click / ContextMenu-key on a single part icon. */
-    onPartContext?: (item: PartRenderItem, stage: StageEntry, e: MouseEvent | KeyboardEvent) => void;
-    /** Hover pass-through. Fires on enter / focus with the set of
-     *  persistentIds the icon visually represents — one for a
-     *  singleton or expanded-cousin icon, many for a consolidated
-     *  ×N group. `null` fires on leave / blur. */
-    onPartHover?: (persistentIds: readonly string[] | null) => void;
-    /** Left-button pointerdown on a part icon. Lets the parent
-     *  spin up a drag gesture. */
+    /** The icon (group key) or card (`s<id>`) a command is on its way for. */
+    sentKey?: string | null;
+    /** The order can be changed now (a command is not on its way, the
+     *  connection is up). */
+    editable?: boolean;
+    onPartContext?: (item: PartRenderItem, e: MouseEvent | KeyboardEvent) => void;
+    /** Hover: the parts the icon stands for on enter, null on leave. */
+    onPartHover?: (parts: readonly number[] | null) => void;
     onPartDragStart?: (item: PartRenderItem, e: PointerEvent) => void;
-    /** Left-button pointerdown on the card body (outside any
-     *  icon). Starts a stage-drag gesture — the whole stage moves
-     *  as a unit. */
-    onStageDragStart?: (stage: StageEntry, e: PointerEvent) => void;
+    /** Left-button pointerdown on the card body (outside any icon):
+     *  the whole stage moves as a unit. */
+    onStageDragStart?: (stage: StageRow, e: PointerEvent) => void;
+    onStageContext?: (stage: StageRow, e: MouseEvent) => void;
+    /** Remove this (empty) stage. */
+    onRemove?: (stage: StageRow) => void;
   } = $props();
 
   function onCardPointerDown(e: PointerEvent): void {
     if (e.button !== 0 || !onStageDragStart) return;
-    // If the press landed on a part icon, let the icon's handler
-    // take it — drag-part and drag-stage share the left-button
-    // pointerdown gesture but differ in where the cursor is.
+    // A press on a part icon or a button is theirs.
     const target = e.target as Element | null;
-    if (target?.closest('.staging-icon-btn')) return;
+    if (target?.closest('.staging-icon-btn, button')) return;
     onStageDragStart(stage, e);
   }
 
-  const dv = $derived(formatDeltaV(stage.deltaVActual));
-  const twr = $derived(formatTwr(stage.twrActual));
-  const total = $derived(
-    cumulativeDeltaV != null ? formatDeltaV(cumulativeDeltaV) : null,
-  );
-  const renderItems = $derived(expandStageParts(stage.parts, ungrouped));
+  const ordinal = $derived(stage.index + 1);
+  const dv = $derived(fmtDeltaV(stage.preview?.deltaV));
+  const twr = $derived(fmtTwr(stage.preview?.twr));
+  const total = $derived(stage.deltaVFromHere != null ? fmtDeltaV(stage.deltaVFromHere) : null);
+  const renderItems = $derived(expandStageGroups(stage.groups, ungrouped));
+  const removable = $derived(stage.partCount === 0 && !stage.looseParts);
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -110,24 +96,32 @@
   class="stage-card"
   class:stage-card--active={active}
   class:stage-card--drop-on={dropHint === 'on'}
+  class:stage-card--insert-above={dropHint === 'above'}
+  class:stage-card--insert-below={dropHint === 'below'}
   class:stage-card--dragging={isDragging}
   class:stage-card--settling={settling}
-  data-stage-num={stage.stageNum}
-  aria-label={`Stage ${stage.stageNum}`}
+  class:stage-card--sent={sentKey === `s${stage.id}`}
+  data-stage-id={stage.id}
+  aria-label={`Stage ${ordinal}${active ? ', fires next' : ''}`}
   onpointerdown={onStageDragStart ? onCardPointerDown : undefined}
+  oncontextmenu={onStageContext ? (e) => {
+    if ((e.target as Element | null)?.closest('.staging-icon-btn')) return;
+    e.preventDefault();
+    onStageContext(stage, e);
+  } : undefined}
   style:transform={translateY != null ? `translateY(${translateY}px)` : undefined}
 >
   <header class="stage-card__head">
     <span class="stage-card__head-label">Stage</span>
-    <span class="stage-card__num">{String(stage.stageNum).padStart(2, '0')}</span>
+    <span class="stage-card__num">{String(ordinal).padStart(2, '0')}</span>
   </header>
 
   <div class="stage-card__stats">
     <div class="stage-card__row">
       <span class="stage-card__label">&#916;V</span>
       <span class="stage-card__value">
-        <span class="stage-card__num-text" class:stage-card__num-text--null={dv.value === '—'}>
-          {dv.value}
+        <span class="stage-card__num-text" class:stage-card__num-text--null={dv === '—'} data-test="dv">
+          {dv}
         </span>
       </span>
     </div>
@@ -137,9 +131,9 @@
         <span class="stage-card__value">
           <span
             class="stage-card__num-text stage-card__num-text--total"
-            class:stage-card__num-text--null={total.value === '—'}
+            class:stage-card__num-text--null={total === '—'}
           >
-            {total.value}
+            {total}
           </span>
         </span>
       </div>
@@ -147,7 +141,7 @@
     <div class="stage-card__row">
       <span class="stage-card__label">TWR</span>
       <span class="stage-card__value">
-        <span class="stage-card__num-text" class:stage-card__num-text--null={twr === '—'}>
+        <span class="stage-card__num-text" class:stage-card__num-text--null={twr === '—'} data-test="twr">
           {twr}
         </span>
       </span>
@@ -156,27 +150,43 @@
 
   {#if renderItems.length > 0}
     <div class="stage-card__icons">
-      {#each renderItems as item (item.part.persistentId)}
+      {#each renderItems as item (item.group.key)}
         <StagingIcon
-          iconName={item.part.iconName}
-          kind={item.part.kind}
-          persistentId={item.part.persistentId}
+          iconName={iconName(item.group.kind)}
+          kind={iconKind(item.group.kind)}
+          partKey={item.group.key}
+          label={itemLabel(item)}
+          title={itemTitle(item)}
           symmetryCount={item.count}
-          oncontext={onPartContext ? (e) => onPartContext(item, stage, e) : undefined}
-          onhover={onPartHover
-            ? (id) => onPartHover(
-                id === null
-                  ? null
-                  // Consolidated group: light up every cousin at
-                  // once (what the single visible icon represents).
-                  // Expanded or singleton: just the one part.
-                  : item.isConsolidated
-                    ? [item.part.persistentId, ...item.part.cousinsInStage]
-                    : [item.part.persistentId],
-              )
-            : undefined}
+          sent={sentKey === item.group.key}
+          oncontext={onPartContext ? (e) => onPartContext(item, e) : undefined}
+          onhover={onPartHover ? (on) => onPartHover(on ? item.group.parts : null) : undefined}
           ondragstart={onPartDragStart ? (e) => onPartDragStart(item, e) : undefined}
         />
+      {/each}
+    </div>
+  {:else}
+    <!-- A stage whose parts are all detached keeps its place and cannot be
+         removed (STAGE-35); an empty one can. -->
+    <div class="stage-card__icons stage-card__icons--empty">
+      {#if stage.looseParts > 0}
+        <span class="stage-card__note">{plural(stage.looseParts, 'detached part')} {stage.looseParts === 1 ? 'keeps' : 'keep'} this place</span>
+      {:else}
+        <span class="stage-card__note">Empty</span>
+      {/if}
+      {#if removable && onRemove}
+        <button type="button" class="stage-card__remove" disabled={!editable} aria-label={`Remove stage ${ordinal}`} title="Remove this stage" onclick={() => onRemove(stage)}>REMOVE</button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if stage.drops.length > 0}
+    <!-- What tanks this stage drops, and what else they feed (STAGE-43). -->
+    <div class="stage-card__drops">
+      {#each stage.drops as d (d.title + d.feeds.join('|'))}
+        <div class="stage-card__drop" class:stage-card__drop--feeds={d.feeds.length > 0}>
+          drops {d.title}{d.count > 1 ? ` ×${d.count}` : ''}{d.feeds.length > 0 ? `, also feeding ${d.feeds.join(', ')}` : ''}
+        </div>
       {/each}
     </div>
   {/if}
@@ -400,6 +410,60 @@
   }
   .stage-card--insert-below::after {
     bottom: -4px;
+  }
+
+  /* Empty and detached-only stages: a short note where the icons
+     would be, and the stage's own remove. */
+  .stage-card__icons--empty {
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .stage-card__note {
+    font-family: var(--font-mono);
+    font-size: 8px;
+    letter-spacing: 0.06em;
+    color: var(--fg-dim);
+  }
+  .stage-card__remove {
+    padding: 1px 4px;
+    font-family: var(--font-mono);
+    font-size: 7px;
+    letter-spacing: 0.18em;
+    color: var(--fg-dim);
+    background: transparent;
+    border: 1px solid var(--line);
+    cursor: pointer;
+  }
+  .stage-card__remove:hover:not(:disabled) {
+    color: var(--accent);
+    border-color: var(--line-accent);
+  }
+  .stage-card__remove:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  /* What the stage drops (tanks), and the feed marks on them. */
+  .stage-card__drops {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 5px;
+    padding-top: 5px;
+    border-top: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 8px;
+    line-height: 1.3;
+    color: var(--fg-dim);
+  }
+  .stage-card__drop--feeds {
+    color: var(--fg);
+  }
+
+  /* A command moving this stage is on its way. */
+  .stage-card--sent {
+    border-style: dashed;
+    opacity: 0.7;
   }
 
   /* Stage-drag cursor cue on the non-icon portions of the card. */

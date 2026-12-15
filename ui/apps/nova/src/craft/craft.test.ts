@@ -27,7 +27,7 @@ describe('undo and redo', () => {
     const { craft } = s.stack;
     expect([craft.enabled('Undo'), craft.enabled('Redo')]).toEqual([false, false]);
     // A change to the craft is a step to undo.
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await idle(s, 'the stage', () => s.stack.rows().length === 5);
     await until('undo to be offered', () => craft.enabled('Undo'));
     expect(craft.enabled('Redo')).toBe(false);
@@ -37,7 +37,7 @@ describe('undo and redo', () => {
     const s = await ready('three-stage');
     const { craft, tanks } = s.stack;
     const before = s.stack.rows();
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await until('the stage', () => s.stack.rows().length === 5);
     tanks.open('CT-2');
     tanks.resize('CT-2', 'LOX', 500);
@@ -191,7 +191,6 @@ describe('a new craft', () => {
     craft.click('New');
     craft.click('New craft');
     await idle(s, 'the empty editor', () => s.stack.rows().length === 0);
-    expect(s.stack.all()).toContain('No parts yet.');
     expect([craft.enabled('Undo'), craft.enabled('Save')]).toEqual([false, false]);
   });
 
@@ -209,7 +208,7 @@ describe('the bar when things are not as usual', () => {
     const s = await ready('three-stage');
     const { craft } = s.stack;
     s.host.world.commandDelayMs = 60;
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await until('the stage', () => s.stack.rows().length === 5);
     craft.click('Undo');
     expect(document.querySelector('.cb')?.getAttribute('aria-busy')).toBe('true');
@@ -238,8 +237,8 @@ describe('the bar when things are not as usual', () => {
     live.push(offline);
     offline.client.disconnect();
     // With no server there is nothing the bar could do: it is not drawn.
-    await until('the bar to go', () => offline.stack.all().includes('no server address is known'));
-    expect(offline.stack.all()).not.toContain('Undo');
+    await until('the bar to go', () => offline.stack.craft.text() === '');
+    expect(offline.stack.rows()).toEqual([]);
   });
 });
 
@@ -250,7 +249,7 @@ describe('the craft as a file (EditorCraft.unsaved)', () => {
     expect(craft.text()).toContain('Not saved yet.');
     craft.click('Save');
     await idle(s, 'the save', () => craft.text().includes('Saved as "Kerbal X".'));
-    s.stack.click('Add stage');
+    s.stack.click('+ STAGE');
     await idle(s, 'the change', () => craft.text().includes('Changed since saved as "Kerbal X".'));
     craft.click('New');
     expect(craft.text()).toContain('Start a new craft? "Kerbal X" has changes no file holds (since it was saved as "Kerbal X").');

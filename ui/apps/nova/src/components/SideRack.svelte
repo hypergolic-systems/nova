@@ -20,7 +20,9 @@
   // popping out of existence while the tab flies separately.
   //
   // `--nova-rack-w` on <html> reports the effective visible width
-  // (TAB_W when collapsed) for any future external consumers.
+  // (TAB_W when collapsed) for any future external consumers. The rack's
+  // bottom is `--nova-stager-h`: the staging stack docks under it, where
+  // stock's stager is (StagerDock).
 
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
@@ -188,7 +190,9 @@
     position: fixed;
     /* top inset set inline via style:top (default 48px) */
     right: 0;
-    bottom: 0;
+    /* Clears the staging stack docked under it at the right edge
+       (StagerDock publishes its height). */
+    bottom: var(--nova-stager-h, 0px);
     z-index: 50;
     /* width set inline via style:width */
     display: flex;

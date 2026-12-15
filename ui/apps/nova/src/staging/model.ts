@@ -6,11 +6,11 @@
 //   StagingIntent   what the player asked for, before it is a command
 //   StagingModel    what the staging stack draws (components/staging)
 //
-// One stack serves every context. In the editor it is `design`: the order
-// can be changed. In flight it will be `live`: the same rows, read-only,
-// the next stage to fire marked. (Flight has no source yet: the server's
-// VESSEL_STAGING topic is planned, and until it exists the flight HUD keeps
-// Dragonglass's stack.)
+// One stack serves every context. In the editor it is `design`, from the
+// craft document (EDITOR_CRAFT). In flight it is `live`, from the vessel's
+// stages still to fire (VESSEL_STAGING): the same cards, the next stage to
+// fire marked, the order changed by the same commands addressed to the
+// vessel (STAGE-40, STAGE-41).
 
 /** One part of the craft, as far as staging and the loadout care. */
 export interface DocPart {
@@ -139,6 +139,27 @@ export interface CraftDoc {
   previewProblem: string;
 }
 
+/** A vessel's stages still to fire (VESSEL_STAGING, STAGE-40): what the
+ *  live stack is built from. */
+export interface LiveStagingDoc {
+  vessel: number;
+  /** stages[0] fires next. `looseParts` is always 0. */
+  stages: DocStage[];
+  /** The id of stages[0]; 0 when nothing is left to fire. */
+  next: number;
+  previewProblem: string;
+}
+
+/** What the live stack needs of a part on the vessel: VESSEL_STRUCTURE's
+ *  name and title, and what its definition (CATALOG) says it does. */
+export interface LivePart {
+  name: string;
+  title: string;
+  engine: boolean;
+  solidMotor: boolean;
+  decoupler: boolean;
+}
+
 /** A craft file the server keeps. Its name is its key. */
 export interface CraftFileEntry {
   name: string;
@@ -172,7 +193,7 @@ export type StagingIntent =
 
 /** `solid-motor`: an engine that burns its own grain: once lit it runs to
  *  empty, whatever the throttle. */
-export type StagePartKind = 'engine' | 'solid-motor' | 'decoupler' | 'engine-decoupler';
+export type StagePartKind = 'engine' | 'solid-motor' | 'decoupler' | 'engine-decoupler' | 'other';
 
 /** One row of a stage: a part, or the members of a symmetry group that
  *  share the stage, shown and moved as one. */
@@ -245,6 +266,15 @@ export function feedStageName(s: Pick<FeedStage, 'droppedAt'>): string {
  */
 export type StagingStatus = 'offline' | 'waiting' | 'none' | 'ready';
 
+/** What the stack can ask for. In the editor the commands act on the
+ *  document; in flight on the vessel the stack shows. */
+export interface StagingOps {
+  act(intent: StagingIntent): void;
+  dismissRefusal(): void;
+  /** Light these parts in the scene; an empty list clears. */
+  highlight(parts: number[]): void;
+}
+
 export interface StagingModel {
   mode: 'design' | 'live';
   status: StagingStatus;
@@ -267,10 +297,9 @@ export interface StagingModel {
   busy: boolean;
   /** Why the last command was not carried out; null when it was. */
   refusal: string | null;
-  act(intent: StagingIntent): void;
-  dismissRefusal(): void;
-  /** Light these parts in the scene; an empty list clears. */
-  highlight(parts: number[]): void;
+  /** Live: the id of the stage that fires next; undefined in the editor
+   *  and when nothing is left to fire (STAGE-40). */
+  next?: number;
 }
 
 /** The launch state of a craft being designed, for the view around the

@@ -1,115 +1,72 @@
 // Copied from Dragonglass ui/packages/instruments/src/flight/staging-actions.ts at cd6764e; Nova's own from here on.
 // Menu-item builders for the staging stack's right-click menus.
 //
-// Pure functions — no Svelte, no DOM. Operate on a `PartRenderItem`
-// (a single icon's rendering context, carrying its part identity plus
-// symmetry-group state) and return a `MenuItem[]` the
-// `ContextMenu.svelte` component can consume directly.
+// Pure functions — no Svelte, no DOM. Each item is a StagingIntent the
+// stack hands to its ops; an item that would change nothing (`intentFor`
+// says null) is offered disabled, and nothing the server is known to
+// refuse is offered at all.
 //
-// Terminology. KSP's stage numbers run backwards — stage 0 fires
-// last, higher stageNums fire earlier. In our UI lower stageNum is at
-// the visual top; "Move up" in the labels below means "decrease
-// stageNum" = "toward the top of the stack".
+// Terminology. Stages are in firing order: index 0 fires first and is
+// drawn at the bottom. "Move up" means toward the top of the stack: a
+// stage that fires later.
 
-import type {
-  StageEntry,
-  StageOps,
-  StagingPart,
-} from '@dragonglass/telemetry/core';
-import type { MenuItem } from './context-menu';
+import type { MenuItem } from '@dragonglass/instruments';
+import { intentFor, type Carried, type DropTarget } from './drop';
+import type { StageRow, StagingIntent } from './model';
+import type { PartRenderItem } from './stage-render';
 
-/** A single icon in the rendered stage card, with whatever context
- *  its right-click menu / drag handler needs. Built by
- *  `expandStageParts` (see `stage-render.ts`). */
-export interface PartRenderItem {
-  /** What the StagingIcon shows. For cousins revealed by "Ungroup",
-   *  this is a synthesised part copying the representative's kind /
-   *  iconName but using the cousin's own persistentId and an empty
-   *  cousinsInStage list. */
-  readonly part: StagingPart;
-  /** The persistentId used as the key in the ungroup Set for this
-   *  symmetry group. `null` for singleton parts that aren't in any
-   *  group. Cousin icons share the representative's id here so
-   *  clicking Regroup on any of them collapses the whole set. */
-  readonly groupRepId: string | null;
-  /** True if this icon is rendered as the consolidated "×N"
-   *  representative (grouped view). False for singletons and for
-   *  individual cousins in the ungrouped view. Drives move-op
-   *  `group` flags and which symmetry action the menu offers. */
-  readonly isConsolidated: boolean;
-  /** Multiplicity for the badge. 1 for non-consolidated / singleton
-   *  items; `>= 2` on a consolidated group icon. */
-  readonly count: number;
+function item(label: string, intent: StagingIntent | null, act: (i: StagingIntent) => void): MenuItem {
+  return { label, disabled: !intent, onSelect: () => intent && act(intent) };
 }
 
 /**
- * Menu for a right-click on a single staged-part icon. Handles both
- * regular move ops and the symmetry toggle (Ungroup ↔ Regroup).
- *
- * `stages` must be the full current list from `StageData.stages` so
- * we can tell whether adjacent stages exist (to enable/disable
- * "Move up" / "Move down").
+ * Menu for a right-click on a part icon in a stage (`stage`: its id) or in
+ * the parts not staged (`stage` 0). `design`: the editor, where a part can
+ * be taken out of staging; in flight a part out of staging could not be
+ * found again.
  */
 export function buildPartMenu(
-  item: PartRenderItem,
-  currentStageNum: number,
-  stages: readonly StageEntry[],
-  ops: StageOps,
-  toggleUngroup: (repId: string) => void,
-  isUngrouped: (repId: string) => boolean,
+  it: PartRenderItem,
+  stage: number,
+  stages: readonly StageRow[],
+  act: (i: StagingIntent) => void,
+  toggleUngroup: (key: string) => void,
+  isUngrouped: (key: string) => boolean,
+  design: boolean,
 ): MenuItem[] {
-  // Unique stageNums in visual order (ascending).
-  const nums = [...new Set(stages.map((s) => s.stageNum))].sort((a, b) => a - b);
-  const idx = nums.indexOf(currentStageNum);
-  const upTarget = idx > 0 ? nums[idx - 1] : null;
-  const downTarget = idx >= 0 && idx < nums.length - 1 ? nums[idx + 1] : null;
-
-  const partId = item.part.persistentId;
-  const group = item.isConsolidated;
-
-  const items: MenuItem[] = [
-    {
-      label: 'Move up',
-      disabled: upTarget === null,
-      onSelect: () => {
-        if (upTarget !== null) ops.movePart(partId, upTarget, group);
-      },
-    },
-    {
-      label: 'Move down',
-      disabled: downTarget === null,
-      onSelect: () => {
-        if (downTarget !== null) ops.movePart(partId, downTarget, group);
-      },
-    },
-    {
-      label: 'Move to new stage above',
-      onSelect: () => ops.movePartToNewStage(partId, 'above', group),
-    },
-    {
-      label: 'Move to new stage below',
-      onSelect: () => ops.movePartToNewStage(partId, 'below', group),
-    },
-  ];
-
-  // Ungroup / Regroup toggle. Only visible for parts that are
-  // physically in a symmetry group. The toggle is client-only — it
-  // doesn't touch KSP state, it just flips how we render the icons
-  // for this group.
-  if (item.groupRepId !== null) {
-    const repId = item.groupRepId;
-    if (isUngrouped(repId)) {
-      items.push({
-        label: 'Regroup',
-        onSelect: () => toggleUngroup(repId),
-      });
-    } else if (item.count > 1) {
-      items.push({
-        label: `Ungroup ×${item.count}`,
-        onSelect: () => toggleUngroup(repId),
-      });
-    }
+  const carried: Carried = { kind: 'parts', key: it.group.key, parts: it.group.parts, from: stage };
+  const want = (t: DropTarget) => intentFor(carried, t, stages);
+  const i = stages.findIndex((s) => s.id === stage);
+  const items: MenuItem[] = [];
+  if (i >= 0) {
+    const up = stages[i + 1];
+    const down = stages[i - 1];
+    items.push(
+      item('Move up', up ? want({ kind: 'stage', stage: up.id }) : null, act),
+      item('Move down', down ? want({ kind: 'stage', stage: down.id }) : null, act),
+      item('Move to new stage above', want({ kind: 'gap', at: i + 1 }), act),
+      item('Move to new stage below', want({ kind: 'gap', at: i }), act),
+    );
+    if (design) items.push(item('Remove from staging', want({ kind: 'unstaged' }), act));
+  } else {
+    items.push(item('Stage it: a new stage that fires last', want({ kind: 'gap', at: stages.length }), act));
   }
 
+  // Ungroup / Regroup: a way of looking, not a change to the craft.
+  if (it.groupKey !== null) {
+    const key = it.groupKey;
+    if (isUngrouped(key)) items.push({ label: 'Regroup', onSelect: () => toggleUngroup(key) });
+    else if (it.count > 1) items.push({ label: `Ungroup ×${it.count}`, onSelect: () => toggleUngroup(key) });
+  }
   return items;
+}
+
+/** Menu for a right-click on a stage card's body. */
+export function buildStageMenu(stage: StageRow, act: (i: StagingIntent) => void): MenuItem[] {
+  const removable = stage.partCount === 0 && !stage.looseParts;
+  return [
+    item('Add stage above', { kind: 'add-stage', at: stage.index + 1 }, act),
+    item('Add stage below', { kind: 'add-stage', at: stage.index }, act),
+    item('Remove stage', removable ? { kind: 'remove-stage', stage: stage.id } : null, act),
+  ];
 }

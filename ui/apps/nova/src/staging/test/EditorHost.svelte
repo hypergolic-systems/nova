@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Test host: the staging stack, the craft bar and the editor rack's
-  // Tanks section (the old TanksView) on the page's topic client, with the
-  // craft's launch state beside them.
+  // Test host: the staging stack (design), the craft bar and the editor
+  // rack's Tanks section (the old TanksView) on the page's topic client,
+  // with the craft's launch state beside them.
   import CraftBar from '../../components/craft/CraftBar.svelte';
   import TanksView from '../../components/editor/TanksView.svelte';
   import StagingStack from '../../components/staging/StagingStack.svelte';
@@ -21,5 +21,5 @@
 <h1 data-test="headline">{stagingHeadline(craft.staging)}</h1>
 <p data-test="launch">{craft.status ? (craft.status.launchable ? 'launchable' : craft.status.problem) : ''}</p>
 <CraftBar model={craft.files} />
-<StagingStack model={craft.staging} />
+<div data-test="stack"><StagingStack model={craft.staging} ops={craft.stagingOps} /></div>
 <TanksView model={craft.loadout} {focusPartId} />

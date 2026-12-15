@@ -59,7 +59,9 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // First to fire at the bottom: the engine and the two solid motors.
     // The last stage is the upper stage's, which has nothing to fire yet.
     expect(s.stack.rows()).toEqual(['3: Empty', '2: TD-25 Decoupler', '1: LV-T45 Engine | RT-10 Solid Booster ×2']);
-    const kinds = [...document.querySelectorAll('.stk__part svg')].map((g) => g.getAttribute('aria-label'));
+    // A solid motor's glyph is filled: it carries its grain.
+    const kinds = [...document.querySelectorAll('[data-test=stack] .staging-icon-btn')].map((b) =>
+      b.classList.contains('staging-icon-btn--decoupler') ? 'Decoupler' : b.querySelector('.staging-icon__filled') ? 'Solid motor' : 'Engine');
     expect(kinds).toEqual(['Decoupler', 'Engine', 'Solid motor']);
   });
 
@@ -266,11 +268,11 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // Its own stage's engine, and now the upper stage's too.
     expect(lower().tankEngines.length).toBe(3);
     expect(tanks().rows()[2]).toBe('FL-T800 Booster Tank RP1 + LOX, feeds 1 more 100%');
-    expect(s.stack.text('.stk__drop--feeds')).toBe('drops FL-T800 Booster Tank, also feeding what is never dropped');
+    expect(s.stack.text('.stage-card__drop--feeds')).toBe('drops FL-T800 Booster Tank, also feeding what is never dropped');
     // And off again.
     tanks().feed(LOWER, 'Also what is never dropped');
     await done(LOWER, 'no mark', () => lower().tankFeeds.length === 0);
-    expect(document.querySelector('.stk__drop--feeds')).toBeNull();
+    expect(document.querySelector('.stage-card__drop--feeds')).toBeNull();
   });
 
 });
@@ -296,16 +298,13 @@ describe.skipIf(!serverAvailable)('a kerolox core fed by its boosters, against t
       '2: TD-25 Decoupler ×4',
       '1: LV-T45 Engine ×4',
     ]);
-    expect(s.stack.text('.stk__list')).toContain('drops FL-T800 Booster Tank ×4');
+    expect(s.stack.text('[data-test=stack]')).toContain('drops FL-T800 Booster Tank ×4');
     expect(boosters().every((b) => b.tankEngines.map(title).every((t) => t === 'LV-T45 Engine') && !b.tankEngines.includes(coreEngine().id))).toBe(true);
   });
 
   it('STAGE-20, STAGE-30: the core moved to light at lift-off, and the boosters\' tanks marked to feed it in one switch', async () => {
     // The core engine into the first stage, with the boosters.
-    s.stack.focus('LV-T45 Engine');
-    s.stack.press('Enter');
-    for (let i = 0; i < 10 && s.stack.text('.stk__summary') !== 'Into stage 1.'; i++) s.stack.press('ArrowDown');
-    s.stack.press('Enter');
+    s.stack.drag('LV-T45 Engine', { into: 1 });
     await s.stack.settled('the move', () => s.stack.rows().length === 4);
     expect(s.stack.rows()).toEqual(['4: LV-H Vacuum Engine', '3: TD-25 Decoupler', '2: TD-25 Decoupler ×4', '1: LV-T45 Engine ×4 | LV-T45 Engine']);
 
@@ -323,16 +322,16 @@ describe.skipIf(!serverAvailable)('a kerolox core fed by its boosters, against t
     expect(boosters().every((b) => b.tankEngines.includes(coreEngine().id))).toBe(true);
     // Seen where it is set, and in the stack where the boosters drop.
     expect(tanks().rows()).toContain('FL-T800 Booster Tank ×4 RP1 + LOX, feeds 1 more 100%');
-    expect(s.stack.text('.stk__drop--feeds')).toBe('drops FL-T800 Booster Tank ×4, also feeding what stage 3 drops');
+    expect(s.stack.text('.stage-card__drop--feeds')).toBe('drops FL-T800 Booster Tank ×4, also feeding what stage 3 drops');
   });
 
   it('EDIT-13: a mark is one step of the craft\'s history', async () => {
     s.stack.craft.click('Undo');
     await until('the undo', () => !s.stack.busy() && boosters().every((b) => b.tankFeeds.length === 0));
-    expect(document.querySelector('.stk__drop--feeds')).toBeNull();
+    expect(document.querySelector('.stage-card__drop--feeds')).toBeNull();
     s.stack.craft.click('Redo');
     await until('the redo', () => boosters().every((b) => b.tankFeeds.length === 1));
-    expect(s.stack.text('.stk__drop--feeds')).toContain('also feeding what stage 3 drops');
+    expect(s.stack.text('.stage-card__drop--feeds')).toContain('also feeding what stage 3 drops');
   });
 
   it('TANK-43, STAGE-42 (Review Focus 3): a mark the document overtook is refused in the server\'s words, inside the tank, and the tank leaves pending', async () => {

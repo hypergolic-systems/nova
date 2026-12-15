@@ -855,6 +855,9 @@ const CATALOGUE: Record<string, MockDef> = {
   decoupler: d('TD-12 Decoupler', 'decoupler', 40),
   bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
   radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
+  // The flight script's vessel's engines (world.ts), under its names.
+  vacEngine: d('LV-H Vacuum Engine', 'engine', 450, { burns: [['Liquid Hydrogen', 60], ['Liquid Oxygen', 21]], kn: 30, isp: 440, class: 'vacuum' }),
+  boosterEngine: d('LV-T45 Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
   // A part Nova has no definition for.
   unknownPod: d('Mk1-3 Command Pod', 'command', 0),
 };

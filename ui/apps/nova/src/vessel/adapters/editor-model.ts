@@ -38,7 +38,7 @@ export function editorModel(craft: EditorCraft, focusPart: number | null, highli
         id: 'staging',
         title: 'Staging',
         headline: stagingHeadline(craft.staging),
-        instruments: [{ kind: 'staging', id: 'staging', model: craft.staging }],
+        instruments: [{ kind: 'staging', id: 'staging', model: craft.staging, ops: craft.stagingOps }],
       },
     ],
     // Only with a document: before one, nothing is known either way.

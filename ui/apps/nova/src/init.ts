@@ -44,15 +44,16 @@ document.adoptedStyleSheets = [
 applyUiSettings();
 
 // Capabilities Nova owns:
-//   flight/ui      — Nova draws navball, staging, tapes; DG suppresses
-//                    stock chrome so they don't double-render.
+//   flight/ui      — Nova draws navball, staging, tapes. (Dragonglass no
+//                    longer hides stock's flight chrome for it: its
+//                    hiders were removed in dragonglass@62fd082.)
 //   editor/paw     — Nova replaces stock right-click PAW with a context
 //                    menu. Stock PAW stays active in flight (no
 //                    flight/paw declared).
-//   editor/staging — Nova mounts StagingStack in the VAB; DG hides
-//                    StageManager.mainListAnchor and short-circuits
-//                    ShowHideStageStack so the stock stager doesn't
-//                    paint on top of ours.
+//   editor/staging — Nova mounts its StagingStack in the editor. Stock's
+//                    stager there is hidden by Nova.Client itself
+//                    (Editor.HideStockStaging, Patches ShowHideStageStack),
+//                    not by Dragonglass.
 //   editor/toolbar — Nova draws its own Δv / mass / staging analysis;
 //                    asks DG to hide ApplicationLauncher (Engineer's
 //                    Report, Stock Δv, Alarm Clock, etc.) while in

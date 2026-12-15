@@ -5,7 +5,7 @@
 // player has sent to different stages are separate rows there, each
 // saying how many of the group it holds.
 
-import { feedStageName, type CraftDoc, type CraftStatus, type DocPart, type FeedStage, type StageDrop, type StageGroup, type StagePartKind, type StageRow } from './model';
+import { feedStageName, type CraftDoc, type LivePart, type LiveStagingDoc, type CraftStatus, type DocPart, type FeedStage, type StageDrop, type StageGroup, type StagePartKind, type StageRow } from './model';
 
 export interface BuiltStaging {
   stages: StageRow[];
@@ -48,6 +48,21 @@ function groupsOf(ids: readonly number[], byId: ReadonlyMap<number, DocPart>): S
   return out;
 }
 
+/** What is left from each stage's ignition: its own and every later
+ *  stage's delta-v, as the old stack's running total (STAGE-60). Sets
+ *  `deltaVFromHere`; returns the craft's total, or undefined with no
+ *  figures. */
+function runningTotals(stages: StageRow[], previewProblem: string): number | undefined {
+  const previewed = stages.every((s) => s.preview) && stages.length > 0 && !previewProblem;
+  if (!previewed) return undefined;
+  let left = 0;
+  for (let i = stages.length - 1; i >= 0; i--) {
+    left += stages[i].preview!.deltaV;
+    stages[i].deltaVFromHere = left;
+  }
+  return left;
+}
+
 export function buildStaging(doc: CraftDoc): BuiltStaging {
   const byId = new Map(doc.parts.map((p) => [p.id, p]));
   const feeds = feedStages(doc);
@@ -55,22 +70,37 @@ export function buildStaging(doc: CraftDoc): BuiltStaging {
     const groups = groupsOf(s.parts, byId);
     return { id: s.id, index, groups, partCount: groups.reduce((n, g) => n + g.parts.length, 0), looseParts: s.looseParts, drops: dropsOf(doc, index + 1, feeds), preview: s.preview };
   });
-  // What is left from each stage's ignition: its own and every later
-  // stage's delta-v, as the old stack's running total (STAGE-60).
-  const previewed = stages.every((s) => s.preview) && stages.length > 0 && !doc.previewProblem;
-  let left = 0;
-  for (let i = stages.length - 1; i >= 0 && previewed; i--) {
-    left += stages[i].preview!.deltaV;
-    stages[i].deltaVFromHere = left;
-  }
+  const deltaV = runningTotals(stages, doc.previewProblem);
   const unstaged = groupsOf(doc.parts.filter((p) => p.stageable && p.stage === 0).map((p) => p.id), byId);
   return {
-    deltaV: previewed ? left : undefined,
+    deltaV,
     stages,
     unstaged,
     partCount: doc.parts.length,
     stageableCount: doc.parts.filter((p) => p.stageable).length,
   };
+}
+
+/**
+ * A vessel's stages still to fire, as the live stack draws them (STAGE-40):
+ * `stages[0]` fires next. The wire carries no symmetry for a vessel, so
+ * every part is a row of its own; a part the structure does not name yet
+ * is left out rather than shown by id.
+ */
+export function buildLiveStaging(live: LiveStagingDoc, parts: ReadonlyMap<number, LivePart>): BuiltStaging {
+  const kind = (p: LivePart): StagePartKind =>
+    p.engine && p.decoupler ? 'engine-decoupler' : p.decoupler ? 'decoupler' : p.engine ? (p.solidMotor ? 'solid-motor' : 'engine') : 'other';
+  const stages: StageRow[] = live.stages.map((s, index) => {
+    const groups: StageGroup[] = [];
+    for (const id of s.parts) {
+      const p = parts.get(id);
+      if (p) groups.push({ key: `p${id}`, kind: kind(p), title: p.title, parts: [id], of: 1 });
+    }
+    return { id: s.id, index, groups, partCount: groups.length, looseParts: 0, drops: [], preview: s.preview };
+  });
+  const deltaV = runningTotals(stages, live.previewProblem);
+  const partCount = stages.reduce((n, s) => n + s.partCount, 0);
+  return { deltaV, stages, unstaged: [], partCount, stageableCount: partCount };
 }
 
 /**

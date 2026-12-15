@@ -13,7 +13,7 @@ import { buildStaging, craftStatus, feedStages } from './build';
 import { engineGroups, tankGroups } from '../loadout/build';
 import type { CraftAction, CraftFilesModel } from '../craft/model';
 import type { LoadoutModel } from '../loadout/model';
-import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
+import type { CraftDoc, CraftStatus, StagingModel, StagingOps, StagingStatus } from './model';
 import { catalogFromWire, commandFor, craftFilesFromWire, craftFromWire, historyCommand, automaticLoadoutCommand, deleteCraftFileCommand, describeCraftCommand, renameCraftCommand, renameCraftFileCommand, tankFeedsCommand, loadForEngineCommand, loadoutCommand, newCraftCommand, openCraftCommand, saveCraftCommand } from './wire';
 
 export interface EditorCraft {
@@ -21,6 +21,8 @@ export interface EditorCraft {
   readonly doc: CraftDoc | undefined;
   readonly status: CraftStatus | undefined;
   readonly staging: StagingModel;
+  /** The staging commands, on the document. */
+  readonly stagingOps: StagingOps;
   readonly loadout: LoadoutModel;
   /** The craft as a file and a history: undo, redo, new, open, save. */
   readonly files: CraftFilesModel;
@@ -80,6 +82,8 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     get refusal() {
       return refusal;
     },
+  };
+  const stagingOps: StagingOps = {
     act(intent) {
       void commands.run(KEY, commandFor(intent));
     },
@@ -223,6 +227,7 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       return doc ? craftStatus(doc) : undefined;
     },
     staging,
+    stagingOps,
     loadout,
     files,
   };

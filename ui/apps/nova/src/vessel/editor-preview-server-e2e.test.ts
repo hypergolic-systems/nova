@@ -32,7 +32,7 @@ describe.skipIf(!serverAvailable)('the editor\'s previews against the real nova-
     target = document.createElement('div');
     document.body.appendChild(target);
     app = mount(EditorVesselHost, { target });
-    await until('the previews', () => q('[data-test=stage-dv]').length > 0 && clean(target.textContent).includes('Batteries alone'), 15_000);
+    await until('the previews', () => q('[data-test=dv]').some((el) => clean(el.textContent) !== '—') && clean(target.textContent).includes('Batteries alone'), 15_000);
   }, 30_000);
 
   afterAll(async () => {
@@ -47,21 +47,23 @@ describe.skipIf(!serverAvailable)('the editor\'s previews against the real nova-
     const firing = doc.stages.filter((s) => s.parts.length > 0);
     expect(firing.length).toBe(3);
     // Drawn last to fire at the top: reverse the firing order.
-    const shown = q('[data-test=stage-dv]').map((el) => squash(el.textContent));
+    // Each card that has parts: ΔV, TOT (what is left from it on), TWR.
+    const shown = q('[data-stage-id]')
+      .filter((c) => c.querySelector('.staging-icon-btn'))
+      .map((c) => [...c.querySelectorAll('.stage-card__num-text')].map((el) => clean(el.textContent)).join(' '));
     let left = 0;
     const want = [...firing].reverse().map((s) => {
       left += s.preview!.deltaV;
-      const dv = fmtDeltaV(s.preview!.deltaV);
-      return squash(`Δv ${dv}${dv === '—' ? '' : ' m/s'} total ${fmtDeltaV(left)} m/s TWR ${fmtTwr(s.preview!.twr)}`);
+      return `${fmtDeltaV(s.preview!.deltaV)} ${fmtDeltaV(left)} ${fmtTwr(s.preview!.twr)}`;
     });
     expect(shown).toEqual(want);
     // A booster that burns and an upper stage that burns; the decoupler's
     // stage burns nothing and reads a dash.
     expect(firing.filter((s) => s.preview!.deltaV > 0).length).toBe(2);
-    expect(shown.some((t) => t.startsWith('Δv—total'))).toBe(true);
-    // The craft's total, under the stack and in the section's headline.
+    expect(shown.some((t) => t.startsWith('— '))).toBe(true);
+    // The craft's total: the bottom card's TOT, and the section's headline.
     const total = fmtDeltaV(firing.reduce((a, s) => a + s.preview!.deltaV, 0));
-    expect(squash(q('[data-test=craft-dv]')[0]?.textContent)).toBe(squash(`Δv in all ${total} m/s`));
+    expect(shown.at(-1)!.split(' ')[1]).toBe(total);
     expect(squash(target.textContent)).toContain(squash(`3 stages Δv ${total} m/s`));
     expect(doc.previewProblem).toBe('');
   });
@@ -96,7 +98,7 @@ describe.skipIf(!serverAvailable)('the editor\'s previews against the real nova-
     await until('the problem', () => q('[data-test=preview-problem]').length > 0);
     expect(session.doc().previewProblem).not.toBe('');
     expect(clean(q('[data-test=preview-problem]')[0].textContent)).toBe(`No Δv: ${session.doc().previewProblem}`);
-    expect(q('[data-test=stage-dv]')).toEqual([]);
+    expect(q('[data-test=dv]').map((el) => clean(el.textContent)).every((t) => t === '—')).toBe(true);
     expect(q('[data-test=craft-dv]')).toEqual([]);
   });
 });

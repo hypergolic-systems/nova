@@ -92,10 +92,9 @@ import('./design/pointer.svelte').then(({ setPointer }) => {
 //   &delay=3000     hold every command's answer, to see a pending control
 //   &catalog=off    the server has not sent its catalogue yet
 //   &files=none     no craft has been saved yet (the craft browser's empty state)
-//   ?scene=staging&doc=...   the stack alone, design and live side by side
 // Against a real server (`?nova=ws://...`) the document is whatever is
 // open there; `just ui-dev-editor` opens one.
-if ((scene === 'editor' || scene === 'staging') && !nova) {
+if (scene === 'editor' && !nova) {
   const delay = Number(params.get('delay')) || 0;
   await fetch(`/nova-mock/craft?name=${encodeURIComponent(params.get('doc') ?? 'three-stage')}`).catch(() => {});
   await fetch(`/nova-mock/delay?ms=${delay}`).catch(() => {});
@@ -119,11 +118,6 @@ const loader: Record<string, () => Promise<{ default: any }>> = {
   // Parked, dev only: not a scene entry and not in the build.
   'mission-control': () => import('./components/mission-control/MissionControl.svelte'),
   mainmenu: () => import('./mainmenu'),
-  // Dev only: the staging stack alone, design and live side by side.
-  staging: async () => {
-    await import('./init');
-    return import('./design/sandbox/StagingSandbox.svelte');
-  },
 };
 const target = document.getElementById('app') ?? document.body;
 (loader[scene] ?? loader.flight)().then(({ default: Component }) => {
