@@ -51,11 +51,11 @@ This document covers getting Nova running on the laptop against a server on the 
 
 ### The laptop's GameData lives on the dev box
 
-The Mac's whole `GameData` moves into the synced tree, at `~/devbox/ksp-laptop/GameData` on the Mac (`~/dev/ksp-laptop/GameData` on the dev box, outside the Nova repository), and KSP's `GameData` on the Mac is a symlink to it (owner's decision). So the dev box has the laptop's exact install: the server reads part titles from it, what mods are installed is visible here, and Nova is installed into it directly. Stock's `GameData` is 1.3 GB; the dev box has room. ModuleManager's cache (if installed) changes at each boot and syncs back: harmless. Mutagen skips absolute symlinks, so nothing KSP needs inside `GameData` may be one.
+The Mac's whole `GameData` moves into the synced tree, at `~/devbox/nova/game-laptop/GameData` on the Mac (`~/dev/nova/game-laptop/GameData` on the dev box, gitignored, beside `game`), and KSP's `GameData` on the Mac is a symlink to it (owner's decision). So the dev box has the laptop's exact install: the server reads part titles from it, what mods are installed is visible here, and Nova is installed into it directly. Stock's `GameData` is 1.3 GB; the dev box has room. ModuleManager's cache (if installed) changes at each boot and syncs back: harmless. Mutagen skips absolute symlinks, so nothing KSP needs inside `GameData` may be one.
 
 ### On the dev box: `just laptop`
 
-Builds, from the working tree, everything the laptop's KSP loads, into `~/dev/ksp-laptop/GameData/Nova/` (the recipe takes the path, defaulting to that):
+Builds, from the working tree, everything the laptop's KSP loads, into `~/dev/nova/game-laptop/GameData/Nova/` (the recipe takes the path, defaulting to that):
 
 - `Nova.Client.dll`, `0Harmony.dll`, `0protobuf-net.dll` (as `client-install` names them), `Nova.Client.Dragonglass.dll`.
 - `UI/`: the Nova UI bundle (`ui/apps/nova/dist`), as the old `dist` recipe laid it out for Dragonglass's importmap (`@nova/<file>`).
@@ -69,7 +69,7 @@ The recipe replaces the directory's contents in one step (build to a temporary d
 
 Runs `nova-server` with fixed ports (control 47600, topics 47601) on the dev box's tailnet address, a fixed token (kept in a gitignored file and written into `attach.cfg` by `just laptop`), and development commands on, with:
 
-- `--definitions data` (the repository's definitions) and `--gamedata ~/dev/ksp-laptop/GameData` (the laptop's own PART configs, for titles; KSP's own report says which parts exist).
+- `--definitions data` (the repository's definitions) and `--gamedata ~/dev/nova/game-laptop/GameData` (the laptop's own PART configs, for titles; KSP's own report says which parts exist).
 - New server options this needs: an address to listen on (today it is always 127.0.0.1), and the address the server names in `Welcome.topics_url` and its announcement, which must be the tailnet address the Mac can reach. The topic channel's Origin check must admit the page Dragonglass serves Nova's UI from. `--dev` turns the token off, so this recipe does not use `--dev` as it stands; the builder decides whether to split `--dev`'s parts into separate options or add the few it needs.
 - `--data-dir nova-data/laptop` (gitignored) so saves, craft files and the log are in the repository, readable by Claude, and kept apart from other development runs.
 - Rebuild and restart on change: when server sources or `data/` change, rebuild and restart the server on the same ports. The builder picks the tool (a loop around `cargo build` and a file watcher, `watchexec`, or `cargo watch`; check what is installed). A failed build leaves the last good server running.
@@ -77,7 +77,7 @@ Runs `nova-server` with fixed ports (control 47600, topics 47601) on the dev box
 
 ### On the Mac (one-time setup, done by the owner, documented in `~/dev/workspace/laptop.md` and the README section below)
 
-- Move KSP's `GameData` to `~/devbox/ksp-laptop/GameData` and make KSP's `GameData` a symlink to it. Check that KSP boots with a symlinked `GameData`.
+- Move KSP's `GameData` to `~/devbox/nova/game-laptop/GameData` and make KSP's `GameData` a symlink to it. Check that KSP boots with a symlinked `GameData`.
 - Remove the old mod's `GameData/Nova` if present (`just laptop` refuses to install over it, as `client-install` does).
 - The Mac's Dragonglass at the same version as `~/dev/dragonglass` on the dev box.
 - Tailscale up on the Mac (no tunnel).
@@ -97,7 +97,7 @@ Runs `nova-server` with fixed ports (control 47600, topics 47601) on the dev box
 ### Logs
 
 - The server's log is `nova-data/laptop/nova-server.log` on the dev box.
-- KSP's log: `Nova.Client` copies every Unity log message (not only its own) to `GameData/Nova/PluginData/ksp.log` (KSP does not scan `PluginData`), which reaches the dev box through Mutagen as `~/dev/ksp-laptop/GameData/Nova/PluginData/ksp.log`. Only in attach mode. The file is truncated at each KSP start. `just laptop` must keep `PluginData/` when it swaps the install (or the log moves outside the swapped directory; the builder's call).
+- KSP's log: `Nova.Client` copies every Unity log message (not only its own) to `GameData/Nova/PluginData/ksp.log` (KSP does not scan `PluginData`), which reaches the dev box through Mutagen as `~/dev/nova/game-laptop/GameData/Nova/PluginData/ksp.log`. Only in attach mode. The file is truncated at each KSP start. `just laptop` must keep `PluginData/` when it swaps the install (or the log moves outside the swapped directory; the builder's call).
 
 ### Documentation
 

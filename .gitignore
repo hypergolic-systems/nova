@@ -62,3 +62,6 @@ plugins/Nova.Client/Generated/
 
 # Worktrees for parallel work, cut from main
 .worktrees/
+
+# The laptop's KSP GameData, synced to the Mac by Mutagen (just laptop)
+game-laptop/
