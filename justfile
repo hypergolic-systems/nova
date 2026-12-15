@@ -370,6 +370,70 @@ client-install ksp_path: client-build
     fi
     echo "Installed → $ksp/GameData/Nova"
 
+# Nova for KSP on the laptop, against `just laptop-server` on this box over
+# Tailscale. The laptop's GameData is synced both ways by Mutagen, so this
+# copies file by file (each written aside, then renamed into place) and
+# leaves the rest of GameData/Nova alone (PluginData/: KSP's log copy). No
+# bin/nova-server and no Data/: the server is this box's and reads data/.
+# attach.txt names this box's tailnet address and the token in
+# nova-data/laptop/token (made once, then reused).
+#
+# Build Nova.Client, its Dragonglass bridge and the UI into the laptop's GameData/Nova, attaching to this box
+laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    gd="{{gamedata}}"
+    [ -d "$gd" ] || { echo "error: $gd does not exist: the laptop's GameData is not synced yet" >&2; exit 1; }
+    if [ -e "$gd/Nova/Nova.dll" ]; then
+        echo "error: the old Nova mod is installed in $gd; remove $gd/Nova first" >&2; exit 1
+    fi
+    ip="$(tailscale ip -4 2>/dev/null | head -n1)"
+    [ -n "$ip" ] || { echo "error: no tailnet address (is tailscale up?)" >&2; exit 1; }
+    mkdir -p nova-data/laptop
+    [ -s nova-data/laptop/token ] || od -An -tx1 -N16 /dev/urandom | tr -d ' \n' > nova-data/laptop/token
+    token="$(cat nova-data/laptop/token)"
+    nova="$gd/Nova"
+    mkdir -p "$nova/UI"
+    # Copy $1 to $2 unless it is the same already: written beside it, then
+    # renamed, so the sync never carries a half-written file.
+    put() {
+        cmp -s "$1" "$2" && return 0
+        mkdir -p "$(dirname "$2")"
+        cp "$1" "$2.laptop-tmp"
+        mv -f "$2.laptop-tmp" "$2"
+        echo "  $2"
+    }
+    put plugins/Nova.Client/build/Nova.Client.dll "$nova/Nova.Client.dll"
+    put plugins/Nova.Client/build/0Harmony.dll "$nova/0Harmony.dll"
+    put plugins/Nova.Client/build/protobuf-net.dll "$nova/0protobuf-net.dll"
+    put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
+    (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
+        put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
+    done
+    # Files of an earlier bundle (chunk names carry a hash).
+    (cd "$nova/UI" && find . -type f) | while read -r f; do
+        [ -e "ui/apps/nova/dist/$f" ] || { rm -f "$nova/UI/${f#./}"; echo "  removed $nova/UI/${f#./}"; }
+    done
+    printf 'control=%s:47600\ntoken=%s\n' "$ip" "$token" > "$nova/attach.txt.laptop-tmp"
+    if cmp -s "$nova/attach.txt.laptop-tmp" "$nova/attach.txt"; then
+        rm -f "$nova/attach.txt.laptop-tmp"
+    else
+        mv -f "$nova/attach.txt.laptop-tmp" "$nova/attach.txt"
+        echo "  $nova/attach.txt"
+    fi
+    echo "Nova for the laptop → $nova (attaches to $ip:47600; run just laptop-server)"
+
+# nova-server for the laptop's KSP (tools/laptop-server.sh), in the
+# foreground: this box's tailnet address, control 47600, topics 47601, the
+# laptop's token, development commands, saves and log in nova-data/laptop.
+# Rebuilds and restarts on changes to server/, proto/ or data/ (a failed
+# build keeps the running server), and starts a fresh server after each KSP
+# session (KSP's Goodbye ends one).
+#
+# Run nova-server for the laptop on this box's tailnet address, rebuilt and restarted on change
+laptop-server gamedata="game-laptop/GameData":
+    tools/laptop-server.sh "$1"
+
 # The stock parts of the slice craft: what a pruned test install keeps, and
 # so the only parts it is given definitions for. Nova defines many more
 # (data/Parts); a definition for a part KSP did not load is a warning, and
