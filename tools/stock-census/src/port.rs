@@ -432,7 +432,7 @@ pub const DROPPED: &[(&str, &str)] = &[
 /// A conversion rule of the old design, applied to a part that broke it.
 #[derive(Copy, Clone)]
 pub enum Rule {
-    /// The tank's volume and every slice of it are multiplied by this.
+    /// The tank's volume and every tank in it are multiplied by this.
     /// Rules: an LF/Ox tank is 5 L per stock unit (53 of the 55 such tanks
     /// in the old data); a monopropellant tank is 4 L of hydrazine per
     /// stock unit, which is stock's mass exactly (7 of 13).
@@ -467,7 +467,7 @@ pub const CORRECTIONS: &[(&str, Rule, &str)] = &[
     // No battery is corrected. The pods' and cores' batteries are not 9 kJ
     // per stock unit, as the five battery parts are, and are not meant to
     // be: each is a round mass of battery at 50 Wh/kg sized by class of
-    // part (commits 83e8a03, 582d622, dcfa3bf; specs/design/power.md POW-5). A 9 kJ rule applied to them in an earlier port was undone.
+    // part (commits 83e8a03, 582d622, dcfa3bf; specs/part-data.md §7). A 9 kJ rule applied to them in an earlier port was undone.
     // Wheel power taken from ReStock Plus's ElectricCharge rate at 1 kW per
     // unit a second, where every other wheel is sized from its torque.
     ("restock-drone-core-0625-1", Rule::WheelPower, "a reaction wheel draws 50 W per kN·m; this one drew 100"),
@@ -828,7 +828,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
     if let Some(m) = named("NovaTankModule") {
         out.blank();
         out.comments(&m.before);
-        let mut slices: Vec<(String, f64)> = Vec::new();
+        let mut tanks: Vec<(String, f64)> = Vec::new();
         for tank in m.nodes() {
             if tank.head != "TANK" {
                 bail!("NovaTankModule: no rule for `{}`", tank.head);
@@ -838,19 +838,19 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
             if tank.get("value").is_some_and(|v| ksp_cfg::number(v) != Some(capacity)) {
                 bail!("a TANK of {resource} starts at {:?} of {capacity}: the format has tanks start full", tank.get("value"));
             }
-            slices.push((resource, capacity));
+            tanks.push((resource, capacity));
         }
         // What stock held, against what Nova holds: the conversion at a glance.
         let stock: Vec<&crate::model::Resource> = base.resources.iter().filter(|r| TANKED.contains(&r.name.as_str())).collect();
         if !stock.is_empty() {
             let stock_kg: f64 = stock.iter().map(|r| r.max_amount * stock_density(&r.name) * 1000.0).sum();
-            let nova_kg: f64 = slices.iter().map(|(r, c)| c * density(r).unwrap_or(0.0)).sum();
+            let nova_kg: f64 = tanks.iter().map(|(r, c)| c * density(r).unwrap_or(0.0)).sum();
             let line = format!(
                 "{} holds {} ({} kg); this holds {} ({} kg).",
                 if restock { "The part as ReStock Plus has it" } else { "Stock" },
                 stock.iter().map(|r| format!("{} units of {}", num(r.max_amount), r.name)).collect::<Vec<_>>().join(" and "),
                 num(stock_kg),
-                slices.iter().map(|(r, c)| format!("{} L of {r}", num(*c))).collect::<Vec<_>>().join(" and "),
+                tanks.iter().map(|(r, c)| format!("{} L of {r}", num(*c))).collect::<Vec<_>>().join(" and "),
                 num(nova_kg)
             );
             for line in wrap(&line, 76) {
@@ -860,8 +860,8 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
             flags.push("a Nova tank on a part that holds no propellant in stock".to_string());
         }
         out.table("tank_volume");
-        let solid = slices.iter().all(|(r, _)| r == "Solid Propellant");
-        keys(&mut out, m, &[("volume", As::Number("volume_l", 1.0), None), ("maxRate", As::Number("max_rate_l_per_s", 1.0), Some("in or out, shared by the slices"))], &[])?;
+        let solid = tanks.iter().all(|(r, _)| r == "Solid Propellant");
+        keys(&mut out, m, &[("volume", As::Number("volume_l", 1.0), None), ("maxRate", As::Number("max_rate_l_per_s", 1.0), Some("in or out, shared by the tanks"))], &[])?;
         if solid {
             // Not in the old data: its editor let any tank hold anything.
             out.key("holds", "[\"Solid Propellant\"]", Some("a cast grain: not reconfigurable (added in porting)"));
@@ -869,7 +869,7 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
         // Not in the old data either: its tanks all started as their patch
         // filled them. Nova's start empty unless built for one thing, which
         // is what a patch that lists a single resource describes.
-        let resources: std::collections::BTreeSet<&str> = slices.iter().map(|(r, _)| r.as_str()).collect();
+        let resources: std::collections::BTreeSet<&str> = tanks.iter().map(|(r, _)| r.as_str()).collect();
         if resources.len() == 1 {
             out.key("fixed_contents", "true", Some("built for this: never starts empty (added in porting)"));
         }
@@ -891,9 +891,9 @@ fn port_part(o: &Overrides, cfg_name: &str, blocks: &[Block], base: &Part) -> Re
             let _ = i;
         }
         let volume = m.get("volume").and_then(ksp_cfg::number).unwrap_or(0.0);
-        let total: f64 = slices.iter().map(|s| s.1).sum();
+        let total: f64 = tanks.iter().map(|s| s.1).sum();
         if (volume - total).abs() > 1e-6 {
-            flags.push(format!("the tank's slices come to {} L of its {} L", num(total), num(volume)));
+            flags.push(format!("the tank volume's tanks come to {} L of its {} L", num(total), num(volume)));
         }
     }
 

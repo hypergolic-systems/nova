@@ -64,11 +64,11 @@ pub struct Tank {
     pub boiloff_per_second: f64,
     /// The cryocooler, one entry per stage it has: what that stage draws
     /// and gives off as heat at full, watts, on top of the stage below.
-    /// Empty where the slice cannot run one ([`catalog::cooler_watts_per_litre`]).
+    /// Empty where the tank cannot run one ([`catalog::cooler_watts_per_litre`]).
     pub cooler_stages: Vec<CoolerStage>,
 }
 
-/// One stage of a slice's cryocooler.
+/// One stage of a tank's cryocooler.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CoolerStage {
     /// Electrical power at full, watts.
@@ -81,7 +81,7 @@ pub struct CoolerStage {
 }
 
 impl Tank {
-    /// A tank slice as a vessel is given it: full, its cooler at its
+    /// A tank as a vessel is given it: full, its cooler at its
     /// highest stage (a player who picks a cooled tier wants the cooling).
     pub fn new(catalog: &Catalog, resource: &str, capacity: f64, tier: i32, ut: f64) -> Tank {
         let r = catalog.resource(resource);

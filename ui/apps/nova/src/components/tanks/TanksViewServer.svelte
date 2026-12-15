@@ -5,7 +5,7 @@
   // Three subscriptions, each held only while this component is mounted:
   //   session            which vessel is active
   //   vessel structure   part order and titles
-  //   vessel tanks       per-slice (value, rate, ut) and cooler state
+  //   vessel tanks       per-tank (value, rate, ut) and cooler state
   //
   // The server sends a tanks frame only when a rate changes. Between
   // frames the levels shown here are computed from the simulation clock,
@@ -34,8 +34,8 @@
   const structure = useTopic(VesselStructureTopic, () => vesselId);
   const tanks = useTopic(VesselTanksTopic, () => vesselId);
 
-  function setCooling(part: number, tank: number, slice: number, stage: number): void {
-    void commands.run(coolingKey(part, tank, slice), { case: 'setTankCooling', value: { part, tank, slice, stage } });
+  function setCooling(part: number, tank: number, stage: number): void {
+    void commands.run(coolingKey(part, tank), { case: 'setTankCooling', value: { part, tank, stage } });
   }
 
   const model = $derived(

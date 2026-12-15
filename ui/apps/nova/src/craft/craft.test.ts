@@ -44,10 +44,10 @@ describe('undo and redo', () => {
     await until('the stage', () => s.stack.rows().length === 5);
     tanks.open('CT-2');
     tanks.resize('CT-2', 'LOX', 500);
-    await until('the loadout', () => !tanks.busy('CT-2') && tanks.slices('CT-2')[1] === 'LOX 500 MLI');
+    await until('the loadout', () => !tanks.busy('CT-2') && tanks.loadout('CT-2')[1] === 'LOX 500 MLI');
 
     craft.click('Undo');
-    await idle(s, 'the loadout back', () => tanks.slices('CT-2')[1] === 'LOX 760 MLI');
+    await idle(s, 'the loadout back', () => tanks.loadout('CT-2')[1] === 'LOX 760 MLI');
     expect(s.stack.rows()).toHaveLength(5);
     craft.click('Undo');
     await idle(s, 'the stage gone', () => s.stack.rows().length === 4);
@@ -57,7 +57,7 @@ describe('undo and redo', () => {
     craft.click('Redo');
     await idle(s, 'the stage again', () => s.stack.rows().length === 5);
     craft.click('Redo');
-    await idle(s, 'the loadout again', () => tanks.slices('CT-2')[1] === 'LOX 500 MLI');
+    await idle(s, 'the loadout again', () => tanks.loadout('CT-2')[1] === 'LOX 500 MLI');
     expect([craft.enabled('Undo'), craft.enabled('Redo')]).toEqual([true, false]);
     expect(s.sent.filter((c) => c === 'undoCraft' || c === 'redoCraft')).toEqual(['undoCraft', 'undoCraft', 'redoCraft', 'redoCraft']);
   });

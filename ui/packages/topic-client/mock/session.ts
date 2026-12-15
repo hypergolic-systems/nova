@@ -185,8 +185,8 @@ export class MockSession {
         : CommandStatus.INVALID_ARGUMENT;
       message = out.status === 'ok' ? '' : out.message;
     } else if (cmd.op.case === 'setTankCooling') {
-      const { part, tank, slice, stage } = cmd.op.value;
-      const err = this.world.setTankCooling(part, tank, slice, stage);
+      const { part, tank, stage } = cmd.op.value;
+      const err = this.world.setTankCooling(part, tank, stage);
       status = err === undefined ? CommandStatus.OK
         : err === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
         : CommandStatus.INVALID_ARGUMENT;
@@ -436,7 +436,7 @@ export class MockSession {
             })
           : data(sub, false, {
               case: 'tanks',
-              value: { parts: vessel.parts.filter((p) => p.slices.length).map((p) => partTanks(w, p)) },
+              value: { parts: vessel.parts.filter((p) => p.tanks.length).map((p) => partTanks(w, p)) },
             });
       }
       case TopicKind.VESSEL_STAGING: {
@@ -484,15 +484,14 @@ function summary(v: MockVessel) {
 function partTanks(world: MockWorld, p: MockPart) {
   return {
     part: p.id,
-    slices: p.slices.map((s) => ({
+    tanks: p.tanks.map((s) => ({
       ...(s.coolingMaxStage > 0
         ? (() => {
             const c = world.coolerOf(p, s);
             return { coolerPower: c.power, coolerRatedPower: c.rated, coolerHeat: c.heat };
           })()
         : {}),
-      tank: s.tank,
-      slice: s.slice,
+      index: s.index,
       resource: s.resource,
       amount: { ut: s.ut, value: s.value, rate: s.rate, min: 0, max: s.capacity },
       capacity: s.capacity,

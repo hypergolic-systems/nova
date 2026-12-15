@@ -1066,7 +1066,7 @@
   }
 
   /* Resource-code subname appended to a tank-cooler row title.
-     The colour comes from the slice's per-resource tint (inline
+     The colour comes from the tank's per-resource tint (inline
      style:color); this rule only carries the typographic frame. */
   .pwr__row-subname {
     font-family: var(--font-display);

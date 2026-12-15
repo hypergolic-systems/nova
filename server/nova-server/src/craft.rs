@@ -31,7 +31,7 @@
 //! engine: the engine's propellants at its mixture ratio, filling the
 //! volume ([`engine_loadout`]). That happens once. A tank that has been
 //! loaded, by an engine or by the player, is never loaded again unless the
-//! player asks ([`CraftDoc::set_tank_loadout`] with no slices,
+//! player asks ([`CraftDoc::set_tank_loadout`] with no tanks,
 //! [`CraftDoc::load_tanks_for_engine`]).
 //!
 //! Plain data and pure functions: no IO, no clock, deterministic.
@@ -53,7 +53,7 @@ pub use crate::staging::{StageId, StageTarget, MAX_STAGES};
 pub const MAX_PARTS: usize = 20_000;
 /// Most characters a craft's description may have.
 pub const MAX_DESCRIPTION: usize = 2000;
-/// Litres by which a starting amount may exceed its slice's capacity and
+/// Litres by which a starting amount may exceed its tank's capacity and
 /// be taken as the capacity: rounding on the way here.
 pub const AMOUNT_SLACK: f64 = 1e-6;
 
@@ -63,13 +63,13 @@ pub const AMOUNT_SLACK: f64 = 1e-6;
 /// insulation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartConfig {
-    /// How the part's tank volume is divided and how much of each slice is
+    /// How the part's tank volume is divided and how much of each tank is
     /// filled at launch: what an engine loaded it with when the two were
     /// first connected (full), or what the player chose. `None`: nobody
     /// has yet. Then a tank the player fills is uninitialised and holds
     /// nothing ([`DocPart::uninitialised`]), and a part whose contents its
-    /// definition fixes holds those. `Some` of no slices: the player
-    /// emptied the tank; it holds nothing and is never loaded by the
+    /// definition fixes holds those. `Some` of no tanks: the player
+    /// emptied the tank volume; it holds nothing and is never loaded by the
     /// server.
     pub tanks: Option<Vec<TankDef>>,
     /// The engine the tanks were last loaded for, by the server when the
@@ -904,24 +904,24 @@ impl CraftDoc {
         Ok(())
     }
 
-    /// Divide the tank volume of each of `parts` as given, each slice
+    /// Divide the tank volume of each of `parts` as given, each tank
     /// filled at launch to its `amount`. All of them or none: a symmetry
     /// group is changed in one step. What is given is the player's: the
-    /// server never loads such a tank again. No slices: the tank is
-    /// emptied, and that too is the player's.
+    /// server never loads such a tank again. No tanks: the tank volume
+    /// is emptied, and that too is the player's.
     ///
-    /// `automatic` (with no slices) is the way back to automatic loading:
+    /// `automatic` (with no tanks) is the way back to automatic loading:
     /// a part whose definition fixes its contents holds those again; any
     /// other tank is uninitialised again, and so is loaded at once for an
     /// engine that draws from it, if one does, and is empty otherwise.
     ///
-    /// Whether slices fit is the definition loader's rule
+    /// Whether tanks fit is the definition loader's rule
     /// ([`defs::tank_footprint`]): capacity and insulation together.
     pub fn set_tank_loadout(&mut self, catalog: &Catalog, parts: &[PartId], tanks: &[TankDef], automatic: bool) -> Result<(), DocError> {
         if automatic && !tanks.is_empty() {
-            return Err(DocError::Invalid("automatic loading takes no slices".to_string()));
+            return Err(DocError::Invalid("automatic loading takes no tanks".to_string()));
         }
-        // An amount is what the slice can hold or less; one over by
+        // An amount is what the tank can hold or less; one over by
         // rounding is the capacity.
         let mut tanks = tanks.to_vec();
         for t in &mut tanks {
@@ -948,7 +948,7 @@ impl CraftDoc {
                 return Err(DocError::Invalid(format!("insulation tier {}", t.tier)));
             }
             if !t.amount.is_finite() || t.amount < 0.0 || t.amount > t.capacity {
-                return Err(DocError::Invalid(format!("a starting amount of {} L of {} in a slice of {} L", t.amount, t.resource, t.capacity)));
+                return Err(DocError::Invalid(format!("a starting amount of {} L of {} in a tank of {} L", t.amount, t.resource, t.capacity)));
             }
         }
         let defs = self.tank_parts(parts)?;
@@ -968,7 +968,7 @@ impl CraftDoc {
     /// the engine named, or with `None` the one a new tank would have been
     /// loaded for (the first to fire). What the tank held is replaced, but
     /// a resource that stays keeps its insulation and stays as full as it
-    /// was (the old editor's Balance kept each slice's fill fraction); a
+    /// was (the old editor's Balance kept each tank's fill fraction); a
     /// resource the engine brings in is full. All of the parts or none.
     pub fn load_tanks_for_engine(&mut self, catalog: &Catalog, parts: &[PartId], engine: Option<PartId>) -> Result<(), DocError> {
         let defs = self.tank_parts(parts)?;
@@ -1771,7 +1771,7 @@ mod tests {
         assert_eq!(read.part(ids[4]).unwrap().loadout()[0].amount, 2.5);
         assert!(read.part(ids[1]).unwrap().loadout().is_empty() && !read.part(ids[1]).unwrap().uninitialised());
         assert_eq!(read.to_craft(catalog()).unwrap().parts[1].tanks, Some(Vec::new()), "it is launched with nothing");
-        // More in a slice than it holds is a damaged document.
+        // More in a tank than it holds is a damaged document.
         let mut damaged = doc.to_proto();
         damaged.parts[4].configuration.as_mut().unwrap().tanks[0].amount = 10.5;
         assert!(CraftDoc::from_proto(catalog(), &damaged).is_err());
@@ -1784,22 +1784,22 @@ mod tests {
         let ids = doc.apply(catalog(), &two_stage(), minter(&mut next)).unwrap();
         let tank = ids[4];
         let default: f64 = doc.part(tank).unwrap().def.as_ref().unwrap().tanks.iter().map(|t| t.capacity).sum();
-        let slice = |resource: &str, capacity: f64| TankDef::full(resource.to_string(), capacity, 0);
+        let full = |resource: &str, capacity: f64| TankDef::full(resource.to_string(), capacity, 0);
         let before = doc.clone();
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("Unobtainium", 1.0)], false), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default * 2.0)], false), Err(DocError::Refused(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", f64::NAN)], false), Err(DocError::Invalid(_))));
-        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[0]], &[slice("RP-1", 1.0)], false), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[full("Unobtainium", 1.0)], false), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[full("RP-1", default * 2.0)], false), Err(DocError::Refused(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[tank], &[full("RP-1", f64::NAN)], false), Err(DocError::Invalid(_))));
+        assert!(matches!(doc.set_tank_loadout(catalog(), &[ids[0]], &[full("RP-1", 1.0)], false), Err(DocError::Refused(_))));
         assert_eq!(doc, before);
         // Charge is not a fluid: no tank holds it.
         assert_eq!(
-            doc.set_tank_loadout(catalog(), &[tank], &[slice("Electric Charge", 1.0)], false),
+            doc.set_tank_loadout(catalog(), &[tank], &[full("Electric Charge", 1.0)], false),
             Err(DocError::Refused("Electric Charge is not something a tank holds".to_string()))
         );
         assert_eq!(doc, before);
-        doc.set_tank_loadout(catalog(), &[tank], &[slice("RP-1", default)], false).unwrap();
-        assert_eq!(doc.to_craft(catalog()).unwrap().parts[4].tanks, Some(vec![slice("RP-1", default)]));
-        // No slices: back to automatic loading, which loads it at once for
+        doc.set_tank_loadout(catalog(), &[tank], &[full("RP-1", default)], false).unwrap();
+        assert_eq!(doc.to_craft(catalog()).unwrap().parts[4].tanks, Some(vec![full("RP-1", default)]));
+        // No tanks: back to automatic loading, which loads it at once for
         // the booster engine that draws from it.
         doc.set_tank_loadout(catalog(), &[tank], &[], true).unwrap();
         assert_eq!(doc.part(tank).unwrap().config.tanks.as_deref(), Some(for_engine(&doc, tank, ids[5]).as_slice()));
@@ -1875,7 +1875,7 @@ mod tests {
         let ids = doc.apply(catalog(), &report, minter(&mut next)).unwrap();
         assert_eq!(doc.part(ids[1]).unwrap().config.tanks, Some(hydrolox));
         // The player's own choice is not overwritten either, and an empty
-        // choice is not possible: no slices means "automatic" again, which
+        // choice is not possible: no tanks means "automatic" again, which
         // loads it for the engine there now.
         let own = vec![TankDef::full("Hydrazine".to_string(), 100.0, 1)];
         doc.set_tank_loadout(catalog(), &[ids[1]], &own, false).unwrap();

@@ -437,7 +437,7 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     let now = f(&ctx.driver.status()?["ut"]);
     let grain: Vec<(f64, f64, f64)> = dropped_ids
         .iter()
-        .flat_map(|v| boosters_flown.iter().filter_map(|b| tanks.slice(*v, *b, 0).cloned()).collect::<Vec<_>>())
+        .flat_map(|v| boosters_flown.iter().filter_map(|b| tanks.tank(*v, *b, 0).cloned()).collect::<Vec<_>>())
         .map(|t| { let a = t.amount.unwrap_or_default(); ((a.value + a.rate * (now - a.ut)).round(), a.rate, t.capacity) })
         .collect();
     ctx.check(
@@ -986,7 +986,7 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let (_, doc) = check_same(ctx, "the craft built")?;
     let stage = doc.stages[0].id;
     ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)), vessel: 0 }), "the engine is staged with the boosters")?;
-    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 700.0, tier: 0, amount: 700.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1, amount: 1100.0 }];
+    let loadout = vec![tp::LoadoutTank { resource: "RP-1".into(), capacity: 700.0, tier: 0, amount: 700.0 }, tp::LoadoutTank { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1, amount: 1100.0 }];
     ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, built) = check_same(ctx, "the craft configured")?;
     let was = seen(&e);
@@ -1061,7 +1061,7 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let mut tanks = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     tanks.sync()?;
     let tank_part = flown.iter().find(|p| p["name"] == "fuelTank").map(|p| f(&p["id"]) as u32).unwrap_or(0);
-    let held: Vec<(String, f64)> = (0..2).filter_map(|i| tanks.slice(id, tank_part, i).map(|t| (t.resource.clone(), t.capacity))).collect();
+    let held: Vec<(String, f64)> = (0..2).filter_map(|i| tanks.tank(id, tank_part, i).map(|t| (t.resource.clone(), t.capacity))).collect();
     ctx.check(held == vec![("RP-1".to_string(), 700.0), ("Liquid Oxygen".to_string(), 1100.0)], format!("the tank flies with the loadout that was saved: {held:?}"))?;
     drop(tanks);
     command_ok(ctx, "stage", "stage", json!({}))?;
@@ -1140,7 +1140,7 @@ fn history(ctx: &mut Ctx) -> Result<()> {
     ctx.check(restaged.stages == staged.stages, "redone, the engine is with the boosters again")?;
 
     ctx.step("delete a configured part and undo: it comes back with its id and its configuration");
-    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 500.0, tier: 0, amount: 500.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1, amount: 900.0 }];
+    let loadout = vec![tp::LoadoutTank { resource: "RP-1".into(), capacity: 500.0, tier: 0, amount: 500.0 }, tp::LoadoutTank { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1, amount: 900.0 }];
     ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, configured) = check_same(ctx, "the craft configured")?;
     let before = seen(&e);
@@ -1305,7 +1305,7 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     ctx.check(built.unsaved && built.saved_file.is_empty(), "a craft never saved is unsaved")?;
 
     ctx.step("a quarter of each propellant: the starting amounts");
-    let quarter: Vec<tp::LoadoutSlice> = full.iter().map(|t| tp::LoadoutSlice { amount: t.capacity * 0.25, ..t.clone() }).collect();
+    let quarter: Vec<tp::LoadoutTank> = full.iter().map(|t| tp::LoadoutTank { amount: t.capacity * 0.25, ..t.clone() }).collect();
     let set = ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: quarter.clone(), automatic: false }), "the tank is to start a quarter full")?;
     ctx.check(part(&set, tank).tanks == quarter, "the document holds the amounts")?;
     let catalog = topics(ctx, &[(tp::TopicKind::Catalog, 0)])?.catalog.clone().ok_or_else(|| anyhow!("no catalogue"))?;
@@ -1409,9 +1409,9 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     command_ok(ctx, "stage", "stage", json!({}))?;
     wait_vessels(ctx, "thrust on the engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
     tanks.sync()?;
-    let ramps: Vec<tp::Ramp> = (0..2).filter_map(|i| tanks.slice(id, tank_part, i).and_then(|t| t.amount.clone())).collect();
+    let ramps: Vec<tp::Ramp> = (0..2).filter_map(|i| tanks.tank(id, tank_part, i).and_then(|t| t.amount.clone())).collect();
     ctx.check(ramps.len() == 2 && ramps.iter().all(|r| r.rate < 0.0), format!("both propellants are being drawn: {:?}", ramps.iter().map(|r| r.rate).collect::<Vec<_>>()))?;
-    // The server's prediction: the first slice to reach nothing ends the burn.
+    // The server's prediction: the first tank to reach nothing ends the burn.
     let depletion = ramps.iter().map(|r| r.ut + r.value / -r.rate).fold(f64::INFINITY, f64::min);
     let ignition = ramps[0].ut;
     let burn_time = depletion - ignition;
@@ -1480,10 +1480,10 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     let cell = add(ctx, "FuelCell", tank, surface(90.0, 0.0, 1))?[0];
     let spw = add(ctx, "solarPanels1", tank, surface(180.0, 0.0, 2))?;
     let ox4 = add(ctx, "solarPanels4", tank, surface(45.0, -0.2, 1))?[0];
-    let slice = |resource: &str, capacity: f64| tp::LoadoutSlice { resource: resource.into(), capacity, tier: 0, amount: capacity };
+    let full = |resource: &str, capacity: f64| tp::LoadoutTank { resource: resource.into(), capacity, tier: 0, amount: capacity };
     ui_command(
         ctx,
-        tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: vec![slice("Liquid Hydrogen", 600.0), slice("Liquid Oxygen", 400.0)], automatic: false }),
+        tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: vec![full("Liquid Hydrogen", 600.0), full("Liquid Oxygen", 400.0)], automatic: false }),
         "the tank is given the fuel cell's reactants",
     )?;
     let _ = battery;

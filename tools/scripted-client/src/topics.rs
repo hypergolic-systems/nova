@@ -348,7 +348,7 @@ impl TopicProbe {
             .get(&vessel)
             .into_iter()
             .flat_map(|parts| parts.values())
-            .flat_map(|p| &p.slices)
+            .flat_map(|p| &p.tanks)
             .filter(|s| s.resource == resource)
             .filter_map(|s| s.amount.as_ref())
             .map(|r| sample(r, ut))
@@ -365,8 +365,9 @@ impl TopicProbe {
         self.power.get(&vessel)?.values().flat_map(|p| &p.devices).find(|d| d.kind == kind as i32)
     }
 
-    pub fn slice(&self, vessel: u32, part: u32, slice: u32) -> Option<&tp::TankSlice> {
-        self.tanks.get(&vessel)?.get(&part)?.slices.iter().find(|s| s.slice == slice)
+    /// Tank `index` of a part's tank volume.
+    pub fn tank(&self, vessel: u32, part: u32, index: u32) -> Option<&tp::Tank> {
+        self.tanks.get(&vessel)?.get(&part)?.tanks.iter().find(|t| t.index == index)
     }
 }
 

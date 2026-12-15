@@ -301,7 +301,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     // for the vacuum engine under it, which burns hydrogen and oxygen 60
     // to 21 by volume. Its catalogue says hydrogen is cryogenic (tiers
     // offered) and, in its fixture definitions, that oxygen is not.
-    expect(tanks().slices(CRYO)).toEqual(['LH2 2074.1 MLI', 'LOX 725.9']);
+    expect(tanks().loadout(CRYO)).toEqual(['LH2 2074.1 MLI', 'LOX 725.9']);
     expect(tanks().text(CRYO)).toContain('CAPACITY 2,800 / 2,800L');
     expect(tanks().text(CRYO)).not.toContain('FREE');
     // 2 074 L of hydrogen at 0.07 and 726 L of oxygen at 1.2.
@@ -309,11 +309,11 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(doc!.parts.every((p) => !p.tanksUninitialised)).toBe(true);
   });
 
-  it('changes insulation in the room the slice has, on a full tank, and offers no more than the tank holds', async () => {
+  it('changes insulation in the room the tank has, on a full tank, and offers no more than the tank holds', async () => {
     // Zero boil-off insulation on a full tank: the hydrogen's room holds less under it, and nothing is refused.
     tanks().click(CRYO, 'ZBO', 'LH2');
-    await done(CRYO, 'the tier', () => tanks().slices(CRYO)[0] === 'LH2 1885.5 ZBO');
-    expect(tanks().slices(CRYO)[1]).toBe('LOX 725.9');
+    await done(CRYO, 'the tier', () => tanks().loadout(CRYO)[0] === 'LH2 1885.5 ZBO');
+    expect(tanks().loadout(CRYO)[1]).toBe('LOX 725.9');
     expect(tanks().text(CRYO)).not.toContain('FREE');
     expect(document.querySelector('.tre__refusal')).toBeNull();
 
@@ -322,7 +322,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     // the document overtook, is in components/editor/editor-tanks-e2e.)
     const revision = doc!.revision;
     tanks().resize(CRYO, 'LOX', 2000);
-    expect(tanks().slices(CRYO)).toEqual(['LH2 1885.5 ZBO', 'LOX 725.9']);
+    expect(tanks().loadout(CRYO)).toEqual(['LH2 1885.5 ZBO', 'LOX 725.9']);
     await new Promise((r) => setTimeout(r, 350));
     expect(doc!.revision).toBe(revision);
   });
@@ -331,7 +331,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     // 1 800 L of hydrogen under zero boil-off takes 1 980 L of the tank.
     tanks().resize(CRYO, 'LH2', 1980);
     await done(CRYO, 'the capacity', () => loaded(CRYO, false)[0].startsWith('Liquid Hydrogen 1800 3'));
-    expect(tanks().slices(CRYO)[0]).toBe('LH2 1800 ZBO');
+    expect(tanks().loadout(CRYO)[0]).toBe('LH2 1800 ZBO');
     expect(tanks().text(CRYO)).toContain('FREE 94.1L');
     expect(tanks().rows()[0]).toBe('CT-2 Cryogenic Tank LH2 + LOX 100%');
     expect(loaded(CRYO, false)).toEqual(['Liquid Hydrogen 1800 3, Liquid Oxygen 725.9 0']);
@@ -342,7 +342,7 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     tanks().open(BOOSTERS);
     tanks().resize(BOOSTERS, 'RP1', 1000);
     await done(BOOSTERS, 'the change', () => loaded('FL-T800 Booster Tank', true)[0].startsWith('RP-1 1000 '));
-    expect(tanks().slices(BOOSTERS)[0]).toBe('RP1 1000');
+    expect(tanks().loadout(BOOSTERS)[0]).toBe('RP1 1000');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1000 0, Liquid Oxygen 1650 0'));
     expect(loaded('FL-T800 Booster Tank', false)).toEqual(['RP-1 1350 0, Liquid Oxygen 1650 0']);
     // One change to the document: all four, or none.
@@ -355,13 +355,13 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
 
   it('adds a resource into what is free, and returns the group to automatic loading', async () => {
     tanks().menu(BOOSTERS, 'FREE', 'Add resource… ▸', 'Hydrazine');
-    await done(BOOSTERS, 'the new slice', () => tanks().slices(BOOSTERS).length === 3);
-    expect(tanks().slices(BOOSTERS)[2]).toBe('N2H4 350');
+    await done(BOOSTERS, 'the new tank', () => tanks().loadout(BOOSTERS).length === 3);
+    expect(tanks().loadout(BOOSTERS)[2]).toBe('N2H4 350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1000 0, Liquid Oxygen 1650 0, Hydrazine 350 0'));
 
     // Automatic again: what the booster engine under each burns.
     tanks().click(BOOSTERS, 'AUTOMATIC');
-    await done(BOOSTERS, 'the automatic loadout', () => tanks().slices(BOOSTERS).length === 2 && tanks().slices(BOOSTERS)[0] === 'RP1 1350');
+    await done(BOOSTERS, 'the automatic loadout', () => tanks().loadout(BOOSTERS).length === 2 && tanks().loadout(BOOSTERS)[0] === 'RP1 1350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1350 0, Liquid Oxygen 1650 0'));
     expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
   });

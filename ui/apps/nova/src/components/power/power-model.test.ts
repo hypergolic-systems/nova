@@ -108,8 +108,8 @@ function served(o: Opts = {}) {
     }));
     tanks = new Map([[TANK, {
       part: TANK,
-      slices: [{
-        tank: 0, slice: 1, resource: 'Liquid Hydrogen', capacity: 2000, tier: 3, coolingStage: o.cooler.stage, coolingMaxStage: o.cooler.maxStage,
+      tanks: [{
+        index: 1, resource: 'Liquid Hydrogen', capacity: 2000, tier: 3, coolingStage: o.cooler.stage, coolingMaxStage: o.cooler.maxStage,
         boiloffRate: 0.0002, coolerHeat: 300, coolerPower: o.cooler.power, coolerRatedPower: 75,
         amount: ramp(1500, 0, 2000),
       }],
@@ -305,7 +305,7 @@ describe('the power section from nova-server (POW-26)', () => {
     expect(cooler).toMatchObject({
       title: TITLES[TANK], subname: { text: 'LH2' }, rate: 75, closed: false,
       detail: 'heat 300W · boil 0.864%/d',
-      control: { kind: 'stepper', label: 'S1', command: { op: 'coolerStage', partId: TANK, tank: 0, slice: 1, stage: 2 } },
+      control: { kind: 'stepper', label: 'S1', command: { op: 'coolerStage', partId: TANK, volume: 0, tank: 1, stage: 2 } },
     });
     const off = loads(model({ cooler: { stage: 0, maxStage: 1, power: 0 } })).find((r) => r.kind === 'cooler')!;
     expect(off).toMatchObject({ closed: true, control: { label: 'OFF', command: { stage: 1 } } });

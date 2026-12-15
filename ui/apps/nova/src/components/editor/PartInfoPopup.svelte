@@ -174,8 +174,8 @@
             {#each g.propellants as e, j (j)}
               {@const meta = propColor(e.code)}
               <span class="pip__prop-chip"
-                    style:--slice-color={meta.color}
-                    style:--slice-tint={meta.tint}>
+                    style:--tank-color={meta.color}
+                    style:--tank-tint={meta.tint}>
                 <em>{e.share}</em>{e.code}
               </span>
               {#if j < g.propellants.length - 1}
@@ -484,7 +484,7 @@
     white-space: nowrap;
   }
 
-  /* TANK SLICES ------------------------------------------------- */
+  /* TANKS ------------------------------------------------- */
 
   /* PROPELLANT CHIPS ------------------------------------------- */
   .pip__prop {
@@ -515,11 +515,11 @@
     align-items: baseline;
     gap: 3px;
     padding: 2px 6px;
-    background: var(--slice-tint);
-    border-left: 1px solid var(--slice-color);
+    background: var(--tank-tint);
+    border-left: 1px solid var(--tank-color);
     font-family: var(--font-display);
     font-size: 11px;
-    color: var(--slice-color);
+    color: var(--tank-color);
     letter-spacing: 0.06em;
   }
   .pip__prop-chip em {

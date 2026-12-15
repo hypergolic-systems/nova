@@ -130,7 +130,7 @@ describe('subscription ref-counting', () => {
     const late = r.client.subscribe(VesselTanksTopic, 1, (st) => calls.push(st));
     expect(calls).toHaveLength(0);
     expect(late.state.status).toBe('live');
-    expect(late.state.data?.get(1)?.slices[0].amount?.value).toBe(10);
+    expect(late.state.data?.get(1)?.tanks[0].amount?.value).toBe(10);
   });
 
   it('discards a topic\'s state with its last subscriber and uses a new wire id next time', () => {
@@ -190,7 +190,7 @@ describe('topic state', () => {
     expect(after).not.toBe(before);                 // a new map: Svelte sees the change
     expect([...after.keys()].sort()).toEqual([1, 2]);
     expect(after.get(1)).toBe(before.get(1));   // untouched entry keeps identity
-    expect(after.get(2)?.slices[0].amount?.value).toBe(20);
+    expect(after.get(2)?.tanks[0].amount?.value).toBe(20);
   });
 
   it('a non-delta frame replaces everything', () => {
@@ -263,7 +263,7 @@ describe('timeline epoch (quickload, revert)', () => {
     expect(r.client.clock.epoch).toBe(2);
     expect(seen).toHaveLength(1);
     expect(seen[0].status).toBe('live');
-    expect(tk.state.data?.get(1)?.slices[0].amount?.value).toBe(80);
+    expect(tk.state.data?.get(1)?.tanks[0].amount?.value).toBe(80);
     // Nothing from the old timeline survives for the topic not yet re-sent.
     expect(gone.state).toMatchObject({ status: 'pending', data: undefined });
 
@@ -292,7 +292,7 @@ describe('interpolation through the client clock', () => {
     const tk = r.client.subscribe(VesselTanksTopic, 1, noop);
     const clockId = s.subId(TopicKind.CLOCK);
     const tanksId = s.subId(TopicKind.VESSEL_TANKS, 1);
-    const read = () => sampleRamp(tk.state.data!.get(1)!.slices[0].amount!, r.client.clock.ut());
+    const read = () => sampleRamp(tk.state.data!.get(1)!.tanks[0].amount!, r.client.clock.ut());
 
     s.push(
       clock(clockId, { ut: 1000, rate: 1, serverTime: 0 }),
@@ -468,7 +468,7 @@ describe('reconnect', () => {
 describe('commands', () => {
   const op = {
     case: 'setTankCooling' as const,
-    value: { part: 1, tank: 0, slice: 0, stage: 1 },
+    value: { part: 1, tank: 0, stage: 1 },
   };
 
   function connected() {

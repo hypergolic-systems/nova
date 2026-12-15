@@ -69,11 +69,11 @@ function checkFrame(c: EditorCraft): void {
   for (const p of c.parts) expect(p.stage === 0 || staged.has(p.id)).toBe(true);
   // Protocol 6: a part with a tank says its volume, and its loadout fits it.
   // Protocol 7: or it says that it is not loaded yet, and a notice says so.
-  // Protocol 9: or the player emptied it (no slices, not uninitialised):
-  // so slices only ever come with a volume.
+  // Protocol 9: or the player emptied it (no tanks, not uninitialised):
+  // so tanks only ever come with a volume.
   for (const p of c.parts) {
     if (p.tanks.length > 0 || p.tanksUninitialised) expect(p.tankVolume > 0, `${p.title}: tanks and a volume go together`).toBe(true);
-    for (const t of p.tanks) expect(t.amount >= 0 && t.amount <= t.capacity + 1e-6, `${p.title}: a starting amount within its slice`).toBe(true);
+    for (const t of p.tanks) expect(t.amount >= 0 && t.amount <= t.capacity + 1e-6, `${p.title}: a starting amount within its tank`).toBe(true);
     if (p.tanksUninitialised) expect(p.tanks).toEqual([]);
     if (p.propellants.length > 0) {
       expect(p.engine).toBe(true);
@@ -258,7 +258,7 @@ describe('the mock craft document', () => {
     doc = sub.state.data;
     const of = (name: string) => doc!.parts.filter((p) => p.name === name);
     const tanksOf = (id: number) => doc!.parts.find((p) => p.id === id)!.tanks.map((t) => [t.resource, t.capacity, t.tier]);
-    // Each slice full, as a player's first loadout is; `automatic` hands the tank back.
+    // Each tank full, as a player's first loadout is; `automatic` hands the tank back.
     const load = (parts: number[], tanks: { resource: string; capacity: number; tier?: number }[], automatic = false) =>
       status(client, { case: 'setTankLoadout', value: { parts, tanks: tanks.map((t) => ({ ...t, amount: t.capacity })), automatic } });
     const pair = of('tank').filter((p) => p.symmetry.length > 0).map((p) => p.id);
@@ -293,7 +293,7 @@ describe('the mock craft document', () => {
     expect(MOCK_CATALOG.resources.filter((r) => !r.fluid).map((r) => r.name)).toEqual(['Electric Charge', 'Solid Propellant']);
     expect(await load([cryo], [{ resource: 'Electric Charge', capacity: 10 }])).toBe(CommandStatus.REFUSED);
 
-    // A starting amount is between nothing and the capacity; no slices
+    // A starting amount is between nothing and the capacity; no tanks
     // at all is a tank emptied by hand, which nothing loads (TANK-39, TANK-41).
     expect(await status(client, { case: 'setTankLoadout', value: { parts: [cryo], tanks: [{ resource: 'RP-1', capacity: 10, tier: 0, amount: 11 }], automatic: false } })).toBe(CommandStatus.INVALID_ARGUMENT);
     expect(await status(client, { case: 'setTankLoadout', value: { parts: [cryo], tanks: [{ resource: 'RP-1', capacity: 10, tier: 0, amount: 4 }], automatic: false } })).toBe('ok');

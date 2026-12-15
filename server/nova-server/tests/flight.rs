@@ -42,7 +42,7 @@ fn propellant_mass(ui: &TopicProbe, vessel: u32, ut: f64) -> f64 {
         .get(&vessel)
         .into_iter()
         .flat_map(|parts| parts.values())
-        .flat_map(|p| &p.slices)
+        .flat_map(|p| &p.tanks)
         .map(|s| sample(s.amount.as_ref().unwrap(), ut) * catalog::resource(&s.resource).unwrap().density)
         .sum()
 }
@@ -160,7 +160,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
 
     // The UI was told once: a level, a rate and the UT they apply from.
     ui.sync().unwrap();
-    let rp1 = ui.slice(v, booster_tank, 0).unwrap().clone();
+    let rp1 = ui.tank(v, booster_tank, 0).unwrap().clone();
     assert_eq!(rp1.resource, "RP-1");
     let ramp = rp1.amount.unwrap();
     let ignition_ut = ramp.ut;
@@ -201,10 +201,10 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     // Burn-out is an exact event: exactly empty, at the UT the tank ran dry,
     // which is between two frames.
     ui.sync().unwrap();
-    for slice in &ui.tanks[&v][&booster_tank].slices {
-        let r = slice.amount.unwrap();
-        assert_eq!((r.value, r.rate), (0.0, 0.0), "{} is exactly empty", slice.resource);
-        assert!(close(r.ut, burn_out_ut, 1e-9), "{}: event at {}, expected {burn_out_ut}", slice.resource, r.ut);
+    for tank in &ui.tanks[&v][&booster_tank].tanks {
+        let r = tank.amount.unwrap();
+        assert_eq!((r.value, r.rate), (0.0, 0.0), "{} is exactly empty", tank.resource);
+        assert!(close(r.ut, burn_out_ut, 1e-9), "{}: event at {}, expected {burn_out_ut}", tank.resource, r.ut);
     }
     assert!(burn_out_ut < flameout_frame_ut && burn_out_ut > flameout_frame_ut - DT - 1e-9);
     assert!(((burn_out_ut - ignition_ut) / DT).fract().min(1.0 - ((burn_out_ut - ignition_ut) / DT).fract()) > 1e-6);
@@ -471,12 +471,12 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     c.stage().unwrap();
     c.run_for(1.0).unwrap();
     ui.sync().unwrap();
-    let rate = |ui: &TopicProbe, part: u32| ui.slice(v, part, 0).unwrap().amount.unwrap().rate;
+    let rate = |ui: &TopicProbe, part: u32| ui.tank(v, part, 0).unwrap().amount.unwrap().rate;
     assert_eq!(rate(&ui, core), 0.0, "the core tank waits");
     for d in drops {
         assert!(close(rate(&ui, d), -rp1 / 2.0, 1e-9));
     }
-    let ignition = ui.slice(v, drops[0], 0).unwrap().amount.unwrap().ut;
+    let ignition = ui.tank(v, drops[0], 0).unwrap().amount.unwrap().ut;
     let mass0 = total_mass(&c) + mass_flow("boosterEngine") * (c.ut - ignition);
 
     // Burn until the drop tanks are dry. The engine never notices.
@@ -491,11 +491,11 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     assert_eq!(min_thrust, 200_000.0);
     assert_eq!(tank_messages(&ui, messages_before, tanks_sub), 1, "both drop tanks dry and the core taking over: one message");
     for d in drops {
-        let r = ui.slice(v, d, 0).unwrap().amount.unwrap();
+        let r = ui.tank(v, d, 0).unwrap().amount.unwrap();
         assert_eq!((r.value, r.rate), (0.0, 0.0));
         assert!(close(r.ut, dry_ut, 1e-9));
     }
-    let r = ui.slice(v, core, 0).unwrap().amount.unwrap();
+    let r = ui.tank(v, core, 0).unwrap().amount.unwrap();
     assert!(close(r.ut, dry_ut, 1e-9) && close(r.rate, -rp1, 1e-9) && r.value == 1350.0, "{r:?}");
     assert!(close(mass0 - total_mass(&c), mass_flow("boosterEngine") * (c.ut - ignition), 1e-6), "mass left at the engine's flow throughout");
 

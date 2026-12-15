@@ -54,7 +54,7 @@ export const LEGACY_PARTS: NovaPartHandle[] = [
   part('113', 'CT-2 Cryo Tank', {
     tank: [{
       volume: 3000,
-      slices: [
+      tanks: [
         { resource: 'Liquid Hydrogen', capacity: 2000, contents: 1500, tier: InsulationTier.ZBO, stage: 1, maxStage: 2, boiloffFractionPerDay: 0.0004, coolerEcW: 75, coolerHeatW: 300 },
         { resource: 'Liquid Oxygen', capacity: 1000, contents: 800, tier: InsulationTier.MLI, stage: 0, maxStage: 0, boiloffFractionPerDay: 0.01, coolerEcW: 0, coolerHeatW: 0 },
       ],

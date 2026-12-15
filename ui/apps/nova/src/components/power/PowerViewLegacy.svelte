@@ -63,11 +63,11 @@
         ksp.send(NovaPartTopic(String(c.partId)), 'setCommandTestLoad', c.on);
         break;
       case 'coolerStage': {
-        // The mod sets every slice of the tank at once.
-        const tank = vesselParts.current.find((p) => p.struct.id === String(c.partId))?.state?.tank[c.tank];
-        if (!tank) break;
-        const vector = tank.slices.map((s) => s.stage);
-        vector[c.slice] = c.stage;
+        // The mod sets every tank of the tank volume at once.
+        const volume = vesselParts.current.find((p) => p.struct.id === String(c.partId))?.state?.tank[c.volume];
+        if (!volume) break;
+        const vector = volume.tanks.map((s) => s.stage);
+        vector[c.tank] = c.stage;
         ksp.send(NovaPartTopic(String(c.partId)), 'setTankCooler', vector);
         break;
       }

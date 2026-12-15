@@ -30,7 +30,7 @@ export interface DocPart {
   command: boolean;
   /** The rest of its symmetry group that is in the craft. */
   symmetry: number[];
-  /** How its tank is divided and what each slice holds at launch. Empty
+  /** How its tank volume is divided into tanks and what each holds at launch. Empty
    *  while the tank is not loaded yet (`tanksUninitialised`), and for a
    *  tank the player emptied. */
   tanks: DocTank[];

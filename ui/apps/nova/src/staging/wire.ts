@@ -111,7 +111,7 @@ export function commandFor(intent: StagingIntent, vessel = 0): CommandOp {
   }
 }
 
-/** Divide the tank volume of every part named the same way, each slice
+/** Divide the tank volume of every part named the same way, each tank
  *  filled at launch to its amount; all or none. An empty list empties the
  *  tank: it is the player's, and nothing loads it. */
 export function loadoutCommand(parts: number[], tanks: DocTank[]): CommandOp {

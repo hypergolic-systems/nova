@@ -9,6 +9,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Engines, propellants, thrust, ignition, gimbal, flameout | [`engines.md`](engines.md) | `ENG-` |
 | Electrical power | [`power.md`](power.md) | `POW-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |
+| Vessels: break-up, which vessel is flown | [`vessels.md`](vessels.md) | `VES-` |
 
 The vision is [`game-design.md`](../game-design.md). Systems with no spec yet are listed in [`roadmap.md`](../roadmap.md) under "Specs to write".
 
@@ -17,4 +18,5 @@ The vision is [`game-design.md`](../game-design.md). Systems with no spec yet ar
 - **Rules** are short numbered statements: `**TANK-7.** text`. An id is stable and never reused; a rule that no longer holds is deleted.
 - **`Open:`** under a rule marks a question about it that is not decided yet.
 - **Where the code stands** against the specs is tracked in GitHub issues labelled `porting`, each titled with the rule id. Changing a rule files or updates an issue for every part of the code that no longer matches it, and closes the issues it makes moot. Tests cite rule ids where the behaviour is testable.
+- **No real parts or resources.** A spec describes the system in the abstract: what a kind of component does and what its figures mean. Which parts exist and every figure of one (a thrust, a capacity, a rate) are data, in the definitions under `data/` (`specs/part-data.md`); a spec never lists them. Examples use hypothetical parts with round numbers.
 - **Numbers come from the design**, never from test fixtures (`server/nova-server/fixtures` exaggerates on purpose).

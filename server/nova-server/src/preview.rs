@@ -188,7 +188,7 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
     if let Some(w) = inert("landing_leg", "motor_power_w").filter(|w| *w > 0.0) {
         devices.push((RatedKind::LandingLeg, -w));
     }
-    // Cryocoolers at the highest stage each slice's tier has.
+    // Cryocoolers at the highest stage each tank's tier has.
     let cooling: f64 = loadout
         .iter()
         .map(|t| {

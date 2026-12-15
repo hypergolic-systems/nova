@@ -24,9 +24,9 @@ import {
 export const SCRIPT_START_UT = 1000;
 const SCRIPT_LENGTH = 90;
 
-export interface MockSlice {
-  tank: number;
-  slice: number;
+export interface MockTank {
+  /** Its position within the part's tank volume. */
+  index: number;
   resource: string;
   capacity: number;
   /** (value, rate, ut): litres, litres per UT second. */
@@ -49,7 +49,7 @@ export interface MockPart {
   name: string;
   title: string;
   stage: number;
-  slices: MockSlice[];
+  tanks: MockTank[];
   /** What it has on the electrical bus (./power.ts). */
   power?: MockPower;
 }
@@ -76,12 +76,12 @@ export type Change =
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] }
   | { kind: 'power'; vessel: number; parts: number[]; removed: number[] };
 
-function slice(
-  tank: number, index: number, resource: string, capacity: number,
-  burn: number, extra: Partial<MockSlice> = {},
-): MockSlice {
+function tank(
+  index: number, resource: string, capacity: number,
+  burn: number, extra: Partial<MockTank> = {},
+): MockTank {
   return {
-    tank, slice: index, resource, capacity,
+    index, resource, capacity,
     value: capacity, rate: 0, ut: SCRIPT_START_UT,
     burn, boiloff: 0, tier: 0, coolingStage: 0, coolingMaxStage: 0,
     ...extra,
@@ -130,60 +130,60 @@ function launchVessel(setup: PowerSetup = POWER_FIXTURES.default): MockVessel {
   const power = (p: Omit<MockPower, 'out'>): MockPower => ({ ...p, out: noOutput() });
   const parts: MockPart[] = [
     {
-      id: 1, parent: 0, name: 'probeCoreOcto.v2', title: 'Probodobodyne OKTO', stage: 2, slices: [],
+      id: 1, parent: 0, name: 'probeCoreOcto.v2', title: 'Probodobodyne OKTO', stage: 2, tanks: [],
       power: power({ avionics: 5, testLoad: { watts: 1000, on: setup.testLoad }, battery: battery(360_000, 100, setup.charge, ut) }),
     },
     {
       id: 2, parent: 1, name: 'cryoTank', title: 'CT-2 Cryogenic Tank', stage: 2,
-      slices: [
-        slice(0, 0, 'Liquid Hydrogen', 2000, 60, { boiloff: 0.01, tier: 2, coolingMaxStage: 2 }),
-        slice(0, 1, 'Liquid Oxygen', 700, 21),
+      tanks: [
+        tank(0, 'Liquid Hydrogen', 2000, 60, { boiloff: 0.01, tier: 2, coolingMaxStage: 2 }),
+        tank(1, 'Liquid Oxygen', 700, 21),
       ],
     },
     {
       id: 3, parent: 2, name: 'monoTank', title: 'FL-R25 RCS Tank', stage: 2,
-      slices: [slice(0, 0, 'Hydrazine', 250, 0)],
+      tanks: [tank(0, 'Hydrazine', 250, 0)],
     },
-    { id: 4, parent: 2, name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, slices: [] },
-    { id: 5, parent: 4, name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, slices: [] },
+    { id: 4, parent: 2, name: 'vacEngine', title: 'LV-H Vacuum Engine', stage: 2, tanks: [] },
+    { id: 5, parent: 4, name: 'decoupler', title: 'TD-25 Decoupler', stage: 1, tanks: [] },
     {
       id: 6, parent: 5, name: 'boosterTank', title: 'FL-T800 Booster Tank', stage: 1,
-      slices: [
-        slice(0, 0, 'Liquid Fuel', 1350, 45),
-        slice(0, 1, 'Oxidizer', 1650, 55),
+      tanks: [
+        tank(0, 'Liquid Fuel', 1350, 45),
+        tank(1, 'Oxidizer', 1650, 55),
       ],
     },
-    { id: 7, parent: 6, name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, slices: [] },
+    { id: 7, parent: 6, name: 'boosterEngine', title: 'LV-T45 Engine', stage: 1, tanks: [] },
     // The electrical parts, all on the upper stage.
     {
-      id: 8, parent: 1, name: 'batteryPack', title: 'Z-100 Rechargeable Battery Pack', stage: 2, slices: [],
+      id: 8, parent: 1, name: 'batteryPack', title: 'Z-100 Rechargeable Battery Pack', stage: 2, tanks: [],
       power: power({ battery: battery(900_000, 250, setup.charge, ut) }),
     },
     {
-      id: 9, parent: 2, name: 'solarPanels1', title: 'SP-W 3x2 Photovoltaic Panels', stage: 2, slices: [],
+      id: 9, parent: 2, name: 'solarPanels1', title: 'SP-W 3x2 Photovoltaic Panels', stage: 2, tanks: [],
       power: power({ solar: { watts: 150, deploy: deploy(4, true, setup.extended, ut) } }),
     },
     {
-      id: 10, parent: 2, name: 'solarPanels4', title: 'OX-4L 1x6 Photovoltaic Panels', stage: 2, slices: [],
+      id: 10, parent: 2, name: 'solarPanels4', title: 'OX-4L 1x6 Photovoltaic Panels', stage: 2, tanks: [],
       power: power({ solar: { watts: 230, deploy: deploy(6, false, setup.extended, ut) } }),
     },
     {
-      id: 11, parent: 1, name: 'solarPanels5', title: 'OX-STAT Photovoltaic Panels', stage: 2, slices: [],
+      id: 11, parent: 1, name: 'solarPanels5', title: 'OX-STAT Photovoltaic Panels', stage: 2, tanks: [],
       power: power({ solar: { watts: 90 } }),
     },
     {
-      id: 13, parent: 2, name: 'FuelCell', title: 'Fuel Cell', stage: 2, slices: [],
+      id: 13, parent: 2, name: 'FuelCell', title: 'Fuel Cell', stage: 2, tanks: [],
       power: power({ fuelCell: fuelCell(ut, setup.cell) }),
     },
     {
-      id: 14, parent: 1, name: 'spotLight1.v2', title: 'Illuminator Mk1', stage: 2, slices: [],
+      id: 14, parent: 1, name: 'spotLight1.v2', title: 'Illuminator Mk1', stage: 2, tanks: [],
       power: power({ light: 50 }),
     },
   ];
   if (setup.rtg) {
     // Some years old: its output has stepped down from 125 W.
     parts.push({
-      id: 12, parent: 1, name: 'rtg', title: 'PB-NUK Radioisotope Thermoelectric Generator', stage: 2, slices: [],
+      id: 12, parent: 1, name: 'rtg', title: 'PB-NUK Radioisotope Thermoelectric Generator', stage: 2, tanks: [],
       power: power({ rtg: { newPower: 125, factor: rtgFactor(8 * 9_203_545) } }),
     });
     parts.sort((a, b) => a.id - b.id);
@@ -306,11 +306,11 @@ export class MockWorld {
   }
 
   /** Returns an error string, or undefined on success. */
-  setTankCooling(partId: number, tank: number, sliceIndex: number, stage: number):
+  setTankCooling(partId: number, index: number, stage: number):
       'unknown-target' | 'invalid-argument' | undefined {
     for (const v of this.vessels.values()) {
       const part = v.parts.find((p) => p.id === partId);
-      const s = part?.slices.find((x) => x.tank === tank && x.slice === sliceIndex);
+      const s = part?.tanks.find((x) => x.index === index);
       if (!part || !s) continue;
       if (!Number.isInteger(stage) || stage < 0 || stage > s.coolingMaxStage) return 'invalid-argument';
       this.settle(s);
@@ -392,7 +392,7 @@ export class MockWorld {
         this.sentGauge.set(v.id, gauge);
         this.changes.push({ kind: 'power', vessel: v.id, parts: changed, removed: [] });
       }
-      // A cooler short of power shows on its tank's slices too.
+      // A cooler short of power shows on its part's tanks too.
       if (coolers.length) this.changes.push({ kind: 'tanks', vessel: v.id, parts: coolers, removed: [] });
     }
   }
@@ -409,8 +409,8 @@ export class MockWorld {
     return run(new MockBus(() => [])) ?? { status: 'unknown-target', message: 'no such part' };
   }
 
-  /** What a cooled slice's cooler draws now, and at its stage, watts. */
-  coolerOf(part: MockPart, s: MockSlice): { power: number; rated: number; heat: number } {
+  /** What a cooled tank's cooler draws now, and at its stage, watts. */
+  coolerOf(part: MockPart, s: MockTank): { power: number; rated: number; heat: number } {
     const w = coolerWatts(s);
     const f = part.power?.out.coolerFraction ?? 1;
     return { power: w.power * f, rated: w.power, heat: w.heat * f };
@@ -423,7 +423,7 @@ export class MockWorld {
     for (const v of this.vessels.values()) {
       const touched: number[] = [];
       for (const p of v.parts) {
-        for (const s of p.slices) {
+        for (const s of p.tanks) {
           this.settle(s);
           const before = s.rate;
           this.setRate(s, p);
@@ -478,13 +478,13 @@ export class MockWorld {
       parts: dropped.map((p) => ({ ...p, parent: droppedIds.has(p.parent) ? p.parent : 0 })),
       staging: whole.keep(droppedIds),
     };
-    for (const p of debris.parts) for (const s of p.slices) { this.settle(s); this.setRate(s, p); }
+    for (const p of debris.parts) for (const s of p.tanks) { this.settle(s); this.setRate(s, p); }
     this.vessels.set(debris.id, debris);
     this.settlePower();
     this.changes.push(
       { kind: 'vessels', upserted: [debris.id], removed: [] },
       { kind: 'structure', vessel: v.id },
-      { kind: 'tanks', vessel: v.id, parts: [], removed: dropped.filter((p) => p.slices.length).map((p) => p.id) },
+      { kind: 'tanks', vessel: v.id, parts: [], removed: dropped.filter((p) => p.tanks.length).map((p) => p.id) },
     );
   }
 
@@ -660,25 +660,25 @@ export class MockWorld {
   }
 
   /** Bring (value, ut) up to now at the old rate. */
-  private settle(s: MockSlice): void {
+  private settle(s: MockTank): void {
     s.value = Math.max(0, Math.min(s.capacity, s.value + s.rate * (this.ut - s.ut)));
     s.ut = this.ut;
   }
 
-  private setRate(s: MockSlice, part: MockPart): void {
+  private setRate(s: MockTank, part: MockPart): void {
     const burn = this.burning === part.stage ? s.burn : 0;
     const boiloff = s.coolingStage === 0 ? s.boiloff : s.coolingStage === 1 ? s.boiloff / 4 : 0;
     s.rate = s.value > 0 && burn + boiloff > 0 ? -(burn + boiloff) : 0;
   }
 
-  private dryUt(s: MockSlice): number {
+  private dryUt(s: MockTank): number {
     return s.rate < 0 ? s.ut + s.value / -s.rate : Infinity;
   }
 
   private nextDryUt(): number {
     let t = Infinity;
     for (const v of this.vessels.values())
-      for (const p of v.parts) for (const s of p.slices) t = Math.min(t, this.dryUt(s));
+      for (const p of v.parts) for (const s of p.tanks) t = Math.min(t, this.dryUt(s));
     return t;
   }
 
@@ -689,7 +689,7 @@ export class MockWorld {
       const touched: number[] = [];
       let flameout = false;
       for (const p of v.parts) {
-        for (const s of p.slices) {
+        for (const s of p.tanks) {
           if (this.dryUt(s) > this.ut) continue;
           s.value = 0;
           s.rate = 0;

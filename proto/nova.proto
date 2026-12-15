@@ -145,10 +145,10 @@ message EditorPlacement {
 // What the player has chosen for one part. Everything absent is the
 // definition's default.
 message PartConfiguration {
-  // How the part's tank volume is divided and how much of each slice is
+  // How the part's tank volume is divided into tanks and how much of each is
   // filled at launch, where somebody has chosen: an engine connected to
-  // the tank, or the player. `has_tanks` with no `tanks` is a tank the
-  // player emptied: it holds nothing and is not loaded automatically.
+  // the tank volume, or the player. `has_tanks` with no `tanks` is a tank
+  // volume the player emptied: it holds nothing and is not loaded automatically.
   bool has_tanks = 1;
   repeated LoadoutTank tanks = 2;
   // Stages its tanks are marked as feeding (TankVolumeStructure.feeds_stages).
@@ -158,7 +158,7 @@ message PartConfiguration {
   uint32 loaded_for = 4;
 }
 
-// One slice of a tank's loadout in a craft document.
+// One tank of a tank volume's loadout in a craft document.
 message LoadoutTank {
   string         resource   = 1;
   double         capacity   = 2;  // litres
@@ -261,7 +261,7 @@ message TankStructure {
   InsulationTier insulation = 3;
 }
 
-// Per-slice thermal hardware. MLI is the design baseline (parts are
+// Per-tank thermal hardware. MLI is the design baseline (parts are
 // already sized for it — no extra volume cost). HeavyMLI / BAC pay a
 // surface-area MLI-thickness penalty; ZBO pays that plus a cold-finger
 // penalty. BAC and ZBO additionally register a ProcessFlowSystem
@@ -328,7 +328,7 @@ message PartState {
 }
 
 message TankVolumeState {
-  // One entry per slice, same order as the structure's `tanks`.
+  // One entry per tank, same order as the structure's `tanks`.
   repeated TankState tanks = 1;
 }
 
@@ -347,14 +347,14 @@ message TankState {
   // Stored amount at the save's UT (litres for cryogens, units for
   // storables).
   double amount = 1;
-  // Cryocooler stage for this slice.
+  // Cryocooler stage for this tank.
   //   0 = off (passive insulation only).
   //   1 = stage 1 on (BAC-class single-stage cooler — applies to BAC
   //                   and ZBO tiers; on ZBO this is the BAC-equivalent
   //                   mode).
   //   2 = stage 1 + 2 on (ZBO's deep cold-finger stacked on top of the
   //                       stage-1 compressor — only meaningful when
-  //                       the slice's tier is ZBO).
+  //                       the tank's tier is ZBO).
   // Passive tiers ignore this — they have no cooler hardware to run.
   int32 cooler_stage = 2;
   StoreSegment segment = 3;

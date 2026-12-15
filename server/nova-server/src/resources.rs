@@ -222,18 +222,18 @@ enum StoreKey {
     /// A fuel cell's own store of reactants.
     Manifold(PartId),
     /// Where the boil-off a cooler stage could have kept goes when it is
-    /// not kept: part, slice, stage (from 1).
+    /// not kept: part, tank, stage (from 1).
     Vent(PartId, usize, u32),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ProcessKey {
     Engine(PartId),
-    /// What a slice loses whatever its cooler does.
+    /// What a tank loses whatever its cooler does.
     Boiloff(PartId, usize),
-    /// What a slice loses unless stage `n` (from 1) of its cooler keeps it.
+    /// What a tank loses unless stage `n` (from 1) of its cooler keeps it.
     Leak(PartId, usize, u32),
-    /// Stage `n` of a slice's cryocooler.
+    /// Stage `n` of a tank's cryocooler.
     Cooler(PartId, usize, u32),
     Avionics(PartId),
     Generator(PartId),
@@ -358,7 +358,7 @@ impl Layout {
                 let boiloff = tank.boiloff_per_second * tank.capacity;
                 if boiloff > 0.0 {
                     // Boil-off and the cryocooler (the old design's
-                    // `TankVolume`). The slice sits on a node of its own.
+                    // `TankVolume`). The tank sits on a node of its own.
                     // What the insulation alone lets through, less what
                     // the cooler's stages can keep, always boils off. For
                     // each stage the share it can keep boils off into a
@@ -1267,7 +1267,7 @@ impl GroupSim {
             }
         }
 
-        // A slice's boil-off and its cooler are several processes: what it
+        // A tank's boil-off and its cooler are several processes: what it
         // loses is what boils off less what the cooler returns.
         for (part, ti) in cooled {
             let mut lost = 0.0;
@@ -1838,7 +1838,7 @@ mod tests {
         (w, sims, id)
     }
 
-    /// What the cryocooler of the fixture's 2000 L hydrogen slice draws at
+    /// What the cryocooler of the fixture's 2000 L hydrogen tank draws at
     /// full (broad-area cooling; about 4 W): the leak plain insulation
     /// lets in, the nine hundredths of it this tier's cooler removes, over
     /// a fifth of the Carnot coefficient between 20.3 K and 280 K.
@@ -2311,7 +2311,7 @@ mod tests {
         assert!((b.level.ut - 9_000.0 / surplus).abs() < 1e-6);
     }
 
-    /// The boil-off of the fixture's hydrogen slice (2000 L, broad-area
+    /// The boil-off of the fixture's hydrogen tank (2000 L, broad-area
     /// cooling) at a share of what plain insulation would lose.
     fn lh2_boiloff(share: f64) -> f64 {
         2000.0 * 5.0e-6 * share
@@ -2348,7 +2348,7 @@ mod tests {
 
     #[test]
     fn boil_off_at_every_tier_and_stage_is_the_old_designs_table() {
-        // One 2000 L hydrogen slice under each tier, on a craft with power
+        // One 2000 L hydrogen tank under each tier, on a craft with power
         // to spare, with its cooler at each stage it has.
         let table: [(i32, &[f64]); 4] = [
             (catalog::TIER_MLI, &[1.00]),
@@ -2408,7 +2408,7 @@ mod tests {
     #[test]
     fn a_cooler_short_of_power_keeps_less_and_the_loss_goes_toward_the_passive_share() {
         // The generator is gone and the battery is flat: nothing powers
-        // the cooler, and the slice loses what its insulation lets through.
+        // the cooler, and the tank loses what its insulation lets through.
         let (mut w, v) = launched("two-stage");
         let rtg = part(&w, v, "rtg").id;
         w.destroy_part(v, rtg).unwrap();
@@ -2420,7 +2420,7 @@ mod tests {
         assert_eq!(lh2.cooler_power().0, 0.0);
         assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15, "{}", lh2.boiloff_rate);
 
-        // TANK-15: coolers are in the avionics' class, so a shortage is
+        // POW-18: coolers are in the avionics' class, so a shortage is
         // shared between them. A generator that makes the avionics' 30 W
         // and half of what the cooler wants, and a flat battery: each gets
         // the same fraction of what it asks, and the loss lies that far

@@ -92,7 +92,7 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 
 **TANK-49.** A resource boiling off shows its loss under its row, in litres per day and percent of capacity per day (TANK-19), per part and for the resource.
 
-**TANK-50.** A slice with insulation above plain shows its tier's short name; on BAC and ZBO a stepper chip sets the cooler's stage (OFF, ON; OFF, S1, S2), with what the cooler draws and its heat.
+**TANK-50.** A tank with insulation above plain shows its tier's short name; on BAC and ZBO a stepper chip sets the cooler's stage (OFF, ON; OFF, S1, S2), with what the cooler draws and its heat.
 
 **TANK-51.** A tank's gauge turns amber below 30 % full and red below 10 %.
 
@@ -310,27 +310,27 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
   ▸ FL-T200 Fuel Tank              emptied by hand          empty
 ```
 
-**TANK-34.** One row per tank: its title, what it holds ("RP1 + LOX"), and how full it starts (what its slices start with over their capacity). Right-clicking a tank in the scene opens its row (EDIT-37).
+**TANK-34.** One row per tank volume: its part's title, what it holds ("RP1 + LOX"), and how full it starts (what its tanks start with over their capacity). Right-clicking a tank part in the scene opens its row (EDIT-37). A part's tank volume is divided into tanks, one resource each; its loadout is those tanks (`design/tanks.md`).
 
-**TANK-47.** Symmetric tanks loaded alike are one row with a count ("×2"), changed as one in one command; a member loaded differently is a row of its own ("1 of 2").
+**EDIT-63.** Symmetric tanks loaded alike are one row with a count ("×2"), changed as one in one command; a member loaded differently is a row of its own ("1 of 2").
 
-**TANK-35.** CAPACITY: a bar to scale, a tile per slice by the room it takes (capacity and insulation) in its resource's hue, with its code and litres, and FREE for what is left; at the head, what is used of the tank's volume.
+**TANK-35.** CAPACITY: a bar to scale, a tile per tank by the room it takes (capacity and insulation) in its resource's hue, with its code and litres, and FREE for what is left; at the head, what is used of the tank volume.
 
-**TANK-36.** A slice is grown or shrunk by dragging the handle at its right edge, or focusing it and pressing Left or Right; only that slice changes, against what is free. × on a slice removes it.
+**TANK-36.** A tank is grown or shrunk by dragging the handle at its right edge, or focusing it and pressing Left or Right; only that tank changes, against what is free. × on a tank removes it.
 
-- Right-clicking the bar offers Change to (another resource, keeping the litres), Add resource (it takes what is free) and Balance for an engine. Only fluids the tank may hold are offered.
+- Right-clicking the bar offers Change to (another resource, keeping the litres), Add resource (it takes what is free) and Balance for an engine. Only fluids the tank volume may hold are offered.
 
-**TANK-41.** STARTING AMOUNT: per slice, a gauge the player drags or steps with the keys, 0 and F to empty and fill it, the amount in litres (which can be typed), and its mass in tonnes.
+**TANK-41.** STARTING AMOUNT: per tank, a gauge the player drags or steps with the keys, 0 and F to empty and fill it, the amount in litres (which can be typed), and its mass in tonnes.
 
-**TANK-57.** The gauge sends one change when it is let go, and one per key: Left and Right a hundredth of the slice, Shift or Page Up and Down a tenth, Home empty, End full. Within half a percent of either end it lands on that end exactly.
+**TANK-57.** The gauge sends one change when it is let go, and one per key: Left and Right a hundredth of the tank, Shift or Page Up and Down a tenth, Home empty, End full. Within half a percent of either end it lands on that end exactly.
 
-**TANK-40.** Each slice's starting amount has its mass beside it, and Σ MASS under the slices is the tank's contents in all (for a symmetric row, EACH).
+**TANK-40.** Each tank's starting amount has its mass beside it, and Σ MASS under the tanks is the tank volume's contents in all (for a symmetric row, EACH).
 
 **TANK-42.** A change is sent a quarter of a second after the player's last edit, as the whole loadout, so a run of edits is applied once. Closing the tank's row within that quarter sends the change at once; a change that cannot be sent yet (another on its way, the connection lost) keeps the row open until it goes. REVERT puts back what the server holds. Undo steps back through the editor's history.
 
-**TANK-43.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused, inside the tank it is about, which opens; the tank goes back to what the server holds.
+**TANK-43.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused, inside the tank volume it is about, which opens; the tank volume goes back to what the server holds.
 
-- One change at a time: while one is on its way, every control of every tank waits and is dimmed.
+- One change at a time: while one is on its way, every control of every tank volume waits and is dimmed.
 - Hovering a row lights its parts.
 - Status lines, drawn in the section: "NO SERVER ADDRESS", "WAITING FOR NOVA-SERVER", "NO CRAFT OPEN", and over the loadouts as last reported "CONNECTION LOST · loadouts as last reported, not to be changed". Only a craft with no tanks leaves the section out. Without the catalogue the loadout can be read, not changed.
 
@@ -344,11 +344,11 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 
 ### 8.2 Insulation
 
-**TANK-18.** THERMAL, under a slice that boils off: the tiers as a track of choices (the catalogue's short names). Pointing at a tier shows what it would do for this slice before it is chosen: what the slice would hold, the litres its hardware takes, and per cooler stage the boil-off and the cooler's power.
+**TANK-18.** THERMAL, under a tank that boils off: the tiers as a track of choices (the catalogue's short names). Pointing at a tier shows what it would do for this tank before it is chosen: what the tank would hold, the litres its hardware takes, and per cooler stage the boil-off and the cooler's power.
 
 **TANK-19.** Boil-off is written as a percentage of capacity per day to three decimals ("0.300 %/d").
 
-- A change of tier keeps the room the slice takes: what it holds becomes what that room holds under the new tier, so a change of tier always fits.
+- A change of tier keeps the room the tank takes: what it holds becomes what that room holds under the new tier, so a change of tier always fits.
 
 ### 8.3 Balance
 

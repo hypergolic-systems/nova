@@ -1,12 +1,12 @@
 <script lang="ts">
   // Tanks panel — what the vessel is physically carrying in TankVolume
-  // hardware. Scoped to tank slices only; Battery EC, FuelCell I/O
+  // hardware. Scoped to tanks only; Battery EC, FuelCell I/O
   // buffers, and other part-level Buffers live on the panels that own
   // them (PWR / THM). Two modes share the same visual rhythm:
   //
   //   BY PART (default): each tank-bearing part is a collapsible node
   //     with a leading tank icon. Rows beneath aggregate the part's
-  //     tank slices per resource: code-tile · stored/cap·unit · rate.
+  //     tanks per resource: code-tile · stored/cap·unit · rate.
   //
   //   BY RESOURCE: each resource is a collapsible node with a leading
   //     code tile and a full-width aggregate gauge. The aggregate rate
@@ -203,7 +203,7 @@
   </svg>
 {/snippet}
 
-<!-- Cooling-system sub-line. Renders only when the slice's tier is
+<!-- Cooling-system sub-line. Renders only when the tank's tier is
      above the MLI baseline (i.e. there's real cooling hardware
      installed worth telling the player about). For BAC/ZBO it
      additionally exposes the stage cycle button so the player can
@@ -933,7 +933,7 @@
   /* Boil-off sub-line. Tucked under the relevant resource row (or
      group head); intentionally calm — small, dim, no fill underline,
      no hover affordance — so it reads as a diagnostic annotation
-     rather than a tappable row. Only renders when the slice has a
+     rather than a tappable row. Only renders when the tank has a
      non-zero boiloffFractionPerDay. */
   .tnk__sub {
     list-style: none;

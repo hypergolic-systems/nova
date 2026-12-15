@@ -123,12 +123,12 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     get refusal() {
       return loadRefusal;
     },
-    apply(tank, slices) {
+    apply(tank, tanks) {
       // One change at a time over the whole editor: the next is made
       // against the document the last one produced.
       if (loads.busy) return;
       sentTank = tank.key;
-      void loads.run(tank.key, loadoutCommand(tank.parts, slices));
+      void loads.run(tank.key, loadoutCommand(tank.parts, tanks));
     },
     automatic(tank) {
       if (loads.busy) return;

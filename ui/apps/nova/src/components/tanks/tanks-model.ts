@@ -18,7 +18,7 @@ export interface TankCooling {
   pending: boolean;
 }
 
-/** One resource on one part, summed over that part's tank slices. */
+/** One resource on one part, summed over that part's tanks. */
 export interface TankResourceRow {
   resourceId: string;
   /** Litres. */
@@ -26,10 +26,10 @@ export interface TankResourceRow {
   capacity: number;
   /** Litres per second, negative when draining. */
   rate: number;
-  /** Boil-off, litres per day, and the capacity of the slices it comes from. */
+  /** Boil-off, litres per day, and the capacity of the tanks it comes from. */
   boiloffLitresPerDay: number;
   boiloffCapacity: number;
-  /** Present when the slice has insulation above the MLI baseline. */
+  /** Present when the tank has insulation above the MLI baseline. */
   cooling?: TankCooling;
 }
 
@@ -50,20 +50,21 @@ export interface TankPartName {
   title: string;
 }
 
-/** Sets a slice's cryocooler stage (`SetTankCooling`). */
-export type CycleCooling = (part: number, tank: number, slice: number, stage: number) => void;
+/** Sets a tank's cryocooler stage (`SetTankCooling`); `tank` is its index
+ *  within the part's tank volume (Tank.index). */
+export type CycleCooling = (part: number, tank: number, stage: number) => void;
 
 /** Whether a cooler's command is on its way, by `coolingKey`. */
 export type CoolingPending = (key: string) => boolean;
 
-/** The key a slice's cryocooler chip is pending under. */
-export function coolingKey(part: number, tank: number, slice: number): string {
-  return `cooler/${part}:${tank}:${slice}`;
+/** The key a tank's cryocooler chip is pending under. */
+export function coolingKey(part: number, tank: number): string {
+  return `cooler/${part}:${tank}`;
 }
 
 function rowsFor(entry: PartTanks, ut: number, cycle: CycleCooling | undefined, pending: CoolingPending | undefined): TankResourceRow[] {
   const rows = new Map<string, TankResourceRow>();
-  for (const s of entry.slices) {
+  for (const s of entry.tanks) {
     const amount = s.amount;
     if (!amount) continue;
     let row = rows.get(s.resource);
@@ -75,15 +76,15 @@ function rowsFor(entry: PartTanks, ut: number, cycle: CycleCooling | undefined, 
         rate: 0,
         boiloffLitresPerDay: 0,
         boiloffCapacity: 0,
-        // With several slices of one resource, the first one's cooler
+        // With several tanks of one resource, the first one's cooler
         // is the one shown and switched.
         cooling: s.tier > 0
           ? {
               tier: s.tier,
               stage: s.coolingStage,
               maxStage: s.coolingMaxStage,
-              cycle: () => cycle?.(entry.part, s.tank, s.slice, (s.coolingStage + 1) % (s.coolingMaxStage + 1)),
-              pending: pending?.(coolingKey(entry.part, s.tank, s.slice)) ?? false,
+              cycle: () => cycle?.(entry.part, s.index, (s.coolingStage + 1) % (s.coolingMaxStage + 1)),
+              pending: pending?.(coolingKey(entry.part, s.index)) ?? false,
             }
           : undefined,
       };
@@ -102,7 +103,7 @@ function rowsFor(entry: PartTanks, ut: number, cycle: CycleCooling | undefined, 
 
 /**
  * The Tanks section from nova-server: each tank part in the structure's
- * order, named by its title, with its resources summed over its slices at
+ * order, named by its title, with its resources summed over its tanks at
  * `ut` (litres, litres per second). Nothing while the tanks topic is absent
  * or before the structure has named the parts.
  */

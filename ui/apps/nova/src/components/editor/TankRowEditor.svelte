@@ -2,17 +2,17 @@
   // Expanded body of a tank row in the editor's Tanks section: one tank
   // (or a symmetry group loaded alike) of nova-server's craft document.
   // Sections under the row:
-  //   1. CAPACITY  — stacked segmented bar where each slice is a
+  //   1. CAPACITY  — stacked segmented bar where each tank is a
   //                  resource allocation, labelled inline. Drag the
-  //                  right edge of a slice (or focus it and press Left /
+  //                  right edge of a tank (or focus it and press Left /
   //                  Right) to grow/shrink it against the trailing
   //                  unused-space tile (`FREE`); right-click the bar to
-  //                  add a resource, give a slice to another, or balance
+  //                  add a resource, give a tank to another, or balance
   //                  the tank for an engine.
-  //   2. STARTING AMOUNT — one sub-row per slice. The segmented gauge
+  //   2. STARTING AMOUNT — one sub-row per tank. The segmented gauge
   //                  IS the slider — drag along its length, or use the
   //                  keys of TANK-57; 0 / F are quick-pegs.
-  //   3. THERMAL   — the insulation tier of each slice that boils off,
+  //   3. THERMAL   — the insulation tier of each tank that boils off,
   //                  with what the tier pointed at would do.
   //   4. BALANCE   — the engines that draw from the tank, the one
   //                  automatic loading takes first, and AUTOMATIC to
@@ -40,10 +40,10 @@
   import { resourceMeta } from '../resource/resource-codes';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
   import {
-    addable, amountAt, fillFraction, freeVolume, propellantMass, resourceOf, sliceFootprint,
+    addable, amountAt, fillFraction, freeVolume, propellantMass, resourceOf, tankFootprint,
     tankEngines, tierPreview, withAdded, withAmount, withFootprint, withResource, withTier, without,
   } from '../../loadout/build';
-  import type { CatalogDoc, EngineGroup, LoadoutSlice, TankGroup } from '../../loadout/model';
+  import type { CatalogDoc, EngineGroup, LoadoutTank, TankGroup } from '../../loadout/model';
   import { feedStageName, type FeedStage } from '../../staging/model';
   import { startDrag, type Drag } from '../../util/drag';
 
@@ -62,8 +62,8 @@
     pending: boolean;
     /** Why this tank's last change was not made, in the server's words. */
     refusal: string | null;
-    /** The whole loadout to set (SetTankLoadout); no slices empties it. */
-    onApply: (slices: LoadoutSlice[]) => void;
+    /** The whole loadout to set (SetTankLoadout); no tanks empties it. */
+    onApply: (tanks: LoadoutTank[]) => void;
     /** Hand it back to the server (SetTankLoadout, automatic). */
     onAutomatic: () => void;
     /** Balance it for this engine (LoadTanksForEngine). */
@@ -109,26 +109,26 @@
     return w.toFixed(0);
   }
 
-  // Which (slice, tier) is currently being hover-previewed. One slot
+  // Which (tank, tier) is currently being hover-previewed. One slot
   // for the whole panel — only one mouse, one preview at a time.
-  let hovered = $state<{ sliceIdx: number; tier: number } | null>(null);
+  let hovered = $state<{ tankIdx: number; tier: number } | null>(null);
 
-  // Local working copy of the slice list. Edits land here; the
+  // Local working copy of the tank list. Edits land here; the
   // live-apply effect debounce-pushes them up via onApply.
-  let slices = $state<LoadoutSlice[]>([]);
+  let tanks = $state<LoadoutTank[]>([]);
   // `propsKey` is the fingerprint the LIVE-APPLY effect compares the
-  // current `slices` against to decide whether to dispatch. It's set
+  // current `tanks` against to decide whether to dispatch. It's set
   //   (a) by the seed effect when the server's document changes, and
   //   (b) by the live-apply effect right before it dispatches upstream.
   let propsKey = $state<string>('');
   // What the seed effect has already applied. Not reactive on purpose:
-  // the seed effect depends only on the tank's slices.
+  // the seed effect depends only on the tank volume's tanks.
   let lastSyncedProps = '';
 
   function reseed(): void {
-    const incoming = JSON.stringify(tank.slices);
+    const incoming = JSON.stringify(tank.tanks);
     lastSyncedProps = incoming;
-    slices = structuredClone($state.snapshot(tank.slices));
+    tanks = structuredClone($state.snapshot(tank.tanks));
     propsKey = incoming;
     if (pendingApply != null) clearTimeout(pendingApply);
     pendingApply = null;
@@ -136,7 +136,7 @@
   }
 
   $effect(() => {
-    const incoming = JSON.stringify(tank.slices);
+    const incoming = JSON.stringify(tank.tanks);
     if (incoming !== lastSyncedProps) reseed();
   });
 
@@ -145,35 +145,35 @@
     if (refusal) reseed();
   });
 
-  const sumMass = $derived(propellantMass(slices, catalog));
-  const sumFootprint = $derived(slices.reduce((a, s) => a + sliceFootprint(s, catalog), 0));
-  const unused = $derived(Math.max(0, freeVolume(tank, slices, catalog)));
-  const empty = $derived(slices.length === 0);
-  const more = $derived(addable(tank, slices, catalog));
+  const sumMass = $derived(propellantMass(tanks, catalog));
+  const sumFootprint = $derived(tanks.reduce((a, s) => a + tankFootprint(s, catalog), 0));
+  const unused = $derived(Math.max(0, freeVolume(tank, tanks, catalog)));
+  const empty = $derived(tanks.length === 0);
+  const more = $derived(addable(tank, tanks, catalog));
 
   function setContents(i: number, value: number): void {
-    slices = withAmount(slices, i, value);
+    tanks = withAmount(tanks, i, value);
   }
-  function removeSlice(i: number): void {
-    if (can) slices = without(slices, i);
+  function removeTank(i: number): void {
+    if (can) tanks = without(tanks, i);
   }
   function setTier(i: number, tier: number): void {
-    if (can && slices[i] && slices[i].tier !== tier) slices = withTier(slices, i, tier, catalog);
+    if (can && tanks[i] && tanks[i].tier !== tier) tanks = withTier(tanks, i, tier, catalog);
   }
   function addResource(name: string): void {
-    const next = withAdded(tank, slices, name, catalog);
-    if (can && next) slices = next;
+    const next = withAdded(tank, tanks, name, catalog);
+    if (can && next) tanks = next;
   }
-  function changeSliceResource(i: number, name: string): void {
-    if (can) slices = withResource(slices, i, name, catalog);
+  function changeTankResource(i: number, name: string): void {
+    if (can) tanks = withResource(tanks, i, name, catalog);
   }
 
-  // The set of slices that boil off, paired with their index. Drives the
+  // The set of tanks that boil off, paired with their index. Drives the
   // THERMAL section's rows — storables simply don't appear.
-  const cryoSlices = $derived.by<Array<{ idx: number; slice: LoadoutSlice }>>(() => {
-    const out: Array<{ idx: number; slice: LoadoutSlice }> = [];
-    slices.forEach((slice, idx) => {
-      if (resourceOf(slice.resource, catalog)?.cryogenic) out.push({ idx, slice });
+  const cryoTanks = $derived.by<Array<{ idx: number; cryo: LoadoutTank }>>(() => {
+    const out: Array<{ idx: number; cryo: LoadoutTank }> = [];
+    tanks.forEach((cryo, idx) => {
+      if (resourceOf(cryo.resource, catalog)?.cryogenic) out.push({ idx, cryo });
     });
     return out;
   });
@@ -184,9 +184,9 @@
   }
 
   // ---------- CAPACITY-BAR DRAG ----------------------------------
-  // Each slice exposes a handle on its right edge. Dragging grows or
-  // shrinks ONLY the dragged slice against the trailing FREE pool; the
-  // slices after it shift along. The slice keeps its fill fraction
+  // Each tank exposes a handle on its right edge. Dragging grows or
+  // shrinks ONLY the dragged tank against the trailing FREE pool; the
+  // tanks after it shift along. The tank keeps its fill fraction
   // (TANK-41). Sent when let go.
   let barEl: HTMLDivElement | null = $state(null);
   let holding = $state(false);
@@ -196,46 +196,46 @@
     const r = barEl!.getBoundingClientRect();
     return ((clientX - r.left) / Math.max(1, r.width)) * volume;
   }
-  function onCapHandlePointerDown(e: PointerEvent, sliceIdx: number): void {
+  function onCapHandlePointerDown(e: PointerEvent, tankIdx: number): void {
     if (e.button !== 0 || !can || !barEl) return;
     e.preventDefault();
     e.stopPropagation();
-    const base = slices;
-    const before = base.slice(0, sliceIdx).reduce((a, s) => a + sliceFootprint(s, catalog), 0);
+    const base = tanks;
+    const before = base.slice(0, tankIdx).reduce((a, s) => a + tankFootprint(s, catalog), 0);
     holding = true;
     live?.stop();
     live = startDrag(e, {
       move: (m) => {
         if (!barEl) return;
-        const next = withFootprint(tank, base, sliceIdx, litresAt(m.clientX) - before, catalog);
+        const next = withFootprint(tank, base, tankIdx, litresAt(m.clientX) - before, catalog);
         // Back where it began (to a tenth of a litre): no change at all,
         // not one rounded to the tenth.
-        const same = Math.abs(sliceFootprint(next[sliceIdx], catalog) - sliceFootprint(base[sliceIdx], catalog)) < 0.05;
-        slices = same ? base : next;
+        const same = Math.abs(tankFootprint(next[tankIdx], catalog) - tankFootprint(base[tankIdx], catalog)) < 0.05;
+        tanks = same ? base : next;
       },
       end: (done) => {
         live = null;
-        if (!done) slices = base;
+        if (!done) tanks = base;
         holding = false;
       },
     });
   }
   /** The same edge from the keyboard: a hundredth of the tank a press
    *  (Shift: a tenth). */
-  function onCapHandleKey(e: KeyboardEvent, sliceIdx: number): void {
+  function onCapHandleKey(e: KeyboardEvent, tankIdx: number): void {
     const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
     if (!step || !can) return;
     e.preventDefault();
     e.stopPropagation();
-    const now = sliceFootprint(slices[sliceIdx], catalog);
-    slices = withFootprint(tank, slices, sliceIdx, now + step * (e.shiftKey ? 0.1 : 0.01) * volume, catalog);
+    const now = tankFootprint(tanks[tankIdx], catalog);
+    tanks = withFootprint(tank, tanks, tankIdx, now + step * (e.shiftKey ? 0.1 : 0.01) * volume, catalog);
   }
 
   // ---------- Capacity-bar context menu ---------------------------
   // Right-click on the capacity bar opens a small two-level menu:
   //   • Change to… ▸ / Add resource… ▸ — the fluids the tank may hold
-  //     that it does not. Picking one gives the clicked slice its
-  //     litres (change) or appends a slice taking what is free (add).
+  //     that it does not. Picking one gives the clicked tank its
+  //     litres (change) or appends a tank taking what is free (add).
   //   • Balance for… ▸ — the engines that draw from this tank: fill it
   //     with what that engine burns (LoadTanksForEngine).
   // The sub-menu replaces the top-level menu in place.
@@ -245,15 +245,15 @@
     e.preventDefault();
     e.stopPropagation();
     if (!can) return;
-    const sliceEl = (e.target as HTMLElement | null)?.closest('.tre__slice') as HTMLElement | null;
-    const isUnused = !!sliceEl?.classList.contains('tre__slice--unused');
-    const sliceIdxStr = sliceEl?.getAttribute('data-slice-idx');
-    const sliceIdx = sliceIdxStr != null ? parseInt(sliceIdxStr, 10) : -1;
+    const tankEl = (e.target as HTMLElement | null)?.closest('.tre__tank') as HTMLElement | null;
+    const isUnused = !!tankEl?.classList.contains('tre__tank--unused');
+    const tankIdxStr = tankEl?.getAttribute('data-tank-idx');
+    const tankIdx = tankIdxStr != null ? parseInt(tankIdxStr, 10) : -1;
     const x = e.clientX;
     const y = e.clientY;
     const items: MenuItem[] = [];
 
-    const isChange = !isUnused && sliceIdx >= 0;
+    const isChange = !isUnused && tankIdx >= 0;
     if (more.length > 0 && (isChange || unused > 0.05)) {
       items.push({
         label: isChange ? 'Change to… ▸' : 'Add resource… ▸',
@@ -261,7 +261,7 @@
           const sub = more.map((r): MenuItem => ({
             label: r.name,
             onSelect: () => {
-              if (isChange) changeSliceResource(sliceIdx, r.name);
+              if (isChange) changeTankResource(tankIdx, r.name);
               else addResource(r.name);
               menu = null;
             },
@@ -298,7 +298,7 @@
 
   // ---------- CONTENTS DRAG --------------------------------------
   // Drag-anywhere on the contents gauge sets the fraction of capacity
-  // for that slice. PointerDown seeds an immediate value so a click
+  // for that tank. PointerDown seeds an immediate value so a click
   // without movement registers as "set to here". Within half a percent
   // of either end it lands on that end exactly (TANK-57).
   let fillLive: Drag | null = null;
@@ -307,29 +307,29 @@
     if (rect.width <= 0) return 0;
     return (clientX - rect.left) / rect.width;
   }
-  function onFillPointerDown(e: PointerEvent, sliceIdx: number): void {
+  function onFillPointerDown(e: PointerEvent, tankIdx: number): void {
     if (e.button !== 0 || !can) return;
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
     el.focus();
-    const base = slices;
-    const capacity = base[sliceIdx].capacity;
+    const base = tanks;
+    const capacity = base[tankIdx].capacity;
     holding = true;
-    setContents(sliceIdx, amountAt(capacity, fractionFromX(el, e.clientX)));
+    setContents(tankIdx, amountAt(capacity, fractionFromX(el, e.clientX)));
     fillLive?.stop();
     fillLive = startDrag(e, {
-      move: (m) => setContents(sliceIdx, amountAt(capacity, fractionFromX(el, m.clientX))),
+      move: (m) => setContents(tankIdx, amountAt(capacity, fractionFromX(el, m.clientX))),
       end: (done) => {
         fillLive = null;
-        if (!done) slices = base;
+        if (!done) tanks = base;
         holding = false;
       },
     });
   }
-  /** Left and Right a hundredth of the slice, Shift or Page Up and Down
+  /** Left and Right a hundredth of the tank, Shift or Page Up and Down
    *  a tenth, Home empty, End full (TANK-57). */
-  function onFillKey(e: KeyboardEvent, sliceIdx: number): void {
-    const s = slices[sliceIdx];
+  function onFillKey(e: KeyboardEvent, tankIdx: number): void {
+    const s = tanks[tankIdx];
     if (!s || !can) return;
     const big = e.shiftKey ? 0.1 : 0.01;
     const now = fillFraction(s);
@@ -344,7 +344,7 @@
     if (to === null) return;
     e.preventDefault();
     e.stopPropagation();
-    setContents(sliceIdx, amountAt(s.capacity, Math.round(to * 1000) / 1000));
+    setContents(tankIdx, amountAt(s.capacity, Math.round(to * 1000) / 1000));
   }
 
   // ---------- LIVE APPLY (debounced) -----------------------------
@@ -355,7 +355,7 @@
   let saving = $state(false);
 
   $effect(() => {
-    const fingerprint = JSON.stringify(slices);
+    const fingerprint = JSON.stringify(tanks);
     if (fingerprint === propsKey) {
       saving = false;
       return;
@@ -371,7 +371,7 @@
       if (!can) return;
       propsKey = fingerprint;
       saving = false;
-      onApply($state.snapshot(slices).filter((s) => s.capacity > 0));
+      onApply($state.snapshot(tanks).filter((s) => s.capacity > 0));
     }, 250);
   });
 
@@ -428,7 +428,7 @@
     if (pendingApply != null) {
       clearTimeout(pendingApply);
       pendingApply = null;
-      onApply($state.snapshot(slices).filter((s) => s.capacity > 0));
+      onApply($state.snapshot(tanks).filter((s) => s.capacity > 0));
     }
     onHeld?.(false);
   });
@@ -460,27 +460,27 @@
          data-volume={volume}
          role="presentation"
          oncontextmenu={openBarMenu}>
-      {#each slices as s, i (i)}
+      {#each tanks as s, i (i)}
         {@const meta = resourceMeta(s.resource)}
-        {@const fp = sliceFootprint(s, catalog)}
+        {@const fp = tankFootprint(s, catalog)}
         {@const pct = volume > 0 ? (fp / volume) * 100 : 0}
-        <div class="tre__slice"
-             class:tre__slice--narrow={pct < 8}
+        <div class="tre__tank"
+             class:tre__tank--narrow={pct < 8}
              style:width="{pct}%"
-             style:--slice-color={meta.color}
-             style:--slice-tint={meta.tint}
-             data-slice-idx={i}
+             style:--tank-color={meta.color}
+             style:--tank-tint={meta.tint}
+             data-tank-idx={i}
              data-code={codeOf(s.resource)}
              data-capacity={Math.round(s.capacity * 10) / 10}
              title="Right-click to change resource">
-          <span class="tre__slice-code">{codeOf(s.resource)}</span>
-          <span class="tre__slice-cap">{fmtL(s.capacity)}<em>L</em></span>
+          <span class="tre__tank-code">{codeOf(s.resource)}</span>
+          <span class="tre__tank-cap">{fmtL(s.capacity)}<em>L</em></span>
           {#if can}
             <button type="button"
-                    class="tre__slice-x"
+                    class="tre__tank-x"
                     aria-label="Remove {codeOf(s.resource)}"
                     title="Remove {codeOf(s.resource)}"
-                    onclick={() => removeSlice(i)}>×</button>
+                    onclick={() => removeTank(i)}>×</button>
             <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
             <span class="tre__handle"
                   role="separator"
@@ -494,11 +494,11 @@
         </div>
       {/each}
       {#if empty || (catalog && unused > 0.5)}
-        <div class="tre__slice tre__slice--unused"
+        <div class="tre__tank tre__tank--unused"
              style:width="{volume > 0 ? (unused / volume) * 100 : 100}%"
              title={more.length > 0 ? 'Right-click to add a resource' : ''}>
-          <span class="tre__slice-code">{tank.uninitialised && empty ? 'NOT LOADED' : tank.emptied && empty ? 'EMPTIED' : 'FREE'}</span>
-          <span class="tre__slice-cap">{fmtL(unused)}<em>L</em></span>
+          <span class="tre__tank-code">{tank.uninitialised && empty ? 'NOT LOADED' : tank.emptied && empty ? 'EMPTIED' : 'FREE'}</span>
+          <span class="tre__tank-cap">{fmtL(unused)}<em>L</em></span>
         </div>
       {/if}
     </div>
@@ -528,7 +528,7 @@
   {/if}
 
   <!-- STARTING AMOUNT sliders -------------------------------------- -->
-  {#if slices.length > 0}
+  {#if tanks.length > 0}
     <div class="tre__section">
       <div class="tre__section-head">
         <span class="tre__rule"></span>
@@ -536,13 +536,13 @@
       </div>
 
       <ul class="tre__contents">
-        {#each slices as s, i (i)}
+        {#each tanks as s, i (i)}
           {@const meta = resourceMeta(s.resource)}
           {@const frac = fillFraction(s)}
           <li class="tre__row" data-code={codeOf(s.resource)}>
             <span class="tre__row-code"
-                  style:--slice-color={meta.color}
-                  style:--slice-tint={meta.tint}>{codeOf(s.resource)}</span>
+                  style:--tank-color={meta.color}
+                  style:--tank-tint={meta.tint}>{codeOf(s.resource)}</span>
             <div class="tre__row-gauge"
                  style:--sg-color-tint={meta.color}
                  style:--sg-glow-tint={meta.glow}
@@ -579,10 +579,10 @@
     </div>
   {/if}
 
-  <!-- THERMAL section: one row per slice that boils off. The tier
+  <!-- THERMAL section: one row per tank that boils off. The tier
        pointed at (or focused) is previewed before it is chosen; every
        figure is the catalogue's. -->
-  {#if cryoSlices.length > 0 && tiers.length > 0}
+  {#if cryoTanks.length > 0 && tiers.length > 0}
     <div class="tre__section">
       <div class="tre__section-head">
         <span class="tre__rule"></span>
@@ -591,28 +591,28 @@
       </div>
 
       <ul class="tre__therms">
-        {#each cryoSlices as { idx, slice } (idx)}
-          {@const meta = resourceMeta(slice.resource)}
-          {@const hov = hovered?.sliceIdx === idx ? hovered.tier : null}
-          {@const previewTier = hov !== null ? hov : slice.tier}
-          {@const isPreview = hov !== null && hov !== slice.tier}
-          {@const view = tierPreview(slice, previewTier, catalog)}
+        {#each cryoTanks as { idx, cryo } (idx)}
+          {@const meta = resourceMeta(cryo.resource)}
+          {@const hov = hovered?.tankIdx === idx ? hovered.tier : null}
+          {@const previewTier = hov !== null ? hov : cryo.tier}
+          {@const isPreview = hov !== null && hov !== cryo.tier}
+          {@const view = tierPreview(cryo, previewTier, catalog)}
           <li class="tre__therm-row"
               class:tre__therm-row--previewing={isPreview}
-              data-code={codeOf(slice.resource)}>
+              data-code={codeOf(cryo.resource)}>
             <div class="tre__therm-head">
               <span class="tre__row-code"
-                    style:--slice-color={meta.color}
-                    style:--slice-tint={meta.tint}>{codeOf(slice.resource)}</span>
+                    style:--tank-color={meta.color}
+                    style:--tank-tint={meta.tint}>{codeOf(cryo.resource)}</span>
 
               <div class="tre__tier-track"
                    role="radiogroup"
-                   aria-label={`${codeOf(slice.resource)} insulation tier`}
-                   style:--slice-color={meta.color}
-                   style:--slice-glow={meta.glow}
-                   style:--slice-tint={meta.tint}>
+                   aria-label={`${codeOf(cryo.resource)} insulation tier`}
+                   style:--tank-color={meta.color}
+                   style:--tank-glow={meta.glow}
+                   style:--tank-tint={meta.tint}>
                 {#each tiers as t (t.tier)}
-                  {@const active = slice.tier === t.tier}
+                  {@const active = cryo.tier === t.tier}
                   <button type="button"
                           class="tre__tier"
                           class:tre__tier--active={active}
@@ -622,10 +622,10 @@
                           aria-label={t.name}
                           title={t.name}
                           disabled={!can}
-                          onpointerenter={() => { hovered = { sliceIdx: idx, tier: t.tier }; }}
-                          onpointerleave={() => { if (hovered?.sliceIdx === idx && hovered.tier === t.tier) hovered = null; }}
-                          onfocus={() => { hovered = { sliceIdx: idx, tier: t.tier }; }}
-                          onblur={() => { if (hovered?.sliceIdx === idx && hovered.tier === t.tier) hovered = null; }}
+                          onpointerenter={() => { hovered = { tankIdx: idx, tier: t.tier }; }}
+                          onpointerleave={() => { if (hovered?.tankIdx === idx && hovered.tier === t.tier) hovered = null; }}
+                          onfocus={() => { hovered = { tankIdx: idx, tier: t.tier }; }}
+                          onblur={() => { if (hovered?.tankIdx === idx && hovered.tier === t.tier) hovered = null; }}
                           onclick={() => setTier(idx, t.tier)}>
                     <span class="tre__tier-led" aria-hidden="true"></span>
                     <span class="tre__tier-label">{tierLabel(t.tier)}</span>
@@ -639,14 +639,14 @@
               </div>
             </div>
 
-            <!-- What the tier does for this slice: what it holds and the
+            <!-- What the tier does for this tank: what it holds and the
                  hardware's share of its room, then per cooler stage the
                  boil-off a day, the cooler's power and its heat (TANK-18,
                  TANK-19). Committed tier when nothing is pointed at. -->
             <div class="tre__therm-sub"
                  class:tre__therm-sub--preview={isPreview}>
               <span class="tre__sub-tier"
-                    style:--slice-color={meta.color}>{tierLong(previewTier)}</span>
+                    style:--tank-color={meta.color}>{tierLong(previewTier)}</span>
               <span class="tre__sub-field tre__sub-field--boil">
                 <span class="tre__sub-label">holds</span>
                 <span class="tre__sub-vol">{fmtL(view.capacity)}<em>L</em></span>
@@ -802,7 +802,7 @@
       {#if saving || pending}<span class="tre__saving" aria-label="Saving">∙∙∙</span>{/if}
     </span>
     <button type="button" class="tre__revert"
-            disabled={JSON.stringify(slices) === propsKey}
+            disabled={JSON.stringify(tanks) === propsKey}
             onclick={revert}>REVERT</button>
   </div>
 </div>
@@ -864,9 +864,9 @@
     color: var(--fg-dim); margin-left: 3px; letter-spacing: 0.14em;
   }
 
-  /* Stacked capacity bar. Slices are positioned via flex-basis on
-     percentage widths; each slice paints its own background ramp from
-     its --slice-color so they read as discrete materials side-by-side
+  /* Stacked capacity bar. Tanks are positioned via flex-basis on
+     percentage widths; each tank paints its own background ramp from
+     its --tank-color so they read as discrete materials side-by-side
      rather than a single tinted strip. The trailing FREE tile uses a
      diagonal hatch so unused volume reads visually different from any
      allocated resource — even at narrow widths. */
@@ -882,7 +882,7 @@
     user-select: none;
     overflow: hidden;
   }
-  .tre__slice {
+  .tre__tank {
     position: relative;
     min-width: 0;
     display: flex;
@@ -892,47 +892,47 @@
     padding: 0 6px;
     color: var(--fg);
     /* No `overflow: hidden` here. The drag handle is positioned at
-       `right: -3px; width: 6px` so half of it extends past the slice
+       `right: -3px; width: 6px` so half of it extends past the tank
        boundary — and `overflow: hidden` on a parent makes the
        overflowing half non-hit-testable in older Chromium (e.g. the
        CEF version KSP ships). The bar's own overflow: hidden still
        clips at the bar's outer edge, so handles can't escape into the
-       panel chrome. Slice-internal text overflow is mitigated by
-       `tre__slice--narrow` hiding the L value at small widths. */
+       panel chrome. Tank-internal text overflow is mitigated by
+       `tre__tank--narrow` hiding the L value at small widths. */
     cursor: context-menu;
     background:
       linear-gradient(180deg,
-        color-mix(in srgb, var(--slice-color) 28%, transparent) 0%,
-        color-mix(in srgb, var(--slice-color) 14%, transparent) 60%,
-        color-mix(in srgb, var(--slice-color) 8%,  transparent) 100%),
-      var(--slice-tint, transparent);
+        color-mix(in srgb, var(--tank-color) 28%, transparent) 0%,
+        color-mix(in srgb, var(--tank-color) 14%, transparent) 60%,
+        color-mix(in srgb, var(--tank-color) 8%,  transparent) 100%),
+      var(--tank-tint, transparent);
     box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.04);
   }
-  .tre__slice:first-child { box-shadow: none; }
-  .tre__slice--narrow .tre__slice-cap { display: none; }
-  .tre__slice--narrow .tre__slice-code { font-size: 9px; }
-  .tre__slice-code {
+  .tre__tank:first-child { box-shadow: none; }
+  .tre__tank--narrow .tre__tank-cap { display: none; }
+  .tre__tank--narrow .tre__tank-code { font-size: 9px; }
+  .tre__tank-code {
     font-family: var(--font-display);
     font-size: 10px;
     letter-spacing: 0.16em;
-    color: var(--slice-color);
-    text-shadow: 0 0 6px color-mix(in srgb, var(--slice-color) 35%, transparent);
+    color: var(--tank-color);
+    text-shadow: 0 0 6px color-mix(in srgb, var(--tank-color) 35%, transparent);
     line-height: 1.1;
   }
-  .tre__slice-cap {
+  .tre__tank-cap {
     font-size: 10px;
     color: var(--fg);
     font-variant-numeric: tabular-nums;
     line-height: 1.1;
   }
-  .tre__slice-cap em {
+  .tre__tank-cap em {
     font-style: normal;
     font-size: 8px;
     color: var(--fg-dim);
     margin-left: 2px;
     letter-spacing: 0.14em;
   }
-  .tre__slice-x {
+  .tre__tank-x {
     position: absolute;
     top: 2px;
     right: 8px;
@@ -948,10 +948,10 @@
     transition: opacity 160ms ease, color 160ms ease, border-color 160ms ease;
     cursor: pointer;
   }
-  .tre__slice:hover .tre__slice-x { opacity: 0.85; }
-  .tre__slice-x:hover { color: var(--alert); border-color: var(--alert); opacity: 1; }
+  .tre__tank:hover .tre__tank-x { opacity: 0.85; }
+  .tre__tank-x:hover { color: var(--alert); border-color: var(--alert); opacity: 1; }
 
-  /* Drag handle: 12 px-wide hit zone straddling the slice's right edge
+  /* Drag handle: 12 px-wide hit zone straddling the tank's right edge
      (-6 left, +6 right of the boundary). Generous because the boundary
      line itself is only 2 px and KSP's CEF hit-test needs forgiveness.
      Two pieces visualize the affordance ALWAYS so the user can see
@@ -1005,7 +1005,7 @@
   /* Unused-volume tile: diagonal hatch + cursor hint that this is
      interactive (right-click to add a resource). Hover lifts the tile
      into accent territory so it reads as a target. */
-  .tre__slice--unused {
+  .tre__tank--unused {
     background:
       repeating-linear-gradient(
         45deg,
@@ -1016,7 +1016,7 @@
     cursor: context-menu;
     transition: background 200ms ease, color 200ms ease;
   }
-  .tre__slice--unused:hover {
+  .tre__tank--unused:hover {
     background:
       repeating-linear-gradient(
         45deg,
@@ -1025,17 +1025,17 @@
       rgba(126, 245, 184, 0.05);
     color: var(--accent);
   }
-  .tre__slice--unused:hover .tre__slice-code {
+  .tre__tank--unused:hover .tre__tank-code {
     color: var(--accent);
     text-shadow: 0 0 5px var(--accent-glow);
   }
-  .tre__slice--unused:hover .tre__slice-cap { color: var(--fg); }
-  .tre__slice--unused .tre__slice-code {
+  .tre__tank--unused:hover .tre__tank-cap { color: var(--fg); }
+  .tre__tank--unused .tre__tank-code {
     color: var(--fg-mute);
     text-shadow: none;
   }
-  .tre__slice--unused .tre__slice-cap { color: var(--fg-dim); }
-  .tre__slice--unused:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .tre__tank--unused .tre__tank-cap { color: var(--fg-dim); }
+  .tre__tank--unused:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
 
   /* Contents rows. The gauge is the slider — pointerdown anywhere on
      the row's gauge area sets the value to that x-fraction. The row's
@@ -1060,11 +1060,11 @@
     font-family: var(--font-display);
     font-size: 10px;
     letter-spacing: 0.14em;
-    color: var(--slice-color);
-    text-shadow: 0 0 5px color-mix(in srgb, var(--slice-color) 30%, transparent);
+    color: var(--tank-color);
+    text-shadow: 0 0 5px color-mix(in srgb, var(--tank-color) 30%, transparent);
     padding: 1px 4px;
-    border-left: 2px solid var(--slice-color);
-    background: var(--slice-tint, transparent);
+    border-left: 2px solid var(--tank-color);
+    background: var(--tank-tint, transparent);
   }
   /* Gauge wrapper clips its own glow halo at the wrapper edge so a
      fully-lit rightmost segment doesn't bleed onto the adjacent
@@ -1122,9 +1122,9 @@
   }
 
   /* ----- THERMAL section ------------------------------------------
-     Per-cryo-slice row: code-tile · segmented-tier-track · readout.
+     Per-cryo-tank row: code-tile · segmented-tier-track · readout.
      The track reads as one rigid panel-mount control, not four buttons.
-     Active blade lights up in the slice's resource colour; inactive
+     Active blade lights up in the tank's resource colour; inactive
      blades are dim outlines; over-volume tiers carry a hatched alert
      so the gating is visible at a glance without having to click. */
   .tre__section-sub {
@@ -1142,7 +1142,7 @@
     flex-direction: column;
     gap: 4px;
   }
-  /* Each cryo slice's thermal row is a flex column: primary line on
+  /* Each cryo tank's thermal row is a flex column: primary line on
      top (code + track), stats sub-line below. The sub-line carries the
      numerical readout for the committed or hovered tier — moved out of
      a right-side column so the numbers have room to label themselves
@@ -1227,7 +1227,7 @@
 
   /* LED telltale: a small dot at the very top of the blade. Off-state
      is a dim hollow ring; hover lifts to dim-fill; active fills in the
-     slice colour with a glow. */
+     tank colour with a glow. */
   .tre__tier-led {
     position: absolute;
     top: 3px;
@@ -1263,7 +1263,7 @@
   /* Stage pips: a tight row at the bottom-right corner. One pip per
      cryocooler stage — empty for passive tiers, single for BAC, double
      for ZBO. Inactive pips are dim outlines, active pips light up in
-     the slice colour. */
+     the tank colour. */
   .tre__tier-stage {
     position: absolute;
     right: 3px;
@@ -1288,48 +1288,48 @@
     background: rgba(126, 245, 184, 0.04);
   }
 
-  /* Active blade. Fills in the slice's resource colour at low alpha;
+  /* Active blade. Fills in the tank's resource colour at low alpha;
      the LED becomes a lit pip glowing in the same colour. Label
      intensifies and picks up the resource hue with a soft text-shadow.
      A 2-px accent rail at the bottom underlines the choice, anchoring
      it as the committed value (mirrors the contents-row fill-bar
      convention from ResourceView). */
   .tre__tier--active {
-    color: var(--slice-color, var(--accent));
+    color: var(--tank-color, var(--accent));
     background:
       linear-gradient(180deg,
-        color-mix(in srgb, var(--slice-color, var(--accent)) 18%, transparent) 0%,
-        color-mix(in srgb, var(--slice-color, var(--accent)) 6%,  transparent) 100%),
-      var(--slice-tint, transparent);
+        color-mix(in srgb, var(--tank-color, var(--accent)) 18%, transparent) 0%,
+        color-mix(in srgb, var(--tank-color, var(--accent)) 6%,  transparent) 100%),
+      var(--tank-tint, transparent);
     cursor: default;
   }
   .tre__tier--active .tre__tier-label {
-    text-shadow: 0 0 6px color-mix(in srgb, var(--slice-color, var(--accent)) 55%, transparent);
+    text-shadow: 0 0 6px color-mix(in srgb, var(--tank-color, var(--accent)) 55%, transparent);
   }
   .tre__tier--active .tre__tier-led {
     background:
       radial-gradient(circle at 32% 30%,
-        color-mix(in srgb, var(--slice-color, var(--accent)) 30%, white 70%) 0%,
-        var(--slice-color, var(--accent)) 60%,
-        color-mix(in srgb, var(--slice-color, var(--accent)) 60%, black 40%) 100%);
-    border-color: color-mix(in srgb, var(--slice-color, var(--accent)) 60%, white 40%);
+        color-mix(in srgb, var(--tank-color, var(--accent)) 30%, white 70%) 0%,
+        var(--tank-color, var(--accent)) 60%,
+        color-mix(in srgb, var(--tank-color, var(--accent)) 60%, black 40%) 100%);
+    border-color: color-mix(in srgb, var(--tank-color, var(--accent)) 60%, white 40%);
     box-shadow:
-      0 0 6px color-mix(in srgb, var(--slice-color, var(--accent)) 65%, transparent),
+      0 0 6px color-mix(in srgb, var(--tank-color, var(--accent)) 65%, transparent),
       inset 0 0 0 1px rgba(255, 255, 255, 0.18);
   }
   .tre__tier--active .tre__tier-pip {
-    background: var(--slice-color, var(--accent));
-    box-shadow: 0 0 4px color-mix(in srgb, var(--slice-color, var(--accent)) 60%, transparent);
+    background: var(--tank-color, var(--accent));
+    box-shadow: 0 0 4px color-mix(in srgb, var(--tank-color, var(--accent)) 60%, transparent);
   }
   /* Bottom-edge rail anchors the active blade to the track frame —
-     subtle horizontal underline in the slice colour. */
+     subtle horizontal underline in the tank colour. */
   .tre__tier--active::after {
     content: '';
     position: absolute;
     left: 0; right: 0; bottom: 0;
     height: 2px;
-    background: var(--slice-color, var(--accent));
-    box-shadow: 0 0 6px color-mix(in srgb, var(--slice-color, var(--accent)) 55%, transparent);
+    background: var(--tank-color, var(--accent));
+    box-shadow: 0 0 6px color-mix(in srgb, var(--tank-color, var(--accent)) 55%, transparent);
     pointer-events: none;
   }
 
@@ -1366,8 +1366,8 @@
     font-size: 10px;
     letter-spacing: 0.10em;
     text-transform: uppercase;
-    color: var(--slice-color, var(--fg-dim));
-    text-shadow: 0 0 5px color-mix(in srgb, var(--slice-color, var(--accent)) 22%, transparent);
+    color: var(--tank-color, var(--fg-dim));
+    text-shadow: 0 0 5px color-mix(in srgb, var(--tank-color, var(--accent)) 22%, transparent);
     transition: color 180ms cubic-bezier(0.4, 0, 0.2, 1),
                 text-shadow 180ms cubic-bezier(0.4, 0, 0.2, 1);
   }
@@ -1497,8 +1497,8 @@
   .tre--locked .tre__bar { cursor: default; }
   .tre--pending .tre__bar { border-style: dashed; }
   .tre__bar--unloaded { border-style: dashed; }
-  .tre__bar--unloaded .tre__slice--unused,
-  .tre__bar--emptied .tre__slice--unused { background: transparent; }
+  .tre__bar--unloaded .tre__tank--unused,
+  .tre__bar--emptied .tre__tank--unused { background: transparent; }
   .tre__row-gauge:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
   .tre__handle:focus-visible::before { opacity: 1; background: var(--accent); }
   .tre__peg:disabled { opacity: 0.35; cursor: not-allowed; }

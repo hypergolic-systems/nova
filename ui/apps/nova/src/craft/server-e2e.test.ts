@@ -65,17 +65,17 @@ describe.skipIf(!serverAvailable)('the editor toolbar\'s craft controls against 
 
   it('undoes and redoes a loadout change', async () => {
     tanks().open(BOOSTERS);
-    const before = tanks().slices(BOOSTERS);
+    const before = tanks().loadout(BOOSTERS);
     tanks().resize(BOOSTERS, 'RP1', 1000);
-    await idle('the loadout', () => !tanks().busy(BOOSTERS) && tanks().slices(BOOSTERS)[0] === 'RP1 1000');
+    await idle('the loadout', () => !tanks().busy(BOOSTERS) && tanks().loadout(BOOSTERS)[0] === 'RP1 1000');
 
     craft().click('Undo');
-    await idle('the undo', () => tanks().slices(BOOSTERS)[0] === before[0]);
-    expect(tanks().slices(BOOSTERS)).toEqual(before);
+    await idle('the undo', () => tanks().loadout(BOOSTERS)[0] === before[0]);
+    expect(tanks().loadout(BOOSTERS)).toEqual(before);
     expect(s.doc().parts.filter((p) => p.title === 'FL-T800 Booster Tank' && p.symmetry.length > 0).every((p) => p.tanks[0].capacity === 1350)).toBe(true);
 
     craft().click('Redo');
-    await idle('the redo', () => tanks().slices(BOOSTERS)[0] === 'RP1 1000');
+    await idle('the redo', () => tanks().loadout(BOOSTERS)[0] === 'RP1 1000');
     expect(tanks().rows().at(-1)).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
   });
 

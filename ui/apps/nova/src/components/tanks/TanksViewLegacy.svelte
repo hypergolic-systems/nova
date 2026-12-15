@@ -5,10 +5,10 @@
   // in game. The replacement is TanksViewServer.
   //
   // Per-part rate is the LP's per-resource result on that part — there
-  // can be multiple slices of the same resource on a part (mixed
+  // can be several tanks of the same resource on a part (mixed
   // loadouts), but the LP solves at node level via crossfeed, so the
-  // rate is attached at the resource level, not the slice. We aggregate
-  // slices of the same resource within a part and show one row per
+  // rate is attached at the resource level, not the tank. We aggregate
+  // tanks of the same resource within a part and show one row per
   // resource per part with the LP's rate.
 
   import { getKsp } from '@dragonglass/telemetry/svelte';
@@ -27,55 +27,55 @@
   const ksp = getKsp();
   const parts = useNovaParts(() => vesselId);
 
-  // Cycle the cooling stage for one slice. The wire op takes the whole
-  // per-slice stage vector for the slice's tank, with one slot changed.
-  function cycleCooling(p: NovaPartHandle, tankIdx: number, sliceIdx: number): void {
-    const tank = p.state?.tank[tankIdx];
-    if (!tank) return;
-    const slice = tank.slices[sliceIdx];
-    const next = (slice.stage + 1) % (slice.maxStage + 1);
-    const vector = tank.slices.map((s, i) => (i === sliceIdx ? next : s.stage));
+  // Cycle the cooling stage for one tank. The wire op takes the whole
+  // per-tank stage vector for the tank volume, with one slot changed.
+  function cycleCooling(p: NovaPartHandle, volumeIdx: number, tankIdx: number): void {
+    const volume = p.state?.tank[volumeIdx];
+    if (!volume) return;
+    const tank = volume.tanks[tankIdx];
+    const next = (tank.stage + 1) % (tank.maxStage + 1);
+    const vector = volume.tanks.map((s, i) => (i === tankIdx ? next : s.stage));
     ksp.send(NovaPartTopic(p.struct.id), 'setTankCooler', vector);
   }
 
   function rowsFor(p: NovaPartHandle): TankResourceRow[] {
     const rows = new Map<string, TankResourceRow>();
-    const tanks = p.state?.tank ?? [];
-    for (let t = 0; t < tanks.length; t++) {
-      const slices = tanks[t].slices;
-      for (let i = 0; i < slices.length; i++) {
-        const slice = slices[i];
-        let row = rows.get(slice.resource);
+    const volumes = p.state?.tank ?? [];
+    for (let v = 0; v < volumes.length; v++) {
+      const tanks = volumes[v].tanks;
+      for (let i = 0; i < tanks.length; i++) {
+        const tank = tanks[i];
+        let row = rows.get(tank.resource);
         if (!row) {
           row = {
-            resourceId: slice.resource,
+            resourceId: tank.resource,
             contents: 0,
             capacity: 0,
             // The wire's `resources` array carries the LP's per-resource
             // rate at part level.
-            rate: p.state?.resources.find((r) => r.resourceId === slice.resource)?.rate ?? 0,
+            rate: p.state?.resources.find((r) => r.resourceId === tank.resource)?.rate ?? 0,
             boiloffLitresPerDay: 0,
             boiloffCapacity: 0,
-            // With several slices of one resource, the first one's
+            // With several tanks of one resource, the first one's
             // cooler is the one shown and switched.
-            cooling: slice.tier > 0
+            cooling: tank.tier > 0
               ? {
-                  tier: slice.tier,
-                  stage: slice.stage,
-                  maxStage: slice.maxStage,
-                  cycle: () => cycleCooling(p, t, i),
+                  tier: tank.tier,
+                  stage: tank.stage,
+                  maxStage: tank.maxStage,
+                  cycle: () => cycleCooling(p, v, i),
                   // The old mod's path answers nothing: never held.
                   pending: false,
                 }
               : undefined,
           };
-          rows.set(slice.resource, row);
+          rows.set(tank.resource, row);
         }
-        row.contents += slice.contents;
-        row.capacity += slice.capacity;
-        if (slice.boiloffFractionPerDay > 0) {
-          row.boiloffLitresPerDay += slice.capacity * slice.boiloffFractionPerDay;
-          row.boiloffCapacity += slice.capacity;
+        row.contents += tank.contents;
+        row.capacity += tank.capacity;
+        if (tank.boiloffFractionPerDay > 0) {
+          row.boiloffLitresPerDay += tank.capacity * tank.boiloffFractionPerDay;
+          row.boiloffCapacity += tank.capacity;
         }
       }
     }

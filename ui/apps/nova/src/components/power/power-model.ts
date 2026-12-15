@@ -43,7 +43,9 @@ export type PowerCommand =
   | { op: 'deployAll'; partIds: number[]; deployed: boolean }
   | { op: 'light'; partId: number; on: boolean }
   | { op: 'testLoad'; partId: number; on: boolean }
-  | { op: 'coolerStage'; partId: number; tank: number; slice: number; stage: number };
+  /** `volume` is the old mod's tank volume on the part (0 for the server, whose
+   *  parts have one); `tank` the tank's index within it (Tank.index). */
+  | { op: 'coolerStage'; partId: number; volume: number; tank: number; stage: number };
 
 /** A chip on a row, as the old view drew it. */
 export interface PowerControl {
@@ -200,7 +202,7 @@ export function commandKey(c: PowerCommand): string {
     case 'testLoad':
       return `testload/${c.partId}/${c.on ? 'on' : 'off'}`;
     case 'coolerStage':
-      return `cooler/${c.partId}:${c.tank}:${c.slice}/stage/${c.stage}`;
+      return `cooler/${c.partId}:${c.volume}:${c.tank}/stage/${c.stage}`;
   }
 }
 
@@ -260,12 +262,12 @@ function coolerStageLabel(stage: number, maxStage: number): string {
   return 'S' + stage;
 }
 
-function coolerChip(partId: number, tank: number, slice: number, stage: number, maxStage: number, pending: Pending): PowerControl {
+function coolerChip(partId: number, volume: number, tank: number, stage: number, maxStage: number, pending: Pending): PowerControl {
   return chip({
     kind: 'stepper', intent: stage > 0 ? 'ok' : 'idle', label: coolerStageLabel(stage, maxStage), minWidth: '44px',
     aria: 'Cycle cryocooler stage',
     title: maxStage === 1 ? 'Toggle cryocooler (OFF / ON)' : 'Cycle cryocooler (OFF / S1 / S2)',
-    command: { op: 'coolerStage', partId, tank, slice, stage: (stage + 1) % (maxStage + 1) },
+    command: { op: 'coolerStage', partId, volume, tank, stage: (stage + 1) % (maxStage + 1) },
   }, pending);
 }
 
@@ -459,8 +461,8 @@ export function powerFromLegacy(
         legMax += leg.motorPowerW;
       }
     }
-    s.tank.forEach((tank, ti) => {
-      tank.slices.forEach((sl, i) => {
+    s.tank.forEach((volume, vi) => {
+      volume.tanks.forEach((sl, i) => {
         if (sl.maxStage <= 0) return;
         const meta = resourceMeta(sl.resource);
         coolers.push({
@@ -469,7 +471,7 @@ export function powerFromLegacy(
           rate: sl.coolerEcW,
           rateTitle: 'EC drawn from the bus by this cryocooler',
           closed: sl.stage === 0,
-          control: editor ? undefined : coolerChip(Number(partId), ti, i, sl.stage, sl.maxStage, pending),
+          control: editor ? undefined : coolerChip(Number(partId), vi, i, sl.stage, sl.maxStage, pending),
           detail: boilText(sl.coolerHeatW, sl.boiloffFractionPerDay),
         });
       });
@@ -487,7 +489,7 @@ export function powerFromLegacy(
       for (const pr of s.probe) consumeTotal += pr.idleRate + pr.testLoadRate;
     }
     for (const ion of s.ion) consumeTotal += editor ? ion.ratedPowerW : ion.currentEcW;
-    for (const tank of s.tank) for (const sl of tank.slices) consumeTotal += sl.coolerEcW;
+    for (const volume of s.tank) for (const sl of volume.tanks) consumeTotal += sl.coolerEcW;
     for (const r of s.radiator) consumeTotal += editor ? r.maxEcW : r.currentEcW;
     for (const leg of s.landingLeg) consumeTotal += editor ? leg.motorPowerW : leg.currentEcW;
   }
@@ -542,7 +544,7 @@ export interface ServerPowerInput {
   /** Part order and titles (VESSEL_STRUCTURE); undefined until it has
    *  arrived, and then nothing is shown: a part is never named by its id. */
   parts: readonly { id: number; title: string }[] | undefined;
-  /** VESSEL_TANKS: which slice each part's cryocooler cools. */
+  /** VESSEL_TANKS: which tank each part's cryocooler cools. */
   tanks?: ReadonlyMap<number, PartTanks>;
   /** Which commands are on their way, by `commandKey`. */
   pending?: Pending;
@@ -818,14 +820,14 @@ function fuelCellRow(key: string, part: number, title: string, d: PowerDevice, b
   };
 }
 
-/** A part's cryocooler: the cooled slice's resource, its stage chip, its
+/** A part's cryocooler: the cooled tank's resource, its stage chip, its
  *  heat and boil-off (TANK-53). */
 function coolerRow(
   base: { key: string; title: string; partIds: string[]; rate: number },
   part: number, tanks: ReadonlyMap<number, PartTanks> | undefined, gets: string | undefined, pending: Pending,
 ): LoadRow {
   const entry = tanks?.get(part);
-  const s = entry?.slices.find((x) => x.coolingMaxStage > 0) ?? entry?.slices.find((x) => x.tier > 0);
+  const s = entry?.tanks.find((x) => x.coolingMaxStage > 0) ?? entry?.tanks.find((x) => x.tier > 0);
   const row: LoadRow = { ...base, kind: 'cooler', icon: 'tank', served: 'first', rateTitle: 'EC drawn from the bus by this cryocooler' };
   if (!s) {
     row.detail = gets ?? 'cryocooler';
@@ -836,7 +838,7 @@ function coolerRow(
   row.subname = { text: meta.code, color: meta.color };
   row.closed = s.coolingStage === 0;
   row.detail = [gets, boilText(s.coolerHeat, perDay)].filter(Boolean).join('; ');
-  if (s.coolingMaxStage > 0) row.control = coolerChip(part, s.tank, s.slice, s.coolingStage, s.coolingMaxStage, pending);
+  if (s.coolingMaxStage > 0) row.control = coolerChip(part, 0, s.index, s.coolingStage, s.coolingMaxStage, pending);
   return row;
 }
 

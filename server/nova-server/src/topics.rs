@@ -386,13 +386,12 @@ fn structure_payload(v: &Vessel) -> Payload {
 fn part_tanks(p: &crate::world::Part) -> pb::PartTanks {
     pb::PartTanks {
         part: p.id,
-        slices: p
+        tanks: p
             .tanks
             .iter()
             .enumerate()
-            .map(|(i, t)| pb::TankSlice {
-                tank: 0,
-                slice: i as u32,
+            .map(|(i, t)| pb::Tank {
+                index: i as u32,
                 resource: t.resource.clone(),
                 amount: Some(pb::Ramp {
                     ut: t.level.ut,
@@ -648,7 +647,7 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
                 insulation: if r.boiloff_per_second > 0.0 {
                     (crate::catalog::TIER_MLI..=crate::catalog::TIER_ZBO)
                         .map(|tier| {
-                            // The stages a slice of this resource can be set to.
+                            // The stages a tank of this resource can be set to.
                             let coolable = (1..=crate::catalog::cooling_max_stage(tier))
                                 .take_while(|stage| crate::catalog::cooler_watts_per_litre(r, tier, *stage).0 > 0.0)
                                 .count() as u32;
@@ -725,7 +724,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     tanks: p
                         .loadout()
                         .iter()
-                        .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount })
+                        .map(|t| pb::LoadoutTank { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount })
                         .collect(),
                     dry_mass: def.map_or(0.0, |d| d.dry_mass),
                     tank_volume: def.and_then(crate::craft::tank_volume).unwrap_or(0.0),

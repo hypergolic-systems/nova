@@ -1,12 +1,12 @@
 // CraftDoc -> the tanks of the loadout editor, and the arithmetic of a
-// loadout: what it takes of the tank, what is free, what it weighs, and
+// loadout: what it takes of the tank volume, what is free, what it weighs, and
 // each change a player can make to it. Pure.
 
 import type { CraftDoc, DocPart } from '../staging/model';
-import type { CatalogDoc, CatalogResource, EngineGroup, LoadoutSlice, TankGroup } from './model';
+import type { CatalogDoc, CatalogResource, EngineGroup, LoadoutTank, TankGroup } from './model';
 
 const sameIds = (a: number[], b: number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
-const sameLoadout = (a: LoadoutSlice[], b: LoadoutSlice[]): boolean =>
+const sameLoadout = (a: LoadoutTank[], b: LoadoutTank[]): boolean =>
   a.length === b.length && a.every((s, i) => s.resource === b[i].resource && s.capacity === b[i].capacity && s.tier === b[i].tier && s.amount === b[i].amount);
 
 /**
@@ -33,7 +33,7 @@ export function tankGroups(doc: CraftDoc): TankGroup[] {
       volume: p.tankVolume,
       holds: p.tankHolds,
       dryMass: p.dryMass,
-      slices: p.tanks.map((t) => ({ ...t })),
+      tanks: p.tanks.map((t) => ({ ...t })),
       uninitialised: p.tanksUninitialised,
       emptied: !p.tanksUninitialised && p.tanks.length === 0,
       engines: p.tankEngines,
@@ -57,39 +57,39 @@ export function penalty(tier: number, catalog: CatalogDoc | undefined): number {
   return catalog?.tiers.find((t) => t.tier === tier)?.volumePenalty ?? 0;
 }
 
-/** What one slice takes of the tank: its capacity and its insulation. */
-export function sliceFootprint(s: LoadoutSlice, catalog: CatalogDoc | undefined): number {
+/** What one tank takes of its tank volume: its capacity and its insulation. */
+export function tankFootprint(s: LoadoutTank, catalog: CatalogDoc | undefined): number {
   return s.capacity * (1 + penalty(s.tier, catalog));
 }
 
-export function footprint(slices: LoadoutSlice[], catalog: CatalogDoc | undefined): number {
-  return slices.reduce((a, s) => a + sliceFootprint(s, catalog), 0);
+export function footprint(tanks: LoadoutTank[], catalog: CatalogDoc | undefined): number {
+  return tanks.reduce((a, s) => a + tankFootprint(s, catalog), 0);
 }
 
-/** Litres of the tank no slice or insulation takes. Negative: over. */
-export function freeVolume(tank: Pick<TankGroup, 'volume'>, slices: LoadoutSlice[], catalog: CatalogDoc | undefined): number {
-  return tank.volume - footprint(slices, catalog);
+/** Litres of the tank volume no tank or insulation takes. Negative: over. */
+export function freeVolume(group: Pick<TankGroup, 'volume'>, tanks: LoadoutTank[], catalog: CatalogDoc | undefined): number {
+  return group.volume - footprint(tanks, catalog);
 }
 
 export function resourceOf(name: string, catalog: CatalogDoc | undefined): CatalogResource | undefined {
   return catalog?.resources.find((r) => r.name === name);
 }
 
-/** Kilograms of what the slices hold at launch: their starting amounts. */
-export function propellantMass(slices: LoadoutSlice[], catalog: CatalogDoc | undefined): number {
-  return slices.reduce((a, s) => a + s.amount * (resourceOf(s.resource, catalog)?.density ?? 0), 0);
+/** Kilograms of what the tanks hold at launch: their starting amounts. */
+export function propellantMass(tanks: LoadoutTank[], catalog: CatalogDoc | undefined): number {
+  return tanks.reduce((a, s) => a + s.amount * (resourceOf(s.resource, catalog)?.density ?? 0), 0);
 }
 
-/** How full a slice starts, 0 to 1. A slice of no capacity is empty. */
-export function fillFraction(s: LoadoutSlice): number {
+/** How full a tank starts, 0 to 1. A tank of no capacity is empty. */
+export function fillFraction(s: LoadoutTank): number {
   return s.capacity > 0 ? Math.min(1, Math.max(0, s.amount / s.capacity)) : 0;
 }
 
-/** How full a tank starts, over all its slices: litres in it over
- *  litres it could hold (TANK-34, TANK-41). 0 with no slices. */
-export function tankFill(slices: LoadoutSlice[]): number {
-  const room = slices.reduce((a, s) => a + s.capacity, 0);
-  return room > 0 ? Math.min(1, slices.reduce((a, s) => a + s.amount, 0) / room) : 0;
+/** How full a tank volume starts, over all its tanks: litres in them over
+ *  litres it could hold (TANK-34, TANK-41). 0 with no tanks. */
+export function tankFill(tanks: LoadoutTank[]): number {
+  const room = tanks.reduce((a, s) => a + s.capacity, 0);
+  return room > 0 ? Math.min(1, tanks.reduce((a, s) => a + s.amount, 0) / room) : 0;
 }
 
 /** A starting amount on a slider's scale: kept to a tenth of a litre, and
@@ -102,95 +102,95 @@ export function amountAt(capacity: number, fraction: number): number {
   return Math.min(capacity, Math.round(capacity * f * 10) / 10);
 }
 
-/** A slice at another capacity, as full as it was (TANK-41: resizing a
- *  slice, or changing its tier, keeps its fill fraction). */
-function resized(s: LoadoutSlice, capacity: number): LoadoutSlice {
+/** A tank at another capacity, as full as it was (TANK-41: resizing a
+ *  tank, or changing its tier, keeps its fill fraction). */
+function resized(s: LoadoutTank, capacity: number): LoadoutTank {
   return { ...s, capacity, amount: capacity * fillFraction(s) };
 }
 
-/** Slice `at` starting with `amount` litres, held to what it can hold. */
-export function withAmount(slices: LoadoutSlice[], at: number, amount: number): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? { ...s, amount: Math.min(s.capacity, Math.max(0, amount)) } : s));
+/** Tank `at` starting with `amount` litres, held to what it can hold. */
+export function withAmount(tanks: LoadoutTank[], at: number, amount: number): LoadoutTank[] {
+  return tanks.map((s, i) => (i === at ? { ...s, amount: Math.min(s.capacity, Math.max(0, amount)) } : s));
 }
 
-/** Capacities are kept to a tenth of a litre, rounded down, so a slice
+/** Capacities are kept to a tenth of a litre, rounded down, so a tank
  *  made to fit a space does fit it. */
 const tenth = (litres: number): number => Math.max(0, Math.floor(litres * 10 + 1e-6) / 10);
 
 /**
- * The resources this tank could be given that it does not hold yet: what
+ * The resources this tank volume could be given that it does not hold yet: what
  * the definition allows, of what the catalogue says a tank can hold (not
  * electric charge).
  */
-export function addable(tank: TankGroup, slices: LoadoutSlice[], catalog: CatalogDoc | undefined): CatalogResource[] {
-  if (!catalog || tank.fixed) return [];
-  const held = new Set(slices.map((s) => s.resource));
-  return catalog.resources.filter((r) => r.fluid && !held.has(r.name) && (tank.holds.length === 0 || tank.holds.includes(r.name)));
+export function addable(group: TankGroup, tanks: LoadoutTank[], catalog: CatalogDoc | undefined): CatalogResource[] {
+  if (!catalog || group.fixed) return [];
+  const held = new Set(tanks.map((s) => s.resource));
+  return catalog.resources.filter((r) => r.fluid && !held.has(r.name) && (group.holds.length === 0 || group.holds.includes(r.name)));
 }
 
 // ---- The changes ---------------------------------------------------------------
 // Each returns the whole loadout to send. None checks that it fits: the
 // server decides, and says why not.
 
-export function withCapacity(slices: LoadoutSlice[], at: number, capacity: number): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? resized(s, capacity) : s));
+export function withCapacity(tanks: LoadoutTank[], at: number, capacity: number): LoadoutTank[] {
+  return tanks.map((s, i) => (i === at ? resized(s, capacity) : s));
 }
 
 /**
- * Slice `at` under another insulation tier, in the room it already takes:
+ * Tank `at` under another insulation tier, in the room it already takes:
  * its footprint stays and its capacity becomes what that footprint holds
- * under the new tier. No other slice moves and nothing is carved out of
+ * under the new tier. No other tank moves and nothing is carved out of
  * what is free, so a change of tier always fits.
  */
-export function withTier(slices: LoadoutSlice[], at: number, tier: number, catalog: CatalogDoc | undefined): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? { ...resized(s, capacityUnder(s, tier, catalog)), tier } : s));
+export function withTier(tanks: LoadoutTank[], at: number, tier: number, catalog: CatalogDoc | undefined): LoadoutTank[] {
+  return tanks.map((s, i) => (i === at ? { ...resized(s, capacityUnder(s, tier, catalog)), tier } : s));
 }
 
-/** What a slice would hold under another tier, in the room it takes now. */
-export function capacityUnder(s: LoadoutSlice, tier: number, catalog: CatalogDoc | undefined): number {
+/** What a tank would hold under another tier, in the room it takes now. */
+export function capacityUnder(s: LoadoutTank, tier: number, catalog: CatalogDoc | undefined): number {
   if (tier === s.tier) return s.capacity;
   // Exact, not rounded: there and back again is where it started, and
   // the room taken is the same to well within the server's slack.
-  return sliceFootprint(s, catalog) / (1 + penalty(tier, catalog));
+  return tankFootprint(s, catalog) / (1 + penalty(tier, catalog));
 }
 
 /**
- * Slice `at` given to another resource: the litres it was allotted, what
+ * Tank `at` given to another resource: the litres it was allotted, what
  * it starts with and its insulation tier are all kept, whatever the new
- * resource is (TANK-38: the old editor's `changeSliceResource`).
+ * resource is (TANK-38: the old editor's `changeTankResource`).
  */
-export function withResource(slices: LoadoutSlice[], at: number, resource: string, _catalog?: CatalogDoc | undefined): LoadoutSlice[] {
-  return slices.map((s, i) => (i === at ? { ...s, resource } : s));
+export function withResource(tanks: LoadoutTank[], at: number, resource: string, _catalog?: CatalogDoc | undefined): LoadoutTank[] {
+  return tanks.map((s, i) => (i === at ? { ...s, resource } : s));
 }
 
-export function without(slices: LoadoutSlice[], at: number): LoadoutSlice[] {
-  return slices.filter((_, i) => i !== at);
+export function without(tanks: LoadoutTank[], at: number): LoadoutTank[] {
+  return tanks.filter((_, i) => i !== at);
 }
 
-/** A new slice of `resource` taking all that is free, under plain
+/** A new tank of `resource` taking all that is free, under plain
  *  insulation. Null when nothing is free. */
-export function withAdded(tank: TankGroup, slices: LoadoutSlice[], resource: string, catalog: CatalogDoc | undefined): LoadoutSlice[] | null {
-  const capacity = tenth(freeVolume(tank, slices, catalog));
-  return capacity > 0 ? [...slices, { resource, capacity, tier: 0, amount: capacity }] : null;
+export function withAdded(group: TankGroup, tanks: LoadoutTank[], resource: string, catalog: CatalogDoc | undefined): LoadoutTank[] | null {
+  const capacity = tenth(freeVolume(group, tanks, catalog));
+  return capacity > 0 ? [...tanks, { resource, capacity, tier: 0, amount: capacity }] : null;
 }
 
-/** Slice `at` grown into all that is free. Null when nothing is free. */
-export function filled(tank: TankGroup, slices: LoadoutSlice[], at: number, catalog: CatalogDoc | undefined): LoadoutSlice[] | null {
-  const more = tenth(freeVolume(tank, slices, catalog) / (1 + penalty(slices[at].tier, catalog)));
-  return more > 0 ? withCapacity(slices, at, tenth(slices[at].capacity + more)) : null;
+/** Tank `at` grown into all that is free. Null when nothing is free. */
+export function filled(group: TankGroup, tanks: LoadoutTank[], at: number, catalog: CatalogDoc | undefined): LoadoutTank[] | null {
+  const more = tenth(freeVolume(group, tanks, catalog) / (1 + penalty(tanks[at].tier, catalog)));
+  return more > 0 ? withCapacity(tanks, at, tenth(tanks[at].capacity + more)) : null;
 }
 
 /**
- * The right edge of slice `at` moved so that the slice's footprint is
- * `litres` of the tank. Only that slice changes: it grows into what is
- * free and gives back to it, and the slices after it shift along. It
+ * The right edge of tank `at` moved so that the tank's footprint is
+ * `litres` of the tank volume. Only that tank changes: it grows into what is
+ * free and gives back to it, and the tanks after it shift along. It
  * never goes below `least` litres of footprint nor past what is free.
  */
-export function withFootprint(tank: TankGroup, slices: LoadoutSlice[], at: number, litres: number, catalog: CatalogDoc | undefined, least = 1): LoadoutSlice[] {
-  const mine = sliceFootprint(slices[at], catalog);
-  const room = Math.max(0, freeVolume(tank, slices, catalog));
+export function withFootprint(group: TankGroup, tanks: LoadoutTank[], at: number, litres: number, catalog: CatalogDoc | undefined, least = 1): LoadoutTank[] {
+  const mine = tankFootprint(tanks[at], catalog);
+  const room = Math.max(0, freeVolume(group, tanks, catalog));
   const target = Math.max(least, Math.min(mine + room, litres));
-  return withCapacity(slices, at, tenth(target / (1 + penalty(slices[at].tier, catalog))));
+  return withCapacity(tanks, at, tenth(target / (1 + penalty(tanks[at].tier, catalog))));
 }
 
 // ---- Engines ---------------------------------------------------------------------
@@ -219,7 +219,7 @@ export function engineGroups(doc: CraftDoc): EngineGroup[] {
 
 /** The loadout that fills a tank for an engine: its propellants in their
  *  proportions, under plain insulation. What the server would make. */
-export function engineLoadout(volume: number, propellants: EngineGroup['propellants']): LoadoutSlice[] {
+export function engineLoadout(volume: number, propellants: EngineGroup['propellants']): LoadoutTank[] {
   return propellants.map((x) => ({ resource: x.resource, capacity: volume * x.fraction, tier: 0, amount: volume * x.fraction }));
 }
 
@@ -256,9 +256,9 @@ export function tankEngines(tank: Pick<TankGroup, 'engines' | 'loadedFor'>, grou
 export interface TierStage {
   /** 0: the cooler off (the insulation alone). */
   stage: number;
-  /** Fraction of the slice's capacity lost a day (86 400 s). */
+  /** Fraction of the tank's capacity lost a day (86 400 s). */
   boiloffPerDay: number;
-  /** What the cooler draws and the heat it gives off, watts, for a slice
+  /** What the cooler draws and the heat it gives off, watts, for a tank
    *  of the capacity asked about. Zero at stage 0. */
   power: number;
   heat: number;
@@ -266,21 +266,21 @@ export interface TierStage {
 
 export interface TierPreview {
   tier: number;
-  /** Litres the slice would hold under this tier, in the room it takes. */
+  /** Litres the tank would hold under this tier, in the room it takes. */
   capacity: number;
   /** Litres of that room the insulation takes. */
   hardware: number;
-  /** One per cooler stage the slice could be set to, off first. Empty
+  /** One per cooler stage the tank could be set to, off first. Empty
    *  when the catalogue says nothing of this resource under this tier. */
   stages: TierStage[];
 }
 
 /**
- * What a slice would be under a tier: what it would hold, and what it
+ * What a tank would be under a tier: what it would hold, and what it
  * would lose and its cooler draw at each stage. Every figure is the
  * catalogue's (per litre) times the capacity; nothing is estimated here.
  */
-export function tierPreview(s: LoadoutSlice, tier: number, catalog: CatalogDoc | undefined): TierPreview {
+export function tierPreview(s: LoadoutTank, tier: number, catalog: CatalogDoc | undefined): TierPreview {
   const capacity = capacityUnder(s, tier, catalog);
   const stages = resourceOf(s.resource, catalog)?.insulation.find((i) => i.tier === tier)?.stages ?? [];
   return {

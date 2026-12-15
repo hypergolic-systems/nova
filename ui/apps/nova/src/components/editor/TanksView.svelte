@@ -1,9 +1,9 @@
 <script lang="ts">
   // The tanks of the craft being built, from nova-server's craft document
   // (EDITOR_CRAFT, through the loadout model of `staging/editor.svelte`).
-  // Each tank — or symmetry group loaded alike (TANK-47) — is one
+  // Each tank — or symmetry group loaded alike (EDIT-63) — is one
   // collapsible row; expanding it reveals the TankRowEditor body where
-  // capacity slices, starting amounts, insulation, balance and feed
+  // the capacity of its tanks, starting amounts, insulation, balance and feed
   // marks are edited. Right-click on a tank in the 3-D view scrolls the
   // matching row into focus and forces it expanded (parent passes
   // `focusPartId`).
@@ -55,9 +55,9 @@
   // Compact per-row summary for the collapsed head: resource codes
   // separated by `+`, e.g. "RP1 + LOX" or "LH2".
   function mixSummary(t: TankGroup): string {
-    if (t.slices.length === 0) return '—';
+    if (t.tanks.length === 0) return '—';
     const codes = new Set<string>();
-    for (const s of t.slices) codes.add(resourceMeta(s.resource).code);
+    for (const s of t.tanks) codes.add(resourceMeta(s.resource).code);
     return Array.from(codes).join(' + ');
   }
   function feedNote(t: TankGroup): string {
@@ -75,7 +75,7 @@
   const note = $derived.by(() => {
     const unloaded = parts((t) => t.uninitialised);
     const emptied = parts((t) => t.emptied);
-    const partFull = parts((t) => t.slices.some((s) => s.amount < s.capacity));
+    const partFull = parts((t) => t.tanks.some((s) => s.amount < s.capacity));
     return [
       unloaded > 0 ? `${unloaded} not loaded: ${unloaded === 1 ? 'it launches' : 'they launch'} empty` : '',
       emptied > 0 ? `${emptied} emptied by hand` : '',
@@ -140,7 +140,7 @@
     <ul class="tv__rows" class:tv__rows--stale={stale}>
       {#each tanks as t (t.key)}
         {@const isOpen = expanded[t.key] ?? false}
-        {@const fill = tankFill(t.slices)}
+        {@const fill = tankFill(t.tanks)}
         <li class="tv__row"
             bind:this={rowEls[t.key]}
             data-tank={t.key}
@@ -177,7 +177,7 @@
               editable={!stale && pending === null}
               pending={pending === t.key}
               refusal={refusal?.tank === t.key ? refusal.text : null}
-              onApply={(slices) => model.apply(t, slices)}
+              onApply={(loadout) => model.apply(t, loadout)}
               onAutomatic={() => model.automatic(t)}
               onEngine={(engine) => model.loadForEngine(t, engine)}
               onFeeds={(stages) => model.setFeeds(t, stages)}

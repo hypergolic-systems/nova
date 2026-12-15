@@ -11,19 +11,19 @@ export interface Tanks {
   open(tank: string): void;
   /** Press the head of an open tank's row, as a player closes it. */
   close(tank: string): void;
-  /** The open tank's slices: "LH2 1800 BAC", "RP1 800". */
-  slices(tank: string): string[];
+  /** The open tank volume's tanks: "LH2 1800 BAC", "RP1 800". */
+  loadout(tank: string): string[];
   /** Everything the open tank's editor says. */
   text(tank: string): string;
-  /** Drag the right edge of a slice so that it takes `litres` of the
+  /** Drag the right edge of a tank so that it takes `litres` of the
    *  tank (with its insulation), as a pointer would, and let go. */
   resize(tank: string, code: string, litres: number): void;
-  /** Press keys on a slice's right edge. */
+  /** Press keys on a tank's right edge. */
   nudge(tank: string, code: string, ...keys: string[]): void;
   /** Press a button or chip of the tank's editor, by its words or its
-   *  label; `code` narrows it to one slice's controls. */
+   *  label; `code` narrows it to one tank's controls. */
   click(tank: string, label: string, code?: string): void;
-  /** Right-click the bar on a slice (by its code) or on what is free
+  /** Right-click the bar on a tank (by its code) or on what is free
    *  ('FREE'), then pick each item in turn. */
   menu(tank: string, on: string, ...items: string[]): void;
   /** What the menu offers after a right-click, without picking. */
@@ -34,14 +34,14 @@ export interface Tanks {
   engines(tank: string): string[];
   /** Press BALANCE on the engine row that starts with `engine`. */
   balance(tank: string, engine: string): void;
-  /** Point at an insulation tier of a slice (by its short name); null
+  /** Point at an insulation tier of a tank (by its short name); null
    *  takes the pointer away. */
   point(tank: string, code: string, tier: string | null): void;
-  /** What the insulation block under a slice says, a line each. */
+  /** What the insulation block under a tank says, a line each. */
   thermal(tank: string, code: string): string[];
   /** The open tank's starting amounts: "LOX 1200 L 73%". */
   amounts(tank: string): string[];
-  /** Press keys on a slice's starting-amount slider. */
+  /** Press keys on a tank's starting-amount slider. */
   slide(tank: string, code: string, ...keys: string[]): void;
   /** The open tank's feed rows: "[own] Its own: what stage 2 drops …",
    *  "[x] Also what stage 3 drops …", "[ ] Also …", "[stale] …". */
@@ -67,9 +67,9 @@ export function tanksDriver(root: () => ParentNode): Tanks {
     return el;
   };
   const scoped = (name: string, code: string): HTMLElement[] => q(`[data-code="${code}"]`, editor(name));
-  const sliceEl = (name: string, code: string): HTMLElement => {
-    const el = q('.tre__slice', editor(name)).find((s) => s.dataset.code === code);
-    if (!el) throw new Error(`${name} has no slice ${code}`);
+  const tankEl = (name: string, code: string): HTMLElement => {
+    const el = q('.tre__tank', editor(name)).find((s) => s.dataset.code === code);
+    if (!el) throw new Error(`${name} has no tank ${code}`);
     return el;
   };
   const buttons = (within: Element[]): HTMLButtonElement[] =>
@@ -77,7 +77,7 @@ export function tanksDriver(root: () => ParentNode): Tanks {
   const usable = (b: HTMLButtonElement): boolean => !b.disabled && !b.closest('.tre__chip--off');
   const menuButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('.ctx-menu .ctx-menu__item')];
   function rightClick(name: string, on: string): void {
-    const target = on === 'FREE' ? editor(name).querySelector<HTMLElement>('.tre__slice--unused') : sliceEl(name, on);
+    const target = on === 'FREE' ? editor(name).querySelector<HTMLElement>('.tre__tank--unused') : tankEl(name, on);
     if (!target) throw new Error(`${name} has nothing free to right-click`);
     target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
     flushSync();
@@ -105,8 +105,8 @@ export function tanksDriver(root: () => ParentNode): Tanks {
       rowEl(name).querySelector<HTMLElement>('.tv__row-head')!.click();
       flushSync();
     },
-    slices: (name) =>
-      q('.tre__slice:not(.tre__slice--unused)', editor(name)).map((s) => {
+    loadout: (name) =>
+      q('.tre__tank:not(.tre__tank--unused)', editor(name)).map((s) => {
         const code = s.dataset.code!;
         const tier = editor(name).querySelector(`.tre__therm-row[data-code="${code}"] .tre__tier--active .tre__tier-label`)?.textContent;
         return clean(`${code} ${s.dataset.capacity} ${tier ?? ''}`);
@@ -117,11 +117,11 @@ export function tanksDriver(root: () => ParentNode): Tanks {
       const volume = Number(bar.dataset.volume);
       // One pixel a litre.
       bar.getBoundingClientRect = () => ({ left: 0, right: volume, width: volume, top: 0, bottom: 30, height: 30, x: 0, y: 0, toJSON: () => ({}) });
-      const slices = q('.tre__slice:not(.tre__slice--unused)', bar);
-      const at = slices.findIndex((s) => s.dataset.code === code);
-      if (at < 0) throw new Error(`${name} has no slice ${code}`);
-      const before = slices.slice(0, at).reduce((a, s) => a + (parseFloat(s.style.width) / 100) * volume, 0);
-      const handle = slices[at].querySelector<HTMLElement>('.tre__handle');
+      const tanks = q('.tre__tank:not(.tre__tank--unused)', bar);
+      const at = tanks.findIndex((s) => s.dataset.code === code);
+      if (at < 0) throw new Error(`${name} has no tank ${code}`);
+      const before = tanks.slice(0, at).reduce((a, s) => a + (parseFloat(s.style.width) / 100) * volume, 0);
+      const handle = tanks[at].querySelector<HTMLElement>('.tre__handle');
       if (!handle) throw new Error(`${name}'s ${code} cannot be resized now`);
       handle.dispatchEvent(pointer('pointerdown', before));
       document.dispatchEvent(pointer('pointermove', before + litres));
@@ -129,7 +129,7 @@ export function tanksDriver(root: () => ParentNode): Tanks {
       flushSync();
     },
     nudge(name, code, ...keys) {
-      const handle = sliceEl(name, code).querySelector<HTMLElement>('.tre__handle')!;
+      const handle = tankEl(name, code).querySelector<HTMLElement>('.tre__handle')!;
       for (const key of keys) {
         handle.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
         flushSync();

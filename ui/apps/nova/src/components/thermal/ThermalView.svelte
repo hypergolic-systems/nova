@@ -153,7 +153,7 @@
     ksp.send(NovaPartTopic(partId), 'setRadiatorDeployed', deployed);
   }
 
-  // One row per cryocooler-bearing slice across all tanks on the vessel.
+  // One row per cryocooler-bearing tank across all tank volumes on the vessel.
   // Each row carries its own stage toggle + live heat draw; aggregate
   // heat is added to the cooling-system load alongside RTG waste heat.
   interface CoolerRow {
@@ -165,7 +165,7 @@
      *  one carrier is enough. */
     resource: string;
     resourceCode: string;
-    sliceIndex: number;
+    tankIndex: number;
     stage: number;
     maxStage: number;
     coolerEcW: number;
@@ -177,10 +177,10 @@
     const rows: CoolerRow[] = [];
     for (const p of vesselParts.current) {
       if (!p.state) continue;
-      for (const tank of p.state.tank) {
-        const stageVector = tank.slices.map((s) => s.stage);
-        for (let i = 0; i < tank.slices.length; i++) {
-          const s = tank.slices[i];
+      for (const volume of p.state.tank) {
+        const stageVector = volume.tanks.map((s) => s.stage);
+        for (let i = 0; i < volume.tanks.length; i++) {
+          const s = volume.tanks[i];
           if (s.maxStage <= 0) continue;
           rows.push({
             key: `${p.struct.id}:t${i}`,
@@ -188,7 +188,7 @@
             partTitle: p.struct.title,
             resource: s.resource,
             resourceCode: resourceMeta(s.resource).code,
-            sliceIndex: i,
+            tankIndex: i,
             stage: s.stage,
             maxStage: s.maxStage,
             coolerEcW: s.coolerEcW,
@@ -205,7 +205,7 @@
   function cycleTankCooler(row: CoolerRow): void {
     const next = (row.stage + 1) % (row.maxStage + 1);
     const vector = [...row.stageVector];
-    vector[row.sliceIndex] = next;
+    vector[row.tankIndex] = next;
     ksp.send(NovaPartTopic(row.partId), 'setTankCooler', vector);
   }
   function tankStageLabel(stage: number, maxStage: number): string {
@@ -329,7 +329,7 @@
       </div>
       <div class="thr__row-line thr__row-line--secondary">
         <span class="thr__cooler-meta"
-              title="EC pump cost and realised boiloff for this slice">
+              title="EC pump cost and realised boiloff for this tank">
           EC {ecFmt.mag}<em>{ecFmt.unit}</em>
           · boil {fmtFracPctPerDay(row.boiloffFractionPerDay)}
         </span>

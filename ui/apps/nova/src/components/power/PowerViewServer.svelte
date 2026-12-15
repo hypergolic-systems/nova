@@ -71,7 +71,7 @@
         void commands.run(key, { case: 'setTestLoad', value: { part: c.partId, on: c.on } });
         break;
       case 'coolerStage':
-        void commands.run(key, { case: 'setTankCooling', value: { part: c.partId, tank: c.tank, slice: c.slice, stage: c.stage } });
+        void commands.run(key, { case: 'setTankCooling', value: { part: c.partId, tank: c.tank, stage: c.stage } });
         break;
       case 'light':
         // No SetLight on the protocol yet (issue #113); never offered.

@@ -29,13 +29,11 @@ Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude. EN
 
 ### Thermal
 
-Radiators, the heat bus, RTG and ion-engine heat. TANK-14, TANK-52, ENG-18 and POW-13's waste heat wait on it.
+Radiators, the heat bus, RTG and ion-engine heat. TANK-14, TANK-52, ENG-18 and an RTG's heat (POW-67) wait on it.
 
 ### Vessel lifecycle, time and warp, the tracking station
 
-Mostly settled in [`architecture.md`](architecture.md); a spec states it in the player's terms.
-
-- Settled: after a break-up the game chooses what the player flies (STAGE-15).
+Mostly settled in [`architecture.md`](architecture.md); a spec states it in the player's terms. Started in [`design/vessels.md`](design/vessels.md), which so far holds only break-up and what the player flies next (VES-1).
 - Settled: the tracking station is stock's; Nova's UI never tracks moving 3D positions. A layer over it (hover cards) is a design issue.
 - Settled: a background vessel's resources may lag the clock only while no UI is subscribed to them and nothing else is changing them, and an event that should stop time warp is never passed.
 - Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or model drag? (`architecture.md` §13 item 4.)
