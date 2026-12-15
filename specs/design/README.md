@@ -16,5 +16,5 @@ The vision is [`game-design.md`](../game-design.md). Systems with no spec yet ar
 - **Intent only.** Present tense, what the game does; never what is built or what came before.
 - **Rules** are short numbered statements: `**TANK-7.** text`. An id is stable and never reused; a rule that no longer holds is deleted.
 - **`Open:`** under a rule marks a question about it that is not decided yet.
-- **Where the code stands** against the specs is tracked in GitHub issues labelled `porting`, each titled with the rule id. Tests cite rule ids where the behaviour is testable.
+- **Where the code stands** against the specs is tracked in GitHub issues labelled `porting`, each titled with the rule id. Changing a rule files or updates an issue for every part of the code that no longer matches it, and closes the issues it makes moot. Tests cite rule ids where the behaviour is testable.
 - **Numbers come from the design**, never from test fixtures (`server/nova-server/fixtures` exaggerates on purpose).

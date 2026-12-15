@@ -105,4 +105,4 @@ Open: is a launch checked against an occupied launch site; and once career exist
 
 **EDIT-37.** In the editor the player can set the options a part has, such as a stack decoupler's full separation (STAGE-12).
 
-**EDIT-38.** In the editor the player sets how some parts start: a landing leg can be set to launch extended, and to wait for staging before it can move.
+**EDIT-38.** In the editor the player sets how some parts start: a landing leg can be set to launch extended.

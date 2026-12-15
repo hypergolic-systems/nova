@@ -84,8 +84,7 @@ Worked from those formulas, per 1000 L of capacity:
 
 **TANK-20.** A slice loses a fixed fraction of its *capacity* per day, not of what it holds: the loss in litres per second is constant until the slice is empty. A 2000 L hydrogen slice under plain insulation loses 60 L a day whether it is full or nearly empty.
 
-**TANK-21.** Gas held in a tank can be vented overboard. Cabin atmosphere is not a tank: cabin CO₂ is a hazard level and cannot be vented by itself.
-Open: which tank outputs vent by default, and is venting automatic or a valve the player works?
+**TANK-21.** A tank does not vent. Venting overboard is a feature of particular hardware (a life-support system, for example) and is designed with it. Cabin atmosphere is not a tank: cabin CO₂ is a hazard level and cannot be vented by itself.
 
 ## 5. A new tank in the editor
 

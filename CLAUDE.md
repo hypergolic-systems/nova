@@ -80,7 +80,7 @@ Game mechanics are specified in `specs/design/`, one file per system (start at [
 
 - **Read the spec for a system before changing it.** A change to player-visible behaviour updates the spec in the same commit.
 - **Specs state intent only**, in the present tense: never implementation status or history. Mechanics specs carry no UI.
-- **Gaps between code and spec go in GitHub issues labelled `porting`**, titled with the rule id (`gh issue list --label porting`). Closing a gap closes its issue.
+- **Gaps between code and spec go in GitHub issues labelled `porting`**, titled with the rule id (`gh issue list --label porting`). GitHub holds the difference between intent and the code; the specs never do. Changing a spec (including `topic-protocol.md` and `architecture.md`) files or updates an issue for everything in the code that no longer matches, and closes the issues the change makes moot, in the same piece of work. Closing a gap closes its issue.
 - **A designed feature the code cannot support yet is a gap to build**, not something to drop or to ask about.
 - **Tests cite rule ids** where the behaviour is testable. Numbers come from the design, never from test fixtures.
 

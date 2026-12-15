@@ -58,10 +58,7 @@ Every capacity is a round mass of battery at 50 Wh/kg (180 kJ/kg), chosen by the
 
 **POW-6.** All of a vessel's batteries are one pool and drain equally. No battery is drawn on before another, whatever stage it is on and whatever staging drops first: they discharge in proportion to the charge each holds and charge in proportion to the room each has left, each within its rate (POW-4).
 
-**POW-7.** Each battery has a low-charge alarm: raised when it falls to 10 % of its capacity, cleared when it has risen back to 15 %. The vessel's charge is low while any battery's alarm is raised.
-Open: which low-charge warning holds: this alarm per battery at 10 % (cleared at 15 %), with one level of severity, or POW-8's caution below 30 % and alert below 10 % on the total and on each battery?
-
-**POW-8.** The vessel's total charge, and each battery's, has a severity: a caution below 30 % of capacity and an alert below 10 %. The severity changes exactly when the level crosses a threshold either way; a level exactly on a threshold counts as below it while falling. POW-7's alarm stands beside it.
+**POW-7.** A vessel has a low-charge alarm, raised while its total charge is below a level the player sets.
 
 ## 3. Generation
 
@@ -111,31 +108,29 @@ One panel alone gives its full rating, to the resolution of the sampled directio
 - Batteries are drawn on last: never while a producer could still give more, so no battery discharges while a switched-on cell has output to spare; a battery discharges only for what the producers cannot give at their limits, the cell's included. A battery is never charged from another.
 - The switch itself is POW-15's, on the batteries' total, and is not affected by any of this.
 
-Open: may the player set the order producers are used in, or is it fixed?
-
 **POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full rating in sunlight.
 
 **POW-42.** A panel whose animation KSP has not described unfolds and folds at once.
 
 ## 4. Consumers and who is served first
 
-**POW-18.** When the bus cannot supply every consumer, consumers are served by class, a higher class first; a lower class gets only what the higher ones leave. Within a class a shortage is shared so that every consumer gets the same fraction of what it asks. There are three classes, fixed per kind of device; the player does not set them:
+**POW-18.** When the bus cannot supply every consumer, consumers are served by class, a higher class first; a lower class gets only what the higher ones leave. Within a class a shortage is shared so that every consumer gets the same fraction of what it asks. There are four classes, fixed per kind of device; the player does not set them:
 
 | Class | Electrical consumers in it |
 |---|---|
 | First (served first; the last to drop out) | avionics of pods and cores (POW-19) |
 | Second | radiator pumps (POW-24); cryocoolers (TANK-15); landing-leg motors (POW-24) |
-| Third (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); lights (POW-23); ion engines (ENG-18); the thermometer (POW-24); test loads (POW-21); the refilling of a fuel cell's reactant store (POW-16) |
+| Third (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); ion engines (ENG-18); the thermometer (POW-24); the refilling of a fuel cell's reactant store (POW-16) |
+| Lights | lights (POW-23) |
+
+Open: where the lights' class is served among the other three.
 
 Engines draw propellant, not power, and for propellant they are served between the second and third classes: where a fuel cell's reactant refill and an engine draw on the same tanks, the engine is served first.
 
 **POW-19.** Every pod, cockpit and probe core draws power for its avionics all the time, in flight and on the pad: from 2 W (QBE, RC-XS1) to 150 W (Mk1-3). The values are in POW-5's table, and also: OKTO2 5 W.
 
-**POW-20.** Running out of power takes nothing away from the player: a vessel with a pod or probe core can be flown however flat its batteries. Starved avionics simply get less power than they ask, with no other effect.
-Open: should a vessel whose avionics are starved lose control, as the old code's comments intended ("eventually")?
-
-**POW-21.** Every pod and probe core has a 1000 W test load the player can switch on and off in flight, part by part, to drain the bus. It is off at every launch, load and quickload, is never saved, is served in the low class, and is not counted in the editor's budget (POW-28).
-Open: is the test load a player feature, a debugging aid kept out of part data, or dropped?
+**POW-20.** A pod or probe core whose avionics get less power than they ask cannot control the vessel. A vessel with no pod or core whose avionics are fully powered is out of control until power returns.
+Open: what being out of control takes away (attitude, throttle, staging), and whether a crewed pod differs from a probe core.
 
 **POW-22.** A reaction wheel draws its rated power for each axis at full torque, so up to three times its rating with all three axes at full. Each wheel has its own energy store of 10 s at its rating, launched full, which it runs from; it recharges from the bus at its rating, starting when the store falls to 10 % and stopping when full. Recharging is in the low class. A wheel loses torque only when its store is empty and the bus cannot keep up, in proportion to what it gets. Ratings are 50 W per kN·m of torque, averaged over the axes:
 
@@ -160,8 +155,7 @@ Open: is the test load a player feature, a debugging aid kept out of part data, 
 
 What drains a wheel's store is the torque attitude control asks of it.
 
-**POW-23.** The Illuminator Mk1 spotlight draws 50 W, all the time, from launch. The player has no switch, and it gives no light.
-Open: are lights to be designed: a switch, light given, a class of their own?
+**POW-23.** A light is switched on and off by the player, gives light in the scene while on, and draws its power only while on: the Illuminator Mk1 spotlight 50 W. Lights are served in a class of their own (POW-18). Lights are otherwise largely undesigned.
 
 **POW-24.** Other consumers, and what a shortage does to each:
 
@@ -171,9 +165,9 @@ Open: are lights to be designed: a switch, light given, a class of their own?
 | Radiator pumps (folding radiators) | 2.5 × 10⁻⁶ W per W of cooling: at most 0.0175, 0.0875 and 0.175 W for the three sizes; fixed panels none | Critical | cooling falls with it |
 | Thermometer | 10 W while it is observing | Low | nothing: the observation goes on |
 | Ion engine | ENG-18 | Low | thrust falls (ENG-18) |
-| Avionics | POW-19 | High | nothing (POW-20) |
+| Avionics | POW-19 | High | the vessel is out of control (POW-20) |
 | Cryocoolers | TANK-13 | High | boil-off rises toward the passive figure (TANK-14) |
-| Lights | POW-23 | Low | nothing |
+| Lights | POW-23 | Lights | not yet designed (POW-23) |
 
 Each draw is set by another system: a leg draws only while it moves (the landing legs'); a radiator pump's draw is per watt of heat it rejects (the thermal model's); the thermometer draws while it observes (science's).
 
@@ -190,13 +184,13 @@ Each draw is set by another system: a leg draws only while it moves (the landing
 
 **POW-62.** A level that belongs to a producer has a time to its bound: a fuel cell's reactant store, time to empty or to full; a moving panel's position, time to fully out or folded; an RTG's output against new, as a fraction.
 
-**POW-27.** In flight the player can extend or retract each deployable solar panel (POW-12), and extend every folded panel of the vessel at once, or retract every extended panel that can be retracted. The player can also switch each test load (POW-21) and set each cryocooler's stage (TANK-53).
+**POW-27.** In flight the player can extend or retract each deployable solar panel (POW-12), and extend every folded panel of the vessel at once, or retract every extended panel that can be retracted. The player can also switch each light (POW-23) and set each cryocooler's stage (TANK-53).
 
 ## 6. In the editor
 
-**POW-28.** In the editor the craft has a power budget from rated figures: generation (each panel's rating, each fuel cell's rating, each RTG's power when new) against consumption (avionics, each wheel's recharge rating, lights, ion engines at full, cryocoolers at their highest stage, radiator pumps at full, at their larger cooling, landing-leg motors at full; test loads not counted), and storage as each battery's capacity and their total. Panels are counted at their full rating whatever their orientation.
+**POW-28.** In the editor the craft has a power budget from rated figures: generation (each panel's rating, each fuel cell's rating, each RTG's power when new) against consumption (avionics, each wheel's recharge rating, lights, ion engines at full, cryocoolers at their highest stage, radiator pumps at full, at their larger cooling, landing-leg motors at full), and storage as each battery's capacity and their total. Panels are counted at their full rating whatever their orientation.
 
-**POW-60.** The editor's budget also has the balance at rated figures (a surplus or a deficit) and how long the batteries alone carry the rated loads with no generation (their capacity over the rated consumption; none with no battery). Test loads are not counted (POW-21).
+**POW-60.** The editor's budget also has the balance at rated figures (a surplus or a deficit) and how long the batteries alone carry the rated loads with no generation (their capacity over the rated consumption; none with no battery).
 
 ## 7. Noted, not rules
 

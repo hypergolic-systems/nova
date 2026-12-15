@@ -12,8 +12,7 @@ What a stage is, the order stages fire in, what staging a part does, which tanks
 
 **STAGE-26.** Stages are numbered in firing order: stage 1 fires first, stage 2 next, and so on. A stage keeps its number as the stages before it fire.
 
-**STAGE-3.** The parts that can be put in a stage are those that do something when it fires: engines of every kind, decouplers, and a landing leg that is set to wait for staging.
-Open: can a landing leg set to wait for staging be put in a stage, or only engines and decouplers?
+**STAGE-3.** The parts that can be put in a stage are engines of every kind and decouplers. Nothing else is staged: landing legs, for example, are not.
 
 **STAGE-4.** A part that can be staged may be left out of the order altogether ("not staged"). It then never fires.
 
@@ -84,8 +83,9 @@ Open: can a landing leg set to wait for staging be put in a stage, or only engin
 
 ## 6. What figures a stage has
 
-**STAGE-29.** Each stage has a delta-v in m/s, a thrust-to-weight ratio at ignition, a thrust, a burn time, and its masses. They come from burning the craft as it is, stage by stage at full throttle, on the same rules as a flight: reach, feed marks, drain order and staging. Each stage fires in order and burns until the tanks that the next stage with a decoupler drops have stopped feeding anything (with no such stage, until nothing gives thrust); what it drops counts for nothing after. The figures are vacuum figures (ENG-7). In the editor the ratio is against 9.80665 m/s²; in flight against gravity where the vessel is. A stage that burns nothing has zero delta-v and a ratio of zero.
-Open: in flight, are the figures given at ambient pressure rather than in vacuum; and does the editor give sea-level figures beside the vacuum ones?
+**STAGE-29.** Each stage has a delta-v in m/s, a thrust-to-weight ratio at ignition, a thrust, a burn time, and its masses. They come from burning the craft as it is, stage by stage at full throttle, on the same rules as a flight: reach, feed marks, drain order and staging. Each stage fires in order and burns until the tanks that the next stage with a decoupler drops have stopped feeding anything (with no such stage, until nothing gives thrust); what it drops counts for nothing after. A stage that burns nothing has zero delta-v and a ratio of zero.
+
+**STAGE-62.** The player chooses the conditions the figures of STAGE-29 are for, in the editor and in flight: vacuum, or a situation. A situation is either *current* or a body's sea level ("Laythe sea level"). Specific impulse and thrust follow the situation's ambient pressure (ENG-7), held for the whole burn; the thrust-to-weight ratio is against the situation's gravity. *Current* is where the vessel is in flight, and the launch site in the editor. In vacuum the ratio is against 9.80665 m/s² in the editor and against gravity where the vessel is in flight.
 
 **STAGE-50.** A stage's thrust-to-weight ratio is its thrust at ignition over its mass at ignition (after what it drops).
 

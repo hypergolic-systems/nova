@@ -391,7 +391,7 @@ Every subsystem body is the same things in the same order (`VesselSection`): sto
 
 | Section | Stores | Flows | Facts and instruments | Controls |
 |---|---|---|---|---|
-| Power | EC, opening to each battery | Supply: solar arrays, RTGs, fuel cells. Demand: avionics, ion engines, reaction wheels, cryocoolers, radiator pumps, lights, landing legs. | | Extend / Retract per array and for all; Start / Stop test load; cooler stage |
+| Power | EC, opening to each battery | Supply: solar arrays, RTGs, fuel cells. Demand: avionics, ion engines, reaction wheels, cryocoolers, radiator pumps, lights, landing legs. | | Extend / Retract per array and for all; light on / off; cooler stage |
 | Propulsion | Tanks by part or by resource (TANK-48), a cooler line under a cooled tank | Thrust: engines (§16.4.1). Ion engines. | Editor: the tank loadout editor. | Start / Stop per engine; cooler stage |
 | Thermal | Temperatures toward their limits (RTG, ion core), with time to the limit where the rate is known | Rejection: radiators. Heat load: RTGs, ion engines, cryocoolers. | | Extend / Retract radiator; cooler stage |
 | Comms | A probe's stored commands | Commands in and out. Antennas. | Link; and while there is one, link rate, slowest hop, signal to noise. With no link, "Link: None". | Extend / Retract antenna |
@@ -803,30 +803,28 @@ KSP's CEF drops a captured pointer's moves. Every drag (a slice's edge, the star
 
 ### 21.1 The flight power section
 
-The power section on the shared rows, one model at three depths (§16): at a glance the PWR tile and the charge in the key stores with its time; in summary the headline (`−350 W  60%  empty 35m 53s`); in full the section. Rules: `specs/design/power.md` POW-4, -8, -12, -13, -15, -16, -18, -21, -26, -27, -41, -61, -62, and those below.
+The power section on the shared rows, one model at three depths (§16): at a glance the PWR tile and the charge in the key stores with its time; in summary the headline (`−350 W  60%  empty 35m 53s`); in full the section. Rules: `specs/design/power.md` POW-4, -7, -12, -13, -15, -16, -18, -23, -26, -27, -41, -61, -62, and those below.
 
 **POW-26.** The power section has three groups, each with its total:
 - *Generation*: solar panels, gathered into a group with its total and its rating now when there is more than one; each panel with what it gives now over what it could give now; each RTG with its output, a gauge of what is left of its output when new, and the loss expected over the next Kerbin year; each fuel cell with its output over its rating, running or standing by, and a gauge of its reactant store, lit while refilling.
-- *Consumption*: a row for every device: each pod's or core's avionics with its test-load switch, and for the OKTO2 its stored-commands gauge; each reaction wheel, opening to its torque and its energy store; lights; ion engines, with the reason when tripped; radiator pumps; cryocoolers, with their stage control, heat and boil-off; and all landing legs as one row ("Landing Legs (4)") with how many are moving.
+- *Consumption*: a row for every device: each pod's or core's avionics, and for the OKTO2 its stored-commands gauge; each reaction wheel, opening to its torque and its energy store; each light with its switch; ion engines, with the reason when tripped; radiator pumps; cryocoolers, with their stage control, heat and boil-off; and all landing legs as one row ("Landing Legs (4)") with how many are moving.
 - *Storage*: a gauge of the vessel's total charge, stored over capacity and the net rate; then each battery with its gauge, charge and rate.
 
 Rates are shown without a sign: colour says whether power is coming or going. Pointing at a row lights up its part in the scene.
 Open: in what order are the groups and the sources within supply: as listed here, or storage first, then supply in the order sources are used, then demand in the order served (POW-61)?
 
-**POW-27.** Each deployable panel's row has Extend or Retract; the solar group has Extend all (every folded panel) and Retract all (every extended panel that can be retracted). A panel that is moving shows so until the move ends, and offers no control. Each test load and each cryocooler's stage are switched from their rows.
+**POW-27.** Each deployable panel's row has Extend or Retract; the solar group has Extend all (every folded panel) and Retract all (every extended panel that can be retracted). A panel that is moving shows so until the move ends, and offers no control. Each light and each cryocooler's stage are switched from their rows.
 
-**POW-61.** In flight the loads are listed in the order they are served (POW-18): avionics and cryocoolers first, then lights and test loads; a group says "served first" or "served after"; a consumer that gets less than it asks says so ("gets 325 W of 1.00 kW"), and a fact says how much is not served.
+**POW-61.** In flight the loads are listed in the order they are served (POW-18): avionics and cryocoolers first, then the rest; a group says "served first" or "served after"; a consumer that gets less than it asks says so ("gets 325 W of 1.00 kW"), and a fact says how much is not served.
 
 **POW-62.** A level that belongs to a producer is drawn under its row with the time to its bound: a fuel cell's reactant store (litres, "empty" or "full" in), a moving panel's position ("out" or "folded" in), an RTG's output against new (a percentage).
 
-**POW-7.** While any battery's low-charge alarm is raised (POW-7), the vessel view shows a "Battery charge low" caution on the power section's charge row.
-
-**POW-8.** In flight the vessel's total charge and each battery have a gauge, coloured by POW-8's severity: a caution below 30 %, an alert below 10 %.
+**POW-7.** While the low-charge alarm is raised, the vessel's charge gauge is a caution and the vessel view shows "Battery charge low" on the power section's charge row. The player sets the alarm's level from that row.
 
 - **A level under a row** (`Unit.sub`, `UnitRow`) is part of the shared rows: a slim gauge, its amount and the time to its bound. Slim, indented and quieter than a store, so it is not read as a store of the vessel.
 - **The row says a state in a word; the line under it says the rest.** A long title must not cut the note, so a unit giving nothing says why in the value column (`Unit.idle`: folded, extending, in shadow, off), and details (does not retract, turned down and what is available, still giving power, what a starved load gets) go under the row.
 - **Controls** say what a click does (Extend, Retract, Extend all, Retract all, Switch on, Switch off, Cooler to stage 1); none is offered that the server would refuse, a moving panel offers none, and a non-retractable panel says "does not retract". A button is dashed until the server answers; a refusal (from a stale view) is shown under the section in the server's words with Dismiss.
-- **Colour** is only on the gauges POW-8 flags: the vessel's charge colours its row, its time and the PWR tile, and raises a notice; a battery's own gauge colours its member row. A running fuel cell is not coloured: it is equipment working as designed.
+- **Colour** is only on the alarm POW-7 raises: the vessel's charge colours its row, its time and the PWR tile, and raises a notice. A running fuel cell is not coloured: it is equipment working as designed.
 
 ### 21.2 The editor's power section
 
@@ -837,6 +835,8 @@ Generation (panels gathered at full rating, RTGs when new, fuel cells at full), 
 ### 21.3 Delta-v in the staging stack
 
 **STAGE-29.** Each stage shows its delta-v and its thrust-to-weight ratio. The figures are recomputed when the craft changes, never per frame, and refreshed about once a second. KSP's own delta-v readout is off.
+
+**STAGE-62.** The staging section's header has a toggle between vacuum and situational figures, and beside it, while situational, the situation: "Current" or a body's sea level ("Laythe sea level"), from a list of the bodies. The headline names what the figures are for.
 
 **STAGE-60.** Under each stage the stack shows three figures: its delta-v, the delta-v left from its ignition on ("total"), and its thrust-to-weight ratio. Delta-v is in whole metres a second with thousands grouped ("2,747"); the ratio has two decimals below 10, one below 100 and none above; a stage that burns nothing reads a dash for both.
 

@@ -305,7 +305,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
 | `[rcs]`, `[reaction_wheel]`, `[probe]`, `crew_capacity` | Attitude hardware, the probe's stored-command ledger and SAS level, seats. |
-| `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's switchable test load (`design/power.md` POW-21). |
+| `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's test load, a debugging aid and not a player feature. |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
 | `[fuel_cell]`: `manifold_l`, `manifold_refill_l_per_s`, `start_below`, `stop_above` | The old cell's internal reactant buffer; its start and stop thresholds (start below 20 % charge, stop above 80 %), which were code in the old design and are data. |
