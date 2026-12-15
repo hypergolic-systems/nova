@@ -28,9 +28,10 @@
  * — thin-stroke mono faces like Azeret blur badly without subpixel
  * AA. Plex Sans's wider strokes survive grayscale AA at 10-13 px.
  *
- * The Google Fonts URL is injected via a <link> element from
- * init.ts, not @import'd here — constructed stylesheets (which
- * `CSSStyleSheet.replaceSync` produces) silently drop @import rules.
+ * The faces are bundled and registered by theme/fonts.ts
+ * (loadNovaFonts, called from init.ts), never fetched; not @import'd
+ * here — constructed stylesheets (which `CSSStyleSheet.replaceSync`
+ * produces) silently drop @import rules.
  */
 
 :root {

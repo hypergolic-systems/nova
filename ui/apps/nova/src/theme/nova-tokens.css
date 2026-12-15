@@ -1,10 +1,10 @@
 /* Nova design tokens and global primitives. See specs/ui-design.md.
  *
  * Adopted once by init.ts onto document.adoptedStyleSheets, after
- * Dragonglass's runtime.css, so the `:root` block below also re-points
- * Dragonglass's own tokens (--fg, --accent, --bg-panel, ...) at Nova's.
- * Components written before this file existed keep working and pick up
- * the new language; new code uses the --nv-* names only.
+ * Dragonglass's runtime.css and before nova-overrides.css. It defines
+ * the --nv-* names only and leaves Dragonglass's own tokens (--fg,
+ * --accent, --bg-panel, ...) to Dragonglass and nova-overrides.css,
+ * which is the theme.
  *
  * Rules the tokens encode:
  *   - Colour is status. Nominal is white on ink. Red, amber and green
@@ -64,59 +64,12 @@
   --nv-fast: 110ms;
   --nv-slow: 180ms;
   --nv-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-
-  /* --- Dragonglass tokens, re-pointed ------------------------------- */
-  --bg-panel:        var(--nv-panel);
-  --bg-panel-strong: var(--nv-panel);
-  --bg-panel-solid:  var(--nv-panel-solid);
-  --bg-elev:         rgb(30 33 38 / 0.92);
-  --line:            var(--nv-rule);
-  --line-bright:     var(--nv-rule-strong);
-  --line-accent:     var(--nv-rule-strong);
-  --fg:      var(--nv-fg);
-  --fg-dim:  var(--nv-fg-2);
-  --fg-mute: var(--nv-fg-3);
-  /* The old accent was a mint used for decoration and for "OK" alike.
-     Decoration goes quiet: accent is now plain foreground. Instruments
-     that mean "engaged" by it are re-scoped below. */
-  --accent:      var(--nv-fg);
-  --accent-soft: #ffffff;
-  --accent-dim:  var(--nv-rule-strong);
-  --accent-glow: transparent;
-  --warn:      var(--nv-caution);
-  --warn-glow: transparent;
-  --alert:     var(--nv-warning);
-  --info:      var(--nv-select);
-  --info-glow: transparent;
-  --font-display: var(--nv-font);
-  --font-mono:    var(--nv-font);
-  --font-tab:     var(--nv-font-tab);
 }
 
 /* Density: set on <html> by the settings store. */
 :root[data-nv-density='compact'] {
   --nv-row: 18px;
   --nv-s3: 8px;
-}
-
-body {
-  font-family: var(--nv-font);
-  font-size: var(--nv-t-body);
-  font-feature-settings: 'tnum' 1, 'ss01' 1;
-  letter-spacing: 0;
-}
-
-/* Dragonglass's flight instruments (navball, tapes, staging) use
-   --accent for lit and engaged elements. Keep that meaning. */
-.hud {
-  --accent:      var(--nv-on);
-  --accent-soft: #a6f2c4;
-  --accent-dim:  #2f7d52;
-  /* Not scaled. Both `zoom` and a CSS transform on this container put
-     Dragonglass's WebGL navball sphere in the wrong place (it positions
-     its canvas from the element's on-screen rectangle). Until
-     Dragonglass's instruments take a scale themselves, they stay at 1x
-     while the rest of the HUD follows --nv-scale. */
 }
 
 /* ---- Global primitives --------------------------------------------- */
