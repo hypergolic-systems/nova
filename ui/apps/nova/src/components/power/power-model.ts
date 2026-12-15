@@ -13,6 +13,9 @@
 //   Storage       the vessel's charge and each battery
 //
 // Rates are watts and are unsigned: the view colours them by direction.
+//
+// A third, powerFromPreview, is the editor's: the craft document's rated
+// figures and the budget the server summed (PowerViewEditor).
 
 import { rampRate, sampleRamp } from '@nova/topic-client/core';
 import {
@@ -25,6 +28,7 @@ import {
   type PowerDevice,
 } from '@nova/topic-client/proto';
 import type { NovaPartHandle } from '../../telemetry/use-nova-parts.svelte';
+import type { CraftDoc } from '../../staging/model';
 import { IonTripReason } from '../../telemetry/nova-topics';
 import { fmtEta } from '../../ui/format';
 import { fmtMag, siPrefix } from '../../util/units';
@@ -156,6 +160,8 @@ export interface PowerFact {
   label: string;
   /** Watts. */
   watts: number;
+  /** Said instead of the watts: a figure that is not a rate. */
+  text?: string;
 }
 
 export interface PowerModel {
@@ -832,4 +838,102 @@ function coolerRow(
   row.detail = [gets, boilText(s.coolerHeat, perDay)].filter(Boolean).join('; ');
   if (s.coolingMaxStage > 0) row.control = coolerChip(part, s.tank, s.slice, s.coolingStage, s.coolingMaxStage, pending);
   return row;
+}
+
+// ---- From the server's preview of the craft in the editor --------------------
+
+/** What each rated device is in the old view's rows. */
+const PREVIEW_LOAD: Partial<Record<number, { kind: LoadRow['kind']; icon: LoadIcon }>> = {
+  [PowerDeviceKind.LOAD]: { kind: 'command', icon: 'command' },
+  [PowerDeviceKind.REACTION_WHEEL]: { kind: 'wheel', icon: 'wheel' },
+  [PowerDeviceKind.LIGHT]: { kind: 'light', icon: 'light' },
+  [PowerDeviceKind.ION_ENGINE]: { kind: 'ion', icon: 'ion' },
+  [PowerDeviceKind.RADIATOR_PUMP]: { kind: 'radiator', icon: 'radiator' },
+};
+
+/**
+ * The editor's power section from the server's preview on EDITOR_CRAFT
+ * (POW-28): each part's rated figures as rows, in the old editor view's
+ * order, under the totals the server summed, and the batteries'
+ * capacities. POW-60's two facts close the consumption: the balance at
+ * rated figures, and how long the batteries alone carry the rated loads.
+ * Nothing until the server has a budget for the document. A test load is
+ * a debugging aid (issue #115): no row.
+ */
+export function powerFromPreview(craft: { doc: CraftDoc | undefined }): PowerModel {
+  const doc = craft.doc;
+  const budget = doc?.powerBudget;
+  if (!doc || !budget) return { editor: true };
+
+  const solar: GenRow[] = [];
+  const other: GenRow[] = [];
+  const loads: LoadRow[] = [];
+  const coolers: LoadRow[] = [];
+  const batteries: BatteryRow[] = [];
+  const legParts: string[] = [];
+  let legWatts = 0;
+  for (const p of doc.parts) {
+    const pid = String(p.id);
+    p.ratedPower.forEach((r, i) => {
+      const key = `${pid}:${i}`;
+      const watts = Math.abs(r.watts);
+      const base = { key, title: p.title, partIds: [pid] };
+      switch (r.kind) {
+        case PowerDeviceKind.SOLAR_PANEL:
+          solar.push({ ...base, kind: 'solar', current: watts });
+          return;
+        case PowerDeviceKind.RTG:
+        case PowerDeviceKind.GENERATOR:
+          other.push({ ...base, kind: 'rtg', current: watts });
+          return;
+        case PowerDeviceKind.FUEL_CELL:
+          other.push({ ...base, kind: 'fuelCell', current: watts });
+          return;
+        case PowerDeviceKind.TEST_LOAD:
+          return;
+        case PowerDeviceKind.LANDING_LEG:
+          legParts.push(pid);
+          legWatts += watts;
+          return;
+        case PowerDeviceKind.CRYOCOOLER:
+          coolers.push({ ...base, kind: 'cooler', icon: 'tank', rate: watts, rateTitle: 'At its highest stage' });
+          return;
+      }
+      const what = PREVIEW_LOAD[r.kind] ?? { kind: 'other' as const, icon: 'command' as const };
+      if (r.watts < 0) loads.push({ ...base, ...what, rate: watts });
+      else other.push({ ...base, kind: 'rtg', current: watts });
+    });
+    if (p.batteryCapacity > 0) {
+      batteries.push({ key: pid, title: p.title, partIds: [pid], stored: p.batteryCapacity, capacity: p.batteryCapacity, rate: 0 });
+    }
+  }
+  if (legParts.length > 0) {
+    loads.push({
+      key: 'legs-aggregate', kind: 'leg', icon: 'leg',
+      title: legParts.length > 1 ? `Landing Legs (${legParts.length})` : 'Landing Leg',
+      partIds: legParts, rate: legWatts,
+      legs: { count: legParts.length, moving: 0 },
+    });
+  }
+
+  const solarGroup = groupSolar(solar, true, undefined);
+  const net = budget.generation - budget.consumption;
+  const facts: PowerFact[] = [
+    { label: net >= 0 ? 'Surplus at rated figures' : 'Deficit at rated figures', watts: Math.abs(net) },
+    {
+      label: 'Batteries alone carry the loads for', watts: 0,
+      text: budget.storage > 0 ? fmtEta(budget.storage / budget.consumption) : 'no battery',
+    },
+  ];
+  const loadRows = [...loads, ...coolers];
+  return {
+    editor: true,
+    generation: solar.length + other.length > 0
+      ? { total: budget.generation, solar: solarGroup, rows: solarGroup ? other : [...solar, ...other] }
+      : undefined,
+    consumption: loadRows.length > 0 ? { total: budget.consumption, rows: loadRows, facts } : undefined,
+    storage: batteries.length > 0
+      ? { stored: budget.storage, capacity: budget.storage, rate: 0, alarms: [], facts: [], batteries }
+      : undefined,
+  };
 }

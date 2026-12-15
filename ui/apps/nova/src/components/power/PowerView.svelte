@@ -458,7 +458,7 @@
         </ul>
         {#each con.facts as f (f.label)}
           {@const q = fmtRate(f.watts)}
-          <div class="pwr__fact"><span>{f.label}</span><span class="pwr__fact-value">{q.mag}<em>{q.unit}</em></span></div>
+          <div class="pwr__fact"><span>{f.label}</span><span class="pwr__fact-value">{#if f.text}{f.text}{:else}{q.mag}<em>{q.unit}</em>{/if}</span></div>
         {/each}
   </Subheading>
   {/if}
@@ -552,7 +552,7 @@
       {/if}
       {#each st.facts as f (f.label)}
         {@const q = fmtRate(f.watts)}
-        <div class="pwr__fact"><span>{f.label}</span><span class="pwr__fact-value">{q.mag}<em>{q.unit}</em></span></div>
+        <div class="pwr__fact"><span>{f.label}</span><span class="pwr__fact-value">{#if f.text}{f.text}{:else}{q.mag}<em>{q.unit}</em>{/if}</span></div>
       {/each}
   </Subheading>
   {/if}
