@@ -2469,3 +2469,93 @@ fn eng22_the_catalogue_says_what_an_engine_is_before_it_is_placed() {
     // Every part the server simulates is there, and only those.
     assert_eq!(catalog.parts.len(), s.core.catalog().parts().count());
 }
+
+// ---- The editor's toolbar (protocol 13) ------------------------------------
+
+fn action(kind: tp::EditorActionKind, arg: u32) -> Op {
+    Op::EditorAction(tp::EditorAction { kind: kind as i32, arg })
+}
+
+/// What KSP was told to do since `from`, as (kind, arg).
+fn told(c: &mut ScriptedClient, from: usize) -> Vec<(i32, u32)> {
+    c.catch_up().unwrap();
+    c.editor_actions[from..].iter().map(|a| (a.kind, a.arg)).collect()
+}
+
+#[test]
+fn an_editor_action_in_the_editor_is_passed_on_to_ksp_once_as_it_was_sent() {
+    use tp::EditorActionKind as K;
+    let (_server, mut c, mut ui) = in_the_editor();
+    let sent = [
+        (K::Tool, tp::EditorTool::Offset as u32),
+        (K::Tool, tp::EditorTool::Rotate as u32),
+        (K::Tool, tp::EditorTool::Root as u32),
+        (K::Tool, tp::EditorTool::Place as u32),
+        (K::Symmetry, 0),
+        (K::Symmetry, 1),
+        (K::SymmetryMethod, 0),
+        (K::AngleSnap, 0),
+        (K::CoordinateSpace, 0),
+        (K::Exit, 0),
+    ];
+    for (kind, arg) in sent {
+        ok(&mut ui, action(kind, arg));
+    }
+    // The same kinds and arguments, in the same order, each once: the
+    // control channel's kinds are the topic channel's numbers.
+    let expected: Vec<(i32, u32)> = sent.iter().map(|(k, a)| (*k as i32, *a)).collect();
+    assert_eq!(told(&mut c, 0), expected);
+    assert_eq!(cp::EditorActionKind::Exit as i32, K::Exit as i32);
+    assert_eq!(cp::EditorActionKind::Launch as i32, K::Launch as i32);
+    // Nothing of the document changed: a tool is not a step of history.
+    let doc = craft(&mut ui);
+    assert_eq!((doc.undo_steps, doc.redo_steps, doc.parts.len()), (0, 0, 0));
+}
+
+#[test]
+fn launch_from_the_toolbar_is_refused_with_the_reason_while_the_craft_cannot_be_launched() {
+    use tp::EditorActionKind as K;
+    let (_server, mut c, mut ui) = in_the_editor();
+    // An empty editor has nothing to launch: refused, said, not passed on.
+    let (result, _) = ui.command(action(K::Launch, 0)).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Refused as i32);
+    assert!(result.message.starts_with("the craft cannot be launched"), "{}", result.message);
+    no_ids(&result.message);
+    assert_eq!(told(&mut c, 0), vec![]);
+    // A craft that can be: passed on, and KSP's launch is what launches it.
+    let mut e = Editor::new("Toolbar");
+    build_two_stage(&mut e, &mut c);
+    assert!(craft(&mut ui).launchable);
+    ok(&mut ui, action(K::Launch, 0));
+    assert_eq!(told(&mut c, 0), vec![(K::Launch as i32, 0)]);
+    assert_eq!(c.scene, cp::Scene::Editor, "the server does not launch by itself");
+}
+
+#[test]
+fn an_editor_action_that_is_not_one_or_comes_outside_the_editor_is_refused_and_nothing_is_sent() {
+    use tp::EditorActionKind as K;
+    let (_server, mut c, mut ui) = in_the_editor();
+    for op in [
+        Op::EditorAction(tp::EditorAction { kind: K::Unspecified as i32, arg: 0 }),
+        Op::EditorAction(tp::EditorAction { kind: 99, arg: 0 }),
+        Op::EditorAction(tp::EditorAction { kind: -1, arg: 0 }),
+        action(K::Tool, 4),
+        action(K::Tool, u32::MAX),
+        action(K::Symmetry, 2),
+    ] {
+        let (result, _) = ui.command(op).unwrap();
+        assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32, "{}", result.message);
+        assert!(!result.message.is_empty());
+    }
+    assert_eq!(told(&mut c, 0), vec![]);
+
+    // At the space centre there is no editor to act on.
+    c.request_scene(cp::Scene::SpaceCenter).unwrap();
+    assert_eq!(c.scene, cp::Scene::SpaceCenter);
+    for kind in [K::Tool, K::Symmetry, K::Launch, K::Exit] {
+        let (result, _) = ui.command(action(kind, 0)).unwrap();
+        assert_eq!(result.status, tp::CommandStatus::Unavailable as i32);
+        assert_eq!(result.message, "the game is not in the editor");
+    }
+    assert_eq!(told(&mut c, 0), vec![]);
+}

@@ -3066,8 +3066,47 @@ impl Core {
             Op::RenameCraft(c) => self.op_craft_info(|doc| doc.rename(&c.name)),
             Op::SetCraftDescription(c) => self.op_craft_info(|doc| doc.describe(&c.description)),
             Op::SetTankFeeds(c) => self.op_document(|doc, _| doc.set_tank_feeds(&c.parts, &c.stages)),
+            Op::EditorAction(a) => self.op_editor_action(&a),
         };
         self.reply(origin, outcome);
+    }
+
+    /// What only KSP's editor does (proto/nova_topics.proto, EditorAction):
+    /// checked here and passed on to KSP as a directive of the same kind
+    /// and argument. The server keeps nothing of it: what the editor then
+    /// shows is KSP's.
+    fn op_editor_action(&mut self, a: &tp::EditorAction) -> Outcome {
+        use tp::EditorActionKind as K;
+        let Ok(kind) = K::try_from(a.kind) else {
+            return Outcome::new(cp::Status::InvalidArgument, format!("there is no editor action {}", a.kind));
+        };
+        let wrong_arg = match kind {
+            K::Unspecified => return Outcome::new(cp::Status::InvalidArgument, "the editor action says nothing to do"),
+            K::Tool => i32::try_from(a.arg).ok().and_then(|v| tp::EditorTool::try_from(v).ok()).is_none(),
+            K::Symmetry => a.arg > 1,
+            _ => false,
+        };
+        if wrong_arg {
+            return Outcome::new(cp::Status::InvalidArgument, format!("{} is not an argument of the editor action {}", a.arg, kind.as_str_name()));
+        }
+        if let Some(refused) = self.not_in_editor() {
+            return refused;
+        }
+        if self.control.is_none() {
+            return Outcome::new(cp::Status::Unavailable, "KSP is not connected");
+        }
+        if kind == K::Launch {
+            let Some(doc) = self.world.editor.as_ref() else {
+                return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+            };
+            if let Err(why) = doc.to_craft(&self.catalog) {
+                return Outcome::new(cp::Status::Refused, format!("the craft cannot be launched: {why}"));
+            }
+        }
+        // The two enums have the same numbers (nova_control.proto).
+        let directive = cp::EditorAction { kind: a.kind, arg: if kind == K::Tool || kind == K::Symmetry { a.arg } else { 0 } };
+        self.send_control(cp::server_to_client::Kind::EditorAction(directive));
+        Outcome::ok()
     }
 
     /// Extend or retract panels that unfold (power.md POW-12, POW-27).

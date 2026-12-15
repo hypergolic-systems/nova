@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 10;
+  PROTOCOL_VERSION_CURRENT = 11;
 }
 
 // ---------------------------------------------------------------------------
@@ -114,6 +114,7 @@ message ServerToClient {
     Notice notice = 17;
     SetEditorCraft set_editor_craft = 18;
     SetCraftInfo set_craft_info = 19;
+    EditorAction editor_action = 20;
   }
 }
 
@@ -784,6 +785,38 @@ message SetEditorCraft {
 message SetCraftInfo {
   string name = 1;
   string description = 2;
+}
+
+// Directive: do what a button of stock's editor toolbar does. Nova's UI
+// draws the toolbar (stock's is hidden) and sends the topic channel's
+// EditorAction; the server checks it and passes it on as this, with the
+// same kind and argument (proto/nova_topics.proto, EditorAction). The
+// client carries it out with stock's own editor actions, as a click on
+// stock's button would. Sent only while the game is in the editor. What
+// the editor then shows is the client's; nothing is reported back on this
+// channel.
+message EditorAction {
+  EditorActionKind kind = 1;
+  // TOOL: 0 place, 1 offset, 2 rotate, 3 re-root. SYMMETRY: 0 one step
+  // more, 1 one step fewer. Zero otherwise.
+  uint32 arg = 2;
+}
+
+enum EditorActionKind {
+  EDITOR_ACTION_KIND_UNSPECIFIED = 0;
+  EDITOR_ACTION_KIND_TOOL = 1;
+  EDITOR_ACTION_KIND_SYMMETRY = 2;
+  // Radial and mirror symmetry, one for the other.
+  EDITOR_ACTION_KIND_SYMMETRY_METHOD = 3;
+  // Angle snap on or off, whichever it is not.
+  EDITOR_ACTION_KIND_ANGLE_SNAP = 4;
+  // The gizmo's local or absolute axes, whichever it is not.
+  EDITOR_ACTION_KIND_COORDINATE_SPACE = 5;
+  // Stock's Launch button: the client sends Launch once the document is in
+  // line with the editor.
+  EDITOR_ACTION_KIND_LAUNCH = 6;
+  // Leave for the space centre: the client sends RequestScene.
+  EDITOR_ACTION_KIND_EXIT = 7;
 }
 
 message StructureChanged {

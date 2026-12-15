@@ -189,7 +189,26 @@ impl Session {
         self.add(c, name, parent)
     }
 
-    /// Take `detach`, `attach`, `add <part name> <parent key>` and `quit`,
+    /// Delete the part with this key and everything attached beyond it, as
+    /// dropping it on the parts list does. Key 1, the root, empties the
+    /// editor.
+    pub fn delete_part(&mut self, c: &mut ScriptedClient, key: Key) -> Result<()> {
+        if !self.editor.parts.contains_key(&key) {
+            bail!("there is no part {key}");
+        }
+        // KSP's fields hold the name and description the server last gave
+        // (a rename from the UI): the report says them, not older ones.
+        c.catch_up()?;
+        if let Some(info) = c.craft_infos.last() {
+            self.editor.name = info.name.clone();
+            self.editor.description = info.description.clone();
+        }
+        self.editor.delete(key);
+        self.revision = self.editor.sync(c)?;
+        Ok(())
+    }
+
+    /// Take `detach`, `attach`, `add <part name> <parent key>`, `delete <key>` and `quit`,
     /// one per line, until the input ends; each is answered
     /// `ok revision=<n>` (`add`: `ok key=<k> revision=<n>`) or
     /// `error: ...`. The control channel stays open throughout, as KSP's
@@ -203,6 +222,10 @@ impl Session {
                 ["quit"] => return Ok(()),
                 ["detach"] => self.detach(c),
                 ["attach"] => self.attach(c),
+                ["delete", key] => match key.parse::<Key>() {
+                    Ok(key) => self.delete_part(c, key),
+                    Err(_) => Err(anyhow!("{key:?} is not a part key")),
+                },
                 ["add", name, parent] => match parent.parse::<Key>() {
                     Ok(parent) => match self.add_part(c, name, parent) {
                         Ok(key) => {
@@ -214,7 +237,7 @@ impl Session {
                     },
                     Err(_) => Err(anyhow!("{parent:?} is not a part key")),
                 },
-                _ => Err(anyhow!("{:?}: commands are detach | attach | add <part> <parent key> | quit", line.trim())),
+                _ => Err(anyhow!("{:?}: commands are detach | attach | add <part> <parent key> | delete <key> | quit", line.trim())),
             };
             match result {
                 Ok(()) => writeln!(out, "ok revision={}", self.revision)?,

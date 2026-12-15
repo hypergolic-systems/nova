@@ -227,6 +227,9 @@ What a UI can rely on:
 | `RenameCraft { name }` | Renames the craft in the editor. KSP's editor is told and shows it in its own name field. No file is touched. Not a step of history. | `INVALID_ARGUMENT`: not a name a craft file could have (as `SaveCraft`). |
 | `SetCraftDescription { description }` | Sets the craft's description (saved with it, listed in `CRAFT_FILES`); KSP's description field shows it. Not a step of history. | `INVALID_ARGUMENT`: over 2000 characters, or a control character other than a line break. |
 | `DeleteCraftFile { name }`, `RenameCraftFile { name, to }` | Craft files (§5.6). | §5.6. |
+| `EditorAction { kind, arg }` | What only KSP's editor does (below). Passed on to KSP; `OK` once it has been. | `UNAVAILABLE`: not in the editor, or KSP is not connected. `INVALID_ARGUMENT`: no such kind, or an argument it does not take. `REFUSED` for `LAUNCH` while the craft cannot be launched, with `problem`'s reason. |
+
+**The editor's toolbar.** Nova draws the editor's toolbar; stock's is not shown. What it does to the document is the commands above (`UndoCraft`, `RedoCraft`, `NewCraft`, `OpenCraft`, `SaveCraft`, `RenameCraft`, `SetCraftDescription`). What only KSP's editor can do is `EditorAction`, which the server checks and passes on to KSP as the control channel's `EditorAction` directive; KSP carries it out with stock's own editor actions, as a click on stock's button would. The kinds: `TOOL` (`arg` an `EditorTool`: place, offset, rotate, re-root), `SYMMETRY` (`arg` 0 one step more, 1 one step fewer), `SYMMETRY_METHOD` (radial and mirror, one for the other), `ANGLE_SNAP` and `COORDINATE_SPACE` (each on or off, whichever it is not), `LAUNCH` (the document, to the editor's launch site, as stock's Launch button; the scene changes when the launch is made) and `EXIT` (to the space centre). Which tool, symmetry, snap and coordinate space the editor has is KSP's visual state: the UI reads it from KSP (Dragonglass's `NovaEditorState` topic), not from this channel.
 
 **History.** Every change to the craft is one step of the document's history, whichever side made it: a part placed, moved or deleted in KSP's editor, a staging command, a loadout. `UndoCraft` and `RedoCraft` (and Ctrl-Z and Ctrl-Y in KSP's editor, which send the same thing) walk it, and what comes back is exact: the parts under their ids, their configuration, the stages under their ids in their order.
 
@@ -414,7 +417,7 @@ A view that follows the active vessel subscribes to `SESSION` and derives its ve
 
 ## 8. Commands
 
-Player operations from the UI go to the server on this socket (architecture §3). They never pass through KSP.
+Player operations from the UI go to the server on this socket (architecture §3). They never pass through Dragonglass; the few that only KSP can carry out (`EditorAction`, §5.4) the server passes on to KSP itself.
 
 - `Command { id, op }`. `id` is chosen by the client and unique among its unanswered commands. `op` is a `oneof` with one message type per operation; the target (vessel, part, component index) is in the operation's own fields.
 - The server answers every command with exactly one `CommandResult { id, status, message }`.

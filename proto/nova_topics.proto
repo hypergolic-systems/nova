@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 12;
+  PROTOCOL_VERSION_CURRENT = 13;
 }
 
 // ---------------------------------------------------------------------------
@@ -998,6 +998,9 @@ message Command {
     RenameCraft rename_craft = 63;
     SetCraftDescription set_craft_description = 64;
     SetTankFeeds set_tank_feeds = 65;
+    // What only KSP's editor does: its tools, symmetry, angle snap,
+    // coordinate space, launch and exit.
+    EditorAction editor_action = 66;
   }
 }
 
@@ -1203,6 +1206,49 @@ message RenameCraft {
 // characters, and for control characters other than a line break.
 message SetCraftDescription {
   string description = 1;
+}
+
+// What only KSP's editor does: the buttons of stock's editor toolbar that
+// are not the craft document's (specs/topic-protocol.md §5.4, "The
+// editor's toolbar"). The server passes it on to KSP as the control
+// channel's EditorAction directive and answers OK once it has; KSP carries
+// it out with stock's own editor actions. What the editor then shows (the
+// tool, the symmetry, the snap, the coordinate space) is KSP's to say and
+// reaches the UI from KSP, not on this channel.
+// UNAVAILABLE unless the game is in the editor with KSP connected;
+// INVALID_ARGUMENT for a kind or an argument that is not one; LAUNCH is
+// REFUSED, with the reason, while the craft cannot be launched
+// (EditorCraft.problem).
+message EditorAction {
+  EditorActionKind kind = 1;
+  // TOOL: the tool (EditorTool). SYMMETRY: 0 one step more, 1 one step
+  // fewer (stock's left and right click). Zero for every other kind.
+  uint32 arg = 2;
+}
+
+enum EditorActionKind {
+  EDITOR_ACTION_KIND_UNSPECIFIED = 0;
+  EDITOR_ACTION_KIND_TOOL = 1;
+  EDITOR_ACTION_KIND_SYMMETRY = 2;
+  // Radial and mirror symmetry, one for the other.
+  EDITOR_ACTION_KIND_SYMMETRY_METHOD = 3;
+  // Angle snap on or off, whichever it is not.
+  EDITOR_ACTION_KIND_ANGLE_SNAP = 4;
+  // The offset and rotate tools' gizmo in the part's own axes or the
+  // editor's, whichever it is not.
+  EDITOR_ACTION_KIND_COORDINATE_SPACE = 5;
+  // Launch the craft document, as stock's Launch button does under Nova
+  // (to the editor's launch site): the scene changes when the launch is made.
+  EDITOR_ACTION_KIND_LAUNCH = 6;
+  // Leave the editor for the space centre.
+  EDITOR_ACTION_KIND_EXIT = 7;
+}
+
+enum EditorTool {
+  EDITOR_TOOL_PLACE = 0;
+  EDITOR_TOOL_OFFSET = 1;
+  EDITOR_TOOL_ROTATE = 2;
+  EDITOR_TOOL_ROOT = 3;
 }
 
 // The result arrives once the save is on disk. With a KSP client connected

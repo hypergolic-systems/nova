@@ -121,6 +121,10 @@ pub struct ScriptedClient {
     /// The craft's name and description each time the server gave them,
     /// in order: with a SetEditorCraft, or by themselves (SetCraftInfo).
     pub craft_infos: Vec<cp::SetCraftInfo>,
+    /// Every EditorAction directive received, in order: what a button of
+    /// stock's editor toolbar would have done. The stand-in has no tools
+    /// to carry them out with.
+    pub editor_actions: Vec<cp::EditorAction>,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -206,6 +210,7 @@ impl ScriptedClient {
             active_directives: Vec::new(),
             editor_crafts: Vec::new(),
             craft_infos: Vec::new(),
+            editor_actions: Vec::new(),
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -320,6 +325,7 @@ impl ScriptedClient {
                 self.editor_crafts.push(c);
             }
             Some(Kind::SetCraftInfo(i)) => self.craft_infos.push(i),
+            Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }
