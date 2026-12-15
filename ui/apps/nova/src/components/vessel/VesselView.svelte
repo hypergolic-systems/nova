@@ -44,9 +44,9 @@
   import StoreList from '../../ui/StoreList.svelte';
   import { fmtEta, fmtMet } from '../../ui/format';
   import { GLANCE_NOTICES, GLANCE_STORES, type Depth, type VesselViewModel } from '../../vessel/view-model';
-  import AccordionSection from '../common/AccordionSection.svelte';
+  import AccordionSection from '../common/AccordionSectionRedesign.svelte';
   import FileListModal from '../science/FileListModal.svelte';
-  import VesselHeader from './VesselHeader.svelte';
+  import VesselHeader from './VesselHeaderRedesign.svelte';
   import VesselSection from './VesselSection.svelte';
   import Instruments from './instruments/Instruments.svelte';
 
