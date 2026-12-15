@@ -44,9 +44,12 @@ document.adoptedStyleSheets = [
 applyUiSettings();
 
 // Capabilities Nova owns:
-//   flight/ui      — Nova draws navball, staging, tapes. (Dragonglass no
-//                    longer hides stock's flight chrome for it: its
-//                    hiders were removed in dragonglass@62fd082.)
+//   flight/ui      — Nova draws navball, staging, tapes. Dragonglass no
+//                    longer hides stock's flight chrome for it (its
+//                    hiders were removed in dragonglass@62fd082); stock's
+//                    flight stager is hidden by Nova.Client
+//                    (Editor.HideStockStaging as the flight scene starts,
+//                    Patches ShowHideStageStack), as in the editor.
 //   editor/paw     — Nova replaces stock right-click PAW with a context
 //                    menu. Stock PAW stays active in flight (no
 //                    flight/paw declared).
@@ -58,6 +61,8 @@ applyUiSettings();
 //                    asks DG to hide ApplicationLauncher (Engineer's
 //                    Report, Stock Δv, Alarm Clock, etc.) while in
 //                    the editor so the affordances don't double up.
+//                    (Stock's top toolbar, which Nova's EditorToolbar
+//                    replaces, is hidden by Nova.Client: EditorActions.cs.)
 const ksp = getKsp();
 ksp.connect().then(() => {
   ksp.send(GameTopic, 'setCapabilities', [

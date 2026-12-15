@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Editor-scene HUD root: the rack (EditorVesselPanel) and, under it at
-  // the right edge, Nova's staging stack. Two things share the right-click
-  // PAW pulse:
+  // Editor-scene HUD root: Nova's toolbar across the top (in place of
+  // stock's, which the mod hides), the rack (EditorVesselPanel) under it
+  // and, under the rack at the right edge, Nova's staging stack. Two
+  // things share the right-click PAW pulse:
   //
   //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
   //      panel's TANKS view scrolls + auto-expands the matching tank
@@ -31,6 +32,9 @@
   import { getKsp, useStageOps } from '@dragonglass/telemetry/svelte';
   import { PawTopic } from '@dragonglass/telemetry/core';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
+  import EditorToolbar from './components/editor/EditorToolbar.svelte';
+  import { useEditorState } from './components/editor/editor-state.svelte';
+  import { decodeEditorState, type EditorStateWire, type EditorToolState } from './components/editor/editor-state';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
   import StagerDock from './components/staging/StagerDock.svelte';
   import StagingStack from './components/staging/StagingStack.svelte';
@@ -42,6 +46,14 @@
   const stageOps = useStageOps();
   onDestroy(() => stageOps.setHighlightParts([]));
   const craft = useEditorCraft({ highlight: (ids) => stageOps.setHighlightParts(ids.map(String)) });
+  // What KSP's editor shows (read-only), for the toolbar to light.
+  const editorState = useEditorState();
+  // Dev only: what KSP's editor would show, set by hand (the browser has
+  // no KSP). __novaEditorState([2, 4, 0, 1, 2])
+  let devEditorState = $state<EditorToolState | null>(null);
+  if (import.meta.env.DEV) {
+    (window as unknown as { __novaEditorState: (f: EditorStateWire) => void }).__novaEditorState = (f) => (devEditorState = decodeEditorState(f));
+  }
 
   // ----- focusPartId (TANKS row focus) ---------------------------
 
@@ -104,6 +116,10 @@
   });
   onDestroy(unsubPaw);
 </script>
+
+<!-- Every action of the toolbar goes to nova-server; only what KSP's
+     editor shows (its tool, symmetry, snap) comes from Dragonglass. -->
+<EditorToolbar files={craft.files} status={craft.status} shows={editorState.current ?? devEditorState} />
 
 <EditorVesselPanel {craft} {focusPartId} />
 

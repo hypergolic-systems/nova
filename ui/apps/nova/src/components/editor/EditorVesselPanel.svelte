@@ -35,9 +35,9 @@
   }
   const { craft, focusPartId }: Props = $props();
 
-  // Clears KSP's editor button row (New/Load/Save/Launch) anchored in
-  // the top-right. Larger than flight's 48-px FlightTopBar inset.
-  const EDITOR_RACK_TOP = 56;
+  // Docks below Nova's editor toolbar (EditorToolbar, 48 px, in place of
+  // stock's, which is hidden), as flight's rack docks below FlightTopBar.
+  const EDITOR_RACK_TOP = 48;
 
   type SectionId = 'tanks' | 'power';
 

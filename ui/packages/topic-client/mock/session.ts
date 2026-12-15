@@ -7,6 +7,7 @@ import {
   AbsentReason,
   ClientMessageSchema,
   CommandStatus,
+  EditorActionKind,
   ProtocolVersion,
   RejectReason,
   Scene,
@@ -283,6 +284,29 @@ export class MockSession {
         : why.startsWith('there is already') ? CommandStatus.REFUSED
         : CommandStatus.INVALID_ARGUMENT;
       message = why ?? '';
+    }
+    else if (cmd.op.case === 'editorAction') {
+      // What only KSP's editor does: checked as the server checks it, and
+      // kept as the directive KSP would be sent (specs/topic-protocol.md §5.4).
+      const { kind, arg } = cmd.op.value;
+      const craft = this.world.craft;
+      if (kind < EditorActionKind.TOOL || kind > EditorActionKind.EXIT) {
+        status = CommandStatus.INVALID_ARGUMENT;
+        message = `there is no editor action ${kind}`;
+      } else if ((kind === EditorActionKind.TOOL && arg > 3) || (kind === EditorActionKind.SYMMETRY && arg > 1)) {
+        status = CommandStatus.INVALID_ARGUMENT;
+        message = `${arg} is not an argument of the editor action`;
+      } else if (!craft) {
+        status = CommandStatus.UNAVAILABLE;
+        message = 'the game is not in the editor';
+      } else if (kind === EditorActionKind.LAUNCH && craft.problem()) {
+        status = CommandStatus.REFUSED;
+        message = `the craft cannot be launched: ${craft.problem()}`;
+      } else {
+        this.world.editorActions.push({ kind, arg: kind === EditorActionKind.TOOL || kind === EditorActionKind.SYMMETRY ? arg : 0 });
+        status = CommandStatus.OK;
+        message = '';
+      }
     }
     const changes = this.world.drain();
     this.publishToOthers(changes);

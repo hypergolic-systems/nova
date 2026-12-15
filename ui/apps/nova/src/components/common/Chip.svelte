@@ -52,6 +52,8 @@
     /** Pin a minimum width so adjacent rate columns don't drift as
      *  the label changes between OFF / S1 / S2 etc. */
     minWidth?: string;
+    /** Nothing to do now (no step to undo): drawn faint, not clickable. */
+    disabled?: boolean;
   }
 
   let {
@@ -67,6 +69,7 @@
     onclick,
     children,
     minWidth,
+    disabled = false,
   }: Props = $props();
 
   // Latch with pressed=true should default to its on-intent visually
@@ -102,6 +105,7 @@
     aria-label={ariaLabel}
     aria-pressed={kind === 'latch' ? pressed : undefined}
     {title}
+    {disabled}
     {onclick}
   >
     <span class="nv-chip__led" aria-hidden="true"></span>

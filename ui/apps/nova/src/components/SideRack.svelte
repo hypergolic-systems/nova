@@ -30,8 +30,7 @@
   interface Props {
     children: Snippet;
     /** Inset from the viewport top, in px. Flight docks below its
-     *  48-px FlightTopBar; the editor passes a larger value to clear
-     *  KSP's launch/save/load button row in the top-right. */
+     *  48-px FlightTopBar, the editor below its 48-px EditorToolbar. */
     top?: number;
     /** localStorage key prefix for width + collapsed state. Distinct
      *  per scene so the editor rack's disposition is independent of

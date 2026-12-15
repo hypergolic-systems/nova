@@ -235,6 +235,9 @@ export class MockWorld {
   serveCatalog = true;
   /** Hold every command's answer this long, so a pending state can be seen. */
   commandDelayMs = 0;
+  /** Every EditorAction the server would have passed on to KSP, in order
+   *  (the mock has no KSP to carry them out). */
+  editorActions: { kind: number; arg: number }[] = [];
 
   /** The power fixture vessel 1 is launched with, and whether the flight
    *  script plays (the default fixture) or the vessel is left alone. */

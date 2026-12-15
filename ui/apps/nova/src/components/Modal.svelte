@@ -17,9 +17,12 @@
     /** Subtitle line, smaller, dim. Used for context like "12 files". */
     subtitle?: string;
     onClose: () => void;
+    /** `wide` (the default): most of the screen. `dialog`: as tall as its
+     *  contents, narrower, for a question or a short form. */
+    size?: 'wide' | 'dialog';
     children?: Snippet;
   }
-  const { open, title = '', subtitle = '', onClose, children }: Props = $props();
+  const { open, title = '', subtitle = '', onClose, size = 'wide', children }: Props = $props();
 
   let panel = $state<HTMLDivElement | null>(null);
 
@@ -68,6 +71,7 @@
     <div
       bind:this={panel}
       class="md__panel"
+      class:md__panel--dialog={size === 'dialog'}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -130,6 +134,12 @@
     -webkit-backdrop-filter: blur(14px) saturate(125%);
     outline: none;
     animation: md-panel-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .md__panel--dialog {
+    width: min(620px, 92vw);
+    height: auto;
+    max-height: 80vh;
   }
 
   .md__head {

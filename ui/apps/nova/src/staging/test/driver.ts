@@ -12,6 +12,7 @@ import { setNovaClient } from '@nova/topic-client/svelte';
 import EditorHost from './EditorHost.svelte';
 import FlightHost from './FlightHost.svelte';
 import { tanksDriver, type Tanks } from '../../components/editor/test/tanks-driver';
+import type { EditorStateWire } from '../../components/editor/editor-state';
 
 export async function until(what: string, cond: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -69,23 +70,27 @@ export interface Stack {
   tanks: Tanks;
   /** A part right-clicked in the scene (the PAW pulse EditorHud passes on). */
   focusPart(id: number): void;
-  /** The craft bar: undo, redo, new, open, save. */
+  /** What KSP's editor shows, as the NovaEditorState topic says it. */
+  editorState(frame: EditorStateWire): void;
+  /** The editor toolbar and its craft dialogs: undo, redo, new, open, save. */
   craft: CraftBarDriver;
   destroy(): void;
 }
 
-/** The craft bar and the craft browser under it. */
+/** The editor toolbar and the dialog open over it (open, save, a question). */
 export interface CraftBarDriver {
-  /** Everything the bar and its open panel say. */
+  /** Everything the toolbar, the refusal under it and the open dialog say. */
   text(): string;
-  /** Whether a button of the bar (or its panel) can be pressed. */
+  /** Whether a button of the open dialog (other than a saved craft's row's),
+   *  or else of the toolbar, can be pressed: by its text or its label. */
   enabled(label: string): boolean;
   click(label: string): void;
   /** The browser's rows: "Kerbal X in editor 19 4 8.63 t". */
   files(): string[];
   /** Press Open on a file's row. */
   open(file: string): void;
-  /** Type into the name field (save as) or the filter. */
+  /** Type into the open dialog's first field (the save dialog's name, the
+   *  open dialog's filter). */
   type(text: string): void;
   /** Type into the description's text area. */
   describe(text: string): void;
@@ -98,11 +103,13 @@ export interface CraftBarDriver {
   typeFile(name: string, text: string): void;
   /** Whether a button in a saved craft's row can be pressed. */
   fileEnabled(name: string, label: string, nth?: number): boolean;
+  /** The open dialog's title; '' when none is open. */
+  dialog(): string;
 }
 
 const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
 
-/** The editor's stack, craft bar and Tanks section. */
+/** The editor's stack, toolbar (with its craft dialogs) and Tanks section. */
 export function mountStack(client: TopicClient): Stack {
   return mountHost(client, EditorHost);
 }
@@ -189,47 +196,57 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
 
   const tanks = tanksDriver(() => target);
 
-  const bar = (): HTMLElement => target.querySelector<HTMLElement>('.cb')!;
-  const barButton = (label: string): HTMLButtonElement | undefined =>
-    [...(bar()?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((b) => clean(b.textContent) === label);
+  // The toolbar, the refusal under it, and the dialog open over the page
+  // (the Modal is portalled to the document's body).
+  const toolbar = (): HTMLElement | null => target.querySelector<HTMLElement>('.etb');
+  const dialogs = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.md__panel')];
+  const scopes = (): HTMLElement[] => [toolbar(), target.querySelector<HTMLElement>('.etb__refusal'), ...dialogs()].filter((e): e is HTMLElement => !!e);
+  const named = (b: HTMLButtonElement, label: string): boolean => clean(b.textContent) === label || b.getAttribute('aria-label') === label;
+  /** A dialog's own buttons (not a saved craft's row's) first, then the toolbar's. */
+  const barButton = (label: string): HTMLButtonElement | undefined => {
+    const inDialog = dialogs().flatMap((d) => [...d.querySelectorAll<HTMLButtonElement>('button')]).filter((b) => !b.closest('.cod__file, .cod__more'));
+    const onBar = [toolbar(), target.querySelector<HTMLElement>('.etb__refusal')].flatMap((e) => (e ? [...e.querySelectorAll<HTMLButtonElement>('button')] : []));
+    return [...inDialog, ...onBar].find((b) => named(b, label));
+  };
+  const dialogField = <T extends Element>(sel: string): T | null => {
+    for (const d of dialogs()) {
+      const el = d.querySelector<T>(sel);
+      if (el) return el;
+    }
+    return null;
+  };
   const fileRow = (name: string): HTMLElement => {
-    const el = q('.cf__item').find((r) => clean(r.querySelector('.cf__name')?.textContent).replace(/ in editor$/, '') === name);
+    const el = [...document.querySelectorAll<HTMLElement>('.cod__item')].find((r) => clean(r.querySelector('.cod__name')?.textContent).replace(/ in editor$/, '') === name);
     if (!el) throw new Error(`no saved craft row ${JSON.stringify(name)}: ${craft.files().join(' / ')}`);
     return el;
   };
   const fileButtons = (name: string, label: string): HTMLButtonElement[] =>
-    [...fileRow(name).querySelectorAll<HTMLButtonElement>('button')].filter((b) => clean(b.textContent) === label);
+    [...fileRow(name).querySelectorAll<HTMLButtonElement>('button')].filter((b) => named(b, label));
+  const typeInto = (el: HTMLInputElement | HTMLTextAreaElement | null, text: string, what: string): void => {
+    if (!el) throw new Error(`no ${what} to type in: ${craft.text()}`);
+    el.value = text;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+  };
   const craft: CraftBarDriver = {
-    text: () => clean(bar()?.textContent),
+    text: () => clean(scopes().map((e) => e.textContent).join(' ')),
     enabled: (label) => !!barButton(label) && !barButton(label)!.disabled,
     click(label) {
       const b = barButton(label);
-      if (!b || b.disabled) throw new Error(`the craft bar has no enabled button reading ${JSON.stringify(label)}: ${craft.text()}`);
+      if (!b || b.disabled) throw new Error(`the toolbar has no enabled button reading ${JSON.stringify(label)}: ${craft.text()}`);
       b.click();
       flushSync();
     },
-    files: () => q('.cf__file').map((r) => clean([...r.children].filter((c) => c.tagName !== 'BUTTON').map((c) => c.textContent).join(' '))),
+    files: () => [...document.querySelectorAll<HTMLElement>('.cod__file')].map((r) => clean([...r.children].filter((c) => c.tagName !== 'BUTTON' && !c.classList.contains('nv-chip')).map((c) => c.textContent).join(' '))),
     open(file) {
-      const row = q('.cf__file').find((r) => clean(r.querySelector('.cf__name')?.textContent).startsWith(file));
+      const row = [...document.querySelectorAll<HTMLElement>('.cod__file')].find((r) => clean(r.querySelector('.cod__name')?.textContent).startsWith(file));
       const b = row?.querySelector<HTMLButtonElement>('button');
       if (!b || b.disabled) throw new Error(`no saved craft ${JSON.stringify(file)} can be opened: ${craft.files().join(' / ')}`);
       b.click();
       flushSync();
     },
-    type(text) {
-      const input = bar().querySelector<HTMLInputElement>('.tf__input');
-      if (!input) throw new Error('the craft bar has no field to type in');
-      input.value = text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      flushSync();
-    },
-    describe(text) {
-      const area = bar().querySelector<HTMLTextAreaElement>('.cb__text');
-      if (!area) throw new Error('the craft bar has no description open');
-      area.value = text;
-      area.dispatchEvent(new Event('input', { bubbles: true }));
-      flushSync();
-    },
+    type: (text) => typeInto(dialogField<HTMLInputElement>('input'), text, 'field'),
+    describe: (text) => typeInto(dialogField<HTMLTextAreaElement>('textarea'), text, 'description'),
     file: (name) => clean(fileRow(name).textContent),
     fileButton(name, label, nth = 0) {
       const b = fileButtons(name, label)[nth];
@@ -237,17 +254,12 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
       b.click();
       flushSync();
     },
-    typeFile(name, text) {
-      const input = fileRow(name).querySelector<HTMLInputElement>('.tf__input');
-      if (!input) throw new Error(`the row of ${name} has no field open`);
-      input.value = text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      flushSync();
-    },
+    typeFile: (name, text) => typeInto(fileRow(name).querySelector<HTMLInputElement>('input'), text, `field in the row of ${name}`),
     fileEnabled: (name, label, nth = 0) => {
       const b = fileButtons(name, label)[nth];
       return !!b && !b.disabled;
     },
+    dialog: () => clean(dialogs()[0]?.querySelector('.md__title')?.textContent),
   };
 
   const rowOf = (el: HTMLElement): string => {
@@ -328,6 +340,10 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
     highlighted,
     tanks,
     focusPart: (id) => (app as unknown as { focusPart?(id: string): void }).focusPart?.(String(id)),
+    editorState(frame) {
+      (app as unknown as { editorState?(f: EditorStateWire): void }).editorState?.(frame);
+      flushSync();
+    },
     craft,
     destroy() {
       void unmount(app);
