@@ -11,26 +11,38 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nova_proto::control as cp;
+use prost::Message as _;
 
 use crate::logging::utc_millis;
 
-/// Batches queued for the writer before more are dropped.
-const QUEUE: usize = 1024;
+/// Bytes of batches queued for the writer before more are dropped: a stalled
+/// disk and a peer that keeps sending must not grow the server without end.
+const MAX_IN_FLIGHT: usize = 64 << 20;
+/// What a queued job is counted as beyond its encoded size, so that empty
+/// batches are bounded too.
+const JOB_OVERHEAD: usize = 64;
+/// How long shutdown waits for the queue to be written.
+const FINISH_WAIT: Duration = Duration::from_secs(3);
 
 enum Job {
-    /// A new session: truncate the file.
+    /// A new session: truncate the file. Never dropped: the channel is
+    /// unbounded and the bound is on the bytes of `Lines`.
     Start,
-    Lines(cp::KspLog),
+    Lines(cp::KspLog, usize),
 }
 
 /// The handle the network layer holds.
 pub struct KspLogFile {
-    tx: SyncSender<Job>,
+    tx: Sender<Job>,
+    in_flight: Arc<AtomicUsize>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// A batch was dropped because the writer is behind; said once.
+    /// A batch was dropped because the writer is behind; said once a session.
     overflow_said: bool,
 }
 
@@ -39,52 +51,62 @@ impl KspLogFile {
     ///
     /// [`start`]: KspLogFile::start
     pub fn new(data_dir: &Path) -> Self {
-        let (tx, rx) = sync_channel(QUEUE);
+        let (tx, rx) = channel();
+        let in_flight = Arc::new(AtomicUsize::new(0));
         let file = path(data_dir);
-        let thread = match std::thread::Builder::new().name("ksp-log".into()).spawn(move || write_loop(&file, rx)) {
+        let counter = in_flight.clone();
+        let thread = match std::thread::Builder::new().name("ksp-log".into()).spawn(move || write_loop(&file, rx, &counter)) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::warn!(target: "ksp", "KSP's log will not be written: no thread for it: {e}");
                 None
             }
         };
-        KspLogFile { tx, thread, overflow_said: false }
+        KspLogFile { tx, in_flight, thread, overflow_said: false }
     }
 
     /// Write what is queued and stop: the last lines before KSP's Goodbye
-    /// are the ones most worth having.
+    /// are the ones most worth having. A disk that does not answer within
+    /// [`FINISH_WAIT`] is given up on.
     pub fn finish(self) {
         let KspLogFile { tx, thread, .. } = self;
         drop(tx);
-        if let Some(t) = thread {
-            let _ = t.join();
+        let Some(t) = thread else { return };
+        let until = Instant::now() + FINISH_WAIT;
+        while !t.is_finished() {
+            if Instant::now() > until {
+                log::warn!(target: "ksp", "KSP's log was not written out within {FINISH_WAIT:?}; giving up on the rest");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = t.join();
     }
 
     /// A KSP session begins: the file starts again.
     pub fn start(&mut self) {
         self.overflow_said = false;
-        self.send(Job::Start);
+        let _ = self.tx.send(Job::Start);
     }
 
     pub fn write(&mut self, batch: cp::KspLog) {
-        self.send(Job::Lines(batch));
-    }
-
-    fn send(&mut self, job: Job) {
-        match self.tx.try_send(job) {
-            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-            Err(TrySendError::Full(_)) => {
-                if !self.overflow_said {
-                    self.overflow_said = true;
-                    log::warn!(target: "ksp", "KSP's log is arriving faster than it can be written; dropping some of it");
-                }
+        let size = batch.encoded_len() + JOB_OVERHEAD;
+        let before = self.in_flight.fetch_add(size, Ordering::AcqRel);
+        if before + size > MAX_IN_FLIGHT {
+            self.in_flight.fetch_sub(size, Ordering::AcqRel);
+            if !self.overflow_said {
+                self.overflow_said = true;
+                log::warn!(target: "ksp", "KSP's log is arriving faster than it can be written; dropping some of it");
             }
+            return;
+        }
+        if self.tx.send(Job::Lines(batch, size)).is_err() {
+            self.in_flight.fetch_sub(size, Ordering::AcqRel);
         }
     }
 }
 
-fn write_loop(path: &Path, rx: Receiver<Job>) {
+fn write_loop(path: &Path, rx: Receiver<Job>, in_flight: &AtomicUsize) {
     let mut file: Option<BufWriter<File>> = None;
     // The failure has been said (once per session).
     let mut failed = false;
@@ -104,13 +126,16 @@ fn write_loop(path: &Path, rx: Receiver<Job>) {
                     Err(e) => fail(&mut failed, "open", e),
                 }
             }
-            Job::Lines(batch) => {
-                let Some(f) = file.as_mut() else { continue };
-                let written = write_batch(f, &batch).and_then(|()| f.flush());
-                if let Err(e) = written {
-                    fail(&mut failed, "write", e);
-                    file = None;
+            Job::Lines(batch, size) => {
+                if let Some(f) = file.as_mut() {
+                    let written = write_batch(f, &batch).and_then(|()| f.flush());
+                    if let Err(e) = written {
+                        fail(&mut failed, "write", e);
+                        file = None;
+                    }
                 }
+                drop(batch);
+                in_flight.fetch_sub(size, Ordering::AcqRel);
             }
         }
     }

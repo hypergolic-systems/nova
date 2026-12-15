@@ -385,8 +385,11 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                 Input::Control(id, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::KspLog(batch)) }) => {
                     if log_conn == Some(id) {
                         ksp_log.write(batch);
-                    } else {
-                        log::debug!(target: "ksp", "connection {id} sent KSP's log before it was welcomed; dropped");
+                    } else if let Some(tx) = router.control.remove(&id) {
+                        // As the core treats any other message before Hello.
+                        // Its task reports ControlClosed once it has gone.
+                        log::warn!(target: "control", "connection {id} sent KSP's log before it was welcomed; closing it");
+                        let _ = tx.try_send(Out::Close);
                     }
                     continue;
                 }

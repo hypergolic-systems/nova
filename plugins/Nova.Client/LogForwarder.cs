@@ -107,6 +107,7 @@ namespace Nova.Client {
       if (!(field?.GetValue(stock) is StreamWriter file) || ReferenceEquals(file, StreamWriter.Null)) return false;
       // Said first, so that it is KSP.log's last line.
       Log.Info("KSP.log is off from here on: KSP's log is streamed to nova-server, which writes it to " + whereItGoes);
+      // Stock's LastError and LastStackTrace (read by its ConsoleCommands) are set in LogToFile and stop updating here.
       KSPLog.RemoveLogCallback((Application.LogCallback)Delegate.CreateDelegate(typeof(Application.LogCallback), stock, "LogToFile"));
       // A null stream that stock's OnDestroy may flush and close, and that a
       // message already on its way on another thread writes to harmlessly.

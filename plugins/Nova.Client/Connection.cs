@@ -20,6 +20,7 @@ namespace Nova.Client {
     readonly TcpClient tcp;
     readonly Stream stream;
     readonly ConcurrentQueue<ServerToClient> inbox = new ConcurrentQueue<ServerToClient>();
+    // Unbounded: log batches (LogForwarder) add to it while a remote link stalls.
     readonly BlockingCollection<ClientToServer> outbox = new BlockingCollection<ClientToServer>(new ConcurrentQueue<ClientToServer>());
     readonly Thread reader;
     readonly Thread writer;

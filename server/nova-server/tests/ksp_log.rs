@@ -68,12 +68,15 @@ fn ksp_log_lands_in_the_data_dir_one_file_per_session() {
         "{text}"
     );
 
-    // A second client is refused (another is connected) and does not
-    // touch the session's file; nor does a batch from a connection the
-    // server has not welcomed.
+    // A batch from a connection the server has not welcomed is not written,
+    // and the connection is closed, as for any message before Hello.
     let a = server.process.announcement.clone();
+    let mut stranger = Connection::open(&a.control).unwrap();
+    stranger.send(Kind::KspLog(cp::KspLog { dropped: 0, lines: vec![line(cp::KspLogKind::Log, "not welcomed", "")] })).unwrap();
+    assert!(stranger.recv_or_eof().unwrap().is_none(), "closed by the server");
+    // A second client is refused (another is connected) and does not
+    // touch the session's file.
     let mut other = Connection::open(&a.control).unwrap();
-    other.send(Kind::KspLog(cp::KspLog { dropped: 0, lines: vec![line(cp::KspLogKind::Log, "not welcomed", "")] })).unwrap();
     let reject = other.hello(cp::PROTOCOL, &a.token, "").unwrap().unwrap_err();
     assert_eq!(reject.reason, cp::RejectReason::Busy as i32);
     c.new_game().unwrap();

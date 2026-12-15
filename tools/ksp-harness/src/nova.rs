@@ -1412,7 +1412,7 @@ fn no_server(ctx: &mut Ctx) -> Result<()> {
     let dialogs = ctx.call("dialogs", json!({}))?;
     ctx.check(dialogs.as_array().is_some_and(|a| a.iter().any(|d| d == "Nova")), format!("the player is shown a dialog ({dialogs})"))?;
     let errors = logged_errors(ctx, &json!(0))?;
-    ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] nova-server is not available:"), format!("and it is in KSP.log, once: {errors:?}"))?;
+    ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] nova-server is not available:"), format!("and it is logged once (the driver's log hook): {errors:?}"))?;
     ctx.check(s["simulated_parts"] == json!([]), "stock parts keep their stock modules: the game is plain stock")?;
 
     ctx.step("stock still works: a stock save is written");
@@ -1445,7 +1445,7 @@ fn server_lost(ctx: &mut Ctx) -> Result<()> {
     let dialogs = ctx.call("dialogs", json!({}))?;
     ctx.check(dialogs.as_array().is_some_and(|a| a.iter().any(|d| d == "Nova")), "the player is shown a dialog")?;
     let errors = logged_errors(ctx, &baseline)?;
-    ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] nova-server is not available:"), format!("and it is in KSP.log, once: {errors:?}"))?;
+    ctx.check(errors.len() == 1 && errors[0].starts_with("[Nova] nova-server is not available:"), format!("and it is logged once (the driver's log hook): {errors:?}"))?;
     Ok(())
 }
 
