@@ -92,6 +92,10 @@ export interface GenRow {
   /** An RTG's loss over the next Kerbin year, watts. */
   decline?: number;
   control?: PowerControl;
+  /** A panel that is out and unfolds: the command that folds it, whether
+   *  or not it retracts. No chip offers it for one that does not; the
+   *  server is the one that says no (POW-27). */
+  retract?: PowerCommand;
 }
 
 export interface SolarGroup {
@@ -144,7 +148,7 @@ export interface BatteryRow {
   capacity: number;
   /** Watts, positive while charging. */
   rate: number;
-  /** Its own charge gauge (POW-8). */
+  /** Its own charge gauge (30 % and 10 %; issue #111). */
   severity?: 'caution' | 'warning';
 }
 
@@ -165,7 +169,7 @@ export interface PowerModel {
     rate: number;
     /** Time to empty or to full. */
     eta?: string;
-    /** The alarms raised on the charge (POW-7, POW-8), in words. */
+    /** The alarms raised on the charge (POW-7; the gauges, issue #111), in words. */
     alarms: { text: string; severity: 'caution' | 'warning' }[];
     facts: PowerFact[];
     batteries: BatteryRow[];
@@ -671,6 +675,9 @@ export function powerFromServer(input: ServerPowerInput, ut: number): PowerModel
           });
           return;
         case PowerDeviceKind.TEST_LOAD:
+          // A debugging aid, not a player feature (POW-21 deleted, issue
+          // #115): shown only while something switched it on.
+          if (!d.on) return;
           testLoads.push({
             ...base, kind: 'testLoad', icon: 'command', served: 'after',
             subname: { text: 'test load' },
@@ -700,7 +707,7 @@ export function powerFromServer(input: ServerPowerInput, ut: number): PowerModel
     const capacity = batteries.reduce((a, x) => a + x.capacity, 0);
     const rate = batteries.reduce((a, x) => a + x.rate, 0);
     const alarms: { text: string; severity: 'caution' | 'warning' }[] = [];
-    // POW-8: the batteries' total against 30 % and 10 %.
+    // The batteries' total against 30 % and 10 % (issue #111).
     const gauge = input.bus?.gauge ?? ChargeGauge.NOMINAL;
     if (gauge === ChargeGauge.ALERT) alarms.push({ text: 'Charge below 10 %', severity: 'warning' });
     else if (gauge === ChargeGauge.CAUTION) alarms.push({ text: 'Charge below 30 %', severity: 'caution' });
@@ -752,6 +759,7 @@ function panelRow(
       details.push('still giving power');
       break;
     case DeployState.EXTENDED:
+      row.retract = { op: 'deploy', partId: part, deployed: false };
       if (dep?.retractable) {
         retractable.push(part);
         row.control = retractChip(part, pending);

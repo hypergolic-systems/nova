@@ -144,14 +144,23 @@ describe('the power section from nova-server (POW-26)', () => {
     expect(JSON.stringify(m)).not.toMatch(/Part \d/);
   });
 
-  it('a switch of vessel leaves none of the previous vessel\'s rows', () => {
-    const other = powerFromServer({
+  it('a switch of vessel shows none of the previous vessel\'s rows, whichever topic arrives first', () => {
+    // The new vessel: one battery, part 50.
+    const next = {
       power: new Map([[50, create(PartPowerSchema, { part: 50, battery: { charge: ramp(10, 0, 20), capacity: 20 } })]]),
       parts: [{ id: 50, title: 'Z-200' }],
-    }, UT);
-    expect(other.generation).toBeUndefined();
-    expect(other.consumption).toBeUndefined();
-    expect(other.storage!.batteries.map((b) => b.title)).toEqual(['Z-200']);
+    };
+    // Its structure has arrived, the power still the old vessel's: no rows.
+    const structureFirst = powerFromServer({ ...served(), parts: next.parts }, UT);
+    expect(structureFirst).toEqual({ editor: false, generation: undefined, consumption: undefined, storage: undefined });
+    // Its power has arrived, the structure still the old vessel's: no rows.
+    const powerFirst = powerFromServer({ power: next.power, parts: STRUCTURE }, UT);
+    expect(powerFirst).toEqual({ editor: false, generation: undefined, consumption: undefined, storage: undefined });
+    // Both: only the new vessel's.
+    const both = powerFromServer(next, UT);
+    expect(both.generation).toBeUndefined();
+    expect(both.consumption).toBeUndefined();
+    expect(both.storage!.batteries.map((b) => b.title)).toEqual(['Z-200']);
   });
 
   it('three groups, each with its total', () => {
@@ -162,11 +171,11 @@ describe('the power section from nova-server (POW-26)', () => {
     expect(m.storage).toMatchObject({ stored: 630_000, capacity: 1_260_000, rate: -100 });
   });
 
-  it('POW-8: the charge says when it reaches its bound', () => {
+  it('the charge says when it reaches its bound (issue #111)', () => {
     expect(model().storage!.eta).toBe('empty in 1h 45m');
   });
 
-  it('POW-8: the vessel\'s charge raises a caution below 30 % and an alert below 10 %; each battery has its own gauge', () => {
+  it('the vessel\'s charge raises a caution below 30 % and an alert below 10 %; each battery has its own gauge (issue #111)', () => {
     expect(model().storage!.alarms).toEqual([]);
     const caution = model({ bus: ChargeGauge.CAUTION, okto: ChargeGauge.ALERT });
     expect(caution.storage!.alarms).toEqual([{ text: 'Charge below 30 %', severity: 'caution' }]);
@@ -189,6 +198,10 @@ describe('the power section from nova-server (POW-26)', () => {
     const ox4 = genRow(m, OX4);
     expect(ox4.control).toBeUndefined();
     expect(ox4.detail).toMatch(/^does not retract/);
+    // The command exists all the same: the server is the one that refuses it.
+    expect(ox4.retract).toEqual({ op: 'deploy', partId: OX4, deployed: false });
+    expect(commandKey(ox4.retract!)).toBe(`solar/${OX4}/retract`);
+    expect(spw.retract).toBeUndefined();
     // The group extends every folded panel, in one command.
     expect(m.generation!.solar!.control).toMatchObject({ label: 'EXT ALL', command: { op: 'deployAll', partIds: [SPW], deployed: true } });
 
@@ -257,17 +270,21 @@ describe('the power section from nova-server (POW-26)', () => {
       [TITLES[LIGHT], 'light', 'after'],
       [TITLES[OKTO], 'testLoad', 'after'],
     ]);
+    // The test load (a debugging aid, issue #115) stands in for a load
+    // served after.
     const test = loads(m)[3];
     expect(test.subname?.text).toBe('test load');
     expect(test.detail).toBe('gets 325 W of 1.00 kW');
     expect(m.consumption!.facts).toEqual([{ label: 'Not served: loads served after are shed first', watts: 675 }]);
   });
 
-  it('POW-21: each test load is a switch', () => {
-    const off = loads(model()).find((r) => r.kind === 'testLoad')!;
-    expect(off).toMatchObject({ rate: 0, control: { kind: 'latch', label: 'LOAD', pressed: false, command: { op: 'testLoad', partId: OKTO, on: true } } });
+  it('issue #115: the test load is not a player feature: no row while it is off, no chip where the caller cannot send it', () => {
+    expect(loads(model()).find((r) => r.kind === 'testLoad')).toBeUndefined();
     const on = loads(model({ test: { on: true, power: 1000 } })).find((r) => r.kind === 'testLoad')!;
-    expect(on).toMatchObject({ rate: 1000, control: { pressed: true, intent: 'warn', command: { op: 'testLoad', partId: OKTO, on: false } } });
+    expect(on).toMatchObject({ rate: 1000, control: { command: { op: 'testLoad', partId: OKTO, on: false } } });
+    // The rack sends no SetTestLoad from a chip.
+    const rack = powerFromServer({ ...served({ test: { on: true, power: 1000 } }), parts: STRUCTURE, ops: new Set(['deploy', 'deployAll', 'coolerStage']) }, UT);
+    expect(loads(rack).find((r) => r.kind === 'testLoad')).toMatchObject({ rate: 1000, control: undefined });
   });
 
   it('POW-23, POW-27: each light has its switch', () => {
@@ -278,9 +295,9 @@ describe('the power section from nova-server (POW-26)', () => {
   });
 
   it('a control the server has no command for is not offered (the light switch, issue #113)', () => {
-    const m = powerFromServer({ ...served(), parts: STRUCTURE, ops: new Set(['deploy', 'deployAll', 'testLoad', 'coolerStage']) }, UT);
+    const m = powerFromServer({ ...served({ cooler: { stage: 1, maxStage: 2, power: 75 } }), parts: STRUCTURE, ops: new Set(['deploy', 'deployAll', 'coolerStage']) }, UT);
     expect(loads(m).find((r) => r.kind === 'light')!.control).toBeUndefined();
-    expect(loads(m).find((r) => r.kind === 'testLoad')!.control).toBeDefined();
+    expect(loads(m).find((r) => r.kind === 'cooler')!.control).toBeDefined();
   });
 
   it('TANK-53, POW-27: a cryocooler shows its stage, heat and boil-off, and steps its stage from its row', () => {

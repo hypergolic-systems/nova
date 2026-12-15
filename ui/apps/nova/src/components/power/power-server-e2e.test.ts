@@ -42,6 +42,8 @@ describe.skipIf(!serverAvailable)('the flight power section against the real nov
   /** The server's own word on a part's first device of a kind. */
   const device = (part: string, kind: PowerDeviceKind) => power?.parts.find((p) => p.part === ids[part])?.devices.find((d) => d.kind === kind);
   const labels = (name: string): string[] => view.chips(name).map((c) => c.label);
+  /** Switch the test load as a debugging aid does (issue #115): no chip offers it. */
+  const testLoad = (on: boolean): void => view.command({ op: 'testLoad', partId: ids['probeCoreOcto.v2'], on });
   /** Advance the flight and wait for the view to have the frame. */
   const step = async (line: string): Promise<void> => {
     await flight.send(line);
@@ -77,7 +79,9 @@ describe.skipIf(!serverAvailable)('the flight power section against the real nov
     expect(device('FuelCell', PowerDeviceKind.FUEL_CELL)?.on).toBe(false);
     // The OKTO's avionics, served first (POW-18, POW-61).
     expect(view.row(OKTO)).toMatch(/5\.00 ?W$/);
-    expect(view.all()).toMatch(/Served first.*Probodobodyne OKTO.*Served after/);
+    expect(view.all()).toMatch(/Served first.*Probodobodyne OKTO/);
+    // The test load is off, so it has no row (issue #115).
+    expect(view.row(LOAD)).toBe('');
   });
 
   it('POW-10: at night the fixed panel is in shadow; at sunrise it gives power', async () => {
@@ -116,9 +120,11 @@ describe.skipIf(!serverAvailable)('the flight power section against the real nov
   });
 
   it('POW-27: a retract the server refuses is said in its words, and nothing changes', async () => {
-    // No chip offers it; this is the path a chip takes, for the panel the
-    // server will not fold.
-    view.command({ op: 'deploy', partId: ids.solarPanels4, deployed: false });
+    // No chip offers it, but the model has the command; this is the path a
+    // chip takes, for the panel the server will not fold.
+    const retract = view.model().generation!.solar!.rows.find((r) => r.title === OX4)!.retract!;
+    expect(retract).toEqual({ op: 'deploy', partId: ids.solarPanels4, deployed: false });
+    view.command(retract);
     await until('the refusal', () => view.refusal() !== '');
     expect(view.refusal()).toBe('OX-4L 1x6 Photovoltaic Panels cannot be retracted once extended.');
     expect(device('solarPanels4', PowerDeviceKind.SOLAR_PANEL)!.deploy!.state).toBe(DeployState.EXTENDED);
@@ -137,17 +143,16 @@ describe.skipIf(!serverAvailable)('the flight power section against the real nov
     expect(labels(SPW)).toEqual(['EXT']);
   });
 
-  it('POW-21: the test load is a switch; on, it draws and the batteries run down', async () => {
-    expect(view.row(LOAD)).toMatch(/LOAD.*0\.00 ?W$/);
-    view.press(LOAD, 'LOAD');
-    await until('the test load on', () => device('probeCoreOcto.v2', PowerDeviceKind.TEST_LOAD)?.on === true && !/ 0\.00 ?W$/.test(view.row(LOAD)));
-    expect(view.chips(LOAD)).toEqual([{ label: 'LOAD', pending: false }]);
-    expect(view.row(LOAD)).toMatch(/LOAD [\d.]+ ?k?W$/);
-    // The charge says when it will be empty (POW-8).
+  it('issue #115: the test load is no player feature: no row while off, no chip; switched on (a debugging aid), it draws and the batteries run down', async () => {
+    expect(view.row(LOAD)).toBe('');
+    testLoad(true);
+    await until('the test load on', () => device('probeCoreOcto.v2', PowerDeviceKind.TEST_LOAD)?.on === true && /[1-9][\d.]* ?k?W$/.test(view.row(LOAD)));
+    expect(view.chips(LOAD)).toEqual([]);
+    // The charge says when it will be empty (issue #111).
     expect(view.all()).toMatch(/empty in \d/);
   });
 
-  it('POW-8: the charge turns to caution below 30 %', async () => {
+  it('the charge turns to caution below 30 % (issue #111)', async () => {
     expect(view.alarms()).toEqual([]);
     await step('until bus-below 0.3');
     await until('the caution', () => view.alarms().includes('Charge below 30 %'));
@@ -160,15 +165,16 @@ describe.skipIf(!serverAvailable)('the flight power section against the real nov
     expect(view.under(CELL)).toMatch(/running, stops above 80%/);
     expect(device('FuelCell', PowerDeviceKind.FUEL_CELL)!.on).toBe(true);
     // Running, it carries the test load: the batteries charge again.
-    view.press(LOAD, 'LOAD');
+    testLoad(false);
     await until('the test load off', () => device('probeCoreOcto.v2', PowerDeviceKind.TEST_LOAD)?.on === false);
     await step('until cell-off');
     await until('the cell standing by', () => /starts below 20%/.test(view.under(CELL)));
     expect(view.alarms()).toEqual([]);
+    expect(view.row(LOAD)).toBe('');
   });
 
-  it('POW-8, POW-16, POW-61: once the cell\'s store runs dry the charge falls to an alert below 10 %, and the load served after is shed', async () => {
-    view.press(LOAD, 'LOAD');
+  it('POW-16, POW-61: once the cell\'s store runs dry the charge falls to an alert below 10 % (issue #111), and the load served after is shed', async () => {
+    testLoad(true);
     await until('the test load on', () => device('probeCoreOcto.v2', PowerDeviceKind.TEST_LOAD)?.on === true);
     await step('until cell-dry');
     await step('until bus-below 0.1');

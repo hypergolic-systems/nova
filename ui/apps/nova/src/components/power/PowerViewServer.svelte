@@ -13,11 +13,11 @@
   // the levels shown here are sampled on the simulation clock, ten times a
   // second.
   //
-  // Commands go as SetSolarDeployed, SetTestLoad and SetTankCooling. A
-  // chip is held pending until the server answers, which it does after
-  // the frames that show the effect; a refusal is shown in its words.
-  // The server has no command to switch a light yet (issue #113), so no
-  // light switch is offered.
+  // Chips send SetSolarDeployed and SetTankCooling. A chip is held
+  // pending until the server answers, which it does after the frames that
+  // show the effect; a refusal is shown in its words. No light switch is
+  // offered (no SetLight yet, issue #113), and no test-load chip (a
+  // debugging aid, issue #115: `command` still sends SetTestLoad).
 
   import { SessionTopic, VesselPowerTopic, VesselStructureTopic, VesselTanksTopic, describeFailure } from '@nova/topic-client/core';
   import { useCommands, useSimClock, useTopic } from '@nova/topic-client/svelte';
@@ -38,7 +38,10 @@
   const power = useTopic(VesselPowerTopic, () => vesselId);
   const tanks = useTopic(VesselTanksTopic, () => vesselId);
 
-  const OPS: ReadonlySet<PowerCommand['op']> = new Set(['deploy', 'deployAll', 'testLoad', 'coolerStage']);
+  // No light switch (no SetLight, issue #113), and no test-load chip: the
+  // test load is a debugging aid, not a player feature (issue #115). It
+  // can still be sent through `command` (tests).
+  const OPS: ReadonlySet<PowerCommand['op']> = new Set(['deploy', 'deployAll', 'coolerStage']);
 
   const model = $derived(
     powerFromServer(
