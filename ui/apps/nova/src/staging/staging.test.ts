@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES, buildCraftFixture } from '../../../../packages/topic-client/mock/craft';
 import { buildLiveStaging, buildStaging, craftStatus, splitGroup } from './build';
 import { intentFor, nextTarget, placesTopDown, targetAt, targetKey, type Carried, type DropTarget, type RowBox } from './drop';
-import { stagingHeadline, type CraftDoc, type StagingIntent } from './model';
+import { fmtDeltaV, fmtTwr, stagingHeadline, type CraftDoc, type StagingIntent } from './model';
 import { commandFor, craftFromWire, loadoutCommand } from './wire';
 
 const fixture = (name: string): CraftDoc => craftFromWire(create(EditorCraftSchema, buildCraftFixture(name)!.payload()));
@@ -299,5 +299,42 @@ describe('the wire adapter', () => {
     })));
     expect(doc.stages.map((s) => s.looseParts)).toEqual([1, 1, 0]);
     expect(doc.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks])).toEqual(wire.parts.map((p) => [p.tankVolume, p.dryMass, p.tankHolds, p.tanks.map((t) => ({ resource: t.resource, capacity: t.capacity, amount: t.amount, tier: t.tier }))]));
+  });
+});
+
+describe('per-stage delta-v in the stack (STAGE-29, STAGE-52, STAGE-60)', () => {
+  const wire = (problem = '') => craftFromWire(create(EditorCraftSchema, {
+    revision: 1n,
+    name: 'Two',
+    root: 1,
+    parts: [{ id: 1, title: 'A', stageable: true, engine: true, stage: 7 }, { id: 2, parent: 1, title: 'B', stageable: true, engine: true, stage: 8 }],
+    stages: [
+      { id: 7, parts: [1], preview: problem ? {} : { deltaV: 1800.4, twr: 1.523, burnTime: 60 } },
+      { id: 8, parts: [2], preview: problem ? {} : { deltaV: 2400.6, twr: 12.34, burnTime: 90 } },
+    ],
+    previewProblem: problem,
+  }));
+
+  it('each stage carries what is left from its ignition, and the craft its total', () => {
+    const built = buildStaging(wire());
+    expect(built.stages.map((s) => s.deltaVFromHere)).toEqual([1800.4 + 2400.6, 2400.6]);
+    expect(built.deltaV).toBeCloseTo(4201);
+    expect(stagingHeadline({ status: 'ready', ...built })).toBe('2 stages  Δv 4,201 m/s');
+  });
+
+  it('STAGE-52: a craft that cannot be burnt has no delta-v anywhere', () => {
+    const built = buildStaging(wire('it uses a part with no Nova definition'));
+    expect(built.deltaV).toBeUndefined();
+    expect(built.stages.every((s) => s.deltaVFromHere === undefined)).toBe(true);
+    expect(stagingHeadline({ status: 'ready', ...built })).toBe('2 stages');
+  });
+
+  it('writes the figures as the old stack did: whole m/s grouped, TWR to two places, a dash for none', () => {
+    expect(fmtDeltaV(12345.6)).toBe('12,346');
+    expect(fmtDeltaV(0)).toBe('—');
+    expect(fmtTwr(1.523)).toBe('1.52');
+    expect(fmtTwr(12.34)).toBe('12.3');
+    expect(fmtTwr(123.4)).toBe('123');
+    expect(fmtTwr(0)).toBe('—');
   });
 });

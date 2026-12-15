@@ -55,10 +55,10 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
   let doc: EditorCraft | undefined;
 
   /** One of the editor's moves, made by the stand-in for KSP. */
-  async function editor(move: 'detach' | 'attach'): Promise<void> {
+  async function editor(move: 'detach' | 'attach' | `add ${string} ${number}`): Promise<void> {
     const answer = new Promise<string>((resolve) => pilotLines.once('line', resolve));
     pilot.stdin!.write(move + '\n');
-    expect(await answer).toMatch(/^ok revision=\d+$/);
+    expect(await answer).toMatch(/^ok (key=\d+ )?revision=\d+$/);
   }
 
   /** What the server's document says the firing order is: per stage, how
@@ -364,5 +364,18 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     await done(BOOSTERS, 'the automatic loadout', () => tanks().slices(BOOSTERS).length === 2 && tanks().slices(BOOSTERS)[0] === 'RP1 1350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1350 0, Liquid Oxygen 1650 0'));
     expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
+  });
+
+  // Last: the craft cannot be burnt from here on.
+  it('STAGE-52: a craft that cannot be launched shows no delta-v, and says why', async () => {
+    await editor('add someOtherModsPod 1');
+    await until('the problem', () => stack.text('[data-test=preview-problem]') !== '');
+    expect(doc!.previewProblem).not.toBe('');
+    expect(stack.text('[data-test=preview-problem]')).toBe(`No Δv: ${doc!.previewProblem}`);
+    const figures = stack.figures();
+    expect(figures.length).toBeGreaterThan(0);
+    // No figure on any card, and no running total at all.
+    expect(figures.every((f) => f.dv === '—' && f.twr === '—' && f.tot === '')).toBe(true);
+    expect(stack.text('[data-test=headline]')).toMatch(/^\d+ stages$/);
   });
 });
