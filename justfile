@@ -356,11 +356,17 @@ client-install ksp_path: client-build
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
     # Where Dragonglass is installed, the bridge that publishes Nova's
-    # in-game topic on it (NovaVesselPointer). Nova.Client runs without.
-    if [ -d "$ksp/GameData/Dragonglass" ] && [ -n "{{dragonglass_path}}" ]; then
+    # in-game topics on it (NovaVesselPointer, NovaServer) and routes KSP's
+    # scenes to Nova's UI, and the UI bundle itself: Dragonglass's import
+    # map names GameData/Nova/UI/<entry>.js @nova/<entry>. Nova.Client runs
+    # without.
+    if [ -d "$ksp/GameData/Dragonglass_Telemetry" ] && [ -n "{{dragonglass_path}}" ]; then
         just client-dragonglass-build
         cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
-        echo "Dragonglass is installed: added Nova.Client.Dragonglass.dll"
+        just ui-build
+        mkdir -p "$ksp/GameData/Nova/UI"
+        cp -R ui/apps/nova/dist/. "$ksp/GameData/Nova/UI/"
+        echo "Dragonglass is installed: added Nova.Client.Dragonglass.dll and the UI (GameData/Nova/UI)"
     fi
     echo "Installed → $ksp/GameData/Nova"
 

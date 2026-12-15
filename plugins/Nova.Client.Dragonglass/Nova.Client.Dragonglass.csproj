@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The one place Nova.Client meets Dragonglass: the NovaVesselPointer topic
-    (VesselPointerTopic.cs). A separate assembly, installed only where
+    The one place Nova.Client meets Dragonglass: the NovaVesselPointer and
+    NovaServer topics (VesselPointerTopic.cs, ServerTopic.cs) and Nova's
+    scene routes (SceneRoutes.cs). A separate assembly, installed only where
     Dragonglass is, so that Nova.Client itself has no reference to it.
 
     Builds against Dragonglass.Telemetry.dll from $(DragonglassPath)

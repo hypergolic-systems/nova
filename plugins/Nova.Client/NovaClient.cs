@@ -140,6 +140,7 @@ namespace Nova.Client {
 
     void OnApplicationQuit() {
       quitting = true;
+      UiHandoff.Withdraw();
       if (connection != null) {
         connection.Send(new P.ClientToServer { Goodbye = new P.Goodbye() });
         connection.Close();
@@ -162,6 +163,7 @@ namespace Nova.Client {
       if (State == Link.Failed) return;
       State = Link.Failed;
       Failure = why;
+      UiHandoff.Withdraw();
       Log.Error("nova-server is not available: " + why + " (" + ServerLog() + ")");
       if (HighLogic.LoadedSceneIsFlight && !FlightDriver.Pause) FlightDriver.SetPause(true, false);
     }
