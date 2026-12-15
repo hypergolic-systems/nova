@@ -32,13 +32,17 @@
 //! It is recomputed only when the document changes (its revision), never
 //! per frame: [`Preview::of`] is pure and deterministic, a function of the
 //! document and the catalogue.
+//!
+//! A vessel in flight has the same figures for its stages still to fire
+//! ([`vessel_stages`], STAGE-40), from the same burn of a copy of it as it
+//! is: worked out when its stages change, never per frame.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::{Catalog, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
-use crate::world::{Kinematics, PartId, Situation, World};
+use crate::world::{Kinematics, PartId, Situation, VesselId, World};
 
 /// Standard gravity, m/s²: what the editor's thrust-to-weight ratio is
 /// against (STAGE-29).
@@ -61,7 +65,7 @@ const MAX_EVENTS: usize = 100_000;
 /// One stage of the craft as the burn found it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StagePreview {
-    /// The document's stage.
+    /// The document's stage, or the vessel's.
     pub stage: StageId,
     /// m/s.
     pub delta_v: f64,
@@ -184,7 +188,7 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
     if let Some(w) = inert("landing_leg", "motor_power_w").filter(|w| *w > 0.0) {
         devices.push((RatedKind::LandingLeg, -w));
     }
-    // Cryocoolers at the highest stage each slice's tier has.
+    // Cryocoolers at the highest stage each tank's tier has.
     let cooling: f64 = loadout
         .iter()
         .map(|t| {
@@ -210,59 +214,127 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
     let mut out: BTreeMap<StageId, StagePreview> = doc.stages.iter().map(|s| (s.id, StagePreview { stage: s.id, ..Default::default() })).collect();
 
     let mut world = World::new("preview");
-    // Nowhere in particular: no body, always lit, nothing to orbit.
-    let kinematics = Kinematics {
-        body: u32::MAX,
-        position: [0.0; 3],
-        velocity: [0.0; 3],
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        angular_velocity: [0.0; 3],
-        situation: Situation::Orbiting,
-    };
-    let v = world.launch_craft(catalog, &craft, kinematics).map_err(|e| e.to_string())?;
+    let v = world.launch_craft(catalog, &craft, nowhere()).map_err(|e| e.to_string())?;
     world.vessels.get_mut(&v).ok_or("no vessel")?.throttle = 1.0;
     let bodies = nova_sim::Ephemeris::new(Vec::new());
     let mut sims = Sims::with_workers(1);
     sims.sync(&mut world, &bodies);
 
     for stage_id in fired {
-        // Fire it, as `core::op_stage` does.
-        let Some(vessel) = world.vessels.get_mut(&v) else { break };
-        if vessel.stages.is_empty() {
+        let preview = out.get_mut(&stage_id).ok_or("no stage")?;
+        if !fire_and_burn(&mut world, &mut sims, &bodies, v, preview)? {
             break;
         }
-        let stage = vessel.stages.remove(0);
-        let cuts = vessel.decoupler_cuts();
-        let mut separate = Vec::new();
-        for id in &stage {
-            let Some(part) = vessel.part_mut(*id) else { continue };
-            if part.def().is_some_and(|d| d.engine.is_some()) {
-                part.ignited = true;
-            }
-            if let Some(cut) = cuts.get(id) {
-                separate.push(*cut);
-            }
-        }
-        vessel.dirty = true;
-        for part in separate {
-            if world.find_part(part) != Some(v) || world.vessels.get(&v).is_some_and(|x| x.root() == part) {
-                continue;
-            }
-            // What is dropped counts for nothing after.
-            if let Ok(piece) = world.separate(v, part) {
-                world.vessels.remove(&piece);
-            }
-        }
-        sims.sync(&mut world, &bodies);
-        let preview = out.get_mut(&stage_id).ok_or("no stage")?;
-        burn_stage(&mut world, &mut sims, &bodies, v, preview)?;
     }
     Ok(doc.stages.iter().filter_map(|s| out.remove(&s.id)).collect())
 }
 
+/// Nowhere in particular: no body, always lit, nothing to orbit.
+fn nowhere() -> Kinematics {
+    Kinematics {
+        body: u32::MAX,
+        position: [0.0; 3],
+        velocity: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        angular_velocity: [0.0; 3],
+        situation: Situation::Orbiting,
+    }
+}
+
+/// Fire the vessel's next stage, as `core::op_stage` does, and burn it
+/// ([`burn_stage`]). `false` if there was none to fire.
+fn fire_and_burn(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: VesselId, preview: &mut StagePreview) -> Result<bool, String> {
+    let Some(vessel) = world.vessels.get_mut(&v) else { return Ok(false) };
+    if vessel.stages.is_empty() {
+        return Ok(false);
+    }
+    let stage = vessel.stages.remove(0);
+    let cuts = vessel.decoupler_cuts();
+    let mut separate = Vec::new();
+    for id in &stage.parts {
+        let Some(part) = vessel.part_mut(*id) else { continue };
+        part.fired = true;
+        if part.def().is_some_and(|d| d.engine.is_some()) {
+            part.ignited = true;
+        }
+        if let Some(cut) = cuts.get(id) {
+            separate.push(*cut);
+        }
+    }
+    vessel.dirty = true;
+    for part in separate {
+        if world.find_part(part) != Some(v) || world.vessels.get(&v).is_some_and(|x| x.root() == part) {
+            continue;
+        }
+        // What is dropped counts for nothing after.
+        if let Ok(piece) = world.separate(v, part) {
+            world.vessels.remove(&piece);
+        }
+    }
+    sims.sync(world, bodies);
+    burn_stage(world, sims, bodies, v, preview)?;
+    Ok(true)
+}
+
+/// What each stage still to fire on a vessel in flight gives from here on
+/// (specs/design/staging.md STAGE-40, STAGE-29): the editor's burn, on a
+/// copy of the vessel as it is now, at full throttle. What is burning
+/// already burns first, until the next stage would be fired (its
+/// figures are not a stage's: that stage has fired); then each stage
+/// fires in order and burns. In the order of `Vessel::stages`; with the
+/// reason, if the burn could not be worked out (the figures are then
+/// zero).
+///
+/// Pure and deterministic, a function of the vessel and the world's UT.
+pub fn vessel_stages(world: &World, vessel: VesselId) -> (Vec<StagePreview>, Option<String>) {
+    let Some(live) = world.vessels.get(&vessel) else { return (Vec::new(), None) };
+    let zero = || live.stages.iter().map(|s| StagePreview { stage: s.id, ..StagePreview::default() }).collect::<Vec<_>>();
+    match burn_vessel(world, live) {
+        Ok(stages) => (stages, None),
+        Err(why) => (zero(), Some(why)),
+    }
+}
+
+fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<Vec<StagePreview>, String> {
+    let mut scratch = World::new("preview");
+    scratch.ut = world.ut;
+    scratch.next_vessel_id = world.next_vessel_id;
+    scratch.next_part_id = world.next_part_id;
+    let mut v = live.clone();
+    v.kinematics = nowhere();
+    v.part_kinematics.clear();
+    v.orbit = None;
+    v.trajectory = Default::default();
+    v.surface = None;
+    v.throttle = 1.0;
+    v.dirty = true;
+    v.sunlit = true;
+    v.fault = None;
+    let id = v.id;
+    let order: Vec<StageId> = v.stages.iter().map(|s| s.id).collect();
+    scratch.vessels.insert(id, v);
+    let bodies = nova_sim::Ephemeris::new(Vec::new());
+    let mut sims = Sims::with_workers(1);
+    sims.sync(&mut scratch, &bodies);
+    // Its own fault says what failed in the solver's terms; the player is
+    // told what it means.
+    if scratch.vessels.get(&id).is_some_and(|x| x.fault.is_some()) {
+        return Err("the vessel's resources cannot be simulated".to_string());
+    }
+    // What is burning already, to the moment the next stage would fire.
+    burn_stage(&mut scratch, &mut sims, &bodies, id, &mut StagePreview::default())?;
+    let mut out = Vec::with_capacity(order.len());
+    for stage in order {
+        let mut preview = StagePreview { stage, ..StagePreview::default() };
+        fire_and_burn(&mut scratch, &mut sims, &bodies, id, &mut preview)?;
+        out.push(preview);
+    }
+    Ok(out)
+}
+
 /// Burn the vessel's current stage until the next stage that drops tanks
 /// would be fired, or nothing gives thrust.
-fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: crate::world::VesselId, p: &mut StagePreview) -> Result<(), String> {
+fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: VesselId, p: &mut StagePreview) -> Result<(), String> {
     let mass = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.mass(w.ut));
     let thrust = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.thrust()).sum::<f64>());
     p.start_mass = mass(world);
@@ -272,7 +344,7 @@ fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, 
         let x = world.vessels.get(&v).ok_or("no vessel")?;
         let cuts = x.decoupler_cuts();
         let discard = x.discard_stages();
-        let next = x.stages.iter().enumerate().find(|(_, s)| s.iter().any(|id| cuts.contains_key(id))).map(|(i, _)| x.stage_number(i));
+        let next = x.stages.iter().enumerate().find(|(_, s)| s.parts.iter().any(|id| cuts.contains_key(id))).map(|(i, _)| x.stage_number(i));
         x.parts.iter().filter(|q| next.is_none_or(|n| discard.get(&q.id) == Some(&n))).map(|q| q.id).collect()
     };
     let flowing = |w: &World| -> bool {

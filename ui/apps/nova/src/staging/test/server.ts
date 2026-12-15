@@ -46,6 +46,10 @@ export interface EditorSession {
   catalog(): Catalog;
   /** The server's list of craft files, likewise. */
   files(): CraftFiles | undefined;
+  /** Hold what the UI sends until the returned function is called: a
+   *  command the UI sends meanwhile reaches the server after whatever
+   *  else happens in between (an editor move), as over a slow link. */
+  hold(): () => void;
   /** One of the editor's moves, made by the stand-in for KSP. Resolves
    *  with its answer ("ok key=9 revision=12"). */
   editor(move: string): Promise<string>;
@@ -70,9 +74,17 @@ export async function startEditor(craft: string): Promise<EditorSession> {
   });
   if (!built.startsWith(`editor craft=${craft} `)) throw new Error(`the scripted editor said ${JSON.stringify(built)}`);
 
+  let held: unknown[] | null = null;
+  let socket: WebSocketType | undefined;
   const client = new TopicClient({
     clientName: 'editor e2e test',
-    createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
+    createSocket: (url) => {
+      const ws = new WebSocket(url);
+      socket = ws;
+      const send = ws.send.bind(ws);
+      ws.send = ((bytes: unknown) => (held ? held.push(bytes) : send(bytes as Parameters<typeof send>[0]))) as typeof ws.send;
+      return ws as unknown as SocketLike;
+    },
   });
   client.connect(announcement.topics, announcement.token);
   let doc: EditorCraft | undefined;
@@ -90,6 +102,14 @@ export async function startEditor(craft: string): Promise<EditorSession> {
     doc: () => doc!,
     catalog: () => catalog!,
     files: () => files,
+    hold() {
+      held = [];
+      return () => {
+        const queued = held ?? [];
+        held = null;
+        for (const bytes of queued) socket?.send(bytes as Parameters<WebSocketType['send']>[0]);
+      };
+    },
     async editor(move) {
       const answer = new Promise<string>((res) => lines.once('line', res));
       pilot.stdin!.write(move + '\n');

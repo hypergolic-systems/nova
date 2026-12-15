@@ -38,7 +38,13 @@ pub struct View<'a> {
     pub craft_files: &'a [nova_proto::control::CraftSummary],
     /// The editor's previews of the open document, as of its revision.
     pub preview: Option<&'a crate::preview::Preview>,
+    /// The figures of the stages still to fire of the vessels whose
+    /// staging is to be sent ([`crate::preview::vessel_stages`]).
+    pub staging: &'a BTreeMap<VesselId, VesselPreview>,
 }
+
+/// What [`crate::preview::vessel_stages`] gives for a vessel.
+pub type VesselPreview = (Vec<crate::preview::StagePreview>, Option<String>);
 
 pub type ConnId = u64;
 
@@ -82,6 +88,9 @@ pub struct Pending {
     pub summary: BTreeSet<VesselId>,
     /// Vessels whose trajectory changed.
     pub orbit: BTreeSet<VesselId>,
+    /// Vessels whose stages still to fire changed (a stage fired, a
+    /// reorder). A structure change counts as one too.
+    pub staging: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -107,6 +116,7 @@ impl Pending {
             && self.structure.is_empty()
             && self.summary.is_empty()
             && self.orbit.is_empty()
+            && self.staging.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -332,6 +342,34 @@ fn orbit_payload(view: &View, v: &Vessel) -> Payload {
     Payload::Orbit(out)
 }
 
+fn stage_preview(x: &crate::preview::StagePreview) -> pb::StagePreview {
+    pb::StagePreview {
+        delta_v: x.delta_v,
+        twr: x.twr,
+        thrust: x.thrust,
+        burn_time: x.burn_time,
+        start_mass: x.start_mass,
+        end_mass: x.end_mass,
+    }
+}
+
+/// A vessel's stages still to fire (STAGE-40), with their figures if they
+/// have been worked out.
+fn staging_payload(v: &Vessel, preview: Option<&VesselPreview>) -> Payload {
+    let figures: BTreeMap<u32, &crate::preview::StagePreview> =
+        preview.map(|p| p.0.iter().map(|s| (s.stage, s)).collect()).unwrap_or_default();
+    Payload::Staging(pb::VesselStaging {
+        vessel: v.id,
+        stages: v
+            .stages
+            .iter()
+            .map(|s| pb::CraftStage { id: s.id, parts: s.parts.clone(), loose_parts: 0, preview: figures.get(&s.id).map(|x| stage_preview(x)) })
+            .collect(),
+        next: v.stages.first().map_or(0, |s| s.id),
+        preview_problem: preview.and_then(|p| p.1.clone()).unwrap_or_default(),
+    })
+}
+
 fn structure_payload(v: &Vessel) -> Payload {
     Payload::Structure(pb::VesselStructure {
         vessel: v.id,
@@ -348,13 +386,12 @@ fn structure_payload(v: &Vessel) -> Payload {
 fn part_tanks(p: &crate::world::Part) -> pb::PartTanks {
     pb::PartTanks {
         part: p.id,
-        slices: p
+        tanks: p
             .tanks
             .iter()
             .enumerate()
-            .map(|(i, t)| pb::TankSlice {
-                tank: 0,
-                slice: i as u32,
+            .map(|(i, t)| pb::Tank {
+                index: i as u32,
                 resource: t.resource.clone(),
                 amount: Some(pb::Ramp {
                     ut: t.level.ut,
@@ -539,6 +576,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             Some(v) => data(sub, false, structure_payload(v)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
+        TopicKind::VesselStaging => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, staging_payload(v, view.staging.get(&id))),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
         TopicKind::VesselTanks => match world.vessels.get(&id) {
             Some(v) => data(
                 sub,
@@ -606,7 +647,7 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
                 insulation: if r.boiloff_per_second > 0.0 {
                     (crate::catalog::TIER_MLI..=crate::catalog::TIER_ZBO)
                         .map(|tier| {
-                            // The stages a slice of this resource can be set to.
+                            // The stages a tank of this resource can be set to.
                             let coolable = (1..=crate::catalog::cooling_max_stage(tier))
                                 .take_while(|stage| crate::catalog::cooler_watts_per_litre(r, tier, *stage).0 > 0.0)
                                 .count() as u32;
@@ -654,7 +695,7 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
 pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, saved_file: &str, preview: Option<&crate::preview::Preview>) -> Payload {
     // A preview of another revision is not this document's.
     let preview = preview.filter(|p| p.revision == doc.revision);
-    let stage_preview: BTreeMap<u32, &crate::preview::StagePreview> = preview.map(|p| p.stages.iter().map(|s| (s.stage, s)).collect()).unwrap_or_default();
+    let figures: BTreeMap<u32, &crate::preview::StagePreview> = preview.map(|p| p.stages.iter().map(|s| (s.stage, s)).collect()).unwrap_or_default();
     let in_craft: BTreeSet<PartId> = doc.craft_parts().map(|p| p.id).collect();
     let stage_of: BTreeMap<PartId, u32> =
         doc.stages.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
@@ -683,7 +724,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     tanks: p
                         .loadout()
                         .iter()
-                        .map(|t| pb::LoadoutSlice { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount })
+                        .map(|t| pb::LoadoutTank { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount })
                         .collect(),
                     dry_mass: def.map_or(0.0, |d| d.dry_mass),
                     tank_volume: def.and_then(crate::craft::tank_volume).unwrap_or(0.0),
@@ -710,14 +751,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                 id: s.id,
                 parts: s.parts.iter().copied().filter(|p| in_craft.contains(p)).collect(),
                 loose_parts: s.parts.iter().filter(|p| !in_craft.contains(p)).count() as u32,
-                preview: stage_preview.get(&s.id).map(|x| pb::StagePreview {
-                    delta_v: x.delta_v,
-                    twr: x.twr,
-                    thrust: x.thrust,
-                    burn_time: x.burn_time,
-                    start_mass: x.start_mass,
-                    end_mass: x.end_mass,
-                }),
+                preview: figures.get(&s.id).map(|x| stage_preview(x)),
             })
             .collect(),
         loose_parts: doc.loose_parts().count() as u32,
@@ -797,6 +831,18 @@ fn engine_propellants(engine: &crate::catalog::EngineDef) -> Vec<pb::EnginePrope
         .collect()
 }
 
+/// The vessels whose `VESSEL_STAGING` some connection is owed a frame of
+/// for `pending`: their figures are to be worked out before [`frames`].
+pub fn staging_owed<'a>(conns: impl Iterator<Item = &'a TopicConn>, pending: &Pending) -> BTreeSet<VesselId> {
+    conns
+        .filter(|c| c.welcomed)
+        .flat_map(|c| c.subs.values())
+        .filter(|(kind, _)| *kind == TopicKind::VesselStaging)
+        .map(|(_, id)| *id)
+        .filter(|id| pending.reset || pending.upserted.contains(id) || pending.structure.contains(id) || pending.staging.contains(id))
+        .collect()
+}
+
 /// The events one connection is owed for `pending`, in the order the
 /// protocol requires.
 pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pending) -> Vec<pb::ServerEvent> {
@@ -836,7 +882,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }),
                 ));
             }
-            TopicKind::VesselStructure | TopicKind::VesselTanks | TopicKind::VesselPower | TopicKind::VesselOrbit => {
+            TopicKind::VesselStructure | TopicKind::VesselTanks | TopicKind::VesselPower | TopicKind::VesselOrbit | TopicKind::VesselStaging => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
@@ -844,6 +890,10 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     out.push(snapshot(view, clock, sub, kind, id));
                 } else if kind == TopicKind::VesselStructure {
                     if pending.structure.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselStaging {
+                    if pending.structure.contains(&id) || pending.staging.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselOrbit {

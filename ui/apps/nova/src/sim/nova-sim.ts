@@ -393,10 +393,8 @@ interface EditorTankFixture {
   tanks: { resource: string; capacity: number; contents: number; tier: number }[];
 }
 
-// `?scene=editor&craft=pelican` builds the Pelican lander of the design
-// fixtures (design/fixtures.ts) instead of the test stack, so the same
-// vessel can be looked at in the editor, in flight and in the tracking
-// station.
+// `?scene=editor&craft=pelican` builds the Pelican lander instead of the
+// test stack.
 const PELICAN_CRAFT = new URLSearchParams(globalThis.location?.search ?? '').get('craft') === 'pelican';
 
 const PELICAN_TANKS: EditorTankFixture[] = [
@@ -468,7 +466,7 @@ const TEST_STACK_TANKS: EditorTankFixture[] = [
     parentId: '7001',
     volume: 700,
     // Empty by default — exercises the FREE/unused trailing tile after
-    // the user pulls a slice down via drag handle.
+    // the user pulls a tank down via drag handle.
     tanks: [
       { resource: 'Xenon', capacity: 700, contents: 0, tier: 0 },
     ],
@@ -782,7 +780,7 @@ export class NovaSimulatedKsp implements Ksp {
       if (fixture && Array.isArray(entries)) {
         const sumCap = entries.reduce((a, [, c]) => a + (c ?? 0), 0);
         if (sumCap <= fixture.volume + 1e-6) {
-          // Mirror C# Reconfigure: every slice's tier resets to MLI on
+          // Mirror C# Reconfigure: every tank's tier resets to MLI on
           // a setTankCustom — the editor TankRowEditor follows up with
           // setTankInsulation in the same debounce burst to re-apply
           // the desired tier vector.
@@ -803,7 +801,7 @@ export class NovaSimulatedKsp implements Ksp {
     }
 
     // Intercept setTankInsulation — fires right after setTankCustom in
-    // the same burst, carrying the per-slice tier vector. Without this
+    // the same burst, carrying the per-tank tier vector. Without this
     // handler the dev sim emits tier=0 every frame and the seed effect
     // overwrites the user's freshly-clicked tier back to MLI.
     if (topic.name.startsWith(PART_PREFIX) && op === 'setTankInsulation') {
@@ -949,7 +947,7 @@ export class NovaSimulatedKsp implements Ksp {
         // physics mirror for the prospective and committed readouts.
         ['T', tank.volume, tank.tanks.map((t) => {
           // Editor sim doesn't carry a runtime stage — assume max stage
-          // for the slice's tier so the displayed numbers match what
+          // for the tank's tier so the displayed numbers match what
           // the cooler would deliver if turned fully on in flight.
           const maxStage = t.tier === 3 /* ZBO */ ? 2 : t.tier === 2 /* BAC */ ? 1 : 0;
           return [

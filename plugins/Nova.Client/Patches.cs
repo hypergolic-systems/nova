@@ -75,7 +75,7 @@ namespace Nova.Client {
   //         longer has it. (Fly is patch 14: stock's FlyVessel ends in
   //         FlightDriver.StartAndFocusVessel.)
   //
-  // E. What the player points at (Pointer.cs), for Nova's hover cards.
+  // E. What the player points at (Pointer.cs), for the NovaVesselPointer topic.
   //    20-21. MapNode.OnPointerEnter / OnPointerExit, postfixes: the vessel
   //         whose map icon the pointer is over, in the tracking station and
   //         the flight map view.
@@ -89,10 +89,12 @@ namespace Nova.Client {
   //         craft file, run its pre-flight checks and start a flight from
   //         the file; instead the server is asked to launch the craft
   //         document, and the scene changes when it answers.
-  //    25.  StageManager.ShowHideStageStack, in the editor: stock's staging
-  //         stack stays hidden there. Staging is the server's (the
-  //         document's order, drawn by Nova's UI); nothing of Nova's is in
-  //         stock's stack.
+  //    25.  StageManager.ShowHideStageStack, in the editor, and in flight
+  //         where Nova's UI is installed (NovaClient.NovaUiPresent):
+  //         stock's staging stack stays hidden. Staging is the server's (the
+  //         document's order in the editor, the vessel's stages in flight,
+  //         both drawn by Nova's UI); nothing of Nova's is in stock's stack.
+  //         (Editor.cs HideStockStaging switches it off as each scene starts.)
   //    25a. EditorLogic.RestoreState(int): the one funnel under stock's
   //         undo and redo (Ctrl-Z, Ctrl-Y, in every tool). Stock would
   //         rebuild the craft from its own list of snapshots; the history
@@ -112,6 +114,11 @@ namespace Nova.Client {
   //    25d. EditorLogic.loadShip: stock's Load button opens its browser of
   //         .craft files. The button is not shown (Editor.cs); should
   //         anything else call it, it does nothing.
+  //         Stock's whole editor toolbar is not shown either where Nova's
+  //         UI is installed: it draws it (EditorActions.cs, NovaUiPresent). That is not a patch: the toolbar
+  //         is made invisible and deaf to the pointer, and stock's keys for
+  //         the tools, symmetry, snap and coordinate space (read by the
+  //         toolbar's own objects) and its undo keys (25a) work as before.
   //
   // G. Stock simulation that has nothing to simulate.
   //    26.  VesselDeltaV.CheckDirtyAndRun: stock's delta-v calculation, run
@@ -285,7 +292,7 @@ namespace Nova.Client {
       }
     }
 
-    // E. What the player points at, for Nova's hover cards (Pointer.cs).
+    // E. What the player points at, for the NovaVesselPointer topic (Pointer.cs).
     //    Postfixes: stock's own hover is untouched.
     [HarmonyPatch(typeof(KSP.UI.Screens.Mapview.MapNode), nameof(KSP.UI.Screens.Mapview.MapNode.OnPointerEnter))]
     static class MapNodeEnter {
@@ -318,7 +325,7 @@ namespace Nova.Client {
 
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ShowHideStageStack))]
     static class ShowHideStageStack {
-      static bool Prefix() => !(InCharge && HighLogic.LoadedSceneIsEditor);
+      static bool Prefix() => !(InCharge && (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight && NovaClient.NovaUiPresent));
     }
 
     [HarmonyPatch(typeof(EditorLogic), "RestoreState")]

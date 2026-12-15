@@ -280,6 +280,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.SetCraftInfo:
           OnSetCraftInfo(message.SetCraftInfo);
           break;
+        case P.ServerToClient.KindOneofCase.EditorAction:
+          OnEditorAction(message.EditorAction);
+          break;
         case P.ServerToClient.KindOneofCase.Notice:
           OnNotice(message.Notice);
           break;
@@ -490,6 +493,9 @@ namespace Nova.Client {
 
     void OnSceneReady(GameScenes scene) {
       sceneLoading = false;
+      // Staging is drawn by Nova's UI in flight, where it is installed
+      // (NovaUiPresent, EditorActions.cs).
+      if (Active && scene == GameScenes.FLIGHT && NovaUiPresent) HideStockStaging();
     }
 
     // Bring KSP in line with the desired world: change scene if it is for
@@ -669,6 +675,7 @@ namespace Nova.Client {
       RunSeparations();
       Converge(false);
       SyncEditor();
+      PollEditorState();
       EnforceWarpLimit();
       Pointer.Watch(this);
       // A paused game has no physics frames; say so once, and answer any

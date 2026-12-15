@@ -7,6 +7,7 @@ import {
   AbsentReason,
   ClientMessageSchema,
   CommandStatus,
+  EditorActionKind,
   ProtocolVersion,
   RejectReason,
   Scene,
@@ -184,12 +185,37 @@ export class MockSession {
         : CommandStatus.INVALID_ARGUMENT;
       message = out.status === 'ok' ? '' : out.message;
     } else if (cmd.op.case === 'setTankCooling') {
-      const { part, tank, slice, stage } = cmd.op.value;
-      const err = this.world.setTankCooling(part, tank, slice, stage);
+      const { part, tank, stage } = cmd.op.value;
+      const err = this.world.setTankCooling(part, tank, stage);
       status = err === undefined ? CommandStatus.OK
         : err === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
         : CommandStatus.INVALID_ARGUMENT;
       message = err ?? '';
+    } else if (
+      (cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' || cmd.op.case === 'addStage' || cmd.op.case === 'removeStage') &&
+      cmd.op.value.vessel !== 0
+    ) {
+      // The staging commands addressed to a vessel in flight (STAGE-41).
+      const op = cmd.op;
+      const to = op.case === 'setPartStage' ? op.value.to : undefined;
+      const err = this.world.restage(op.value.vessel, (s, part) =>
+        op.case === 'setPartStage'
+          ? s.setPartStage(
+              op.value.parts,
+              to?.case === 'stage' ? { stage: to.value }
+                : to?.case === 'newStageAt' ? { newStageAt: to.value }
+                : to?.case === 'unstaged' ? { unstaged: true }
+                : undefined,
+              part,
+            )
+          : op.case === 'moveStage' ? s.moveStage(op.value.stage, op.value.to)
+          : op.case === 'addStage' ? s.addStage(op.value.at)
+          : s.removeStage(op.value.stage));
+      status = !err ? CommandStatus.OK
+        : err.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+        : err.status === 'refused' ? CommandStatus.REFUSED
+        : CommandStatus.INVALID_ARGUMENT;
+      message = err?.message ?? '';
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
@@ -259,6 +285,29 @@ export class MockSession {
         : CommandStatus.INVALID_ARGUMENT;
       message = why ?? '';
     }
+    else if (cmd.op.case === 'editorAction') {
+      // What only KSP's editor does: checked as the server checks it, and
+      // kept as the directive KSP would be sent (specs/topic-protocol.md §5.4).
+      const { kind, arg } = cmd.op.value;
+      const craft = this.world.craft;
+      if (kind < EditorActionKind.TOOL || kind > EditorActionKind.EXIT) {
+        status = CommandStatus.INVALID_ARGUMENT;
+        message = `there is no editor action ${kind}`;
+      } else if ((kind === EditorActionKind.TOOL && arg > 3) || (kind === EditorActionKind.SYMMETRY && arg > 1)) {
+        status = CommandStatus.INVALID_ARGUMENT;
+        message = `${arg} is not an argument of the editor action`;
+      } else if (!craft) {
+        status = CommandStatus.UNAVAILABLE;
+        message = 'the game is not in the editor';
+      } else if (kind === EditorActionKind.LAUNCH && craft.problem()) {
+        status = CommandStatus.REFUSED;
+        message = `the craft cannot be launched: ${craft.problem()}`;
+      } else {
+        this.world.editorActions.push({ kind, arg: kind === EditorActionKind.TOOL || kind === EditorActionKind.SYMMETRY ? arg : 0 });
+        status = CommandStatus.OK;
+        message = '';
+      }
+    }
     const changes = this.world.drain();
     this.publishToOthers(changes);
     this.send([
@@ -293,7 +342,10 @@ export class MockSession {
       case 'vessels':
         // A vessel coming into or going out of existence answers the
         // subscriptions that were waiting on it or were watching it.
-        if (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS || topic.kind === TopicKind.VESSEL_POWER) {
+        if (
+          topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS ||
+          topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING
+        ) {
           if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
           if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
           return undefined;
@@ -311,7 +363,12 @@ export class MockSession {
       case 'craft-files':
         return topic.kind === TopicKind.CRAFT_FILES ? this.snapshot(sub, topic) : undefined;
       case 'structure':
-        return topic.kind === TopicKind.VESSEL_STRUCTURE && topic.id === change.vessel
+        // A change of structure is a change of staging too.
+        return (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_STAGING) && topic.id === change.vessel
+          ? this.snapshot(sub, topic)
+          : undefined;
+      case 'staging':
+        return topic.kind === TopicKind.VESSEL_STAGING && topic.id === change.vessel
           ? this.snapshot(sub, topic)
           : undefined;
       case 'tanks': {
@@ -379,8 +436,12 @@ export class MockSession {
             })
           : data(sub, false, {
               case: 'tanks',
-              value: { parts: vessel.parts.filter((p) => p.slices.length).map((p) => partTanks(w, p)) },
+              value: { parts: vessel.parts.filter((p) => p.tanks.length).map((p) => partTanks(w, p)) },
             });
+      }
+      case TopicKind.VESSEL_STAGING: {
+        const vessel = w.vessels.get(topic.id);
+        return vessel ? data(sub, false, { case: 'staging', value: vessel.staging.payload(vessel.id) }) : absent(sub);
       }
       case TopicKind.VESSEL_POWER: {
         const power = w.powerPayload(topic.id);
@@ -423,15 +484,14 @@ function summary(v: MockVessel) {
 function partTanks(world: MockWorld, p: MockPart) {
   return {
     part: p.id,
-    slices: p.slices.map((s) => ({
+    tanks: p.tanks.map((s) => ({
       ...(s.coolingMaxStage > 0
         ? (() => {
             const c = world.coolerOf(p, s);
             return { coolerPower: c.power, coolerRatedPower: c.rated, coolerHeat: c.heat };
           })()
         : {}),
-      tank: s.tank,
-      slice: s.slice,
+      index: s.index,
       resource: s.resource,
       amount: { ut: s.ut, value: s.value, rate: s.rate, min: 0, max: s.capacity },
       capacity: s.capacity,

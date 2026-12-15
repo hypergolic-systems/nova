@@ -1,13 +1,18 @@
 // @vitest-environment happy-dom
 // The staging stack as a player meets it, on the in-memory mock of the
-// topic channel: every state it can be in, and every way of changing the
-// order from the keyboard. (Pointer geometry is tested in staging.test.ts;
-// the same states against the real server are in server-e2e.test.ts.)
+// topic channel: the KSP-style cards (STAGE-27), what a drag or a menu
+// sends, a refusal, the states with nothing to fire, and the live stack of
+// a vessel in flight (STAGE-40, STAGE-41). The pure logic it rests on is
+// in staging.test.ts; the same stack against the real server is in
+// server-e2e.test.ts.
 
-import { TopicClient, type SocketLike } from '@nova/topic-client/core';
+import { EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '@nova/topic-client/core';
+import type { EditorCraft } from '@nova/topic-client/proto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { CRAFT_FIXTURES } from '../../../../packages/topic-client/mock/craft';
 import { MockHost } from '../../../../packages/topic-client/mock/session';
-import { mountStack, until, type Stack } from './test/driver';
+import { fmtDeltaV, fmtTwr } from './model';
+import { mountFlightStack, mountStack, until, type Stack } from './test/driver';
 
 let live: { client: TopicClient; stack: Stack }[] = [];
 afterEach(() => {
@@ -18,18 +23,15 @@ afterEach(() => {
   live = [];
 });
 
-function open(fixture: string, opts: { connect?: boolean } = {}) {
-  const host = new MockHost(() => performance.now() / 1000);
-  host.world.openCraft(fixture);
-  host.world.drain();
-  const sent: string[] = [];
+function connect(host: MockHost, opts: { connect?: boolean } = {}) {
+  const sent: CommandOp[] = [];
   let drop = (): void => {};
   const client = new TopicClient({
     createSocket: () => {
       const socket: SocketLike = {
         binaryType: '',
         onopen: null, onmessage: null, onclose: null, onerror: null,
-        send: (bytes) => { sent.push('m'); session.receive(bytes); },
+        send: (bytes) => session.receive(bytes),
         close: () => host.disconnect(session),
       };
       const session = host.connect((bytes) => socket.onmessage?.({ data: bytes }), () => socket.onclose?.({}));
@@ -41,241 +43,219 @@ function open(fixture: string, opts: { connect?: boolean } = {}) {
       return socket;
     },
   });
+  const real = client.command.bind(client);
+  client.command = (op) => {
+    sent.push(op);
+    return real(op);
+  };
   if (opts.connect !== false) client.connect('mem://mock');
+  return { client, sent, drop: () => drop() };
+}
+
+/** The editor's stack on a mock with `fixture` open. */
+async function editor(fixture: string) {
+  const host = new MockHost(() => performance.now() / 1000);
+  host.world.openCraft(fixture);
+  host.world.drain();
+  const { client, sent, drop } = connect(host);
+  let doc: EditorCraft | undefined;
+  client.subscribe(EditorCraftTopic, undefined, (s) => { doc = s.data; });
   const stack = mountStack(client);
   live.push({ client, stack });
-  return { host, client, stack, sent, drop: () => drop() };
+  await until(`${fixture} to be drawn`, () => !!doc && stack.text('[data-test=headline]').length > 0);
+  const cases = () => sent.map((o) => String(o.case));
+  return { host, client, stack, sent, cases, drop, doc: () => doc! };
 }
 
-async function ready(fixture: string) {
-  const o = open(fixture);
-  await until(`${fixture} to be drawn`, () => o.stack.all().length > 0 && !/Waiting/.test(o.stack.all()));
-  return o;
-}
+const THREE_STAGE = [
+  '4: LV-909 "Terrier" Liquid Fuel Engine',
+  '3: TD-12 Decoupler',
+  '2: TT-38K Radial Decoupler ×4',
+  '1: RT-10 "Hammer" Solid Fuel Booster ×4 | LV-T45 "Swivel" Liquid Fuel Engine',
+];
 
-describe('what the stack shows', () => {
-  it('draws a three-stage rocket like the rocket: last to fire at the top, symmetric parts as one row', async () => {
-    const { stack } = await ready('three-stage');
-    expect(stack.rows()).toEqual([
-      '4: LV-909 "Terrier" Liquid Fuel Engine',
-      '3: TD-12 Decoupler',
-      '2: TT-38K Radial Decoupler ×4',
-      '1: RT-10 "Hammer" Solid Fuel Booster ×4 | LV-T45 "Swivel" Liquid Fuel Engine',
-    ]);
-    expect(stack.text('[data-test=headline]')).toMatch(/^4 stages Δv [\d,]+ m\/s$/);
-    expect(stack.text('[data-test=launch]')).toBe('launchable');
-    expect(stack.all()).toContain('Fires first');
-    expect(stack.unstaged()).toEqual([]);
+describe('the cards (STAGE-27)', () => {
+  it('draws one card per stage of the document, like the rocket: next to fire at the bottom, each with the server\'s Δv and TWR', async () => {
+    const { stack, doc } = await editor('three-stage');
+    expect(stack.rows()).toEqual(THREE_STAGE);
+    // Top-down, so the document's last stage first.
+    const stages = [...doc().stages].reverse();
+    expect(stack.figures().map((f) => [f.dv, f.twr])).toEqual(stages.map((s) => [fmtDeltaV(s.preview!.deltaV), fmtTwr(s.preview!.twr)]));
+    expect(stack.figures().some((f) => f.dv !== '—')).toBe(true);
+    // What is left from each stage on (STAGE-60): the bottom card's total is the craft's.
+    const whole = doc().stages.reduce((a, s) => a + s.preview!.deltaV, 0);
+    expect(stack.figures()[3].tot).toBe(fmtDeltaV(whole));
+    // Nothing fires next in the editor.
+    expect(stack.next()).toBeNull();
   });
 
-  it('tells engines from decouplers by a labelled shape on every row', async () => {
-    const { stack } = await ready('three-stage');
-    const kinds = [...document.querySelectorAll('.stk__part')].map((p) => p.querySelector('svg')?.getAttribute('aria-label'));
-    expect(kinds).toEqual(['Engine', 'Decoupler', 'Decoupler', 'Solid motor', 'Engine']);
-    // A solid motor is drawn solid, and its row says what that means.
-    const solid = [...document.querySelectorAll('.stk__item')].find((i) => i.textContent?.includes('Hammer'))!;
-    expect(solid.getAttribute('title')).toContain('once lit it burns to empty, whatever the throttle');
-    expect(solid.querySelector('path')?.getAttribute('fill')).toBe('currentColor');
+  it('names every part by title, a symmetry group as one icon with its count, and a solid motor by what it does', async () => {
+    const { stack } = await editor('three-stage');
+    const hammer = document.querySelector('[aria-label^="RT-10"]')!;
+    expect(hammer.getAttribute('title')).toContain('once lit it burns to empty, whatever the throttle');
+    expect(hammer.querySelector('.staging-icon__filled')).not.toBeNull();
+    expect(hammer.textContent).toContain('×4');
     void stack;
   });
 
-  it('says why there is nothing to show, in each case there is nothing', async () => {
-    expect((await ready('none')).stack.all()).toContain('No craft is open in the editor.');
-    expect((await ready('empty')).stack.all()).toContain('No parts yet.');
-    expect((await ready('probe')).stack.all()).toContain('One part, and it does not fire.');
-    expect((await ready('satellite')).stack.all()).toContain('Nothing on this craft fires.');
-    const offline = open('three-stage', { connect: false });
-    await until('offline text', () => offline.stack.all().includes('no server address is known'));
-    expect(offline.stack.rows()).toEqual([]);
+  it('draws every document there is without fault: no stages, one, many, detached, not launchable', async () => {
+    for (const name of CRAFT_FIXTURES) {
+      const { stack, doc } = await editor(name);
+      expect(stack.rows(), name).toHaveLength(doc().stages.length);
+      const staged = doc().stages.reduce((n, s) => n + s.parts.length, 0);
+      const drawn = stack.firing().flat().reduce((n, row) => n + (/^(Empty|\d+ detached)/.test(row) ? 0 : Number(/×(\d+)/.exec(row)?.[1] ?? 1)), 0);
+      expect(drawn, name).toBe(staged);
+    }
   });
 
-  it('holds a place for the first frame instead of claiming there is no craft', () => {
-    const { stack } = open('three-stage');
-    expect(stack.all()).toContain('Waiting for nova-server.');
+  it('shows nothing for a craft with no stages, and a one-stage craft as one card', async () => {
+    const empty = await editor('empty');
+    expect(empty.stack.rows()).toEqual([]);
+    const probe = await editor('probe');
+    expect(probe.stack.rows()).toEqual([]);
+    // One stage: everything but the first moved into it.
+    const one = await editor('two-stage');
+    for (let n = one.stack.rows().length; n > 1; n--) {
+      const top = one.stack.rows()[0];
+      one.stack.drag(top.slice(top.indexOf(': ') + 2).split(' | ')[0], { into: 1 });
+      await one.stack.settled('the move', () => one.stack.rows().length === n - 1);
+    }
+    expect(one.stack.rows()).toHaveLength(1);
+    expect(one.stack.rows()[0]).toMatch(/^1: /);
   });
 
-  it('shows the scale case whole: 15 stages, every part that fires accounted for', async () => {
-    const { stack } = await ready('large');
-    expect(stack.rows()).toHaveLength(15);
-    const counted = stack.firing().flat().reduce((n, row) => n + Number(/×(\d+)$/.exec(row)?.[1] ?? 1), 0);
-    expect(counted).toBe(85);
-    expect(document.querySelectorAll('.stk__part').length).toBeLessThanOrEqual(30);
-  });
-
-  it('reports detached parts, and a craft that cannot be launched, in words', async () => {
-    const detached = await ready('detached');
-    expect(detached.stack.all()).toContain('3 parts detached. They keep their place in the order');
+  it('says what a stage drops and what else it feeds (STAGE-43), and which stages detached parts hold (STAGE-35)', async () => {
+    const fed = await editor('fed');
+    expect(fed.stack.text('.stage-card__drop--feeds')).toBe('drops FL-T400 Fuel Tank ×4, also feeding what stage 3 drops');
+    const detached = await editor('detached');
     expect(detached.stack.rows()).toEqual([
       '3: LV-909 "Terrier" Liquid Fuel Engine',
       '2: 1 detached part keeps this place',
       '1: 1 detached part keeps this place',
     ]);
-    // Such a stage cannot be removed, so nothing offers to: no button, and
-    // Delete on it sends nothing.
-    expect([...document.querySelectorAll('.stk button')].map((b) => b.textContent?.trim())).not.toContain('Remove');
-    const count = detached.sent.length;
-    detached.stack.focus('stage 2');
-    detached.stack.press('Delete');
-    expect(detached.sent.length).toBe(count);
-    const bad = await ready('undefined-part');
-    expect(bad.stack.text('[data-test=launch]')).toBe('The craft uses Mk1-3 Command Pod, which has no Nova definition.');
+    expect(detached.stack.all()).toContain('3 parts detached. They keep their place in the order.');
+    // Such a stage cannot be removed: no button, and the menu offers it disabled.
+    expect(detached.stack.all()).not.toContain('REMOVE');
+    expect(detached.stack.menuItems('stage 2')).toContain('-Remove stage');
   });
 
-  it('lists parts that could fire and are in no stage, apart from the stages', async () => {
-    const { stack } = await ready('unstaged');
-    expect(stack.unstaged()).toEqual(['LV-909 "Terrier" Liquid Fuel Engine']);
-    expect(stack.text('[data-test=headline]')).toMatch(/^3 stages, 1 not staged Δv [\d,]+ m\/s$/);
-    expect(stack.rows()[0]).toBe('4: Empty');
-  });
-
-  it('lights in the scene the parts a row stands for, and clears them on leaving', async () => {
-    const { stack } = await ready('three-stage');
-    const row = [...document.querySelectorAll('.stk__part')].find((p) => p.textContent?.includes('Hammer'))!;
-    row.dispatchEvent(new Event('pointerenter'));
-    row.dispatchEvent(new Event('pointerleave'));
+  it('lights in the scene the parts an icon stands for, and clears them on leaving', async () => {
+    const { stack } = await editor('three-stage');
+    stack.hover('RT-10');
     expect(stack.highlighted.map((p) => p.length)).toEqual([4, 0]);
   });
 });
 
-describe('changing the order from the keyboard', () => {
-  it('is one tab stop, walked with the arrow keys', async () => {
-    const { stack } = await ready('three-stage');
-    const stops = () => [...document.querySelectorAll('.stk [data-key]')].filter((e) => e.getAttribute('tabindex') === '0');
-    expect(stops()).toHaveLength(1);
-    stack.focus('stage 4');
-    stack.press('ArrowDown', 'ArrowDown');
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Stage 3 of 4, 1 part');
-    stack.press('End');
-    expect(document.activeElement?.textContent).toContain('Swivel');
-    expect(stops()).toHaveLength(1);
-    stack.press('Home');
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Stage 4 of 4, 1 part');
-  });
-
-  it('carries a symmetry group to another stage, and keeps the keyboard on it', async () => {
-    const { stack } = await ready('three-stage');
-    stack.focus('RT-10');
-    stack.press('Enter');
-    expect(stack.all()).toContain('Up and Down choose where. Enter puts it down, Escape cancels.');
-    stack.press('ArrowUp');
-    expect(stack.all()).toContain('A new stage: fires between stage 1 and stage 2.');
-    stack.press('ArrowUp');
-    expect(stack.all()).toContain('Into stage 2.');
-    stack.press('Enter');
+describe('changing the order with the pointer', () => {
+  it('drops a part on a card: SetPartStage into that card\'s stage', async () => {
+    const { stack, sent, doc } = await editor('three-stage');
+    const target = doc().stages[1].id; // stage 2: the radial decouplers
+    stack.drag('RT-10', { into: 2 });
     await stack.settled('the move');
-    expect(stack.firing()).toEqual([
-      ['LV-T45 "Swivel" Liquid Fuel Engine'],
-      ['TT-38K Radial Decoupler ×4', 'RT-10 "Hammer" Solid Fuel Booster ×4'],
-      ['TD-12 Decoupler'],
-      ['LV-909 "Terrier" Liquid Fuel Engine'],
+    expect(sent.at(-1)).toMatchObject({ case: 'setPartStage', value: { to: { case: 'stage', value: target }, vessel: 0 } });
+    expect((sent.at(-1)!.value as { parts: number[] }).parts).toHaveLength(4);
+    expect(stack.rows()).toEqual([
+      '4: LV-909 "Terrier" Liquid Fuel Engine',
+      '3: TD-12 Decoupler',
+      '2: TT-38K Radial Decoupler ×4 | RT-10 "Hammer" Solid Fuel Booster ×4',
+      '1: LV-T45 "Swivel" Liquid Fuel Engine',
     ]);
-    expect(document.activeElement?.textContent).toContain('Hammer');
   });
 
-  it('keeps the keyboard on a part whose row changes as it moves: out of its group and back into it', async () => {
-    const { stack } = await ready('three-stage');
-    stack.focus('RT-10');
-    stack.press('g', 'ArrowDown', 'Delete');
-    await stack.settled('the move', () => stack.unstaged().length === 1);
-    expect(document.activeElement?.closest('.stk__un')?.textContent).toContain('1 of 4');
-    // Whichever member left, the rest are one row again.
-    expect(stack.rows()[3]).toBe('1: RT-10 "Hammer" Solid Fuel Booster ×3 of 4 | LV-T45 "Swivel" Liquid Fuel Engine');
-    stack.press('Enter', 'ArrowUp', 'ArrowUp');
-    expect(stack.all()).toContain('Into stage 1.');
-    stack.press('Enter');
-    await stack.settled('the return', () => stack.unstaged().length === 0);
-    expect(stack.rows()[3]).toContain('RT-10 "Hammer" Solid Fuel Booster ×4');
-    expect(document.activeElement?.closest('.stk__part')?.textContent).toContain('×4');
-  });
-
-  it('puts a part between two stages as a new stage, and drops the stage it emptied', async () => {
-    const { stack } = await ready('three-stage');
-    stack.focus('TD-12 Decoupler');
-    stack.press(' ', 'ArrowDown', 'ArrowDown', 'ArrowDown');
-    // Its own stage's edges change nothing and are skipped: stage 2, then
-    // between 1 and 2, then stage 1.
-    expect(stack.all()).toContain('Into stage 1.');
-    stack.press('ArrowUp');
-    expect(stack.all()).toContain('A new stage: fires between stage 1 and stage 2.');
-    stack.press('Enter');
+  it('drops a part between cards: one SetPartStage making a new stage there', async () => {
+    const { stack, cases, sent } = await editor('three-stage');
+    const before = sent.length;
+    stack.drag('TD-12', { below: 2 });
     await stack.settled('the move');
+    expect(cases().slice(before)).toEqual(['setPartStage']);
+    expect(sent.at(-1)).toMatchObject({ value: { to: { case: 'newStageAt', value: 1 } } });
+    // Its old stage, emptied, went in the same step.
     expect(stack.firing().map((s) => s[0])).toEqual([
       'RT-10 "Hammer" Solid Fuel Booster ×4', 'TD-12 Decoupler', 'TT-38K Radial Decoupler ×4', 'LV-909 "Terrier" Liquid Fuel Engine',
     ]);
   });
 
-  it('carries a stage to another place in the order', async () => {
-    const { stack } = await ready('three-stage');
-    stack.focus('stage 1');
-    stack.press('Enter', 'ArrowUp', 'ArrowUp', 'ArrowUp');
-    expect(stack.all()).toContain('Here: fires last.');
-    stack.press('Enter');
+  it('drags a stage to another place: MoveStage', async () => {
+    const { stack, sent, doc } = await editor('three-stage');
+    const first = doc().stages[0].id;
+    stack.drag('stage 1', { above: 4 });
     await stack.settled('the move');
+    expect(sent.at(-1)).toEqual({ case: 'moveStage', value: { stage: first, to: 3, vessel: 0 } });
     expect(stack.rows()[0]).toBe('4: RT-10 "Hammer" Solid Fuel Booster ×4 | LV-T45 "Swivel" Liquid Fuel Engine');
     expect(stack.rows()[3]).toBe('1: TT-38K Radial Decoupler ×4');
   });
 
-  it('sends nothing when a carry is cancelled, or put down where it was', async () => {
-    const { stack, sent } = await ready('three-stage');
-    const before = stack.rows();
-    const count = sent.length;
-    stack.focus('RT-10');
-    stack.press('Enter', 'ArrowUp', 'Escape');
-    stack.press('Enter', 'Enter');
+  it('sends nothing for a drop where the thing already is', async () => {
+    const { stack, sent } = await editor('three-stage');
+    stack.drag('RT-10', { into: 1 });
+    stack.drag('stage 2', { below: 3 });
+    stack.drag('TD-12', { above: 3 });
     await stack.settled('nothing');
-    expect(stack.rows()).toEqual(before);
-    expect(sent.length).toBe(count);
-    expect(stack.all()).not.toContain('Up and Down choose where');
-  });
-
-  it('takes a part out of staging with Delete, and one member of a group by itself after G', async () => {
-    const { stack } = await ready('three-stage');
-    stack.focus('TT-38K');
-    stack.press('g');
-    expect(stack.rows()[2]).toBe('2: TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4');
-    stack.press('Delete');
-    await stack.settled('the move', () => stack.unstaged().length === 1);
-    expect(stack.unstaged()).toEqual(['TT-38K Radial Decoupler 1 of 4']);
-    // The three that stayed are a group again, and say they are three of four.
-    expect(stack.rows()[2]).toBe('2: TT-38K Radial Decoupler ×3 of 4');
-    expect(stack.text('[data-test=headline]')).toMatch(/^4 stages, 1 not staged Δv [\d,]+ m\/s$/);
-  });
-
-  it('opens and joins a symmetry group from its count, with the pointer', async () => {
-    const { stack, sent } = await ready('three-stage');
-    const count = sent.length;
-    stack.click('×4'); // the first as drawn: the radial decouplers
-    expect(stack.rows()[2]).toContain('TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4');
-    stack.click('1 of 4');
-    expect(stack.rows()[2]).toBe('2: TT-38K Radial Decoupler ×4');
-    // A way of looking, not a change to the craft.
-    expect(sent.length).toBe(count);
-  });
-
-  it('adds an empty stage that fires last, and removes it again', async () => {
-    const { stack } = await ready('three-stage');
-    stack.click('Add stage');
-    await stack.settled('the new stage', () => stack.rows().length === 5);
-    expect(stack.rows()[0]).toBe('5: Empty');
-    stack.focus('stage 5');
-    stack.press('Delete');
-    await stack.settled('its removal', () => stack.rows().length === 4);
-    expect(stack.rows()[0]).toBe('4: LV-909 "Terrier" Liquid Fuel Engine');
+    expect(sent).toEqual([]);
+    expect(stack.rows()).toEqual(THREE_STAGE);
   });
 });
 
-describe('a command that is not carried out', () => {
-  it('is reported in the server\'s words, changes nothing, and can be dismissed', async () => {
+describe('changing the order from the menus', () => {
+  it('moves a part to the next stage, and a new stage below it', async () => {
+    const { stack } = await editor('three-stage');
+    expect(stack.menuItems('TD-12')).toEqual([
+      'Move up', 'Move down', '-Move to new stage above', '-Move to new stage below', 'Remove from staging',
+    ]);
+    stack.menu('TD-12', 'Move up');
+    await stack.settled('the move', () => stack.rows().length === 3);
+    expect(stack.rows()[0]).toBe('3: LV-909 "Terrier" Liquid Fuel Engine | TD-12 Decoupler');
+  });
+
+  it('takes a part out of staging and back, and one member of a group by itself after Ungroup', async () => {
+    const { stack, sent } = await editor('three-stage');
+    stack.menu('TT-38K', 'Ungroup ×4');
+    // A way of looking, not a change to the craft.
+    expect(sent).toEqual([]);
+    expect(stack.rows()[2]).toBe('2: TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4 | TT-38K Radial Decoupler 1 of 4');
+    stack.menu('TT-38K Radial Decoupler 1 of 4', 'Remove from staging');
+    await stack.settled('the move', () => stack.unstaged().length === 1);
+    expect(stack.unstaged()).toEqual(['TT-38K Radial Decoupler 1 of 4']);
+    expect(stack.text('[data-test=headline]')).toMatch(/^4 stages, 1 not staged/);
+    stack.menu('TT-38K Radial Decoupler 1 of 4', 'Stage it: a new stage that fires last');
+    await stack.settled('the return', () => stack.unstaged().length === 0);
+    expect(stack.rows()[0]).toBe('5: TT-38K Radial Decoupler 1 of 4');
+  });
+
+  it('drops a part on "Not staged" to take it out of the order', async () => {
+    const { stack, sent } = await editor('unstaged');
+    stack.drag('LV-T45', 'unstaged');
+    await stack.settled('the move', () => stack.unstaged().length === 2);
+    expect(sent.at(-1)).toMatchObject({ case: 'setPartStage', value: { to: { case: 'unstaged' } } });
+  });
+
+  it('adds an empty stage that fires last, and removes it again', async () => {
+    const { stack, cases } = await editor('three-stage');
+    stack.click('+ STAGE');
+    await stack.settled('the new stage', () => stack.rows().length === 5);
+    expect(stack.rows()[0]).toBe('5: Empty');
+    stack.click('Remove stage 5');
+    await stack.settled('its removal', () => stack.rows().length === 4);
+    expect(cases()).toEqual(['addStage', 'removeStage']);
+    stack.menu('stage 4', 'Add stage above');
+    await stack.settled('another', () => stack.rows().length === 5);
+    stack.menu('stage 5', 'Remove stage');
+    await stack.settled('its removal', () => stack.rows().length === 4);
+  });
+});
+
+describe('a command that is not carried out (Review Focus 3)', () => {
+  it('is reported in the server\'s words, leaves the order as the document has it, and can be dismissed', async () => {
     // The stack offers nothing the server would refuse, so a refusal needs
-    // the document to have changed under it: here a stage is filled, on
-    // the server, between the frame the player sees and the click.
-    const { stack, host } = await ready('unstaged');
+    // the document to have changed under it: here the empty stage is
+    // filled on the server between the frame the player sees and the click.
+    const { stack, host } = await editor('unstaged');
     const before = stack.rows();
     expect(before[0]).toBe('4: Empty');
     const craft = host.world.craft!;
     const engine = craft.parts.find((p) => p.engine && !craft.stages.some((s) => s.parts.includes(p.id)))!;
     craft.setPartStage([engine.id], { stage: craft.stages[craft.stages.length - 1].id });
-    stack.click('Remove');
+    stack.click('Remove stage 4');
     await stack.settled('the refusal', () => stack.all().includes('Not done.'));
     expect(stack.all()).toContain('Not done. The stage still holds 1 part; move it to another stage first.');
     expect(stack.rows()).toEqual(before);
@@ -284,41 +264,85 @@ describe('a command that is not carried out', () => {
   });
 
   it('holds the stack still while the answer is on its way: nothing optimistic, no second command', async () => {
-    const { stack, host, sent } = await ready('three-stage');
+    const { stack, host, sent } = await editor('three-stage');
     host.world.commandDelayMs = 60;
-    const before = stack.rows();
-    stack.focus('RT-10');
-    stack.press('Enter', 'ArrowUp', 'ArrowUp', 'Enter');
+    stack.drag('RT-10', { into: 2 });
     expect(stack.busy()).toBe(true);
-    expect(stack.rows()).toEqual(before);
-    expect(document.querySelector('.stk__part--sent')?.textContent).toContain('Hammer');
-    // A second change is not accepted meanwhile.
+    expect(stack.rows()).toEqual(THREE_STAGE);
+    expect(document.querySelector('.staging-icon-btn--sent')?.getAttribute('aria-label')).toContain('RT-10');
+    // A second change is not taken meanwhile.
     const count = sent.length;
-    stack.press('Enter');
-    expect(stack.all()).not.toContain('Up and Down choose where');
-    expect(document.querySelector<HTMLButtonElement>('.stk__bar button')?.disabled).toBe(true);
+    stack.drag('TD-12', { into: 4 });
+    expect(stack.menuItems('TD-12')).toEqual([]);
+    expect(document.querySelector<HTMLButtonElement>('.stager-add')?.disabled).toBe(true);
     expect(sent.length).toBe(count);
     await stack.settled('the answer');
-    expect(stack.rows()).not.toEqual(before);
-    expect(document.querySelector('.stk__part--sent')).toBeNull();
+    expect(stack.rows()).not.toEqual(THREE_STAGE);
+    expect(document.querySelector('.staging-icon-btn--sent')).toBeNull();
   });
 
   it('says the connection is lost and stops taking changes, keeping the last order on show', async () => {
-    const o = await ready('three-stage');
-    const { stack, sent } = o;
-    const before = stack.rows();
+    const o = await editor('three-stage');
     o.drop();
-    await until('the stale text', () => stack.all().includes('Connection lost.'));
-    expect(stack.rows()).toEqual(before);
-    expect(document.querySelector<HTMLButtonElement>('.stk__bar button')?.disabled).toBe(true);
-    const count = sent.length;
-    stack.focus('RT-10');
-    stack.press('Enter');
-    expect(stack.all()).not.toContain('Up and Down choose where');
-    expect(sent.length).toBe(count);
-    // The client reconnects by itself; the server's document replaces the stale one.
-    await until('the reconnect', () => !stack.all().includes('Connection lost.'));
-    expect(stack.rows()).toEqual(before);
-    expect(document.querySelector<HTMLButtonElement>('.stk__bar button')?.disabled).toBe(false);
+    await until('the stale text', () => o.stack.all().includes('Connection lost.'));
+    expect(o.stack.rows()).toEqual(THREE_STAGE);
+    const count = o.sent.length;
+    o.stack.drag('RT-10', { into: 2 });
+    expect(o.sent.length).toBe(count);
+    await until('the reconnect', () => !o.stack.all().includes('Connection lost.'));
+    expect(o.stack.rows()).toEqual(THREE_STAGE);
+  });
+});
+
+describe('in flight (STAGE-40, STAGE-41)', () => {
+  async function flight() {
+    const t = { now: 0 };
+    const host = new MockHost(() => t.now);
+    const { client, sent } = connect(host);
+    const stack = mountFlightStack(client);
+    live.push({ client, stack });
+    const tick = async (to: number, what: string, cond: () => boolean) => {
+      t.now = to;
+      host.tick();
+      await until(what, cond);
+    };
+    return { t, host, client, sent, stack, tick };
+  }
+
+  it('draws the stages still to fire with the next one marked; a fired stage\'s card is gone', async () => {
+    const { stack, tick } = await flight();
+    await until('the vessel\'s stages', () => stack.rows().length > 0);
+    // The booster has been staged at T+0: what is left is the decoupler,
+    // then the upper engine.
+    await tick(1, 'the first stage to fire', () => stack.rows().length === 2);
+    expect(stack.rows()).toEqual(['2: LV-H Vacuum Engine', '1: TD-25 Decoupler']);
+    expect(stack.next()).toBe(1);
+    expect(stack.figures()[0].dv).toBe(fmtDeltaV(3900));
+    // The decoupler fires at T+34: its card goes, the engine fires next.
+    await tick(35, 'the decoupler to fire', () => stack.rows().length === 1);
+    expect(stack.rows()).toEqual(['1: LV-H Vacuum Engine']);
+    expect(stack.next()).toBe(1);
+  });
+
+  it('puts out the parts lit by an icon that goes while the pointer is on it (its stage fired)', async () => {
+    const { stack, tick } = await flight();
+    await tick(1, 'the stages', () => stack.rows().length === 2);
+    stack.enter('TD-25');
+    expect(stack.highlighted.at(-1)).toHaveLength(1);
+    // The decoupler fires at T+34 under the pointer: no mouse-leave comes.
+    await tick(35, 'the decoupler to fire', () => stack.rows().length === 1);
+    await until('the light to go out', () => stack.highlighted.at(-1)?.length === 0, 2_000);
+  });
+
+  it('reorders in flight with MoveStage addressed to the vessel, and draws the order the server sends back', async () => {
+    const { stack, sent, tick, host } = await flight();
+    await tick(1, 'the stages', () => stack.rows().length === 2);
+    stack.drag('stage 2', { below: 1 });
+    await stack.settled('the move', () => stack.rows()[0] === '2: TD-25 Decoupler');
+    expect(sent.at(-1)).toEqual({ case: 'moveStage', value: { stage: 3, to: 0, vessel: 1 } });
+    expect(stack.next()).toBe(1);
+    expect(host.world.vessels.get(1)!.staging.stages.map((s) => s.id)).toEqual([3, 2]);
+    // Parts are not taken out of staging in flight: they could not be found again.
+    expect(stack.menuItems('LV-H')).not.toContain('Remove from staging');
   });
 });

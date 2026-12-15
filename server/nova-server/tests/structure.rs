@@ -242,7 +242,7 @@ fn staging_a_decoupler_splits_the_servers_world_at_once_and_the_directive_carrie
         assert!(rig.vessel(id).discard_stages().values().all(|s| *s == NEVER_DISCARDED));
         assert!(rig.vessel(id).fault.is_none());
     }
-    assert_eq!(rig.vessel(v).stages, vec![vec![parts[3]]], "the upper engine is next");
+    assert_eq!(rig.vessel(v).stages.iter().map(|s| s.parts.clone()).collect::<Vec<_>>(), vec![vec![parts[3]]], "the upper engine is next");
     assert!(rig.vessel(new).stages.is_empty());
     // Mass and parts are conserved by the server's own split.
     let mass = |w: &World| w.vessels.values().map(|x| x.mass(w.ut)).sum::<f64>();

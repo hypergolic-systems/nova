@@ -52,8 +52,8 @@ fn part(name: &str, parent: Option<usize>) -> CraftPart {
 
 /// A tank of liquid hydrogen and oxygen for a fuel cell, `fill` of full.
 fn reactant_tank(parent: usize, fill: f64) -> CraftPart {
-    let slice = |r: &str, l: f64| TankDef { amount: l * fill, ..TankDef::full(r.to_string(), l, TIER_MLI) };
-    CraftPart { tanks: Some(vec![slice("Liquid Hydrogen", 400.0), slice("Liquid Oxygen", 200.0)]), ..part("fuelTank", Some(parent)) }
+    let tank = |r: &str, l: f64| TankDef { amount: l * fill, ..TankDef::full(r.to_string(), l, TIER_MLI) };
+    CraftPart { tanks: Some(vec![tank("Liquid Hydrogen", 400.0), tank("Liquid Oxygen", 200.0)]), ..part("fuelTank", Some(parent)) }
 }
 
 fn launch(catalog: &Catalog, parts: Vec<CraftPart>, lit: bool) -> (World, VesselId) {

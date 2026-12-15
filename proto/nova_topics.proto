@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 11;
+  PROTOCOL_VERSION_CURRENT = 14;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +116,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
   TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
   TOPIC_KIND_VESSEL_ORBIT = 23;      // payload: VesselOrbit
+  TOPIC_KIND_VESSEL_STAGING = 24;    // payload: VesselStaging
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -152,6 +153,7 @@ message TopicData {
     VesselTanks tanks = 21;
     VesselPower power = 22;
     VesselOrbit orbit = 23;
+    VesselStaging staging = 24;
   }
 }
 
@@ -328,6 +330,36 @@ message Elements {
 // Vessel-scope payloads
 // ---------------------------------------------------------------------------
 
+// VESSEL_STAGING: a vessel's stages still to fire, in firing order
+// (specs/design/staging.md STAGE-40), the same shapes as the editor's
+// (CraftStage, StagePreview), so that one staging stack draws both.
+//
+// Never a delta: resent whole when the vessel's stages change (a stage
+// fired, a separation, a break-up, docking, a reorder by the commands
+// below).
+message VesselStaging {
+  uint32 vessel = 1;
+  // The stages still to fire: the first fires next. A stage is its id,
+  // stable while the stage exists and never reused on the vessel; one
+  // fired is gone. `loose_parts` is always zero (a vessel has no detached
+  // parts). A stage can be empty: one the player added in flight and has
+  // not filled; firing it does nothing.
+  //
+  // `preview` is what the stage gives from here on, by the editor's rule
+  // (STAGE-29) on the vessel as it is now: what is already burning burns
+  // until the next stage would be fired, then each stage fires in order
+  // and burns. The figures are for the conditions the player chooses, and
+  // in flight the thrust-to-weight ratio is against gravity where the
+  // vessel is (STAGE-62).
+  repeated CraftStage stages = 2;
+  // The id of the stage that fires next (stages[0]); zero when nothing is
+  // left to fire.
+  uint32 next = 3;
+  // Why the stages have no figures (their preview is zero); empty
+  // otherwise.
+  string preview_problem = 4;
+}
+
 // Never sent as a delta: a structure change resends the whole structure.
 message VesselStructure {
   uint32 vessel = 1;
@@ -438,7 +470,7 @@ message VesselTanks {
 
 message PartTanks {
   uint32 part = 1;
-  repeated TankSlice slices = 2;
+  repeated Tank tanks = 2;
 }
 
 enum InsulationTier {
@@ -448,10 +480,9 @@ enum InsulationTier {
   INSULATION_TIER_ZERO_BOILOFF = 3;
 }
 
-// One resource compartment of one tank volume.
-message TankSlice {
-  uint32 tank = 1;      // index of the tank volume within the part
-  uint32 slice = 2;     // index of the slice within the tank volume
+// One tank of a part's tank volume: one resource, with its capacity.
+message Tank {
+  uint32 index = 1;     // the tank's position within the part's tank volume
   string resource = 3;  // resource name, a key into the resource catalogue
   Ramp amount = 4;      // litres; min = 0, max = capacity
   double capacity = 5;  // litres
@@ -463,7 +494,7 @@ message TankSlice {
   double boiloff_rate = 9;
   // Its cryocooler: the electrical power it draws now, and what it would
   // draw at full at the stage it is set to, watts. Less than rated: the
-  // vessel cannot power it, and the slice loses more.
+  // vessel cannot power it, and the tank loses more.
   double cooler_power = 10;
   double cooler_rated_power = 11;
   // The heat the cooler gives off now, watts. Worked out, not simulated:
@@ -706,18 +737,18 @@ message CraftPart {
   bool command = 9;
   // The other parts of its symmetry group that are in the craft.
   repeated uint32 symmetry = 10;
-  // How its tank volume is divided and how much of each slice is filled
-  // when the craft is launched: what the first engine connected to the
+  // Its loadout: the tanks its tank volume is divided into and how much
+  // of each is filled when the craft is launched: what the first engine connected to the
   // tank loaded it with (full), or what the player chose (SetTankLoadout,
   // LoadTanksForEngine). Empty for a part with no tank, for a tank that
   // is not loaded yet (`tanks_uninitialised`), and for a tank the player
-  // has emptied (no slices, `tanks_uninitialised` unset: the server never
+  // has emptied (no tanks, `tanks_uninitialised` unset: the server never
   // loads it).
-  repeated LoadoutSlice tanks = 11;
+  repeated LoadoutTank tanks = 11;
   // Kilograms, with nothing in its tanks.
   double dry_mass = 12;
   // The volume its tanks divide, litres; zero for a part with no tank. A
-  // loadout fits when the sum over its slices of
+  // loadout fits when the sum over its tanks of
   // capacity x (1 + Catalog.insulation[tier].volume_penalty) is no more.
   double tank_volume = 13;
   // The only resources its tank may be given (Resource.name); empty: any
@@ -783,13 +814,13 @@ message EnginePropellant {
   double fraction = 2;
 }
 
-message LoadoutSlice {
+message LoadoutTank {
   string resource = 1;
   double capacity = 2;  // litres
   InsulationTier tier = 3;
-  // Litres in the slice when the craft is launched: 0 (it launches empty)
+  // Litres in the tank when the craft is launched: 0 (it launches empty)
   // to `capacity` (full). Always stated, in both directions: a
-  // SetTankLoadout slice with no amount is a slice that launches empty.
+  // SetTankLoadout tank with no amount is a tank that launches empty.
   double amount = 4;
 }
 
@@ -823,7 +854,7 @@ message CraftFileSummary {
   // Kilograms, tanks empty; of the parts the server has definitions for.
   double dry_mass = 4;
   // Kilograms as the craft would be launched: dry mass and what its tanks
-  // start with (LoadoutSlice.amount).
+  // start with (LoadoutTank.amount).
   double loaded_mass = 5;
   // What the player wrote about the craft; empty if nothing.
   string description = 6;
@@ -868,12 +899,12 @@ message EngineInfo {
 }
 
 message Resource {
-  string name = 1;          // the key used everywhere (LoadoutSlice.resource)
+  string name = 1;          // the key used everywhere (LoadoutTank.resource)
   string abbreviation = 2;  // for a readout; empty where the definition gives none
   double density = 3;       // kg per litre; zero for electric charge
   // It boils off unless cooled.
   bool cryogenic = 4;
-  // Fraction of a slice's capacity lost per second under plain insulation,
+  // Fraction of a tank's capacity lost per second under plain insulation,
   // uncooled; zero for a storable.
   double boiloff_per_second = 5;
   // A tank that takes any fluid (CraftPart.tank_holds empty) can be loaded
@@ -882,8 +913,8 @@ message Resource {
   // only a tank built for it holds. SetTankLoadout refuses a resource
   // that is not a fluid for any tank whose `tank_holds` does not list it.
   bool fluid = 6;
-  // What each insulation tier does for a slice of this resource, indexed
-  // by InsulationTier: enough to preview a tier for a slice of any
+  // What each insulation tier does for a tank of this resource, indexed
+  // by InsulationTier: enough to preview a tier for a tank of any
   // capacity with no table in the UI. Empty for a resource that does not
   // boil off.
   repeated ResourceInsulation insulation = 7;
@@ -891,7 +922,7 @@ message Resource {
 
 message ResourceInsulation {
   InsulationTier tier = 1;
-  // One entry per cooler stage the slice can be set to: index 0 is the
+  // One entry per cooler stage the tank can be set to: index 0 is the
   // cooler off (the insulation alone), the last the cooler at its highest
   // stage. A tier with no cooler, and a resource whose definition gives no
   // boiling point and latent heat (it cannot be cooled), have one entry.
@@ -899,12 +930,12 @@ message ResourceInsulation {
 }
 
 message CoolingStage {
-  // Fraction of the slice's capacity lost per day (86 400 s) with the
+  // Fraction of the tank's capacity lost per day (86 400 s) with the
   // cooler running fully at this stage.
   double boiloff_per_day = 1;
   // What the cooler then draws, and the heat it gives off, watts per
-  // litre of the slice's capacity. The draw is simulated: a cooler the
-  // vessel cannot power runs less, and the slice loses more, up to the
+  // litre of the tank's capacity. The draw is simulated: a cooler the
+  // vessel cannot power runs less, and the tank loses more, up to the
   // loss at stage 0. The heat is worked out and not simulated: the server
   // has no thermal model yet, and nothing has to take it.
   double power_per_litre = 2;
@@ -913,16 +944,16 @@ message CoolingStage {
 
 message Insulation {
   InsulationTier tier = 1;
-  // Fraction of a slice's capacity its insulation takes of the tank's
+  // Fraction of a tank's capacity its insulation takes of the tank
   // volume, on top of the capacity.
   double volume_penalty = 2;
-  // Highest cryocooler stage a slice of this tier can run.
+  // Highest cryocooler stage a tank of this tier can run.
   uint32 cooling_max_stage = 3;
   // What a player calls the tier, and the short form for a readout.
   string name = 4;
   string abbreviation = 5;
   // The share of a resource's boil-off under plain insulation
-  // (Resource.boiloff_per_second) that a slice of this tier loses with its
+  // (Resource.boiloff_per_second) that a tank of this tier loses with its
   // cooler at each stage: index 0 is the cooler off (the insulation
   // alone), the last index (cooling_max_stage) the cooler at full. What a
   // cooler draws depends on the resource: Resource.insulation.
@@ -949,7 +980,8 @@ message Command {
     FlyVessel fly_vessel = 36;
     RecoverVessel recover_vessel = 37;
     TerminateVessel terminate_vessel = 38;
-    // The editor's craft document (UNAVAILABLE while none is open).
+    // The editor's craft document (UNAVAILABLE while none is open). The
+    // four staging commands also act on a vessel in flight (their `vessel`).
     SetPartStage set_part_stage = 50;
     MoveStage move_stage = 51;
     AddStage add_stage = 52;
@@ -966,13 +998,24 @@ message Command {
     RenameCraft rename_craft = 63;
     SetCraftDescription set_craft_description = 64;
     SetTankFeeds set_tank_feeds = 65;
+    // What only KSP's editor does: its tools, symmetry, angle snap,
+    // coordinate space, launch and exit.
+    EditorAction editor_action = 66;
   }
 }
 
-// Staging commands. They change the open craft document; the EDITOR_CRAFT
-// frame showing the result precedes the CommandResult in the same
-// ServerMessage. Positions are indices into EditorCraft.stages (firing
-// order, 0 fires first).
+// Staging commands. With `vessel` zero they change the open craft document;
+// the EDITOR_CRAFT frame showing the result precedes the CommandResult in
+// the same ServerMessage. Positions are indices into EditorCraft.stages
+// (firing order, 0 fires first).
+//
+// With `vessel` set they change that vessel's stages still to fire, in
+// flight (specs/design/staging.md STAGE-41), by the same rules: positions
+// are indices into VesselStaging.stages and the VESSEL_STAGING frame
+// precedes the result. UNKNOWN_TARGET if there is no such vessel; REFUSED
+// if it is not one the player can command (it has no command part). A
+// tank's feed marks stay with the stages they name, whatever numbers
+// those then have (STAGE-21).
 //
 // A stage that loses its last part to one of these commands, or to the
 // part being deleted, is removed. A stage added empty stays until it is
@@ -995,6 +1038,8 @@ message SetPartStage {
     // No stage: the parts never fire. (The value is ignored.)
     bool unstaged = 4;
   }
+  // The vessel whose stages to change; zero: the editor's craft.
+  uint32 vessel = 5;
 }
 
 // Move a stage to position `to` of the order: the index it has when the
@@ -1002,48 +1047,52 @@ message SetPartStage {
 message MoveStage {
   uint32 stage = 1;
   uint32 to = 2;
+  uint32 vessel = 3;  // zero: the editor's craft
 }
 
 // Insert an empty stage at position `at` (0 to the number of stages). The
-// new stage's id is in the EDITOR_CRAFT frame that precedes the result.
+// new stage's id is in the EDITOR_CRAFT (or VESSEL_STAGING) frame that
+// precedes the result.
 message AddStage {
   uint32 at = 1;
+  uint32 vessel = 2;  // zero: the editor's craft
 }
 
 // Remove an empty stage. REFUSED if it holds parts, detached ones included
 // (CraftStage.loose_parts): move them first.
 message RemoveStage {
   uint32 stage = 1;
+  uint32 vessel = 2;  // zero: the editor's craft
 }
 
 // Divide the tank volume of each of `parts` between resources, the same
-// way for all of them, and say how much of each slice is filled at launch
-// (LoadoutSlice.amount). All of the parts or none: a symmetry group is
+// way for all of them, and say how much of each tank is filled at launch
+// (LoadoutTank.amount). All of the parts or none: a symmetry group is
 // changed in one command that names all of it.
 //
 // What the command states is the player's: capacities, resources,
 // insulation and amounts alike. A tank given a loadout this way is never
 // loaded automatically again.
 //
-// No slices, `automatic` unset: the tank is emptied. It holds nothing, is
+// No tanks, `automatic` unset: the tank volume is emptied. It holds nothing, is
 // launched with nothing, and is the player's: no engine loads it.
 //
-// `automatic` (with no slices; INVALID_ARGUMENT with any): the parts
+// `automatic` (with no tanks; INVALID_ARGUMENT with any): the parts
 // return to automatic loading. A tank the player fills becomes
 // uninitialised again (CraftPart.tanks_uninitialised): the server loads it
 // at once, full, for an engine that draws from it, if one does, and
 // otherwise it is empty until one is connected. A part whose definition
 // fixes its contents holds those again, full.
 //
-// REFUSED if the slices, with their insulation, do not fit a part's tank
+// REFUSED if the tanks, with their insulation, do not fit a part's tank
 // volume (CraftPart.tank_volume), its tank cannot hold a resource named
 // (CraftPart.tank_holds), or a resource is not a fluid (Resource.fluid);
 // INVALID_ARGUMENT for a resource that does not exist, and for an amount
-// that is not between nothing and the slice's capacity. A refusal's
+// that is not between nothing and the tank's capacity. A refusal's
 // message is written for the player: titles, no ids.
 message SetTankLoadout {
   repeated uint32 parts = 1;
-  repeated LoadoutSlice tanks = 2;
+  repeated LoadoutTank tanks = 2;
   bool automatic = 3;
 }
 
@@ -1159,6 +1208,49 @@ message SetCraftDescription {
   string description = 1;
 }
 
+// What only KSP's editor does: the buttons of stock's editor toolbar that
+// are not the craft document's (specs/topic-protocol.md §5.4, "The
+// editor's toolbar"). The server passes it on to KSP as the control
+// channel's EditorAction directive and answers OK once it has; KSP carries
+// it out with stock's own editor actions. What the editor then shows (the
+// tool, the symmetry, the snap, the coordinate space) is KSP's to say and
+// reaches the UI from KSP, not on this channel.
+// UNAVAILABLE unless the game is in the editor with KSP connected;
+// INVALID_ARGUMENT for a kind or an argument that is not one; LAUNCH is
+// REFUSED, with the reason, while the craft cannot be launched
+// (EditorCraft.problem).
+message EditorAction {
+  EditorActionKind kind = 1;
+  // TOOL: the tool (EditorTool). SYMMETRY: 0 one step more, 1 one step
+  // fewer (stock's left and right click). Zero for every other kind.
+  uint32 arg = 2;
+}
+
+enum EditorActionKind {
+  EDITOR_ACTION_KIND_UNSPECIFIED = 0;
+  EDITOR_ACTION_KIND_TOOL = 1;
+  EDITOR_ACTION_KIND_SYMMETRY = 2;
+  // Radial and mirror symmetry, one for the other.
+  EDITOR_ACTION_KIND_SYMMETRY_METHOD = 3;
+  // Angle snap on or off, whichever it is not.
+  EDITOR_ACTION_KIND_ANGLE_SNAP = 4;
+  // The offset and rotate tools' gizmo in the part's own axes or the
+  // editor's, whichever it is not.
+  EDITOR_ACTION_KIND_COORDINATE_SPACE = 5;
+  // Launch the craft document, as stock's Launch button does under Nova,
+  // onto the launch pad (EDIT-32): the scene changes when the launch is made.
+  EDITOR_ACTION_KIND_LAUNCH = 6;
+  // Leave the editor for the space centre.
+  EDITOR_ACTION_KIND_EXIT = 7;
+}
+
+enum EditorTool {
+  EDITOR_TOOL_PLACE = 0;
+  EDITOR_TOOL_OFFSET = 1;
+  EDITOR_TOOL_ROTATE = 2;
+  EDITOR_TOOL_ROOT = 3;
+}
+
 // The result arrives once the save is on disk. With a KSP client connected
 // that is after its next frame, which supplies the kinematic snapshot.
 message Quicksave {}
@@ -1216,9 +1308,8 @@ message SetTestLoad {
 
 message SetTankCooling {
   uint32 part = 1;
-  uint32 tank = 2;
-  uint32 slice = 3;
-  uint32 stage = 4;  // 0..cooling_max_stage
+  uint32 tank = 2;   // the tank's index within the part's tank volume (Tank.index)
+  uint32 stage = 3;  // 0..cooling_max_stage
 }
 
 enum CommandStatus {

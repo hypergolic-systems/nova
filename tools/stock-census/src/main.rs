@@ -489,8 +489,8 @@ mod tests {
         // Every part the old design removed is a part stock has.
         assert_eq!(first.removed.len(), 16);
         assert!(first.removed.iter().all(|r| r.2), "{:?}", first.removed);
-        // The old design's batteries, carried over as they were (POW-4,
-        // POW-5): each is a whole number of kilograms of battery at
+        // The old design's batteries, carried over as they were (part-data.md
+        // §7): each is a whole number of kilograms of battery at
         // 50 Wh/kg, and charges or discharges in an hour. There is no one
         // rate per stock unit: only the battery parts are 9 kJ a unit.
         let value = |text: &str, key: &str| {
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(port.dropped.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), vec!["nuclearEngine", "restock-engine-cherenkov"]);
         assert!(port.parts.iter().all(|p| !p.text.contains("nuclear") && !p.text.contains("ntr")));
         // A core's battery is the old patch's, not rescaled to stock's
-        // units (POW-5): 360 kJ for the OKTO's 10 units.
+        // units (part-data.md §7): 360 kJ for the OKTO's 10 units.
         let core = port.parts.iter().find(|p| p.part == "probeCoreOcto.v2").unwrap();
         assert!(core.text.contains("capacity_j = 360000 ") && core.text.contains("max_rate_w = 100 "), "{}", core.text);
         assert!(core.corrections.is_empty() && !core.text.contains("CORRECTED"), "{}", core.text);

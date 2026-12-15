@@ -67,7 +67,7 @@ const OXIDIZER: ResourceMeta = {
 
 const HYDROGEN: ResourceMeta = {
   // LH2 — ice blue, "cryogenic".
-  code: 'LH₂',
+  code: 'LH2',
   unit: 'L',
   rateUnit: 'L/s',
   color: '#7ab8ff',
@@ -79,7 +79,7 @@ const METHANE: ResourceMeta = {
   // Methane (LCH4) — mint teal. Sits between LH2 (cold cryo, ice blue)
   // and EC (vital signs, accent green) in temperature and palette; not
   // close enough to either to confuse a glance.
-  code: 'CH₄',
+  code: 'CH4',
   unit: 'L',
   rateUnit: 'L/s',
   color: '#7de8c8',
@@ -89,7 +89,7 @@ const METHANE: ResourceMeta = {
 
 const HYPERGOL: ResourceMeta = {
   // Hydrazine / MonoPropellant — magenta-pink, "exotic".
-  code: 'N₂H₄',
+  code: 'N2H4',
   unit: 'L',
   rateUnit: 'L/s',
   color: '#e878d8',

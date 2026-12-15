@@ -11,7 +11,7 @@ dry_mass_kg = 33.75        # stock's mass: the patch leaves it alone
 # this holds 108 L of RP-1 and 162 L of Liquid Oxygen (280.8 kg).
 [tank_volume]
 volume_l = 270
-max_rate_l_per_s = 1000    # in or out, shared by the slices
+max_rate_l_per_s = 1000    # in or out, shared by the tanks
 
 [[tank]]
 resource = "RP-1"

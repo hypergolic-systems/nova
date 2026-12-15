@@ -42,7 +42,7 @@
     column-gap: 8px;
     padding: 2px 4px;
     font-family: var(--font-mono);
-    font-size: var(--nv-t-micro);
+    font-size: 10px;
     color: var(--fg-dim);
     line-height: 1.4;
   }
@@ -69,7 +69,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    letter-spacing: 0;
+    letter-spacing: 0.04em;
   }
   .sr__slice {
     color: var(--fg-mute);
@@ -84,17 +84,17 @@
     color: var(--fg-dim);
     padding: 0 6px;
     line-height: 14px;
-    font-size: var(--nv-t-micro);
-    letter-spacing: 0;
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
     max-width: 14ch;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    background: rgba(255, 255, 255, 0.04);
+    background: rgba(126, 245, 184, 0.04);
   }
   .sr__ut {
     color: var(--fg-mute);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0;
+    letter-spacing: 0.06em;
   }
 </style>

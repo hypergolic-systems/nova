@@ -42,7 +42,8 @@ namespace Nova.Client {
         Animation[] found = part.FindModelAnimators(deployAnimation);
         deployAnim = found != null && found.Length > 0 ? found[0] : null;
         // In the editor a panel that unfolds is shown extended (power.md
-        // POW-12); in flight it is posed from the server.
+        // POW-69 has it folded when placed: issue #119); in flight it is
+        // posed from the server.
         Pose(HighLogic.LoadedSceneIsEditor ? 1f : 0f);
       }
       if (!HighLogic.LoadedSceneIsFlight) return;

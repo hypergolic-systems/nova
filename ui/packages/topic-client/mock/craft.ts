@@ -84,7 +84,7 @@ const TIERS = [
   { tier: 3, volumePenalty: 0.1, name: 'Zero boil-off', abbreviation: 'ZBO', passive: 0.1, stages: [{ active: 0.01, carnot: 0.2 }, { active: 0, carnot: 0.1 }] },
 ];
 
-/** What each tier does for a slice of a resource, as the server works it
+/** What each tier does for a tank of a resource, as the server works it
  *  out (server/nova-server/src/catalog.rs): boil-off a day and the
  *  cooler's power and heat per litre, at each stage. */
 function insulationOf(r: { density: number; boiloffPerSecond: number; boilingPointK?: number; latentHeat?: number }) {
@@ -410,14 +410,14 @@ export class MockCraft {
   }
 
   /**
-   * Divide the tank volume of each of `parts` as given, each slice filled
-   * to its amount; no slices empties the tank, which is then the player's.
-   * `automatic` (no slices) returns them to automatic loading: loaded for
+   * Divide the tank volume of each of `parts` as given, each tank filled
+   * to its amount; no tanks empties the tank volume, which is then the player's.
+   * `automatic` (no tanks) returns them to automatic loading: loaded for
    * the engine that draws from them, uninitialised if none does (fixed
    * contents: the definition's). All of them or none.
    */
   setTankLoadout(parts: readonly number[], tanks: readonly MockTank[], automatic = false): CraftError | undefined {
-    if (automatic && tanks.length > 0) return invalid('automatic loading takes no slices');
+    if (automatic && tanks.length > 0) return invalid('automatic loading takes no tanks');
     const named = new Set<string>();
     for (const t of tanks) {
       const resource = MOCK_CATALOG.resources.find((r) => r.name === t.resource);
@@ -428,7 +428,7 @@ export class MockCraft {
       if (!Number.isFinite(t.capacity) || t.capacity <= 0) return invalid(`a capacity of ${t.capacity} L for ${t.resource}`);
       if (!Number.isInteger(t.tier) || t.tier < 0 || t.tier > 3) return invalid(`insulation tier ${t.tier}`);
       if (!Number.isFinite(t.amount) || t.amount < 0 || t.amount > t.capacity + 1e-6) {
-        return invalid(`a starting amount of ${t.amount} L of ${t.resource} in a slice of ${t.capacity} L`);
+        return invalid(`a starting amount of ${t.amount} L of ${t.resource} in a tank of ${t.capacity} L`);
       }
     }
     const found = this.tankParts(parts);
@@ -770,7 +770,7 @@ export interface StagePreviewInit {
 const density = (resource: string): number => MOCK_CATALOG.resources.find((r) => r.name === resource)?.density ?? 0;
 
 /** A part's rated figures (POW-28): its definition's, and its cryocoolers
- *  at the highest stage each slice's tier has. */
+ *  at the highest stage each tank's tier has. */
 export function ratedPower(p: { power: { kind: number; watts: number }[] }, loadout: readonly MockTank[]): { kind: number; watts: number }[] {
   const out = p.power.map((r) => ({ ...r }));
   let cooling = 0;
@@ -819,8 +819,8 @@ const d = (title: string, kind: Kind, dryMass: number, more: Partial<MockDef> = 
 const t = (resource: string, capacity: number, tier = 0): MockTank => ({ resource, capacity, tier, amount: capacity });
 
 const CATALOGUE: Record<string, MockDef> = {
-  // Avionics, battery and reaction wheel as data/Parts gives them (POW-5,
-  // POW-19, POW-22).
+  // Avionics, battery and reaction wheel as data/Parts gives them (POW-19,
+  // POW-22).
   probe: d('Probodobodyne OKTO', 'command', 100, { power: [[K.LOAD, -5], [K.REACTION_WHEEL, -15]], battery: 360_000 }),
   pod: d('Mk1 Command Pod', 'command', 800, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -250]], battery: 900_000 }),
   tank: d('FL-T400 Fuel Tank', 'plain', 250, { tanks: [t('RP-1', 800), t('Liquid Oxygen', 1200)] }),
@@ -855,6 +855,9 @@ const CATALOGUE: Record<string, MockDef> = {
   decoupler: d('TD-12 Decoupler', 'decoupler', 40),
   bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
   radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
+  // The flight script's vessel's engines (world.ts), under its names.
+  vacEngine: d('LV-H Vacuum Engine', 'engine', 450, { burns: [['Liquid Hydrogen', 60], ['Liquid Oxygen', 21]], kn: 30, isp: 440, class: 'vacuum' }),
+  boosterEngine: d('LV-T45 Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
   // A part Nova has no definition for.
   unknownPod: d('Mk1-3 Command Pod', 'command', 0),
 };
@@ -1122,7 +1125,7 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
 
     case 'amounts': {
       // Starting amounts (TANK-41) and a tank emptied by hand (TANK-39):
-      // a stage launched part full, a tank the player emptied, a slice
+      // a stage launched part full, a tank the player emptied, a tank
       // set to start empty, and one still waiting to be loaded.
       const b = new Builder('Lander');
       const core = b.add('probe');

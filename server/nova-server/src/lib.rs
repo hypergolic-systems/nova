@@ -14,6 +14,7 @@
 //! - [`defs`]: Nova's definition files (TOML): parts, resources, extracted
 //!   attach nodes.
 //! - [`craft`]: the craft document open in the editor: structure, staging, configuration.
+//! - [`staging`]: a firing order and the commands that change it, for the editor and a flight.
 //! - [`crafts`]: fixture crafts, for tests and development.
 //! - [`resources`]: TEMPORARY seam to `nova_solver`: one simulation per resource group.
 //! - [`pool`]: the worker threads the resource groups are advanced on.
@@ -37,6 +38,7 @@ pub mod pool;
 pub mod preview;
 pub mod resources;
 pub mod save;
+pub mod staging;
 pub mod topics;
 pub mod trajectory;
 pub mod world;

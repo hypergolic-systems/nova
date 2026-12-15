@@ -126,6 +126,10 @@ pub struct ScriptedClient {
     /// Leave DevEval and DevScreenshot unanswered, as a KSP that hangs
     /// would: for tests of the relay's timeout.
     pub ignore_dev_requests: bool,
+    /// Every EditorAction directive received, in order: what a button of
+    /// stock's editor toolbar would have done. The stand-in has no tools
+    /// to carry them out with.
+    pub editor_actions: Vec<cp::EditorAction>,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -213,6 +217,7 @@ impl ScriptedClient {
             craft_infos: Vec::new(),
             dev_evals: Vec::new(),
             ignore_dev_requests: false,
+            editor_actions: Vec::new(),
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -350,6 +355,7 @@ impl ScriptedClient {
                     self.conn.send(client_to_server::Kind::DevScreenshotResult(cp::DevScreenshotResult { id: s.id, outcome: Some(outcome) }))?;
                 }
             }
+            Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

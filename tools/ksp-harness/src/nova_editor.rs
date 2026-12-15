@@ -208,9 +208,19 @@ fn sorted(mut v: Vec<u32>) -> Vec<u32> {
 /// Stock's launch button, and the flight scene with the craft under
 /// physics. Returns the vessel's id.
 fn launch(ctx: &mut Ctx) -> Result<u32> {
+    launch_from(ctx, false)
+}
+
+/// The same from Nova's toolbar: the topic channel's EditorAction, which
+/// the server passes on to KSP, whose launch button it presses.
+fn launch_from(ctx: &mut Ctx, toolbar: bool) -> Result<u32> {
     synced(ctx)?;
     let before = f(&status(ctx)?["commands"]["launch"]["id"]);
-    nova(ctx, "editor_launch", json!({}))?;
+    if toolbar {
+        ui_command(ctx, editor_action(tp::EditorActionKind::Launch, 0), "the toolbar's launch is passed on")?;
+    } else {
+        nova(ctx, "editor_launch", json!({}))?;
+    }
     let s = wait_status(ctx, "the server's answer to the launch", 30, |s| {
         let c = &s["commands"]["launch"];
         c["done"] == true && f(&c["id"]) != before
@@ -358,7 +368,7 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     let (_, doc) = check_same(ctx, "before staging")?;
     let mut probe = ui(ctx)?;
     let booster_stage = doc.stages[0].id;
-    let (result, _) = probe.command(tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![engine], to: Some(tp::set_part_stage::To::Stage(booster_stage)) }))?;
+    let (result, _) = probe.command(tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![engine], to: Some(tp::set_part_stage::To::Stage(booster_stage)), vessel: 0 }))?;
     ctx.check(result.status == tp::CommandStatus::Ok as i32, "SetPartStage: the engine into the boosters' stage")?;
     let staged = probe.editor_craft.clone().unwrap_or_default();
     let first = sorted(staged.stages[0].parts.clone());
@@ -427,7 +437,7 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     let now = f(&ctx.driver.status()?["ut"]);
     let grain: Vec<(f64, f64, f64)> = dropped_ids
         .iter()
-        .flat_map(|v| boosters_flown.iter().filter_map(|b| tanks.slice(*v, *b, 0).cloned()).collect::<Vec<_>>())
+        .flat_map(|v| boosters_flown.iter().filter_map(|b| tanks.tank(*v, *b, 0).cloned()).collect::<Vec<_>>())
         .map(|t| { let a = t.amount.unwrap_or_default(); ((a.value + a.rate * (now - a.ut)).round(), a.rate, t.capacity) })
         .collect();
     ctx.check(
@@ -852,6 +862,78 @@ fn configuration(doc: &tp::EditorCraft) -> (Vec<Vec<usize>>, Vec<Vec<(String, i6
     )
 }
 
+fn editor_action(kind: tp::EditorActionKind, arg: u32) -> tp::command::Op {
+    tp::command::Op::EditorAction(tp::EditorAction { kind: kind as i32, arg })
+}
+
+/// Wait for what stock's editor shows ([tool, symmetry, mirror, snap,
+/// space], as the NovaEditorState topic says it) to satisfy `want`.
+fn toolbar_state(ctx: &mut Ctx, what: &str, want: impl Fn(&[i64]) -> bool) -> Result<Vec<i64>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let t = nova(ctx, "editor_toolbar", json!({}))?;
+        let state: Vec<i64> = serde_json::from_str::<Vec<i64>>(t["state"].as_str().unwrap_or("null")).unwrap_or_default();
+        if state.len() == 5 && want(&state) {
+            ctx.check(true, format!("{what} ({state:?})"))?;
+            return Ok(state);
+        }
+        if Instant::now() > deadline {
+            bail!("{what}: the editor shows {t}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Nova's toolbar in place of stock's: stock's is not shown, and what
+/// Nova's asks of KSP (through the server) is done by stock's editor.
+fn toolbar(ctx: &mut Ctx) -> Result<()> {
+    use tp::EditorActionKind as K;
+    ctx.step("Nova's toolbar: stock's is hidden, and the toolbar's actions reach stock's editor through the server");
+    let t = nova(ctx, "editor_toolbar", json!({}))?;
+    // Hidden only where Nova's UI stands in for it (NOVA_UI=1 in the
+    // recipe: the clone has no Dragonglass).
+    if t["nova_ui"] == true {
+        ctx.check(t["shown"] == false && t["path"] != "", format!("with Nova's UI installed, stock's editor toolbar is not shown ({})", t["path"]))?;
+    } else {
+        ctx.check(t["shown"] == true, "without Nova's UI, stock's editor toolbar stays")?;
+    }
+    ctx.check(t["parts_list_shown"] == true, "the parts list still is")?;
+    let start = toolbar_state(ctx, "the editor's state is published", |s| s[0] == 0)?;
+    ui_command(ctx, editor_action(K::Symmetry, 0), "one step more symmetry")?;
+    let more = toolbar_state(ctx, "stock's symmetry is one step on", |s| s[1] > start[1])?;
+    ui_command(ctx, editor_action(K::Symmetry, 1), "one step fewer")?;
+    toolbar_state(ctx, "and back", |s| s[1] == start[1])?;
+    ui_command(ctx, editor_action(K::SymmetryMethod, 0), "mirror for radial")?;
+    toolbar_state(ctx, "stock's symmetry method changed", |s| s[2] != more[2])?;
+    ui_command(ctx, editor_action(K::SymmetryMethod, 0), "and back")?;
+    toolbar_state(ctx, "and back", |s| s[2] == start[2])?;
+    ui_command(ctx, editor_action(K::AngleSnap, 0), "angle snap")?;
+    toolbar_state(ctx, "stock's angle snap changed", |s| s[3] != start[3])?;
+    ui_command(ctx, editor_action(K::AngleSnap, 0), "and back")?;
+    toolbar_state(ctx, "and back", |s| s[3] == start[3])?;
+    synced(ctx)?;
+    Ok(())
+}
+
+/// The toolbar's tools, once there is a craft: stock locks the offset and
+/// rotate tools while the editor is empty.
+fn toolbar_tools(ctx: &mut Ctx) -> Result<()> {
+    use tp::EditorActionKind as K;
+    // Stock's welcome to the building locks the tools while it is up; a
+    // player closes it first.
+    nova(ctx, "dismiss_dialogs", json!({}))?;
+    ui_command(ctx, editor_action(K::Tool, tp::EditorTool::Offset as u32), "the offset tool")?;
+    toolbar_state(ctx, "stock's tool is the offset tool", |s| s[0] == 1)?;
+    ui_command(ctx, editor_action(K::Tool, tp::EditorTool::Rotate as u32), "the rotate tool")?;
+    toolbar_state(ctx, "stock's tool is the rotate tool", |s| s[0] == 2)?;
+    ui_command(ctx, editor_action(K::Tool, tp::EditorTool::Place as u32), "the place tool")?;
+    toolbar_state(ctx, "and the place tool again", |s| s[0] == 0)?;
+    let t = nova(ctx, "editor_toolbar", json!({}))?;
+    ctx.check(f(&t["actions"]) >= 9.0, format!("each was carried out by the client ({})", t["actions"]))?;
+    synced(ctx)?;
+    Ok(())
+}
+
 fn ui_command(ctx: &mut Ctx, op: tp::command::Op, what: &str) -> Result<tp::EditorCraft> {
     let mut probe = ui(ctx)?;
     let (result, _) = probe.command(op)?;
@@ -893,16 +975,18 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let errors_from = ctx.driver.status()?["log"]["seq"].clone();
     let load_button = nova(ctx, "editor_load_button", json!({}))?;
     ctx.check(load_button == false, "stock's Load button, and so its craft browser, is not shown: craft files are the server's")?;
+    toolbar(ctx)?;
 
     ctx.step("build a craft and configure it");
     let b = build(ctx)?;
+    toolbar_tools(ctx)?;
     // The offset tool on the battery, so that the craft holds a part the
     // tool has moved.
     editor_op(ctx, "editor_offset", json!({"part": b.battery, "dy": 0.25}))?;
     let (_, doc) = check_same(ctx, "the craft built")?;
     let stage = doc.stages[0].id;
-    ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine is staged with the boosters")?;
-    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 700.0, tier: 0, amount: 700.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1, amount: 1100.0 }];
+    ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)), vessel: 0 }), "the engine is staged with the boosters")?;
+    let loadout = vec![tp::LoadoutTank { resource: "RP-1".into(), capacity: 700.0, tier: 0, amount: 700.0 }, tp::LoadoutTank { resource: "Liquid Oxygen".into(), capacity: 1100.0, tier: 1, amount: 1100.0 }];
     ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, built) = check_same(ctx, "the craft configured")?;
     let was = seen(&e);
@@ -956,8 +1040,11 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let (e, undone) = check_same(ctx, "the addition undone")?;
     ctx.check(undone.parts.len() == 8 && !undone.parts.iter().any(|p| p.id == extra) && craft_difference(&now, &seen(&e), &identity(&now)).is_none(), "undone, it is the opened craft again")?;
 
-    ctx.step("launch the reopened craft and fly it");
-    let id = launch(ctx)?;
+    ctx.step("launch the reopened craft from Nova's toolbar and fly it");
+    let id = launch_from(ctx, true)?;
+    let stager = nova(ctx, "stock_stager_shown", json!({}))?;
+    let nova_ui = nova(ctx, "editor_toolbar", json!({}))?["nova_ui"] == true;
+    ctx.check(stager == !nova_ui, format!("stock's staging stack in flight is {} (Nova's UI {})", if nova_ui { "hidden: Nova's UI draws the vessel's staging" } else { "shown" }, if nova_ui { "installed" } else { "not installed" }))?;
     let vessels = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&vessels, id)?.clone();
     let flown = v["parts"].as_array().cloned().unwrap_or_default();
@@ -974,7 +1061,7 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     let mut tanks = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     tanks.sync()?;
     let tank_part = flown.iter().find(|p| p["name"] == "fuelTank").map(|p| f(&p["id"]) as u32).unwrap_or(0);
-    let held: Vec<(String, f64)> = (0..2).filter_map(|i| tanks.slice(id, tank_part, i).map(|t| (t.resource.clone(), t.capacity))).collect();
+    let held: Vec<(String, f64)> = (0..2).filter_map(|i| tanks.tank(id, tank_part, i).map(|t| (t.resource.clone(), t.capacity))).collect();
     ctx.check(held == vec![("RP-1".to_string(), 700.0), ("Liquid Oxygen".to_string(), 1100.0)], format!("the tank flies with the loadout that was saved: {held:?}"))?;
     drop(tanks);
     command_ok(ctx, "stage", "stage", json!({}))?;
@@ -1001,6 +1088,12 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     editor_op(ctx, "editor_redo", json!({}))?;
     let (_, redone) = check_same(ctx, "a redo after the revert")?;
     ctx.check(redone.parts.len() == 9 && redone.parts.iter().any(|p| p.id == extra), "the step undone before the launch can still be redone: the panel is back under its id")?;
+
+    ctx.step("leave the editor from Nova's toolbar: the server passes Exit on, and KSP asks for the space centre");
+    ui_command(ctx, editor_action(tp::EditorActionKind::Exit, 0), "the toolbar's exit is passed on")?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
+    ctx.check(true, "KSP is at the space centre, granted by the server")?;
 
     let editor_errors = errors_since(ctx, &errors_from)?;
     ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;
@@ -1034,7 +1127,7 @@ fn history(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("undo a staging change: the editor is not touched");
     let stage = built.stages[0].id;
-    let staged = ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)) }), "the engine into the boosters' stage")?;
+    let staged = ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![b.engine], to: Some(tp::set_part_stage::To::Stage(stage)), vessel: 0 }), "the engine into the boosters' stage")?;
     ctx.check(staged.stages.len() == 2, "two stages")?;
     let e = synced(ctx)?;
     let (rebuilds, kept) = (f(&e["rebuilds"]), f(&e["kept"]));
@@ -1047,7 +1140,7 @@ fn history(ctx: &mut Ctx) -> Result<()> {
     ctx.check(restaged.stages == staged.stages, "redone, the engine is with the boosters again")?;
 
     ctx.step("delete a configured part and undo: it comes back with its id and its configuration");
-    let loadout = vec![tp::LoadoutSlice { resource: "RP-1".into(), capacity: 500.0, tier: 0, amount: 500.0 }, tp::LoadoutSlice { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1, amount: 900.0 }];
+    let loadout = vec![tp::LoadoutTank { resource: "RP-1".into(), capacity: 500.0, tier: 0, amount: 500.0 }, tp::LoadoutTank { resource: "Liquid Oxygen".into(), capacity: 900.0, tier: 1, amount: 900.0 }];
     ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![b.tank], tanks: loadout.clone(), automatic: false }), "the tank is loaded the player's way")?;
     let (e, configured) = check_same(ctx, "the craft configured")?;
     let before = seen(&e);
@@ -1212,7 +1305,7 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     ctx.check(built.unsaved && built.saved_file.is_empty(), "a craft never saved is unsaved")?;
 
     ctx.step("a quarter of each propellant: the starting amounts");
-    let quarter: Vec<tp::LoadoutSlice> = full.iter().map(|t| tp::LoadoutSlice { amount: t.capacity * 0.25, ..t.clone() }).collect();
+    let quarter: Vec<tp::LoadoutTank> = full.iter().map(|t| tp::LoadoutTank { amount: t.capacity * 0.25, ..t.clone() }).collect();
     let set = ui_command(ctx, tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: quarter.clone(), automatic: false }), "the tank is to start a quarter full")?;
     ctx.check(part(&set, tank).tanks == quarter, "the document holds the amounts")?;
     let catalog = topics(ctx, &[(tp::TopicKind::Catalog, 0)])?.catalog.clone().ok_or_else(|| anyhow!("no catalogue"))?;
@@ -1259,7 +1352,7 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     ctx.check((file.dry_mass - dry).abs() < 0.01 && (file.loaded_mass - (dry + contents)).abs() < 0.01 && contents > propellant, format!("and its masses: {:.1} kg dry, {:.1} kg loaded (dry plus the {contents:.1} kg its tanks start with, {propellant:.1} kg of it the quarter tank)", file.dry_mass, file.loaded_mass))?;
 
     ctx.step("a change, and its undo: unsaved, and saved again");
-    let changed = ui_command(ctx, tp::command::Op::AddStage(tp::AddStage { at: 0 }), "a stage is added")?;
+    let changed = ui_command(ctx, tp::command::Op::AddStage(tp::AddStage { at: 0, vessel: 0 }), "a stage is added")?;
     ctx.check(changed.unsaved, "a change makes it unsaved")?;
     editor_op(ctx, "editor_undo", json!({}))?;
     let undone = document(ctx)?;
@@ -1316,9 +1409,9 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     command_ok(ctx, "stage", "stage", json!({}))?;
     wait_vessels(ctx, "thrust on the engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
     tanks.sync()?;
-    let ramps: Vec<tp::Ramp> = (0..2).filter_map(|i| tanks.slice(id, tank_part, i).and_then(|t| t.amount.clone())).collect();
+    let ramps: Vec<tp::Ramp> = (0..2).filter_map(|i| tanks.tank(id, tank_part, i).and_then(|t| t.amount.clone())).collect();
     ctx.check(ramps.len() == 2 && ramps.iter().all(|r| r.rate < 0.0), format!("both propellants are being drawn: {:?}", ramps.iter().map(|r| r.rate).collect::<Vec<_>>()))?;
-    // The server's prediction: the first slice to reach nothing ends the burn.
+    // The server's prediction: the first tank to reach nothing ends the burn.
     let depletion = ramps.iter().map(|r| r.ut + r.value / -r.rate).fold(f64::INFINITY, f64::min);
     let ignition = ramps[0].ut;
     let burn_time = depletion - ignition;
@@ -1387,10 +1480,10 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     let cell = add(ctx, "FuelCell", tank, surface(90.0, 0.0, 1))?[0];
     let spw = add(ctx, "solarPanels1", tank, surface(180.0, 0.0, 2))?;
     let ox4 = add(ctx, "solarPanels4", tank, surface(45.0, -0.2, 1))?[0];
-    let slice = |resource: &str, capacity: f64| tp::LoadoutSlice { resource: resource.into(), capacity, tier: 0, amount: capacity };
+    let full = |resource: &str, capacity: f64| tp::LoadoutTank { resource: resource.into(), capacity, tier: 0, amount: capacity };
     ui_command(
         ctx,
-        tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: vec![slice("Liquid Hydrogen", 600.0), slice("Liquid Oxygen", 400.0)], automatic: false }),
+        tp::command::Op::SetTankLoadout(tp::SetTankLoadout { parts: vec![tank], tanks: vec![full("Liquid Hydrogen", 600.0), full("Liquid Oxygen", 400.0)], automatic: false }),
         "the tank is given the fuel cell's reactants",
     )?;
     let _ = battery;

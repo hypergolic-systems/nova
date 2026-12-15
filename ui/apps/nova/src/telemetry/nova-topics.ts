@@ -27,10 +27,10 @@ export type NovaSolarFrame    = ['S', currentEcRate: number, maxEcRate: number, 
 export type NovaBatteryFrame  = ['B', soc: number, capacity: number, rate: number];
 export type NovaWheelFrame    = ['W', motorRate: number, busRate: number, bufferFraction: number, refillActive: 0 | 1, motorRated: number, busRated: number];
 export type NovaLightFrame    = ['L', rate: number, ratedRate: number];
-// Per-buffer slice on a TankVolume. The tank carries its own buffers
+// Per-buffer tank of a TankVolume. The tank volume carries its own buffers
 // on this frame so consumers (e.g. the editor's Tanks view) don't
 // have to disambiguate which entries in the part's flat `resources`
-// list are tank slices vs. unrelated buffers (Battery's Electric
+// list are tanks vs. unrelated buffers (Battery's Electric
 // Charge, etc.).
 //
 // Slot 3 is the insulation tier (structural, set in the editor).
@@ -41,8 +41,8 @@ export type NovaLightFrame    = ['L', rate: number, ratedRate: number];
 // Slot 6 is the realised boiloff fraction per Earth day (pre-blended
 // with cooler Activity — never raw LP activity); slots 7/8 are the
 // realised cooler EC draw and waste-heat output (W) for stage>0,
-// 0 for passive tiers, non-cryo slices, and stage=0.
-export type NovaTankSliceFrame = [
+// 0 for passive tiers, non-cryo tanks, and stage=0.
+export type NovaTankEntryFrame = [
   resource: string,
   capacity: number,
   contents: number,
@@ -53,9 +53,9 @@ export type NovaTankSliceFrame = [
   coolerEcW: number,
   coolerHeatW: number,
 ];
-export type NovaTankFrame     = ['T', volume: number, slices: NovaTankSliceFrame[]];
+export type NovaTankFrame     = ['T', volume: number, tanks: NovaTankEntryFrame[]];
 
-// Per-slice insulation tier. Int values match
+// Per-tank insulation tier. Int values match
 // `Nova.Core.Persistence.Protos.InsulationTier` exactly.
 export enum InsulationTier {
   MLI       = 0,
@@ -540,14 +540,14 @@ export interface LightState {
   ratedRate: number;
 }
 
-export interface TankSlice {
+export interface Tank {
   /** Canonical resource name (e.g. "Liquid Oxygen"). */
   resource: string;
-  /** Allocated litres for this slice. */
+  /** Allocated litres for this tank. */
   capacity: number;
   /** Currently filled litres. 0 ≤ contents ≤ capacity. */
   contents: number;
-  /** Insulation / cooling tier for this slice. MLI is the design
+  /** Insulation / cooling tier for this tank. MLI is the design
    *  baseline (no volume penalty); HeavyMLI / BAC pay a surface-area
    *  penalty; ZBO additionally pays a cold-finger penalty. */
   tier: InsulationTier;
@@ -565,11 +565,11 @@ export interface TankSlice {
    *  supply, larger when an active stage degrades to its passive
    *  fallback (EC starvation or saturated heat bus). */
   boiloffFractionPerDay: number;
-  /** Live EC draw (W) of this slice's cryocooler — 0 for passive
+  /** Live EC draw (W) of this tank's cryocooler — 0 for passive
    *  tiers, stage=0, and non-cryogenic resources. */
   coolerEcW: number;
   /** Live waste heat (W) emitted to the vessel heat bus by this
-   *  slice's cryocooler. 0 for stage=0 / passive. Radiators have to
+   *  tank's cryocooler. 0 for stage=0 / passive. Radiators have to
    *  reject this; if they can't, LP drops the cooler's Activity and
    *  boiloffFractionPerDay rises accordingly. */
   coolerHeatW: number;
@@ -578,12 +578,12 @@ export interface TankSlice {
 export interface TankState {
   /** Geometric capacity of the tank in litres. */
   volume: number;
-  /** Per-buffer slice list — what this tank actually holds, separate
+  /** Per-buffer tank list — what this tank volume actually holds, separate
    *  from any other buffers on the part. The editor Tanks view
    *  consumes this directly; reading from `NovaPart.resources` would
    *  conflate Battery EC and other unrelated component buffers with
-   *  the tank's own slices. */
-  slices: TankSlice[];
+   *  the tank volume's own tanks. */
+  tanks: Tank[];
 }
 
 export interface CommandState {
@@ -1247,29 +1247,29 @@ export interface NovaPartOps {
    * resource/capacity/contents triples. Rejected outside the editor;
    * also rejected when the summed capacity exceeds the part's
    * `TankVolume.Volume`, when a resource name doesn't resolve, or
-   * when contents fall outside [0, capacity]. Every slice's insulation
+   * when contents fall outside [0, capacity]. Every tank's insulation
    * tier is reset to MLI as part of the swap — follow with
    * `setTankInsulation` if the preset wants HeavyMLI / BAC / ZBO.
    */
   setTankCustom(tanks: TankCustomEntry[]): void;
 
   /**
-   * Editor-only. Replace this tank's per-slice insulation tier vector,
-   * one entry per existing slice in slice order. Rejected when the
-   * length mismatches the slice count, an entry is out of range, or
+   * Editor-only. Replace this tank volume's per-tank insulation tier vector,
+   * one entry per existing tank in tank order. Rejected when the
+   * length mismatches the tank count, an entry is out of range, or
    * the resulting Σ capacity × (1 + tierVolumePenalty) exceeds the
    * part's `TankVolume.Volume`. Tiers persist via `TankStructure.insulation`.
-   * Resets every slice's `stage` to 0 (cooler off) — the UI follows
+   * Resets every tank's `stage` to 0 (cooler off) — the UI follows
    * with `setTankCooler` to restore the desired runtime state.
    */
   setTankInsulation(tiers: InsulationTier[]): void;
 
   /**
-   * Replace the per-slice runtime cryocooler-stage vector. Each entry
+   * Replace the per-tank runtime cryocooler-stage vector. Each entry
    * is 0 (off), 1 (stage 1, BAC-class — valid on BAC and ZBO tiers),
    * or 2 (stage 2, full ZBO — valid only on ZBO). Rejected when the
-   * length doesn't match the slice count or any entry is out of range
-   * for its slice's tier (e.g. stage=2 on a BAC slice).
+   * length doesn't match the tank count or any entry is out of range
+   * for its tank's tier (e.g. stage=2 on a BAC tank).
    * In flight the mod invalidates the vessel after a successful change
    * so the LP rebuilds with the new cooler max-rates.
    */
@@ -1418,7 +1418,7 @@ export type NovaInfoEngineFrame      = ['E', engineClass: string, thrustKn: numb
 export type NovaInfoNuclearFrame     = ['N', thrustKn: number, ispS: number, idleTempK: number, opTempK: number, idlePowerW: number, maxPowerW: number, warmupSec: number, slewPerSec: number, propellants: [resource: string, ratio: number][]];
 export type NovaInfoIonFrame         = ['I', engineClass: string, thrustKn: number, ispS: number, ratedPowerW: number, jetEfficiency: number, maxOperatingTempK: number, maxHeatRejectionW: number, propellants: [resource: string, ratio: number][]];
 export type NovaInfoRcsFrame         = ['M', thrusterPowerKn: number, thrusterCount: number, ispS: number, propellants: [resource: string, ratio: number][]];
-export type NovaInfoTankFrame        = ['T', volumeL: number, maxRateLps: number, slices: [resource: string, capacityL: number, tier: number][]];
+export type NovaInfoTankFrame        = ['T', volumeL: number, maxRateLps: number, tanks: [resource: string, capacityL: number, tier: number][]];
 export type NovaInfoBatteryFrame     = ['B', capacityJ: number, maxRateW: number];
 export type NovaInfoFuelCellFrame    = ['F', maxOutputW: number, lh2RateKgs: number, loxRateKgs: number];
 export type NovaInfoSolarFrame       = ['S', chargeRateW: number, isTracking: 0 | 1, isDeployable: 0 | 1];
@@ -1550,12 +1550,12 @@ export interface RcsSpec {
 }
 
 export interface TankSpec {
-  /** Geometric envelope, litres. Sum of slice capacities ≤ this
-   *  (insulation tiers can take a slice of the budget). */
+  /** Geometric envelope, litres. Sum of tank capacities ≤ this
+   *  (insulation tiers can take a share of the budget). */
   volumeL: number;
   /** Part-level pipe ceiling, litres per second (in or out). */
   maxRateLps: number;
-  slices: { resource: string; capacityL: number; tier: InsulationTier }[];
+  tanks: { resource: string; capacityL: number; tier: InsulationTier }[];
 }
 
 export interface BatterySpec {
@@ -1797,7 +1797,7 @@ export function decodePartInfo(f: NovaPartInfoFrame): NovaPartInfo | null {
       case 'T':
         out.tank.push({
           volumeL: c[1], maxRateLps: c[2],
-          slices: c[3].map(([resource, capacityL, tier]) => ({
+          tanks: c[3].map(([resource, capacityL, tier]) => ({
             resource, capacityL, tier: tier as InsulationTier,
           })),
         });
@@ -2306,7 +2306,7 @@ export function decodePart(f: NovaPartFrame): NovaPart {
       case 'T':
         out.tank.push({
           volume: c[1],
-          slices: c[2].map(([
+          tanks: c[2].map(([
             resource, capacity, contents,
             tier, stage, maxStage,
             boiloffFractionPerDay, coolerEcW, coolerHeatW,

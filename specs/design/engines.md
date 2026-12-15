@@ -4,72 +4,22 @@ What engines there are and what they burn, their thrust and specific impulse, th
 
 ## 1. Kinds and propellants
 
-**ENG-1.** An engine burns one named mixture of real propellants, in fixed proportions by volume:
-
-| Mixture | Propellants, by volume | Mixture density, kg/L | By mass |
-|---|---|---:|---|
-| Kerolox | RP-1 2 : Liquid Oxygen 3 | 1.04 | RP-1 31 %, oxygen 69 % |
-| Hydrolox | Liquid Hydrogen 3 : Liquid Oxygen 1 | 0.3525 | hydrogen 15 %, oxygen 85 % |
-| Methalox | Methane 4 : Liquid Oxygen 5 | 0.8533 | methane 22 %, oxygen 78 % |
-| Hypergolic | Hydrazine 1 : NTO 1 | 1.225 | hydrazine 41 %, NTO 59 % |
-| Monopropellant | Hydrazine | 1.0 | |
-| Solid | Solid Propellant | 1.8 | |
-| Ion | Xenon (and electrical power: ENG-18) | 2 | |
+**ENG-1.** An engine burns one named mixture of propellants, in fixed proportions by volume. The mixture and its proportions are the engine's definition's; the propellants are resources, each with the density its own definition gives (TANK-1). A mixture may also call for electrical power (the ion engine: ENG-18).
 
 **ENG-2.** The proportions are gameplay values, by volume, not real mixture ratios. The tanks are sized against them and against the resource densities; none is to be changed toward its real value without rebalancing the rest. A mixture's proportions have one source, the engine's definition: everything that works with an engine's mixture, balancing a tank for the engine included, takes them from there.
 
-**ENG-3.** There is no nuclear engine until Nova designs its own. The LV-N "Nerv" and ReStock Plus's "Cherenkov" are not Nova parts and are not offered.
+**ENG-3.** There is no nuclear-thermal engine until Nova designs one. A part that is one has no Nova definition and is not offered (EDIT-4).
 
-**ENG-4.** There are no air-breathing engines: no jet engines, no R.A.P.I.E.R., and no liquid-fuel-only fuselages. None has a definition, so none is offered in the editor (EDIT-4).
-
-**ENG-5.** Hydrogen gives little delta-v per litre of tank. That is intended: hydrogen stages need bigger tanks, and no tank is sized to make up for it.
+**ENG-4.** There are no air-breathing engines, and no tanks built only for their fuel. None has a definition, so none is offered in the editor (EDIT-4).
 
 ## 2. The engines
 
-**ENG-6.** Each engine has a rated thrust and a specific impulse, both in vacuum (how they change in air is ENG-7), and a class (ENG-26).
+**ENG-6.** Each engine has a rated thrust and a specific impulse, both in vacuum (how they change in air is ENG-7), a gimbal range (none, or a range in degrees: ENG-17) and a class (ENG-26), all from its definition (ENG-22).
 
-| Engine | Mixture | Thrust, kN | Specific impulse, s | Gimbal range, ° | Class |
-|---|---|---:|---:|---:|---|
-| LV-T30 "Reliant" | kerolox | 240 | 304 | none | booster |
-| LV-T45 "Swivel" | kerolox | 215 | 315 | 3 | booster |
-| RE-I5 "Skipper" | kerolox | 650 | 338 | 2 | sustainer |
-| RE-M3 "Mainsail" | kerolox | 1500 | 304 | 2 | booster |
-| LFB KR-1x2 "Twin-Boar" (with a 32 000 L tank) | kerolox | 2000 | 304 | 1.5 | booster |
-| RE-L10 "Poodle" | hydrolox | 250 | 462 | 5 | vacuum |
-| T-1 Toroidal Aerospike "Dart" | hydrolox | 180 | 436 | none | vacuum |
-| Kerbodyne KR-2L+ "Rhino" | hydrolox | 2000 | 448 | 4 | vacuum |
-| S3 KS-25 "Vector" | hydrolox | 1000 | 452 | 10.5 | vacuum |
-| S3 KS-25x4 "Mammoth" | hydrolox | 4000 | 452 | 2 | vacuum |
-| LV-909 "Terrier" | methalox | 60 | 360 | 4 | vacuum |
-| 48-7S "Spark" | methalox | 20 | 350 | 3 | sustainer |
-| LV-1 "Ant" | hypergolic | 2 | 309 | none | booster |
-| LV-1R "Spider" | hypergolic | 2 | 304 | 10 | booster |
-| 24-77 "Twitch" | hypergolic | 16 | 304 | 8 | booster |
-| Mk-55 "Thud" | hypergolic | 120 | 324 | 8 | sustainer |
-| O-10 "Puff" | monopropellant | 20 | 240 | 6 | booster |
-| IX-6315 "Dawn" | ion | 0.09 | 3100 | none | ionic |
-
-ReStock Plus:
-
-| Engine | Mixture | Thrust, kN | Specific impulse, s | Gimbal range, ° | Class |
-|---|---|---:|---:|---:|---|
-| LV-303 "Pug" | kerolox | 25 | 330 | none | vacuum |
-| LV-T15 "Valiant" | kerolox | 100 | 270 | 5 | booster |
-| Mk-1H "Torch" | kerolox | 55 | 295 | 1 | booster |
-| RK-1 "Trash Panda" | kerolox | 32 | 300 | 22.5 | booster |
-| UR-137 "Schnauzer" | kerolox | 110 | 350 | 3 | vacuum |
-| RK-107 "Ursa" | kerolox | 260 | 300 | none | booster |
-| KR-1 "Boar" | kerolox | 1000 | 300 | 3 | booster |
-| UR-1 "Galleon" | kerolox | 1350 | 305 | 5 | booster |
-| UR-2 "Caravel" | hydrolox | 510 | 320 | 2 | sustainer |
-| KR-10A "Corgi" | hydrolox | 750 | 355 | 4 | vacuum |
-
-Solid motors are in ENG-14.
-
-**ENG-7.** An engine's specific impulse follows its Isp curve against the ambient pressure: the curve gives specific impulse for each pressure, from vacuum up, and every engine's definition carries one. Propellant flow at a given throttle does not depend on pressure (ENG-8), so thrust follows from the specific impulse and the flow: thrust = mass flow × specific impulse × 9.80665 m/s², and an engine gives less thrust in air than in vacuum, in proportion to its lower specific impulse. ENG-6's and ENG-14's figures are the curve's vacuum point.
+**ENG-7.** An engine's specific impulse follows its Isp curve against the ambient pressure: the curve gives specific impulse for each pressure, from vacuum up, and every engine's definition carries one. Propellant flow at a given throttle does not depend on pressure (ENG-8), so thrust follows from the specific impulse and the flow: thrust = mass flow × specific impulse × 9.80665 m/s², and an engine gives less thrust in air than in vacuum, in proportion to its lower specific impulse. The rated thrust and specific impulse of ENG-6 are the curve's vacuum point.
 Open: is atmospheric performance later made more realistic than the Isp curve alone?
 
-**ENG-8.** At full throttle an engine burns its rated thrust ÷ (its vacuum specific impulse × 9.80665 m/s²) kilograms a second, drawn from its propellants in its mixture's proportions by volume. The Swivel at full throttle burns 69.6 kg/s: 26.8 L/s of RP-1 and 40.2 L/s of oxygen.
+**ENG-8.** At full throttle an engine burns its rated thrust ÷ (its vacuum specific impulse × 9.80665 m/s²) kilograms a second, drawn from its propellants in its mixture's proportions by volume. An engine of 200 kN at 300 s burns 68.0 kg/s; if its mixture is two volumes of a 0.8 kg/L fuel to three of a 1.2 kg/L oxidiser (1.04 kg/L together), that is 26.1 L/s of fuel and 39.2 L/s of oxidiser.
 
 ## 3. Ignition and throttle
 
@@ -85,26 +35,8 @@ Open: is atmospheric performance later made more realistic than the Isp curve al
 
 **ENG-13.** A solid motor ignites when it is staged, ignores the throttle, and burns at full until its propellant is gone, including after it has been dropped. It cannot be shut down.
 
-**ENG-14.** A solid motor carries its own propellant, cast into the part. No tank feeds it, it feeds nothing else, and its contents cannot be changed in the editor (TANK-29).
-
-| Motor | Thrust, kN | Specific impulse, s | Propellant, L | Propellant, kg | Burn time, s |
-|---|---:|---:|---:|---:|---:|
-| Sepratron I | 18 | 180 | 35 | 63 | 6.2 |
-| FM1 "Mite" | 12.5 | 200 | 170 | 306 | 48.0 |
-| F3S0 "Shrimp" | 30 | 220 | 375 | 675 | 48.5 |
-| RT-5 "Flea" | 192 | 225 | 585 | 1 053 | 12.1 |
-| RT-10 "Hammer" | 227 | 235 | 1 565 | 2 817 | 28.6 |
-| BACC "Thumper" | 300 | 250 | 3 420 | 6 156 | 50.3 |
-| S1 SRB-KD25k "Kickback" | 670 | 268 | 10 835 | 19 503 | 76.5 |
-| S2-17 "Thoroughbred" | 1700 | 270 | 33 335 | 60 003 | 93.5 |
-| S2-33 "Clydesdale" | 3300 | 272 | 68 335 | 123 003 | 99.4 |
-| ReStock Plus: Launch Escape System Jr. | 200 | 180 | 105 | 189 | 1.7 |
-| ReStock Plus: RT-1 "Mallet" | 115 | 165 | 335 | 603 | 8.5 |
-| ReStock Plus: RT-2 "Striker" | 125 | 165 | 665 | 1 197 | 15.5 |
-| ReStock Plus: TCK-2 "Castor" (gimbal 3°) | 1300 | 225 | 24 165 | 43 497 | 73.8 |
-| ReStock Plus: STS-1 "Anvil" (gimbal 3°) | 2250 | 238 | 30 000 | 54 000 | 56.0 |
-
-Mass is litres × 1.8 kg/L; burn time is worked from ENG-8 and is not a stored value. Only the Castor and the Anvil gimbal; no other solid motor does, the Thoroughbred and the Clydesdale included.
+**ENG-14.** A solid motor carries its own propellant, cast into the part. It is not a tank volume (TANK-3): no tank feeds it, it feeds nothing else, and the player cannot give it anything else to burn. Its thrust, specific impulse, propellant and gimbal (most have none) are its definition's like any engine's; its burn time follows from them by ENG-8 and is not a figure of its own.
+Open: can the player launch a solid motor with less than its full propellant, or empty it, in the editor?
 
 ## 5. Running out
 
@@ -114,21 +46,22 @@ Mass is litres × 1.8 kg/L; burn time is worked from ENG-8 and is not a stored v
 
 ## 6. Gimbal
 
-**ENG-17.** An engine with a gimbal range (ENG-6) swivels its thrust to steer. The vessel's attitude control decides the deflection, sharing the work between gimbals, reaction wheels and RCS. A gimbal's authority is proportional to the thrust its engine is giving now: none when the engine is off or starved. The nozzle returns to centre when the engine stops.
+**ENG-17.** An engine with a gimbal range (ENG-6), solid motors included, swivels its thrust to steer. The vessel's attitude control decides the deflection, sharing the work between gimbals, reaction wheels and RCS. A gimbal's authority is proportional to the thrust its engine is giving now: none when the engine is off or starved. The nozzle returns to centre when the engine stops.
 
 ## 7. The ion engine
 
-**ENG-18.** The IX-6315 "Dawn" burns xenon and electrical power together:
-- at full throttle it draws 2300 W and gives 0.09 kN at 3100 s;
-- its thrust follows whichever of the two it is shorter of, xenon or power;
-- 34 % of the power it draws becomes heat in the engine (782 W at full). The engine can pass up to 1500 W of heat to the vessel's radiators; with nowhere to put it the engine warms from 290 K, and at 1500 K it *trips* (after about 2 h 9 min at full throttle with no radiator);
-- it also trips if xenon runs short while power does not (xenon supplied more than 5 % below power supplied);
+**ENG-18.** An ion engine burns a propellant and electrical power together. Its definition gives its thrust and specific impulse, the power it draws at full throttle, the share of that power that becomes heat in the engine, the most heat it can pass to the vessel's radiators, its heat capacity, the temperature it starts at, the temperature at which it trips, and how far propellant may fall short of power before it trips:
+- its thrust follows whichever of the two it is shorter of, propellant or power;
+- the heat it cannot pass on warms the engine from its starting temperature, and at its trip temperature it *trips*;
+- it also trips if propellant runs short while power does not (the share of its propellant supplied falls below the share of its power by more than its definition allows);
 - a tripped engine is off and ignores the throttle until the player resets the trip, and must then be started again; it cannot be started while tripped;
-- when power is short it is served after avionics and cryocoolers (POW-18).
+- when power is short it is served in the third class (POW-18), after avionics and cryocoolers.
+
+An ion engine drawing 2 kW at full throttle, 30 % of it becoming heat, makes 600 W of heat; with radiators that take 400 W the engine warms on the other 200 W.
 
 ## 8. RCS thrusters
 
-**ENG-19.** RCS thrusters burn hydrazine at 230 s: 1 kN per nozzle for the RV-105 block, 0.1 kN for the RV-1X, 2 kN for the linear port and 0.2 kN for the small one. The Vernor burns hydrazine and NTO 1 : 1 at 280 s and gives 12 kN. Thrusters draw from tanks by the same rule as engines.
+**ENG-19.** An RCS thruster burns a mixture as an engine does (ENG-1), with a thrust per nozzle and a specific impulse from its definition. Thrusters draw from tanks by the same rule as engines.
 
 ## 9. What there is to know about an engine
 

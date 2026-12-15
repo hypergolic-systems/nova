@@ -7,6 +7,7 @@ import { CommandStatus } from '../src/gen/nova_topics_pb';
 import {
   SessionTopic,
   TopicClient,
+  VesselStagingTopic,
   VesselStructureTopic,
   VesselTanksTopic,
   VesselsTopic,
@@ -44,9 +45,9 @@ function setup() {
 function truth(world: MockWorld, vesselId: number): Map<string, number> {
   const out = new Map<string, number>();
   for (const p of world.vessels.get(vesselId)?.parts ?? []) {
-    for (const s of p.slices) {
+    for (const s of p.tanks) {
       const v = Math.max(0, Math.min(s.capacity, s.value + s.rate * (world.ut - s.ut)));
-      out.set(`${p.id}/${s.tank}/${s.slice}`, v);
+      out.set(`${p.id}/${s.index}`, v);
     }
   }
   return out;
@@ -88,8 +89,8 @@ describe('client against the mock server', () => {
       const want = truth(world, 1);
       const got = new Map<string, number>();
       for (const [part, entry] of tanks.state.data!) {
-        for (const s of entry.slices) {
-          got.set(`${part}/${s.tank}/${s.slice}`, sampleRamp(s.amount!, client.clock.ut()));
+        for (const s of entry.tanks) {
+          got.set(`${part}/${s.index}`, sampleRamp(s.amount!, client.clock.ut()));
         }
       }
       expect([...got.keys()].sort()).toEqual([...want.keys()].sort());
@@ -104,8 +105,8 @@ describe('client against the mock server', () => {
       );
       expect([...vessels.state.data!.keys()].sort()).toEqual([...world.vessels.keys()].sort());
 
-      if (want.get('6/0/0') === 0) sawEmptyBooster = true;
-      if (!want.has('6/0/0')) sawStaged = true;
+      if (want.get('6/0') === 0) sawEmptyBooster = true;
+      if (!want.has('6/0')) sawStaged = true;
     }
 
     // The run covered what it claims to cover.
@@ -135,7 +136,7 @@ describe('client against the mock server', () => {
     const { t, host, client } = setup();
     await Promise.resolve();
     const tanks = client.subscribe(VesselTanksTopic, 1, () => {});
-    const lh2 = () => tanks.state.data!.get(2)!.slices[0];
+    const lh2 = () => tanks.state.data!.get(2)!.tanks[0];
 
     // Coast phase: first-stage and upper-stage burns are over.
     t.now = 70;
@@ -145,7 +146,7 @@ describe('client against the mock server', () => {
     expect(lh2().amount!.rate).toBeLessThan(0);
     expect(lh2().boiloffRate).toBeGreaterThan(0);
 
-    await client.command({ case: 'setTankCooling', value: { part: 2, tank: 0, slice: 0, stage: 2 } });
+    await client.command({ case: 'setTankCooling', value: { part: 2, tank: 0, stage: 2 } });
     expect(lh2().coolingStage).toBe(2);
     expect(lh2().amount!.rate).toBe(0);
     expect(lh2().boiloffRate).toBe(0);
@@ -161,10 +162,10 @@ describe('client against the mock server', () => {
     const { client } = setup();
     await Promise.resolve();
     await expect(
-      client.command({ case: 'setTankCooling', value: { part: 999, tank: 0, slice: 0, stage: 1 } }),
+      client.command({ case: 'setTankCooling', value: { part: 999, tank: 0, stage: 1 } }),
     ).rejects.toMatchObject({ status: CommandStatus.UNKNOWN_TARGET });
     await expect(
-      client.command({ case: 'setTankCooling', value: { part: 2, tank: 0, slice: 0, stage: 9 } }),
+      client.command({ case: 'setTankCooling', value: { part: 2, tank: 0, stage: 9 } }),
     ).rejects.toMatchObject({ status: CommandStatus.INVALID_ARGUMENT });
   });
 
@@ -178,5 +179,45 @@ describe('client against the mock server', () => {
     expect(host.world.vessels.has(2)).toBe(true);
     expect(debris.state.status).toBe('live');
     expect([...debris.state.data!.keys()]).toEqual([6]);
+  });
+
+  it("serves the vessel's stages still to fire, and the editor's staging commands change them in flight (STAGE-40, STAGE-41)", async () => {
+    const { t, host, client } = setup();
+    await Promise.resolve();
+    t.now = 1; // the booster has been staged at T+0
+    host.tick();
+    const staging = client.subscribe(VesselStagingTopic, 1, () => {});
+    const ids = () => staging.state.data!.stages.map((s) => s.id);
+    expect(staging.state.status).toBe('live');
+    expect(ids()).toEqual([2, 3]);
+    expect(staging.state.data!.next).toBe(2);
+    expect(staging.state.data!.stages[1].preview!.deltaV).toBeGreaterThan(0);
+
+    await client.command({ case: 'moveStage', value: { stage: 3, to: 0, vessel: 1 } });
+    expect(ids()).toEqual([3, 2]);
+    expect(staging.state.data!.next).toBe(3);
+    await client.command({ case: 'addStage', value: { at: 2, vessel: 1 } });
+    const added = ids()[2];
+    await client.command({ case: 'setPartStage', value: { parts: [5], to: { case: 'stage', value: added }, vessel: 1 } });
+    expect(staging.state.data!.stages.map((s) => s.parts)).toEqual([[4], [5]]);
+    await client.command({ case: 'addStage', value: { at: 0, vessel: 1 } });
+    await client.command({ case: 'removeStage', value: { stage: ids()[0], vessel: 1 } });
+    expect(ids()).toEqual([3, added]);
+
+    await expect(client.command({ case: 'moveStage', value: { stage: 3, to: 0, vessel: 99 } }))
+      .rejects.toMatchObject({ status: CommandStatus.UNKNOWN_TARGET });
+    await expect(client.command({ case: 'removeStage', value: { stage: 3, vessel: 1 } }))
+      .rejects.toMatchObject({ status: CommandStatus.REFUSED });
+    expect(ids()).toEqual([3, added]);
+
+    // The decoupler fires at T+34: the upper engine's stage is left; the
+    // debris has none and cannot be commanded.
+    t.now = 35;
+    host.tick();
+    expect(ids()).toEqual([3]);
+    const debris = client.subscribe(VesselStagingTopic, 2, () => {});
+    expect(debris.state.data!.stages).toEqual([]);
+    await expect(client.command({ case: 'addStage', value: { at: 0, vessel: 2 } }))
+      .rejects.toMatchObject({ status: CommandStatus.REFUSED });
   });
 });

@@ -5,7 +5,9 @@ import { partDefFromWire } from '../craft/part-info';
 // contract changes, this is the edit.
 //
 //   craftFromWire(payload)   EditorCraft        -> CraftDoc
-//   commandFor(intent)       StagingIntent      -> the command to send
+//   commandFor(intent, v)    StagingIntent      -> the command to send, for
+//                            the editor's craft (v = 0) or a vessel in flight
+//   vesselStagingFromWire(p) VesselStaging      -> LiveStagingDoc
 //   loadoutCommand(...)      a tank loadout     -> the command to send
 //   loadForEngineCommand(..) "load for engine"  -> the command to send
 //   catalogFromWire(payload) Catalog            -> CatalogDoc (resources, tiers)
@@ -17,9 +19,9 @@ import { partDefFromWire } from '../craft/part-info';
 //   tankFeedsCommand(...)    feed marks        -> the command to send
 
 import type { CommandOp } from '@nova/topic-client/core';
-import type { Catalog, CraftFiles, EditorCraft } from '@nova/topic-client/proto';
+import type { Catalog, CraftFiles, EditorCraft, VesselStaging } from '@nova/topic-client/proto';
 import type { CatalogDoc } from '../loadout/model';
-import type { CraftDoc, CraftFileEntry, DocTank, StagingIntent } from './model';
+import type { CraftDoc, CraftFileEntry, DocStage, DocTank, LiveStagingDoc, StagingIntent } from './model';
 
 export function craftFromWire(w: EditorCraft): CraftDoc {
   return {
@@ -54,12 +56,7 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       ratedPower: p.ratedPower.map((r) => ({ kind: r.kind, watts: r.watts })),
       batteryCapacity: p.batteryCapacity,
     })),
-    stages: w.stages.map((s) => ({
-      id: s.id,
-      parts: [...s.parts],
-      looseParts: s.looseParts,
-      preview: s.preview ? { deltaV: s.preview.deltaV, twr: s.preview.twr, burnTime: s.preview.burnTime } : undefined,
-    })),
+    stages: w.stages.map(stageFromWire),
     looseParts: w.looseParts,
     launchable: w.launchable,
     problem: w.problem,
@@ -75,7 +72,22 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
   };
 }
 
-export function commandFor(intent: StagingIntent): CommandOp {
+function stageFromWire(s: EditorCraft['stages'][number]): DocStage {
+  return {
+    id: s.id,
+    parts: [...s.parts],
+    looseParts: s.looseParts,
+    preview: s.preview ? { deltaV: s.preview.deltaV, twr: s.preview.twr, burnTime: s.preview.burnTime } : undefined,
+  };
+}
+
+export function vesselStagingFromWire(w: VesselStaging): LiveStagingDoc {
+  return { vessel: w.vessel, stages: w.stages.map(stageFromWire), next: w.next, previewProblem: w.previewProblem };
+}
+
+/** The command for an intent: on the editor's craft with `vessel` 0, on
+ *  that vessel's stages in flight otherwise (topic protocol §5.7). */
+export function commandFor(intent: StagingIntent, vessel = 0): CommandOp {
   switch (intent.kind) {
     case 'move-parts': {
       const to = intent.to;
@@ -86,19 +98,20 @@ export function commandFor(intent: StagingIntent): CommandOp {
           to: 'stage' in to ? { case: 'stage', value: to.stage }
             : 'newStageAt' in to ? { case: 'newStageAt', value: to.newStageAt }
             : { case: 'unstaged', value: true },
+          vessel,
         },
       };
     }
     case 'move-stage':
-      return { case: 'moveStage', value: { stage: intent.stage, to: intent.to } };
+      return { case: 'moveStage', value: { stage: intent.stage, to: intent.to, vessel } };
     case 'add-stage':
-      return { case: 'addStage', value: { at: intent.at } };
+      return { case: 'addStage', value: { at: intent.at, vessel } };
     case 'remove-stage':
-      return { case: 'removeStage', value: { stage: intent.stage } };
+      return { case: 'removeStage', value: { stage: intent.stage, vessel } };
   }
 }
 
-/** Divide the tank volume of every part named the same way, each slice
+/** Divide the tank volume of every part named the same way, each tank
  *  filled at launch to its amount; all or none. An empty list empties the
  *  tank: it is the player's, and nothing loads it. */
 export function loadoutCommand(parts: number[], tanks: DocTank[]): CommandOp {

@@ -1,53 +1,70 @@
 <script lang="ts">
-  // Editor-scene HUD root: the craft being built, as the vessel view in
-  // design mode, from nova-server's craft document (vessel/adapters/editor).
+  // Editor-scene HUD root: Nova's toolbar across the top (in place of
+  // stock's, which the mod hides), the rack (EditorVesselPanel) under it
+  // and, under the rack at the right edge, Nova's staging stack. Two
+  // things share the right-click PAW pulse:
   //
-  // A right-click on a part in KSP's editor arrives as Dragonglass's
-  // PawTopic pulse (stock's part action window is vetoed). It does two
-  // things:
+  //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
+  //      panel's TANKS view scrolls + auto-expands the matching tank
+  //      row. Tank-loadout editing lives there, so the menu doesn't
+  //      duplicate that surface.
   //
-  //   1. The vessel view takes it as a part to show: the propulsion
-  //      section opens and the tank loadout editor scrolls to that part's
-  //      tank and opens it.
-  //   2. The part menu at the pointer: one-shot actions on that part that
-  //      do not merit a row of the view. "Part information" opens what the
-  //      part is, from the server's catalogue (EDIT-36, ENG-22), in the
-  //      rack under the craft bar. The old menu's other item, a
-  //      decoupler's full separation (STAGE-12), needs decoupler options
-  //      on the document, which the server does not have.
+  //   2. The right-click ContextMenu (this file) handles per-part
+  //      one-shot actions that don't merit a panel row: "Part
+  //      information" today, which opens the part's card from the
+  //      server's catalogue (EDIT-36, ENG-22). The old menu's other
+  //      item, a decoupler's "Full Separation" (STAGE-12), needs
+  //      decoupler options on the craft document, which the server does
+  //      not have: it is not offered.
   //
-  // The parts list's hover popup shows the same card once the client
-  // reports which entry of stock's parts list is pointed at; it does not
-  // yet (EDIT-36). `components/editor/PartInfoPopup.svelte` is kept as the
-  // old design of what it showed.
+  // Everything here is nova-server's craft document (EDITOR_CRAFT,
+  // CATALOG, through `staging/editor.svelte`); nothing reads the old
+  // mod's topics. Part ids are the server's, which are also KSP's
+  // `persistentId` (D18), so Dragonglass lights the same parts.
+  //
+  // Dragonglass's UIPartActionController patch vetoes the stock PAW
+  // when Nova declares `editor/paw`, so right-clicks fan out via
+  // PawTopic without a stock window opening underneath. The menu is
+  // anchored at the most recent mousedown (a capture-phase listener):
+  // each PawTopic pulse arrives shortly after the click that produced it.
 
   import { onDestroy } from 'svelte';
-  import { getKsp } from '@dragonglass/telemetry/svelte';
+  import { getKsp, useStageOps } from '@dragonglass/telemetry/svelte';
   import { PawTopic } from '@dragonglass/telemetry/core';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
-  import SideRack from './components/SideRack.svelte';
-  import CraftBar from './components/craft/CraftBar.svelte';
-  import VesselView from './components/vessel/VesselView.svelte';
-  import PartInfoCard from './components/editor/PartInfoCard.svelte';
-  import { partSheet } from './craft/part-info';
+  import EditorToolbar from './components/editor/EditorToolbar.svelte';
+  import { useEditorState } from './components/editor/editor-state.svelte';
+  import { decodeEditorState, type EditorStateWire, type EditorToolState } from './components/editor/editor-state';
+  import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
+  import StagerDock from './components/staging/StagerDock.svelte';
+  import StagingStack from './components/staging/StagingStack.svelte';
+  import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
   import type { DocPart } from './staging/model';
-  import { useEditorCraftModel } from './vessel/adapters/editor.svelte';
+  import { useEditorCraft } from './staging/editor.svelte';
 
   const ksp = getKsp();
+  const stageOps = useStageOps();
+  onDestroy(() => stageOps.setHighlightParts([]));
+  const craft = useEditorCraft({ highlight: (ids) => stageOps.setHighlightParts(ids.map(String)) });
+  // What KSP's editor shows (read-only), for the toolbar to light.
+  const editorState = useEditorState();
+  // Dev only: what KSP's editor would show, set by hand (the browser has
+  // no KSP). __novaEditorState([2, 4, 0, 1, 2])
+  let devEditorState = $state<EditorToolState | null>(null);
+  if (import.meta.env.DEV) {
+    (window as unknown as { __novaEditorState: (f: EditorStateWire) => void }).__novaEditorState = (f) => (devEditorState = decodeEditorState(f));
+  }
 
-  // The part last right-clicked. Re-clicking the same part is a new
-  // pulse: it goes through null so the view's effect runs again.
+  // ----- focusPartId (TANKS row focus) ---------------------------
+
+  // Most recent right-clicked part id. Re-clicking the same part is a
+  // new pulse: it goes through null so the panel's effect runs again.
   let focusPartId = $state<string | null>(null);
 
-  const editor = useEditorCraftModel(() => focusPartId);
-
-  // Clears KSP's editor button row (New / Load / Save / Launch) in the
-  // top-right, which is taller than flight's top bar.
-  const EDITOR_RACK_TOP = 56;
-
-  // ----- The part menu --------------------------------------------
+  // ----- ContextMenu state ---------------------------------------
 
   let menu = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
+
   let cursorX = 0;
   let cursorY = 0;
   $effect(() => {
@@ -59,55 +76,63 @@
     return () => document.removeEventListener('mousedown', onDown, true);
   });
 
-  // The part whose information is open, by definition name.
-  let infoOf = $state<string | null>(null);
-  const info = $derived.by(() => {
-    const def = infoOf ? editor.craft.loadout.catalog?.parts?.get(infoOf) : undefined;
-    return def ? partSheet(def) : undefined;
-  });
+  // The part whose information is open (its definition name) and where.
+  let info = $state<{ name: string; x: number; y: number } | null>(null);
+  const infoDef = $derived(info ? craft.loadout.catalog?.parts?.get(info.name) : undefined);
 
   // Dev only: open a part's card by definition name, as the part menu does
   // (the browser has no KSP to right-click in). __novaPartInfo('rtg')
-  if (import.meta.env.DEV) (window as unknown as { __novaPartInfo: (n: string) => void }).__novaPartInfo = (n) => (infoOf = n);
+  if (import.meta.env.DEV) {
+    (window as unknown as { __novaPartInfo: (n: string) => void }).__novaPartInfo = (n) => (info = { name: n, x: 200, y: 120 });
+  }
 
-  /** One-shot actions on a part, from the document and the catalogue.
-   *  STAGE-12 (full separation) waits on decoupler options. */
-  function itemsFor(part: DocPart): MenuItem[] {
+  // ----- Item factory --------------------------------------------
+
+  /** One-shot actions on a part, from the document and the catalogue. */
+  function buildItems(part: DocPart, x: number, y: number): MenuItem[] {
     const items: MenuItem[] = [];
-    if (editor.craft.loadout.catalog?.parts?.has(part.name)) {
-      items.push({ label: 'Part information', onSelect: () => (infoOf = part.name) });
+    if (craft.loadout.catalog?.parts?.has(part.name)) {
+      items.push({ label: 'Part information', onSelect: () => (info = { name: part.name, x, y }) });
     }
     return items;
   }
 
+  // ----- PawTopic subscription -----------------------------------
+
   const unsubPaw = ksp.subscribe(PawTopic, (raw) => {
     const partId = Array.isArray(raw) && typeof raw[0] === 'string' ? raw[0] : null;
     if (!partId) return;
+
+    // Focus pulse for the vessel panel — toggle through null so
+    // re-clicking the same part fires the $effect again.
     focusPartId = null;
-    queueMicrotask(() => {
-      focusPartId = partId;
-    });
-    const part = editor.craft.doc?.parts.find((p) => String(p.id) === partId);
-    const items = part ? itemsFor(part) : [];
-    menu = items.length > 0 ? { x: cursorX, y: cursorY, items } : null;
+    queueMicrotask(() => { focusPartId = partId; });
+
+    const x = cursorX;
+    const y = cursorY;
+    const part = craft.doc?.parts.find((p) => String(p.id) === partId);
+    const items = part ? buildItems(part, x, y) : [];
+    menu = items.length > 0 ? { x, y, items } : null;
   });
   onDestroy(unsubPaw);
 </script>
 
-<SideRack top={EDITOR_RACK_TOP} storageKey="nova.editor.rack">
-  <VesselView
-    model={editor.current}
-    depth="full"
-    storageKey="nova.editor.rack.open"
-    defaultOpen={['prp', 'staging']}
-    focus={focusPartId ? 'prp' : null}
-  >
-    {#snippet banner()}
-      <CraftBar model={editor.files} />
-      {#if info}<PartInfoCard sheet={info} onclose={() => (infoOf = null)} />{/if}
-    {/snippet}
-  </VesselView>
-</SideRack>
+<!-- Every action of the toolbar goes to nova-server; only what KSP's
+     editor shows (its tool, symmetry, snap) comes from Dragonglass. -->
+<EditorToolbar files={craft.files} status={craft.status} shows={editorState.current ?? devEditorState} />
+
+<EditorVesselPanel {craft} {focusPartId} />
+
+<!-- Nova's staging stack, on the craft document, where stock's stager is:
+     the right edge, under the rack. Stock's own is hidden by Nova.Client
+     (Patches, ShowHideStageStack). -->
+<StagerDock>
+  <StagingStack model={craft.staging} ops={craft.stagingOps} />
+</StagerDock>
+
+{#if infoDef && info}
+  <PartInfoPopup def={infoDef} x={info.x} y={info.y} onclose={() => (info = null)} />
+{/if}
 
 {#if menu}
   <ContextMenu items={menu.items} x={menu.x} y={menu.y} onDismiss={() => (menu = null)} />

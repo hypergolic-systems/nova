@@ -32,7 +32,7 @@ power_w = 750              # with one axis at full torque
 # Hydrazine (120 kg).
 [tank_volume]
 volume_l = 120
-max_rate_l_per_s = 100     # in or out, shared by the slices
+max_rate_l_per_s = 100     # in or out, shared by the tanks
 fixed_contents = true      # built for this: never starts empty (added in porting)
 
 [[tank]]

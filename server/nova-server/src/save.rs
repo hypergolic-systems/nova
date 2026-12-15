@@ -204,7 +204,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
         vessel_type: kind_to_i32(v.kind),
         launch_time: v.launched_ut,
         situation: situation_to_i32(k.situation),
-        stages: v.stages.iter().map(|s| pb::Stage { part_ids: s.clone() }).collect(),
+        stages: v.stages.iter().map(|s| pb::Stage { part_ids: s.parts.clone(), id: s.id }).collect(),
         parts: v
             .parts
             .iter()
@@ -243,7 +243,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     .def()
                     .is_some_and(|d| d.engine.is_some())
                     .then_some(pb::EngineState { active: p.ignited }),
-                activated: p.ignited,
+                activated: p.fired,
                 ..Default::default()
             })
             .collect(),
@@ -251,6 +251,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
             main_throttle: v.throttle as f32,
             throttle: v.throttle,
             current_stage: v.stages.len() as i32,
+            next_stage_id: v.next_stage_id,
             on_rails: v.on_rails(),
             surface: v.surface.as_ref().map(|s| pb::SurfaceState {
                 body_index: s.body as i32,
@@ -422,6 +423,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             battery,
             feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
             ignited: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.active)),
+            fired: st.is_some_and(|s| s.activated),
             fuel_cell_running: cell.is_some_and(|f| f.is_active),
             manifold,
             rtg_since,
@@ -493,12 +495,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         bus_gauge: Default::default(),
         name: state.name.clone(),
         revision: 1,
-        stages: state
-            .stages
-            .iter()
-            .map(|s| s.part_ids.iter().copied().filter(|p| ids.contains(p)).collect::<Vec<_>>())
-            .filter(|s| !s.is_empty())
-            .collect(),
+        stages: stages_from_proto(&state.stages, &ids),
+        next_stage_id: 0,
         parts,
         throttle: finite(
             if flight.throttle as f32 == flight.main_throttle { flight.throttle } else { flight.main_throttle as f64 },
@@ -530,7 +528,31 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         fault: None,
     };
     vessel.kind = kind_from_i32(state.vessel_type).unwrap_or_else(|| vessel.classify());
+    // Never an id one of its stages has.
+    vessel.next_stage_id = flight.next_stage_id.max(vessel.stages.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1));
     Ok(vessel)
+}
+
+/// A vessel's stages as saved: parts it does not have are dropped, and a
+/// stage that loses all of its parts to that goes (one saved empty, added
+/// by the player, stays). A stage with no id, or one another has, gets a
+/// new one.
+fn stages_from_proto(saved: &[pb::Stage], ids: &BTreeSet<u32>) -> Vec<crate::world::Stage> {
+    let mut stages: Vec<crate::world::Stage> = Vec::new();
+    let mut taken = BTreeSet::new();
+    for s in saved {
+        let parts: Vec<u32> = s.part_ids.iter().copied().filter(|p| ids.contains(p)).collect();
+        if parts.is_empty() && !s.part_ids.is_empty() {
+            continue;
+        }
+        let id = if s.id != 0 && taken.insert(s.id) { s.id } else { 0 };
+        stages.push(crate::world::Stage { id, parts });
+    }
+    let mut next = saved.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1);
+    for s in stages.iter_mut().filter(|s| s.id == 0) {
+        s.id = crate::staging::mint(&mut next);
+    }
+    stages
 }
 
 /// [`from_proto_with`] the built-in fixture catalogue.
@@ -649,7 +671,11 @@ mod tests {
         }
     }
 
-    /// A world with some history: mid-burn, staged, one vessel on rails.
+    /// A world with some history: mid-burn, staged, one vessel on rails;
+    /// a part whose stage has fired, and the player's own firing order
+    /// (reordered, with an empty stage added) and feed marks, one of them
+    /// naming no stage (specs/design/staging.md STAGE-40, STAGE-41,
+    /// STAGE-21, STAGE-42).
     fn world() -> World {
         let mut w = World::new("Test Game");
         w.ut = 500.0;
@@ -658,7 +684,9 @@ mod tests {
         w.active_vessel = v;
         {
             let vessel = w.vessels.get_mut(&v).unwrap();
-            vessel.parts.iter_mut().find(|p| p.name == "boosterEngine").unwrap().ignited = true;
+            let booster = vessel.parts.iter_mut().find(|p| p.name == "boosterEngine").unwrap();
+            booster.ignited = true;
+            booster.fired = true;
             vessel.throttle = 0.5;
             vessel.stages.remove(0);
         }
@@ -668,6 +696,13 @@ mod tests {
         let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
         let set = subtree(&w.vessels[&v], decoupler);
         let debris = w.split(v, &[(set, None)]).unwrap()[0];
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            let added = crate::staging::mint(&mut vessel.next_stage_id);
+            vessel.stages.push(crate::staging::Stage { id: added, parts: vec![] });
+            vessel.stages.reverse();
+            vessel.parts.iter_mut().find(|p| p.name == "cryoTank").unwrap().feeds = vec![crate::world::NO_STAGE, 0];
+        }
         let d = w.vessels.get_mut(&debris).unwrap();
         d.orbit = Some(Orbit { body: 1, elements: OrbitalElements::circular(700_000.0) });
         d.part_kinematics.push(PartKinematics {
@@ -704,6 +739,12 @@ mod tests {
     #[test]
     fn a_save_round_trips_the_world() {
         let w = world();
+        // What the fixture is for: a fired part, an empty stage first in
+        // the order, and a mark naming no stage are all there to keep.
+        let v = &w.vessels[&w.active_vessel];
+        assert!(v.stages.len() >= 2 && v.stages[0].parts.is_empty(), "{:?}", v.stages);
+        assert!(v.parts.iter().any(|p| p.feeds.contains(&crate::world::NO_STAGE)));
+        assert!(w.vessels.values().flat_map(|v| &v.parts).any(|p| p.fired));
         let loaded = decode(&encode(&w)).unwrap();
         assert_eq!(loaded, comparable(w.clone()));
         // And is stable: saving what was loaded gives the same bytes.

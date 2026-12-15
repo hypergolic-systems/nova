@@ -31,7 +31,10 @@ namespace Nova.Client {
   //   node written from the directive (CraftNode), as a vessel is built
   //   from a VESSEL node in flight.
   // - Stock's undo and redo keys, its New and Save buttons ask the server
-  //   (Patches, F); its Load button and craft browser are not shown.
+  //   (Patches, F); its Load button and craft browser are not shown, nor is
+  //   the rest of its toolbar: Nova's UI draws the editor's toolbar, and
+  //   what it asks of KSP comes as the EditorAction directive
+  //   (EditorActions.cs).
   //
   // One report is in flight at a time: a part created by a change has no id
   // until that change's report is answered, and a second report naming it
@@ -167,6 +170,7 @@ namespace Nova.Client {
       HideUndefinedParts();
       HideStockStaging();
       HideStockCraftFiles();
+      HideStockToolbar();
       Log.Info("the editor started " + (count == 0 ? "empty" : "with the server's craft (" + count + " parts)"));
     }
 
@@ -187,8 +191,10 @@ namespace Nova.Client {
 
     // Stock's staging stack has nothing of Nova's in it (no part Nova
     // simulates has a stock staging icon) and is not the surface staging is
-    // edited on. Its list is switched off; StageManager itself is left
-    // alone. Patches.ShowHideStageStack keeps stock from showing it again.
+    // edited or shown on: Nova's UI draws the server's staging, in the
+    // editor and in flight. Its list is switched off; StageManager itself
+    // is left alone. Patches.ShowHideStageStack keeps stock from showing it
+    // again.
     static void HideStockStaging() {
       StageManager stages = StageManager.Instance;
       if (stages == null) return;
@@ -196,10 +202,11 @@ namespace Nova.Client {
       if (anchor != null) anchor.gameObject.SetActive(false);
     }
 
-    // Craft files are the server's. Stock's Save button saves the document
-    // there (Patches, F); its Load button opens stock's browser of .craft
-    // files, of which there are none, and is not shown: a craft is opened
-    // from Nova's own list (the CRAFT_FILES topic).
+    // Craft files are the server's. Stock's Load button opens stock's
+    // browser of .craft files, of which there are none: it is switched off
+    // outright, besides being on the toolbar Nova's replaces
+    // (HideStockToolbar, EditorActions.cs). A craft is opened from Nova's
+    // own list (the CRAFT_FILES topic).
     static void HideStockCraftFiles() {
       EditorLogic editor = EditorLogic.fetch;
       if (editor == null) return;

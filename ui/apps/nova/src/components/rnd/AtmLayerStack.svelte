@@ -60,7 +60,6 @@
 
 <style>
   .atm {
-    max-width: 720px;
     display: flex;
     flex-direction: column;
     gap: 0;
@@ -84,19 +83,19 @@
   }
   .atm__row:hover,
   .atm__row:focus-visible {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(126, 245, 184, 0.05);
     border-left-color: var(--accent-dim);
     outline: none;
   }
   .atm__row--active {
-    background: rgba(255, 255, 255, 0.07);
+    background: rgba(126, 245, 184, 0.07);
     border-left-color: var(--accent);
   }
   .atm__name {
     font-family: var(--font-mono);
-    font-size: var(--nv-t-micro);
+    font-size: 10px;
     color: var(--fg-dim);
-    letter-spacing: 0;
+    letter-spacing: 0.06em;
     text-transform: lowercase;
   }
   .atm__row--archived .atm__name {
@@ -117,7 +116,7 @@
   }
   .atm__pct {
     font-family: var(--font-mono);
-    font-size: var(--nv-t-micro);
+    font-size: 10px;
     color: var(--accent);
     text-align: right;
     font-variant-numeric: tabular-nums;
@@ -129,6 +128,6 @@
     margin: 4px 0 2px 4px;
     padding: 4px 4px 4px 8px;
     border-left: 1px solid var(--accent-dim);
-    background: rgba(255, 255, 255, 0.03);
+    background: rgba(126, 245, 184, 0.03);
   }
 </style>

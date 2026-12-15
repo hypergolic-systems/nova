@@ -76,7 +76,7 @@ What stock's resources are to Nova:
 | MonoPropellant | Hydrazine. |
 | XenonGas | Xenon. |
 | SolidFuel | Solid Propellant, in a tank volume that holds nothing else (`holds`; without it a booster could be refilled with oxygen). Whether a booster's propellant is private to its part is a proposal of §9.2. |
-| ElectricCharge | Electric Charge in a `[battery]`, in joules. There is no fixed rate of exchange: batteries are sized by class of part (§7; `design/power.md` POW-5). |
+| ElectricCharge | Electric Charge in a `[battery]`, in joules. There is no fixed rate of exchange: batteries are sized by class of part (§7). |
 | IntakeAir | Nothing: the jets have no design. |
 | Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (decision 7); heat shields have no design (§11, question 16). |
 
@@ -84,7 +84,7 @@ What stock's resources are to Nova:
 
 ## 5. Tanks
 
-A tank is a **volume in litres** (`[tank_volume]`: `volume_l`, and `max_rate_l_per_s`, the pipe capacity in or out) divided into slices (`[[tank]]`: a resource, a capacity, an insulation tier). The definition's slices are the *default loadout*; a craft may divide the volume differently, within Σ capacity × (1 + insulation penalty) ≤ volume. What the player may put in a tank, and how, is `design/tanks.md`.
+A tank volume is a **fixed number of litres** (`[tank_volume]`: `volume_l`, and `max_rate_l_per_s`, the pipe capacity in or out) divided into tanks (`[[tank]]`: a resource, a capacity, an insulation tier). The definition's tanks are the *default loadout*; a craft may divide the volume differently, within Σ capacity × (1 + insulation penalty) ≤ volume. What the player may put in a tank, and how, is `design/tanks.md`.
 
 A stock tank becomes a Nova tank by these rules, and every tank follows its rule:
 
@@ -104,7 +104,7 @@ dry_mass_kg = 250          # stock's mass: the patch leaves it alone
 # holds 800 L of RP-1 and 1200 L of Liquid Oxygen (2080 kg).
 [tank_volume]
 volume_l = 2000
-max_rate_l_per_s = 1000    # in or out, shared by the slices
+max_rate_l_per_s = 1000    # in or out, shared by the tanks
 
 [[tank]]
 resource = "RP-1"
@@ -145,8 +145,8 @@ The ratios are gameplay values, by volume. The old design's own note: do not rep
 
 The old design's data follows rules of its own, inferred from the data, each followed by most of it. Besides the tank rules of §5:
 
-- **A battery charges or discharges in an hour** (`max_rate_w` = capacity ÷ 3600 s).
-- **Batteries are sized by class of part**, not by stock's ElectricCharge: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, as the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ per stock unit; 9 kJ per unit is not a rule. Every battery's value: `design/power.md` POW-5.
+- **A battery charges or discharges in an hour** (`max_rate_w` = capacity ÷ 3600 s). That is a convention of the data, not a rule of the game: the rate is the battery's own figure (`design/power.md` POW-4).
+- **Batteries are sized by class of part**, not by stock's ElectricCharge: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, as the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ per stock unit; 9 kJ per unit is not a rule. Every value is deliberate and is in the part's definition in `data/Parts`; none is derived from another figure of the part, and none is to be put on a rule of so many joules per unit of anything.
 - **A reaction wheel draws 50 W per kN·m** of torque, averaged over its axes.
 - **Dry mass is the part's own** (stock's).
 
@@ -300,7 +300,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 
 | Key | For |
 |---|---|
-| `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank as a volume the craft divides (§5), checked against the `[[tank]]` slices and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty (`design/tanks.md` TANK-29). |
+| `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank volume the craft divides (§5), checked against the `[[tank]]`s and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty (`design/tanks.md` TANK-29). |
 | `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. |
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
@@ -449,7 +449,7 @@ Decided by the owner, 2026-12-10:
 | # | Question | Recommendation |
 |---|---|---|
 | 13 | **What the old data left half-done**: stock propellant left on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. The findings are listed in the census (`tools/stock-census/README.md`, "Left half-done"). | Design decisions, one file each; a file edited by hand is then `# Hand-ported`. |
-| 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (`design/power.md` POW-5). |
+| 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (§7). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
 | 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
 | 17 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |

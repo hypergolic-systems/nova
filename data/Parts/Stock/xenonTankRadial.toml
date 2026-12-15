@@ -11,7 +11,7 @@ dry_mass_kg = 13.5         # stock's mass: the patch leaves it alone
 # (40.5 kg).
 [tank_volume]
 volume_l = 20.25
-max_rate_l_per_s = 10      # in or out, shared by the slices
+max_rate_l_per_s = 10      # in or out, shared by the tanks
 fixed_contents = true      # built for this: never starts empty (added in porting)
 
 [[tank]]

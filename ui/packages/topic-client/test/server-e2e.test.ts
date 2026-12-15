@@ -145,7 +145,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     const v = vesselId;
     const structure = client.subscribe(VesselStructureTopic, v, () => {});
 
-    // Every tank frame, checked as it arrives: a new frame for a slice must
+    // Every tank frame, checked as it arrives: a new frame for a tank must
     // start where the previous frame's ramp had got to. That is the whole
     // contract of event-driven telemetry: a client extrapolating the old
     // frame was right up to the instant the new one takes over.
@@ -163,15 +163,15 @@ describe.skipIf(!available)('client against the real nova-server', () => {
       if (!state.data) return;
       frames++;
       if (!firstRp1.has(epoch)) {
-        const rp1 = [...state.data.values()].flatMap((e) => e.slices).filter((s) => s.resource === 'RP-1');
+        const rp1 = [...state.data.values()].flatMap((e) => e.tanks).filter((s) => s.resource === 'RP-1');
         firstRp1.set(epoch, [
           rp1.reduce((sum, s) => sum + s.amount!.value, 0),
           rp1.reduce((sum, s) => sum + s.amount!.rate, 0),
         ]);
       }
       for (const [part, entry] of state.data) {
-        for (const s of entry.slices) {
-          const key = `${part}/${s.tank}/${s.slice}`;
+        for (const s of entry.tanks) {
+          const key = `${part}/${s.index}`;
           const ramp = s.amount!;
           const prev = last.get(key);
           if (prev && prev.epoch === epoch && prev.ramp !== ramp) {
@@ -193,7 +193,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     const total = (resource: string): number => {
       let sum = 0;
       for (const entry of tanks.state.data?.values() ?? []) {
-        for (const s of entry.slices) if (s.resource === resource) sum += sampleRamp(s.amount!, client.clock.ut());
+        for (const s of entry.tanks) if (s.resource === resource) sum += sampleRamp(s.amount!, client.clock.ut());
       }
       return sum;
     };
@@ -227,11 +227,11 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     await until('staging', () => vessels.state.data!.size === 2);
     await until('structure', () => structure.state.data!.parts.length === 5);
     expect(structure.state.data!.revision).toBe(2n);
-    expect([...tanks.state.data!.values()].flatMap((e) => e.slices).some((s) => s.resource === 'RP-1')).toBe(false);
+    expect([...tanks.state.data!.values()].flatMap((e) => e.tanks).some((s) => s.resource === 'RP-1')).toBe(false);
     const debrisId = [...vessels.state.data!.keys()].find((id) => id !== v)!;
     const debris = client.subscribe(VesselTanksTopic, debrisId, () => {});
     await until('debris tanks', () => debris.state.status === 'live');
-    expect([...debris.state.data!.values()].flatMap((e) => e.slices).map((s) => s.resource).sort())
+    expect([...debris.state.data!.values()].flatMap((e) => e.tanks).map((s) => s.resource).sort())
       .toEqual(['Liquid Oxygen', 'RP-1']);
 
     // Upper stage burning.
@@ -280,9 +280,9 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     const v = session.state.data!.activeVessel;
     const tanks = client.subscribe(VesselTanksTopic, v, () => {});
     await until('tanks', () => tanks.state.status === 'live');
-    const cryo = [...tanks.state.data!.entries()].find(([, e]) => e.slices.some((s) => s.resource === 'Liquid Hydrogen'))!;
+    const cryo = [...tanks.state.data!.entries()].find(([, e]) => e.tanks.some((s) => s.resource === 'Liquid Hydrogen'))!;
     const part = cryo[0];
-    const lh2 = () => tanks.state.data!.get(part)!.slices.find((s) => s.resource === 'Liquid Hydrogen')!;
+    const lh2 = () => tanks.state.data!.get(part)!.tanks.find((s) => s.resource === 'Liquid Hydrogen')!;
     // Launched with its cooler running: a hundredth of what plain
     // insulation would lose, for a few watts.
     expect(lh2().coolingStage).toBe(1);
@@ -292,21 +292,21 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     expect(lh2().coolerPower).toBeGreaterThan(4);
     expect(lh2().coolerHeat).toBeGreaterThan(lh2().coolerPower);
 
-    await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 0 } });
+    await client.command({ case: 'setTankCooling', value: { part, tank: lh2().index, stage: 0 } });
     // No waiting: the frame describing the effect preceded the result.
     // The cooler off: the insulation alone, ten times the loss, no power.
     expect(lh2().coolingStage).toBe(0);
     expect(lh2().boiloffRate).toBeCloseTo(cooled * 10, 12);
     expect(lh2().amount!.rate).toBeCloseTo(-cooled * 10, 12);
     expect(lh2().coolerPower).toBe(0);
-    await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 1 } });
+    await client.command({ case: 'setTankCooling', value: { part, tank: lh2().index, stage: 1 } });
     expect(lh2().coolingStage).toBe(1);
 
     await expect(
-      client.command({ case: 'setTankCooling', value: { part: 4_000_000_000, tank: 0, slice: 0, stage: 1 } }),
+      client.command({ case: 'setTankCooling', value: { part: 4_000_000_000, tank: 0, stage: 1 } }),
     ).rejects.toMatchObject({ status: CommandStatus.UNKNOWN_TARGET });
     await expect(
-      client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 9 } }),
+      client.command({ case: 'setTankCooling', value: { part, tank: lh2().index, stage: 9 } }),
     ).rejects.toBeInstanceOf(CommandError);
     await expect(client.command({ case: 'loadGame', value: { name: 'no such save' } }))
       .rejects.toMatchObject({ status: CommandStatus.UNAVAILABLE });
@@ -315,7 +315,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     await client.command({ case: 'quicksave', value: {} });
     const savedAt = client.clock.ut();
     const level = sampleRamp(lh2().amount!, savedAt);
-    await client.command({ case: 'setTankCooling', value: { part, tank: 0, slice: lh2().slice, stage: 0 } });
+    await client.command({ case: 'setTankCooling', value: { part, tank: lh2().index, stage: 0 } });
     expect(lh2().coolingStage).toBe(0);
 
     const epoch = client.clock.epoch!;
@@ -334,7 +334,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     // Revert to launch: full tanks, the vessel as launched.
     await client.command({ case: 'revertToLaunch', value: {} });
     expect(client.clock.epoch).toBe(epoch + 2);
-    const rp1 = [...tanks.state.data!.values()].flatMap((e) => e.slices).find((s) => s.resource === 'RP-1')!;
+    const rp1 = [...tanks.state.data!.values()].flatMap((e) => e.tanks).find((s) => s.resource === 'RP-1')!;
     expect(sampleRamp(rp1.amount!, client.clock.ut())).toBe(1350);
     expect(lh2().coolingStage).toBe(1);
 

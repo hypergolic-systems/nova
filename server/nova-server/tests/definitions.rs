@@ -259,7 +259,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             assert!(defs::UNUSED_ATTRIBUTES.contains(&path.as_str()) || path.starts_with("rtg."), "{}: {path}", p.name);
         }
         // A tank volume holds its default loadout exactly: the old design
-        // gave every tank's slices as its whole volume.
+        // gave every tank volume's tanks as its whole volume.
         if let Some(volume) = &p.tank_volume {
             let held: f64 = p.tanks.iter().map(|t| t.capacity).sum();
             assert!(close(held, volume.volume, 1e-9) && volume.max_rate > 0.0, "{}: {held} of {}", p.name, volume.volume);
@@ -322,7 +322,7 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     assert_eq!(dry, vec![100.0, 10.0, 62.5, 500.0, 40.0, 250.0, 1500.0]);
     assert_eq!(dry.iter().sum::<f64>(), SLICE_DRY);
     let core = part("probeCoreOcto.v2");
-    // The old patch's battery: 100 Wh, a core's class, not stock's 10 units at 9 kJ (POW-5).
+    // The old patch's battery: 100 Wh, a core's class, not stock's 10 units at 9 kJ (part-data.md §7).
     assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
     // Declared and kept, not simulated yet.
     assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["antenna", "data_storage", "reaction_wheel"]);

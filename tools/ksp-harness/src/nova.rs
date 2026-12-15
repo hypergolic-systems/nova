@@ -704,8 +704,8 @@ fn ignite(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, booster_tank: u32) -> Res
     command_ok(ctx, "stage", "stage", json!({}))?;
     wait_vessels(ctx, "thrust on the booster engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
     ui.sync()?;
-    let slice = ui.slice(id, booster_tank, 0).ok_or_else(|| anyhow!("no tank topic for the booster tank"))?;
-    let ramp = slice.amount.as_ref().ok_or_else(|| anyhow!("no amount"))?;
+    let rp1 = ui.tank(id, booster_tank, 0).ok_or_else(|| anyhow!("no tank topic for the booster tank"))?;
+    let ramp = rp1.amount.as_ref().ok_or_else(|| anyhow!("no amount"))?;
     Ok(ramp.ut)
 }
 
@@ -724,8 +724,8 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ctx.step("throttle up and stage: the Stage command, not stock staging");
     nova(ctx, "reset_measurements", json!({}))?;
     let t0 = ignite(ctx, &mut ui, id, booster_tank)?;
-    let rp1 = ui.slice(id, booster_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no RP-1 slice"))?;
-    let lox = ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen slice"))?;
+    let rp1 = ui.tank(id, booster_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no RP-1 tank"))?;
+    let lox = ui.tank(id, booster_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen tank"))?;
     // The engine draws kerosene and oxygen at 2:3 by volume, which is how
     // the tank holds them; the oxygen also boils off, and has since launch.
     let flow = booster_mass_flow();
@@ -771,14 +771,14 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ctx.check((0.0..=4.0 * DT).contains(&late), format!("KSP stopped applying thrust within a few frames of the analytic depletion time ({late:.3} s after)"))?;
     let ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     let ut = f(&after["ut"]);
-    let left = sample(&ui.slice(id, booster_tank, 0).and_then(|s| s.amount.clone()).unwrap_or_default(), ut)
-        + sample(&ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).unwrap_or_default(), ut);
+    let left = sample(&ui.tank(id, booster_tank, 0).and_then(|s| s.amount.clone()).unwrap_or_default(), ut)
+        + sample(&ui.tank(id, booster_tank, 1).and_then(|s| s.amount.clone()).unwrap_or_default(), ut);
     ctx.check((left - rp1_left).abs() < 1e-6 && (0.0..0.01).contains(&rp1_left), format!("the server's booster tank is out of oxygen, with the {rp1_left:.4} L of RP-1 left that the boiled oxygen would have burnt"))?;
-    let oxygen_left = sample(&ui.slice(id, booster_tank, 1).and_then(|s| s.amount.clone()).unwrap_or_default(), ut);
+    let oxygen_left = sample(&ui.tank(id, booster_tank, 1).and_then(|s| s.amount.clone()).unwrap_or_default(), ut);
     ctx.check(oxygen_left == 0.0, "its oxygen is exactly gone")?;
     let upper_tank = ids[2];
-    let methane = ui.slice(id, upper_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Methane slice in the upper tank"))?;
-    let upper_lox = ui.slice(id, upper_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen slice in the upper tank"))?;
+    let methane = ui.tank(id, upper_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Methane tank in the upper tank volume"))?;
+    let upper_lox = ui.tank(id, upper_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen tank in the upper tank volume"))?;
     let untouched = (methane.rate + UPPER_METHANE * METHANE_BOILOFF).abs() < 1e-12
         && (upper_lox.rate + UPPER_LOX * LOX_BOILOFF).abs() < 1e-12
         && (0.0..=UPPER_METHANE * METHANE_BOILOFF * LONGEST_STAND).contains(&(UPPER_METHANE - sample(&methane, ut)))

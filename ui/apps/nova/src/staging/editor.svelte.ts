@@ -9,11 +9,12 @@
 
 import { CatalogTopic, CraftFilesTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
+import { fromNovaServer } from '../util/server-mode';
 import { buildStaging, craftStatus, feedStages } from './build';
 import { engineGroups, tankGroups } from '../loadout/build';
 import type { CraftAction, CraftFilesModel } from '../craft/model';
 import type { LoadoutModel } from '../loadout/model';
-import type { CraftDoc, CraftStatus, StagingModel, StagingStatus } from './model';
+import type { CraftDoc, CraftStatus, StagingModel, StagingOps, StagingStatus } from './model';
 import { catalogFromWire, commandFor, craftFilesFromWire, craftFromWire, historyCommand, automaticLoadoutCommand, deleteCraftFileCommand, describeCraftCommand, renameCraftCommand, renameCraftFileCommand, tankFeedsCommand, loadForEngineCommand, loadoutCommand, newCraftCommand, openCraftCommand, saveCraftCommand } from './wire';
 
 export interface EditorCraft {
@@ -21,6 +22,8 @@ export interface EditorCraft {
   readonly doc: CraftDoc | undefined;
   readonly status: CraftStatus | undefined;
   readonly staging: StagingModel;
+  /** The staging commands, on the document. */
+  readonly stagingOps: StagingOps;
   readonly loadout: LoadoutModel;
   /** The craft as a file and a history: undo, redo, new, open, save. */
   readonly files: CraftFilesModel;
@@ -38,7 +41,7 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
   const doc = $derived(topic.data ? craftFromWire(topic.data) : undefined);
   const built = $derived(doc ? buildStaging(doc) : undefined);
   const status = $derived<StagingStatus>(
-    connection.current.status === 'idle' || connection.current.status === 'rejected' ? 'offline'
+    !fromNovaServer(connection.current.status) ? 'offline'
     : doc ? 'ready'
     : topic.status === 'absent' ? 'none'
     : 'waiting',
@@ -80,6 +83,8 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     get refusal() {
       return refusal;
     },
+  };
+  const stagingOps: StagingOps = {
     act(intent) {
       void commands.run(KEY, commandFor(intent));
     },
@@ -118,12 +123,12 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
     get refusal() {
       return loadRefusal;
     },
-    apply(tank, slices) {
+    apply(tank, tanks) {
       // One change at a time over the whole editor: the next is made
       // against the document the last one produced.
       if (loads.busy) return;
       sentTank = tank.key;
-      void loads.run(tank.key, loadoutCommand(tank.parts, slices));
+      void loads.run(tank.key, loadoutCommand(tank.parts, tanks));
     },
     automatic(tank) {
       if (loads.busy) return;
@@ -223,6 +228,7 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
       return doc ? craftStatus(doc) : undefined;
     },
     staging,
+    stagingOps,
     loadout,
     files,
   };

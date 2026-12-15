@@ -13,12 +13,14 @@ export interface MockSession {
   stop(): void;
 }
 
-export function openMock(fixture: string, opts: { files?: boolean } = {}): MockSession {
+/** A topic client connected to the in-memory mock, with nothing mounted. */
+export function mockClient(fixture: string, opts: { files?: boolean } = {}): Omit<MockSession, 'stack' | 'stop'> & { drop(): void } {
   const host = new MockHost(() => performance.now() / 1000);
   host.world.openCraft(fixture);
   host.world.seedCraftFiles(opts.files !== false);
   host.world.drain();
   const sent: string[] = [];
+  let drop = (): void => {};
   const client = new TopicClient({
     createSocket: () => {
       const socket: SocketLike = {
@@ -29,6 +31,10 @@ export function openMock(fixture: string, opts: { files?: boolean } = {}): MockS
       };
       const session = host.connect((bytes) => socket.onmessage?.({ data: bytes }), () => socket.onclose?.({}));
       queueMicrotask(() => socket.onopen?.({}));
+      drop = () => {
+        host.disconnect(session);
+        socket.onclose?.({});
+      };
       return socket;
     },
   });
@@ -38,6 +44,11 @@ export function openMock(fixture: string, opts: { files?: boolean } = {}): MockS
     return real(op);
   };
   client.connect('mem://mock');
+  return { host, client, sent, drop: () => drop() };
+}
+
+export function openMock(fixture: string, opts: { files?: boolean } = {}): MockSession {
+  const { host, client, sent } = mockClient(fixture, opts);
   const stack = mountStack(client);
   return {
     host, client, stack, sent,

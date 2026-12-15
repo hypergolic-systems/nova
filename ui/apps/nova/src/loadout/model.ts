@@ -2,11 +2,12 @@ import type { PartDef } from '../craft/part-info';
 // The tank loadout of a craft in the editor, as Nova's views know it.
 // Nothing here is the wire (see staging/wire.ts, the one adapter).
 //
-// A tank is a volume the craft divides between resources. Each division is
-// a slice: a resource, a capacity, an insulation tier, and the amount it
-// starts with. Insulation takes room too: a slice's footprint in the tank is its
+// A tank volume is litres the craft divides between resources. Each
+// division is a tank: a resource, a capacity, an insulation tier, and the
+// amount it starts with; the tanks together are the volume's loadout.
+// Insulation takes room too: a tank's footprint in the tank volume is its
 // capacity times (1 + its tier's volume penalty), and a loadout fits when
-// the footprints together are no more than the tank's volume. That rule
+// the footprints together are no more than the volume. That rule
 // is the server's; the UI uses it to draw the bar and to say how much is
 // free, and lets the server be the one to refuse.
 
@@ -21,27 +22,27 @@ export interface CatalogResource {
   density: number;
   /** It boils off unless cooled. */
   cryogenic: boolean;
-  /** Fraction of a slice's capacity lost per second, uncooled, under
+  /** Fraction of a tank's capacity lost per second, uncooled, under
    *  plain insulation. */
   boiloffPerSecond: number;
   /** A tank can hold it. False for electric charge. */
-  fluid: boolean;  /** What each insulation tier does for a slice of it, by tier; empty
+  fluid: boolean;  /** What each insulation tier does for a tank of it, by tier; empty
    *  for a resource that does not boil off. Per stage of the cooler
-   *  (index 0: off): the share of the slice's capacity lost a day, and
+   *  (index 0: off): the share of the tank's capacity lost a day, and
    *  the cooler's power and heat in watts per litre of capacity. */
   insulation: { tier: number; stages: { boiloffPerDay: number; powerPerLitre: number; heatPerLitre: number }[] }[];
 }
 
 export interface CatalogTier {
   tier: number;
-  /** Fraction of a slice's capacity its insulation takes of the volume. */
+  /** Fraction of a tank's capacity its insulation takes of the tank volume. */
   volumePenalty: number;
-  /** Highest cryocooler stage a slice of this tier can run; 0: passive. */
+  /** Highest cryocooler stage a tank of this tier can run; 0: passive. */
   coolingMaxStage: number;
   /** What a player calls the tier, and the short form. */
   name: string;
   abbreviation: string;
-  /** The share of a resource's boil-off a slice of this tier still loses
+  /** The share of a resource's boil-off a tank of this tier still loses
    *  with its cooler at each stage: [0] off, the last at full. */
   boiloffFraction: number[];
 }
@@ -53,10 +54,11 @@ export interface CatalogDoc {
   parts?: Map<string, PartDef>;
 }
 
-export type LoadoutSlice = DocTank;
+export type LoadoutTank = DocTank;
 
-/** One row of the editor: a tank part, or the members of a symmetry group
- *  that are loaded alike, shown and changed as one. */
+/** One row of the editor: a part with a tank volume, or the members of a
+ *  symmetry group that are loaded alike, shown and changed as one. Its
+ *  `tanks` are the volume's loadout. */
 export interface TankGroup {
   /** Named for the group's lowest part id. */
   key: string;
@@ -70,11 +72,11 @@ export interface TankGroup {
   holds: string[];
   /** Kilograms, each part. */
   dryMass: number;
-  slices: LoadoutSlice[];
+  tanks: LoadoutTank[];
   /** Not loaded yet: nothing in it, and no loadout chosen. The server
    *  loads it for the first engine connected to it. */
   uninitialised: boolean;
-  /** The player emptied it (TANK-39): no slices, and not waiting to be
+  /** The player emptied it (TANK-39): no tanks, and not waiting to be
    *  loaded. It launches empty and nothing loads it until Automatic. */
   emptied: boolean;
   /** The engines that draw from it (part ids), the server's choice
@@ -121,7 +123,7 @@ export interface LoadoutModel {
   refusal: { tank: string; text: string } | null;
   /** Load every part of the group this way; an empty list empties it
    *  (the player's choice: nothing loads it again). */
-  apply(tank: TankGroup, slices: LoadoutSlice[]): void;
+  apply(group: TankGroup, tanks: LoadoutTank[]): void;
   /** Hand the group back to automatic loading (for the engine that draws
    *  from it, if one does; a fixed part's own contents). */
   automatic(tank: TankGroup): void;

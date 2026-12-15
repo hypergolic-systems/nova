@@ -44,6 +44,8 @@ pub struct TopicProbe {
     /// Vessel id to part id to electrical state.
     pub power: BTreeMap<u32, BTreeMap<u32, tp::PartPower>>,
     pub orbits: BTreeMap<u32, tp::VesselOrbit>,
+    /// VESSEL_STAGING, by vessel.
+    pub staging: BTreeMap<u32, tp::VesselStaging>,
     pub bodies: Vec<tp::Body>,
     /// The craft document open in the editor, as last sent.
     pub editor_craft: Option<tp::EditorCraft>,
@@ -112,6 +114,7 @@ impl TopicProbe {
                 tanks: BTreeMap::new(),
                 power: BTreeMap::new(),
                 orbits: BTreeMap::new(),
+                staging: BTreeMap::new(),
                 bodies: Vec::new(),
                 editor_craft: None,
                 catalog: None,
@@ -250,6 +253,9 @@ impl TopicProbe {
             TopicKind::VesselOrbit => {
                 self.orbits.remove(&id);
             }
+            TopicKind::VesselStaging => {
+                self.staging.remove(&id);
+            }
             _ => {}
         }
     }
@@ -315,6 +321,9 @@ impl TopicProbe {
                 self.orbits.insert(id, o.clone());
                 *self.orbit_frames.entry(id).or_default() += 1;
             }
+            Some(topic_data::Payload::Staging(s)) => {
+                self.staging.insert(id, s.clone());
+            }
             Some(topic_data::Payload::Bodies(b)) => self.bodies = b.bodies.clone(),
             Some(topic_data::Payload::EditorCraft(c)) => self.editor_craft = Some(c.clone()),
             Some(topic_data::Payload::Catalog(c)) => self.catalog = Some(c.clone()),
@@ -339,7 +348,7 @@ impl TopicProbe {
             .get(&vessel)
             .into_iter()
             .flat_map(|parts| parts.values())
-            .flat_map(|p| &p.slices)
+            .flat_map(|p| &p.tanks)
             .filter(|s| s.resource == resource)
             .filter_map(|s| s.amount.as_ref())
             .map(|r| sample(r, ut))
@@ -356,8 +365,9 @@ impl TopicProbe {
         self.power.get(&vessel)?.values().flat_map(|p| &p.devices).find(|d| d.kind == kind as i32)
     }
 
-    pub fn slice(&self, vessel: u32, part: u32, slice: u32) -> Option<&tp::TankSlice> {
-        self.tanks.get(&vessel)?.get(&part)?.slices.iter().find(|s| s.slice == slice)
+    /// Tank `index` of a part's tank volume.
+    pub fn tank(&self, vessel: u32, part: u32, index: u32) -> Option<&tp::Tank> {
+        self.tanks.get(&vessel)?.get(&part)?.tanks.iter().find(|t| t.index == index)
     }
 }
 

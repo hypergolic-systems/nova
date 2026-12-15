@@ -13,7 +13,7 @@
 
 import { PowerDeviceKind, type PartInfo as PartInfoWire } from '@nova/topic-client/proto';
 import { resourceMeta } from '../components/resource/resource-codes';
-import { fmtQty } from '../ui/format';
+import { fmtQty } from '../util/format';
 
 /** What the view needs of a part definition. No wire types. */
 export interface PartDef {
@@ -213,7 +213,7 @@ export function partSheet(def: PartDef): PartSheet {
 
 /** What the old popup showed of this part that the server's catalogue does
  *  not carry, by rule (EDIT-36, ENG-22): said under the card so its absence
- *  is not read as "none"; a request to the server (specs/ui-design.md §21). */
+ *  is not read as "none"; a request to the server (specs/ui-design.md §7.6). */
 export function partWaiting(def: PartDef): string[] {
   const out = ['manufacturer, description and cost'];
   const kinds = new Set(def.ratedPower.map((p) => p.kind));
