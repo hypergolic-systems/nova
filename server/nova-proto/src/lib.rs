@@ -3,6 +3,7 @@
 //! - [`save`]: `proto/nova.proto`, the persistence schema (`.nvs`, `.nvc`).
 //! - [`control`]: `proto/nova_control.proto`, KSP client <-> server.
 //! - [`topics`]: `proto/nova_topics.proto`, UI <-> server.
+//! - [`debug`]: `proto/nova_debug.proto`, a development tool <-> server.
 
 /// The persistence schema, under its protobuf package name (the generated
 /// control-channel code refers to it as `super::v1`).
@@ -20,6 +21,13 @@ pub mod control {
 
 pub mod topics {
     include!(concat!(env!("OUT_DIR"), "/nova.topics.rs"));
+
+    /// Numeric protocol version both ends must agree on.
+    pub const PROTOCOL: u32 = ProtocolVersion::Current as u32;
+}
+
+pub mod debug {
+    include!(concat!(env!("OUT_DIR"), "/nova.debug.rs"));
 
     /// Numeric protocol version both ends must agree on.
     pub const PROTOCOL: u32 = ProtocolVersion::Current as u32;

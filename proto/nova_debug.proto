@@ -1,0 +1,165 @@
+// Nova debug channel: a development agent or tool <-> nova-server.
+//
+// STATUS: the normative definition of the debug channel, implemented by
+// server/nova-server and tools/nova-dbg. Design:
+// docs/superpowers/specs/2026-12-15-debug-channel-design.md.
+//
+// DEVELOPMENT ONLY. The server listens for it only when development
+// commands are on (--dev, --dev-commands, NOVA_DEV_COMMANDS=1). It lets a
+// peer that is not KSP look into the server, act on it as KSP would, drive
+// the clock when no KSP is attached, and reach into the attached KSP
+// (evaluate C#, take a screenshot) through the control channel.
+//
+// Transport
+// ---------
+// TCP on the server's listen address, on the port it announces as "debug"
+// (stdout's announcement and <data dir>/server.json). Framing as on the
+// control channel: a 4-byte little-endian length, then that many bytes of
+// protobuf; above 16 MiB is a protocol error. The peer sends DebugRequest,
+// the server sends DebugResponse. Any number of debug connections at once;
+// none of them keeps the server alive.
+//
+// Session
+// -------
+// 1. The peer sends a request carrying Hello. The server answers Welcome,
+//    or Reject and closes.
+// 2. Then any requests, each with an id the peer chooses; each is answered
+//    by exactly one response with that id. Responses to requests that wait
+//    for KSP (evaluation, screenshot, a control command that waits for a
+//    snapshot) may come after responses to later requests.
+
+syntax = "proto3";
+package nova.debug;
+option csharp_namespace = "Nova.Protocol.Debug";
+
+import "nova_control.proto";
+
+// Bump on every change to this file. Compared for equality in the handshake.
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_CURRENT = 1;
+}
+
+message DebugRequest {
+  uint32 id = 1;
+  oneof kind {
+    Hello hello = 2;
+    // What the server is: the announcement, the clock, the scene, the
+    // connections.
+    Status status = 3;
+    // A part of the server's state as text.
+    Inspect inspect = 4;
+    // Any control-channel command, handled as if KSP had sent it (its
+    // directives go to the attached KSP). Refused: the reports only KSP
+    // makes (ReportInstall, ReportPartGeometry, StructureChanged).
+    nova.control.Command control = 5;
+    // Through the control channel to the attached KSP.
+    Eval eval = 6;
+    Screenshot screenshot = 7;
+    // The clock, only while no KSP is attached (KSP's frames own it then).
+    Advance advance = 8;
+    Run run = 9;
+    Stop stop = 10;
+  }
+}
+
+message DebugResponse {
+  uint32 id = 1;
+  oneof kind {
+    Welcome welcome = 2;
+    Reject reject = 3;
+    // The request could not be carried out: why.
+    string error = 4;
+    StatusReply status = 5;
+    // Inspect's answer.
+    string text = 6;
+    nova.control.CommandResult control = 7;
+    // Eval's answer: the value as JSON.
+    string json = 8;
+    // Screenshot's answer.
+    bytes png = 9;
+    // Advance, Run and Stop: where the clock is now.
+    ClockReply clock = 10;
+  }
+}
+
+message Hello {
+  uint32 protocol = 1;  // ProtocolVersion.PROTOCOL_VERSION_CURRENT
+  string token = 2;     // the server's token (empty is accepted under --dev)
+  string client = 3;    // free text for logs
+}
+
+message Welcome {
+  uint32 protocol = 1;
+  string build = 2;
+  string instance = 3;
+}
+
+message Reject {
+  string message = 1;
+}
+
+message Status {}
+
+message StatusReply {
+  // The server's announcement as JSON (what server.json holds).
+  string announcement = 1;
+  bool ksp_attached = 2;
+  string ksp_client = 3;     // the attached KSP's Hello.client
+  string scene = 4;          // the scene the world is in
+  uint32 active_vessel = 5;
+  uint32 vessels = 6;
+  ClockReply clock = 7;
+  uint32 topic_connections = 8;
+  uint32 debug_connections = 9;
+}
+
+message ClockReply {
+  double ut = 1;
+  double rate = 2;
+  bool paused = 3;
+  // The resource simulations have reached this UT.
+  double simulated_through_ut = 4;
+  // The clock is the debug channel's (Run), not KSP's.
+  bool running = 5;
+}
+
+// Roots:
+//   world                 the whole mirror
+//   vessel <id>           one vessel
+//   group <id>            a resource group: vessels, solver problem, Sim and its clock
+//   trajectory <vessel>   patches and events
+//   proximity             what is materialised and why
+//   craft                 the editor's document and its history
+//   clients               control, topic and debug connections
+//   config                the server's configuration and catalogue summary
+// Answered with text (Rust's {:#?}). Never changes anything.
+message Inspect {
+  string root = 1;
+  uint32 id = 2;
+}
+
+message Eval {
+  string code = 1;
+  uint32 depth = 2;       // 0: the client's default
+  uint32 max_bytes = 3;   // 0: the client's default
+  uint32 timeout_ms = 4;  // 0: 10 s
+}
+
+message Screenshot {
+  uint32 max_width = 1;   // 0: as rendered
+  uint32 timeout_ms = 2;  // 0: 10 s
+}
+
+// Advance the world by `seconds` of UT, at once, as frames would.
+message Advance {
+  double seconds = 1;
+}
+
+// Advance the world with the server's time, at `rate` x real time, until
+// Stop or a KSP attaches.
+message Run {
+  double rate = 1;
+}
+
+message Stop {}

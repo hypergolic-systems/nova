@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 10;
+  PROTOCOL_VERSION_CURRENT = 11;
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +94,11 @@ message ClientToServer {
     // network layer writes it to <data dir>/ksp.log and the core never sees
     // it. Sent only after Welcome, at most once per frame.
     KspLog ksp_log = 5;
+    // DEVELOPMENT ONLY: answers to DevEval and DevScreenshot. Like KspLog,
+    // IO: the server's network layer relays them to the debug peer that
+    // asked (proto/nova_debug.proto) and the core never sees them.
+    DevEvalResult dev_eval_result = 6;
+    DevScreenshotResult dev_screenshot_result = 7;
   }
 }
 
@@ -114,6 +119,9 @@ message ServerToClient {
     Notice notice = 17;
     SetEditorCraft set_editor_craft = 18;
     SetCraftInfo set_craft_info = 19;
+    // DEVELOPMENT ONLY (see DevEval).
+    DevEval dev_eval = 20;
+    DevScreenshot dev_screenshot = 21;
   }
 }
 
@@ -140,6 +148,10 @@ message Welcome {
   string topics_token = 5;
   // Path of the server's log file, to show the player when something breaks.
   string log_path = 6;
+  // The server accepts development commands (--dev, --dev-commands,
+  // NOVA_DEV_COMMANDS=1). Only then does the client answer DevEval and
+  // DevScreenshot; otherwise it answers each with an error.
+  bool dev_commands = 7;
 }
 
 enum RejectReason {
@@ -188,6 +200,52 @@ message KspLog {
   // (lines logged before the connection was up are kept up to a bound).
   uint32 dropped = 1;
   repeated KspLogLine lines = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Development: evaluation and screenshots (proto/nova_debug.proto)
+// ---------------------------------------------------------------------------
+
+// DEVELOPMENT ONLY. Evaluate C# in KSP, on Unity's main thread, with Mono's
+// C# evaluator, and answer with DevEvalResult of the same id. Sent only by
+// a server with development commands on, for a debug peer. The evaluator's
+// state (variables, usings) lasts as long as the KSP process. Requests are
+// answered in order, one at a time.
+message DevEval {
+  uint32 id = 1;  // the server's; echoed
+  string code = 2;
+  // How deep objects in the result are expanded (0: the client's default).
+  uint32 depth = 3;
+  // Largest JSON answer, bytes (0: the client's default). Longer is cut,
+  // and says so.
+  uint32 max_bytes = 4;
+}
+
+message DevEvalResult {
+  uint32 id = 1;
+  oneof outcome {
+    // The value as JSON (specs: docs/superpowers/specs/2026-12-15-debug-channel-design.md).
+    string json = 2;
+    // A compile error, an exception, or why the client does not evaluate.
+    string error = 3;
+  }
+}
+
+// DEVELOPMENT ONLY. A PNG of KSP's screen at the end of the next rendered
+// frame, answered with DevScreenshotResult of the same id. A KSP on the
+// null graphics device (headless) answers with an error.
+message DevScreenshot {
+  uint32 id = 1;
+  // Scale down to at most this width, keeping the aspect (0: as rendered).
+  uint32 max_width = 2;
+}
+
+message DevScreenshotResult {
+  uint32 id = 1;
+  oneof outcome {
+    bytes png = 2;
+    string error = 3;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -760,6 +818,9 @@ message CraftSummary {
 // its id.
 message SetEditorCraft {
   uint64 revision = 1;
+  // Minted by the server for each SetEditorCraft, never reused in a
+  // session: StructureChanged.based_on names the last one the editor held.
+  uint32 directive = 7;
   string name = 2;
   repeated EditorPart parts = 3;
   // Where the craft's root stood in the editor, if the editor said
@@ -801,6 +862,12 @@ message StructureChanged {
   // Where the craft's root stands in the editor's own space. The server
   // keeps it for SetEditorCraft and reads nothing from it.
   nova.v1.Vec3 root_position = 4;
+  // SetEditorCraft.directive of the last directive the editor held when
+  // this was reported. A report based on any but the last the server sent
+  // describes an editor that has since been told to hold something else
+  // (another peer changed the document: an undo from the debug channel,
+  // say); it changes nothing and is answered STATUS_SUPERSEDED.
+  uint32 based_on = 6;
 }
 
 message EditorPart {
