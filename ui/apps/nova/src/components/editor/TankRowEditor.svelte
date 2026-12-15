@@ -646,8 +646,8 @@
                   <span class="tre__stage-name">{stageLabel(st.stage, view.stages.length)}</span>
                   <span class="tre__sub-pct">{fmtFracPctPerDay(st.boiloffPerDay)}</span>
                   {#if st.stage > 0}
-                    <span class="tre__sub-ec"><span class="tre__sub-label">EC</span>{fmtW(st.power)}<em>W</em></span>
-                    <span class="tre__sub-heat"><span class="tre__sub-label">heat</span>{fmtW(st.heat)}<em>W</em></span>
+                    <span class="tre__stage-ec">EC {fmtW(st.power)}<em>W</em></span>
+                    <span class="tre__stage-heat">heat {fmtW(st.heat)}<em>W</em></span>
                   {/if}
                 </li>
               {/each}
@@ -1396,8 +1396,6 @@
     text-transform: uppercase;
   }
   .tre__sub-pct,
-  .tre__sub-ec,
-  .tre__sub-heat,
   .tre__sub-vol {
     flex: 1 1 auto;
     text-align: left;
@@ -1405,8 +1403,6 @@
     white-space: nowrap;
   }
   .tre__sub-pct  { color: var(--warn); }
-  .tre__sub-ec   { color: var(--accent); }
-  .tre__sub-heat { color: color-mix(in srgb, var(--alert) 70%, var(--warn) 30%); }
   .tre__sub-vol  { color: var(--fg); }
   /* Warn-tint the hardware-cost value when the tier carries a
      non-zero penalty, so it reads as a cost at a glance. */
@@ -1512,13 +1508,17 @@
     color: var(--fg-dim);
   }
   .tre__stage {
-    display: grid;
-    grid-template-columns: 70px 70px 1fr 1fr;
-    gap: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 6px;
     align-items: baseline;
+    white-space: nowrap;
   }
+  .tre__stage > .tre__stage-name { flex: 0 0 54px; }
+  .tre__stage > .tre__sub-pct { flex: 0 0 58px; }
   .tre__stage-name { color: var(--fg-mute); }
-  .tre__stage .tre__sub-label { flex: none; margin-right: 4px; }
+  .tre__stage-ec { color: var(--accent); }
+  .tre__stage-heat { color: color-mix(in srgb, var(--alert) 70%, var(--warn) 30%); }
   .tre__stage em { font-style: normal; color: var(--fg-mute); margin-left: 1px; }
 
   .tre__engines, .tre__feeds {

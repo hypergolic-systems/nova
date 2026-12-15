@@ -109,8 +109,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(tanks().thermal(UPPER, 'LH2')).toEqual([
       'Zero boil-off holds 2,020L hw 202L',
       `cooler off | ${day(stage(3, 0).boiloffPerDay)}`,
-      `stage 1 | ${day(stage(3, 1).boiloffPerDay)} | EC${watts(stage(3, 1).powerPerLitre * held)}W | heat${watts(stage(3, 1).heatPerLitre * held)}W`,
-      `stage 2 | ${day(stage(3, 2).boiloffPerDay)} | EC${watts(stage(3, 2).powerPerLitre * held)}W | heat${watts(stage(3, 2).heatPerLitre * held)}W`,
+      `stage 1 | ${day(stage(3, 1).boiloffPerDay)} | EC ${watts(stage(3, 1).powerPerLitre * held)}W | heat ${watts(stage(3, 1).heatPerLitre * held)}W`,
+      `stage 2 | ${day(stage(3, 2).boiloffPerDay)} | EC ${watts(stage(3, 2).powerPerLitre * held)}W | heat ${watts(stage(3, 2).heatPerLitre * held)}W`,
     ]);
     expect(stage(3, 2).boiloffPerDay).toBe(0);
     expect(stage(3, 2).powerPerLitre).toBeGreaterThan(0);

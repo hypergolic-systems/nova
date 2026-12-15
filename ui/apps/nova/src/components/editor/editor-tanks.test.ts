@@ -340,7 +340,7 @@ describe('what insulation does, before it is chosen (TANK-18, TANK-19)', () => {
     expect(lines[0]).toBe('Broad-area cooling holds 1,800L hw 90.0L');
     // Percent of capacity a day of 86 400 s; the cooler's draw in watts for this slice.
     expect(lines[1]).toBe('cooler off | 4.320 %/d');
-    expect(lines[2]).toMatch(/^cooler on \| 0\.432 %\/d \| EC\d+\.\dW \| heat\d+\.\dW$/);
+    expect(lines[2]).toMatch(/^cooler on \| 0\.432 %\/d \| EC \d+\.\dW \| heat \d+\.\dW$/);
     expect(tanks.thermal(CRYO, 'LOX')).toEqual(['Multi-layer insulation holds 760L hw 0.0L', 'no cooler | 1.037 %/d']);
     tanks.open('FL-R25');
     expect(tanks.text('FL-R25')).not.toContain('%/d');
