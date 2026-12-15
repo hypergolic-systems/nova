@@ -122,20 +122,34 @@ fn listens_and_advertises_where_it_is_told() {
     assert_eq!(c.welcome.topics_url, a.topics, "Welcome names the advertised address");
 }
 
-#[test]
-fn a_listen_address_it_cannot_bind_is_an_error_naming_it() {
-    let dir = std::env::temp_dir().join(format!("nova-server-test-bind-{}", std::process::id()));
+/// Runs the server with `--listen <address>`, expecting it to refuse to start
+/// with exit code 2 and no announcement, and returns its log.
+fn refused_listen_log(address: &str, name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("nova-server-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let log = dir.join("nova-server.log");
-    // TEST-NET-1 (RFC 5737): never an address of this machine.
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
-        .args(["--data-dir", dir.to_str().unwrap(), "--listen", "192.0.2.1"])
+        .args(["--data-dir", dir.to_str().unwrap(), "--listen", address])
         .stdin(std::process::Stdio::piped())
         .output()
         .expect("run nova-server");
-    assert_eq!(out.status.code(), Some(2), "{:?}", out.status);
-    assert!(out.stdout.is_empty(), "no announcement");
-    let text = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(text.contains("192.0.2.1"), "the log names the address: {text}");
+    assert_eq!(out.status.code(), Some(2), "{address}: {:?}", out.status);
+    assert!(out.stdout.is_empty(), "{address}: no announcement");
+    let text = std::fs::read_to_string(dir.join("nova-server.log")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
+    text
+}
+
+#[test]
+fn a_listen_address_it_cannot_bind_is_an_error_naming_it() {
+    // TEST-NET-1 (RFC 5737): never an address of this machine.
+    let log = refused_listen_log("192.0.2.1", "bind");
+    assert!(log.contains("192.0.2.1"), "the log names the address: {log}");
+}
+
+#[test]
+fn it_never_listens_on_every_interface() {
+    for (address, name) in [("0.0.0.0", "any4"), ("::", "any6")] {
+        let log = refused_listen_log(address, name);
+        assert!(log.contains(&format!("cannot listen on {address}")), "the log names the address: {log}");
+    }
 }

@@ -161,6 +161,10 @@ fn main() -> ExitCode {
         let control_port = args.control_port.unwrap_or(if args.dev { DEV_CONTROL_PORT } else { 0 });
         let topics_port = args.topics_port.unwrap_or(if args.dev { DEV_TOPICS_PORT } else { 0 });
         let listen = args.listen;
+        if listen.is_unspecified() {
+            log::error!(target: "server", "cannot listen on {listen}: that is every interface; give one address of this machine");
+            return ExitCode::from(2);
+        }
         let listeners = match Listeners::bind(listen, control_port, topics_port).await {
             Ok(l) => l,
             Err(e) => {
