@@ -2,9 +2,7 @@
 // loadout: what it takes of the tank, what is free, what it weighs, and
 // each change a player can make to it. Pure.
 
-import type { Ramp } from '../design/model';
 import type { CraftDoc, DocPart } from '../staging/model';
-import type { TankRow } from '../vessel/build';
 import type { CatalogDoc, CatalogResource, EngineGroup, LoadoutSlice, TankGroup } from './model';
 
 const sameIds = (a: number[], b: number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -291,27 +289,4 @@ export function tierPreview(s: LoadoutSlice, tier: number, catalog: CatalogDoc |
     hardware: capacity * penalty(tier, catalog),
     stages: stages.map((x, stage) => ({ stage, boiloffPerDay: x.boiloffPerDay, power: x.powerPerLitre * capacity, heat: x.heatPerLitre * capacity })),
   };
-}
-
-// ---- For the vessel view --------------------------------------------------------
-
-/** The document's tanks as the propulsion section's rows: one per
- *  resource per part, at its starting amount, nothing flowing. */
-export function designTankRows(doc: CraftDoc): TankRow[] {
-  const rows: TankRow[] = [];
-  for (const p of doc.parts) {
-    const byResource = new Map<string, TankRow>();
-    for (const t of p.tanks) {
-      let row = byResource.get(t.resource);
-      if (!row) {
-        const amount: Ramp = { ut: 0, value: 0, rate: 0, min: 0, max: 0 };
-        row = { partId: String(p.id), title: p.title, resource: t.resource, amount, boiloff: 0 };
-        byResource.set(t.resource, row);
-        rows.push(row);
-      }
-      row.amount.value += t.amount;
-      row.amount.max += t.capacity;
-    }
-  }
-  return rows;
 }

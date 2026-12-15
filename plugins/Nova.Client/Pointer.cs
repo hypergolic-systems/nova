@@ -11,11 +11,11 @@ namespace Nova.Client {
 
   // Which vessel the player is pointing at in KSP's own UI: the hovered
   // vessel (a map icon, or a row of the tracking station's list) and the
-  // selected one, by the server's vessel id. Nova's hover cards (the web
-  // overlay) are drawn from this and from nothing else of KSP's.
+  // selected one, by the server's vessel id. Nova's UI draws nothing from it
+  // at present; it is kept for a vessel view over stock's own.
   //
-  // The shape is the UI's: `NovaVesselPointer` in
-  // ui/apps/nova/src/design/model.ts, positional JSON
+  // The shape is the `NovaVesselPointer` topic's, described in full in
+  // plugins/Nova.Client.Dragonglass/VesselPointerTopic.cs, positional JSON
   //     [hovered, selected, keepOut]
   //     hovered  [vessel, source, x, y, w, h] | null    source 0 map icon, 1 list row
   // with the anchor taken once, when the hover starts, in CSS pixels from

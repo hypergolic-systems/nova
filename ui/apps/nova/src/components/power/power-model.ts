@@ -30,7 +30,7 @@ import {
 import type { NovaPartHandle } from '../../telemetry/use-nova-parts.svelte';
 import type { CraftDoc } from '../../staging/model';
 import { IonTripReason } from '../../telemetry/nova-topics';
-import { fmtEta } from '../../ui/format';
+import { fmtEta } from '../../util/format';
 import { fmtMag, siPrefix } from '../../util/units';
 import { resourceMeta } from '../resource/resource-codes';
 

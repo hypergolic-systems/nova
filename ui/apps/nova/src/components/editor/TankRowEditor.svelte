@@ -45,7 +45,7 @@
   } from '../../loadout/build';
   import type { CatalogDoc, EngineGroup, LoadoutSlice, TankGroup } from '../../loadout/model';
   import { feedStageName, type FeedStage } from '../../staging/model';
-  import { startDrag, type Drag } from '../../ui/drag';
+  import { startDrag, type Drag } from '../../util/drag';
 
   interface Props {
     tank: TankGroup;

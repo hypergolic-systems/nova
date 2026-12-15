@@ -75,7 +75,7 @@ namespace Nova.Client {
   //         longer has it. (Fly is patch 14: stock's FlyVessel ends in
   //         FlightDriver.StartAndFocusVessel.)
   //
-  // E. What the player points at (Pointer.cs), for Nova's hover cards.
+  // E. What the player points at (Pointer.cs), for the NovaVesselPointer topic.
   //    20-21. MapNode.OnPointerEnter / OnPointerExit, postfixes: the vessel
   //         whose map icon the pointer is over, in the tracking station and
   //         the flight map view.
@@ -292,7 +292,7 @@ namespace Nova.Client {
       }
     }
 
-    // E. What the player points at, for Nova's hover cards (Pointer.cs).
+    // E. What the player points at, for the NovaVesselPointer topic (Pointer.cs).
     //    Postfixes: stock's own hover is untouched.
     [HarmonyPatch(typeof(KSP.UI.Screens.Mapview.MapNode), nameof(KSP.UI.Screens.Mapview.MapNode.OnPointerEnter))]
     static class MapNodeEnter {

@@ -1,5 +1,5 @@
 // A real nova-server with a vessel of Nova's stock parts on the launch pad,
-// for tests that mount the vessel view against it.
+// for tests that mount the power section against it.
 //
 // `nova-server` is started the way the mod starts it (random ports, a
 // token, announced on stdout), on the shipped definitions (`data/`) with
@@ -36,7 +36,7 @@ import { createInterface, type Interface } from 'node:readline';
 import { TopicClient, type SocketLike } from '@nova/topic-client/core';
 import type WebSocketType from 'ws';
 
-export { serverAvailable } from '../../staging/test/server';
+export { serverAvailable } from '../../../staging/test/server';
 
 // `ws` by require: these tests run with the `browser` condition, under
 // which an import resolves to ws's stub for browsers.

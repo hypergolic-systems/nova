@@ -6,7 +6,7 @@
 // `nova-scripted-client --flight power` stands in for KSP: it launches an
 // OKTO with two panels that unfold (one retracts, one does not), a fixed
 // panel, a Z-100, a fuel cell and an RTG, and moves time only when told
-// (vessel/test/flight-server.ts). This test is the player: it mounts the
+// (test/flight-server.ts). This test is the player: it mounts the
 // rack's power section (PowerViewServer) on the topic client, presses its
 // chips and reads what it shows. A second, bare subscription to
 // VESSEL_POWER is the check that what is shown is the server's state and
@@ -18,7 +18,7 @@ import { VesselPowerTopic } from '@nova/topic-client/core';
 import { ChargeGauge, DeployState, PowerDeviceKind, type VesselPower } from '@nova/topic-client/proto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { until } from '../../staging/test/driver';
-import { serverAvailable, startFlight, type FlightSession } from '../../vessel/test/flight-server';
+import { serverAvailable, startFlight, type FlightSession } from './test/flight-server';
 import { mountPower, type MountedPower } from './test/driver';
 
 // The view lights parts up through Dragonglass, which is not under test.

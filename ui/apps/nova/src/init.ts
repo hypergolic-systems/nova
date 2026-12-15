@@ -15,10 +15,8 @@ import {
   CAP_EDITOR_STAGING,
   CAP_EDITOR_TOOLBAR,
 } from '@dragonglass/telemetry/core';
-import novaTokensCss from './theme/nova-tokens.css?inline';
 import novaOverridesCss from './theme/nova-overrides.css?inline';
 import { loadNovaFonts } from './theme/fonts';
-import { applyUiSettings } from './ui/settings.svelte';
 import { connectNovaServer } from './server/connect';
 
 // Typeface: bundled, registered through the FontFace API. No network.
@@ -27,21 +25,15 @@ loadNovaFonts();
 // Adopt Nova's stylesheets after Dragonglass's runtime.css.
 // document.adoptedStyleSheets resolves in array order, so appending
 // here lets them win over DG's :root defaults without `!important`.
-// nova-tokens.css defines the --nv-* tokens and primitives; it does not
-// touch Dragonglass's tokens. nova-overrides.css is the theme: it
-// re-declares Dragonglass's tokens (panels, foreground, fonts) and
-// defines .nova-surface.
+// nova-overrides.css is the theme: it re-declares Dragonglass's tokens
+// (panels, foreground, fonts) and defines .nova-surface.
 // Per-scene CSS (flight.ts, editor.ts) adopts on top of this.
-const novaTokensSheet = new CSSStyleSheet();
-novaTokensSheet.replaceSync(novaTokensCss);
 const novaOverridesSheet = new CSSStyleSheet();
 novaOverridesSheet.replaceSync(novaOverridesCss);
 document.adoptedStyleSheets = [
   ...document.adoptedStyleSheets,
-  novaTokensSheet,
   novaOverridesSheet,
 ];
-applyUiSettings();
 
 // Capabilities Nova owns:
 //   flight/ui      — Nova draws navball, staging, tapes. Dragonglass no

@@ -393,10 +393,8 @@ interface EditorTankFixture {
   tanks: { resource: string; capacity: number; contents: number; tier: number }[];
 }
 
-// `?scene=editor&craft=pelican` builds the Pelican lander of the design
-// fixtures (design/fixtures.ts) instead of the test stack, so the same
-// vessel can be looked at in the editor, in flight and in the tracking
-// station.
+// `?scene=editor&craft=pelican` builds the Pelican lander instead of the
+// test stack.
 const PELICAN_CRAFT = new URLSearchParams(globalThis.location?.search ?? '').get('craft') === 'pelican';
 
 const PELICAN_TANKS: EditorTankFixture[] = [

@@ -13,7 +13,7 @@
 
 import { PowerDeviceKind, type PartInfo as PartInfoWire } from '@nova/topic-client/proto';
 import { resourceMeta } from '../components/resource/resource-codes';
-import { fmtQty } from '../ui/format';
+import { fmtQty } from '../util/format';
 
 /** What the view needs of a part definition. No wire types. */
 export interface PartDef {

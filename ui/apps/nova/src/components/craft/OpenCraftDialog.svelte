@@ -24,7 +24,7 @@
   import Chip from '../common/Chip.svelte';
   import Modal from '../Modal.svelte';
   import { filterFiles, nameProblem, type CraftFilesModel } from '../../craft/model';
-  import { fmtMass } from '../loadout/codes';
+  import { fmtMass } from '../../util/format';
 
   interface Props {
     open: boolean;

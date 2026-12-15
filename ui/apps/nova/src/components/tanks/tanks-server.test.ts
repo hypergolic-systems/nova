@@ -1,7 +1,7 @@
 // The Tanks section's model from nova-server's VESSEL_TANKS topic: each
 // tank part named by its title, with its resources summed over the part's
 // slices, levels in litres and rates in litres per second at the clock's
-// UT. The fixture is the one `vessel/adapters/adapters.test.ts` serves.
+// UT.
 
 import { describe, expect, it } from 'vitest';
 import type { PartTanks } from '@nova/topic-client/proto';

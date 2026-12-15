@@ -6,17 +6,58 @@ using UnityEngine;
 namespace Nova.Client.Dragonglass {
 
   // `NovaVesselPointer` on Dragonglass's in-game telemetry: which vessel the
-  // player is pointing at in KSP's own UI, for Nova's hover cards.
+  // player is pointing at in KSP's own UI (the tracking station, and the map
+  // view in flight). Nova's UI draws nothing from it at present; it is kept
+  // for a vessel view over stock's own.
   //
   // The data is Nova.Client's (Pointer.cs); this is only the Dragonglass
   // topic around it, in an assembly of its own so that Nova.Client does not
   // refer to Dragonglass and runs without it. It is installed only where
   // Dragonglass is (`just client-install`).
   //
-  // Wire format: ui/apps/nova/src/design/model.ts, `VesselPointerWire`.
-  //     [hovered, selected, keepOut]
-  // A frame is written when Pointer.Changed is raised, and at no other
-  // time.
+  // Wire format, positional JSON like every other in-game topic:
+  //
+  //   [hovered, selected, keepOut]
+  //
+  //   hovered   [vessel, source, x, y, w, h] | null
+  //     vessel  uint32  the server's vessel id (= Vessel.persistentId, D18).
+  //                     A ghost vessel with no parts has one like any other.
+  //                     Anything the server does not own: null.
+  //     source  0 = map icon (MapNode hover)
+  //             1 = list row (TrackingStationWidget.OnMouseEnter)
+  //     x,y,w,h the anchor AT THE MOMENT THE HOVER STARTED, never updated
+  //             while the same vessel stays hovered (Nova's UI never tracks
+  //             a moving 3D position: the page trails the camera by a frame
+  //             or more):
+  //               source 0: the cursor position, as a rectangle around it
+  //                         big enough to hold the icon and the stock
+  //                         caption label that hover shows. [cursorX,
+  //                         cursorY, 0, 0] is acceptable; a reader then
+  //                         assumes 48 x 32.
+  //               source 1: the row's rect, clipped to the visible part of
+  //                         the list's scroll viewport.
+  //             Units: CSS pixels of the Dragonglass page, origin top-left,
+  //             y down:  css = unityScreenPx / devicePixelRatio, y flipped
+  //             (Unity's origin is bottom-left).
+  //   selected  uint32  the vessel selected in the stock UI
+  //                     (SpaceTracking.SelectedVessel; in flight map view
+  //                     the vessel whose map node is pinned or targeted);
+  //                     0 for none.
+  //   keepOut   [x, y, w, h][]  stock widgets on screen that a panel must
+  //                     not cover, same units. Static per layout: in the
+  //                     tracking station the vessel list with its filter row
+  //                     and tabs, the Fly / Terminate / Recover / Track
+  //                     buttons, the time-warp and clock widget, LeaveBtn,
+  //                     the application launcher, the KnowledgeBase tabs and
+  //                     any open KnowledgeBase panel; in flight map view
+  //                     whatever stock chrome is visible.
+  //
+  // Event-driven, never per frame: a frame is written when Pointer.Changed
+  // is raised (hover starts, moves to another vessel or ends; the selection
+  // changes; keepOut changes) and at no other time. The icon moving under
+  // the cursor is not a change. Leaving the scene or closing the map sends
+  // [null, 0, []]. Names, types, orbits and vessel state are not in it: a
+  // reader takes them from nova-server by the id.
   //
   // UNTESTED in the game: Dragonglass does not run headless.
   public sealed class VesselPointerTopic : Topic {
