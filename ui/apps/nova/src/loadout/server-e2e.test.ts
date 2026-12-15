@@ -325,7 +325,7 @@ describe.skipIf(!serverAvailable)('a kerolox core fed by its boosters, against t
     expect(s.stack.text('.stk__drop--feeds')).toBe('drops FL-T800 Booster Tank ×4, also feeding what stage 3 drops');
   });
 
-  it('STAGE-37: a mark is one step of the craft\'s history', async () => {
+  it('EDIT-13: a mark is one step of the craft\'s history', async () => {
     s.stack.craft.click('Undo');
     await until('the undo', () => !s.stack.busy() && boosters().every((b) => b.tankFeeds.length === 0));
     expect(document.querySelector('.stk__drop--feeds')).toBeNull();

@@ -146,7 +146,7 @@ The ratios are gameplay values, by volume. The old design's own note: do not rep
 The old design's data follows rules of its own, inferred from the data, each followed by most of it. Besides the tank rules of §5:
 
 - **A battery charges or discharges in an hour** (`max_rate_w` = capacity ÷ 3600 s).
-- **Batteries are sized by class of part**, not by stock's ElectricCharge: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, as the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ per stock unit; 9 kJ per unit is not a rule. Every battery's value and the evidence: `design/power.md` POW-5; `design/decisions.md` DEC-22.
+- **Batteries are sized by class of part**, not by stock's ElectricCharge: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, as the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ per stock unit; 9 kJ per unit is not a rule. Every battery's value: `design/power.md` POW-5.
 - **A reaction wheel draws 50 W per kN·m** of torque, averaged over its axes.
 - **Dry mass is the part's own** (stock's).
 
@@ -305,7 +305,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
 | `[rcs]`, `[reaction_wheel]`, `[probe]`, `crew_capacity` | Attitude hardware, the probe's stored-command ledger and SAS level, seats. |
-| `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's switchable test load (`design/decisions.md` DEC-102). |
+| `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's switchable test load (`design/power.md` POW-21). |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
 | `[fuel_cell]`: `manifold_l`, `manifold_refill_l_per_s`, `start_below`, `stop_above` | The old cell's internal reactant buffer; its start and stop thresholds (start below 20 % charge, stop above 80 %), which were code in the old design and are data. |
@@ -449,7 +449,7 @@ Decided by the owner, 2026-12-10:
 | # | Question | Recommendation |
 |---|---|---|
 | 13 | **What the old data left half-done**: stock propellant left on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. The findings are listed in the census (`tools/stock-census/README.md`, "Left half-done"). | Design decisions, one file each; a file edited by hand is then `# Hand-ported`. |
-| 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (`design/decisions.md` DEC-22, for the owner to close). |
+| 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (`design/power.md` POW-5). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
 | 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
 | 17 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |
@@ -459,3 +459,5 @@ Decided by the owner, 2026-12-10:
 | 21 | **Physicsless parts**: does stock move a physicsless part's Nova-stated mass to its parent? | If not, add `physicsless` to the format and fold the mass in on the server (§9.3). |
 | 22 | **Module indices**: rewriting kept modules' index fields, or placeholders that preserve positions? | Preserve positions (§8.3). |
 | 23 | **Part-on-part shadowing of solar panels.** Stock raycasts each frame; the server cannot. Should the client report an exposure fraction, or is shadowing dropped? | – (it needs a look at what the client-side raycast costs) |
+| 24 | **Extracted attach nodes**: which parts do they cover? They are what a server with no KSP stacks a craft from (`architecture.md` §5.6). | – |
+| 25 | **The two deprecated stock parts**, `HighGainAntenna5` and `Size2LFB`: keep their definitions? | Both are defined. |

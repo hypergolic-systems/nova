@@ -868,7 +868,7 @@ The owner's instruction: correct what is a scaling error or an inconsistency aga
 | Dry mass is the part's own | all | none |
 | Tank pipe rate is one value per kind (LF/Ox 1000, monopropellant 100, xenon 10 L/s) | all but engines' own tanks, which are sized to the engine | none; a rate is not rescaled with a corrected volume |
 
-The batteries are not corrected. An earlier port applied a rule of 9 kJ per stock unit to the 27 pods and cores that do not follow it; that was ordered by mistake and undone on 2026-12-13. The old sizes are designed: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, which the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ a unit. Every battery's value and the evidence are in `specs/design/power.md` POW-5; DEC-22 records it for the owner.
+The batteries are not corrected. An earlier port applied a rule of 9 kJ per stock unit to the 27 pods and cores that do not follow it; that was ordered by mistake and undone on 2026-12-13. The old sizes are designed: each is a round mass of battery at 50 Wh/kg (180 kJ/kg) chosen by class of part, which the old repository's commits say (`83e8a03`, `582d622`, `dcfa3bf`: "hand-tuned per size class (not from stock units…)"). Only the battery parts, whose own mass is the battery's, come out at 9 kJ a unit. Every battery's value is in `specs/design/power.md` POW-5.
 
 Every value changed, old → new. Each is also written into the head of the definition it changes.
 

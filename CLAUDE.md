@@ -76,14 +76,13 @@ Decisions that are settled (details in `specs/architecture.md` §2):
 
 ## Design specs
 
-What the game does for the player is specified in `specs/design/`: start at [`specs/design/README.md`](specs/design/README.md). Specs exist for tanks, staging, engines, power and the editor's craft; the vision is [`specs/game-design.md`](specs/game-design.md); `specs/design/decisions.md` is the one log of open and decided design questions.
+Game mechanics are specified in `specs/design/`, one file per system (start at [`specs/design/README.md`](specs/design/README.md)); presentation is in `specs/ui-design.md`; the vision is [`specs/game-design.md`](specs/game-design.md). Specs are aspirational intent, not contracts.
 
-- **Specs state intent, never implementation status.** No "ported", "not built", "today", test names or "tested against" in `specs/`. Where the code stands against the specs is tracked in GitHub issues labelled `porting`, titled with the rule id (`gh issue list --label porting`).
-- **Read the spec for a system before changing it.** Every rule has a stable id (`TANK-7`), a status (Designed, Inherited, Provisional) and a source for its intent.
-- **A change to player-visible behaviour changes the spec in the same commit.** Closing a gap closes its `porting` issue.
-- **Never alter or drop a Designed or Inherited rule without the owner.** You may add Provisional rules for choices you had to make; log the question in `decisions.md`. Only the owner marks a rule Designed or closes a decision.
-- **A designed feature the new side cannot support yet is a porting gap to build**, not something to drop or to ask about: open or update its `porting` issue and say what is missing there, not in the spec.
-- **Tests cite rule ids** where the behaviour is testable. Numbers come from `data/` and the old mod, never from test fixtures.
+- **Read the spec for a system before changing it.** A change to player-visible behaviour updates the spec in the same commit.
+- **Specs state intent only**, in the present tense: never implementation status or history. Mechanics specs carry no UI.
+- **Gaps between code and spec go in GitHub issues labelled `porting`**, titled with the rule id (`gh issue list --label porting`). Closing a gap closes its issue.
+- **A designed feature the code cannot support yet is a gap to build**, not something to drop or to ask about.
+- **Tests cite rule ids** where the behaviour is testable. Numbers come from the design, never from test fixtures.
 
 ## Build and test
 

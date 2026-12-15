@@ -2,13 +2,9 @@
 
 What engines there are and what they burn, their thrust and specific impulse, throttle and ignition, solid motors, gimbal, what happens when an engine runs out, and what there is to know about an engine. How rules are written and kept: [`README.md`](README.md). Which tanks an engine draws from is in [`staging.md`](staging.md) §5 and §6.
 
-Paths, unless written in full:
-- *old code*: `legacy/Nova.Core/…` and `legacy/Nova/…`; *old data*: `legacy/configs/overrides/…`
-- *old UI*: commit `e18fcaa`, `ui/apps/nova/src/components/…` (`git show e18fcaa:<path>`)
-
 ## 1. Kinds and propellants
 
-**ENG-1 · Designed.** An engine burns one named mixture of real propellants, in fixed proportions by volume:
+**ENG-1.** An engine burns one named mixture of real propellants, in fixed proportions by volume:
 
 | Mixture | Propellants, by volume | Mixture density, kg/L | By mass |
 |---|---|---:|---|
@@ -20,23 +16,17 @@ Paths, unless written in full:
 | Solid | Solid Propellant | 1.8 | |
 | Ion | Xenon (and electrical power: ENG-18) | 2 | |
 
-Source: owner, 2026-12-10 (DEC-1); old data `_finalize/chemistry.cfg`.
+**ENG-2.** The proportions are gameplay values, by volume, not real mixture ratios. The tanks are sized against them and against the resource densities; none is to be changed toward its real value without rebalancing the rest. A mixture's proportions have one source, the engine's definition: everything that works with an engine's mixture, balancing a tank for the engine included, takes them from there.
 
-**ENG-2 · Inherited.** The proportions are gameplay values, by volume, not real mixture ratios. The tanks are sized against them and against the resource densities; none is to be changed toward its real value without rebalancing the rest. A mixture's proportions have one source, the engine's definition: everything that works with an engine's mixture, balancing a tank for the engine included, takes them from there.
-Source: `_finalize/chemistry.cfg` (header comment); DEC-76.
+**ENG-3.** There is no nuclear engine until Nova designs its own. The LV-N "Nerv" and ReStock Plus's "Cherenkov" are not Nova parts and are not offered.
 
-**ENG-3 · Designed.** There is no nuclear engine until Nova designs its own. The LV-N "Nerv" and ReStock Plus's "Cherenkov" are not Nova parts and are not offered.
-Source: owner, 2026-12-10 (DEC-5).
+**ENG-4.** There are no air-breathing engines: no jet engines, no R.A.P.I.E.R., and no liquid-fuel-only fuselages. None has a definition, so none is offered in the editor (EDIT-4).
 
-**ENG-4 · Inherited.** There are no air-breathing engines: no jet engines, no R.A.P.I.E.R., and no liquid-fuel-only fuselages. None has a definition, so none is offered in the editor (DEC-6, EDIT-4).
-Source: old data `propulsion/jetEngine*.cfg`, `miniJet.cfg`, `rapierEngine.cfg`, `mk3FuselageLF_*.cfg`, `mk2Fuselage.cfg`, `miniFuselage.cfg`, `mk2FuselageShortLiquid.cfg` (each a `!PART`). Open: DEC-67.
-
-**ENG-5 · Designed.** Hydrogen gives little delta-v per litre of tank. That is intended: hydrogen stages need bigger tanks, and no tank is sized to make up for it.
-Source: owner, 2026-12-10 (DEC-4; `specs/part-data.md` §10 decision 9, §6).
+**ENG-5.** Hydrogen gives little delta-v per litre of tank. That is intended: hydrogen stages need bigger tanks, and no tank is sized to make up for it.
 
 ## 2. The engines
 
-**ENG-6 · Inherited.** Each engine has a rated thrust and a specific impulse, both in vacuum (how they change in air is ENG-7), and a class (ENG-26).
+**ENG-6.** Each engine has a rated thrust and a specific impulse, both in vacuum (how they change in air is ENG-7), and a class (ENG-26).
 
 | Engine | Mixture | Thrust, kN | Specific impulse, s | Gimbal range, ° | Class |
 |---|---|---:|---:|---:|---|
@@ -75,34 +65,27 @@ ReStock Plus:
 | KR-10A "Corgi" | hydrolox | 750 | 355 | 4 | vacuum |
 
 Solid motors are in ENG-14.
-Source: old data `propulsion/liquidEngine*.cfg`, `restock-engine-*.cfg`, `ionEngine.cfg`, `omsEngine.cfg` (`thrust`, `isp`, `gimbalRange`, `engineClass`, `novaChemistry`); DEC-1. Gimbal is ENG-17, class ENG-26, the Dawn ENG-18.
 
-**ENG-7 · Designed.** An engine's specific impulse follows its Isp curve against the ambient pressure: the curve gives specific impulse for each pressure, from vacuum up, and every engine's definition carries one. Propellant flow at a given throttle does not depend on pressure (ENG-8), so thrust follows from the specific impulse and the flow: thrust = mass flow × specific impulse × 9.80665 m/s², and an engine gives less thrust in air than in vacuum, in proportion to its lower specific impulse. ENG-6's and ENG-14's figures are the curve's vacuum point.
-Source: owner, 2026-12-14. The stock engines' curves: `atmosphereCurve` in their part configs (`GameData/Squad/Parts/Engine/…`). Open: DEC-148 (whether atmospheric performance is made more realistic later).
+**ENG-7.** An engine's specific impulse follows its Isp curve against the ambient pressure: the curve gives specific impulse for each pressure, from vacuum up, and every engine's definition carries one. Propellant flow at a given throttle does not depend on pressure (ENG-8), so thrust follows from the specific impulse and the flow: thrust = mass flow × specific impulse × 9.80665 m/s², and an engine gives less thrust in air than in vacuum, in proportion to its lower specific impulse. ENG-6's and ENG-14's figures are the curve's vacuum point.
+Open: is atmospheric performance later made more realistic than the Isp curve alone?
 
-**ENG-8 · Inherited.** At full throttle an engine burns its rated thrust ÷ (its vacuum specific impulse × 9.80665 m/s²) kilograms a second, drawn from its propellants in its mixture's proportions by volume. The Swivel at full throttle burns 69.6 kg/s: 26.8 L/s of RP-1 and 40.2 L/s of oxygen.
-Source: `Engine.cs` `ComputeDerivedFields` (`G0`, `massFlow`, `batchMass`, `MaxFlow`).
+**ENG-8.** At full throttle an engine burns its rated thrust ÷ (its vacuum specific impulse × 9.80665 m/s²) kilograms a second, drawn from its propellants in its mixture's proportions by volume. The Swivel at full throttle burns 69.6 kg/s: 26.8 L/s of RP-1 and 40.2 L/s of oxygen.
 
 ## 3. Ignition and throttle
 
-**ENG-9 · Inherited.** An engine does nothing until its stage fires. Staging ignites it, and it stays ignited: through a quicksave and quickload, and after it is dropped.
-Source: `Nova/Components/NovaEngineModule.cs` `OnActive`; `Engine.cs` `Active`, `Save`, `Load`.
+**ENG-9.** An engine does nothing until its stage fires. Staging ignites it, and it stays ignited: through a quicksave and quickload, and after it is dropped.
 
-**ENG-10 · Inherited.** An ignited liquid engine follows the vessel's throttle. Thrust and propellant flow are both proportional to it, from zero to full, with no minimum throttle and no spool-up. Every ignited engine on the vessel gets the same throttle.
-Source: `NovaEngineModule.cs` `FixedUpdate`, `ApplyPlayerThrottle`; `Engine.cs` `OnPreSolve`.
+**ENG-10.** An ignited liquid engine follows the vessel's throttle. Thrust and propellant flow are both proportional to it, from zero to full, with no minimum throttle and no spool-up. Every ignited engine on the vessel gets the same throttle.
 
-**ENG-11 · Inherited.** In flight the player can shut down an ignited engine and start it again, engine by engine, without touching the staging. There is no limit on restarts and nothing is consumed by one. A shut-down engine ignores the throttle.
-Source: `Nova/Telemetry/NovaPartTopic.cs` op `setEngineActive`.
+**ENG-11.** In flight the player can shut down an ignited engine and start it again, engine by engine, without touching the staging. There is no limit on restarts and nothing is consumed by one. A shut-down engine ignores the throttle.
 
-**ENG-12 · Inherited.** A probe that has lost its authority to command (its store of commands from the ground has run out) cannot throttle: its engines take a throttle of zero whatever the player sets.
-Source: `NovaEngineModule.cs` `FixedUpdate` (`ControlAuthorizedThisTick`); `Nova/Components/NovaVesselModule.cs`.
+**ENG-12.** A probe that has lost its authority to command (its store of commands from the ground has run out) cannot throttle: its engines take a throttle of zero whatever the player sets.
 
 ## 4. Solid motors
 
-**ENG-13 · Designed.** A solid motor ignites when it is staged, ignores the throttle, and burns at full until its propellant is gone, including after it has been dropped. It cannot be shut down.
-Source: owner (DEC-15).
+**ENG-13.** A solid motor ignites when it is staged, ignores the throttle, and burns at full until its propellant is gone, including after it has been dropped. It cannot be shut down.
 
-**ENG-14 · Inherited.** A solid motor carries its own propellant, cast into the part. No tank feeds it, it feeds nothing else, and its contents cannot be changed in the editor (TANK-29).
+**ENG-14.** A solid motor carries its own propellant, cast into the part. No tank feeds it, it feeds nothing else, and its contents cannot be changed in the editor (TANK-29).
 
 | Motor | Thrust, kN | Specific impulse, s | Propellant, L | Propellant, kg | Burn time, s |
 |---|---:|---:|---:|---:|---:|
@@ -122,24 +105,20 @@ Source: owner (DEC-15).
 | ReStock Plus: STS-1 "Anvil" (gimbal 3°) | 2250 | 238 | 30 000 | 54 000 | 56.0 |
 
 Mass is litres × 1.8 kg/L; burn time is worked from ENG-8 and is not a stored value. Only the Castor and the Anvil gimbal; no other solid motor does, the Thoroughbred and the Clydesdale included.
-Source: old data `propulsion/solidBooster*.cfg`, `restock-srb-*.cfg`, `restock-engine-les-2.cfg`.
 
 ## 5. Running out
 
-**ENG-15 · Inherited.** An engine short of one propellant runs at the level its scarcest propellant allows, and draws all its propellants at that level, in proportion. It never burns one propellant without the other. With any propellant gone it gives no thrust.
-Source: `Nova.Core/Systems/StagingFlowSystem.cs` `Solve` (the coupling pass); `Engine.cs` `NormalizedOutput`; `specs/solver-spec.md` §3.1.
+**ENG-15.** An engine short of one propellant runs at the level its scarcest propellant allows, and draws all its propellants at that level, in proportion. It never burns one propellant without the other. With any propellant gone it gives no thrust.
 
-**ENG-16 · Inherited.** An engine that was giving thrust and gets none while the throttle is up has *flamed out*: it is marked so, and a flameout effect plays once. It is not shut down. If propellant reaches it again it burns again, and the mark clears; it also clears when the throttle is brought to zero.
-Source: `NovaEngineModule.cs` `Update` (`flamedOut`, `wasFlowing`); `Engine.cs` `Flameout`, `EngineStatus`.
+**ENG-16.** An engine that was giving thrust and gets none while the throttle is up has *flamed out*: it is marked so, and a flameout effect plays once. It is not shut down. If propellant reaches it again it burns again, and the mark clears; it also clears when the throttle is brought to zero.
 
 ## 6. Gimbal
 
-**ENG-17 · Inherited.** An engine with a gimbal range (ENG-6) swivels its thrust to steer. The vessel's attitude control decides the deflection, sharing the work between gimbals, reaction wheels and RCS. A gimbal's authority is proportional to the thrust its engine is giving now: none when the engine is off or starved. The nozzle returns to centre when the engine stops.
-Source: `NovaEngineModule.cs` `FixedUpdate` (the gimbal pose), `GetPotentialTorque`; `NovaVesselModule.cs`; `Engine.cs` `GimbalRangeRad`. Who owns attitude control: DEC-18.
+**ENG-17.** An engine with a gimbal range (ENG-6) swivels its thrust to steer. The vessel's attitude control decides the deflection, sharing the work between gimbals, reaction wheels and RCS. A gimbal's authority is proportional to the thrust its engine is giving now: none when the engine is off or starved. The nozzle returns to centre when the engine stops.
 
 ## 7. The ion engine
 
-**ENG-18 · Inherited.** The IX-6315 "Dawn" burns xenon and electrical power together:
+**ENG-18.** The IX-6315 "Dawn" burns xenon and electrical power together:
 - at full throttle it draws 2300 W and gives 0.09 kN at 3100 s;
 - its thrust follows whichever of the two it is shorter of, xenon or power;
 - 34 % of the power it draws becomes heat in the engine (782 W at full). The engine can pass up to 1500 W of heat to the vessel's radiators; with nowhere to put it the engine warms from 290 K, and at 1500 K it *trips* (after about 2 h 9 min at full throttle with no radiator);
@@ -147,32 +126,22 @@ Source: `NovaEngineModule.cs` `FixedUpdate` (the gimbal pose), `GetPotentialTorq
 - a tripped engine is off and ignores the throttle until the player resets the trip, and must then be started again; it cannot be started while tripped;
 - when power is short it is served after avionics and cryocoolers (POW-18).
 
-Source: `Nova.Core/Components/Propulsion/IonEngine.cs` (`ThrustOutputFraction`, `OnPostSolve`, `Trip`); `Nova/Components/NovaIonEngineModule.cs` `ApplyPlayerThrottle`; `NovaPartTopic.cs` ops `setIonResetTrip`, `setEngineActive`; old data `propulsion/ionEngine.cfg`.
-
 ## 8. RCS thrusters
 
-**ENG-19 · Inherited.** RCS thrusters burn hydrazine at 230 s: 1 kN per nozzle for the RV-105 block, 0.1 kN for the RV-1X, 2 kN for the linear port and 0.2 kN for the small one. The Vernor burns hydrazine and NTO 1 : 1 at 280 s and gives 12 kN. Thrusters draw from tanks by the same rule as engines.
-Source: `Nova.Core/Components/Propulsion/Rcs.cs`; old data `propulsion/rcsBlock*.cfg`, `rcsLinear*.cfg`, `vernorEngine.cfg`.
+**ENG-19.** RCS thrusters burn hydrazine at 230 s: 1 kN per nozzle for the RV-105 block, 0.1 kN for the RV-1X, 2 kN for the linear port and 0.2 kN for the small one. The Vernor burns hydrazine and NTO 1 : 1 at 280 s and gives 12 kN. Thrusters draw from tanks by the same rule as engines.
 
 ## 9. What there is to know about an engine
 
-**ENG-20 · Inherited.** In flight every engine has a state: burning, flamed out (ENG-16), idle (ignited, no thrust asked) or off (not ignited, or shut down). It also has the thrust it is giving now and its rated thrust, in kN.
-Source: `Engine.cs` `EngineStatus`; old UI `prp/PrpView.svelte` (`engineLabel`).
+**ENG-20.** In flight every engine has a state: burning, flamed out (ENG-16), idle (ignited, no thrust asked) or off (not ignited, or shut down). It also has the thrust it is giving now and its rated thrust, in kN.
 
-**ENG-21 · Inherited.** For each engine, and for each propellant it burns, there is the amount it can still reach against the capacity of all the tanks it draws from. Engines that draw from exactly the same tanks share these figures.
-Source: `Nova/Telemetry/NovaEngineTopic.cs` `RebuildStructure`, `SampleEngines`; `Nova.Core/Telemetry/EngineFrameFormatter.cs`. The reverse, for each tank the engines that draw from it: TANK-45.
+**ENG-21.** For each engine, and for each propellant it burns, there is the amount it can still reach against the capacity of all the tanks it draws from. Engines that draw from exactly the same tanks share these figures.
 
-**ENG-22 · Inherited.** An engine's definition states its class, its thrust in kN, its specific impulse in s and its Isp curve (ENG-7), its gimbal range in degrees, and its propellants with their proportions. The player can learn all of these about any engine, in the editor, before it is on the craft.
-Source: `Nova.Core/Telemetry/PartInfoFormatter.cs` (the `E` frame). The same for every kind of part: EDIT-36, EDIT-60.
+**ENG-22.** An engine's definition states its class, its thrust in kN, its specific impulse in s and its Isp curve (ENG-7), its gimbal range in degrees, and its propellants with their proportions. The player can learn all of these about any engine, in the editor, before it is on the craft.
 
-**ENG-23 · Inherited.** An engine's plume and running sound follow the thrust it is actually giving, not the throttle setting: a starved engine's plume shrinks. Igniting, shutting down and flaming out each have their own sound.
-Source: `NovaEngineModule.cs` `Update`, `CreateWaterfallControllers` (`throttle` is the thrust fraction).
+**ENG-23.** An engine's plume and running sound follow the thrust it is actually giving, not the throttle setting: a starved engine's plume shrinks. Igniting, shutting down and flaming out each have their own sound.
 
-**ENG-27 · Provisional.** In the editor the craft has a dry mass and a mass at launch (its dry mass and the starting amounts), and the engines on it with their rated thrust and specific impulse, counted by definition.
-Source: chosen while building. Open: DEC-145.
+**ENG-27.** In the editor the craft has a dry mass and a mass at launch (its dry mass and the starting amounts), and the engines on it with their rated thrust and specific impulse, counted by definition.
 
-**ENG-25 · Inherited.** Engines generate no electricity.
-Source: old data `propulsion/liquidEngine*.cfg` (`!MODULE[ModuleAlternator]`).
+**ENG-25.** Engines generate no electricity.
 
-**ENG-26 · Inherited.** An engine's class (booster, sustainer, vacuum, ionic) is part of its definition, for the player's information. It changes nothing about how the engine behaves.
-Source: `Engine.cs` `Class`; `Nova/Components/ComponentFactory.cs` `CreateEngine`.
+**ENG-26.** An engine's class (booster, sustainer, vacuum, ionic) is part of its definition, for the player's information. It changes nothing about how the engine behaves.

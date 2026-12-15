@@ -87,7 +87,7 @@
 //!   tank, so that it drains that tank and no other; its demand is the
 //!   fraction the cryocooler leaves.
 //! - Solar panels, RTGs and fuel cells are producers; a fuel cell is
-//!   curtailed before panels and RTGs (POW-17 differs: DEC-120).
+//!   curtailed before panels and RTGs (POW-41).
 //! - A battery charges and discharges at most at its rate (POW-4).
 //! - A solar panel's demand is the fraction of its rating its vessel's
 //!   layout gives ([`crate::world::solar_fraction`], POW-11), zero while it
@@ -147,8 +147,8 @@ pub const CLASS_LOW: i32 = 2;
 /// Curtail ranks of generators: a fuel cell is turned down before solar
 /// panels and RTGs, which turn down only once it is at nothing, so that
 /// reactants are not burnt while free power is thrown away (solver-spec
-/// R3). The old design turned every generator down by the same fraction
-/// (power.md POW-17, Differs; the owner is deciding: DEC-120).
+/// R3; power.md POW-41). The old design turned every generator down by the
+/// same fraction.
 const GENERATOR_RANK: i32 = 0;
 const FUEL_CELL_RANK: i32 = 1;
 /// How close the batteries' total must be to a gauge's threshold to count

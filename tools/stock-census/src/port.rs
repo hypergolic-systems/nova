@@ -467,8 +467,7 @@ pub const CORRECTIONS: &[(&str, Rule, &str)] = &[
     // No battery is corrected. The pods' and cores' batteries are not 9 kJ
     // per stock unit, as the five battery parts are, and are not meant to
     // be: each is a round mass of battery at 50 Wh/kg sized by class of
-    // part (commits 83e8a03, 582d622, dcfa3bf; specs/design/power.md POW-5,
-    // DEC-22). A 9 kJ rule applied to them in an earlier port was undone.
+    // part (commits 83e8a03, 582d622, dcfa3bf; specs/design/power.md POW-5). A 9 kJ rule applied to them in an earlier port was undone.
     // Wheel power taken from ReStock Plus's ElectricCharge rate at 1 kW per
     // unit a second, where every other wheel is sized from its torque.
     ("restock-drone-core-0625-1", Rule::WheelPower, "a reaction wheel draws 50 W per kN·m; this one drew 100"),

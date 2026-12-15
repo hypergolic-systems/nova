@@ -15,3 +15,60 @@ The order the server, the KSP client and the editor are built in. Section refere
 6. **Editor.** The craft built in stock's editor and held by the server as a document (§9): part ids, default staging, tank loading, staging and loadout commands, history, craft files, copies, previews, feed marks and decoupler options.
 7. **Component port.** The remaining component kinds from `Nova.Core`, each on the trajectory primitives where they have nonlinear dynamics.
 8. **Comms, science, crew, career.**
+
+## Specs to write
+
+Systems with no behaviour spec in [`design/`](design/README.md) yet, in the order they should be written, with what is already settled and the questions each must answer.
+
+### Command and control
+
+Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude. ENG-12, ENG-17 and ENG-19 depend on it.
+
+- Settled: the client owns SAS and attitude control; the server owns the mode, the targets and the resource accounting.
+- Open: does that split stand, or does more of attitude control move to the server?
+
+### Thermal
+
+Radiators, the heat bus, RTG and ion-engine heat. TANK-14, TANK-52, ENG-18 and POW-13's waste heat wait on it.
+
+### Vessel lifecycle, time and warp, the tracking station
+
+Mostly settled in [`architecture.md`](architecture.md); a spec states it in the player's terms.
+
+- Settled: after a break-up the game chooses what the player flies (STAGE-15).
+- Settled: the tracking station is stock's, with Nova's hover cards over it; Nova's UI never tracks moving 3D positions.
+- Settled: a background vessel's resources may lag the clock only while no UI is subscribed to them and nothing else is changing them, and an event that should stop time warp is never passed.
+- Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or model drag? (`architecture.md` §13 item 4.)
+- Open: which vessels are materialised: by distance from the active vessel, 2.3 km in and 2.5 km out? (`architecture.md` D22.)
+- Open: which events are critical enough to stop warp? (`architecture.md` §13 item 10.)
+- Open: background simulation on the workers, run ahead of the clock to a proven horizon? (`architecture.md` §13 item 10.)
+- Open: approximate cycle skipping (`solver-spec.md` §6.5, §9 question 17).
+- Open: one calendar: durations use the Kerbin six-hour day while boil-off uses the Earth day (`ui-design.md` §13 item 1).
+- The tracking station's presentation questions are in `ui-design.md` §14.9.
+
+### Comms
+
+- Open: is a retracted antenna's reach hidden until it is deployed? (Provisionally hidden.)
+
+### Science
+
+Parts are physical instruments that observe the environment at the spacecraft; KSP's science system is discarded (`part-data.md` §10 decision 6).
+
+### Crew and life support
+
+- Settled: cabin atmosphere is a store distinct from tanks; cabin CO₂ is a hazard level and cannot be vented (TANK-21).
+- Open: cabin CO₂ capacity: a full cabin store throttles the crew, which contradicts the above (`solver-spec.md` §3.4).
+
+### Docking ports and landing legs
+
+Docking and undocking (as a separation, STAGE-9), and the landing legs' motors and starting poses (POW-24, EDIT-38).
+
+### Notices
+
+- Open: who raises notices in flight, and with what severity?
+- Open: who sets severity thresholds, and does Acknowledge persist? (`ui-design.md` §13 items 5 and 6.)
+
+### Career
+
+- Open: what Recover is worth (`architecture.md` §13 item 8).
+- Open: launch checks against career state (EDIT-31).
