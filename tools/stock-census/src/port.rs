@@ -419,8 +419,8 @@ pub struct Port {
 }
 
 /// Parts the old design patched whose design is **not carried over**, and
-/// why. They get no definition; `specs/stock-parts.md` lists them with the
-/// backlog. By the config's part name.
+/// why. They get no definition; `tools/stock-census/README.md` lists them with
+/// the backlog (`specs/part-data.md` §1, decision 10). By the config's part name.
 pub const DROPPED: &[(&str, &str)] = &[
     (
         "nuclearEngine",
@@ -447,7 +447,8 @@ pub enum Rule {
 /// (mixture ratios, Isp, thrust and what a part holds by default are left
 /// exactly as they were). By the config's part name. Each correction is
 /// also written into the head of the definition it changes, old value and
-/// new, and listed in `specs/stock-parts.md` §10.1.
+/// new, and listed in `tools/stock-census/README.md` §10.1 (the policy:
+/// `specs/part-data.md` §7).
 pub const CORRECTIONS: &[(&str, Rule, &str)] = &[
     // The Twin-Boar's built-in tank: 6400 L for stock's 6400 *units*. Its
     // own comment ("sized to the same 6400 L total volume (2880 LF + 3520

@@ -2,7 +2,9 @@
 
 These documents say what the game does: what the player sees, what the player can do, and what the game does in response, with the numbers. They exist so that a designed behaviour is not changed or dropped by someone who did not know it was designed.
 
-They were first extracted on 2026-12-13 from the old mod (`legacy/Nova.Core`, `legacy/Nova`, `legacy/configs/overrides`, and the old UI on the `main` branch), from the new server and UI as they stood at `26c59cd`, and from the owner's decisions of 2026-12-09 to 2026-12-13.
+They were first extracted on 2026-12-13 from the old mod (`legacy/Nova.Core`, `legacy/Nova`, `legacy/configs/overrides`, and the old UI on the `main` branch), from choices made while building the new server and UI (as they stood at `26c59cd`; recorded as Provisional rules), and from the owner's decisions of 2026-12-09 to 2026-12-13.
+
+They state intent only: what the game does, as designed, in the present tense. They do not say how far the code has got. Where the implementation stands against a rule is tracked in GitHub issues labelled `porting`, each titled with the id of the rule it concerns.
 
 ## 1. Three layers
 
@@ -12,7 +14,7 @@ They were first extracted on 2026-12-13 from the old mod (`legacy/Nova.Core`, `l
 | Behaviour specs | What the player sees and can do, and what the game does, with numbers and units | `specs/design/` (these documents) |
 | Architecture and visual system | How it is built; how it looks | `specs/architecture.md`, `specs/solver-spec.md`, `specs/topic-protocol.md`; `specs/ui-design.md` |
 
-A spec does not describe visual styling (colour, type, layout, spacing) or implementation (which process, which message, which function). It may name a file or a test, but only as the source of a rule or the evidence that it is ported.
+A spec does not describe visual styling (colour, type, layout, spacing), implementation (which process, which message, which function), or the state of the code or its tests. It may name a file only as the source of a rule's intent.
 
 ## 2. The specs
 
@@ -31,29 +33,21 @@ Systems with no spec yet are listed at the end of `decisions.md`, with the open 
 
 Every statement is a numbered rule. A rule is written as:
 
-> **TANK-7 · Inherited · Ported.** One or two sentences in the player's terms, with numbers and units.
-> Source: where the rule comes from. Port: what the new implementation does.
+> **TANK-7 · Inherited.** One or two sentences in the player's terms, with numbers and units.
+> Source: where the rule's intent comes from.
 
-- **The id** is stable. It is never renumbered and never reused; a new rule takes the next free number in its file, wherever it is placed. A rule that is withdrawn keeps its line, marked *Withdrawn*, with the decision that withdrew it.
+- **The id** is stable. It is never renumbered and never reused; a new rule takes the next free number in its file, wherever it is placed. A rule that is withdrawn keeps its line, marked *Withdrawn* with the decision that withdrew it: `**X-n · Withdrawn (DEC-n).**`.
 - **The status** says who stands behind the rule:
 
 | Status | Meaning | Who sets it |
 |---|---|---|
 | **Designed** | The owner agreed it. | Only the owner. The source is the decision and its date. |
 | **Inherited** | The old mod did it. It is presumed intended until the owner says otherwise. | Whoever extracts it. The source is the file and symbol in the old code that shows it. |
-| **Provisional** | Someone building had to choose, and the owner has not yet spoken. | Whoever chose. The source is where the choice was made, and the rule points at its entry in `decisions.md`. |
+| **Provisional** | Someone building had to choose, and the owner has not yet spoken. | Whoever chose. The rule points at its entry in `decisions.md`. |
 
-- **The port state** says where the new implementation stands against the rule:
+- **The source** records where the rule's intent comes from: the owner's decision and its date, the old design's code or data (`legacy/Nova.Core`, `legacy/Nova`, `legacy/configs`, the old UI), or the `decisions.md` entry. It never cites the new implementation or a test, and a rule carries no statement of whether it is implemented.
 
-| Port state | Meaning |
-|---|---|
-| **Ported** | The server or the new UI does it. The rule cites the file or the test. |
-| **Not ported** | It is missing. The rule says what is missing. |
-| **Differs** | The new implementation does something else. The rule says exactly how. These are the dangerous ones. |
-
-A rule with one part ported and another not takes the worse state and says which part is which. "Not ported (in progress on branch `x`)" means someone is building it now.
-
-Numbers come from code or from the shipped data (`data/`, `legacy/Nova.Core`, `legacy/configs/overrides`), never from test fixtures: `server/nova-server/fixtures` uses exaggerated values on purpose (its hydrogen loses 43 % a day; the designed resource loses 3 %).
+Numbers come from the old code or from the shipped data (`data/`, `legacy/Nova.Core`, `legacy/configs/overrides`), never from test fixtures: `server/nova-server/fixtures` uses exaggerated values on purpose (its hydrogen loses 43 % a day; the designed resource loses 3 %).
 
 Where the old code, the old UI and a comment disagree with each other, the rule records each and is marked for the owner in `decisions.md`.
 
@@ -64,11 +58,7 @@ These apply to people and to agents alike.
 1. **Read the spec for a system before touching it.** If the system has no spec, read the old implementation and say so in the change.
 2. **A change to player-visible behaviour changes the spec in the same commit.** That includes numbers, units, wording a player reads, what a control does, and what is refused.
 3. **An agent may add Provisional rules.** It never alters or drops a Designed or an Inherited rule without the owner. If a rule looks wrong, add an Open entry to `decisions.md` and leave the rule as it is.
-4. **A designed feature the new side cannot support yet is a porting gap to build, not something to drop.** Mark the rule Not ported and say what is missing. Do not ask whether to keep it.
-5. **Tests cite rule ids** where the behaviour is testable: in the test's name or in a comment on it. A rule's port state cites the test in return.
+4. **A designed rule the code does not meet yet is a gap to build, not something to drop.** Open or update a `porting` issue citing the rule id and saying what is missing. Never weaken the rule to match the code, and do not ask whether to keep it.
+5. **Tests cite rule ids** where the behaviour is testable: in the test's name or in a comment on it. The spec does not cite the test in return.
 6. **Only the owner marks a rule Designed**, and only the owner closes a decision. Record the date and the decision in `decisions.md`, then update the rules it names.
-7. **Extract, do not invent.** An Inherited rule cites old code that was read, not a comment about it. What cannot be found in the old code or in an owner's decision is not a rule: it is an Open decision, or a Provisional rule describing what the new code does.
-
-## 5. Keeping the port state true
-
-The port state is a claim about code and goes stale as code changes. Whoever ports a behaviour moves its rule to Ported and cites the test in the same commit. Whoever finds a port state wrong corrects it; that needs no decision.
+7. **Extract, do not invent.** An Inherited rule cites old code that was read, not a comment about it. What cannot be found in the old code or in an owner's decision is not a rule: it is an Open decision, or a Provisional rule stating the choice that was made.

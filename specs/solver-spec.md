@@ -1,12 +1,12 @@
 # Nova resource solver specification
 
-Status: **draft for review**. This states what the solver must compute, independent of algorithm and language. `server/nova-solver` implements it (§11); where the two disagree, one of them is wrong.
+Status: **draft for review**. This states what the solver must compute, independent of algorithm and language.
 
 Companion to [`architecture.md`](architecture.md).
 
 ## 1. Why a specification
 
-The solver has been through several designs: a single LP, a three-phase LP, an iterative α/β LP, and then a split into a water-fill for fuel and an LP for power. Each was built without a written statement of the required result, so fixes were local. The current fuel solver gives wrong answers in three reproducible cases (issues #1, #2, #3), and the LP's fairness behaviour depends partly on an ε term.
+The solver has been through several designs: a single LP, a three-phase LP, an iterative α/β LP, and then a split into a water-fill for fuel and an LP for power. Each was built without a written statement of the required result, so fixes were local. The old fuel solver gave wrong answers in three reproducible cases (issues #1, #2, #3), and the old LP's fairness behaviour depended partly on an ε term.
 
 The constraints of the problem are linear. The required *result* is not a linear objective: it is strict priorities, then fairness, then an even split across stores. This document defines that result exactly.
 
@@ -76,7 +76,7 @@ These are all linear. Call the set of solutions the **feasible set**.
 - Cabin CO₂ cannot be vented selectively: there is no way to dump it while keeping the O₂ and N₂. Its level is a hazard, not a capacity. Thresholds on it (and on low cabin O₂) are events with consequences for the crew (§6.1).
 - Crew metabolism is therefore never throttled by the solver. Its demand is fixed, its outputs always have somewhere to go (the cabin), and a shortage of its inputs is a failure event, not a reduced activity.
 
-> **Open (owner's decision): cabin CO₂ capacity.** The last two points conflict with the model as it stands. A store has a finite capacity, and by constraints 4 and 6 a full cabin CO₂ store throttles the crew process whose output it takes. *Current behaviour:* exactly that. The hazard thresholds are watches on the store and fire on the way up, but if the level reaches the store's capacity the crew's activity is reduced. Either cabin stores are sized far above any survivable level, so that the capacity is never reached while anyone is alive to be throttled, or the crew's outputs are made discardable (below), so that a full cabin vents instead. Not decided.
+> **Open (owner's decision): cabin CO₂ capacity.** The last two points conflict with the model as it stands. A store has a finite capacity, and by constraints 4 and 6 a full cabin CO₂ store throttles the crew process whose output it takes. Under the model as written, that is what happens: the hazard thresholds are watches on the store and fire on the way up, but if the level reaches the store's capacity the crew's activity is reduced. Either cabin stores are sized far above any survivable level, so that the capacity is never reached while anyone is alive to be throttled, or the crew's outputs are made discardable (below), so that a full cabin vents instead. Not decided.
 
 **Discardable outputs.** A process output is either *must be absorbed* (the process is throttled when nothing can take it: heat from a lab, for example) or *may be discarded* (the surplus is vented overboard: tanked CO₂ from a scrubber whose tank is full, waste water). The flag is per output and set by component type. Surplus solar power is the "must be absorbed" case and needs no special rule: the array is a producer and is curtailed.
 
@@ -93,7 +93,7 @@ There are no fuel lines (decision D8). Reach for propellants is built from the s
 
 A decoupler that fires is not a case here: the server separates the vessel in the step in which the stage fires (`architecture.md` §5.5), so each half is a vessel of its own by the time anything is solved.
 
-Not in the model yet: a decoupler's own list of resources it lets across, and a maximum rate per connection (an edge capacity is the place for it; §9 question 7).
+Not specified: a decoupler's own list of resources it lets across, and a maximum rate per connection (an edge capacity is the place for it; §9 question 7).
 
 ## 4. Required result
 
@@ -138,7 +138,7 @@ Consequence for §6: equal-rank stores with the same reach empty at the same ins
 
 ### Uniqueness
 
-R1 to R5 together determine a unique set of activities and a unique rate for every store (confirmed on 60,000 randomised problems, each re-solved shuffled and rescaled). The individual store-to-process flows are not unique and are not part of the result. This is the property the current solvers lack and the reason results have depended on solver internals.
+R1 to R5 together determine a unique set of activities and a unique rate for every store. The individual store-to-process flows are not unique and are not part of the result. This is the property the old solvers lacked and the reason their results depended on solver internals.
 
 ## 5. Coupling across vessels
 
@@ -205,7 +205,7 @@ A store that is set exactly during the period (emptied, filled, stopped at a wat
 
 A skip is reported as one event. It re-anchors every store that is moving, including those that return to the same level every period, so a client must be given the segment of each of them, not only of those whose level differs across the skip.
 
-> **Open (owner's decision): approximate skipping.** Stores that both charge and discharge each period from *unequal* fill fractions (two batteries of different sizes that started at different levels) do not change by a constant amount per period: the fill fractions converge. *Current behaviour:* detection sees that the periods do not match, nothing is skipped, and the span is simulated event by event, exactly. That is why the as-generated 1,000-part station of §11 takes 7.9 s for a year where the others take under half a second. Extrapolating the convergence would make such spans cheap at the price of a looser stated tolerance than invariant 13 has now. Not decided.
+> **Open (owner's decision): approximate skipping.** Stores that both charge and discharge each period from *unequal* fill fractions (two batteries of different sizes that started at different levels) do not change by a constant amount per period: the fill fractions converge. Under the rules above the periods do not match, nothing is skipped, and the span is simulated event by event, exactly, at an order of magnitude more cost than a span that can be skipped. Extrapolating the convergence would make such spans cheap at the price of a looser stated tolerance than invariant 13 has now. Not decided.
 
 ### 6.6 Failure
 
@@ -239,9 +239,9 @@ Each is checked on hand-written cases and on randomised problems.
 12. **Continuity over time.** Simulating to time T in one call and in many small calls leaves exactly the same state, bit for bit. (Advancing the clock over a span with no event changes no stored number.)
 13. **Cycle skipping.** Equal to per-event simulation within tolerance: every store within 1e-6 of its capacity, on the same rates and activities.
 
-Invariants 1 to 11 are properties of one solve, 12 and 13 of the time layer. The implementation also checks three properties of R5 that have no number here: drain-rank order, the proportional split, and split optimality (§9 question 14).
+Invariants 1 to 11 are properties of one solve, 12 and 13 of the time layer. Three properties of R5 are to be checked as well and have no number here: drain-rank order, the proportional split, and split optimality (§9 question 14).
 
-Regression cases to include from the current solvers:
+Regression cases to include from the old solvers:
 - parent and child tanks with a one-way edge and a consumer on each (issue #1);
 - two consumers sharing a rate-limited propellant where one is starved of a second input (issue #2);
 - two stores on one node with different rate limits (issue #3).
@@ -254,17 +254,17 @@ Regression cases to include from the current solvers:
 4. **Priority classes.** How many, and are they fixed per component type or adjustable by the player?
 5. **Split rule.** Is proportional-to-level the right requirement for propellant tanks, or should it be equal fraction of capacity? They differ when tanks start at different fill fractions.
 6. **Trajectory tolerance.** What drift in a coupled value justifies a re-solve (§6.3)?
-7. **Rate limits.** Per tank is specified. Is a limit per connection (pipe between stages) also wanted? The model has it as an edge capacity; nothing sets one yet.
+7. **Rate limits.** Per tank is specified. Is a limit per connection (pipe between stages) also wanted? The model has it as an edge capacity.
 
-8. **Loads and producers.** The reference implementation needed every process to be declared either a *load* (priority class; R1, R2) or a *producer* (curtail rank; R3). A fuel cell is a producer: it gets the propellant that loads leave. *Decided:* yes, a fuel cell is a producer and yields propellant to loads. Whether the role is fixed per component type is still open.
+8. **Loads and producers.** Every process is declared either a *load* (priority class; R1, R2) or a *producer* (curtail rank; R3). A fuel cell is a producer: it gets the propellant that loads leave. *Decided:* yes, a fuel cell is a producer and yields propellant to loads. Whether the role is fixed per component type is still open.
 9. **R3 restated.** *Applied in §4.* "After all loads, producers run as hard as their outputs can be absorbed, in ascending curtail rank, max-min fair in satisfaction within a rank." The sentence "supply from producers is used before stores" follows from this plus R4 and could be dropped as a rule.
 10. **Venting.** *Decided in outline; see §3.4.* Cabin atmosphere and tanked gas are different things. Tanked gas can be vented; cabin CO₂ cannot be vented selectively and its build-up is a hazard. Still open: which tank outputs are discardable by default, whether venting is automatic or a player-controlled valve, and the cabin CO₂ capacity conflict stated in §3.4.
 11. **Charging and drain rank.** *Decided:* the store that is drained first is refilled last.
 12. **Reach as a graph.** *Decided:* nodes, ports and one-way edges, not a process–store relation. §3 is written on that model.
 13. **Dynamic range.** Scale invariance holds per resource, but a process a millionth the size of the largest on the same bus is resolved only coarsely. State a supported range.
-14. **Missing invariants.** §8 has none for producer curtail order, drain rank, or split optimality. The implementation checks all three.
-15. **Feed marks.** §3.5 names a stage by the number of its staging event. A mark therefore changes meaning if the player reorders staging in the editor. Is that acceptable, or should a mark follow the stage it was made for? Also open: whether marks are per part (as implemented) or per tank, and whether they can be changed in flight.
-16. **Controllers on a total.** *Built (2026-12-13):* a watch may be on the total level of several stores of one resource (`Sim::watch_total`). It fires when the sum crosses its level, at an instant exact to the time resolution; unlike a watch on one store it sets no store (which member would carry the difference is not defined), and it fires again only after the total has turned back. Cycle skipping bounds a skip so that the total, moved by the sum of its members' drifts, stays clear of the level. The server's fuel cell is on this (specs/design/power.md POW-15).
+14. **Missing invariants.** §8 has none for producer curtail order, drain rank, or split optimality.
+15. **Feed marks.** §3.5 names a stage by the number of its staging event. A mark therefore changes meaning if the player reorders staging in the editor. Is that acceptable, or should a mark follow the stage it was made for? Also open: whether marks are per part (as proposed, DEC-28) or per tank, and whether they can be changed in flight.
+16. **Controllers on a total.** *Answered (2026-12-13; needed by DEC-120):* a watch may be on the total level of several stores of one resource. It fires when the sum crosses its level, at an instant exact to the time resolution; unlike a watch on one store it sets no store (which member would carry the difference is not defined), and it fires again only after the total has turned back. Cycle skipping bounds a skip so that the total, moved by the sum of its members' drifts, stays clear of the level. A fuel cell's controller is on this (`design/power.md` POW-15).
 17. **Approximate cycle skipping.** See §6.5.
 18. **Skipping across short advances.** Cycle detection lives inside one advance call. A caller that advances in steps shorter than a few periods (the server following KSP at high warp, one frame at a time) never skips. It needs either detection that persists across calls or permission to simulate ahead of the reported time.
 
@@ -274,60 +274,21 @@ Not part of the specification; listed so the prototype has a starting point.
 
 - **Progressive filling** for R1 and R2: raise all unfrozen satisfactions together until a constraint binds, freeze the processes it limits, repeat. Each step needs a feasibility check, which is a small LP or, for propellants, a flow problem.
 - **A quadratic programme** for R5, or its closed-form water-filling when reach is uniform.
-- **HiGHS** through the existing `nova-highs` wrapper as the baseline and as a reference oracle for tests.
+- **HiGHS** through the `nova-highs` wrapper as the baseline and as a reference oracle for tests.
 - **Clarabel** (pure Rust, interior point, handles quadratic objectives) as a candidate for R5 and possibly for the whole problem.
 - **Structure to exploit:** few resources against many processes for vessel-wide resources; bipartite flow for propellants; independent blocks per vessel.
 
 The prototype is judged on the invariants in §8, on solve time at the §2 scale, and on how much of it is general-purpose library versus problem-specific code.
 
-## 11. Reference implementation (2026-12-09)
+Findings that shape the choice:
 
-`server/nova-solver` holds the model, one independent checker per invariant 1–11, and a correctness-first reference solver (the "oracle") built from a sequence of LPs on HiGHS. It is the yardstick for faster candidates, not the production solver.
+- A correctness-first reference solver (the "oracle"), built from a sequence of LPs and checked by one independent checker per invariant, is the yardstick for faster solvers; it is not the production solver.
+- The split (R5) needs no QP: the lexicographic form is solved with LPs. QP solvers (Clarabel, HiGHS QP) gave wrong or non-converging answers on tiny instances.
+- Each stage's optimum must be carried exactly into the next. Imposing it with a tolerance makes later LPs spuriously infeasible.
+- Cost follows the number of distinct fairness levels, and each LP call has a fixed cost, so the gains are in structure: split the problem into independent blocks; skip the LP when everything can run at demand; aggregate interchangeable processes and stores (exact); solve activities on the merged LP; compute store rates with closed-form water-filling and max-flow, with no LP.
+- Comms is the hard shape: many fairness levels in one large coupled block, each an LP. It needs a method specialised to that shape.
+- Discardable outputs need no solver change: a vent is an empty store that cannot discharge and is charged last (§3.4).
 
-Measured on the development machine, release build:
+## 11. Structure changes and saves
 
-| Case | Cold solve | Re-solve after one demand change |
-|---|---|---|
-| Rocket, 50 parts | 3.7 ms | 3.0 ms |
-| Rocket, 300 parts | 14.6 ms | 9.9 ms |
-| Station, 1,000 parts | 25 ms | 16–18 ms |
-| Comms, 100 vessels | 77 ms | 48 ms |
-
-This misses the §2 targets (1 ms and 10 ms) by about 3x. Findings that shape the next step:
-- The split (R5) needs no QP. Two QP solvers (Clarabel, HiGHS QP) gave wrong or non-converging answers on tiny instances; the lexicographic form is solved with LPs.
-- Imposing each stage's optimum with a tolerance made later LPs spuriously infeasible. Optima must be carried exactly.
-- Cost follows the number of distinct fairness levels, and each LP call has a fixed cost, so the gains are in structure: aggregating interchangeable processes and stores (exact; about 1,600 columns to under 100 on the station), closed-form water-filling for single-node resources, and max-flow for propellant.
-
-### Fast solver (same day)
-
-`nova_solver::fast` returns the oracle's activities and store rates and meets the targets. It splits the problem into independent blocks, skips the LP when everything can run at demand, solves activities on a much smaller merged LP (station: 1,578×396 down to 25×30), and computes store rates with water-filling and max-flow, no LP.
-
-| Case | Oracle cold | Fast cold (LP path forced) | Fast re-solve after a demand change |
-|---|---|---|---|
-| Rocket, 50 parts | 4.1 ms | 0.6 ms | 0.03 ms |
-| Rocket, 300 parts | 16.6 ms | 2.0 ms | 0.8 ms |
-| Station, 1,000 parts | 26 ms | 0.9 ms | 0.4 ms |
-| Station, 4,000 parts | 152 ms | 1.4 ms | 0.5 ms |
-| Comms, 100 vessels | 84 ms | 25 ms | 21 ms in the coupled block |
-
-Agreement with the oracle: largest difference 1.2e-11 over 72,000 random problems and 96,000 re-solves, against a tolerance of 1e-6. No solve fell back to the oracle.
-
-Open after this stage:
-- **Comms** is the weak case: many fairness levels in one large coupled block, each an LP. Needs a method specialised to that shape.
-- HiGHS without presolve occasionally returns "unknown" on a tiny LP; the solver retries with presolve and has not needed the oracle fallback.
-
-### Time layer (2026-12-10)
-
-`nova_solver::sim` advances a problem through time on the fast solver. Stores hold an anchor time, level and rates; levels are closed form, so simulating to T in one call or many is bitwise equal (invariant 12). Coincident events (within 1 ns plus rounding) are one instant. Watches on store levels drive hysteresis controllers and hazard alarms. The three trajectory primitives feed demand. Discardable outputs are modelled as a vent: an empty store that cannot discharge and is charged last; no solver change was needed.
-
-| One year in low orbit (5,800 orbits) | Event by event | With cycle skipping |
-|---|---|---|
-| Station, 100 parts | 22 s | 0.12 s |
-| Station, 1,000 parts, fuel cells off | 93 s | 0.47 s |
-| Station, 1,000 parts, as generated | 84 s | 7.9 s |
-
-Per event the cost is the solve: about 1.6 ms on a station of any size, because sunset, sunrise and a battery bank filling or emptying each dirty the one large block (15–17 LPs). The 0.4 ms re-solve figure above is for a single demand change.
-
-`Sim::rebuild` replaces the problem at a structure change, carrying setpoints, conditions, watches, schedules and trajectories across by a remap. `Sim::adopt` puts a store back on a segment it was on before (after a rebuild, or from a save) when that segment is the line the store is on now; a simulation built from a save and given its saved segments then produces the same events at the same instants as the one that was saved.
-
-`nova-server` runs one `Sim` per resource group (`server/nova-server/src/resources.rs`; a group is the vessels joined by logistics links, today always one vessel) and builds reach and drain rank as §3.5 describes. Groups are independent problems and are advanced on worker threads; a `Sim` is `Send`, and the same advance gives the same bits on any thread (`architecture.md` §6).
+A structure change replaces the problem. Setpoints, conditions, watches, schedules and trajectories are carried across by a remap from the old problem to the new. A store is put back on a segment it was on before (after a rebuild, or from a save) when that segment is the line the store is on now, so a simulation built from a save and given its saved segments produces the same events at the same instants as the one that was saved (`architecture.md` §8).

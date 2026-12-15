@@ -1,8 +1,9 @@
 //! The coverage matrix as data: what Nova must do about each stock module,
 //! grouped into work items, and from that what each part needs.
 //!
-//! `specs/stock-parts.md` argues every entry here. The tables in that
-//! document are printed from this file, so a change of mind is made here
+//! `specs/part-data.md` §8 states the design for each kind of module, and
+//! `tools/stock-census/README.md` argues the entries. The tables in the
+//! README are printed from this file, so a change of mind is made here
 //! and the document's numbers follow.
 
 use std::collections::BTreeSet;
@@ -87,7 +88,7 @@ pub const ITEMS: &[Item] = &[
     Item { id: "generator", title: "Constant generator", size: "-", why: "exists", needs: &[] },
     Item { id: "solar", title: "Fixed solar panel", size: "-", why: "exists", needs: &[] },
     Item { id: "fuel-cell", title: "Fuel cell", size: "-", why: "exists", needs: &[] },
-    Item { id: "defs", title: "A definition for the part, in what the schema already simulates", size: "S", why: "data only, but a design decision per part: nothing is generated into `data/` (§11)", needs: &[] },
+    Item { id: "defs", title: "A definition for the part, in what the schema already simulates", size: "S", why: "data only, but a design decision per part: nothing is generated into `data/` (specs/part-data.md, decision 1)", needs: &[] },
     Item { id: "keep", title: "Keep-list: selected stock modules stay on a taken-over prefab", size: "S", why: "a filter in Install.TakeOver plus a PAW/action scrub; the risk is in the list, not the code", needs: &[] },
     Item { id: "variants", title: "Part variants chosen on the server, applied in KSP", size: "M", why: "craft field + variant in the structure hash + per-variant mass/cost in the schema; the stock module applies meshes and nodes", needs: &["keep"] },
     Item { id: "decoupler-radial", title: "Radial decouplers", size: "S", why: "same server step as a stack decoupler; the joint is the surface attachment, the impulse sideways", needs: &[] },

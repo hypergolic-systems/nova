@@ -1,5 +1,6 @@
 //! `stock-census`: what stock KSP's parts are made of, against what Nova
-//! simulates. See `specs/stock-parts.md`, whose tables this prints.
+//! simulates. Its tables are written into `tools/stock-census/README.md`; the
+//! rules it measures against are `specs/part-data.md`.
 //!
 //! ```text
 //! stock-census [--gamedata DIR] [--definitions DIR] [--out DIR] [--doc FILE] [--with item,item,...]

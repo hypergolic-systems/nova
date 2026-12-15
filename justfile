@@ -182,7 +182,7 @@ save-cli-build:
 save-cli *args: save-cli-build
     target/release/nova-save-cli "$@"
 
-# The census of stock parts behind specs/stock-parts.md: what every stock
+# The census of stock parts (tools/stock-census/README.md): what every stock
 # part is made of, what Nova must do about each stock module, which parts
 # have a Nova design (data/Parts) and how much of it is simulated, and the
 # delta-v of stock stacks against Nova's. Draft definitions for other parts
@@ -193,7 +193,7 @@ save-cli *args: save-cli-build
 # `just stock-census --with keep,defs,srb` instead answers "how many parts
 # work if these are built".
 stock-census *args:
-    cargo run --release -q -p stock-census -- --doc specs/stock-parts.md "$@"
+    cargo run --release -q -p stock-census -- --doc tools/stock-census/README.md "$@"
 
 # Port the old design's part data (legacy/configs/overrides) into Nova's
 # definition files (data/Parts/Stock, data/Parts/Restock). The files are

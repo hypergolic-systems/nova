@@ -2,9 +2,9 @@
 
 Status: **accepted in outline** (2026-12-10). The owner accepted protobuf (D17), ids set from the server's (D18), per-subsystem topics, and game-level commands on this channel. Remaining open questions are in §12.
 
-This document specifies the WebSocket protocol between the UI and `nova-server`. The schema is [`proto/nova_topics.proto`](../proto/nova_topics.proto); where this text and the schema disagree, fix one of them. `nova-server` (`server/nova-server`) implements it, as does the TypeScript client (`ui/packages/topic-client`); the flight Tanks panel runs on it. A temporary mock server (`ui/packages/topic-client/mock`) predates the real one and is still what `just ui-dev` uses (§11).
+This document specifies the WebSocket protocol between the UI and `nova-server`. The schema is [`proto/nova_topics.proto`](../proto/nova_topics.proto); where this text and the schema disagree, fix one of them.
 
-It departs from `architecture.md` §4 in one respect: that section says the existing positional-JSON frames "stay for now". This proposal replaces them, because the task that produced it asked for a single shared schema and no compatibility is owed to the old format.
+It replaces the old mod's positional-JSON frames with a single shared schema; no compatibility is owed to the old format.
 
 ## 1. Scope
 
@@ -79,7 +79,7 @@ A connection has no resumable state. When the socket closes:
 
 If the address changes (§2) the client drops the old socket and connects to the new one without waiting.
 
-The server treats a client it has heard nothing from for 30 s as gone and closes the socket (the client pings every 5 s). It also drops a client that is not reading: each connection has a bounded send queue. The client should close a socket on which three consecutive pings went unanswered. (The client in this repository does not implement that yet.)
+The server treats a client it has heard nothing from for 30 s as gone and closes the socket (the client pings every 5 s). It also drops a client that is not reading: each connection has a bounded send queue. The client closes a socket on which three consecutive pings went unanswered.
 
 ## 5. Topics
 
@@ -87,9 +87,9 @@ The server treats a client it has heard nothing from for 30 s as gone and closes
 
 A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fixed **scope** that says what `id` is (a `uint32`):
 
-| Scope | `id` | Defined now | Planned (indicative) |
+| Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
-| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources and insulation tiers so far), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
 | Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE`, `VESSEL_STAGING` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
@@ -97,17 +97,13 @@ Ids are 32-bit unsigned integers minted by the server, and are also KSP's own id
 
 **Granularity.** Vessel topics are cut by subsystem, not by part. A panel subscribes to one topic for the vessel, and the topic lists only the parts that have that subsystem. This is the fix for issue #19, where each of six panels subscribed to three topics for every part. Subsystem topics are *keyed* by part id and send deltas (§5.3), so a change to one part costs one entry, not the vessel.
 
-`VESSEL_POWER` lists, per part, its battery (charge as a ramp, capacity, and a low-charge alarm with the levels at which it is raised and cleared) and its electrical devices (kind, power now, rated power, whether it is wanted to run, and for a fuel cell the battery fractions at which its controller starts and stops it). A device's power is constant between events, and on a vessel the batteries' rates sum to the devices' powers.
+`VESSEL_POWER` lists, per part, its battery (charge as a ramp, capacity, rate limit, a charge gauge, and a low-charge alarm with the levels at which it is raised and cleared) and its electrical devices (kind, power now, rated power, whether it is wanted to run, and what it could give now). A device's power is constant between events, and on a vessel the batteries' rates sum to the devices' powers (`design/power.md`).
 
-`VESSEL_POWER` since protocol 10 (specs/design/power.md): each battery's charge gauge (`ChargeGauge`: below 30 % a caution, below 10 % an alert) and rate limit; the batteries together (`VesselPower.bus`: capacity and gauge, in every frame, delta or not); a device kind each for the test load, lights and RTGs; for every device what it could give now (`available_power`: a solar panel's layout share in sunlight, else its rating); for a panel that unfolds its `deploy` (state, position as a ramp, whether it retracts); for an RTG its output when new and expected loss over a Kerbin year; for a fuel cell its manifold (level ramp, capacity, refilling). Commands `SetSolarDeployed` and `SetTestLoad` act on vessels in flight.
+- *Batteries.* Each battery's charge gauge (`ChargeGauge`: below 30 % a caution, below 10 % an alert) and rate limit (`max_rate`); the batteries together (`VesselPower.bus`, `BusCharge`: capacity and gauge), in every power frame, delta or not.
+- *Devices.* A kind each (`PowerDeviceKind`) for the test load, lights, RTGs and cryocoolers among the others; `GENERATOR` is a constant generator. For every device what it could give now (`available_power`: a solar panel's layout share in sunlight, else its rating); for a panel that unfolds its `deploy` (`Deploy`, `DeployState`: state, position as a ramp, whether it retracts); for an RTG its output when new and expected loss over a Kerbin year (`RtgDecay`); for a fuel cell its manifold (`Manifold`: level ramp, capacity, refilling) and the fractions of the batteries' total at which its controller starts and stops it (`start_below`, `stop_above`).
+- *Commands.* `SetSolarDeployed` and `SetTestLoad` act on vessels in flight.
 
-Changes from protocol version 9 to 10 (2026-12-13), for electrical power:
-- *Batteries.* `BatteryCharge` gained `gauge` and `max_rate`; `VesselPower` gained `bus` (`BusCharge`), sent in every power frame. A fuel cell's `start_below` and `stop_above` are now fractions of the batteries' total, not of any one battery.
-- *Devices.* `PowerDeviceKind` gained `TEST_LOAD`, `LIGHT` and `RTG` (an RTG was `GENERATOR`; `GENERATOR` stays for a constant generator, of which no shipped part has one). `PowerDevice` gained `available_power`, `deploy` (`Deploy`, `DeployState`), `rtg` (`RtgDecay`) and `manifold` (`Manifold`).
-- *Commands.* `SetSolarDeployed` and `SetTestLoad` were added.
-- *No wire change:* panels that unfold, lights, test loads, RTG decay and fuel-cell manifolds are now simulated, so parts that had no power entry have one; a fuel cell is turned down before panels and RTGs, as before.
-
-**The fleet.** A `VESSELS` entry is what a fleet list shows of a vessel: its name, kind (probe, ship, debris: the server's to say, for now from the parts), situation (KSP's seven), the body it is at (index into `BODIES`, and the name), an orbit summary (apoapsis and periapsis above the body's radius, period, inclination, eccentricity; absent for a vessel on the ground; apoapsis and period absent for an orbit that does not come back), part count, crew (always 0 yet), launch UT, whether the server holds its trajectory (`on_rails`) and whether KSP has its parts in the scene (`materialised`). An entry is resent when one of these changes: for a vessel on rails that is at an orbit event (a handoff, a sphere-of-influence change), never as it goes round. `BODIES` is the body table KSP reported (fixtures until it has): static, sent once.
+**The fleet.** A `VESSELS` entry is what a fleet list shows of a vessel: its name, kind (probe, ship, debris: the server's to say), situation (KSP's seven), the body it is at (index into `BODIES`, and the name), an orbit summary (apoapsis and periapsis above the body's radius, period, inclination, eccentricity; absent for a vessel on the ground; apoapsis and period absent for an orbit that does not come back), part count, crew, launch UT, whether the server holds its trajectory (`on_rails`) and whether KSP has its parts in the scene (`materialised`). An entry is resent when one of these changes: for a vessel on rails that is at an orbit event (a handoff, a sphere-of-influence change), never as it goes round. `BODIES` is the body table KSP reported (fixtures until it has): static, sent once.
 
 `VESSEL_ORBIT` is where a vessel is going (§6.6).
 
@@ -139,7 +135,7 @@ The server sends a frame when the state changes, and only then (§6).
 
 ### 5.4 The editor's craft: `EDITOR_CRAFT`
 
-Status: **stable for the staging stack and the tank loadout** (2026-12-13; topic protocol version 9: the changes from 5 to 6, 6 to 7, 7 to 8 and 8 to 9 are listed at the end of this section). Implemented by `nova-server` (`server/nova-server/src/craft.rs`, `topics.rs`) and exercised through the wire by `server/nova-server/tests/editor.rs`. The editor's staging stack and tank loadout editor read it and send its commands (`ui/apps/nova/src/staging`, `src/loadout`; ui-design §17, §18).
+Status: **stable for the staging stack and the tank loadout** (2026-12-13). The editor's staging stack and tank loadout editor (ui-design §17, §18) read it and send its commands.
 
 The craft being built is a document on the server (architecture §9). KSP's editor reports assembly to the server; everything else about the craft, staging first of all, lives only in the document. A UI draws the document from this topic and changes it with the commands below. It does not read stock's staging, and stock's staging stack is hidden in the editor.
 
@@ -202,10 +198,10 @@ What a UI can rely on:
   - Where engines that burn different things come to an empty tank in the same step, it is loaded for the one that fires first (then the first in craft order).
   - Only engines load tanks. A tank reached only by a fuel cell or a thruster stays uninitialised until the player loads it. A solid motor loads no tank.
   - A part whose definition fixes what it holds (`tank_fixed`; the definition's `fixed_contents` key: a solid motor's grain, a monopropellant or xenon tank) is never uninitialised and holds that from the start, full.
-  - An uninitialised tank launches empty. That does not stop a launch: `launchable` stays true. (The part's own `tanks_uninitialised` is all that says so: a list of things to know before launch was served for one protocol version and taken out, until Nova designs one.)
+  - An uninitialised tank launches empty. That does not stop a launch: `launchable` stays true. (The part's own `tanks_uninitialised` is all that says so: there is no list of things to know before launch; DEC-11.)
   - **What a UI needs to offer engine loading** is on the tank: `tank_engines` are the engines that draw from it, in the server's order of preference (the first is the one automatic loading would choose, and `LoadTanksForEngine` accepts exactly these); `tank_loaded_for` is the engine it was last loaded for, zero once the player has set its loadout by hand or that engine has left the craft; `tank_fixed` marks a tank whose contents the definition fixes, which should be offered neither engine loading nor another resource.
   - **Nothing automatic touches a tank the player has touched.** Any `SetTankLoadout` that is not `automatic` (a capacity, a resource, an insulation tier, a starting amount, or no slices at all) makes the tank the player's; from then on only the player's own commands change it.
-- **A slice starts with its `amount`.** `LoadoutSlice.amount` is the litres in the slice when the craft is launched, from 0 to `capacity`; it is always stated, in frames and in `SetTankLoadout`. The craft's mass at launch is the sum of `dry_mass` and of `amount × Resource.density` over its slices, exactly (the server launches the vessel with those amounts, and `CraftFileSummary.loaded_mass` is the same sum). Keeping a slice's fill fraction when its capacity or tier changes is the UI's to do: it sends the whole loadout.
+- **A slice starts with its `amount`.** `LoadoutSlice.amount` is the litres in the slice when the craft is launched, from 0 to `capacity`; it is always stated, in frames and in `SetTankLoadout`. The craft's mass at launch is the sum of `dry_mass` and of `amount × Resource.density` over its slices, exactly (the server launches the vessel with those amounts, and `CraftFileSummary.loaded_mass` is the same sum). Keeping a slice's fill fraction when its capacity or tier changes is the UI's to do: it sends the whole loadout. So is keeping a slice's tier when it is given another resource.
 - **Three kinds of tank with no slices.** `tanks_uninitialised`: nobody has loaded it, and the server will. Neither that nor `tank_fixed`, with `tanks` empty: the player emptied it; it launches empty and the server leaves it alone. A part with no tank has `tank_volume` 0.
 - **Stage numbers.** `leaves_with` names the staging event that takes a part off the craft by the number of stages that fire after it (stages that hold no part of the craft do not count); the parts nothing drops have -1. Parts with the same number share propellant: a tank feeds the engines with its own number, and those of the numbers in its `tank_feeds`. A decoupler cuts the joint on its explosive node, so one mounted upside down stays with the root side and has the root side's number. A number is a position in the firing order, not a stage id: after the stages are reordered a mark means whatever stage now has that number.
 - **Symmetry is information, not behaviour.** `symmetry` lists a part's counterparts so a UI can draw and move a group as one; the server moves exactly the parts a command names.
@@ -248,36 +244,9 @@ What a UI can rely on:
 
 Dragging one part out of a stage that holds only it into a new stage is one command (`new_stage_at`); the emptied stage goes in the same step, and `new_stage_at` is counted before it goes.
 
-Previews (protocol 11): the server burns the document stage by stage on its own simulation and puts each stage's delta-v and thrust-to-weight on it (`CraftStage.preview`), and each part's rated electrical figures (`CraftPart.rated_power`, `battery_capacity`) and their sums (`EditorCraft.power_budget`) on the frame; `preview_problem` says why there is no burn. They are recomputed when the document changes (its revision), not per frame. specs/design/staging.md STAGE-29, power.md POW-28.
+**Previews.** The server burns the document stage by stage on its own simulation and puts each stage's delta-v and thrust-to-weight on it (`CraftStage.preview`), and each part's rated electrical figures (`CraftPart.rated_power`, `battery_capacity`) and their sums (`EditorCraft.power_budget`) on the frame; `preview_problem` says why there is no burn. Rated figures use the device kinds of `VESSEL_POWER` and also `REACTION_WHEEL`, `ION_ENGINE`, `RADIATOR_PUMP` and `LANDING_LEG`, which appear in rated figures only. Previews are recomputed when the document changes (its revision), not per frame (`design/staging.md` STAGE-29, `design/power.md` POW-28).
 
-Not on the topic yet: decoupler options, the craft's poses (KSP draws the craft; a UI that highlights a part uses Dragonglass with the same part id).
-
-Changes from protocol version 10 to 11 (2026-12-13), the editor's previews:
-- `CraftStage` gained `preview` (`StagePreview`: delta-v, thrust-to-weight at ignition, thrust, burn time, start and end mass).
-- `CraftPart` gained `rated_power` (`RatedPower`: device kind and watts) and `battery_capacity`; `EditorCraft` gained `power_budget` (`PowerBudget`) and `preview_problem`.
-- `PowerDeviceKind` gained `REACTION_WHEEL`, `ION_ENGINE`, `RADIATOR_PUMP` and `LANDING_LEG`, for rated figures only.
-- `Catalog` gained `parts` (`PartInfo`, `EngineInfo`): every part the server simulates, before it is placed (§5.5).
-
-Changes from protocol version 8 to 9 (2026-12-13):
-- *Starting amounts.* `LoadoutSlice` gained `amount` (litres at launch), in frames and in `SetTankLoadout`, where it is required: a slice sent without one launches empty. `LoadTanksForEngine` keeps the fill fraction of each resource that stays.
-- *Emptying a tank.* `SetTankLoadout` with no slices now empties the tank by the player's choice; it used to mean automatic loading, which is now `SetTankLoadout.automatic`.
-- *Feed marks and stage numbers.* `CraftPart` gained `leaves_with` and `tank_feeds`; the command `SetTankFeeds` was added. Which parts leave with a stage now follows each decoupler's explosive node (it was always the decoupler and everything below it), in the editor and in flight.
-- *Engines.* `CraftPart` gained `max_thrust` and `isp`.
-- *The craft's name, description and files.* `EditorCraft` gained `description`, `unsaved` and `saved_file`, and is resent when the last two change; the commands `RenameCraft`, `SetCraftDescription`, `DeleteCraftFile` and `RenameCraftFile` were added; `CraftFileSummary` gained `loaded_mass`, `description` and `saved_at`.
-- *Fixed contents are declared.* `tank_fixed` is now the definition's `fixed_contents` key; the same parts have it as before (solid motors, monopropellant and xenon tanks).
-- *Cryocoolers and avionics share a shortage.* A cooler is served in the avionics' class (it was served after them): short of power, both run at the same fraction (§5.5).
-- *No wire change:* a slice given another resource keeps its tier (a UI rule; the UI used to reset it for a resource that does not boil off).
-
-Changes from protocol version 7 to 8 (2026-12-11):
-- *History and craft files.* `EditorCraft` gained `undo_steps` and `redo_steps`; the commands `UndoCraft`, `RedoCraft`, `NewCraft`, `SaveCraft`, `OpenCraft` and the topic `CRAFT_FILES` (`CraftFiles`, `CraftFileSummary`) were added.
-- *`EditorCraft.notices` was removed* (the field, and the sentences): the tank's own row shows that it is not loaded.
-- *Tanks.* `CraftPart` gained `tank_engines`, `tank_loaded_for` and `tank_fixed`. `LoadTanksForEngine` keeps the insulation tier of every resource that stays in the tank (it used to put everything under plain insulation) and fits the capacities with those tiers counted.
-- *`Resource.fluid` is declared, not derived.* It was "has density", which made solid propellant a fluid; it is now a property of the resource's definition (`fluid = false`), false for electric charge and for solid propellant. `SetTankLoadout` refuses a resource that is not a fluid for any tank whose `tank_holds` does not list it ("… cannot hold Solid Propellant").
-- *Insulation and cryocoolers are the old design's, simulated.* `Insulation.boiloff_fraction` has other values (plain 1; heavy 0.1; broad-area cooling 0.1 and 0.01 cooled; zero boil-off 0.1, 0.01, 0), which the simulation now follows: it used to lose the full rate under every uncooled tier. `Resource` gained `insulation` (`ResourceInsulation`, `CoolingStage`: per tier and cooler stage, boil-off a day and the cooler's power and heat per litre). `TankSlice` gained `cooler_power`, `cooler_rated_power` and `cooler_heat`; `PowerDeviceKind` gained `CRYOCOOLER`, one device per part with cooled tanks. A slice is launched with its cooler at its highest stage (it was off), and `cooling_max_stage` is zero for a slice that cannot be cooled whatever its tier (its resource's definition gives no boiling point and latent heat).
-
-Changes from protocol version 6 to 7 (2026-12-11), for tanks that start empty: `CraftPart` gained `tanks_uninitialised`, `propellants` (with the new `EnginePropellant`) and `solid_motor`; `EditorCraft` gained `notices`; the command `LoadTanksForEngine` was added; `SetTankLoadout` with no slices means automatic loading where it meant the definition's default, and refuses a resource that is not a fluid; `Resource` gained `fluid`; `Insulation` gained `name`, `abbreviation` and `boiloff_fraction`. `CraftPart.tanks` is now empty for an uninitialised tank: a tank's definition loadout is no longer what a new tank holds.
-
-Changes from protocol version 5 to 6 (2026-12-11), after the first UI was built against it: `CraftPart` gained `dry_mass`, `tank_volume`, `tank_holds`; `CraftStage` gained `loose_parts`; `SetTankLoadout.part` became `parts` (repeated, all or nothing); the loadout fit rule counts insulation; refusal messages and `problem` use titles and no ids; the `CATALOG` topic was added.
+The craft's poses are not on the topic: KSP draws the craft, and a UI that highlights a part uses Dragonglass with the same part id. Decoupler options (`design/staging.md` STAGE-12) are not designed on the wire (§12, Q4).
 
 ### 5.5 The catalogue: `CATALOG`
 
@@ -307,13 +276,11 @@ These are `Insulation.volume_penalty` and `Insulation.boiloff_fraction` (index 0
 
 A UI needs none of that arithmetic. `Resource.insulation` gives, for each tier and each stage a slice of that resource can be set to (index 0: off), the fraction of the slice's capacity lost per day (86 400 s) and the cooler's electrical power and heat in watts per litre of capacity: multiply by the slice's capacity. A resource that cannot be cooled (its definition gives no boiling point and latent heat) has only the stage-0 entry under every tier.
 
-What is simulated and what is not:
-- *Simulated:* the loss at every tier and stage; the cooler's electrical draw, as a consumer on the vessel's bus; and a cooler that is short of power. It then runs at the fraction of its power it gets (`TankSlice.cooler_power` against `cooler_rated_power`), and the slice's loss lies that far between the tier's cooled and uncooled figures. Coolers and avionics are one class: a shortage is shared between them, each getting the same fraction of what it asks (the old design's priority; protocol 8 served avionics first).
-- *Not simulated:* where the cooler's heat goes. `heat_per_litre` and `TankSlice.cooler_heat` are worked out (power in plus heat lifted) and reported, and nothing has to absorb them: the server has no thermal model. In the old design a saturated heat bus throttled the cooler as a shortage of power does; that waits for the thermal model.
+A cooler is an electrical device on the vessel's bus (`PowerDeviceKind` `CRYOCOOLER`, one device per part with cooled tanks). Short of power, it runs at the fraction of its power it gets (`TankSlice.cooler_power` against `cooler_rated_power`), and the slice's loss lies that far between the tier's cooled and uncooled figures. Coolers and avionics are one class: a shortage is shared between them, each getting the same fraction of what it asks (the old design's priority). Its heat (`heat_per_litre`, `TankSlice.cooler_heat`: power in plus heat lifted) goes to the vessel's thermal model; as in the old design, a saturated heat bus throttles the cooler as a shortage of power does (`design/tanks.md` TANK-14).
 
-A slice is launched with its cooler at its highest stage; `SetTankCooling` sets the stage in flight.
+A slice is launched with its cooler at its highest stage; `SetTankCooling` sets the stage in flight. `cooling_max_stage` is zero for a slice that cannot be cooled whatever its tier.
 
-Part definitions (protocol 11): `parts`, every part the server simulates as `PartInfo`: title, dry mass, whether it commands or decouples, tank volume, rated electrical figures and battery, and for an engine `EngineInfo` (class, vacuum thrust and specific impulse, gimbal range, propellants by volume, solid or not). For a parts-list popup (ENG-22, EDIT-36); the hover itself is not on the topic.
+**Part definitions.** `parts`, every part the server simulates as `PartInfo`: title, dry mass, whether it commands or decouples, tank volume, rated electrical figures and battery, and for an engine `EngineInfo` (class, vacuum thrust and specific impulse, gimbal range, propellants by volume, solid or not). For a parts-list popup (ENG-22, EDIT-36); the hover itself is not on the topic.
 
 ### 5.6 Craft files: `CRAFT_FILES`
 
@@ -325,12 +292,12 @@ CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg), loa
 
 - A craft's `name` is its key: `SaveCraft` and `OpenCraft` name a craft by it. Any name a player might type is one (the server writes what a file system would not take as `%XX` in the file's name).
 - A file holds the craft and no identity: its parts are numbered 1 to n, and opening it gives every part a new id. Detached parts are not saved.
-- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is the craft browser of the editor's craft bar, `ui/apps/nova/src/components/craft`; ui-design §19.)
+- KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is the craft browser of the editor's craft bar; ui-design §19.)
 - `loaded_mass` is the craft as it would be launched: `dry_mass` and what its tanks start with. `saved_at` is when the file was written, in seconds since 1970-01-01 UTC (the file's modification time; 0 if the file system does not say). A list can be sorted by it.
 - **`DeleteCraftFile { name }`** deletes a file; the frame without it precedes the result. Not undoable. The open document is not touched; if that was the file it was last saved to or opened from, it is unsaved from then on (`EditorCraft.unsaved`, `saved_file`). `INVALID_ARGUMENT`: not a name; `UNKNOWN_TARGET`: no file of that name.
 - **`RenameCraftFile { name, to }`** gives a file another name, keeping its craft, its description and `saved_at`. Nothing is replaced: `REFUSED` if there is already a file `to`. `UNKNOWN_TARGET`: no file `name`; `INVALID_ARGUMENT`: either is not a name. `to` equal to `name` changes nothing. The open craft is not renamed (`RenameCraft` is for that); its `saved_file` follows the file.
 - Both work in any scene. Neither is on the control channel: stock's editor has no way to ask for them.
-- Not provided: a thumbnail (KSP would have to render it; architecture §9), cost, VAB or SPH, the crafts of other saves.
+- A picture of each craft, its cost, VAB or SPH, and other games' crafts: `design/editor.md` EDIT-21, EDIT-22, and DEC-107.
 
 ## 6. Time-varying values
 
@@ -449,9 +416,9 @@ A control that produces a stream of values (a slider being dragged) must not sen
 
 Commands on this channel are operations on world state. The game-level commands the UI may send are `Quicksave`, `Quickload`, `LoadGame`, `RevertToLaunch`, `RevertToEditor`, `SwitchVessel`, and for a fleet view `FlyVessel` (the tracking station's Fly: the vessel becomes active and the game enters flight with it materialised where the server has it), `RecoverVessel` and `TerminateVessel` (as the control channel's; Recover is `REFUSED` unless the vessel stands on the home body). The four that replace the timeline are answered as §6.5 describes; the server tells KSP separately (a `Reconcile` on the control channel), and `OK` does not wait for KSP to have rebuilt the scene. `UNAVAILABLE` covers "there is no quicksave", "there is no save of that name" and "there is no launch to revert to".
 
-## 9. Client behaviour (reference implementation)
+## 9. Client behaviour
 
-`ui/packages/topic-client`:
+The TypeScript client library:
 
 - `core/` has no framework dependency: `TopicClient` (connection, handshake, reconnect, ref-counted subscriptions, commands), `SimClock`, and the pure sampling functions `sampleRamp`, `rampRate`, `sampleApproach`.
 - `svelte/` binds it to Svelte 5:
@@ -468,10 +435,10 @@ The requirement: one definition of every message, from which both the Rust serve
 
 | Option | Source of truth | For | Against |
 |---|---|---|---|
-| **A. Protobuf** (`proto/nova_topics.proto`; prost in Rust, protobuf-es in TypeScript) | `.proto` | `proto/` and prost are already in the build, and the control channel is protobuf too, so the server has one serialisation stack. Language-neutral: a C# or Python tool can read the same stream. `oneof` gives checked tagged unions on both sides. `double` carries NaN and ±Infinity (the old JSON writer turned them into `0`, issue #22). Compact. | Binary frames are not readable in browser devtools. No required fields: every message field is optional on the wire and must be checked. `uint64` becomes `bigint` in TypeScript. Adds a runtime to the UI bundle (the shared chunk grew by about 34 kB gzipped, client and generated code included) and a generation step. |
+| **A. Protobuf** (`proto/nova_topics.proto`; prost in Rust, protobuf-es in TypeScript) | `.proto` | `proto/` and prost are already in the build, and the control channel is protobuf too, so the server has one serialisation stack. Language-neutral: a C# or Python tool can read the same stream. `oneof` gives checked tagged unions on both sides. `double` carries NaN and ±Infinity (the old JSON writer turned them into `0`, issue #22). Compact. | Binary frames are not readable in browser devtools. No required fields: every message field is optional on the wire and must be checked. `uint64` becomes `bigint` in TypeScript. Adds a runtime to the UI bundle (about 34 kB gzipped, client and generated code included) and a generation step. |
 | B. Rust types with `serde`, TypeScript generated by `ts-rs` or `typeshare`, JSON on the wire | Rust source | Readable frames. No UI runtime: `JSON.parse` and a type assertion. | TypeScript generation needs the Rust toolchain in the UI build, or generated files committed. Nothing validates what `JSON.parse` returns. JSON cannot carry NaN or Infinity. A second serialisation stack in the server. |
 | C. JSON Schema or a custom IDL, generating both | Schema file | Readable frames. | Weak Rust generators; tagged unions are awkward; another tool to own. |
-| D. Hand-maintained positional JSON (today) | Two copies | None. | The problem being solved. |
+| D. Hand-maintained positional JSON (the old mod's) | Two copies | None. | The problem being solved. |
 
 **Recommendation: A.** It is the only option that adds no new source of truth and no new serialisation stack to the server, and the two objections that matter have cheap answers: the client can log decoded messages (protobuf-es has a canonical JSON form), and the UI's generation step needs only `npm` (`buf` ships its own compiler; no system `protoc`).
 
@@ -485,15 +452,9 @@ Conventions adopted in the schema:
 
 ## 11. Developing without the game
 
-`just ui-dev` starts the Vite dev server, which also runs the mock topic server on the same port (`ws://<dev host>/nova-topics`). The mock plays a fixed script on a loop (first-stage burn, burn-out as an exact event, staging, upper-stage burn, coast with boil-off, revert) and accepts the one command defined so far. HTTP controls under `/nova-mock/` set warp, pause, force a revert, and drop connections.
-
-The real server does the same job: `just ui-dev-server` starts `nova-server --dev`, flies the scripted client's demonstration flight against it on a loop (launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch), and runs the Vite dev server; open `http://localhost:5173/?nova=ws://127.0.0.1:47601/topics`. `just ui-test-server` runs the TypeScript client against a real server process (`test/server-e2e.test.ts`).
-
-For the editor, `just ui-dev-editor [craft]` starts the server and has the scripted client enter the editor and build a craft there (`nova-scripted-client --editor`; it takes `detach` and `attach` on standard input); open `/?scene=editor&nova=ws://127.0.0.1:47601/topics`. The mock serves `EDITOR_CRAFT`, `CATALOG` and `CRAFT_FILES` too, from fixtures (`/nova-mock/craft?name=…`, `mock/craft.ts`), and answers the staging commands, `SetTankLoadout`, `LoadTanksForEngine`, the history commands and the craft file commands (files kept in memory) as the server does, with one simplification: an engine draws from the tanks with no decoupler between it and them. Its fixtures are finished craft, tanks loaded; the `tanks` fixture has one tank left uninitialised.
+The UI is developed against the real protocol with no KSP: `nova-server --dev` serves it, and the scripted client stands in for KSP (a demonstration flight on a loop: launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch; or, for the editor, a craft built in the editor scene). A page in a browser is given the server's address with `?nova=ws://127.0.0.1:47601/topics` (§2), and `?scene=editor` for the editor. `just ui-dev-server` and `just ui-dev-editor [craft]` start the pieces.
 
 The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
-
-The mock is temporary. What it still has that the real-server path does not: it needs no Rust toolchain; it can force a revert and drop connections on demand; and `test/mock-e2e.test.ts` compares the client against the mock's world in the same process, frame by frame, which a separate server process does not allow. When those stop mattering, the mock and its test are deleted and `just ui-dev` becomes `just ui-dev-server`.
 
 ## 12. Open questions
 
@@ -503,7 +464,7 @@ Still open:
 
 1. **Who is told the active vessel first?** The UI takes the active vessel from the server's `SESSION` topic; KSP knows a frame earlier. One frame of disagreement between the navball (KSP) and the panels (server) is assumed acceptable.
 2. **Clock drift tolerance.** Proposed: 20 ms of real time (so `0.02 × rate` seconds of UT) before the server sends a correction.
-3. **Catalogue contents.** `CATALOG` (§5.5) has resources and insulation tiers. Part definitions too? Proposed: all of it, so the editor's duplicated physics leaves the UI.
-4. **Editor.** The craft document and its staging are `EDITOR_CRAFT` (§5.4). Server-computed previews and the rest of configuration (feed marks, decoupler options, insulation) are not designed. Whether `RemoveStage` should take a stage that still holds parts (and where they would go) is the owner's to say; it refuses.
-5. **Rate shown to the player under warp.** Per UT second (as now) or per real second? Proposed: per UT second.
+3. **Catalogue contents.** `CATALOG` (§5.5) carries resources, insulation tiers and part definitions. Proposed: all static data, so the editor's duplicated physics leaves the UI.
+4. **Editor.** The craft document, its staging, configuration and previews are `EDITOR_CRAFT` (§5.4). Decoupler options are not designed on the wire. Whether `RemoveStage` should take a stage that still holds parts (and where they would go) is the owner's to say; it refuses.
+5. **Rate shown to the player under warp.** Per UT second or per real second? Proposed: per UT second.
 6. **More than one UI client.** Proposed: supported, and any authenticated client may send commands; a browser beside the game is useful for development and tests.

@@ -1,10 +1,8 @@
-# Stock parts: what Nova is missing
+# stock-census
 
-Status: **analysis, with the owner's decisions of 2026-12-10 recorded in §11.** It complements [`architecture.md`](architecture.md) (D7, D8, D10, D20, §5.6, §12) and [`solver-spec.md`](solver-spec.md).
+`stock-census` reads every part config a KSP install loads, Nova's part definitions (`data/`) and the old design's patches (`legacy/configs/overrides`), and measures stock's parts against Nova: what stock's parts are made of, what Nova must do about each stock module, which parts have a design and how much of it the server simulates, and in what order the work would cover the most. `stock-census port` is the converter that first wrote `data/Parts` from the old patches.
 
-**The rule (§11, decision 1): no part has an identity in Nova unless it has been explicitly designed.** A part's definition (`data/Parts`) is checked in and hand-owned; nothing is generated into `data/`. A stock part with no definition is not a Nova part: the server does not simulate it and it cannot be launched. The definitions that exist are Nova's old design for stock's and ReStock Plus's parts, ported from its ModuleManager patches (`legacy/configs/overrides`): SI units, real propellants, tanks as volumes.
-
-When the server takes a part over, the client strips *every* stock module and resource from its prefab and attaches one stateless Nova module (`plugins/Nova.Client/Install.cs`), so whatever stock did that Nova does not replace stops existing on that part. This document counts what stock's parts are made of, says what Nova must do about each stock module, says which parts have a design and how much of it the server simulates, and orders the work.
+This file is the analysis. The rules it measures against (what makes a part a Nova part, the conversion rules, what Nova does about each kind of stock module, the owner's decisions) are the spec, [`specs/part-data.md`](../../specs/part-data.md); a reference below to "the spec" means that file. Nothing here is a rule: the counts describe stock's configs and the state of the server when the tables were last written.
 
 ## How to regenerate
 
@@ -31,6 +29,8 @@ It reads every `.cfg` KSP would load (through `server/ksp-cfg`), Nova's definiti
 The judgement in this document is data in `tools/stock-census/src/matrix.rs`: one row per stock module (classification, work item, when it blocks a part), the work items with sizes, and the milestones. Change a judgement there and re-run; every count follows. The prose around the tables is hand-written and quotes only numbers the tables contain.
 
 `just port-parts` is how `data/Parts` was first written: `tools/stock-census/src/port.rs` reads `legacy/configs/overrides/**` and writes one definition per part. Stock's parts are read from the KSP install; ReStock Plus's from an install that has it, named by `$RESTOCK_GAMEDATA` or `--restock` (a GameData directory holding `ReStockPlus`, such as one made with CKAN: §13). Without one, `data/Parts/Restock` is neither rewritten nor checked. Where the port departs from the old patches it does so through two tables in `port.rs`, each entry with its reason: `DROPPED` (designs not carried over) and `CORRECTIONS` (scaling errors corrected; §10.1). The files are hand-owned from here on. A test holds each to what the converter writes until its first line is changed to start `# Hand-ported`, which says "this file has left the old patch behind"; the converter then leaves it alone.
+
+Run it with `RESTOCK_GAMEDATA` set, as `just port-parts` is: without a ReStock Plus install its parts are left out of the corrections and port-notes tables.
 
 ## 1. Headline
 
@@ -63,16 +63,16 @@ The four *analysis only* rows are about **stock's behaviour, not about Nova part
 | …… offered to the player, of 461 | 144 |
 | …… not offered (`HighGainAntenna5`, `Size2LFB`) | 2 |
 | … ReStock Plus parts (`data/Parts/Restock`) | 77 |
-| Of the 144 player stock parts with a design: everything in the definition is simulated today | 4 |
-| … every component is simulated; some attributes are declared and unused | 74 |
-| … at least one component is declared and inert | 66 |
+| Of the 144 player stock parts with a design: everything in the definition is simulated today | 20 |
+| … every component is simulated; some attributes are declared and unused | 66 |
+| … at least one component is declared and inert | 58 |
 | Player stock parts the old design removed from the game (`!PART`) | 16 |
 | Player stock parts with no design: not Nova parts (the backlog) | 301 |
 <!-- /census:designed -->
 
 Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were removed from the game by the old design, and **301 have none**: they are the backlog for the owner to design (§1.3). Two more designed stock parts are not offered to the player (`HighGainAntenna5`, the old model of the HG-5; `Size2LFB`, the old Twin-Boar). 77 further definitions are for ReStock Plus parts; they are kept apart in `data/Parts/Restock`, and on an install without ReStock Plus the server warns once for each and does not use it.
 
-"Everything in the definition is simulated" is **4** (the four stack decouplers, now that the explosive node is acted on); every other ported definition declares at least one thing the server does not act on yet, if only a battery's rate limit or a tank's volume. The useful split is the next two rows: **78** player parts (those 4 and 74 more) have every *component* simulated (tanks, engines, batteries, decouplers, the two fuel cells, the fixed solar panel, the RTG as a constant generator) and only attributes unused; **66** carry at least one component that is inert.
+"Everything in the definition is simulated" is **20**: the four stack decouplers, 15 electrical parts and one light. Every other ported definition declares at least one thing the server does not act on yet, if only a tank's volume. The useful split is the next two rows: **86** player parts (those 20 and 66 more) have every *component* simulated and only attributes unused; **58** carry at least one component that is inert.
 
 <!-- census:designed-categories -->
 | Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | Removed by the old design | No design |
@@ -82,7 +82,7 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Communication | 9 | 9 | 0 | 0 | 9 | 0 | 0 |
 | Control | 9 | 8 | 0 | 0 | 8 | 0 | 1 |
 | Coupling | 30 | 13 | 4 | 3 | 6 | 4 | 13 |
-| Electrical | 19 | 16 | 0 | 9 | 7 | 0 | 3 |
+| Electrical | 19 | 16 | 15 | 1 | 0 | 0 | 3 |
 | Engine | 42 | 27 | 0 | 25 | 2 | 6 | 9 |
 | FuelTank | 55 | 29 | 0 | 29 | 0 | 3 | 23 |
 | Ground | 14 | 3 | 0 | 0 | 3 | 0 | 11 |
@@ -93,8 +93,8 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Science | 17 | 2 | 0 | 0 | 2 | 0 | 15 |
 | Structural | 51 | 0 | 0 | 0 | 0 | 0 | 51 |
 | Thermal | 12 | 6 | 0 | 0 | 6 | 0 | 6 |
-| Utility | 32 | 1 | 0 | 0 | 1 | 0 | 31 |
-| **All** | **461** | **144** | **4** | **74** | **66** | **16** | **301** |
+| Utility | 32 | 1 | 1 | 0 | 0 | 0 | 31 |
+| **All** | **461** | **144** | **20** | **66** | **58** | **16** | **301** |
 <!-- /census:designed-categories -->
 
 No part of the airframe has a design: no wing, fin, nose cone, adapter without propellant, strut, truss, fairing, bay or wheel. The old design covered what its simulation covered (propulsion, power, command, comms, a little science and thermal) and left structure to stock.
@@ -113,30 +113,21 @@ The definition format (`server/nova-server/src/defs.rs`) states everything that 
 | **inert** `[antenna]` | 31 | 11 | `HECS2.ProbeCore`, `HighGainAntenna`, `HighGainAntenna5`, `HighGainAntenna5.v2`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `RelayAntenna100`, `RelayAntenna5`, `RelayAntenna50`, `SurfAntenna`, `commDish`, `cupola`, `landerCabinSmall`, `longAntenna`, `mediumDishAntenna`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
 | **inert** `[docking_port]` | 6 | 2 | `dockingPort1`, `dockingPort2`, `dockingPort3`, `dockingPortLarge`, `dockingPortLateral`, `mk2DockingPort` |
 | **inert** `[data_storage]` | 8 | 0 | `HECS2.ProbeCore`, `mk1pod.v2`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreOcto2.v2`, `probeCoreSphere.v2`, `probeStackSmall` |
-| **inert** `[light]` | 1 | 0 | `spotLight1.v2` |
 | **inert** `[thermometer]` | 1 | 0 | `sensorThermometer` |
 | **inert** `[mystery_goo]` | 1 | 0 | `GooExperiment` |
 | **inert** `[landing_leg]` | 3 | 0 | `landingLeg1-2`, `landingLeg1`, `miniLandingLeg` |
 | **inert** `[radiator]` | 6 | 0 | `foldingRadLarge`, `foldingRadMed`, `foldingRadSmall`, `radPanelEdge`, `radPanelLg`, `radPanelSm` |
 | **inert** `[effects]` | 2 | 0 | `engineLargeSkipper.v2`, `ionEngine` |
-| **inert** `[solar]` with a `deploy_animation` | 7 | 0 | `largeSolarPanel`, `solarPanelOX10C`, `solarPanelOX10L`, `solarPanels1`, `solarPanels2`, `solarPanels3`, `solarPanels4` |
 | unused `crew_capacity` | 10 | 4 | `Mark1Cockpit`, `Mark2Cockpit`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle` |
 | unused `tank_volume` | 50 | 35 | `Clydesdale`, `MassiveBooster`, `Mite`, `RCSFuelTank`, `RCSTank1-2`, `Rockomax16.BW`, `Rockomax32.BW`, `Rockomax64.BW`, `Rockomax8BW`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3LargeTank`, `Size3MediumTank`, `Size3SmallTank`, `Thoroughbred`, `adapterMk3-Mk2`, `adapterMk3-Size2`, `adapterMk3-Size2Slant`, `adapterSize2-Mk2`, `adapterSize2-Size1`, `adapterSize2-Size1Slant`, `adapterSize3-Mk3`, `externalTankCapsule`, `externalTankRound`, `externalTankToroid`, `fuelTank.long`, `fuelTank`, `fuelTankSmall`, `fuelTankSmallFlat`, `miniFuelTank`, `mk1-3pod`, `mk1pod.v2`, `mk2FuselageLongLFO`, `mk2FuselageShortLFO`, `mk2FuselageShortMono`, `mk3FuselageLFO.100`, `mk3FuselageLFO.25`, `mk3FuselageLFO.50`, `mk3FuselageMONO`, `radialRCSTank`, `rcsTankMini`, `rcsTankRadialLong`, `sepMotor1`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `xenonTank`, `xenonTankLarge`, `xenonTankRadial` |
-| unused `battery.max_rate_w` | 26 | 7 | `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `batteryBank`, `batteryBankLarge`, `batteryBankMini`, `batteryPack`, `cupola`, `ksp.r.largeBatteryPack`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
-| unused `load.test_power_w` | 22 | 7 | `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreOcto2.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
-| unused `solar.tracking` | 1 | 0 | `solarPanels5` |
-| unused `solar.sun_transform` | 1 | 0 | `solarPanels5` |
 | unused `engine.class` | 27 | 15 | `Clydesdale`, `MassiveBooster`, `Mite`, `SSME`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `Thoroughbred`, `engineLargeSkipper.v2`, `liquidEngine.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `microEngine.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `sepMotor1`, `smallRadialEngine.v2`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `toroidalAerospike` |
 | unused `engine.gimbal` | 15 | 10 | `SSME`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `engineLargeSkipper.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `smallRadialEngine.v2` |
-| unused `fuel_cell.manifold_l` | 2 | 0 | `FuelCell`, `FuelCellArray` |
-| unused `fuel_cell.manifold_refill_l_per_s` | 2 | 0 | `FuelCell`, `FuelCellArray` |
 | unused `decoupler.crossfeed` | 3 | 0 | `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
 | unused `rtg.*` (all but `power_w`) | 1 | 0 | `rtg` |
 <!-- /census:inert -->
 
-Two of these change what a player sees today and are worth knowing before flying the ported parts:
+Worth knowing before flying the ported parts:
 
-- **A solar panel that unfolds is inert whole** (7 of the 8 panels). A folded panel making power would be worse than one making none.
 - **The ion engine is inert**: its thrust depends on electrical power and heat rejection the server does not model, and an engine that ignored them would be free thrust.
 - (`decoupler.explosive_node` is acted on since 2026-12-13: the server cuts the joint on that node, so a decoupler mounted upside down, and ReStock Plus's two `bottom` parts, separate as the old design had them. `specs/design/staging.md` STAGE-10.)
 
@@ -163,7 +154,7 @@ Two of these change what a player sees today and are worth knowing before flying
 | Utility | 31 | `ISRU`, `LaunchEscapeSystem`, `MK1CrewCabin`, `MiniDrill`, `MiniISRU`, `RadialDrill`, `crewCabin`, `domeLight1`, `fireworksLauncherBig`, `fireworksLauncherSmall`, `flagPartFlat`, `flagPartSize0`, `flagPartSize1`, `flagPartSize1p5`, `flagPartSize2`, `flagPartSize3`, `flagPartSize4`, `ladder1`, `mk2CrewCabin`, `mk3CrewCabin`, `navLight1`, `parachuteDrogue`, `parachuteLarge`, `parachuteRadial`, `parachuteSingle`, `radialDrogue`, `spotLight2.v2`, `spotLight3`, `stripLight1`, `telescopicLadder`, `telescopicLadderBay` |
 <!-- /census:backlog -->
 
-Two parts are in the backlog by decision, not by omission. The old design had a nuclear thermal engine for them; it is **not carried over** (§11, decision 10), and nothing in the format, the converter or `data/` models one:
+Two parts are in the backlog by decision, not by omission. The old design had a nuclear thermal engine for them; it is **not carried over** (the spec's decision 10), and nothing in the format, the converter or `data/` models one:
 
 <!-- census:dropped -->
 | Part | Title | Old patch | Why it has no definition |
@@ -227,15 +218,7 @@ Names defined in more than one file (the first is kept): `kerbalEVA`, `kerbalEVA
 
 ## 2. How to read the matrix
 
-**Classification.** Each stock module gets exactly one:
-
-| | Meaning |
-|---|---|
-| **simulate** | The behaviour has resource, thermal, comms, science or crew consequences: it is the server's. Usually there is also a KSP-side presentation. |
-| **KSP-side** | Physics or presentation the stateless Nova module performs in KSP from server state: forces, torques, joints, animations, meshes. |
-| **keep stock** | The stock module stays on the prefab and runs untouched. Only for modules with no gameplay state, no resources and no player controls (§4.3 argues each). |
-| **drop** | Gone, or replaced wholesale by a Nova system. |
-| **undecided** | The owner's call (§11). |
+**Classification.** Each stock module gets exactly one: simulate, KSP-side, keep stock, drop or undecided. The meanings, and the design for each, are the spec's §8.
 
 **Work items.** Several modules usually lean on one piece of work (`ModuleGimbal`, `ModuleRCSFX` and `ModuleReactionWheel` all wait on attitude allocation). Each row names its work item; §5 lists the items with size and dependencies. Sizes: **S** a day or two, **M** about a week, **L** several weeks or a design of its own.
 
@@ -277,44 +260,11 @@ Modules in the configs with no row: none. Rows no config uses: none.
 Player parts only; the kerbal parts hold `EVA Propellant`.
 <!-- /census:resources -->
 
-The table above is stock's data. Nova does not use stock's resources.
-
-### 3.1 Nova's resources
-
-Nova's resources are the old design's registry (`legacy/Nova.Core/Resources/Resource.cs`), now `data/Resources/Nova.toml`. Fluids are litres and kg/L; electric charge and heat are joules, their rates watts. The densities are gameplay values, round and near the real ones; the tank volumes and mixture ratios below were balanced against them.
-
-| Resource | | kg/L | Boil-off a day, uncooled | Boils at | Notes |
-|---|---|---:|---:|---:|---|
-| Electric Charge | EC | – | – | – | Joules. A part holds it in a `[battery]`. |
-| Heat | Heat | – | – | – | Joules. Declared; the server has no thermal model yet. |
-| RP-1 | RP-1 | 0.8 | – | – | Kerosene. |
-| Liquid Oxygen | LOX | 1.2 | 1 % | 90.2 K | |
-| Liquid Hydrogen | LH2 | 0.07 | 3 % | 20.3 K | |
-| Methane | CH4 | 0.42 | 0.5 % | 111.7 K | |
-| Hydrazine | N2H4 | 1.0 | – | – | Monopropellant, and the hypergolic fuel. |
-| NTO | NTO | 1.45 | – | – | The hypergolic oxidiser. |
-| Xenon | Xe | 2.0 | – | – | Supercritical, as Dawn carried it; stock's is about 1. |
-| Solid Propellant | APCP | 1.8 | – | – | One pre-mixed grain. |
-
-Boil-off is a fraction of the tank's *capacity* per Earth day under the plain insulation (MLI) every tank has by default; a tank can be given better (`heavy_mli`, `bac`, `zbo`), which takes 5–10 % of its volume. **Every stock LF/Ox tank holds oxygen by default, so every one of them now boils off 1 % of its oxygen capacity a day** unless its insulation is changed, which no editor can do yet. Over a launch that is grams; over a year in orbit it is the tank.
-
-What stock's resources are to Nova:
-
-| Stock resource | In Nova |
-|---|---|
-| LiquidFuel, Oxidizer | Gone. A tank is a volume holding real propellants (§3.2). |
-| MonoPropellant | Hydrazine. |
-| XenonGas | Xenon. |
-| SolidFuel | Solid Propellant, in a tank volume that holds nothing else (`holds`, added in porting: the old editor would have let a booster be refilled with oxygen). It still joins its stage's propellant node like any tank; a tank *private to its part* does not exist yet (§7). |
-| ElectricCharge | Electric Charge in a `[battery]`, in joules. There is no fixed rate of exchange: the old design sized each battery by class of part (§10.2 lists 0.9 to 60 kJ per stock unit; `specs/design/power.md` POW-5). |
-| IntakeAir | Nothing: the old design removed the jets. |
-| Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (§11); the heat shields are in the backlog. |
-
-Life support (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design; a crewed pod is supported without it (§11).
+The table above is stock's data. Nova does not use stock's resources; Nova's resources, and how each of stock's maps to them, are the spec's §4.
 
 ### 3.2 How a stock tank became a Nova tank
 
-A tank is a **volume in litres** (`[tank_volume]`: `volume_l`, and `max_rate_l_per_s`, the pipe capacity in or out) divided into slices (`[[tank]]`: a resource, a capacity, an insulation tier). The definition's slices are the *default loadout*; a craft may divide the volume differently, within Σ capacity × (1 + insulation penalty) ≤ volume. The old editor let the player do that for any tank and any resources (its op was `setTankCustom`; its presets lived in the UI and were never finished, and its insulation ops had the atomicity bugs of issue #20). The server carries the volume and checks the default loadout against it; reconfiguring is not built, except that a craft fixture can state a loadout (`CraftPart::tanks`), which the slice craft needs.
+The rules are the spec's §5. Measured against them:
 
 <!-- census:tanks -->
 | Stock contents → Nova default contents | Parts | Litres per stock unit | Nova mass / stock mass | More than 10 % from stock's mass |
@@ -325,16 +275,13 @@ A tank is a **volume in litres** (`[tank_volume]`: `volume_l`, and `max_rate_l_p
 | XenonGas → Xenon | 3 | 0.050 | 1.00 |  |
 <!-- /census:tanks -->
 
-- **LF/Ox tanks: 5 litres per stock unit**, which is stock's own `volume` for both resources, filled 40 % RP-1 and 60 % oxygen by volume: the kerolox mixture exactly, so a kerolox engine empties both together. An FL-T400 (180 + 220 units, 2000 kg) is 2000 L: 800 L of RP-1 and 1200 L of oxygen, 2080 kg. Dry masses are stock's.
-- **Monopropellant: 4 litres per unit**, which is stock's mass exactly at hydrazine's 1 kg/L.
-- **Solids: stock's mass at 1.8 kg/L**, rounded up to the next 5 L.
-- **Xenon: stock's mass at 2 kg/L**, so 0.05 L per unit.
-
 Every tank follows its rule. Eight did not in the old data (the Twin-Boar's at 1 L per unit, five monopropellant tanks at 5, one at 1) and were corrected in porting (§10.1).
+
+The server carries the volume and checks the default loadout against it; reconfiguring is not built, except that a craft fixture can state a loadout (`CraftPart::tanks`), which the slice craft needs: its upper tank's contents are stated because the default loadout feeds kerolox engines only. The old editor let the player divide any tank among any resources (its op was `setTankCustom`; its presets lived in the UI and were never finished, and its insulation ops had the atomicity bugs of issue #20). Boil-off is simulated on every stock LF/Ox tank's oxygen; no editor can change a tank's insulation yet. A tank private to its part does not exist yet: a booster's propellant joins its stage's propellant node like any tank.
 
 ### 3.3 Mixtures
 
-An engine's propellants come from its `chemistry`: in the old design a `novaChemistry` tag on the part, expanded at load by `_finalize/chemistry.cfg`. The ported definitions have the propellants written out and keep the tag.
+The ratios are the spec's §6. With mass fractions and the engines that burn each:
 
 <!-- census:chemistry -->
 | Chemistry | Propellants, by volume | Mixture kg/L | By mass | Stock engines | ReStock Plus engines |
@@ -347,10 +294,6 @@ An engine's propellants come from its `chemistry`: in the old design a `novaChem
 | `monoprop` | Hydrazine 1 | 1 | Hydrazine 100 % | `omsEngine` | 0 |
 | `srb` | Solid Propellant 1 | 1.8 | Solid Propellant 100 % | `Clydesdale`, `MassiveBooster`, `Mite`, `Shrimp`, `Thoroughbred`, `sepMotor1`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1` | 5 |
 <!-- /census:chemistry -->
-
-The ratios are gameplay values, by volume. The old design's own note: do not replace them with real volumetric mixture ratios without rebalancing every tank against them.
-
-**The default loadout feeds kerolox engines only.** A methane, hydrogen or hypergolic engine under a stock tank burns nothing until the tank is filled for it. That is by design (the player configures tanks) and it is the reason the slice craft states its upper tank's contents.
 
 ### 3.4 Delta-v against stock
 
@@ -435,19 +378,14 @@ What the numbers say:
 - **Kerolox is on target**: the Reliant, Swivel and Mainsail are within 1 % of stock, the Skipper 9 % up (its Isp was raised from 320 to 338 s).
 - **Methalox is close**: 2–8 % down, once the tank is filled for it.
 - **The Twin-Boar is on target too**, now that its tank is 5 L per unit like the rest (§10.1); as the old data had it, it was 72 % down.
-- **Hydrolox is about 40 % down**, all five engines, **and that is the design** (§11, decision 9): hydrogen stages need bigger tanks. Hydrogen at 0.07 kg/L and a 3:1 volume mixture put 0.35 kg in a litre where kerolox puts 1.04; Isp 436–462 s against stock's 315–350 does not make that up, and is not meant to. Nothing is resized for it.
+- **Hydrolox is about 40 % down**, all five engines, **and that is the design** (the spec's decision 9): hydrogen stages need bigger tanks. Hydrogen at 0.07 kg/L and a 3:1 volume mixture put 0.35 kg in a litre where kerolox puts 1.04; Isp 436–462 s against stock's 315–350 does not make that up, and is not meant to. Nothing is resized for it.
 - **Hypergolics are 12–23 % up**: the mixture is denser than stock's (1.225 kg/L).
 - **Solids are 16–37 % up** (two small ones within 3 %): the propellant mass was matched to stock's and the vacuum Isp raised (the Hammer 195 → 235 s, the Flea 165 → 225 s).
 - **The Dawn is 26 % down**: the same xenon mass at 3100 s against stock's 4200 s.
 
-### 3.5 Resources stock lacks
-
-- **Heat** is declared as a resource and in the RTG, radiator and ion-engine definitions; nothing simulates it. Stock's own part-temperature model stays in KSP (§4.5).
-- **Life support** (D10): see above.
-
 ## 4. The coverage matrix
 
-Columns: *Parts* is how many of the 483 parts name the module; *Uses* counts repeats within a part.
+Columns: *Parts* is how many of the 483 parts name the module; *Uses* counts repeats within a part. What Nova does about each kind of module is the spec's §8; the rows below are the census of it, with the judgement in `src/matrix.rs`.
 
 ### 4.1 Simulate on the server
 
@@ -478,27 +416,7 @@ Columns: *Parts* is how many of the 483 parts name the module; *Uses* counts rep
 | `ModuleRoboticController` | 1 | 1 | `robotics` | L | `controller1000` | the KAL-1000 sequencer |
 <!-- /census:modules-sim -->
 
-What each needs from the schema and the solver:
-
-| Work item | Existing component, or what is new | Solver and simulation features it leans on |
-|---|---|---|
-| `engine` (exists) | `[engine]` | Process with propellant input ports; reach by stage. |
-| `engine-atm` | `[engine]` gains an Isp curve | Static pressure is already in `FrameInput`. Thrust at fixed throttle now varies during ascent: mass flow is constant, thrust is `Isp(p) × g₀ × ṁ`, so the *solver* is unaffected and only the thrust reported to the client changes per frame. (Stock holds fuel flow constant and scales thrust; follow that.) |
-| `alternator` | New output port on the engine process | A producer tied to a load's activity: electrical output proportional to the engine's activity, not separately curtailable. Needs the "must be absorbed or discarded" answer for a by-product (spec §3.4: make it discardable). |
-| `srb` | `[engine]` flags: throttle locked, no shutdown; a private tank | Demand is 1 from ignition to burnout. Private propellant: the tank sits on a node of its own, not the stage's. |
-| `ion` | `[engine]` with an electrical input in watts | A process mixing resources (already allowed). The old design added heat and trip thresholds; not required for stock parity. |
-| `multimode` | `[[engine]]` (a list) with one active | Mode is discrete state changed by an operation; a re-solve at the switch. Also covers a part with two independent engines. |
-| `jet` | `[engine]` with velocity and density curves; `[intake]` | A resource with no store. Intake supply and jet thrust depend on airspeed and air density every frame, so both are player-driven-rate quantities (arch §4 "the exception"): the client supplies air state per frame, the server holds a tolerance before re-solving (spec §6.3). Spool-up is a ramp trajectory. |
-| `rcs` | New `[rcs]`: thrust per nozzle, Isp, propellants, transform name | Needs `attitude`. A process per thruster block whose demand comes from allocation each frame. |
-| `reaction-wheel` | New `[reaction_wheel]`: torque per axis, watts at full torque | Needs `attitude`. A load whose demand follows torque used. The old design buffered 10 s of charge to keep the solver out of the frame loop; with player-driven rates capped (arch §4) that should not be needed. |
-| `command` (exists) / `command-full` | `command`, `[load]`; gains crew requirement, hibernation factor, control points | Control level is derived state: powered, crewed, linked. A threshold on the battery (already used for the low-battery alarm) and, later, comms. |
-| `solar-deploy` | `[solar]` gains tracking and deploy; uses `deploy` | Sunlight schedule exists. Exposure against sun angle is a held trajectory value for fixed panels on a rotating vessel; part-on-part shadowing is only knowable in KSP (§12). |
-| `generator` (exists) | `[generator]` | The old RTG decayed (exponential-decay primitive, spec §6.3). Stock's does not. |
-| `fuel-cell` (exists) | `[fuel_cell]` | Stock's runs whenever switched on; Nova's hysteresis thresholds are its own. |
-| `light` | New `[light]`: watts | An on/off load. |
-| `thermal` | New `[radiator]`, core-heat parameters on converters and drills | Heat as a resource with no store or with a thermal-mass store; first-order approach (spec §6.3). The first user of trajectories in a shipped component. |
-| `resource-ops` | No part data beyond `[drain]` on the valve | A drain is a process into a vent (spec §3.4). |
-| `isru`, `robotics` controller, wheel motors | See §4.5 | |
+`engine`, `command`, `generator`, `fuel-cell`, `decoupler` (stack) and `solar` exist; static pressure is already in `FrameInput`, and the sunlight schedule and the battery threshold used by the low-battery alarm exist.
 
 ### 4.2 KSP-side behaviour driven by server state
 
@@ -545,41 +463,11 @@ What each needs from the schema and the solver:
 | `KerbalSeat` | 1 | 1 | `eva` | L | `seatExternalCmd` | external command seat: a kerbal boards a part |
 <!-- /census:modules-ksp -->
 
-What the Nova module must do in KSP, and what crosses the protocol. "Out" is `FrameOutput.PartOutput` (per part, on change); "In" is `FrameInput` or an event.
-
-| Work item | The Nova module does | Server → client | Client → server |
-|---|---|---|---|
-| `gimbal` | Rotates the gimbal transforms (names from the part's definition) before applying thrust | `PartOutput.gimbal` (exists, always zero) | Controls (exist) |
-| `engine-fx` | Drives the part's `EFFECTS` (`running`, `engage`, `flameout`, …) from thrust fraction and transitions *of state it is shown*, never of events; implements `IEngineStatus` and `IThrustProvider` so that kept `FXModuleAnimateThrottle` and `ModuleSurfaceFX` work unchanged (§4.3) | thrust fraction (exists); ignited/flamed-out flags | – |
-| `rcs` | Applies force at each thruster transform; per-nozzle effect power | `PartOutput.rcs_throttles` (exists, empty) | `Controls.rcs_translation` (exists); RCS on/off |
-| `reaction-wheel` | `part.AddTorque` | `PartOutput.wheel_torque` (exists, zero) | Controls (exist) |
-| `sas` | Reports the SAS level stock's autopilot asks the vessel for (stock sums `ModuleSAS.SASServiceLevel` through `PartValues`); stock's autopilot keeps computing the demand | SAS level per command part (static: `SimulatedPart`) | SAS mode, for saves (arch §8) |
-| `jettison` | Shows the shroud while the server says the node below is occupied and the shroud not yet shed; on shedding, spawns the mesh as a physics object (cosmetic debris, never a vessel) | shroud state per part | – |
-| `decoupler-radial`, `decoupler-omni` | As `Separate` today, with a direction and one or two joints | `Separate` (exists); the impulse direction | – |
-| `engine-plate` | Applies the node set the craft chose; scales the shroud | variant / node set in the vessel definition | attach nodes per set in `ReportInstall` |
-| `variants` | Calls stock's `ModulePartVariants.SetVariant` (kept, with its editor UI off) from the vessel definition | variant name per part in the structure | which variants exist, with nodes (reported today for node-moving ones only) |
-| `parachute` | Runs deployment, drag cubes and animation; decides *when* (pressure, altitude, speed: KSP physics) | armed / cut, min pressure and deploy altitude settings | events: semi-deployed, deployed, cut, destroyed |
-| `deploy` | Samples the animation at the server's fraction | a `Ramp` per deployable (position, rate, bounds) | breakage (`PartDestroyed` or a "deployable broken" event) |
-| `solar-deploy` | As `deploy`, plus aims the pivot at the sun (pure rendering) | deploy ramp | sun exposure fraction where part shadowing matters (§12) |
-| `control-surface` | Leaves lift to the kept stock module; writes its deflection and deploy inputs | deflection per surface (or: leave stock reading `ctrlState`, §11); deploy state, authority | – |
-| `legs`, `wheels` | Leaves the wheel collider and suspension to kept stock modules; sets deployed state, brake, steer, motor torque limit | deploy ramp; motor enable and power limit; brake | broken/repaired; motor power actually used, each frame while driving |
-| `docking` | Acquire forces, latch joint; undock impulse | `Separate` for undock; port state (ready, disabled, acquiring) | `VesselsDocked` (exists) |
-| `grapple` | Creates the attach node at the contact point | as docking, plus pivot lock | `VesselsDocked` with a surface point instead of a port |
-| `strut` | Creates the joint and the stretched mesh between the two parts named | strut pairs in the vessel definition | strut pairs in `StructureChanged` (editor); a broken strut |
-| `fairing` | Builds the mesh and colliders from the cross-sections; ejects panels | cross-sections in the vessel definition; jettison | cross-sections from the editor; resulting mass (or the server computes it from the same formula) |
-| `cargo-bay` | Nothing new: stock `ModuleCargoBay` asks an `IScalarModule` for door position, which the Nova module answers | door ramp | – |
-| `launch-clamp` | Anchors to the ground; releases on the server's say; stretches the tower mesh | release (a `Separate` whose far side is the ground) | – |
-| `crew`, `eva` | Mirrors the server's crew into stock `ProtoCrewMember` for portraits, IVA, hatches | crew per part in the vessel definition | `CrewEva`, `CrewBoard`, `CrewTransfer` (defined, unimplemented) |
-| `robotics` | Sets servo targets on joints; reports where they are | target, speed limit, lock, motor state | joint positions for saves (the vessel is not rigid: `PartSnapshot` exists for this); power used |
+Protocol status of the spec's §8.2 table: `PartOutput.gimbal` exists and is always zero; `PartOutput.rcs_throttles` exists and is empty; `PartOutput.wheel_torque` exists and is zero; `Controls`, `Controls.rcs_translation`, thrust fraction, `Separate` and `VesselsDocked` exist; `CrewEva`, `CrewBoard` and `CrewTransfer` are defined and unimplemented; `ReportInstall` reports variants only for parts whose variants move nodes. Gimbal, RCS and reaction wheels wait on attitude allocation, which the architecture assigns to the server (§5.1, "Not computed yet").
 
 ### 4.3 Keep the stock module running
 
-The current implementation strips everything, and that is the right default: a stock module left on a part will read and write `part.Resources` (now empty), draw PAW buttons, register action groups and hold state Nova does not know about. A module may stay only if all of these hold:
-
-1. **No gameplay state.** No `isPersistant` field that changes in flight. The server does not load or save stock module state, and, worse, *quickload reuses the live part tree* (D6): a kept module would carry its post-save state across the load. This is the architecture's rule for modules ("renders from current state, never from transitions") applied to stock code.
-2. **No resources.** No `RequestResource`, no `resHandler`.
-3. **No player controls.** No `KSPEvent`, `KSPAction` or `guiActive` field (CLAUDE.md: no PAW controls).
-4. **No lookup of a stripped module** by type or index, unless the Nova module can answer for it through the interface stock asks for.
+The current implementation strips everything (`plugins/Nova.Client/Install.cs`: remove every module, clear resources, add `NovaPartModule`); the keep-list of the spec's §8.3 is not built.
 
 <!-- census:modules-keep -->
 | Stock module | Parts | Uses | Work item | Size | Representative parts | What it is, and what happens to it |
@@ -602,30 +490,6 @@ The current implementation strips everything, and that is the right default: a s
 | `ModuleWheelLock` | 3 | 3 | `wheels` | L | `landingLeg1`, `landingLeg1-2`, `miniLandingLeg` | locks a leg's suspension when retracted |
 <!-- /census:modules-keep -->
 
-Checked against the decompiled source (counts of `[KSPEvent]`, `[KSPAction]`, `guiActive` fields, `isPersistant = true`, and resource calls in each class):
-
-| Module | Events | Actions | PAW fields | Persistent | Resource calls | Verdict |
-|---|---:|---:|---:|---:|---:|---|
-| `ModuleLiftingSurface` | 0 | 0 | 0 | 0 | 0 | **Keep.** Pure force from airflow. Without it the 41 parts that have it (wings, fins, Mk2 bodies, heat shields, pods) produce no lift. |
-| `ModuleAnimateHeat` | 0 | 0 | 0 | 0 | 0 | **Keep.** Reads `Part.temperature`, which stays KSP's. |
-| `ModuleConductionMultiplier` | 0 | 0 | 0 | 0 | 0 | **Keep.** A constant in stock's conduction. |
-| `FXModuleLookAtConstraint`, `FXModuleConstrainPosition` | 0 | 0 | 0 | 0 | 0 | **Keep.** Model rigging: without them leg pistons and gimbal actuators detach visually. |
-| `ModuleMirrorPlacement` | 0 | 0 | 0 | 0 | 0 | **Keep.** Editor only. |
-| `ModuleDragModifier` | 0 | 0 | 0 | 0 | 0 | **Keep**, with whatever drives the parachute's drag cubes. |
-| `ModuleWheelBogey`, `ModuleWheelLock` | 0 | 0 | 0 | 0 | 0 | **Keep**, but they find the wheel base and deployment by module index (table below). |
-| `ModuleCargoBay` | 0 | 0 | 0 | 0 | 0 | **Keep**, but it finds its doors at `DeployModuleIndex` and expects an `IScalarModule` there. |
-| `ModuleWheelBase` | 1 | 1 | 0 | 4 | 0 | **Keep, scrubbed.** The wheel collider is not worth reimplementing. Its event and action (auto-friction) must be disabled; its persistent fields are settings, not flight state. |
-| `ModuleWheelSuspension` | 1 | 0 | 2 | 6 | 0 | **Keep, scrubbed.** Same. Spring/damper tweakables become definition constants. |
-| `FlagDecal`, `FlagDecalBackground` | 2–3 | 0 | 0–5 | 2–4 | 0 | **Keep, scrubbed.** The flag URL is a setting; the mirror/size toggles are editor options that become craft data if anyone wants them. |
-| `ModuleColorChanger` | 1 | 1 | 0 | 1 | 0 | **Keep only as a slave.** On every stock part it is driven by another module (`ModuleLight`, `ModuleAblator`, an animation) through `IScalarModule`; standing alone its toggle is a player control. Keep where the Nova module drives it, strip its event. |
-| `ModulePhysicMaterial` | 1 | 0 | 0 | 6 | 0 | **Keep, scrubbed** (5 grip pads). The material choice is an editor option: fix it to the default or make it craft data. |
-| `ModuleSurfaceFX` | 0 | 0 | 0 | 0 | 0 | Classified KSP-side, but **keepable**: it asks `part.Modules[thrustProviderModuleIndex]` for `IThrustProvider`. If the Nova module implements that and sits at that index, it works unchanged (33 parts). |
-| `FXModuleAnimateThrottle` | 0 | 0 | 0 | 1 | 0 | Likewise keepable through `IEngineStatus` (30 engine parts). |
-| `FXModuleAnimateRCS` | 0 | 0 | 0 | 0 | 0 | Not keepable: it wants a `ModuleRCS` by type. Reimplement (it is small). |
-| `ModulePartVariants` | 0 | 0 | 0 | 1 | 0 | Classified KSP-side (`variants`): keep it as the *mechanism* that swaps meshes, textures and nodes; the choice is the server's. |
-
-For comparison, the ones that must not be kept: `ModuleControlSurface` has 14 actions, 6 PAW fields and 10 persistent fields; `ModuleParachute` 4 events, 2 actions, 6 persistent; `ModuleWheelMotor` 4 actions, 5 persistent and resource calls; `ModuleLight` 6 events, 12 persistent and resource calls. They can still be *used* as the force or animation engine under Nova's control (§11, decision 3), but not left alone.
-
 **Module indices.** Stock modules find each other by position in the part's module list. Stripping changes every position.
 
 <!-- census:indices -->
@@ -646,15 +510,7 @@ For comparison, the ones that must not be kept: `ModuleControlSurface` has 14 ac
 | `ModuleWheelSuspension` | `baseModuleIndex` | 14 | `GearFixed`, `GearFree`, `GearLarge`, … |
 <!-- /census:indices -->
 
-**What changes in `Install.TakeOver`.** Today: remove every module, clear resources, add `NovaPartModule`. Proposed:
-
-1. `SimulatedPart` (the server's answer to `ReportInstall`) already tells the client what a part is; it gains nothing for this. The keep-list is a constant in the client: a module's *class* is kept or not, independent of the part.
-2. Walk the prefab's modules in order. Remove the ones not on the list. **Put the Nova module at the index of the first removed module that others refer to** (engine, door animation, wheel deployment) rather than at the end, or add inert placeholder modules to preserve positions; then rewrite the kept modules' index fields. Preserving positions is simpler and is what stock's own configs assume.
-3. For each kept module, clear `Events`, `Actions` and `Fields[...].guiActive/guiActiveEditor`: a generic scrub, not per module.
-4. `prefab.Resources.Clear()` stays. Any kept module that asks for a resource would fail safe (it gets nothing) but the list above has none.
-5. The Nova module implements the interfaces stock's kept modules ask for: `IThrustProvider`, `IEngineStatus` (engines), `IScalarModule` (doors, lights, anything animated), `IPartMassModifier` (exists).
-
-**Risks.** A module that looks stateless and is not (state in private fields rebuilt in `OnStart`: fine; state changed by physics and never reset: breaks tree reuse). Stock modules that subscribe to `GameEvents` and act on staging or docking. `OnStart` ordering between a kept module and the Nova module. Each kept class needs one KSP-in-the-loop test that quickloads across a state change. `S` for the mechanism; the testing is where the time goes.
+Each kept class needs one KSP-in-the-loop test that quickloads across a state change. `S` for the mechanism; the testing is where the time goes.
 
 ### 4.4 Drop
 
@@ -678,14 +534,7 @@ For comparison, the ones that must not be kept: `ModuleControlSurface` has 14 ac
 | `ModuleScienceConverter` | 1 | 1 | `science` | L | `Large.Crewed.Lab` | data to science over time |
 <!-- /census:modules-drop -->
 
-| What goes | What replaces it |
-|---|---|
-| Stock science (`ModuleScienceExperiment` on 46 parts, containers, lab, converter, sensors, robot arms) | Nova science (arch milestone 8). The old design had a data store, the goo canister (samples with mass, exposure by opening) and the thermometer (atmospheric profile, long-term study). Every other experiment part needs a Nova experiment designed for it; until then 19 parts are blocked on `science`, and pods lose crew reports and storage with no loss of function. |
-| CommNet (`ModuleDataTransmitter` on 42 parts, `ModuleProbeControlPoint`, `ModuleKerbNetAccess`) | Nova comms: transmit power, gain, rate and reference distance per antenna, links allocated at world level (solver spec §5). All 27 stock command parts carry a `ModuleDataTransmitter` of their own; the old design gave every command part a default antenna the same way. KerbNet has no replacement planned. |
-| Crossfeed toggles (`ModuleToggleCrossfeed` on 18 decouplers; `fuelCrossFeed = False` on 37 parts) | D8: reach from staging, with feed marks. Nothing to build per part. |
-| Fuel lines (`CModuleFuelLine`) | D8. The `fuelLine` part should be hidden from the editor. It is the one part that never works. |
-| Contract hooks (`ModuleTestSubject` on 82 parts), experience (`ModuleTripLogger`, `ModuleExperienceManagement`) | Career state is the server's (D7). Nothing per part. |
-| PAW readouts (`ModuleOverheatDisplay`, `ModuleEnviroSensor`'s display) | Topics and the UI. |
+Stock science is on 46 parts (`ModuleScienceExperiment`); until Nova instruments are designed for them 19 parts are blocked on `science`. `ModuleDataTransmitter` is on 42 parts, and all 27 stock command parts carry one. `ModuleToggleCrossfeed` is on 18 decouplers, `fuelCrossFeed = False` on 37 parts, `ModuleTestSubject` on 82. `fuelLine` is the one part that never works.
 
 ### 4.5 Undecided
 
@@ -722,13 +571,7 @@ For comparison, the ones that must not be kept: `ModuleControlSurface` has 14 ac
 | `ModuleGroundCommsPart` | 1 | 1 | `deployed-science` | L | `DeployedSatDish` | deployed dish |
 <!-- /census:modules-owner -->
 
-These rows are undecided because each is a question of scope or of where a boundary falls, not of technique:
-
-- **`ModuleAblator` (8 heat shields).** Stock computes ablation from skin temperature, which is KSP's part-thermal physics, and subtracts Ablator, which is a resource. Either the client reports consumption (a store the server owns and physics drains, like a part destroyed by physics), or re-entry heating moves to the server (it cannot: it needs the airflow), or Ablator stops being a resource and becomes KSP-side part state that the server only saves. Recommendation in §11.
-- **ISRU (7 parts blocked; 11 modules, plus the converter recipes on `ModuleResourceConverter`).** As stock models it: Ore everywhere, a drill, one converter with four recipes, scanners that gate a map overlay, core heat that sets efficiency. Converters are ordinary processes and cheap. Everything else (a resource map per body, scanning, asteroid mining) is a game-design question.
-- **Inventories and EVA construction (`ModuleInventoryPart` on 32 parts, `ModuleCargoPart` on 359, ground parts).** Stock 1.11+ lets a kerbal carry parts and build with them. In Nova terms stored parts are mass in a container and construction is a structure change made in flight by the client. Whether Nova has this at all decides 17 parts directly and the 8 deployed-science parts after them.
-- **Deployed science (Breaking Ground, 8 parts)**, **asteroids and comets (the Sentinel, plus the 2 hidden body parts)**, **fireworks (2 parts)**: scope.
-- **`FlagSite`**: planted flags are vessels in stock.
+ISRU blocks 7 parts (11 modules, plus the converter recipes on `ModuleResourceConverter`). Inventories and EVA construction (`ModuleInventoryPart` on 32 parts, `ModuleCargoPart` on 359, ground parts) decide 17 parts directly and the 8 deployed-science parts after them. Deployed science is 8 parts, fireworks 2; asteroids and comets are the Sentinel plus the 2 hidden body parts. The heat shields with `ModuleAblator` are 8.
 
 ## 5. Work items
 
@@ -744,7 +587,7 @@ These rows are undecided because each is a question of scope or of where a bound
 | `generator` | Constant generator | - | exists |  | 2 | 2 |
 | `solar` | Fixed solar panel | - | exists |  | 2 | 2 |
 | `fuel-cell` | Fuel cell | - | exists |  | 2 | 2 |
-| `defs` | A definition for the part, in what the schema already simulates | S | data only, but a design decision per part: nothing is generated into `data/` (§11) |  | 42 | 42 |
+| `defs` | A definition for the part, in what the schema already simulates | S | data only, but a design decision per part: nothing is generated into `data/` (specs/part-data.md, decision 1) |  | 42 | 42 |
 | `keep` | Keep-list: selected stock modules stay on a taken-over prefab | S | a filter in Install.TakeOver plus a PAW/action scrub; the risk is in the list, not the code |  | 32 | 136 |
 | `variants` | Part variants chosen on the server, applied in KSP | M | craft field + variant in the structure hash + per-variant mass/cost in the schema; the stock module applies meshes and nodes | `keep` | 0 | 160 |
 | `decoupler-radial` | Radial decouplers | S | same server step as a stack decoupler; the joint is the surface attachment, the impulse sideways |  | 6 | 6 |
@@ -800,7 +643,7 @@ These rows are undecided because each is a question of scope or of where a bound
 
 ## 6. Part-level view and ordering
 
-This section orders the *work items* by how much of stock's behaviour each covers. It is not a schedule of which parts become Nova parts: that takes a design for each part (§11, decision 1; the backlog is §1.3). Read "works" below as "its stock behaviour would be covered", and the `defs` item as "a definition exists", however it came to.
+This section orders the *work items* by how much of stock's behaviour each covers. It is not a schedule of which parts become Nova parts: that takes a design for each part (the spec's decision 1; the backlog is §1.3). Read "works" below as "its stock behaviour would be covered", and the `defs` item as "a definition exists", however it came to.
 
 The per-part table is appendix A (all 483). To ask "how many parts work if we build X, Y, Z":
 
@@ -920,156 +763,13 @@ Counted from the configs:
 | Parts with `TechRequired`, `entryCost` and `cost` (career) | 461 |
 <!-- /census:schema -->
 
-### 7.1 What the port of the old design added
+The format already states everything of the old design's data (the spec's §9.1), but the server acts on only part of it; the rest is read strictly, kept, and listed (§1.2). The proposed additions are the spec's §9.2: none of them is made, and no editor yet sets them.
 
-The old design's data needed more than the schema had, and the schema now states all of it (`server/nova-server/src/defs.rs`, whose head documents every key). Nothing of it is simulated beyond what was simulated before; it is read strictly, kept, and listed (§1.2).
-
-| Added | For |
-|---|---|
-| `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank as a volume the craft divides (§3.2). Checked against the `[[tank]]` slices and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty. |
-| `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. `boiloff_per_day` is simulated (as `boiloff_per_s` was). |
-| `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass`, the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
-| `[ion_engine]` | The old ion-thruster model, whole. (The old nuclear engine is not carried over: §1.3.) |
-| `[rcs]`, `[reaction_wheel]`, `[probe]`, `crew_capacity` | Attitude hardware, the probe's stored-command ledger and SAS level, seats. |
-| `[battery] max_rate_w`, `[load] test_power_w` | The old battery's rate limit; the command module's switchable test load. |
-| `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
-| `[rtg]` | The old RTG: decay and heat. Its `power_w` is simulated as a constant generator. |
-| `[fuel_cell]`: `manifold_l`, `manifold_refill_l_per_s` | The old cell's internal reactant buffer. |
-| `[decoupler]`: `explosive_node`, `[[decoupler.crossfeed]]` | Which joint goes; the old per-decoupler crossfeed list, which D8 replaces. |
-| `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]`, `[landing_leg]`, `[radiator]` | One table per old module. |
-| `[effects]` | The Waterfall plume template the old patches named for two engines. |
-
-A complete tank, as ported (`data/Parts/Stock/fuelTank.toml`):
-
-```toml
-part = "fuelTank"
-dry_mass_kg = 250          # stock's mass: the patch leaves it alone
-
-# Stock holds 180 units of LiquidFuel and 220 units of Oxidizer (2000 kg); this
-# holds 800 L of RP-1 and 1200 L of Liquid Oxygen (2080 kg).
-[tank_volume]
-volume_l = 2000
-max_rate_l_per_s = 1000    # in or out, shared by the slices
-
-[[tank]]
-resource = "RP-1"
-capacity_l = 800
-
-[[tank]]
-resource = "Liquid Oxygen"
-capacity_l = 1200
-```
-
-### 7.2 What it still lacks
-
-Proposed further additions. None of these is made. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are from the table above. Where §7.1 has since added a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `crew_capacity`, `explosive_node`, the solar attributes), the added form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' and parachutes' attributes, variants, career data.
-
-```toml
-part = "liquidEngine2.v2"
-dry_mass_kg = 1500
-crew_capacity = 0                 # NEW. Seats. (21 parts)
-physicsless = false               # NEW? See below.
-
-# NEW: career data, or leave it in KSP's config (owner, §11).
-[career]
-tech = "generalRocketry"
-entry_cost = 3200
-cost = 1200
-
-# CHANGED: `[engine]` becomes `[[engine]]`. One entry per stock engine module;
-# `mode` groups entries of which one runs at a time (MultiModeEngine).
-[[engine]]
-id = "main"                       # NEW. Names the engine for FX, gimbal, modes.
-mode = "primary"                  # NEW, optional. (2 parts)
-thrust_n = 215000                 # at full throttle, in vacuum
-isp_curve = [[0, 320], [1, 250], [6, 0.001]]   # NEW, replaces isp_s: [pressure atm, Isp s]. (39 of 46 engines differ at 1 atm)
-thrust_transform = "thrustTransform"
-throttle_locked = false           # NEW. (12)
-allow_shutdown = true             # NEW. (11 cannot)
-spool_up_per_s = 0                # NEW. Throttle slew; a ramp trajectory. (16)
-alternator_w = 6000               # NEW. Electrical output at full thrust. (24 alternators)
-power_w = 0                       # NEW. Electrical input at full thrust (ion: 1 engine).
-velocity_curve = []               # NEW. [Mach, thrust multiplier]; jets. (7 with velCurve/atmCurve)
-density_curve = []                # NEW. [air density fraction, thrust multiplier]; jets.
-air_kg_per_s = 0                  # NEW. Intake air at full thrust; jets (replaces an IntakeAir propellant).
-
-[[engine.propellant]]
-resource = "LiquidFuel"
-ratio = 0.9
-
-[engine.gimbal]                   # NEW. (26 gimbal modules, none with per-axis ranges; one part has two)
-range_deg = 3
-transform = "Gimbal"
-response_deg_per_s = 0            # optional
-
-[[tank]]
-resource = "SolidFuel"
-capacity_l = 140
-initial_l = 140                   # NEW, optional; default full. (6 parts start empty: 3 ore tanks, 3 wings)
-private = true                    # NEW. Feeds only this part; no stage node, no transfer. (12 boosters; Ablator if it is a tank)
-
-[intake]                          # NEW. (12 parts)
-area_m2 = 0.006
-transform = "Intake"
-
-[rcs]                             # NEW. (7 modules)
-thrust_n = 1000                   # per nozzle
-isp_curve = [[0, 240], [1, 100]]
-thruster_transform = "RCSthruster"
-[[rcs.propellant]]
-resource = "MonoPropellant"
-ratio = 1
-
-[reaction_wheel]                  # NEW. (22)
-torque_nm = [5000, 5000, 5000]    # pitch, yaw, roll
-power_w = 240                     # at full torque on all axes
-
-[command]                         # CHANGED from `command = true`.
-minimum_crew = 0                  # (15 crewed, 12 uncrewed)
-sas_level = 1                     # 0..3 (ModuleSAS.SASServiceLevel); absent = none
-hibernation_factor = 0.01         # optional
-control_points = ["forward", "reverse"]   # names of transforms / orientations
-
-[decoupler]
-ejection_impulse_ns = 1000
-explosive_node = "top"            # NEW. Which joint goes. (13 are not `top`; radial ones use `srf`)
-both_sides = false                # NEW. Separators. (12)
-
-[deploy]                          # NEW. One per deployable thing; referenced by name.
-name = "panels"
-animation = "solarpanels"
-seconds = 5
-retractable = true
-starts_deployed = false
-
-[solar]
-power_w = 1640
-tracking = true                   # NEW. (9 panels unfold or track; 2 are covered today)
-pivot = "sunPivot"
-deploy = "panels"                 # gated by a [deploy]
-
-[light]                           # NEW. (ModuleLight is on 14 parts)
-power_w = 40
-
-[parachute]                       # NEW. (5 + the kerbal's)
-min_pressure_atm = 0.04
-deploy_altitude_m = 1000
-semi_deployed_drag = 1
-deployed_drag = 500               # or leave drag to the stock drag cubes (§11)
-
-[[variant]]                       # NEW. Only variants that change simulation facts. (12 change mass, 7 cost)
-name = "Bare"
-dry_mass_kg = -100                # delta, as stock states it
-cost = -50
-```
-
-Notes on what is deliberately not in the list:
+Census facts behind what the format deliberately leaves out (the spec's §9.3):
 
 - **Attach nodes** stay out of part files (D20): KSP reports them. The census agrees this is necessary: 41 player parts take nodes from model transforms, variants or modules; 405 give them in the config alone, and 15 have none (table in appendix B).
 - **Drag cubes** stay KSP's. Headless is fine: all 461 player parts have cubes cached in this install's `PartDatabase.cfg` (written by an earlier run with graphics) and 53 give one in their config. A *fresh* install started with `-nographics` cannot render cubes for the other 408 and will compute wrong drag; the harness should check that the cache exists (it lists 509 entries here).
 - **`physicsless`.** 45 player parts are `PhysicsSignificance = 1`: KSP gives them no rigid body and adds their mass to the parent. The server states each part's mass through `IPartMassModifier`; whether stock then moves a physicsless part's Nova-stated mass to its parent correctly is untested (§12). If not, the server needs the flag to fold the mass in itself.
-- **Crossfeed, `fuelCrossFeed`**: replaced by staging-derived reach (D8).
-- **Temperature limits** (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces: KSP physics; they stay in the `PART` config.
 - **`stand_in`** stays in the format for provisional values; no shipped definition uses it now.
 
 ## 8. What the protocols lack
@@ -1092,7 +792,7 @@ Notes on what is deliberately not in the list:
 
 ## 9. Could stock's configs be restated mechanically? (analysis only)
 
-**Nothing here is a plan to generate definitions.** By the rule of §11, a part has a definition only when it has been designed, and `data/` holds no generated file. This section keeps the earlier analysis because it measures something useful: how much of stock's parts the *simulated subset* of the schema could already express, which sizes the gap between "has a design" and "could have one cheaply".
+**Nothing here is a plan to generate definitions.** By the spec's decision 1, a part has a definition only when it has been designed, and `data/` holds no generated file. This section keeps the earlier analysis because it measures something useful: how much of stock's parts the *simulated subset* of the schema could already express, which sizes the gap between "has a design" and "could have one cheaply".
 
 The generator (`tools/stock-census/src/gen.rs`) restates stock's own configs: tonnes → kg, kN → N, one ElectricCharge → 1 kJ, one resource unit → one litre of stock's own resource, `ejectionForce` kN → N·s as `× 10` per side (stock applies the force for one 0.02 s frame, half to each side: `ModuleDecouple.cs`, `ModuleAnchoredDecoupler.cs`). Those are stock's numbers, not Nova's design: its tanks hold LiquidFuel and Oxidizer. Its output goes to `target/stock-census/generated/` and is read back through `nova_server::defs::read` in the same run, to check that the schema can say it.
 
@@ -1145,7 +845,7 @@ Why the rest are not written (a part can have several reasons): `deploy` 42, `ke
 
 What this says about the backlog (§1.3): of the 300 player parts with no design, the structural ones, the adapters, the nose cones and the Making History tanks need nothing the server lacks, only a design decision (for a structural part: that its mass is stock's). Three cautions apply to designing them, as they do to the parts already ported:
 
-1. **Lift.** A taken-over part loses every stock module, kept-class ones included, until the keep-list exists (§4.3): Mk2 fuselages and adapters lose body lift, engines and legs lose model rigging, nose cones lose heat glow. Do the keep-list (S) before anything a spaceplane is built from.
+1. **Lift.** A taken-over part loses every stock module, kept-class ones included, until the keep-list exists (the spec's §8.3): Mk2 fuselages and adapters lose body lift, engines and legs lose model rigging, nose cones lose heat glow. Do the keep-list (S) before anything a spaceplane is built from.
 2. **Variants.** What a part with model-switching variants looks like once `ModulePartVariants` is off its prefab is not known without running the game (§12): 51 player parts switch model objects, and many ported parts are among them.
 3. **Physicsless parts.** Mass is the one thing the server states for a part with no component, and for the 45 `PhysicsSignificance = 1` parts that path is unverified.
 
@@ -1255,14 +955,14 @@ What the converter noticed and did not change:
 
 These are unfinished rather than mis-scaled, and stay as the old design had them:
 
-1. **Only kerolox engines can burn a default tank.** Every LF/Ox tank defaults to RP-1 and oxygen; the methane, hydrogen and hypergolic engines burn nothing until a tank is filled for them, which no editor can do yet (§3.3).
+1. **Only kerolox engines can burn a default tank.** Every LF/Ox tank defaults to RP-1 and oxygen; the methane, hydrogen and hypergolic engines burn nothing until a tank is filled for them, which no editor can do yet (the spec's §6).
 2. **Tank contents were reconfigurable in the old editor with no limits**: any tank, any registered resource (solid propellant in a fuel tank, oxygen in a booster), presets that lived in the UI and were not finished, tiers reset by every edit (issue #20). The format now has `holds` to limit a volume, and the converter sets it on the solid boosters only; that line is not the old design's. Nor is `fixed_contents`, which the converter sets wherever the old patch listed a single resource (30 definitions: 14 solid motors, 13 hydrazine tanks and pods, 3 xenon tanks), so that those start with their contents while every other tank starts empty (`specs/design/tanks.md` TANK-29).
 3. **Stock propellant left on parts.** Eight cockpits and the Mk2 docking port keep stock MonoPropellant; the MPO probe keeps its LiquidFuel and Oxidizer, the MTM stage its 3800 units of xenon, ReStock Plus's Pug its built-in LF/Ox; the two fuel cells keep their stock ElectricCharge buffer. The pods that *were* converted (Mk1, Mk1-3, and ReStock Plus's) show what was intended. Under the new architecture the client strips every stock resource, so these parts simply hold nothing: the definitions should gain tanks or the omission should be confirmed.
 4. **The OKTO2 is the only part with the probe model** (`NovaProbeModule`: SAS level and the stored-command ledger). Every other core has `NovaCommandModule`, which has neither: most were left with stock's `ModuleSAS` still on the part, and three ReStock Plus drone cores have it removed with no SAS level stated. Because the built-in antenna patch matched `NovaCommandModule`, the OKTO2 alone has **no antenna**, and because its patch removes stock's ElectricCharge and adds no battery, **no battery** either.
 5. **Decoupler crossfeed lists** (`ALLOWED_RESOURCE`: RP-1 and oxygen, upward) are on the three stock radial decouplers only, and name only kerolox. Staging-derived reach (D8) replaces them; they are kept as `decoupler.crossfeed` and unused.
 6. **Stack separators were removed** in favour of a "full separation" toggle on every decoupler, which was editor state on the old component, not data. Nothing in a definition says a decoupler can separate both sides. ReStock Plus's two separators are defined as plain decouplers, one of them with no explosive node named.
 7. **Gimbals.** Two stock boosters (Clydesdale, Thoroughbred) lose stock's gimbal with no `gimbalRange` given, by an explicit removal. The gimbal *transform* in each definition is the part's own config's name for it; ReStock renames the transforms of stock's own engines in memory (§13), so the client should read the name from the prefab rather than trust the file.
-8. **Alternators were removed from every engine with nothing in their place**, as were the science modules of pods and cores (`ModuleScienceExperiment`, `ModuleScienceContainer`): consistent with the decisions of §11, listed in the second table.
+8. **Alternators were removed from every engine with nothing in their place**, as were the science modules of pods and cores (`ModuleScienceExperiment`, `ModuleScienceContainer`): consistent with the spec's decisions (§10), listed in the second table.
 9. **Engine class is a label**, not behaviour: `booster`, `sustainer`, `vacuum` (and `ionic`) only ever chose a line in the part list. There is no sea-level Isp anywhere in the old data; every engine has its vacuum Isp at every altitude.
 10. **The fuel cell's thresholds were code, not data** (start below 20 % charge, stop above 80 %): the converter writes them into the two definitions, where they are now data.
 11. **`testLoadRate = 1000`** is on all 29 command parts: a debug load for exercising the power system. Kept as `load.test_power_w`, unused; it may not belong in part data at all.
@@ -1271,45 +971,13 @@ These are unfinished rather than mis-scaled, and stay as the old design had them
 
 Not in the old data at all, and so not in any definition: atmospheric performance, throttle limits and spool-up, alternators, engine shrouds, variants, crew behaviour beyond a seat count, life support, parachutes, heat shields, wheels, anything aerodynamic.
 
-## 11. Decisions
-
-Decided by the owner, 2026-12-10:
-
-| # | Decision |
-|---|---|
-| 1 | **No part has an identity in Nova unless it has been explicitly designed.** A definition is checked in and hand-owned. Nothing is generated into `data/`; there is no default rule that gives an undesigned part propellants or a mass, and no fallback: a stock part with no definition is not a Nova part (not simulated, not launchable). The census generator (§9) is an analysis aid whose output stays under `target/`. |
-| 2 | **Nova's old design for stock parts is kept**, not replaced by stock's numbers: SI units (kg, N, J, W, litres); realistic-ish, gamer-friendly propellants and mixture ratios (kerolox, hydrolox, methalox, hypergolics, solids, xenon, hydrazine monopropellant); stock tanks converted to volumes with default contents (§3.2), such that a stock tank and engine have roughly the delta-v in Nova that they have in stock, with leeway for round propellant fractions (§3.4 measures it). The earlier stand-in files, which carried stock's LiquidFuel and Oxidizer at a litre per unit, are gone. |
-| 3 | **Definition files are checked in**, not generated at build. `data/Parts` was written once from the old patches (`just port-parts`) and is edited by hand from here on. |
-| 4 | **Stateless stock modules may stay** on a taken-over prefab (the keep-list, §4.3). **Nova owns all gameplay state.** |
-| 5 | **Driven systems are not "stock, driven".** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. A stock module is not kept running under Nova's control with its PAW scrubbed. (This overrides the earlier recommendation to drive stock's control-surface, wheel and parachute modules; the classifications of §4.2 and §4.5 that lean on it need revisiting.) |
-| 6 | **KSP's science system is discarded entirely.** Parts are physical instruments which over time may support a variety of experiments. What is built first is the physical model of the environment at the spacecraft (for example the temperature where it is), not experiments. |
-| 7 | **Inventories and EVA construction, ISRU, asteroids, fireworks and flags will all be redone later**: deferred, and their parts hidden. **KerbNet is dropped.** |
-| 8 | **Crewed pods: lay the foundation now.** A crewed pod counts as supported before life support exists. (`crew_capacity` is declared on the 14 pods that have a design; crew itself is not simulated.) |
-
-| 9 | **Hydrogen is working as intended.** A hydrolox stage on stock-sized tanks has about 40 % less delta-v than in stock (§3.4): hydrogen stages need bigger tanks. Nothing is resized for it. |
-| 10 | **The old nuclear engine is dropped entirely.** Nova will design its own nuclear thruster later, more immersive and technically founded, "not just magically throw hydrogen out the back for high-dV thrust". The LV-N and ReStock Plus's Cherenkov have no definition and are in the backlog (§1.3); the `[nuclear_engine]` table and the `ntr-lh2` mixture are gone from the format, the converter and this document. (The old patches and the old C# model remain in `legacy/configs/overrides` and `legacy/Nova.Core` as history, like the rest of the old design.) |
-| 11 | **Scaling errors in the old data are corrected**, through an explicit table in the converter (`CORRECTIONS`, §10.1); design choices are not touched (mixture ratios, Isp, thrust, and the hypergolic, solid and ion delta-v differences of §3.4 stand). |
-| 12 | **ModuleManager is fine and will be needed**: Nova runs alongside it, since other mods (ReStock among them) load through it. What stays true is D20: Nova does not use ModuleManager for its *own* data, which is its TOML files, and Nova's design must not depend on ModuleManager patches of its own. The consequence for where the server gets facts about parts is §13.3. |
-
-Still open:
-
-| # | Question | Recommendation |
-|---|---|---|
-| 13 | **What §10.2 leaves half-done**: the unconverted stock propellant on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. | Design decisions, one file each; a file edited by hand is then `# Hand-ported`. |
-| 14 | **The pod and core batteries** (§10.1): were the old per-class sizes deliberate? | Yes, by the old repository's commits; restored 2026-12-13 (`specs/design/decisions.md` DEC-22, for the owner to close). |
-| 15 | **The parts the old design removed** (§1.4): still removed? | Hide them in the client until jets and separators have a design. |
-| 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
-| 17 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |
-| 18 | **Career data** (`TechRequired`, `entryCost`, `cost`). Server definitions, or reported by KSP? | Reported by KSP (§13.3) until Nova has its own tech tree. |
-| 19 | **ReStock Plus definitions on an install without it** produce one warning each at every start (77). | Downgrade "part not loaded" from a warning for definitions under a directory named for a mod that is not installed, or ship them apart. |
-
 ## 12. What could not be determined without running the game
 
 - **What a part looks like with `ModulePartVariants` stripped.** 51 player parts switch model objects by variant (the Swivel's shroud, truss mount and bare variants among them). If the prefab is left with every object active, taken-over parts show all variants at once. The agent running KSP can check on the Swivel, which is in the slice.
 - **Whether stock moves a physicsless part's Nova-stated mass to its parent.** 45 player parts.
 - **The other designed parts in flight.** Run in the game on 2026-12-10: the slice craft with the ported numbers (`just harness-nova`, `harness-nova-fleet`, `harness-nova-failures`: every recomputed expectation held, the 29.885 s burn and the boil-off in levels and rates included), and a full stock install with all of `data/` (`just harness-nova-full`): all 146 defined stock parts are taken over, their prefabs left with the Nova module alone, no error in KSP's log or the server's, 77 warnings for ReStock Plus's definitions, and every scene including the editor opens. What has still not been done is to put any of the other 139 designed stock parts into a vessel: the server launches only its fixture crafts, and `slice` is the one craft on stock parts. Nothing has instantiated a pod, a leg, a panel, a docking port or a physicsless part with every stock module stripped.
 - **ReStock in the game.** Its 77 definitions are ported from the files of a real install (§13), but that install has never been started: what ModuleManager makes of the configs in memory, the ConfigCache it writes, and every point of §13.4 are read from files and source, not observed.
-- **Whether a kept stock module survives the Nova takeover in practice** (`OnStart` order, `GameEvents` subscriptions, a quickload with tree reuse). Reasoned from source in §4.3, not run.
+- **Whether a kept stock module survives the Nova takeover in practice** (`OnStart` order, `GameEvents` subscriptions, a quickload with tree reuse). Reasoned from source in the spec's §8.3, not run.
 - **Whether module-index rewriting or placeholders is the less fragile way** to keep `ModuleCargoBay`, `ModuleSurfaceFX` and the wheel submodules pointing at the right module.
 - **Whether the server's "joint above the part" is the right joint for radial decouplers and for stack decouplers mounted upside down.** Read from `catalog.rs`; not exercised.
 - **Part-on-part shadowing of solar panels.** Stock raycasts each frame. The server cannot; whether the client should report an exposure fraction, or shadowing is dropped, needs a look at what it costs.
@@ -1318,6 +986,8 @@ Still open:
 - **Localised titles** come from the `en-us` dictionary as the server reads them; KSP's own text is not compared.
 
 ## 13. ReStock, ModuleManager, and where the server gets its facts
+
+The rule for where the server takes each fact about a part is the spec's §2. This section is the install it was worked out on and what has still to be checked.
 
 ### 13.1 The modded install
 
@@ -1361,40 +1031,13 @@ Run over the modded install (`just stock-census --gamedata ~/games/KSP-restock/G
 
 So for ReStock the part *names* in the files are the names in the game, and nearly all of what changes is presentation that Nova's client must not break: the module and transform names of 139 stock parts differ in memory from every file on disk.
 
-### 13.3 Which facts the server takes from raw `PART` files, and where each should come from
+### 13.3 Status against the spec's sources of truth
 
-The server reads raw `.cfg` files (through `ksp-cfg`) for exactly two facts today. Dry mass, resources and modules are **not** read from them: they are Nova's (D20).
-
-| Fact | Today | On a ModuleManager install the file can be wrong because | Should come from |
-|---|---|---|---|
-| **That a part exists**, under which name | Before KSP connects: the `PART` nodes in the files. After `ReportInstall`: what KSP loaded (`LoadedPart.name`). | A patch can delete a part (`!PART`), clone one (`+PART`, a new name no file has), rename one (`@name`), or create one outright; `:NEEDS` makes any of these conditional on what else is installed. | **KSP's report**, as now. It is already the post-patch truth: a definition is matched to `AvailablePart.name`, so a cloned or renamed part is defined under the name it ends up with, and a deleted one is a warning. The files are only the offline answer. |
-| **A part's title** | Always the files (`title`, through the localisation dictionary), even after a report. A reported part no file names is called by its name. | `@title` patches; clones titled by their patch; the player's language is not English. | **KSP's report**: add the title to `LoadedPart` (`AvailablePart.title`, already localised and patched). Files only offline. *This is the one fact that is wrong today after a report.* |
-| Attach nodes, per variant | KSP's report; offline, the extracted file. | ReStock moves nodes on about 40 parts and replaces variants on many more. | KSP's report, as now. Already right. |
-
-Facts the server does not read from `PART` files but that have the same problem, because Nova's own files state them and a patch changes them in memory:
-
-| Fact | Where it is today | Recommendation |
-|---|---|---|
-| **Transform names** the client acts on (`engine.thrust_transform`, `engine.gimbal.transform`, `rcs.thruster_transform`, the solar and deploy names) | Nova's definition, written from the part's own unpatched config | **Report them**: the client reads them from the prefab's stock modules *before* it strips them, and they override the definition's. The definition's value is then the fallback for a part with no such stock module. ReStock renames these on stock engines; the old design copied them at load for the same reason. |
-| **Whether a part is offered to the player** (`category`, `TechHidden`) and career data | Not used yet | When the server needs them (an editor part list, a tech tree): from the report, not the files. ReStock Plus hides 52 of its parts only in memory. |
-| **Dry mass and contents** | Nova's definition | Stay Nova's: a mass patch by another mod does not reach a Nova part, by design. Where a mod changes what a stock part *is* (the Oscar-B under ReStock Plus), the definition is a design decision to make for that install (§10.2, 13). |
-
-**The rule this comes to: for anything about a part that KSP knows, KSP's report at `ReportInstall` is the truth, because it is taken from the compiled prefabs after every patch; the raw files are the offline fallback for when no KSP is connected, exactly as extracted attach nodes are.** That confirms the expectation, with one correction to current behaviour (titles) and one extension (transform names).
-
-Cases, by what a patch does to a part:
-
-- **Creates or clones** (`+PART`): KSP reports it; a definition naming it applies; before a report the server does not know it exists and a definition for it is a warning that the report clears. Nothing to change.
-- **Deletes** (`!PART`): KSP does not report it; its definition is a warning and is not used. Before a report the server would offer it; the report corrects that before any game starts, since no game starts without a report except in `--dev`.
-- **Renames** (`@name`): a new part as far as Nova is concerned; a definition must name the name it ends up with.
-- **Edits**: only the title and the transform names reach the server, as above.
-
-**ModuleManager's ConfigCache for the offline case.** After a run, ModuleManager writes `GameData/ModuleManager.ConfigCache`: the whole patched config database as `UrlConfig` nodes in ConfigNode text, which `ksp-cfg` could parse, with a hash of the unpatched files (`ModuleManager.ConfigSHA`) by which it decides whether the cache is still valid. It would give the offline server the post-patch part list and titles. It is **not worth reading now**: the offline server is a development and test mode, the cache exists only after a game run on that install and is stale after any file change (so the server would have to reproduce ModuleManager's hash to trust it), it still holds localisation tags rather than titles, and it does not have the attach nodes that come from models, which is the other thing an offline server lacks. If offline use of a modded install becomes real (a headless server with no KSP), the better source is the same as for attach nodes: a file *extracted from KSP's report* on that install (`just extract-attach-nodes` already writes one; it would grow titles and transform names), not a second parser for another mod's cache.
-
-**Position.** Nova runs alongside ModuleManager and expects it on any modded install. Nova never requires it, never ships a patch for it, and takes nothing of its own from it. The server reads raw files only for what it needs before KSP speaks.
+The server reads raw `.cfg` files (through `ksp-cfg`) for exactly two facts today: that a part exists (before KSP connects: the `PART` nodes in the files; after `ReportInstall`: what KSP loaded) and a part's title (always the files, even after a report; a reported part no file names is called by its name). **The title is the one fact that is wrong today after a report**: `LoadedPart` does not carry `AvailablePart.title`. Transform names are taken from Nova's definition, written from the part's own unpatched config, not reported. Whether a part is offered to the player and career data are not used yet. `just extract-attach-nodes` already writes a file extracted from KSP's report; it would grow titles and transform names. ReStock Plus hides 52 of its parts only in memory.
 
 ### 13.4 What needs a check in the game
 
-None of §13.3 has been run. To settle it:
+None of the spec's §2 (sources of truth) has been run on a modded install. To settle it:
 
 1. That `ReportInstall` on the modded install lists ReStock Plus's parts under the names the definitions use, and none of the parts ModuleManager hides is missing (hidden is not unloaded).
 2. That Nova's client, which strips every stock module from a taken-over prefab, coexists with ReStock's own modules (`ModuleRestockConstraints`, `ModuleRestockDepthMask`, …) and with a ReStock-swapped model: whether those are stripped too, and what the part then looks like. This is the keep-list question (§4.3) with a mod's modules in it.
@@ -1406,7 +1049,7 @@ Proposed changes to `specs/architecture.md` (not made here; that document is edi
 
 - **D20**: replace "There is no ModuleManager" with "Nova's own data is never a ModuleManager patch and nothing of Nova's is written into `PART` configs; ModuleManager may be present, and is expected on a modded install, for other mods."
 - **§3 and §5.6, the table of sources**: a part's **title** moves from "KSP's `PART` config" to "KSP's report; the `PART` config before one". Add a row for **transform names**: "KSP's report, from the prefab's stock modules before they are stripped; Nova's definition where the prefab has none".
-- **§5.6**: state the rule of §13.3 once, for every fact KSP knows about a part, and that raw files are an offline fallback only.
+- **§5.6**: state the rule of the spec's §2 once, for every fact KSP knows about a part, and that raw files are an offline fallback only.
 - **`proto/nova_control.proto`, `LoadedPart`**: add `title`, and the transform names (thrust, gimbal, RCS; deploy animations when deployables exist); later `category` and `tech_hidden`.
 - **§5.6 example**: the LV-909 example still shows stock's LiquidFuel and 345 s.
 

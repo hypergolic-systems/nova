@@ -1,4 +1,4 @@
-//! The tables of `specs/stock-parts.md`, by name.
+//! The tables of `tools/stock-census/README.md`, by name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
