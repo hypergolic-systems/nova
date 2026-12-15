@@ -32,33 +32,9 @@
   import { useNovaConnection } from '@nova/topic-client/svelte';
   import ScienceView from './science/ScienceView.svelte';
   import CrewView from './crew/CrewView.svelte';
+  import { RACK_DEFAULTS, RACK_STORAGE_KEY, readRackSections, type SectionId } from './rack-storage';
 
-  type SectionId =
-    | 'system'
-    | 'power'
-    | 'thermal'
-    | 'prp'
-    | 'tank'
-    | 'science'
-    | 'crew';
-
-  const STORAGE_KEY = 'nova.rack.sections';
-
-  // Default disposition: power open on first load; everything else
-  // collapsed so the rack reads as a compact spine beneath the
-  // always-visible vessel header until the player explicitly opens
-  // a subsystem.
-  const DEFAULTS: Record<SectionId, boolean> = {
-    system: false,
-    power: true,
-    thermal: false,
-    prp: false,
-    tank: false,
-    science: false,
-    crew: false,
-  };
-
-  let open = $state<Record<SectionId, boolean>>({ ...DEFAULTS });
+  let open = $state<Record<SectionId, boolean>>({ ...RACK_DEFAULTS });
 
   // Each view publishes its current content presence here via a
   // $bindable `hasContent` prop. Default true so the section renders
@@ -77,16 +53,13 @@
   });
 
   onMount(() => {
+    let raw: string | null = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<Record<SectionId, boolean>>;
-      for (const k of Object.keys(DEFAULTS) as SectionId[]) {
-        if (typeof parsed[k] === 'boolean') open[k] = parsed[k] as boolean;
-      }
+      raw = localStorage.getItem(RACK_STORAGE_KEY);
     } catch {
-      /* corrupt storage — keep defaults silently */
+      /* storage disabled — keep defaults */
     }
+    Object.assign(open, readRackSections(raw));
   });
 
   $effect(() => {
@@ -100,7 +73,7 @@
       crew: open.crew,
     };
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      localStorage.setItem(RACK_STORAGE_KEY, JSON.stringify(snapshot));
     } catch {
       /* quota / disabled — ignore */
     }
