@@ -455,7 +455,8 @@ harness-nova-failures: harness-nova-install
 # The mod attached to a server it did not start (NOVA_SERVER_ATTACH, as
 # GameData/Nova/attach.txt does on the laptop): the handshake and a launch
 # against a server this recipe runs, KSP's log copied to the mod's
-# PluginData; then an address nothing listens on, reported to the player.
+# PluginData; then an address nothing listens on, and a setting with no
+# port, each reported to the player.
 harness-nova-attach: harness-nova-install server-build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -477,6 +478,8 @@ harness-nova-attach: harness-nova-install server-build
     rm -f "$copy"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
         --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47619 --ksp-env NOVA_SERVER_TOKEN=attachtest run nova-no-server --allow-log-errors
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
+        --ksp-env NOVA_SERVER_ATTACH=localhost run nova-no-server --allow-log-errors
 
 # Regenerate the attach nodes checked in for servers that run with no KSP
 # (server/nova-server/fixtures/extracted/attach-nodes.toml): boot KSP, and

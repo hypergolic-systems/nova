@@ -1395,10 +1395,12 @@ fn no_server(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["state"] == "Failed" && s["active"] == false, "with no server to start, the link is failed and Nova is not in charge")?;
     let why = s["failure"].as_str().unwrap_or("").to_string();
     ctx.step(format!("  failure: {why}"));
-    // Attached (`just harness-nova-attach`), nothing listens at the address.
-    match s["attach"].as_str() {
-        Some(control) => ctx.check(why.contains(&format!("could not reach nova-server at {control}")), "the failure names the address the mod could not reach")?,
-        None => ctx.check(why.contains("nova-server is not installed at"), "the failure says what is wrong")?,
+    // Attached (`just harness-nova-attach`), nothing listens at the address,
+    // or the setting is wrong (NOVA_SERVER_ATTACH with no port).
+    match (s["attach"].as_str(), s["attach_setting"] == true) {
+        (Some(control), _) => ctx.check(why.contains(&format!("could not reach nova-server at {control}")), "the failure names the address the mod could not reach")?,
+        (None, true) => ctx.check(why.contains("environment NOVA_SERVER_ATTACH") && why.contains("is not <host>:<port>"), "the failure names the attach setting and what is wrong with it, and no server was started")?,
+        (None, false) => ctx.check(why.contains("nova-server is not installed at"), "the failure says what is wrong")?,
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     while nova(ctx, "failure_dialog", json!({}))? != true {

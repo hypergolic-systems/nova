@@ -572,6 +572,8 @@ namespace Nova.Client {
         // Attached, there is no process of the mod's: no pid, not running.
         ["attach"] = attach != null ? attach.Control : null,
         ["attach_source"] = attach != null ? attach.Source : null,
+        // An attach setting was found, whether or not it could be read.
+        ["attach_setting"] = attaching,
         ["server_running"] = server.Running,
         ["server_pid"] = a != null ? a.Pid : 0,
         ["control"] = attach != null ? attach.Control : a != null ? a.Control : null,

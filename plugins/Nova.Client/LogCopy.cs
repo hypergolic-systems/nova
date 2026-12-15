@@ -13,12 +13,19 @@ namespace Nova.Client {
     static readonly object gate = new object();
     static StreamWriter writer;
 
-    // Truncates the file. Messages come on any thread.
+    // Truncates the file. Messages come on any thread. A file that cannot
+    // be opened (not writable, held by the sync tool) is a warning, and the
+    // game goes on with no copy.
     public static void Start(string path) {
       lock (gate) {
         if (writer != null) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(path));
-        writer = new StreamWriter(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+        try {
+          Directory.CreateDirectory(Path.GetDirectoryName(path));
+          writer = new StreamWriter(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+        } catch (Exception e) {
+          Log.Warn("KSP's log is not copied to " + path + ": " + e.Message);
+          return;
+        }
       }
       Application.logMessageReceivedThreaded += Write;
     }
