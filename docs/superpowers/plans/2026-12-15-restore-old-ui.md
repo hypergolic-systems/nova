@@ -17,7 +17,8 @@
 
 ## Decisions (settled 2026-12-15)
 
-1. **The editor toolbar (Task 8).** Nova hides stock's entire top toolbar and draws its own in its place. Craft operations go to the server; what only KSP can do goes through a new `NovaEditorToolbar` topic in `Nova.Client.Dragonglass`.
+1. **The editor toolbar (Task 8).** Nova hides stock's entire top toolbar and draws its own in its place. Every action the toolbar takes goes to nova-server's WebSocket: craft operations are the server's own commands; what only KSP can do (tool mode, symmetry, snap, panels, exit, launch) is a command the server passes to KSP as a control-channel directive. KSP's editor state (current tool, panel, symmetry) is visual state and may reach the UI through Dragonglass, read-only.
+4. **Layering (owner, 2026-12-15).** The UI never takes an action in the game through Dragonglass: every action goes to nova-server's WebSocket, and the server directs KSP. Dragonglass carries only what KSP owns visually (pointer, attitude, editor tool state, part highlights) to the UI, plus host configuration (scene routes, capabilities).
 2. **Where the staging stack sits (Task 7).** Where stock puts it: the right edge, bottom-anchored, in the editor and in flight. The rack docks right above it, its height capped to clear the stack.
 3. **Flight's staging stack (tasks 6, 7).** In scope: flight uses Nova's stack too (live mode), fed by a new `VESSEL_STAGING` topic, which closes porting issues #64 (STAGE-40) and #65 (STAGE-41).
 
@@ -27,6 +28,7 @@
 - Restore old files byte-for-byte first and commit that, then make the rewiring changes in separate commits, so each diff against `70cd545^` shows only the rewiring.
 - The look is the old theme: Dragonglass's tokens plus `theme/nova-overrides.css` (translucent teal-dark panels, IBM Plex Sans/Mono, the mint accent, the `.nova-surface` grain, per-resource colours from `resource-codes.ts`). Fonts are bundled (`theme/fonts.ts`), never fetched.
 - No new visual language. A control the old UI never had (a feed mark, a light switch, a refusal line) is drawn with the old components (`Chip`, `Subheading`, `SegmentGauge`, `Modal`, the old `AccordionSection`) in the old tokens.
+- The UI never sends an action to the game through Dragonglass (Decision 4); actions go to nova-server, which directs KSP.
 - No change to Dragonglass. Nova's UI may import from `@dragonglass/instruments` what it imports today (navball, tapes, `ContextMenu`), but the staging stack is Nova's code, in both scenes.
 - Text a player reads names things by title, never by id. Commands keep their pending state until the server answers.
 - Commit messages end with the HAPI credit and the `Co-Authored-By` line.
@@ -154,17 +156,18 @@ The look is the KSP-style stack the old mod showed in the editor: the cards, par
 
 **Files:**
 - Create: `components/editor/EditorToolbar.svelte` (the bar across the top, drawn in the old look); `components/craft/OpenCraftDialog.svelte`, `components/craft/SaveCraftDialog.svelte` (the old `Modal` chassis; contents from today's `CraftBrowser` and `CraftBar`: the list from `CRAFT_FILES` with open, rename and delete; the name and description with save); `components/editor/toolbar.test.ts`
-- Create: `plugins/Nova.Client.Dragonglass/EditorToolbarTopic.cs` (ops that run stock's own editor actions, as `EditorHooks.cs` does: switch the parts / action groups / crew / cargo panels, editor tool mode, symmetry, angle snap, coordinate space, exit the editor, launch); modify `plugins/Nova.Client/Patches.cs` (hide stock's top toolbar, keeping stock's undo keys patched into commands as today)
+- Modify: `proto/nova_topics.proto` (a command `EditorAction { kind, arg }` for panel / tool / symmetry / snap / coordinate space / exit / launch; bump the protocol) and `proto/nova_control.proto` (a directive carrying it to KSP; bump the protocol); `server/nova-server/src/core.rs` (accept the command while KSP is in the editor, refuse it with a message otherwise, pass it on as the directive; tests through the protocol); `ui/packages/topic-client` and its mock; `specs/topic-protocol.md`
+- Create: `plugins/Nova.Client/EditorActions.cs` (carries out the directive with stock's own editor actions, as `EditorHooks.cs` does); `plugins/Nova.Client.Dragonglass/EditorStateTopic.cs` (read-only: the current panel, tool, symmetry count, snap and coordinate space, published when they change; no ops); modify `plugins/Nova.Client/Patches.cs` (hide stock's top toolbar, keeping stock's undo keys patched into commands as today)
 - Delete: `components/craft/CraftBar.svelte`, `components/craft/CraftBrowser.svelte`
 - Keep: `craft/model.ts`, `craft/craft.test.ts`, `craft/server-e2e.test.ts` (retargeted to the dialogs)
 
 **Interfaces:**
 - Consumes: the craft commands and `EditorCraft.unsaved` as `CraftBar` uses them today; Launch as stock's Launch button does under Nova.Client today (`Patches.cs`).
-- Produces: topic `NovaEditorToolbar` (state: which panel, tool, symmetry count, snap, coordinate space; ops: `panel(name)`, `tool(name)`, `symmetry(delta)`, `snap()`, `space()`, `exit()`, `launch()`).
+- Produces: the topic command `EditorAction` (to nova-server) and its control-channel directive (to KSP); the Dragonglass topic `NovaEditorState` (KSP → UI, read-only: panel, tool, symmetry count, snap, coordinate space).
 
 - [ ] First step: list every control on stock's editor top toolbar from `~/dev/ksp-src/Assembly-CSharp/EditorLogic.cs` (`partPanelBtn`, `actionPanelBtn`, `crewPanelBtn`, `cargoPanelBtn`, `switchEditorBtn`, `editorBtnStateToggle`, `newBtn`, `loadBtn`, `saveBtn`, `launchBtn`, `exitBtn`, `steamBtn`, `coordSpaceBtn`, `radialSymmetryBtn`, `flagBrowserButton`, the craft name field) and where each goes: a Nova button, a server command, or dropped with a reason (for example `steamBtn`, `switchEditorBtn`). Put the list at the top of `EditorToolbar.svelte` and in the task report.
-- [ ] Tests: the e2e cases of `craft/server-e2e.test.ts` (save, new, open, rename, delete, unsaved) pass through the toolbar and dialogs; a refused save shows the server's message in the dialog (Review Focus 3); `toolbar.test.ts`: each button sends its op or command once, and the state from `NovaEditorToolbar` lights the current panel, tool and symmetry.
-- [ ] Implement the UI, then the C#: `just client-build`; `just harness-nova-editor` passes (its hooks drive stock's editor events directly and must keep working with the toolbar hidden). Commit.
+- [ ] Tests: the e2e cases of `craft/server-e2e.test.ts` (save, new, open, rename, delete, unsaved) pass through the toolbar and dialogs; a refused save shows the server's message in the dialog (Review Focus 3); `toolbar.test.ts`: each button sends its command to nova-server once (nothing through Dragonglass), and the state from `NovaEditorState` lights the current panel, tool and symmetry; server tests: `EditorAction` in the editor becomes the directive, outside the editor it is refused with a message and nothing is sent.
+- [ ] Implement the server, the UI, then the C#: `just server-test`; `just client-build`; `just harness-nova-editor` passes (its hooks drive stock's editor events directly and must keep working with the toolbar hidden). Commit.
 
 ### Task 9: Remove the redesign
 
