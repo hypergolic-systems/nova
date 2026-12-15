@@ -253,6 +253,7 @@ fn fire_and_burn(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeri
     let mut separate = Vec::new();
     for id in &stage.parts {
         let Some(part) = vessel.part_mut(*id) else { continue };
+        part.fired = true;
         if part.def().is_some_and(|d| d.engine.is_some()) {
             part.ignited = true;
         }

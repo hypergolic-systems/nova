@@ -243,7 +243,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     .def()
                     .is_some_and(|d| d.engine.is_some())
                     .then_some(pb::EngineState { active: p.ignited }),
-                activated: p.ignited,
+                activated: p.fired,
                 ..Default::default()
             })
             .collect(),
@@ -423,6 +423,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             battery,
             feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
             ignited: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.active)),
+            fired: st.is_some_and(|s| s.activated),
             fuel_cell_running: cell.is_some_and(|f| f.is_active),
             manifold,
             rtg_since,

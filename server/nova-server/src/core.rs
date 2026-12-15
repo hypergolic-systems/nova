@@ -2587,6 +2587,12 @@ impl Core {
         };
         if c.vessel != 0 {
             return self.op_restage(c.vessel, |stages, next, parts| {
+                // A part whose stage has fired is in no stage still to fire
+                // and goes in none (STAGE-40): firing it again would do
+                // nothing, but it would leave with another stage.
+                if let Some(p) = c.parts.iter().filter_map(|id| parts.iter().find(|p| p.id == *id)).find(|p| p.fired || p.ignited) {
+                    return Err(craft::DocError::Refused(format!("{} has already fired", p.title())));
+                }
                 staging::set_stage(stages, next, &c.parts, target, |id| {
                     parts.iter().find(|p| p.id == id).map(|p| staging::Named { title: p.title(), stageable: p.def().is_some_and(craft::stageable) })
                 })
@@ -2828,6 +2834,7 @@ impl Core {
         let mut decouplers = Vec::new();
         for part_id in stage.parts {
             let Some(part) = v.part_mut(part_id) else { continue };
+            part.fired = true;
             if part.is_decoupler() {
                 decouplers.push(part_id);
             }

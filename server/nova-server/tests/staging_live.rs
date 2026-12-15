@@ -443,3 +443,60 @@ fn stage_41_a_reorder_the_player_cannot_make_is_refused_with_a_message_and_chang
     let name = rig.core.world().vessels[&debris].name.clone();
     assert!(r.message.contains(&name), "{}", r.message);
 }
+
+#[test]
+fn stage_40_41_a_part_whose_stage_has_fired_goes_in_no_stage_still_to_fire() {
+    let mut rig = Rig::new("fired");
+    let (v, p) = (rig.vessel, rig.parts.clone());
+    let (upper, booster) = (p[4], p[7]);
+    rig.subscribe(v);
+    // The booster lights: its stage has fired, the engine burns on.
+    rig.stage();
+    assert!(rig.core.world().vessels[&v].part(booster).unwrap().fired);
+    let order = rig.order(v);
+    let frames = rig.staging.len();
+    use tp::set_part_stage::To;
+    for to in [To::NewStageAt(0), To::Stage(rig.last(v).stages[1].id), To::Unstaged(true)] {
+        let (r, _) = rig.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![upper, booster], to: Some(to), vessel: v }));
+        assert_eq!(r.status, tp::CommandStatus::Refused as i32, "{}", r.message);
+        assert_eq!(r.message, "LV-T45 Engine has already fired");
+    }
+    assert_eq!(rig.order(v), order, "nothing moved, not even the part that could have");
+    assert_eq!(rig.staging.len(), frames);
+
+    // The decoupler fires: it has fired too, wherever it went.
+    rig.stage();
+    let debris = *rig.core.world().vessels.keys().find(|id| **id != v).unwrap();
+    assert!(rig.core.world().vessels[&debris].part(p[5]).unwrap().fired);
+}
+
+#[test]
+fn stage_41_an_empty_stage_added_in_flight_stays_through_a_separation_and_a_break_up() {
+    let mut rig = Rig::new("empty-stays");
+    let (v, p) = (rig.vessel, rig.parts.clone());
+    rig.subscribe(v);
+    rig.ok(Op::AddStage(tp::AddStage { at: 3, vessel: v }));
+    let added = rig.last(v).stages[3].id;
+
+    // The booster lights and the decoupler drops it: the empty stage stays
+    // on the vessel, and the piece has none of it.
+    rig.stage();
+    rig.stage();
+    let now = rig.last(v);
+    check(&now);
+    assert_eq!(parts_of(&now), vec![vec![p[4]], vec![]]);
+    assert_eq!(now.stages[1].id, added);
+    let debris = *rig.core.world().vessels.keys().find(|id| **id != v).unwrap();
+    assert!(rig.order(debris).is_empty(), "{:?}", rig.order(debris));
+
+    // Physics breaks off the RTG: the empty stage stays still.
+    rig.frame(vec![cp::event::Kind::VesselSplit(cp::VesselSplit { vessel: v, new_vessels: vec![cp::PartSet { parts: vec![p[1]], kinematics: None }] })]);
+    let now = rig.last(v);
+    assert_eq!(ids_of(&now), vec![now.stages[0].id, added]);
+    let piece = *rig.core.world().vessels.keys().find(|id| **id != v && **id != debris).unwrap();
+    assert!(rig.order(piece).is_empty());
+
+    // Emptied by a command, a stage goes; added empty, it stays until removed.
+    rig.ok(Op::RemoveStage(tp::RemoveStage { stage: added, vessel: v }));
+    assert_eq!(parts_of(&rig.last(v)), vec![vec![p[4]]]);
+}

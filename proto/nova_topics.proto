@@ -348,7 +348,8 @@ message VesselStaging {
   // `preview` is what the stage gives from here on, by the editor's rule
   // (STAGE-29) on the vessel as it is now: what is already burning burns
   // until the next stage would be fired, then each stage fires in order
-  // and burns. Vacuum figures; the ratio against 9.80665 m/s².
+  // and burns. For the conditions the player chooses (STAGE-62); in flight
+  // the thrust-to-weight ratio is against gravity where the vessel is.
   repeated CraftStage stages = 2;
   // The id of the stage that fires next (stages[0]); zero when nothing is
   // left to fire.

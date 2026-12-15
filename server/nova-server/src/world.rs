@@ -280,6 +280,10 @@ pub struct Part {
     pub feeds: Vec<i32>,
     /// Engines: staged, so the throttle applies.
     pub ignited: bool,
+    /// Its stage has fired (an engine lit, a decoupler released): it is
+    /// in no stage still to fire, and cannot be put back in one
+    /// (specs/design/staging.md STAGE-40).
+    pub fired: bool,
     /// Fuel cells: switched on by the controller.
     pub fuel_cell_running: bool,
     /// Fuel cells: their own store of reactants.
@@ -594,8 +598,17 @@ impl Vessel {
 
     /// Restores the "root first, parents before children" order, keeping
     /// siblings in their current relative order, and drops stage entries for
-    /// parts that are gone.
+    /// parts that are gone. A stage that loses its last part goes; an empty
+    /// stage the player added stays until it is removed or filled and
+    /// emptied (specs/topic-protocol.md §5.7).
     fn normalise(&mut self) {
+        self.normalise_keeping(true);
+    }
+
+    /// [`Self::normalise`]; `keep_added: false` drops every stage left
+    /// empty, as for a piece that has just come off a vessel: the empty
+    /// stages are the vessel's, not the piece's.
+    fn normalise_keeping(&mut self, keep_added: bool) {
         let ids: BTreeSet<PartId> = self.parts.iter().map(|p| p.id).collect();
         let mut placed: BTreeSet<PartId> = BTreeSet::new();
         let mut rest = std::mem::take(&mut self.parts);
@@ -618,10 +631,11 @@ impl Vessel {
             }
         }
         let before = self.stage_numbers();
-        for stage in &mut self.stages {
+        self.stages.retain_mut(|stage| {
+            let held = stage.parts.len();
             stage.parts.retain(|id| ids.contains(id));
-        }
-        self.stages.retain(|s| !s.parts.is_empty());
+            !stage.parts.is_empty() || (keep_added && held == 0)
+        });
         self.keep_marks(&before);
         self.part_kinematics.retain(|k| ids.contains(&k.part));
     }
@@ -908,6 +922,7 @@ impl World {
                 battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false, gauge: Gauge::Nominal }),
                 feeds: cp.feeds.to_vec(),
                 ignited: false,
+                fired: false,
                 fuel_cell_running: false,
                 // Primed (the old `ComponentFactory.CreateFuelCell`).
                 manifold: pd.fuel_cell.as_ref().and_then(|c| c.manifold).map(|m| Manifold {
@@ -1024,10 +1039,9 @@ impl World {
                     p.parent = 0;
                 }
             }
-            let mut stages = v.stages.clone();
-            for s in &mut stages {
-                s.parts.retain(|id| members.contains(id));
-            }
+            // Its stages are the vessel's with its own parts in them
+            // (`normalise_keeping` takes the others out).
+            let stages = v.stages.clone();
             let next_stage_id = v.next_stage_id;
             let mut new = Vessel {
                 bus_gauge: Default::default(),
@@ -1052,7 +1066,7 @@ impl World {
                 sunlit: v.sunlit,
                 fault: None,
             };
-            new.normalise();
+            new.normalise_keeping(false);
             new.kind = new.classify();
             self.vessels.insert(id, new);
         }
