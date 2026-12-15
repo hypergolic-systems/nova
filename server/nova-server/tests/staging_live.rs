@@ -500,3 +500,71 @@ fn stage_41_an_empty_stage_added_in_flight_stays_through_a_separation_and_a_brea
     rig.ok(Op::RemoveStage(tp::RemoveStage { stage: added, vessel: v }));
     assert_eq!(parts_of(&rig.last(v)), vec![vec![p[4]]]);
 }
+
+#[test]
+fn stage_40_41_a_quickload_after_a_reorder_puts_back_the_saved_order_ids_next_and_fired_parts() {
+    let mut rig = Rig::new("quickload");
+    let (v, p) = (rig.vessel, rig.parts.clone());
+    let (upper, decoupler, booster) = (p[4], p[5], p[7]);
+    rig.subscribe(v);
+    // The booster lights (its stage has fired); the player puts the upper
+    // engine first and adds an empty stage at the end.
+    rig.stage();
+    let s = rig.last(v);
+    rig.ok(Op::MoveStage(tp::MoveStage { stage: s.stages[1].id, to: 0, vessel: v }));
+    rig.ok(Op::AddStage(tp::AddStage { at: 2, vessel: v }));
+    let saved = rig.last(v);
+    check(&saved);
+    assert_eq!(parts_of(&saved), vec![vec![upper], vec![decoupler], vec![]]);
+    let saved_vessel = rig.core.world().vessels[&v].clone();
+
+    // Quicksave: it completes when KSP's snapshot comes.
+    let id = rig.next;
+    rig.next += 1;
+    let out = rig.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+    let snapshot = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SnapshotRequest(s)) => Some(s.id),
+            _ => None,
+        })
+        .expect("the save waits for KSP's snapshot");
+    rig.seq += 1;
+    rig.ut += 0.02;
+    let input = cp::FrameInput {
+        seq: rig.seq,
+        epoch: rig.core.epoch(),
+        ut: rig.ut,
+        warp_rate: 1.0,
+        separations_applied: u32::MAX,
+        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
+        ..Default::default()
+    };
+    rig.control(cp::client_to_server::Kind::Frame(input));
+
+    // Changed again after the save: the order turned back, the empty stage gone.
+    let added = saved.stages[2].id;
+    rig.ok(Op::RemoveStage(tp::RemoveStage { stage: added, vessel: v }));
+    rig.ok(Op::MoveStage(tp::MoveStage { stage: saved.stages[0].id, to: 1, vessel: v }));
+    assert_eq!(parts_of(&rig.last(v)), vec![vec![decoupler], vec![upper]]);
+
+    // Quickload: the saved order, with the same ids and the same stage
+    // next, the empty stage back, and the booster still fired.
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    let loaded = rig.last(v);
+    check(&loaded);
+    assert_eq!(ids_of(&loaded), ids_of(&saved));
+    assert_eq!(parts_of(&loaded), parts_of(&saved));
+    assert_eq!(loaded.next, saved.next);
+    let vessel = &rig.core.world().vessels[&v];
+    assert!(vessel.part(booster).unwrap().fired);
+    assert_eq!(vessel.stages, saved_vessel.stages);
+    assert_eq!(vessel.next_stage_id, saved_vessel.next_stage_id, "no id is handed out twice after a load");
+    let marks = |v: &nova_server::world::Vessel| v.parts.iter().map(|p| (p.id, p.feeds.clone())).collect::<Vec<_>>();
+    assert_eq!(marks(vessel), marks(&saved_vessel));
+
+    // And it carries on from there: staging fires the saved first stage.
+    rig.stage();
+    assert!(rig.core.world().vessels[&v].part(upper).unwrap().ignited);
+}

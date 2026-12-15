@@ -348,8 +348,9 @@ message VesselStaging {
   // `preview` is what the stage gives from here on, by the editor's rule
   // (STAGE-29) on the vessel as it is now: what is already burning burns
   // until the next stage would be fired, then each stage fires in order
-  // and burns. For the conditions the player chooses (STAGE-62); in flight
-  // the thrust-to-weight ratio is against gravity where the vessel is.
+  // and burns. The figures are for the conditions the player chooses, and
+  // in flight the thrust-to-weight ratio is against gravity where the
+  // vessel is (STAGE-62).
   repeated CraftStage stages = 2;
   // The id of the stage that fires next (stages[0]); zero when nothing is
   // left to fire.
@@ -1237,8 +1238,8 @@ enum EditorActionKind {
   // The offset and rotate tools' gizmo in the part's own axes or the
   // editor's, whichever it is not.
   EDITOR_ACTION_KIND_COORDINATE_SPACE = 5;
-  // Launch the craft document, as stock's Launch button does under Nova
-  // (to the editor's launch site): the scene changes when the launch is made.
+  // Launch the craft document, as stock's Launch button does under Nova,
+  // onto the launch pad (EDIT-32): the scene changes when the launch is made.
   EDITOR_ACTION_KIND_LAUNCH = 6;
   // Leave the editor for the space centre.
   EDITOR_ACTION_KIND_EXIT = 7;

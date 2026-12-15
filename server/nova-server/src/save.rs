@@ -671,7 +671,11 @@ mod tests {
         }
     }
 
-    /// A world with some history: mid-burn, staged, one vessel on rails.
+    /// A world with some history: mid-burn, staged, one vessel on rails;
+    /// a part whose stage has fired, and the player's own firing order
+    /// (reordered, with an empty stage added) and feed marks, one of them
+    /// naming no stage (specs/design/staging.md STAGE-40, STAGE-41,
+    /// STAGE-21, STAGE-42).
     fn world() -> World {
         let mut w = World::new("Test Game");
         w.ut = 500.0;
@@ -680,7 +684,9 @@ mod tests {
         w.active_vessel = v;
         {
             let vessel = w.vessels.get_mut(&v).unwrap();
-            vessel.parts.iter_mut().find(|p| p.name == "boosterEngine").unwrap().ignited = true;
+            let booster = vessel.parts.iter_mut().find(|p| p.name == "boosterEngine").unwrap();
+            booster.ignited = true;
+            booster.fired = true;
             vessel.throttle = 0.5;
             vessel.stages.remove(0);
         }
@@ -690,6 +696,13 @@ mod tests {
         let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
         let set = subtree(&w.vessels[&v], decoupler);
         let debris = w.split(v, &[(set, None)]).unwrap()[0];
+        {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            let added = crate::staging::mint(&mut vessel.next_stage_id);
+            vessel.stages.push(crate::staging::Stage { id: added, parts: vec![] });
+            vessel.stages.reverse();
+            vessel.parts.iter_mut().find(|p| p.name == "cryoTank").unwrap().feeds = vec![crate::world::NO_STAGE, 0];
+        }
         let d = w.vessels.get_mut(&debris).unwrap();
         d.orbit = Some(Orbit { body: 1, elements: OrbitalElements::circular(700_000.0) });
         d.part_kinematics.push(PartKinematics {
@@ -726,6 +739,12 @@ mod tests {
     #[test]
     fn a_save_round_trips_the_world() {
         let w = world();
+        // What the fixture is for: a fired part, an empty stage first in
+        // the order, and a mark naming no stage are all there to keep.
+        let v = &w.vessels[&w.active_vessel];
+        assert!(v.stages.len() >= 2 && v.stages[0].parts.is_empty(), "{:?}", v.stages);
+        assert!(v.parts.iter().any(|p| p.feeds.contains(&crate::world::NO_STAGE)));
+        assert!(w.vessels.values().flat_map(|v| &v.parts).any(|p| p.fired));
         let loaded = decode(&encode(&w)).unwrap();
         assert_eq!(loaded, comparable(w.clone()));
         // And is stable: saving what was loaded gives the same bytes.
