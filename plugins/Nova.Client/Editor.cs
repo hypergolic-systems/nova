@@ -71,6 +71,11 @@ namespace Nova.Client {
     string editorLaunchSite;
     int editorReports;
     ulong editorRevision;
+    // SetEditorCraft.directive of the last directive the editor took up
+    // (held, kept, or started the scene with): each report says it is
+    // based on it (StructureChanged.based_on), and the server sets aside a
+    // report based on an older one.
+    uint editorHeldDirective;
     string editorLastRefusal = "";
     // What the server last said the editor is to hold, until it holds it.
     P.SetEditorCraft editorWanted;
@@ -81,6 +86,8 @@ namespace Nova.Client {
     // the editor already held.
     int editorRebuilds;
     int editorKept;
+    // Reports the server set aside as based on an older directive.
+    int editorSuperseded;
     // A command on the document (undo, redo, new, open, save) is with the
     // server.
     int editorCommandsInFlight;
@@ -312,7 +319,7 @@ namespace Nova.Client {
       EditorLogic editor = EditorLogic.fetch;
       var parts = new List<Part>();
       var treeRoot = new List<Part>();
-      var report = new P.StructureChanged { Name = editor.ship.shipName ?? "", Description = ShipDescription(editor) };
+      var report = new P.StructureChanged { Name = editor.ship.shipName ?? "", Description = ShipDescription(editor), BasedOn = editorHeldDirective };
 
       Part root = EditorLogic.RootPart;
       int craftCount = 0;
@@ -375,6 +382,15 @@ namespace Nova.Client {
 
     void OnStructureAnswer(List<Part> parts, P.CommandResult result) {
       if (editorInFlight == parts) editorInFlight = null;
+      // The server sent a directive after the one this report was based on
+      // (another peer changed the document): the report changed nothing.
+      // The editor takes up that directive at its next frame and reports
+      // what it then holds; nothing has gone wrong.
+      if (result.Status == P.Status.StatusSuperseded) {
+        editorSuperseded++;
+        Log.Info("the editor's report was superseded by a newer directive of the server's (" + result.Message + "); it reports again once it holds that");
+        return;
+      }
       if (result.Status != P.Status.StatusOk || result.Editor == null || result.Editor.PartIds == null && parts.Count > 0) {
         editorLastRefusal = result.Status + " " + result.Message;
         Log.Error("the server did not take the editor's structure: " + result.Status + " " + result.Message);
@@ -442,6 +458,7 @@ namespace Nova.Client {
       }
       ShipConstruction.ShipConfig = load ? CraftNode(wanted, EditorFacility.VAB) : null;
       editorStartingWith = load ? wanted : null;
+      if (wanted != null) editorHeldDirective = wanted.Directive;
       editorWanted = null;
     }
 
@@ -597,6 +614,9 @@ namespace Nova.Client {
     // (architecture §7).
     void HoldCraft(P.SetEditorCraft craft) {
       EditorLogic editor = EditorLogic.fetch;
+      // Taken up whether it is kept, rebuilt or fails to build: what the
+      // editor reports next answers this directive.
+      editorHeldDirective = craft.Directive;
       bool held = HoldsCraft(editor, craft);
       if (held && (!craft.Fresh || LooseRoots(editor).Count == 0)) {
         editorKept++;

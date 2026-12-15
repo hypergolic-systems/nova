@@ -286,6 +286,12 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.SetEditorCraft:
           OnSetEditorCraft(message.SetEditorCraft);
           break;
+        case P.ServerToClient.KindOneofCase.DevEval:
+          OnDevEval(message.DevEval);
+          break;
+        case P.ServerToClient.KindOneofCase.DevScreenshot:
+          OnDevScreenshot(message.DevScreenshot);
+          break;
       }
     }
 
@@ -308,7 +314,11 @@ namespace Nova.Client {
         // An undo or a redo with no step to take is the server's ordinary
         // answer to a key pressed once too often, not something gone wrong.
         bool nothingToDo = (what == "undo" || what == "redo") && result.Status == P.Status.StatusRefused;
+        // A report the server set aside for a newer directive: the caller
+        // says so (Editor.OnStructureAnswer).
+        bool superseded = result.Status == P.Status.StatusSuperseded;
         if (nothingToDo) Log.Info(what + ": " + result.Message);
+        else if (superseded) { }
         else if (result.Status != P.Status.StatusOk) Log.Warn(what + " was not done: " + result.Status + " " + result.Message);
         done?.Invoke(result);
       };
@@ -652,6 +662,7 @@ namespace Nova.Client {
       if (!kspLogOff && kspLogTries++ < 600) kspLogOff = LogForwarder.TurnOffKspLog(KspLogDestination());
       HookPhysicsFrame();
       Drain();
+      if (devEvals.Count > 0) RunDevEvals();
       ForwardLog(false);
       ShowFailure();
       ReportInstall();

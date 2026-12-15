@@ -88,6 +88,8 @@ namespace Nova.Client {
           editorWanted == null && editorCommandsInFlight == 0 && pendingCraftSave == null,
         ["rebuilds"] = editorRebuilds,
         ["kept"] = editorKept,
+        ["superseded"] = editorSuperseded,
+        ["held_directive"] = editorHeldDirective,
         ["last_save"] = editorLastSave,
         ["reports"] = editorReports,
         ["revision"] = editorRevision,

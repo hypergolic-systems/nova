@@ -23,6 +23,8 @@ namespace Nova.Client {
     internal object Hook(string op, Dictionary<string, object> args) {
       switch (op) {
         case "status": return HookStatus();
+        // C# in KSP, as DevEval evaluates it (DevTools.cs).
+        case "eval": return HookEval(args);
         case "vessels": return HookVessels();
         case "new_game": NewGame(Text(args, "title", "Harness")); return true;
         case "launch":

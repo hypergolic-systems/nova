@@ -39,6 +39,7 @@
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(KspStubs)/UnityEngine.PhysicsModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.AnimationModule"><HintPath>$(KspStubs)/UnityEngine.AnimationModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(KspStubs)/UnityEngine.ImageConversionModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(KspStubs)/UnityEngine.UI.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(KspStubs)/UnityEngine.UIModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(KspStubs)/UnityEngine.InputLegacyModule.dll</HintPath><Private>False</Private></Reference>
@@ -58,6 +59,12 @@
          every assembly in GameData whose types it cannot all resolve. -->
     <PackageReference Include="protobuf-net" Version="2.4.8" ExcludeAssets="all" GeneratePathProperty="true" />
     <Reference Include="protobuf-net"><HintPath>$(Pkgprotobuf-net)/lib/net20/protobuf-net.dll</HintPath><Private>True</Private></Reference>
+    <!-- Mono's C# evaluator (Mono 4.0's mcs, MIT/X11), for DevEval only
+         (DevEval.cs): KSP's Mono does not ship it. Its assembly folder is
+         named "4.5", which NuGet does not take for a framework, hence by
+         hand. It refers to mscorlib, System, System.Core and System.Xml. -->
+    <PackageReference Include="Mono.CSharp" Version="4.0.0.143" ExcludeAssets="all" GeneratePathProperty="true" />
+    <Reference Include="Mono.CSharp"><HintPath>$(PkgMono_CSharp)/lib/4.5/Mono.CSharp.dll</HintPath><Private>True</Private></Reference>
   </ItemGroup>
 
 </Project>

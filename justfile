@@ -336,9 +336,9 @@ client-dragonglass-build config="Release": _dragonglass-check client-build
     dotnet build plugins/Nova.Client.Dragonglass/Nova.Client.Dragonglass.csproj -c {{config}}
 
 # Install Nova.Client and a release nova-server into a KSP directory as
-# GameData/Nova (the mod, Harmony, protobuf-net, bin/nova-server, and
-# Data/: Nova's definition files, from data/); where Dragonglass is,
-# Nova.Client.Dragonglass.dll and the UI too.
+# GameData/Nova (the mod, Harmony, protobuf-net, Mono's C# evaluator,
+# bin/nova-server, and Data/: Nova's definition files, from data/); where
+# Dragonglass is, Nova.Client.Dragonglass.dll and the UI too.
 client-install ksp_path: client-build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -366,6 +366,8 @@ client-install ksp_path: client-build
     # KSP loads a folder's assemblies in name order and logs an error for one
     # whose reference is not loaded yet; the library has to sort first.
     cp plugins/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
+    # Mono's C# evaluator, for development commands only (DevEval.cs).
+    cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
     if $dragonglass; then
@@ -412,6 +414,7 @@ laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui
     put plugins/Nova.Client/build/Nova.Client.dll "$nova/Nova.Client.dll"
     put plugins/Nova.Client/build/0Harmony.dll "$nova/0Harmony.dll"
     put plugins/Nova.Client/build/protobuf-net.dll "$nova/0protobuf-net.dll"
+    put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
         put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
