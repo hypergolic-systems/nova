@@ -29,7 +29,8 @@
   //                                         RenameCraftFile, DeleteCraftFile)
   //   saveBtn                               SAVE: SaveCraftDialog (RenameCraft,
   //                                         SetCraftDescription, SaveCraft)
-  //   shipNameField                         the craft's name here; changed in the save dialog
+  //   shipNameField                         the craft's name here; set in the save dialog (Apply)
+  //                                         at any time, an empty craft too (EDIT-9)
   //   shipDescriptionField                  the save dialog
   //   (Ctrl-Z, Ctrl-Y; stock has no button) UNDO REDO: UndoCraft, RedoCraft
   //   launchBtn                             LAUNCH: EditorAction LAUNCH (KSP's launch,
@@ -40,11 +41,14 @@
   //                                         next time)
   //   partPanelBtn                          dropped: the parts list is the one panel
   //   actionPanelBtn                        dropped: Nova replaces action groups; none designed
-  //   crewPanelBtn                          dropped: a launch carries no crew; crew is not designed
+  //   crewPanelBtn                          dropped: crew assignment is Nova's (EDIT-34, porting
+  //                                         issue #38: designed, not built); stock's panel never
+  //                                         had effect under Nova.Client
   //   cargoPanelBtn                         dropped: cargo modules are taken off Nova's parts
   //   switchEditorBtn, editorBtnStateToggle dropped: one list of crafts for both buildings
   //                                         (EDIT-61); the building is the one entered
-  //   launchSiteSelector                    dropped: the launch goes to stock's selected site
+  //   launchSiteSelector                    dropped: there is one site, the pad, chosen by
+  //                                         nobody (EDIT-32)
   //   steamBtn                              dropped: Steam Workshop export of .craft files;
   //                                         craft files are the server's
   //   flagBrowserButton                     dropped: the document has no flag
@@ -102,8 +106,9 @@
 
   /** The craft as a file, in a few words. */
   const fileState = $derived(
-    parts === 0 ? 'Empty'
-    : !unsaved && savedFile ? 'Saved'
+    serverStatus === 'offline' ? 'No connection to nova-server'
+    : parts === 0 ? 'Empty'
+    : !unsaved && savedFile ? (savedFile === name ? 'Saved' : `Saved as ${savedFile}`)
     : savedFile ? 'Changed since saved'
     : 'Not saved yet',
   );
@@ -148,153 +153,154 @@
   }
 </script>
 
-{#if serverStatus !== 'offline'}
-  <header class="etb" aria-label="Editor toolbar" aria-busy={busy}>
-    <div class="etb__cell etb__cell--tools">
-      <span class="etb__label">Tool</span>
-      <div class="etb__row">
-        {#each EDITOR_TOOLS as t (t)}
-          <Chip
-            kind="latch"
-            size="sm"
-            intent={shows?.tool === t ? 'ok' : 'idle'}
-            pressed={shows?.tool === t}
-            pending={actionPending === 'tool'}
-            disabled={!canAct}
-            label={TOOL_LABEL[t]}
-            aria-label={TOOL_LABEL[t]}
-            title={TOOL_TITLE[t]}
-            onclick={() => actions.tool(t)}
-          />
-        {/each}
-      </div>
-    </div>
-
-    <div class="etb__cell etb__cell--sym">
-      <span class="etb__label">Symmetry</span>
-      <div class="etb__row">
-        <Chip size="sm" label="−" aria-label="Fewer" title="One step less symmetry (stock: Shift-X)" disabled={!canAct} pending={actionPending === 'symmetry'} minWidth="20px" onclick={() => actions.symmetry(false)} />
-        <span class="etb__readout" class:etb__readout--on={(shows?.symmetry ?? 1) > 1} title="Parts a placement makes">
-          {shows ? `×${shows.symmetry}` : '—'}
-        </span>
-        <Chip size="sm" label="+" aria-label="More" title="One step more symmetry (stock: X)" disabled={!canAct} pending={actionPending === 'symmetry'} minWidth="20px" onclick={() => actions.symmetry(true)} />
-        <Chip
-          size="sm"
-          label={shows?.method === 'mirror' ? 'Mirror' : 'Radial'}
-          aria-label="Symmetry method"
-          title="Radial or mirror symmetry (stock: R)"
-          disabled={!canAct}
-          pending={actionPending === 'method'}
-          minWidth="58px"
-          onclick={() => actions.method()}
-        />
-      </div>
-    </div>
-
-    <div class="etb__cell etb__cell--align">
-      <span class="etb__label">Align</span>
-      <div class="etb__row">
+<!-- Drawn whatever the connection: stock's toolbar is hidden wherever this
+     UI is installed, so with no server the player still sees the bar, with
+     nothing it can do. -->
+<header class="etb" aria-label="Editor toolbar" aria-busy={busy}>
+  <div class="etb__cell etb__cell--tools">
+    <span class="etb__label">Tool</span>
+    <div class="etb__row">
+      {#each EDITOR_TOOLS as t (t)}
         <Chip
           kind="latch"
           size="sm"
-          intent={shows?.snap ? 'ok' : 'idle'}
-          pressed={shows?.snap ?? false}
-          label="Snap"
-          aria-label="Snap"
-          title="Angle snap (stock: C)"
+          intent={shows?.tool === t ? 'ok' : 'idle'}
+          pressed={shows?.tool === t}
+          pending={actionPending === 'tool'}
           disabled={!canAct}
-          pending={actionPending === 'snap'}
-          onclick={() => actions.snap()}
+          label={TOOL_LABEL[t]}
+          aria-label={TOOL_LABEL[t]}
+          title={TOOL_TITLE[t]}
+          onclick={() => actions.tool(t)}
         />
-        <Chip
-          size="sm"
-          label={shows?.space === 'absolute' ? 'Abs' : 'Local'}
-          aria-label="Coordinate space"
-          title={shows?.space ? 'The axes a gizmo, or radial symmetry, works in: the part\'s own or the editor\'s (stock: F)' : 'Nothing to set the axes of now: a gizmo is not up, and symmetry is not radial'}
-          disabled={!canAct || !shows?.space}
-          pending={actionPending === 'space'}
-          minWidth="44px"
-          onclick={() => actions.space()}
-        />
-      </div>
+      {/each}
     </div>
+  </div>
 
-    <button
-      type="button"
-      class="etb__cell etb__cell--craft"
-      title={parts === 0 ? 'Nothing to save yet' : 'Name, describe and save the craft'}
-      disabled={!can || parts === 0}
-      onclick={() => show('save')}
-    >
-      <span class="etb__label">Craft <span class="etb__file" class:etb__file--changed={losing} role="status">{fileState}</span></span>
-      <span class="etb__name">{name || 'Untitled'}</span>
-    </button>
-
-    <span class="etb__bezel" aria-hidden="true"></span>
-
-    <div class="etb__cell">
-      <span class="etb__label">History</span>
-      <div class="etb__row">
-        <Chip size="sm" label="Undo" aria-label="Undo" disabled={!can || files.undoSteps === 0} pending={filePending === 'undo'} title={files.undoSteps > 0 ? `Undo the last change to the craft (${steps(files.undoSteps)} back)` : 'Nothing to undo'} onclick={() => step(true)} />
-        <Chip size="sm" label="Redo" aria-label="Redo" disabled={!can || files.redoSteps === 0} pending={filePending === 'redo'} title={files.redoSteps > 0 ? `Redo what was undone (${steps(files.redoSteps)} forward)` : 'Nothing to redo'} onclick={() => step(false)} />
-      </div>
-    </div>
-
-    <div class="etb__cell">
-      <span class="etb__label">File</span>
-      <div class="etb__row">
-        <Chip size="sm" label="New" aria-label="New" disabled={!can} pending={filePending === 'new' && dialog !== 'new'} title="Start a new, empty craft" onclick={askNew} />
-        <Chip size="sm" label="Open" aria-label="Open" disabled={!can} title="Open a saved craft" onclick={() => show('open')} />
-        <Chip size="sm" label="Save" aria-label="Save" disabled={!can || parts === 0} title={parts === 0 ? 'There is no craft to save yet' : 'Name, describe and save the craft'} onclick={() => show('save')} />
-      </div>
-    </div>
-
-    <div class="etb__cell etb__cell--go">
+  <div class="etb__cell etb__cell--sym">
+    <span class="etb__label">Symmetry</span>
+    <div class="etb__row">
+      <Chip size="sm" label="−" aria-label="Fewer" title="One step less symmetry (stock: Shift-X)" disabled={!canAct} pending={actionPending === 'symmetry'} minWidth="20px" onclick={() => actions.symmetry(false)} />
+      <span class="etb__readout" class:etb__readout--on={(shows?.symmetry ?? 1) > 1} title="Parts a placement makes">
+        {shows ? `×${shows.symmetry}` : '—'}
+      </span>
+      <Chip size="sm" label="+" aria-label="More" title="One step more symmetry (stock: X)" disabled={!canAct} pending={actionPending === 'symmetry'} minWidth="20px" onclick={() => actions.symmetry(true)} />
       <Chip
-        size="md"
-        intent={status?.launchable ? 'ok' : 'idle'}
-        label="Launch"
-        aria-label="Launch"
-        title={status?.launchable ? 'Launch the craft' : status?.problem || 'Nothing to launch'}
-        disabled={!canAct || !status?.launchable}
-        pending={actionPending === 'launch'}
-        onclick={() => actions.launch()}
+        size="sm"
+        label={shows?.method === 'mirror' ? 'Mirror' : 'Radial'}
+        aria-label="Symmetry method"
+        title="Radial or mirror symmetry (stock: R)"
+        disabled={!canAct}
+        pending={actionPending === 'method'}
+        minWidth="58px"
+        onclick={() => actions.method()}
       />
-      <Chip size="md" label="Exit" aria-label="Exit" title="Leave the editor for the space centre" disabled={!canAct} pending={actionPending === 'exit' && dialog !== 'exit'} onclick={askExit} />
     </div>
-  </header>
+  </div>
 
-  {#if barRefusal}
-    <div class="etb__refusal" role="alert">
-      <span class="etb__refusal-text">{barRefusal}</span>
-      <Chip size="sm" label="Dismiss" aria-label="Dismiss" title="Dismiss" onclick={dismiss} />
+  <div class="etb__cell etb__cell--align">
+    <span class="etb__label">Align</span>
+    <div class="etb__row">
+      <Chip
+        kind="latch"
+        size="sm"
+        intent={shows?.snap ? 'ok' : 'idle'}
+        pressed={shows?.snap ?? false}
+        label="Snap"
+        aria-label="Snap"
+        title="Angle snap (stock: C)"
+        disabled={!canAct}
+        pending={actionPending === 'snap'}
+        onclick={() => actions.snap()}
+      />
+      <Chip
+        size="sm"
+        label={shows?.space === 'absolute' ? 'Abs' : 'Local'}
+        aria-label="Coordinate space"
+        title={shows?.space ? 'The axes a gizmo, or radial symmetry, works in: the part\'s own or the editor\'s (stock: F)' : 'Nothing to set the axes of now: a gizmo is not up, and symmetry is not radial'}
+        disabled={!canAct || !shows?.space}
+        pending={actionPending === 'space'}
+        minWidth="44px"
+        onclick={() => actions.space()}
+      />
     </div>
-  {/if}
+  </div>
 
-  <OpenCraftDialog open={dialog === 'open'} model={files} onClose={() => (dialog = null)} />
-  <SaveCraftDialog open={dialog === 'save'} model={files} onClose={() => (dialog = null)} />
+  <button
+    type="button"
+    class="etb__cell etb__cell--craft"
+    title={parts === 0 ? 'Name and describe the craft' : 'Name, describe and save the craft'}
+    disabled={!can}
+    onclick={() => show('save')}
+  >
+    <span class="etb__label">Craft <span class="etb__file" class:etb__file--changed={losing} role="status">{fileState}</span></span>
+    <span class="etb__name">{name || 'Untitled'}</span>
+  </button>
 
-  <Modal open={dialog === 'new'} size="dialog" title="New craft" onClose={() => (dialog = null)}>
-    <div class="etb__ask">
-      <p>Start a new craft? {name ? `"${name}"` : 'The craft'} has changes no file holds{savedFile ? ` (since it was saved as "${savedFile}")` : ''}. They are lost, with its undo history.</p>
-      <div class="etb__ask-row">
-        <Chip size="md" intent="warn" label="New craft" aria-label="New craft" disabled={!can} pending={filePending === 'new'} onclick={startNew} />
-        <Chip size="md" label="Cancel" aria-label="Cancel" onclick={() => (dialog = null)} />
-      </div>
+  <span class="etb__bezel" aria-hidden="true"></span>
+
+  <div class="etb__cell">
+    <span class="etb__label">History</span>
+    <div class="etb__row">
+      <Chip size="sm" label="Undo" aria-label="Undo" disabled={!can || files.undoSteps === 0} pending={filePending === 'undo'} title={files.undoSteps > 0 ? `Undo the last change to the craft (${steps(files.undoSteps)} back)` : 'Nothing to undo'} onclick={() => step(true)} />
+      <Chip size="sm" label="Redo" aria-label="Redo" disabled={!can || files.redoSteps === 0} pending={filePending === 'redo'} title={files.redoSteps > 0 ? `Redo what was undone (${steps(files.redoSteps)} forward)` : 'Nothing to redo'} onclick={() => step(false)} />
     </div>
-  </Modal>
+  </div>
 
-  <Modal open={dialog === 'exit'} size="dialog" title="Leave the editor" onClose={() => (dialog = null)}>
-    <div class="etb__ask">
-      <p>Leave the editor? {name ? `"${name}"` : 'The craft'} has changes no file holds{savedFile ? ` (since it was saved as "${savedFile}")` : ''}. They are lost: the editor starts a new craft next time.</p>
-      <div class="etb__ask-row">
-        <Chip size="md" intent="warn" label="Leave" aria-label="Leave" disabled={!canAct} pending={actionPending === 'exit'} onclick={leave} />
-        <Chip size="md" label="Cancel" aria-label="Cancel" onclick={() => (dialog = null)} />
-      </div>
-      {#if actions.refusal?.action === 'exit'}<p class="etb__ask-refusal" role="alert">{actions.refusal.text}</p>{/if}
+  <div class="etb__cell">
+    <span class="etb__label">File</span>
+    <div class="etb__row">
+      <Chip size="sm" label="New" aria-label="New" disabled={!can} pending={filePending === 'new' && dialog !== 'new'} title="Start a new, empty craft" onclick={askNew} />
+      <Chip size="sm" label="Open" aria-label="Open" disabled={!can} title="Open a saved craft" onclick={() => show('open')} />
+      <Chip size="sm" label="Save" aria-label="Save" disabled={!can || parts === 0} title={parts === 0 ? 'There is no craft to save yet' : 'Name, describe and save the craft'} onclick={() => show('save')} />
     </div>
-  </Modal>
+  </div>
+
+  <div class="etb__cell etb__cell--go">
+    <Chip
+      size="md"
+      intent={status?.launchable ? 'ok' : 'idle'}
+      label="Launch"
+      aria-label="Launch"
+      title={status?.launchable ? 'Launch the craft' : status?.problem || 'Nothing to launch'}
+      disabled={!canAct || !status?.launchable}
+      pending={actionPending === 'launch'}
+      onclick={() => actions.launch()}
+    />
+    <Chip size="md" label="Exit" aria-label="Exit" title="Leave the editor for the space centre" disabled={!canAct} pending={actionPending === 'exit' && dialog !== 'exit'} onclick={askExit} />
+  </div>
+</header>
+
+{#if barRefusal}
+  <div class="etb__refusal" role="alert">
+    <span class="etb__refusal-text">{barRefusal}</span>
+    <Chip size="sm" label="Dismiss" aria-label="Dismiss" title="Dismiss" onclick={dismiss} />
+  </div>
 {/if}
+
+<OpenCraftDialog open={dialog === 'open'} model={files} onClose={() => (dialog = null)} />
+<SaveCraftDialog open={dialog === 'save'} model={files} onClose={() => (dialog = null)} />
+
+<Modal open={dialog === 'new'} size="dialog" title="New craft" onClose={() => (dialog = null)}>
+  <div class="etb__ask">
+    <p>Start a new craft? {name ? `"${name}"` : 'The craft'} has changes no file holds{savedFile ? ` (since it was saved as "${savedFile}")` : ''}. They are lost, with its undo history.</p>
+    <div class="etb__ask-row">
+      <Chip size="md" intent="warn" label="New craft" aria-label="New craft" disabled={!can} pending={filePending === 'new'} onclick={startNew} />
+      <Chip size="md" label="Cancel" aria-label="Cancel" onclick={() => (dialog = null)} />
+    </div>
+  </div>
+</Modal>
+
+<Modal open={dialog === 'exit'} size="dialog" title="Leave the editor" onClose={() => (dialog = null)}>
+  <div class="etb__ask">
+    <p>Leave the editor? {name ? `"${name}"` : 'The craft'} has changes no file holds{savedFile ? ` (since it was saved as "${savedFile}")` : ''}. They are lost: the editor starts a new craft next time.</p>
+    <div class="etb__ask-row">
+      <Chip size="md" intent="warn" label="Leave" aria-label="Leave" disabled={!canAct} pending={actionPending === 'exit'} onclick={leave} />
+      <Chip size="md" label="Cancel" aria-label="Cancel" onclick={() => (dialog = null)} />
+    </div>
+    {#if actions.refusal?.action === 'exit'}<p class="etb__ask-refusal" role="alert">{actions.refusal.text}</p>{/if}
+  </div>
+</Modal>
 
 <style>
   /* The flight top bar's chassis (FlightTopBar .ftb): a fixed band the

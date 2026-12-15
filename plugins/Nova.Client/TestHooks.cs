@@ -95,6 +95,7 @@ namespace Nova.Client {
           Transform bar = StockToolbar(EditorLogic.fetch);
           return new Dictionary<string, object> {
             ["shown"] = StockToolbarShown(),
+            ["nova_ui"] = NovaUiPresent,
             ["path"] = bar == null ? "" : PathOf(bar),
             ["parts_list_shown"] = EditorPartList.Instance != null && EditorPartList.Instance.gameObject.activeInHierarchy,
             ["actions"] = editorActionsDone,

@@ -162,7 +162,7 @@ describe('saving', () => {
     await idle(s, 'the save', () => craft.dialog() === '');
     expect(s.host.world.craftFiles.has('Kerbal X Heavy')).toBe(true);
     expect(s.host.world.craft!.name).toBe('Kerbal X Heavy');
-    expect(s.sent.filter((c) => c !== 'undoCraft')).toEqual(['renameCraft', 'saveCraft']);
+    expect(s.sent).toEqual(['renameCraft', 'saveCraft']);
     expect(craft.text()).toMatch(/Craft Saved Kerbal X Heavy/);
     craft.click('Open');
     expect(craft.files()).toContain('Kerbal X Heavy in editor 19 4 34.9 t');
@@ -201,6 +201,19 @@ describe('saving', () => {
     const s = await ready('empty');
     expect(s.stack.craft.enabled('Save')).toBe(false);
     expect(s.stack.craft.text()).toContain('Empty');
+  });
+
+  it('names an empty craft, which can be done at any time (EDIT-9)', async () => {
+    const s = await ready('empty');
+    const { craft } = s.stack;
+    (document.querySelector<HTMLButtonElement>('.etb__cell--craft')!).click();
+    await until('the dialog', () => craft.dialog() === 'Save craft');
+    expect(craft.text()).toContain('An empty craft cannot be saved; Apply names it.');
+    expect(craft.enabled('Save')).toBe(false);
+    craft.type('Duna Lander');
+    craft.click('Apply');
+    await idle(s, 'the name', () => s.host.world.craft!.name === 'Duna Lander');
+    expect(s.sent).toEqual(['renameCraft']);
   });
 });
 
@@ -257,14 +270,16 @@ describe('the toolbar when things are not as usual', () => {
     expect(s.stack.rows()).toHaveLength(4);
   });
 
-  it('is not shown with no server, and offers nothing while no craft is open', async () => {
+  it('offers nothing with no server, or while no craft is open, and says so', async () => {
     const none = await ready('none');
     expect(['Undo', 'Redo', 'New', 'Open', 'Save', 'Launch', 'Exit', 'Place'].map((b) => none.stack.craft.enabled(b))).toEqual(Array(8).fill(false));
     const offline = openMock('three-stage');
     live.push(offline);
     offline.client.disconnect();
-    // With no server there is nothing the toolbar could do: it is not drawn.
-    await until('the toolbar to go', () => offline.stack.craft.text() === '');
+    // With no server there is nothing the toolbar could do; it is still
+    // drawn (stock's is hidden), with every button off.
+    await until('the toolbar to say so', () => offline.stack.craft.text().includes('No connection to nova-server'));
+    expect(['Undo', 'Redo', 'New', 'Open', 'Save', 'Launch', 'Exit', 'Place'].map((b) => offline.stack.craft.enabled(b))).toEqual(Array(8).fill(false));
     expect(offline.stack.rows()).toEqual([]);
   });
 });

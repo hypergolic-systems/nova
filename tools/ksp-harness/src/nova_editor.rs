@@ -890,7 +890,13 @@ fn toolbar(ctx: &mut Ctx) -> Result<()> {
     use tp::EditorActionKind as K;
     ctx.step("Nova's toolbar: stock's is hidden, and the toolbar's actions reach stock's editor through the server");
     let t = nova(ctx, "editor_toolbar", json!({}))?;
-    ctx.check(t["shown"] == false && t["path"] != "", format!("stock's editor toolbar is not shown ({})", t["path"]))?;
+    // Hidden only where Nova's UI stands in for it (NOVA_UI=1 in the
+    // recipe: the clone has no Dragonglass).
+    if t["nova_ui"] == true {
+        ctx.check(t["shown"] == false && t["path"] != "", format!("with Nova's UI installed, stock's editor toolbar is not shown ({})", t["path"]))?;
+    } else {
+        ctx.check(t["shown"] == true, "without Nova's UI, stock's editor toolbar stays")?;
+    }
     ctx.check(t["parts_list_shown"] == true, "the parts list still is")?;
     let start = toolbar_state(ctx, "the editor's state is published", |s| s[0] == 0)?;
     ui_command(ctx, editor_action(K::Symmetry, 0), "one step more symmetry")?;
@@ -1037,7 +1043,8 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     ctx.step("launch the reopened craft from Nova's toolbar and fly it");
     let id = launch_from(ctx, true)?;
     let stager = nova(ctx, "stock_stager_shown", json!({}))?;
-    ctx.check(stager == false, "stock's staging stack is not shown in flight: Nova's UI draws the vessel's staging")?;
+    let nova_ui = nova(ctx, "editor_toolbar", json!({}))?["nova_ui"] == true;
+    ctx.check(stager == !nova_ui, format!("stock's staging stack in flight is {} (Nova's UI {})", if nova_ui { "hidden: Nova's UI draws the vessel's staging" } else { "shown" }, if nova_ui { "installed" } else { "not installed" }))?;
     let vessels = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&vessels, id)?.clone();
     let flown = v["parts"].as_array().cloned().unwrap_or_default();
@@ -1081,6 +1088,12 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     editor_op(ctx, "editor_redo", json!({}))?;
     let (_, redone) = check_same(ctx, "a redo after the revert")?;
     ctx.check(redone.parts.len() == 9 && redone.parts.iter().any(|p| p.id == extra), "the step undone before the launch can still be redone: the panel is back under its id")?;
+
+    ctx.step("leave the editor from Nova's toolbar: the server passes Exit on, and KSP asks for the space centre");
+    ui_command(ctx, editor_action(tp::EditorActionKind::Exit, 0), "the toolbar's exit is passed on")?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
+    ctx.check(true, "KSP is at the space centre, granted by the server")?;
 
     let editor_errors = errors_since(ctx, &errors_from)?;
     ctx.check(editor_errors.is_empty(), format!("stock logged no error through all of it ({editor_errors:?})"))?;

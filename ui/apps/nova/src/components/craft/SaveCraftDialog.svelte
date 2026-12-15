@@ -11,10 +11,12 @@
   //
   // Save: the name and the description become the craft's (RenameCraft,
   // SetCraftDescription, each only if changed), then the craft is saved as
-  // a file of its name (SaveCraft), replacing one of that name. Apply does
-  // the first part alone: no file is written. Each step is one command;
-  // the dialog waits for each answer and stops at a refusal, which it
-  // shows in the server's words.
+  // a file of its name (SaveCraft), replacing one of that name: saved under
+  // another name, the craft takes that name, as stock's did. Apply does the
+  // first part alone and writes no file: a craft can be named at any time,
+  // an empty one too (EDIT-9). Each step is one command; the dialog waits
+  // for each answer and stops at a refusal, which it shows in the server's
+  // words.
 
   import Chip from '../common/Chip.svelte';
   import Modal from '../Modal.svelte';
@@ -69,7 +71,7 @@
     return true;
   }
   async function save(): Promise<void> {
-    if (problem || tooLong) return;
+    if (problem || tooLong || model.parts === 0) return;
     if ((await apply()) && (await model.save())) onClose();
   }
   async function applyOnly(): Promise<void> {
@@ -117,12 +119,13 @@
     <p class="csd__note" class:csd__note--over={!!problem || tooLong}>
       {#if problem}{problem}
       {:else if tooLong}{descriptionLength - DESCRIPTION_MAX} characters over the {DESCRIPTION_MAX} a description can have.
+      {:else if model.parts === 0}An empty craft cannot be saved; Apply names it.
       {:else if replaces}Replaces the saved craft of that name.
       {:else}A new craft file.{/if}
     </p>
     <div class="csd__row">
-      <Chip size="md" intent="ok" label="Save" aria-label="Save" disabled={!can || !!problem || tooLong} pending={pending === 'save'} title="Save the craft as a file of this name" onclick={() => save()} />
-      <Chip size="md" label="Apply" aria-label="Apply" disabled={!can || !!problem || tooLong || !changed} pending={pending === 'rename' || pending === 'describe'} title="Give the craft this name and description without saving it" onclick={() => applyOnly()} />
+      <Chip size="md" intent="ok" label="Save" aria-label="Save" disabled={!can || !!problem || tooLong || model.parts === 0} pending={pending === 'save'} title="Save the craft as a file of this name" onclick={() => save()} />
+      <Chip size="md" label="Apply" aria-label="Apply" disabled={!can || !!problem || tooLong || !changed} pending={pending === 'rename' || pending === 'describe'} title="Make this the craft's name and description, without saving it" onclick={() => applyOnly()} />
       <Chip size="md" label="Cancel" aria-label="Cancel" onclick={onClose} />
     </div>
     {#if refusal}

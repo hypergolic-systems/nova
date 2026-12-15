@@ -483,8 +483,9 @@ namespace Nova.Client {
 
     void OnSceneReady(GameScenes scene) {
       sceneLoading = false;
-      // Staging is drawn by Nova's UI in flight as in the editor.
-      if (Active && scene == GameScenes.FLIGHT) HideStockStaging();
+      // Staging is drawn by Nova's UI in flight, where it is installed
+      // (NovaUiPresent, EditorActions.cs).
+      if (Active && scene == GameScenes.FLIGHT && NovaUiPresent) HideStockStaging();
     }
 
     // Bring KSP in line with the desired world: change scene if it is for

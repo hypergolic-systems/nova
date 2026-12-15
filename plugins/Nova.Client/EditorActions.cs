@@ -5,6 +5,7 @@ using System.Text;
 using EditorGizmos;
 using KSP.UI.Screens;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using P = Nova.Protocol.Control;
 
 namespace Nova.Client {
@@ -26,6 +27,31 @@ namespace Nova.Client {
   //   published (EditorToolState) for plugins/Nova.Client.Dragonglass's
   //   NovaEditorState topic.
   public sealed partial class NovaClient {
+    // ---- Whether Nova's UI is there to replace stock's ----------------------
+
+    // THE decision for everything Nova's UI replaces in stock's own chrome
+    // (stock's editor toolbar, stock's staging stack in flight): it is
+    // hidden only when Nova's UI is installed to stand in for it, which is
+    // when Nova.Client.Dragonglass is loaded (client-install puts it, and
+    // the UI, only where Dragonglass is). Without it stock's stays, and a
+    // player keeps Launch, Exit and the stage display. NOVA_UI=1 makes the
+    // client behave as if it were there: the headless harness has no
+    // Dragonglass and checks the hiding that way.
+    static bool? novaUiPresent;
+    internal static bool NovaUiPresent {
+      get {
+        if (novaUiPresent == null) {
+          bool loaded = false;
+          foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies) {
+            if (a.name == "Nova.Client.Dragonglass") loaded = true;
+          }
+          novaUiPresent = loaded || Environment.GetEnvironmentVariable("NOVA_UI") == "1";
+          Log.Info(novaUiPresent.Value ? "Nova's UI is installed: stock's editor toolbar and flight staging stack are hidden" : "Nova's UI is not installed: stock's editor toolbar and flight staging stack stay");
+        }
+        return novaUiPresent.Value;
+      }
+    }
+
     // ---- Stock's toolbar -----------------------------------------------------
 
     // Stock's top bar ("Top Bar" under the editor's canvas in 1.12.5): the
@@ -91,6 +117,7 @@ namespace Nova.Client {
     // Nova's UI draws the toolbar. Stock's is kept alive (its key
     // handlers run in its objects' Update) but cannot be seen or clicked.
     static void HideStockToolbar() {
+      if (!NovaUiPresent) return;
       EditorLogic editor = EditorLogic.fetch;
       Transform bar = StockToolbar(editor);
       if (bar == null) {
@@ -157,10 +184,9 @@ namespace Nova.Client {
           EditorMethod(action.Arg == 0 ? "nextSymMode" : "prevSymMode").Invoke(editor, null);
           break;
         case P.EditorActionKind.EditorActionKindSymmetryMethod:
-          // The middle click on stock's symmetry button, and its R key.
-          EditorMethod("RestoreSymmetryState").Invoke(editor, null);
-          editor.symmetryMethod = editor.symmetryMethod == SymmetryMethod.Radial ? SymmetryMethod.Mirror : SymmetryMethod.Radial;
-          GameEvents.onEditorSymmetryMethodChange.Fire(editor.symmetryMethod);
+          // The middle click on stock's symmetry button, through stock's
+          // own handler (it also shows or hides the radial-axis button).
+          editor.symButton(new PointerEventData(EventSystem.current) { button = PointerEventData.InputButton.Middle });
           break;
         case P.EditorActionKind.EditorActionKindAngleSnap:
           editor.snapButton();

@@ -505,9 +505,12 @@ harness-nova-editor-install: test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
     just client-install "{{harness_nova_full_dir}}"
 
+# NOVA_UI=1: the client behaves as if Nova's UI (Nova.Client.Dragonglass)
+# were installed, hiding stock's editor toolbar and flight staging stack,
+# which the clone (no Dragonglass) would otherwise keep.
 harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-files nova-editor-history nova-editor-loadout nova-editor-power nova-editor-preview": harness-nova-editor-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
-        --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
+        --ksp-env NOVA_DEV_COMMANDS=1 --ksp-env NOVA_UI=1 run {{scenarios}}
 
 # Nova's definitions with one more file, for a part KSP does not have: what
 # nova-missing-part starts the server on.
