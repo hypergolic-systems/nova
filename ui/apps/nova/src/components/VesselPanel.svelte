@@ -25,6 +25,7 @@
   import VesselHeader from './vessel/VesselHeader.svelte';
   import SystemView from './system/SystemView.svelte';
   import PowerViewLegacy from './power/PowerViewLegacy.svelte';
+  import PowerViewServer from './power/PowerViewServer.svelte';
   import ThermalView from './thermal/ThermalView.svelte';
   import PrpView from './prp/PrpView.svelte';
   import TanksViewLegacy from './tanks/TanksViewLegacy.svelte';
@@ -122,7 +123,9 @@
       bind:open={open.power}
       vacant={!has.power}
     >
-      {#if flight.vesselId}
+      {#if hasNovaServer}
+        <PowerViewServer bind:hasContent={has.power} />
+      {:else if flight.vesselId}
         <PowerViewLegacy
           parts={() => useNovaParts(() => flight.vesselId)}
           bind:hasContent={has.power}

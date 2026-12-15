@@ -14,8 +14,19 @@
 //
 // Rates are watts and are unsigned: the view colours them by direction.
 
+import { rampRate, sampleRamp } from '@nova/topic-client/core';
+import {
+  ChargeGauge,
+  DeployState,
+  PowerDeviceKind,
+  type BusCharge,
+  type PartPower,
+  type PartTanks,
+  type PowerDevice,
+} from '@nova/topic-client/proto';
 import type { NovaPartHandle } from '../../telemetry/use-nova-parts.svelte';
 import { IonTripReason } from '../../telemetry/nova-topics';
+import { fmtEta } from '../../ui/format';
 import { fmtMag, siPrefix } from '../../util/units';
 import { resourceMeta } from '../resource/resource-codes';
 
@@ -133,6 +144,8 @@ export interface BatteryRow {
   capacity: number;
   /** Watts, positive while charging. */
   rate: number;
+  /** Its own charge gauge (POW-8). */
+  severity?: 'caution' | 'warning';
 }
 
 export interface PowerFact {
@@ -506,4 +519,309 @@ export function powerFromLegacy(
     : undefined;
 
   return { editor, generation, consumption, storage };
+}
+
+// ---- From nova-server's VESSEL_POWER ----------------------------------------
+
+/** What the server serves for one vessel's power. */
+export interface ServerPowerInput {
+  /** VESSEL_POWER, by part; undefined while the topic is absent. */
+  power: ReadonlyMap<number, PartPower> | undefined;
+  /** The vessel's batteries together (VesselPower.bus). */
+  bus?: BusCharge;
+  /** Part order and titles (VESSEL_STRUCTURE); undefined until it has
+   *  arrived, and then nothing is shown: a part is never named by its id. */
+  parts: readonly { id: number; title: string }[] | undefined;
+  /** VESSEL_TANKS: which slice each part's cryocooler cools. */
+  tanks?: ReadonlyMap<number, PartTanks>;
+  /** Which commands are on their way, by `commandKey`. */
+  pending?: Pending;
+  /** The commands the caller can send; a control for any other is left
+   *  off. All of them when absent. */
+  ops?: ReadonlySet<PowerCommand['op']>;
+}
+
+/** Below this many watts a difference is the solver's rounding. */
+const EPS = 0.005;
+
+const severityOf = (g: ChargeGauge | undefined): 'caution' | 'warning' | undefined =>
+  g === ChargeGauge.ALERT ? 'warning' : g === ChargeGauge.CAUTION ? 'caution' : undefined;
+
+interface RampWire { ut: number; value: number; rate: number; min?: number; max?: number }
+const rampOf = (r: RampWire, max: number) => ({ ut: r.ut, value: r.value, rate: r.rate, min: r.min ?? 0, max: r.max ?? max });
+
+/** Time for a ramp to reach its bound, as "<below> in 4m 12s" or "<above>
+ *  in ..."; undefined while it stands still. */
+function etaOf(r: ReturnType<typeof rampOf>, ut: number, below: string, above: string): string | undefined {
+  const v = sampleRamp(r, ut);
+  const rate = rampRate(r, ut);
+  if (rate < -1e-12) return `${below} in ${fmtEta((v - r.min) / -rate)}`;
+  if (rate > 1e-12) return `${above} in ${fmtEta((r.max - v) / rate)}`;
+  return undefined;
+}
+
+const percent = (f: number): string => `${Math.round(f * 100)}%`;
+
+const litres = (v: number): string => `${fmtMag(v)} L`;
+
+/**
+ * The power section from nova-server, at `ut` (the simulation clock; the
+ * server's ramps are sampled on it, so levels move between frames).
+ * Panels and every device are in the structure's order; loads are in the
+ * order they are served (POW-61): avionics and cryocoolers first, then
+ * lights and test loads. Nothing is optimistic: a control's state is the
+ * one the last frame said, and it is `pending` while its command is on its
+ * way.
+ */
+export function powerFromServer(input: ServerPowerInput, ut: number): PowerModel {
+  const { power, parts } = input;
+  if (!power || !parts) return { ...EMPTY_POWER };
+  const pending = input.pending ?? (() => false);
+  // Before the clock is known, the newest frame's time.
+  let at = ut;
+  if (!Number.isFinite(at)) {
+    at = 0;
+    for (const e of power.values()) {
+      at = Math.max(at, e.battery?.charge?.ut ?? 0);
+      for (const d of e.devices) at = Math.max(at, d.deploy?.position?.ut ?? 0, d.manifold?.level?.ut ?? 0);
+    }
+  }
+
+  const solar: GenRow[] = [];
+  const rtgs: GenRow[] = [];
+  const cells: GenRow[] = [];
+  const firstClass: LoadRow[] = [];
+  const coolers: LoadRow[] = [];
+  const lights: LoadRow[] = [];
+  const testLoads: LoadRow[] = [];
+  const others: LoadRow[] = [];
+  const batteries: BatteryRow[] = [];
+  const folded: number[] = [];
+  const retractable: number[] = [];
+  let genTotal = 0;
+  let consumeTotal = 0;
+  let shortW = 0;
+  let maxRate = 0;
+  let low = false;
+
+  for (const { id: part, title } of parts) {
+    const entry = power.get(part);
+    if (!entry) continue;
+    const pid = String(part);
+    const b = entry.battery;
+    if (b?.charge) {
+      const r = rampOf(b.charge, b.capacity);
+      batteries.push({
+        key: pid, title, partIds: [pid],
+        stored: sampleRamp(r, at), capacity: b.capacity, rate: rampRate(r, at),
+        severity: severityOf(b.gauge),
+      });
+      maxRate += b.maxRate;
+      if (b.low) low = true;
+    }
+    entry.devices.forEach((d, i) => {
+      const key = `${pid}:${i}`;
+      const magnitude = Math.abs(d.power);
+      switch (d.kind) {
+        case PowerDeviceKind.SOLAR_PANEL:
+          genTotal += magnitude;
+          solar.push(panelRow(key, part, title, d, at, pending, folded, retractable));
+          return;
+        case PowerDeviceKind.RTG:
+        case PowerDeviceKind.GENERATOR: {
+          genTotal += magnitude;
+          const row: GenRow = { key, kind: 'rtg', title, partIds: [pid], current: magnitude, max: d.rtg?.newPower || d.ratedPower };
+          // What is left of its output when new (POW-13).
+          if (d.rtg && d.rtg.newPower > 0) {
+            const f = d.ratedPower / d.rtg.newPower;
+            row.level = { fraction: f, text: percent(f), title: 'Output against new' };
+            row.decline = d.rtg.yearLoss;
+          }
+          if (magnitude < d.availablePower - EPS) row.detail = `turned down, ${watts(d.availablePower)} available`;
+          rtgs.push(row);
+          return;
+        }
+        case PowerDeviceKind.FUEL_CELL:
+          genTotal += magnitude;
+          cells.push(fuelCellRow(key, part, title, d, input.bus, at));
+          return;
+      }
+
+      // A consumer. Short of power it gets less than it asks (POW-18, POW-61).
+      consumeTotal += magnitude;
+      const short = d.on && d.ratedPower - magnitude > EPS;
+      if (short) shortW += d.ratedPower - magnitude;
+      const gets = short ? `gets ${watts(magnitude)} of ${watts(d.ratedPower)}` : undefined;
+      const base = { key, title, partIds: [pid], rate: magnitude, detail: gets };
+      switch (d.kind) {
+        case PowerDeviceKind.LOAD:
+          firstClass.push({ ...base, kind: 'command', icon: 'command', served: 'first' });
+          return;
+        case PowerDeviceKind.CRYOCOOLER:
+          coolers.push(coolerRow(base, part, input.tanks, gets, pending));
+          return;
+        case PowerDeviceKind.LIGHT:
+          lights.push({
+            ...base, kind: 'light', icon: 'light', served: 'after',
+            control: chip({
+              kind: 'latch', intent: d.on ? 'ok' : 'idle', pressed: d.on, label: 'LIGHT',
+              aria: d.on ? 'Switch the light off' : 'Switch the light on', title: `Switch the ${watts(d.ratedPower)} light ${d.on ? 'off' : 'on'}`,
+              command: { op: 'light', partId: part, on: !d.on },
+            }, pending),
+          });
+          return;
+        case PowerDeviceKind.TEST_LOAD:
+          testLoads.push({
+            ...base, kind: 'testLoad', icon: 'command', served: 'after',
+            subname: { text: 'test load' },
+            rate: d.on ? magnitude : 0,
+            control: testLoadChip(part, d.on, d.ratedPower, pending),
+          });
+          return;
+        default:
+          others.push({ ...base, kind: 'other', icon: 'command' });
+      }
+    });
+  }
+
+  // A control for a command the caller cannot send is left off.
+  const ops = input.ops;
+  const sendable = (c: PowerControl | undefined): PowerControl | undefined => (c && ops && !ops.has(c.command.op) ? undefined : c);
+  const keep = <T extends { control?: PowerControl }>(r: T): T => ({ ...r, control: sendable(r.control) });
+  const panels = solar.map(keep);
+  const solarGroup = groupSolar(panels, false, sendable(bulkChip(folded, retractable, pending)));
+  const genRows = [...(solarGroup ? [] : panels), ...rtgs, ...cells];
+  const loadRows = [...firstClass, ...coolers, ...lights, ...testLoads, ...others].map(keep);
+
+  const consumptionFacts: PowerFact[] = shortW > EPS ? [{ label: 'Not served: loads served after are shed first', watts: shortW }] : [];
+  let storage: PowerModel['storage'];
+  if (batteries.length > 0) {
+    const stored = batteries.reduce((a, x) => a + x.stored, 0);
+    const capacity = batteries.reduce((a, x) => a + x.capacity, 0);
+    const rate = batteries.reduce((a, x) => a + x.rate, 0);
+    const alarms: { text: string; severity: 'caution' | 'warning' }[] = [];
+    // POW-8: the batteries' total against 30 % and 10 %.
+    const gauge = input.bus?.gauge ?? ChargeGauge.NOMINAL;
+    if (gauge === ChargeGauge.ALERT) alarms.push({ text: 'Charge below 10 %', severity: 'warning' });
+    else if (gauge === ChargeGauge.CAUTION) alarms.push({ text: 'Charge below 30 %', severity: 'caution' });
+    // POW-7: the server raises this one itself, on its own thresholds.
+    if (low) alarms.push({ text: 'Battery charge low', severity: 'caution' });
+    storage = {
+      stored, capacity, rate,
+      eta: rate < -EPS ? `empty in ${fmtEta(stored / -rate)}` : rate > EPS ? `full in ${fmtEta((capacity - stored) / rate)}` : undefined,
+      alarms,
+      // POW-4: what the batteries can give or take at most.
+      facts: maxRate > 0 ? [{ label: batteries.length > 1 ? 'Batteries charge or give at most' : 'Battery charges or gives at most', watts: maxRate }] : [],
+      batteries,
+    };
+  }
+
+  return {
+    editor: false,
+    generation: solar.length + rtgs.length + cells.length > 0 ? { total: genTotal, solar: solarGroup, rows: genRows } : undefined,
+    consumption: loadRows.length > 0 ? { total: consumeTotal, rows: loadRows, facts: consumptionFacts } : undefined,
+    storage,
+  };
+}
+
+/** A solar panel: what it gives over what it could give now, its state in
+ *  a word, its position while it moves, and EXT or RET (POW-10, -11, -12). */
+function panelRow(
+  key: string, part: number, title: string, d: PowerDevice, ut: number, pending: Pending,
+  folded: number[], retractable: number[],
+): GenRow {
+  const pid = String(part);
+  const magnitude = Math.abs(d.power);
+  const dep = d.deploy;
+  const state = dep?.state ?? DeployState.FIXED;
+  const row: GenRow = { key, kind: 'solar', title, partIds: [pid], current: magnitude, max: d.availablePower };
+  const details: string[] = [];
+  switch (state) {
+    case DeployState.FOLDED:
+      row.state = 'folded';
+      row.closed = true;
+      folded.push(part);
+      row.control = extendChip(part, pending);
+      break;
+    case DeployState.EXTENDING:
+      row.state = 'extending';
+      break;
+    case DeployState.RETRACTING:
+      row.state = 'retracting';
+      // POW-12: it goes on making power until it is folded.
+      details.push('still giving power');
+      break;
+    case DeployState.EXTENDED:
+      if (dep?.retractable) {
+        retractable.push(part);
+        row.control = retractChip(part, pending);
+      } else {
+        details.push('does not retract');
+      }
+      break;
+  }
+  if (dep?.position && (state === DeployState.EXTENDING || state === DeployState.RETRACTING)) {
+    const r = rampOf(dep.position, 1);
+    row.level = { fraction: sampleRamp(r, ut), eta: etaOf(r, ut, 'folded', 'out'), title: 'Unfolded' };
+  }
+  const generating = state === DeployState.EXTENDED || state === DeployState.FIXED || state === DeployState.RETRACTING;
+  if (generating && d.availablePower <= EPS) row.state = 'in shadow';
+  else if (generating && magnitude < d.availablePower - EPS) details.push(`turned down, ${watts(d.availablePower)} available`);
+  if (details.length > 0) row.detail = details.join('; ');
+  return row;
+}
+
+/** A fuel cell: running or standing by and why (POW-15), its reactant
+ *  store and when it runs dry or is full (POW-16, POW-62). */
+function fuelCellRow(key: string, part: number, title: string, d: PowerDevice, bus: BusCharge | undefined, ut: number): GenRow {
+  const magnitude = Math.abs(d.power);
+  const noBattery = !bus || bus.capacity <= 0;
+  const m = d.manifold;
+  const level = m?.level && m.capacity > 0 ? rampOf(m.level, m.capacity) : undefined;
+  const why = noBattery
+    ? 'no battery: always on'
+    : d.on
+      ? `running, stops above ${percent(d.stopAbove)}`
+      : `starts below ${percent(d.startBelow)}`;
+  // Short of its rating while running: its store is dry, or what it could
+  // give is not all taken (POW-41: panels and RTGs are used first).
+  const dry = !!level && sampleRamp(level, ut) <= 1e-9;
+  const down = !d.on || magnitude >= d.ratedPower - EPS ? undefined : dry ? 'out of reactants' : 'turned down';
+  return {
+    key, kind: 'fuelCell', title, partIds: [String(part)],
+    current: magnitude, max: d.ratedPower,
+    tag: { label: d.on ? 'ON' : 'OFF', on: d.on, title: why },
+    detail: down ? `${why}; ${down}` : why,
+    level: level
+      ? {
+          fraction: sampleRamp(level, ut) / level.max,
+          refilling: m!.refilling,
+          text: litres(sampleRamp(level, ut)),
+          eta: etaOf(level, ut, 'empty', 'full'),
+          title: m!.refilling ? 'Reactants, refilling' : 'Reactants',
+        }
+      : undefined,
+  };
+}
+
+/** A part's cryocooler: the cooled slice's resource, its stage chip, its
+ *  heat and boil-off (TANK-53). */
+function coolerRow(
+  base: { key: string; title: string; partIds: string[]; rate: number },
+  part: number, tanks: ReadonlyMap<number, PartTanks> | undefined, gets: string | undefined, pending: Pending,
+): LoadRow {
+  const entry = tanks?.get(part);
+  const s = entry?.slices.find((x) => x.coolingMaxStage > 0) ?? entry?.slices.find((x) => x.tier > 0);
+  const row: LoadRow = { ...base, kind: 'cooler', icon: 'tank', served: 'first', rateTitle: 'EC drawn from the bus by this cryocooler' };
+  if (!s) {
+    row.detail = gets ?? 'cryocooler';
+    return row;
+  }
+  const meta = resourceMeta(s.resource);
+  const perDay = s.capacity > 0 ? (s.boiloffRate * 86_400) / s.capacity : 0;
+  row.subname = { text: meta.code, color: meta.color };
+  row.closed = s.coolingStage === 0;
+  row.detail = [gets, boilText(s.coolerHeat, perDay)].filter(Boolean).join('; ');
+  if (s.coolingMaxStage > 0) row.control = coolerChip(part, s.tank, s.slice, s.coolingStage, s.coolingMaxStage, pending);
+  return row;
 }

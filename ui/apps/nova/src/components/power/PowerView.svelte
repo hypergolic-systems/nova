@@ -217,7 +217,7 @@
         {/if}
         {#if r.detail}
           <div class="pwr__row-line pwr__row-line--secondary">
-            <span class="pwr__cooler-meta">{r.detail}</span>
+            <span class="pwr__cooler-meta pwr__row-detail">{r.detail}</span>
           </div>
         {/if}
       </div>
@@ -323,7 +323,7 @@
         </span>
       </div>
       <div class="pwr__row-line pwr__row-line--secondary">
-        <span class="pwr__cooler-meta">{row.detail}</span>
+        <span class="pwr__cooler-meta" class:pwr__row-detail={row.kind !== 'cooler'}>{row.detail}</span>
       </div>
     </div>
   </li>
@@ -522,6 +522,8 @@
             {@const cp = fmtCapPair(b.stored, b.capacity)}
             {@const rp = fmtRate(b.rate)}
             <li class="pwr__row pwr__row--storage"
+                class:pwr__row--caution={b.severity === 'caution'}
+                class:pwr__row--warning={b.severity === 'warning'}
                 onmouseenter={() => highlightOn(b.partIds)}
                 onmouseleave={highlightOff}>
               <span class="pwr__row-icon">
@@ -1178,6 +1180,11 @@
     letter-spacing: 0.04em;
     white-space: nowrap;
   }
+  /* A detail under a row: quieter than the row, so it is not read as one. */
+  .pwr__row-detail {
+    font-size: 10px;
+    white-space: normal;
+  }
   .pwr__level-text,
   .pwr__level-eta {
     flex: 0 0 auto;
@@ -1223,6 +1230,13 @@
     color: var(--warn);
   }
   .pwr__alarm--warning {
+    color: var(--alert);
+  }
+  /* A battery whose own charge gauge is raised (POW-8). */
+  .pwr__row--caution .pwr__row-name {
+    color: var(--warn);
+  }
+  .pwr__row--warning .pwr__row-name {
     color: var(--alert);
   }
   .pwr__refusal {
