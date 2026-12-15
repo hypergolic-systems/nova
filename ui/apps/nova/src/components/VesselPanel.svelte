@@ -24,7 +24,7 @@
   import AccordionSection from './common/AccordionSection.svelte';
   import VesselHeader from './vessel/VesselHeader.svelte';
   import SystemView from './system/SystemView.svelte';
-  import PowerView from './power/PowerView.svelte';
+  import PowerViewLegacy from './power/PowerViewLegacy.svelte';
   import ThermalView from './thermal/ThermalView.svelte';
   import PrpView from './prp/PrpView.svelte';
   import TanksViewLegacy from './tanks/TanksViewLegacy.svelte';
@@ -123,7 +123,7 @@
       vacant={!has.power}
     >
       {#if flight.vesselId}
-        <PowerView
+        <PowerViewLegacy
           parts={() => useNovaParts(() => flight.vesselId)}
           bind:hasContent={has.power}
         />

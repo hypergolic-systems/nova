@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 // The power section on the old mod's per-part topics: what the old view drew
 // from them, row by row, in flight and in the editor. The snapshot was taken
-// from the old PowerView before its mapping moved out into powerFromLegacy,
+// from the old PowerView before its mapping moved out into powerFromLegacy
 // so it holds the move to drawing exactly what it drew.
 
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
-import PowerView from './PowerView.svelte';
+import PowerViewLegacy from './PowerViewLegacy.svelte';
 
 // Dragonglass's transport is not under test: the view sends part commands
 // and lights parts up through it.
@@ -22,7 +22,7 @@ const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g
 function render(mode: 'flight' | 'editor'): string[] {
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const app = mount(PowerView, { target, props: { parts: () => ({ current: LEGACY_PARTS }), mode } });
+  const app = mount(PowerViewLegacy, { target, props: { parts: () => ({ current: LEGACY_PARTS }), mode } });
   flushSync();
   const lines = [...target.querySelectorAll('.sh__head, li, .sg')].map((el) =>
     el.classList.contains('sg')
