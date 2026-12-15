@@ -7,6 +7,13 @@
   // hardware in PWR/THM/PRP; crew in SYS) or telemetry the player
   // rarely needs to scan from the top of the rack.
 
+  //
+  // The name is nova-server's (the session's active vessel in VESSELS)
+  // whenever a server address is known, as the top bar's is; the old
+  // mod's vessel-state topic otherwise.
+
+  import { SessionTopic, VesselsTopic } from '@nova/topic-client/core';
+  import { useNovaConnection, useTopic } from '@nova/topic-client/svelte';
   import { useNovaVesselState } from '../../telemetry/use-nova-vessel-state.svelte';
   import type { NovaVesselState } from '../../telemetry/nova-topics';
 
@@ -20,7 +27,18 @@
     typeof vesselId === 'function' ? vesselId() : vesselId,
   );
   const state = $derived<NovaVesselState | undefined>(stateRef.current);
-  const name = $derived(state?.name ?? '');
+
+  const nova = useNovaConnection();
+  const fromServer = $derived(nova.current.status !== 'idle');
+  const session = useTopic(SessionTopic);
+  const vessels = useTopic(VesselsTopic);
+  const serverId = $derived(fromServer ? session.data?.activeVessel || undefined : undefined);
+
+  const name = $derived(
+    fromServer
+      ? (serverId ? vessels.data?.get(serverId)?.name : undefined) ?? ''
+      : state?.name ?? '',
+  );
 </script>
 
 <header class="vh">
