@@ -11,11 +11,12 @@ namespace Nova.Client {
 
   // The KSP side of Nova (specs/architecture.md): a client of nova-server.
   //
-  // This object lives for the whole game. It starts the server, holds the
-  // control connection, and runs the per-frame exchange. The world is the
-  // server's: what this holds is the connection, the last output the server
-  // sent for each part, and the correspondence between the server's vessels
-  // and the KSP objects standing for them.
+  // This object lives for the whole game. It starts the server (or attaches
+  // to one it did not start: Attach.cs), holds the control connection, and
+  // runs the per-frame exchange. The world is the server's: what this holds
+  // is the connection, the last output the server sent for each part, and
+  // the correspondence between the server's vessels and the KSP objects
+  // standing for them.
   //
   // Threads: everything here runs on Unity's main thread except starting
   // the server and connecting, which a worker does once, and the socket
@@ -39,6 +40,10 @@ namespace Nova.Client {
     public bool Active => State == Link.Up && installAccepted;
 
     readonly ServerProcess server = new ServerProcess();
+    // Set when the server is one the mod did not start; null otherwise.
+    Attach attach;
+    // An attach setting was found, whether or not it could be read.
+    bool attaching;
     Connection connection;
     volatile string startFailure;
     volatile bool startDone;
@@ -77,26 +82,60 @@ namespace Nova.Client {
       GameEvents.onLevelWasLoadedGUIReady.Add(OnSceneReady);
       SubscribeEditor();
 
-      Log.Info("starting " + binary + " (data in " + dataDirectory + ", definitions from " + definitions + ")");
+      try {
+        attach = Attach.Read(modDirectory);
+        attaching = attach != null;
+      } catch (Exception e) {
+        // Wrong (FormatException, naming the setting) or unreadable.
+        attaching = true;
+        startFailure = e.Message;
+      }
+      // Attached, the server is on another machine, which cannot read this
+      // KSP's log: a copy goes where the mod's files are synced from.
+      if (attaching) LogCopy.Start(Path.Combine(Path.Combine(modDirectory, "PluginData"), "ksp.log"));
+      if (startFailure != null) {
+        startDone = true;
+        return;
+      }
+
+      if (attach != null) Log.Info("attaching to nova-server at " + attach.Control + " (" + attach.Source + ")");
+      else Log.Info("starting " + binary + " (data in " + dataDirectory + ", definitions from " + definitions + ")");
       var worker = new Thread(() => {
+        string control = null;
         try {
-          server.Start(binary, dataDirectory, gameData, definitions, TimeSpan.FromSeconds(15));
-          Announcement a = server.Announcement;
-          connection = new Connection(a.Control);
+          string token;
+          if (attach != null) {
+            control = attach.Control;
+            token = attach.Token;
+          } else {
+            server.Start(binary, dataDirectory, gameData, definitions, TimeSpan.FromSeconds(15));
+            control = server.Announcement.Control;
+            token = server.Announcement.Token;
+          }
+          connection = new Connection(control);
           connection.Send(new P.ClientToServer {
             Hello = new P.Hello {
               Protocol = (uint)P.ProtocolVersion.ProtocolVersionCurrent,
               Build = BuildInfo.Id,
               Client = "Nova.Client in KSP " + Versioning.GetVersionString(),
-              Token = a.Token,
+              Token = token,
             },
           });
         } catch (Exception e) {
-          startFailure = e.Message;
+          startFailure = attach != null ? "could not reach nova-server at " + control + ": " + e.Message : e.Message;
         }
         startDone = true;
       }) { IsBackground = true, Name = "Nova.ServerStart" };
       worker.Start();
+    }
+
+    // Where the player (or the developer) finds out more about the server.
+    string ServerLog() {
+      if (attach != null)
+        return "Server: nova-server at " + attach.Control + " (" + attach.Source + ")" +
+          (welcome != null ? ", its log at " + welcome.LogPath + " on that machine" : "");
+      if (attaching) return "No server was started: the attach setting is wrong.";
+      return "Server log: " + (server.Announcement != null ? server.Announcement.LogPath : Path.Combine(dataDirectory, "nova-server.log"));
     }
 
     void OnApplicationQuit() {
@@ -105,8 +144,12 @@ namespace Nova.Client {
         connection.Send(new P.ClientToServer { Goodbye = new P.Goodbye() });
         connection.Close();
       }
-      server.Stop();
-      Log.Info("nova-server stopped");
+      if (attach != null) {
+        Log.Info("left nova-server at " + attach.Control);
+      } else if (!attaching) {
+        server.Stop();
+        Log.Info("nova-server stopped");
+      }
     }
 
     void OnDestroy() {
@@ -119,8 +162,7 @@ namespace Nova.Client {
       if (State == Link.Failed) return;
       State = Link.Failed;
       Failure = why;
-      string log = server.Announcement != null ? server.Announcement.LogPath : Path.Combine(dataDirectory, "nova-server.log");
-      Log.Error("nova-server is not available: " + why + " (server log: " + log + ")");
+      Log.Error("nova-server is not available: " + why + " (" + ServerLog() + ")");
       if (HighLogic.LoadedSceneIsFlight && !FlightDriver.Pause) FlightDriver.SetPause(true, false);
     }
 
@@ -142,10 +184,9 @@ namespace Nova.Client {
       if (HighLogic.LoadedScene == GameScenes.LOADING || HighLogic.LoadedScene == GameScenes.LOADINGBUFFER || HighLogic.LoadedScene == GameScenes.PSYSTEM) return;
       if (HighLogic.UISkin == null) return;
       failureShown = true;
-      string log = server.Announcement != null ? server.Announcement.LogPath : Path.Combine(dataDirectory, "nova-server.log");
       string text = refused
-        ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. Correct the definition files it names (GameData/Nova/Data) and restart KSP.\nServer log: " + log
-        : "Nova's simulation server is not available:\n\n" + Failure + "\n\nThe game cannot continue. Restart KSP and load your save.\nServer log: " + log;
+        ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. Correct the definition files it names (GameData/Nova/Data) and restart KSP.\n" + ServerLog()
+        : "Nova's simulation server is not available:\n\n" + Failure + "\n\nThe game cannot continue. Restart KSP and load your save.\n" + ServerLog();
       PopupDialog.SpawnPopupDialog(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), "NovaServerFailure", "Nova", text, "OK", true, HighLogic.UISkin);
     }
 
@@ -163,7 +204,7 @@ namespace Nova.Client {
       while (connection.TryReceive(out P.ServerToClient message)) Handle(message);
       if (connection.Failure != null && !quitting) {
         string why = connection.Failure;
-        if (!server.Running) why += " (nova-server has exited, code " + server.ExitCode + ")";
+        if (attach == null && !server.Running) why += " (nova-server has exited, code " + server.ExitCode + ")";
         Fail(why);
       }
     }
@@ -173,8 +214,8 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Welcome:
           welcome = message.Welcome;
           State = Link.Up;
-          Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol + ", pid " + server.Announcement.Pid +
-            "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
+          Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
+            (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
           UiHandoff.Publish(welcome);
           break;
         case P.ServerToClient.KindOneofCase.Reject:

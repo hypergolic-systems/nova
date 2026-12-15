@@ -68,7 +68,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-no-server",
-        about: "(start KSP with NOVA_SERVER_BIN pointing nowhere, and --allow-log-errors) a server that cannot start is reported to the player, and the game stays stock",
+        about: "(start KSP with NOVA_SERVER_BIN pointing nowhere, or NOVA_SERVER_ATTACH at an address nothing listens on, and --allow-log-errors) a server that cannot start or be reached is reported to the player, and the game stays stock",
         run: no_server,
     },
     Scenario {
@@ -414,8 +414,15 @@ fn altitude_at_wanted(s: &Value) -> f64 {
 
 pub(crate) fn save_path(ctx: &mut Ctx, name: &str) -> Result<PathBuf> {
     let s = status(ctx)?;
-    let dir = s["data_dir"].as_str().ok_or_else(|| anyhow!("no data directory in nova status"))?;
-    Ok(PathBuf::from(dir).join("saves").join(format!("{name}.nvs")))
+    // Attached to a server it did not start, the mod does not know the
+    // server's data directory; the server keeps its log there
+    // (`just harness-nova-attach` gives it no other log file).
+    let dir = match (s["data_dir"].as_str(), s["attach"].is_string(), s["server_log"].as_str()) {
+        (Some(dir), _, _) => PathBuf::from(dir),
+        (None, true, Some(log)) => PathBuf::from(log).parent().map(PathBuf::from).ok_or_else(|| anyhow!("the server's log {log} is in no directory"))?,
+        _ => bail!("no data directory in nova status"),
+    };
+    Ok(dir.join("saves").join(format!("{name}.nvs")))
 }
 
 pub(crate) fn read_save(ctx: &mut Ctx, name: &str) -> Result<pb::SaveFile> {
@@ -454,12 +461,23 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     ctx.step("waiting for Nova to take charge");
     let s = ready(ctx)?;
     let log_from = 0;
-    ctx.check(s["state"] == "Up" && s["server_running"] == true, "the mod started nova-server and completed the handshake")?;
-    ctx.check(f(&s["server_pid"]) > 0.0 && s["topics_url"].as_str().is_some_and(|u| u.starts_with("ws://127.0.0.1:")), "the server announced itself and its topic channel")?;
+    // Attached (NOVA_SERVER_ATTACH, `just harness-nova-attach`), the server
+    // is one the mod did not start: it has no process of its own, and the
+    // server's own log says which definitions it was given.
+    let attached = s["attach"].as_str().map(str::to_string);
+    if let Some(control) = &attached {
+        ctx.check(s["state"] == "Up" && s["server_running"] == false && f(&s["server_pid"]) == 0.0, format!("the mod attached to nova-server at {control} ({}), started none of its own, and completed the handshake", s["attach_source"]))?;
+        ctx.check(s["control"] == control.as_str() && s["topics_url"].as_str().is_some_and(|u| u.starts_with("ws://127.0.0.1:")), "the control channel is the attach setting's, and the server named its topic channel")?;
+    } else {
+        ctx.check(s["state"] == "Up" && s["server_running"] == true, "the mod started nova-server and completed the handshake")?;
+        ctx.check(f(&s["server_pid"]) > 0.0 && s["topics_url"].as_str().is_some_and(|u| u.starts_with("ws://127.0.0.1:")), "the server announced itself and its topic channel")?;
+    }
     ctx.step(format!("  server pid {} control {} topics {} build {}", s["server_pid"], s["control"], s["topics_url"], s["server_build"]));
     ctx.check(s["install_accepted"] == true && s["install_warnings"] == json!([]) && s["install_problems"] == json!([]), "the server took what KSP reported: every definition names a part KSP loaded, and none is wrong")?;
     let definitions = ctx.ksp.ksp_dir.join("GameData/Nova/Data");
-    ctx.check(s["definitions"].as_str().is_some_and(|d| std::path::Path::new(d) == definitions), format!("the server was given Nova's own definition files ({})", definitions.display()))?;
+    if attached.is_none() {
+        ctx.check(s["definitions"].as_str().is_some_and(|d| std::path::Path::new(d) == definitions), format!("the server was given Nova's own definition files ({})", definitions.display()))?;
+    }
     let mut simulated: Vec<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     simulated.sort();
     let mut expected: Vec<String> = CRAFT.iter().map(|c| c.0.to_string()).collect();
@@ -471,6 +489,10 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     ctx.check(read.is_some_and(|l| l.contains(": 7 simulated") && l.contains("(0 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the seven parts its definition files name, none a stand-in: they are Nova's design; KSP sent it names, attach nodes and bodies")?;
     let started = log.lines().find(|l| l.contains("read the definitions in")).map(str::to_string);
     ctx.step(format!("  server: {}", started.as_deref().unwrap_or("(no start line in the server log)")));
+    if attached.is_some() {
+        let named = started.as_deref().is_some_and(|l| l.contains(&definitions.display().to_string()));
+        ctx.check(named, format!("the server read Nova's own definition files ({})", definitions.display()))?;
+    }
     ctx.check(started.is_some_and(|l| l.contains("7 parts simulated (0 stand-ins), 10 resources, 0 crafts")), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
 
     let info = ctx.call("info", json!({}))?;
@@ -1373,7 +1395,11 @@ fn no_server(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["state"] == "Failed" && s["active"] == false, "with no server to start, the link is failed and Nova is not in charge")?;
     let why = s["failure"].as_str().unwrap_or("").to_string();
     ctx.step(format!("  failure: {why}"));
-    ctx.check(why.contains("nova-server is not installed at"), "the failure says what is wrong")?;
+    // Attached (`just harness-nova-attach`), nothing listens at the address.
+    match s["attach"].as_str() {
+        Some(control) => ctx.check(why.contains(&format!("could not reach nova-server at {control}")), "the failure names the address the mod could not reach")?,
+        None => ctx.check(why.contains("nova-server is not installed at"), "the failure says what is wrong")?,
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while nova(ctx, "failure_dialog", json!({}))? != true {
         if Instant::now() > deadline {

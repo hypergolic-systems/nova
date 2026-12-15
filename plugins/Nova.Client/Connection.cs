@@ -8,8 +8,9 @@ using ProtoBuf;
 
 namespace Nova.Client {
 
-  // The control channel: TCP on loopback, each message a 4-byte
-  // little-endian length and that many bytes of protobuf.
+  // The control channel: TCP (on loopback, unless attached to a server
+  // elsewhere), each message a 4-byte little-endian length and that many
+  // bytes of protobuf.
   //
   // The main thread never touches the socket. Send puts a message on a
   // queue that a writer thread encodes and writes; a reader thread decodes
@@ -30,12 +31,21 @@ namespace Nova.Client {
     public long BytesSent;
     public long BytesReceived;
 
+    static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+
     public Connection(string address) {
       int colon = address.LastIndexOf(':');
       if (colon < 0) throw new FormatException("control address '" + address + "' is not host:port");
       tcp = new TcpClient();
       tcp.NoDelay = true;
-      tcp.Connect(address.Substring(0, colon), int.Parse(address.Substring(colon + 1)));
+      // A server on another machine may be unreachable rather than
+      // refusing: give up after a while instead of holding the game.
+      IAsyncResult connecting = tcp.BeginConnect(address.Substring(0, colon), int.Parse(address.Substring(colon + 1)), null, null);
+      if (!connecting.AsyncWaitHandle.WaitOne(ConnectTimeout)) {
+        tcp.Close();
+        throw new TimeoutException("no answer from " + address + " within " + ConnectTimeout.TotalSeconds + " s");
+      }
+      tcp.EndConnect(connecting);
       stream = tcp.GetStream();
       reader = new Thread(ReadLoop) { IsBackground = true, Name = "Nova.ControlRead" };
       writer = new Thread(WriteLoop) { IsBackground = true, Name = "Nova.ControlWrite" };
