@@ -16,6 +16,7 @@
   import { useNovaConnection, useTopic } from '@nova/topic-client/svelte';
   import { useNovaVesselState } from '../../telemetry/use-nova-vessel-state.svelte';
   import type { NovaVesselState } from '../../telemetry/nova-topics';
+  import { headerName } from './header-name';
 
   interface Props {
     vesselId: string | (() => string | undefined);
@@ -32,12 +33,8 @@
   const fromServer = $derived(nova.current.status !== 'idle');
   const session = useTopic(SessionTopic);
   const vessels = useTopic(VesselsTopic);
-  const serverId = $derived(fromServer ? session.data?.activeVessel || undefined : undefined);
-
   const name = $derived(
-    fromServer
-      ? (serverId ? vessels.data?.get(serverId)?.name : undefined) ?? ''
-      : state?.name ?? '',
+    headerName(fromServer, session.data?.activeVessel || undefined, vessels.data, state?.name) ?? '',
   );
 </script>
 
