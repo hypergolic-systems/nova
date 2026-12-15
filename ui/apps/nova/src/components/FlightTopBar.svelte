@@ -21,6 +21,7 @@
   import { useOrbit } from '../telemetry/use-orbit.svelte';
   import { useComms } from '../telemetry/use-comms.svelte';
   import { useNovaConnection } from '@nova/topic-client/svelte';
+  import { fromNovaServer } from '../util/server-mode';
   import { topBarFromLegacy, type TopBarModel } from './topbar/topbar-model';
   import { useServerTopBar } from './topbar/server-source.svelte';
 
@@ -31,7 +32,7 @@
   const nova = useNovaConnection();
   const fromServer = useServerTopBar();
   const model: TopBarModel = $derived(
-    nova.current.status !== 'idle'
+    fromNovaServer(nova.current.status)
       ? fromServer.current
       : topBarFromLegacy(tw.current, orbit.current, comms.current),
   );

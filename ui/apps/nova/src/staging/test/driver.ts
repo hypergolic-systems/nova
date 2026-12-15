@@ -62,6 +62,8 @@ export interface Stack {
   drag(what: string, to: Place): void;
   /** The pointer over an icon, and off it again. */
   hover(label: string): void;
+  /** Bring the pointer onto an icon and leave it there. */
+  enter(label: string): void;
   click(label: string, within?: string): void;
   /** Wait for the stack to hold still after a command, then for `cond`. */
   settled(what: string, cond?: () => boolean): Promise<void>;
@@ -321,6 +323,10 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
       pointer('pointermove', document, 60, y);
       pointer('pointermove', document, 60, y);
       pointer('pointerup', document, 60, y);
+    },
+    enter(label) {
+      icon(label).dispatchEvent(new MouseEvent('mouseenter'));
+      flushSync();
     },
     hover(label) {
       const el = icon(label);

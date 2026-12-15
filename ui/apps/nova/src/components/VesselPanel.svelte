@@ -31,6 +31,7 @@
   import TanksViewLegacy from './tanks/TanksViewLegacy.svelte';
   import TanksViewServer from './tanks/TanksViewServer.svelte';
   import { useNovaConnection } from '@nova/topic-client/svelte';
+  import { fromNovaServer } from '../util/server-mode';
   import ScienceView from './science/ScienceView.svelte';
   import CrewView from './crew/CrewView.svelte';
   import { RACK_DEFAULTS, RACK_STORAGE_KEY, readRackSections, type SectionId } from './rack-storage';
@@ -83,10 +84,10 @@
   const flight = useFlightData();
 
   // Views ported to nova-server's topic channel use it whenever a server
-  // address is known, and fall back to the old Dragonglass-published
-  // topics when there is none (which today means: always, in game).
+  // address is known and the server has not refused the handshake, and
+  // fall back to the old Dragonglass-published topics otherwise.
   const nova = useNovaConnection();
-  const hasNovaServer = $derived(nova.current.status !== 'idle');
+  const hasNovaServer = $derived(fromNovaServer(nova.current.status));
 </script>
 
 <SideRack>

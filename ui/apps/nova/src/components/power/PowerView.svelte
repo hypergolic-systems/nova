@@ -28,8 +28,10 @@
     oncommand?: (command: PowerCommand) => void;
     /** The last command not carried out, in the server's words. */
     refusal?: { message: string; dismiss: () => void };
+    /** The figures are from a lost connection and are not advancing. */
+    stale?: boolean;
   }
-  let { model, oncommand, refusal }: Props = $props();
+  let { model, oncommand, refusal, stale = false }: Props = $props();
   const isEditor = $derived(model.editor);
 
   // Anything magnitudinally below this is "zero" for color purposes.
@@ -371,7 +373,7 @@
   </li>
 {/snippet}
 
-<section class="pwr">
+<section class="pwr" class:pwr--stale={stale}>
   <!-- Generation -------------------------------------------------- -->
   {#if model.generation}
   {@const gen = model.generation}
@@ -571,6 +573,8 @@
     flex-direction: column;
     gap: 0;
   }
+  /* As the Tanks section marks figures from a lost connection. */
+  .pwr--stale { opacity: 0.55; }
 
   /* Sibling Subheadings inside Power get a touch of breathing room so
      GEN / CONSUME / STORE read as three labelled groups rather than

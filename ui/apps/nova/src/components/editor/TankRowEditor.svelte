@@ -71,10 +71,13 @@
     /** Mark it as feeding these stages (SetTankFeeds). */
     onFeeds: (stages: number[]) => void;
     onDismiss: () => void;
+    /** Told whether an edit is waiting that cannot be sent now (changes
+     *  are not accepted): the row must stay open until it goes. */
+    onHeld?: (held: boolean) => void;
   }
   const {
     tank, catalog, engines, solidMotors, feedStages, editable, pending, refusal,
-    onApply, onAutomatic, onEngine, onFeeds, onDismiss,
+    onApply, onAutomatic, onEngine, onFeeds, onDismiss, onHeld,
   }: Props = $props();
 
   const partTitle = $derived(tank.title);
@@ -363,10 +366,17 @@
     if (holding || !can) return;
     pendingApply = window.setTimeout(() => {
       pendingApply = null;
+      // Changes stopped being accepted within the pause: wait for them
+      // to be again (this effect runs again then).
+      if (!can) return;
       propsKey = fingerprint;
       saving = false;
       onApply($state.snapshot(slices).filter((s) => s.capacity > 0));
     }, 250);
+  });
+
+  $effect(() => {
+    onHeld?.(saving && !can);
   });
 
   function revert(): void {
@@ -413,7 +423,14 @@
   onDestroy(() => {
     live?.stop();
     fillLive?.stop();
-    if (pendingApply != null) clearTimeout(pendingApply);
+    // An edit still in its pause is sent now: closing the row, or the
+    // selection moving on, does not throw it away.
+    if (pendingApply != null) {
+      clearTimeout(pendingApply);
+      pendingApply = null;
+      onApply($state.snapshot(slices).filter((s) => s.capacity > 0));
+    }
+    onHeld?.(false);
   });
 </script>
 

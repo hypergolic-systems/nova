@@ -124,10 +124,20 @@
   }
 
   // Hover-to-highlight: the parts an icon stands for, lit in the scene
-  // as stock's stager does; leaving clears.
+  // as stock's stager does; leaving clears. An icon that goes from under
+  // the pointer (its stage fired, another vessel) hears no leave: its
+  // parts are put out when none of them is in the stack any more.
+  let lit: readonly number[] | null = null;
   function onPartHover(parts: readonly number[] | null): void {
+    lit = parts;
     ops.highlight(parts ? [...parts] : []);
   }
+  $effect(() => {
+    const shown = new Set<number>();
+    for (const st of stages) for (const g of st.groups) for (const p of g.parts) shown.add(p);
+    for (const g of model.unstaged) for (const p of g.parts) shown.add(p);
+    if (lit && !lit.some((p) => shown.has(p))) onPartHover(null);
+  });
 
   // ---- Drag-and-drop -----------------------------------------
   //

@@ -324,6 +324,16 @@ describe('in flight (STAGE-40, STAGE-41)', () => {
     expect(stack.next()).toBe(1);
   });
 
+  it('puts out the parts lit by an icon that goes while the pointer is on it (its stage fired)', async () => {
+    const { stack, tick } = await flight();
+    await tick(1, 'the stages', () => stack.rows().length === 2);
+    stack.enter('TD-25');
+    expect(stack.highlighted.at(-1)).toHaveLength(1);
+    // The decoupler fires at T+34 under the pointer: no mouse-leave comes.
+    await tick(35, 'the decoupler to fire', () => stack.rows().length === 1);
+    await until('the light to go out', () => stack.highlighted.at(-1)?.length === 0, 2_000);
+  });
+
   it('reorders in flight with MoveStage addressed to the vessel, and draws the order the server sends back', async () => {
     const { stack, sent, tick, host } = await flight();
     await tick(1, 'the stages', () => stack.rows().length === 2);

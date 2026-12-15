@@ -5,7 +5,7 @@
 // would do before it is chosen, balancing for an engine, starting amounts,
 // feed marks, and a change the server does not make. The arithmetic is
 // tested in loadout/loadout.test.ts; the same section against the real
-// server is in editor-tanks-e2e.test.ts. Rule ids: specs/ui-design.md §18,
+// server is in editor-tanks-e2e.test.ts. Rule ids: specs/ui-design.md §8,
 // specs/design/tanks.md, staging.md.
 
 import { TopicClient, type SocketLike } from '@nova/topic-client/core';
@@ -141,12 +141,24 @@ describe('what the Tanks section shows', () => {
     expect(tanks.menuItems('PB-X150', 'Xe')).toEqual([]);
   });
 
-  it('says why there is nothing to show, and the rack leaves the section out (Review Focus 4)', async () => {
-    expect((await ready('none')).tanks.all()).toBe('NO CRAFT OPEN');
-    expect((await ready('probe')).tanks.all()).toBe('NO TANKS');
+  it('says why there is nothing to show, and the rack leaves the section out only for a craft with no tanks (Review Focus 4)', async () => {
+    const section = (o: { stack: Stack }): string => o.stack.text('[data-test="tanks-section"]');
+    const none = await ready('none');
+    expect(none.tanks.all()).toBe('NO CRAFT OPEN');
+    expect(section(none)).toBe('shown');
+    const probe = await ready('probe');
+    expect(probe.tanks.all()).toBe('NO TANKS');
+    expect(section(probe)).toBe('left out');
     const offline = open('tanks', { connect: false });
     await until('offline text', () => offline.tanks.all() === 'NO SERVER ADDRESS');
-    expect(open('tanks').tanks.all()).toBe('WAITING FOR NOVA-SERVER');
+    expect(section(offline)).toBe('shown');
+    const waiting = open('tanks');
+    expect(waiting.tanks.all()).toBe('WAITING FOR NOVA-SERVER');
+    expect(section(waiting)).toBe('shown');
+    const lost = await ready();
+    lost.drop();
+    await until('the stale text', () => lost.tanks.all().includes('CONNECTION LOST'));
+    expect(section(lost)).toBe('shown');
   });
 
   it('shows a loadout it cannot yet change while the catalogue has not arrived', async () => {
@@ -206,6 +218,34 @@ describe('changing a loadout', () => {
     // Two presses within the pause: one command.
     await settled(o, CRYO, 'the nudge', () => o.host.world.craft!.parts[1].tanks![1].capacity === 854);
     expect(o.commands).toEqual([1, 1]);
+  });
+
+  it('TANK-42: a change made just before its row is closed is sent at once, not lost', async () => {
+    const o = await ready();
+    o.tanks.open(CRYO);
+    o.tanks.resize(CRYO, 'LOX', 500);
+    // Closed within the pause: the change goes now.
+    o.tanks.close(CRYO);
+    expect(o.commands).toEqual([1]);
+    await until('the change', () => held(o, o.host.world.craft!.parts.find((p) => p.name === 'cryoTank')!.id)[1] === 'Liquid Oxygen 500 0');
+    expect(o.tanks.rows()[0]).toBe('CT-2 Cryogenic Tank LH2 + LOX 100%');
+  });
+
+  it('TANK-42: a change that cannot be sent yet keeps its row open, and is sent once it can be', async () => {
+    const o = await ready();
+    o.tanks.open(CRYO);
+    o.tanks.resize(CRYO, 'LOX', 500);
+    // The connection drops within the pause: the change waits.
+    o.drop();
+    await until('the stale text', () => o.tanks.all().includes('CONNECTION LOST'));
+    expect(o.commands).toEqual([]);
+    // Closing its row does not throw it away.
+    o.tanks.close(CRYO);
+    expect(o.tanks.slices(CRYO)[1]).toBe('LOX 500 MLI');
+    expect(o.tanks.busy(CRYO)).toBe(true);
+    // Back on line, it is sent.
+    await until('the change', () => held(o, o.host.world.craft!.parts.find((p) => p.name === 'cryoTank')!.id)[1] === 'Liquid Oxygen 500 0');
+    expect(o.commands).toEqual([1]);
   });
 
   it('sends nothing for a drag that ends where it began', async () => {

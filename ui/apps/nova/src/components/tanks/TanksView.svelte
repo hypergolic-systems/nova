@@ -54,8 +54,10 @@
     stale?: boolean;
     /** Bound out: true when the vessel has at least one tank. */
     hasContent?: boolean;
+    /** The server's answer to the last command it did not carry out. */
+    refusal?: { message: string; dismiss: () => void };
   }
-  let { parts, stale = false, hasContent = $bindable(true) }: Props = $props();
+  let { parts, stale = false, hasContent = $bindable(true), refusal }: Props = $props();
 
   let byResource = $state(false);
 
@@ -220,6 +222,7 @@
           intent={cooling.stage > 0 ? 'ok' : 'idle'}
           size="sm"
           label={tankStageLabel(cooling.stage, cooling.maxStage)}
+          pending={cooling.pending}
           minWidth="38px"
           aria-label="Cycle cryocooler stage"
           title={cooling.maxStage === 1
@@ -432,11 +435,31 @@
         </div>
       {/each}
   {/if}
+  {#if refusal}
+    <div class="tnk__refusal" role="alert">
+      <span class="tnk__refusal-text">{refusal.message}</span>
+      <Chip kind="action" intent="idle" label="DISMISS" aria-label="Dismiss" title="Dismiss" onclick={() => refusal.dismiss()} />
+    </div>
+  {/if}
 </section>
 
 <style>
   /* Numbers held over from a lost connection. */
   .tnk--stale { opacity: 0.55; }
+  /* A refused command, as the Power section draws one. */
+  .tnk__refusal {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 4px 6px;
+    border: 1px solid var(--warn);
+    color: var(--warn);
+    font-size: 10px;
+  }
+  .tnk__refusal-text {
+    flex: 1 1 auto;
+  }
 
   .tnk {
     display: flex;

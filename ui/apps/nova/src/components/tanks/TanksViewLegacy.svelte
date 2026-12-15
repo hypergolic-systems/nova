@@ -64,6 +64,8 @@
                   stage: slice.stage,
                   maxStage: slice.maxStage,
                   cycle: () => cycleCooling(p, t, i),
+                  // The old mod's path answers nothing: never held.
+                  pending: false,
                 }
               : undefined,
           };

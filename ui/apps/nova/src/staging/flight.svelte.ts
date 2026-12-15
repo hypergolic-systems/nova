@@ -12,6 +12,7 @@
 
 import { CatalogTopic, SessionTopic, VesselStagingTopic, VesselStructureTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
+import { fromNovaServer } from '../util/server-mode';
 import { buildLiveStaging } from './build';
 import type { LivePart, StagingModel, StagingOps, StagingStatus } from './model';
 import { catalogFromWire, commandFor, vesselStagingFromWire } from './wire';
@@ -52,7 +53,7 @@ export function useVesselStaging(opts: { highlight?: (parts: number[]) => void }
   });
   const built = $derived(live ? buildLiveStaging(live, parts) : undefined);
   const status = $derived<StagingStatus>(
-    connection.current.status === 'idle' || connection.current.status === 'rejected' ? 'offline'
+    !fromNovaServer(connection.current.status) ? 'offline'
     : live && parts.size > 0 ? 'ready'
     : !vessel || topic.status === 'absent' ? 'none'
     : 'waiting',

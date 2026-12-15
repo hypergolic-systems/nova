@@ -9,6 +9,7 @@
 
 import { CatalogTopic, CraftFilesTopic, EditorCraftTopic, describeFailure } from '@nova/topic-client/core';
 import { useCommands, useNovaConnection, useTopic } from '@nova/topic-client/svelte';
+import { fromNovaServer } from '../util/server-mode';
 import { buildStaging, craftStatus, feedStages } from './build';
 import { engineGroups, tankGroups } from '../loadout/build';
 import type { CraftAction, CraftFilesModel } from '../craft/model';
@@ -40,7 +41,7 @@ export function useEditorCraft(opts: { highlight?: (parts: number[]) => void } =
   const doc = $derived(topic.data ? craftFromWire(topic.data) : undefined);
   const built = $derived(doc ? buildStaging(doc) : undefined);
   const status = $derived<StagingStatus>(
-    connection.current.status === 'idle' || connection.current.status === 'rejected' ? 'offline'
+    !fromNovaServer(connection.current.status) ? 'offline'
     : doc ? 'ready'
     : topic.status === 'absent' ? 'none'
     : 'waiting',

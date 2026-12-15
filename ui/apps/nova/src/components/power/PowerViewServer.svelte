@@ -95,4 +95,4 @@
   });
 </script>
 
-<PowerView {model} oncommand={command} {refusal} />
+<PowerView {model} oncommand={command} {refusal} stale={power.stale} />

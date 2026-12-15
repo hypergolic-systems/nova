@@ -44,10 +44,12 @@
   const engines = $derived(model.engines);
   const feedStages = $derived(model.feedStages);
 
-  // Feed the rack's vacant-hide: no tank parts → collapse the whole
-  // TANKS section out of the accordion flow (Review Focus 4).
+  // Feed the rack's vacant-hide: a craft with no tank parts collapses the
+  // whole TANKS section out of the accordion flow (Review Focus 4). A
+  // status line (no address, waiting, no craft, connection lost) is
+  // content: the section is drawn to say it.
   $effect(() => {
-    hasContent = status === 'ready' && tanks.length > 0;
+    hasContent = status !== 'ready' || tanks.length > 0;
   });
 
   // Compact per-row summary for the collapsed head: resource codes
@@ -93,7 +95,11 @@
   // pulse from PawTopic forces a row open, and so does a refusal (it is
   // said inside the tank it is about: TANK-43).
   let expanded = $state<Record<string, boolean>>({});
+  // A row whose edit cannot be sent yet stays open until it goes: closing
+  // it would throw the edit away (TANK-42).
+  let held = $state<Record<string, boolean>>({});
   function toggle(key: string): void {
+    if (expanded[key] && held[key]) return;
     expanded[key] = !(expanded[key] ?? false);
   }
 
@@ -176,6 +182,7 @@
               onEngine={(engine) => model.loadForEngine(t, engine)}
               onFeeds={(stages) => model.setFeeds(t, stages)}
               onDismiss={() => model.dismissRefusal()}
+              onHeld={(h) => (held[t.key] = h)}
             />
           {/if}
         </li>

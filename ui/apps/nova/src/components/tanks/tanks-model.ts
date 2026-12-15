@@ -14,6 +14,8 @@ export interface TankCooling {
   maxStage: number;
   /** Advance to the next stage, wrapping to off. */
   cycle(): void;
+  /** A stage change is on its way: the chip holds still until the server answers. */
+  pending: boolean;
 }
 
 /** One resource on one part, summed over that part's tank slices. */
@@ -51,7 +53,15 @@ export interface TankPartName {
 /** Sets a slice's cryocooler stage (`SetTankCooling`). */
 export type CycleCooling = (part: number, tank: number, slice: number, stage: number) => void;
 
-function rowsFor(entry: PartTanks, ut: number, cycle: CycleCooling | undefined): TankResourceRow[] {
+/** Whether a cooler's command is on its way, by `coolingKey`. */
+export type CoolingPending = (key: string) => boolean;
+
+/** The key a slice's cryocooler chip is pending under. */
+export function coolingKey(part: number, tank: number, slice: number): string {
+  return `cooler/${part}:${tank}:${slice}`;
+}
+
+function rowsFor(entry: PartTanks, ut: number, cycle: CycleCooling | undefined, pending: CoolingPending | undefined): TankResourceRow[] {
   const rows = new Map<string, TankResourceRow>();
   for (const s of entry.slices) {
     const amount = s.amount;
@@ -73,6 +83,7 @@ function rowsFor(entry: PartTanks, ut: number, cycle: CycleCooling | undefined):
               stage: s.coolingStage,
               maxStage: s.coolingMaxStage,
               cycle: () => cycle?.(entry.part, s.tank, s.slice, (s.coolingStage + 1) % (s.coolingMaxStage + 1)),
+              pending: pending?.(coolingKey(entry.part, s.tank, s.slice)) ?? false,
             }
           : undefined,
       };
@@ -100,9 +111,10 @@ export function buildTankModel(
   ut: number,
   parts: readonly TankPartName[] | undefined,
   cycle?: CycleCooling,
+  pending?: CoolingPending,
 ): TankPartModel[] {
   if (!tanks || !parts) return [];
   return parts
     .filter((p) => tanks.has(p.id))
-    .map((p) => ({ id: String(p.id), title: p.title, resources: rowsFor(tanks.get(p.id)!, ut, cycle) }));
+    .map((p) => ({ id: String(p.id), title: p.title, resources: rowsFor(tanks.get(p.id)!, ut, cycle, pending) }));
 }

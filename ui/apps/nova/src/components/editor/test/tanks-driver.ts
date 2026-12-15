@@ -9,6 +9,8 @@ export interface Tanks {
   /** The rows: "CT-2 Cryogenic Tank ×2 LH2 + LOX 95%". */
   rows(): string[];
   open(tank: string): void;
+  /** Press the head of an open tank's row, as a player closes it. */
+  close(tank: string): void;
   /** The open tank's slices: "LH2 1800 BAC", "RP1 800". */
   slices(tank: string): string[];
   /** Everything the open tank's editor says. */
@@ -97,6 +99,10 @@ export function tanksDriver(root: () => ParentNode): Tanks {
     open(name) {
       const el = rowEl(name);
       if (!el.querySelector('.tre')) el.querySelector<HTMLElement>('.tv__row-head')!.click();
+      flushSync();
+    },
+    close(name) {
+      rowEl(name).querySelector<HTMLElement>('.tv__row-head')!.click();
       flushSync();
     },
     slices: (name) =>

@@ -1,6 +1,6 @@
 // The power section's model from nova-server's VESSEL_POWER (and
 // VESSEL_TANKS for what each cryocooler cools), in flight: each test names
-// the rule it holds (specs/design/power.md, specs/ui-design.md §21.1).
+// the rule it holds (specs/design/power.md, specs/ui-design.md §5.2, §7.5).
 
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
