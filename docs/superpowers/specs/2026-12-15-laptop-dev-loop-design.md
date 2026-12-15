@@ -1,10 +1,10 @@
 # Nova on the laptop, served from the dev box
 
-Date: 2026-12-15. Status: design, awaiting approval.
+Date: 2026-12-15. Status: approved 2026-12-15.
 
 ## Intent
 
-The owner wants to play Nova from the latest sources on their laptop (a Mac with KSP and Dragonglass installed and working), with a debugging loop tight enough to iterate on the editor (the parts browser, load and save) and everything after it. Two things make the loop tight:
+The owner wants to play Nova from the latest sources on their laptop (a Mac with its own development copy of KSP, and Dragonglass), with a debugging loop tight enough to iterate on the editor (the parts browser, load and save) and everything after it. Two things make the loop tight:
 
 1. Claude, working on the dev box, sees what the server persisted and logged while the owner plays: its data directory, saves, craft files and log, and KSP's own log.
 2. A change that does not touch the KSP plugin is tested without restarting KSP, which takes minutes. The server restarts; the running game carries on.
@@ -38,8 +38,9 @@ This document covers getting Nova running on the laptop against a server on the 
 - Mutagen (`~/dev/workspace/laptop.md`) mirrors `/home/alx/dev` two-way to `~/devbox` on the Mac, within a second or two, ignoring `.git`, `target/`, `node_modules/` and a few others. Mode `two-way-safe`: conflicts are held, never overwritten.
 - `nova-server` binds 127.0.0.1 only and, when started by the plugin, announces its ports and a random token on stdout and exits when the plugin's pipe closes (`server/nova-server/src/main.rs`). `--dev` gives fixed ports (control 47600, topics 47601), no token or Origin checks, accepts development commands, and never exits on a parent's death. `--announce-file` writes the announcement to a file.
 - The plugin today always starts its own server (`ServerProcess`, `NovaClient.cs`): a server it did not start cannot be used. The topic channel's URL and token reach the UI through `UiHandoff` (`plugins/Nova.Client/UiHandoff.cs`), which nothing republishes: the UI's `NovaServer` topic (`ui/apps/nova/src/server/connect.ts`) has no publisher. Scene routing to Nova's UI (`SceneMapTopic.SetOverride`) is done only by the old mod (`legacy/Nova/NovaUiOverrideAddon.cs`). `just client-install` installs no UI bundle. So Nova's UI has never run in KSP with `Nova.Client`.
-- The old mod and `Nova.Client` must never be installed together (`client-install` refuses). The Mac's KSP may hold an old-mod `GameData/Nova` today.
-- `Nova.Client.Dragonglass` is built only where `$DRAGONGLASS_PATH` is set; it is on the dev box (`~/dev/dragonglass`). The Mac's Dragonglass install is its own, built natively on the Mac; the dev box's Dragonglass checkout and the Mac's install must be the same version for the `Nova.Client.Dragonglass` DLL to load against it.
+- The old mod and `Nova.Client` must never be installed together (`client-install` refuses). The laptop's development KSP (`game-laptop`) starts from stock and has never held the old mod.
+- `Nova.Client.Dragonglass` is built only where `$DRAGONGLASS_PATH` is set; it is on the dev box (`~/dev/dragonglass`). The laptop's Dragonglass is built natively on the Mac (its CEF sidecar and native plugin cannot be built on Linux), from the mirrored checkout (`~/devbox/dragonglass`), so that the dev box's checkout and the laptop's install are the same version, as they must be for the `Nova.Client.Dragonglass` DLL to load against it.
+- KSP is an Intel-only binary: the Mac needs Rosetta 2. Apple is ending Rosetta, so the laptop must not be moved to a macOS release without it.
 
 ## Approaches considered
 
@@ -51,7 +52,7 @@ This document covers getting Nova running on the laptop against a server on the 
 
 ### The laptop's GameData lives on the dev box
 
-The Mac's whole `GameData` moves into the synced tree, at `~/devbox/nova/game-laptop/GameData` on the Mac (`~/dev/nova/game-laptop/GameData` on the dev box, gitignored, beside `game`), and KSP's `GameData` on the Mac is a symlink to it (owner's decision). So the dev box has the laptop's exact install: the server reads part titles from it, what mods are installed is visible here, and Nova is installed into it directly. Stock's `GameData` is 1.3 GB; the dev box has room. ModuleManager's cache (if installed) changes at each boot and syncs back: harmless. Mutagen skips absolute symlinks, so nothing KSP needs inside `GameData` may be one.
+The laptop has a KSP of its own for this, at `~/devbox/nova/game-laptop` on the Mac: a full copy of the Steam install (1.12.5, both expansions), run directly from its `KSP.app`. Steam's own copy is never modded. Of that directory only `GameData` syncs, as a real directory, to `~/dev/nova/game-laptop/GameData` on the dev box (gitignored, beside `game`); the rest is ignored by the Mutagen session (`/nova/game-laptop/*`, then `!/nova/game-laptop/GameData`). So the dev box has the laptop's exact install: the server reads part titles from it, what mods are installed is visible here, and Nova is installed into it directly. It syncs both ways: what is deleted there on the dev box is deleted from the laptop's game. Stock's `GameData` with the expansions is 2.0 GB; the dev box has room. ModuleManager's cache (if installed) changes at each boot and syncs back: harmless. Mutagen skips absolute symlinks, so nothing KSP needs inside `GameData` may be one.
 
 ### On the dev box: `just laptop`
 
@@ -60,10 +61,10 @@ Builds, from the working tree, everything the laptop's KSP loads, into `~/dev/no
 - `Nova.Client.dll`, `0Harmony.dll`, `0protobuf-net.dll` (as `client-install` names them), `Nova.Client.Dragonglass.dll`.
 - `UI/`: the Nova UI bundle (`ui/apps/nova/dist`), as the old `dist` recipe laid it out for Dragonglass's importmap (`@nova/<file>`).
 - `Data/`: a copy of `data/`. The server does not read it (it reads the repository's `data/`), but the plugin's install layout expects it; the builder decides whether the attached plugin needs it at all.
-- `attach.cfg` (name the builder's call): says this install attaches to a server instead of starting one, at the dev box's tailnet address and port 47600, with the server's token.
+- `attach.txt` in `GameData/Nova/` (owner's choice; a `.txt`, not a `.cfg`, which KSP would parse as a ConfigNode): says this install attaches to a server instead of starting one, at the dev box's tailnet address and port 47600, with the server's token.
 - No `bin/nova-server`.
 
-The recipe replaces the directory's contents in one step (build to a temporary directory beside it, then swap), so the Mac never sees a half-written install.
+The recipe copies file by file and leaves `PluginData/` alone. Mutagen carries each file whole, so the Mac never sees a half-written file; a rebuild while KSP runs takes effect at the next KSP start (the UI bundle at the next page load).
 
 ### On the dev box: `just laptop-server`
 
@@ -77,9 +78,9 @@ Runs `nova-server` with fixed ports (control 47600, topics 47601) on the dev box
 
 ### On the Mac (one-time setup, done by the owner, documented in `~/dev/workspace/laptop.md` and the README section below)
 
-- Move KSP's `GameData` to `~/devbox/nova/game-laptop/GameData` and make KSP's `GameData` a symlink to it. Check that KSP boots with a symlinked `GameData`.
-- Remove the old mod's `GameData/Nova` if present (`just laptop` refuses to install over it, as `client-install` does).
-- The Mac's Dragonglass at the same version as `~/dev/dragonglass` on the dev box.
+- Copy the Steam install to `~/devbox/nova/game-laptop`, leaving out any mods, with the Mutagen ignores above in place first.
+- Rosetta 2 (`softwareupdate --install-rosetta`).
+- Dragonglass, built from `~/devbox/dragonglass` and installed into `game-laptop`. Build in a copy outside the synced tree: the build writes `obj/`, `out/` and `release/` into the source, which Mutagen would carry to the dev box's checkout. Repeat whenever the dev box's Dragonglass changes.
 - Tailscale up on the Mac (no tunnel).
 
 ### In the plugin: attach mode
@@ -97,7 +98,7 @@ Runs `nova-server` with fixed ports (control 47600, topics 47601) on the dev box
 ### Logs
 
 - The server's log is `nova-data/laptop/nova-server.log` on the dev box.
-- KSP's log: `Nova.Client` copies every Unity log message (not only its own) to `GameData/Nova/PluginData/ksp.log` (KSP does not scan `PluginData`), which reaches the dev box through Mutagen as `~/dev/nova/game-laptop/GameData/Nova/PluginData/ksp.log`. Only in attach mode. The file is truncated at each KSP start. `just laptop` must keep `PluginData/` when it swaps the install (or the log moves outside the swapped directory; the builder's call).
+- KSP's log: `Nova.Client` copies every Unity log message (not only its own) to `GameData/Nova/PluginData/ksp.log` (KSP does not scan `PluginData`), which reaches the dev box through Mutagen as `~/dev/nova/game-laptop/GameData/Nova/PluginData/ksp.log`. Only in attach mode. The file is truncated at each KSP start.
 
 ### Documentation
 
@@ -114,5 +115,4 @@ Runs `nova-server` with fixed ports (control 47600, topics 47601) on the dev box
 
 - Names: the attach file and its format, the environment variable, the watcher.
 - Whether the attached install needs `Data/`.
-- How `just laptop` keeps `PluginData/` across a swap.
 - Whether `just laptop-server` uses a debug or release build (release if the solver is too slow in debug at play speed).
