@@ -142,16 +142,16 @@ Source: `NovaDeployableSolarModule.cs` `Extend` (`anim == null`). Open: DEC-123.
 
 ## 4. Consumers and who is served first
 
-**POW-18 · Inherited.** When the bus cannot supply every consumer, consumers are served by class, a higher class first; a lower class gets only what the higher ones leave. Within a class a shortage is shared so that every consumer gets the same fraction of what it asks. There are three classes, fixed per kind of device; the player does not set them:
+**POW-18 · Designed.** When the bus cannot supply every consumer, consumers are served by class, a higher class first; a lower class gets only what the higher ones leave. Within a class a shortage is shared so that every consumer gets the same fraction of what it asks. There are three classes, fixed per kind of device; the player does not set them:
 
 | Class | Electrical consumers in it |
 |---|---|
-| Critical (served first) | radiator pumps (POW-24) |
-| High | avionics of pods and cores (POW-19); cryocoolers (TANK-15); landing-leg motors (POW-24) |
-| Low (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); lights (POW-23); ion engines (ENG-18); the thermometer (POW-24); test loads (POW-21); the refilling of a fuel cell's reactant store (POW-16) |
+| First (served first; the last to drop out) | avionics of pods and cores (POW-19) |
+| Second | radiator pumps (POW-24); cryocoolers (TANK-15); landing-leg motors (POW-24) |
+| Third (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); lights (POW-23); ion engines (ENG-18); the thermometer (POW-24); test loads (POW-21); the refilling of a fuel cell's reactant store (POW-16) |
 
-Engines draw propellant, not power, and for propellant they are served between High and Low: where a fuel cell's reactant refill and an engine draw on the same tanks, the engine is served first.
-Source: `ProcessFlowSystem.cs` (`Priority`, `IterateDeviceAlpha`); `VesselSystems.cs` `AddDevice`; `Control/Command.cs`, `Control/Probe.cs`, `Propulsion/TankVolume.cs`, `Structural/LandingLeg.cs`, `Thermal/Radiator.cs`, `Propulsion/IonEngine.cs`; `specs/solver-spec.md` R1, R2. Open: DEC-65 (the number of classes), DEC-79 (fairness within a class).
+Engines draw propellant, not power, and for propellant they are served between the second and third classes: where a fuel cell's reactant refill and an engine draw on the same tanks, the engine is served first.
+Source: `ProcessFlowSystem.cs` (`Priority`, `IterateDeviceAlpha`); `VesselSystems.cs` `AddDevice`; `Control/Command.cs`, `Control/Probe.cs`, `Propulsion/TankVolume.cs`, `Structural/LandingLeg.cs`, `Thermal/Radiator.cs`, `Propulsion/IonEngine.cs`; `specs/solver-spec.md` R1, R2. Owner, 2026-12-14 (DEC-40: avionics are the last to drop out; cryocoolers are below them). Open: DEC-65 (the number of classes), DEC-79 (fairness within a class).
 
 **POW-19 · Inherited.** Every pod, cockpit and probe core draws power for its avionics all the time, in flight and on the pad: from 2 W (QBE, RC-XS1) to 150 W (Mk1-3). The values are in POW-5's table, and also: OKTO2 5 W.
 Source: `Control/Command.cs`, `Control/Probe.cs` (`IdleDraw`); old data (`idleDraw`); commits `582d622`, `e5c01c8`.

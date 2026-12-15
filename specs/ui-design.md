@@ -114,7 +114,7 @@ Weight carries hierarchy: bold for names, totals and times; regular for everythi
 | `vessel/VesselView` | **The vessel view** (§16): one vessel, from a `VesselViewModel`, at a depth (`glance`, `summary`, `full`). Used by every scene. Draws no frame. |
 | `vessel/VesselSection` | The inside of any subsystem section: stores, supply and demand, facts, instruments. |
 | `vessel/VesselHeader` | Identity and orbit: the first three lines of the view at every depth. |
-| `vessel/instruments/` | The few drawings that are not rows: the reactor (core temperature, a throttle the player drags), the science drawings, the goo chamber, and in the editor the tank loadout editor (§18) and the staging stack (§17). |
+| `vessel/instruments/` | The few drawings that are not rows: the science drawings, the goo chamber, and in the editor the tank loadout editor (§18) and the staging stack (§17). |
 | `loadout/TankLoadout`, `TankEditor` | **The tank loadout editor** (§18): the craft's tanks, each opening to how its volume is divided. |
 | `craft/CraftBar`, `CraftBrowser` | **The craft bar** (§19): undo and redo, new, open, save, and the list of saved crafts. |
 | `staging/StagingStack` | **The staging stack** (§17): stages in firing order from a `StagingModel`, editable in the editor (`design`) and in flight (`live`). |
@@ -389,8 +389,8 @@ Every subsystem body is the same things in the same order (`VesselSection`): sto
 | Section | Stores | Flows | Facts and instruments | Controls |
 |---|---|---|---|---|
 | Power | EC, opening to each battery | Supply: solar arrays, RTGs, fuel cells. Demand: avionics, ion engines, reaction wheels, cryocoolers, radiator pumps, lights, landing legs. | | Extend / Retract per array and for all; Start / Stop test load; cooler stage |
-| Propulsion | Tanks by part or by resource (TANK-48), a cooler line under a cooled tank | Thrust: engines (§16.4.1). Ion engines. | Reactor instrument: core temperature against idle, operating and limit, and the throttle. Editor: the tank loadout editor. | Start / Stop per engine; Start reactor; throttle (drag); Reset trip; cooler stage |
-| Thermal | Temperatures toward their limits (RTG, ion core, reactor core), with time to the limit where the rate is known | Rejection: radiators. Heat load: RTGs, ion engines, cryocoolers. | | Extend / Retract radiator; cooler stage |
+| Propulsion | Tanks by part or by resource (TANK-48), a cooler line under a cooled tank | Thrust: engines (§16.4.1). Ion engines. | Editor: the tank loadout editor. | Start / Stop per engine; cooler stage |
+| Thermal | Temperatures toward their limits (RTG, ion core), with time to the limit where the rate is known | Rejection: radiators. Heat load: RTGs, ion engines, cryocoolers. | | Extend / Retract radiator; cooler stage |
 | Comms | A probe's stored commands | Commands in and out. Antennas. | Link; and while there is one, link rate, slowest hop, signal to noise. With no link, "Link: None". | Extend / Retract antenna |
 | Crew | | | One line per kerbal: trait and part | |
 | Science | Data storage, opening to each store with its file count | Experiments | The atmosphere and long-term-study drawings with what is covered; the goo chamber | Start / Stop experiment; View files; goo cover |
@@ -408,7 +408,6 @@ Controls keep the rule of §2: the lamp is the state, the button is the action. 
 - *The reaction wheel's torque power and the sign of its buffer flow.* The row says `turning` and the buffer level.
 - *The command ledger's chevron lanes* (magnitude as one to five arrows) and the raw link allocation shown beside the effective inflow. The flows are bars on one scale; the allocation is the capacity track behind the inflow bar.
 - *The ion engine card*: paired EC and xenon satisfaction bars, and waste against rejected heat as a tile. Satisfaction is in the note; heat is in Thermal.
-- *The reactor's coloured temperature zones.* The bar has marks at idle, operating and limit and no colour: a core past its limit is for the simulation to raise as a notice.
 - *Signal bars* for the link. The tile and headline carry the percentage.
 - *Trait letters* in tinted pills for crew. The trait is a word.
 - *Part icons* on every row.
@@ -444,9 +443,8 @@ Source: chosen while building. Open: DEC-52.
 3. **Engines and tanks in one section** called Propulsion, under the PRP tile.
 4. **A map-selected vessel in flight docks as a summary** beside the rack. The alternatives: it replaces the rack's vessel (intrusive when all the player did was set a target), or nothing.
 5. **Derived time left without a forecast.** Where a source reports a level and a rate but no forecast, key stores show a time left ("4m 10s") from them. That is arithmetic on reported numbers, not a forecast, and it raises no caution. The alternative shows no time until the server forecasts one.
-6. **The reactor's uncoloured temperature bar** (§16.4).
-7. **Consumer kinds in `VESSEL_POWER`.** Rows group consumers by kind (avionics, wheels, coolers, lights) and say why a unit is not running. That needs a kind, or a label, and a per-kind note on each `PowerDevice` (§9), so that every source gives the same rows.
-8. **What the PRP tile says.** Percent of the emptiest propellant, or Δv when the vessel reports one, with no unit (`1.8k`): the tile is 42 px wide inside, which does not fit a unit. Pick one: always percent, with Δv in the headline; or Δv with the tile's code reading `Δv`.
+6. **Consumer kinds in `VESSEL_POWER`.** Rows group consumers by kind (avionics, wheels, coolers, lights) and say why a unit is not running. That needs a kind, or a label, and a per-kind note on each `PowerDevice` (§9), so that every source gives the same rows.
+7. **What the PRP tile says.** Percent of the emptiest propellant, or Δv when the vessel reports one, with no unit (`1.8k`): the tile is 42 px wide inside, which does not fit a unit. Pick one: always percent, with Δv in the headline; or Δv with the tile's code reading `Δv`.
 
 ## 17. The staging stack
 
@@ -475,8 +473,8 @@ Staging is Nova's own (STAGE-1). The stack shows and changes the firing order th
 **STAGE-27 · Provisional.** The stack is drawn like the rocket: the stage that fires first (stage 1) is at the bottom, and each end says which it is in words ("Fires first", "Fires last"). A stage's number is its place in the firing order (STAGE-26).
 Source: DEC-49 (numbering). Open: DEC-155 (which way up).
 
-**STAGE-28 · Inherited.** A stage lists its parts, each marked by kind: engine, decoupler, or both; a solid motor's mark is filled in. Symmetry counterparts that share a stage are one entry, with a count ("×4"). Within a stage, decouplers come first, then engines, then the rest.
-Source: `Nova/Telemetry/NovaStageTopic.cs` `BuildPartsByStage`, `ClassifyKind`, `ComparePresentation`, `BuildCousinsInStage`. Open: DEC-50.
+**STAGE-28 · Designed.** A stage lists its parts, each marked by kind: engine, decoupler, or both; a solid motor's mark is filled in. Symmetry counterparts that share a stage are one entry, with a count ("×4"). Within a stage, decouplers come first, then engines, then the rest.
+Source: `Nova/Telemetry/NovaStageTopic.cs` `BuildPartsByStage`, `ClassifyKind`, `ComparePresentation`, `BuildCousinsInStage`; owner, 2026-12-14 (DEC-50: ordered by kind).
 
 **STAGE-31 (presentation) · Provisional.** A symmetry group whose members are in different stages is an entry in each stage, saying how many of the whole ("×3 of 4", "1 of 4").
 Source: DEC-158.
@@ -804,12 +802,12 @@ Opens in the rack, under the bar, and pushes the rest down; it follows the UI sc
 
 ### 19.3 What the list does not show
 
-Whether a craft file carries a picture, its cost, vessel type or size, and whether VAB and SPH crafts are kept apart, are not decided (DEC-107); until they are, the list shows none of them.
+A save has one list of crafts, whichever building made them (DEC-107). Whether a craft file carries a picture, its cost, vessel type or size is open (DEC-168).
 
 ### 19.5 Decisions for the owner
 
 1. **Where the bar is**: in the rack under the craft's name, not over KSP's button row.
-2. **The browser opens inline** in the rack, not as a window. It is 400 px wide; if files come to carry a picture (DEC-107), a wider list would want a window.
+2. **The browser opens inline** in the rack, not as a window. It is 400 px wide; if files come to carry a picture (DEC-168), a wider list would want a window.
 3. **Asking only when changes would be lost** (the server's `unsaved`).
 4. **Sorted by name**, as the server sends it. `saved_at` would allow sorting by date; no choice of order is offered.
 5. **Mass as launched in the list**, dry mass on the second line.

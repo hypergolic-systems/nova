@@ -366,7 +366,7 @@ The craft being edited is a document on the server (it is part of the world, so 
   - The list says of each file: parts, stages, dry mass, loaded mass (dry plus the starting amounts), description, and when it was saved (the file's modification time; the core reads no clock).
   - **The craft's name and description** are the document's. Stock's two text fields are reported with every structure report; Nova's UI sets them with `RenameCraft` and `SetCraftDescription`, and the client is told with `SetCraftInfo`, which touches nothing but those two fields (unlike `SetEditorCraft`, it cannot undo an assembly the server has not heard of yet). Neither is a step of history.
   - **Unsaved.** The server keeps the craft as it was last saved to or opened from a file (the craft without loose parts, its name, its description, and which file) and serves `EditorCraft.unsaved`: the craft has parts and is not that. Undoing back to the saved craft clears it; deleting that file sets it; a new craft, a new game and a loaded game start with nothing saved; a revert to the editor keeps what was saved, since files are not rewound. It is of the session, like the history: not in a save.
-  - Whether a file carries a picture of the craft, its cost, vessel type and size, and whether VAB and SPH crafts are kept apart, is open (DEC-107). A picture would be rendered by KSP (`ShipConstruction.CaptureThumbnail`) and sent by the client with `SaveCraft`.
+  - A save has one list of crafts, whichever building made them (DEC-107). Whether a file carries a picture of the craft, its cost, vessel type and size is open (DEC-168). A picture would be rendered by KSP (`ShipConstruction.CaptureThumbnail`) and sent by the client with `SaveCraft`.
 - **A copy starts as its source is configured** (proposed to the owner): a part stock makes as a copy of another (Alt-click on a part, a symmetry counterpart) is reported with `copy_of`, and the server gives it its source's configuration and its source's place in the staging order instead of the defaults. A report in which two parts claim one id is read the same way: the later one is the copy.
 
 ## 10. What the KSP mod keeps, replaces and drops
@@ -386,19 +386,9 @@ The craft being edited is a document on the server (it is part of the world, so 
 - **Adapter tests** run KSP headless through `tools/ksp-harness` and assert on materialise, reconcile, events and the frame exchange, and on the world beyond one flight: ghosts, the tracking station, warp, SOI changes, physics range. Vessels are put where a test needs them by the server's development placement command (`DevPlace`), from the scripted client and from the harness alike.
 - **UI tests** run the UI against the server in a browser.
 
-## 12. Milestones
+## 12. Order of work
 
-The designed order of work.
-
-1. **Foundations.** CI; a headless KSP harness that reaches flight with a scripted check; the `rust-simulator` crates (`nova-sim`, `nova-highs`, `nova-telemetry`) imported as files, the spike branch not merged.
-2. **Solver.** The spec, an invariant test suite, a reference solver, a fast solver that matches it and meets the scale targets, and the event-driven time layer with cycle skipping.
-3. **Server skeleton.** Process lifecycle, handshake, both channels, world, save and load, quickload and revert by reconcile, one resource simulation per resource group (D25) advanced on worker threads (D26), propellant reach and drain rank from staging; and the scripted client, the stand-in for KSP with point-mass physics, pause and physics warp.
-4. **Vertical slice.** One craft with tanks, two engines, a decoupler, a battery and a probe core: launch, fly, stage, quicksave, quickload, revert, all through the server, with the Nova client in headless KSP. The server reads part definitions from Nova's own files and takes attach nodes from what KSP reports; it separates vessels itself and tells KSP the result; KSP reports breakage explicitly; the server chooses the active vessel and KSP follows.
-5. **Lifecycle.** Staging, split, part destruction, docking and undocking (as `Separate`) in the game.
-5a. **The world beyond one flight.** Every vessel on rails propagated on patched conics against KSP's body table, with SOI changes and impacts as events; the rails handoff both ways; background vessels as ghosts in KSP's tracking station and map view; physics range decided by the server; quicksave, quickload and revert with several vessels; a destroyed root ending at a controllable vessel or at the tracking station.
-6. **Editor.** The craft built in stock's editor and held by the server as a document (§9): part ids, default staging, tank loading, staging and loadout commands, history, craft files, copies, previews, feed marks and decoupler options.
-7. **Component port.** The remaining component kinds from `Nova.Core`, each on the trajectory primitives where they have nonlinear dynamics.
-8. **Comms, science, crew, career.**
+The order the server and client are built in is a plan, kept in [`roadmap.md`](roadmap.md).
 
 ## 13. Open questions
 

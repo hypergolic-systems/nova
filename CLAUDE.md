@@ -24,7 +24,7 @@ The project is moving from a simulation embedded in KSP to a simulation server w
 | UI data | Topics published by the mod through Dragonglass | Topics served by the server, event-driven (`ui/packages/topic-client`; the flight Tanks panel uses it) |
 
 The design documents are the source of truth for direction:
-- [`specs/architecture.md`](specs/architecture.md) — ownership, channels, vessel lifecycle (reconcile), saves, editor, milestones and what is stubbed (§12), open questions.
+- [`specs/architecture.md`](specs/architecture.md) — ownership, channels, vessel lifecycle (reconcile), saves, editor, open questions; [`specs/roadmap.md`](specs/roadmap.md) is the order of work.
 - [`specs/solver-spec.md`](specs/solver-spec.md) — what the resource solver and its time layer must compute, and the invariants that test it.
 - [`specs/topic-protocol.md`](specs/topic-protocol.md) — the UI's channel.
 - `proto/nova_control.proto` and `proto/nova_topics.proto` are the normative definitions of the two channels.

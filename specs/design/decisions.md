@@ -40,8 +40,13 @@ Sources seeded from, on 2026-12-13: `specs/architecture.md` §13; `specs/solver-
 | DEC-49 | How are stages numbered? | In firing order: stage 1 fires first; a stage keeps its number as earlier stages fire. | 2026-12-14 | STAGE-26, STAGE-21, STAGE-42, STAGE-6 |
 | DEC-122 | Do batteries on different stages drain in staging order, or as one pool? | All of a vessel's batteries are one pool and drain equally; staging gives them no order. | 2026-12-14 | POW-6, STAGE-25 |
 | DEC-84 | Is a vessel in shadow behind any body, moons included? (How eclipses are found: `specs/architecture.md` §13 item 7.) | Yes: a vessel is in shadow while any body, moons included, stands between it and the Sun. | 2026-12-14 | POW-10 |
-| DEC-149 | Does air pressure change an engine's performance? | Yes. Specific impulse follows the engine's Isp curve against ambient pressure; its definition carries the curve (stock engines have one, `atmosphereCurve`). Thrust follows from specific impulse and mass flow. | 2026-12-14 | ENG-7, ENG-8, STAGE-29 |
+| DEC-149 | Does air pressure change an engine's performance? | Yes. Specific impulse follows the engine's Isp curve against ambient pressure; its definition carries the curve (stock engines have one, `atmosphereCurve`). Propellant mass flow at a given throttle does not depend on pressure, so thrust follows from specific impulse and falls in air. | 2026-12-14 | ENG-7, ENG-8, STAGE-29 |
 | DEC-150 | Can the firing order be changed in flight? | Yes, as in KSP; flight uses Nova's live staging stack. | 2026-12-14 | STAGE-41, STAGE-30 |
+| DEC-40 | Where are cryocoolers when power is short? | Avionics are the last consumers to drop out; cryocoolers are served after them. | 2026-12-14 | TANK-15, POW-18 |
+| DEC-107 | Where craft files live, and launch sites. | Craft files belong to a save, one list per save whichever building made them; other saves' crafts are never listed or opened. One launch site, the launch pad. | 2026-12-14 | EDIT-19, EDIT-22, EDIT-61, EDIT-32 |
+| DEC-166 | Subassemblies? | None. Nova will design its own modular building later. | 2026-12-14 | EDIT-62 |
+| DEC-167 | Crew assignment before launch: stock's or Nova's? | Nova's; stock does not understand Nova's parts. | 2026-12-14 | EDIT-34 |
+| DEC-50 | In what order are a stage's parts? | By kind: decouplers, then engines, then the rest. | 2026-12-14 | STAGE-28 |
 
 ## 2. Open: tanks, staging, engines
 
@@ -56,14 +61,12 @@ Sources seeded from, on 2026-12-13: `specs/architecture.md` §13; `specs/solver-
 | DEC-35 | Do only engines load tanks, or also RCS thrusters and fuel cells? | Only engines. | TANK-27 |
 | DEC-36 | May a staging change connect an engine to a tank and so load it? | Yes. | TANK-28 |
 | DEC-37 | Cooling hydrogen costs about 125 W per 2000 L under BAC (TANK-13). Is that the intended cost? | It stands. | TANK-13 |
-| DEC-40 | Which class are cryocoolers in when power is short? | With avionics (TANK-15): a shortage is shared between them. | TANK-15, POW-18 |
 | DEC-41 | Does a copy take its source's stage as well as its configuration? | Both. | TANK-32, EDIT-7 |
 | DEC-43 | Is an empty tank in the editor shown dim, or as a caution? | Dim, with a grey mark and "empty". | TANK-30 |
 | DEC-46 | Which tank outputs vent by default, and is venting automatic or a valve the player works? | Not designed. | TANK-21 |
 | DEC-47 | Does default staging follow KSP's rule verbatim (a core engine under radial boosters fires last)? | Verbatim. | STAGE-6 |
 | DEC-48 | Is removing a non-empty stage refused, or are its parts merged into a neighbour? | Refused. | STAGE-32 |
 | DEC-155 | Which way up is the staging stack drawn? | First to fire at the bottom, as the rocket stands; each end says which it is in words. | STAGE-27 |
-| DEC-50 | Rows with titles, or icons? And within a stage: decouplers, then engines, then the rest (STAGE-28), or the order the parts were put there (`specs/topic-protocol.md` §5.4)? | Rows; within a stage, the order the parts were put there. | STAGE-28 |
 | DEC-51 | Is the stack a section of the editor's rack, or a panel of its own? | A section of the rack. | STAGE-39 |
 | DEC-52 | "Cannot launch" is shown in amber, though a design otherwise shows no amber. Keep the exception? | Amber. | EDIT-28 |
 | DEC-53 | Should something follow the pointer while a part is dragged? | No drag ghost. | STAGE-33 |
@@ -113,7 +116,7 @@ Sources seeded from, on 2026-12-13: `specs/architecture.md` §13; `specs/solver-
 | DEC-143 | Part information on a part already on the craft: an item of the right-click part menu that opens the part's card in the rack under the craft bar, not a popup at the pointer. The card shows a part's kind in words (an engine by its class), up to three headline figures, dry mass, and a group for each thing it has (engine: thrust, specific impulse, gimbal, mass flow, propellants by volume; tank volume; battery capacity; each rated electrical figure; command; decoupler). | As described (UI, 2026-12-13). The parts-list hover shows the same card (EDIT-36). | EDIT-36, EDIT-37, EDIT-60 |
 | DEC-144 | A fuel cell row and a panel row each carry a level under them (the reactant store; how far a moving panel is unfolded; an RTG's output against new) with the time to its bound. | As described (UI, 2026-12-13). | POW-26, POW-62 |
 | DEC-123 | What a server with no KSP's word on a part's model does: every panel at its full rating (POW-40), panels unfolding at once (POW-42). | As described. | POW-40, POW-42 |
-| DEC-65 | How many priority classes are there, and are they fixed per kind of component or set by the player? | Two (`specs/solver-spec.md` §9 question 4). See DEC-40. POW-18 states three (Critical, High, Low), fixed per kind of device. | POW-18 |
+| DEC-65 | How many priority classes are there, and are they fixed per kind of component or set by the player? | Two (`specs/solver-spec.md` §9 question 4). See DEC-40. POW-18 states three, fixed per kind of device: avionics first; radiator pumps, cryocoolers and landing-leg motors second; the rest third (DEC-40). | POW-18 |
 | DEC-66 | Producer preference: a fixed rule (free before fuelled) or a rank the player sets? | Fixed (`specs/solver-spec.md` §9 question 3); DEC-121 decided the order, not whether a player may set it. | POW-41 |
 | DEC-79 | Fairness within a class: equal satisfaction, or equal rate? | Satisfaction (`specs/solver-spec.md` §9 question 1). | POW-18 |
 | DEC-80 | Is a process's role (load or producer) fixed per kind of component? | `specs/solver-spec.md` §9 question 8. | POW-14 |
@@ -132,9 +135,9 @@ Sources seeded from, on 2026-12-13: `specs/architecture.md` §13; `specs/solver-
 | DEC-104 | Craft names and descriptions: a name up to 120 characters with no leading or trailing space and no control characters; a description up to 2000 characters, line breaks allowed. | So. | EDIT-10 |
 | DEC-105 | Saving under another name: the file takes the new name, the craft in the editor keeps its own, and counts as saved against that file. Or does Save as rename the craft too? | The craft keeps its name. | EDIT-20 |
 | DEC-106 | Is a launch also checked against the launch site being occupied, or a craft having no control source; and, once career exists, against facility limits, parts bought and funds? As refusals or warnings? | None is checked. | EDIT-31 |
-| DEC-107 | Where craft files live and what they carry: with each save or shared; VAB and SPH apart or together; a picture, cost, vessel type and size in the list? | Craft files belong to a save (owner, 2026-12-14): a save's craft files are its own; other saves' crafts are never listed or opened. Still open: VAB and SPH apart or together; whether a file carries a picture, cost, vessel type and size. | EDIT-19, EDIT-22, EDIT-61, EDIT-32 |
 | DEC-146 | Does a solar panel left extended in the editor launch extended? | Every launch starts folded. | POW-12 |
 | DEC-147 | The flight power section's arrangement against POW-26's three groups: storage first (charge row with time to empty or full, opening to each battery; a fact for what the batteries can move at most); supply in the order sources are used (panels with what they could give where turned down, their state: folded, extending or retracting with when the move ends, in shadow, "does not retract"; fuel cells "turned down", "out of reactants", "starts below 20%" or "running, stops above 80%"); demand in the order served; unsigned rows with a signed headline that says when charge reaches empty or full. Commands: a retract that includes a panel that cannot retract is refused whole; buttons say what a click does ("Switch on", "Switch off"), are dashed until the server answers, and a refusal is shown in the server's words under the section. | As described (UI, 2026-12-13; `specs/ui-design.md` §21). | POW-26, POW-27, POW-15, POW-8 |
+| DEC-168 | Does a craft file carry a picture of the craft and its figures (cost, vessel type, size) for the list of crafts? | Not decided. | EDIT-21, EDIT-22 |
 
 ## 4. Open: other systems
 
@@ -146,7 +149,7 @@ Sources seeded from, on 2026-12-13: `specs/architecture.md` §13; `specs/solver-
 | DEC-27 | Does a malformed definition file refuse every game, or disable that part? | Refuses every game. | Part definitions |
 | DEC-30 | Cabin CO₂ capacity: a full cabin store throttles the crew, which contradicts DEC-13. | Not decided (`specs/solver-spec.md` §3.4). | Life support |
 | DEC-31 | Approximate cycle skipping. | `specs/solver-spec.md` §6.5, §9 question 17. | Time and warp |
-| DEC-42 | The PRP tile's unit: percent, or delta-v with no unit? | `specs/ui-design.md` §16.9 item 8. | Vessel view |
+| DEC-42 | The PRP tile's unit: percent, or delta-v with no unit? | `specs/ui-design.md` §16.9 item 7. | Vessel view |
 | DEC-44 | Which events are critical enough to stop warp? | First thoughts in `specs/architecture.md` §13 item 10. | Time and warp |
 | DEC-54 | Hover of map icons that lie under the docked summary. | From the owner's sessions; `specs/ui-design.md` §14 is the design it concerns. | Tracking station |
 | DEC-55 | The annunciator overlaps the time bar at large manual UI scales. | At large manual scales (1.5 at 1080p) the annunciator and the time bar overlap. | Vessel view |
@@ -167,7 +170,7 @@ Sources seeded from, on 2026-12-13: `specs/architecture.md` §13; `specs/solver-
 | DEC-89 | Who sets severity thresholds, and does Acknowledge persist? | `specs/ui-design.md` §13 items 5, 6. | Notices |
 | DEC-90 | Visual-system choices awaiting the owner: no resource colours, no brand colour, default UI scale, the 400 px view, the tile set and its order. | `specs/ui-design.md` §13 items 3, 4, 7, 8, 9. | Visual system |
 | DEC-91 | Tracking station layout: where the selected vessel docks; four stores and three notices at a glance; 70 ms before the first card. | `specs/ui-design.md` §14.9 items 2, 3, 5. | Tracking station |
-| DEC-92 | Vessel view choices: key stores at every depth; sections closed by default; engines and tanks in one section; a map-selected vessel docks as a summary; derived time left; finer power-device kinds. | `specs/ui-design.md` §16.9 items 1 to 5, 7. (Item 6, the reactor's bar, has no engine to belong to: DEC-5.) | Vessel view |
+| DEC-92 | Vessel view choices: key stores at every depth; sections closed by default; engines and tanks in one section; a map-selected vessel docks as a summary; derived time left; finer power-device kinds. | `specs/ui-design.md` §16.9 items 1 to 6. | Vessel view |
 | DEC-94 | Ablator, parachute drag, and where career data (tech, cost) comes from. | `specs/part-data.md` §11 items 16, 17, 18. | Part definitions |
 
 ## 5. Systems with no spec yet

@@ -78,17 +78,20 @@ Source: chosen while building. Open: DEC-39.
 
 ## 6. Craft files
 
-**EDIT-61 · Designed.** Craft files belong to a save. A save's craft files are its own: the crafts of other saves are never listed or opened.
-Source: owner, 2026-12-14. Open: DEC-107.
+**EDIT-61 · Designed.** Craft files belong to a save. A save's craft files are its own: the crafts of other saves are never listed or opened. A save has one list of crafts, whichever building they were made in.
+Source: owner, 2026-12-14 (DEC-107).
+
+**EDIT-62 · Designed.** There are no subassemblies. Building from reusable pieces is a later, Nova-designed feature.
+Source: owner, 2026-12-14.
 
 **EDIT-19 · Inherited.** The player can save the craft to a craft file of the save under the craft's name. Saving under the craft's own name replaces the save's file of that name without asking.
-Source: old `Nova/Patches/CraftFilePatches.cs` `SaveShipToPath_Prefix`. Open: DEC-107.
+Source: old `Nova/Patches/CraftFilePatches.cs` `SaveShipToPath_Prefix`; owner, 2026-12-14 (DEC-107).
 
 **EDIT-20 · Provisional.** The player can save the craft under another name, and knows before anything is written whether that name will replace a craft file of the save or make a new one. Saved under another name, the file takes that name and the craft in the editor keeps its own; the editor's craft then counts as saved, against that file.
 Source: `specs/ui-design.md` §19.1. Open: DEC-105.
 
 **EDIT-21 · Inherited.** A craft file holds the craft as built: its parts, how they are attached and posed, each part's Nova configuration, the staging order, and the craft's name and description. It holds no part identities: opening it gives every part a new one. With the craft it holds a summary, for the save's list of craft files: part count, stage count, mass, and when it was saved.
-Source: old `CraftFilePatches.cs` `BuildCraftFile` (`CraftMetadata`); `proto/nova.proto` (`CraftFile`, `CraftMetadata`). Open: DEC-93, DEC-107.
+Source: old `CraftFilePatches.cs` `BuildCraftFile` (`CraftMetadata`); `proto/nova.proto` (`CraftFile`, `CraftMetadata`). Open: DEC-93, DEC-168.
 
 **EDIT-22 · Inherited.** The player can open any of the save's craft files. Opening one replaces the craft in the editor (EDIT-23), gives every part a new identity, and starts the history afresh (EDIT-18). Stock's sample crafts are never offered.
 Source: old `Nova/Patches/CraftBrowserPatches.cs` (`BuildStockCraftList_Prefix`); owner, 2026-12-14 (EDIT-61).
@@ -122,14 +125,14 @@ Source: chosen while building. Open: DEC-45.
 **EDIT-31 · Inherited.** A launch is checked against the craft (EDIT-28 to EDIT-30) and against Nova's own state of the game. Stock's career state (a facility's limits, parts bought, funds) plays no part in it.
 Source: `specs/architecture.md` D7. Open: DEC-106.
 
-**EDIT-32 · Inherited.** A craft is launched onto one of the game's launch sites.
-Source: stock `EditorLogic.launchVessel`; `specs/architecture.md` D20 (KSP reports the launch sites). Open: DEC-107.
+**EDIT-32 · Designed.** There is one launch site, the launch pad, and every craft is launched onto it. The player does not choose a site.
+Source: owner, 2026-12-14 (DEC-107).
 
 **EDIT-33 · Inherited.** The craft launches as it was built: each tank with its starting amounts (TANK-41), batteries full (POW-3), standing on the site as it stood in the editor. Loose parts are not launched. The craft stays open in the editor and can be launched again.
 Source: old `CraftFilePatches.cs` `SaveShip_Name_Prefix`.
 
-**EDIT-34 · Inherited.** Before launching a crewed craft the player assigns kerbals to its seats.
-Source: stock `CrewAssignmentDialog`; old `CraftFilePatches.cs` `LoadShip_Prefix`.
+**EDIT-34 · Designed.** Before launching a crewed craft the player assigns kerbals to its seats. Crew assignment is Nova's: it works from Nova's parts and seats, not stock's.
+Source: owner, 2026-12-14.
 
 ## 8. Revert to the editor
 

@@ -131,7 +131,7 @@ The order in which mechanics are built. Each stage should be playable before the
 
 Colonisation is deliberately last and deliberately undesigned. It is a large system of its own, and designing it now risks an ambition that outruns what can be built.
 
-Relationship to `specs/architecture.md`: stage 1 corresponds to the server milestones up to the component port. The architecture's final milestone ("comms, science, crew, career") is what stages 2 to 7 break down.
+Relationship to `specs/architecture.md`: stage 1 corresponds to the server milestones ([`roadmap.md`](roadmap.md)) up to the component port. The roadmap's final milestone ("comms, science, crew, career") is what stages 2 to 7 break down.
 
 ### Implications for earlier stages
 

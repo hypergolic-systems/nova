@@ -88,8 +88,8 @@ Source: owner, 2026-12-11 (DEC-12); `TankVolume.cs` `SliceCumulativeEcWForStage`
 **TANK-14 · Inherited.** A cooler that cannot run at full runs partly, and the slice's loss lies that far between its cooler-on and cooler-off figures; each stage degrades by itself. Two things starve a cooler: too little electrical power, and a heat bus with nowhere to put the cooler's heat.
 Source: `TankVolume.cs` `SliceNetBoiloffFractionPerDay`, `OnBuildSystems`.
 
-**TANK-15 · Inherited.** When power is short, cryocoolers are served in the same class as avionics and landing-leg motors, ahead of ion engines. Within the class a shortage is shared, each load getting the same fraction of what it asks.
-Source: `TankVolume.cs` `OnBuildSystems` (`Priority.High`); `Nova.Core/Components/Control/Command.cs`, `Probe.cs`; `Propulsion/IonEngine.cs` (`Priority.Low`). Open: DEC-40.
+**TANK-15 · Designed.** When power is short, cryocoolers are served after avionics and ahead of ion engines, in the second class of POW-18. Within the class a shortage is shared, each load getting the same fraction of what it asks.
+Source: `TankVolume.cs` `OnBuildSystems` (`Priority.High`); `Nova.Core/Components/Control/Command.cs`, `Probe.cs`; `Propulsion/IonEngine.cs` (`Priority.Low`); owner, 2026-12-14 (DEC-40).
 
 **TANK-16 · Inherited.** A slice given a cooled tier in the editor launches with its cooler at its highest stage.
 Source: `TankVolume.cs` constructor, `SetTiers` (`MaxStage`).

@@ -274,7 +274,7 @@ The ones that must not be kept: `ModuleControlSurface` has 14 actions, 6 PAW fie
 
 | What goes | What replaces it |
 |---|---|
-| Stock science (`ModuleScienceExperiment`, containers, lab, converter, sensors, robot arms) | Nova science (decision 6; arch milestone 8). The old design had a data store, the goo canister (samples with mass, exposure by opening) and the thermometer (atmospheric profile, long-term study). Every other experiment part needs a Nova instrument designed for it; pods lose crew reports and storage with no loss of function. |
+| Stock science (`ModuleScienceExperiment`, containers, lab, converter, sensors, robot arms) | Nova science (decision 6; roadmap milestone 8). The old design had a data store, the goo canister (samples with mass, exposure by opening) and the thermometer (atmospheric profile, long-term study). Every other experiment part needs a Nova instrument designed for it; pods lose crew reports and storage with no loss of function. |
 | CommNet (`ModuleDataTransmitter`, `ModuleProbeControlPoint`, `ModuleKerbNetAccess`) | Nova comms: transmit power, gain, rate and reference distance per antenna, links allocated at world level (solver spec §5). Every stock command part carries a `ModuleDataTransmitter` of its own; the old design gave every command part a default antenna the same way. KerbNet is dropped (decision 7). |
 | Crossfeed toggles (`ModuleToggleCrossfeed`; `fuelCrossFeed = False`) | D8: reach from staging, with feed marks. Nothing per part. |
 | Fuel lines (`CModuleFuelLine`) | D8: no fuel lines. The `fuelLine` part is hidden from the editor. |
