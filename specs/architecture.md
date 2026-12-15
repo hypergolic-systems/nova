@@ -371,7 +371,7 @@ The craft being edited is a document on the server (it is part of the world, so 
 
 ## 10. What the KSP mod keeps, replaces and drops
 
-**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, aerodynamics, the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova draws nothing over it. The mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (the Dragonglass topic `NovaVesselPointer`), for a layer over it that is not designed yet.
+**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, aerodynamics, the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova draws nothing over it. The mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (the Dragonglass topic `NovaVesselPointer`), for a layer over it (a design issue).
 
 **Replaces:** all behaviour modules (with presentation-only modules), staging data, action groups, crew management, R&D and career scenarios, save and load UI.
 

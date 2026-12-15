@@ -74,7 +74,7 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 
 The rack (`SideRack`, `VesselPanel`) is docked to the right edge: 320 px wide by default, resized by dragging the tab on its left edge (280 px at least) and collapsed by clicking it, sliding off as a drawer with the tab left showing. Width and collapse are kept per scene. Its bottom clears the staging stack.
 
-At its top, always shown, is the vessel's name. Under it the sections, any number open at once, in this order: **System, Crew, Power, Thermal, Propulsion, Tanks, Science.** Power is open by default; which are open is kept across scenes. A section the vessel has nothing for is not drawn. A collapsed section still shows its summary.
+At its top, always shown, is the vessel's name. Under it the sections, any number open at once, in this order: **System, Crew, Power, Thermal, Propulsion, Tanks, Science.** Power is open by default; which are open is kept across scenes. A section the vessel has nothing for is not drawn. A collapsed section still shows its summary. With the connection to nova-server lost, a section keeps what it last showed, dimmed.
 
 | Section | What it shows |
 |---|---|
@@ -97,6 +97,8 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 **TANK-51.** A tank's gauge turns amber below 30 % full and red below 10 %.
 
 **TANK-52.** A running cryocooler is also a row among Power's loads and Thermal's heat sources: one cooler, one control, three places.
+
+- The stage chip waits, dashed, until the server answers; a refused command is shown under the section in the server's words, with DISMISS.
 
 ### 5.2 Power in flight
 
@@ -208,7 +210,7 @@ Nova's toolbar is across the top in place of stock's (which is not shown where N
 
 **EDIT-13.** UNDO and REDO walk the server's history, as Ctrl-Z and Ctrl-Y in KSP's editor do; each is enabled when there is a step that way and says how many in its title. Every change to the craft is a step, whichever side made it.
 
-**EDIT-26.** The CRAFT cell says how the craft stands to its file: "Not saved" for a craft never saved or opened, "Changed" while it is unsaved, "Saved" otherwise, and "Saved as" and the file's name when that differs from the craft's. It is the server's comparison (`EditorCraft.unsaved`): undoing back to the saved craft says "Saved" again.
+**EDIT-26.** The CRAFT cell says how the craft stands to its file: "Empty" for a craft with no parts, "Not saved yet" for one never saved or opened, "Changed since saved" while it is unsaved, "Saved" otherwise, and "Saved as" and the file's name when that differs from the craft's; with no nova-server address, "No connection to nova-server". It is the server's comparison (`EditorCraft.unsaved`): undoing back to the saved craft says "Saved" again.
 
 **EDIT-23.** NEW, EXIT and opening a file ask first when the craft has changes no file holds, saying what is lost ("Start a new craft? "Kerbal X" has changes no file holds (since it was saved as "Kerbal X"). They are lost, with its undo history."); otherwise they act at once. Leaving the editor loses them because the editor starts a new craft the next time it is entered.
 
@@ -324,13 +326,13 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 
 **TANK-40.** Each slice's starting amount has its mass beside it, and Σ MASS under the slices is the tank's contents in all (for a symmetric row, EACH).
 
-**TANK-42.** A change is sent a quarter of a second after the player's last edit, as the whole loadout, so a run of edits is applied once. REVERT puts back what the server holds. Undo steps back through the editor's history.
+**TANK-42.** A change is sent a quarter of a second after the player's last edit, as the whole loadout, so a run of edits is applied once. Closing the tank's row within that quarter sends the change at once; a change that cannot be sent yet (another on its way, the connection lost) keeps the row open until it goes. REVERT puts back what the server holds. Undo steps back through the editor's history.
 
 **TANK-43.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused, inside the tank it is about, which opens; the tank goes back to what the server holds.
 
 - One change at a time: while one is on its way, every control of every tank waits and is dimmed.
 - Hovering a row lights its parts.
-- Status lines: NO SERVER ADDRESS, WAITING…, NO CRAFT OPEN, CONNECTION LOST; with no tanks the section is not drawn. Without the catalogue the loadout can be read, not changed.
+- Status lines, drawn in the section: "NO SERVER ADDRESS", "WAITING FOR NOVA-SERVER", "NO CRAFT OPEN", and over the loadouts as last reported "CONNECTION LOST · loadouts as last reported, not to be changed". Only a craft with no tanks leaves the section out. Without the catalogue the loadout can be read, not changed.
 
 ### 8.1 Tanks that start empty
 
