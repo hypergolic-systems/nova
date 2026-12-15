@@ -29,6 +29,7 @@ pub mod core;
 pub mod craft;
 pub mod crafts;
 pub mod defs;
+pub mod ksp_log;
 pub mod logging;
 pub mod net;
 pub mod orbit;

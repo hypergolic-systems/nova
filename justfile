@@ -379,7 +379,7 @@ client-install ksp_path: client-build
 # Nova for KSP on the laptop, against `just laptop-server` on this box over
 # Tailscale. The laptop's GameData is synced both ways by Mutagen, so this
 # copies file by file (each written aside, then renamed into place) and
-# leaves the rest of GameData/Nova alone (PluginData/: KSP's log copy). No
+# leaves the rest of GameData/Nova alone (PluginData/ included). No
 # bin/nova-server and no Data/: the server is this box's and reads data/.
 # attach.txt names this box's tailnet address and the token in
 # nova-data/laptop/token (made once, then reused).
@@ -530,16 +530,15 @@ harness-nova-failures: harness-nova-install
 
 # The mod attached to a server it did not start (NOVA_SERVER_ATTACH, as
 # GameData/Nova/attach.txt does on the laptop): the handshake and a launch
-# against a server this recipe runs, KSP's log copied to the mod's
-# PluginData; then an address nothing listens on, and a setting with no
+# against a server this recipe runs, KSP's log streamed to that server's
+# data directory; then an address nothing listens on, and a setting with no
 # port, each reported to the player.
 harness-nova-attach: harness-nova-install server-build
     #!/usr/bin/env bash
     set -euo pipefail
     run="$PWD/target/ksp-harness-attach"
     rm -rf "$run" && mkdir -p "$run"
-    copy="{{harness_nova_dir}}/GameData/Nova/PluginData/ksp.log"
-    rm -f "$copy"
+    log="$run/data/ksp.log"
     target/debug/nova-server --control-port 47610 --topics-port 47611 --token attachtest \
         --no-parent-watch --linger-secs 600 --dev-commands --data-dir "$run/data" \
         --gamedata "{{harness_nova_dir}}/GameData" > "$run/announcement.json" &
@@ -547,11 +546,11 @@ harness-nova-attach: harness-nova-install server-build
     trap 'kill $server 2>/dev/null || true' EXIT
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
         --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47610 --ksp-env NOVA_SERVER_TOKEN=attachtest run nova-connect nova-launch
-    test -f "$copy" || { echo "FAIL: KSP's log was not copied to $copy"; exit 1; }
-    grep -q "attaching to nova-server at 127.0.0.1:47610" "$copy" || { echo "FAIL: $copy does not say the mod attached"; exit 1; }
-    grep -q "connected to nova-server" "$copy" || { echo "FAIL: $copy does not say the mod connected"; exit 1; }
-    echo "KSP's log was copied to $copy"
-    rm -f "$copy"
+    test -f "$log" || { echo "FAIL: KSP's log did not reach the server: no $log"; exit 1; }
+    grep -q "attaching to nova-server at 127.0.0.1:47610" "$log" || { echo "FAIL: $log does not say the mod attached"; exit 1; }
+    grep -q "connected to nova-server" "$log" || { echo "FAIL: $log does not say the mod connected"; exit 1; }
+    grep -q "\[HighLogic\]: =* Scene Change" "$log" || { echo "FAIL: $log has none of stock's own lines"; exit 1; }
+    echo "KSP's log reached the server: $log ($(wc -l < "$log") lines)"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
         --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47619 --ksp-env NOVA_SERVER_TOKEN=attachtest run nova-no-server --allow-log-errors
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \

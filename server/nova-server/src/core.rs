@@ -1381,6 +1381,9 @@ impl Core {
             Kind::Hello(_) => {}
             Kind::Frame(frame) => self.on_frame(conn, frame),
             Kind::Command(cmd) => self.on_control_command(conn, cmd),
+            // KSP's log is IO: the network layer writes it and does not pass
+            // it on (net.rs). One that reaches the core changes nothing.
+            Kind::KspLog(_) => {}
             Kind::Goodbye(_) => {
                 log::info!(target: "control", "control client said goodbye");
                 self.out.goodbye = true;

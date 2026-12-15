@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -22,6 +23,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::{Core, Input, Output};
+use crate::ksp_log::KspLogFile;
 use crate::topics::ConnId;
 
 /// Path of the topic channel on the topics listener.
@@ -42,6 +44,8 @@ pub struct Options {
     pub linger: Duration,
     /// Exit when standard input reaches end of file (the parent died).
     pub watch_stdin: bool,
+    /// The server's data directory: KSP's log is written to `ksp.log` in it.
+    pub data_dir: PathBuf,
 }
 
 pub struct Listeners {
@@ -292,6 +296,11 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
     let mut router = Router { control: HashMap::new(), topics: HashMap::new() };
     let mut next_conn: ConnId = 1;
+    // KSP's log (`KspLog`) never reaches the core: it is written here, for
+    // the connection the core last welcomed, and the file starts again with
+    // each Welcome.
+    let mut ksp_log = KspLogFile::new(&opts.data_dir);
+    let mut log_conn: Option<ConnId> = None;
 
     if opts.watch_stdin {
         // A plain thread: a blocked read of stdin must not keep the runtime
@@ -372,9 +381,23 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
         let mut queue = vec![input];
         let mut goodbye = false;
         while let Some(input) = queue.pop() {
+            let input = match input {
+                Input::Control(id, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::KspLog(batch)) }) => {
+                    if log_conn == Some(id) {
+                        ksp_log.write(batch);
+                    } else {
+                        log::debug!(target: "ksp", "connection {id} sent KSP's log before it was welcomed; dropped");
+                    }
+                    continue;
+                }
+                other => other,
+            };
             match &input {
                 Input::ControlClosed(id) => {
                     router.control.remove(id);
+                    if log_conn == Some(*id) {
+                        log_conn = None;
+                    }
                 }
                 Input::TopicClosed(id) => {
                     router.topics.remove(id);
@@ -382,6 +405,12 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                 _ => {}
             }
             let out = core.handle(start.elapsed().as_secs_f64(), input);
+            for (conn, msg) in &out.control {
+                if matches!(msg.kind, Some(cp::server_to_client::Kind::Welcome(_))) {
+                    log_conn = Some(*conn);
+                    ksp_log.start();
+                }
+            }
             goodbye |= out.goodbye;
             queue.extend(router.route(out));
         }
@@ -405,6 +434,7 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
         let _ = tx.try_send(Out::Close);
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
+    ksp_log.finish();
     reason
 }
 

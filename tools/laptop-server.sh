@@ -41,7 +41,7 @@ start() {
         --gamedata "$gamedata" --definitions data &
     server=$!
     started=$(date +%s)
-    say "started nova-server (pid $server) on $ip:47600, topics ws://$ip:47601/topics; log $data_dir/nova-server.log"
+    say "started nova-server (pid $server) on $ip:47600, topics ws://$ip:47601/topics; logs $data_dir/nova-server.log and KSP's $data_dir/ksp.log"
 }
 
 stop() {

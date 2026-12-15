@@ -90,9 +90,10 @@ namespace Nova.Client {
         attaching = true;
         startFailure = e.Message;
       }
-      // Attached, the server is on another machine, which cannot read this
-      // KSP's log: a copy goes where the mod's files are synced from.
-      if (attaching) LogCopy.Start(Path.Combine(Path.Combine(modDirectory, "PluginData"), "ksp.log"));
+      // KSP's log goes to the server from here on (LogForwarder), and
+      // stock's KSP.log stops.
+      LogForwarder.Start();
+      kspLogOff = LogForwarder.TurnOffKspLog(KspLogDestination());
       if (startFailure != null) {
         startDone = true;
         return;
@@ -129,6 +130,23 @@ namespace Nova.Client {
       worker.Start();
     }
 
+    bool kspLogOff;
+    int kspLogTries;
+
+    // Where the server writes KSP's log: ksp.log in its data directory.
+    string KspLogDestination() =>
+      attaching
+        ? "ksp.log in its data directory, on the machine it runs on" + (attach != null ? " (" + attach.Control + ")" : "")
+        : Path.GetFullPath(Path.Combine(dataDirectory, "ksp.log"));
+
+    // Everything KSP has logged since the last batch, once the server has
+    // welcomed the mod. At most one batch a frame, except on the way out.
+    void ForwardLog(bool all) {
+      if (State != Link.Up || connection == null) return;
+      for (P.KspLog batch = LogForwarder.Take(); batch != null; batch = all ? LogForwarder.Take() : null)
+        connection.Send(new P.ClientToServer { KspLog = batch });
+    }
+
     // Where the player (or the developer) finds out more about the server.
     string ServerLog() {
       if (attach != null)
@@ -142,6 +160,7 @@ namespace Nova.Client {
       quitting = true;
       UiHandoff.Withdraw();
       if (connection != null) {
+        ForwardLog(true);
         connection.Send(new P.ClientToServer { Goodbye = new P.Goodbye() });
         connection.Close();
       }
@@ -628,8 +647,12 @@ namespace Nova.Client {
     }
 
     void Update() {
+      // Stock opens KSP.log before any mod loads; if it had not, ask again
+      // for a while (it may also never open one: its logToFile is off).
+      if (!kspLogOff && kspLogTries++ < 600) kspLogOff = LogForwarder.TurnOffKspLog(KspLogDestination());
       HookPhysicsFrame();
       Drain();
+      ForwardLog(false);
       ShowFailure();
       ReportInstall();
       RunSeparations();

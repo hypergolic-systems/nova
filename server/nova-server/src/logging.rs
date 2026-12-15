@@ -37,10 +37,17 @@ fn civil(days: i64) -> (i64, u32, u32) {
 
 fn timestamp() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = now.as_secs() as i64;
+    utc_millis(now.as_millis().min(i64::MAX as u128) as i64)
+}
+
+/// `unix_ms` (milliseconds since the Unix epoch) as ISO 8601 UTC with
+/// milliseconds: `2026-12-10T08:15:02.113Z`.
+pub fn utc_millis(unix_ms: i64) -> String {
+    let secs = unix_ms.div_euclid(1000);
+    let ms = unix_ms.rem_euclid(1000);
     let (y, m, d) = civil(secs.div_euclid(86_400));
     let s = secs.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", s / 3600, s / 60 % 60, s % 60, now.subsec_millis())
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
 impl Log for FileLogger {

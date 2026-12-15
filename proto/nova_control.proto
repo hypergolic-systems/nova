@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 9;
+  PROTOCOL_VERSION_CURRENT = 10;
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +90,10 @@ message ClientToServer {
     Command command = 3;
     // Polite close. The server stops waiting for this client to come back.
     Goodbye goodbye = 4;
+    // What KSP logged since the last batch. IO, not simulation: the server's
+    // network layer writes it to <data dir>/ksp.log and the core never sees
+    // it. Sent only after Welcome, at most once per frame.
+    KspLog ksp_log = 5;
   }
 }
 
@@ -154,6 +158,37 @@ message Reject {
 }
 
 message Goodbye {}
+
+// ---------------------------------------------------------------------------
+// KSP's log
+// ---------------------------------------------------------------------------
+
+// Mirrors Unity's LogType.
+enum KspLogKind {
+  KSP_LOG_KIND_UNSPECIFIED = 0;
+  KSP_LOG_KIND_LOG = 1;
+  KSP_LOG_KIND_WARNING = 2;
+  KSP_LOG_KIND_ERROR = 3;
+  KSP_LOG_KIND_ASSERT = 4;
+  KSP_LOG_KIND_EXCEPTION = 5;
+}
+
+message KspLogLine {
+  // Wall-clock time the line was logged, milliseconds since the Unix epoch
+  // (UTC). Not universal time: the log is the machine's, not the game's.
+  int64 unix_ms = 1;
+  KspLogKind kind = 2;
+  string text = 3;
+  // Unity's stack trace, for errors, asserts and exceptions; empty otherwise.
+  string stack_trace = 4;
+}
+
+message KspLog {
+  // Lines lost before these, oldest first, because the mod's queue was full
+  // (lines logged before the connection was up are kept up to a bound).
+  uint32 dropped = 1;
+  repeated KspLogLine lines = 2;
+}
 
 // ---------------------------------------------------------------------------
 // Common types

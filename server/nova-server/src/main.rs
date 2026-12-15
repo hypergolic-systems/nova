@@ -279,6 +279,7 @@ fn main() -> ExitCode {
             allowed_origins: args.allow_origin.clone(),
             linger: Duration::from_secs_f64(args.linger_secs.clamp(0.0, 86_400.0)),
             watch_stdin: !args.dev && !args.no_parent_watch,
+            data_dir: args.data_dir.clone(),
         };
         let reason = net::run(core, listeners, opts, start).await;
         log::info!(target: "server", "stopping: {reason}");
