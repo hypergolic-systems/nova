@@ -39,8 +39,8 @@ const TOOLS: Record<EditorToolName, EditorTool> = {
   root: EditorTool.ROOT,
 };
 
-export function editorActionCommand(kind: EditorActionKind, arg = 0): CommandOp {
-  return { case: 'editorAction', value: { kind, arg } };
+export function editorActionCommand(kind: EditorActionKind, arg = 0, part = ''): CommandOp {
+  return { case: 'editorAction', value: { kind, arg, part } };
 }
 
 export function useEditorActions(): EditorActionsModel {
