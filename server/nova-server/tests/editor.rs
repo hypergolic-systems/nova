@@ -2470,7 +2470,7 @@ fn an_editor_action_that_is_not_one_or_comes_outside_the_editor_is_refused_and_n
     assert_eq!(told(&mut c, 0), vec![]);
 }
 
-// ---- Seat titles (crew seats design §2) ----------------------------------
+// ---- Seat titles (CREW-13) ----------------------------------
 
 /// A Mk1-3 command pod on its own in the editor, on the shipped
 /// definitions: seats at Flight Controls, an Engineering Console and a
@@ -2493,7 +2493,7 @@ fn title(part: u32, seat: u32, title: &str) -> Op {
 #[test]
 fn a_new_pods_seats_are_titled_from_their_consoles() {
     let (s, pod) = a_pod_in_the_editor("seat-defaults");
-    assert_eq!(seat_titles(&s, pod), vec!["Pilot", "Engineer", ""], "seats §2: Flight Controls Pilot, Engineering Console Engineer, a plain seat untitled");
+    assert_eq!(seat_titles(&s, pod), vec!["Pilot", "Engineer", ""], "CREW-13: Flight Controls Pilot, Engineering Console Engineer, a plain seat untitled");
     assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", ""]);
 }
 

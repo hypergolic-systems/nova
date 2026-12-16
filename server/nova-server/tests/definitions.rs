@@ -188,7 +188,7 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     assert_eq!(cell.reactants, vec![("Liquid Hydrogen".to_string(), 1.25e-5), ("Liquid Oxygen".to_string(), 5.8e-6)]);
     assert_eq!(part("decoupler").decoupler, Some(DecouplerDef { ejection_impulse: 500.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert!(part("boosterTank").decoupler.is_none() && !part("boosterTank").command);
-    // A pod with Flight Controls and a Remote Console (crew seats design §1).
+    // A pod with Flight Controls and a Remote Console (CREW-8).
     let pod = part("crewPod");
     assert_eq!((pod.title.as_str(), pod.dry_mass, pod.command, pod.probe.is_none()), ("Fixture Crew Pod", 1000.0, true, true));
     let seats: Vec<(Option<Console>, f64)> = pod.seats.iter().map(|s| (s.console, s.remote_command_bytes_per_s)).collect();
@@ -283,7 +283,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.engine.is_some()), 42);
     assert_eq!(with(&|p| !p.tanks.is_empty()), 85);
     assert_eq!(with(&|p| p.battery.is_some()), 33);
-    assert_eq!(with(&|p| p.command), 28, "the cupola is not a command part (crew seats design §1)");
+    assert_eq!(with(&|p| p.command), 28, "the cupola is not a command part (CMD-1)");
     assert_eq!(with(&|p| p.decoupler.is_some()), 15);
     assert_eq!(with(&|p| p.fuel_cell.is_some()), 2);
     // Every panel is simulated (power.md POW-12): one fixed, seven that unfold.

@@ -171,7 +171,7 @@ function copy(draft: Draft): Draft {
   return out;
 }
 
-// ---- The Crew tab (crew seats design §3) ------------------------------------
+// ---- The Crew tab (CREW-14) ------------------------------------
 
 export interface CrewRow {
   slot: number;

@@ -679,11 +679,11 @@ message VesselComms {
   // Whether the vessel can be commanded now: it has no store, or its
   // primary core's is not empty (CMD-5).
   bool authority = 15;
-  // Where that authority comes from (crew seats design §4): "pilot" (a
+  // Where that authority comes from (CMD-5): "pilot" (a
   // kerbal who can fly, at Flight Controls), "store" (the primary core's
   // store of commands), "unlimited" (a core with no store), or "" for none.
   string authority_source = 16;
-  // Its Remote Consoles (crew seats design §5), bytes a second: what the
+  // Its Remote Consoles (CMD-9), bytes a second: what the
   // pilots at them generate; what its own primary store takes of that on
   // board, off the network; and the broadcast of the rest on the stored
   // commands' topic, as offered and as the network delivers it.
@@ -982,7 +982,7 @@ message LaunchSetup {
   // as it is). The slots' checks never make it false.
   bool launchable = 7;
   string problem = 8;
-  // One row per seat of the composed vehicle (crew seats design §3):
+  // One row per seat of the composed vehicle (CREW-14):
   // titled seats first, then untitled ones, each in the composed craft's
   // part order and seat order, with who sits there (the player's picks, or
   // the server's pre-fill while LaunchDraft.set_crew is false). Empty while

@@ -48,7 +48,7 @@ export interface PartDef {
     kind: string;
     dims: { key: string; min: number; max: number; defaultValue: number }[];
   };
-  /** Its seats, in seat order (crew seats design §1); empty for none.
+  /** Its seats, in seat order (CREW-8); empty for none.
    *  `console` is '' for a plain seat; `remoteBytesPerS` what a pilot at
    *  a Remote Console sends. */
   seats: { console: string; remoteBytesPerS: number }[];

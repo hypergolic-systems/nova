@@ -242,7 +242,7 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
 ///
 /// The burn assumes the craft is flown: a stand-in pilot sits at its first
 /// Flight Controls, so that a crewed command pod's engines answer the
-/// throttle as they will with a pilot aboard (crew seats design §4). Who
+/// throttle as they will with a pilot aboard (STAGE-29). Who
 /// flies it is chosen at launch, after the figures.
 fn scratch_launch(catalog: &Catalog, craft: &CraftDef) -> Result<(World, VesselId), String> {
     let mut world = World::new("preview");
@@ -353,7 +353,7 @@ pub fn vessel_stages(world: &World, vessel: VesselId) -> VesselFigures {
 
 fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePreview, Vec<StagePreview>), String> {
     let mut scratch = World::new("preview");
-    // Whoever is aboard flies it as they would (crew seats design §4).
+    // Whoever is aboard flies it as they would (STAGE-29).
     scratch.roster = world.roster.clone();
     scratch.ut = world.ut;
     scratch.next_vessel_id = world.next_vessel_id;

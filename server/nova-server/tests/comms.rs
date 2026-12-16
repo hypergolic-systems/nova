@@ -1097,7 +1097,7 @@ fn sci_7_8_a_complete_file_goes_home_over_the_link_and_the_archive_keeps_it() {
     assert_eq!(res.status, CommandStatus::UnknownTarget as i32);
 }
 
-// ---- Remote Consoles (crew seats design §5) --------------------------------
+// ---- Remote Consoles (CMD-9, COMM-19) --------------------------------
 
 const JEB: &str = "Jebediah Kerman";
 const BILL: &str = "Bill Kerman";
@@ -1155,7 +1155,7 @@ fn console_world(name: &str, who: &str) -> (Catalog, World, VesselId, VesselId) 
     (cat, world, c, p)
 }
 
-/// Crew seats design §5: a pilot at a Remote Console generates commands at
+/// CMD-9: a pilot at a Remote Console generates commands at
 /// its rate; with home out of reach, a probe in reach of the console fills
 /// its store from the console's broadcast, up to its own ceiling.
 #[test]
@@ -1184,7 +1184,7 @@ fn a_manned_remote_console_fills_a_distant_probes_store() {
     assert_eq!(command_jobs(&rig, c), (1, 0), "one broadcast, nothing received");
 }
 
-/// Crew seats design §5: a kerbal who cannot fly at the console, or none,
+/// CMD-9: a kerbal who cannot fly at the console, or none,
 /// generates nothing: no broadcast.
 #[test]
 fn an_unmanned_remote_console_broadcasts_nothing() {
@@ -1202,7 +1202,7 @@ fn an_unmanned_remote_console_broadcasts_nothing() {
     assert_eq!(held(&store(&rig, p), 2.0), 0.0);
 }
 
-/// Crew seats design §5: a vessel with a console and a core of its own
+/// CMD-9: a vessel with a console and a core of its own
 /// fills its store directly, with no link at all, up to the core's
 /// ceiling; only the rest is offered to the network.
 #[test]
@@ -1237,7 +1237,7 @@ fn the_console_fills_its_own_core_first_with_no_link() {
     assert_eq!(rig.comms[&v].authority_source, "store", "the console gives authority only through the core's store");
 }
 
-/// Crew seats design §5: with its own store full the console's budget goes
+/// CMD-9: with its own store full the console's budget goes
 /// to the broadcast (all but what keeps the store full against its decay)
 /// and the vessel has no receive job; when the store is drawn down the
 /// on-board share returns and the broadcast shrinks, and when it is full
@@ -1284,7 +1284,7 @@ fn a_full_own_store_keeps_its_decay_and_broadcasts_the_rest() {
     assert_eq!(comms.remote_broadcast_offered, 200.0 - decay);
 }
 
-/// Crew seats design §5: a Remote Console never gives authority by itself:
+/// CMD-9: a Remote Console never gives authority by itself:
 /// a pod with a pilot at its Remote Console only, and no core, has none.
 #[test]
 fn a_console_without_a_core_gives_no_authority() {
@@ -1323,7 +1323,7 @@ fn an_empty_store_that_is_filling_gives_authority() {
     assert_eq!(rig.comms[&v].authority_source, "store");
 }
 
-/// Crew seats design §5: a console whose budget is no more than its own
+/// CMD-9: a console whose budget is no more than its own
 /// store's decay keeps the whole budget on board, full or not, while the
 /// network fills the rest of the store. Its store reaching full must not
 /// leave a bound in the past that stops an advance landing on the

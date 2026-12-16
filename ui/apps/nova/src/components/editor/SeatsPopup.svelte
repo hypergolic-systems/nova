@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A crewed part's seats (crew seats design §2), opened from the part
+  // A crewed part's seats (EDIT-69), opened from the part
   // menu ("Seats…") where the right-click was.
   //
   //   ◇ Mk1-3 Command Pod                          ×

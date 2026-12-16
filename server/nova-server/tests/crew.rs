@@ -211,7 +211,7 @@ fn crew_1_a_new_game_has_four_kerbals_and_every_one_is_available() {
 
 #[test]
 fn crew_2_3_a_launch_with_no_crew_named_is_prefilled_and_the_vessel_says_who_is_aboard() {
-    // seats §3: with no picks the server pre-fills the titled seats by trait.
+    // CREW-14: with no picks the server pre-fills the titled seats by trait.
     let mut rig = Rig::new("seat");
     let r = rig.launch("capsule", &[]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
@@ -275,7 +275,7 @@ fn crew_6_a_save_keeps_the_roster_and_who_sits_where() {
 
 #[test]
 fn vessel_crew_lists_every_seat_with_title_console_and_kerbal() {
-    // seats §7 (CREW-7): every seat of every crewed part, in seat order,
+    // CREW-7: every seat of every crewed part, in seat order,
     // empty seats included, with its title ("" untitled), its console and
     // who sits in it.
     let mut rig = Rig::new("crew-seats");
@@ -291,7 +291,7 @@ fn vessel_crew_lists_every_seat_with_title_console_and_kerbal() {
 
 #[test]
 fn comms_says_where_authority_comes_from() {
-    // seats §7, §4, CMD-5: a pilot at Flight Controls, else the primary
+    // CREW-7, CMD-8, CMD-5: a pilot at Flight Controls, else the primary
     // store, else a core with no store; "" for none.
     let cases: [(&str, &str, &str); 4] = [
         ("lander", "Jebediah Kerman", "pilot"),
@@ -332,7 +332,7 @@ fn throttle_up(rig: &mut Rig, crew: &[&str]) -> (f64, f64, f64, AuthoritySource)
 
 #[test]
 fn a_pilot_at_flight_controls_gives_authority_and_spends_nothing() {
-    // seats §4: authority from a pilot at Flight Controls; the player's
+    // CMD-5: authority from a pilot at Flight Controls; the player's
     // inputs spend stored commands only when authority is the store's (CMD-4).
     let mut rig = Rig::new("pilot");
     let (before, after, demand, source) = throttle_up(&mut rig, &["Jebediah Kerman"]);
@@ -350,7 +350,7 @@ fn a_pilot_at_flight_controls_gives_authority_and_spends_nothing() {
 
 #[test]
 fn a_scientist_at_flight_controls_gives_none() {
-    // seats §4: only a kerbal who can fly gives authority from a seat.
+    // CMD-5: only a kerbal who can fly gives authority from a seat.
     let mut rig = Rig::new("scientist");
     let r = rig.launch("lander", &["Bob Kerman"]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
@@ -365,7 +365,7 @@ fn a_scientist_at_flight_controls_gives_none() {
 
 #[test]
 fn a_crewed_non_command_part_gives_no_authority() {
-    // seats §4: a crewed part with no command (the cupola) seats kerbals
+    // CMD-5, CMD-10: a crewed part with no command (the cupola) seats kerbals
     // and makes a ship, but gives no authority and no control.
     let mut rig = Rig::new("cabin");
     let r = rig.launch("hitchhiker", &["Jebediah Kerman"]);
@@ -380,7 +380,7 @@ fn a_crewed_non_command_part_gives_no_authority() {
 
 #[test]
 fn crew_seats_keep_their_index_through_save_and_breakup() {
-    // seats §4, CREW-3, CREW-6: a kerbal stays in their seat, gaps and all.
+    // CREW-3, CREW-6: a kerbal stays in their seat, gaps and all.
     let mut rig = Rig::new("gaps");
     let r = rig.launch("tug", &["Jebediah Kerman"]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
@@ -436,7 +436,7 @@ fn a_save_that_seats_a_kerbal_beyond_the_parts_seats_is_refused() {
 
 #[test]
 fn a_crewed_pods_preview_assumes_a_pilot_and_its_flight_figures_who_is_aboard() {
-    // seats §4, STAGE-29: the editor's figures are what the craft does when
+    // STAGE-29: the editor's figures are what the craft does when
     // flown; who flies it is chosen at launch.
     let cat = catalog();
     let craft = cat.craft("pod-rocket").unwrap().clone();
@@ -456,7 +456,7 @@ fn a_crewed_pods_preview_assumes_a_pilot_and_its_flight_figures_who_is_aboard() 
     assert!(figures.stages[0].delta_v > 0.0);
 }
 
-// ---- Choosing the crew at launch (crew seats design §3) -----------------------
+// ---- Choosing the crew at launch (CREW-2, CREW-14, CREW-15) -----------------------
 
 /// A session on this file's catalogue with LAUNCH_SETUP subscribed and
 /// `parts` built in the editor as the craft "Capsule": the document's ids.
@@ -518,7 +518,7 @@ fn seat_title(s: &mut common::session::Session, part: u32, seat: u32, title: &st
 
 #[test]
 fn the_dialog_prefills_titled_seats_by_trait() {
-    // seats §3, pre-fill: Pilot, Engineer, untitled in each pod; the
+    // CREW-14, pre-fill: Pilot, Engineer, untitled in each pod; the
     // preset titles take the first kerbal of their trait in roster order.
     let (mut s, ids) = dialog("prefill", &[("pod", None), ("pod", Some(0))]);
     let setup = set_draft(&mut s, None);
@@ -549,7 +549,7 @@ fn the_dialog_prefills_titled_seats_by_trait() {
 
 #[test]
 fn custom_titles_take_whoever_is_left() {
-    // seats §3: other titled seats get any kerbal left, in roster order.
+    // CREW-14: other titled seats get any kerbal left, in roster order.
     let (mut s, ids) = dialog("custom", &[("pod", None)]);
     seat_title(&mut s, ids[0], 2, "Commander");
     let setup = set_draft(&mut s, None);
@@ -558,7 +558,7 @@ fn custom_titles_take_whoever_is_left() {
 
 #[test]
 fn titled_seats_are_listed_first() {
-    // seats §3, rows: titled seats before untitled, each in part and seat order.
+    // CREW-14, rows: titled seats before untitled, each in part and seat order.
     let (mut s, ids) = dialog("order", &[("cabin", None), ("pod", Some(0))]);
     seat_title(&mut s, ids[0], 1, "Scientist");
     let setup = set_draft(&mut s, None);
@@ -569,7 +569,7 @@ fn titled_seats_are_listed_first() {
 
 #[test]
 fn a_mismatch_warns_and_still_launches() {
-    // seats §3, warnings never refuse; seats §4: a scientist at Flight
+    // CREW-15, warnings never refuse; CMD-5: a scientist at Flight
     // Controls gives no authority.
     let (mut s, ids) = dialog("mismatch", &[("pod", None)]);
     let picks = [(ids[0], 0, "Bob Kerman")];
@@ -595,7 +595,7 @@ fn a_mismatch_warns_and_still_launches() {
 
 #[test]
 fn launch_refuses_a_pick_who_is_no_longer_available() {
-    // seats §3, refusals: the draft names a kerbal who launched, then died,
+    // CREW-2, refusals: the draft names a kerbal who launched, then died,
     // after it was set up. The launcher is a craft file, its parts named
     // 1.. in file order.
     let (mut s, _) = dialog("gone", &[("pod", None)]);
@@ -663,7 +663,7 @@ fn an_empty_crew_launches_uncrewed() {
 
 #[test]
 fn control_launch_with_no_crew_uses_the_prefill() {
-    // seats §3: the control channel's Launch with no crew is the pre-fill;
+    // CREW-14: the control channel's Launch with no crew is the pre-fill;
     // with picks, exactly those, by document id.
     let (mut s, ids) = dialog("control", &[("pod", None)]);
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;

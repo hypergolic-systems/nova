@@ -604,7 +604,7 @@ fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
 fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
     let s = net.summary(v.id);
     let primary = v.primary_probe().map(|p| p.id);
-    // Its consoles' broadcast (crew seats design §5): target and delivered.
+    // Its consoles' broadcast (COMM-19): target and delivered.
     let remote = net.jobs().iter().find_map(|j| match j {
         crate::comms::CommsJob::Broadcast { source, topic, target_rate_bps, allocated_rate_bps, status: crate::comms::JobStatus::Active, .. }
             if *source == crate::comms::EndpointId::Vessel(v.id) && topic == crate::core::COMMAND_TOPIC =>

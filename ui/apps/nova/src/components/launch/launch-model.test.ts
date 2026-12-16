@@ -112,7 +112,7 @@ describe('a draft changed by the player', () => {
   });
 });
 
-// The Crew tab (crew seats design §3): one row per seat in the server's
+// The Crew tab (CREW-14): one row per seat in the server's
 // order, a picker per seat of the kerbals no other seat holds, and a pick
 // that moves a kerbal rather than putting them in two seats.
 describe('the Crew tab', () => {

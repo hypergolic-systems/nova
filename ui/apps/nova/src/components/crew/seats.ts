@@ -1,6 +1,6 @@
 // How a seat is named and marked wherever the UI shows one: the editor's
 // Seats popup, the Launch dialog's Crew tab and the rack's Crew section
-// (crew seats design §2, §3, §7). Pure.
+// (CREW-13, CREW-14, CREW-7). Pure.
 
 /** A seat's console, as the server names it; '' a plain seat. */
 export type SeatConsole = '' | 'flight' | 'engineering' | 'remote';
@@ -56,7 +56,7 @@ export function traitGlyph(t: string): string {
   }
 }
 
-// ---- The rack's Crew section (crew seats design §7) -------------------------
+// ---- The rack's Crew section (CREW-7) -------------------------
 
 export interface SeatKerbal {
   name: string;

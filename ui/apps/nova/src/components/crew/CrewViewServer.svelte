@@ -1,6 +1,6 @@
 <script lang="ts">
   // NEW DATA PATH. The flight Crew section from nova-server's VESSEL_CREW
-  // (specs/design/crew.md CREW-7; crew seats design §7), titled from
+  // (specs/design/crew.md CREW-7), titled from
   // VESSEL_STRUCTURE: every part with seats, a row per seat, empty seats
   // included.
 

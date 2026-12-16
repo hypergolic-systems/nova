@@ -87,7 +87,7 @@ pub struct PartConfig {
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: ShapeValues,
     /// Each seat's title, one per seat of the definition in seat order;
-    /// empty is untitled, shown as Passenger (crew seats design §2). A new
+    /// empty is untitled, shown as Passenger (CREW-13). A new
     /// part's are [`default_seat_titles`].
     pub seat_titles: Vec<String>,
 }
@@ -104,7 +104,7 @@ pub const MAX_SEAT_TITLE: usize = 64;
 
 /// What a new part's seats are titled: from their consoles (Flight
 /// Controls and a Remote Console Pilot, an Engineering Console Engineer),
-/// a plain seat untitled (crew seats design §2).
+/// a plain seat untitled (CREW-13).
 pub fn default_seat_titles(def: &PartDef) -> Vec<String> {
     def.seats.iter().map(|seat| seat.console.map_or("", |c| c.default_title()).to_string()).collect()
 }
@@ -1187,7 +1187,7 @@ impl CraftDoc {
     }
 
     /// Title seat `seat` of `part`. Trimmed; "Passenger" (any case) or
-    /// nothing leaves it untitled (crew seats design §2).
+    /// nothing leaves it untitled (CREW-13).
     pub fn set_seat_title(&mut self, part: PartId, seat: u32, title: &str) -> Result<(), DocError> {
         let p = self.part(part).ok_or(DocError::UnknownPart(part))?;
         let def = p.def.as_deref().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;

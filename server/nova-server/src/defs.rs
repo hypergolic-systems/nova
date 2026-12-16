@@ -105,17 +105,26 @@
 //! the list and nothing else about the files changes.
 //!
 //! A seat's engineering console (`console = "engineering"`) is read and
-//! kept in [`PartDef::seats`] like the other consoles; it has no effect yet.
+//! kept in [`PartDef::seats`] like the other consoles; it has no effect yet
+//! (crew.md CREW-12).
 //!
 //! ```toml
-//! [[seat]]                   # a seat, any number; the order is the
-//! console = "flight"         # seats' order. Optional console: flight,
-//!                            # engineering (no effect yet) or remote;
-//! [[seat]]                   # absent, a plain seat.
-//! [[seat]]
-//! console = "remote"         # commands other craft over the network
-//! remote_command_bytes_per_s = 200   # what a pilot here sends; required
-//!                            # for a remote console, refused on any other
+//! # Seats, any number, in the order of their tables (a seat is addressed
+//! # by its index). `console` is optional: "flight", "engineering" or
+//! # "remote"; absent, a plain seat.
+//! [[seat]]                   # Flight Controls (CREW-10)
+//! console = "flight"
+//!
+//! [[seat]]                   # an Engineering Console (CREW-12)
+//! console = "engineering"
+//!
+//! [[seat]]                   # a plain seat
+//!
+//! [[seat]]                   # a Remote Console (CREW-11, CMD-9)
+//! console = "remote"
+//! remote_command_bytes_per_s = 200   # what a pilot here generates;
+//!                            # required for a remote console, refused
+//!                            # on any other seat
 //!
 //! [tank_volume]              # unused, but checked against the [[tank]]s:
 //! volume_l = 2000            # what the part holds, however it is divided.
@@ -2051,7 +2060,7 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
     }
 
     /// Seats are the part's in the order of their tables, each with its
-    /// console or none (crew seats design §1).
+    /// console or none (CREW-8).
     #[test]
     fn seats_are_read_in_order_with_their_consoles() {
         let d = part_with("[[seat]]\nconsole = \"flight\"\n[[seat]]\n[[seat]]\nconsole = \"remote\"\nremote_command_bytes_per_s = 200\n[[seat]]\nconsole = \"engineering\"");

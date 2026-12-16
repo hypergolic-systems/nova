@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// A crewed part's seats, from the part menu's "Seats…" (crew seats design
-// §2): one row per seat of its definition, its console and a combo box of
+// A crewed part's seats, from the part menu's "Seats…" (EDIT-69):
+// one row per seat of its definition, its console and a combo box of
 // the presets that takes any text; a committed title is one SetSeatTitle,
 // and "Passenger" is sent as no title. On the in-memory mock.
 

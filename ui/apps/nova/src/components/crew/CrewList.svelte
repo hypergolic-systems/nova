@@ -16,7 +16,7 @@
 <script lang="ts">
   // The Crew section's list (specs/ui-design.md §5): one Subheading per
   // crewed part. With seats known (the server's VESSEL_CREW,
-  // CrewViewServer; crew seats design §7) a row per seat: its console's
+  // CrewViewServer; CREW-7) a row per seat: its console's
   // mark and title, then who sits there with a trait pill (P / E / S / T),
   // a star for a veteran; an empty seat drawn dim. Without (the old mod's
   // topics, CrewView) a row per kerbal aboard, with the trait spelt out.

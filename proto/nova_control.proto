@@ -642,7 +642,7 @@ message Launch {
   // tests and development.
   string craft = 1;
   string site = 2;   // "LaunchPad" or "Runway"
-  // Who sits where (crew seats design §3); empty: the server's pre-fill.
+  // Who sits where (CREW-2, CREW-14); empty: the server's pre-fill.
   repeated LaunchSeatPick crew = 3;
 }
 // A kerbal in one seat, as nova_topics.proto's SeatPick: `slot` 0 (a craft

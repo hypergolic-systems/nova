@@ -439,7 +439,7 @@ pub struct Core {
     command_broadcast: Option<crate::comms::JobId>,
     command_jobs: BTreeMap<VesselId, crate::comms::JobId>,
     /// Each vessel's broadcast of what its Remote Consoles generate beyond
-    /// what its own store takes on board (crew seats design §5): the job,
+    /// what its own store takes on board (CMD-9): the job,
     /// its target rate and the rate last delivered, bits a second.
     remote_broadcasts: BTreeMap<VesselId, (crate::comms::JobId, f64, f64)>,
     /// The file each vessel is sending home, as its packet (science.md SCI-7).
@@ -1045,7 +1045,7 @@ impl Core {
     /// When a store a Remote Console fills on board next reaches full,
     /// after the world's UT (one at or before it is settled by
     /// `sync_command_jobs`, and would end an advance's landing early): its
-    /// share then moves to the broadcast (crew seats design §5), so an
+    /// share then moves to the broadcast (CMD-9), so an
     /// advance lands there like on a network event.
     fn next_console_bound(&self) -> f64 {
         self.world
@@ -2175,7 +2175,7 @@ impl Core {
                         // A change of throttle costs stored commands (CMD-4);
                         // with too few the store empties and the vessel
                         // cannot throttle (CMD-5). A pilot at Flight
-                        // Controls spends nothing (crew seats design §4).
+                        // Controls spends nothing (CMD-4).
                         let ut = self.world.ut;
                         let delta = (throttle - v.throttle).abs();
                         let from_store = v.authority_source(&self.world.roster, ut) == world::AuthoritySource::Store;
@@ -3376,7 +3376,7 @@ impl Core {
                 None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft)),
             }
         };
-        // Its crew (CREW-2, crew seats design §3): the seats named, or the
+        // Its crew (CREW-2, CREW-14): the seats named, or the
         // server's pre-fill.
         let rows = crew::seat_rows(&self.catalog, &craft, &[]);
         let picks: Vec<crew::SeatPick> = launch.crew.iter().map(crew::SeatPick::from).collect();
@@ -3569,7 +3569,7 @@ impl Core {
                 m.craft = Err(format!("{} carries a {part}", m.launcher_title));
             }
         }
-        // Its crew, seat by seat (crew seats design §3).
+        // Its crew, seat by seat (CREW-14, CREW-15).
         if let Ok(craft) = &m.craft {
             let payload_titles: Vec<String> = payloads.iter().map(|p| p.title.clone()).collect();
             m.seats = crew::seat_rows(&self.catalog, craft, &payload_titles);
@@ -3695,7 +3695,7 @@ impl Core {
         Outcome::ok()
     }
 
-    /// The player's picks carried into a new draft (crew seats design §3).
+    /// The player's picks carried into a new draft (CREW-14).
     /// Another launcher: the pre-fill again. Otherwise each pick of a seat
     /// the vehicle still has is kept; the seats of a payload that changed
     /// are pre-filled from the kerbals no pick has taken.

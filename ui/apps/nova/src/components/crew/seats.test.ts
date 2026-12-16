@@ -1,4 +1,4 @@
-// How seats are named and marked (crew seats design §2, §7), and the
+// How seats are named and marked (CREW-13, CREW-7), and the
 // rack's Crew rows from VESSEL_CREW.
 
 import { describe, expect, it } from 'vitest';

@@ -19,7 +19,7 @@
   //      procedural part (the Payload, the Payload Adapter), which opens
   //      its dimensions (ShapePopup, SetPartShape), and "Seats…" on a part
   //      with seats, which opens their consoles and titles (SeatsPopup,
-  //      SetSeatTitle; crew seats design §2). The old menu's other
+  //      SetSeatTitle; EDIT-69). The old menu's other
   //      item, a decoupler's "Full Separation" (STAGE-12), needs
   //      decoupler options on the craft document, which the server does
   //      not have: it is not offered.

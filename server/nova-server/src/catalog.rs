@@ -23,7 +23,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: fourteen parts of its own) and two
+//! compiled into it (`fixtures/GameData`: fifteen parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -339,7 +339,7 @@ pub struct PartDef {
     /// The volume the tanks divide, where the definition gives one.
     pub tank_volume: Option<TankVolumeDef>,
     /// The part's seats, in the order of its definition's tables: a seat is
-    /// addressed by its index here (crew seats design §1).
+    /// addressed by its index here (CREW-8).
     pub seats: Vec<SeatDef>,
     /// Components the definition declares that the server does not
     /// simulate yet, by table name, as written ([`crate::defs`]). The part
@@ -385,7 +385,7 @@ pub struct PartDef {
     pub shape: Option<crate::shape::ShapeDef>,
 }
 
-/// What a seat faces (crew seats design §1).
+/// What a seat faces (CREW-8).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Console {
     /// Flight Controls.
@@ -636,11 +636,11 @@ pub struct CraftPart {
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: crate::shape::ShapeValues,
     /// Each seat's title, one per seat of the definition in seat order;
-    /// empty is untitled (crew seats design §2). A craft made outside a
+    /// empty is untitled (CREW-13). A craft made outside a
     /// document gives a new part's ([`crate::craft::default_seat_titles`]).
     pub seat_titles: Vec<String>,
-    /// Where the part comes from, as the Launch dialog names it (crew
-    /// seats design §3): the craft (0 the launcher, n payload slot n-1)
+    /// Where the part comes from, as the Launch dialog names it (CREW-2):
+    /// the craft (0 the launcher, n payload slot n-1)
     /// and the part's id in that craft's document or file; a fixture's
     /// part, its index + 1.
     pub source: (u32, crate::world::PartId),
@@ -898,7 +898,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): fourteen parts of its own, the crafts built from
+    /// (`fixtures/GameData`): fifteen parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -1114,7 +1114,7 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its twelve
+/// The fixture's KSP side, compiled in: the `PART` configs of its fifteen
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),

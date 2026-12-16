@@ -11,7 +11,7 @@
   //   ------------------------------------------------------------
   //   MISSION [ Mun Lander II on Kerbal X ]
   //
-  // The Crew tab (crew seats design §3): one row per seat, titled seats
+  // The Crew tab (CREW-14, CREW-15): one row per seat, titled seats
   // first, under its part; each a picker of the kerbals no other seat
   // holds. The server pre-fills them; the first pick sends every seat's
   // kerbal (`set_crew`), and a kerbal picked for a second seat leaves the

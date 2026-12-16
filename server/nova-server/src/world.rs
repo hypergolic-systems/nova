@@ -276,7 +276,7 @@ pub struct Ledger {
     /// Bytes a second the network delivers now (CMD-2).
     pub refill: f64,
     /// Bytes a second a Remote Console on the same vessel puts in directly,
-    /// off the network (crew seats design §5). Derived, never saved:
+    /// off the network (CMD-9). Derived, never saved:
     /// `Core::sync_command_jobs` works it out.
     pub onboard: f64,
     pub decay: f64,
@@ -382,11 +382,10 @@ pub struct Part {
     pub commands: Option<Ledger>,
     /// The kerbals in its seats, by name: one entry per seat of its
     /// definition, in seat order, `None` for an empty seat (crew.md CREW-3,
-    /// crew seats design §4). They go where the part goes.
+    /// CREW-8). They go where the part goes.
     pub crew: Vec<Option<String>>,
     /// Each seat's title, as the craft gave it: one per seat of its
-    /// definition, in seat order; empty is untitled, a Passenger (crew
-    /// seats design §2).
+    /// definition, in seat order; empty is untitled, a Passenger (CREW-13).
     pub seat_titles: Vec<String>,
     /// A data storage's files (science.md SCI-2).
     pub files: Vec<crate::science::ScienceFile>,
@@ -605,7 +604,7 @@ pub fn has_command_hardware(def: &PartDef) -> bool {
 }
 
 /// Whether parts crewed so could have authority: a kerbal who can fly at
-/// Flight Controls, or a core (crew seats design §4). The one rule behind
+/// Flight Controls, or a core (CMD-10). The one rule behind
 /// [`Vessel::controllable`] and the Launch dialog's warning
 /// ([`crate::crew::authority_warning`]).
 pub fn controllable<'a>(mut parts: impl Iterator<Item = (&'a PartDef, &'a [Option<String>])>, roster: &[Kerbal]) -> bool {
@@ -694,7 +693,7 @@ impl Vessel {
     }
 
     /// Whether it could have authority: a kerbal who can fly at Flight
-    /// Controls, or a core (crew seats design §4). An empty crewed pod
+    /// Controls, or a core (CMD-10). An empty crewed pod
     /// cannot be controlled.
     pub fn controllable(&self, roster: &[Kerbal]) -> bool {
         controllable(self.crewed_parts(), roster)
@@ -1145,7 +1144,7 @@ pub enum Fate {
     Dead,
 }
 
-/// Where a vessel's authority comes from (CMD-5, crew seats design §4).
+/// Where a vessel's authority comes from (CMD-5).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AuthoritySource {
     /// A kerbal who can fly, at Flight Controls: the player's inputs
@@ -1183,8 +1182,7 @@ pub struct Kerbal {
 }
 
 impl Kerbal {
-    /// Whether this kerbal can fly a vessel from Flight Controls (crew
-    /// seats design §4): a living pilot.
+    /// Whether this kerbal can fly a vessel from Flight Controls (CREW-9): a living pilot.
     pub fn can_fly(&self) -> bool {
         self.r#trait == Trait::Pilot && self.fate == Fate::Alive
     }
@@ -1998,7 +1996,7 @@ mod tests {
 
     #[test]
     fn an_empty_command_pod_has_no_authority_and_is_debris() {
-        // seats §4: a crewed command part gives no authority by itself.
+        // CMD-5: a crewed command part gives no authority by itself.
         let catalog = Catalog::builtin();
         let craft = crate::catalog::CraftDef {
             name: "pod".into(),

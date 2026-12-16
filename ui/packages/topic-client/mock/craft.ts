@@ -74,7 +74,7 @@ export interface MockCraftPart {
   seatTitles?: string[];
 }
 
-/** A new part's seat titles, from their consoles (crew seats design §2). */
+/** A new part's seat titles, from their consoles (CREW-13). */
 export function defaultSeatTitles(consoles: readonly string[]): string[] {
   return consoles.map((c) => (c === 'flight' || c === 'remote' ? 'Pilot' : c === 'engineering' ? 'Engineer' : ''));
 }

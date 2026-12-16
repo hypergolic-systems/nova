@@ -728,7 +728,7 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
 
 #[test]
 fn choose_active_skips_an_empty_pod() {
-    // seats §4: a crewed pod nobody can fly is not controllable, so the
+    // CMD-10: a crewed pod nobody can fly is not controllable, so the
     // server never hands it to the player after a break-up.
     let mut rig = Rig::new("empty-pod", "two-stage");
     let (a, parts) = (rig.vessel, rig.parts.clone());

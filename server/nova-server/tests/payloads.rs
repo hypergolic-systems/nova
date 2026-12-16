@@ -679,7 +679,7 @@ fn clearing_the_draft_ends_the_setup() {
     assert!(!sent_setup);
 }
 
-// ---- The crew of a mission (crew seats design §3) ---------------------------------
+// ---- The crew of a mission (CREW-2, CREW-14) ---------------------------------
 
 /// Saved as craft file "LC": a crew pod with a tank and an engine under
 /// it, a decoupler on its top and a Payload on the decoupler.
@@ -716,7 +716,7 @@ fn pick(slot: u32, part: u32, seat: u32, kerbal: &str) -> tp::SeatPick {
 
 #[test]
 fn a_payloads_seats_are_in_the_crew_tab_under_its_name() {
-    // seats §3, rows: the composed vehicle's seats, launcher's then the
+    // CREW-14, rows: the composed vehicle's seats, launcher's then the
     // payload's, each payload's under its title; a file's parts are named
     // 1.. in file order.
     let mut s = mission_session("crew-payload");
@@ -750,7 +750,7 @@ fn a_payloads_seats_are_in_the_crew_tab_under_its_name() {
 
 #[test]
 fn changing_a_payload_keeps_launcher_picks_and_drops_the_old_payloads() {
-    // seats §3: the player's picks are kept where the seat still exists;
+    // CREW-14: the player's picks are kept where the seat still exists;
     // a new payload's seats are pre-filled from the kerbals left.
     let mut s = mission_session("crew-change");
     save_crewed_launcher(&mut s);

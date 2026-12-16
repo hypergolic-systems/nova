@@ -78,7 +78,7 @@ describe('the Launch dialog from the space centre', () => {
     const setup = s.host.world.launchSetupPayload()!;
     expect(dialog()!.querySelectorAll('[aria-label=Stages] li')).toHaveLength(setup.stages.length);
 
-    // Crew (crew seats design §3): the lander's seats under its pod,
+    // Crew (CREW-14): the lander's seats under its pod,
     // titled first, pre-filled by the server.
     button('Crew').click();
     const pilot = 'Pilot, Mun Lander II · Mk1-3 Command Pod';

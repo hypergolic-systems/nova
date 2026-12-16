@@ -1,4 +1,4 @@
-//! Who goes up in which seat (crew seats design §3): the seats of a craft
+//! Who goes up in which seat (CREW-2, CREW-14, CREW-15): the seats of a craft
 //! about to be launched, the server's pre-fill, the checks of the player's
 //! picks and what is worth a warning. Pure functions over a craft and the
 //! roster; [`crate::core`] wires them to the Launch dialog and the launch.
@@ -85,7 +85,7 @@ pub fn seat_rows(catalog: &Catalog, craft: &CraftDef, payload_titles: &[String])
     rows
 }
 
-/// The server's choice of crew (design §3): each seat titled with a trait's
+/// The server's choice of crew (CREW-14): each seat titled with a trait's
 /// name gets the first kerbal of that trait in `available`; then each
 /// other titled seat any kerbal left, in the same order; untitled seats
 /// stay empty. One entry per row.
