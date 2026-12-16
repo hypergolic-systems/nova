@@ -40,13 +40,49 @@
   import StagingIcon from './StagingIcon.svelte';
   import { edgeScrollSpeed } from '../../util/edge-scroll';
   import { portal } from '../../util/portal';
+  import { capStages } from '../../staging/cap';
   import { onDestroy } from 'svelte';
 
-  let { model, ops, layout = 'compact' }: { model: StagingModel; ops: StagingOps; layout?: 'compact' | 'wide' } = $props();
+  let {
+    model,
+    ops,
+    layout = 'compact',
+    cap,
+  }: {
+    model: StagingModel;
+    ops: StagingOps;
+    layout?: 'compact' | 'wide';
+    /** Flight: draw the next stage and at most `count - 1` after it, with a
+     *  toggle to every stage (STAGE-64); whether it is open is kept at
+     *  `storageKey`. Absent: every stage. */
+    cap?: { count: number; storageKey: string };
+  } = $props();
 
   const stages = $derived(model.stages);
-  /** Top of the drawing first: the last stage to fire. */
-  const topDown = $derived([...stages].reverse());
+
+  let expanded = $state(false);
+  $effect(() => {
+    if (!cap) return;
+    try {
+      expanded = localStorage.getItem(cap.storageKey) === '1';
+    } catch {
+      /* disabled storage: closed */
+    }
+  });
+  function toggleExpanded(): void {
+    expanded = !expanded;
+    if (!cap) return;
+    try {
+      localStorage.setItem(cap.storageKey, expanded ? '1' : '0');
+    } catch {
+      /* disabled storage: not kept */
+    }
+  }
+  const capped = $derived(cap ? capStages(stages, model.next, cap.count, expanded) : { shown: [...stages], hidden: 0, collapsible: false });
+  /** The stages drawn, in firing order. */
+  const drawn = $derived(capped.shown);
+  /** Top of the drawing first: the last stage drawn. */
+  const topDown = $derived([...drawn].reverse());
   const design = $derived(model.mode === 'design');
   const editable = $derived(model.status === 'ready' && !model.busy && !model.stale);
 
@@ -302,8 +338,10 @@
     const t = drag.target;
     if (t.kind === 'stage') return t.stage === stage.id ? 'on' : null;
     if (t.kind === 'gap') {
-      if (t.at < stages.length) return t.at === stage.index ? 'below' : null;
-      return stage.index === stages.length - 1 ? 'above' : null;
+      // Below the card the gap is before; past the top drawn card, above it.
+      const top = drawn[drawn.length - 1];
+      if (drawn.some((s) => s.index === t.at)) return t.at === stage.index ? 'below' : null;
+      return top && stage.id === top.id && t.at === top.index + 1 ? 'above' : null;
     }
     return null;
   }
@@ -329,11 +367,13 @@
   //   I < F (F moving up): cards with I <= N < F shift DOWN.
   function siblingShift(stage: StageRow): number {
     if (!drag || drag.kind !== 'stage' || !drag.active || !drag.target || drag.target.kind !== 'gap') return 0;
-    const n = stages.length;
-    const N = n - 1 - stage.index;
-    const F = n - 1 - drag.stage.index;
+    // Positions among the cards drawn (the cap may hide some).
+    const n = drawn.length;
+    const carried = drag.stage.id;
+    const N = n - 1 - drawn.findIndex((s) => s.id === stage.id);
+    const F = n - 1 - drawn.findIndex((s) => s.id === carried);
     if (N === F) return 0;
-    const I = n - drag.target.at;
+    const I = n - (drag.target.at - (drawn[0]?.index ?? 0));
     const slot = (drag.cardInitialBottom - drag.cardInitialTop) / zoom + STACK_GAP_PX;
     if (I > F && N > F && N < I) return -slot;
     if (I < F && N >= I && N < F) return slot;
@@ -462,6 +502,13 @@
     {/if}
 
     <button type="button" class="stager-add" disabled={!editable} title="Add an empty stage that fires last" onclick={() => act({ kind: 'add-stage', at: stages.length }, null)}>+ STAGE</button>
+
+    {#if capped.hidden > 0 || capped.collapsible}
+      <!-- The flight stack's cap (STAGE-64): the stages beyond it, or back. -->
+      <button type="button" class="stager-add stager-more" data-test="stager-more" aria-expanded={expanded} onclick={toggleExpanded}>
+        {capped.hidden > 0 ? `+${capped.hidden} more` : 'Show fewer'}
+      </button>
+    {/if}
 
     <div class="staging-stack-inner" bind:this={container}>
       {#each topDown as stage (stage.id)}
@@ -617,6 +664,9 @@
   .stager-add:hover:not(:disabled) {
     color: var(--accent);
     border-color: var(--line-accent);
+  }
+  .stager-more {
+    border-style: solid;
   }
   .stager-add:disabled {
     cursor: default;

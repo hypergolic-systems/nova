@@ -103,7 +103,10 @@ export function targetAt(carried: Carried, y: number, rows: readonly RowBox[], s
   const unstaged = rows.find((r) => r.target.kind === 'unstaged');
   if (unstaged && y >= unstaged.top) hit = { kind: 'unstaged' };
   else if (stageRows.length === 0) hit = { kind: 'gap', at: 0 };
-  else if (y < stageRows[0].top) hit = { kind: 'gap', at: stages.length };
+  // Above the top row: just after it. The rows drawn may be some of the
+  // stages only (the flight stack's cap, STAGE-64): the hidden ones above
+  // are not reached by pointing past the top.
+  else if (y < stageRows[0].top) hit = { kind: 'gap', at: indexOf(stageRows[0]) + 1 };
   else {
     for (const r of stageRows) {
       const i = indexOf(r);
@@ -117,8 +120,8 @@ export function targetAt(carried: Carried, y: number, rows: readonly RowBox[], s
       else hit = { kind: 'stage', stage: stages[i].id };
       break;
     }
-    // Below the last stage row and above any unstaged block.
-    hit ??= { kind: 'gap', at: 0 };
+    // Below the last stage row and above any unstaged block: just before it.
+    hit ??= { kind: 'gap', at: Math.max(0, indexOf(stageRows[stageRows.length - 1])) };
   }
   return hit && intentFor(carried, hit, stages) ? hit : null;
 }

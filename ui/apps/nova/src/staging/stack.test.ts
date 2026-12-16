@@ -9,7 +9,7 @@
 import { EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '@nova/topic-client/core';
 import type { EditorCraft } from '@nova/topic-client/proto';
 import { flushSync } from 'svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES } from '../../../../packages/topic-client/mock/craft';
 import { MockHost } from '../../../../packages/topic-client/mock/session';
 import { fmtDeltaV, fmtTwr } from './model';
@@ -397,5 +397,83 @@ describe('in flight (STAGE-40, STAGE-41)', () => {
     expect(host.world.vessels.get(1)!.staging.stages.map((s) => s.id)).toEqual([3, 2]);
     // Parts are not taken out of staging in flight: they could not be found again.
     expect(stack.menuItems('LV-H')).not.toContain('Remove from staging');
+  });
+});
+
+describe('the capped flight stack (STAGE-64)', () => {
+  beforeEach(() => localStorage.clear());
+
+  async function flight() {
+    const t = { now: 0 };
+    const host = new MockHost(() => t.now);
+    const { client } = connect(host);
+    let stack = mountFlightStack(client);
+    const entry = { client, stack };
+    live.push(entry);
+    t.now = 1;
+    host.tick();
+    await until('the stages', () => stack.rows().length === 2);
+    const addStage = async () => {
+      const n = stack.rows().length + hiddenCount();
+      stack.click('+ STAGE');
+      await stack.settled('the new stage', () => stack.rows().length + hiddenCount() === n + 1);
+    };
+    const hiddenCount = () => Number(/^\+(\d+) more$/.exec(stack.more())?.[1] ?? 0);
+    const remount = () => {
+      stack.destroy();
+      stack = mountFlightStack(client);
+      entry.stack = stack;
+      return stack;
+    };
+    return { stack: () => stack, addStage, remount };
+  }
+
+  it('has no toggle with three stages or fewer', async () => {
+    const f = await flight();
+    expect(f.stack().more()).toBe('');
+    expect(f.stack().rows()).toHaveLength(2);
+  });
+
+  it('shows the next stage and the two after it, and how many more', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    const s = f.stack();
+    expect(s.rows()).toHaveLength(3);
+    expect(s.more()).toBe('+1 more');
+    // The next stage is the bottom card.
+    expect(s.next()).toBe(Number(s.rows().at(-1)!.split(':')[0]));
+  });
+
+  it('opens to every stage and closes again', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    const s = f.stack();
+    s.toggleMore();
+    expect(s.rows()).toHaveLength(4);
+    expect(s.more()).toBe('Show fewer');
+    s.toggleMore();
+    expect(s.rows()).toHaveLength(3);
+  });
+
+  it('keeps its expanded state', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    f.stack().toggleMore();
+    const again = f.remount();
+    await until('the stages again', () => again.rows().length > 0);
+    expect(again.rows()).toHaveLength(4);
+  });
+
+  it('a stage added while capped raises the count, and the next stage stays on show (Review Focus 3)', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    await f.addStage();
+    const s = f.stack();
+    expect(s.more()).toBe('+2 more');
+    expect(s.next()).toBe(Number(s.rows().at(-1)!.split(':')[0]));
   });
 });

@@ -370,3 +370,21 @@ describe('what the stack shows (STAGE-63, STAGE-64)', () => {
     expect(capStages([], undefined, 3, false)).toEqual({ shown: [], hidden: 0, collapsible: false });
   });
 });
+
+describe('dropping on a capped stack (STAGE-64)', () => {
+  const rows5 = [11, 12, 13, 14, 15].map((id) => ({ id, partCount: 1 }));
+  // Drawn: 13 (top), 12, 11 (bottom); 14 and 15 are hidden above.
+  const drawn: RowBox[] = [13, 12, 11].map((id, i) => ({ target: { kind: 'stage', stage: id }, top: i * 110, bottom: i * 110 + 100 }));
+  const carried: Carried = { kind: 'parts', key: 'k', parts: [99], from: 0 };
+
+  it('puts a part held above the top drawn card in a new stage just after it, not after the hidden ones', () => {
+    expect(targetAt(carried, -5, drawn, rows5)).toEqual({ kind: 'gap', at: 3 });
+  });
+  it('puts a part held below the bottom drawn card in a new stage just before it', () => {
+    expect(targetAt(carried, 400, drawn, rows5)).toEqual({ kind: 'gap', at: 0 });
+  });
+  it('is unchanged when every card is drawn', () => {
+    const all: RowBox[] = [15, 14, 13, 12, 11].map((id, i) => ({ target: { kind: 'stage', stage: id }, top: i * 110, bottom: i * 110 + 100 }));
+    expect(targetAt(carried, -5, all, rows5)).toEqual({ kind: 'gap', at: 5 });
+  });
+});

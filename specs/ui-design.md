@@ -169,7 +169,9 @@ In the editor, parts that are in no stage are drawn on a "Not staged" card under
 
 **STAGE-40.** In flight the stack shows the stages still to fire, which fires next, and their parts, with each stage's figures.
 
-**STAGE-41.** In flight the order is changed from the stack as in the editor, except that a part is never taken out of staging.
+**STAGE-41.** In flight the order is changed from the stack as in the editor, except that a part is never taken out of staging; a stage hidden by STAGE-64 is reached by opening the stack.
+
+**STAGE-64.** In flight the stack shows the stage that fires next and at most the two after it; above them, "+N more" opens it to every stage still to fire, and "Show fewer" closes it again. Whether it is open is kept.
 
 ## 7. The editor
 

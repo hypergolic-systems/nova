@@ -62,6 +62,9 @@ export interface Stack {
    *  `midway` runs once the drag has begun, before the drop; where the drop
    *  goes is measured before it. */
   drag(what: string, to: Place, opts?: { midway?: () => void }): void;
+  /** The text of the flight stack's "+N more" / "Show fewer" toggle; '' with none. */
+  more(): string;
+  toggleMore(): void;
   /** Scroll what the stack sits in (the rack's body; the test host's
    *  `[data-scroll-root]`) by `dy` px. */
   scroll(dy: number): void;
@@ -332,6 +335,13 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
     },
     enter(label) {
       icon(label).dispatchEvent(new MouseEvent('mouseenter'));
+      flushSync();
+    },
+    more: () => clean(stackEl()?.querySelector('[data-test=stager-more]')?.textContent),
+    toggleMore() {
+      const b = stackEl()?.querySelector<HTMLButtonElement>('[data-test=stager-more]');
+      if (!b) throw new Error(`the stack has no more/fewer toggle: ${stack.rows().join(' / ')}`);
+      b.click();
       flushSync();
     },
     scroll(dy) {
