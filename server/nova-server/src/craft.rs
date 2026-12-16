@@ -109,6 +109,26 @@ pub fn default_seat_titles(def: &PartDef) -> Vec<String> {
     def.seats.iter().map(|seat| seat.console.map_or("", |c| c.default_title()).to_string()).collect()
 }
 
+/// One seat's title as the document keeps it, or `None` where it is not a
+/// title a player could have set ([`CraftDoc::set_seat_title`]): trimmed;
+/// "Passenger" (any case) or nothing is untitled (CREW-13).
+fn seat_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.chars().count() > MAX_SEAT_TITLE || title.chars().any(char::is_control) {
+        return None;
+    }
+    Some(if title.eq_ignore_ascii_case("passenger") { String::new() } else { title.to_string() })
+}
+
+/// A part's seat titles as stated somewhere (a craft file, a save, a craft
+/// built outside a document), one per seat of `def`: the titles that fit
+/// kept in seat order, seats past them untitled, a title no player could
+/// have set untitled (CREW-13). The one rule for every place titles are
+/// read.
+pub fn normalise_seat_titles(def: &PartDef, titles: &[String]) -> Vec<String> {
+    (0..def.seats.len()).map(|i| titles.get(i).and_then(|t| seat_title(t)).unwrap_or_default()).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocPart {
     pub id: PartId,
@@ -1196,17 +1216,16 @@ impl CraftDoc {
         }
         let seats = def.seats.len();
         let index = usize::try_from(seat).ok().filter(|s| *s < seats).ok_or_else(|| DocError::Invalid(format!("{} has no such seat", p.title)))?;
-        let title = title.trim();
-        if title.chars().count() > MAX_SEAT_TITLE {
-            return Err(DocError::Invalid(format!("a seat's title can be {MAX_SEAT_TITLE} characters long")));
-        }
-        if title.chars().any(char::is_control) {
-            return Err(DocError::Invalid("a seat's title cannot hold control characters".to_string()));
-        }
-        let title = if title.eq_ignore_ascii_case("passenger") { "" } else { title };
-        let mut titles = p.config.seat_titles.clone();
-        titles.resize(seats, String::new());
-        titles[index] = title.to_string();
+        let Some(title) = seat_title(title) else {
+            let title = title.trim();
+            return Err(DocError::Invalid(if title.chars().any(char::is_control) {
+                "a seat's title cannot hold control characters".to_string()
+            } else {
+                format!("a seat's title can be {MAX_SEAT_TITLE} characters long")
+            }));
+        };
+        let mut titles = normalise_seat_titles(def, &p.config.seat_titles);
+        titles[index] = title;
         if let Some(p) = self.part_mut(part) {
             if p.config.seat_titles != titles {
                 p.config.seat_titles = titles;
@@ -1474,7 +1493,12 @@ impl CraftDoc {
                             loaded_for: c.loaded_for,
                             antenna_relay: c.antenna_relay,
                             shape: c.shape.clone(),
-                            seat_titles: c.seat_titles.clone(),
+                            // Normalised against the definition; a part the
+                            // catalogue does not know keeps what it has.
+                            seat_titles: match catalog.part(&p.part_name) {
+                                Some(def) => normalise_seat_titles(def, &c.seat_titles),
+                                None => c.seat_titles.clone(),
+                            },
                         },
                     }
                 })

@@ -530,6 +530,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             None => None,
         };
         let seats = def.as_deref().map_or(0, |d| d.seats.len());
+        let seat_titles = def.as_deref().map(|d| crate::craft::normalise_seat_titles(d, st.map_or(&[][..], |s| &s.seat_titles))).unwrap_or_default();
         let thermometer = def.as_deref().and_then(|d| d.thermometer_watts).map(|_| crate::science::Thermometer {
             atm_enabled: st.and_then(|s| s.thermometer.as_ref()).is_some_and(|t| t.atm_enabled),
             last: None,
@@ -590,11 +591,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             rtg_heat,
             commands,
             crew: vec![None; seats],
-            seat_titles: {
-                let mut titles = st.map(|s| s.seat_titles.clone()).unwrap_or_default();
-                titles.resize(seats, String::new());
-                titles
-            },
+            seat_titles,
             files: st.and_then(|s| s.data_storage.as_ref()).map(|d| d.files.iter().map(file_from_proto).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default(),
             thermometer,
             rtg_since,

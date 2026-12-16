@@ -647,13 +647,14 @@ pub struct CraftPart {
 }
 
 impl CraftPart {
-    /// Its seats' titles at launch: the craft's, or a new part's where the
-    /// craft does not title them one by one (a test's).
+    /// Its seats' titles at launch: the craft's
+    /// ([`crate::craft::normalise_seat_titles`]), or a new part's where the
+    /// craft never titled any (a fixture's or a test's, an empty list).
     pub fn launch_seat_titles(&self, def: &PartDef) -> Vec<String> {
-        if self.seat_titles.len() == def.seats.len() {
-            self.seat_titles.clone()
-        } else {
+        if self.seat_titles.is_empty() {
             crate::craft::default_seat_titles(def)
+        } else {
+            crate::craft::normalise_seat_titles(def, &self.seat_titles)
         }
     }
 

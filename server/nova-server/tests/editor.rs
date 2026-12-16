@@ -2562,3 +2562,58 @@ fn titles_go_to_flight() {
     let loaded = nova_server::save::from_proto_with(&catalog, &saved).unwrap();
     assert_eq!(loaded.vessels[&v].parts[0].seat_titles, titles, "saved and loaded");
 }
+
+/// CREW-13: a craft file that titles fewer seats than its part has keeps
+/// the titles it has, the rest untitled, and a title no player could have
+/// set is untitled; the editor's document, what EDITOR_CRAFT shows and the
+/// launched vessel agree.
+#[test]
+fn a_craft_file_with_fewer_titles_than_seats_keeps_its_titles() {
+    use prost::Message;
+    let name = "seat-short";
+    let (mut s, pod) = a_pod_in_the_editor(name);
+    s.ui(title(pod, 1, "Commander"));
+    assert_eq!(s.status(cp::command::Op::SaveCraft(cp::SaveCraft { name: "Short".into() })), cp::Status::Ok);
+    // The file, rewritten with one title for three seats, the first not a
+    // title anyone could set.
+    let dir = std::env::temp_dir().join(format!("nova-editor-test-{}-{name}", std::process::id())).join("crafts");
+    let path = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "nvc")).expect("the craft file");
+    let mut file = nova_proto::save::CraftFile::decode(std::fs::read(&path).unwrap().as_slice()).unwrap();
+    let doc = file.document.as_mut().unwrap();
+    doc.parts[0].configuration.as_mut().unwrap().seat_titles = vec!["Cap\u{7}tain".into(), "Commander".into()];
+    std::fs::write(&path, file.encode_to_vec()).unwrap();
+    assert_eq!(s.status(cp::command::Op::NewCraft(cp::NewCraft {})), cp::Status::Ok);
+    assert_eq!(s.status(cp::command::Op::OpenCraft(cp::OpenCraft { name: "Short".into() })), cp::Status::Ok);
+
+    let expected = vec!["".to_string(), "Commander".to_string(), "".to_string()];
+    let doc = s.doc();
+    assert_eq!(doc.parts[0].config.seat_titles, expected, "one per seat, the titles that fit kept");
+    assert_eq!(last_craft(&s).parts[0].seat_titles, expected, "EDITOR_CRAFT shows the document's");
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    assert_eq!(s.core.world().vessels[&v].parts[0].seat_titles, expected, "and the launch agrees");
+}
+
+/// CREW-13: seat titles are the part's configuration: a crewed part
+/// detached and attached again keeps them.
+#[test]
+fn detach_and_reattach_keeps_seat_titles() {
+    let (mut s, mut e) = common::session::editing_with("seat-detach", common::shipped_catalog());
+    subscribe_craft(&mut s);
+    let tank = e.pick("fuelTank");
+    s.report(&mut e);
+    let pod = e.add("mk1-3pod", tank);
+    s.report(&mut e);
+    let id = e.id(pod);
+    s.ui(title(id, 2, "Scientist"));
+    let titled = s.doc().part(id).unwrap().config.seat_titles.clone();
+    assert_eq!(titled, vec!["Pilot", "Engineer", "Scientist"]);
+    e.detach(pod).unwrap();
+    s.report(&mut e);
+    assert!(s.doc().part(id).unwrap().loose);
+    assert_eq!(s.doc().part(id).unwrap().config.seat_titles, titled, "held, it keeps them");
+    e.attach(pod, tank).unwrap();
+    s.report(&mut e);
+    assert_eq!(e.id(pod), id, "the same part");
+    assert_eq!(s.doc().part(id).unwrap().config.seat_titles, titled, "attached again, it keeps them");
+    assert_eq!(seat_titles(&s, id), titled);
+}
