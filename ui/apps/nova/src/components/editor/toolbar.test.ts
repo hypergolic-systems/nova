@@ -19,6 +19,7 @@ import openSource from '../craft/OpenCraftDialog.svelte?raw';
 import saveSource from '../craft/SaveCraftDialog.svelte?raw';
 import chipSource from '../common/Chip.svelte?raw';
 import modalSource from '../Modal.svelte?raw';
+import launchSource from '../launch/LaunchDialog.svelte?raw';
 
 let live: MockSession[] = [];
 afterEach(() => {
@@ -26,8 +27,8 @@ afterEach(() => {
   live = [];
 });
 
-async function ready(fixture = 'three-stage'): Promise<MockSession> {
-  const s = await readyMock(fixture);
+async function ready(fixture = 'three-stage', opts: { files?: boolean | 'launch' } = {}): Promise<MockSession> {
+  const s = await readyMock(fixture, opts);
   live.push(s);
   return s;
 }
@@ -68,7 +69,6 @@ describe('each button of the toolbar', () => {
       ['Symmetry method', EditorActionKind.SYMMETRY_METHOD, 0],
       ['Snap', EditorActionKind.ANGLE_SNAP, 0],
       ['Coordinate space', EditorActionKind.COORDINATE_SPACE, 0],
-      ['Launch', EditorActionKind.LAUNCH, 0],
     ];
     for (const [label] of presses) {
       button(label).click();
@@ -98,7 +98,7 @@ describe('each button of the toolbar', () => {
   });
 
   it('cannot send anything through Dragonglass: nothing it is drawn with imports it', () => {
-    for (const source of [toolbarSource, toolsSource, actionsSource, openSource, saveSource, chipSource, modalSource]) {
+    for (const source of [toolbarSource, toolsSource, actionsSource, openSource, saveSource, chipSource, modalSource, launchSource]) {
       expect(source).not.toMatch(/from '@dragonglass\//);
     }
   });
@@ -158,17 +158,53 @@ describe('a tool the server refuses', () => {
   });
 });
 
-describe('a launch the server refuses', () => {
-  it('is said under the toolbar in the server\'s words, and the button is free again', async () => {
+describe('LAUNCH', () => {
+  /** The Launch dialog, when it is open. */
+  const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('[role=dialog][aria-label=Launch]');
+  const inDialog = (label: string): HTMLButtonElement => {
+    const b = [...dialog()!.querySelectorAll<HTMLButtonElement>('button')].find((x) => x.getAttribute('aria-label') === label);
+    if (!b) throw new Error(`no button ${label} in the Launch dialog: ${dialog()!.textContent}`);
+    return b;
+  };
+
+  it('opens the Launch dialog on the open document, and sends KSP nothing', async () => {
     const s = await ready();
     expect(button('Launch').disabled).toBe(false);
-    s.host.world.craft!.problem = () => 'TT-38K Radial Decoupler does nothing when staged';
     button('Launch').click();
-    await idle('the refusal', () => document.querySelector('.etb__refusal') !== null);
-    expect(document.querySelector('.ebb__refusal')).toBeNull();
-    expect(clean(document.querySelector('.etb__refusal')!.textContent)).toContain('The craft cannot be launched: TT-38K Radial Decoupler does nothing when staged.');
+    await until('the dialog', () => dialog() !== null && s.host.world.launchDraft !== undefined);
+    expect(s.host.world.launchDraft).toEqual({ launcher: '', payloads: [], name: '' });
+    expect(clean(dialog()!.textContent)).toContain('has no Payload part: it is launched as it is.');
     expect(s.host.world.editorActions).toEqual([]);
-    expect(button('Launch').disabled).toBe(false);
+  });
+
+  it('launches the document with the payload chosen for its slot, and closes', async () => {
+    const s = await ready('launcher', { files: 'launch' });
+    button('Launch').click();
+    await until('the slot and its choices', () => (dialog()?.querySelector<HTMLSelectElement>('select[aria-label="Payload 1"]')?.options.length ?? 0) > 1);
+    const pick = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="Payload 1"]')!;
+    expect([...pick.options].map((o) => o.value)).toEqual(['', 'Mun Lander II']);
+    expect(inDialog('Launch mission').disabled).toBe(true);
+    expect(clean(dialog()!.textContent)).toContain('Payload 1 has no craft');
+    pick.value = 'Mun Lander II';
+    pick.dispatchEvent(new Event('change', { bubbles: true }));
+    await until('launchable', () => !inDialog('Launch mission').disabled);
+    expect(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Mission name"]')!.placeholder).toBe('Mun Lander II on Kerbal X');
+    inDialog('Launch mission').click();
+    await until('the dialog to close', () => dialog() === null);
+    expect(s.host.world.launched).toEqual([expect.objectContaining({ launcher: '', payloads: ['Mun Lander II'] })]);
+    expect(s.sent.filter((c) => c === 'launchMission')).toHaveLength(1);
+  });
+
+  it('says a refusal in the dialog in the server\'s words, and stays open', async () => {
+    const s = await ready();
+    button('Launch').click();
+    await until('launchable', () => dialog() !== null && !inDialog('Launch mission').disabled);
+    s.host.world.craft!.problem = () => 'TT-38K Radial Decoupler does nothing when staged';
+    inDialog('Launch mission').click();
+    await until('the refusal', () => dialog()!.querySelector('[role=alert]') !== null);
+    expect(clean(dialog()!.querySelector('[role=alert]')!.textContent)).toBe('The craft cannot be launched: TT-38K Radial Decoupler does nothing when staged.');
+    expect(s.host.world.launched).toEqual([]);
+    expect(document.querySelector('.etb__refusal')).toBeNull();
   });
 
   it('cannot be asked for while the craft says why it cannot launch', async () => {

@@ -31,9 +31,9 @@
   //                                         at any time, an empty craft too (EDIT-9)
   //   shipDescriptionField                  the save dialog
   //   (Ctrl-Z, Ctrl-Y; stock has no button) UNDO REDO: UndoCraft, RedoCraft
-  //   launchBtn                             LAUNCH: EditorAction LAUNCH (KSP's launch,
-  //                                         which under Nova asks the server to launch
-  //                                         the document)
+  //   launchBtn                             LAUNCH: the Launch dialog (launch/LaunchDialog: the
+  //                                         document with a payload craft in each Payload
+  //                                         part, SetLaunchDraft; LaunchMission)
   //   exitBtn                               EXIT: EditorAction EXIT (asks first if changes
   //                                         would be lost: leaving starts a new craft
   //                                         next time)
@@ -59,6 +59,7 @@
   import Modal from '../Modal.svelte';
   import OpenCraftDialog from '../craft/OpenCraftDialog.svelte';
   import SaveCraftDialog from '../craft/SaveCraftDialog.svelte';
+  import LaunchDialog from '../launch/LaunchDialog.svelte';
   import type { CraftFilesModel } from '../../craft/model';
   import type { CraftStatus } from '../../staging/model';
   import type { EditorActionsModel } from './editor-actions.svelte';
@@ -89,7 +90,7 @@
   /** Something would be lost by replacing the craft or leaving. */
   const losing = $derived(parts > 0 && unsaved);
 
-  type Dialog = 'open' | 'save' | 'new' | 'exit' | null;
+  type Dialog = 'open' | 'save' | 'new' | 'exit' | 'launch' | null;
   let dialog = $state<Dialog>(null);
   function show(d: Dialog): void {
     files.dismissRefusal();
@@ -130,7 +131,7 @@
   /** A refusal said under the bar: anything not said in an open dialog,
    *  or by the bottom bar (its own actions). */
   const barRefusal = $derived(
-    (actions.refusal && (actions.refusal.action === 'launch' || actions.refusal.action === 'exit') ? actions.refusal.text : null)
+    (actions.refusal && actions.refusal.action === 'exit' ? actions.refusal.text : null)
     ?? (files.refusal && dialog !== 'open' && dialog !== 'save' ? files.refusal.text : null),
   );
   function dismiss(): void {
@@ -179,10 +180,9 @@
       intent={status?.launchable ? 'ok' : 'idle'}
       label="Launch"
       aria-label="Launch"
-      title={status?.launchable ? 'Launch the craft' : status?.problem || 'Nothing to launch'}
+      title={status?.launchable ? 'Set up the launch: the craft, its payloads, the mission' : status?.problem || 'Nothing to launch'}
       disabled={!canAct || !status?.launchable}
-      pending={actionPending === 'launch'}
-      onclick={() => actions.launch()}
+      onclick={() => show('launch')}
     />
     <Chip size="md" label="Exit" aria-label="Exit" title="Leave the editor for the space centre" disabled={!canAct} pending={actionPending === 'exit' && dialog !== 'exit'} onclick={askExit} />
   </div>
@@ -197,6 +197,7 @@
 
 <OpenCraftDialog open={dialog === 'open'} model={files} onClose={() => (dialog = null)} />
 <SaveCraftDialog open={dialog === 'save'} model={files} onClose={() => (dialog = null)} />
+<LaunchDialog open={dialog === 'launch'} launcher="" onClose={() => (dialog = null)} />
 
 <Modal open={dialog === 'new'} size="dialog" title="New craft" onClose={() => (dialog = null)}>
   <div class="etb__ask">

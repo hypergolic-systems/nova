@@ -75,6 +75,9 @@ export interface DocPart {
   hasAntenna?: boolean;
   /** Whether relay mode is enabled at launch (COMM-4, COMM-18). */
   antennaRelay?: boolean;
+  /** A procedural part: the dimensions the player has set, by key
+   *  (`diameter_m`); the rest are its definition's defaults. */
+  shape?: Record<string, number>;
 }
 
 /** What a stage gives when the server burns the craft stage by stage
@@ -180,6 +183,13 @@ export interface CraftFileEntry {
   description: string;
   /** When the file was written, seconds since 1970 (UTC); 0: unknown. */
   savedAt: number;
+  /** Its Payload parts: a launcher has at least one. */
+  payloadSlots: number;
+  /** Its Payload Adapters: a payload craft has exactly one, and no
+   *  Payload part. */
+  adapters: number;
+  /** Metres: the adapter's diameter when there is exactly one; else 0. */
+  adapterDiameter: number;
 }
 
 /** Where parts can be sent. */

@@ -1,0 +1,123 @@
+// The Launch dialog's rules, pure (docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md §5, §6):
+// which crafts it offers, and what it says of a slot's checks. The checks
+// themselves are the server's (LaunchSlot); this only words them.
+
+import { describe, expect, it } from 'vitest';
+import type { CraftFileEntry } from '../../staging/model';
+import { dimLabel, dimUnit, draftWithName, draftWithPayload, payloadChoices, slotRows, vehicleChoices, vehicleStages, warnings, type SetupView, type SlotView } from './launch-model';
+
+const file = (name: string, payloadSlots: number, adapters: number, adapterDiameter = 0, loadedMass = 1000): CraftFileEntry => ({
+  name, parts: 5, stages: 2, dryMass: 500, loadedMass, description: '', savedAt: 0, payloadSlots, adapters, adapterDiameter,
+});
+
+const FILES: CraftFileEntry[] = [
+  file('Kerbal X', 1, 0),
+  file('Mun Lander II', 0, 1, 2.5, 4600),
+  file('Two Adapters', 0, 2),
+  file('Lander With Slot', 1, 1, 1.25),
+  file('Plain Rocket', 0, 0),
+  file('Probe', 0, 1, 1.25, 800),
+];
+
+const clean: SlotView = {
+  slot: 0, position: 'top', diameter: 2.5, length: 6, ratingKg: 4200, craft: 'Mun Lander II',
+  massKg: 4100, outside: [], adapterDiameter: 2.5, interfaceMismatch: false,
+};
+
+describe('the crafts the dialog offers', () => {
+  it('offers only payload crafts for a slot: exactly one adapter and no payload slot', () => {
+    expect(payloadChoices(FILES, { ...clean, craft: '' }).map((c) => c.name)).toEqual(['Mun Lander II', 'Probe']);
+  });
+
+  it('keeps the slot\'s choice in the list when it is no longer a payload craft file, marked as missing', () => {
+    const choices = payloadChoices(FILES, { ...clean, craft: 'Gone' });
+    expect(choices.map((c) => c.name)).toEqual(['Mun Lander II', 'Probe', 'Gone']);
+    expect(choices.at(-1)!.missing).toBe(true);
+    expect(choices[0].missing).toBe(false);
+  });
+
+  it('offers every craft file as the vehicle: any craft can be launched alone', () => {
+    expect(vehicleChoices(FILES).map((c) => c.name)).toEqual(FILES.map((f) => f.name));
+  });
+});
+
+describe('a slot\'s warnings', () => {
+  it('words each of the server\'s checks', () => {
+    const slot: SlotView = {
+      ...clean,
+      massKg: 4600,
+      ratingKg: 4200,
+      outside: [{ part: 'FL-T400', metres: 0.3125 }],
+      adapterDiameter: 1.25,
+      interfaceMismatch: true,
+    };
+    expect(warnings(slot)).toEqual([
+      "4.6 t: 0.4 t over this payload's mass",
+      'FL-T400 sticks out 0.31 m',
+      'Adapter Ø 1.25 m on a 2.5 m node',
+    ]);
+  });
+
+  it('says nothing of a slot that passes every check', () => {
+    expect(warnings(clean)).toEqual([]);
+  });
+
+  it('says nothing of a slot with no craft', () => {
+    expect(warnings({ ...clean, craft: '', massKg: 0, adapterDiameter: 0 })).toEqual([]);
+  });
+
+  it('names the node by its stock diameter, the nearest of the sizes', () => {
+    const sizes: [number, string][] = [[0.625, '0.625'], [1.25, '1.25'], [2.5, '2.5'], [3.75, '3.75'], [5, '5.0'], [7.5, '7.5'], [10, '10.0'], [2.4, '2.5'], [6, '5.0']];
+    for (const [d, node] of sizes) {
+      expect(warnings({ ...clean, diameter: d, adapterDiameter: 1.25, interfaceMismatch: true })).toEqual([`Adapter Ø 1.25 m on a ${node} m node`]);
+    }
+  });
+});
+
+describe('the rows of the Payloads tab', () => {
+  it('labels each slot by its position and its contract, counting from one', () => {
+    const setup: SetupView = { slots: [clean, { ...clean, slot: 1, position: 'side', diameter: 1.25, length: 2, ratingKg: 800, craft: '' }], stages: [], mass: 0 };
+    const rows = slotRows(setup);
+    expect(rows.map((r) => r.label)).toEqual(['Payload 1', 'Payload 2']);
+    expect(rows.map((r) => r.contract)).toEqual(['top, Ø 2.5 m × 6.0 m, ≤ 4.2 t', 'side, Ø 1.25 m × 2.0 m, ≤ 0.8 t']);
+    expect(rows[0].warnings).toEqual([]);
+  });
+});
+
+describe('the Vehicle tab\'s figures', () => {
+  it('are the server\'s stages, as the staging stack writes them, last-fired first as the stack lists them', () => {
+    const setup: SetupView = {
+      slots: [],
+      stages: [{ preview: { deltaV: 1234.4, twr: 1.456 } }, { preview: { deltaV: 0, twr: 0 } }, { preview: undefined }],
+      mass: 12_345,
+    };
+    expect(vehicleStages(setup)).toEqual([
+      { stage: 2, deltaV: '1,234', twr: '1.46' },
+      { stage: 1, deltaV: '—', twr: '—' },
+      { stage: 0, deltaV: '—', twr: '—' },
+    ]);
+  });
+});
+
+describe('a draft changed by the player', () => {
+  const draft = { launcher: 'Kerbal X', payloads: ['Mun Lander II'], name: '' };
+  it('puts a craft in one slot and keeps the others', () => {
+    expect(draftWithPayload(draft, 2, 'Probe')).toEqual({ launcher: 'Kerbal X', payloads: ['Mun Lander II', '', 'Probe'], name: '' });
+    expect(draftWithPayload(draft, 0, '')).toEqual({ launcher: 'Kerbal X', payloads: [''], name: '' });
+    expect(draft.payloads).toEqual(['Mun Lander II']);
+  });
+  it('names the mission', () => {
+    expect(draftWithName(draft, 'Mun One')).toEqual({ ...draft, name: 'Mun One' });
+  });
+});
+
+describe('a shape\'s dimensions', () => {
+  it('take their unit and label from the key', () => {
+    expect([dimLabel('diameter_m'), dimUnit('diameter_m')]).toEqual(['Diameter', 'm']);
+    expect([dimLabel('mass_kg'), dimUnit('mass_kg')]).toEqual(['Mass', 'kg']);
+    // A fraction is of another dimension: a taper's length of the part's
+    // length, its end's diameter of the part's diameter.
+    expect([dimLabel('top_taper_fraction'), dimUnit('top_taper_fraction')]).toEqual(['Top taper', '× length']);
+    expect([dimLabel('bottom_taper_end_fraction'), dimUnit('bottom_taper_end_fraction')]).toEqual(['Bottom taper end', '× Ø']);
+  });
+});

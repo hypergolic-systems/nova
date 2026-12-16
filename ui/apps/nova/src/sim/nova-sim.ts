@@ -722,6 +722,8 @@ function buildScienceArchive(): [unknown[], unknown[]] {
 
 const SCIENCE_ARCHIVE_FRAME = buildScienceArchive();
 
+const SPACE_CENTRE_TOPIC = 'NovaSpaceCentre';
+
 export class NovaSimulatedKsp implements Ksp {
   private inner = new SimulatedKsp();
 
@@ -847,8 +849,18 @@ export class NovaSimulatedKsp implements Ksp {
     this.inner.send(topic, op, ...args);
   };
 
+  // The launch pad's clicks in the space centre (NovaSpaceCentre,
+  // [padClicks]): the dev page's "pad" button stands in for the pad.
+  private padClicks = 0;
+  /** A click on the launch pad, as the mod counts it. */
+  padClick(): void {
+    this.padClicks++;
+    this.tickEmit();
+  }
+
   private isNovaTopic(name: string): boolean {
     return name === EDITOR_STRUCT_TOPIC
+        || name === SPACE_CENTRE_TOPIC
         || name === SCIENCE_ARCHIVE_TOPIC
         || name.startsWith(VESSEL_STRUCT_PREFIX)
         || name.startsWith(PART_PREFIX)
@@ -895,6 +907,7 @@ export class NovaSimulatedKsp implements Ksp {
   }
 
   private frameFor(topicName: string): unknown | undefined {
+    if (topicName === SPACE_CENTRE_TOPIC) return [this.padClicks];
     if (topicName === SCIENCE_ARCHIVE_TOPIC) return SCIENCE_ARCHIVE_FRAME;
     if (topicName === VESSEL_STRUCT_PREFIX + SIM_VESSEL_ID) {
       return this.vesselStructureFrame();

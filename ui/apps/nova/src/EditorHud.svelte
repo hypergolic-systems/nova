@@ -15,7 +15,9 @@
   //   2. The right-click ContextMenu (this file) handles per-part
   //      one-shot actions that don't merit a panel row: "Part
   //      information" today, which opens the part's card from the
-  //      server's catalogue (EDIT-36, ENG-22). The old menu's other
+  //      server's catalogue (EDIT-36, ENG-22), and "Shape…" on a
+  //      procedural part (the Payload, the Payload Adapter), which opens
+  //      its dimensions (ShapePopup, SetPartShape). The old menu's other
   //      item, a decoupler's "Full Separation" (STAGE-12), needs
   //      decoupler options on the craft document, which the server does
   //      not have: it is not offered.
@@ -42,6 +44,7 @@
   import { decodeEditorState, type EditorStateWire, type EditorToolState } from './components/editor/editor-state';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
+  import ShapePopup from './components/editor/ShapePopup.svelte';
   import PartsBrowser from './components/editor/parts/PartsBrowser.svelte';
   import type { DocPart } from './staging/model';
   import { useEditorCraft } from './staging/editor.svelte';
@@ -92,6 +95,18 @@
     (window as unknown as { __novaPartInfo: (n: string) => void }).__novaPartInfo = (n) => (info = { name: n, x: 200, y: 120 });
   }
 
+  // The procedural part whose dimensions are open (its id) and where; the
+  // part is read from the document as it changes.
+  let shaping = $state<{ id: number; x: number; y: number } | null>(null);
+  const shapePart = $derived(shaping ? craft.doc?.parts.find((p) => p.id === shaping!.id) : undefined);
+  const shapeDef = $derived(shapePart ? craft.loadout.catalog?.parts?.get(shapePart.name) : undefined);
+
+  // Dev only: open a part's dimensions by its id, as the part menu does.
+  // __novaShape(3)
+  if (import.meta.env.DEV) {
+    (window as unknown as { __novaShape: (id: number) => void }).__novaShape = (id) => (shaping = { id, x: 320, y: 140 });
+  }
+
   // ----- Item factory --------------------------------------------
 
   /** One-shot actions on a part, from the document and the catalogue. */
@@ -99,6 +114,9 @@
     const items: MenuItem[] = [];
     if (craft.loadout.catalog?.parts?.has(part.name)) {
       items.push({ label: 'Part information', onSelect: () => (info = { name: part.name, x, y }) });
+    }
+    if (craft.loadout.catalog?.parts?.get(part.name)?.shape) {
+      items.push({ label: 'Shape…', onSelect: () => (shaping = { id: part.id, x, y }) });
     }
     return items;
   }
@@ -137,6 +155,10 @@
 
 {#if infoDef && info}
   <PartInfoPopup def={infoDef} x={info.x} y={info.y} onclose={() => (info = null)} />
+{/if}
+
+{#if shaping && shapePart && shapeDef?.shape}
+  <ShapePopup part={shapePart} def={shapeDef} x={shaping.x} y={shaping.y} onclose={() => (shaping = null)} />
 {/if}
 
 {#if menu}

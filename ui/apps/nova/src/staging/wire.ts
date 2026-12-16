@@ -57,6 +57,7 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       batteryCapacity: p.batteryCapacity,
       hasAntenna: p.hasAntenna,
       antennaRelay: p.antennaRelay,
+      shape: { ...p.shape },
     })),
     stages: w.stages.map(stageFromWire),
     looseParts: w.looseParts,
@@ -196,6 +197,9 @@ export function craftFilesFromWire(w: CraftFiles): CraftFileEntry[] {
     loadedMass: c.loadedMass,
     description: c.description,
     savedAt: Number(c.savedAt),
+    payloadSlots: c.payloadSlots,
+    adapters: c.adapters,
+    adapterDiameter: c.adapterDiameter,
   }));
 }
 

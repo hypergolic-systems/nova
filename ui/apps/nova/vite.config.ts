@@ -71,6 +71,7 @@ export default defineConfig({
         editor:   resolve(__dirname, 'src/editor.ts'),
         rnd:      resolve(__dirname, 'src/rnd.ts'),
         tracking: resolve(__dirname, 'src/tracking.ts'),
+        spacecenter: resolve(__dirname, 'src/spacecenter.ts'),
       },
       formats: ['es'],
     },

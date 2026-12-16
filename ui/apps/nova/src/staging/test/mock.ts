@@ -14,10 +14,10 @@ export interface MockSession {
 }
 
 /** A topic client connected to the in-memory mock, with nothing mounted. */
-export function mockClient(fixture: string, opts: { files?: boolean } = {}): Omit<MockSession, 'stack' | 'stop'> & { drop(): void } {
+export function mockClient(fixture: string, opts: { files?: boolean | 'launch' } = {}): Omit<MockSession, 'stack' | 'stop'> & { drop(): void } {
   const host = new MockHost(() => performance.now() / 1000);
   host.world.openCraft(fixture);
-  host.world.seedCraftFiles(opts.files !== false);
+  host.world.seedCraftFiles(opts.files === 'launch' ? 'launch' : opts.files !== false);
   host.world.drain();
   const sent: string[] = [];
   let drop = (): void => {};
@@ -47,7 +47,7 @@ export function mockClient(fixture: string, opts: { files?: boolean } = {}): Omi
   return { host, client, sent, drop: () => drop() };
 }
 
-export function openMock(fixture: string, opts: { files?: boolean } = {}): MockSession {
+export function openMock(fixture: string, opts: { files?: boolean | 'launch' } = {}): MockSession {
   const { host, client, sent } = mockClient(fixture, opts);
   const stack = mountStack(client);
   return {
@@ -59,7 +59,7 @@ export function openMock(fixture: string, opts: { files?: boolean } = {}): MockS
   };
 }
 
-export async function readyMock(fixture: string, opts: { files?: boolean } = {}): Promise<MockSession> {
+export async function readyMock(fixture: string, opts: { files?: boolean | 'launch' } = {}): Promise<MockSession> {
   const s = openMock(fixture, opts);
   await until(`${fixture} to be drawn`, () => !/Waiting for nova-server/.test(s.stack.all()) && s.stack.craft.text().length > 0);
   return s;

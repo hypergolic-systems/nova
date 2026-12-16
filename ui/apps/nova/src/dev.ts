@@ -28,9 +28,8 @@ import { getNovaClient } from '@nova/topic-client/svelte';
 import { NovaSimulatedKsp } from './sim/nova-sim';
 
 const params = new URLSearchParams(location.search);
-if (!params.has('ws')) {
-  setKsp(new NovaSimulatedKsp());
-}
+const simulated = params.has('ws') ? null : new NovaSimulatedKsp();
+if (simulated) setKsp(simulated);
 
 const nova = params.get('nova');
 if (nova !== 'off') {
@@ -61,7 +60,7 @@ const scene = params.get('scene') ?? 'flight';
 // placeholder for every picture (no KSP sends any). What KSP holds is set
 // by hand: __novaHeld('tank') makes a click throw it away, __novaHeld(null)
 // picks again.
-if (scene === 'editor' && !nova) {
+if ((scene === 'editor' || scene === 'spacecenter') && !nova) {
   const delay = Number(params.get('delay')) || 0;
   await fetch(`/nova-mock/craft?name=${encodeURIComponent(params.get('doc') ?? 'three-stage')}`).catch(() => {});
   await fetch(`/nova-mock/delay?ms=${delay}`).catch(() => {});
@@ -77,7 +76,24 @@ if (scene === 'flight' && !nova && params.has('power')) {
   await fetch(`/nova-mock/power?name=${encodeURIComponent(params.get('power')!)}`).catch(() => {});
 }
 
+// The space centre: Nova draws only the Launch dialog, opened by a click
+// on the launch pad. The browser has no pad: a button stands in for it
+// (it bumps the NovaSpaceCentre counter, as the mod does), and so does
+// __novaPadClick(). Use `&files=launch` for a launcher and a payload craft.
+//   ?scene=spacecenter&files=launch
+if (scene === 'spacecenter' && simulated) {
+  const pad = (): void => simulated.padClick();
+  (window as unknown as { __novaPadClick: () => void }).__novaPadClick = pad;
+  const button = document.createElement('button');
+  button.textContent = 'Click the launch pad';
+  button.setAttribute('data-dev', 'pad');
+  Object.assign(button.style, { position: 'fixed', left: '12px', bottom: '12px', zIndex: '1', font: '11px monospace' });
+  button.onclick = pad;
+  document.body.appendChild(button);
+}
+
 const loader: Record<string, () => Promise<{ default: any }>> = {
+  spacecenter: () => import('./spacecenter'),
   flight: () => import('./flight'),
   editor: () => import('./editor'),
   rnd: () => import('./rnd'),

@@ -42,6 +42,12 @@ export interface PartDef {
   ratedPower: { kind: number; watts: number }[];
   /** Joules; 0 for none. */
   batteryCapacity: number;
+  /** A procedural part: its kind and the range of each dimension the
+   *  player sets (SetPartShape), in key order. */
+  shape?: {
+    kind: string;
+    dims: { key: string; min: number; max: number; defaultValue: number }[];
+  };
   /** Communications antenna radio figures (COMM-2, COMM-18). */
   antenna?: {
     txPowerW: number;
@@ -73,6 +79,9 @@ export function partDefFromWire(w: PartInfoWire): PartDef {
       : undefined,
     ratedPower: w.ratedPower.map((r) => ({ kind: r.kind, watts: r.watts })),
     batteryCapacity: w.batteryCapacity,
+    shape: w.shape
+      ? { kind: w.shape.kind, dims: w.shape.dims.map((d) => ({ key: d.key, min: d.min, max: d.max, defaultValue: d.defaultValue })) }
+      : undefined,
     antenna: w.antenna
       ? {
           txPowerW: w.antenna.txPowerW,

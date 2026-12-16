@@ -123,7 +123,7 @@ describe('the open dialog', () => {
   });
 
   it('filters a long list by every word typed', () => {
-    const files = ['Duna Relay 1', 'Duna Lander', 'Mun Relay', 'Kerbal X'].map((name) => ({ name, parts: 1, stages: 1, dryMass: 1, loadedMass: 1, description: '', savedAt: 0 }));
+    const files = ['Duna Relay 1', 'Duna Lander', 'Mun Relay', 'Kerbal X'].map((name) => ({ name, parts: 1, stages: 1, dryMass: 1, loadedMass: 1, description: '', savedAt: 0, payloadSlots: 0, adapters: 0, adapterDiameter: 0 }));
     expect(filterFiles(files, '').map((f) => f.name)).toHaveLength(4);
     expect(filterFiles(files, 'relay').map((f) => f.name)).toEqual(['Duna Relay 1', 'Mun Relay']);
     expect(filterFiles(files, 'RELAY duna').map((f) => f.name)).toEqual(['Duna Relay 1']);
