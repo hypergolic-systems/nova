@@ -39,6 +39,7 @@
   import { expandStageGroups, iconKind, iconName, itemLabel, itemTitle, type PartRenderItem } from '../../staging/stage-render';
   import StagingIcon from './StagingIcon.svelte';
   import { edgeScrollSpeed } from '../../util/edge-scroll';
+  import { portal } from '../../util/portal';
   import { onDestroy } from 'svelte';
 
   let { model, ops, layout = 'compact' }: { model: StagingModel; ops: StagingOps; layout?: 'compact' | 'wide' } = $props();
@@ -511,13 +512,17 @@
   </div>
 {/if}
 
+<!-- The menu and the ghost go to <body>: in the editor the stack is inside
+     the rack, whose transform and overflow would offset and clip them. -->
 {#if menu}
-  <ContextMenu
-    items={menu.items}
-    x={menu.x}
-    y={menu.y}
-    onDismiss={() => (menu = null)}
-  />
+  <div use:portal class="stager-portal">
+    <ContextMenu
+      items={menu.items}
+      x={menu.x}
+      y={menu.y}
+      onDismiss={() => (menu = null)}
+    />
+  </div>
 {/if}
 
 {#if drag && drag.active && drag.kind === 'part'}
@@ -525,6 +530,7 @@
        carried, by title. Stage-drags don't use a ghost — the card
        itself follows the cursor. -->
   <div
+    use:portal
     class="drag-ghost drag-ghost--{iconKind(drag.item.group.kind)}"
     style:left="{drag.ghostX}px"
     style:top="{drag.ghostY}px"
@@ -696,6 +702,11 @@
   }
   .staging-stack-inner::-webkit-scrollbar-thumb:hover {
     background: var(--accent-dim);
+  }
+
+  .stager-portal {
+    position: relative;
+    z-index: 9999;
   }
 
   /* Drag ghost — follows the cursor during a drag. Fixed-position

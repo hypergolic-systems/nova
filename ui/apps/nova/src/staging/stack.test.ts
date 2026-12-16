@@ -8,6 +8,7 @@
 
 import { EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '@nova/topic-client/core';
 import type { EditorCraft } from '@nova/topic-client/proto';
+import { flushSync } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES } from '../../../../packages/topic-client/mock/craft';
 import { MockHost } from '../../../../packages/topic-client/mock/session';
@@ -213,6 +214,23 @@ describe('in the editor\'s rack (STAGE-63)', () => {
     stack.drag('TD-12', { into: 2 }, { midway: () => stack.scroll(110) });
     await stack.settled('the move');
     expect(sent.at(-1)).toMatchObject({ case: 'setPartStage', value: { to: { case: 'stage', value: first }, vessel: 0 } });
+  });
+
+  it('puts its menu and its drag ghost outside the rack, which would clip and offset them', async () => {
+    const { stack } = await editor('three-stage');
+    const inRack = (sel: string) => document.querySelector(sel)?.closest('[data-scroll-root]') ?? null;
+    let ghost: Element | null | undefined;
+    let ghostInRack: Element | null = null;
+    stack.drag('RT-10', { into: 1 }, { midway: () => { ghost = document.querySelector('.drag-ghost'); ghostInRack = inRack('.drag-ghost'); } });
+    expect(ghost).toBeTruthy();
+    expect(ghostInRack).toBeNull();
+    // The menu, while open.
+    document.querySelector<HTMLElement>('[aria-label^="TD-12"]')!.dispatchEvent(new MouseEvent('contextmenu', { clientX: 10, clientY: 10, button: 2, bubbles: true, cancelable: true }));
+    flushSync();
+    expect(document.querySelector('.ctx-menu__item')).toBeTruthy();
+    expect(inRack('.ctx-menu__item')).toBeNull();
+    document.querySelector<HTMLButtonElement>('.ctx-menu__dismiss')?.click();
+    flushSync();
   });
 
   it('does not scroll itself when the stage count changes (Review Focus 4)', async () => {

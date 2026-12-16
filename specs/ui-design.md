@@ -125,7 +125,7 @@ Rates are unsigned in rows; colour says whether power comes or goes.
 
 Staging is Nova's own (STAGE-1). The stack (`components/staging/StagingStack`, `StageCard`) shows and changes the firing order the server holds, in KSP's style: a column of cards, one per stage, with an icon per part. It reads nothing of KSP's staging. The same stack is in the editor (on the craft document, `EDITOR_CRAFT`) and in flight (on the vessel's stages still to fire, `VESSEL_STAGING`; topic-protocol §5.4, §5.7).
 
-It sits where stock's stager is: the right edge, bottom-anchored, drawn at two thirds of its authored size, at most half the screen high and scrolling beyond that (`StagerDock`). The rack docks above it.
+**STAGE-63.** Where the stack is depends on what the scene uses it for. In the editor, where staging is set up beside the tanks it refers to, it is the first section of the rack, STAGING, drawn at the rack's width with each card's number and figures on one row; the rack scrolls it, and a card or icon dragged near the rack's top or bottom edge scrolls the rack. In flight, where it says which stage is next and what follows, it sits where stock's stager is: the right edge, bottom-anchored, drawn at two thirds of its authored size, at most half the screen high and scrolling beyond that (`StagerDock`), with the rack docked above it. The cards, their order and the ways of changing it are the same in both.
 
 **STAGE-27.** The stack is drawn like the rocket: the stage that fires first is at the bottom. A card's badge is its number in the firing order (STAGE-26), "01" at the bottom. In flight the card that fires next is lit in the accent, and the stack keeps it in view.
 
@@ -178,13 +178,13 @@ In the editor, parts that are in no stage are drawn on a "Not staged" card under
 │ PLACE OFFSET ROTATE ROOT │ − ×4 + RADIAL │ SNAP LOCAL │ Kerbal X  Not saved │ UNDO REDO │ NEW OPEN SAVE  LAUNCH EXIT │
 └────────────────────────────────────────────────────────────────────────────────────────────┘┌ rack ──────┐
   KSP's parts list                                                                              │ KERBAL X   │
-                                     the craft                                                  │ ▾ TANKS    │
+                                     the craft                                                  │ ▾ STAGING  │
+                                                                                                │ ▾ TANKS    │
                                                                                                 │ ▸ POWER    │
                                                                                                 └────────────┘
-                                                                                                  ┌ stack ┐
 ```
 
-Nova's toolbar is across the top in place of stock's (which is not shown where Nova's UI is installed), the rack is at the right edge under it, and the staging stack (§6) under the rack. KSP's parts list stays.
+Nova's toolbar is across the top in place of stock's (which is not shown where Nova's UI is installed), and the rack is at the right edge under it, down to the bottom of the screen, with the staging stack as its first section (§6, STAGE-63). KSP's parts list stays.
 
 **EDIT-3.** Parts are placed, attached, mirrored, moved, offset, rotated, re-rooted, copied (Alt-click) and deleted with KSP's own editor controls.
 
@@ -260,7 +260,7 @@ Kerbal X        in editor       19       4    34.9 t   OPEN
 
 ### 7.4 The editor's rack
 
-`EditorVesselPanel`: the craft's name, then two sections, TANKS (the tank loadout editor, §8) and POWER (§7.5). Everything in it is the craft document, its previews and the catalogue (`EDITOR_CRAFT`, `CATALOG`); it reads no topic of the KSP mod. The UI works out no figure that needs the solver.
+`EditorVesselPanel`: the craft's name, then three sections, STAGING (the staging stack, §6), TANKS (the tank loadout editor, §8) and POWER (§7.5). Everything in it is the craft document, its previews and the catalogue (`EDITOR_CRAFT`, `CATALOG`); it reads no topic of the KSP mod. The UI works out no figure that needs the solver.
 
 **ENG-27.** The rack shows the craft's dry mass and its mass at launch, and the engines on it with their rated thrust and specific impulse, engines of one definition as one row with a count, a solid motor said to be one.
 
