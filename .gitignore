@@ -42,6 +42,9 @@ nova-data/
 !.claude/skills/
 !.claude/skills/**
 
+# Scratch output: review screenshots and other throwaway files (see CLAUDE.md)
+/tmp/
+
 # Release staging
 release/
 

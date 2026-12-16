@@ -182,7 +182,7 @@ just dbg ... control '{"dev_place": {...}}' # any control-channel command as KSP
 just dbg ... op '<topic op JSON>'           # any UI operation, over the topic channel
 just dbg ... topic vessel_tanks 1 [--watch] # a topic as JSON
 just dbg ... ksp 'FlightGlobals.ActiveVessel.parts.Count' [--depth N] [-f file.cs]   # C# evaluated in the attached KSP, value as JSON
-just dbg ... screenshot -o shot.png         # KSP's screen, Nova's UI included (a real graphics device only: headless answers "no graphics device"; on this box see "Screenshots" below)
+just dbg ... screenshot -o tmp/shot.png     # KSP's screen, Nova's UI included (a real graphics device only: headless answers "no graphics device"; on this box see "Screenshots" below)
 just dbg ... advance <s> | run <rate> | stop   # the clock, only while no KSP is attached
 ```
 
@@ -191,7 +191,7 @@ just dbg ... advance <s> | run <rate> | stop   # the clock, only while no KSP is
 - Control commands from the debug channel go through the core's one dispatch (`control_command`); KSP's own reports (ReportInstall, ReportPartGeometry, StructureChanged) are refused from it. Editor commands are allowed: an editor report based on a `SetEditorCraft` other than the last sent (`StructureChanged.based_on`, `SetEditorCraft.directive`) is answered SUPERSEDED and changes nothing.
 - Evaluation is Mono's C# evaluator (NuGet `Mono.CSharp` 4.0, installed as `GameData/Nova/0Mono.CSharp.dll`; `plugins/Nova.Client/DevEval.cs`, the JSON in `DevJson.cs`, relay in `DevTools.cs`), run from `Update`, only when the server's `Welcome.dev_commands` says so. Variables persist for the KSP process; a statement with no value answers `{"$statement":true}`; its parser reads `a * b` as a pointer declaration, so code that fails and does not end in `;` or `}` is retried in parentheses. The test hooks are reachable from it: `Nova.Client.TestHooks.Call("editor_pick", new Dictionary<string, object> { {"part", "fuelTank"} })`, so the editor can be built part by part on the laptop too. The driver's `nova op=eval` evaluates the same way on test installs.
 - The relay (DevEval, DevScreenshot) lives in `net.rs` outside the core, like `KspLog`: 10 s default timeout, refused at once with no KSP. `nova-debug` (`tools/ksp-harness/src/nova_debug.rs`, in `harness-nova`) is its KSP-in-the-loop check.
-- **Screenshots on the Linux box.** KSP can run with graphics on the VNC display `:1` (TigerVNC, Mesa llvmpipe), with Dragonglass compositing Nova's UI, so `nova-dbg screenshot` gives what a player sees. The harness stays headless (`-nographics` is hardcoded); this is a hand-started KSP. Install once: `target/release/ksp-harness --ksp-dir ./game clone target/ksp-dg --force --no-expansions --no-kspedia`, then `just install <abs path>/target/ksp-dg` from `$DRAGONGLASS_PATH` (builds Dragonglass's Linux HUD and sidecar), then `just client-install target/ksp-dg`. Start from the clone: `DISPLAY=:1 NOVA_DEV_COMMANDS=1 NOVA_TESTDRIVER_PORT=47690 NOVA_TESTDRIVER_FASTBOOT=stub-textures setsid nohup ./KSP.x86_64 -force-glcore -logFile <file> > /dev/null 2>&1 < /dev/null &`. It reaches the main menu in about 3 minutes; `setsid` keeps it alive when the agent's shell goes. Then `just dbg --data-dir target/ksp-dg/NovaData screenshot -o shot.png` (1280×720, the clone's `settings.cfg`). Drive it with `just dbg ... ksp` and the test hooks.
+- **Screenshots on the Linux box.** KSP can run with graphics on the VNC display `:1` (TigerVNC, Mesa llvmpipe), with Dragonglass compositing Nova's UI, so `nova-dbg screenshot` gives what a player sees. The harness stays headless (`-nographics` is hardcoded); this is a hand-started KSP. Install once: `target/release/ksp-harness --ksp-dir ./game clone target/ksp-dg --force --no-expansions --no-kspedia`, then `just install <abs path>/target/ksp-dg` from `$DRAGONGLASS_PATH` (builds Dragonglass's Linux HUD and sidecar), then `just client-install target/ksp-dg`. Start from the clone: `DISPLAY=:1 NOVA_DEV_COMMANDS=1 NOVA_TESTDRIVER_PORT=47690 NOVA_TESTDRIVER_FASTBOOT=stub-textures setsid nohup ./KSP.x86_64 -force-glcore -logFile <file> > /dev/null 2>&1 < /dev/null &`. It reaches the main menu in about 3 minutes; `setsid` keeps it alive when the agent's shell goes. Then `just dbg --data-dir target/ksp-dg/NovaData screenshot -o tmp/shot.png` (1280×720, the clone's `settings.cfg`). Drive it with `just dbg ... ksp` and the test hooks.
   - `stub-textures` (the test driver's fast boot; needs `NOVA_TESTDRIVER_PORT` set) blanks loose GameData textures such as parts, not Unity's scenes or Nova's UI; leave both variables out for real textures and a slower boot.
   - Dragonglass uses its CPU shared-memory fallback there (no DRI3, so no zero-copy); the HUD's `applied N fps` lines in the log show it working. Zero-copy is not usable on this box: it is an LXC container on host `crt` with a GT 710 on nouveau, Xvnc and Xvfb have no DRI3, and on a headless Weston's Xwayland (which has DRI3) nouveau GL and NVK report different device UUIDs and zink runs at about 0.5 fps.
   - A fresh install opens stock's What's New dialog over the main menu: `just dbg ... ksp 'foreach (var d in UnityEngine.Object.FindObjectsOfType<WhatsNewDialog>()) typeof(WhatsNewDialog).GetMethod("OnCloseButton", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(d, null);'`.
@@ -259,7 +259,7 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
 ui/apps/nova/           # Svelte UI. Vite library build with one entry per scene
 ui/packages/topic-client/  # TypeScript client for the topic channel (core + Svelte bindings), its tests,
                         #   and mock/: a temporary TypeScript stand-in for the server
-ui/tools/hud-shots/     # screenshot lists for the UI review (pictures go under specs/ui-design/, untracked)
+ui/tools/hud-shots/     # screenshot lists for the UI review (pictures go in tmp/)
 tools/                  # Rust, development tools (Cargo workspace members)
   ksp-harness/          # launches headless KSP and drives it: CLI + scripted scenarios + install clones;
                         #   nova.rs, nova_fleet.rs and nova_editor.rs hold the scenarios for Nova.Client
@@ -280,6 +280,7 @@ proto/
   nova_topics.proto     # topic channel, UI <-> server; shared by Rust and TypeScript
 external/waterfall/     # git submodule: engine plume effects, a dependency of the legacy mod
 stubs/                  # KSP/Unity reference DLLs; stubs/dragonglass/ holds vendored Dragonglass DLLs
+tmp/                    # gitignored scratch: review screenshots and other throwaway output
 Nova.sln, Cargo.toml, justfile
 game -> ~/games/KSP     # local KSP 1.12.5 install (Linux)
 ```
@@ -317,6 +318,7 @@ The UI lives in `ui/apps/nova/` and is hosted by Dragonglass's CEF sidecar.
 - The bundle externalises `svelte`, `three`, `@threlte/core` and every `@dragonglass/*` specifier so it shares Dragonglass's runtime. Do not bundle Svelte.
 - There are two data paths. **New:** server topics over WebSocket, protobuf generated from `proto/nova_topics.proto`, through `@nova/topic-client`. New views use this; nothing is hand-maintained. **Legacy:** topics published by the C# mod through Dragonglass, as positional JSON arrays with single-character kind prefixes, hand-maintained on both sides (C# in `legacy/Nova.Core/Telemetry/` and `legacy/Nova/Telemetry/`, TypeScript in `ui/apps/nova/src/telemetry/nova-topics.ts`; change both together). In flight the rack's sections without a server adapter are still fed by it (`telemetry/`, the `*Legacy` views); delete each legacy path once the server serves its subsystem.
 - Player controls are topic operations plus a Svelte view. Never the stock part action window.
+- Screenshots for a review, or any other picture made while working, go in `tmp/` at the root (gitignored), never into `specs/` or elsewhere in the tree.
 - Pointer drags go through `util/drag.ts` (capture asked for, moves heard on the document): KSP's CEF was found to drop captured moves.
 - The UI needs substantial further work; that is tracked separately from the re-architecture.
 
