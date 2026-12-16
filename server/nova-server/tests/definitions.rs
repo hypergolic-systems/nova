@@ -414,7 +414,10 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
         let expected_nova = !nova_parts && w.contains("/Parts/Nova/");
         assert!((expected_restock || expected_nova) && w.contains("which no PART config defines"), "{w}");
     }
-    let expected_warnings = if restock { 0 } else { 77 } + if nova_parts { 0 } else { 1 };
+    let nova_defined = std::fs::read_dir(shipped_definitions().join("Parts/Nova"))
+        .map(|rd| rd.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "toml")).count())
+        .unwrap_or(0);
+    let expected_warnings = if restock { 0 } else { 77 } + if nova_parts { 0 } else { nova_defined };
     assert_eq!(c.warnings().len(), expected_warnings);
     assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), 146);
     // The real configs give the titles the stock-shaped fixture was written

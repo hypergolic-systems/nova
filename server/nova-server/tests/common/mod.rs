@@ -235,9 +235,9 @@ pub fn nova_part_definitions() -> PathBuf {
     shipped_definitions().join("Parts/Nova")
 }
 
-/// The built-in fixture catalogue with Nova's own parts beside it: the
-/// fixture's configs and definitions, Nova's parts' `PART` configs
-/// (`parts/*/*.cfg`) and their definitions (`data/Parts/Nova/*.toml`).
+/// The built-in fixture catalogue with Nova's payload parts beside it: the
+/// fixture's configs and definitions, plus `NovaPayload` and `NovaPayloadAdapter`
+/// (`parts/NovaPayload*/*.cfg` and `data/Parts/Nova/NovaPayload*.toml`).
 pub fn payload_catalog() -> nova_server::catalog::Catalog {
     use nova_server::catalog::{Catalog, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS};
     use nova_server::defs::SourceFile;
@@ -245,11 +245,16 @@ pub fn payload_catalog() -> nova_server::catalog::Catalog {
         .iter()
         .map(|(path, text)| ksp_cfg::File { path: path.to_string(), bytes: text.as_bytes().to_vec(), parsed: ksp_cfg::parse(text) })
         .collect();
-    configs.extend(ksp_cfg::read_gamedata(&nova_parts_gamedata()).expect("reading parts/"));
+    for dir in ["NovaPayload", "NovaPayloadAdapter"] {
+        configs.extend(ksp_cfg::read_gamedata(&nova_parts_gamedata().join(dir)).expect("reading payload PART config"));
+    }
     let mut definitions: Vec<SourceFile> =
         FIXTURE_DEFINITIONS.iter().map(|(path, text)| SourceFile { path: path.to_string(), text: text.to_string() }).collect();
-    definitions.extend(nova_server::defs::read_dir(&nova_part_definitions(), "Nova/Data/Parts/Nova").expect("reading data/Parts/Nova"));
-    Catalog::from_sources(Some(&configs), &definitions, "the built-in fixture and Nova's own parts")
+    for name in ["NovaPayload.toml", "NovaPayloadAdapter.toml"] {
+        let text = std::fs::read_to_string(nova_part_definitions().join(name)).expect("reading payload definition");
+        definitions.push(SourceFile { path: format!("Nova/Data/Parts/Nova/{name}"), text });
+    }
+    Catalog::from_sources(Some(&configs), &definitions, "the built-in fixture and Nova's payload parts")
 }
 
 /// The payload catalogue with KSP's report for the fixture parts that have
