@@ -1844,8 +1844,8 @@ fn payload(ctx: &mut Ctx) -> Result<()> {
     let adapter = add(ctx, "NovaPayloadAdapter", engine, stack("bottom"))?[0];
     let (_, lander) = check_same(ctx, "the payload craft")?;
     ctx.check(lander.parts.len() == 4 && lander.parts.iter().any(|p| p.id == adapter && p.name == "NovaPayloadAdapter"), "four parts, the adapter under the engine")?;
-    let adapter_mesh = wait_mesh(ctx, adapter, |_, w| (w - 1.25).abs() < 0.01)?;
-    ctx.check(true, format!("KSP draws the adapter from the server's shape: a ring {:.3} m across", adapter_mesh.1))?;
+    let adapter_mesh = wait_mesh(ctx, adapter, |h, _| h > 0.0)?;
+    ctx.check((adapter_mesh.1 - 1.25).abs() < 0.01, format!("KSP draws the adapter from the server's shape: a ring {:.3} m across", adapter_mesh.1))?;
     editor_op(ctx, "editor_save", json!({"name": "Lander"}))?;
     let saved = state(ctx)?["last_save"] == "Lander";
     ctx.check(saved, "saved as Lander")?;
@@ -1967,14 +1967,26 @@ fn payload(ctx: &mut Ctx) -> Result<()> {
     if active != Some(lander_id) {
         command_ok(ctx, "switch_to", "switch_to", json!({"vessel": lander_id}))?;
     }
-    wait_vessels(ctx, "the lander to be the active vessel", 20, |v| vessel(v, lander_id).is_ok_and(|x| x["active"] == true && x["packed"] == false))?;
-    ctx.check(true, "the lander is flown")?;
+    let flying = wait_vessels(ctx, "the lander to be the active vessel", 20, |v| vessel(v, lander_id).is_ok_and(|x| x["active"] == true && x["packed"] == false))?;
+    let others_active = flying["vessels"].as_array().map_or(0, |a| a.iter().filter(|x| x["active"] == true && f(&x["id"]) as u32 != lander_id).count());
+    ctx.check(others_active == 0, "the lander is flown, and nothing else")?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "the lander's engine to burn", 30, |v| vessel(v, lander_id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
-    ctx.check(true, "its stage fires and the LV-909 burns")?;
+    let burning = wait_vessels(ctx, "the lander's engine to burn", 30, |v| vessel(v, lander_id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    let lv909 = vessel(&burning, lander_id)?["parts"].as_array().and_then(|a| a.iter().find(|p| p["name"] == "liquidEngine3.v2")).map_or(0.0, |p| f(&p["applied_thrust"]));
+    ctx.check(lv909 > 0.0, format!("its stage fires and the LV-909 burns ({lv909:.0} N)"))?;
     set_throttle(ctx, 0.0)?;
-    let _ = (core, tank, engine, lower_tank);
+
+    // Leave no craft file behind for the scenarios that list them.
+    let mut probe = topics(ctx, &[(tp::TopicKind::CraftFiles, 0)])?;
+    for name in ["Lander", "Launcher"] {
+        let (result, _) = probe.command(tp::command::Op::DeleteCraftFile(tp::DeleteCraftFile { name: name.into() }))?;
+        ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("the craft file {name} is deleted ({})", result.message))?;
+    }
+    probe.sync()?;
+    let left: Vec<String> = probe.craft_files.as_ref().map(|c| c.crafts.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+    ctx.check(!left.iter().any(|n| n == "Lander" || n == "Launcher"), format!("neither is listed any more ({left:?})"))?;
+    drop(probe);
 
     let stock_errors = errors_since(ctx, &errors_from)?;
     ctx.check(stock_errors.is_empty(), format!("stock logged no error through all of it ({stock_errors:?})"))?;
