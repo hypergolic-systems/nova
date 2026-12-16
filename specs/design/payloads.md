@@ -36,7 +36,9 @@ Launchers and the spacecraft they carry: the Payload part a launcher is designed
 
 **PAY-13.** A launcher with a slot that has no payload craft cannot be launched; the refusal names the slot ("Payload 2 has no craft"). No vessel is launched with a Payload part or a Payload Adapter in it.
 
-**PAY-14.** A payload craft launched by itself, as the vehicle, flies without its adapter, as the spacecraft alone. A craft with more than one Payload Adapter cannot be launched.
+**PAY-14.** A payload craft launched by itself, as the vehicle, flies without its adapter, as the spacecraft alone. A payload craft has exactly one Payload Adapter: a craft with more than one is not offered for a slot and cannot be launched. (A launcher's several *slots* are a different matter: each Payload part takes its own payload, PAY-9.)
+
+Open: a spacecraft with several adapters, each one way it can be held, the player choosing at launch which of them mates with the slot.
 
 **PAY-15.** The launched vessel is named by the mission's name. By default that is the launcher's name, and with one payload "*payload* on *launcher*" ("Mun Lander II on Kerbal X"); the player can name it otherwise.
 
