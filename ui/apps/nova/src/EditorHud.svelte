@@ -1,6 +1,7 @@
 <script lang="ts">
   // Editor-scene HUD root: Nova's toolbar across the top (in place of
-  // stock's, which the mod hides), Nova's parts browser at the left edge
+  // stock's, which the mod hides) and its tools bar across the bottom,
+  // Nova's parts browser at the left edge
   // under it (in place of stock's parts list, also hidden; its card opens
   // beside it) and the rack (EditorVesselPanel) under the toolbar at the
   // right, whose first section is Nova's staging stack (STAGE-63). Two
@@ -35,6 +36,8 @@
   import { PawTopic } from '@dragonglass/telemetry/core';
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
   import EditorToolbar from './components/editor/EditorToolbar.svelte';
+  import EditorToolsBar from './components/editor/EditorToolsBar.svelte';
+  import { useEditorActions } from './components/editor/editor-actions.svelte';
   import { useEditorState } from './components/editor/editor-state.svelte';
   import { decodeEditorState, type EditorStateWire, type EditorToolState } from './components/editor/editor-state';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
@@ -49,6 +52,8 @@
   const craft = useEditorCraft({ highlight: (ids) => stageOps.setHighlightParts(ids.map(String)) });
   // What KSP's editor shows (read-only), for the toolbar to light.
   const editorState = useEditorState();
+  // KSP's editor's actions: one model for both bars, one action at a time.
+  const actions = useEditorActions();
   // Dev only: what KSP's editor would show, set by hand (the browser has
   // no KSP). __novaEditorState([2, 4, 0, 1, 2, null])
   let devEditorState = $state<EditorToolState | null>(null);
@@ -120,7 +125,8 @@
 
 <!-- Every action of the toolbar goes to nova-server; only what KSP's
      editor shows (its tool, symmetry, snap) comes from Dragonglass. -->
-<EditorToolbar files={craft.files} status={craft.status} shows={editorState.current ?? devEditorState} />
+<EditorToolbar files={craft.files} status={craft.status} {actions} />
+<EditorToolsBar {actions} ready={craft.files.status === 'ready' && craft.files.pending === null} shows={editorState.current ?? devEditorState} />
 
 <!-- Nova's parts list, where stock's was: picks and throw-aways go to
      nova-server; the pictures and the turning part come from Dragonglass. -->

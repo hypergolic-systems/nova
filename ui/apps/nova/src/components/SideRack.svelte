@@ -34,6 +34,10 @@
     /** Inset from the viewport top, in px. Flight docks below its
      *  48-px FlightTopBar, the editor below its 48-px EditorToolbar. */
     top?: number;
+    /** Inset from the viewport bottom, in px: the editor stops above
+     *  its 48-px tools bar. Unset, the rack clears the staging stack
+     *  docked under it in flight (`--nova-stager-h`). */
+    bottom?: number;
     /** localStorage key prefix for width + collapsed state. Distinct
      *  per scene so the editor rack's disposition is independent of
      *  the flight rack's. Section open-state is persisted separately
@@ -41,7 +45,7 @@
     storageKey?: string;
   }
 
-  let { children, top = 48, storageKey = 'nova.rack' }: Props = $props();
+  let { children, top = 48, bottom, storageKey = 'nova.rack' }: Props = $props();
 
   const DEFAULT_W = 320;
   const MIN_W = 280;
@@ -143,6 +147,7 @@
   class:sr--dragging={dragging}
   style:width="{width}px"
   style:top="{top}px"
+  style:bottom={bottom !== undefined ? `${bottom}px` : undefined}
   style:transform={transform}
   aria-label="Vessel rack"
 >

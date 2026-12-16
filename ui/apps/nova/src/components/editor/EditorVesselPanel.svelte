@@ -43,6 +43,8 @@
   // Docks below Nova's editor toolbar (EditorToolbar, 48 px, in place of
   // stock's, which is hidden), as flight's rack docks below FlightTopBar.
   const EDITOR_RACK_TOP = 48;
+  // And stops above the tools bar across the bottom (EditorToolsBar, 48 px).
+  const EDITOR_RACK_BOTTOM = 48;
 
   type SectionId = 'staging' | 'tanks' | 'power';
 
@@ -94,7 +96,7 @@
   const shipName = $derived(craft.doc?.name ?? '');
 </script>
 
-<SideRack top={EDITOR_RACK_TOP} storageKey="nova.editor.rack">
+<SideRack top={EDITOR_RACK_TOP} bottom={EDITOR_RACK_BOTTOM} storageKey="nova.editor.rack">
   <!-- IDENTITY — always-visible anchor above the accordion stack.
        Brand differs from flight (`◇ VESSEL · EDIT`) so the rack
        announces its scene context; the ship name comes from the

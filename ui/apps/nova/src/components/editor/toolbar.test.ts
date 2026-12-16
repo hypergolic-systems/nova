@@ -13,6 +13,7 @@ import { until } from '../../staging/test/driver';
 import { readyMock, type MockSession } from '../../staging/test/mock';
 import { decodeEditorState } from './editor-state';
 import toolbarSource from './EditorToolbar.svelte?raw';
+import toolsSource from './EditorToolsBar.svelte?raw';
 import actionsSource from './editor-actions.svelte.ts?raw';
 import openSource from '../craft/OpenCraftDialog.svelte?raw';
 import saveSource from '../craft/SaveCraftDialog.svelte?raw';
@@ -31,18 +32,28 @@ async function ready(fixture = 'three-stage'): Promise<MockSession> {
   return s;
 }
 
+/** The toolbar across the top, and the tools bar across the bottom. */
 const bar = (): HTMLElement => document.querySelector<HTMLElement>('.etb')!;
+const tools = (): HTMLElement => document.querySelector<HTMLElement>('.ebb')!;
+const labels = (el: HTMLElement): string[] => [...el.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')!);
 const button = (label: string): HTMLButtonElement => {
-  const b = [...bar().querySelectorAll<HTMLButtonElement>('button')].find((x) => x.getAttribute('aria-label') === label);
-  if (!b) throw new Error(`no button ${label} on the toolbar: ${bar().textContent}`);
+  const b = [...document.querySelectorAll<HTMLButtonElement>('.etb button, .ebb button')].find((x) => x.getAttribute('aria-label') === label);
+  if (!b) throw new Error(`no button ${label} on either bar: ${bar().textContent} / ${tools().textContent}`);
   return b;
 };
-const idle = (what: string, cond: () => boolean = () => true) => until(what, () => bar().getAttribute('aria-busy') !== 'true' && cond());
-const lit = (): string[] => [...bar().querySelectorAll<HTMLButtonElement>('button[aria-pressed=true]')].map((b) => b.getAttribute('aria-label')!);
+const idle = (what: string, cond: () => boolean = () => true) =>
+  until(what, () => bar().getAttribute('aria-busy') !== 'true' && tools().getAttribute('aria-busy') !== 'true' && cond());
+const lit = (): string[] => [...document.querySelectorAll<HTMLButtonElement>('.etb button[aria-pressed=true], .ebb button[aria-pressed=true]')].map((b) => b.getAttribute('aria-label')!);
 const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
 
 
 describe('each button of the toolbar', () => {
+  it('has the craft, its history, its files, launch and exit across the top, and the tools, symmetry and alignment across the bottom', async () => {
+    await ready();
+    expect(labels(bar()).slice(1)).toEqual(['Undo', 'Redo', 'New', 'Open', 'Save', 'Launch', 'Exit']);
+    expect(labels(tools())).toEqual(['Place', 'Offset', 'Rotate', 'Root', 'Fewer', 'More', 'Symmetry method', 'Snap', 'Coordinate space']);
+  });
+
   it('sends its command to nova-server once', async () => {
     const s = await ready();
     s.stack.editorState([0, 1, 0, 0, 1, null]);
@@ -87,7 +98,7 @@ describe('each button of the toolbar', () => {
   });
 
   it('cannot send anything through Dragonglass: nothing it is drawn with imports it', () => {
-    for (const source of [toolbarSource, actionsSource, openSource, saveSource, chipSource, modalSource]) {
+    for (const source of [toolbarSource, toolsSource, actionsSource, openSource, saveSource, chipSource, modalSource]) {
       expect(source).not.toMatch(/from '@dragonglass\//);
     }
   });
@@ -98,11 +109,11 @@ describe('what the toolbar lights', () => {
     const s = await ready();
     // Nothing from KSP yet (a browser, or before the first frame).
     expect(lit()).toEqual([]);
-    expect(clean(bar().querySelector('.etb__readout')?.textContent)).toBe('—');
+    expect(clean(tools().querySelector('.ebb__readout')?.textContent)).toBe('—');
     s.stack.editorState([2, 4, 0, 1, 2, null]);
     await until('the frame', () => lit().length > 0);
     expect(lit()).toEqual(['Rotate', 'Snap']);
-    expect(clean(bar().querySelector('.etb__readout')?.textContent)).toBe('×4');
+    expect(clean(tools().querySelector('.ebb__readout')?.textContent)).toBe('×4');
     expect(clean(button('Symmetry method').textContent)).toBe('Radial');
     expect(clean(button('Coordinate space').textContent)).toBe('Abs');
     s.stack.editorState([0, 2, 1, 0, 0, null]);
@@ -133,6 +144,20 @@ describe('what the toolbar lights', () => {
   });
 });
 
+describe('a tool the server refuses', () => {
+  it('is said above the tools bar, not under the toolbar', async () => {
+    const s = await ready();
+    // The game has left the editor, and the page has not heard yet.
+    const craft = s.host.world.craft;
+    s.host.world.craft = undefined;
+    button('Offset').click();
+    await idle('the refusal', () => document.querySelector('.ebb__refusal') !== null);
+    expect(clean(document.querySelector('.ebb__refusal')!.textContent).toLowerCase()).toContain('the game is not in the editor');
+    s.host.world.craft = craft;
+    expect(document.querySelector('.etb__refusal')).toBeNull();
+  });
+});
+
 describe('a launch the server refuses', () => {
   it('is said under the toolbar in the server\'s words, and the button is free again', async () => {
     const s = await ready();
@@ -140,6 +165,7 @@ describe('a launch the server refuses', () => {
     s.host.world.craft!.problem = () => 'TT-38K Radial Decoupler does nothing when staged';
     button('Launch').click();
     await idle('the refusal', () => document.querySelector('.etb__refusal') !== null);
+    expect(document.querySelector('.ebb__refusal')).toBeNull();
     expect(clean(document.querySelector('.etb__refusal')!.textContent)).toContain('The craft cannot be launched: TT-38K Radial Decoupler does nothing when staged.');
     expect(s.host.world.editorActions).toEqual([]);
     expect(button('Launch').disabled).toBe(false);

@@ -3,8 +3,12 @@
   // Nova mod hides: plugins/Nova.Client/EditorActions.cs). Drawn in the
   // flight top bar's chassis: fixed cells, etched verticals, chips.
   //
-  //   TOOL                  SYMMETRY         ALIGN         CRAFT                  HISTORY    FILE
-  //   PLACE OFFSET ROTATE   − ×4 + RADIAL    SNAP LOCAL    Kerbal X  Not saved    UNDO REDO  NEW OPEN SAVE  LAUNCH EXIT
+  //   CRAFT                  HISTORY    FILE
+  //   Kerbal X  Not saved    UNDO REDO  NEW OPEN SAVE  LAUNCH EXIT
+  //
+  // The tools, symmetry and alignment are in the bar across the bottom
+  // (EditorToolsBar), on the same actions model: one action at a time
+  // across both.
   //
   // Every action goes to nova-server's topic channel, never through
   // Dragonglass. What changes the craft document is the server's own
@@ -12,18 +16,12 @@
   // server passes on to KSP. Which tool, symmetry, snap and coordinate
   // space are in effect is KSP's visual state, read from Dragonglass
   // (`NovaEditorState`, ./editor-state.ts): a button lights when KSP says
-  // so, not when it is pressed. (The subscription is EditorHud's; this
-  // component imports nothing of Dragonglass's, so it cannot send to it.)
+  // so, not when it is pressed.
   //
   // Stock's toolbar, control by control (EditorLogic, EditorToolsUI), and
   // where each went:
-  //   toolsUI place / move / rotate / root  PLACE OFFSET ROTATE ROOT: EditorAction TOOL
-  //   symmetryButton (left, right click)    SYMMETRY − and +: EditorAction SYMMETRY
-  //   symmetryButton (middle click)         RADIAL / MIRROR: EditorAction SYMMETRY_METHOD
-  //   angleSnapButton                       SNAP: EditorAction ANGLE_SNAP
-  //   coordSpaceBtn, radialSymmetryBtn      LOCAL / ABS: EditorAction COORDINATE_SPACE
-  //                                         (stock's F key: the gizmo's axes while
-  //                                         one is up, else radial symmetry's axis)
+  //   toolsUI, symmetryButton, angleSnapButton, coordSpaceBtn, radialSymmetryBtn
+  //                                         the bottom bar (EditorToolsBar)
   //   newBtn                                NEW: NewCraft (asks first if changes would be lost)
   //   loadBtn                               OPEN: OpenCraftDialog (CRAFT_FILES; OpenCraft,
   //                                         RenameCraftFile, DeleteCraftFile)
@@ -63,21 +61,16 @@
   import SaveCraftDialog from '../craft/SaveCraftDialog.svelte';
   import type { CraftFilesModel } from '../../craft/model';
   import type { CraftStatus } from '../../staging/model';
-  import { useEditorActions } from './editor-actions.svelte';
-  import { EDITOR_TOOLS, type EditorToolName, type EditorToolState } from './editor-state';
+  import type { EditorActionsModel } from './editor-actions.svelte';
 
   interface Props {
     files: CraftFilesModel;
     /** Whether the craft can be launched, and why not. */
     status: CraftStatus | undefined;
-    /** What KSP's editor shows, from Dragonglass (EditorHud subscribes:
-     *  editor-state.svelte.ts); null while KSP has said nothing. This
-     *  component imports nothing of Dragonglass's. */
-    shows: EditorToolState | null;
+    /** KSP's editor's actions, shared with the bottom bar. */
+    actions: EditorActionsModel;
   }
-  let { files, status, shows }: Props = $props();
-
-  const actions = useEditorActions();
+  let { files, status, actions }: Props = $props();
 
   // Through deriveds: the models may be handed over many times a second.
   const serverStatus = $derived(files.status);
@@ -113,14 +106,6 @@
     : 'Not saved yet',
   );
 
-  const TOOL_LABEL: Record<EditorToolName, string> = { place: 'Place', offset: 'Offset', rotate: 'Rotate', root: 'Root' };
-  const TOOL_TITLE: Record<EditorToolName, string> = {
-    place: 'Place parts (stock key 1)',
-    offset: 'Move a part of the craft by a gizmo (stock key 2)',
-    rotate: 'Turn a part of the craft by a gizmo (stock key 3)',
-    root: 'Choose another part as the root (stock key 4)',
-  };
-
   const steps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
 
   async function startNew(): Promise<void> {
@@ -142,9 +127,10 @@
     void (back ? files.undo() : files.redo());
   }
 
-  /** A refusal said under the bar: anything not said in an open dialog. */
+  /** A refusal said under the bar: anything not said in an open dialog,
+   *  or by the bottom bar (its own actions). */
   const barRefusal = $derived(
-    actions.refusal?.text
+    (actions.refusal && (actions.refusal.action === 'launch' || actions.refusal.action === 'exit') ? actions.refusal.text : null)
     ?? (files.refusal && dialog !== 'open' && dialog !== 'save' ? files.refusal.text : null),
   );
   function dismiss(): void {
@@ -157,75 +143,6 @@
      UI is installed, so with no server the player still sees the bar, with
      nothing it can do. -->
 <header class="etb" aria-label="Editor toolbar" aria-busy={busy}>
-  <div class="etb__cell etb__cell--tools">
-    <span class="etb__label">Tool</span>
-    <div class="etb__row">
-      {#each EDITOR_TOOLS as t (t)}
-        <Chip
-          kind="latch"
-          size="sm"
-          intent={shows?.tool === t ? 'ok' : 'idle'}
-          pressed={shows?.tool === t}
-          pending={actionPending === 'tool'}
-          disabled={!canAct}
-          label={TOOL_LABEL[t]}
-          aria-label={TOOL_LABEL[t]}
-          title={TOOL_TITLE[t]}
-          onclick={() => actions.tool(t)}
-        />
-      {/each}
-    </div>
-  </div>
-
-  <div class="etb__cell etb__cell--sym">
-    <span class="etb__label">Symmetry</span>
-    <div class="etb__row">
-      <Chip size="sm" label="−" aria-label="Fewer" title="One step less symmetry (stock: Shift-X)" disabled={!canAct} pending={actionPending === 'symmetry'} minWidth="20px" onclick={() => actions.symmetry(false)} />
-      <span class="etb__readout" class:etb__readout--on={(shows?.symmetry ?? 1) > 1} title="Parts a placement makes">
-        {shows ? `×${shows.symmetry}` : '—'}
-      </span>
-      <Chip size="sm" label="+" aria-label="More" title="One step more symmetry (stock: X)" disabled={!canAct} pending={actionPending === 'symmetry'} minWidth="20px" onclick={() => actions.symmetry(true)} />
-      <Chip
-        size="sm"
-        label={shows?.method === 'mirror' ? 'Mirror' : 'Radial'}
-        aria-label="Symmetry method"
-        title="Radial or mirror symmetry (stock: R)"
-        disabled={!canAct}
-        pending={actionPending === 'method'}
-        minWidth="58px"
-        onclick={() => actions.method()}
-      />
-    </div>
-  </div>
-
-  <div class="etb__cell etb__cell--align">
-    <span class="etb__label">Align</span>
-    <div class="etb__row">
-      <Chip
-        kind="latch"
-        size="sm"
-        intent={shows?.snap ? 'ok' : 'idle'}
-        pressed={shows?.snap ?? false}
-        label="Snap"
-        aria-label="Snap"
-        title="Angle snap (stock: C)"
-        disabled={!canAct}
-        pending={actionPending === 'snap'}
-        onclick={() => actions.snap()}
-      />
-      <Chip
-        size="sm"
-        label={shows?.space === 'absolute' ? 'Abs' : 'Local'}
-        aria-label="Coordinate space"
-        title={shows?.space ? 'The axes a gizmo, or radial symmetry, works in: the part\'s own or the editor\'s (stock: F)' : 'Nothing to set the axes of now: a gizmo is not up, and symmetry is not radial'}
-        disabled={!canAct || !shows?.space}
-        pending={actionPending === 'space'}
-        minWidth="44px"
-        onclick={() => actions.space()}
-      />
-    </div>
-  </div>
-
   <button
     type="button"
     class="etb__cell etb__cell--craft"
@@ -350,17 +267,6 @@
     color: var(--fg-mute, var(--fg-dim));
     line-height: 1;
     height: 10px;
-  }
-  .etb__readout {
-    min-width: 3ch;
-    text-align: center;
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-    color: var(--fg-dim);
-  }
-  .etb__readout--on {
-    color: var(--accent);
-    text-shadow: 0 0 4px var(--accent-glow);
   }
 
   /* The craft: its name, and whether a file holds it. A button: it opens

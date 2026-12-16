@@ -177,19 +177,22 @@ In the editor, parts that are in no stage are drawn on a "Not staged" card under
 ## 7. The editor
 
 ```
-┌ TOOL ─────────────── SYMMETRY ──────── ALIGN ─────── CRAFT ─────────── HISTORY ─── FILE ────────────────────┐
-│ PLACE OFFSET ROTATE ROOT │ − ×4 + RADIAL │ SNAP LOCAL │ Kerbal X  Not saved │ UNDO REDO │ NEW OPEN SAVE  LAUNCH EXIT │
+┌ CRAFT ─────────────────────────────────────────────────── HISTORY ─── FILE ────────────────────────────────┐
+│ Kerbal X  Not saved                                       │ UNDO REDO │ NEW OPEN SAVE  LAUNCH EXIT         │
 └────────────────────────────────────────────────────────────────────────────────────────────┘┌ rack ──────┐
 ┌ PARTS ───────────────────────────┐                                                            │ KERBAL X   │
 │ [ Search parts                 ] │      the craft                                             │ ▾ STAGING  │
 │ AVIONICS   12│ ▾ VACUUM          │                                                            │ ▾ TANKS    │
 │ PROPULSION 32│   ▾ METHALOX      │                                                            │ ▸ POWER    │
-│ TANKS      61│   ▣ ▣ ▣ ▣         │      ┌ part card ┐                                           └────────────┘
-│ POWER      18│ ▸ SOLID           │      (pointing at a tile)
-└──────────────┴───────────────────┘
+│ TANKS      61│   ▣ ▣ ▣ ▣         │      ┌ part card ┐                                           │            │
+│ POWER      18│ ▸ SOLID           │      (pointing at a tile)                                  │            │
+└──────────────┴───────────────────┘                                                            └────────────┘
+┌──────────────────── TOOL ─────────────── SYMMETRY ──────── ALIGN ─────────────────────────────────────────┐
+│                     PLACE OFFSET ROTATE ROOT │ − ×4 + RADIAL │ SNAP LOCAL                                  │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Nova's toolbar is across the top in place of stock's, Nova's parts browser (§7.7) at the left edge under it in place of KSP's parts list, and the rack at the right edge under the toolbar, down to the bottom of the screen, with the staging stack as its first section (§6, STAGE-63). Where Nova's UI is installed, stock's toolbar, parts list, category bar and part tooltip are not shown.
+Nova's toolbar is across the top in place of stock's, its tools bar across the bottom, Nova's parts browser (§7.7) at the left edge between them in place of KSP's parts list, and the rack at the right edge between them, with the staging stack as its first section (§6, STAGE-63). Where Nova's UI is installed, stock's toolbar, parts list, category bar and part tooltip are not shown.
 
 **EDIT-3.** Parts are placed, attached, mirrored, moved, offset, rotated, re-rooted, copied (Alt-click) and deleted with KSP's own editor controls.
 
@@ -197,19 +200,21 @@ Nova's toolbar is across the top in place of stock's, Nova's parts browser (§7.
 
 ### 7.1 The toolbar
 
-`components/editor/EditorToolbar`, in the top bar's chassis: cells with a small label, separated by etched rules.
+Two bars in the top bar's chassis: cells with a small label, separated by etched rules. Across the top, what is done to the craft (`components/editor/EditorToolbar`); across the bottom, centred, what KSP's editor does with the part in hand (`components/editor/EditorToolsBar`).
 
-| Cell | Controls |
-|---|---|
-| TOOL | PLACE, OFFSET, ROTATE, ROOT, latched on the tool KSP's editor has |
-| SYMMETRY | − and +, the count ("×4"), RADIAL or MIRROR |
-| ALIGN | SNAP (latched while angle snap is on), LOCAL or ABS (the axes a gizmo or radial symmetry works in; disabled when neither is up) |
-| CRAFT | the craft's name and how it stands to its file; a click opens the save dialog |
-| HISTORY | UNDO, REDO |
-| FILE | NEW, OPEN, SAVE; then LAUNCH and EXIT |
+| Bar | Cell | Controls |
+|---|---|---|
+| Top | CRAFT | the craft's name and how it stands to its file; a click opens the save dialog |
+| Top | HISTORY | UNDO, REDO |
+| Top | FILE | NEW, OPEN, SAVE; then LAUNCH and EXIT |
+| Bottom | TOOL | PLACE, OFFSET, ROTATE, ROOT, latched on the tool KSP's editor has |
+| Bottom | SYMMETRY | − and +, the count ("×4"), RADIAL or MIRROR |
+| Bottom | ALIGN | SNAP (latched while angle snap is on), LOCAL or ABS (the axes a gizmo or radial symmetry works in; disabled when neither is up) |
+
+- The top bar fits a screen 1024 points wide: the craft's name is what gives way, cut short.
 
 - What changes the craft document is the server's own commands. Tool, symmetry, snap, coordinate space, launch and exit are `EditorAction`, which the server passes on to KSP. A button lights when KSP says the editor is in that state, not when it is clicked.
-- One action at a time: the chip pressed is dashed until the answer, and a refusal is said under the bar in the server's words, with DISMISS.
+- One action at a time, across both bars: the chip pressed is dashed until the answer, and a refusal is said beside the bar it came from (under the top bar, above the bottom one) in the server's words, with DISMISS.
 - With no connection to nova-server the bar is drawn with every control disabled and says so.
 - LAUNCH is lit when the craft can be launched; otherwise its title says why (EDIT-28).
 

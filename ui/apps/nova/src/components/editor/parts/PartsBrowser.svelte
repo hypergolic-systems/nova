@@ -235,13 +235,13 @@
 {/if}
 
 <style>
-  /* A column at the left edge, under the toolbar (48 px) and down to the
-     bottom; the rack and the staging stack keep the right edge. */
+  /* A column at the left edge, between the toolbar (48 px) and the tools
+     bar across the bottom (48 px); the rack keeps the right edge. */
   .pbr {
     position: fixed;
     top: 48px;
     left: 0;
-    bottom: 0;
+    bottom: 48px;
     display: flex;
     flex-direction: column;
     background: var(--bg-panel);
