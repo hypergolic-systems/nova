@@ -71,6 +71,10 @@ export interface DocPart {
   ratedPower: { kind: number; watts: number }[];
   /** Joules; 0 for no battery. */
   batteryCapacity: number;
+  /** Whether this part carries a communications antenna (COMM-18). */
+  hasAntenna?: boolean;
+  /** Whether relay mode is enabled at launch (COMM-4, COMM-18). */
+  antennaRelay?: boolean;
 }
 
 /** What a stage gives when the server burns the craft stage by stage

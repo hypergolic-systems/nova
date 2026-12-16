@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 15;
+  PROTOCOL_VERSION_CURRENT = 16;
 }
 
 // ---------------------------------------------------------------------------
@@ -117,6 +117,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_POWER = 22;      // payload: VesselPower (keyed by part id)
   TOPIC_KIND_VESSEL_ORBIT = 23;      // payload: VesselOrbit
   TOPIC_KIND_VESSEL_STAGING = 24;    // payload: VesselStaging
+  TOPIC_KIND_VESSEL_COMMS = 25;      // payload: VesselComms
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -154,6 +155,7 @@ message TopicData {
     VesselPower power = 22;
     VesselOrbit orbit = 23;
     VesselStaging staging = 24;
+    VesselComms comms = 25;
   }
 }
 
@@ -567,6 +569,9 @@ enum PowerDeviceKind {
   POWER_DEVICE_KIND_ION_ENGINE = 10;
   POWER_DEVICE_KIND_RADIATOR_PUMP = 11;
   POWER_DEVICE_KIND_LANDING_LEG = 12;
+  // An antenna drawing transmit power in relay mode or while originating
+  // (COMM-5, COMM-6).
+  POWER_DEVICE_KIND_ANTENNA = 13;
 }
 
 // A device's rated power as the editor's budget counts it (POW-28).
@@ -635,6 +640,37 @@ message PowerDevice {
   Deploy deploy = 8;           // solar panels
   RtgDecay rtg = 9;            // RTGs
   Manifold manifold = 10;      // fuel cells with one
+}
+
+// VESSEL_COMMS: a vessel's path-to-home summary and per-antenna state
+// (specs/design/comms.md COMM-16). Never sent as a delta.
+message VesselComms {
+  uint32 vessel = 1;
+  bool has_path = 2;
+  string peer_label = 3;
+  double link_rate_bps = 4;
+  double link_max_rate_bps = 5;
+  double link_snr = 6;
+  double link_snr_floor = 7;
+  double bottleneck_bps = 8;
+  string slowest_hop = 9;
+  double direct_snr = 10;
+  double direct_rate_bps = 11;
+  double direct_max_rate_bps = 12;
+  repeated AntennaStatus antennas = 13;
+}
+
+message AntennaStatus {
+  uint32 part = 1;
+  double tx_power_w = 2;
+  double gain = 3;
+  double max_rate_bps = 4;
+  double ref_distance_m = 5;
+  Deploy deploy = 6;       // absent for fixed/internal antennas
+  bool relay_mode = 7;
+  bool tripped = 8;
+  bool originating = 9;
+  double power_w = 10;     // current electrical draw, watts (>= 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +841,10 @@ message CraftPart {
   // joules (zero for none).
   repeated RatedPower rated_power = 25;
   double battery_capacity = 26;
+  // An antenna: whether this part has one, and whether relay mode is on at
+  // launch (COMM-4, COMM-18).
+  bool has_antenna = 27;
+  bool antenna_relay = 28;
 }
 
 message EnginePropellant {
@@ -900,6 +940,16 @@ message PartInfo {
   // The full key of the node of Catalog.groups the part belongs to: one
   // with no children.
   string group = 10;
+  AntennaInfo antenna = 11;  // absent for no antenna (COMM-18)
+}
+
+message AntennaInfo {
+  double tx_power_w = 1;      // watts
+  double gain = 2;
+  double max_rate_bps = 3;    // bits per second
+  double ref_distance_m = 4;  // metres
+  bool deployable = 5;
+  bool retractable = 6;
 }
 
 message EngineInfo {
@@ -985,6 +1035,8 @@ message Command {
     SetTankCooling set_tank_cooling = 10;
     SetSolarDeployed set_solar_deployed = 11;
     SetTestLoad set_test_load = 12;
+    SetAntennaDeployed set_antenna_deployed = 13;
+    SetAntennaRelay set_antenna_relay = 14;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1325,6 +1377,26 @@ message TerminateVessel {
 message SetSolarDeployed {
   repeated uint32 parts = 1;
   bool extended = 2;
+}
+
+// Extend or retract deployable antennas (specs/design/comms.md COMM-3,
+// COMM-17), on vessels in flight. Each named part must be a deployable
+// antenna (UNKNOWN_TARGET); retracting a non-retractable antenna is
+// REFUSED, and then nothing changes. An antenna already where asked or
+// currently moving is left as it is.
+message SetAntennaDeployed {
+  repeated uint32 parts = 1;
+  bool extended = 2;
+}
+
+// Switch relay mode on or off per antenna (specs/design/comms.md COMM-4,
+// COMM-17, COMM-18). With `vessel` zero, changes the editor's open craft
+// document (one step of history); with `vessel` set, changes that vessel
+// in flight.
+message SetAntennaRelay {
+  repeated uint32 parts = 1;
+  bool relay = 2;
+  uint32 vessel = 3;
 }
 
 // Switch a command part's test load (POW-21), in flight.

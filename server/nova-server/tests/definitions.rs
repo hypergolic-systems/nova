@@ -284,6 +284,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.solar.as_ref().is_some_and(|s| s.deploy.is_some())), 7);
     assert_eq!(with(&|p| p.generator_watts > 0.0 && p.rtg_half_life.is_some()), 1, "the RTG, decaying (POW-13)");
     assert_eq!(with(&|p| p.light_watts > 0.0), 1, "the spotlight's draw (POW-23)");
+    assert_eq!(with(&|p| p.antenna.is_some()), 42, "every antenna is simulated (COMM-2)");
     assert_eq!(with(&|p| p.test_load_watts > 0.0), 29, "a test load on every command part (POW-21)");
     assert_eq!(with(&|p| p.fuel_cell.as_ref().is_some_and(|c| c.manifold.is_some())), 2, "both fuel cells' manifolds (POW-16)");
     assert_eq!(with(&|p| p.crew_capacity > 0), 14);
@@ -296,7 +297,6 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("reaction_wheel", 27),
             ("rcs", 18),
             ("ion_engine", 1),
-            ("antenna", 42),
             ("docking_port", 8),
             ("data_storage", 8),
             ("thermometer", 1),
@@ -325,7 +325,8 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     // The old patch's battery: 100 Wh, a core's class, not stock's 10 units at 9 kJ (part-data.md §7).
     assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
     // Declared and kept, not simulated yet.
-    assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["antenna", "data_storage", "reaction_wheel"]);
+    assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["data_storage", "reaction_wheel"]);
+    assert!(core.antenna.is_some(), "probe core internal antenna is simulated (COMM-2)");
     assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));
     // Its battery's rate (POW-4) and its test load (POW-21) are simulated.
     assert!(core.unused.is_empty());

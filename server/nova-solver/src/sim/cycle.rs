@@ -303,32 +303,37 @@ impl Sim {
 
     /// Advance towards `t_end`, skipping periods where the pattern allows.
     /// Leaves the remainder (less than a few periods) to the caller.
+    /// Returns `false` if `sink` requested an early stop.
     pub(super) fn advance_cycles(
         &mut self,
         t_end: f64,
-        sink: &mut dyn FnMut(&Event),
+        sink: &mut dyn FnMut(&Event) -> bool,
         out: &mut Advance,
-    ) -> Result<(), SimError> {
+    ) -> Result<bool, SimError> {
         loop {
             if self.now >= t_end {
-                return Ok(());
+                return Ok(true);
             }
-            let Some(period) = self.common_period() else { return Ok(()) };
+            let Some(period) = self.common_period() else { return Ok(true) };
             let horizon = t_end.min(self.next_aperiodic());
             if horizon - self.now < 4.0 * period {
                 if horizon >= t_end {
-                    return Ok(());
+                    return Ok(true);
                 }
                 // Too close to something aperiodic: simulate past it.
-                self.run_until(horizon.max(self.now), sink, out)?;
+                if !self.run_until(horizon.max(self.now), sink, out)? {
+                    return Ok(false);
+                }
                 if self.next_aperiodic() <= self.now {
                     // It did not go away (it cannot, but do not spin).
-                    return Ok(());
+                    return Ok(true);
                 }
                 continue;
             }
             let origin = self.now + self.quiet_phase(period);
-            self.run_until(origin, sink, out)?;
+            if !self.run_until(origin, sink, out)? {
+                return Ok(false);
+            }
             let mut index = 0u64;
             let mut previous: Option<Recorder> = None;
             loop {
@@ -341,7 +346,9 @@ impl Sim {
                 self.rec = Some(Recorder::start(self));
                 let result = self.run_until(end, sink, out);
                 let mut rec = self.rec.take().expect("recorder in place");
-                result?;
+                if !result? {
+                    return Ok(false);
+                }
                 rec.finish(self);
                 self.stats.recorded_periods += 1;
                 index += 1;
@@ -352,7 +359,9 @@ impl Sim {
                         let to = origin + index as f64 * period;
                         let event = self.skip(&plan, to, period);
                         out.skipped_periods += plan.periods;
-                        sink(&event);
+                        if !sink(&event) {
+                            return Ok(false);
+                        }
                     }
                 }
                 previous = Some(rec);

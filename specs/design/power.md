@@ -1,6 +1,6 @@
 # Power
 
-Electrical power: the vessel's bus, the three kinds of component on it (storage, producers, consumers), the order producers are used in and consumers are served in, what each kind of device does, and what the player can control. How rules are written and kept: [`README.md`](README.md). Cryocoolers are in [`tanks.md`](tanks.md) (TANK-12 to TANK-18, TANK-52); the ion engine is ENG-18 in [`engines.md`](engines.md).
+Electrical power: the vessel's bus, the three kinds of component on it (storage, producers, consumers), the order producers are used in and consumers are served in, what each kind of device does, and what the player can control. How rules are written and kept: [`README.md`](README.md). Cryocoolers are in [`tanks.md`](tanks.md) (TANK-12 to TANK-18, TANK-52); the ion engine is ENG-18 in [`engines.md`](engines.md); antennas are in [`comms.md`](comms.md) (COMM-4 to COMM-8).
 
 Units: electric charge is joules (J), its rate watts (W). 1 Wh = 3600 J.
 
@@ -95,7 +95,7 @@ Open: whether an RTG's electrical output depends on its temperature (a thermoele
 |---|---|
 | First (served first; the last to drop out) | avionics of pods and cores (POW-19) |
 | Second | radiator pumps (POW-24); cryocoolers (TANK-52); landing-leg motors (POW-24) |
-| Third (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); ion engines (ENG-18); the thermometer (POW-24); the refilling of a fuel cell's reactant store (POW-16) |
+| Third (served last; the class of any consumer not named) | reaction-wheel recharging (POW-22); ion engines (ENG-18); antennas in relay mode or originating a transmission (COMM-5, COMM-6); the thermometer (POW-24); the refilling of a fuel cell's reactant store (POW-16) |
 | Lights | lights (POW-23) |
 
 Open: where the lights' class is served among the other three.
@@ -119,13 +119,12 @@ Open: what being out of control takes away (attitude, throttle, staging), and wh
 | Radiator pump | its definition's watts per watt of heat it rejects; a radiator with no pump nothing | cooling falls with it |
 | Thermometer | its draw while it is observing | nothing: the observation goes on |
 | Ion engine | ENG-18 | thrust falls (ENG-18) |
+| Antenna | its transmit power while in relay mode or originating (COMM-5, COMM-6) | trips offline and draws nothing until power recovers (COMM-7) |
 | Avionics | POW-19 | the vessel is out of control (POW-20) |
 | Cryocooler | TANK-13 | boil-off rises toward the passive figure (TANK-14) |
 | Light | POW-23 | not yet designed (POW-23) |
 
-When each draws is set by another system: a leg while it moves (the landing legs'); a radiator pump by the heat it rejects (the thermal model's); the thermometer while it observes (science's). Each one's class is POW-18's.
-
-**POW-25.** Antennas draw no power: their transmit power is a figure in the link budget, not a load on the bus. (Engines generate none either: ENG-25.)
+When each draws is set by another system: a leg while it moves (the landing legs'); a radiator pump by the heat it rejects (the thermal model's); an antenna while in relay mode or originating (comms'); the thermometer while it observes (science's). Each one's class is POW-18's.
 
 ## 5. What there is to know, and what the player controls, in flight
 
@@ -144,6 +143,6 @@ When each draws is set by another system: a leg while it moves (the landing legs
 
 **POW-69.** In the editor a deployable panel is folded when the player places it. The player can extend or fold it there, to see the craft either way; this changes nothing else, and it launches folded (POW-12).
 
-**POW-28.** In the editor the craft has a power budget from rated figures: generation (each panel's rating, each fuel cell's rating, each RTG's power when new, each constant generator's output) against consumption (avionics, each wheel's recharge rating, lights, ion engines at full, cryocoolers at their highest stage, radiator pumps at full, at their larger cooling, landing-leg motors at full), and storage as each battery's capacity and their total. Panels are counted at their full rating whatever their orientation and however they are posed.
+**POW-28.** In the editor the craft has a power budget from rated figures: generation (each panel's rating, each fuel cell's rating, each RTG's power when new, each constant generator's output) against consumption (avionics, each wheel's recharge rating, lights, ion engines at full, antennas with relay mode enabled, cryocoolers at their highest stage, radiator pumps at full, at their larger cooling, landing-leg motors at full), and storage as each battery's capacity and their total. Panels are counted at their full rating whatever their orientation and however they are posed.
 
 **POW-60.** The editor's budget also has the balance at rated figures (a surplus or a deficit) and how long the batteries alone carry the rated loads with no generation (their capacity over the rated consumption; none with no battery).

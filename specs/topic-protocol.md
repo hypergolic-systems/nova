@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7) | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_COMMS`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -101,7 +101,9 @@ Ids are 32-bit unsigned integers minted by the server, and are also KSP's own id
 
 - *Batteries.* Each battery's rate limit (`max_rate`); the batteries together (`VesselPower.bus`, `BusCharge`: capacity, the low-charge alarm's level and whether it is raised, POW-7), in every power frame, delta or not.
 - *Devices.* A kind each (`PowerDeviceKind`) for lights, RTGs and cryocoolers among the others; `GENERATOR` is a constant generator. For every device what it could give now (`available_power`: a solar panel's layout share in sunlight, else its rating); for a panel that unfolds its `deploy` (`Deploy`, `DeployState`: state, position as a ramp, whether it retracts); for an RTG its output when new and expected loss over a Kerbin year (`RtgDecay`); for a fuel cell its manifold (`Manifold`: level ramp, capacity, refilling) and the fractions of the batteries' total at which its controller starts and stops it (`start_below`, `stop_above`).
-- *Commands.* `SetSolarDeployed`, `SetLight` (POW-23) and `SetLowChargeAlarm` (the alarm's level, POW-7) act on vessels in flight.
+- *Commands.* `SetSolarDeployed`, `SetAntennaDeployed`, `SetAntennaRelay`, `SetLight` (POW-23) and `SetLowChargeAlarm` (the alarm's level, POW-7) act on vessels in flight (`SetAntennaRelay` with `vessel = 0` also configures relay mode on the editor's craft document, COMM-18).
+
+`VESSEL_COMMS` lists a vessel's path-to-home summary (reachability, first-hop peer label, rate/ceiling, SNR/floor, bottleneck rate, slowest hop, direct SNR/rate/ceiling) and each antenna's radio figures, deploy state, relay mode, tripped/originating state and current electrical draw (`design/comms.md`, COMM-16). Never sent as a delta.
 
 **The fleet.** A `VESSELS` entry is what a fleet list shows of a vessel: its name, kind (probe, ship, debris: the server's to say), situation (KSP's seven), the body it is at (index into `BODIES`, and the name), an orbit summary (apoapsis and periapsis above the body's radius, period, inclination, eccentricity; absent for a vessel on the ground; apoapsis and period absent for an orbit that does not come back), part count, crew, launch UT, whether the server holds its trajectory (`on_rails`) and whether KSP has its parts in the scene (`materialised`). An entry is resent when one of these changes: for a vessel on rails that is at an orbit event (a handoff, a sphere-of-influence change), never as it goes round. `BODIES` is the body table KSP reported (fixtures until it has): static, sent once.
 

@@ -58,6 +58,7 @@
     'Ion engine': 'ion',
     'Radiator pump': 'radiator',
     'Cryocoolers': 'tank',
+    'Antenna': 'antenna',
   };
   const marqueeIcon = $derived<ComponentKind | null>(sheet.groups.map((g) => GROUP_ICON[g.label]).find(Boolean) ?? null);
 

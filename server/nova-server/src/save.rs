@@ -239,6 +239,12 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     is_deployed: d.generating(),
                     position: segment(&d.position),
                 }),
+                antenna: p.has_antenna().then(|| pb::AntennaState {
+                    is_deployed: p.antenna_deployed(),
+                    position: p.antenna_deploy.as_ref().and_then(|d| segment(&d.position)),
+                    relay_mode: p.antenna_relay,
+                    tripped: p.antenna_tripped,
+                }),
                 engine: p
                     .def()
                     .is_some_and(|d| d.engine.is_some())
@@ -409,6 +415,22 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             }
             None => None,
         };
+        let antenna_deploy = match def.as_deref().and_then(|d| d.antenna.as_ref()).and_then(|a| a.deploy.as_ref()) {
+            Some(_) => {
+                let saved = st.and_then(|s| s.antenna.as_ref());
+                let at = |v: f64| crate::world::Deploy { position: Level::constant(ut, v) };
+                Some(match saved.and_then(|s| s.position.as_ref()) {
+                    Some(seg) => {
+                        let (t, v, r) = (finite(seg.ut, "antenna")?, finite(seg.value, "antenna")?, finite(seg.rate, "antenna")?);
+                        crate::world::Deploy { position: Level { ut: t, value: v.clamp(0.0, 1.0), rate: r } }
+                    }
+                    None => at(if saved.is_some_and(|s| s.is_deployed) { 1.0 } else { 0.0 }),
+                })
+            }
+            None => None,
+        };
+        let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
+        let saved_ant = st.and_then(|s| s.antenna.as_ref());
         parts.push(Part {
             id: ps.id,
             parent,
@@ -428,6 +450,10 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             manifold,
             rtg_since,
             deploy,
+            antenna_deploy,
+            antenna_relay: has_antenna && saved_ant.is_some_and(|a| a.relay_mode),
+            antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
+            antenna_originating: false,
             // Never saved: off at every load (POW-21).
             test_load: false,
             thrust_fraction: 0.0,

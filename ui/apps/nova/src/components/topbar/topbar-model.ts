@@ -3,7 +3,7 @@
 // (NovaTimewarp, NovaOrbit, NovaComms). The bar draws a missing cell
 // as its dashes.
 
-import type { Clock, OrbitPatch, VesselOrbit, VesselSummary } from '@nova/topic-client/proto';
+import type { Clock, OrbitPatch, VesselComms, VesselOrbit, VesselSummary } from '@nova/topic-client/proto';
 import type { NovaComms, NovaOrbit, NovaTimewarp } from '../../telemetry/nova-topics';
 
 export interface TopBarModel {
@@ -58,6 +58,7 @@ export function topBarFromServer(
   clock: Pick<Clock, 'ut' | 'rate' | 'paused'>,
   vessel: VesselSummary | undefined,
   orbit: VesselOrbit | undefined,
+  comms?: VesselComms,
 ): TopBarModel {
   const m: TopBarModel = {};
   if (vessel && Number.isFinite(clock.ut)) m.missionTime = clock.ut - vessel.launchedUt;
@@ -76,6 +77,15 @@ export function topBarFromServer(
       period: patch.period ?? NaN,
       inclinationDeg: ((patch.elements?.inclination ?? NaN) * 180) / Math.PI,
       eccentricity: patch.elements?.eccentricity ?? NaN,
+    };
+  }
+  const myComms = comms && (!vessel || comms.vessel === vessel.id) ? comms : undefined;
+  if (myComms && myComms.antennas.length > 0) {
+    m.comms = {
+      linkUp: myComms.hasPath,
+      rateBps: myComms.linkRateBps,
+      maxRateBps: myComms.linkMaxRateBps,
+      snr: myComms.linkSnr,
     };
   }
   return m;

@@ -80,6 +80,8 @@ pub struct PartConfig {
     /// Stages the part's tanks are marked as also feeding
     /// ([`crate::world::Part::feeds`]).
     pub feeds: Vec<i32>,
+    /// Antenna relay mode at launch (COMM-4, COMM-18).
+    pub antenna_relay: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1052,6 +1054,36 @@ impl CraftDoc {
         Ok(())
     }
 
+    /// Set antenna relay mode on each of `parts` (COMM-4, COMM-18).
+    /// All of the parts or none.
+    pub fn set_antenna_relay(&mut self, parts: &[PartId], relay: bool) -> Result<(), DocError> {
+        if parts.is_empty() {
+            return Err(DocError::Invalid("no parts named".to_string()));
+        }
+        let mut seen = BTreeSet::new();
+        for part in parts {
+            let p = self.part(*part).ok_or(DocError::UnknownPart(*part))?;
+            if !seen.insert(*part) {
+                return Err(DocError::Invalid(format!("{} is named twice", p.title)));
+            }
+            let def = p.def.as_deref().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;
+            if def.antenna.is_none() {
+                return Err(DocError::Refused(format!("{} has no antenna", p.title)));
+            }
+        }
+        let mut changed = false;
+        for part in parts {
+            if let Some(p) = self.part_mut(*part) {
+                changed |= p.config.antenna_relay != relay;
+                p.config.antenna_relay = relay;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+        Ok(())
+    }
+
     /// The definitions of `parts`, which must each be a part of the
     /// document with a tank, named once.
     fn tank_parts(&self, parts: &[PartId]) -> Result<Vec<Arc<PartDef>>, DocError> {
@@ -1158,6 +1190,7 @@ impl CraftDoc {
                 placement: p.placement.clone(),
                 // An uninitialised tank goes up as it is: empty.
                 tanks: if p.uninitialised() { Some(Vec::new()) } else { p.config.tanks.clone() },
+                antenna_relay: p.config.antenna_relay,
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
@@ -1256,6 +1289,7 @@ impl CraftDoc {
                             .collect(),
                         feeds_stages: p.config.feeds.clone(),
                         loaded_for: p.config.loaded_for,
+                        antenna_relay: p.config.antenna_relay,
                     }),
                 })
                 .collect(),
@@ -1301,6 +1335,7 @@ impl CraftDoc {
                             }),
                             feeds: c.feeds_stages.clone(),
                             loaded_for: c.loaded_for,
+                            antenna_relay: c.antenna_relay,
                         },
                     }
                 })

@@ -298,7 +298,7 @@ fn part_output(p: &world::Part, ut: f64) -> cp::PartOutput {
         mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
         thrust_fraction: p.thrust_fraction,
         thrust: p.thrust(),
-        deploy: p.deploy.map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
+        deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
         ..Default::default()
     }
 }
@@ -387,6 +387,8 @@ pub struct Core {
     /// The resource simulations of `world`'s vessels, one per resource
     /// group, and the worker threads they are advanced on.
     sims: Sims,
+    /// World-level communications network (COMM-1..COMM-16).
+    comms: crate::comms::CommsNetwork,
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
     clock: Clock,
@@ -524,13 +526,16 @@ impl Core {
         // a game is started or loaded.
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
+        let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+        let comms = crate::comms::CommsNetwork::new(&catalog, &bodies);
         Core {
             cfg,
             catalog,
-            bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
+            bodies,
             install_failure: None,
             world,
             sims: Sims::new(),
+            comms,
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
             awaiting_frame: false,
@@ -591,6 +596,14 @@ impl Core {
 
     pub fn bodies(&self) -> &nova_sim::Ephemeris {
         &self.bodies
+    }
+
+    pub fn comms(&self) -> &crate::comms::CommsNetwork {
+        &self.comms
+    }
+
+    pub fn comms_mut(&mut self) -> &mut crate::comms::CommsNetwork {
+        &mut self.comms
     }
 
     /// The vessels the control client has been told to materialise.
@@ -717,6 +730,10 @@ impl Core {
             if c.summary {
                 self.pending.summary.insert(vessel);
             }
+            if c.comms {
+                self.pending.comms.insert(vessel);
+                self.comms.invalidate();
+            }
         }
     }
 
@@ -725,6 +742,41 @@ impl Core {
     fn solve_dirty(&mut self) {
         let changes = self.sims.sync(&mut self.world, &self.bodies);
         self.note_changed(changes);
+        if !self.pending.upserted.is_empty()
+            || !self.pending.removed.is_empty()
+            || !self.pending.structure.is_empty()
+            || !self.pending.orbit.is_empty()
+        {
+            self.comms.invalidate();
+        }
+        self.sync_comms();
+    }
+
+    /// Bring the communications network in line with the world at its current
+    /// UT, feeding any originating transmit-power changes back into each
+    /// vessel's local electrical simulation (COMM-6, COMM-7, COMM-8).
+    fn sync_comms(&mut self) {
+        let ut = self.world.ut;
+        for _ in 0..16 {
+            if !self.comms.needs_solve_at(&self.world, &self.bodies, ut, &self.bubble) {
+                break;
+            }
+            let step = self.comms.solve(&mut self.world, &self.bodies, ut);
+            for v in &step.comms_changed {
+                self.pending.comms.insert(*v);
+            }
+            if step.power_dirty.is_empty() {
+                break;
+            }
+            for &vid in &step.power_dirty {
+                if let Some(v) = self.world.vessels.get(&vid) {
+                    let parts: Vec<PartId> = v.parts.iter().filter(|p| p.has_antenna()).map(|p| p.id).collect();
+                    self.pending.power_changed(vid, parts);
+                }
+            }
+            let changes = self.sims.sync(&mut self.world, &self.bodies);
+            self.note_changed(changes);
+        }
     }
 
     /// Bring every resource simulation to the world's UT: before anything
@@ -743,7 +795,17 @@ impl Core {
         self.topic_conns
             .values()
             .flat_map(|c| c.subs.values())
-            .filter(|(kind, _)| matches!(kind, K::VesselStructure | K::VesselTanks | K::VesselPower | K::VesselOrbit | K::VesselStaging))
+            .filter(|(kind, _)| {
+                matches!(
+                    kind,
+                    K::VesselStructure
+                        | K::VesselTanks
+                        | K::VesselPower
+                        | K::VesselOrbit
+                        | K::VesselStaging
+                        | K::VesselComms
+                )
+            })
             .map(|(_, id)| *id)
             .collect()
     }
@@ -804,6 +866,7 @@ impl Core {
             craft_files: &self.craft_files,
             preview: self.preview.as_ref(),
             staging: &staging,
+            comms: &self.comms,
         };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
@@ -998,6 +1061,7 @@ impl Core {
         self.history.clear();
         self.set_saved(None);
         self.sims.clear();
+        self.comms.reset(&self.catalog, &self.bodies);
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
@@ -1491,6 +1555,8 @@ impl Core {
         self.pending.upserted.remove(&vessel);
         self.pending.orbit.remove(&vessel);
         self.pending.summary.remove(&vessel);
+        self.pending.comms.remove(&vessel);
+        self.comms.forget_vessel(vessel);
         self.out_full.remove(&vessel);
         self.out_parts.remove(&vessel);
         self.bubble.remove(&vessel);
@@ -1800,6 +1866,24 @@ impl Core {
     /// (architecture §6). Groups with events to process are advanced on the
     /// worker threads, and this waits for them.
     fn advance_to(&mut self, ut: f64) {
+        // When active comms jobs are running, land on intermediate comms
+        // events (packet completions, bucket/occlusion crossings) so job
+        // integration and originating transmit power cutoffs stay exact.
+        let has_active_jobs = self.comms.jobs().iter().any(|j| j.status() == crate::comms::JobStatus::Active);
+        if has_active_jobs {
+            for _ in 0..256 {
+                let next = self.comms.next_event_ut();
+                if !(next < ut && next > self.world.ut) {
+                    break;
+                }
+                let changes = self.sims.advance(&mut self.world, &self.bodies, next);
+                self.note_changed(changes);
+                self.sync_comms();
+                if !self.comms.jobs().iter().any(|j| j.status() == crate::comms::JobStatus::Active) {
+                    break;
+                }
+            }
+        }
         let lazy = self.clock.nominal > LAZY_ABOVE_RATE && self.now - self.background_advanced < LAZY_INTERVAL;
         let changes = if lazy {
             let mut now: BTreeSet<VesselId> = self.bubble.clone();
@@ -2960,6 +3044,12 @@ impl Core {
                     tracking: s.tracking,
                     deploy_animation: s.deploy.as_ref().map(|d| d.animation.clone()).unwrap_or_default(),
                 }),
+                antenna_deploy_animation: p
+                    .antenna
+                    .as_ref()
+                    .and_then(|a| a.deploy.as_ref())
+                    .map(|d| d.animation.clone())
+                    .unwrap_or_default(),
             })
             .collect();
         // Not a refusal: the definition is left out and the game goes on.
@@ -2978,6 +3068,7 @@ impl Core {
             bodies.len()
         );
         self.bodies = nova_sim::Ephemeris::new(bodies);
+        self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         self.install_failure = None;
         // Snapshots to revert to were built on the old bodies.
         self.launch_snapshot = None;
@@ -3007,13 +3098,17 @@ impl Core {
         let catalog = &self.catalog;
         for v in self.world.vessels.values_mut() {
             for p in &mut v.parts {
-                if let Some(def) = catalog.part(&p.name).filter(|d| d.solar.is_some()) {
+                if let Some(def) = catalog
+                    .part(&p.name)
+                    .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
+                {
                     p.def = Some(def.clone());
                     v.dirty = true;
                 }
             }
         }
-        log::info!(target: "install", "KSP described {taken} solar panel(s) of {}", report.parts.len());
+        self.comms.invalidate();
+        log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
         Outcome::ok()
     }
 
@@ -3500,6 +3595,7 @@ impl Core {
             craft_files: &self.craft_files,
             preview: self.preview.as_ref(),
             staging: &staging,
+            comms: &self.comms,
         };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
@@ -3527,6 +3623,8 @@ impl Core {
             Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
+            Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
+            Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
             Op::LoadGame(_) if self.refusal().is_some() => {
@@ -3660,6 +3758,89 @@ impl Core {
             v.dirty = true;
             self.pending.power_changed(vessel, [part]);
             self.out_parts.entry(vessel).or_default().insert(part);
+        }
+        Outcome::ok()
+    }
+
+    /// Extend or retract deployable antennas (comms.md COMM-3, COMM-17).
+    fn op_set_antenna_deployed(&mut self, c: &tp::SetAntennaDeployed) -> Outcome {
+        if c.parts.is_empty() {
+            return Outcome::new(cp::Status::InvalidArgument, "no antenna named");
+        }
+        let mut found: Vec<(VesselId, PartId, f64)> = Vec::new();
+        for &part in &c.parts {
+            let Some(v) = self.world.find_part(part).and_then(|id| self.world.vessels.get(&id)) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            let Some(p) = v.part(part) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            let Some(deploy) = p.def().and_then(|d| d.antenna.as_ref()).and_then(|a| a.deploy.as_ref()) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("{} is not an antenna that unfolds", p.title()));
+            };
+            if !c.extended && !deploy.retractable {
+                return Outcome::new(cp::Status::Refused, format!("{} cannot be retracted once extended", p.title()));
+            }
+            found.push((v.id, part, deploy.seconds.unwrap_or(0.0)));
+        }
+        let ut = self.world.ut;
+        for (vessel, part, seconds) in found {
+            let Some(v) = self.world.vessels.get_mut(&vessel) else { continue };
+            let Some(d) = v.part_mut(part).and_then(|p| p.antenna_deploy.as_mut()) else { continue };
+            let at = d.position.at(ut, 1.0);
+            if d.moving() || at == if c.extended { 1.0 } else { 0.0 } {
+                continue;
+            }
+            d.start(c.extended, seconds, ut);
+            v.dirty = true;
+            self.pending.comms.insert(vessel);
+            self.pending.power_changed(vessel, [part]);
+            self.out_parts.entry(vessel).or_default().insert(part);
+            self.comms.invalidate();
+        }
+        Outcome::ok()
+    }
+
+    /// Switch relay mode on or off per antenna (comms.md COMM-4, COMM-17,
+    /// COMM-18). `vessel == 0` acts on the editor's open craft document.
+    fn op_set_antenna_relay(&mut self, c: &tp::SetAntennaRelay) -> Outcome {
+        if c.vessel == 0 {
+            return self.op_document(|doc, _| doc.set_antenna_relay(&c.parts, c.relay));
+        }
+        if c.parts.is_empty() {
+            return Outcome::new(cp::Status::InvalidArgument, "no antenna named");
+        }
+        let Some(v) = self.world.vessels.get(&c.vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {}", c.vessel));
+        };
+        for &part in &c.parts {
+            let Some(p) = v.part(part) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            if !p.has_antenna() {
+                return Outcome::new(cp::Status::UnknownTarget, format!("{} is not an antenna", p.title()));
+            }
+        }
+        let Some(v) = self.world.vessels.get_mut(&c.vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {}", c.vessel));
+        };
+        let mut changed_parts = Vec::new();
+        for &part in &c.parts {
+            if let Some(p) = v.part_mut(part) {
+                if p.antenna_relay != c.relay {
+                    p.antenna_relay = c.relay;
+                    if !c.relay && !p.antenna_originating {
+                        p.antenna_tripped = false;
+                    }
+                    changed_parts.push(part);
+                }
+            }
+        }
+        if !changed_parts.is_empty() {
+            v.dirty = true;
+            self.pending.comms.insert(c.vessel);
+            self.pending.power_changed(c.vessel, changed_parts);
+            self.comms.invalidate();
         }
         Outcome::ok()
     }

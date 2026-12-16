@@ -28,6 +28,7 @@
   import AccordionSection from '../common/AccordionSection.svelte';
   import TanksView from './TanksView.svelte';
   import PowerViewEditor from '../power/PowerViewEditor.svelte';
+  import CommsViewEditor from './CommsViewEditor.svelte';
   import StagingStack from '../staging/StagingStack.svelte';
   import { stackShown } from '../../staging/model';
 
@@ -46,7 +47,7 @@
   // And stops above the tools bar across the bottom (EditorToolsBar, 48 px).
   const EDITOR_RACK_BOTTOM = 48;
 
-  type SectionId = 'staging' | 'tanks' | 'power';
+  type SectionId = 'staging' | 'tanks' | 'power' | 'comms';
 
   const STORAGE_KEY = 'nova.editor.rack.sections';
 
@@ -55,6 +56,7 @@
     staging: true,
     tanks: true,
     power: true,
+    comms: true,
   };
 
   let open = $state<Record<SectionId, boolean>>({ ...DEFAULTS });
@@ -65,6 +67,7 @@
   let has = $state<Record<Exclude<SectionId, 'staging'>, boolean>>({
     tanks: true,
     power: true,
+    comms: true,
   });
 
   onMount(() => {
@@ -85,6 +88,7 @@
       staging: open.staging,
       tanks: open.tanks,
       power: open.power,
+      comms: open.comms,
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -137,6 +141,15 @@
       vacant={!has.power}
     >
       <PowerViewEditor {craft} bind:hasContent={has.power} />
+    </AccordionSection>
+
+    <!-- COMMS — antennas and launch relay-mode toggles (COMM-18). -->
+    <AccordionSection
+      id="comms" title="Comms"
+      bind:open={open.comms}
+      vacant={!has.comms}
+    >
+      <CommsViewEditor {craft} bind:hasContent={has.comms} />
     </AccordionSection>
   </Accordion>
 </SideRack>

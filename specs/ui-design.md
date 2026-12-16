@@ -79,7 +79,7 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 
 | Section | What it shows |
 |---|---|
-| System | Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its state and EXT / RET. |
+| System | Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its deploy state and EXT / RET, its RELAY switch, and its power or tripped state (COMM-16, COMM-17). |
 | Crew | One group per crewed part, by title, with the number aboard; a row per kerbal with a trait letter (P, E, S, T) and name. |
 | Power | §5.2. |
 | Thermal | Heat producers (RTGs, ion engines) with temperature against limit and rate; radiators with what they reject and EXT / RET where they deploy; cryocoolers with their stage and heat. |
@@ -276,7 +276,7 @@ Kerbal X        in editor       19       4    34.9 t   OPEN
 
 ### 7.5 The editor's power section
 
-**POW-28.** The power section in its design mode: GENERATION (panels gathered at full rating, RTGs when new, fuel cells at full), CONSUMPTION (avionics, wheels, lights, ion engines, cryocoolers, radiator pumps, leg motors, each kind gathered), STORAGE (each battery's capacity and their total). No gauges, rates or controls: batteries launch full and nothing runs yet.
+**POW-28.** The power section in its design mode: GENERATION (panels gathered at full rating, RTGs when new, fuel cells at full), CONSUMPTION (avionics, wheels, lights, ion engines, antennas in relay mode, cryocoolers, radiator pumps, leg motors, each kind gathered), STORAGE (each battery's capacity and their total). No gauges, rates or controls: batteries launch full and nothing runs yet.
 
 **POW-60.** Under the totals, the balance at rated figures ("Surplus at rated figures 270 W", or a deficit) and how long the batteries alone carry the rated loads, in the Kerbin calendar; "no battery" with none.
 

@@ -253,6 +253,7 @@ pub struct Devices {
     pub fuel_cell: f64,
     pub test_load: f64,
     pub light: f64,
+    pub antenna: f64,
     /// A fuel cell's manifold being refilled, as a fraction of its rate.
     pub refill: f64,
 }
@@ -292,6 +293,14 @@ pub struct Part {
     pub rtg_since: Option<f64>,
     /// Panels that unfold.
     pub deploy: Option<Deploy>,
+    /// Antennas that unfold (COMM-3).
+    pub antenna_deploy: Option<Deploy>,
+    /// Antenna relay mode on/off (COMM-4).
+    pub antenna_relay: bool,
+    /// Antenna tripped offline due to power shortage (COMM-7).
+    pub antenna_tripped: bool,
+    /// Antenna actively originating outgoing traffic (COMM-6), set by comms.
+    pub antenna_originating: bool,
     /// Command parts: the test load is switched on. Never saved.
     pub test_load: bool,
     /// Engines: fraction of maximum thrust being delivered, from the solver.
@@ -310,6 +319,30 @@ impl Part {
 
     pub fn is_decoupler(&self) -> bool {
         self.def().is_some_and(|d| d.decoupler.is_some())
+    }
+
+    pub fn has_antenna(&self) -> bool {
+        self.def().is_some_and(|d| d.antenna.is_some())
+    }
+
+    /// True when the part has an antenna that is deployed (extended, or
+    /// retracting and not yet folded; fixed/internal antennas are always
+    /// deployed; COMM-3).
+    pub fn antenna_deployed(&self) -> bool {
+        self.has_antenna() && self.antenna_deploy.as_ref().is_none_or(|d| d.generating())
+    }
+
+    /// True when the antenna wants electrical power on the bus right now:
+    /// deployed, untripped, and either in relay mode or actively originating
+    /// (COMM-5, COMM-6, COMM-7).
+    pub fn antenna_wants_power(&self) -> bool {
+        self.antenna_deployed() && !self.antenna_tripped && (self.antenna_relay || self.antenna_originating)
+    }
+
+    /// The deploy ramp to report to KSP for animation posing (solar panel or
+    /// deployable antenna).
+    pub fn deploy_ramp(&self) -> Option<&Deploy> {
+        self.deploy.as_ref().or(self.antenna_deploy.as_ref())
     }
 
     /// Thrust in newtons.
@@ -932,8 +965,12 @@ impl World {
                 }),
                 // Its age counts from its first moment in flight.
                 rtg_since: pd.rtg_half_life.map(|_| ut),
-                // A fresh flight starts with every panel folded.
+                // A fresh flight starts with every panel and deployable antenna folded (POW-12, COMM-3).
                 deploy: pd.solar.as_ref().and_then(|s| s.deploy.as_ref()).map(|_| Deploy::folded(ut)),
+                antenna_deploy: pd.antenna.as_ref().and_then(|a| a.deploy.as_ref()).map(|_| Deploy::folded(ut)),
+                antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
+                antenna_tripped: false,
+                antenna_originating: false,
                 test_load: false,
                 thrust_fraction: 0.0,
                 devices: Devices::default(),

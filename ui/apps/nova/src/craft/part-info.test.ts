@@ -29,4 +29,16 @@ describe('part information from the catalogue (EDIT-36, ENG-22, ENG-26)', () => 
     expect(sheet.headline).toEqual([{ label: 'Avionics', value: '5.00 W' }, { label: 'Battery', value: '360 kJ' }]);
     expect(sheet.groups.map((g) => g.label)).toEqual(['Battery', 'Avionics', 'Command']);
   });
+
+  it('an antenna reads its radio figures from CATALOG (COMM-18)', () => {
+    const sheet = partSheet(partDefFromWire(create(PartInfoSchema, {
+      name: 'mediumDishAntenna', title: 'Communotron DTS-M1', dryMass: 50,
+      antenna: { txPowerW: 50, gain: 40, maxRateBps: 2_000, refDistanceM: 40_000_000, deployable: true, retractable: true },
+    })));
+    expect(sheet.kind).toBe('Antenna');
+    expect(sheet.headline.map((f) => f.label)).toEqual(['Max rate', 'Ref dist', 'Tx']);
+    expect(sheet.groups[0].label).toBe('Antenna');
+    expect(sheet.groups[0].hint).toBe('deployable');
+    expect(sheet.groups[0].figures.map((f) => f.label)).toEqual(['Max rate', 'Ref distance', 'Tx power', 'Gain']);
+  });
 });

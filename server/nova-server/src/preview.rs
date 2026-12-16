@@ -101,6 +101,7 @@ pub enum RatedKind {
     Generator,
     Cryocooler,
     Light,
+    Antenna,
     ReactionWheel,
     IonEngine,
     RadiatorPump,
@@ -152,7 +153,15 @@ impl Preview {
 /// at full, cryocoolers at their highest stage, radiator pumps at full,
 /// landing-leg motors at full. Test loads are not counted.
 pub fn rated(part: &DocPart, catalog: &Catalog) -> Option<PartPower> {
-    rated_def(part.def.as_deref()?, part.loadout(), catalog)
+    let def = part.def.as_deref()?;
+    let mut power = rated_def(def, part.loadout(), catalog);
+    if part.config.antenna_relay {
+        if let Some(a) = def.antenna.as_ref().filter(|a| a.tx_power_w > 0.0) {
+            let p = power.get_or_insert_with(PartPower::default);
+            p.devices.push((RatedKind::Antenna, -a.tx_power_w));
+        }
+    }
+    power
 }
 
 /// [`rated`] for a definition and the tank loadout it is given.

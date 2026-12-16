@@ -142,6 +142,34 @@ namespace Nova.Client {
     // deploy animation takes. The clip is the named one, else the model's
     // first animation's first clip (the old NovaDeployableSolarModule's
     // ResolveAnimation: mods that replace meshes rename clips).
+    // Resolve a deploy animation clip on `prefab` by name, falling back to
+    // the model's first animation's first clip (mods that replace meshes
+    // rename clips). Returns the clip duration in seconds (0 if none).
+    static double ResolveDeployClip(Part prefab, string animationName, out string clip) {
+      clip = "";
+      if (string.IsNullOrEmpty(animationName)) return 0.0;
+      Animation[] animations = prefab.FindModelAnimators(animationName);
+      Animation found = animations != null && animations.Length > 0 ? animations[0] : null;
+      if (found != null) {
+        clip = animationName;
+      } else {
+        foreach (Animation a in prefab.FindModelComponents<Animation>()) {
+          foreach (AnimationState state in a) {
+            clip = state.name;
+            found = a;
+            break;
+          }
+          if (found != null) break;
+        }
+      }
+      AnimationClip c = found != null && !string.IsNullOrEmpty(clip) ? found.GetClip(clip) : null;
+      if (c == null) {
+        clip = "";
+        return 0.0;
+      }
+      return c.length;
+    }
+
     static P.PartGeometry Solar(Part prefab, string name, P.SolarModel model, out string clip) {
       var g = new P.PartGeometry { Name = name, SunAxis = new P.Vec3d() };
       Transform t = string.IsNullOrEmpty(model.AxisTransform) ? null : prefab.FindModelTransform(model.AxisTransform);
@@ -149,26 +177,7 @@ namespace Nova.Client {
         Vector3 axis = prefab.transform.InverseTransformDirection(model.Tracking ? t.up : t.forward);
         g.SunAxis = Vec(axis.normalized);
       }
-      clip = "";
-      if (!string.IsNullOrEmpty(model.DeployAnimation)) {
-        Animation[] animations = prefab.FindModelAnimators(model.DeployAnimation);
-        Animation found = animations != null && animations.Length > 0 ? animations[0] : null;
-        if (found != null) {
-          clip = model.DeployAnimation;
-        } else {
-          foreach (Animation a in prefab.FindModelComponents<Animation>()) {
-            foreach (AnimationState state in a) {
-              clip = state.name;
-              found = a;
-              break;
-            }
-            if (found != null) break;
-          }
-        }
-        AnimationClip c = found != null && !string.IsNullOrEmpty(clip) ? found.GetClip(clip) : null;
-        g.DeploySeconds = c != null ? c.length : 0.0;
-        if (c == null) clip = "";
-      }
+      g.DeploySeconds = ResolveDeployClip(prefab, model.DeployAnimation, out clip);
       return g;
     }
 
@@ -196,7 +205,12 @@ namespace Nova.Client {
         if (prefab.FindModuleImplementing<NovaPartModule>() != null) continue;
         // Measured before anything comes off: the model as it loaded.
         string clip = "";
-        if (simulated.Solar != null) Geometry.Add(Solar(prefab, simulated.Name, simulated.Solar, out clip));
+        if (simulated.Solar != null) {
+          Geometry.Add(Solar(prefab, simulated.Name, simulated.Solar, out clip));
+        } else if (!string.IsNullOrEmpty(simulated.AntennaDeployAnimation)) {
+          double seconds = ResolveDeployClip(prefab, simulated.AntennaDeployAnimation, out clip);
+          Geometry.Add(new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d(), DeploySeconds = seconds });
+        }
 
         // Presentation only: a part with variants (ModulePartVariants) has
         // every variant's meshes in its model, and the module is what

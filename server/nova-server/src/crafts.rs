@@ -86,7 +86,7 @@ fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None }
+    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false }
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -127,6 +127,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
                 attachment,
             },
             tanks: None,
+            antenna_relay: false,
         });
         previous = Some(def);
     }

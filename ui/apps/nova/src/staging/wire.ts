@@ -55,6 +55,8 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       tankFixed: p.tankFixed,
       ratedPower: p.ratedPower.map((r) => ({ kind: r.kind, watts: r.watts })),
       batteryCapacity: p.batteryCapacity,
+      hasAntenna: p.hasAntenna,
+      antennaRelay: p.antennaRelay,
     })),
     stages: w.stages.map(stageFromWire),
     looseParts: w.looseParts,
@@ -109,6 +111,11 @@ export function commandFor(intent: StagingIntent, vessel = 0): CommandOp {
     case 'remove-stage':
       return { case: 'removeStage', value: { stage: intent.stage, vessel } };
   }
+}
+
+/** Set relay mode on or off for one or more antennas (COMM-17, COMM-18). */
+export function setAntennaRelayCommand(parts: number[], relay: boolean, vessel = 0): CommandOp {
+  return { case: 'setAntennaRelay', value: { parts, relay, vessel } };
 }
 
 /** Divide the tank volume of every part named the same way, each tank
