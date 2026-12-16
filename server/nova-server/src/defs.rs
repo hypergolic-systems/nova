@@ -197,7 +197,8 @@
 //! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
 //! deploy_animation = "Deploy"    # optional: it unfolds
 //!
-//! [probe]                    # a store of commands (command.md); sas_level unused
+//! [probe]                    # a store of commands (command.md); sas_level unused;
+//!                            # only on a probe core: `command = true`, no seats (CMD-1)
 //! sas_level = 2
 //! command_capacity_bytes = 2000
 //! command_decay_bytes_per_s = 0.1667
@@ -1245,6 +1246,11 @@ fn part(
         if !(p.command_capacity_bytes > 0.0) {
             return Err(place.problem(probe.span(), "`probe.command_capacity_bytes` is a number above zero"));
         }
+        // A store is a probe core's (command.md CMD-1, CMD-5): on any other
+        // part it would give authority to a vessel nobody can control.
+        if !crate::world::is_core(&def) {
+            return Err(place.problem(probe.span(), "a [probe] store is for a probe core: a part with `command = true` and no seats"));
+        }
         def.probe = Some(crate::catalog::ProbeDef {
             capacity_bytes: p.command_capacity_bytes,
             decay_bytes_per_s: p.command_decay_bytes_per_s,
@@ -1948,12 +1954,6 @@ tracking = true
 sun_transform = "suncatcher"
 deploy_animation = "solarpanels"
 retractable = false
-[probe]
-sas_level = 2
-command_capacity_bytes = 2000
-command_decay_bytes_per_s = 0.1667
-command_receive_bytes_per_s = 100
-input_cost_bytes_per_s = 50
 [reaction_wheel]
 pitch_torque_nm = 5000
 yaw_torque_nm = 5000
@@ -2059,6 +2059,26 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         assert_eq!((solar.watts, solar.tracking, solar.sun_transform.as_str(), solar.deploy.is_none(), p.inert.is_empty(), p.unused.is_empty()), (60.0, false, "suncatcher", true, true, true));
     }
 
+    /// CMD-1: a store of commands is a probe core's: a part with
+    /// `command = true` and no seats has one; any other part with a
+    /// `[probe]` table is refused, naming file, line and column.
+    #[test]
+    fn a_probe_store_is_only_on_a_probe_core() {
+        const PROBE: &str = "[probe]\nsas_level = 2\ncommand_capacity_bytes = 2000\ncommand_decay_bytes_per_s = 0.1667\ncommand_receive_bytes_per_s = 100\ninput_cost_bytes_per_s = 50";
+        let core = part_with(&format!("command = true\n{PROBE}"));
+        assert_eq!(core.problems, Vec::<String>::new());
+        assert_eq!(core.parts[0].probe.as_ref().map(|p| p.capacity_bytes), Some(2000.0));
+        for (what, body) in [
+            ("not a command part", PROBE.to_string()),
+            ("a crewed command part", format!("command = true\n[[seat]]\nconsole = \"flight\"\n{PROBE}")),
+        ] {
+            let d = part_with(&body);
+            assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+            assert!(d.problems[0].starts_with("Parts/p.toml:") && d.problems[0].contains("a [probe] store is for a probe core"), "{what}: {}", d.problems[0]);
+            assert!(d.parts.is_empty(), "{what}");
+        }
+    }
+
     /// Seats are the part's in the order of their tables, each with its
     /// console or none (CREW-8).
     #[test]
@@ -2089,7 +2109,7 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         // Each case changes one line of the part above.
         let wrong: &[(&str, &str, &str, &str)] = &[
             ("an unknown key in an inert component", "gain = 1", "gain = 1\ncolour = 2", "unknown field `colour`"),
-            ("a missing key", "sas_level = 2\n", "", "missing field `sas_level`"),
+            ("a missing key", "pitch_torque_nm = 5000\n", "", "missing field `pitch_torque_nm`"),
             ("a negative torque", "yaw_torque_nm = 5000", "yaw_torque_nm = -1", "`reaction_wheel.yaw_torque_nm = -1` is not a number of at least 0"),
             ("a number that is not one", "deploy_s = 2", "deploy_s = nan", "`landing_leg.deploy_s = NaN` is not a number of at least 0"),
             ("text for a number", "gain = 1", "gain = \"high\"", "invalid type: string \"high\""),
@@ -2109,7 +2129,8 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
             ("an unknown console", "console = \"flight\"", "console = \"helm\"", "`console = \"helm\"` is not flight, engineering or remote"),
             ("an unknown key in a seat", "console = \"flight\"", "console = \"flight\"\ncolour = 2", "unknown field `colour`"),
             ("a fixed panel that retracts", "deploy_animation = \"solarpanels\"\nretractable = false", "retractable = false", "`retractable` is for a panel with a `deploy_animation`"),
-            ("a generator beside an RTG", "[probe]", "[generator]\npower_w = 1\n[probe]", "a part has a [generator] or an [rtg], not both"),
+            ("a generator beside an RTG", "[reaction_wheel]", "[generator]\npower_w = 1\n[reaction_wheel]", "a part has a [generator] or an [rtg], not both"),
+            ("a store on a crewed part", "[reaction_wheel]", "[probe]\nsas_level = 2\ncommand_capacity_bytes = 2000\ncommand_decay_bytes_per_s = 0\ncommand_receive_bytes_per_s = 100\ninput_cost_bytes_per_s = 50\n[reaction_wheel]", "a [probe] store is for a probe core"),
             ("an RTG with a negative half-life", "half_life_days = 32032", "half_life_days = -1", "`rtg.half_life_days = -1`"),
         ];
         for (what, from, to, words) in wrong {
