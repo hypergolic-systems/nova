@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { CraftFileEntry } from '../../staging/model';
-import { dimLabel, dimUnit, draftWithName, draftWithPayload, payloadChoices, slotRows, vehicleChoices, vehicleStages, warnings, type SetupView, type SlotView } from './launch-model';
+import { crewChoices, crewGroups, crewRows, dimLabel, dimUnit, draftWithCrew, draftWithName, draftWithPayload, payloadChoices, slotRows, vehicleChoices, vehicleStages, warnings, type SeatView, type SetupView, type SlotView } from './launch-model';
 
 const file = (name: string, payloadSlots: number, adapters: number, adapterDiameter = 0, loadedMass = 1000): CraftFileEntry => ({
   name, parts: 5, stages: 2, dryMass: 500, loadedMass, description: '', savedAt: 0, payloadSlots, adapters, adapterDiameter,
@@ -75,7 +75,7 @@ describe('a slot\'s warnings', () => {
 
 describe('the rows of the Payloads tab', () => {
   it('labels each slot by its position and its contract, counting from one', () => {
-    const setup: SetupView = { slots: [clean, { ...clean, slot: 1, position: 'side', diameter: 1.25, length: 2, ratingKg: 800, craft: '' }], stages: [], mass: 0 };
+    const setup: SetupView = { slots: [clean, { ...clean, slot: 1, position: 'side', diameter: 1.25, length: 2, ratingKg: 800, craft: '' }], stages: [], mass: 0, seats: [], available: [] };
     const rows = slotRows(setup);
     expect(rows.map((r) => r.label)).toEqual(['Payload 1', 'Payload 2']);
     expect(rows.map((r) => r.contract)).toEqual(['top, Ø 2.5 m × 6.0 m, ≤ 4.2 t', 'side, Ø 1.25 m × 2.0 m, ≤ 0.8 t']);
@@ -89,6 +89,8 @@ describe('the Vehicle tab\'s figures', () => {
       slots: [],
       stages: [{ preview: { deltaV: 1234.4, twr: 1.456 } }, { preview: { deltaV: 0, twr: 0 } }, { preview: undefined }],
       mass: 12_345,
+      seats: [],
+      available: [],
     };
     expect(vehicleStages(setup)).toEqual([
       { stage: 2, deltaV: '1,234', twr: '1.46' },
@@ -107,6 +109,70 @@ describe('a draft changed by the player', () => {
   });
   it('names the mission', () => {
     expect(draftWithName(draft, 'Mun One')).toEqual({ ...draft, name: 'Mun One' });
+  });
+});
+
+// The Crew tab (crew seats design §3): one row per seat in the server's
+// order, a picker per seat of the kerbals no other seat holds, and a pick
+// that moves a kerbal rather than putting them in two seats.
+describe('the Crew tab', () => {
+  const seat = (slot: number, part: number, seatIx: number, title: string, console: string, kerbal: string, payload = '', partTitle = 'Mk1-3 Command Pod'): SeatView =>
+    ({ slot, part, seat: seatIx, partTitle, payload, title, console, kerbal, warnings: [] });
+  const crewSetup: SetupView = {
+    slots: [], stages: [], mass: 0,
+    seats: [
+      seat(0, 3, 0, 'Pilot', 'flight', 'Jebediah Kerman'),
+      seat(0, 3, 1, 'Engineer', 'engineering', 'Bill Kerman'),
+      seat(1, 2, 0, 'Pilot', 'flight', 'Valentina Kerman', 'Mun Lander II', 'Mk2 Lander Can'),
+      seat(0, 3, 2, '', '', ''),
+    ],
+    available: [
+      { name: 'Jebediah Kerman', trait: 'Pilot', veteran: true },
+      { name: 'Bill Kerman', trait: 'Engineer', veteran: true },
+      { name: 'Bob Kerman', trait: 'Scientist', veteran: true },
+      { name: 'Valentina Kerman', trait: 'Pilot', veteran: true },
+    ],
+  };
+
+  it('crewRows shows untitled seats as Passenger', () => {
+    const rows = crewRows(crewSetup);
+    expect(rows.map((r) => r.title)).toEqual(['Pilot', 'Engineer', 'Pilot', 'Passenger']);
+    expect(rows.map((r) => r.console)).toEqual(['flight', 'engineering', 'flight', '']);
+    expect(rows[2]).toMatchObject({ slot: 1, part: 2, seat: 0, payload: 'Mun Lander II', partTitle: 'Mk2 Lander Can', kerbal: 'Valentina Kerman' });
+  });
+
+  it('groups the rows under their parts, a payload\'s named with it', () => {
+    expect(crewGroups(crewRows(crewSetup)).map((g) => [g.heading, g.rows.length])).toEqual([
+      ['Mk1-3 Command Pod', 2],
+      ['Mun Lander II · Mk2 Lander Can', 1],
+      ['Mk1-3 Command Pod', 1],
+    ]);
+  });
+
+  it('crewChoices hides kerbals picked elsewhere', () => {
+    const rows = crewRows(crewSetup);
+    // The engineer's seat: empty first, then Bill (its own) and Bob, who
+    // sits nowhere; Jebediah and Valentina are in other seats.
+    expect(crewChoices(crewSetup, rows[1]).map((c) => c.name)).toEqual(['', 'Bill Kerman', 'Bob Kerman']);
+    expect(crewChoices(crewSetup, rows[3]).map((c) => c.name)).toEqual(['', 'Bob Kerman']);
+    expect(crewChoices(crewSetup, rows[3])[1]).toMatchObject({ trait: 'Scientist' });
+  });
+
+  it('draftWithCrew moves a kerbal instead of duplicating', () => {
+    const draft = { launcher: 'Kerbal X', payloads: ['Mun Lander II'], name: '' };
+    const rows = crewRows(crewSetup);
+    // Valentina into the passenger seat: her lander seat is emptied.
+    const next = draftWithCrew(draft, crewSetup, rows[3], 'Valentina Kerman');
+    expect(next.setCrew).toBe(true);
+    expect(next.crew).toEqual([
+      { slot: 0, part: 3, seat: 0, kerbal: 'Jebediah Kerman' },
+      { slot: 0, part: 3, seat: 1, kerbal: 'Bill Kerman' },
+      { slot: 1, part: 2, seat: 0, kerbal: '' },
+      { slot: 0, part: 3, seat: 2, kerbal: 'Valentina Kerman' },
+    ]);
+    expect(next).toMatchObject(draft);
+    // Emptying a seat sends every row, that one empty.
+    expect(draftWithCrew(draft, crewSetup, rows[0], '').crew!.map((p) => p.kerbal)).toEqual(['', 'Bill Kerman', 'Valentina Kerman', '']);
   });
 });
 

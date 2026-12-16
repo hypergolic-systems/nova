@@ -10,6 +10,16 @@
   //     ⚠ 4.6 t: 0.4 t over this payload's mass
   //   ------------------------------------------------------------
   //   MISSION [ Mun Lander II on Kerbal X ]
+  //
+  // The Crew tab (crew seats design §3): one row per seat, titled seats
+  // first, under its part; each a picker of the kerbals no other seat
+  // holds. The server pre-fills them; the first pick sends every seat's
+  // kerbal (`set_crew`), and a kerbal picked for a second seat leaves the
+  // first. Its warnings never refuse.
+  //
+  //   MK1-3 COMMAND POD
+  //   Pilot       ◉ flight        [ Jebediah Kerman · P   ▾ ]
+  //   Engineer    ⚙ engineering   [ Bill Kerman · E       ▾ ]
   //   Payload 2 has no craft                          LAUNCH
   //
   // What is being set up is the server's (LAUNCH_SETUP): every change the
@@ -27,16 +37,23 @@
   import { CraftFilesTopic, LaunchSetupTopic, describeFailure } from '@nova/topic-client/core';
   import { useCommands, useTopic } from '@nova/topic-client/svelte';
   import Chip from '../common/Chip.svelte';
+  import Subheading from '../common/Subheading.svelte';
   import Modal from '../Modal.svelte';
   import { craftFilesFromWire } from '../../staging/wire';
   import { fmtMass } from '../../util/format';
+  import { consoleMark } from '../crew/seats';
   import {
+    crewChoices,
+    crewGroups,
+    crewRows,
+    draftWithCrew,
     draftWithName,
     draftWithPayload,
     payloadChoices,
     slotRows,
     vehicleChoices,
     vehicleStages,
+    type CrewRow,
     type Draft,
   } from './launch-model';
 
@@ -69,11 +86,19 @@
   /** The draft as the server holds it, or a fresh one. */
   const draft = $derived<Draft | null>(
     current === null ? null
-    : setup?.draft ? { launcher: setup.draft.launcher, payloads: [...setup.draft.payloads], name: setup.draft.name }
+    : setup?.draft
+      ? {
+          launcher: setup.draft.launcher,
+          payloads: [...setup.draft.payloads],
+          name: setup.draft.name,
+          crew: setup.draft.crew.map((p) => ({ slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal })),
+          setCrew: setup.draft.setCrew,
+        }
     : { launcher: current, payloads: [], name: '' },
   );
   const rows = $derived(setup ? slotRows(setup) : []);
   const stages = $derived(setup ? vehicleStages(setup) : []);
+  const crew = $derived(setup ? crewGroups(crewRows(setup)) : []);
   const busy = $derived(commands.busy);
   const launching = $derived(commands.isPending('launch'));
   const refusal = $derived(commands.failure ? describeFailure(commands.failure) : null);
@@ -110,6 +135,9 @@
   }
   function choosePayload(slot: number, craft: string): void {
     if (draft) send(draftWithPayload(draftWithName(draft, nameText), slot, craft));
+  }
+  function chooseKerbal(row: CrewRow, kerbal: string): void {
+    if (draft && setup && kerbal !== row.kerbal) send(draftWithCrew(draftWithName(draft, nameText), setup, row, kerbal));
   }
   function commitName(): void {
     if (draft && nameText !== draft.name) send(draftWithName(draft, nameText));
@@ -204,8 +232,35 @@
             <p class="ld__dim">No payload craft has been saved: a payload craft has one Payload Adapter and no Payload part.</p>
           {/if}
         {/if}
+      {:else if current === null}
+        <p class="ld__dim">Choose the vehicle first.</p>
+      {:else if !setup}
+        <p class="ld__dim">Waiting for nova-server.</p>
+      {:else if crew.length === 0}
+        <p class="ld__dim">{setup.launchable ? `${setup.launcherTitle} has no seats: it goes up uncrewed.` : 'No seats while it cannot be put together.'}</p>
       {:else}
-        <p class="ld__dim">Crew is assigned automatically.</p>
+        <div class="ld__crew">
+          {#each crew as g, gi (gi)}
+            <Subheading title={g.heading}>
+              <ul class="ld__seats">
+                {#each g.rows as r (`${r.slot}:${r.part}:${r.seat}`)}
+                  <li class="ld__seat">
+                    <span class="ld__seat-title">{r.title}</span>
+                    <span class="ld__seat-console" class:ld__seat-console--none={!r.console}>{consoleMark(r.console)} {r.console}</span>
+                    <select class="ld__input" aria-label="{r.title}, {r.payload ? `${r.payload} · ` : ''}{r.partTitle}" value={r.kerbal} disabled={busy} onchange={(e) => chooseKerbal(r, e.currentTarget.value)}>
+                      {#each crewChoices(setup, r) as c (c.name)}
+                        <option value={c.name}>{c.label}</option>
+                      {/each}
+                    </select>
+                  </li>
+                  {#each r.warnings as w}
+                    <li class="ld__warn" role="status">⚠ {w}</li>
+                  {/each}
+                {/each}
+              </ul>
+            </Subheading>
+          {/each}
+        </div>
       {/if}
     </div>
 
@@ -282,6 +337,15 @@
   .ld__slot-head { display: flex; align-items: baseline; gap: 8px; }
   .ld__slot-label { color: var(--fg); font-size: 12px; }
   .ld__warn { margin: 0; color: var(--warn); font-size: 10px; line-height: 1.35; }
+
+  /* The Crew tab: title, console, picker; warnings under the row. */
+  .ld__crew { display: flex; flex-direction: column; gap: 6px; }
+  .ld__seats { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+  .ld__seat { display: grid; grid-template-columns: 112px 112px minmax(0, 1fr); column-gap: 8px; align-items: center; min-height: 22px; }
+  .ld__seat-title { color: var(--fg); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ld__seat-console { color: var(--fg-dim); font-size: 10px; white-space: nowrap; }
+  .ld__seat-console--none { color: var(--fg-mute, var(--fg-dim)); }
+  .ld__seats .ld__warn { padding-left: 120px; }
 
   .ld__input {
     box-sizing: border-box;

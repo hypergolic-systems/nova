@@ -78,6 +78,9 @@ export interface DocPart {
   /** A procedural part: the dimensions the player has set, by key
    *  (`diameter_m`); the rest are its definition's defaults. */
   shape?: Record<string, number>;
+  /** A crewed part: each seat's title (SetSeatTitle), one per seat of
+   *  its definition; '' is untitled, read as "Passenger". */
+  seatTitles?: string[];
 }
 
 /** What a stage gives when the server burns the craft stage by stage
