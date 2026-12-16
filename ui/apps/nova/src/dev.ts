@@ -55,6 +55,10 @@ const scene = params.get('scene') ?? 'flight';
 //   &files=none     no craft has been saved yet (the craft browser's empty state)
 // Against a real server (`?nova=ws://...`) the document is whatever is
 // open there; `just ui-dev-editor` opens one.
+// The parts browser at the left edge draws the mock's catalogue, with the
+// placeholder for every picture (no KSP sends any). What KSP holds is set
+// by hand: __novaHeld('tank') makes a click throw it away, __novaHeld(null)
+// picks again.
 if (scene === 'editor' && !nova) {
   const delay = Number(params.get('delay')) || 0;
   await fetch(`/nova-mock/craft?name=${encodeURIComponent(params.get('doc') ?? 'three-stage')}`).catch(() => {});

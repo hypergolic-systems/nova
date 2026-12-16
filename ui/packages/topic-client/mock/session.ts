@@ -288,9 +288,9 @@ export class MockSession {
     else if (cmd.op.case === 'editorAction') {
       // What only KSP's editor does: checked as the server checks it, and
       // kept as the directive KSP would be sent (specs/topic-protocol.md §5.4).
-      const { kind, arg } = cmd.op.value;
+      const { kind, arg, part } = cmd.op.value;
       const craft = this.world.craft;
-      if (kind < EditorActionKind.TOOL || kind > EditorActionKind.EXIT) {
+      if (kind < EditorActionKind.TOOL || kind > EditorActionKind.DISCARD_HELD) {
         status = CommandStatus.INVALID_ARGUMENT;
         message = `there is no editor action ${kind}`;
       } else if ((kind === EditorActionKind.TOOL && arg > 3) || (kind === EditorActionKind.SYMMETRY && arg > 1)) {
@@ -302,8 +302,13 @@ export class MockSession {
       } else if (kind === EditorActionKind.LAUNCH && craft.problem()) {
         status = CommandStatus.REFUSED;
         message = `the craft cannot be launched: ${craft.problem()}`;
+      } else if (kind === EditorActionKind.PICK_PART && !MOCK_CATALOG.parts.some((p) => p.name === part)) {
+        status = CommandStatus.INVALID_ARGUMENT;
+        message = `${part} is not a part that can be picked up`;
       } else {
-        this.world.editorActions.push({ kind, arg: kind === EditorActionKind.TOOL || kind === EditorActionKind.SYMMETRY ? arg : 0 });
+        const done: { kind: number; arg: number; part?: string } = { kind, arg: kind === EditorActionKind.TOOL || kind === EditorActionKind.SYMMETRY ? arg : 0 };
+        if (kind === EditorActionKind.PICK_PART) done.part = part;
+        this.world.editorActions.push(done);
         status = CommandStatus.OK;
         message = '';
       }

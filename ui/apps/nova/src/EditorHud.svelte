@@ -1,7 +1,9 @@
 <script lang="ts">
   // Editor-scene HUD root: Nova's toolbar across the top (in place of
-  // stock's, which the mod hides), the rack (EditorVesselPanel) under it
-  // and, under the rack at the right edge, Nova's staging stack. Two
+  // stock's, which the mod hides), Nova's parts browser at the left edge
+  // under it (in place of stock's parts list, also hidden; its card opens
+  // beside it), the rack (EditorVesselPanel) under the toolbar at the right
+  // and, under the rack, Nova's staging stack. Two
   // things share the right-click PAW pulse:
   //
   //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
@@ -39,6 +41,7 @@
   import StagerDock from './components/staging/StagerDock.svelte';
   import StagingStack from './components/staging/StagingStack.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
+  import PartsBrowser from './components/editor/parts/PartsBrowser.svelte';
   import type { DocPart } from './staging/model';
   import { useEditorCraft } from './staging/editor.svelte';
 
@@ -120,6 +123,10 @@
 <!-- Every action of the toolbar goes to nova-server; only what KSP's
      editor shows (its tool, symmetry, snap) comes from Dragonglass. -->
 <EditorToolbar files={craft.files} status={craft.status} shows={editorState.current ?? devEditorState} />
+
+<!-- Nova's parts list, where stock's was: picks and throw-aways go to
+     nova-server; the pictures and the turning part come from Dragonglass. -->
+<PartsBrowser />
 
 <EditorVesselPanel {craft} {focusPartId} />
 
