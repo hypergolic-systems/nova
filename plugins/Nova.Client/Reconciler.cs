@@ -142,7 +142,7 @@ namespace Nova.Client {
           continue;
         }
         try {
-          Vessel vessel = Materialiser.Spawn(desired, world.Ut);
+          Vessel vessel = Materialiser.Spawn(desired, world.Ut, world.Crews);
           HoldAsMaterialised(vessel);
           lv = Describe(desired, vessel);
           live[lv.Id] = lv;

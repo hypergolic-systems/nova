@@ -37,6 +37,7 @@
   import { fromNovaServer } from '../util/server-mode';
   import ScienceView from './science/ScienceView.svelte';
   import CrewView from './crew/CrewView.svelte';
+  import CrewViewServer from './crew/CrewViewServer.svelte';
   import { RACK_DEFAULTS, RACK_STORAGE_KEY, readRackSections, type SectionId } from './rack-storage';
 
   let open = $state<Record<SectionId, boolean>>({ ...RACK_DEFAULTS });
@@ -118,7 +119,9 @@
       bind:open={open.crew}
       vacant={!has.crew}
     >
-      {#if flight.vesselId}
+      {#if hasNovaServer}
+        <CrewViewServer bind:hasContent={has.crew} />
+      {:else if flight.vesselId}
         <CrewView vesselId={flight.vesselId} bind:hasContent={has.crew} />
       {/if}
     </AccordionSection>

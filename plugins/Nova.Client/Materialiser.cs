@@ -27,7 +27,7 @@ namespace Nova.Client {
     public static Guid VesselGuid(uint id) => new Guid((int)id, 0x4e6f, 0x7661, 0, 0, 0, 0, 0, 0, 0, 1);
 
     // Throws if the definition cannot be built here (an unknown part).
-    public static ConfigNode VesselNode(P.DesiredVessel desired, double ut) {
+    public static ConfigNode VesselNode(P.DesiredVessel desired, double ut, IList<S.Kerbal> crew) {
       S.VesselStructure structure = desired.Definition?.Structure;
       if (structure == null || structure.Parts.Count == 0) throw new InvalidOperationException("vessel " + desired.Vessel + " has no parts");
       S.VesselState state = desired.Definition.State ?? new S.VesselState();
@@ -151,6 +151,14 @@ namespace Nova.Client {
         part.AddValue("sameVesselCollision", false);
         part.AddValue("srfN", surface ? "srfAttach, " + ps.ParentIndex : ", -1");
         foreach (KeyValuePair<string, int> a in attached[i]) part.AddValue("attN", a.Key + ", " + a.Value);
+        // The kerbals in its seats, in seat order (crew.md): stock spawns them
+        // from the roster by name, which BuildGame and SyncRoster keep.
+        if (crew != null) {
+          var seated = new List<S.Kerbal>();
+          foreach (S.Kerbal kerbal in crew) if (kerbal.State == 1 && kerbal.AssignedPartId == ps.Id) seated.Add(kerbal);
+          seated.Sort((a, b) => a.SeatIndex.CompareTo(b.SeatIndex));
+          foreach (S.Kerbal kerbal in seated) part.AddValue("crew", kerbal.Name);
+        }
         part.AddValue("mass", Num(info.partPrefab.mass));
         part.AddValue("shielded", false);
         part.AddValue("temp", 300);
@@ -363,7 +371,7 @@ namespace Nova.Client {
       int active = 0;
       if (flight) {
         for (int i = 0; i < world.Vessels.Count; i++) {
-          root.AddNode(VesselNode(world.Vessels[i], world.Ut));
+          root.AddNode(VesselNode(world.Vessels[i], world.Ut, world.Crews));
           if (world.Vessels[i].Vessel == world.ActiveVessel) active = i;
         }
       }
@@ -381,8 +389,9 @@ namespace Nova.Client {
       game.Parameters.Difficulty.EnableCommNet = false;
       game.flagURL = "Squad/Flags/default";
       game.startScene = GameScenes.SPACECENTER;
-      // STAND-IN: crew is the server's; until it is, stock's starting four.
-      game.CrewRoster = KerbalRoster.GenerateInitialCrewRoster(Game.Modes.SANDBOX);
+      // The server's kerbals (crew.md): KSP's roster only mirrors them.
+      game.CrewRoster = new KerbalRoster(Game.Modes.SANDBOX);
+      SyncRoster(game.CrewRoster, world.Crews);
       // The scenario modules stock gives a new sandbox game. The scenes'
       // own UI expects them (without AlarmClockScenario the space centre
       // throws on arrival). They hold no world state that matters, and none
@@ -399,9 +408,31 @@ namespace Nova.Client {
       return game;
     }
 
+    // KSP's roster made to say what the server's does: every kerbal there,
+    // with their trait and whether they are flying, available or dead.
+    public static void SyncRoster(KerbalRoster roster, IList<S.Kerbal> crew) {
+      if (roster == null || crew == null) return;
+      foreach (S.Kerbal kerbal in crew) {
+        ProtoCrewMember pcm = roster[kerbal.Name];
+        if (pcm == null) {
+          pcm = new ProtoCrewMember(ProtoCrewMember.KerbalType.Crew, kerbal.Name);
+          pcm.gender = kerbal.Gender == 1 ? ProtoCrewMember.Gender.Female : ProtoCrewMember.Gender.Male;
+          pcm.veteran = kerbal.Veteran;
+          pcm.seatIdx = -1;
+          KerbalRoster.SetExperienceTrait(pcm, kerbal.Trait);
+          roster.AddCrewMember(pcm);
+        }
+        pcm.rosterStatus = kerbal.State == 1 ? ProtoCrewMember.RosterStatus.Assigned
+          : kerbal.State == 2 ? ProtoCrewMember.RosterStatus.Dead
+          : kerbal.State == 3 ? ProtoCrewMember.RosterStatus.Missing
+          : ProtoCrewMember.RosterStatus.Available;
+      }
+    }
+
     // In a running flight scene: the same node, loaded now.
-    public static Vessel Spawn(P.DesiredVessel desired, double ut) {
-      ConfigNode node = VesselNode(desired, ut);
+    public static Vessel Spawn(P.DesiredVessel desired, double ut, IList<S.Kerbal> crew) {
+      SyncRoster(HighLogic.CurrentGame?.CrewRoster, crew);
+      ConfigNode node = VesselNode(desired, ut, crew);
       var proto = new ProtoVessel(node, HighLogic.CurrentGame);
       proto.Load(HighLogic.CurrentGame.flightState);
       Vessel vessel = proto.vesselRef;

@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 20;
+  PROTOCOL_VERSION_CURRENT = 21;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +120,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_COMMS = 25;      // payload: VesselComms
   TOPIC_KIND_VESSEL_PROPULSION = 26; // payload: VesselPropulsion
   TOPIC_KIND_VESSEL_THERMAL = 27;    // payload: VesselThermal
+  TOPIC_KIND_VESSEL_CREW = 28;       // payload: VesselCrew
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -160,6 +161,7 @@ message TopicData {
     VesselComms comms = 25;
     VesselPropulsion propulsion = 26;
     VesselThermal thermal = 27;
+    VesselCrew crew = 28;
   }
 }
 
@@ -278,7 +280,7 @@ message VesselSummary {
   // Absent for a vessel standing on the ground.
   OrbitSummary orbit = 8;
   uint32 part_count = 9;
-  uint32 crew = 10;       // always 0: there is no crew yet
+  uint32 crew = 10;       // kerbals aboard (crew.md CREW-3)
   double launched_ut = 11;
   // The server holds its trajectory (an orbit, or a place on the ground).
   // False while KSP's physics has it; then `orbit` is the osculating one,
@@ -1541,4 +1543,25 @@ message CoolerHeat {
   uint32 tank = 2;
   double heat = 3;       // heat it puts on the bus now
   double wanted = 4;     // what it would at the stage it is set to
+}
+
+// VESSEL_CREW: who is aboard, part by part (specs/design/crew.md CREW-7).
+// Never a delta: resent whole when the vessel's parts or crew change.
+message VesselCrew {
+  uint32 vessel = 1;
+  // Every part with seats, in part order, empty seats included.
+  repeated CrewPart parts = 2;
+}
+
+message CrewPart {
+  uint32 part = 1;
+  uint32 seats = 2;
+  repeated CrewMember kerbals = 3;  // in seat order
+}
+
+message CrewMember {
+  string name = 1;
+  string trait = 2;     // Pilot, Engineer, Scientist, Tourist
+  bool veteran = 3;
+  int32 gender = 4;     // 0 male, 1 female
 }

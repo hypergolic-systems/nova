@@ -9,7 +9,7 @@
 //! they agree with it (`crate::resources`). Loading validates everything it
 //! reads: a damaged file is an error, never a panic.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -322,8 +322,43 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         next_vessel_id: world.next_vessel_id,
         next_part_id: world.next_part_id,
         editor_craft: world.editor.as_ref().map(CraftDoc::to_proto),
+        crew: crew_to_proto(world),
         ..Default::default()
     }
+}
+
+/// The roster, each kerbal with the seat they are in (crew.md CREW-6).
+pub fn crew_to_proto(world: &World) -> Vec<pb::Kerbal> {
+    let mut seat: BTreeMap<&str, (u32, u32, i32)> = BTreeMap::new();
+    for v in world.vessels.values() {
+        for p in &v.parts {
+            for (i, name) in p.crew.iter().enumerate() {
+                seat.insert(name.as_str(), (v.id, p.id, i as i32));
+            }
+        }
+    }
+    world
+        .roster
+        .iter()
+        .map(|k| {
+            let at = seat.get(k.name.as_str()).copied();
+            pb::Kerbal {
+                name: k.name.clone(),
+                gender: k.gender,
+                r#trait: k.r#trait.name().to_string(),
+                state: match (k.fate, at) {
+                    (crate::world::Fate::Dead, _) => 2,
+                    (_, Some(_)) => 1,
+                    _ => 0,
+                },
+                veteran: k.veteran,
+                assigned_vessel_id: at.map_or(0, |a| a.0),
+                assigned_part_id: at.map_or(0, |a| a.1),
+                seat_index: at.map_or(-1, |a| a.2),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 pub fn encode(world: &World) -> Vec<u8> {
@@ -486,6 +521,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             manifold,
             rtg_heat,
             commands,
+            crew: Vec::new(),
             rtg_since,
             deploy,
             antenna_deploy,
@@ -652,6 +688,30 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
         return invalid(format!("active vessel {} is not in the save", file.active_vessel_id));
     }
     world.active_vessel = file.active_vessel_id;
+    // The roster, and each kerbal back in their seat.
+    let mut seated: Vec<(u32, u32, i32, String)> = Vec::new();
+    for k in &file.crew {
+        if k.name.is_empty() || world.roster.iter().any(|x| x.name == k.name) {
+            return invalid(format!("kerbal {:?} is listed twice or has no name", k.name));
+        }
+        world.roster.push(crate::world::Kerbal {
+            name: k.name.clone(),
+            r#trait: crate::world::Trait::from_name(&k.r#trait),
+            gender: k.gender,
+            veteran: k.veteran,
+            fate: if k.state == 2 || k.state == 3 { crate::world::Fate::Dead } else { crate::world::Fate::Alive },
+        });
+        if k.state == 1 && k.assigned_part_id != 0 {
+            seated.push((k.assigned_vessel_id, k.assigned_part_id, k.seat_index, k.name.clone()));
+        }
+    }
+    seated.sort_by_key(|s| (s.0, s.1, s.2));
+    for (vessel, part, _, name) in seated {
+        let Some(p) = world.vessels.get_mut(&vessel).and_then(|v| v.part_mut(part)) else {
+            return invalid(format!("{name} is in part {part} of vessel {vessel}, which the save does not have"));
+        };
+        p.crew.push(name);
+    }
     if let Some(d) = &file.editor_craft {
         let doc = CraftDoc::from_proto(catalog, d).map_err(SaveError::Invalid)?;
         for p in &doc.parts {

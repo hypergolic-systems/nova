@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9) | `VESSEL_SUMMARY`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10) | `VESSEL_SUMMARY`, `VESSEL_SCIENCE` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -366,6 +366,14 @@ VesselThermal {
 - `capacity` is what the radiators that are out could reject; `made` is the RTGs' waste heat and the coolers' heat now.
 - A cooler giving less than `wanted` is held back by too little radiator capacity or power (TANK-14).
 - **`SetRadiatorDeployed { parts, extended }`** extends or retracts folding radiators (THERM-3). `UNKNOWN_TARGET`: not a folding radiator. `REFUSED`: retracting one that cannot be retracted. One already where asked, or moving, is left as it is.
+
+### 5.10 A vessel's crew: `VESSEL_CREW`
+
+`TopicRef { kind: VESSEL_CREW, id: vessel }`. Each part with seats, how many, and the kerbals in them in seat order (`design/crew.md` CREW-7). Never a delta: resent whole when the vessel's parts change. `VesselSummary.crew` counts them.
+
+```
+VesselCrew { vessel, parts: [CrewPart { part, seats, kerbals: [CrewMember { name, trait, veteran, gender }] }] }
+```
 
 ## 6. Time-varying values
 

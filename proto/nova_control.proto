@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 14;
+  PROTOCOL_VERSION_CURRENT = 15;
 }
 
 // ---------------------------------------------------------------------------
@@ -1177,6 +1177,10 @@ message Reconcile {
   // with the live one: the vessel flown is one that was not materialised
   // (a switch to a vessel out of physics range).
   bool fresh_scene = 7;
+  // The space programme's kerbals, each with the vessel, part and seat they
+  // are in (specs/design/crew.md): KSP's roster mirrors it, and each
+  // materialised part is given the kerbals in its seats.
+  repeated nova.v1.Kerbal crew = 8;
 }
 
 // What a vessel is, for how it is listed and drawn. The server's to say.

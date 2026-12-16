@@ -891,6 +891,7 @@ impl Core {
                         | K::VesselComms
                         | K::VesselPropulsion
                         | K::VesselThermal
+                        | K::VesselCrew
                 )
             })
             .map(|(_, id)| *id)
@@ -1144,6 +1145,7 @@ impl Core {
             active_vessel: self.world.active_vessel,
             last_separation: self.last_separation,
             fresh_scene,
+            crew: save::crew_to_proto(&self.world),
             ..Default::default()
         };
         self.client_active = Some(self.world.active_vessel);
@@ -1592,6 +1594,9 @@ impl Core {
     fn op_terminate(&mut self, vessel: VesselId) -> Outcome {
         if let Some(v) = self.world.vessels.get(&vessel) {
             log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
+            // Its kerbals are lost with it (CREW-5).
+            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.clone()).collect();
+            self.world.crew_die(&aboard);
         }
         let outcome = self.remove_vessel(vessel, "was terminated");
         if outcome.status == cp::Status::Ok {
@@ -2517,7 +2522,10 @@ impl Core {
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
-                self.replace_world(World::new(title));
+                // A new game's kerbals (CREW-1).
+                let mut fresh = World::new(title);
+                fresh.roster = world::starting_roster();
+                self.replace_world(fresh);
                 self.save_persistent();
                 Outcome::ok()
             }
@@ -3101,6 +3109,11 @@ impl Core {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
+        // Its crew (CREW-2): the kerbals named, or those available.
+        if let Err(e) = self.world.seat_crew(id, &launch.crew) {
+            let _ = self.world.remove_vessel(id);
+            return e.into();
+        }
         self.in_game = true;
         self.prelaunch_snapshot = Some(prelaunch);
         self.prelaunch_history = self.history.clone();

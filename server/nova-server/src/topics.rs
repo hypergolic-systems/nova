@@ -246,7 +246,7 @@ fn summary(view: &View, v: &Vessel) -> pb::VesselSummary {
             }
         }),
         part_count: v.parts.len() as u32,
-        crew: 0,
+        crew: v.crew_count() as u32,
         launched_ut: v.launched_ut,
         on_rails: v.on_rails(),
         materialised: view.bubble.contains(&v.id),
@@ -721,6 +721,35 @@ fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
     Payload::Thermal(out)
 }
 
+/// Who is aboard, part by part (crew.md CREW-7).
+fn crew_payload(world: &crate::world::World, v: &Vessel) -> Payload {
+    Payload::Crew(pb::VesselCrew {
+        vessel: v.id,
+        parts: v
+            .parts
+            .iter()
+            .filter(|p| p.def().is_some_and(|d| d.crew_capacity > 0) || !p.crew.is_empty())
+            .map(|p| pb::CrewPart {
+                part: p.id,
+                seats: p.def().map_or(0, |d| d.crew_capacity),
+                kerbals: p
+                    .crew
+                    .iter()
+                    .map(|name| {
+                        let k = world.roster.iter().find(|k| &k.name == name);
+                        pb::CrewMember {
+                            name: name.clone(),
+                            r#trait: k.map_or("", |k| k.r#trait.name()).to_string(),
+                            veteran: k.is_some_and(|k| k.veteran),
+                            gender: k.map_or(0, |k| k.gender),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
 /// The full state of one topic, or its absence.
 pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
     let world = view.world;
@@ -761,6 +790,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
             Some(v) => data(sub, false, propulsion_payload(v, world.ut)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselCrew => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, crew_payload(world, v)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselThermal => match world.vessels.get(&id) {
@@ -1101,7 +1134,8 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselStaging
             | TopicKind::VesselComms
             | TopicKind::VesselPropulsion
-            | TopicKind::VesselThermal => {
+            | TopicKind::VesselThermal
+            | TopicKind::VesselCrew => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
@@ -1113,6 +1147,11 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }
                 } else if kind == TopicKind::VesselStaging {
                     if pending.structure.contains(&id) || pending.staging.contains(&id) || pending.figures.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselCrew {
+                    // Crew move with their parts: a structure change.
+                    if pending.structure.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselThermal {

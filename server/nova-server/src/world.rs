@@ -360,6 +360,9 @@ pub struct Part {
     pub rtg_heat: Option<Level>,
     /// Probe cores with a store of commands (command.md).
     pub commands: Option<Ledger>,
+    /// The kerbals in its seats, by name, in seat order (crew.md CREW-3).
+    /// They go where the part goes.
+    pub crew: Vec<String>,
     /// Panels and radiators that unfold.
     pub deploy: Option<Deploy>,
     /// Antennas that unfold (COMM-3).
@@ -588,11 +591,18 @@ impl Vessel {
 
     /// What kind of vessel its parts make it.
     pub fn classify(&self) -> VesselKind {
-        if self.controllable() {
+        if self.crew_count() > 0 {
+            VesselKind::Ship
+        } else if self.controllable() {
             VesselKind::Probe
         } else {
             VesselKind::Debris
         }
+    }
+
+    /// Kerbals aboard (crew.md CREW-3).
+    pub fn crew_count(&self) -> usize {
+        self.parts.iter().map(|p| p.crew.len()).sum()
     }
 
     /// On rails: the server has its trajectory (an orbit, or a place on
@@ -982,6 +992,69 @@ impl std::fmt::Display for WorldError {
     }
 }
 
+/// What a kerbal does (crew.md CREW-1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Trait {
+    Pilot,
+    Engineer,
+    Scientist,
+    Tourist,
+}
+
+impl Trait {
+    pub fn name(self) -> &'static str {
+        match self {
+            Trait::Pilot => "Pilot",
+            Trait::Engineer => "Engineer",
+            Trait::Scientist => "Scientist",
+            Trait::Tourist => "Tourist",
+        }
+    }
+    pub fn from_name(name: &str) -> Trait {
+        match name {
+            "Pilot" => Trait::Pilot,
+            "Engineer" => Trait::Engineer,
+            "Scientist" => Trait::Scientist,
+            _ => Trait::Tourist,
+        }
+    }
+}
+
+/// Whether a kerbal can fly (crew.md CREW-5). Where a living kerbal is is
+/// the part whose seats name them ([`Part::crew`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Fate {
+    Alive,
+    Dead,
+}
+
+/// One of the space programme's kerbals (crew.md CREW-1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kerbal {
+    pub name: String,
+    pub r#trait: Trait,
+    /// 0 male, 1 female, as KSP counts.
+    pub gender: i32,
+    pub veteran: bool,
+    pub fate: Fate,
+}
+
+impl Kerbal {
+    fn new(name: &str, t: Trait, gender: i32) -> Kerbal {
+        Kerbal { name: name.to_string(), r#trait: t, gender, veteran: true, fate: Fate::Alive }
+    }
+}
+
+/// The roster a new game starts with (CREW-1): stock's four.
+pub fn starting_roster() -> Vec<Kerbal> {
+    vec![
+        Kerbal::new("Jebediah Kerman", Trait::Pilot, 0),
+        Kerbal::new("Bill Kerman", Trait::Engineer, 0),
+        Kerbal::new("Bob Kerman", Trait::Scientist, 0),
+        Kerbal::new("Valentina Kerman", Trait::Pilot, 1),
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
     pub title: String,
@@ -997,6 +1070,8 @@ pub struct World {
     /// reverting to the editor gives back the document as it was launched.
     /// Its part ids come from `next_part_id` like every other part's.
     pub editor: Option<CraftDoc>,
+    /// The space programme's kerbals (crew.md CREW-1).
+    pub roster: Vec<Kerbal>,
 }
 
 impl World {
@@ -1010,6 +1085,7 @@ impl World {
             next_vessel_id: 1,
             next_part_id: 1,
             editor: None,
+            roster: Vec::new(),
         }
     }
 
@@ -1094,6 +1170,7 @@ impl World {
                 rtg_heat: pd.rtg_heat.as_ref().map(|_| Level::constant(ut, 0.0)),
                 // Full at launch (CMD-7).
                 commands: pd.probe.as_ref().map(|p| Ledger::full(ut, p.capacity_bytes, p.decay_bytes_per_s)),
+                crew: Vec::new(),
                 // A fresh flight starts with every panel, folding radiator
                 // and deployable antenna folded (POW-12, THERM-3, COMM-3).
                 deploy: pd
@@ -1271,8 +1348,13 @@ impl World {
     /// never for the server to work out; in particular nothing inherits the
     /// identity of a vessel whose root part is destroyed.
     pub fn destroy_part(&mut self, vessel: VesselId, part: PartId) -> Result<bool, WorldError> {
+        let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        let aboard = v.part(part).ok_or(WorldError::UnknownPart(part))?.crew.clone();
+        if !v.parts.iter().any(|p| p.parent == part) {
+            // Its kerbals die with it (CREW-5).
+            self.crew_die(&aboard);
+        }
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        v.part(part).ok_or(WorldError::UnknownPart(part))?;
         if let Some(child) = v.parts.iter().find(|p| p.parent == part) {
             return Err(WorldError::Invalid(format!(
                 "part {part} still has part {} attached to it; say where that went first",
@@ -1336,6 +1418,60 @@ impl World {
             self.active_vessel = a;
         }
         Ok(())
+    }
+
+    /// Living kerbals in no part's seats (CREW-2).
+    pub fn available_crew(&self) -> Vec<&Kerbal> {
+        let aboard: BTreeSet<&str> = self.vessels.values().flat_map(|v| &v.parts).flat_map(|p| &p.crew).map(String::as_str).collect();
+        self.roster.iter().filter(|k| k.fate == Fate::Alive && !aboard.contains(k.name.as_str())).collect()
+    }
+
+    /// Seat kerbals in a vessel just launched (CREW-2): the ones named, in
+    /// order, in the seats of its command parts and then its other crewed
+    /// parts, in part order; with none named, every seat of its command
+    /// parts from the kerbals available, in roster order.
+    pub fn seat_crew(&mut self, vessel: VesselId, names: &[String]) -> Result<(), WorldError> {
+        let available: Vec<String> = self.available_crew().iter().map(|k| k.name.clone()).collect();
+        let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        let seats = |command_only: bool| -> Vec<(usize, u32)> {
+            v.parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.def().is_some_and(|d| d.crew_capacity > 0 && (!command_only || d.command)))
+                .flat_map(|(i, p)| std::iter::repeat_n(i, p.def().map_or(0, |d| d.crew_capacity) as usize).zip(0..))
+                .collect()
+        };
+        let chosen: Vec<String> = if names.is_empty() {
+            available.iter().take(seats(true).len()).cloned().collect()
+        } else {
+            for n in names {
+                if !self.roster.iter().any(|k| &k.name == n) {
+                    return Err(WorldError::Invalid(format!("there is no kerbal called {n}")));
+                }
+                if !available.contains(n) {
+                    return Err(WorldError::Invalid(format!("{n} cannot fly: not available")));
+                }
+            }
+            names.to_vec()
+        };
+        let mut order = seats(true);
+        order.extend(seats(false).into_iter().filter(|s| !seats(true).contains(s)));
+        if chosen.len() > order.len() {
+            return Err(WorldError::Invalid(format!("{} has {} seats for {} kerbals", v.name, order.len(), chosen.len())));
+        }
+        let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        for (name, (pi, _)) in chosen.into_iter().zip(order) {
+            v.parts[pi].crew.push(name);
+        }
+        v.kind = v.classify();
+        Ok(())
+    }
+
+    /// The kerbals of these parts die with them (CREW-5).
+    pub fn crew_die(&mut self, names: &[String]) {
+        for k in self.roster.iter_mut().filter(|k| names.contains(&k.name)) {
+            k.fate = Fate::Dead;
+        }
     }
 
     pub fn remove_vessel(&mut self, vessel: VesselId) -> Result<Vessel, WorldError> {

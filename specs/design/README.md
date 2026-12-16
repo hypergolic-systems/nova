@@ -10,6 +10,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Electrical power | [`power.md`](power.md) | `POW-` |
 | Communications | [`comms.md`](comms.md) | `COMM-` |
 | Command: a probe's store of commands, authority | [`command.md`](command.md) | `CMD-` |
+| Crew: the roster, who flies, where they sit | [`crew.md`](crew.md) | `CREW-` |
 | Heat: the heat bus, radiators, RTG heat | [`thermal.md`](thermal.md) | `THERM-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |
 | Vessels: break-up, which vessel is flown | [`vessels.md`](vessels.md) | `VES-` |

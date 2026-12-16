@@ -743,6 +743,11 @@ impl Catalog {
         self.sites.iter().find(|s| s.name == name).or(self.sites.first())
     }
 
+    /// A craft for a test to launch by name.
+    pub fn insert_craft_for_test(&mut self, craft: CraftDef) {
+        self.insert_craft(craft);
+    }
+
     pub(crate) fn insert_craft(&mut self, craft: CraftDef) {
         self.crafts.insert(craft.name.clone(), Arc::new(craft));
     }
