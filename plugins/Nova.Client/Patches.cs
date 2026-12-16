@@ -44,6 +44,13 @@ namespace Nova.Client {
   //         and Quickload.
   //    10-11. FlightDriver.RevertToLaunch / RevertToPrelaunch: the pause
   //         menu's revert buttons become RevertToLaunch / RevertToEditor.
+  //    11a. LaunchSiteFacility.OnClicked: a click on a launch site in the
+  //         space centre. Stock would open its VesselSpawnDialog (a list of
+  //         .craft files, launched by stock); instead the launch pad opens
+  //         Nova's Launch dialog (SpaceCentre.PadClicked, carried to the UI
+  //         on the NovaSpaceCentre topic), whose launch is the server's
+  //         LaunchMission. Every other site (the runway) does nothing: Nova
+  //         has one launch site (EDIT-32).
   //
   // C. Which vessel is flown is the server's choice (SetActiveVessel).
   //    12.  FlightGlobals.setActiveVessel, the one funnel under
@@ -208,6 +215,15 @@ namespace Nova.Client {
         if (scene == GameScenes.MAINMENU && !HighLogic.LoadedSceneIsGame) return true;
         Log.Info("scene " + scene + " asked for; requesting it from the server");
         nova.RequestScene(wanted);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(LaunchSiteFacility), "OnClicked")]
+    static class LaunchSiteClicked {
+      static bool Prefix(LaunchSiteFacility __instance) {
+        if (!InCharge) return true;
+        if (__instance.launchSiteName == "LaunchPad") SpaceCentre.PadClicked();
         return false;
       }
     }

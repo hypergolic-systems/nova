@@ -77,8 +77,9 @@ namespace Nova.Client.Dragonglass {
     public override void WriteData(StringBuilder sb) => Pointer.WriteFrame(sb);
   }
 
-  // Puts Nova's topics (this one, ServerTopic, EditorStateTopic and the parts
-  // browser's PartIconsTopic and PartPreviewTopic) on Dragonglass's telemetry
+  // Puts Nova's topics (this one, ServerTopic, EditorStateTopic,
+  // SpaceCentreTopic and the parts browser's PartIconsTopic and
+  // PartPreviewTopic) on Dragonglass's telemetry
   // host. The host is made by Dragonglass's own Instantly addon; the order
   // of two such addons is not given, so wait for it.
   [KSPAddon(KSPAddon.Startup.Instantly, true)]
@@ -96,7 +97,8 @@ namespace Nova.Client.Dragonglass {
           if (host.GetComponent<EditorStateTopic>() == null) host.AddComponent<EditorStateTopic>();
           if (host.GetComponent<PartIconsTopic>() == null) host.AddComponent<PartIconsTopic>();
           if (host.GetComponent<PartPreviewTopic>() == null) host.AddComponent<PartPreviewTopic>();
-          Debug.Log("[Nova] NovaVesselPointer, NovaServer, NovaEditorState, NovaPartIcons and NovaPartPreview topics attached to Dragonglass's telemetry host");
+          if (host.GetComponent<SpaceCentreTopic>() == null) host.AddComponent<SpaceCentreTopic>();
+          Debug.Log("[Nova] NovaVesselPointer, NovaServer, NovaEditorState, NovaPartIcons, NovaPartPreview and NovaSpaceCentre topics attached to Dragonglass's telemetry host");
           yield break;
         }
         yield return null;

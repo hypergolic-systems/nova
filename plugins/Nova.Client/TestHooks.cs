@@ -76,6 +76,25 @@ namespace Nova.Client {
           menu.startBtn.onTap();
           return true;
         }
+        // A click on the launch pad, as the patch takes it (Patches.cs,
+        // LaunchSiteClicked): Nova's Launch dialog is told to open.
+        case "pad_click": {
+          if (!Active) throw new InvalidOperationException("Nova is not in charge");
+          SpaceCentre.PadClicked();
+          return SpaceCentre.PadClicks;
+        }
+        // Stock's own click on a launch site's building, to prove the patch
+        // routes it (site: LaunchPad by default, or Runway).
+        case "stock_pad_click": {
+          string site = Text(args, "site", "LaunchPad");
+          foreach (LaunchSiteFacility facility in UnityEngine.Object.FindObjectsOfType<LaunchSiteFacility>()) {
+            if (facility.launchSiteName != site) continue;
+            HarmonyLib.AccessTools.Method(typeof(LaunchSiteFacility), "OnClicked").Invoke(facility, null);
+            return SpaceCentre.PadClicks;
+          }
+          throw new InvalidOperationException("no launch site " + site + " in scene " + HighLogic.LoadedScene);
+        }
+        case "pad_clicks": return SpaceCentre.PadClicks;
         // ---- The editor (EditorHooks.cs) -------------------------------------
         case "editor": return HookEditor();
         case "editor_part_list": return HookEditorPartList();

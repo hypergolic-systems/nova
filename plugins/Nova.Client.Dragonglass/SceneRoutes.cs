@@ -26,7 +26,8 @@ namespace Nova.Client.Dragonglass {
       topic.SetOverride("MAINMENU", "@nova/mainmenu");
       topic.SetOverride("FLIGHT", "@nova/flight");
       topic.SetOverride("EDITOR", "@nova/editor");
-      Debug.Log("[Nova] Nova's UI routed: MAINMENU, FLIGHT, EDITOR -> @nova/{mainmenu,flight,editor}");
+      topic.SetOverride("SPACECENTER", "@nova/spacecenter");
+      Debug.Log("[Nova] Nova's UI routed: MAINMENU, FLIGHT, EDITOR, SPACECENTER -> @nova/{mainmenu,flight,editor,spacecenter}");
     }
   }
 }
