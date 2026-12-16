@@ -37,6 +37,8 @@
 //! blocked-set LP, and when there are several load (or producer) stages, one
 //! LP first finds a leading run of them that can all be at demand at once.
 
+use std::collections::HashMap;
+
 use nova_highs::{Basis, ColIdx, Highs, RowIdx, Sense, INFINITY};
 
 use crate::model::*;
@@ -73,6 +75,35 @@ pub(crate) struct LpStats {
     pub optimistic_lps: usize,
 }
 
+/// Logical identity of one LP inside a [`BlockLp::solve`] sequence.
+///
+/// Keying saved bases by logical identity and active class set (rather than by
+/// a flat call counter) keeps a shift in the number of fill rounds or witness
+/// passes from handing mismatched bases to later rounds or stages (issue #139).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum BasisKey {
+    /// Leading-run optimistic LP for loads (`true`) or producers (`false`).
+    Optimistic(bool),
+    /// Entry LP (round 0) of progressive filling for `role`, used as fallback
+    /// when a demand change alters the initial active set of `role`.
+    StageEntry(usize),
+    /// Progressive filling LP maximizing `t` for `role` with exact `unfrozen`
+    /// class set hash.
+    FillSet { role: usize, hash: u64 },
+    /// Blocked-set witness LP for `role` with exact `candidates` class set hash.
+    WitnessSet { role: usize, hash: u64 },
+}
+
+/// Deterministic FNV-1a hash of a sorted slice of class indices.
+fn hash_classes(classes: &[usize]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &c in classes {
+        h ^= c as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 pub(crate) struct BlockLp {
     h: Highs,
     pub classes: Vec<Class>,
@@ -88,9 +119,12 @@ pub(crate) struct BlockLp {
     limit_row_of_class: Vec<Vec<(RowIdx, f64)>>,
     costed: Vec<ColIdx>,
     bases: Vec<Basis>,
+    basis_map: HashMap<BasisKey, usize>,
     new_bases: Vec<Basis>,
+    new_basis_map: HashMap<BasisKey, usize>,
+    /// Whether HiGHS's live basis matches `new_bases.last().or(bases.last())`.
+    live_valid: bool,
     replay: bool,
-    count: usize,
     pub stats: LpStats,
     /// Lower bound currently imposed on each class's satisfaction.
     floor: Vec<f64>,
@@ -255,9 +289,11 @@ impl BlockLp {
             limit_row_of_class,
             costed: Vec::new(),
             bases: Vec::new(),
+            basis_map: HashMap::new(),
             new_bases: Vec::new(),
+            new_basis_map: HashMap::new(),
+            live_valid: false,
             replay: false,
-            count: 0,
             stats: LpStats::default(),
             floor: vec![0.0; n],
             sat: vec![0.0; n],
@@ -314,17 +350,40 @@ impl BlockLp {
         self.h.set_sense(sense);
     }
 
-    fn lp(&mut self) -> Result<Vec<f64>, nova_highs::SolveError> {
+    fn lp(
+        &mut self,
+        primary: BasisKey,
+        fallback: Option<BasisKey>,
+    ) -> Result<Vec<f64>, nova_highs::SolveError> {
         if self.replay {
-            if let Some(basis) = self.bases.get(self.count) {
-                self.h.set_basis(basis);
+            let idx = self
+                .basis_map
+                .get(&primary)
+                .or_else(|| fallback.and_then(|k| self.basis_map.get(&k)))
+                .copied();
+            if let Some(i) = idx {
+                let basis = &self.bases[i];
+                let live = self
+                    .live_valid
+                    .then(|| self.new_bases.last().or_else(|| self.bases.last()))
+                    .flatten();
+                if live != Some(basis) {
+                    self.h.set_basis(basis);
+                }
             }
         }
         let r = self.h.try_solve()?;
         if let Some(basis) = self.h.basis() {
+            let idx = self.new_bases.len();
             self.new_bases.push(basis);
+            self.new_basis_map.insert(primary, idx);
+            if let Some(fb) = fallback {
+                self.new_basis_map.insert(fb, idx);
+            }
+            self.live_valid = true;
+        } else {
+            self.live_valid = false;
         }
-        self.count += 1;
         self.stats.lp_solves += 1;
         self.stats.simplex_iterations += self.h.last_simplex_iterations().unwrap_or(0);
         Ok(r)
@@ -348,12 +407,15 @@ impl BlockLp {
     pub fn solve(&mut self) -> Result<(), nova_highs::SolveError> {
         self.stats = LpStats::default();
         self.new_bases.clear();
+        self.new_basis_map.clear();
         self.replay = !self.bases.is_empty();
-        self.count = 0;
         let result = self.sequence();
         self.bases = std::mem::take(&mut self.new_bases);
+        self.basis_map = std::mem::take(&mut self.new_basis_map);
         if result.is_err() {
             self.bases.clear();
+            self.basis_map.clear();
+            self.live_valid = false;
         }
         result
     }
@@ -386,7 +448,7 @@ impl BlockLp {
                     let weight = f64::from(1u32 << (stages.len() - 1 - place).min(20));
                     self.h.set_col_cost(self.col_s[c], weight);
                 }
-                let sol = self.lp()?;
+                let sol = self.lp(BasisKey::Optimistic(loads), None)?;
                 self.stats.optimistic_lps += 1;
                 self.objective(Sense::Maximize, &[]);
                 let at_demand = |c: usize| sol[self.col_s[c].raw() as usize] >= 1.0 - LP_TOL;
@@ -444,8 +506,11 @@ impl BlockLp {
         let mut sol;
         let mut rounds = 0usize;
         loop {
+            let round = rounds;
             self.objective(Sense::Maximize, &[tcol]);
-            sol = self.lp()?;
+            let primary = BasisKey::FillSet { role: k, hash: hash_classes(&unfrozen) };
+            let fallback = (round == 0).then_some(BasisKey::StageEntry(k));
+            sol = self.lp(primary, fallback)?;
             self.stats.fill_rounds += 1;
             rounds += 1;
             let t = value(&sol, tcol).clamp(0.0, 1.0);
@@ -478,7 +543,8 @@ impl BlockLp {
                 while candidates.len() > 1 {
                     let cols: Vec<ColIdx> = candidates.iter().map(|&i| self.col_s[i]).collect();
                     self.objective(Sense::Maximize, &cols);
-                    sol = self.lp()?;
+                    let key = BasisKey::WitnessSet { role: k, hash: hash_classes(&candidates) };
+                    sol = self.lp(key, None)?;
                     self.stats.blocked_lps += 1;
                     let before = candidates.len();
                     candidates.retain(|&i| value(&sol, self.col_s[i]) - t <= BLOCKED_TOL);
