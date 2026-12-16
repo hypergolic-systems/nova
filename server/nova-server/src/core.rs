@@ -2810,6 +2810,9 @@ impl Core {
                         loaded_mass: f64::from(m.total_mass),
                         description: m.description,
                         saved_at,
+                        payload_slots: m.payload_slots,
+                        adapters: m.adapters,
+                        adapter_diameter: m.adapter_diameter,
                     });
                 }
                 Ok(_) => log::warn!(target: "craft", "{} is not a craft file of this server's; it is not listed", path.display()),

@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 23;
+  PROTOCOL_VERSION_CURRENT = 24;
 }
 
 // ---------------------------------------------------------------------------
@@ -933,6 +933,14 @@ message CraftFileSummary {
   // When the file was written: seconds since 1970-01-01 UTC (the file's
   // modification time). 0: unknown. A RenameCraftFile keeps it.
   uint64 saved_at = 7;
+  // Payload slots: the craft's NovaPayload parts. A launcher has at least
+  // one.
+  uint32 payload_slots = 8;
+  // NovaPayloadAdapter parts. A payload craft has exactly one and no
+  // payload slots.
+  uint32 adapters = 9;
+  // Metres: the adapter's diameter when there is exactly one; 0 otherwise.
+  double adapter_diameter = 10;
 }
 
 // CATALOG: what things are, for display and for checking a choice before

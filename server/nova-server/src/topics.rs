@@ -915,6 +915,9 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
                         loaded_mass: c.loaded_mass,
                         description: c.description.clone(),
                         saved_at: c.saved_at,
+                        payload_slots: c.payload_slots,
+                        adapters: c.adapters,
+                        adapter_diameter: c.adapter_diameter,
                     })
                     .collect(),
             }),

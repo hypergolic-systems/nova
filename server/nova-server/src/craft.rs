@@ -679,6 +679,7 @@ impl CraftDoc {
         let number: BTreeMap<PartId, PartId> = craft.parts.iter().enumerate().map(|(i, p)| (p.id, i as PartId + 1)).collect();
         let numbered = craft.renumbered(&number);
         let stages = numbered.stages.iter().filter(|s| !s.parts.is_empty()).count();
+        let (payload_slots, adapters) = self.payload_parts();
         pb::CraftFile {
             metadata: Some(pb::CraftMetadata {
                 name: self.name.clone(),
@@ -687,6 +688,12 @@ impl CraftDoc {
                 description: self.description.clone(),
                 dry_mass: self.dry_mass() as f32,
                 total_mass: self.loaded_mass(catalog) as f32,
+                payload_slots: payload_slots as u32,
+                adapters: adapters.len() as u32,
+                adapter_diameter: match adapters[..] {
+                    [diameter] => diameter,
+                    _ => 0.0,
+                },
                 ..Default::default()
             }),
             document: Some(
@@ -695,6 +702,22 @@ impl CraftDoc {
             ),
             ..Default::default()
         }
+    }
+
+    /// What makes the craft a launcher or a payload: how many Payload
+    /// parts it has (its slots), and the diameter of each Payload Adapter,
+    /// in the craft's order. A part is either by its definition's shape.
+    pub fn payload_parts(&self) -> (usize, Vec<f64>) {
+        let mut slots = 0;
+        let mut adapters = Vec::new();
+        for p in self.craft_parts() {
+            match p.def.as_ref().and_then(|d| d.shape.as_ref()).map(|s| shape::resolve(s, &p.config.shape)) {
+                Some(Shape::Payload(_)) => slots += 1,
+                Some(Shape::Adapter { diameter }) => adapters.push(diameter),
+                None => {}
+            }
+        }
+        (slots, adapters)
     }
 
     /// The document a craft file opens as: its craft, every part under a

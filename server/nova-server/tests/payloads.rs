@@ -262,3 +262,45 @@ fn a_copy_of_a_resized_payload_is_told_to_ksp_with_its_dimensions() {
     s.report(&mut e);
     assert!(shapes_sent(&s, from).is_empty());
 }
+
+/// The last CRAFT_FILES list the UI was sent.
+fn last_craft_files(s: &Session) -> Vec<tp::CraftFileSummary> {
+    s.outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter().rev())
+        .flat_map(|(_, m)| m.events.iter().rev())
+        .find_map(|e| match &e.kind {
+            Some(tp::server_event::Kind::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::CraftFiles(c)) => Some(c.crafts.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a CRAFT_FILES frame")
+}
+
+#[test]
+fn craft_files_say_what_is_a_launcher_and_what_a_payload() {
+    let mut s = session("pay-kinds");
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 78, topic: Some(tp::TopicRef { kind: tp::TopicKind::CraftFiles as i32, id: 0 }) }));
+    let save = |s: &mut Session, name: &str| s.ui(Op::SaveCraft(tp::SaveCraft { name: name.into() }));
+
+    let ids = build(&mut s, "Launcher", &[("probeCore", None), ("decoupler", Some(0)), (PAYLOAD, Some(1)), ("decoupler", Some(0)), (PAYLOAD, Some(3))]);
+    assert_eq!(ids.len(), 5);
+    save(&mut s, "Launcher");
+
+    let ids = build(&mut s, "Spacecraft", &[("probeCore", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1)), (ADAPTER, Some(2))]);
+    s.ui(set_shape(ids[3], &[(shape::DIAMETER, 1.25)]));
+    save(&mut s, "Spacecraft");
+
+    build(&mut s, "Twice", &[("probeCore", None), (ADAPTER, Some(0)), ("boosterTank", Some(0)), (ADAPTER, Some(2))]);
+    save(&mut s, "Twice");
+
+    build(&mut s, "Plain", &[("probeCore", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    save(&mut s, "Plain");
+
+    let files = last_craft_files(&s);
+    let kinds: Vec<(&str, u32, u32, f64)> = files.iter().map(|c| (c.name.as_str(), c.payload_slots, c.adapters, c.adapter_diameter)).collect();
+    assert_eq!(kinds, vec![("Launcher", 2, 0, 0.0), ("Plain", 0, 0, 0.0), ("Spacecraft", 0, 1, 1.25), ("Twice", 0, 2, 0.0)]);
+}

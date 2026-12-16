@@ -37,6 +37,14 @@ message CraftMetadata {
   bytes  thumbnail = 9;      // PNG bytes, 256x256
   Vec3   size = 10;          // bounding box size (X,Y,Z)
   float  dry_mass = 11;      // kg, tanks empty (nova-server)
+  // How many NovaPayload parts the craft has: its payload slots. A
+  // launcher has at least one.
+  uint32 payload_slots = 12;
+  // How many NovaPayloadAdapter parts it has. A payload craft has exactly
+  // one and no NovaPayload.
+  uint32 adapters = 13;
+  // Metres: the adapter's diameter when there is exactly one; 0 otherwise.
+  double adapter_diameter = 14;
 }
 
 // A craft file (.nvc). nova-server writes `metadata` (name, description,
