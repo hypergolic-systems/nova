@@ -185,7 +185,7 @@ fn main() -> Result<()> {
         bail!("{} problem(s) in the definitions under {}", defs.problems.len(), args.definitions.display());
     }
     let designed: BTreeSet<String> = defs.parts.iter().filter(|d| designed::is_stock(d)).map(|d| d.name.clone()).collect();
-    let mut tables = tables::tables(&census, &entries, &designed);
+    let mut tables = tables::tables(&census, &entries, &designed, &designed::removed());
     tables.extend(designed::tables(&entries, &defs, &census.resources));
     tables.extend(dv::tables(&census, &defs));
 
@@ -377,6 +377,10 @@ mod tests {
             assert_eq!(p.battery_max_rate, Some(capacity / 3600.0), "{}: not an hour", p.name);
         }
         assert_eq!(batteries, 33);
+        // A part the old design removed has no definition.
+        let removed = designed::removed();
+        assert_eq!(removed.len(), 16);
+        assert!(defs.parts.iter().all(|p| !removed.contains(&p.name)));
     }
 
     #[test]

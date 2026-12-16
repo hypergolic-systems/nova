@@ -7,7 +7,7 @@
 //! part; the tables here list those as the backlog, and nothing fills it
 //! in automatically.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use nova_server::catalog::PartDef;
@@ -45,11 +45,42 @@ pub fn is_stock(def: &PartDef) -> bool {
     def.file.contains("Parts/Stock/")
 }
 
+const AIR_BREATHING: &str = "no air-breathing model";
+const LF_ONLY: &str = "nothing burned LiquidFuel alone";
+const SEPARATOR: &str = "any decoupler could separate both sides";
+
+/// The stock parts the old design removed from the game (`!PART`), with its
+/// reason for each. A decision, kept here by hand now that the old patches
+/// are gone: these are not in the backlog.
+pub const REMOVED: &[(&str, &str)] = &[
+    ("JetEngine", AIR_BREATHING),
+    ("RAPIER", AIR_BREATHING),
+    ("Separator.0", SEPARATOR),
+    ("Separator.1", SEPARATOR),
+    ("Separator.2", SEPARATOR),
+    ("Separator.3", SEPARATOR),
+    ("miniFuselage", LF_ONLY),
+    ("miniJetEngine", AIR_BREATHING),
+    ("mk2Fuselage", LF_ONLY),
+    ("mk2FuselageShortLiquid", LF_ONLY),
+    ("mk3FuselageLF.100", LF_ONLY),
+    ("mk3FuselageLF.25", LF_ONLY),
+    ("mk3FuselageLF.50", LF_ONLY),
+    ("turboFanEngine", AIR_BREATHING),
+    ("turboFanSize2", AIR_BREATHING),
+    ("turboJet", AIR_BREATHING),
+];
+
+/// The names of [`REMOVED`].
+pub fn removed() -> BTreeSet<String> {
+    REMOVED.iter().map(|r| r.0.to_string()).collect()
+}
+
 /// Stock resources a Nova tank volume takes the place of.
 const TANKED: &[&str] = &["LiquidFuel", "Oxidizer", "MonoPropellant", "XenonGas", "SolidFuel"];
 
 /// The tables `designed`, `designed-categories`, `inert`, `backlog`,
-/// `tanks` and `chemistry`. `stock_resources` is the install's resources,
+/// `removed`, `tanks` and `chemistry`. `stock_resources` is the install's resources,
 /// for stock's densities.
 pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockResource]) -> BTreeMap<&'static str, String> {
     let mut out = BTreeMap::new();
@@ -61,6 +92,8 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
     let offered = |d: &PartDef| by_name.get(d.name.as_str()).is_some_and(|e| !e.part.hidden);
     let count = |c: Coverage, of: &[&PartDef]| of.iter().filter(|d| coverage(d) == c).count();
     let player_designed: Vec<&PartDef> = stock.iter().copied().filter(|d| offered(d)).collect();
+    let removed: BTreeSet<&str> = REMOVED.iter().map(|r| r.0).collect();
+    let player_removed = player.iter().filter(|e| removed.contains(e.part.name.as_str())).count();
     // Tonnes per unit of a stock resource a tank volume replaces; kg per
     // litre of one of Nova's.
     let stock_density = |name: &str| {
@@ -82,7 +115,8 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
     let _ = writeln!(s, "| Of the {} player stock parts with a design: everything in the definition is simulated today | {} |", player_designed.len(), count(Coverage::Full, &player_designed));
     let _ = writeln!(s, "| … every component is simulated; some attributes are declared and unused | {} |", count(Coverage::UnusedAttributes, &player_designed));
     let _ = writeln!(s, "| … at least one component is declared and inert | {} |", count(Coverage::InertComponents, &player_designed));
-    let _ = writeln!(s, "| Player stock parts with no design: not Nova parts (the backlog) | {} |", player.len() - player_designed.len());
+    let _ = writeln!(s, "| Player stock parts the old design removed from the game (`!PART`) | {player_removed} |");
+    let _ = writeln!(s, "| Player stock parts with no design: not Nova parts (the backlog) | {} |", player.len() - player_designed.len() - player_removed);
     out.insert("designed", s);
 
     // ---- by category ----------------------------------------------------------
@@ -91,17 +125,19 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
         categories.entry(e.part.category.as_str()).or_default().push(e);
     }
     let mut s = String::new();
-    let _ = writeln!(s, "| Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | No design |\n|---|---:|---:|---:|---:|---:|---:|");
-    let mut totals = [0usize; 6];
+    let _ = writeln!(s, "| Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | Removed by the old design | No design |\n|---|---:|---:|---:|---:|---:|---:|---:|");
+    let mut totals = [0usize; 7];
     for (category, parts) in &categories {
         let defs: Vec<&PartDef> = parts.iter().filter_map(|e| designed.get(e.part.name.as_str()).copied()).collect();
+        let gone = parts.iter().filter(|e| removed.contains(e.part.name.as_str())).count();
         let row = [
             parts.len(),
             defs.len(),
             count(Coverage::Full, &defs),
             count(Coverage::UnusedAttributes, &defs),
             count(Coverage::InertComponents, &defs),
-            parts.len() - defs.len(),
+            gone,
+            parts.len() - defs.len() - gone,
         ];
         for (total, x) in totals.iter_mut().zip(row) {
             *total += x;
@@ -135,12 +171,21 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
     let mut s = String::new();
     let _ = writeln!(s, "| Category | No design | Parts |\n|---|---:|---|");
     for (category, parts) in &categories {
-        let none: Vec<&str> = parts.iter().map(|e| e.part.name.as_str()).filter(|n| !designed.contains_key(n)).collect();
+        let none: Vec<&str> = parts.iter().map(|e| e.part.name.as_str()).filter(|n| !designed.contains_key(n) && !removed.contains(n)).collect();
         if !none.is_empty() {
             let _ = writeln!(s, "| {category} | {} | {} |", none.len(), ticks(none.iter().copied()));
         }
     }
     out.insert("backlog", s);
+
+    // ---- removed -------------------------------------------------------------------
+    let mut s = String::new();
+    let _ = writeln!(s, "| Part | Title | Category | Why the old design removed it |\n|---|---|---|---|");
+    for (name, why) in REMOVED {
+        let (title, category) = by_name.get(name).map_or(("(not in this install)", ""), |e| (e.part.title.as_str(), e.part.category.as_str()));
+        let _ = writeln!(s, "| `{name}` | {title} | {category} | {why} |");
+    }
+    out.insert("removed", s);
 
     // ---- how stock's tanks were converted --------------------------------------------
     // By what the part holds in stock: litres of Nova tank volume per stock
