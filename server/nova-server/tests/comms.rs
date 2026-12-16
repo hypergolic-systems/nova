@@ -1243,7 +1243,7 @@ fn the_console_fills_its_own_core_first_with_no_link() {
 /// on-board share returns and the broadcast shrinks, and when it is full
 /// again they move back.
 #[test]
-fn a_full_own_store_sends_the_whole_budget_to_the_broadcast() {
+fn a_full_own_store_keeps_its_decay_and_broadcasts_the_rest() {
     let (cat, mut world, c, p) = console_world("full", JEB);
     // The console's vessel gets a core of its own, full.
     let craft = craft_of("Console", &[("crewPod", false), ("cmdCore", false), ("testRtg200", false), ("dish100w", false)]);
@@ -1297,4 +1297,87 @@ fn a_console_without_a_core_gives_no_authority() {
     assert_eq!(rig.comms[&c].authority_source, "");
     assert!(!rig.comms[&c].authority);
     assert_eq!(rig.comms[&c].remote_budget, 200.0, "it still generates commands for others");
+}
+
+/// CMD-5: authority returns as soon as commands arrive: an empty store
+/// that is filling gives the vessel authority at once.
+#[test]
+fn an_empty_store_that_is_filling_gives_authority() {
+    let cat = test_catalog();
+    let (a, _) = far_side(&cat);
+    let mut world = World::new("filling");
+    world.roster = nova_server::world::starting_roster();
+    let v = place_vessel(&mut world, &cat, &craft_of("Lander", &[("crewPod", false), ("cmdCore", false)]), a);
+    seat_remote(&mut world, v, JEB);
+    empty_store(&mut world, v);
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("filling", cat);
+    rig.load_world("filling", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+    let s = store(&rig, v);
+    assert_eq!(held(&s, 0.0), 0.0, "still empty");
+    assert!(s.held.as_ref().unwrap().rate > 0.0, "and filling");
+    assert!(rig.comms[&v].authority, "authority at once (CMD-5)");
+    assert_eq!(rig.comms[&v].authority_source, "store");
+}
+
+/// Crew seats design §5: a console whose budget is no more than its own
+/// store's decay keeps the whole budget on board, full or not, while the
+/// network fills the rest of the store. Its store reaching full must not
+/// leave a bound in the past that stops an advance landing on the
+/// network's later events: a file sent home in the same long advance is
+/// received when its packet completes, not at the advance's end (SCI-7).
+#[test]
+fn a_console_within_its_stores_decay_leaves_later_network_events_landing() {
+    let mut cat = test_catalog();
+    let mut pod = PartDef::clone(cat.part("crewPod").unwrap());
+    pod.name = "slowPod".into();
+    pod.seats[1].remote_command_bytes_per_s = 0.4; // under cmdCore's decay of 0.5
+    cat.insert_part_for_test(Arc::new(pod));
+    let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+    let d = ksc_dir(&cat, &bodies, 0.0);
+    let mut world = World::new("slow");
+    world.roster = nova_server::world::starting_roster();
+    let pos = [d[0] * 1_200_000.0, d[1] * 1_200_000.0, d[2] * 1_200_000.0];
+    let v = place_vessel(&mut world, &cat, &craft_of("Slow", &[("slowPod", false), ("cmdCore", false), ("sciCore", false), ("dish100w", false)]), pos);
+    {
+        let vessel = world.vessels.get_mut(&v).unwrap();
+        vessel.parts[0].crew = vec![None, Some(JEB.to_string())];
+        // Nearly full: it reaches full early in the advance.
+        vessel.primary_probe_mut().unwrap().commands.as_mut().unwrap().level = nova_server::world::Level::constant(0.0, 1999.0);
+        vessel.parts[2].files.push(nova_server::science::ScienceFile {
+            subject: "atm-profile@Kerbin:troposphere".into(),
+            experiment: "atm-profile".into(),
+            body: "Kerbin".into(),
+            variant: "troposphere".into(),
+            fidelity: 1.0,
+            produced_at: 0.0,
+            instrument: "2HOT Thermometer".into(),
+            min_alt: 1_000.0,
+            max_alt: 18_000.0,
+            complete: true,
+            bytes: 1_000.0,
+        });
+    }
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("slow", cat);
+    rig.load_world("slow", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+    let comms = &rig.comms[&v];
+    assert_eq!((comms.remote_budget, comms.remote_onboard, comms.remote_broadcast_offered), (0.4, 0.4, 0.0), "all of it on board");
+    assert_eq!(command_jobs(&rig, v), (0, 1), "the network fills the rest");
+
+    // One long advance.
+    rig.frame(30.0);
+    let w = rig.core.world();
+    let r = w.archive.get("atm-profile@Kerbin:troposphere").expect("received at home");
+    assert!(r.received_at < 30.0, "received when its packet completed, not at the advance's end: {}", r.received_at);
+    let l = w.vessels[&v].primary_probe().unwrap().commands.unwrap();
+    assert_eq!(l.at(30.0), 2000.0, "full");
+    assert_eq!(l.level.rate, 0.0, "and at its bound, not past it");
+    assert!(l.bound().is_none());
 }

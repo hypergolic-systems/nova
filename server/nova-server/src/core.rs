@@ -968,9 +968,13 @@ impl Core {
     /// job for what its core's ceiling leaves, unless it broadcasts.
     fn sync_command_jobs(&mut self) {
         use crate::comms::{CommsJob, EndpointId};
-        let Some(home) = self.comms.home() else { return };
-        if self.command_broadcast.is_none_or(|id| !self.job_active(id)) {
-            self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
+        // Home's broadcast and the receive jobs need home; what a console
+        // puts in its own store, and its broadcast, do not.
+        let home = self.comms.home();
+        if let Some(home) = home {
+            if self.command_broadcast.is_none_or(|id| !self.job_active(id)) {
+                self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
+            }
         }
         let ut = self.world.ut;
         // Per vessel: (receive cap, broadcast target), bits a second.
@@ -979,7 +983,12 @@ impl Core {
             let budget = v.remote_budget(&self.world.roster);
             let ceiling = v.primary_probe().and_then(|p| p.def()).and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.receive_bytes_per_s.max(0.0));
             let mut onboard = 0.0;
+            let mut changed = false;
             if let Some(l) = v.primary_probe_mut().and_then(|p| p.commands.as_mut()) {
+                // A store that has reached full or empty stays there: never
+                // on past a bound, which would also leave that bound behind
+                // the clock (`next_console_bound`).
+                changed = l.settle(ut);
                 // Below capacity it takes up to its ceiling; full, only what
                 // keeps it full against its decay, so that it does not fall
                 // back below at once.
@@ -988,13 +997,16 @@ impl Core {
                 if (l.onboard - onboard).abs() > 1e-9 {
                     l.onboard = onboard;
                     l.rebase(ut);
-                    v.dirty = true;
-                    self.pending.comms.insert(v.id);
-                    self.pending.propulsion.insert(v.id);
+                    changed = true;
                 }
             }
+            if changed {
+                v.dirty = true;
+                self.pending.comms.insert(v.id);
+                self.pending.propulsion.insert(v.id);
+            }
             let broadcast = (budget - onboard).max(0.0) * 8.0;
-            let receive = if broadcast > 0.0 { 0.0 } else { (ceiling - onboard).max(0.0) * 8.0 };
+            let receive = if broadcast > 0.0 || home.is_none() { 0.0 } else { (ceiling - onboard).max(0.0) * 8.0 };
             if broadcast > 0.0 || receive > 0.0 {
                 wanted.insert(v.id, (receive, broadcast));
             }
@@ -1030,7 +1042,9 @@ impl Core {
         }
     }
 
-    /// When a store a Remote Console fills on board next reaches full: its
+    /// When a store a Remote Console fills on board next reaches full,
+    /// after the world's UT (one at or before it is settled by
+    /// `sync_command_jobs`, and would end an advance's landing early): its
     /// share then moves to the broadcast (crew seats design §5), so an
     /// advance lands there like on a network event.
     fn next_console_bound(&self) -> f64 {
@@ -1040,6 +1054,7 @@ impl Core {
             .filter_map(|v| v.primary_probe()?.commands)
             .filter(|l| l.onboard > 0.0 && l.level.rate > 0.0)
             .filter_map(|l| l.bound())
+            .filter(|t| *t > self.world.ut)
             .fold(f64::INFINITY, f64::min)
     }
 

@@ -315,6 +315,19 @@ impl Ledger {
         }
     }
 
+    /// If its present segment has reached a bound by `ut` (or reads a
+    /// hair short of it), put it at that bound from `ut`, so that it never
+    /// runs on past one (CMD-3). Whether it did.
+    pub fn settle(&mut self, ut: f64) -> bool {
+        if !self.bound().is_some_and(|t| t <= ut + 1e-9) {
+            return false;
+        }
+        let value = if self.level.rate > 0.0 { self.capacity } else { 0.0 };
+        self.level = Level { ut, value, rate: 0.0 };
+        self.rebase(ut);
+        true
+    }
+
     /// Spend `bytes` at `ut`, all of them or, short, what there is
     /// (CMD-4). Whether there were enough.
     pub fn spend(&mut self, ut: f64, bytes: f64) -> bool {
