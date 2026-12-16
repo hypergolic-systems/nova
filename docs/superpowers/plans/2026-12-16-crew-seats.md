@@ -29,7 +29,7 @@
 2. **The draft names a kerbal who has since died or launched** (two dialogs, or a launch from the editor between `SetLaunchDraft` and `LaunchMission`): refused with the kerbal's name, nothing launched. → Task 4 test `launch_refuses_a_pick_who_is_no_longer_available`.
 3. **Payload changed after crew picked**: picks on the launcher's seats stay; picks on the removed payload's seats go, and their kerbals return to the pre-fill pool. → Task 4 test `changing_a_payload_keeps_launcher_picks_and_drops_the_old_payloads`.
 4. **A definition with seats but `command = false`** (the cupola) seats crew, makes the vessel a Ship, but never gives authority or controllability. → Task 2 test `a_crewed_non_command_part_gives_no_authority`.
-5. **Remote Console's own store is full**: everything goes to the broadcast, and when the store draws down again the on-board share returns. → Task 6 test `a_full_own_store_sends_the_whole_budget_to_the_broadcast`.
+5. **Remote Console's own store is full**: everything goes to the broadcast and the vessel has no receive job; when the store draws down again the on-board share returns and the broadcast shrinks. → Task 6 test `a_full_own_store_sends_the_whole_budget_to_the_broadcast`.
 
 ---
 
@@ -184,11 +184,11 @@
 - Modify: `server/nova-server/src/topics.rs`
 - Test: `server/nova-server/tests/comms.rs`
 
-**Interfaces / rules (design §5):**
-- `onboard = if store below capacity { min(budget, probe.receive_bytes_per_s) } else { 0 }`; the network's `refill` is capped so `refill + onboard <= receive_bytes_per_s` (cap the vessel's receive job at `(ceiling − onboard) * 8` bps).
-- Broadcast target rate = `(budget − onboard) * 8` bps from `EndpointId::Vessel(v)` on `COMMAND_TOPIC`; cancelled at zero. A target-rate change is a cancel + submit (there is no rate setter in `comms.rs`); submit only when the rate changed by more than 1e-9.
-- A vessel's own receive job must not take from its own broadcast: if `comms.rs` cannot exclude a source, add `CommsJob::receive_excluding(receiver, topic, max_rate_bps, exclude: EndpointId)`, used only for vessels with a broadcast; test it in `comms.rs`'s unit tests.
-- The store reaching full already bounds an advance (`resources::next_local_change`); re-run `sync_command_jobs` after an advance in which any ledger hit a bound so the on-board share moves to the broadcast.
+**Interfaces / rules (design §5; the console's own share bypasses the comms network entirely):**
+- `onboard = if store below capacity { min(budget, probe.receive_bytes_per_s) } else { 0 }`; it is added to the ledger directly (`Ledger.onboard`), never through a comms job.
+- The vessel's network receive job is capped at `(ceiling − onboard) * 8` bps; cancelled when that is zero or when the vessel broadcasts.
+- Broadcast target rate = `(budget − onboard) * 8` bps from `EndpointId::Vessel(v)` on `COMMAND_TOPIC`; none at zero. A vessel with a broadcast has no receive job (its need is met: `onboard` is its whole ceiling, or its store is full), so it never receives its own broadcast; no change to `comms.rs`. A target-rate change is a cancel + submit (there is no rate setter); only when the rate changed by more than 1e-9.
+- The store reaching full already bounds an advance (`resources::next_local_change`); re-run `sync_command_jobs` after an advance in which any ledger hit a bound, so the on-board share moves to the broadcast and back.
 
 - [ ] **Step 1: Failing tests** in `tests/comms.rs` (cite design §5): `a_manned_remote_console_fills_a_distant_probes_store` (home out of reach via `DevPlace` far away, a crewPod with a pilot at the remote seat and an antenna part within range of a probe with an empty store: the probe's store rises at the delivered rate ≤ 200 B/s); `an_unmanned_remote_console_broadcasts_nothing`; `the_console_fills_its_own_core_first_with_no_link` (crewPod + probe core on one vessel, no path home: own store refills at `min(200, ceiling)`, broadcast offered = remainder); `a_full_own_store_sends_the_whole_budget_to_the_broadcast`; `a_console_without_a_core_gives_no_authority` (crewPod with pilot only at the remote seat and no flight pilot, no core → `authority_source == None`).
 - [ ] **Step 2–4:** Run FAIL, implement, `just server-test` PASS (also `tests/threads.rs`: the same bytes on any number of workers).
