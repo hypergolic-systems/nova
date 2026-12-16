@@ -58,8 +58,13 @@ export interface Stack {
   menuItems(target: string): string[];
   /** Right-click it and choose an item. */
   menu(target: string, item: string): void;
-  /** Drag an icon (by label) or a card ("stage 2") with the pointer. */
-  drag(what: string, to: Place): void;
+  /** Drag an icon (by label) or a card ("stage 2") with the pointer.
+   *  `midway` runs once the drag has begun, before the drop; where the drop
+   *  goes is measured before it. */
+  drag(what: string, to: Place, opts?: { midway?: () => void }): void;
+  /** Scroll what the stack sits in (the rack's body; the test host's
+   *  `[data-scroll-root]`) by `dy` px. */
+  scroll(dy: number): void;
   /** The pointer over an icon, and off it again. */
   hover(label: string): void;
   /** Bring the pointer onto an icon and leave it there. */
@@ -310,7 +315,7 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
       flushSync();
       closeMenu();
     },
-    drag(what, to) {
+    drag(what, to, opts = {}) {
       layOut();
       const stageCard = stageRef(what);
       const from = stageCard ?? icon(what);
@@ -321,11 +326,19 @@ function mountHost(client: TopicClient, host: Component<{ onhighlight?: (parts: 
       pointer('pointerdown', grip, stageCard ? 60 : 300, y0);
       const y = yOf(to, !!stageCard);
       pointer('pointermove', document, 60, y);
+      opts.midway?.();
       pointer('pointermove', document, 60, y);
       pointer('pointerup', document, 60, y);
     },
     enter(label) {
       icon(label).dispatchEvent(new MouseEvent('mouseenter'));
+      flushSync();
+    },
+    scroll(dy) {
+      const root = target.querySelector<HTMLElement>('[data-scroll-root]');
+      if (!root) throw new Error('the stack sits in nothing that scrolls');
+      root.scrollTop += dy;
+      root.dispatchEvent(new Event('scroll'));
       flushSync();
     },
     hover(label) {

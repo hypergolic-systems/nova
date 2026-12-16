@@ -33,8 +33,13 @@
     onStageDragStart,
     onStageContext,
     onRemove,
+    layout = 'compact',
   }: {
     stage: StageRow;
+    /** `compact`: the 120-px card of the flight stack, drawn under its
+     *  zoom. `wide`: the rack's width at 1:1, the badge and the figures on
+     *  one row (STAGE-63). The contents are the same. */
+    layout?: 'compact' | 'wide';
     /** The stage that fires next (flight). */
     active: boolean;
     /** Drag-target feedback:
@@ -94,6 +99,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section
   class="stage-card"
+  class:stage-card--wide={layout === 'wide'}
   class:stage-card--active={active}
   class:stage-card--drop-on={dropHint === 'on'}
   class:stage-card--insert-above={dropHint === 'above'}
@@ -498,5 +504,70 @@
       background 220ms ease,
       border-color 220ms ease,
       box-shadow 220ms ease;
+  }
+
+  /* =========================================================
+     Wide: a section of the editor's rack (STAGE-63), at its width
+     and at 1:1. The badge and the figures share the head row; the
+     icons, an empty card's note and what the stage drops run
+     under them. Same pieces, same tokens, sized for no zoom.
+     ========================================================= */
+  .stage-card--wide {
+    width: auto;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas:
+      'head stats'
+      'icons icons'
+      'drops drops';
+    column-gap: 14px;
+    padding: 8px 10px 9px;
+  }
+  .stage-card--wide .stage-card__head {
+    grid-area: head;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 1px;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+  .stage-card--wide .stage-card__head-label {
+    font-size: 9px;
+  }
+  .stage-card--wide .stage-card__num {
+    font-size: 18px;
+  }
+  .stage-card--wide .stage-card__stats {
+    grid-area: stats;
+    flex-direction: row;
+    justify-content: flex-end;
+    gap: 16px;
+  }
+  .stage-card--wide .stage-card__row {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
+  }
+  .stage-card--wide .stage-card__label {
+    font-size: 9px;
+  }
+  .stage-card--wide .stage-card__num-text {
+    font-size: 15px;
+  }
+  .stage-card--wide .stage-card__icons {
+    grid-area: icons;
+    margin-top: 7px;
+    border-top: 1px solid var(--line);
+  }
+  .stage-card--wide .stage-card__note {
+    font-size: 10px;
+  }
+  .stage-card--wide .stage-card__remove {
+    font-size: 9px;
+  }
+  .stage-card--wide .stage-card__drops {
+    grid-area: drops;
+    font-size: 10px;
   }
 </style>

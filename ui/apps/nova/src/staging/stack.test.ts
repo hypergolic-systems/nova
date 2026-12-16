@@ -196,6 +196,41 @@ describe('changing the order with the pointer', () => {
   });
 });
 
+describe('in the editor\'s rack (STAGE-63)', () => {
+  it('draws the wide cards with the same contents', async () => {
+    const { stack, doc } = await editor('three-stage');
+    expect(stack.rows()).toEqual(THREE_STAGE);
+    const stages = [...doc().stages].reverse();
+    expect(stack.figures().map((f) => [f.dv, f.twr])).toEqual(stages.map((s) => [fmtDeltaV(s.preview!.deltaV), fmtTwr(s.preview!.twr)]));
+    expect(document.querySelector('.nova-stager')?.classList.contains('nova-stager--wide')).toBe(true);
+  });
+
+  it('drops where the pointer is after the rack scrolled under it (Review Focus 1)', async () => {
+    const { stack, sent, doc } = await editor('three-stage');
+    const first = doc().stages[0].id;
+    // Aimed at stage 2's card; the rack scrolls one card (and its gap)
+    // before the drop, so the pointer is over stage 1's by then.
+    stack.drag('TD-12', { into: 2 }, { midway: () => stack.scroll(110) });
+    await stack.settled('the move');
+    expect(sent.at(-1)).toMatchObject({ case: 'setPartStage', value: { to: { case: 'stage', value: first }, vessel: 0 } });
+  });
+
+  it('does not scroll itself when the stage count changes (Review Focus 4)', async () => {
+    const { stack } = await editor('three-stage');
+    const proto = Element.prototype as unknown as { scrollIntoView?: (o?: unknown) => void };
+    const had = proto.scrollIntoView;
+    let calls = 0;
+    proto.scrollIntoView = () => { calls++; };
+    try {
+      stack.click('+ STAGE');
+      await stack.settled('the new stage', () => stack.rows().length === 5);
+      expect(calls).toBe(0);
+    } finally {
+      proto.scrollIntoView = had;
+    }
+  });
+});
+
 describe('changing the order from the menus', () => {
   it('moves a part to the next stage, and a new stage below it', async () => {
     const { stack } = await editor('three-stage');
