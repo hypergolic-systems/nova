@@ -20,7 +20,7 @@ Launchers and the spacecraft they carry: the Payload part a launcher is designed
 
 ## 3. The Payload Adapter
 
-**PAY-7.** A Payload Adapter is a marker, not a real part: a ring of one diameter, set in the editor (EDIT-37) within its definition's range, fitted to the spacecraft's part where the spacecraft is to be mounted (often under its engine). The node of that part it is attached to, the *mounting node*, is the one that meets the launcher. The ring's diameter is the interface the launcher's node must match (PAY-16). It has one attach node.
+**PAY-7.** A Payload Adapter is a marker, not a real part: a ring of one diameter, set in the editor (EDIT-37) within its definition's range, fitted to the spacecraft's part where the spacecraft is to be mounted (often under its engine). The node of that part it is attached to, the *mounting node*, is the one that meets the launcher. The ring's diameter is the interface the launcher's node must match (PAY-17). It has one attach node.
 
 **PAY-8.** A Payload Adapter has no mass, no resources and no behaviour. It counts in no figure of the craft it is on: mass, delta-v, thrust-to-weight, power. It never flies: composition removes it, and so does a launch of the payload craft by itself (PAY-14).
 
@@ -56,6 +56,6 @@ Launchers and the spacecraft they carry: the Payload part a launcher is designed
 **PAY-19.** Only payload crafts (PAY-2) can be chosen for a slot.
 
 **PAY-20.** While a launch is set up the player sees the vehicle as it would be composed: its mass at launch, and each stage's delta-v and thrust-to-weight from the same burn the editor's figures come from (STAGE-29), with the slots' checks (PAY-17).
-Open: which piece of the composed vehicle the figures follow once a decoupler has fired; which piece of a separation goes on as "the vessel" is not designed.
+Open: which piece of the composed vehicle do the figures follow once a decoupler has fired?
 
 **PAY-21.** Setting up a launch of a launcher fills each of its slots with the payload craft last launched in it from that launcher, until the player chooses another. A launcher is known by its craft file, or, for the craft in the editor, by its name. This is remembered for the session and is not saved.

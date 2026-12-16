@@ -217,7 +217,7 @@ Two bars in the top bar's chassis: cells with a small label, separated by etched
 - What changes the craft document is the server's own commands. Tool, symmetry, snap, coordinate space and exit are `EditorAction`, which the server passes on to KSP. A button lights when KSP says the editor is in that state, not when it is clicked.
 - One action at a time, across both bars: the chip pressed is dashed until the answer, and a refusal is said beside the bar it came from (under the top bar, above the bottom one) in the server's words, with DISMISS.
 - With no connection to nova-server the bar is drawn with every control disabled and says so.
-- LAUNCH is lit when the craft can be launched; otherwise its title says why (EDIT-28). It opens the Launch dialog (§7.8) for the craft in the editor (EDIT-68); it does not launch by itself.
+- LAUNCH is lit when the craft itself can be launched (it has parts, all with a Nova definition); otherwise its title says why (EDIT-28). It opens the Launch dialog (§7.8) for the craft in the editor (EDIT-68) and does not launch by itself; a launcher's empty slots are the dialog's to refuse (PAY-13).
 
 **EDIT-13.** UNDO and REDO walk the server's history, as Ctrl-Z and Ctrl-Y in KSP's editor do; each is enabled when there is a step that way and says how many in its title. Every change to the craft is a step, whichever side made it.
 
@@ -350,9 +350,9 @@ Mass              [ 2000   ] kg     10–200000
 
 **PAY-18.** Three tabs. VEHICLE: from the space centre, a list of the save's craft files to choose the vehicle from, each with its mass and how many payloads it takes ("2 payloads") or that it is a payload craft; from the editor, the craft in the editor, not changeable. PAYLOADS: one row per slot. CREW: who sits in each seat, chosen from the roster (EDIT-34, CREW-2). The dialog opens on VEHICLE from the space centre and on PAYLOADS from the editor.
 
-**PAY-20.** Under the vehicle, the composed vehicle's mass at launch and each stage's delta-v and thrust-to-weight, as the staging stack numbers its stages; "No figures while it cannot be put together" when it cannot.
-
 **PAY-19.** A slot's row is labelled by its number and its contract: "top" or "side" (on a stack node or a surface), diameter, length and mass ("Payload 1 (top, Ø 2.5 m × 6.0 m, ≤ 4.2 t)"). Its list offers the save's payload crafts, each with its mass. With no Payload part the tab says the vehicle is launched as it is; with no payload craft saved it says what a payload craft is.
+
+**PAY-20.** Under the vehicle, the composed vehicle's mass at launch and each stage's delta-v and thrust-to-weight, as the staging stack numbers its stages; "No figures while it cannot be put together" when it cannot.
 
 **PAY-17.** Under a slot's list, one amber line for each check the chosen craft fails: "4.6 t: 0.4 t over this payload's mass", "*part* sticks out 0.12 m", "Adapter Ø 1.25 m on a 2.5 m node". A check that passes says nothing. None of them dims LAUNCH.
 
@@ -441,7 +441,7 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 ## 9. Other scenes
 
 - **Main menu.** The mark (§2), and nothing else.
-- **Space centre.** Nothing but the Launch dialog (§7.8), which a click on the launch pad opens in place of stock's craft list (EDIT-68). KSP carries the click to the UI over Dragonglass (`NovaSpaceCentre`, a count of the clicks); what is launched is set up and launched through nova-server. The runway opens nothing (EDIT-32).
+- **Space centre.** Nothing but the Launch dialog (§7.8), which a click on the launch pad opens in place of stock's craft list (EDIT-68). The click is KSP's visual state, carried to the UI over Dragonglass; what is launched is set up and launched through nova-server. The runway opens nothing (EDIT-32).
 - **R&D.** A full-screen scene in place of stock's building: tabs (the science archive; the tech tree), the bodies with their completion on the left and the selected body's detail on the right: its atmospheric layers, long-term-study cells, and what has been observed. Exit or Escape leaves it.
 - **The tracking station and map view are KSP's own** and show Nova's vessels; Nova draws nothing over them.
 
