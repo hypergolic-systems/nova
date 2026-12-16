@@ -179,6 +179,10 @@ namespace Nova.Client {
 
     public const string PartFilterId = "NovaDefined";
 
+    // The names of the parts the editor offers (the NovaDefined filter's
+    // set), read-only, for Nova.Client.Dragonglass's pictures of them.
+    public static IReadOnlyList<string> DefinedParts => Install.Simulated;
+
     // Nothing has an identity in Nova unless it has been designed: a part
     // with no definition is not offered.
     void HideUndefinedParts() {

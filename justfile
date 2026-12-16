@@ -323,9 +323,9 @@ client-build config="Release": client-proto
 # Build the KSP plugins that run without Dragonglass: Nova.Client and the test driver.
 plugins-build config="Release": (client-build config) (test-driver-build config)
 
-# The NovaVesselPointer topic on Dragonglass's in-game telemetry
-# (plugins/Nova.Client.Dragonglass): needs $DRAGONGLASS_PATH with a built
-# Dragonglass.Telemetry.dll. Installed by client-install only where
+# Nova's topics on Dragonglass's in-game telemetry and the parts browser's
+# pictures (plugins/Nova.Client.Dragonglass): needs $DRAGONGLASS_PATH with a
+# built Dragonglass.Telemetry.dll and Dragonglass.Hud.dll. Installed by client-install only where
 # Dragonglass is. Not exercised headless: Dragonglass does not run there.
 client-dragonglass-build config="Release": _dragonglass-check client-build
     dotnet build plugins/Nova.Client.Dragonglass/Nova.Client.Dragonglass.csproj -c {{config}}
