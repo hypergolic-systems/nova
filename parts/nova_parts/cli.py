@@ -14,6 +14,7 @@ from typing import Callable
 
 from build123d import Compound, export_stl
 
+from .export_glb import export_part_glb
 from .mu import read_mu, summarize_mu
 from .part import KspPart, build_part
 from .render import render_part_preview
@@ -41,9 +42,10 @@ def discover_parts() -> dict[str, Callable[[], KspPart]]:
     return registry
 
 
-def _hash_part_inputs(fn: Callable[[], KspPart]) -> str:
-    """Hash ``nova_parts/*.py`` + the part's defining module for incremental caching."""
+def _hash_part_inputs(fn: Callable[[], KspPart], texture_format: str) -> str:
+    """Hash ``nova_parts/*.py`` + the part's defining module + build options for caching."""
     h = hashlib.sha256()
+    h.update(f"fmt={texture_format}\n".encode("utf-8"))
     pkg_dir = Path(__file__).resolve().parent
     for py_file in sorted(pkg_dir.glob("*.py")):
         h.update(py_file.name.encode("utf-8"))
@@ -99,6 +101,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
     else:
         names = sorted(registry)
 
+    tex_fmt = "dds" if args.dds else args.texture_format
     out_root = Path(args.out)
     manifest = {} if args.force else _load_manifest(out_root)
     new_manifest: dict[str, dict[str, object]] = dict(manifest)
@@ -107,7 +110,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
     cached = 0
     for name in names:
         fn = registry[name]
-        digest = _hash_part_inputs(fn)
+        digest = _hash_part_inputs(fn, tex_fmt)
         prev = manifest.get(name)
         if not args.force and isinstance(prev, dict) and prev.get("hash") == digest and _outputs_present(out_root, prev):
             cached += 1
@@ -115,7 +118,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
             continue
 
         spec = fn()
-        built = build_part(spec, out_root)
+        built = build_part(spec, out_root, texture_format=tex_fmt)
         rel_files = sorted(
             {
                 str(built.cfg_path.relative_to(out_root)),
@@ -129,10 +132,9 @@ def _cmd_build(args: argparse.Namespace) -> int:
         print(
             f"Built {built.name} -> {built.cfg_path} "
             f"({built.vertex_count} verts, {built.triangle_count} tris, "
-            f"{built.collider_count} colliders, {sx:.3f}x{sy:.3f}x{sz:.3f} m)"
+            f"{built.collider_count} colliders, {sx:.3f}x{sy:.3f}x{sz:.3f} m, tex={tex_fmt})"
         )
 
-    # When building all parts, drop stale outputs for removed parts.
     if building_all:
         for stale_name in set(new_manifest) - set(names):
             new_manifest.pop(stale_name, None)
@@ -185,6 +187,17 @@ def _cmd_export_stl(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_export_glb(args: argparse.Namespace) -> int:
+    registry = discover_parts()
+    if args.part not in registry:
+        print(f"error: unknown part {args.part!r} (available: {', '.join(sorted(registry))})", file=sys.stderr)
+        return 2
+    spec = registry[args.part]()
+    out = export_part_glb(spec, args.output, unwrap=args.unwrap, atlas_resolution=args.resolution)
+    print(f"Exported {args.part} glTF (.glb) -> {out}" + (" (xatlas unwrapped)" if args.unwrap else ""))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nova-parts", description="Nova build123d -> KSP part pipeline")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -192,10 +205,12 @@ def main(argv: list[str] | None = None) -> int:
     p_list = sub.add_parser("list", help="List available part definitions")
     p_list.set_defaults(func=_cmd_list)
 
-    p_build = sub.add_parser("build", help="Build KSP .mu, shared textures, and .cfg for parts")
+    p_build = sub.add_parser("build", help="Build KSP .mu, textures, and .cfg for parts")
     p_build.add_argument("parts", nargs="*", help="Part names to build (default: all)")
     p_build.add_argument("-o", "--out", default=str(DEFAULT_OUT), help=f"Output root directory (default: {DEFAULT_OUT})")
     p_build.add_argument("-f", "--force", action="store_true", help="Rebuild even if inputs are unchanged")
+    p_build.add_argument("--texture-format", choices=("png", "dds"), default="png", help="Output texture format (default: png)")
+    p_build.add_argument("--dds", action="store_true", help="Shorthand for --texture-format dds (DXT5 / DXT5nm)")
     p_build.set_defaults(func=_cmd_build)
 
     p_inspect = sub.add_parser("inspect", help="Inspect a KSP .mu model file")
@@ -211,6 +226,13 @@ def main(argv: list[str] | None = None) -> int:
     p_stl.add_argument("part", help="Part name")
     p_stl.add_argument("-o", "--output", required=True, help="Output .stl path")
     p_stl.set_defaults(func=_cmd_export_stl)
+
+    p_glb = sub.add_parser("export-glb", help="Export a part as glTF 2.0 (.glb) for Blender / Substance painting")
+    p_glb.add_argument("part", help="Part name")
+    p_glb.add_argument("-o", "--output", required=True, help="Output .glb path")
+    p_glb.add_argument("--unwrap", action="store_true", help="Unwrap combined non-overlapping UV atlas with xatlas")
+    p_glb.add_argument("--resolution", type=int, default=1024, help="Atlas resolution when --unwrap is set")
+    p_glb.set_defaults(func=_cmd_export_glb)
 
     args = parser.parse_args(argv)
     return args.func(args)

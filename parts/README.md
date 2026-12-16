@@ -11,9 +11,11 @@ From the repository root:
 ```sh
 just parts-build               # incremental build of all parts into parts/build/
 just parts-build --force       # force full rebuild
+just parts-build --dds         # build with native KSP DXT5 / DXT5nm DDS textures
 just parts-build novaTruss     # build one part
 just parts-list                # list part definitions in parts/defs/
 just parts-render novaTruss    # render 2x2 engineering preview sheet -> tmp/novaTruss-preview.png
+just parts-export-glb novaTruss "" --unwrap  # export glTF (.glb) with xatlas UVs for Blender/Substance
 just parts-inspect <file.mu>   # inspect any KSP .mu model (generated or stock)
 just parts-test                # run unit and invariant tests
 ```
@@ -67,16 +69,28 @@ with matching triangle winding and quaternion sign conversion.
    auto-generated — see `specs/part-data.md`).
 3. Run `just parts-render myPart`, `just parts-build`, and `just parts-test`.
 
+## Texturing
+
+Three tiers are built into the pipeline:
+
+1. **CAD-aware UVs, per-face materials, & rich procedural textures** — `MeshPart.uv_projection` supports `"box"`, seam-safe `"cylindrical"` (tanks/adapters/nozzles), `"planar"` (solar wings/flags), and `"ocp"` (native OpenCascade surface UV). Use `split_faces_by_material(...)` to assign different materials to B-Rep faces of a single solid without cutting geometry. Built-in procedural styles include `anodized_metal`, `brushed_aluminum`, `white_paint`, `panel_sheet` (seams, rivets, paint bands), `solar_grid`, `crinkled_foil` (MLI), and `carbon_weave`.
+2. **Automatic UV atlas & geometry baking (`BakeSpec`)** — Setting `bake=BakeSpec(...)` on a `KspPart` unwraps all visual meshes with `xatlas` into a single non-overlapping `[0, 1]^2` atlas, bakes multi-view hemisphere ambient occlusion, sharp convex edge wear, and concave crevice darkening over per-material procedural textures, and emits a single draw-call baked albedo+gloss and normal map with gutter dilation.
+3. **Artist painting & KSP texture features** — `just parts-export-glb <part> [out] --unwrap` exports a glTF 2.0 `.glb` with clean UVs for Blender/Substance/ArmorPaint; feed painted PNG/DDS maps back via `MaterialSpec(texture=Path(...))`. Pass `--dds` to encode KSP-native DXT5 / DXT5nm DDS with full mipmaps. `MaterialSpec` supports `KSP/Emissive/*` shaders, and `KspPart` supports `VariantSpec` (`ModulePartVariants`) and `FlagDecalSpec` (`FlagDecal`).
+
 ## Module layout
 
 - `nova_parts/mu.py` — Pure-Python KSP `.mu` v4 binary writer and reader (meshes, materials, textures, colliders, animations; verified against KSP 1.12.5 `PartReader.cs`).
-- `nova_parts/tessellate.py` — OpenCascade B-Rep face tessellation with analytical smooth normals, box UVs, and tangents.
-- `nova_parts/primitives.py` — Standard KSP bulkhead sizes (`SIZE_0`–`SIZE_4`) and reusable CAD primitives.
+- `nova_parts/tessellate.py` — OpenCascade B-Rep face tessellation with analytical smooth normals, box/cylindrical/planar/OCP UVs, and tangents.
+- `nova_parts/primitives.py` — Standard KSP bulkhead sizes (`SIZE_0`–`SIZE_4`), reusable CAD primitives, and `flag_quad`.
 - `nova_parts/materials.py` — Shared Nova aerospace material & texture palette.
 - `nova_parts/textures.py` — Deterministic procedural albedo+gloss and tangent-space normal map generators.
+- `nova_parts/atlas.py` — Automatic `[0, 1]^2` UV atlas unwrapping via `xatlas`.
+- `nova_parts/bake.py` — Multi-view hemisphere AO, convex edge-wear / concave crevice curvature, and atlas compositor with gutter dilation.
+- `nova_parts/dds.py` — Vectorized pure-numpy KSP DDS (DXT1 / DXT5 / DXT5nm) encoder with mipmaps (verified against `DatabaseLoaderTexture_DDS.cs`).
+- `nova_parts/export_glb.py` — glTF 2.0 `.glb` artist exporter.
 - `nova_parts/animate.py` — CAD-space rotation/translation keyframe helpers for Unity `Animation` clips.
 - `nova_parts/drag_cube.py` — Orthographic mesh rasterizer emitting KSP `DRAG_CUBE` nodes.
 - `nova_parts/render.py` — Fast pure-Python 2×2 shaded contact-sheet preview renderer with collider & attach-node overlay.
-- `nova_parts/part.py` — Declarative `KspPart` / `TransformSpec` / `ColliderSpec` builder.
+- `nova_parts/part.py` — Declarative `KspPart` / `TransformSpec` / `ColliderSpec` / `VariantSpec` / `FlagDecalSpec` builder and `split_faces_by_material`.
 - `nova_parts/cli.py` — `nova-parts` CLI with SHA-256 incremental build caching.
 - `defs/truss.py` — Demo structural spaceframe truss (`novaTruss`).

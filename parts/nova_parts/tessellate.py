@@ -17,12 +17,21 @@ We map ``(x, y, z)_cad -> (x, z, y)_unity`` (scaled by ``scale``). Because this
 is an improper orthogonal reflection (det = -1), we swap each triangle's last
 two indices ``(i0, i1, i2) -> (i0, i2, i1)`` so outward normals satisfy Unity's
 clockwise left-handed winding convention ``dot(cross(v1 - v0, v2 - v0), n) > 0``.
+
+UV projection modes
+-------------------
+  - ``"box"``: triplanar box projection in metres (``uv_scale`` = m per tile)
+  - ``"cylindrical"``: seam-safe cylindrical wrap around Unity Y (CAD Z) on side
+    faces (``u`` wraps around circumference, ``v`` along height) + planar caps
+  - ``"planar"``: axis-aligned planar projection (normalized ``[0, 1]`` when
+    ``uv_scale <= 0``, metric otherwise — ideal for solar wings and flag quads)
+  - ``"ocp"``: OpenCascade's native parametric face ``(u, v)`` normalized to ``[0, 1]``
 """
 
 from __future__ import annotations
 
 import math
-from typing import Iterable
+from typing import Iterable, Literal
 
 import numpy as np
 from build123d import Shape
@@ -36,6 +45,8 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
 from .mu import MuMesh, Vec2, Vec3, Vec4
+
+UVProjection = Literal["box", "cylindrical", "planar", "ocp"]
 
 
 def cad_to_unity_point(x: float, y: float, z: float, scale: float = 1.0) -> Vec3:
@@ -61,16 +72,13 @@ def _box_uv(pos: Vec3, normal: Vec3, uv_scale: float) -> Vec2:
     ax, ay, az = abs(normal[0]), abs(normal[1]), abs(normal[2])
     inv = 1.0 / uv_scale if uv_scale > 0 else 1.0
     if ay >= ax and ay >= az:
-        # Top/bottom face (Y normal) -> project onto XZ
         return (pos[0] * inv, pos[2] * inv)
     if ax >= ay and ax >= az:
-        # Left/right face (X normal) -> project onto ZY
         return (pos[2] * inv, pos[1] * inv)
-    # Front/back face (Z normal) -> project onto XY
     return (pos[0] * inv, pos[1] * inv)
 
 
-def _compute_tangents(
+def compute_tangents(
     verts: list[Vec3],
     normals: list[Vec3],
     uvs: list[Vec2],
@@ -107,11 +115,9 @@ def _compute_tangents(
     for i in range(n_verts):
         n = n_arr[i]
         t = tan1[i]
-        # Gram-Schmidt orthogonalize
         ortho = t - n * float(np.dot(n, t))
         norm = float(np.linalg.norm(ortho))
         if norm < 1e-12:
-            # Deterministic fallback perpendicular to n
             ref = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 0.0, 1.0])
             ortho = np.cross(n, ref)
             norm = float(np.linalg.norm(ortho))
@@ -128,6 +134,8 @@ def tessellate_shape(
     angular_deflection: float = 0.25,
     scale: float = 1.0,
     uv_scale: float = 1.0,
+    uv_projection: UVProjection = "box",
+    uv_cylindrical_tiles: float = 1.0,
     include_tangents: bool = False,
 ) -> MuMesh:
     """Tessellate a build123d ``Shape`` into a Unity-space ``MuMesh``.
@@ -135,23 +143,17 @@ def tessellate_shape(
     Vertices are emitted per B-Rep face so hard edges stay crisp while curved
     surfaces (cylinders, fillets, cones) receive analytical smooth normals from
     OpenCascade.
-
-    Parameters
-    ----------
-    shape:
-        A build123d ``Shape`` (``Part``, ``Solid``, ``Compound``, etc.).
-    linear_deflection:
-        Maximum chordal error in CAD units (default 2 mm when modelling in m).
-    angular_deflection:
-        Maximum angular deviation in radians (default ~14°).
-    scale:
-        Factor to convert CAD units to Unity metres (``1.0`` for metres,
-        ``0.001`` for millimetres).
-    uv_scale:
-        Metres per UV texture tile for box projection.
-    include_tangents:
-        Compute per-vertex tangents (required for ``KSP/Bumped*`` shaders).
     """
+    # Pre-compute global Unity bounds BEFORE meshing (bounding_box() may clean cached meshes)
+    bb = shape.bounding_box()
+    u_min_x, u_min_y, u_min_z = cad_to_unity_point(bb.min.X, bb.min.Y, bb.min.Z, scale)
+    u_max_x, u_max_y, u_max_z = cad_to_unity_point(bb.max.X, bb.max.Y, bb.max.Z, scale)
+    y_span = max(u_max_y - u_min_y, 1e-6)
+    x_span = max(u_max_x - u_min_x, 1e-6)
+    z_span = max(u_max_z - u_min_z, 1e-6)
+    cx_axis = 0.5 * (u_min_x + u_max_x)
+    cz_axis = 0.5 * (u_min_z + u_max_z)
+
     wrapped = shape.wrapped
     BRepMesh_IncrementalMesh(wrapped, linear_deflection, False, angular_deflection, True)
 
@@ -179,16 +181,15 @@ def tessellate_shape(
             explorer.Next()
             continue
 
-        # Analytical surface normal evaluator for smooth faces.
-        # Note: BRepAdaptor_Surface(face, True) already includes `face.Location()`,
-        # so `slprops.Normal()` is already in world/shape space (do NOT apply `trsf` again).
+        # BRepAdaptor_Surface(face, True) already includes `face.Location()`,
+        # so `slprops.Normal()` is already in world/shape space.
         surf = BRepAdaptor_Surface(face, True)
         slprops = BRepLProp_SLProps(surf, 1, 1e-7)
         has_uv = triangulation.HasUVNodes()
 
-        base_idx = len(verts)
         face_verts_u: list[Vec3] = []
         face_normals_u: list[Vec3 | None] = []
+        face_ocp_uvs: list[Vec2] = []
 
         for i in range(1, n_nodes + 1):
             p = triangulation.Node(i).Transformed(trsf)
@@ -198,6 +199,7 @@ def tessellate_shape(
             nu: Vec3 | None = None
             if has_uv:
                 uv_pt = triangulation.UVNode(i)
+                face_ocp_uvs.append((float(uv_pt.X()), float(uv_pt.Y())))
                 slprops.SetParameters(uv_pt.X(), uv_pt.Y())
                 if slprops.IsNormalDefined():
                     d = slprops.Normal()
@@ -205,16 +207,16 @@ def tessellate_shape(
                     if reversed_face ^ neg_trsf:
                         nx, ny, nz = -nx, -ny, -nz
                     nu = _normalize(cad_to_unity_dir(nx, ny, nz))
+            else:
+                face_ocp_uvs.append((0.0, 0.0))
             face_normals_u.append(nu)
 
-        # Accumulate triangle normals as fallback for any degenerate surface points
         tri_norm_accum = [[0.0, 0.0, 0.0] for _ in range(n_nodes)]
         face_tris: list[tuple[int, int, int]] = []
 
         for t in range(1, n_tris + 1):
             tri = triangulation.Triangle(t)
             a, b, c = tri.Get()
-            # 1-based -> 0-based
             i0, i1, i2 = a - 1, b - 1, c - 1
             if reversed_face ^ neg_trsf:
                 i1, i2 = i2, i1
@@ -224,12 +226,11 @@ def tessellate_shape(
             v0, v1, v2 = face_verts_u[i0], face_verts_u[i1], face_verts_u[i2]
             e1 = (v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
             e2 = (v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2])
-            # In Unity LH, cross(e1, e2) points outward for CW front faces
             cx = e1[1] * e2[2] - e1[2] * e2[1]
             cy = e1[2] * e2[0] - e1[0] * e2[2]
             cz = e1[0] * e2[1] - e1[1] * e2[0]
             if cx * cx + cy * cy + cz * cz < 1e-24:
-                continue  # skip degenerate sliver triangle
+                continue
 
             face_tris.append((i0, i1, i2))
             for idx in (i0, i1, i2):
@@ -241,7 +242,6 @@ def tessellate_shape(
             explorer.Next()
             continue
 
-        # Determine dominant face normal for consistent box UV projection on the face
         sum_n = [0.0, 0.0, 0.0]
         resolved_normals: list[Vec3] = []
         for idx in range(n_nodes):
@@ -256,22 +256,86 @@ def tessellate_shape(
 
         face_avg_n = _normalize((sum_n[0], sum_n[1], sum_n[2]))
 
-        for idx in range(n_nodes):
-            v = face_verts_u[idx]
-            n = resolved_normals[idx]
-            verts.append(v)
-            normals.append(n)
-            uvs.append(_box_uv(v, face_avg_n, uv_scale))
+        # Compute per-vertex UVs according to uv_projection
+        face_uvs: list[Vec2] = []
+        is_cyl_side = uv_projection == "cylindrical" and abs(face_avg_n[1]) <= 0.72
+        if is_cyl_side:
+            for v in face_verts_u:
+                theta = math.atan2(v[2] - cz_axis, v[0] - cx_axis)  # [-pi, pi]
+                u = ((theta / (2.0 * math.pi)) % 1.0) * uv_cylindrical_tiles
+                vv = (v[1] - u_min_y) / (uv_scale if uv_scale > 0 else y_span)
+                face_uvs.append((u, vv))
+        elif uv_projection == "planar":
+            ax, ay, az = abs(face_avg_n[0]), abs(face_avg_n[1]), abs(face_avg_n[2])
+            for v in face_verts_u:
+                if ay >= ax and ay >= az:
+                    u = (v[0] - u_min_x) / (uv_scale if uv_scale > 0 else x_span)
+                    vv = (v[2] - u_min_z) / (uv_scale if uv_scale > 0 else z_span)
+                elif ax >= ay and ax >= az:
+                    u = (v[2] - u_min_z) / (uv_scale if uv_scale > 0 else z_span)
+                    vv = (v[1] - u_min_y) / (uv_scale if uv_scale > 0 else y_span)
+                else:
+                    u = (v[0] - u_min_x) / (uv_scale if uv_scale > 0 else x_span)
+                    vv = (v[1] - u_min_y) / (uv_scale if uv_scale > 0 else y_span)
+                face_uvs.append((u, vv))
+        elif uv_projection == "ocp" and has_uv:
+            us = [p[0] for p in face_ocp_uvs]
+            vs = [p[1] for p in face_ocp_uvs]
+            umin, umax = min(us), max(us)
+            vmin, vmax = min(vs), max(vs)
+            uspan = max(umax - umin, 1e-6)
+            vspan = max(vmax - vmin, 1e-6)
+            tile = 1.0 / uv_scale if uv_scale > 0 else 1.0
+            for pu_o, pv_o in face_ocp_uvs:
+                face_uvs.append(((pu_o - umin) / uspan * tile, (pv_o - vmin) / vspan * tile))
+        else:
+            # Default: triplanar box projection (also used for cylindrical cap faces)
+            for v in face_verts_u:
+                face_uvs.append(_box_uv(v, face_avg_n, uv_scale))
 
-        for i0, i1, i2 in face_tris:
-            indices.extend((base_idx + i0, base_idx + i1, base_idx + i2))
+        base_idx = len(verts)
+        verts.extend(face_verts_u)
+        normals.extend(resolved_normals)
+        uvs.extend(face_uvs)
+
+        # Seam-safe fixup for cylindrical projection: duplicate wrapped vertices
+        # when a triangle crosses the u=0 / u=tiles branch cut.
+        if is_cyl_side:
+            half_tile = 0.5 * uv_cylindrical_tiles
+            wrapped_cache: dict[int, int] = {}
+
+            def wrap_vert(local_i: int) -> int:
+                if local_i in wrapped_cache:
+                    return wrapped_cache[local_i]
+                new_idx = len(verts)
+                verts.append(face_verts_u[local_i])
+                normals.append(resolved_normals[local_i])
+                ou, ov = face_uvs[local_i]
+                uvs.append((ou + uv_cylindrical_tiles, ov))
+                wrapped_cache[local_i] = new_idx
+                return new_idx
+
+            for i0, i1, i2 in face_tris:
+                u0, u1, u2 = face_uvs[i0][0], face_uvs[i1][0], face_uvs[i2][0]
+                umax_t = max(u0, u1, u2)
+                umin_t = min(u0, u1, u2)
+                if umax_t - umin_t > half_tile:
+                    g0 = wrap_vert(i0) if u0 < umax_t - half_tile else base_idx + i0
+                    g1 = wrap_vert(i1) if u1 < umax_t - half_tile else base_idx + i1
+                    g2 = wrap_vert(i2) if u2 < umax_t - half_tile else base_idx + i2
+                    indices.extend((g0, g1, g2))
+                else:
+                    indices.extend((base_idx + i0, base_idx + i1, base_idx + i2))
+        else:
+            for i0, i1, i2 in face_tris:
+                indices.extend((base_idx + i0, base_idx + i1, base_idx + i2))
 
         explorer.Next()
 
     if not verts or not indices:
         raise ValueError("Tessellation produced an empty mesh")
 
-    tangents = _compute_tangents(verts, normals, uvs, indices) if include_tangents else []
+    tangents = compute_tangents(verts, normals, uvs, indices) if include_tangents else []
     return MuMesh(
         verts=verts,
         normals=normals,

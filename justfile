@@ -328,6 +328,16 @@ parts-render part out="":
     [ -n "$dest" ] || dest="tmp/{{part}}-preview.png"
     uv run --project parts nova-parts render "{{part}}" -o "$dest"
 
+# Export a part to glTF 2.0 (.glb) for painting in Blender / Substance (pass --unwrap for xatlas UVs).
+parts-export-glb part out="" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    part="$1"
+    dest="${2:-}"
+    [ -n "$dest" ] || dest="tmp/${part}.glb"
+    shift $(( $# >= 2 ? 2 : $# ))
+    uv run --project parts nova-parts export-glb "$part" -o "$dest" "$@"
+
 # Run the Python unit and invariant tests for the build123d -> KSP pipeline.
 parts-test *args:
     uv run --project parts pytest "$@"

@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import math
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Mapping, Sequence
 
-from build123d import Shape
+import numpy as np
+from build123d import Compound, Face, Shape
+from PIL import Image
 
 from .animate import AnimationSpec, cad_axis_angle_to_unity_quat
+from .atlas import unwrap_atlas
+from .bake import BakeSpec, SourceMaterialImages, bake_atlas_maps
+from .dds import write_dds
 from .drag_cube import DragCube, compute_drag_cube
 from .mu import (
     Color,
@@ -33,8 +39,20 @@ from .mu import (
     Vec3,
     write_mu,
 )
-from .tessellate import cad_to_unity_dir, cad_to_unity_point, mesh_bounds, tessellate_shape
-from .textures import TextureSpec, write_procedural_textures
+from .primitives import flag_quad
+from .tessellate import (
+    UVProjection,
+    cad_to_unity_dir,
+    cad_to_unity_point,
+    mesh_bounds,
+    tessellate_shape,
+)
+from .textures import (
+    TextureSpec,
+    generate_albedo_and_height,
+    height_to_normal_map,
+    write_procedural_textures,
+)
 
 
 @dataclass(frozen=True)
@@ -44,7 +62,7 @@ class AttachNode:
     id: str  # e.g. "stack_top", "stack_bottom", "attach"
     position_cad: Vec3
     direction_cad: Vec3
-    size: int = 1  # KSP bulkhead size (0=0.625m, 1=1.25m, 2=2.5m, 3=3.75m); ignored for node_attach
+    size: int = 1
 
     def to_cfg_line(self, scale: float = 1.0) -> str:
         px, py, pz = cad_to_unity_point(*self.position_cad, scale=scale)
@@ -57,15 +75,17 @@ class AttachNode:
 
 @dataclass(frozen=True)
 class MaterialSpec:
-    """KSP shader material definition."""
+    """KSP shader material definition (Diffuse, Specular, Bumped, Emissive)."""
 
     name: str
     shader: str = "KSP/Specular"
     texture: TextureSpec | Path | None = None
     normal_texture: Path | None = None
+    emissive_texture: TextureSpec | Path | None = None
     color: Color = (1.0, 1.0, 1.0, 1.0)
     spec_color: Color = (0.5, 0.5, 0.5, 1.0)
     shininess: float = 0.4
+    emissive_color: Color | None = None
 
 
 @dataclass(frozen=True)
@@ -76,10 +96,65 @@ class MeshPart:
     shape: Shape
     material: MaterialSpec
     uv_scale: float = 1.0
+    uv_projection: UVProjection = "box"
+    uv_cylindrical_tiles: float = 1.0
     linear_deflection: float = 0.002
     angular_deflection: float = 0.25
     cast_shadows: bool = True
     receive_shadows: bool = True
+
+
+def split_faces_by_material(
+    shape: Shape,
+    *,
+    name_prefix: str,
+    default_material: MaterialSpec,
+    rules: Sequence[tuple[Callable[[Face], bool], MaterialSpec]] = (),
+    by_label: Mapping[str, MaterialSpec] | None = None,
+    uv_scale: float = 1.0,
+    uv_projection: UVProjection = "box",
+    uv_cylindrical_tiles: float = 1.0,
+    linear_deflection: float = 0.002,
+    angular_deflection: float = 0.25,
+) -> tuple[MeshPart, ...]:
+    """Partition a single build123d ``Shape`` into per-material ``MeshPart``s by B-Rep face.
+
+    Faces are matched in order: ``by_label[face.label]`` (if set), then the first
+    predicate in ``rules`` that returns ``True``, else ``default_material``.
+    """
+    buckets: dict[str, tuple[MaterialSpec, list[Face]]] = {}
+    order: list[str] = []
+
+    for face in shape.faces():
+        mat: MaterialSpec | None = None
+        if by_label and face.label in by_label:
+            mat = by_label[face.label]
+        if mat is None:
+            for pred, cand in rules:
+                if pred(face):
+                    mat = cand
+                    break
+        if mat is None:
+            mat = default_material
+
+        if mat.name not in buckets:
+            buckets[mat.name] = (mat, [])
+            order.append(mat.name)
+        buckets[mat.name][1].append(face)
+
+    return tuple(
+        MeshPart(
+            name=f"{name_prefix}_{mat_name}",
+            shape=Compound(children=buckets[mat_name][1]),
+            material=buckets[mat_name][0],
+            uv_scale=uv_scale,
+            uv_projection=uv_projection,
+            uv_cylindrical_tiles=uv_cylindrical_tiles,
+            linear_deflection=linear_deflection,
+            angular_deflection=angular_deflection,
+        )
+        for mat_name in order
+    )
 
 
 @dataclass(frozen=True)
@@ -130,17 +205,44 @@ ColliderSpec = BoxColliderSpec | SphereColliderSpec | CapsuleColliderSpec | Mesh
 
 @dataclass(frozen=True)
 class TransformSpec:
-    """Named empty Unity transform (e.g. ``thrustTransform``, ``suncatcher``) in CAD coords."""
+    """Named Unity transform (e.g. ``thrustTransform``, ``suncatcher``, or animated hinge)."""
 
     name: str
     position_cad: Vec3 = (0.0, 0.0, 0.0)
-    # Unity forward (+Z) direction expressed in CAD coordinates; None = identity rotation.
     forward_cad: Vec3 | None = None
     rotation_axis_cad: Vec3 | None = None
     rotation_deg: float = 0.0
     children: tuple[TransformSpec, ...] = ()
     meshes: tuple[MeshPart, ...] = ()
     colliders: tuple[ColliderSpec, ...] = ()
+
+
+@dataclass(frozen=True)
+class VariantSpec:
+    """KSP ``ModulePartVariants`` texture/appearance variant."""
+
+    name: str
+    display_name: str
+    primary_color: str = "#ffffff"
+    secondary_color: str = "#40464e"
+    theme_name: str = ""
+    # Tuple of (shader_property_or_texture_key, asset_url), e.g. ("mainTextureURL", "Nova/Parts/Assets/...")
+    texture_overrides: tuple[tuple[str, str], ...] = ()
+    # Optional GameObject names to show/hide per variant
+    show_objects: tuple[str, ...] = ()
+    hide_objects: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FlagDecalSpec:
+    """Mission flag quad + KSP ``FlagDecal`` module specification."""
+
+    width: float
+    height: float
+    position_cad: Vec3
+    curve_radius: float | None = None
+    quad_name: str = "flagTransform"
+    segments: int = 12
 
 
 @dataclass(frozen=True)
@@ -170,6 +272,9 @@ class KspPart:
     cad_scale: float = 1.0  # 1.0 if build123d geometry is in metres; 0.001 if millimetres
     transforms: tuple[TransformSpec, ...] = ()
     animation: AnimationSpec | None = None
+    bake: BakeSpec | None = None
+    variants: tuple[VariantSpec, ...] = ()
+    flag_decal: FlagDecalSpec | None = None
     drag_cube_resolution: int = 96
 
 
@@ -191,7 +296,6 @@ class BuiltPart:
 
 
 def _quat_from_unity_forward(fwd: Vec3) -> Quat:
-    """Compute a Unity quaternion rotating ``(0, 0, 1)`` onto ``fwd``."""
     fx, fy, fz = fwd
     length = math.sqrt(fx * fx + fy * fy + fz * fz)
     if length < 1e-12:
@@ -209,16 +313,58 @@ def _quat_from_unity_forward(fwd: Vec3) -> Quat:
     return (ax * s, ay * s, az * s, math.cos(angle * 0.5))
 
 
+def _load_source_material_images(mat_spec: MaterialSpec) -> SourceMaterialImages:
+    """Materialize source RGBA albedo+gloss and optional RGB normal map for baking."""
+    albedo_img: Image.Image
+    normal_img: Image.Image | None = None
+
+    if isinstance(mat_spec.texture, TextureSpec):
+        albedo_img, height = generate_albedo_and_height(mat_spec.texture)
+        if mat_spec.texture.normal_map:
+            normal_img = height_to_normal_map(height, strength=mat_spec.texture.bump_strength)
+    elif isinstance(mat_spec.texture, Path):
+        albedo_img = Image.open(mat_spec.texture).convert("RGBA")
+    else:
+        c = tuple(int(max(0.0, min(1.0, ch)) * 255) for ch in mat_spec.color)
+        albedo_img = Image.new("RGBA", (16, 16), c)
+
+    if mat_spec.normal_texture is not None:
+        normal_img = Image.open(mat_spec.normal_texture).convert("RGB")
+
+    albedo_arr = np.asarray(albedo_img, dtype=np.float32) / 255.0
+    # Tint by material color
+    for ch in range(3):
+        albedo_arr[:, :, ch] *= float(mat_spec.color[ch])
+    normal_arr = (np.asarray(normal_img, dtype=np.float32) / 255.0) if normal_img is not None else None
+    return SourceMaterialImages(albedo_rgba=albedo_arr, normal_rgb=normal_arr)
+
+
+def _write_image_asset(img: Image.Image, stem: str, assets_dir: Path, *, fmt: str, normal_map: bool) -> Path:
+    ext = fmt.lower()
+    if ext == "png":
+        dest = assets_dir / f"{stem}.png"
+        img.save(dest, format="PNG", optimize=False)
+        return dest
+    if ext == "dds":
+        dest = assets_dir / f"{stem}.dds"
+        write_dds(img, dest, normal_map=normal_map)
+        return dest
+    raise ValueError(f"Unsupported texture format: {fmt!r}")
+
+
 def _build_material(
     mat_spec: MaterialSpec,
     assets_dir: Path,
     textures: list[MuTexture],
     texture_index_by_name: dict[str, int],
     written_textures: list[Path],
+    *,
+    texture_format: str = "png",
 ) -> tuple[MuMaterial, bool]:
     """Emit textures for ``mat_spec`` into ``assets_dir`` and return ``(MuMaterial, needs_tangents)``."""
     main_tex_idx = -1
     bump_tex_idx = -1
+    emissive_tex_idx = -1
 
     def register_texture(filename: str, tex_type: TextureType) -> int:
         if filename in texture_index_by_name:
@@ -228,41 +374,61 @@ def _build_material(
         texture_index_by_name[filename] = idx
         return idx
 
+    def emit_file_texture(src: Path, tex_type: TextureType) -> int:
+        if texture_format.lower() == "dds" and src.suffix.lower() != ".dds":
+            img = Image.open(src)
+            dest = _write_image_asset(img, src.stem, assets_dir, fmt="dds", normal_map=(tex_type == TextureType.NORMAL_MAP))
+            written_textures.append(dest)
+            return register_texture(dest.name, tex_type)
+        dest = assets_dir / src.name
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        written_textures.append(dest)
+        return register_texture(src.name, tex_type)
+
     if isinstance(mat_spec.texture, TextureSpec):
-        albedo_file, nrm_file = write_procedural_textures(mat_spec.texture, assets_dir)
+        albedo_file, nrm_file = write_procedural_textures(mat_spec.texture, assets_dir, fmt=texture_format)
         written_textures.append(assets_dir / albedo_file)
         main_tex_idx = register_texture(albedo_file, TextureType.TEXTURE)
         if nrm_file is not None:
             written_textures.append(assets_dir / nrm_file)
             bump_tex_idx = register_texture(nrm_file, TextureType.NORMAL_MAP)
     elif isinstance(mat_spec.texture, Path):
-        dest = assets_dir / mat_spec.texture.name
-        if mat_spec.texture.resolve() != dest.resolve():
-            shutil.copy2(mat_spec.texture, dest)
-        written_textures.append(dest)
-        main_tex_idx = register_texture(mat_spec.texture.name, TextureType.TEXTURE)
+        main_tex_idx = emit_file_texture(mat_spec.texture, TextureType.TEXTURE)
 
     if mat_spec.normal_texture is not None:
-        dest = assets_dir / mat_spec.normal_texture.name
-        if mat_spec.normal_texture.resolve() != dest.resolve():
-            shutil.copy2(mat_spec.normal_texture, dest)
-        written_textures.append(dest)
-        bump_tex_idx = register_texture(mat_spec.normal_texture.name, TextureType.NORMAL_MAP)
+        bump_tex_idx = emit_file_texture(mat_spec.normal_texture, TextureType.NORMAL_MAP)
+
+    if isinstance(mat_spec.emissive_texture, TextureSpec):
+        em_file, _ = write_procedural_textures(mat_spec.emissive_texture, assets_dir, fmt=texture_format)
+        written_textures.append(assets_dir / em_file)
+        emissive_tex_idx = register_texture(em_file, TextureType.TEXTURE)
+    elif isinstance(mat_spec.emissive_texture, Path):
+        emissive_tex_idx = emit_file_texture(mat_spec.emissive_texture, TextureType.TEXTURE)
 
     shader = mat_spec.shader
     uses_bump = bump_tex_idx >= 0 or "Bumped" in shader
     uses_spec = "Specular" in shader
+    uses_emissive = "Emissive" in shader or emissive_tex_idx >= 0 or mat_spec.emissive_color is not None
 
     props: list[MuShaderProperty] = [
         MuShaderProperty("_MainTex", ShaderPropertyType.TEX_ENV, MuTexEnv(index=main_tex_idx)),
     ]
     if bump_tex_idx >= 0:
         props.append(MuShaderProperty("_BumpMap", ShaderPropertyType.TEX_ENV, MuTexEnv(index=bump_tex_idx)))
+    if uses_emissive:
+        props.append(MuShaderProperty("_Emissive", ShaderPropertyType.TEX_ENV, MuTexEnv(index=emissive_tex_idx)))
+        props.append(
+            MuShaderProperty(
+                "_EmissiveColor",
+                ShaderPropertyType.COLOR,
+                mat_spec.emissive_color or (0.0, 0.0, 0.0, 1.0),
+            )
+        )
     props.append(MuShaderProperty("_Color", ShaderPropertyType.COLOR, mat_spec.color))
     if uses_spec:
         props.append(MuShaderProperty("_SpecColor", ShaderPropertyType.COLOR, mat_spec.spec_color))
         props.append(MuShaderProperty("_Shininess", ShaderPropertyType.RANGE, mat_spec.shininess))
-    # Standard KSP part shader uniforms (hover highlight rim, thermal glow, opacity)
     props.extend(
         [
             MuShaderProperty("_Opacity", ShaderPropertyType.RANGE, 1.0),
@@ -367,10 +533,60 @@ def _render_part_cfg(part: KspPart, drag_cube: DragCube, model_url: str) -> str:
             "\t{",
             f"\t\t{drag_cube.to_cfg_line('Default')}",
             "\t}",
-            "}",
-            "",
         ]
     )
+
+    if part.flag_decal is not None:
+        lines.extend(
+            [
+                "\tMODULE",
+                "\t{",
+                "\t\tname = FlagDecal",
+                f"\t\ttextureQuadName = {part.flag_decal.quad_name}",
+                "\t}",
+            ]
+        )
+
+    if part.variants:
+        lines.extend(
+            [
+                "\tMODULE",
+                "\t{",
+                "\t\tname = ModulePartVariants",
+                f"\t\tbaseVariant = {part.variants[0].name}",
+            ]
+        )
+        for var in part.variants:
+            lines.extend(
+                [
+                    "\t\tVARIANT",
+                    "\t\t{",
+                    f"\t\t\tname = {var.name}",
+                    f"\t\t\tdisplayName = {var.display_name}",
+                    f"\t\t\tprimaryColor = {var.primary_color}",
+                    f"\t\t\tsecondaryColor = {var.secondary_color}",
+                ]
+            )
+            if var.theme_name:
+                lines.append(f"\t\t\tthemeName = {var.theme_name}")
+            if var.texture_overrides:
+                lines.append("\t\t\tTEXTURE")
+                lines.append("\t\t\t{")
+                for k, v in var.texture_overrides:
+                    lines.append(f"\t\t\t\t{k} = {v}")
+                lines.append("\t\t\t}")
+            if var.show_objects or var.hide_objects:
+                lines.append("\t\t\tGAMEOBJECTS")
+                lines.append("\t\t\t{")
+                for obj in var.show_objects:
+                    lines.append(f"\t\t\t\t{obj} = true")
+                for obj in var.hide_objects:
+                    lines.append(f"\t\t\t\t{obj} = false")
+                lines.append("\t\t\t}")
+            lines.append("\t\t}")
+        lines.append("\t}")
+
+    lines.extend(["}", ""])
     return "\n".join(lines)
 
 
@@ -379,14 +595,9 @@ def build_part(
     out_root: str | Path,
     *,
     model_url_prefix: str = "Nova/Parts/Assets",
+    texture_format: str = "png",
 ) -> BuiltPart:
-    """Build ``part`` into the shared ``Assets/`` layout under ``out_root``.
-
-    Output layout (mirrors Squad's modern shared-texture layout):
-      - ``<out_root>/<part.name>.cfg`` (references ``MODEL { model = <model_url_prefix>/<part.name> }``)
-      - ``<out_root>/Assets/<part.name>.mu``
-      - ``<out_root>/Assets/<texture>.png`` (shared across all parts using the same material)
-    """
+    """Build ``part`` into the shared ``Assets/`` layout under ``out_root``."""
     out_root_path = Path(out_root)
     assets_dir = out_root_path / "Assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -412,6 +623,7 @@ def build_part(
                 textures,
                 texture_index_by_name,
                 written_textures,
+                texture_format=texture_format,
             )
             material_index_by_name[mp.material.name] = len(materials)
             material_needs_tangents[mp.material.name] = needs_tangents
@@ -426,6 +638,8 @@ def build_part(
             angular_deflection=mp.angular_deflection,
             scale=part.cad_scale,
             uv_scale=mp.uv_scale,
+            uv_projection=mp.uv_projection,
+            uv_cylindrical_tiles=mp.uv_cylindrical_tiles,
             include_tangents=needs_tangents,
         )
         visual_meshes.append(mu_mesh)
@@ -471,13 +685,129 @@ def build_part(
         )
 
     children: list[MuObject] = []
-    for mp in part.meshes:
-        children.append(build_mesh_obj(mp))
+
+    if part.bake is not None and part.meshes:
+        # Stage 2 baked path: unwrap top-level visual meshes into one UV atlas,
+        # bake AO + convex edge wear + concave crevice grime + per-material textures.
+        src_mat_specs: list[MaterialSpec] = []
+        src_mat_ids: dict[str, int] = {}
+        tess_inputs: list[tuple[MuMesh, int]] = []
+        for mp in part.meshes:
+            if mp.material.name not in src_mat_ids:
+                src_mat_ids[mp.material.name] = len(src_mat_specs)
+                src_mat_specs.append(mp.material)
+            m = tessellate_shape(
+                mp.shape,
+                linear_deflection=mp.linear_deflection,
+                angular_deflection=mp.angular_deflection,
+                scale=part.cad_scale,
+                uv_scale=mp.uv_scale,
+                uv_projection=mp.uv_projection,
+                uv_cylindrical_tiles=mp.uv_cylindrical_tiles,
+                include_tangents=False,
+            )
+            tess_inputs.append((m, src_mat_ids[mp.material.name]))
+
+        atlas_res = unwrap_atlas(
+            tess_inputs,
+            resolution=part.bake.resolution,
+            padding=part.bake.padding,
+            include_tangents=True,
+        )
+        src_images = [_load_source_material_images(ms) for ms in src_mat_specs]
+        baked = bake_atlas_maps(atlas_res, src_images, part.bake)
+
+        albedo_path = _write_image_asset(
+            baked.albedo, f"{part.name}_baked", assets_dir, fmt=texture_format, normal_map=False
+        )
+        normal_path = _write_image_asset(
+            baked.normal, f"{part.name}_baked_NRM", assets_dir, fmt=texture_format, normal_map=True
+        )
+        written_textures.extend([albedo_path, normal_path])
+
+        albedo_idx = len(textures)
+        textures.append(MuTexture(name=albedo_path.name, tex_type=TextureType.TEXTURE))
+        texture_index_by_name[albedo_path.name] = albedo_idx
+        normal_idx = len(textures)
+        textures.append(MuTexture(name=normal_path.name, tex_type=TextureType.NORMAL_MAP))
+        texture_index_by_name[normal_path.name] = normal_idx
+
+        avg_shininess = sum(ms.shininess for ms in src_mat_specs) / len(src_mat_specs)
+        avg_spec = tuple(
+            sum(ms.spec_color[c] for ms in src_mat_specs) / len(src_mat_specs) for c in range(4)
+        )
+        baked_mat_idx = len(materials)
+        materials.append(
+            MuMaterial(
+                name=f"{part.name}_baked",
+                shader="KSP/Bumped Specular",
+                properties=[
+                    MuShaderProperty("_MainTex", ShaderPropertyType.TEX_ENV, MuTexEnv(index=albedo_idx)),
+                    MuShaderProperty("_BumpMap", ShaderPropertyType.TEX_ENV, MuTexEnv(index=normal_idx)),
+                    MuShaderProperty("_Color", ShaderPropertyType.COLOR, (1.0, 1.0, 1.0, 1.0)),
+                    MuShaderProperty("_SpecColor", ShaderPropertyType.COLOR, avg_spec),
+                    MuShaderProperty("_Shininess", ShaderPropertyType.RANGE, avg_shininess),
+                    MuShaderProperty("_Opacity", ShaderPropertyType.RANGE, 1.0),
+                    MuShaderProperty("_RimFalloff", ShaderPropertyType.RANGE, 0.1),
+                    MuShaderProperty("_RimColor", ShaderPropertyType.COLOR, (0.0, 0.0, 0.0, 0.0)),
+                    MuShaderProperty("_TemperatureColor", ShaderPropertyType.COLOR, (0.0, 0.0, 0.0, 0.0)),
+                    MuShaderProperty("_BurnColor", ShaderPropertyType.COLOR, (1.0, 1.0, 1.0, 1.0)),
+                    MuShaderProperty("_UnderwaterFogFactor", ShaderPropertyType.RANGE, 0.0),
+                ],
+            )
+        )
+
+        visual_meshes.append(atlas_res.mesh)
+        total_verts += len(atlas_res.mesh.verts)
+        total_tris += sum(len(s) // 3 for s in atlas_res.mesh.submeshes)
+        children.append(
+            MuObject(
+                name=f"{part.name}_mesh",
+                tag_and_layer=MuTagAndLayer(tag="Untagged", layer=0),
+                mesh=atlas_res.mesh,
+                renderer=MuRenderer(materials=[baked_mat_idx]),
+            )
+        )
+    else:
+        for mp in part.meshes:
+            children.append(build_mesh_obj(mp))
+
     for col_spec in part.colliders:
         children.append(_collider_to_mu_object(col_spec, scale=part.cad_scale))
         total_colliders += 1
+
     for tr in part.transforms:
         children.append(build_transform_obj(tr))
+
+    if part.flag_decal is not None:
+        fd = part.flag_decal
+        fv, fn, fuv, fidx = flag_quad(
+            fd.width * part.cad_scale,
+            fd.height * part.cad_scale,
+            position=tuple(c * part.cad_scale for c in fd.position_cad),
+            curve_radius=(fd.curve_radius * part.cad_scale) if fd.curve_radius is not None else None,
+            segments=fd.segments,
+        )
+        flag_mat_idx = len(materials)
+        materials.append(
+            MuMaterial(
+                name=f"{part.name}_flag",
+                shader="KSP/Alpha/Cutoff",
+                properties=[
+                    MuShaderProperty("_MainTex", ShaderPropertyType.TEX_ENV, MuTexEnv(index=-1)),
+                    MuShaderProperty("_Color", ShaderPropertyType.COLOR, (1.0, 1.0, 1.0, 1.0)),
+                    MuShaderProperty("_Cutoff", ShaderPropertyType.RANGE, 0.5),
+                ],
+            )
+        )
+        children.append(
+            MuObject(
+                name=fd.quad_name,
+                tag_and_layer=MuTagAndLayer(tag="Untagged", layer=0),
+                mesh=MuMesh(verts=fv, normals=fn, uvs=fuv, submeshes=[fidx]),
+                renderer=MuRenderer(materials=[flag_mat_idx], cast_shadows=False, receive_shadows=True),
+            )
+        )
 
     bounds_center, bounds_size = mesh_bounds(visual_meshes)
     mu_anim = part.animation.to_mu(bounds_center, bounds_size) if part.animation is not None else None

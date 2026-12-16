@@ -171,3 +171,59 @@ def panel_plate(width: float, length: float, thickness: float, *, bevel: float =
         b = min(bevel, thickness * 0.35, width * 0.1, length * 0.1)
         plate = chamfer(plate.edges(), length=b)
     return plate
+
+
+def flag_quad(
+    width: float,
+    height: float,
+    *,
+    position: Sequence[float] = (0.0, 0.0, 0.0),
+    curve_radius: float | None = None,
+    segments: int = 12,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float]], list[int]]:
+    """Generate a Unity-space mission flag quad (flat or wrapped around a cylinder).
+
+    Returns ``(verts, normals, uvs, indices)`` in Unity Y-up coordinates facing
+    ``+Z`` (flat) or radially outward around ``+Z`` (curved) with exact ``[0, 1]^2``
+    UVs for KSP's ``FlagDecal`` module.
+    """
+    from .tessellate import cad_to_unity_point
+
+    cx, cy, cz = cad_to_unity_point(position[0], position[1], position[2])
+    verts: list[tuple[float, float, float]] = []
+    normals: list[tuple[float, float, float]] = []
+    uvs: list[tuple[float, float]] = []
+    indices: list[int] = []
+
+    cols = max(1, segments) if curve_radius is not None else 1
+    for i in range(cols + 1):
+        u = i / cols
+        if curve_radius is not None:
+            arc = width / curve_radius
+            theta = (u - 0.5) * arc
+            x = cx + curve_radius * math.sin(theta)
+            z = cz + curve_radius * (math.cos(theta) - 1.0)
+            nx, nz = math.sin(theta), math.cos(theta)
+        else:
+            x = cx + (u - 0.5) * width
+            z = cz
+            nx, nz = 0.0, 1.0
+
+        # Bottom (v=0) and top (v=1) vertices
+        verts.append((x, cy - height * 0.5, z))
+        normals.append((nx, 0.0, nz))
+        uvs.append((u, 0.0))
+
+        verts.append((x, cy + height * 0.5, z))
+        normals.append((nx, 0.0, nz))
+        uvs.append((u, 1.0))
+
+    for i in range(cols):
+        b0 = i * 2
+        t0 = b0 + 1
+        b1 = b0 + 2
+        t1 = b0 + 3
+        # Unity LH clockwise outward winding facing +Z: cross(v1-v0, v2-v0) = +Z
+        indices.extend((b0, t0, t1, b0, t1, b1))
+
+    return verts, normals, uvs, indices
