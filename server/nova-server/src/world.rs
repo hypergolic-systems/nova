@@ -591,10 +591,16 @@ impl Vessel {
         })
     }
 
-    /// Whether it has a command part with no seats: a core, commanded
-    /// with a store or without one.
-    fn has_core(&self) -> bool {
-        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command && d.seats.is_empty()))
+    /// Its cores: command parts with no seats, commanded with a store or
+    /// without one.
+    fn cores(&self) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter(|p| p.def().is_some_and(|d| d.command && d.seats.is_empty()))
+    }
+
+    /// Whether it has anything to command it from: a command part, or a
+    /// seat at a console. Wreckage and a dropped stage have neither.
+    pub fn has_command_hardware(&self) -> bool {
+        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command || d.seats.iter().any(|s| s.console.is_some())))
     }
 
     /// Where the vessel's authority comes from at `ut` (CMD-5, crew seats
@@ -607,8 +613,7 @@ impl Vessel {
         if self.primary_probe().and_then(|p| p.commands).is_some_and(|l| l.at(ut) > 0.0) {
             return AuthoritySource::Store;
         }
-        let unlimited = self.parts.iter().any(|p| p.commands.is_none() && p.def().is_some_and(|d| d.command && d.seats.is_empty()));
-        if unlimited {
+        if self.cores().any(|p| p.commands.is_none()) {
             AuthoritySource::Unlimited
         } else {
             AuthoritySource::None
@@ -624,7 +629,7 @@ impl Vessel {
     /// Controls, or a core (crew seats design §4). An empty crewed pod
     /// cannot be controlled.
     pub fn controllable(&self, roster: &[Kerbal]) -> bool {
-        self.pilot_at(roster, catalog::Console::Flight) || self.has_core()
+        self.pilot_at(roster, catalog::Console::Flight) || self.cores().next().is_some()
     }
 
     pub fn root(&self) -> PartId {
@@ -972,7 +977,9 @@ pub fn engine_demand(vessel: &Vessel, part: &Part, roster: &[Kerbal], ut: f64) -
     match part.def().and_then(|d| d.engine.as_ref()) {
         Some(e) if e.solid => 1.0,
         // A vessel with no authority cannot throttle (ENG-12, CMD-5).
-        Some(_) if !vessel.authority(roster, ut) => 0.0,
+        // Wreckage and a dropped stage have nothing to command them from:
+        // their engines stay ignited at the throttle they had (ENG-9).
+        Some(_) if vessel.has_command_hardware() && !vessel.authority(roster, ut) => 0.0,
         Some(_) => vessel.throttle.clamp(0.0, 1.0),
         None => 0.0,
     }

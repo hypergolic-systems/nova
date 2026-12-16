@@ -60,6 +60,11 @@ fn catalog() -> Catalog {
     c.insert_craft_for_test(craft("lander", &["pod"]));
     c.insert_craft_for_test(craft("hitchhiker", &["cabin"]));
     c.insert_craft_for_test(craft("tug", &["probeCore", "pod"]));
+    // A core with the pod on a decoupler the first stage fires.
+    let mut drop_pod = craft("drop-pod", &["probeCore", "decoupler", "pod"]);
+    drop_pod.parts[1].stage = Some(0);
+    drop_pod.parts[2].parent = Some(1);
+    c.insert_craft_for_test(drop_pod);
     // A pod with a probe core's store and an engine the first stage lights.
     let mut piloted = craft("piloted", &["pod", "storeCore", "boosterTank", "boosterEngine"]);
     piloted.parts[3].parent = Some(2);
@@ -343,6 +348,26 @@ fn crew_seats_keep_their_index_through_save_and_breakup() {
     assert_eq!(w.vessels[&r.vessel].crew_count(), 0);
     let back = nova_server::save::decode_with(&catalog(), &nova_server::save::encode(&w)).unwrap();
     assert_eq!(back.vessels[&piece].part(pod).unwrap().crew, gaps, "save and load after the break-up");
+
+    // Staging: the server's own separation carries the pod away, its
+    // kerbals in their seats. The gap is made in a save the core loads.
+    let mut rig = Rig::new("gaps-staged");
+    let r = rig.launch("drop-pod", &["Jebediah Kerman"]);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let mut w = rig.core.world().clone();
+    let pod = w.vessels[&r.vessel].parts[2].id;
+    w.vessels.get_mut(&r.vessel).unwrap().part_mut(pod).unwrap().crew = gaps.clone();
+    let path = rig.data_dir.join("saves").join("gaps.nvs");
+    nova_server::save::write_atomic(&path, &nova_server::save::encode(&w)).unwrap();
+    assert_eq!(rig.command(cp::command::Op::LoadGame(cp::LoadGame { name: "gaps".into() })).status, cp::Status::Ok as i32);
+    assert_eq!(rig.core.world().vessels[&r.vessel].part(pod).unwrap().crew, gaps, "loaded");
+    assert_eq!(rig.command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let w = rig.core.world();
+    let carried = w.find_part(pod).expect("the pod still exists");
+    assert_ne!(carried, r.vessel, "the pod left with the decoupler");
+    assert_eq!(w.vessels[&carried].part(pod).unwrap().crew, gaps, "staging");
+    assert_eq!(w.vessels[&carried].kind, VesselKind::Ship);
+    assert_eq!(w.vessels[&r.vessel].crew_count(), 0);
 }
 
 #[test]

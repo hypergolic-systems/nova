@@ -425,7 +425,9 @@ pub fn encode(world: &World) -> Vec<u8> {
     to_proto(world).encode_to_vec()
 }
 
-fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
+/// A vessel, and whether the save said what kind it is (if not, it is
+/// classified once its crew is seated).
+fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Vessel, bool), SaveError> {
     let structure = pv.structure.as_ref().ok_or_else(|| SaveError::Invalid("vessel without structure".into()))?;
     let id = structure.persistent_id;
     if id == 0 {
@@ -694,10 +696,13 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         sunlit: true,
         fault: None,
     };
-    vessel.kind = kind_from_i32(state.vessel_type).unwrap_or_else(|| vessel.classify(&[]));
+    let saved_kind = kind_from_i32(state.vessel_type);
+    if let Some(kind) = saved_kind {
+        vessel.kind = kind;
+    }
     // Never an id one of its stages has.
     vessel.next_stage_id = flight.next_stage_id.max(vessel.stages.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1));
-    Ok(vessel)
+    Ok((vessel, saved_kind.is_some()))
 }
 
 /// A vessel's stages as saved: parts it does not have are dropped, and a
@@ -739,8 +744,12 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     world.ut = ut;
     world.scene = scene_from_i32(game.scene);
     let mut part_ids = BTreeSet::new();
+    let mut unclassified = Vec::new();
     for pv in &file.vessels {
-        let v = vessel_from_proto(catalog, pv, ut)?;
+        let (v, kind_saved) = vessel_from_proto(catalog, pv, ut)?;
+        if !kind_saved {
+            unclassified.push(v.id);
+        }
         for p in &v.parts {
             if !part_ids.insert(p.id) {
                 return invalid(format!("part id {} is used twice", p.id));
@@ -794,6 +803,12 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
             return invalid(format!("{name} is in seat {seat} of part {part}, which someone else is in"));
         }
         *slot = Some(name);
+    }
+    // A vessel whose kind the save does not give, from its parts and crew.
+    for id in unclassified {
+        if let Some(v) = world.vessels.get_mut(&id) {
+            v.kind = v.classify(&world.roster);
+        }
     }
     if let Some(d) = &file.editor_craft {
         let doc = CraftDoc::from_proto(catalog, d).map_err(SaveError::Invalid)?;

@@ -2972,19 +2972,20 @@ mod tests {
         assert!((b.level.rate + 30.0 + cooler_watts()).abs() < 1e-9, "the avionics and the cooler: {}", b.level.rate);
         assert!((w.vessels[&v].mass(10.0) - (mass_before - 80.0)).abs() < 1e-9);
 
-        // Staging: the booster leaves. Each half has its own simulation.
-        // The booster has no command part, so no authority: its liquid
-        // engine takes no throttle (CMD-5) and its tank holds what it had.
+        // Staging: the booster leaves, still burning. Each half has its own
+        // simulation; the booster's tank carries on along its segment.
         let decoupler = part(&w, v, "decoupler").id;
         let set = crate::world::subtree(&w.vessels[&v], decoupler);
+        let tank_before = part(&w, v, "boosterTank").tanks.clone();
         let debris = w.split(v, &[(set, None)]).unwrap()[0];
-        let left = total(&w, debris, "RP-1", 10.0);
         w.vessels.get_mut(&debris).unwrap().throttle = 1.0;
         let changes = sims.sync(&mut w, &bodies());
         assert!(!changes.contains_key(&v), "nothing on the upper stage changed: {changes:?}");
-        assert_eq!(part(&w, debris, "boosterEngine").thrust_fraction, 0.0);
+        assert_eq!(part(&w, debris, "boosterTank").tanks, tank_before);
+        assert_eq!(part(&w, debris, "boosterEngine").thrust_fraction, 1.0);
+        let rp1 = flows("boosterEngine")[0].1;
         sims.advance(&mut w, &bodies(), 20.0);
-        assert!((total(&w, debris, "RP-1", 20.0) - left).abs() < 1e-9);
+        assert!((total(&w, debris, "RP-1", 20.0) - (1350.0 - 20.0 * rp1)).abs() < 1e-9);
     }
 
     // ---- Sunlight, the fuel cell and long spans ----------------------------
