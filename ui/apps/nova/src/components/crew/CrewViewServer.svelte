@@ -23,6 +23,7 @@
     const titles = new Map<number, string>();
     if (structure.data?.vessel === c.vessel) for (const p of structure.data.parts) titles.set(p.id, p.title || p.name);
     return c.parts
+      .map((p) => ({ part: p.part, seats: p.seats.length, kerbals: p.seats.flatMap((s) => (s.kerbal ? [s.kerbal] : [])) }))
       .filter((p) => p.kerbals.length > 0)
       .map((p) => ({
         key: String(p.part),

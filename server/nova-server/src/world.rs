@@ -1122,6 +1122,18 @@ pub enum AuthoritySource {
     None,
 }
 
+impl AuthoritySource {
+    /// The name VESSEL_COMMS gives it: "" for none.
+    pub fn key(self) -> &'static str {
+        match self {
+            AuthoritySource::Pilot => "pilot",
+            AuthoritySource::Store => "store",
+            AuthoritySource::Unlimited => "unlimited",
+            AuthoritySource::None => "",
+        }
+    }
+}
+
 /// One of the space programme's kerbals (crew.md CREW-1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kerbal {

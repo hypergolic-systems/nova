@@ -88,6 +88,7 @@ struct Rig {
     now: f64,
     next: u32,
     crew: Vec<tp::VesselCrew>,
+    comms: Vec<tp::VesselComms>,
     vessels: Vec<tp::VesselSummary>,
 }
 
@@ -105,7 +106,7 @@ impl Rig {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(cfg, catalog()), data_dir, now: 0.0, next: 1, crew: vec![], vessels: vec![] };
+        let mut rig = Rig { core: Core::with_catalog(cfg, catalog()), data_dir, now: 0.0, next: 1, crew: vec![], comms: vec![], vessels: vec![] };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -123,6 +124,7 @@ impl Rig {
                 if let Some(Ev::Data(d)) = &e.kind {
                     match &d.payload {
                         Some(Payload::Crew(c)) => self.crew.push(c.clone()),
+                        Some(Payload::Comms(c)) => self.comms.push(c.clone()),
                         Some(Payload::Vessels(l)) => self.vessels.extend(l.vessels.iter().cloned()),
                         _ => {}
                     }
@@ -182,8 +184,14 @@ impl Rig {
         self.crew.iter().rev().find(|c| c.vessel == vessel).cloned().expect("a VESSEL_CREW frame")
     }
 
+    fn subscribe_comms(&mut self, vessel: u32) -> tp::VesselComms {
+        self.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 200 + vessel, topic: Some(tp::TopicRef { kind: TopicKind::VesselComms as i32, id: vessel }) }));
+        self.comms.iter().rev().find(|c| c.vessel == vessel).cloned().expect("a VESSEL_COMMS frame")
+    }
+
+    /// The kerbals aboard each part, in seat order, empty seats left out.
     fn names(c: &tp::VesselCrew) -> Vec<Vec<String>> {
-        c.parts.iter().map(|p| p.kerbals.iter().map(|k| k.name.clone()).collect()).collect()
+        c.parts.iter().map(|p| p.seats.iter().filter_map(|s| s.kerbal.as_ref()).map(|k| k.name.clone()).collect()).collect()
     }
 }
 
@@ -211,8 +219,8 @@ fn crew_2_3_a_launch_with_no_crew_named_is_prefilled_and_the_vessel_says_who_is_
     // The pod's Pilot and Engineer seats; its untitled seat and the cabin's stay empty.
     assert_eq!(seats_of(rig.core.world(), r.vessel), vec![vec![Some("Jebediah Kerman".into()), Some("Bill Kerman".into()), None], vec![None, None]]);
     assert_eq!(Rig::names(&c), vec![vec!["Jebediah Kerman", "Bill Kerman"], vec![]]);
-    assert_eq!(c.parts.iter().map(|p| p.seats).collect::<Vec<_>>(), vec![3, 2]);
-    assert_eq!(c.parts[0].kerbals[0].r#trait, "Pilot");
+    assert_eq!(c.parts.iter().map(|p| p.seats.len()).collect::<Vec<_>>(), vec![3, 2]);
+    assert_eq!(c.parts[0].seats[0].kerbal.as_ref().unwrap().r#trait, "Pilot");
     let summary = rig.vessels.iter().rev().find(|v| v.id == r.vessel).unwrap();
     assert_eq!(summary.crew, 2);
     assert_eq!(summary.kind(), tp::VesselKind::Ship, "a crewed vessel is a ship");
@@ -263,6 +271,42 @@ fn crew_6_a_save_keeps_the_roster_and_who_sits_where() {
     assert_eq!(back.roster, w.roster);
     let seats = |w: &nova_server::world::World| -> Vec<Vec<Option<String>>> { w.vessels[&r.vessel].parts.iter().map(|p| p.crew.clone()).collect() };
     assert_eq!(seats(&back), seats(&w));
+}
+
+#[test]
+fn vessel_crew_lists_every_seat_with_title_console_and_kerbal() {
+    // seats §7 (CREW-7): every seat of every crewed part, in seat order,
+    // empty seats included, with its title ("" untitled), its console and
+    // who sits in it.
+    let mut rig = Rig::new("crew-seats");
+    let r = rig.launch("lander", &["Jebediah Kerman"]);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let c = rig.subscribe_crew(r.vessel);
+    assert_eq!(c.parts.len(), 1);
+    let seats: Vec<(&str, &str, Option<&str>)> = c.parts[0].seats.iter().map(|s| (s.title.as_str(), s.console.as_str(), s.kerbal.as_ref().map(|k| k.name.as_str()))).collect();
+    assert_eq!(seats, vec![("Pilot", "flight", Some("Jebediah Kerman")), ("Engineer", "engineering", None), ("", "", None)]);
+    let jeb = c.parts[0].seats[0].kerbal.as_ref().unwrap();
+    assert_eq!(jeb.r#trait, "Pilot");
+}
+
+#[test]
+fn comms_says_where_authority_comes_from() {
+    // seats §7, §4, CMD-5: a pilot at Flight Controls, else the primary
+    // store, else a core with no store; "" for none.
+    let cases: [(&str, &str, &str); 4] = [
+        ("lander", "Jebediah Kerman", "pilot"),
+        ("piloted", "Bob Kerman", "store"),
+        ("tug", "Bob Kerman", "unlimited"),
+        ("lander", "Bob Kerman", ""),
+    ];
+    for (craft, kerbal, source) in cases {
+        let mut rig = Rig::new(&format!("source-{craft}-{source}"));
+        let r = rig.launch(craft, &[kerbal]);
+        assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+        let c = rig.subscribe_comms(r.vessel);
+        assert_eq!(c.authority_source, source, "{craft} with {kerbal}");
+        assert_eq!(c.authority, !source.is_empty(), "{craft} with {kerbal}");
+    }
 }
 
 /// The crew of each part of `vessel`, seat by seat.

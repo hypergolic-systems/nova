@@ -655,6 +655,7 @@ fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms
             })
             .collect(),
         authority: v.authority(roster, ut),
+        authority_source: v.authority_source(roster, ut).key().to_string(),
     })
 }
 
@@ -744,23 +745,27 @@ fn crew_payload(world: &crate::world::World, v: &Vessel) -> Payload {
             .parts
             .iter()
             .filter(|p| p.def().is_some_and(|d| !d.seats.is_empty()) || p.crew.iter().any(Option::is_some))
-            .map(|p| pb::CrewPart {
-                part: p.id,
-                seats: p.def().map_or(0, |d| d.seats.len() as u32),
-                kerbals: p
-                    .crew
-                    .iter()
-                    .flatten()
-                    .map(|name| {
-                        let k = world.roster.iter().find(|k| &k.name == name);
-                        pb::CrewMember {
-                            name: name.clone(),
-                            r#trait: k.map_or("", |k| k.r#trait.name()).to_string(),
-                            veteran: k.is_some_and(|k| k.veteran),
-                            gender: k.map_or(0, |k| k.gender),
-                        }
-                    })
-                    .collect(),
+            .map(|p| {
+                let defs = p.def().map_or(&[][..], |d| &d.seats[..]);
+                let member = |name: &String| {
+                    let k = world.roster.iter().find(|k| &k.name == name);
+                    pb::CrewMember {
+                        name: name.clone(),
+                        r#trait: k.map_or("", |k| k.r#trait.name()).to_string(),
+                        veteran: k.is_some_and(|k| k.veteran),
+                        gender: k.map_or(0, |k| k.gender),
+                    }
+                };
+                pb::CrewPart {
+                    part: p.id,
+                    seats: (0..defs.len().max(p.crew.len()))
+                        .map(|i| pb::CrewSeat {
+                            title: p.seat_titles.get(i).cloned().unwrap_or_default(),
+                            console: defs.get(i).and_then(|s| s.console).map_or("", |c| c.key()).to_string(),
+                            kerbal: p.crew.get(i).and_then(Option::as_ref).map(member),
+                        })
+                        .collect(),
+                }
             })
             .collect(),
     })

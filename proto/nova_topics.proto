@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 28;
+  PROTOCOL_VERSION_CURRENT = 29;
 }
 
 // ---------------------------------------------------------------------------
@@ -679,6 +679,10 @@ message VesselComms {
   // Whether the vessel can be commanded now: it has no store, or its
   // primary core's is not empty (CMD-5).
   bool authority = 15;
+  // Where that authority comes from (crew seats design §4): "pilot" (a
+  // kerbal who can fly, at Flight Controls), "store" (the primary core's
+  // store of commands), "unlimited" (a core with no store), or "" for none.
+  string authority_source = 16;
 }
 
 message CommandStore {
@@ -1776,8 +1780,14 @@ message VesselCrew {
 
 message CrewPart {
   uint32 part = 1;
-  uint32 seats = 2;
-  repeated CrewMember kerbals = 3;  // in seat order
+  // One per seat of the part, in seat order, empty seats included.
+  repeated CrewSeat seats = 4;
+}
+
+message CrewSeat {
+  string title = 1;        // the seat's title; "" untitled (shown as Passenger)
+  string console = 2;      // "flight", "engineering", "remote"; "" a plain seat
+  CrewMember kerbal = 3;   // absent for an empty seat
 }
 
 message CrewMember {
