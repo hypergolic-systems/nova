@@ -898,6 +898,21 @@ impl Session {
         assert_eq!(result.status, OK, "{}", result.message);
     }
 
+    /// A topic command's result, whatever it is.
+    fn ui_result(&mut self, op: Op) -> tp::CommandResult {
+        let id = self.next;
+        self.next += 1;
+        let out = self.topic(tp::client_message::Kind::Command(tp::Command { id, op: Some(op) }));
+        out.topics
+            .iter()
+            .flat_map(|(_, m)| &m.events)
+            .find_map(|e| match &e.kind {
+                Some(Ev::Result(r)) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("a command result")
+    }
+
     fn transcript(&self) -> String {
         self.outs.iter().map(|o| format!("{:?}\n{:?}\n", o.control, o.topics)).collect()
     }
@@ -2501,7 +2516,17 @@ fn eng22_the_catalogue_says_what_an_engine_is_before_it_is_placed() {
 // ---- The editor's toolbar (protocol 13) ------------------------------------
 
 fn action(kind: tp::EditorActionKind, arg: u32) -> Op {
-    Op::EditorAction(tp::EditorAction { kind: kind as i32, arg })
+    Op::EditorAction(tp::EditorAction { kind: kind as i32, arg, part: String::new() })
+}
+
+fn pick(part: &str) -> Op {
+    Op::EditorAction(tp::EditorAction { kind: tp::EditorActionKind::PickPart as i32, arg: 0, part: part.into() })
+}
+
+/// What KSP was told to do since `from`, as (kind, arg, part).
+fn told_parts(c: &mut ScriptedClient, from: usize) -> Vec<(i32, u32, String)> {
+    c.catch_up().unwrap();
+    c.editor_actions[from..].iter().map(|a| (a.kind, a.arg, a.part.clone())).collect()
 }
 
 /// What KSP was told to do since `from`, as (kind, arg).
@@ -2541,6 +2566,88 @@ fn an_editor_action_in_the_editor_is_passed_on_to_ksp_once_as_it_was_sent() {
 }
 
 #[test]
+fn a_pick_names_a_catalogue_part_and_reaches_ksp() {
+    use tp::EditorActionKind as K;
+    let (_server, mut c, mut ui) = in_the_editor();
+    ok(&mut ui, pick("vacEngine"));
+    // Passed on as it was sent: the part's KSP name, and no argument.
+    assert_eq!(told_parts(&mut c, 0), vec![(K::PickPart as i32, 0, "vacEngine".to_string())]);
+    assert_eq!(cp::EditorActionKind::PickPart as i32, K::PickPart as i32);
+    // A pick does not touch the document: a part enters it when stock's
+    // editor attaches it and the structure report says so.
+    let doc = craft(&mut ui);
+    assert_eq!((doc.undo_steps, doc.redo_steps, doc.parts.len()), (0, 0, 0));
+}
+
+#[test]
+fn a_pick_of_a_part_not_in_the_catalogue_is_refused() {
+    let (_server, mut c, mut ui) = in_the_editor();
+    let (result, _) = ui.command(pick("noSuchPart")).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32, "{}", result.message);
+    assert!(result.message.contains("noSuchPart"), "{}", result.message);
+    // A pick that names nothing.
+    let (result, _) = ui.command(pick("")).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32, "{}", result.message);
+    assert!(!result.message.is_empty());
+    assert_eq!(told_parts(&mut c, 0), vec![]);
+}
+
+#[test]
+fn a_pick_of_a_part_ksp_has_but_nova_does_not_simulate_names_it_by_title() {
+    // The slice's seven stock parts' configs, and the definitions of all
+    // but the LV-T45: KSP has a title for it, Nova has no design.
+    let name = "liquidEngine2.v2";
+    let definitions = common::copy_dir(&common::slice_definitions(), "pick-title");
+    std::fs::remove_file(definitions.join(format!("Parts/Stock/{name}.toml"))).unwrap();
+    let catalog = Catalog::from_dirs(Some(&common::stock_shaped_gamedata()), &[definitions, common::extracted_definitions()]);
+    assert!(catalog.part(name).is_none());
+    let title = catalog.title_of(name);
+    assert_ne!(title, name);
+    let mut s = Session::new("pick-title", catalog);
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    let result = s.ui_result(pick(name));
+    assert_eq!(result.status, tp::CommandStatus::InvalidArgument as i32, "{}", result.message);
+    assert!(result.message.contains(&title), "{}", result.message);
+    assert!(!result.message.contains(name), "{}", result.message);
+}
+
+#[test]
+fn pick_and_discard_are_refused_outside_the_editor_and_without_ksp() {
+    use tp::EditorActionKind as K;
+    let (_server, mut c, mut ui) = in_the_editor();
+    c.request_scene(cp::Scene::SpaceCenter).unwrap();
+    assert_eq!(c.scene, cp::Scene::SpaceCenter);
+    for op in [pick("vacEngine"), action(K::DiscardHeld, 0)] {
+        let (result, _) = ui.command(op).unwrap();
+        assert_eq!(result.status, tp::CommandStatus::Unavailable as i32);
+        assert_eq!(result.message, "the game is not in the editor");
+    }
+    assert_eq!(told_parts(&mut c, 0), vec![]);
+
+    // In the editor, with KSP gone.
+    let mut s = Session::new("pick-no-ksp", stock_catalog());
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    s.feed(Input::ControlClosed(KSP));
+    for op in [pick("liquidEngine2.v2"), action(K::DiscardHeld, 0)] {
+        let sent = s.outs.len();
+        let result = s.ui_result(op);
+        assert_eq!(result.status, tp::CommandStatus::Unavailable as i32);
+        assert_eq!(result.message, "KSP is not connected");
+        assert!(s.outs[sent..].iter().all(|o| o.control.is_empty()), "nothing is sent to a client that is not there");
+    }
+}
+
+#[test]
+fn discard_reaches_ksp_with_no_part() {
+    use tp::EditorActionKind as K;
+    let (_server, mut c, mut ui) = in_the_editor();
+    // A stray part name on a throw-away is not passed on.
+    ok(&mut ui, Op::EditorAction(tp::EditorAction { kind: K::DiscardHeld as i32, arg: 7, part: "vacEngine".into() }));
+    assert_eq!(told_parts(&mut c, 0), vec![(K::DiscardHeld as i32, 0, String::new())]);
+    assert_eq!(cp::EditorActionKind::DiscardHeld as i32, K::DiscardHeld as i32);
+}
+
+#[test]
 fn launch_from_the_toolbar_is_refused_with_the_reason_while_the_craft_cannot_be_launched() {
     use tp::EditorActionKind as K;
     let (_server, mut c, mut ui) = in_the_editor();
@@ -2564,9 +2671,9 @@ fn an_editor_action_that_is_not_one_or_comes_outside_the_editor_is_refused_and_n
     use tp::EditorActionKind as K;
     let (_server, mut c, mut ui) = in_the_editor();
     for op in [
-        Op::EditorAction(tp::EditorAction { kind: K::Unspecified as i32, arg: 0 }),
-        Op::EditorAction(tp::EditorAction { kind: 99, arg: 0 }),
-        Op::EditorAction(tp::EditorAction { kind: -1, arg: 0 }),
+        Op::EditorAction(tp::EditorAction { kind: K::Unspecified as i32, arg: 0, part: String::new() }),
+        Op::EditorAction(tp::EditorAction { kind: 99, arg: 0, part: String::new() }),
+        Op::EditorAction(tp::EditorAction { kind: -1, arg: 0, part: String::new() }),
         action(K::Tool, 4),
         action(K::Tool, u32::MAX),
         action(K::Symmetry, 2),

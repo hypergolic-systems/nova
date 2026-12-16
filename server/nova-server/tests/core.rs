@@ -385,7 +385,7 @@ fn an_editor_action_with_no_ksp_to_carry_it_out_is_unavailable() {
     let out = c.handle(1.0, command(2, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 })));
     assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.status == cp::Status::Ok as i32)));
     c.handle(1.1, Input::ControlClosed(KSP));
-    let action = tp::EditorAction { kind: tp::EditorActionKind::Tool as i32, arg: 1 };
+    let action = tp::EditorAction { kind: tp::EditorActionKind::Tool as i32, arg: 1, part: String::new() };
     let out = c.handle(1.2, topic(tp::client_message::Kind::Command(tp::Command { id: 7, op: Some(tp::command::Op::EditorAction(action)) })));
     let result = topic_events(&out)
         .into_iter()

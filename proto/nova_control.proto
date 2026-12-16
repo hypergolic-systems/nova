@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 12;
+  PROTOCOL_VERSION_CURRENT = 13;
 }
 
 // ---------------------------------------------------------------------------
@@ -861,6 +861,9 @@ message EditorAction {
   // TOOL: 0 place, 1 offset, 2 rotate, 3 re-root. SYMMETRY: 0 one step
   // more, 1 one step fewer. Zero otherwise.
   uint32 arg = 2;
+  // PICK_PART: the KSP name of the part to pick up, a part the server's
+  // catalogue has. Empty otherwise.
+  string part = 3;
 }
 
 enum EditorActionKind {
@@ -878,6 +881,13 @@ enum EditorActionKind {
   EDITOR_ACTION_KIND_LAUNCH = 6;
   // Leave for the space centre: the client sends RequestScene.
   EDITOR_ACTION_KIND_EXIT = 7;
+  // Put a new part (`part`) in the player's hand, as a tap on its icon in
+  // stock's parts list does: while something is held, that throws the held
+  // part or subtree away and picks nothing up.
+  EDITOR_ACTION_KIND_PICK_PART = 8;
+  // Throw away what the player holds, as a tap on the background of stock's
+  // parts list does. Nothing held: nothing happens.
+  EDITOR_ACTION_KIND_DISCARD_HELD = 9;
 }
 
 message StructureChanged {

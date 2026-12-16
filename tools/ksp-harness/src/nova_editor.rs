@@ -863,7 +863,7 @@ fn configuration(doc: &tp::EditorCraft) -> (Vec<Vec<usize>>, Vec<Vec<(String, i6
 }
 
 fn editor_action(kind: tp::EditorActionKind, arg: u32) -> tp::command::Op {
-    tp::command::Op::EditorAction(tp::EditorAction { kind: kind as i32, arg })
+    tp::command::Op::EditorAction(tp::EditorAction { kind: kind as i32, arg, part: String::new() })
 }
 
 /// Wait for what stock's editor shows ([tool, symmetry, mirror, snap,

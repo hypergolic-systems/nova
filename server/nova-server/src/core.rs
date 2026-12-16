@@ -3509,6 +3509,15 @@ impl Core {
         if wrong_arg {
             return Outcome::new(cp::Status::InvalidArgument, format!("{} is not an argument of the editor action {}", a.arg, kind.as_str_name()));
         }
+        if kind == K::PickPart {
+            if a.part.is_empty() {
+                return Outcome::new(cp::Status::InvalidArgument, "the pick names no part");
+            }
+            if self.catalog.part(&a.part).is_none() {
+                // Named by title where KSP's config has one, else as given.
+                return Outcome::new(cp::Status::InvalidArgument, format!("{} is not a part that can be picked up", self.catalog.title_of(&a.part)));
+            }
+        }
         if let Some(refused) = self.not_in_editor() {
             return refused;
         }
@@ -3524,7 +3533,11 @@ impl Core {
             }
         }
         // The two enums have the same numbers (nova_control.proto).
-        let directive = cp::EditorAction { kind: a.kind, arg: if kind == K::Tool || kind == K::Symmetry { a.arg } else { 0 } };
+        let directive = cp::EditorAction {
+            kind: a.kind,
+            arg: if kind == K::Tool || kind == K::Symmetry { a.arg } else { 0 },
+            part: if kind == K::PickPart { a.part.clone() } else { String::new() },
+        };
         self.send_control(cp::server_to_client::Kind::EditorAction(directive));
         Outcome::ok()
     }
