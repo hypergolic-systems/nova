@@ -292,6 +292,8 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())), 3, "three fold (THERM-3)");
     assert_eq!(with(&|p| p.rtg_heat.is_some()), 1, "the RTG's heat (POW-67, THERM-4)");
     assert_eq!(with(&|p| p.probe.is_some()), 1, "the one core with a store of commands (command.md CMD-1)");
+    assert_eq!(with(&|p| p.data_storage_bytes.is_some()), 8, "every data storage (science.md SCI-2)");
+    assert_eq!(with(&|p| p.thermometer_watts.is_some()), 1, "the thermometer (SCI-4)");
     let inert = |kind: &str| with(&|p| p.inert.contains_key(kind));
     let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).collect();
     assert_eq!(
@@ -301,8 +303,6 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("rcs", 18),
             ("ion_engine", 1),
             ("docking_port", 8),
-            ("data_storage", 8),
-            ("thermometer", 1),
             ("mystery_goo", 1),
             ("landing_leg", 3),
             ("effects", 2),
@@ -327,7 +327,8 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     // The old patch's battery: 100 Wh, a core's class, not stock's 10 units at 9 kJ (part-data.md §7).
     assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
     // Declared and kept, not simulated yet.
-    assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["data_storage", "reaction_wheel"]);
+    assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["reaction_wheel"]);
+    assert_eq!(core.data_storage_bytes, Some(102_400.0), "its data storage (science.md SCI-2)");
     assert!(core.antenna.is_some(), "probe core internal antenna is simulated (COMM-2)");
     assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));
     // Its battery's rate (POW-4) and its test load (POW-21) are simulated.

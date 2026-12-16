@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10) | `VESSEL_SUMMARY`, `VESSEL_SCIENCE` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11) | `VESSEL_SUMMARY` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -374,6 +374,12 @@ VesselThermal {
 ```
 VesselCrew { vessel, parts: [CrewPart { part, seats, kerbals: [CrewMember { name, trait, veteran, gender }] }] }
 ```
+
+### 5.11 A vessel's science: `VESSEL_SCIENCE`
+
+`TopicRef { kind: VESSEL_SCIENCE, id: vessel }`. Each instrument (whether it is on, the body and layer the vessel is in, and per layer the fidelity aboard and at home), each data storage (capacity, what its files take, the files), and the file on its way home with how much has gone, as a ramp of bytes (`design/science.md` SCI-9). Never a delta: resent whole when any of it changes.
+
+- **`SetExperimentEnabled { part, experiment, enabled }`** switches an instrument's experiment (`"atm-profile"`) on or off (SCI-4, SCI-6). Switched on, what is stored of the subject it observes now, not yet complete, is discarded. `UNKNOWN_TARGET`: no such part or experiment.
 
 ## 6. Time-varying values
 

@@ -262,6 +262,8 @@ pub struct Devices {
     /// its outlet it is passing to the radiators (THERM-4).
     pub rtg_passive: f64,
     pub rtg_outlet: f64,
+    /// A thermometer observing (SCI-4).
+    pub thermometer: f64,
 }
 
 /// A probe core's store of commands, bytes (command.md CMD-1 to CMD-4):
@@ -363,6 +365,10 @@ pub struct Part {
     /// The kerbals in its seats, by name, in seat order (crew.md CREW-3).
     /// They go where the part goes.
     pub crew: Vec<String>,
+    /// A data storage's files (science.md SCI-2).
+    pub files: Vec<crate::science::ScienceFile>,
+    /// A thermometer (SCI-4).
+    pub thermometer: Option<crate::science::Thermometer>,
     /// Panels and radiators that unfold.
     pub deploy: Option<Deploy>,
     /// Antennas that unfold (COMM-3).
@@ -1072,6 +1078,9 @@ pub struct World {
     pub editor: Option<CraftDoc>,
     /// The space programme's kerbals (crew.md CREW-1).
     pub roster: Vec<Kerbal>,
+    /// What has been received at home, the best of each subject
+    /// (science.md SCI-8).
+    pub archive: BTreeMap<String, crate::science::ArchiveRecord>,
 }
 
 impl World {
@@ -1086,6 +1095,7 @@ impl World {
             next_part_id: 1,
             editor: None,
             roster: Vec::new(),
+            archive: BTreeMap::new(),
         }
     }
 
@@ -1171,6 +1181,8 @@ impl World {
                 // Full at launch (CMD-7).
                 commands: pd.probe.as_ref().map(|p| Ledger::full(ut, p.capacity_bytes, p.decay_bytes_per_s)),
                 crew: Vec::new(),
+                files: Vec::new(),
+                thermometer: pd.thermometer_watts.map(|_| crate::science::Thermometer::default()),
                 // A fresh flight starts with every panel, folding radiator
                 // and deployable antenna folded (POW-12, THERM-3, COMM-3).
                 deploy: pd

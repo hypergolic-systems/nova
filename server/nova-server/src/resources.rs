@@ -266,6 +266,8 @@ enum ProcessKey {
     Antenna(PartId),
     /// A radiator taking heat from the bus, its pump drawing power (THERM-2).
     Radiator(PartId),
+    /// A thermometer observing (science.md SCI-4).
+    Thermometer(PartId),
     /// An RTG's decay heat into its own mass (THERM-4).
     RtgHeat(PartId),
     /// What an RTG sheds by itself, and what it passes to the bus (THERM-4).
@@ -463,6 +465,11 @@ impl Layout {
             if def.light_watts > 0.0 {
                 b.process(Process::load(CLASS_LOW).named("light").input(bus, def.light_watts));
                 processes.push((ProcessKey::Light(part.id), def.light_watts));
+            }
+            if let Some(watts) = def.thermometer_watts.filter(|w| *w > 0.0) {
+                let demand = if part.thermometer.as_ref().is_some_and(|t| t.atm_enabled) { 1.0 } else { 0.0 };
+                b.process(Process::load(CLASS_LOW).named("thermometer").demand(demand).input(bus, watts));
+                processes.push((ProcessKey::Thermometer(part.id), watts));
             }
             if let Some(antenna) = def.antenna.as_ref().filter(|a| a.tx_power_w > 0.0) {
                 let demand = if part.antenna_wants_power() { 1.0 } else { 0.0 };
@@ -1223,6 +1230,13 @@ impl GroupSim {
                         0.0
                     }
                 }
+                ProcessKey::Thermometer(part) => {
+                    if vessel.part(part).and_then(|p| p.thermometer.as_ref()).is_some_and(|t| t.atm_enabled) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
                 ProcessKey::Antenna(part) => {
                     if vessel.part(part).is_some_and(|p| p.antenna_wants_power()) {
                         1.0
@@ -1400,6 +1414,7 @@ impl GroupSim {
                 | ProcessKey::Refill(part)
                 | ProcessKey::TestLoad(part)
                 | ProcessKey::Light(part)
+                | ProcessKey::Thermometer(part)
                 | ProcessKey::Antenna(part) => {
                     let running = self.sim.setpoint(id) > 0.0;
                     let Some(p) = self.part_mut(vessel, part) else { continue };
@@ -1412,6 +1427,7 @@ impl GroupSim {
                         ProcessKey::TestLoad(_) => devices.test_load = snap(activity),
                         ProcessKey::Light(_) => devices.light = snap(activity),
                         ProcessKey::Antenna(_) => devices.antenna = snap(activity),
+                        ProcessKey::Thermometer(_) => devices.thermometer = snap(activity),
                         _ => devices.fuel_cell = snap(activity),
                     }
                     let mut changed = false;

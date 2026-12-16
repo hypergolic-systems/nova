@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 21;
+  PROTOCOL_VERSION_CURRENT = 22;
 }
 
 // ---------------------------------------------------------------------------
@@ -121,6 +121,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_PROPULSION = 26; // payload: VesselPropulsion
   TOPIC_KIND_VESSEL_THERMAL = 27;    // payload: VesselThermal
   TOPIC_KIND_VESSEL_CREW = 28;       // payload: VesselCrew
+  TOPIC_KIND_VESSEL_SCIENCE = 29;    // payload: VesselScience
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -162,6 +163,7 @@ message TopicData {
     VesselPropulsion propulsion = 26;
     VesselThermal thermal = 27;
     VesselCrew crew = 28;
+    VesselScience science = 29;
   }
 }
 
@@ -583,6 +585,7 @@ enum PowerDeviceKind {
   // An antenna drawing transmit power in relay mode or while originating
   // (COMM-5, COMM-6).
   POWER_DEVICE_KIND_ANTENNA = 13;
+  POWER_DEVICE_KIND_THERMOMETER = 14;  // draws while it observes (science.md SCI-4)
 }
 
 // A device's rated power as the editor's budget counts it (POW-28).
@@ -1064,6 +1067,7 @@ message Command {
     SetAntennaRelay set_antenna_relay = 14;
     SetEngineRunning set_engine_running = 15;
     SetRadiatorDeployed set_radiator_deployed = 16;
+    SetExperimentEnabled set_experiment_enabled = 17;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1406,6 +1410,16 @@ message SetSolarDeployed {
   bool extended = 2;
 }
 
+// Switch an experiment of an instrument on or off (specs/design/science.md
+// SCI-6). `experiment` is its id ("atm-profile"). Switched on, what is
+// stored of the subject it observes now, not yet complete, is discarded.
+// UNKNOWN_TARGET: no such part, or it has no such experiment.
+message SetExperimentEnabled {
+  uint32 part = 1;
+  string experiment = 2;
+  bool enabled = 3;
+}
+
 // Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
 // vessels in flight. Each named part must be a folding radiator
 // (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
@@ -1564,4 +1578,53 @@ message CrewMember {
   string trait = 2;     // Pilot, Engineer, Scientist, Tourist
   bool veteran = 3;
   int32 gender = 4;     // 0 male, 1 female
+}
+
+// VESSEL_SCIENCE: a vessel's instruments, what its storages hold, and what
+// it is sending home (specs/design/science.md SCI-9). Never a delta.
+message VesselScience {
+  uint32 vessel = 1;
+  repeated Instrument instruments = 2;
+  repeated ScienceStorage storages = 3;
+  // The file on its way home, if one is.
+  Transmission sending = 4;
+}
+
+message Instrument {
+  uint32 part = 1;
+  string experiment = 2;     // "atm-profile"
+  bool enabled = 3;
+  string body = 4;           // where the vessel is
+  string layer = 5;          // the layer it is in; "" when in none
+  repeated LayerStatus layers = 6;  // the body's, bottom up
+}
+
+message LayerStatus {
+  string name = 1;
+  double bottom = 2;         // metres
+  double top = 3;
+  double stored = 4;         // fidelity aboard, 0 to 1 (0: no file)
+  double archived = 5;       // fidelity received at home
+}
+
+message ScienceStorage {
+  uint32 part = 1;
+  double capacity = 2;       // bytes
+  double used = 3;           // bytes reserved by its files
+  repeated StoredFile files = 4;
+}
+
+message StoredFile {
+  string subject = 1;
+  string experiment = 2;
+  double fidelity = 3;
+  bool complete = 4;
+  double min_alt = 5;
+  double max_alt = 6;
+}
+
+message Transmission {
+  string subject = 1;
+  double bytes = 2;
+  Ramp sent = 3;             // bytes delivered, a ramp at the rate the network gives it
 }

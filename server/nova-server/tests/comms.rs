@@ -231,6 +231,24 @@ fn test_catalog() -> Catalog {
             ..Default::default()
         },
     );
+    // A core with a data storage, and a thermometer (science.md).
+    add(
+        &mut cat,
+        PartDef {
+            name: "sciCore".into(),
+            title: "Science Probe Core".into(),
+            dry_mass: 100.0,
+            command: true,
+            load_watts: 5.0,
+            battery: Some(100_000.0),
+            data_storage_bytes: Some(10_000.0),
+            ..Default::default()
+        },
+    );
+    add(
+        &mut cat,
+        PartDef { name: "thermo".into(), title: "2HOT Thermometer".into(), dry_mass: 5.0, thermometer_watts: Some(10.0), ..Default::default() },
+    );
     add(
         &mut cat,
         PartDef {
@@ -1028,4 +1046,51 @@ fn cmd_5_eng_12_an_empty_store_takes_the_probes_authority_and_its_engines_take_n
     def.engine.as_mut().unwrap().solid = true;
     engine.def = Some(Arc::new(def));
     assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 1.0, "a solid motor is no command");
+}
+
+
+/// SCI-7, SCI-8: a complete file goes home over the network, is archived,
+/// and leaves its storage; the archive keeps the best of a subject.
+#[test]
+fn sci_7_8_a_complete_file_goes_home_over_the_link_and_the_archive_keeps_it() {
+    let cat = test_catalog();
+    let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+    let d = ksc_dir(&cat, &bodies, 0.0);
+    let mut world = World::new("science");
+    let pos = [d[0] * 1_200_000.0, d[1] * 1_200_000.0, d[2] * 1_200_000.0];
+    let v = place_vessel(&mut world, &cat, &craft_of("Sonde", &[("sciCore", false), ("dish100w", false), ("thermo", false)]), pos);
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let subject = "atm-profile@Kerbin:troposphere".to_string();
+    world.vessels.get_mut(&v).unwrap().parts[0].files.push(nova_server::science::ScienceFile {
+        subject: subject.clone(),
+        experiment: "atm-profile".into(),
+        body: "Kerbin".into(),
+        variant: "troposphere".into(),
+        fidelity: 1.0,
+        produced_at: 0.0,
+        instrument: "2HOT Thermometer".into(),
+        min_alt: 1_000.0,
+        max_alt: 18_000.0,
+        complete: true,
+        bytes: 1_000.0,
+    });
+    let mut rig = Rig::with_catalog("science", cat);
+    rig.load_world("science", &world);
+    rig.frame(0.0);
+    // Sent at what the network gives the packet.
+    rig.step_to(3.0, 0.5);
+    let w = rig.core.world();
+    assert!(w.vessels[&v].parts[0].files.is_empty(), "sent, it leaves its storage");
+    let r = w.archive.get(&subject).expect("received at home");
+    assert_eq!((r.file.fidelity, r.vessel, r.vessel_name.as_str()), (1.0, v, "Sonde"));
+    assert!(r.received_at > 0.0 && r.received_at <= 3.0, "{}", r.received_at);
+
+    // SCI-6: the thermometer is switched from the UI.
+    let thermo = rig.core.world().vessels[&v].parts[2].id;
+    let res = rig.ui_cmd(tp::command::Op::SetExperimentEnabled(tp::SetExperimentEnabled { part: thermo, experiment: "atm-profile".into(), enabled: true }));
+    assert_eq!(res.status, CommandStatus::Ok as i32, "{}", res.message);
+    assert!(rig.core.world().vessels[&v].parts[2].thermometer.as_ref().unwrap().atm_enabled);
+    let res = rig.ui_cmd(tp::command::Op::SetExperimentEnabled(tp::SetExperimentEnabled { part: thermo, experiment: "goo".into(), enabled: true }));
+    assert_eq!(res.status, CommandStatus::UnknownTarget as i32);
 }

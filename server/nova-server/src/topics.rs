@@ -43,6 +43,8 @@ pub struct View<'a> {
     pub staging: &'a BTreeMap<VesselId, VesselPreview>,
     /// The world-level communications network (COMM-1..COMM-16).
     pub comms: &'a crate::comms::CommsNetwork,
+    /// The file each vessel is sending home, as its packet (science.md SCI-7).
+    pub science_packets: &'a BTreeMap<VesselId, (crate::comms::JobId, String)>,
 }
 
 /// What [`crate::preview::vessel_stages`] gives for a vessel.
@@ -104,6 +106,8 @@ pub struct Pending {
     pub figures: BTreeSet<VesselId>,
     /// Vessels whose heat changed (thermal.md).
     pub thermal: BTreeSet<VesselId>,
+    /// Vessels whose instruments, files or transmission changed (science.md).
+    pub science: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -134,6 +138,7 @@ impl Pending {
             && self.propulsion.is_empty()
             && self.figures.is_empty()
             && self.thermal.is_empty()
+            && self.science.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -443,6 +448,7 @@ fn has_power(p: &crate::world::Part) -> bool {
                 || d.fuel_cell.is_some()
                 || d.antenna.is_some()
                 || d.radiator.as_ref().is_some_and(|r| r.pump_w_per_w > 0.0)
+                || d.thermometer_watts.is_some()
         })
 }
 
@@ -540,6 +546,10 @@ fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
         }
         if let Some(ant) = &d.antenna {
             devices.push(device(Kind::Antenna, ant.tx_power_w, p.devices.antenna, -1.0, running && p.antenna_wants_power()));
+        }
+        if let Some(w) = d.thermometer_watts.filter(|w| *w > 0.0) {
+            let on = p.thermometer.as_ref().is_some_and(|t| t.atm_enabled);
+            devices.push(device(Kind::Thermometer, w, p.devices.thermometer, -1.0, running && on));
         }
         // A radiator's pump draws for the heat it rejects (POW-24, THERM-2).
         if let Some(r) = d.radiator.as_ref().filter(|r| r.pump_w_per_w > 0.0) {
@@ -750,6 +760,64 @@ fn crew_payload(world: &crate::world::World, v: &Vessel) -> Payload {
     })
 }
 
+/// A vessel's instruments, files and transmission (science.md SCI-9).
+fn science_payload(view: &View, v: &Vessel) -> Payload {
+    let world = view.world;
+    let place = trajectory::body(view.bodies, v.kinematics.body).map(|b| {
+        let p = v.kinematics.position;
+        (b.name.clone(), (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - b.radius)
+    });
+    let stored = |subject: &str| -> f64 { v.parts.iter().flat_map(|p| &p.files).filter(|f| f.subject == subject).map(|f| f.fidelity).fold(0.0, f64::max) };
+    let archived = |subject: &str| -> f64 { world.archive.get(subject).map_or(0.0, |r| r.file.fidelity) };
+    let mut out = pb::VesselScience { vessel: v.id, ..Default::default() };
+    for p in &v.parts {
+        if let Some(t) = &p.thermometer {
+            let (body, alt) = place.clone().unwrap_or_default();
+            let mut bottom = crate::science::SURFACE_FLOOR_M;
+            let layers = crate::science::layers(&body)
+                .iter()
+                .map(|&(name, top)| {
+                    let subject = crate::science::subject(crate::science::ATM_PROFILE, &body, name);
+                    let l = pb::LayerStatus { name: name.to_string(), bottom, top, stored: stored(&subject), archived: archived(&subject) };
+                    bottom = top;
+                    l
+                })
+                .collect();
+            out.instruments.push(pb::Instrument {
+                part: p.id,
+                experiment: crate::science::ATM_PROFILE.to_string(),
+                enabled: t.atm_enabled,
+                layer: crate::science::layer_at(&body, alt).map(|l| l.0.to_string()).unwrap_or_default(),
+                body,
+                layers,
+            });
+        }
+        if let Some(capacity) = p.def().and_then(|d| d.data_storage_bytes) {
+            out.storages.push(pb::ScienceStorage {
+                part: p.id,
+                capacity,
+                used: p.files.iter().map(|f| f.bytes).sum(),
+                files: p
+                    .files
+                    .iter()
+                    .map(|f| pb::StoredFile { subject: f.subject.clone(), experiment: f.experiment.clone(), fidelity: f.fidelity, complete: f.complete, min_alt: f.min_alt, max_alt: f.max_alt })
+                    .collect(),
+            });
+        }
+    }
+    if let Some((job, subject)) = view.science_packets.get(&v.id) {
+        if let Some(crate::comms::CommsJob::Packet { total_bytes, delivered_bytes, allocated_rate_bps, .. }) = view.comms.job(*job) {
+            let at = view.comms.solved_ut().unwrap_or(world.ut);
+            out.sending = Some(pb::Transmission {
+                subject: subject.clone(),
+                bytes: *total_bytes as f64,
+                sent: Some(pb::Ramp { ut: at, value: *delivered_bytes as f64, rate: allocated_rate_bps / 8.0, min: Some(0.0), max: Some(*total_bytes as f64) }),
+            });
+        }
+    }
+    Payload::Science(out)
+}
+
 /// The full state of one topic, or its absence.
 pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
     let world = view.world;
@@ -790,6 +858,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
             Some(v) => data(sub, false, propulsion_payload(v, world.ut)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselScience => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, science_payload(view, v)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselCrew => match world.vessels.get(&id) {
@@ -1135,7 +1207,8 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselComms
             | TopicKind::VesselPropulsion
             | TopicKind::VesselThermal
-            | TopicKind::VesselCrew => {
+            | TopicKind::VesselCrew
+            | TopicKind::VesselScience => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
@@ -1147,6 +1220,10 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }
                 } else if kind == TopicKind::VesselStaging {
                     if pending.structure.contains(&id) || pending.staging.contains(&id) || pending.figures.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselScience {
+                    if pending.structure.contains(&id) || pending.science.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselCrew {

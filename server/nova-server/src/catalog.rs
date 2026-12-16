@@ -358,6 +358,10 @@ pub struct PartDef {
     pub radiator: Option<RadiatorDef>,
     /// A probe core's store of commands (command.md CMD-1).
     pub probe: Option<ProbeDef>,
+    /// Where science files are kept, bytes (science.md SCI-2).
+    pub data_storage_bytes: Option<f64>,
+    /// A thermometer and what it draws while it observes, watts (SCI-4).
+    pub thermometer_watts: Option<f64>,
     /// A solar panel (POW-10 to POW-12).
     pub solar: Option<SolarDef>,
     /// A light's constant draw, watts (POW-23); zero for none.

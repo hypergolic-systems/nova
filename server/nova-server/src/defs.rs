@@ -165,6 +165,12 @@
 //! command_receive_bytes_per_s = 100
 //! input_cost_bytes_per_s = 50   # a whole throttle change costs this many bytes
 //!
+//! [data_storage]             # where science files are kept (science.md)
+//! capacity_bytes = 102400
+//!
+//! [thermometer]              # the atmospheric profile (science.md); draws while on
+//! power_w = 10
+//!
 //! # Inert components, each one table:
 //!
 //! [reaction_wheel]
@@ -197,12 +203,6 @@
 //! reference_node = "top"             # optional
 //! control_transform = "controlNode"  # optional
 //! undock_impulse_ns = 150            # optional, to each side
-//!
-//! [data_storage]
-//! capacity_bytes = 102400
-//!
-//! [thermometer]
-//! power_w = 10
 //!
 //! [mystery_goo]
 //! capacity = 3
@@ -318,8 +318,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
     "rcs",
     "ion_engine",
     "docking_port",
-    "data_storage",
-    "thermometer",
     "mystery_goo",
     "landing_leg",
     "effects",
@@ -1169,6 +1167,19 @@ fn part(
             input_cost_bytes: p.input_cost_bytes_per_s,
         });
     }
+    // Science (science.md): where files are kept, and the thermometer.
+    if let Some(storage) = &doc.data_storage {
+        let _ = declared("data_storage", storage.span())?;
+        let bytes = storage.get_ref().capacity_bytes;
+        if bytes <= 0 {
+            return Err(place.problem(storage.span(), "`data_storage.capacity_bytes` is a number above zero"));
+        }
+        def.data_storage_bytes = Some(bytes as f64);
+    }
+    if let Some(t) = &doc.thermometer {
+        let _ = declared("thermometer", t.span())?;
+        def.thermometer_watts = Some(t.get_ref().power_w);
+    }
     if let Some(radiator) = &doc.radiator {
         let _ = declared("radiator", radiator.span())?;
         let r = radiator.get_ref();
@@ -1218,13 +1229,11 @@ fn part(
             deploy,
         });
     }
-    let spans: [(&str, Option<Range<usize>>); 9] = [
+    let spans: [(&str, Option<Range<usize>>); 7] = [
         ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
         ("rcs", doc.rcs.as_ref().map(Spanned::span)),
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
-        ("data_storage", doc.data_storage.as_ref().map(Spanned::span)),
-        ("thermometer", doc.thermometer.as_ref().map(Spanned::span)),
         ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
         ("landing_leg", doc.landing_leg.as_ref().map(Spanned::span)),
         ("effects", doc.effects.as_ref().map(Spanned::span)),

@@ -399,6 +399,8 @@ pub struct Core {
     /// broadcast, and a vessel's receive job for its store.
     command_broadcast: Option<crate::comms::JobId>,
     command_jobs: BTreeMap<VesselId, crate::comms::JobId>,
+    /// The file each vessel is sending home, as its packet (science.md SCI-7).
+    science_packets: BTreeMap<VesselId, (crate::comms::JobId, String)>,
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
     clock: Clock,
@@ -553,6 +555,7 @@ impl Core {
             comms,
             command_broadcast: None,
             command_jobs: BTreeMap::new(),
+            science_packets: BTreeMap::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
             awaiting_frame: false,
@@ -809,6 +812,84 @@ impl Core {
             self.note_changed(changes);
         }
         self.apply_command_refill();
+        self.sync_science();
+    }
+
+    /// Each thermometer that is on, on a vessel KSP's physics holds, takes
+    /// its profile where the vessel is now (science.md SCI-5).
+    fn observe_science(&mut self) {
+        let ut = self.world.ut;
+        let ids: Vec<VesselId> = self
+            .world
+            .vessels
+            .values()
+            .filter(|v| self.bubble.contains(&v.id) && v.parts.iter().any(|p| p.thermometer.as_ref().is_some_and(|t| t.atm_enabled)))
+            .map(|v| v.id)
+            .collect();
+        for id in ids {
+            let Some(v) = self.world.vessels.get_mut(&id) else { continue };
+            let Some(body) = trajectory::body(&self.bodies, v.kinematics.body) else { continue };
+            let p = v.kinematics.position;
+            let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius;
+            let name = body.name.clone();
+            if crate::science::observe(v, &name, altitude, ut) {
+                self.pending.science.insert(id);
+            }
+        }
+    }
+
+    /// Complete files go home, one at a time per vessel, as packets on the
+    /// network (SCI-7); one delivered is archived, the best of its subject
+    /// kept (SCI-8), and leaves its storage.
+    fn sync_science(&mut self) {
+        use crate::comms::{CommsJob, EndpointId, JobStatus};
+        let ut = self.world.ut;
+        // Packets that have ended.
+        let ended: Vec<(VesselId, JobStatus)> = self
+            .science_packets
+            .iter()
+            .filter_map(|(v, (id, _))| {
+                let status = self.comms.job(*id).map_or(JobStatus::Cancelled, |j| j.status());
+                (status != JobStatus::Active).then_some((*v, status))
+            })
+            .collect();
+        for (vid, status) in ended {
+            let Some((_, subject)) = self.science_packets.remove(&vid) else { continue };
+            if status != JobStatus::Completed {
+                continue;
+            }
+            let Some(v) = self.world.vessels.get_mut(&vid) else { continue };
+            let name = v.name.clone();
+            let mut sent = None;
+            for p in &mut v.parts {
+                if let Some(i) = p.files.iter().position(|f| f.subject == subject && f.complete) {
+                    sent = Some(p.files.remove(i));
+                    break;
+                }
+            }
+            if let Some(file) = sent {
+                let better = self.world.archive.get(&subject).is_none_or(|r| file.fidelity > r.file.fidelity);
+                if better {
+                    self.world.archive.insert(subject.clone(), crate::science::ArchiveRecord { file, received_at: ut, vessel: vid, vessel_name: name });
+                }
+                log::info!(target: "science", "{subject} received at home from vessel {vid}");
+                self.pending.science.insert(vid);
+            }
+        }
+        // A packet for each vessel with a complete file and none on its way.
+        let Some(home) = self.comms.home() else { return };
+        let waiting: Vec<(VesselId, String, f64)> = self
+            .world
+            .vessels
+            .values()
+            .filter(|v| !self.science_packets.contains_key(&v.id))
+            .filter_map(|v| v.parts.iter().flat_map(|p| &p.files).find(|f| f.complete).map(|f| (v.id, f.subject.clone(), f.bytes)))
+            .collect();
+        for (vid, subject, bytes) in waiting {
+            let id = self.comms.submit(CommsJob::packet(EndpointId::Vessel(vid), home, bytes as u64));
+            self.science_packets.insert(vid, (id, subject));
+            self.pending.science.insert(vid);
+        }
     }
 
     /// The network's jobs for stored commands, in line with the vessels
@@ -892,6 +973,7 @@ impl Core {
                         | K::VesselPropulsion
                         | K::VesselThermal
                         | K::VesselCrew
+                        | K::VesselScience
                 )
             })
             .map(|(_, id)| *id)
@@ -993,6 +1075,7 @@ impl Core {
             preview: self.preview.as_ref(),
             staging: &staging,
             comms: &self.comms,
+            science_packets: &self.science_packets,
         };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
@@ -1959,6 +2042,7 @@ impl Core {
         // A snapshot from before a separation was carried out has no entry
         // for the new vessel either.
         self.hold_separated();
+        self.observe_science();
 
         self.proximity();
         self.watch_physics();
@@ -3753,6 +3837,7 @@ impl Core {
             preview: self.preview.as_ref(),
             staging: &staging,
             comms: &self.comms,
+            science_packets: &self.science_packets,
         };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));
@@ -3781,6 +3866,7 @@ impl Core {
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
+            Op::SetExperimentEnabled(c) => self.op_set_experiment_enabled(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
             Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
@@ -3879,6 +3965,47 @@ impl Core {
             part: if kind == K::PickPart { a.part.clone() } else { String::new() },
         };
         self.send_control(cp::server_to_client::Kind::EditorAction(directive));
+        Outcome::ok()
+    }
+
+    /// Switch a thermometer's atmospheric profile on or off (science.md
+    /// SCI-6). Switched on, what was stored of the subject it is in now,
+    /// not yet complete, is discarded: a profile is one unbroken
+    /// observation.
+    fn op_set_experiment_enabled(&mut self, c: &tp::SetExperimentEnabled) -> Outcome {
+        let Some(vid) = self.world.find_part(c.part) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        if c.experiment != crate::science::ATM_PROFILE {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no experiment {:?}", c.experiment));
+        }
+        let ut = self.world.ut;
+        let place = self.world.vessels.get(&vid).and_then(|v| {
+            let body = trajectory::body(&self.bodies, v.kinematics.body)?;
+            let p = v.kinematics.position;
+            Some((body.name.clone(), (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius))
+        });
+        let Some(v) = self.world.vessels.get_mut(&vid) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let Some(t) = v.part_mut(c.part).and_then(|p| p.thermometer.as_mut()) else {
+            let title = v.part(c.part).map_or("that part", |p| p.title()).to_string();
+            return Outcome::new(cp::Status::UnknownTarget, format!("{title} has no thermometer"));
+        };
+        if t.atm_enabled == c.enabled {
+            return Outcome::ok();
+        }
+        t.atm_enabled = c.enabled;
+        t.last = None;
+        if c.enabled {
+            if let Some(subject) = place.and_then(|(body, alt)| crate::science::atm_subject(&body, alt)) {
+                crate::science::discard(v, &subject);
+            }
+        }
+        v.dirty = true;
+        let _ = ut;
+        self.pending.science.insert(vid);
+        self.pending.power_changed(vid, [c.part]);
         Outcome::ok()
     }
 

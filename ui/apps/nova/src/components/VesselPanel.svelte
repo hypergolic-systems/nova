@@ -36,6 +36,7 @@
   import { useNovaConnection } from '@nova/topic-client/svelte';
   import { fromNovaServer } from '../util/server-mode';
   import ScienceView from './science/ScienceView.svelte';
+  import ScienceViewServer from './science/ScienceViewServer.svelte';
   import CrewView from './crew/CrewView.svelte';
   import CrewViewServer from './crew/CrewViewServer.svelte';
   import { RACK_DEFAULTS, RACK_STORAGE_KEY, readRackSections, type SectionId } from './rack-storage';
@@ -187,7 +188,9 @@
       bind:open={open.science}
       vacant={!has.science}
     >
-      {#if flight.vesselId}
+      {#if hasNovaServer}
+        <ScienceViewServer bind:hasContent={has.science} />
+      {:else if flight.vesselId}
         <ScienceView vesselId={flight.vesselId} bind:hasContent={has.science} />
       {/if}
     </AccordionSection>

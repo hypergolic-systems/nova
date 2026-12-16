@@ -241,6 +241,8 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 // What the store holds; its refill is the network's, worked
                 // out again after a load (CMD-7).
                 probe: p.commands.map(|l| pb::ProbeState { command_baseline_bytes: l.at(ut), command_baseline_ut: ut }),
+                data_storage: p.def().is_some_and(|d| d.data_storage_bytes.is_some()).then(|| pb::DataStorageState { files: p.files.iter().map(file_to_proto).collect() }),
+                thermometer: p.thermometer.as_ref().map(|t| pb::ThermometerState { atm_enabled: t.atm_enabled, lts_enabled: false }),
                 solar_panel: p.deploy.as_ref().filter(|_| p.def().is_some_and(|d| d.solar.is_some())).map(|d| pb::SolarPanelState {
                     is_deployed: d.generating(),
                     position: segment(&d.position),
@@ -323,8 +325,64 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         next_part_id: world.next_part_id,
         editor_craft: world.editor.as_ref().map(CraftDoc::to_proto),
         crew: crew_to_proto(world),
+        science_archive: Some(pb::ScienceArchive {
+            records: world
+                .archive
+                .values()
+                .map(|r| pb::ArchivedScienceRecord {
+                    file: Some(file_to_proto(&r.file)),
+                    received_at_ut: r.received_at,
+                    source_vessel_persistent_id: r.vessel,
+                    source_vessel_name: r.vessel_name.clone(),
+                })
+                .collect(),
+        }),
         ..Default::default()
     }
+}
+
+fn file_to_proto(f: &crate::science::ScienceFile) -> pb::ScienceFile {
+    pb::ScienceFile {
+        subject_id: f.subject.clone(),
+        experiment_id: f.experiment.clone(),
+        fidelity: f.fidelity,
+        produced_at: f.produced_at,
+        instrument: f.instrument.clone(),
+        recorded_min_alt_m: f.min_alt,
+        recorded_max_alt_m: f.max_alt,
+        is_complete: f.complete,
+        ..Default::default()
+    }
+}
+
+fn finite(x: f64, what: &str) -> Result<f64, SaveError> {
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(SaveError::Invalid(format!("{what} is {x}")))
+    }
+}
+
+/// A saved file; its body and layer from its subject (`atm-profile@Kerbin:troposphere`).
+fn file_from_proto(f: &pb::ScienceFile) -> Result<crate::science::ScienceFile, SaveError> {
+    let (body, variant) = f
+        .subject_id
+        .split_once('@')
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .ok_or_else(|| SaveError::Invalid(format!("science file {:?} names no body and layer", f.subject_id)))?;
+    Ok(crate::science::ScienceFile {
+        subject: f.subject_id.clone(),
+        experiment: f.experiment_id.clone(),
+        body: body.to_string(),
+        variant: variant.to_string(),
+        fidelity: finite(f.fidelity, "file fidelity")?.clamp(0.0, 1.0),
+        produced_at: finite(f.produced_at, "file time")?,
+        instrument: f.instrument.clone(),
+        min_alt: finite(f.recorded_min_alt_m, "file altitude")?,
+        max_alt: finite(f.recorded_max_alt_m, "file altitude")?,
+        complete: f.is_complete,
+        bytes: crate::science::ATM_PROFILE_BYTES,
+    })
 }
 
 /// The roster, each kerbal with the seat they are in (crew.md CREW-6).
@@ -466,6 +524,10 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             }
             None => None,
         };
+        let thermometer = def.as_deref().and_then(|d| d.thermometer_watts).map(|_| crate::science::Thermometer {
+            atm_enabled: st.and_then(|s| s.thermometer.as_ref()).is_some_and(|t| t.atm_enabled),
+            last: None,
+        });
         let commands = match def.as_deref().and_then(|d| d.probe.as_ref()) {
             Some(probe) => {
                 let saved = st.and_then(|s| s.probe.as_ref());
@@ -522,6 +584,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             rtg_heat,
             commands,
             crew: Vec::new(),
+            files: st.and_then(|s| s.data_storage.as_ref()).map(|d| d.files.iter().map(file_from_proto).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default(),
+            thermometer,
             rtg_since,
             deploy,
             antenna_deploy,
@@ -688,6 +752,15 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
         return invalid(format!("active vessel {} is not in the save", file.active_vessel_id));
     }
     world.active_vessel = file.active_vessel_id;
+    // What has been received at home (SCI-8).
+    for r in file.science_archive.iter().flat_map(|a| &a.records) {
+        let Some(f) = &r.file else { continue };
+        let f = file_from_proto(f)?;
+        world.archive.insert(
+            f.subject.clone(),
+            crate::science::ArchiveRecord { file: f, received_at: finite(r.received_at_ut, "archive time")?, vessel: r.source_vessel_persistent_id, vessel_name: r.source_vessel_name.clone() },
+        );
+    }
     // The roster, and each kerbal back in their seat.
     let mut seated: Vec<(u32, u32, i32, String)> = Vec::new();
     for k in &file.crew {
