@@ -598,3 +598,83 @@ fn the_setup_follows_the_document_in_the_editor() {
     s.ui(set_shape(ids[4], &[(shape::MASS, 3500.0)]));
     assert_eq!(last_setup(&s).slots[0].rating_kg, 3500.0, "the setup is worked out again as the document changes");
 }
+
+/// Whether the last LAUNCH_SETUP event is an absence.
+fn setup_absent(s: &Session) -> bool {
+    s.outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter().rev())
+        .flat_map(|(_, m)| m.events.iter().rev())
+        .find_map(|e| match &e.kind {
+            Some(tp::server_event::Kind::Data(d)) if matches!(d.payload, Some(tp::topic_data::Payload::LaunchSetup(_))) => Some(false),
+            Some(tp::server_event::Kind::Absent(a)) if a.sub == 79 => Some(true),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+#[test]
+fn a_launcher_carrying_its_own_adapter_is_refused() {
+    // PAY-13: no vessel goes up with a stand-in in it. A launcher with a Payload Adapter
+    // of its own would take it up with the composed craft.
+    let mut s = mission_session("mission-own-adapter");
+    build_on_nodes(
+        &mut s,
+        "L",
+        &[
+            ("probeCore", None),
+            ("boosterTank", Some((0, "bottom", "top"))),
+            ("boosterEngine", Some((1, "bottom", "top"))),
+            ("decoupler", Some((0, "top", "bottom"))),
+            (PAYLOAD, Some((3, "top", "bottom"))),
+            (ADAPTER, Some((2, "bottom", "top"))),
+        ],
+    );
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
+    let setup = last_setup(&s);
+    assert!(!setup.launchable);
+    assert_eq!(setup.problem, "L carries a Payload Adapter");
+    let before = nova_server::save::encode(s.core.world());
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Refused as i32, "{}", r.message);
+    assert_eq!(r.message, "L carries a Payload Adapter");
+    assert_eq!(nova_server::save::encode(s.core.world()), before, "nothing changed");
+
+    // A plain craft is not touched by the rule.
+    let r = launch_mission(&mut s, "P", &[]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+}
+
+#[test]
+fn the_interface_names_the_node_the_payload_is_on() {
+    // PAY-17, interface: a 2.5 m Payload on a 1.25 m decoupler node, a 2.5 m adapter.
+    let mut s = mission_session("mission-interface");
+    let ids = save_launcher(&mut s);
+    assert_eq!(payload_dims(&s, ids[4]).diameter, 2.5);
+    let p = save_payload(&mut s);
+    s.ui(set_shape(p[3], &[(shape::DIAMETER, 2.5)]));
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "P".into() }));
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
+    let slot = last_setup(&s).slots[0].clone();
+    assert!(slot.interface_mismatch);
+    assert_eq!((slot.adapter_diameter, slot.node_diameter), (2.5, 1.25));
+}
+
+#[test]
+fn clearing_the_draft_ends_the_setup() {
+    let mut s = mission_session("mission-clear");
+    let ids = save_launcher(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("", &[])) }));
+    assert!(!setup_absent(&s));
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: None }));
+    assert!(setup_absent(&s), "LAUNCH_SETUP goes absent");
+    let outs = s.outs.len();
+    s.ui(set_shape(ids[4], &[(shape::MASS, 3500.0)]));
+    assert!(setup_absent(&s), "a document change works nothing out");
+    let sent_setup = s.outs[outs..].iter().flat_map(|o| o.topics.iter()).flat_map(|(_, m)| m.events.iter()).any(|e| matches!(&e.kind, Some(tp::server_event::Kind::Data(d)) if matches!(d.payload, Some(tp::topic_data::Payload::LaunchSetup(_)))));
+    assert!(!sent_setup);
+}

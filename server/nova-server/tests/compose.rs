@@ -432,6 +432,7 @@ fn a_payload_inside_and_under_mass_warns_of_nothing() {
     let check = &checks[0];
     assert_eq!(check.outside, Vec::<(String, f64)>::new());
     assert_eq!(check.interface, None, "a 1.25 m adapter on a 1.25 m node");
+    assert_eq!(check.node_diameter, Some(1.25));
     assert!(check.mass_kg <= check.rating_kg);
     assert_eq!(check.rating_kg, 200_000.0);
 }
@@ -484,6 +485,7 @@ fn a_mismatched_interface_is_reported() {
     let l = launcher_sized(&c, &[("length_m", 6.0)]);
     let check = &compose::check_slots(&c, &l, &[payload(&c)]).unwrap()[0];
     assert_eq!(check.interface, Some((1.25, 2)));
+    assert_eq!(check.node_diameter, Some(2.5), "the node is named by its stock diameter");
     // A launcher built from its Payload: the decoupler is its child.
     let mut b = Builder::new(&c, "Lifter", PAYLOAD, IDENTITY);
     let dec = b.add("decoupler", 0, "bottom", "top", IDENTITY);

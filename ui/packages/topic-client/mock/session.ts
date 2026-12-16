@@ -286,6 +286,11 @@ export class MockSession {
         : CommandStatus.INVALID_ARGUMENT;
       message = why ?? '';
     }
+    else if (cmd.op.case === 'setLaunchDraft' && !cmd.op.value.draft) {
+      // No draft: the dialog closed, nothing is being set up.
+      this.world.clearLaunchDraft();
+      status = CommandStatus.OK;
+    }
     else if (cmd.op.case === 'setLaunchDraft' || cmd.op.case === 'launchMission') {
       // The Launch dialog (LAUNCH_SETUP). The mock has no scenes: a mission
       // may be launched from anywhere, and nothing flies.

@@ -10,7 +10,7 @@ import type { LaunchDraft as LaunchDraftWire, LaunchSlot } from '@nova/topic-cli
 import { fmtDeltaV, fmtTwr, type CraftFileEntry } from '../../staging/model';
 
 /** What the dialog reads of a LaunchSlot. */
-export type SlotView = Pick<LaunchSlot, 'slot' | 'position' | 'diameter' | 'length' | 'ratingKg' | 'craft' | 'massKg' | 'adapterDiameter' | 'interfaceMismatch'> & {
+export type SlotView = Pick<LaunchSlot, 'slot' | 'position' | 'diameter' | 'length' | 'ratingKg' | 'craft' | 'massKg' | 'adapterDiameter' | 'interfaceMismatch' | 'nodeDiameter'> & {
   outside: { part: string; metres: number }[];
 };
 
@@ -24,18 +24,6 @@ export interface SetupView {
 }
 
 export type Draft = Pick<LaunchDraftWire, 'launcher' | 'payloads' | 'name'>;
-
-/** KSP's node sizes by their stock diameters, metres, as the player reads
- *  them. A diameter's node size is the nearest (shape.rs `node_size`). */
-const NODE_DIAMETERS = [0.625, 1.25, 2.5, 3.75, 5.0, 7.5, 10.0];
-
-function nodeSize(diameter: number): number {
-  let best = 0;
-  for (let i = 1; i < NODE_DIAMETERS.length; i++) {
-    if (Math.abs(NODE_DIAMETERS[i] - diameter) < Math.abs(NODE_DIAMETERS[best] - diameter)) best = i;
-  }
-  return best;
-}
 
 /** A length in metres as a dimension is written: as many decimals as it
  *  has, up to three, and at least one ("2.5", "0.625", "5.0"). */
@@ -56,7 +44,7 @@ export function warnings(slot: SlotView): string[] {
   }
   for (const o of slot.outside) out.push(`${o.part} sticks out ${o.metres.toFixed(2)} m`);
   if (slot.interfaceMismatch) {
-    out.push(`Adapter Ø ${fmtDimension(slot.adapterDiameter)} m on a ${fmtDimension(NODE_DIAMETERS[nodeSize(slot.diameter)])} m node`);
+    out.push(`Adapter Ø ${fmtDimension(slot.adapterDiameter)} m on a ${fmtDimension(slot.nodeDiameter)} m node`);
   }
   return out;
 }

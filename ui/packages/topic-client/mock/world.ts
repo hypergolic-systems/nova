@@ -14,7 +14,7 @@
 //
 // The only thing the player can change is a cryocooler stage.
 
-import { buildCraftFixture, dimension, loadedMass, MockCraft, nodeSize, type CraftError } from './craft';
+import { buildCraftFixture, dimension, loadedMass, MockCraft, nodeDiameter, nodeSize, type CraftError } from './craft';
 import { MockStaging, type StagedPart } from './staging';
 import {
   MockBus, battery, coolerWatts, deploy, fuelCell, hasCooler, noOutput, rtgFactor,
@@ -97,6 +97,7 @@ interface MockSlot {
   outside: { part: string; metres: number }[];
   adapterDiameter: number;
   interfaceMismatch: boolean;
+  nodeDiameter: number;
 }
 
 interface Mission {
@@ -661,6 +662,13 @@ export class MockWorld {
     return launcher || this.craft?.name || '';
   }
 
+  /** Clear the draft (SetLaunchDraft with none): LAUNCH_SETUP goes absent. */
+  clearLaunchDraft(): void {
+    if (!this.launchDraft) return;
+    this.launchDraft = undefined;
+    this.changes.push({ kind: 'launch-setup' });
+  }
+
   /** Set the draft (SetLaunchDraft). Another launcher than the draft's has
    *  each slot it leaves empty filled with what went up in it last. */
   setLaunchDraft(draft: LaunchDraft): string | undefined {
@@ -699,12 +707,14 @@ export class MockWorld {
     const payloads: MockCraft[] = [];
     stands.forEach((stand, i) => {
       const name = draft.payloads[i] ?? '';
-      // The mock has no attach nodes: every Payload sits on top, and its
-      // interface is its own diameter's node size.
+      // The mock has no attach nodes: every Payload sits on top of a node
+      // the size its own diameter would be drawn at.
+      const diameter = dimension(stand, 'diameter_m');
       const slot: MockSlot = {
         slot: i, position: 'top',
-        diameter: dimension(stand, 'diameter_m'), length: dimension(stand, 'length_m'), ratingKg: dimension(stand, 'mass_kg'),
+        diameter, length: dimension(stand, 'length_m'), ratingKg: dimension(stand, 'mass_kg'),
         craft: name, massKg: 0, outside: [], adapterDiameter: 0, interfaceMismatch: false,
+        nodeDiameter: nodeDiameter(nodeSize(diameter)),
       };
       m.slots.push(slot);
       if (!name) {
@@ -725,7 +735,7 @@ export class MockWorld {
         return;
       }
       slot.massKg = loadedMass(stripped);
-      slot.interfaceMismatch = nodeSize(slot.adapterDiameter) !== nodeSize(slot.diameter);
+      slot.interfaceMismatch = nodeSize(slot.adapterDiameter) !== nodeSize(slot.nodeDiameter);
       payloads.push(stripped);
     });
     m.defaultName = chosen.length === 1 ? `${chosen[0]} on ${m.launcherTitle}` : m.launcherTitle;

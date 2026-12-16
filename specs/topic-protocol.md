@@ -389,7 +389,7 @@ VesselCrew { vessel, parts: [CrewPart { part, seats, kerbals: [CrewMember { name
 
 ### 5.12 Setting up a launch: `LAUNCH_SETUP`
 
-`TopicRef { kind: LAUNCH_SETUP, id: 0 }`: world scope. The launch the Launch dialog is setting up (`design/payloads.md` PAY-18; `ui-design.md` §7.8). `TopicAbsent` until a `SetLaunchDraft`; resent whole when the draft changes, when the craft files change, and, for the editor's document, when the document changes; absent again once a mission is launched.
+`TopicRef { kind: LAUNCH_SETUP, id: 0 }`: world scope. The launch the Launch dialog is setting up (`design/payloads.md` PAY-18; `ui-design.md` §7.8). `TopicAbsent` until a `SetLaunchDraft`; resent whole when the draft changes, when the craft files change, and, for the editor's document, when the document changes; absent again once a mission is launched or the draft is cleared (the dialog closed).
 
 ```
 LaunchDraft { launcher, payloads: [craft file name], name }
@@ -411,15 +411,16 @@ LaunchSlot {
   mass_kg                  // its mass at launch without its adapter; 0 if none
   outside: [Outside { part (title), metres }]   // its parts outside the envelope (PAY-17)
   adapter_diameter, interface_mismatch          // its adapter, and whether it is not the node's size
+  node_diameter            // m: the stock diameter of the size of the node the Payload part is on; 0 on a surface
 }
 ```
 
-- The checks of a slot (`mass_kg` against `rating_kg`, `outside`, `interface_mismatch`) never make `launchable` false (PAY-17). An empty slot does ("Payload 2 has no craft", PAY-13); so does a craft chosen that is not a payload craft, or a file that cannot be read, named by its name.
+- The checks of a slot (`mass_kg` against `rating_kg`, `outside`, `interface_mismatch`) never make `launchable` false (PAY-17). An empty slot does ("Payload 2 has no craft", PAY-13); so does a Payload part or Payload Adapter that would go up in the composed craft ("Kerbal X carries a Payload Adapter", PAY-13); so does a craft chosen that is not a payload craft, or a file that cannot be read, named by its name.
 - The stages' figures are the editor's preview (§5.4, *Previews*) of the craft as composed.
 
 | Command | Effect | Refusals |
 |---|---|---|
-| `SetLaunchDraft { draft }` | Sets the launch being set up. With a launcher other than the draft's, each slot the draft leaves empty is filled with the craft last launched in it from that launcher in this server session (PAY-21; not saved). The frame precedes the result. | `INVALID_ARGUMENT`: more than 1024 payloads. |
+| `SetLaunchDraft { draft }` | Sets the launch being set up; with no `draft`, clears it, and `LAUNCH_SETUP` goes absent (the dialog sends this as it closes). With a launcher other than the draft's, each slot the draft leaves empty is filled with the craft last launched in it from that launcher in this server session (PAY-21; not saved). The frame precedes the result. | `INVALID_ARGUMENT`: more than 1024 payloads. |
 | `LaunchMission { draft }` | Launches the mission: the launcher with a payload craft in each slot, composed into one vessel (`design/payloads.md` PAY-9), named `name` or `default_name`, on the launch pad, its crew chosen as `Launch` chooses it; the game goes to flight. From the space centre a launcher craft file becomes the editor's document, as `OpenCraft` would open it, so that `RevertToEditor` opens it (PAY-16). | `UNAVAILABLE`: not in the space centre or the editor. `REFUSED`, with `problem`'s reason: it cannot be launched; nothing changes. |
 
 ## 6. Time-varying values

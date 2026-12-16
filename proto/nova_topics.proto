@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 25;
+  PROTOCOL_VERSION_CURRENT = 26;
 }
 
 // ---------------------------------------------------------------------------
@@ -949,7 +949,7 @@ message CraftFileSummary {
 // docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md §4-§6).
 // World scope (id 0). Absent until a SetLaunchDraft; resent whole when the
 // draft or the craft files change, and gone again once a mission is
-// launched.
+// launched or the draft is cleared.
 message LaunchSetup {
   LaunchDraft draft = 1;     // as the server holds it, slots filled in
   string launcher_title = 2;
@@ -993,6 +993,10 @@ message LaunchSlot {
   double adapter_diameter = 9;  // m; 0 if none chosen
   // The adapter is not the size of the node the Payload part is on.
   bool interface_mismatch = 10;
+  // m: the stock diameter of the size of the neighbour's node the Payload
+  // part is on; 0 when it is on no node (surface-attached), where no
+  // interface check applies.
+  double node_diameter = 11;
 }
 
 message Outside {
@@ -1214,8 +1218,9 @@ message Command {
 // Set the launch the Launch dialog is setting up (LAUNCH_SETUP). With a
 // launcher other than the draft's, each slot the request leaves empty is
 // filled with the craft last launched in it from that launcher in this
-// server session. INVALID_ARGUMENT for more than 1024 payloads; otherwise
-// OK.
+// server session. With no draft, the launch being set up is cleared and
+// LAUNCH_SETUP goes absent (the dialog closed). INVALID_ARGUMENT for more
+// than 1024 payloads; otherwise OK.
 message SetLaunchDraft {
   LaunchDraft draft = 1;
 }

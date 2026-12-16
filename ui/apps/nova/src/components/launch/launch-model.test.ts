@@ -21,7 +21,7 @@ const FILES: CraftFileEntry[] = [
 
 const clean: SlotView = {
   slot: 0, position: 'top', diameter: 2.5, length: 6, ratingKg: 4200, craft: 'Mun Lander II',
-  massKg: 4100, outside: [], adapterDiameter: 2.5, interfaceMismatch: false,
+  massKg: 4100, outside: [], adapterDiameter: 2.5, interfaceMismatch: false, nodeDiameter: 2.5,
 };
 
 describe('the crafts the dialog offers', () => {
@@ -66,11 +66,10 @@ describe('a slot\'s warnings', () => {
     expect(warnings({ ...clean, craft: '', massKg: 0, adapterDiameter: 0 })).toEqual([]);
   });
 
-  it('names the node by its stock diameter, the nearest of the sizes', () => {
-    const sizes: [number, string][] = [[0.625, '0.625'], [1.25, '1.25'], [2.5, '2.5'], [3.75, '3.75'], [5, '5.0'], [7.5, '7.5'], [10, '10.0'], [2.4, '2.5'], [6, '5.0']];
-    for (const [d, node] of sizes) {
-      expect(warnings({ ...clean, diameter: d, adapterDiameter: 1.25, interfaceMismatch: true })).toEqual([`Adapter Ø 1.25 m on a ${node} m node`]);
-    }
+  it('names the node the server says the Payload is on, not the Payload\'s own diameter', () => {
+    // PAY-17, interface: a 2.5 m Payload on a 1.25 m decoupler, a 2.5 m adapter.
+    expect(warnings({ ...clean, diameter: 2.5, adapterDiameter: 2.5, nodeDiameter: 1.25, interfaceMismatch: true })).toEqual(['Adapter Ø 2.5 m on a 1.25 m node']);
+    expect(warnings({ ...clean, adapterDiameter: 1.25, nodeDiameter: 5, interfaceMismatch: true })).toEqual(['Adapter Ø 1.25 m on a 5.0 m node']);
   });
 });
 

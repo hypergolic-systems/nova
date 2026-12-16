@@ -100,10 +100,17 @@ export function dimension(p: Pick<MockCraftPart, 'shapeKind' | 'shape'>, key: st
 /** The stock node size a diameter is drawn at: the index of the nearest of
  *  KSP's sizes (shape.rs `node_size`). */
 export function nodeSize(diameter: number): number {
-  const sizes = [0.625, 1.25, 2.5, 3.75, 5.0, 7.5, 10.0];
   let best = 0;
-  sizes.forEach((d, i) => { if (Math.abs(diameter - d) < Math.abs(diameter - sizes[best])) best = i; });
+  NODE_DIAMETERS.forEach((d, i) => { if (Math.abs(diameter - d) < Math.abs(diameter - NODE_DIAMETERS[best])) best = i; });
   return best;
+}
+
+/** KSP's node sizes by their stock diameters, m (shape.rs `node_diameter`). */
+const NODE_DIAMETERS = [0.625, 1.25, 2.5, 3.75, 5.0, 7.5, 10.0];
+
+/** The stock diameter of a node size, m. */
+export function nodeDiameter(size: number): number {
+  return NODE_DIAMETERS[Math.max(0, Math.min(NODE_DIAMETERS.length - 1, size))];
 }
 
 export interface MockTank {

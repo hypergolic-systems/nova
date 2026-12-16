@@ -17,7 +17,8 @@
   // default name, the composed vehicle's figures and whether it can be
   // launched come back from the server and are drawn as they are. LAUNCH
   // sends LaunchMission with the same draft; the dialog closes when the
-  // server has launched it and says the refusal otherwise.
+  // server has launched it and says the refusal otherwise. Closing it
+  // clears the draft (SetLaunchDraft with none).
   //
   // `launcher`: null in the space centre (the player chooses a craft file
   // on the Vehicle tab); '' in the editor (the open document, not
@@ -92,6 +93,10 @@
         nameText = setup?.draft?.name ?? '';
         send({ launcher: current, payloads: setup?.draft ? [...setup.draft.payloads] : [], name: nameText });
       } else nameText = '';
+    } else if (!open && wasOpen) {
+      // Closed (cancelled, or launched): nothing is being set up, so the
+      // server stops working the setup out for every edit.
+      void commands.run('draft', { case: 'setLaunchDraft', value: {} });
     }
     wasOpen = open;
   });

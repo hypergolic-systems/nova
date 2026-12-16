@@ -166,6 +166,12 @@ pub fn resolved_values(def: &ShapeDef, values: &ShapeValues) -> ShapeValues {
         .collect()
 }
 
+/// The stock diameter of a size of attach node, m: what the player reads
+/// a node's size as. A size beyond stock's is held to the nearest of them.
+pub fn node_diameter(size: i32) -> f64 {
+    NODE_DIAMETERS[usize::try_from(size).unwrap_or(0).min(NODE_DIAMETERS.len() - 1)]
+}
+
 /// The size of attach node for a face of this diameter: the index of the
 /// nearest stock size (0.625 m is 0, 10 m is 6).
 pub fn node_size(diameter: f64) -> i32 {

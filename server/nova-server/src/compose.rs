@@ -251,6 +251,12 @@ fn strip(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, Mount, bool),
     Ok((stripped, Mount { part, node }, reroot))
 }
 
+/// The title of the first part of the craft that is a stand-in (a Payload
+/// part or a Payload Adapter): none may go up.
+pub fn stand_in(catalog: &Catalog, craft: &CraftDef) -> Option<String> {
+    craft.parts.iter().find(|p| kind(catalog, p).is_some()).map(|p| part_title(catalog, &p.part))
+}
+
 /// A payload craft launched on its own: without its adapter.
 pub fn solo(catalog: &Catalog, craft: &CraftDef) -> Result<CraftDef, String> {
     let (mut c, _, rerooted) = strip(catalog, craft)?;
@@ -444,6 +450,9 @@ pub struct SlotCheck {
     /// The adapter's diameter and the size of the node the Payload part
     /// was attached by, where they are not the same size.
     pub interface: Option<(f64, i32)>,
+    /// The stock diameter of the size of the node the Payload part is on,
+    /// m; `None` where it is on no node (surface-attached).
+    pub node_diameter: Option<f64>,
 }
 
 /// A box corner closer to the solid than this is not outside it, m: the
@@ -520,7 +529,13 @@ fn check_slot(catalog: &Catalog, launcher: &CraftDef, index: usize, slot: usize,
             outside.push((part_title(catalog, &p.part), worst));
         }
     }
-    Ok(SlotCheck { mass_kg: crate::craft::launch_mass(catalog, &craft), rating_kg: dims.mass, outside, interface })
+    Ok(SlotCheck {
+        mass_kg: crate::craft::launch_mass(catalog, &craft),
+        rating_kg: dims.mass,
+        outside,
+        interface,
+        node_diameter: node_size.map(shape::node_diameter),
+    })
 }
 
 /// The shortest turn taking unit `a` to unit `b`; half a turn about an

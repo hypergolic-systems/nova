@@ -68,6 +68,7 @@ describe('LaunchSetupTopic against the mock', () => {
     expect(setup!.slots[0].massKg).toBeGreaterThan(0);
     expect(setup!.slots[0].adapterDiameter).toBe(2.5);
     expect(setup!.slots[0].interfaceMismatch).toBe(false);
+    expect(setup!.slots[0].nodeDiameter).toBe(2.5);
     // The composed vehicle: the launcher's stages, then the payload's; its
     // mass at launch is the launcher's with the payload in place of the
     // Payload part's stand-in mass.
@@ -118,6 +119,17 @@ describe('LaunchSetupTopic against the mock', () => {
     await client.command(draft('Kerbal X', ['']));
     expect(setup!.draft?.payloads).toEqual(['Mun Lander II']);
     expect(setup!.launchable).toBe(true);
+    client.destroy();
+  });
+
+  it('goes absent when the draft is cleared (the dialog closed)', async () => {
+    const { client } = connected();
+    await Promise.resolve();
+    const sub = client.subscribe(LaunchSetupTopic, undefined, () => {});
+    await client.command(draft('Kerbal X', ['']));
+    expect(sub.state.status).toBe('live');
+    expect(await status(client, { case: 'setLaunchDraft', value: {} })).toBe('ok');
+    expect(sub.state.status).toBe('absent');
     client.destroy();
   });
 

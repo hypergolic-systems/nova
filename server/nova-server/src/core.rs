@@ -3406,6 +3406,7 @@ impl Core {
                             slot.mass_kg = check.mass_kg;
                             slot.outside = check.outside.into_iter().map(|(part, metres)| tp::Outside { part, metres }).collect();
                             slot.interface_mismatch = check.interface.is_some();
+                            slot.node_diameter = check.node_diameter.unwrap_or(0.0);
                             payloads.push(craft);
                         }
                         Err(why) => {
@@ -3428,6 +3429,13 @@ impl Core {
             None if compose::adapters(&self.catalog, &launcher).0 > 0 => compose::solo(&self.catalog, &launcher).map(|c| catalog::CraftDef { title: name, ..c }),
             None => Ok(catalog::CraftDef { title: name, ..launcher }),
         };
+        // Neither stand-in ever flies: one left in the craft that would go
+        // up is the launcher's own (a payload's are refused or stripped).
+        if let Ok(craft) = &m.craft {
+            if let Some(part) = compose::stand_in(&self.catalog, craft) {
+                m.craft = Err(format!("{} carries a {part}", m.launcher_title));
+            }
+        }
         m
     }
 
@@ -3496,6 +3504,16 @@ impl Core {
         }
         self.launch_draft = Some(draft);
         self.refresh_launch_setup();
+        Outcome::ok()
+    }
+
+    /// The dialog closed: nothing is being set up, and LAUNCH_SETUP goes
+    /// absent, so that no change is worked out for it.
+    fn op_clear_launch_draft(&mut self) -> Outcome {
+        if self.launch_draft.take().is_some() || self.launch_setup.is_some() {
+            self.launch_setup = None;
+            self.pending.launch_setup = true;
+        }
         Outcome::ok()
     }
 
@@ -4254,7 +4272,10 @@ impl Core {
             Op::SetCraftDescription(c) => self.op_craft_info(|doc| doc.describe(&c.description)),
             Op::SetTankFeeds(c) => self.op_document(|doc, _| doc.set_tank_feeds(&c.parts, &c.stages)),
             Op::EditorAction(a) => self.op_editor_action(&a),
-            Op::SetLaunchDraft(d) => self.op_set_launch_draft(d.draft.unwrap_or_default()),
+            Op::SetLaunchDraft(d) => match d.draft {
+                Some(draft) => self.op_set_launch_draft(draft),
+                None => self.op_clear_launch_draft(),
+            },
             Op::LaunchMission(m) => self.op_launch_mission(&m.draft.unwrap_or_default()),
         };
         self.reply(origin, outcome);
