@@ -125,6 +125,7 @@ fn title(craft: &str) -> &'static str {
 
 impl Session {
     fn add(&mut self, c: &mut ScriptedClient, name: &str, parent: Key) -> Result<Key> {
+        self.editor.take_directives(c)?;
         let key = self.editor.add(name, parent);
         self.revision = self.editor.sync(c)?;
         Ok(key)
@@ -162,6 +163,7 @@ impl Session {
         if self.held {
             bail!("it is already detached");
         }
+        self.editor.take_directives(c)?;
         self.editor.detach(key)?;
         self.held = true;
         self.revision = self.editor.sync(c)?;
@@ -174,6 +176,7 @@ impl Session {
         if !self.held {
             bail!("nothing is detached");
         }
+        self.editor.take_directives(c)?;
         self.editor.attach(key, parent)?;
         self.held = false;
         self.revision = self.editor.sync(c)?;
@@ -196,13 +199,9 @@ impl Session {
         if !self.editor.parts.contains_key(&key) {
             bail!("there is no part {key}");
         }
-        // KSP's fields hold the name and description the server last gave
-        // (a rename from the UI): the report says them, not older ones.
-        c.catch_up()?;
-        if let Some(info) = c.craft_infos.last() {
-            self.editor.name = info.name.clone();
-            self.editor.description = info.description.clone();
-        }
+        // KSP's editor holds what the server last said, a rename from the
+        // UI included: the report says that, not an older craft.
+        self.editor.take_directives(c)?;
         self.editor.delete(key);
         self.revision = self.editor.sync(c)?;
         Ok(())

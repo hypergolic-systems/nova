@@ -319,6 +319,17 @@ impl Editor {
     /// What the mod does when the server says what the editor is to hold:
     /// carry out every directive not yet carried out, then report.
     pub fn follow(&mut self, client: &mut ScriptedClient) -> Result<u64> {
+        self.take_directives(client)?;
+        self.sync(client)
+    }
+
+    /// Carry out every directive not yet carried out, without reporting:
+    /// what KSP has done by the time the player makes the next change (an
+    /// undo or redo is rebuilt in stock's editor before anything is
+    /// attached or detached). A change made on an editor that had not
+    /// taken them would be reported against an older directive and
+    /// answered SUPERSEDED.
+    pub fn take_directives(&mut self, client: &mut ScriptedClient) -> Result<()> {
         client.catch_up()?;
         // Each says the whole of what to hold: the last one stands.
         if self.followed < client.editor_crafts.len() {
@@ -332,7 +343,9 @@ impl Editor {
             self.name = info.name;
             self.description = info.description;
         }
-        self.sync(client)
+        self.followed = client.editor_crafts.len();
+        self.infos_followed = client.craft_infos.len();
+        Ok(())
     }
 
     /// Mark parts as one symmetry group.
