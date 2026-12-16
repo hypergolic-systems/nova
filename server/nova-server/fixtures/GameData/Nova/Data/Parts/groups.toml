@@ -29,16 +29,12 @@ key = "tanks"
 title = "Tanks"
 
 [[category.section]]
-key = "kerolox"
-title = "Kerolox"
-
-[[category.section.subsection]]
 key = "1-25m"
 title = "1.25 m"
 
 [[category.section]]
-key = "hydrolox"
-title = "Hydrolox"
+key = "2-5m"
+title = "2.5 m"
 
 [[category.section]]
 key = "monopropellant"

@@ -103,60 +103,44 @@ key = "tanks"
 title = "Tanks"
 
 [[category.section]]
-key = "kerolox"
-title = "Kerolox"
-
-[[category.section.subsection]]
 key = "0-625m"
 title = "0.625 m"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "1-25m"
 title = "1.25 m"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "1-875m"
 title = "1.875 m"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "2-5m"
 title = "2.5 m"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "3-75m"
 title = "3.75 m"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "5m"
 title = "5 m"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "mk2"
 title = "Mk2"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "mk3"
 title = "Mk3"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "radial"
 title = "Radial"
 
-[[category.section.subsection]]
+[[category.section]]
 key = "adapters"
 title = "Adapters"
-
-[[category.section]]
-key = "methalox"
-title = "Methalox"
-
-[[category.section]]
-key = "hydrolox"
-title = "Hydrolox"
-
-[[category.section]]
-key = "hypergolic"
-title = "Hypergolic"
 
 [[category.section]]
 key = "monopropellant"

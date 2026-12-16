@@ -5,7 +5,7 @@
 #
 # It left the part's ModuleCargoPart in place.
 part = "restock-fuel-tank-probe-2"
-group = "tanks.kerolox.0-625m"
+group = "tanks.0-625m"
 dry_mass_kg = 2.8125       # ReStock Plus's mass: the patch leaves it alone
 
 # The part as ReStock Plus has it holds 2.025 units of LiquidFuel and 2.475

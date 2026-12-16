@@ -5,7 +5,7 @@
 #
 # It left the part's ModulePartVariants in place.
 part = "Size3LargeTank"
-group = "tanks.kerolox.3-75m"
+group = "tanks.3-75m"
 dry_mass_kg = 9000         # stock's mass: the patch leaves it alone
 
 # Stock holds 6480 units of LiquidFuel and 7920 units of Oxidizer (72000 kg);

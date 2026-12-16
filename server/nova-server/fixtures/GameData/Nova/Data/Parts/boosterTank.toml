@@ -1,6 +1,6 @@
 # FL-T800 Booster Tank (fixture). The format: server/nova-server/src/defs.rs.
 part = "boosterTank"
-group = "tanks.kerolox.1-25m"
+group = "tanks.1-25m"
 dry_mass_kg = 400
 
 [[tank]]
