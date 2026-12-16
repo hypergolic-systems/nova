@@ -8,8 +8,8 @@ Component names refer to `ui/apps/nova/src/`: the theme in `theme/`, the shared 
 
 - **A console over the scene.** Panels are translucent and let the game show through them, with a fine grain of their own so what shows through reads as a panel's finish, not as a hole. They hug the edges of the screen and leave its middle to the game.
 - **One face.** IBM Plex Sans everywhere, IBM Plex Mono only where a column must line up cell by cell. Figures are tabular. Section titles and control labels are upper case.
-- **The green accent means working.** Dragonglass's mint marks what is running or lit; amber and red are kept for severity (§2) and nothing else uses them.
-- **A resource has a colour.** Each resource has a short code and a hue (`components/resource/resource-codes.ts`), used on its code tile and as the fill of its gauges, wherever it appears. A gauge running low turns to the severity colours whatever its resource.
+- **Colour means something, and only a few things.** Dragonglass's mint marks what is running or lit. A flow is green while it charges or fills a store and blue while it draws one down. Amber is caution and red is alarm (§2); nothing else uses them. Everything else is the neutral foreground.
+- **A resource has a colour.** Each resource has a short code and a hue (`components/resource/resource-codes.ts`), used on its code tile wherever it appears, and nowhere else. Gauges are neutral; a gauge running low turns to the severity colours.
 - **The state is drawn from the server.** A control sends one command and shows that it is waiting until the server answers; nothing moves because it was clicked. A refusal is shown in the server's words.
 - **Text a player reads names things by title**, never by id.
 - **Fetch nothing at run time.** The fonts are bundled.
@@ -29,8 +29,9 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 | `--font-tab` | IBM Plex Mono | Cell-grid columns. |
 
 - **Grain.** `.nova-surface` lays a 1.8 % SVG noise over a panel, painted once.
-- **Severity.** A gauge (`SegmentGauge`) is in its resource's hue, amber below 30 % and red, slowly pulsing, below 10 %.
-- **Resources.** EC mint, RP1 and LF copper, LOX and OX pale cyan, LH2 ice blue, CH4 teal, N2H4 magenta, Xe violet; codes are at most four characters, in plain letters (LH2, N2H4).
+- **Flow.** A rate is green (`--accent`, ▲) while it charges, fills or supplies, sky blue (`--flow-out`, `#62adff`, ▼) while it drains or draws; a rate of zero is muted.
+- **Severity.** A gauge (`SegmentGauge`) is a neutral cool white (`--gauge`, `#c3cfdf`), amber below 30 % and red, slowly pulsing, below 10 %. Severity colours the gauge and the figure in trouble, never a name.
+- **Resources.** Code tiles: EC mint, RP1 and LF copper, LOX and OX pale cyan, LH2 ice blue, CH4 teal, N2H4 magenta, Xe violet; codes are at most four characters, in plain letters (LH2, N2H4).
 - **The chip** (`common/Chip`) is the one control: an action, a latch (pressed or not) or a stepper (cycles through values), with an intent (idle, ok, warn, alert) shown by a lit stripe on its left edge, in three sizes. While its command is on its way it is dashed and takes no click.
 - **The section** (`common/AccordionSection`) has an upper-case title and a summary at its right edge that shows open or closed; a section with nothing to show for the vessel is not drawn. Inside it, `Subheading` and `Subsection` group rows.
 - **The gauge** (`SegmentGauge`) is ten cells with the last one partly lit.
@@ -49,7 +50,7 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 ## 4. Flight
 
 ```
-┌ T+ 03:12:04 ×1 ▮▮▯▯▯▯▯ │ ORBIT · KERBIN  AP 252 km  T 2h 02m │ ▮▮▮▮▯ KSC  SNR 26 dB ──┐┌ rack ─────────┐
+┌ T+ 03:12:04 ×1 ▮▮▯▯▯▯▯ │ ORBITING · KERBIN  AP 252 km  T 2h 02m │ ▮▮▮▮▯ KSC  SNR 26 dB ┐┌ rack ─────────┐
 │                                                                                       ││ KERBAL X       │
 │                                                                                       ││ ▸ SYSTEM       │
 │                                  the game                                             ││ ▾ POWER  −1.4kW│
@@ -63,13 +64,13 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 - **Top left: the top bar** (`FlightTopBar`), 48 px high, as wide as its cells, then a bezel rule to the rack.
 - **Right edge: the vessel rack** (§5), under the top bar and above the staging stack.
 - **Right edge, bottom: the staging stack** (§6), where stock's stager is.
-- **Bottom left: the navball** with its speed and altitude tapes and the SAS and RCS lamps, and beside it Dragonglass's propulsion readout. These are Dragonglass's instruments.
+- **Bottom left: the navball** with its speed and altitude tapes and the SAS and RCS lamps (Dragonglass's instruments), and beside it Nova's propulsion readout: the stage that fires next, its delta-v and thrust-to-weight, the delta-v left from its ignition on (the server's stage figures, STAGE-60, the same as the staging stack's), and the throttle. Nothing on the flight screen shows stock's delta-v, engine or fuel figures.
 
 ### 4.1 The top bar
 
 - **Clock.** The mission time of the vessel being flown (T+ from its launch), and under it the warp gauge: seven segments lit to the warp rate, its readout ("×1", "×50"), and whether the warp is on rails or physics.
-- **Orbit.** "ORBIT · " and the body, then apoapsis and periapsis with their units, the period and the inclination. With no orbit (standing on the ground, before the first frame) the figures are dashes and the cell is dim.
-- **Link.** Five signal bars, a chip reading KSC when there is a link and DARK when there is none, and the signal-to-noise ratio in dB.
+- **Orbit.** The vessel's situation (PRE-LAUNCH, LANDED, SPLASHED, FLYING, SUB-ORBITAL, ORBITING, ESCAPING) and the body, then apoapsis and periapsis with their units, the period and the inclination. With no orbit (standing on the ground, before the first frame) the figures are dashes and the cell is dim.
+- **Link.** Five signal bars, a chip naming where the path goes (KSC) when there is a link and DARK when there is none (a vessel with no antenna has none), and the signal-to-noise ratio in dB. Until the server has said, the chip and the ratio are dashes, never DARK.
 
 ## 5. The vessel rack
 
@@ -110,7 +111,7 @@ Rules: `specs/design/power.md` POW-7, -12, -13, -15, -16, -26, -27, -41, -61, -6
 - *CONSUMPTION*: a row per load: each pod's or core's avionics, and for the OKTO2 its stored-commands gauge; each reaction wheel, opening to its torque and energy store; each light with a LIGHT latch; ion engines, with TRIP·XE or TRIP·HOT when tripped; radiator pumps; cryocoolers with their stage chip, heat and boil-off; all landing legs as one row with how many are moving.
 - *STORAGE*: a gauge of the vessel's total charge, stored over capacity and the net rate, and the time to empty or full; then each battery with its gauge, charge and rate.
 
-Rates are unsigned in rows; colour says whether power comes or goes.
+Rates are unsigned in rows; colour says whether power comes or goes: green for what supplies or charges, blue for what draws or drains.
 
 **POW-27.** A deployable panel's row has EXT or RET; the solar group has EXT ALL (every folded panel) and RET ALL (every extended panel that retracts). A moving panel says so and how long until it is out or folded, and offers no chip. A light's LIGHT latch and a cryocooler's stage chip are on their rows. A chip's words are in its title and its accessible name ("Extend solar panel").
 

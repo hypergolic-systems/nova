@@ -5,7 +5,6 @@
     Navball,
     CurvedTape,
     NavballIndicator,
-    Propulsion,
     formatSurfaceSpeed,
     formatAltitude,
     SPEED_SCALE,
@@ -15,6 +14,7 @@
   import FlightTopBar from './components/FlightTopBar.svelte';
   import StagerDock from './components/staging/StagerDock.svelte';
   import StagingStack from './components/staging/StagingStack.svelte';
+  import PropulsionReadout from './components/staging/PropulsionReadout.svelte';
   import { useVesselStaging } from './staging/flight.svelte';
 
   // Layout classes (.hud, .navslot, .navball-cluster)
@@ -54,7 +54,7 @@
 
 <div class="hud hud--navball-only">
   <div class="navslot navslot--bottom-left">
-    <Propulsion />
+    <PropulsionReadout model={staging.staging} />
     <div class="navball-cluster">
       <Navball />
       <CurvedTape

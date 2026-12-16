@@ -722,13 +722,14 @@ export function powerFromServer(input: ServerPowerInput, ut: number): PowerModel
     const stored = batteries.reduce((a, x) => a + x.stored, 0);
     const capacity = batteries.reduce((a, x) => a + x.capacity, 0);
     const rate = batteries.reduce((a, x) => a + x.rate, 0);
+    // One alarm for one condition (issue #152): the batteries' total
+    // against 30 % and 10 % (issue #111) and the server's own low-charge
+    // watch (POW-7) say the same thing, so only the most severe is shown.
     const alarms: { text: string; severity: 'caution' | 'warning' }[] = [];
-    // The batteries' total against 30 % and 10 % (issue #111).
     const gauge = input.bus?.gauge ?? ChargeGauge.NOMINAL;
-    if (gauge === ChargeGauge.ALERT) alarms.push({ text: 'Charge below 10 %', severity: 'warning' });
+    if (gauge === ChargeGauge.ALERT) alarms.push({ text: 'Battery charge low', severity: 'warning' });
+    else if (low) alarms.push({ text: 'Battery charge low', severity: 'caution' });
     else if (gauge === ChargeGauge.CAUTION) alarms.push({ text: 'Charge below 30 %', severity: 'caution' });
-    // POW-7: the server raises this one itself, on its own thresholds.
-    if (low) alarms.push({ text: 'Battery charge low', severity: 'caution' });
     storage = {
       stored, capacity, rate,
       eta: rate < -EPS ? `empty in ${fmtEta(stored / -rate)}` : rate > EPS ? `full in ${fmtEta((capacity - stored) / rate)}` : undefined,

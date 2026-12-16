@@ -178,7 +178,7 @@ describe.skipIf(!serverAvailable)('the flight power section against the real nov
     await until('the test load on', () => device('probeCoreOcto.v2', PowerDeviceKind.TEST_LOAD)?.on === true);
     await step('until cell-dry');
     await step('until bus-below 0.1');
-    await until('the alert', () => view.alarms().includes('Charge below 10 %'));
+    await until('the alert', () => view.alarms().join() === 'Battery charge low');
     expect(power!.bus!.gauge).toBe(ChargeGauge.ALERT);
     expect(view.under(LOAD)).toMatch(/gets [\d.]+ ?W of 1\.00 ?kW/);
     expect(view.all()).toMatch(/Not served/);

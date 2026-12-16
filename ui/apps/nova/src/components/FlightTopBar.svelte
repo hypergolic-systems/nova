@@ -3,8 +3,8 @@
   //
   // Four fixed-width cells separated by etched verticals, drawn from a
   // TopBarModel (topbar/topbar-model.ts). With a nova-server connection
-  // the model is the server's (CLOCK, VESSELS, VESSEL_ORBIT; no comms
-  // yet); without one it is the old mod's topics:
+  // the model is the server's (CLOCK, VESSELS for the situation,
+  // VESSEL_ORBIT, VESSEL_COMMS); without one it is the old mod's topics:
   //   • NovaTimewarp (singleton)            — warp rate + mode
   //   • NovaOrbit/<vesselId> (per-vessel)   — apA/peA/period + missionTime
   //   • NovaComms/<vesselId> (per-vessel)   — KSC link + active xmit
@@ -141,12 +141,24 @@
   );
 
   const linkUp = $derived(model.comms?.linkUp ?? false);
+  // Nothing from the server yet: the chip is a dash, not DARK.
+  const linkKnown = $derived(model.comms !== undefined);
+  const peer = $derived(model.comms?.peer ?? '');
+  const chipText = $derived(
+    !linkKnown ? '—' : linkUp ? (peer.split(' (via')[0] || 'KSC') : 'DARK',
+  );
+  const chipTitle = $derived(
+    !linkKnown ? 'No link state from nova-server yet'
+    : linkUp ? `Link to ${peer || 'KSC'}`
+    : model.comms?.noAntenna ? 'No link: the vessel has no antenna'
+    : 'No link',
+  );
   const bars = $derived(
     linkUp
       ? rateBars(model.comms?.rateBps ?? 0, model.comms?.maxRateBps ?? 0)
       : 0,
   );
-  const snrDb = $derived(formatSnrDb(model.comms?.snr ?? 0));
+  const snrDb = $derived(linkKnown && linkUp ? formatSnrDb(model.comms?.snr ?? 0) : '—');
   const warpIdx = $derived(
     model.warp ? warpIndex(model.warp.rate, model.warp.mode) : 0,
   );
@@ -188,8 +200,8 @@
 
     <!-- ── Orbit ─────────────────────────────────────────── -->
     <section class="ftb__cell ftb__cell--orbit" class:ftb__cell--dim={!orbitReady}>
-      <span class="ftb__label">
-        ORBIT
+      <span class="ftb__label" title="Situation">
+        {model.situation ?? 'ORBIT'}
         <span class="ftb__body">
           {model.orbit?.body ? '· ' + model.orbit.body.toUpperCase() : ''}
         </span>
@@ -220,10 +232,11 @@
         </span>
         <span
           class="ftb__chip"
-          class:ftb__chip--up={linkUp}
-          class:ftb__chip--down={!linkUp}
+          class:ftb__chip--up={linkKnown && linkUp}
+          class:ftb__chip--down={linkKnown && !linkUp}
+          title={chipTitle}
         >
-          {linkUp ? 'KSC' : 'DARK'}
+          {chipText}
         </span>
       </div>
       <div class="ftb__link-stats">

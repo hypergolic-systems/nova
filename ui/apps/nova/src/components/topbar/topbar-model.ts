@@ -3,7 +3,7 @@
 // (NovaTimewarp, NovaOrbit, NovaComms). The bar draws a missing cell
 // as its dashes.
 
-import type { Clock, OrbitPatch, VesselComms, VesselOrbit, VesselSummary } from '@nova/topic-client/proto';
+import { Situation, type Clock, type OrbitPatch, type VesselComms, type VesselOrbit, type VesselSummary } from '@nova/topic-client/proto';
 import type { NovaComms, NovaOrbit, NovaTimewarp } from '../../telemetry/nova-topics';
 
 export interface TopBarModel {
@@ -13,8 +13,27 @@ export interface TopBarModel {
   /** Metres above the body's radius, seconds, degrees. `apA` and
    *  `period` are NaN for an orbit that does not come back. */
   orbit?: { body?: string; apA: number; peA: number; period: number; inclinationDeg: number; eccentricity: number };
-  comms?: { linkUp: boolean; rateBps: number; maxRateBps: number; snr: number };
+  /** What the server says of the link; undefined until it has said. */
+  comms?: {
+    linkUp: boolean; rateBps: number; maxRateBps: number; snr: number;
+    /** Where the path goes ("KSC", "KSC (via Relay 1)"); '' with no path. */
+    peer?: string;
+    /** The vessel carries no antenna, so it has no link. */
+    noAntenna?: boolean;
+  };
+  /** Where the vessel is, in the bar's words ("ORBITING", "LANDED"). */
+  situation?: string;
 }
+
+const SITUATIONS: Record<number, string> = {
+  [Situation.PRELAUNCH]: 'PRE-LAUNCH',
+  [Situation.LANDED]: 'LANDED',
+  [Situation.SPLASHED]: 'SPLASHED',
+  [Situation.FLYING]: 'FLYING',
+  [Situation.SUB_ORBITAL]: 'SUB-ORBITAL',
+  [Situation.ORBITING]: 'ORBITING',
+  [Situation.ESCAPING]: 'ESCAPING',
+};
 
 export function topBarFromLegacy(
   tw: NovaTimewarp | undefined,
@@ -59,8 +78,11 @@ export function topBarFromServer(
   vessel: VesselSummary | undefined,
   orbit: VesselOrbit | undefined,
   comms?: VesselComms,
+  /** The comms topic's state: 'absent' is a vessel with no antenna. */
+  commsStatus?: 'pending' | 'live' | 'absent',
 ): TopBarModel {
   const m: TopBarModel = {};
+  if (vessel) m.situation = SITUATIONS[vessel.situation];
   if (vessel && Number.isFinite(clock.ut)) m.missionTime = clock.ut - vessel.launchedUt;
   // The clock does not say rails or physics; only physics warp has rates 2, 3 and 4.
   if (Number.isFinite(clock.rate)) {
@@ -79,6 +101,9 @@ export function topBarFromServer(
       eccentricity: patch.elements?.eccentricity ?? NaN,
     };
   }
+  // The link is what the server says (COMM-16). A vessel with no antenna
+  // has no link, which is said, not left blank; before the server has
+  // said anything the bar shows dashes, never DARK.
   const myComms = comms && (!vessel || comms.vessel === vessel.id) ? comms : undefined;
   if (myComms && myComms.antennas.length > 0) {
     m.comms = {
@@ -86,7 +111,10 @@ export function topBarFromServer(
       rateBps: myComms.linkRateBps,
       maxRateBps: myComms.linkMaxRateBps,
       snr: myComms.linkSnr,
+      peer: myComms.hasPath ? myComms.peerLabel : '',
     };
+  } else if (vessel && (commsStatus === 'absent' || (myComms && myComms.antennas.length === 0))) {
+    m.comms = { linkUp: false, rateBps: 0, maxRateBps: 0, snr: 0, peer: '', noAntenna: true };
   }
   return m;
 }

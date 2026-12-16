@@ -180,11 +180,16 @@ describe('the power section from nova-server (POW-26)', () => {
     const caution = model({ bus: ChargeGauge.CAUTION, okto: ChargeGauge.ALERT });
     expect(caution.storage!.alarms).toEqual([{ text: 'Charge below 30 %', severity: 'caution' }]);
     expect(caution.storage!.batteries.map((b) => b.severity)).toEqual(['warning', undefined]);
-    expect(model({ bus: ChargeGauge.ALERT }).storage!.alarms).toEqual([{ text: 'Charge below 10 %', severity: 'warning' }]);
+    expect(model({ bus: ChargeGauge.ALERT }).storage!.alarms).toEqual([{ text: 'Battery charge low', severity: 'warning' }]);
+  });
+
+  it('one low charge is one alarm, the most severe (issue #152)', () => {
+    expect(model({ bus: ChargeGauge.ALERT, low: true }).storage!.alarms).toEqual([{ text: 'Battery charge low', severity: 'warning' }]);
+    expect(model({ bus: ChargeGauge.CAUTION, low: true }).storage!.alarms).toEqual([{ text: 'Battery charge low', severity: 'caution' }]);
   });
 
   it('POW-7: while the low-charge alarm is raised the charge row says "Battery charge low"', () => {
-    expect(model({ low: true }).storage!.alarms).toContainEqual({ text: 'Battery charge low', severity: 'caution' });
+    expect(model({ low: true }).storage!.alarms).toEqual([{ text: 'Battery charge low', severity: 'caution' }]);
   });
 
   it('POW-4: says how much the batteries can move at most', () => {

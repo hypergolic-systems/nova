@@ -23,6 +23,7 @@ export function useServerTopBar(): { readonly current: TopBarModel } {
         id ? vessels.data?.get(id) : undefined,
         id ? orbit.data : undefined,
         id ? comms.data : undefined,
+        id ? comms.status : undefined,
       );
     },
   };
