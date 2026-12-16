@@ -49,7 +49,7 @@
   // What KSP's editor shows (read-only), for the toolbar to light.
   const editorState = useEditorState();
   // Dev only: what KSP's editor would show, set by hand (the browser has
-  // no KSP). __novaEditorState([2, 4, 0, 1, 2])
+  // no KSP). __novaEditorState([2, 4, 0, 1, 2, null])
   let devEditorState = $state<EditorToolState | null>(null);
   if (import.meta.env.DEV) {
     (window as unknown as { __novaEditorState: (f: EditorStateWire) => void }).__novaEditorState = (f) => (devEditorState = decodeEditorState(f));

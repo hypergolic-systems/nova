@@ -22,10 +22,14 @@ namespace Nova.Client {
   //   EditorAction directive (proto/nova_control.proto) and is carried out
   //   here with stock's own editor actions, as a click on stock's button
   //   would: the UI never acts on the game through Dragonglass.
-  // - What the editor shows (its tool, symmetry, snap, coordinate space)
-  //   is KSP's visual state. It is read once a frame and, when it changes,
-  //   published (EditorToolState) for plugins/Nova.Client.Dragonglass's
-  //   NovaEditorState topic.
+  // - Stock's parts list is not shown either (HideStockPartsList): Nova's
+  //   UI draws its own from the server's catalogue, and a part is picked up
+  //   or thrown away by the EditorAction directive, as a tap on stock's
+  //   icon or on the list's background would.
+  // - What the editor shows (its tool, symmetry, snap, coordinate space,
+  //   the part held) is KSP's visual state. It is read once a frame and,
+  //   when it changes, published (EditorToolState) for
+  //   plugins/Nova.Client.Dragonglass's NovaEditorState topic.
   public sealed partial class NovaClient {
     // ---- Whether Nova's UI is there to replace stock's ----------------------
 
@@ -46,7 +50,7 @@ namespace Nova.Client {
             if (a.name == "Nova.Client.Dragonglass") loaded = true;
           }
           novaUiPresent = loaded || Environment.GetEnvironmentVariable("NOVA_UI") == "1";
-          Log.Info(novaUiPresent.Value ? "Nova's UI is installed: stock's editor toolbar and flight staging stack are hidden" : "Nova's UI is not installed: stock's editor toolbar and flight staging stack stay");
+          Log.Info(novaUiPresent.Value ? "Nova's UI is installed: stock's editor toolbar and parts list and flight staging stack are hidden" : "Nova's UI is not installed: stock's editor toolbar and parts list and flight staging stack stay");
         }
         return novaUiPresent.Value;
       }
@@ -145,6 +149,50 @@ namespace Nova.Client {
       return false;
     }
 
+    // ---- Stock's parts list ----------------------------------------------------
+
+    // The parts list, its category bar and its search field: what Nova's
+    // parts browser replaces. Each alone, as it may sit apart from the
+    // others.
+    static List<Transform> StockPartsList() {
+      var found = new List<Transform>();
+      if (EditorPartList.Instance != null) found.Add(EditorPartList.Instance.transform);
+      if (PartCategorizer.Instance != null) found.Add(PartCategorizer.Instance.transform);
+      EditorPanels panels = EditorPanels.Instance;
+      if (panels != null) {
+        foreach (Component c in new Component[] { panels.partsEditor, panels.partcategorizerModes, panels.searchField }) {
+          if (c != null) found.Add(c.transform);
+        }
+      }
+      return found;
+    }
+
+    // Nova's UI draws the parts browser. Stock's list is concealed, not
+    // switched off: EditorPartList.Instance stays alive, with the filter
+    // that keeps parts with no Nova definition out of the editor
+    // (Editor.cs, HideUndefinedParts). Stock's part tooltip is spawned
+    // only by the pointer entering an icon of the list
+    // (PartListTooltipController.OnPointerEnter), which a concealed list
+    // never receives: it is not shown either.
+    static void HideStockPartsList() {
+      if (!NovaUiPresent) return;
+      List<Transform> list = StockPartsList();
+      if (list.Count == 0) {
+        Log.Warn("stock's parts list was not found; it stays shown");
+        return;
+      }
+      foreach (Transform t in list) Conceal(t);
+      Log.Info("stock's parts list, its categories and its tooltip are hidden");
+    }
+
+    // Whether any of it can be seen.
+    internal static bool StockPartsListShown() {
+      foreach (Transform t in StockPartsList()) {
+        if (t.gameObject.activeInHierarchy && !Concealed(t)) return true;
+      }
+      return false;
+    }
+
     // ---- The directive --------------------------------------------------------
 
     int editorActionsDone;
@@ -165,7 +213,7 @@ namespace Nova.Client {
       try {
         CarryOut(editor, action);
         editorActionsDone++;
-        editorLastAction = action.Kind + " " + action.Arg;
+        editorLastAction = action.Kind + " " + action.Arg + (action.Part != "" ? " " + action.Part : "");
       } catch (Exception e) {
         Log.Error("could not carry out the editor action " + action.Kind + ": " + (e.InnerException ?? e));
       }
@@ -210,10 +258,47 @@ namespace Nova.Client {
           // (EditorCraft.unsaved), not stock's undo counter.
           HighLogic.LoadScene(GameScenes.SPACECENTER);
           break;
+        case P.EditorActionKind.EditorActionKindPickPart:
+          PickPart(editor, action.Part);
+          break;
+        case P.EditorActionKind.EditorActionKindDiscardHeld:
+          // A tap on the parts list's background: the held part, or the
+          // subtree it carries, is thrown away. Nothing held, nothing done.
+          if (EditorLogic.SelectedPart != null) editor.OnPartListBackgroundTap();
+          break;
         default:
           Log.Warn("an editor action of a kind this client does not know: " + action.Kind);
           break;
       }
+    }
+
+    // A tap on stock's icon for the part (EditorPartIcon.MouseInput_SpawnPart):
+    // nothing while stock's locks forbid picking or while the icon would be
+    // greyed out (an empty editor offers only parts that can be the root).
+    // With nothing held the part is taken up, or becomes the root of an
+    // empty craft; with something held it is thrown away and nothing is
+    // taken (EditorLogic.OnPartListIconTap).
+    static void PickPart(EditorLogic editor, string name) {
+      AvailablePart info = PartLoader.getPartInfoByName(name);
+      if (info == null) {
+        Log.Warn("a pick of a part KSP has not loaded ('" + name + "'); nothing is done");
+        return;
+      }
+      if (!InputLockManager.IsUnlocked(ControlTypes.EDITOR_ICON_PICK)) {
+        Log.Warn("a pick of " + name + " while the editor's locks forbid it; nothing is done");
+        return;
+      }
+      EditorPartList list = EditorPartList.Instance;
+      if (list != null) {
+        for (int i = 0; i < list.GreyoutFilters.Count; i++) {
+          EditorPartListFilter<AvailablePart> filter = list.GreyoutFilters[i];
+          if (!filter.FilterCriteria(info)) {
+            Log.Warn("a pick of " + name + ", which stock's parts list offers greyed out (" + filter.criteriaFailMessage + "); nothing is done");
+            return;
+          }
+        }
+      }
+      editor.OnPartListIconTap(info);
     }
 
     // Read once a frame: looked up once.
@@ -244,6 +329,7 @@ namespace Nova.Client {
         Mirror = editor.symmetryMethod == SymmetryMethod.Mirror,
         Snap = GameSettings.VAB_USE_ANGLE_SNAP,
         Space = CoordinateSpace(editor),
+        Held = EditorLogic.SelectedPart != null && EditorLogic.SelectedPart.partInfo != null ? EditorLogic.SelectedPart.partInfo.name : null,
       };
       EditorToolState.Set(now);
     }
@@ -265,12 +351,14 @@ namespace Nova.Client {
   // What stock's editor shows, for Nova's toolbar: the shape is the UI's,
   // `NovaEditorState` in ui/apps/nova/src/components/editor/editor-state.ts,
   // positional JSON
-  //     [tool, symmetry, mirror, snap, space]
+  //     [tool, symmetry, mirror, snap, space, held]
   //     tool      0 place, 1 offset, 2 rotate, 3 re-root
   //     symmetry  how many parts a placement makes (1: no symmetry)
   //     mirror    0 radial, 1 mirror
   //     snap      0 off, 1 on (angle snap)
   //     space     0 none to set, 1 local, 2 absolute
+  //     held      the held part's KSP name (a carried subtree's root), a
+  //               JSON string, or null when nothing is held
   // or null outside the editor. Event-driven: Changed is raised when a
   // value changes, never per frame. Published as statics, as Pointer is;
   // plugins/Nova.Client.Dragonglass puts it on the Dragonglass topic.
@@ -278,6 +366,7 @@ namespace Nova.Client {
     public struct Values {
       public int Tool, Symmetry, Space;
       public bool Mirror, Snap;
+      public string Held;
     }
 
     static Values? current;
@@ -302,7 +391,19 @@ namespace Nova.Client {
       }
       Values v = current.Value;
       sb.Append('[').Append(v.Tool).Append(',').Append(v.Symmetry).Append(',').Append(v.Mirror ? 1 : 0)
-        .Append(',').Append(v.Snap ? 1 : 0).Append(',').Append(v.Space).Append(']');
+        .Append(',').Append(v.Snap ? 1 : 0).Append(',').Append(v.Space).Append(',');
+      if (v.Held == null) {
+        sb.Append("null");
+      } else {
+        sb.Append('"');
+        foreach (char c in v.Held) {
+          if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+          else if (c < ' ') sb.Append("\\u").Append(((int)c).ToString("x4"));
+          else sb.Append(c);
+        }
+        sb.Append('"');
+      }
+      sb.Append(']');
     }
 
     public static string Frame() {

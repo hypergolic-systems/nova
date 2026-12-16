@@ -171,6 +171,7 @@ namespace Nova.Client {
       HideStockStaging();
       HideStockCraftFiles();
       HideStockToolbar();
+      HideStockPartsList();
       Log.Info("the editor started " + (count == 0 ? "empty" : "with the server's craft (" + count + " parts)"));
     }
 

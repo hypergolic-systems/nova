@@ -92,14 +92,14 @@ namespace Nova.Client {
         // Stock's toolbar, which Nova's UI replaces (EditorActions.cs): is
         // it shown, where it is, what the server's directives did to the
         // editor, and what the editor shows ([tool, symmetry, mirror, snap,
-        // space], as the NovaEditorState topic says it).
+        // space, held], as the NovaEditorState topic says it).
         case "editor_toolbar": {
           Transform bar = StockToolbar(EditorLogic.fetch);
           return new Dictionary<string, object> {
             ["shown"] = StockToolbarShown(),
             ["nova_ui"] = NovaUiPresent,
             ["path"] = bar == null ? "" : PathOf(bar),
-            ["parts_list_shown"] = EditorPartList.Instance != null && EditorPartList.Instance.gameObject.activeInHierarchy,
+            ["parts_list_shown"] = StockPartsListShown(),
             ["actions"] = editorActionsDone,
             ["last_action"] = editorLastAction,
             ["state"] = EditorToolState.Frame(),
@@ -113,7 +113,7 @@ namespace Nova.Client {
         // (the client's half alone; the scenarios send it through the
         // server).
         case "editor_action":
-          OnEditorAction(new P.EditorAction { Kind = (P.EditorActionKind)Convert.ToInt32(args["kind"]), Arg = args.ContainsKey("arg") ? Convert.ToUInt32(args["arg"]) : 0u });
+          OnEditorAction(new P.EditorAction { Kind = (P.EditorActionKind)Convert.ToInt32(args["kind"]), Arg = args.ContainsKey("arg") ? Convert.ToUInt32(args["arg"]) : 0u, Part = Text(args, "part", "") });
           return EditorToolState.Frame();
         // Close every popup dialog as a player would (a new game's welcome
         // to the editor holds the editor's locks, among them the offset and
@@ -721,6 +721,10 @@ namespace Nova.Client {
           ["last_parts_built"] = stats.LastPartsBuilt,
         },
       };
+      // The part stock's editor holds (a carried subtree's root), by its
+      // KSP name; null when nothing is held or outside the editor.
+      Part held = HighLogic.LoadedSceneIsEditor ? EditorLogic.SelectedPart : null;
+      result["held_part"] = held != null && held.partInfo != null ? held.partInfo.name : null;
       result["placed"] = new List<object>(placed.ToArray());
       result["placed_at_frame_end"] = new List<object>(placedAtFrameEnd.ToArray());
       var commands = new Dictionary<string, object>();

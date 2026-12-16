@@ -34,6 +34,11 @@ pub const ALL: &[Scenario] = &[
         run: parts,
     },
     Scenario {
+        name: "nova-editor-browser",
+        about: "Nova's parts browser in place of stock's parts list: stock's list is hidden, and a pick and a throw-away sent on the UI's channel are carried out by stock's editor through the server: a picked part is held and attached into the document, a pick while a part is held throws it away and picks nothing up, the held part is thrown away on its own, and a part the catalogue lacks is refused",
+        run: browser,
+    },
+    Scenario {
         name: "nova-editor-files",
         about: "craft files are the server's: a craft is built and configured, saved with stock's Save button, the editor emptied with New, the craft opened again and rebuilt in stock's editor from the server's document (tree, poses, symmetry, ids, staging, loadouts), worked on, launched, flown, and rebuilt again on a revert to the editor",
         run: files,
@@ -485,6 +490,94 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
+// ---- nova-editor-browser -------------------------------------------------------
+
+/// Send an editor action on the UI's channel and wait until KSP has
+/// carried it out. Returns the mod's status then.
+fn carried_out(ctx: &mut Ctx, op: tp::command::Op, what: &str) -> Result<Value> {
+    let before = f(&nova(ctx, "editor_toolbar", json!({}))?["actions"]);
+    ui_command(ctx, op, what)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while f(&nova(ctx, "editor_toolbar", json!({}))?["actions"]) <= before {
+        if Instant::now() > deadline {
+            bail!("{what}: KSP did not carry it out");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    synced(ctx)?;
+    status(ctx)
+}
+
+/// What stock's editor holds, by the mod's status and by the frame the
+/// NovaEditorState topic is sent.
+fn check_held(ctx: &mut Ctx, s: &Value, want: Option<&str>, what: &str) -> Result<()> {
+    let want = want.map_or(Value::Null, |w| json!(w));
+    ctx.check(s["held_part"] == want, format!("{what}: stock's editor holds {}", s["held_part"]))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = editor_frame(&nova(ctx, "editor_toolbar", json!({}))?);
+        if frame.len() == 6 && frame[5] == want {
+            return ctx.check(true, format!("{what}: the editor's state says so ({frame:?})"));
+        }
+        if Instant::now() > deadline {
+            bail!("{what}: the editor's state is {frame:?}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Nova's parts browser drives stock's editor: stock's list is hidden, and
+/// the browser's pick and throw-away go UI -> server -> KSP
+/// (`EditorAction` PICK_PART and DISCARD_HELD).
+fn browser(ctx: &mut Ctx) -> Result<()> {
+    use tp::EditorActionKind as K;
+    new_game(ctx)?;
+    enter_editor(ctx)?;
+    let t = nova(ctx, "editor_toolbar", json!({}))?;
+    ctx.check(t["nova_ui"] == true, "the recipe runs with Nova's UI (NOVA_UI=1)")?;
+    ctx.check(t["parts_list_shown"] == false, "stock's parts list, its categories and its tooltip are not shown")?;
+
+    ctx.step("a part picked from the browser is held, and attached into the document");
+    // Stock's welcome to the building holds the editor's locks, picking
+    // from the parts list among them, while it is up: a player closes it
+    // first.
+    nova(ctx, "dismiss_dialogs", json!({}))?;
+    let pod = pick(ctx, "mk1pod.v2")?;
+    let s = carried_out(ctx, pick_part("fuelTank"), "the browser picks an FL-T400")?;
+    check_held(ctx, &s, Some("fuelTank"), "the picked part")?;
+    nova(ctx, "editor_attach", json!({"parent": pod, "node": "bottom", "child_node": "top"}))?;
+    let (_, doc) = check_same(ctx, "the picked part attached")?;
+    ctx.check(doc.parts.iter().any(|p| p.name == "fuelTank" && p.parent == pod), "the document has the tank under the pod")?;
+    let s = status(ctx)?;
+    check_held(ctx, &s, None, "once attached")?;
+
+    ctx.step("a pick while a part is held throws it away and picks nothing up");
+    let s = carried_out(ctx, pick_part("liquidEngine2.v2"), "the browser picks an LV-T30")?;
+    check_held(ctx, &s, Some("liquidEngine2.v2"), "the picked engine")?;
+    let s = carried_out(ctx, pick_part("batteryBankMini"), "the browser picks a battery while the engine is held")?;
+    check_held(ctx, &s, None, "the engine thrown away, the battery not taken")?;
+    let (_, after) = check_same(ctx, "after the throw-away")?;
+    ctx.check(by_id(&after) == by_id(&doc), "the document is as it was: the pod and the tank")?;
+
+    ctx.step("the held part thrown away on its own");
+    let s = carried_out(ctx, pick_part("batteryBankMini"), "the browser picks the battery")?;
+    check_held(ctx, &s, Some("batteryBankMini"), "the picked battery")?;
+    let s = carried_out(ctx, editor_action(K::DiscardHeld, 0), "the browser throws the held part away")?;
+    check_held(ctx, &s, None, "the battery thrown away")?;
+    let (_, after) = check_same(ctx, "after the discard")?;
+    ctx.check(by_id(&after) == by_id(&doc), "the document is as it was")?;
+
+    ctx.step("a part the catalogue does not have is refused, and KSP is asked nothing");
+    let before = f(&nova(ctx, "editor_toolbar", json!({}))?["actions"]);
+    ui_refused(ctx, pick_part("noSuchPart"), tp::CommandStatus::InvalidArgument, "a pick of a part the catalogue lacks is refused")?;
+    std::thread::sleep(Duration::from_millis(300));
+    let t = nova(ctx, "editor_toolbar", json!({}))?;
+    ctx.check(f(&t["actions"]) == before, "nothing was passed to KSP")?;
+    let s = status(ctx)?;
+    check_held(ctx, &s, None, "and nothing is held")?;
+    Ok(())
+}
+
 // ---- nova-editor-parts ---------------------------------------------------------
 
 /// How one part of a sample craft is attached.
@@ -866,14 +959,25 @@ fn editor_action(kind: tp::EditorActionKind, arg: u32) -> tp::command::Op {
     tp::command::Op::EditorAction(tp::EditorAction { kind: kind as i32, arg, part: String::new() })
 }
 
-/// Wait for what stock's editor shows ([tool, symmetry, mirror, snap,
-/// space], as the NovaEditorState topic says it) to satisfy `want`.
+fn pick_part(part: &str) -> tp::command::Op {
+    tp::command::Op::EditorAction(tp::EditorAction { kind: tp::EditorActionKind::PickPart as i32, arg: 0, part: part.into() })
+}
+
+/// What stock's editor shows, as the NovaEditorState topic says it:
+/// [tool, symmetry, mirror, snap, space, held].
+fn editor_frame(t: &Value) -> Vec<Value> {
+    serde_json::from_str::<Vec<Value>>(t["state"].as_str().unwrap_or("null")).unwrap_or_default()
+}
+
+/// Wait for the numbers of what stock's editor shows ([tool, symmetry,
+/// mirror, snap, space]) to satisfy `want`.
 fn toolbar_state(ctx: &mut Ctx, what: &str, want: impl Fn(&[i64]) -> bool) -> Result<Vec<i64>> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let t = nova(ctx, "editor_toolbar", json!({}))?;
-        let state: Vec<i64> = serde_json::from_str::<Vec<i64>>(t["state"].as_str().unwrap_or("null")).unwrap_or_default();
-        if state.len() == 5 && want(&state) {
+        let frame = editor_frame(&t);
+        let state: Vec<i64> = frame.iter().take(5).filter_map(Value::as_i64).collect();
+        if frame.len() == 6 && state.len() == 5 && want(&state) {
             ctx.check(true, format!("{what} ({state:?})"))?;
             return Ok(state);
         }
@@ -897,7 +1001,11 @@ fn toolbar(ctx: &mut Ctx) -> Result<()> {
     } else {
         ctx.check(t["shown"] == true, "without Nova's UI, stock's editor toolbar stays")?;
     }
-    ctx.check(t["parts_list_shown"] == true, "the parts list still is")?;
+    if t["nova_ui"] == true {
+        ctx.check(t["parts_list_shown"] == false, "with Nova's UI installed, stock's parts list is not shown either: Nova's browser replaces it")?;
+    } else {
+        ctx.check(t["parts_list_shown"] == true, "without Nova's UI, stock's parts list stays")?;
+    }
     let start = toolbar_state(ctx, "the editor's state is published", |s| s[0] == 0)?;
     ui_command(ctx, editor_action(K::Symmetry, 0), "one step more symmetry")?;
     let more = toolbar_state(ctx, "stock's symmetry is one step on", |s| s[1] > start[1])?;

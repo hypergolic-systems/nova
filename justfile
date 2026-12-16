@@ -497,17 +497,19 @@ harness-nova-full scenarios="nova-full-install nova-scenes": test-driver-install
 # The editor (tools/ksp-harness/src/nova_editor.rs), on the same full
 # install: a craft is built in stock's editor from stock parts, with a
 # symmetric pair, staged by the server, launched from the document and
-# flown; then a wider sample of the defined parts is put into vessels.
-#   just harness-nova-editor               both scenarios, one KSP (~5 min)
+# flown; then a wider sample of the defined parts is put into vessels;
+# Nova's parts browser picks and throws away parts in stock's editor
+# (nova-editor-browser); files, history, loadouts, power and previews.
+#   just harness-nova-editor               every scenario, one KSP (~14 min)
 #   just harness-nova-editor nova-editor   one scenario
 harness-nova-editor-install: test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
     just client-install "{{harness_nova_full_dir}}"
 
 # NOVA_UI=1: the client behaves as if Nova's UI (Nova.Client.Dragonglass)
-# were installed, hiding stock's editor toolbar and flight staging stack,
+# were installed, hiding stock's editor toolbar, parts list and flight staging stack,
 # which the clone (no Dragonglass) would otherwise keep.
-harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-files nova-editor-history nova-editor-loadout nova-editor-power nova-editor-preview": harness-nova-editor-install
+harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-browser nova-editor-files nova-editor-history nova-editor-loadout nova-editor-power nova-editor-preview": harness-nova-editor-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
         --ksp-env NOVA_DEV_COMMANDS=1 --ksp-env NOVA_UI=1 run {{scenarios}}
 

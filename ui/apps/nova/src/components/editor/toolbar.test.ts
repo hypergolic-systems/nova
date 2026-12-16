@@ -45,7 +45,7 @@ const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g
 describe('each button of the toolbar', () => {
   it('sends its command to nova-server once', async () => {
     const s = await ready();
-    s.stack.editorState([0, 1, 0, 0, 1]);
+    s.stack.editorState([0, 1, 0, 0, 1, null]);
     await until('the state', () => lit().includes('Place'));
     const presses: [string, EditorActionKind, number][] = [
       ['Offset', EditorActionKind.TOOL, EditorTool.OFFSET],
@@ -99,13 +99,13 @@ describe('what the toolbar lights', () => {
     // Nothing from KSP yet (a browser, or before the first frame).
     expect(lit()).toEqual([]);
     expect(clean(bar().querySelector('.etb__readout')?.textContent)).toBe('—');
-    s.stack.editorState([2, 4, 0, 1, 2]);
+    s.stack.editorState([2, 4, 0, 1, 2, null]);
     await until('the frame', () => lit().length > 0);
     expect(lit()).toEqual(['Rotate', 'Snap']);
     expect(clean(bar().querySelector('.etb__readout')?.textContent)).toBe('×4');
     expect(clean(button('Symmetry method').textContent)).toBe('Radial');
     expect(clean(button('Coordinate space').textContent)).toBe('Abs');
-    s.stack.editorState([0, 2, 1, 0, 0]);
+    s.stack.editorState([0, 2, 1, 0, 0, null]);
     await until('the next frame', () => lit().includes('Place'));
     expect(lit()).toEqual(['Place']);
     expect(clean(button('Symmetry method').textContent)).toBe('Mirror');
@@ -118,10 +118,18 @@ describe('what the toolbar lights', () => {
   });
 
   it('reads the wire as the mod writes it, and nothing that is not of its shape', () => {
-    expect(decodeEditorState([3, 8, 1, 1, 1])).toEqual({ tool: 'root', symmetry: 8, method: 'mirror', snap: true, space: 'local' });
+    expect(decodeEditorState([3, 8, 1, 1, 1, null])).toEqual({ tool: 'root', symmetry: 8, method: 'mirror', snap: true, space: 'local', held: null });
     expect(decodeEditorState(null)).toBeNull();
     expect(decodeEditorState([0, 1])).toBeNull();
-    expect(decodeEditorState(['a', 1, 0, 0, 0])).toBeNull();
+    expect(decodeEditorState(['a', 1, 0, 0, 0, null])).toBeNull();
+  });
+
+  it('says which part is held, by its KSP name, and nothing of a frame without it', () => {
+    expect(decodeEditorState([0, 1, 0, 1, 0, 'fuelTank'])?.held).toBe('fuelTank');
+    expect(decodeEditorState([0, 1, 0, 1, 0, null])?.held).toBeNull();
+    // The frame of five elements is gone: no compatibility.
+    expect(decodeEditorState([0, 1, 0, 1, 0])).toBeNull();
+    expect(decodeEditorState([0, 1, 0, 1, 0, 7])).toBeNull();
   });
 });
 
