@@ -33,7 +33,9 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 | A part's bounding box, per variant | KSP's report (`LoadedPart.bounds`), from the prefab's renderers; for the payload envelope check (`design/payloads.md` PAY-17). |
 | Transform names the client acts on (`engine.thrust_transform`, `engine.gimbal.transform`, `rcs.thruster_transform`, the solar and deploy names) | **KSP's report**: the client reads them from the prefab's stock modules *before* it strips them, and they override the definition's. The definition's value is the fallback for a part with no such stock module. ReStock renames these on stock engines in memory; the old design copied them at load for the same reason. |
 | Whether a part is offered to the player (`category`, `TechHidden`), and career data | KSP's report, not the files, when the server needs them (an editor part list, a tech tree). ReStock Plus hides some of its parts only in memory. Career data: §11, question 18. |
-| Temperature limits (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces, drag cubes | KSP physics: they stay in the `PART` config and in KSP. |
+| Temperature limits (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces | KSP physics: they stay in the `PART` config and in KSP. |
+| A part's outer shape, per variant and per state where it changes shape | **KSP's report** (`ReportPartGeometry`), from the loaded model; offline, a file extracted from a report. The server builds a vessel's aerodynamics from it (`architecture.md` §5.8). Stock's drag cubes are not used. |
+| Aerodynamic figures: a wing's planform, a canopy's area and drag coefficient, a part's aerodynamic strength | Nova's definition files (`[wing]`, `[parachute]`, `[aero]`; §9.2). Never stock's `ModuleLiftingSurface` or `ModuleControlSurface` values. |
 
 **The rule: for anything about a part that KSP knows, KSP's report at `ReportInstall` is the truth, because it is taken from the compiled prefabs after every patch; the raw files are the offline fallback for when no KSP is connected, exactly as extracted attach nodes are.** The server reads raw `.cfg` files (through `ksp-cfg`) only for what it needs before KSP speaks. Dry mass, resources and modules are never read from them: they are Nova's (D20).
 
@@ -213,10 +215,10 @@ What the Nova module does in KSP, and what crosses the protocol. "Server → cli
 | `decoupler-radial`, `decoupler-omni` | Separates as a stack decoupler does, with a direction and one or two joints | `Separate`; the impulse direction | – |
 | `engine-plate` | Applies the node set the craft chose; scales the shroud | variant / node set in the vessel definition | attach nodes per set in `ReportInstall` |
 | `variants` | Calls stock's `ModulePartVariants.SetVariant` (kept, with its editor UI off) from the vessel definition | variant name per part in the structure | which variants exist, with nodes |
-| `parachute` | Runs deployment, drag cubes and animation; decides *when* (pressure, altitude, speed: KSP physics) | armed / cut, min pressure and deploy altitude settings | events: semi-deployed, deployed, cut, destroyed |
+| `parachute` | Runs deployment and animation; decides *when* (pressure, altitude, speed: KSP physics); its drag is the canopy's in the server's aerodynamic model (`design/aero.md` AERO-15) | armed / cut, min pressure and deploy altitude settings | events: semi-deployed, deployed, cut, destroyed |
 | `deploy` | Samples the animation at the server's fraction | a `Ramp` per deployable (position, rate, bounds) | breakage (`PartDestroyed` or a "deployable broken" event) |
 | `solar-deploy` | As `deploy`, plus aims the pivot at the sun (pure rendering) | deploy ramp | sun exposure fraction where part shadowing matters |
-| `control-surface` | Leaves lift to the kept `ModuleLiftingSurface`; writes its deflection and deploy inputs | deflection per surface; deploy state, authority | – |
+| `control-surface` | Rotates the surface's transform to the deflection it is sent; its forces are the server's aerodynamic model's (`architecture.md` §5.8) | deflection per surface; flap and spoiler settings, authority | – |
 | `legs`, `wheels` | Leaves the wheel collider and suspension to kept stock modules; sets deployed state, brake, steer, motor torque limit | deploy ramp; motor enable and power limit; brake | broken/repaired; motor power actually used, each frame while driving |
 | `docking` | Acquire forces, latch joint; undock impulse | `Separate` for undock; port state (ready, disabled, acquiring) | `VesselsDocked` |
 | `grapple` | Creates the attach node at the contact point | as docking, plus pivot lock | `VesselsDocked` with a surface point instead of a port |
@@ -242,12 +244,12 @@ The verdicts, checked against the decompiled source (counts of `[KSPEvent]`, `[K
 
 | Module | Events | Actions | PAW fields | Persistent | Resource calls | Verdict |
 |---|---:|---:|---:|---:|---:|---|
-| `ModuleLiftingSurface` | 0 | 0 | 0 | 0 | 0 | **Keep.** Pure force from airflow. Without it wings, fins, Mk2 bodies, heat shields and pods produce no lift. |
+| `ModuleLiftingSurface` | 0 | 0 | 0 | 0 | 0 | **Strip.** Lift, body lift included, is the server's aerodynamic model's (`architecture.md` §5.8). |
 | `ModuleAnimateHeat` | 0 | 0 | 0 | 0 | 0 | **Keep.** Reads `Part.temperature`, which stays KSP's. |
 | `ModuleConductionMultiplier` | 0 | 0 | 0 | 0 | 0 | **Keep.** A constant in stock's conduction. |
 | `FXModuleLookAtConstraint`, `FXModuleConstrainPosition` | 0 | 0 | 0 | 0 | 0 | **Keep.** Model rigging: without them leg pistons and gimbal actuators detach visually. |
 | `ModuleMirrorPlacement` | 0 | 0 | 0 | 0 | 0 | **Keep.** Editor only. |
-| `ModuleDragModifier` | 0 | 0 | 0 | 0 | 0 | **Keep**, with whatever drives the parachute's drag cubes. |
+| `ModuleDragModifier` | 0 | 0 | 0 | 0 | 0 | **Strip.** It modifies drag cubes, which are not used. |
 | `ModuleWheelBogey`, `ModuleWheelLock` | 0 | 0 | 0 | 0 | 0 | **Keep**, but they find the wheel base and deployment by module index. |
 | `ModuleCargoBay` | 0 | 0 | 0 | 0 | 0 | **Keep**, but it finds its doors at `DeployModuleIndex` and expects an `IScalarModule` there. |
 | `ModuleWheelBase` | 1 | 1 | 0 | 4 | 0 | **Keep, scrubbed.** The wheel collider is not worth reimplementing. Its event and action (auto-friction) are disabled; its persistent fields are settings, not flight state. |
@@ -413,8 +415,27 @@ power_w = 40
 [parachute]                       # NEW. (5 + the kerbal's)
 min_pressure_atm = 0.04
 deploy_altitude_m = 1000
-semi_deployed_drag = 1
-deployed_drag = 500               # or leave drag to the stock drag cubes (§11)
+canopy_area_m2 = 50               # deployed (design/aero.md AERO-15)
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.02     # share of the full drag while semi-deployed
+max_deploy_q_pa = 5000            # deployed above this dynamic pressure, it tears (AERO-16)
+
+[wing]                            # NEW. Wings, fins, control surfaces (design/aero.md AERO-9..AERO-12)
+span_m = 4                        # of this part's panel, root to tip
+root_chord_m = 2
+tip_chord_m = 1
+sweep_deg = 25                    # of the quarter-chord line
+incidence_deg = 0
+thickness_ratio = 0.08
+max_load_pa = 20000               # aerodynamic load per area of wing it breaks at (AERO-16)
+[wing.control]                    # a control surface: the moving share of the panel
+chord_fraction = 0.3
+range_deg = 15
+flap_positions_deg = []           # a flap's settings; empty for none
+spoiler = false
+
+[aero]                            # NEW, optional. Any part's aerodynamic strength (AERO-16)
+max_force_n = 200000
 
 [[variant]]                       # NEW. Only variants that change simulation facts. (12 change mass, 7 cost)
 name = "Bare"
@@ -425,7 +446,7 @@ cost = -50
 ### 9.3 Deliberately not in the format
 
 - **Attach nodes** stay out of part files (D20): KSP reports them. Many parts take nodes from model transforms, variants or modules, not from the config alone. A procedural part's nodes are worked out by the server from its `[shape]` and its dimensions, not written down.
-- **Drag cubes** stay KSP's. A fresh install started with `-nographics` cannot render cubes for parts that do not give one in their config, and computes wrong drag without the cache in `PartDatabase.cfg` written by an earlier run with graphics.
+- **Drag cubes and a part's shape.** Drag cubes are stock's and are not used. A part's shape is KSP's model, reported (`architecture.md` §5.8), never written down.
 - **`physicsless`.** Parts with `PhysicsSignificance = 1` get no rigid body from KSP, which adds their mass to the parent. The server states each part's mass through `IPartMassModifier`; if stock does not move a physicsless part's Nova-stated mass to its parent correctly, the server needs the flag to fold the mass in itself (§11, question 21).
 - **Crossfeed, `fuelCrossFeed`**: replaced by staging-derived reach (D8).
 - **Temperature limits** (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces: KSP physics; they stay in the `PART` config.
@@ -457,7 +478,7 @@ Decided by the owner, 2026-12-10:
 | 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (§7). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
 | 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
-| 17 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |
+| 17 | **Parachute drag**: *answered* by `design/aero.md` AERO-15: the canopy's area and drag coefficient in the definition, in the server's aerodynamic model; deployment state and timing on the server. | – |
 | 18 | **Career data** (`TechRequired`, `entryCost`, `cost`). Server definitions, or reported by KSP? | Reported by KSP (§2) until Nova has its own tech tree. |
 | 19 | **ReStock Plus definitions on an install without it**: each is a "part not loaded" warning. | Downgrade "part not loaded" from a warning for definitions under a directory named for a mod that is not installed, or ship them apart. |
 | 20 | **Variants with `ModulePartVariants` stripped.** Parts that switch model objects by variant (the Swivel's shroud, truss mount and bare variants among them) may show every variant at once if the prefab is left with every object active. | – (§8.3 keeps `ModulePartVariants` as the mechanism that swaps meshes.) |

@@ -23,7 +23,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
      |                                      comms, science, saves)
      v
    Unity: rendering, rigid bodies,
-   aerodynamics, input, editor assembly
+   aerodynamic forces, input, editor assembly
 ```
 
 ## 2. Decisions
@@ -56,6 +56,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D24 | ModuleManager may be installed, for loading other mods. Nova does not use it for its own data (D20 stands). | Decided (2026-12-10) |
 | D25 | The unit of resource simulation is the **resource group**: the vessels joined by logistics links (anything that carries a resource from one vessel to another). A group is one solver problem, one simulation, one clock. It is not the physics bubble: being near each other does not couple resources. A group with any vessel materialised or watched by a UI is advanced every frame, as a whole (§6). | Decided (2026-12-10) |
 | D26 | Resource groups are advanced in parallel on a fixed pool of worker threads, one per physical core, by fork-join: the main thread hands out groups, waits, and merges the results in group-id order. The simulations stay owned by the main thread, and the result is the same, bit for bit, on any number of threads. The core remains a deterministic function of its inputs (§6). | Decided (2026-12-10) |
+| D27 | The server works out each vessel's aerodynamics: from the shapes KSP reports of its parts and the figures in Nova's definitions, it builds the vessel's aerodynamic model whenever the vessel's shape changes. KSP applies the forces that model gives, each physics frame, in the air KSP's bodies have; stock's drag and lift are off. No aerodynamics mod is a dependency (§5.8, `design/aero.md`). | Decided (2026-12-16) |
 
 ## 3. Ownership
 
@@ -74,7 +75,8 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | Which vessels are materialised | Server | By distance from the active vessel (D22, §7). |
 | Flight plan: maneuver nodes and predicted patches | Server | KSP's map view renders orbits supplied by the server. |
 | Position, velocity, attitude, joints of a vessel in the bubble | KSP | Reported to the server each frame in summary, and in full for saves. |
-| Aerodynamic and contact forces, collisions, breakage | KSP | Outcomes reach the server as events. |
+| A vessel's aerodynamic model (its shape as the air meets it, its coefficients) | Server | Built from the parts' reported shapes and their definitions when the shape changes; sent to the client (§5.8). |
+| Aerodynamic and contact forces, collisions, breakage | KSP | Aerodynamic forces are evaluated from the server's model. Outcomes reach the server as events. |
 | Player input (stick, throttle, SAS) | KSP | Sent each frame as commands. |
 | Player operations from the UI (toggles, loadouts) | Server | Sent by the UI directly; never routed through KSP. |
 | Universal time while a player is in a scene | KSP | KSP is the time master; the server follows. See §6. |
@@ -216,13 +218,14 @@ Resources are defined the same way (`[[resource]]`). The server reads every `*.t
 
 | Fact | Source |
 |---|---|
-| Which parts are simulated; dry mass; command; tanks, battery, loads, generators, engine, fuel cell, decoupler; resource densities and boil-off | Nova's definition files |
-| Model, textures, colliders, drag, effects | KSP's `PART` config; the server never reads these |
+| Which parts are simulated; dry mass; command; tanks, battery, loads, generators, engine, fuel cell, decoupler; aerodynamic figures (a wing's planform, a canopy, a part's strength); resource densities and boil-off | Nova's definition files |
+| Model, textures, colliders, effects | KSP's `PART` config; the server never reads these |
+| A part's outer shape (per variant, and per state where the part changes shape) | KSP's report, from the loaded model; before one, the extracted file |
 | A part's title | KSP's `PART` config, read by the server (through stock's localisation dictionary) |
 | That a part exists | KSP's report of what it loaded; before one, the `PART` configs the server read |
 | Attach nodes (id, position, orientation, size; per variant where a variant moves them) | KSP's report, from the compiled prefabs; before one, the extracted file |
 | A part's bounding box (per variant) | KSP's report, from the prefab's renderers |
-| A procedural part's dimensions, and everything derived from them: its attach nodes, its body, its mass | The server: the definition's `[shape]` and the part's configuration in the craft document |
+| A procedural part's dimensions, and everything derived from them: its attach nodes, its body, its outer shape, its mass | The server: the definition's `[shape]` and the part's configuration in the craft document |
 | Bodies, launch sites | KSP's report; before one, fixtures |
 
 A `PART`'s `mass` is nobody's source: the server states every part's mass to KSP each time it changes, from the definition's dry mass and what the part holds.
@@ -235,7 +238,7 @@ Nothing is compared byte for byte and nothing refuses a game because the two rea
 
 A definition marked `stand_in = true` holds stock's numbers converted to Nova's units, not a Nova design.
 
-**Procedural parts.** A definition with a `[shape]` table is a part whose shape the player sets (Nova's Payload part and Payload Adapter, `design/payloads.md`): it names a kind and the range and default of each dimension. The dimensions a craft gives the part are configuration, keyed by part id like any other (§9). Its geometry is the server's: from the kind and the dimensions it works out the attach nodes (which replace what KSP reported for that part), the body the payload checks measure against, and the mass. KSP is sent the whole shape (`EditorPart.shape` in `SetEditorCraft`, `EditorShapes` after a change) and builds the part's mesh and colliders and places its nodes from it; it works out nothing of its own and holds no state. Origins are at the node, so a change of dimension never moves a node or another part. Neither part flies, so neither needs real drag cubes.
+**Procedural parts.** A definition with a `[shape]` table is a part whose shape the player sets (Nova's Payload part and Payload Adapter, `design/payloads.md`): it names a kind and the range and default of each dimension. The dimensions a craft gives the part are configuration, keyed by part id like any other (§9). Its geometry is the server's: from the kind and the dimensions it works out the attach nodes (which replace what KSP reported for that part), the body the payload checks measure against, its outer shape (§5.8), and the mass. KSP is sent the whole shape (`EditorPart.shape` in `SetEditorCraft`, `EditorShapes` after a change) and builds the part's mesh and colliders and places its nodes from it; it works out nothing of its own and holds no state. Origins are at the node, so a change of dimension never moves a node or another part. Neither part flies.
 
 **Bounding boxes.** `ReportInstall` carries each part's bounding box in its own axes, and one per variant that changes it (`LoadedPart.bounds`, `VariantNodes.bounds`), for the payload's envelope check (`design/payloads.md` PAY-17).
 
@@ -251,6 +254,17 @@ Which vessel the player flies is the server's to say (D21). It is in every desir
 - **KSP never keeps a choice of its own.** Every physics frame the client makes KSP's active vessel the server's. Stock's own pick of the next vessel after a crash is switched off.
 
 Which vessels are pieces of which is known for the splits of the current timeline only; after a load the rule works from the vessels there are.
+
+### 5.8 Aerodynamics
+
+The server works out what a vessel's shape does to the air, and KSP applies it (D27; the rules are `design/aero.md`). The design and its reasoning are in `docs/superpowers/specs/2026-12-16-aero-design.md`.
+
+- **Shapes from KSP.** For each simulated part KSP reports its outer shape as it loaded it: its model's surface, simplified, in the part's own axes, under each variant, and for a part that changes shape (a deployable, a cargo bay's doors, a fairing) in each of its states. The server asks for them in `InstallCheck` and KSP answers with `ReportPartGeometry`, as for solar panels, in as many messages as the size needs. With no KSP the server reads shapes extracted from one earlier, as it does attach nodes. A procedural part's shape is the server's, from its dimensions (§5.6).
+- **The model is the server's.** Whenever a vessel's shape changes (`design/aero.md` AERO-3), the server builds the vessel's aerodynamic model: it voxelises the whole vessel from its parts' shapes and poses, finds what the air meets and what is shielded, takes the cross-sectional area along its length and the wetted area of each part, and from these and the wings' planforms in their definitions works out, for each part, its force and moment coefficients against Mach number, angle of attack and sideslip, with the point they act at. Building it is a deterministic function of the shape and the definitions, done on the worker pool, never per frame. The editor's aerodynamic figures (AERO-18) are the same model evaluated by the server.
+- **Sent to KSP, evaluated there.** The model travels to the client in the directives that make or change a vessel (`Reconcile`, `Separate`) and in an aerodynamic directive of its own after any other change of shape. Each physics frame the client evaluates it in the flow at each part (velocity relative to the air, density, speed of sound and viscosity from KSP's atmosphere) with the control surfaces' deflections, and applies the forces at their points. Stock's drag and lift are off for simulated parts, and stock's part-thermal model, which KSP keeps, is given each part's exposed and wetted areas from the model in place of its drag cubes'. Evaluating the model is the only aerodynamics in C#; the same evaluation in Rust serves the scripted client and the editor, and both are checked against shared cases.
+- **Until a new model arrives.** A part a break-up has made part of a new vessel (D19) flies on the coefficients the model gave it alone in the airflow, which the model carries for every part, until the server's model of the new vessel arrives. A part moving between shapes (a panel unfolding) flies on its model's coefficients between its two shapes, by how far it has moved.
+- **Loads break parts in KSP.** The client compares each part's aerodynamic load with its strength (from the model) and breaks the part when it passes it; the break-up is reported as any other is (§5.5).
+- **The air.** KSP's bodies' atmospheres (pressure and temperature against altitude, the gas's molar mass and ratio of specific heats) are reported in the body table, for the editor's figures and the scripted client.
 
 ## 6. Time
 
@@ -379,9 +393,9 @@ The craft being edited is a document on the server (it is part of the world, so 
 
 ## 10. What the KSP mod keeps, replaces and drops
 
-**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, aerodynamics, the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova draws nothing over it. The mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (the Dragonglass topic `NovaVesselPointer`), for a layer over it (a design issue).
+**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, the atmosphere and the flow conditions at each part, part temperatures, the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova draws nothing over it. The mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (the Dragonglass topic `NovaVesselPointer`), for a layer over it (a design issue).
 
-**Replaces:** all behaviour modules (with presentation-only modules), staging data, action groups, crew management, R&D and career scenarios, save and load UI.
+**Replaces:** all behaviour modules (with presentation-only modules), stock's drag cubes and lifting surfaces (with forces from the server's aerodynamic model, §5.8), staging data, action groups, crew management, R&D and career scenarios, save and load UI.
 
 **Drops from the old mod:** `Nova.Core` as the runtime engine (it becomes the porting reference), the in-KSP solvers and OR-Tools, the always-loaded patches (`FlightGlobals` persistence, `Vessel.Update` / `LateUpdate` replacements), hand-rolled save builders and loaders, in-place quickload state patching, and the five separate vessel builders.
 
@@ -389,7 +403,7 @@ The craft being edited is a document on the server (it is part of the world, so 
 
 - **Server tests** drive `nova-server` through the protocol with a scripted client. Most behaviour is tested here with no KSP. The definitions it runs on are fixtures: parts of its own compiled into the server, and an install shaped like stock's with the shipped definitions (`data/`) and the extracted attach nodes.
 - **Config parser tests** read every `.cfg` of a real install where one is present.
-- **Scripted flights without KSP.** The scripted client includes a stand-in for KSP's physics role: it integrates each vessel as a point mass (or simple rigid body) under gravity and the thrust the server reports, with no collision and no aerodynamics, and sends the same per-frame state the KSP client would. A whole mission (launch, staging, burns, coast, SOI change) then runs in milliseconds against the real server. This is where flight-level behaviour is tested by default; KSP-in-the-loop tests are reserved for what only KSP can show.
+- **Scripted flights without KSP.** The scripted client includes a stand-in for KSP's physics role: it integrates each vessel as a point mass (or simple rigid body) under gravity, the thrust the server reports and the aerodynamic forces of the server's model in the reported atmosphere, with no collision, and sends the same per-frame state the KSP client would. A whole mission (launch, staging, burns, coast, SOI change) then runs in milliseconds against the real server. This is where flight-level behaviour is tested by default; KSP-in-the-loop tests are reserved for what only KSP can show.
 - **Solver tests** are invariant-based; see `solver-spec.md`.
 - **Adapter tests** run KSP headless through `tools/ksp-harness` and assert on materialise, reconcile, events and the frame exchange, and on the world beyond one flight: ghosts, the tracking station, warp, SOI changes, physics range. Vessels are put where a test needs them by the server's development placement command (`DevPlace`), from the scripted client and from the harness alike.
 - **UI tests** run the UI against the server in a browser.
