@@ -130,7 +130,10 @@ namespace Nova.Client {
     void OnLeavingScene(GameScenes next) {
       if (!HighLogic.LoadedSceneIsEditor) return;
       // What the editor was to hold is of no interest to another scene.
-      if (next != GameScenes.EDITOR) editorWanted = null;
+      if (next != GameScenes.EDITOR) {
+        editorWanted = null;
+        Shapes.Clear();
+      }
       pendingCraftSave = null;
       editorStarted = false;
       editorInFlight = null;
@@ -143,7 +146,15 @@ namespace Nova.Client {
     // or as the scene starts (PrepareEditorStart).
     void OnSetEditorCraft(P.SetEditorCraft craft) {
       editorWanted = craft;
+      var shapes = new List<P.PartShape>();
+      foreach (P.EditorPart part in craft.Parts)
+        if (part.Shape != null) shapes.Add(part.Shape);
+      Shapes.Set(shapes);
     }
+
+    // The server says these parts of the editor have these shapes now: the
+    // parts draw them (NovaShapeModule). Nothing else changes.
+    void OnEditorShapes(P.EditorShapes shapes) => Shapes.Set(shapes.Shapes);
 
     // The editor's scene is up, or stock has started its editor over with
     // another craft (a load). What it holds is what the server said: the

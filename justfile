@@ -332,7 +332,8 @@ client-dragonglass-build config="Release": _dragonglass-check client-build
 
 # Install Nova.Client and a release nova-server into a KSP directory as
 # GameData/Nova (the mod, Harmony, protobuf-net, Mono's C# evaluator,
-# bin/nova-server, and Data/: Nova's definition files, from data/); where
+# bin/nova-server, Parts/: Nova's own parts' PART configs, from parts/, and
+# Data/: Nova's definition files, from data/); where
 # Dragonglass is, Nova.Client.Dragonglass.dll and the UI too.
 client-install ksp_path: client-build
     #!/usr/bin/env bash
@@ -365,6 +366,8 @@ client-install ksp_path: client-build
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
+    mkdir -p "$ksp/GameData/Nova/Parts"
+    cp -R parts/. "$ksp/GameData/Nova/Parts/"
     if $dragonglass; then
         cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
         mkdir -p "$ksp/GameData/Nova/UI"
@@ -376,8 +379,9 @@ client-install ksp_path: client-build
 # Nova for KSP on the laptop, against `just laptop-server` on this box over
 # Tailscale. The laptop's GameData is synced both ways by Mutagen, so this
 # copies file by file (each written aside, then renamed into place) and
-# leaves the rest of GameData/Nova alone (PluginData/ included). No
-# bin/nova-server and no Data/: the server is this box's and reads data/.
+# leaves the rest of GameData/Nova alone (PluginData/ included). Parts/
+# (Nova's own parts' PART configs) from parts/. No bin/nova-server and no
+# Data/: the server is this box's and reads data/.
 # attach.txt names this box's tailnet address and the token in
 # nova-data/laptop/token (made once, then reused).
 #
@@ -411,6 +415,9 @@ laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui
     put plugins/Nova.Client/build/protobuf-net.dll "$nova/0protobuf-net.dll"
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
+    (cd parts && find . -type f) | while read -r f; do
+        put "parts/$f" "$nova/Parts/${f#./}"
+    done
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
         put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
     done
@@ -447,17 +454,21 @@ nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liqui
 # parts only, plus Nova.Client. The base install is not touched.
 harness_nova_dir := env_var_or_default('KSP_HARNESS_NOVA_DIR', justfile_directory() / 'target/ksp-nova')
 
+# structuralPanel1 is kept for its model only: Nova's own parts load it as
+# their stand-in (parts/), and it has no definition.
 harness-nova-install: test-driver-install harness-build
     #!/usr/bin/env bash
     set -euo pipefail
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_dir}}" --force \
-        --no-expansions --no-kspedia --keep-parts "{{nova_parts}}"
+        --no-expansions --no-kspedia --keep-parts "{{nova_parts}},structuralPanel1"
     just client-install "{{harness_nova_dir}}"
-    # Definitions for the kept parts only, the resources and the groups.
+    # Definitions for the kept parts and Nova's own only, the resources and
+    # the groups.
     parts="{{harness_nova_dir}}/GameData/Nova/Data/Parts"
     rm -rf "$parts"
-    mkdir -p "$parts/Stock"
+    mkdir -p "$parts/Stock" "$parts/Nova"
     cp data/Parts/groups.toml "$parts/"
+    cp data/Parts/Nova/*.toml "$parts/Nova/"
     IFS=, read -ra kept <<< "{{nova_parts}}"
     for part in "${kept[@]}"; do
         cp "data/Parts/Stock/$part.toml" "$parts/Stock/"
@@ -526,7 +537,7 @@ harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
     rm -rf "{{harness_missing_part_dir}}" && cp -R "{{harness_nova_dir}}/GameData/Nova/Data" "{{harness_missing_part_dir}}"
-    printf 'part = "novaHarnessNoSuchPart"\ngroup = "structural.coupling"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
+    printf 'part = "novaHarnessNoSuchPart"\ngroup = "structural.separation"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run nova-missing-part
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \

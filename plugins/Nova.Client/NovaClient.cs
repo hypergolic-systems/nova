@@ -290,6 +290,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.SetEditorCraft:
           OnSetEditorCraft(message.SetEditorCraft);
           break;
+        case P.ServerToClient.KindOneofCase.EditorShapes:
+          OnEditorShapes(message.EditorShapes);
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;

@@ -480,20 +480,23 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     }
     let mut simulated: Vec<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     simulated.sort();
-    let mut expected: Vec<String> = CRAFT.iter().map(|c| c.0.to_string()).collect();
+    let own = own_parts(ctx)?;
+    let mut expected: Vec<String> = CRAFT.iter().map(|c| c.0.to_string()).chain(own.iter().cloned()).collect();
     expected.sort();
-    ctx.check(simulated == expected, format!("the server named the parts it simulates, and stock modules were removed from exactly those prefabs ({})", simulated.len()))?;
+    ctx.check(!own.is_empty() && simulated == expected, format!("the server named the parts it simulates, the slice's and Nova's own, and stock modules were removed from exactly the slice's prefabs ({})", simulated.len()))?;
     let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
     let read = log.lines().find(|l| l.contains("KSP reported")).map(str::to_string);
     ctx.step(format!("  server: {}", read.as_deref().unwrap_or("(no install line in the server log)")));
-    ctx.check(read.is_some_and(|l| l.contains(": 7 simulated") && l.contains("(0 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the seven parts its definition files name, none a stand-in: they are Nova's design; KSP sent it names, attach nodes and bodies")?;
+    let count = format!(": {} simulated", CRAFT.len() + own.len());
+    ctx.check(read.is_some_and(|l| l.contains(&count) && l.contains("(0 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the slice's seven parts and Nova's own, which its definition files name, none a stand-in: they are Nova's design; KSP sent it names, attach nodes and bodies")?;
     let started = log.lines().find(|l| l.contains("read the definitions in")).map(str::to_string);
     ctx.step(format!("  server: {}", started.as_deref().unwrap_or("(no start line in the server log)")));
     if attached.is_some() {
         let named = started.as_deref().is_some_and(|l| l.contains(&definitions.display().to_string()));
         ctx.check(named, format!("the server read Nova's own definition files ({})", definitions.display()))?;
     }
-    ctx.check(started.is_some_and(|l| l.contains("7 parts simulated (0 stand-ins), 10 resources, 0 crafts")), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
+    let read_at_start = format!("{} parts simulated (0 stand-ins), 10 resources, 0 crafts", CRAFT.len() + own.len());
+    ctx.check(started.is_some_and(|l| l.contains(&read_at_start)), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
 
     let info = ctx.call("info", json!({}))?;
     let assemblies: Vec<String> = info["assemblies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -1211,8 +1214,12 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
 /// The attach nodes the mod reported to the server, by part name: every
 /// part's, or only those of the parts the server simulates.
 fn reported_nodes(ctx: &mut Ctx, all: bool) -> Result<BTreeMap<String, NodeSet>> {
-    let simulated: BTreeSet<String> =
+    let mut simulated: BTreeSet<String> =
         status(ctx)?["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // Nova's own parts' nodes are their shapes': nothing is extracted for them.
+    for own in own_parts(ctx)? {
+        simulated.remove(&own);
+    }
     let parts = nova(ctx, "reported_parts", json!({}))?;
     let node = |n: &Value| -> Result<AttachNode> {
         let kind = match n["kind"].as_str() {
@@ -1236,7 +1243,12 @@ fn reported_nodes(ctx: &mut Ctx, all: bool) -> Result<BTreeMap<String, NodeSet>>
             set.surface = Some(node(&part["surface"])?);
         }
         for variant in part["variants"].as_array().into_iter().flatten() {
-            set.variants.insert(variant["name"].as_str().unwrap_or("").to_string(), list(&variant["nodes"])?);
+            // A variant reported only for its bounding box says nothing here:
+            // nothing extracted carries bounds.
+            let nodes = list(&variant["nodes"])?;
+            if nodes != set.nodes {
+                set.variants.insert(variant["name"].as_str().unwrap_or("").to_string(), nodes);
+            }
         }
         sets.insert(name, set);
     }
@@ -1291,7 +1303,8 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["install_problems"] == json!([]), "and it is not a problem")?;
     ctx.check(s["warnings"] == 1 && s["errors"] == 0, "the mod logged it as a warning, once, and no error")?;
     let simulated = s["simulated_parts"].as_array().map_or(0, Vec::len);
-    ctx.check(simulated == CRAFT.len() && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the seven parts KSP does have are simulated; the missing one is not")?;
+    let own = own_parts(ctx)?.len();
+    ctx.check(simulated == CRAFT.len() + own && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the seven parts of the slice and Nova's own, which KSP does have, are simulated; the missing one is not")?;
     let problems = server_log_problems(ctx, 0)?;
     for p in &problems {
         println!("    server log: {p}");
@@ -1337,18 +1350,30 @@ fn defined_parts(dir: &std::path::Path) -> Result<BTreeMap<String, String>> {
     Ok(parts)
 }
 
+/// Nova's own parts, as the install's definitions name them
+/// (GameData/Nova/Data/Parts/Nova). Their PART configs are installed with
+/// the mod, so every test install loads them; their attach nodes are their
+/// shapes', not KSP's.
+fn own_parts(ctx: &Ctx) -> Result<BTreeSet<String>> {
+    Ok(defined_parts(&ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts/Nova"))?.into_values().collect())
+}
+
 fn full_install(ctx: &mut Ctx) -> Result<()> {
     let s = ready(ctx)?;
     ctx.check(s["state"] == "Up" && s["active"] == true && s["install_accepted"] == true && s["install_problems"] == json!([]), "Nova is in charge: the server read every definition it ships and took KSP's report, with no problem")?;
     let data = ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts");
     let stock: BTreeSet<String> = defined_parts(&data.join("Stock"))?.into_values().collect();
-    let elsewhere: BTreeMap<String, String> = defined_parts(&data)?.into_iter().filter(|(file, _)| !file.starts_with("Stock/")).collect();
-    ctx.check(stock.len() > CRAFT.len(), format!("the install has Nova's definitions for {} stock parts and {} others", stock.len(), elsewhere.len()))?;
+    // Nova's own parts: their PART configs are installed with the mod
+    // (GameData/Nova/Parts), so KSP loads them and nothing warns.
+    let own: BTreeSet<String> = defined_parts(&data.join("Nova"))?.into_values().collect();
+    let elsewhere: BTreeMap<String, String> = defined_parts(&data)?.into_iter().filter(|(file, _)| !file.starts_with("Stock/") && !file.starts_with("Nova/")).collect();
+    ctx.check(stock.len() > CRAFT.len() && !own.is_empty(), format!("the install has Nova's definitions for {} stock parts, {} of Nova's own and {} others", stock.len(), own.len(), elsewhere.len()))?;
 
     let simulated: BTreeSet<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let not_taken: Vec<&String> = stock.difference(&simulated).collect();
-    let undefined: Vec<&String> = simulated.difference(&stock).collect();
-    ctx.check(not_taken.is_empty() && undefined.is_empty(), format!("the server simulates exactly the {} stock parts that have a definition (defined and not simulated: {not_taken:?}; simulated with no stock definition: {undefined:?})", stock.len()))?;
+    let defined: BTreeSet<String> = stock.union(&own).cloned().collect();
+    let not_taken: Vec<&String> = defined.difference(&simulated).collect();
+    let undefined: Vec<&String> = simulated.difference(&defined).collect();
+    ctx.check(not_taken.is_empty() && undefined.is_empty(), format!("the server simulates exactly the {} stock parts and the {} of Nova's own that have a definition (defined and not simulated: {not_taken:?}; simulated with no definition: {undefined:?})", stock.len(), own.len()))?;
 
     let warnings: Vec<String> = s["install_warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let unexplained: Vec<&String> = warnings
@@ -1363,16 +1388,21 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
         println!("    server log: {p}");
     }
     ctx.check(other.is_empty() && problems.len() == warnings.len(), "the server's log has those warnings and nothing else at WARN or ERROR")?;
+    let about_own: Vec<&String> = problems.iter().filter(|p| own.iter().any(|part| p.contains(part.as_str()))).collect();
+    ctx.check(about_own.is_empty(), format!("none of them is about a part of Nova's own ({about_own:?})"))?;
 
-    ctx.step("the prefabs of the parts taken over");
+    ctx.step("the prefabs of the parts taken over, and of Nova's own");
     let prefabs = nova(ctx, "prefabs", json!({}))?;
     let prefabs = prefabs.as_array().cloned().unwrap_or_default();
     let unclean: Vec<String> = prefabs
         .iter()
-        .filter(|p| p["loaded"] != true || p["modules"] != json!(["NovaPartModule"]) || p["resources"] != 0 || p["staging_icon"] != "")
+        .filter(|p| {
+            let modules = if p["name"].as_str().is_some_and(|n| own.contains(n)) { json!(["NovaPartModule", "NovaShapeModule"]) } else { json!(["NovaPartModule"]) };
+            p["loaded"] != true || p["modules"] != modules || p["resources"] != 0 || p["staging_icon"] != ""
+        })
         .map(|p| format!("{}: modules {} resources {}", p["name"], p["modules"], p["resources"]))
         .collect();
-    ctx.check(prefabs.len() == stock.len() && unclean.is_empty(), format!("each of the {} has the Nova module and nothing else: no stock module, no stock resource, no staging icon ({unclean:?})", prefabs.len()))?;
+    ctx.check(prefabs.len() == defined.len() && unclean.is_empty(), format!("each of the {} has the Nova module and nothing else (Nova's own: and its shape module): no stock module, no stock resource, no staging icon ({unclean:?})", prefabs.len()))?;
     let dialogs = ctx.call("dialogs", json!({}))?;
     ctx.check(dialogs.as_array().is_some_and(|a| !a.iter().any(|d| d == "Nova")), "the player is not stopped by a dialog")?;
 

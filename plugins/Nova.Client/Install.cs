@@ -72,18 +72,24 @@ namespace Nova.Client {
         loaded.SurfaceNode = surface;
       }
 
+      Transform root = prefab.transform.Find("model") ?? prefab.transform;
+      P.Bounds bounds = Bounds(prefab, null);
+      loaded.Bounds = bounds;
+
       // A variant holds a copy of every node, changed or not, and applying
-      // it overwrites the part's node of the same id (ModulePartVariants).
-      // Only the variants under which a node ends up somewhere else are
-      // reported, each with the whole list as it then is.
+      // it overwrites the part's node of the same id (ModulePartVariants);
+      // it also switches some of the model's objects on or off. Only the
+      // variants under which a node ends up somewhere else, or the model
+      // takes another box, are reported, each with the whole node list as
+      // it then is (the server requires every variant to restate them all).
       ModulePartVariants variants = prefab.FindModuleImplementing<ModulePartVariants>();
       if (variants == null || variants.variantList == null) return loaded;
       foreach (PartVariant variant in variants.variantList) {
-        if (variant == null || variant.AttachNodes == null) continue;
+        if (variant == null) continue;
         var under = new P.VariantNodes { Variant = variant.Name ?? "" };
         bool differs = false;
         foreach (AttachNode node in prefab.attachNodes) {
-          AttachNode moved = variant.AttachNodes.Find(n => n.id == node.id);
+          AttachNode moved = variant.AttachNodes?.Find(n => n.id == node.id);
           if (moved == null) {
             under.AttachNodes.Add(Node(node));
             continue;
@@ -95,9 +101,74 @@ namespace Nova.Client {
           differs |= moved.position != node.position || moved.orientation != node.orientation || moved.size != node.size;
           under.AttachNodes.Add(described);
         }
+        under.Bounds = Bounds(prefab, Switches(variant, root));
+        differs |= !SameBounds(under.Bounds, bounds);
         if (differs) loaded.Variants.Add(under);
       }
       return loaded;
+    }
+
+    // The objects of the model a variant switches on or off
+    // (PartVariant.UpdateModel: the first transform of each name).
+    static Dictionary<Transform, bool> Switches(PartVariant variant, Transform root) {
+      var switches = new Dictionary<Transform, bool>();
+      if (variant.InfoGameObjects == null) return switches;
+      foreach (PartGameObjectInfo info in variant.InfoGameObjects) {
+        Transform t = variant.FindChild(root, info.Name);
+        if (t != null) switches[t] = info.Status;
+      }
+      return switches;
+    }
+
+    // The box of a prefab's meshes in the part's own axes, with the model's
+    // objects on or off as they are, or as `switches` sets them. Worked out
+    // from the meshes, not Renderer.bounds: a prefab is inactive, and an
+    // inactive renderer has no bounds. Null if no mesh shows.
+    static P.Bounds Bounds(Part prefab, Dictionary<Transform, bool> switches) {
+      Transform part = prefab.transform;
+      Matrix4x4 toPart = part.worldToLocalMatrix;
+      bool any = false;
+      Vector3 min = Vector3.zero, max = Vector3.zero;
+      void Add(Transform t, UnityEngine.Bounds local) {
+        Matrix4x4 m = toPart * t.localToWorldMatrix;
+        Vector3 c = local.center, e = local.extents;
+        for (int i = 0; i < 8; i++) {
+          Vector3 corner = c + new Vector3((i & 1) == 0 ? -e.x : e.x, (i & 2) == 0 ? -e.y : e.y, (i & 4) == 0 ? -e.z : e.z);
+          Vector3 p = m.MultiplyPoint3x4(corner);
+          if (!any) {
+            min = max = p;
+            any = true;
+          } else {
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+          }
+        }
+      }
+      bool Shows(Transform t) {
+        for (; t != null && t != part; t = t.parent) {
+          bool on = switches != null && switches.TryGetValue(t, out bool set) ? set : t.gameObject.activeSelf;
+          if (!on) return false;
+        }
+        return true;
+      }
+      foreach (MeshRenderer r in part.GetComponentsInChildren<MeshRenderer>(true)) {
+        if (!r.enabled || !Shows(r.transform)) continue;
+        MeshFilter filter = r.GetComponent<MeshFilter>();
+        if (filter != null && filter.sharedMesh != null) Add(r.transform, filter.sharedMesh.bounds);
+      }
+      foreach (SkinnedMeshRenderer r in part.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
+        if (!r.enabled || !Shows(r.transform) || r.sharedMesh == null) continue;
+        Add(r.transform, r.sharedMesh.bounds);
+      }
+      if (!any) return null;
+      return new P.Bounds { Min = Vec(min), Max = Vec(max) };
+    }
+
+    static bool SameBounds(P.Bounds a, P.Bounds b) {
+      if (a == null || b == null) return a == b;
+      const double Mm = 0.001;
+      return Math.Abs(a.Min.X - b.Min.X) < Mm && Math.Abs(a.Min.Y - b.Min.Y) < Mm && Math.Abs(a.Min.Z - b.Min.Z) < Mm &&
+        Math.Abs(a.Max.X - b.Max.X) < Mm && Math.Abs(a.Max.Y - b.Max.Y) < Mm && Math.Abs(a.Max.Z - b.Max.Z) < Mm;
     }
 
     static void Bodies(P.ReportInstall report) {
@@ -187,14 +258,15 @@ namespace Nova.Client {
     // stock simulation: there is no module left to consume, thrust, stage
     // or decide, and no resource to hold.
     //
-    // STAND-IN: with parts of Nova's own the config would carry the Nova
-    // module itself and there would be nothing to take off.
+    // Nova's own parts (GameData/Nova/Parts) carry the Nova module in their
+    // configs, and there is nothing to take off them.
     // What the server asked to have measured on the solar panels' models,
     // answered with ReportPartGeometry once the parts are taken over.
     public static readonly List<P.PartGeometry> Geometry = new List<P.PartGeometry>();
 
     public static void TakeOver(IEnumerable<P.SimulatedPart> parts) {
       Geometry.Clear();
+      var own = new List<string>();
       foreach (P.SimulatedPart simulated in parts) {
         AvailablePart info = PartLoader.getPartInfoByName(simulated.Name);
         if (info == null || info.partPrefab == null) {
@@ -202,7 +274,14 @@ namespace Nova.Client {
           continue;
         }
         Part prefab = info.partPrefab;
-        if (prefab.FindModuleImplementing<NovaPartModule>() != null) continue;
+        // Nova's own parts carry the module in their configs and have no
+        // stock module to take off; a part taken over before (a second
+        // report on reconnecting) has it already.
+        if (prefab.FindModuleImplementing<NovaPartModule>() != null) {
+          if (!Simulated.Contains(info.name)) Simulated.Add(info.name);
+          if (prefab.FindModuleImplementing<NovaShapeModule>() != null) own.Add(info.name);
+          continue;
+        }
         // Measured before anything comes off: the model as it loaded.
         string clip = "";
         if (simulated.Solar != null) {
@@ -261,13 +340,15 @@ namespace Nova.Client {
       // is attached. Cargo and inventories are not Nova's yet: the parts
       // come off the lists with the modules.
       var taken = new HashSet<string>(Simulated);
+      taken.ExceptWith(own);
       foreach (string list in new[] { "cargoParts", "cargoInventoryParts" }) {
         var listed = HarmonyLib.AccessTools.Field(typeof(PartLoader), list)?.GetValue(PartLoader.Instance) as List<AvailablePart>;
         if (listed == null) Log.Error("PartLoader." + list + " was not found; a part taken over may be destroyed when it is attached in the editor");
         else listed.RemoveAll(part => part != null && taken.Contains(part.name));
       }
       Log.Info("the server simulates " + Simulated.Count + " part(s); stock modules and resources removed from their prefabs: " +
-        string.Join(", ", Simulated.ToArray()));
+        string.Join(", ", Simulated.FindAll(name => !own.Contains(name)).ToArray()) +
+        (own.Count > 0 ? "; Nova's own: " + string.Join(", ", own.ToArray()) : ""));
     }
   }
 }
