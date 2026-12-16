@@ -153,3 +153,45 @@ fn it_never_listens_on_every_interface() {
         assert!(log.contains(&format!("cannot listen on {address}")), "the log names the address: {log}");
     }
 }
+
+#[test]
+fn saves_persistent_on_goodbye_and_resumes_in_next_server() {
+    use nova_proto::control as cp;
+    use nova_scripted_client::{ScriptedClient, ServerProcess};
+    use std::path::Path;
+
+    let dir = std::env::temp_dir().join(format!("nova-server-test-persist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let spawn = |dir: &Path| {
+        ServerProcess::spawn(Path::new(env!("CARGO_BIN_EXE_nova-server")), &["--data-dir", dir.to_str().unwrap()])
+            .expect("start nova-server")
+    };
+
+    // First process: enter game, launch a craft, advance UT, say Goodbye.
+    let mut s1 = spawn(&dir);
+    let mut c1 = ScriptedClient::connect(&s1.announcement.control, &s1.announcement.token).unwrap();
+    let r = c1.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })).unwrap();
+    assert_eq!(r.status, cp::Status::Ok as i32);
+    let id = c1.launch("two-stage").unwrap();
+    for _ in 0..50 {
+        c1.step().unwrap();
+    }
+    let ut_saved = c1.ut;
+    assert!(ut_saved > 0.5);
+    c1.goodbye().unwrap();
+    assert!(s1.wait_exit(SOON).unwrap().success());
+    assert!(dir.join("saves/persistent.nvs").exists());
+
+    // Second process on the same data dir: RequestScene(SpaceCenter) resumes it.
+    let mut s2 = spawn(&dir);
+    let mut c2 = ScriptedClient::connect(&s2.announcement.control, &s2.announcement.token).unwrap();
+    let r = c2.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })).unwrap();
+    assert_eq!(r.status, cp::Status::Ok as i32);
+    assert_eq!(c2.scene, cp::Scene::SpaceCenter);
+    assert!((c2.ut - ut_saved).abs() < 0.05, "UT resumed: {} vs {ut_saved}", c2.ut);
+    assert!(c2.ghosts.contains_key(&id), "launched vessel resumed as a ghost in SpaceCenter");
+    c2.goodbye().unwrap();
+    assert!(s2.wait_exit(SOON).unwrap().success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

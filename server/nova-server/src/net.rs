@@ -686,6 +686,9 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
         }
     };
 
+    // Persist the world before exiting (no-op if no game was entered).
+    core.save_persistent();
+
     // Clean shutdown: close every connection and let the writers finish.
     for (_, tx) in router.control.drain().chain(router.topics.drain()).chain(router.debug.drain()) {
         let _ = tx.try_send(Out::Close);

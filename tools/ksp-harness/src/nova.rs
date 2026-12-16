@@ -592,6 +592,14 @@ fn scenes(ctx: &mut Ctx) -> Result<()> {
     ctx.step("and out to the main menu");
     go(ctx, &mut ui, "MAINMENU", "SceneMainMenu", tp::Scene::MainMenu)?;
 
+    ctx.step("Start Game on the main menu skips KSP's save submenu and enters the server's save directly");
+    nova(ctx, "stock_main_menu_start", json!({}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world to be applied", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
+    ui.sync()?;
+    ctx.check(ui.session.is_some_and(|x| x.scene == tp::Scene::SpaceCenter as i32), "Start Game jumped straight to SPACECENTER")?;
+    ctx.check(ui.vessels.contains_key(&id), "the server's vessel is still in the world")?;
+
     ctx.check(files_under(&ctx.ksp.ksp_dir.join("saves").join("Nova")).is_empty(), "through all of it KSP wrote no file to its save folder")?;
     finish(ctx, log_from, warnings)
 }

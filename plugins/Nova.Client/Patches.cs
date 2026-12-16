@@ -30,6 +30,12 @@ namespace Nova.Client {
   //         start is the player asking for it (a building, a pause-menu
   //         button). It becomes RequestScene; the scene changes when the
   //         server answers with EnterScene and the desired world.
+  //    6a-6c. MainMenu.startGame / NewGame / LoadGame: clicking "Start Game"
+  //         on the main menu skips KSP's save submenu ("Resume Saved" /
+  //         "Start New") and creation dialog completely and enters the
+  //         server's single persistent save directly (NovaClient.EnterGame).
+  //         NewGame and LoadGame route there too as a fallback. Proper named
+  //         saves are tracked in issue #137.
   //    7.   StageManager.ActivateNextStage: the one funnel for the staging
   //         key and button. It becomes the Stage command; stock staging
   //         decides nothing.
@@ -202,6 +208,33 @@ namespace Nova.Client {
         if (scene == GameScenes.MAINMENU && !HighLogic.LoadedSceneIsGame) return true;
         Log.Info("scene " + scene + " asked for; requesting it from the server");
         nova.RequestScene(wanted);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(MainMenu), "startGame")]
+    static class MainMenuStartGame {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.EnterGame();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(MainMenu), "NewGame")]
+    static class MainMenuNewGame {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.EnterGame();
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(MainMenu), "LoadGame")]
+    static class MainMenuLoadGame {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient.Instance.EnterGame();
         return false;
       }
     }

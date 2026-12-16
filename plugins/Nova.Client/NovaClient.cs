@@ -182,6 +182,7 @@ namespace Nova.Client {
       if (State == Link.Failed) return;
       State = Link.Failed;
       Failure = why;
+      enteringGame = false;
       UiHandoff.Withdraw();
       Log.Error("nova-server is not available: " + why + " (" + ServerLog() + ")");
       if (HighLogic.LoadedSceneIsFlight && !FlightDriver.Pause) FlightDriver.SetPause(true, false);
@@ -389,6 +390,25 @@ namespace Nova.Client {
     public void RequestScene(P.Scene scene) =>
       Send("request_scene", new P.Command { RequestScene = new P.RequestScene { Scene = scene } });
 
+    // Enter the server's single save straight from the main menu, skipping
+    // KSP's save submenu and creation dialog. Named saves are tracked in
+    // issue #137.
+    bool enteringGame;
+    public void EnterGame() {
+      if (!Active || enteringGame || sceneLoading) return;
+      enteringGame = true;
+      Log.Info("main menu Start Game; entering the server's save");
+      Send("request_scene", new P.Command { RequestScene = new P.RequestScene { Scene = P.Scene.SceneSpaceCenter } }, r => {
+        if (r.Status != P.Status.StatusOk) {
+          enteringGame = false;
+          Log.Warn("could not enter game: " + r.Message);
+          if (HighLogic.UISkin != null)
+            PopupDialog.SpawnPopupDialog(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+              "NovaEnterGameFailed", "Nova", "Could not enter game:\n\n" + r.Message, "OK", true, HighLogic.UISkin);
+        }
+      });
+    }
+
     // ---- The install -------------------------------------------------------
 
     // Once, at the first main menu after the handshake: tell the server what
@@ -493,6 +513,7 @@ namespace Nova.Client {
 
     void OnSceneReady(GameScenes scene) {
       sceneLoading = false;
+      enteringGame = false;
       // Staging is drawn by Nova's UI in flight, where it is installed
       // (NovaUiPresent, EditorActions.cs).
       if (Active && scene == GameScenes.FLIGHT && NovaUiPresent) HideStockStaging();
