@@ -1,5 +1,6 @@
 # FC-50 Fuel Cell (fixture). The format: server/nova-server/src/defs.rs.
 part = "fuelCell"
+group = "power.generation"
 dry_mass_kg = 20
 
 # Hydrogen and oxygen at 2:1 by moles; about 4 MJ of electricity per litre

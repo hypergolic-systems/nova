@@ -10,6 +10,7 @@
 # ModuleScienceContainer, ModuleScienceExperiment. It left the part's
 # FlagDecal, ModuleColorChanger in place.
 part = "mk1-3pod"
+group = "crew.command"
 dry_mass_kg = 2600         # stock's mass: the patch leaves it alone
 command = true
 crew_capacity = 3

@@ -8,6 +8,7 @@
 # ModuleCargoPart, ModuleGimbal, ModuleJettison, ModulePartVariants,
 # ModuleTestSubject in place.
 part = "liquidEngineMini.v2"
+group = "propulsion.sustainer.methalox"
 dry_mass_kg = 130          # stock's mass: the patch leaves it alone
 
 [engine]

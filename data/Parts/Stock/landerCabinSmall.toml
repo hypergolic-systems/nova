@@ -9,6 +9,7 @@
 # ModuleScienceExperiment. It left the part's FlagDecal, ModuleColorChanger in
 # place.
 part = "landerCabinSmall"
+group = "crew.command"
 dry_mass_kg = 600          # stock's mass: the patch leaves it alone
 command = true
 crew_capacity = 1

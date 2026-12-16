@@ -14,6 +14,7 @@
 # FXModuleThrottleEffects, ModuleColorChanger, ModuleGimbal, ModuleSurfaceFX,
 # ModuleTestSubject in place.
 part = "restock-srb-castor-1"
+group = "propulsion.solid"
 dry_mass_kg = 8000         # ReStock Plus's mass: the patch leaves it alone
 
 # Stock: 5800u SolidFuel @ 7.5 kg/u = 43500 kg. Nova: 43500/1.8 ≈ 24167 L → 24165.

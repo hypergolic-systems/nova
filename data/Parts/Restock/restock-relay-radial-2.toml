@@ -10,6 +10,7 @@
 # It removed the part's ModuleDataTransmitter, ModuleDeployableAntenna. It
 # left the part's ModulePartVariants in place.
 part = "restock-relay-radial-2"
+group = "avionics.communication"
 dry_mass_kg = 180          # ReStock Plus's mass: the patch leaves it alone
 
 [antenna]

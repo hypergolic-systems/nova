@@ -14,6 +14,7 @@
 # ModuleCargoPart, ModuleColorChanger, ModuleJettison, ModuleSurfaceFX in
 # place.
 part = "restock-srb-mallet-1"
+group = "propulsion.solid"
 dry_mass_kg = 450          # ReStock Plus's mass: the patch leaves it alone
 
 # Stock: 80u SolidFuel @ 7.5 kg/u = 600 kg. Nova: 600/1.8 ≈ 333 L → 335.

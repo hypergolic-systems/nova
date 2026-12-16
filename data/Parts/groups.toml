@@ -1,0 +1,219 @@
+# The editor's tree of parts: categories, their sections and subsections, in
+# the order they are shown. Every definition names its place with `group`.
+# The format: server/nova-server/src/defs.rs.
+
+[[category]]
+key = "avionics"
+title = "Avionics"
+
+[[category.section]]
+key = "probe-cores"
+title = "Probe cores"
+
+[[category.section]]
+key = "attitude"
+title = "Attitude"
+
+[[category.section]]
+key = "communication"
+title = "Communication"
+
+[[category]]
+key = "crew"
+title = "Crew"
+
+[[category.section]]
+key = "command"
+title = "Command"
+
+[[category.section]]
+key = "living"
+title = "Living"
+
+[[category.section]]
+key = "airlocks"
+title = "Airlocks"
+
+[[category]]
+key = "propulsion"
+title = "Propulsion"
+
+[[category.section]]
+key = "booster"
+title = "Booster"
+
+[[category.section.subsection]]
+key = "kerolox"
+title = "Kerolox"
+
+[[category.section.subsection]]
+key = "hypergolic"
+title = "Hypergolic"
+
+[[category.section.subsection]]
+key = "monopropellant"
+title = "Monopropellant"
+
+[[category.section]]
+key = "sustainer"
+title = "Sustainer"
+
+[[category.section.subsection]]
+key = "kerolox"
+title = "Kerolox"
+
+[[category.section.subsection]]
+key = "methalox"
+title = "Methalox"
+
+[[category.section.subsection]]
+key = "hydrolox"
+title = "Hydrolox"
+
+[[category.section.subsection]]
+key = "hypergolic"
+title = "Hypergolic"
+
+[[category.section]]
+key = "vacuum"
+title = "Vacuum"
+
+[[category.section.subsection]]
+key = "kerolox"
+title = "Kerolox"
+
+[[category.section.subsection]]
+key = "methalox"
+title = "Methalox"
+
+[[category.section.subsection]]
+key = "hydrolox"
+title = "Hydrolox"
+
+[[category.section]]
+key = "solid"
+title = "Solid"
+
+[[category.section]]
+key = "ion"
+title = "Ion"
+
+[[category]]
+key = "tanks"
+title = "Tanks"
+
+[[category.section]]
+key = "kerolox"
+title = "Kerolox"
+
+[[category.section.subsection]]
+key = "0-625m"
+title = "0.625 m"
+
+[[category.section.subsection]]
+key = "1-25m"
+title = "1.25 m"
+
+[[category.section.subsection]]
+key = "1-875m"
+title = "1.875 m"
+
+[[category.section.subsection]]
+key = "2-5m"
+title = "2.5 m"
+
+[[category.section.subsection]]
+key = "3-75m"
+title = "3.75 m"
+
+[[category.section.subsection]]
+key = "5m"
+title = "5 m"
+
+[[category.section.subsection]]
+key = "mk2"
+title = "Mk2"
+
+[[category.section.subsection]]
+key = "mk3"
+title = "Mk3"
+
+[[category.section.subsection]]
+key = "radial"
+title = "Radial"
+
+[[category.section.subsection]]
+key = "adapters"
+title = "Adapters"
+
+[[category.section]]
+key = "methalox"
+title = "Methalox"
+
+[[category.section]]
+key = "hydrolox"
+title = "Hydrolox"
+
+[[category.section]]
+key = "hypergolic"
+title = "Hypergolic"
+
+[[category.section]]
+key = "monopropellant"
+title = "Monopropellant"
+
+[[category.section]]
+key = "xenon"
+title = "Xenon"
+
+[[category]]
+key = "power"
+title = "Power"
+
+[[category.section]]
+key = "storage"
+title = "Storage"
+
+[[category.section]]
+key = "generation"
+title = "Generation"
+
+[[category.section]]
+key = "heat"
+title = "Heat"
+
+[[category]]
+key = "aeronautics"
+title = "Aeronautics"
+
+[[category.section]]
+key = "wings"
+title = "Wings"
+
+[[category]]
+key = "structural"
+title = "Structural"
+
+[[category.section]]
+key = "coupling"
+title = "Coupling"
+
+[[category.section]]
+key = "landing"
+title = "Landing"
+
+[[category.section]]
+key = "lights"
+title = "Lights"
+
+[[category]]
+key = "science"
+title = "Science"
+
+[[category.section]]
+key = "instruments"
+title = "Instruments"
+
+[[category.section]]
+key = "data-storage"
+title = "Data storage"

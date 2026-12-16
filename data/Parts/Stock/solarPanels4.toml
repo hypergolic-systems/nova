@@ -6,6 +6,7 @@
 # It removed the part's ModuleDeployableSolarPanel. It left the part's
 # ModuleCargoPart in place.
 part = "solarPanels4"
+group = "power.generation"
 dry_mass_kg = 17.5         # stock's mass: the patch leaves it alone
 
 [solar]

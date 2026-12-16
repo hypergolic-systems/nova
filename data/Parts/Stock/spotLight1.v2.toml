@@ -6,6 +6,7 @@
 # It removed the part's ModuleLight. It left the part's ModuleCargoPart,
 # ModulePartVariants in place.
 part = "spotLight1.v2"
+group = "structural.lights"
 dry_mass_kg = 15           # stock's mass: the patch leaves it alone
 
 [light]

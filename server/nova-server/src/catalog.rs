@@ -303,6 +303,11 @@ pub struct PartDef {
     pub title: String,
     /// The definition file, for messages.
     pub file: String,
+    /// Where the part sits in the editor's tree: the keys of its category,
+    /// section and any subsection, joined by `.` (`avionics.communication`,
+    /// `tanks.methalox.1-25m`). Always a declared section with no
+    /// subsections, or a subsection ([`crate::defs`], groups.toml).
+    pub group: String,
     /// Provisional values standing in for a part of Nova's own.
     pub stand_in: bool,
     /// kg.
@@ -519,6 +524,17 @@ pub struct LaunchSite {
     pub altitude: f64,
 }
 
+/// A node of the editor's tree of parts, as groups.toml declares it: a
+/// category, a section of one, or a subsection of a section. `key` is the
+/// node's own; a part names the path of keys down to its node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupNode {
+    pub key: String,
+    pub title: String,
+    /// In the order declared.
+    pub children: Vec<GroupNode>,
+}
+
 /// What KSP's own config says about a part.
 #[derive(Clone, Debug, PartialEq)]
 struct ConfigPart {
@@ -527,6 +543,8 @@ struct ConfigPart {
 
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
+    /// The editor's tree of parts: the categories, in the order declared.
+    pub groups: Vec<GroupNode>,
     resources: BTreeMap<String, Arc<ResourceDef>>,
     /// The parts in use: every sound definition whose part exists.
     parts: BTreeMap<String, Arc<PartDef>>,
@@ -642,6 +660,7 @@ impl Catalog {
         let mut c = Catalog {
             definitions: read.parts,
             extracted: read.attach_nodes,
+            groups: read.groups,
             problems: read.problems,
             origin: origin.to_string(),
             ..Default::default()
@@ -904,6 +923,7 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
+    ("Nova/Data/Parts/groups.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/groups.toml")),
     ("Nova/Data/Parts/monoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/monoTank.toml")),
     ("Nova/Data/Parts/probeCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/probeCore.toml")),
     ("Nova/Data/Parts/rtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rtg.toml")),

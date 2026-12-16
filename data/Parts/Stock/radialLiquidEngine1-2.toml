@@ -7,6 +7,7 @@
 # the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,
 # ModuleCargoPart, ModuleGimbal, ModuleSurfaceFX, ModuleTestSubject in place.
 part = "radialLiquidEngine1-2"
+group = "propulsion.sustainer.hypergolic"
 dry_mass_kg = 900          # stock's mass: the patch leaves it alone
 
 [engine]

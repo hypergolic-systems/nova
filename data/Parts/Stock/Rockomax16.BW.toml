@@ -5,6 +5,7 @@
 #
 # It left the part's ModulePartVariants in place.
 part = "Rockomax16.BW"
+group = "tanks.kerolox.2-5m"
 dry_mass_kg = 1000         # stock's mass: the patch leaves it alone
 
 # Stock holds 720 units of LiquidFuel and 880 units of Oxidizer (8000 kg);

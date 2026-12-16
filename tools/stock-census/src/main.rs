@@ -330,6 +330,7 @@ fn main() -> Result<()> {
     // reader, beside the resource definitions already in `data/`.
     let mut all: Vec<nova_server::defs::SourceFile> = sources.iter().filter(|f| f.text.contains("[[resource]]")).cloned().collect();
     all.push(nova_server::defs::SourceFile { path: resources_path.display().to_string(), text: resources });
+    all.push(nova_server::defs::SourceFile { path: "(the drafts' place in the tree)".into(), text: gen::DRAFT_GROUPS.into() });
     let expected = written.len();
     all.extend(written);
     let read = nova_server::defs::read(&all);

@@ -14,6 +14,7 @@
 # ModuleCargoPart, ModuleColorChanger, ModuleJettison, ModulePartVariants,
 # ModuleSurfaceFX, ModuleTestSubject in place.
 part = "restock-engine-125-pug"
+group = "propulsion.vacuum.kerolox"
 dry_mass_kg = 200          # ReStock Plus's mass: the patch leaves it alone
 
 [engine]

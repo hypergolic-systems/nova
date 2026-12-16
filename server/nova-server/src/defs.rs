@@ -4,7 +4,7 @@
 //! These are Nova's own files, in TOML, kept apart from KSP's configs. The
 //! server reads every `*.toml` below each definitions directory it is given
 //! (`--definitions`; in an install, `GameData/Nova/Data`). A file is one of
-//! three things, told apart by its top-level keys.
+//! four things, told apart by its top-level keys.
 //!
 //! # A part: `part = "<KSP part name>"`
 //!
@@ -15,6 +15,8 @@
 //!
 //! ```toml
 //! part = "cryoStage"
+//! group = "tanks.hydrolox.2-5m"   # where it sits in the editor's tree
+//!                            # (groups.toml, below)
 //! stand_in = true            # optional: provisional values, to be replaced
 //! dry_mass_kg = 350          # the part with nothing in it
 //! command = true             # optional: the vessel can be controlled from it
@@ -64,8 +66,8 @@
 //! ```
 //!
 //! Units are in the key names: kilograms, litres, joules, watts, newtons,
-//! seconds. Everything but `part` and `dry_mass_kg` is optional; a part
-//! with only those two is structural.
+//! seconds. Everything but `part`, `group` and `dry_mass_kg` is optional; a
+//! part with only those is structural.
 //!
 //! ## Declared, not yet simulated
 //!
@@ -241,6 +243,33 @@
 //!                            # which only a tank built for it (`holds`) holds.
 //! ```
 //!
+//! # Groups: `[[category]]`
+//!
+//! The editor's tree of parts, in one file for all the definitions
+//! (`Parts/groups.toml`): categories, each with sections, each with
+//! subsections where it needs them, in the order they are shown.
+//!
+//! ```toml
+//! [[category]]
+//! key = "tanks"
+//! title = "Tanks"
+//!
+//! [[category.section]]
+//! key = "methalox"
+//! title = "Methalox"
+//!
+//! [[category.section.subsection]]   # optional
+//! key = "1-25m"
+//! title = "1.25 m"
+//! ```
+//!
+//! A key is lower-case letters, digits and `-`, and is not shared by two
+//! nodes of the same parent. A part's `group` is the path of keys joined
+//! by `.`: a section that has no subsections (`avionics.communication`), or
+//! a subsection (`tanks.methalox.1-25m`). Naming a category, a section that
+//! has subsections, or anything not declared is a problem; so is a second
+//! file of groups.
+//!
 //! # Attach nodes: `[[attach_nodes]]`
 //!
 //! Generated, not written by hand (`just extract-attach-nodes`): what KSP's
@@ -276,7 +305,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, DecouplerDef, EngineDef, FuelCellDef, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TankVolumeDef,
+    AttachNode, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 
@@ -355,6 +384,8 @@ pub struct Definitions {
     pub parts: Vec<PartDef>,
     /// Extracted attach nodes, by KSP part name.
     pub attach_nodes: BTreeMap<String, NodeSet>,
+    /// The editor's tree of parts: the categories, in the order declared.
+    pub groups: Vec<GroupNode>,
     /// What is wrong, each naming its file and place. See the module
     /// documentation.
     pub problems: Vec<String>,
@@ -369,6 +400,7 @@ struct PartDoc {
     #[serde(default)]
     stand_in: bool,
     dry_mass_kg: Spanned<f64>,
+    group: Spanned<String>,
     #[serde(default)]
     command: bool,
     crew_capacity: Option<Spanned<i64>>,
@@ -717,6 +749,38 @@ struct EffectsDoc {
     waterfall_controllers: Vec<String>,
 }
 
+/// The file of groups.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupsDoc {
+    category: Vec<CategoryDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoryDoc {
+    key: Spanned<String>,
+    title: Spanned<String>,
+    #[serde(default)]
+    section: Vec<SectionDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectionDoc {
+    key: Spanned<String>,
+    title: Spanned<String>,
+    #[serde(default)]
+    subsection: Vec<SubsectionDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubsectionDoc {
+    key: Spanned<String>,
+    title: Spanned<String>,
+}
+
 /// A file of resources and extracted attach nodes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -875,7 +939,13 @@ fn at_path<'a>(raw: &'a toml::Table, path: &str) -> Option<&'a toml::Value> {
 
 /// A part file, checked. `resources` are the ones defined; `raw` is the
 /// file as a table, for what is kept as written.
-fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<String, ResourceDef>) -> Result<PartDef, String> {
+fn part(
+    place: &Place,
+    doc: PartDoc,
+    raw: &toml::Table,
+    resources: &BTreeMap<String, ResourceDef>,
+    groups: &BTreeMap<String, GroupKind>,
+) -> Result<PartDef, String> {
     let known = |name: &Spanned<String>| -> Result<&ResourceDef, String> {
         resources
             .get(name.get_ref())
@@ -886,6 +956,7 @@ fn part(place: &Place, doc: PartDoc, raw: &toml::Table, resources: &BTreeMap<Str
         file: place.file.path.clone(),
         stand_in: doc.stand_in,
         dry_mass: place.finite_at_least(&doc.dry_mass_kg, 0.0, "dry_mass_kg")?,
+        group: group_of(place, &doc.group, groups)?,
         command: doc.command,
         ..Default::default()
     };
@@ -1163,10 +1234,69 @@ fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> 
     Ok((name, set))
 }
 
-/// Which of the two shapes a file has: one with `[[resource]]` or
-/// `[[attach_nodes]]` at the top is data, anything else is a part.
+/// Which of the two shapes a file has: one with `[[resource]]`,
+/// `[[attach_nodes]]` or `[[category]]` at the top is data, anything else
+/// is a part.
 fn is_data(text: &str) -> bool {
-    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes"))
+    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes") || t.contains_key("category"))
+}
+
+/// What a path of group keys leads to.
+#[derive(Clone, Copy, PartialEq)]
+enum GroupKind {
+    Category,
+    /// A section with subsections.
+    Divided,
+    /// A section with no subsections, or a subsection: where parts go.
+    Leaf,
+}
+
+/// The tree a groups file declares, and every path in it.
+fn groups(place: &Place, doc: &GroupsDoc) -> Result<(Vec<GroupNode>, BTreeMap<String, GroupKind>), String> {
+    let key = |key: &Spanned<String>| -> Result<String, String> {
+        let k = key.get_ref();
+        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return Err(place.problem(key.span(), format!("`key = {k:?}` is not a key: lower-case letters, digits and `-`")));
+        }
+        Ok(k.clone())
+    };
+    let mut paths = BTreeMap::new();
+    // A node of `parent` (a path; empty for a category), checked and noted.
+    let mut node = |parent: &str, what: &str, k: &Spanned<String>, title: &Spanned<String>, kind: GroupKind| -> Result<GroupNode, String> {
+        let own = key(k)?;
+        let path = if parent.is_empty() { own.clone() } else { format!("{parent}.{own}") };
+        if paths.insert(path, kind).is_some() {
+            let of = if parent.is_empty() { String::new() } else { format!(" of {parent:?}") };
+            return Err(place.problem(k.span(), format!("{own:?} is already a {what}{of}")));
+        }
+        Ok(GroupNode { key: own, title: place.name(title, "title")?, children: Vec::new() })
+    };
+    let mut tree = Vec::new();
+    for c in &doc.category {
+        let mut category = node("", "category", &c.key, &c.title, GroupKind::Category)?;
+        for s in &c.section {
+            let kind = if s.subsection.is_empty() { GroupKind::Leaf } else { GroupKind::Divided };
+            let mut section = node(&category.key, "section", &s.key, &s.title, kind)?;
+            let path = format!("{}.{}", category.key, section.key);
+            for sub in &s.subsection {
+                section.children.push(node(&path, "subsection", &sub.key, &sub.title, GroupKind::Leaf)?);
+            }
+            category.children.push(section);
+        }
+        tree.push(category);
+    }
+    Ok((tree, paths))
+}
+
+/// A part's `group`, if it names a place for a part.
+fn group_of(place: &Place, group: &Spanned<String>, groups: &BTreeMap<String, GroupKind>) -> Result<String, String> {
+    let path = group.get_ref();
+    match groups.get(path) {
+        Some(GroupKind::Leaf) => Ok(path.clone()),
+        Some(GroupKind::Category) => Err(place.problem(group.span(), format!("group {path:?} is a category, which has sections: name one of them"))),
+        Some(GroupKind::Divided) => Err(place.problem(group.span(), format!("group {path:?} has subsections: name one of them"))),
+        None => Err(place.problem(group.span(), format!("group {path:?} is not declared by any [[category]]"))),
+    }
 }
 
 /// Read every definition in `files`. See the module documentation.
@@ -1176,12 +1306,37 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     let mut resource_files: BTreeMap<String, String> = BTreeMap::new();
     let mut node_files: BTreeMap<String, String> = BTreeMap::new();
     let mut part_files: Vec<&SourceFile> = Vec::new();
+    let mut group_paths: BTreeMap<String, GroupKind> = BTreeMap::new();
+    let mut groups_file: Option<&str> = None;
 
-    // Resources and extracted nodes first: parts name resources.
+    // Resources, groups and extracted nodes first: parts name them.
     for file in files {
         let place = Place { file };
         if !is_data(&file.text) {
             part_files.push(file);
+            continue;
+        }
+        if toml::from_str::<toml::Table>(&file.text).is_ok_and(|t| t.contains_key("category")) {
+            let doc: GroupsDoc = match toml::from_str(&file.text) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    out.problems.push(place.toml(&e));
+                    continue;
+                }
+            };
+            if let Some(first) = groups_file {
+                let at = doc.category.first().map_or(0, |c| c.key.span().start);
+                out.problems.push(place.problem(at..at, format!("the groups are already declared in {first}")));
+                continue;
+            }
+            groups_file = Some(&file.path);
+            match groups(&place, &doc) {
+                Ok((tree, paths)) => {
+                    out.groups = tree;
+                    group_paths = paths;
+                }
+                Err(why) => out.problems.push(why),
+            }
             continue;
         }
         let doc: DataDoc = match toml::from_str(&file.text) {
@@ -1261,7 +1416,7 @@ pub fn read(files: &[SourceFile]) -> Definitions {
             }
         };
         let span = doc.part.span();
-        match part(&place, doc, &raw, &resources) {
+        match part(&place, doc, &raw, &resources, &group_paths) {
             Ok(def) => match seen.get(&def.name) {
                 // One definition per part: there is no telling which is meant.
                 Some(first) => out.problems.push(place.problem(span, format!("part {:?} is already defined in {first}", def.name))),
@@ -1363,14 +1518,16 @@ mod tests {
     use super::*;
 
     const RESOURCES: &str = "[[resource]]\nname = \"Fuel\"\ndensity_kg_per_l = 0.8\n\n[[resource]]\nname = \"Charge\"\ndensity_kg_per_l = 0\n";
+    /// One category of one section, `c.s`, for parts to name.
+    const GROUPS: &str = "[[category]]\nkey = \"c\"\ntitle = \"C\"\n[[category.section]]\nkey = \"s\"\ntitle = \"S\"\n";
 
     fn files(texts: &[(&str, &str)]) -> Vec<SourceFile> {
         texts.iter().map(|(path, text)| SourceFile { path: path.to_string(), text: text.to_string() }).collect()
     }
 
     fn part_with(body: &str) -> Definitions {
-        let text = format!("part = \"thing.one\"\ndry_mass_kg = 500\n{body}\n");
-        read(&files(&[("r.toml", RESOURCES), ("Parts/p.toml", &text)]))
+        let text = format!("part = \"thing.one\"\ngroup = \"c.s\"\ndry_mass_kg = 500\n{body}\n");
+        read(&files(&[("r.toml", RESOURCES), ("g.toml", GROUPS), ("Parts/p.toml", &text)]))
     }
 
     #[test]
@@ -1380,7 +1537,7 @@ mod tests {
         );
         assert_eq!(d.problems, Vec::<String>::new());
         let p = &d.parts[0];
-        assert_eq!((p.name.as_str(), p.file.as_str()), ("thing.one", "Parts/p.toml"));
+        assert_eq!((p.name.as_str(), p.file.as_str(), p.group.as_str()), ("thing.one", "Parts/p.toml", "c.s"));
         assert!(p.command && p.stand_in);
         assert_eq!(p.dry_mass, 500.0);
         assert_eq!(p.tanks, vec![TankDef::full("Fuel", 100.0, TIER_ZBO)]);
@@ -1407,25 +1564,25 @@ mod tests {
     #[test]
     fn a_part_file_is_read_strictly_and_a_wrong_one_is_a_problem_naming_file_line_and_column() {
         let wrong: &[(&str, &str, &str, &str)] = &[
-            ("a misspelt key", "comand = true", "Parts/p.toml:3:1", "unknown field `comand`"),
-            ("a misspelt table", "[[tanks]]\nresource = \"Fuel\"", "Parts/p.toml:3:3", "unknown field `tanks`"),
-            ("an unknown resource", "[[tank]]\nresource = \"Unobtainium\"\ncapacity_l = 1", "Parts/p.toml:4:12", "resource \"Unobtainium\" is not defined"),
-            ("a tank with no capacity", "[[tank]]\nresource = \"Fuel\"", "Parts/p.toml:3:1", "missing field `capacity_l`"),
-            ("a negative capacity", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = -1", "Parts/p.toml:5:14", "`capacity_l = -1` is not a number of at least 0"),
-            ("a capacity that is not a number", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = \"lots\"", "Parts/p.toml:5:14", "invalid type: string \"lots\", expected f64"),
-            ("an unknown insulation", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1\ninsulation = \"wool\"", "Parts/p.toml:6:14", "unknown variant `wool`"),
-            ("an engine with no thrust", "[engine]\nthrust_n = 0\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1", "Parts/p.toml:4:12", "`thrust_n = 0` is not a number above zero"),
-            ("an engine burning nothing", "[engine]\nthrust_n = 1\nisp_s = 300", "Parts/p.toml:3:1", "the engine has no propellant with mass"),
-            ("an engine burning only charge", "[engine]\nthrust_n = 1\nisp_s = 300\n[[engine.propellant]]\nresource = \"Charge\"\nratio = 1", "Parts/p.toml:3:1", "the engine has no propellant with mass"),
-            ("two engines", "[engine]\nthrust_n = 1\nisp_s = 1\n[engine]\nthrust_n = 1\nisp_s = 1", "Parts/p.toml:6:2", "duplicate key"),
-            ("a key twice", "command = true\ncommand = false", "Parts/p.toml:4:1", "duplicate key"),
-            ("a truth that is neither", "command = \"maybe\"", "Parts/p.toml:3:11", "invalid type: string \"maybe\", expected a boolean"),
-            ("an empty battery", "[battery]\ncapacity_j = 0", "Parts/p.toml:4:14", "`capacity_j = 0` is not a number above zero"),
-            ("a NaN load", "[load]\npower_w = nan", "Parts/p.toml:4:11", "`power_w = NaN` is not a number of at least 0"),
-            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:3:1", "must start below where it stops"),
-            ("an unknown key in a component", "[load]\npower_w = 1\nvolts = 2", "Parts/p.toml:5:1", "unknown field `volts`"),
-            ("a negative impulse", "[decoupler]\nejection_impulse_ns = -1", "Parts/p.toml:4:23", "`ejection_impulse_ns = -1`"),
-            ("text that is not TOML", "this is not toml", "Parts/p.toml:3:6", "expected"),
+            ("a misspelt key", "comand = true", "Parts/p.toml:4:1", "unknown field `comand`"),
+            ("a misspelt table", "[[tanks]]\nresource = \"Fuel\"", "Parts/p.toml:4:3", "unknown field `tanks`"),
+            ("an unknown resource", "[[tank]]\nresource = \"Unobtainium\"\ncapacity_l = 1", "Parts/p.toml:5:12", "resource \"Unobtainium\" is not defined"),
+            ("a tank with no capacity", "[[tank]]\nresource = \"Fuel\"", "Parts/p.toml:4:1", "missing field `capacity_l`"),
+            ("a negative capacity", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = -1", "Parts/p.toml:6:14", "`capacity_l = -1` is not a number of at least 0"),
+            ("a capacity that is not a number", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = \"lots\"", "Parts/p.toml:6:14", "invalid type: string \"lots\", expected f64"),
+            ("an unknown insulation", "[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1\ninsulation = \"wool\"", "Parts/p.toml:7:14", "unknown variant `wool`"),
+            ("an engine with no thrust", "[engine]\nthrust_n = 0\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1", "Parts/p.toml:5:12", "`thrust_n = 0` is not a number above zero"),
+            ("an engine burning nothing", "[engine]\nthrust_n = 1\nisp_s = 300", "Parts/p.toml:4:1", "the engine has no propellant with mass"),
+            ("an engine burning only charge", "[engine]\nthrust_n = 1\nisp_s = 300\n[[engine.propellant]]\nresource = \"Charge\"\nratio = 1", "Parts/p.toml:4:1", "the engine has no propellant with mass"),
+            ("two engines", "[engine]\nthrust_n = 1\nisp_s = 1\n[engine]\nthrust_n = 1\nisp_s = 1", "Parts/p.toml:7:2", "duplicate key"),
+            ("a key twice", "command = true\ncommand = false", "Parts/p.toml:5:1", "duplicate key"),
+            ("a truth that is neither", "command = \"maybe\"", "Parts/p.toml:4:11", "invalid type: string \"maybe\", expected a boolean"),
+            ("an empty battery", "[battery]\ncapacity_j = 0", "Parts/p.toml:5:14", "`capacity_j = 0` is not a number above zero"),
+            ("a NaN load", "[load]\npower_w = nan", "Parts/p.toml:5:11", "`power_w = NaN` is not a number of at least 0"),
+            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:4:1", "must start below where it stops"),
+            ("an unknown key in a component", "[load]\npower_w = 1\nvolts = 2", "Parts/p.toml:6:1", "unknown field `volts`"),
+            ("a negative impulse", "[decoupler]\nejection_impulse_ns = -1", "Parts/p.toml:5:23", "`ejection_impulse_ns = -1`"),
+            ("text that is not TOML", "this is not toml", "Parts/p.toml:4:6", "expected"),
         ];
         let mut unexpected = Vec::new();
         for (what, body, place, words) in wrong {
@@ -1461,15 +1618,15 @@ mod tests {
         assert!(d.parts[0].tank_volume.as_ref().unwrap().fixed_contents);
 
         let wrong: &[(&str, &str, &str, &str)] = &[
-            ("tanks that overflow it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 101", "Parts/p.toml:3:1", "take 101 L, more than the tank volume's 100 L"),
+            ("tanks that overflow it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 101", "Parts/p.toml:4:1", "take 101 L, more than the tank volume's 100 L"),
             // Insulation takes room: 96 L under zbo is 105.6 L of the volume.
-            ("insulation that overflows it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 96\ninsulation = \"zbo\"", "Parts/p.toml:3:1", "more than the tank volume's 100 L"),
-            ("a tank of what it does not hold", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Charge\"]\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1", "Parts/p.toml:8:12", "the tank volume does not hold \"Fuel\""),
-            ("holding an unknown resource", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Unobtainium\"]", "Parts/p.toml:6:10", "resource \"Unobtainium\" is not defined"),
-            ("fixed contents with no contents", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nfixed_contents = true", "Parts/p.toml:6:18", "`fixed_contents = true` with no [[tank]]"),
-            ("no volume", "[tank_volume]\nmax_rate_l_per_s = 10", "Parts/p.toml:3:1", "missing field `volume_l`"),
-            ("no rate", "[tank_volume]\nvolume_l = 10", "Parts/p.toml:3:1", "missing field `max_rate_l_per_s`"),
-            ("a volume of nothing", "[tank_volume]\nvolume_l = 0\nmax_rate_l_per_s = 10", "Parts/p.toml:4:12", "`volume_l = 0` is not a number above zero"),
+            ("insulation that overflows it", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 96\ninsulation = \"zbo\"", "Parts/p.toml:4:1", "more than the tank volume's 100 L"),
+            ("a tank of what it does not hold", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Charge\"]\n[[tank]]\nresource = \"Fuel\"\ncapacity_l = 1", "Parts/p.toml:9:12", "the tank volume does not hold \"Fuel\""),
+            ("holding an unknown resource", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nholds = [\"Unobtainium\"]", "Parts/p.toml:7:10", "resource \"Unobtainium\" is not defined"),
+            ("fixed contents with no contents", "[tank_volume]\nvolume_l = 100\nmax_rate_l_per_s = 10\nfixed_contents = true", "Parts/p.toml:7:18", "`fixed_contents = true` with no [[tank]]"),
+            ("no volume", "[tank_volume]\nmax_rate_l_per_s = 10", "Parts/p.toml:4:1", "missing field `volume_l`"),
+            ("no rate", "[tank_volume]\nvolume_l = 10", "Parts/p.toml:4:1", "missing field `max_rate_l_per_s`"),
+            ("a volume of nothing", "[tank_volume]\nvolume_l = 0\nmax_rate_l_per_s = 10", "Parts/p.toml:5:12", "`volume_l = 0` is not a number above zero"),
         ];
         for (what, body, place, words) in wrong {
             let d = part_with(body);
@@ -1672,14 +1829,17 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
 
     #[test]
     fn the_part_and_its_mass_are_required_and_checked() {
-        let one = |text: &str| read(&files(&[("p.toml", text)])).problems;
+        let one = |text: &str| read(&files(&[("p.toml", text), ("g.toml", GROUPS)])).problems;
         let cases = [
             ("dry_mass_kg = 1\n", "p.toml:1:1", "missing field `part`"),
             ("part = \"a\"\n", "p.toml:1:1", "missing field `dry_mass_kg`"),
-            ("part = \"\"\ndry_mass_kg = 1\n", "p.toml:1:8", "`part = \"\"` is not a name"),
-            ("part = \"a\"\ndry_mass_kg = -3\n", "p.toml:2:15", "`dry_mass_kg = -3`"),
-            ("part = \"a\"\ndry_mass_kg = inf\n", "p.toml:2:15", "`dry_mass_kg = inf`"),
-            ("prat = \"a\"\ndry_mass_kg = 1\n", "p.toml:1:1", "unknown field `prat`"),
+            ("part = \"a\"\ndry_mass_kg = 1\n", "p.toml:1:1", "missing field `group`"),
+            ("part = \"\"\ndry_mass_kg = 1\ngroup = \"c.s\"\n", "p.toml:1:8", "`part = \"\"` is not a name"),
+            ("part = \"a\"\ndry_mass_kg = -3\ngroup = \"c.s\"\n", "p.toml:2:15", "`dry_mass_kg = -3`"),
+            ("part = \"a\"\ndry_mass_kg = inf\ngroup = \"c.s\"\n", "p.toml:2:15", "`dry_mass_kg = inf`"),
+            ("prat = \"a\"\ndry_mass_kg = 1\ngroup = \"c.s\"\n", "p.toml:1:1", "unknown field `prat`"),
+            ("part = \"a\"\ndry_mass_kg = 1\ngroup = \"c\"\n", "p.toml:3:9", "group \"c\" is a category"),
+            ("part = \"a\"\ndry_mass_kg = 1\ngroup = \"c.t\"\n", "p.toml:3:9", "group \"c.t\" is not declared"),
             ("", "p.toml:1:1", "missing field `part`"),
         ];
         let mut unexpected = Vec::new();
@@ -1695,8 +1855,8 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
 
     #[test]
     fn a_part_defined_in_two_files_is_a_problem_naming_both() {
-        let text = "part = \"a\"\ndry_mass_kg = 1\n";
-        let d = read(&files(&[("one.toml", text), ("two.toml", text)]));
+        let text = "part = \"a\"\ndry_mass_kg = 1\ngroup = \"c.s\"\n";
+        let d = read(&files(&[("g.toml", GROUPS), ("one.toml", text), ("two.toml", text)]));
         assert_eq!(d.problems, vec!["two.toml:1:8: part \"a\" is already defined in one.toml".to_string()]);
         assert_eq!(d.parts.len(), 1);
     }
@@ -1798,12 +1958,13 @@ nodes = [
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Parts/Deep")).unwrap();
         std::fs::write(dir.join("Resources.toml"), RESOURCES).unwrap();
-        std::fs::write(dir.join("Parts/Deep/b.toml"), "part = \"b\"\ndry_mass_kg = 2\n").unwrap();
-        std::fs::write(dir.join("Parts/a.toml"), "part = \"a\"\ndry_mass_kg = 1\n").unwrap();
+        std::fs::write(dir.join("groups.toml"), GROUPS).unwrap();
+        std::fs::write(dir.join("Parts/Deep/b.toml"), "part = \"b\"\ngroup = \"c.s\"\ndry_mass_kg = 2\n").unwrap();
+        std::fs::write(dir.join("Parts/a.toml"), "part = \"a\"\ngroup = \"c.s\"\ndry_mass_kg = 1\n").unwrap();
         std::fs::write(dir.join("Parts/readme.txt"), "not a definition").unwrap();
         std::fs::write(dir.join("Parts/ksp.cfg"), "PART\n{\n}\n").unwrap();
         let files = read_dir(&dir, "Data").unwrap();
-        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["Data/Parts/Deep/b.toml", "Data/Parts/a.toml", "Data/Resources.toml"]);
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["Data/Parts/Deep/b.toml", "Data/Parts/a.toml", "Data/Resources.toml", "Data/groups.toml"]);
         let d = read(&files);
         assert_eq!(d.problems, Vec::<String>::new());
         assert_eq!(d.parts.iter().map(|p| (p.name.as_str(), p.file.as_str())).collect::<Vec<_>>(), vec![("b", "Data/Parts/Deep/b.toml"), ("a", "Data/Parts/a.toml")]);

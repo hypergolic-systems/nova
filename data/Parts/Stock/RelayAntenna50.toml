@@ -9,6 +9,7 @@
 # It removed the part's ModuleDataTransmitter. It left the part's
 # ModuleCargoPart in place.
 part = "RelayAntenna50"
+group = "avionics.communication"
 dry_mass_kg = 300          # stock's mass: the patch leaves it alone
 
 [antenna]

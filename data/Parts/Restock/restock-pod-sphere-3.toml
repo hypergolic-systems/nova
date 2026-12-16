@@ -9,6 +9,7 @@
 # ModuleAblator, ModuleAnchoredDecoupler, ModuleColorChanger,
 # ModulePartVariants in place.
 part = "restock-pod-sphere-3"
+group = "crew.command"
 dry_mass_kg = 2250         # ReStock Plus's mass: the patch leaves it alone
 command = true
 crew_capacity = 3

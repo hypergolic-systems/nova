@@ -1,6 +1,7 @@
 # RT-10 Solid Booster (fixture). The format: server/nova-server/src/defs.rs.
 # A solid motor, and a tank whose contents the definition fixes (`fixed_contents`).
 part = "solidBooster"
+group = "propulsion.solid"
 dry_mass_kg = 750
 
 [tank_volume]

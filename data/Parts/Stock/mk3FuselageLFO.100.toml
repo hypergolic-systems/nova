@@ -3,6 +3,7 @@
 # legacy/configs/overrides/propulsion/mk3FuselageLFO_100.cfg by `stock-census
 # port`. The format: server/nova-server/src/defs.rs.
 part = "mk3FuselageLFO.100"
+group = "tanks.kerolox.mk3"
 dry_mass_kg = 7140         # stock's mass: the patch leaves it alone
 
 # Stock holds 4500 units of LiquidFuel and 5500 units of Oxidizer (50000 kg);

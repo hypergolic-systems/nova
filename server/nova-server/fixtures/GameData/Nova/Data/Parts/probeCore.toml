@@ -1,5 +1,6 @@
 # OKTO Probe Core (fixture). The format: server/nova-server/src/defs.rs.
 part = "probeCore"
+group = "avionics.probe-cores"
 dry_mass_kg = 100
 command = true
 

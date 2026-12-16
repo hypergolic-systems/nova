@@ -10,6 +10,7 @@
 #   - Hydrazine 10500 L → 8400 L (a monopropellant tank is 4 L per stock
 #     unit; this one was 5)
 part = "mk3FuselageMONO"
+group = "tanks.monopropellant"
 dry_mass_kg = 1400         # stock's mass: the patch leaves it alone
 
 # Stock holds 2100 units of MonoPropellant (8400 kg); this holds 8400 L of

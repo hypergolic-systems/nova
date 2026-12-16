@@ -267,6 +267,14 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// Where a draft sits in the editor's tree: nowhere yet. Placing a part is
+/// part of designing it; [`DRAFT_GROUPS`] declares this one place so that
+/// the drafts read back through the server's reader.
+pub const DRAFT_GROUP: &str = "drafts.unplaced";
+
+/// A groups file declaring [`DRAFT_GROUP`] alone.
+pub const DRAFT_GROUPS: &str = "[[category]]\nkey = \"drafts\"\ntitle = \"Drafts\"\n\n[[category.section]]\nkey = \"unplaced\"\ntitle = \"Unplaced\"\n";
+
 /// The definition file, in the shape of the hand-written ones.
 pub fn toml(part: &Part, d: &Draft, needs: &[Need], level: Level) -> String {
     let mut s = String::new();
@@ -275,6 +283,7 @@ pub fn toml(part: &Part, d: &Draft, needs: &[Need], level: Level) -> String {
     let _ = writeln!(s, "# The values are stock's, converted: tonnes to kg, a unit of propellant to a");
     let _ = writeln!(s, "# litre, a unit of ElectricCharge to 1 kJ, kN to N.");
     let _ = writeln!(s, "part = {}", quoted(&part.name));
+    let _ = writeln!(s, "group = {}   # to be placed in data/Parts/groups.toml's tree", quoted(DRAFT_GROUP));
     let _ = writeln!(s, "stand_in = true");
     let _ = writeln!(s, "dry_mass_kg = {}", num(d.dry_mass_kg));
     if d.command {

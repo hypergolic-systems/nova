@@ -15,6 +15,7 @@
 # ModuleGimbal, ModuleJettison, ModulePartVariants, ModuleSurfaceFX,
 # ModuleTestSubject in place.
 part = "restock-engine-375-corgi"
+group = "propulsion.vacuum.hydrolox"
 dry_mass_kg = 5250         # ReStock Plus's mass: the patch leaves it alone
 
 [engine]

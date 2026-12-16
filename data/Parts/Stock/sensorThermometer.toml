@@ -6,6 +6,7 @@
 # It removed the part's ModuleCargoPart, ModuleEnviroSensor,
 # ModuleScienceExperiment.
 part = "sensorThermometer"
+group = "science.instruments"
 dry_mass_kg = 5            # stock's mass: the patch leaves it alone
 
 [thermometer]

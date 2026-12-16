@@ -7,6 +7,7 @@
 # the part's ModuleEngines, ModuleGimbal. It left the part's
 # FXModuleAnimateThrottle, ModuleSurfaceFX in place.
 part = "Clydesdale"
+group = "propulsion.solid"
 dry_mass_kg = 21000        # stock's mass: the patch leaves it alone
 
 # Stock: 16400u × 7.5 kg/u = 123000 kg. Nova: 123000/1.8 ≈ 68333 L.

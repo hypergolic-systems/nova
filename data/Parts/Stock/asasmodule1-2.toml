@@ -6,6 +6,7 @@
 # It removed the part's ModuleReactionWheel. It left the part's
 # ModuleCargoPart in place.
 part = "asasmodule1-2"
+group = "avionics.attitude"
 dry_mass_kg = 200          # stock's mass: the patch leaves it alone
 
 [reaction_wheel]

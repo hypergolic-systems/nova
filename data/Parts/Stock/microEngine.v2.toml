@@ -7,6 +7,7 @@
 # the part's ModuleEnginesFX. It left the part's FXModuleAnimateThrottle,
 # ModuleCargoPart, ModulePartVariants, ModuleTestSubject in place.
 part = "microEngine.v2"
+group = "propulsion.booster.hypergolic"
 dry_mass_kg = 20           # stock's mass: the patch leaves it alone
 
 [engine]

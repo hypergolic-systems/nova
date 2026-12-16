@@ -7,6 +7,7 @@
 # the part's ModuleEngines. It left the part's FXModuleAnimateThrottle,
 # ModuleCargoPart, ModuleJettison, ModuleSurfaceFX in place.
 part = "Mite"
+group = "propulsion.solid"
 dry_mass_kg = 75           # stock's mass: the patch leaves it alone
 
 # Stock: 40u × 7.5 kg/u = 300 kg. Nova: 300/1.8 ≈ 167 L → 170.

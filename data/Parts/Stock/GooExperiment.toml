@@ -6,6 +6,7 @@
 # It removed the part's ModuleAnimateGeneric, ModuleCargoPart,
 # ModuleScienceExperiment.
 part = "GooExperiment"
+group = "science.instruments"
 dry_mass_kg = 50           # stock's mass: the patch leaves it alone
 
 [mystery_goo]

@@ -8,6 +8,7 @@
 # ModuleReactionWheel, ModuleScienceContainer. It left the part's
 # ModuleKerbNetAccess, ModuleProbeControlPoint, ModuleSAS in place.
 part = "probeStackLarge"
+group = "avionics.probe-cores"
 dry_mass_kg = 500          # stock's mass: the patch leaves it alone
 command = true
 

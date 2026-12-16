@@ -9,6 +9,7 @@
 # ModuleGimbal, ModuleJettison, ModulePartVariants, ModuleSurfaceFX,
 # ModuleTestSubject in place.
 part = "liquidEngine2-2.v2"
+group = "propulsion.vacuum.hydrolox"
 dry_mass_kg = 1750         # stock's mass: the patch leaves it alone
 
 [engine]

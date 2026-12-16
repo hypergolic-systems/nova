@@ -1,5 +1,6 @@
 # LV-H Vacuum Engine (fixture). The format: server/nova-server/src/defs.rs.
 part = "vacEngine"
+group = "propulsion.vacuum"
 dry_mass_kg = 250
 
 [engine]

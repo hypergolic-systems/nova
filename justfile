@@ -453,10 +453,11 @@ harness-nova-install: test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_dir}}" --force \
         --no-expansions --no-kspedia --keep-parts "{{nova_parts}}"
     just client-install "{{harness_nova_dir}}"
-    # Definitions for the kept parts only, and the resources.
+    # Definitions for the kept parts only, the resources and the groups.
     parts="{{harness_nova_dir}}/GameData/Nova/Data/Parts"
     rm -rf "$parts"
     mkdir -p "$parts/Stock"
+    cp data/Parts/groups.toml "$parts/"
     IFS=, read -ra kept <<< "{{nova_parts}}"
     for part in "${kept[@]}"; do
         cp "data/Parts/Stock/$part.toml" "$parts/Stock/"
@@ -523,7 +524,7 @@ harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
     rm -rf "{{harness_missing_part_dir}}" && cp -R "{{harness_nova_dir}}/GameData/Nova/Data" "{{harness_missing_part_dir}}"
-    printf 'part = "novaHarnessNoSuchPart"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
+    printf 'part = "novaHarnessNoSuchPart"\ngroup = "structural.coupling"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run nova-missing-part
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \

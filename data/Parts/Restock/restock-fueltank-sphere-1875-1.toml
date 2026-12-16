@@ -5,6 +5,7 @@
 #
 # It left the part's ModulePartVariants in place.
 part = "restock-fueltank-sphere-1875-1"
+group = "tanks.kerolox.1-875m"
 dry_mass_kg = 137.5        # ReStock Plus's mass: the patch leaves it alone
 
 # The part as ReStock Plus has it holds 99 units of LiquidFuel and 121 units

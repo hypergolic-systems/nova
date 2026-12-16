@@ -8,6 +8,7 @@
 # FXModuleLookAtConstraint, ModuleCargoPart, ModuleGimbal, ModulePartVariants,
 # ModuleTestSubject in place.
 part = "smallRadialEngine.v2"
+group = "propulsion.booster.hypergolic"
 dry_mass_kg = 80           # stock's mass: the patch leaves it alone
 
 [engine]

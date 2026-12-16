@@ -6,6 +6,7 @@
 # It removed the part's ModuleRCSFX. It left the part's ModuleCargoPart,
 # ModuleRestockDepthMask in place.
 part = "restock-rcs-block-triple-angled-mini-1"
+group = "avionics.attitude"
 dry_mass_kg = 7.5          # ReStock Plus's mass: the patch leaves it alone
 
 [rcs]

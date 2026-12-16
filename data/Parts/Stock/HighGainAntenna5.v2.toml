@@ -6,6 +6,7 @@
 # It removed the part's ModuleDataTransmitter, ModuleDeployableAntenna. It
 # left the part's ModuleCargoPart in place.
 part = "HighGainAntenna5.v2"
+group = "avionics.communication"
 dry_mass_kg = 70           # stock's mass: the patch leaves it alone
 
 [antenna]

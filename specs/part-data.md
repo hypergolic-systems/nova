@@ -98,6 +98,7 @@ A complete tank (`data/Parts/Stock/fuelTank.toml`):
 
 ```toml
 part = "fuelTank"
+group = "tanks.kerolox.1-25m"   # its place in the editor's tree (data/Parts/groups.toml)
 dry_mass_kg = 250          # stock's mass: the patch leaves it alone
 
 # Stock holds 180 units of LiquidFuel and 220 units of Oxidizer (2000 kg); this

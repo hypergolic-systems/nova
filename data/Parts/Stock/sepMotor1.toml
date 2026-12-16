@@ -7,6 +7,7 @@
 # the part's ModuleEngines. It left the part's ModuleCargoPart,
 # ModuleTestSubject in place.
 part = "sepMotor1"
+group = "propulsion.solid"
 dry_mass_kg = 12.5         # stock's mass: the patch leaves it alone
 
 # Stock: 8u SolidFuel @ 7.5 kg/u = 60 kg. Nova: 60/1.8 ≈ 33 L → 35.

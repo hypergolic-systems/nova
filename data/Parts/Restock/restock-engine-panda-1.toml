@@ -14,6 +14,7 @@
 # ModuleCargoPart, ModuleColorChanger, ModuleGimbal, ModulePartVariants,
 # ModuleRestockDepthMask, ModuleTestSubject in place.
 part = "restock-engine-panda-1"
+group = "propulsion.booster.kerolox"
 dry_mass_kg = 180          # ReStock Plus's mass: the patch leaves it alone
 
 [engine]

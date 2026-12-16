@@ -15,6 +15,7 @@
 # ModuleGimbal, ModuleJettison, ModulePartVariants, ModuleSurfaceFX,
 # ModuleTestSubject in place.
 part = "liquidEngine2.v2"
+group = "propulsion.booster.kerolox"
 dry_mass_kg = 1500         # stock's mass: the patch leaves it alone
 
 [engine]

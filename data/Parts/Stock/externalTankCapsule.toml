@@ -5,6 +5,7 @@
 #
 # It left the part's ModuleCargoPart, ModulePartVariants in place.
 part = "externalTankCapsule"
+group = "tanks.kerolox.radial"
 dry_mass_kg = 33.75        # stock's mass: the patch leaves it alone
 
 # Stock holds 24.3 units of LiquidFuel and 29.7 units of Oxidizer (270 kg);

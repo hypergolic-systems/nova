@@ -7,6 +7,7 @@
 # the part's ModuleEnginesFX. It left the part's FXModuleAnimateThrottle,
 # ModulePartVariants, ModuleSurfaceFX, ModuleTestSubject in place.
 part = "MassiveBooster"
+group = "propulsion.solid"
 dry_mass_kg = 4500         # stock's mass: the patch leaves it alone
 
 # Stock: 2600u × 7.5 kg/u = 19500 kg. Nova: 19500/1.8 ≈ 10833 L.

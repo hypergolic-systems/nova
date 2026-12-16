@@ -5,6 +5,7 @@
 #
 # It left the part's ModuleCargoPart in place.
 part = "rcsTankRadialLong"
+group = "tanks.monopropellant"
 dry_mass_kg = 30           # stock's mass: the patch leaves it alone
 
 # Stock holds 50 units of MonoPropellant (200 kg); this holds 200 L of

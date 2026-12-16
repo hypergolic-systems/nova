@@ -1,5 +1,6 @@
 # LV-T45 Engine (fixture). The format: server/nova-server/src/defs.rs.
 part = "boosterEngine"
+group = "propulsion.booster"
 dry_mass_kg = 600
 
 [engine]

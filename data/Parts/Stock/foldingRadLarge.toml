@@ -13,6 +13,7 @@
 #
 # It removed the part's ModuleActiveRadiator, ModuleDeployableRadiator.
 part = "foldingRadLarge"
+group = "power.heat"
 dry_mass_kg = 1000         # stock's mass: the patch leaves it alone
 
 [radiator]

@@ -7,6 +7,7 @@
 # ModuleAnimateGeneric, ModuleCargoPart, ModuleColorChanger,
 # ModulePartVariants in place.
 part = "restock-airlock-1"
+group = "crew.airlocks"
 dry_mass_kg = 200          # ReStock Plus's mass: the patch leaves it alone
 
 [decoupler]

@@ -420,6 +420,163 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
     assert!(c.parts().all(|p| !p.title.is_empty() && !p.title.starts_with('#')), "stock's dictionary has every stock title");
 }
 
+// ---- Groups: where each part sits in the editor's tree -----------------------
+
+const GROUPS: &str = r#"[[category]]
+key = "tanks"
+title = "Tanks"
+
+[[category.section]]
+key = "methalox"
+title = "Methalox"
+
+[[category.section.subsection]]
+key = "1-25m"
+title = "1.25 m"
+
+[[category.section.subsection]]
+key = "2-5m"
+title = "2.5 m"
+
+[[category.section]]
+key = "xenon"
+title = "Xenon"
+
+[[category]]
+key = "avionics"
+title = "Avionics"
+
+[[category.section]]
+key = "probe-cores"
+title = "Probe cores"
+
+[[category.section]]
+key = "communication"
+title = "Communication"
+"#;
+
+/// The catalogue of a groups file and one part file with this body after
+/// its `part =` line.
+fn grouped(groups: &str, part_body: &str) -> Catalog {
+    let files = [
+        defs::SourceFile { path: "Data/Parts/groups.toml".into(), text: groups.into() },
+        defs::SourceFile { path: "Data/Parts/thing.toml".into(), text: format!("part = \"thing\"\n{part_body}dry_mass_kg = 1\n") },
+    ];
+    Catalog::from_sources(None, &files, "test")
+}
+
+#[test]
+fn a_part_in_a_declared_group_is_in_it() {
+    let c = grouped(GROUPS, "group = \"tanks.methalox.2-5m\"\n");
+    assert_eq!(c.problems(), &[] as &[String]);
+    assert_eq!(c.part("thing").unwrap().group, "tanks.methalox.2-5m");
+    let c = grouped(GROUPS, "group = \"avionics.communication\"\n");
+    assert_eq!(c.problems(), &[] as &[String]);
+    assert_eq!(c.part("thing").unwrap().group, "avionics.communication", "a section with no subsections holds parts itself");
+}
+
+#[test]
+fn a_part_with_no_group_is_refused_naming_its_file() {
+    let c = grouped(GROUPS, "");
+    assert_eq!(c.problems().len(), 1, "{:?}", c.problems());
+    assert!(c.problems()[0].starts_with("Data/Parts/thing.toml:1:1: ") && c.problems()[0].contains("group"), "{}", c.problems()[0]);
+    assert!(c.part("thing").is_none(), "a wrong definition is not used");
+}
+
+#[test]
+fn a_part_naming_an_undeclared_group_is_refused() {
+    for group in ["tanks.nope", "tanks.methalox.3-75m", "nope.methalox", "tanks.methalox.1-25m.more", ""] {
+        let c = grouped(GROUPS, &format!("group = \"{group}\"\n"));
+        assert_eq!(c.problems().len(), 1, "{group}: {:?}", c.problems());
+        let problem = &c.problems()[0];
+        assert!(problem.starts_with("Data/Parts/thing.toml:2:9: ") && problem.contains(&format!("{group:?}")) && problem.contains("not declared"), "{problem}");
+        assert!(c.part("thing").is_none());
+    }
+}
+
+#[test]
+fn a_part_naming_a_category_or_a_section_with_subsections_is_refused() {
+    for (group, words) in [("tanks", "has sections"), ("avionics", "has sections"), ("tanks.methalox", "has subsections")] {
+        let c = grouped(GROUPS, &format!("group = \"{group}\"\n"));
+        assert_eq!(c.problems().len(), 1, "{group}: {:?}", c.problems());
+        let problem = &c.problems()[0];
+        assert!(problem.starts_with("Data/Parts/thing.toml:2:9: ") && problem.contains(&format!("{group:?}")) && problem.contains(words), "{problem}");
+        assert!(c.part("thing").is_none());
+    }
+}
+
+#[test]
+fn groups_declared_twice_or_with_a_bad_key_are_refused() {
+    // A second groups file: there is no telling which tree is meant.
+    let files = [
+        defs::SourceFile { path: "A/groups.toml".into(), text: GROUPS.into() },
+        defs::SourceFile { path: "B/groups.toml".into(), text: GROUPS.into() },
+    ];
+    let c = Catalog::from_sources(None, &files, "test");
+    assert_eq!(c.problems(), &["B/groups.toml:2:7: the groups are already declared in A/groups.toml".to_string()]);
+    assert_eq!(c.groups.len(), 2, "the first file's tree stands");
+
+    let wrong: &[(&str, &str, &str, &str)] = &[
+        ("a key with a dot", "key = \"1-25m\"", "key = \"1.25m\"", "`key = \"1.25m\"` is not a key"),
+        ("a key in capitals", "key = \"xenon\"", "key = \"Xenon\"", "`key = \"Xenon\"` is not a key"),
+        ("an empty key", "key = \"avionics\"", "key = \"\"", "`key = \"\"` is not a key"),
+        ("two sections of one key", "key = \"xenon\"", "key = \"methalox\"", "\"methalox\" is already a section of \"tanks\""),
+        ("two subsections of one key", "key = \"2-5m\"", "key = \"1-25m\"", "\"1-25m\" is already a subsection of \"tanks.methalox\""),
+        ("two categories of one key", "key = \"avionics\"", "key = \"tanks\"", "\"tanks\" is already a category"),
+        ("an empty title", "title = \"Xenon\"", "title = \"\"", "`title = \"\"` is not a name"),
+        ("an unknown key", "title = \"Xenon\"", "title = \"Xenon\"\ncolour = \"red\"", "unknown field `colour`"),
+        ("no title", "\ntitle = \"Avionics\"", "", "missing field `title`"),
+    ];
+    for (what, from, to, words) in wrong {
+        assert!(GROUPS.contains(from), "{what}: the case changes the file");
+        let c = grouped(&GROUPS.replacen(from, to, 1), "group = \"tanks.methalox.1-25m\"\n");
+        let problems: Vec<&String> = c.problems().iter().filter(|p| p.starts_with("Data/Parts/groups.toml:")).collect();
+        assert_eq!(problems.len(), 1, "{what}: {:?}", c.problems());
+        assert!(problems[0].contains(words), "{what}: {}", problems[0]);
+    }
+}
+
+#[test]
+fn the_catalogue_keeps_the_declared_order() {
+    let c = grouped(GROUPS, "group = \"tanks.xenon\"\n");
+    assert_eq!(c.problems(), &[] as &[String]);
+    let keys = |nodes: &[nova_server::catalog::GroupNode]| nodes.iter().map(|n| (n.key.clone(), n.title.clone())).collect::<Vec<_>>();
+    let pair = |k: &str, t: &str| (k.to_string(), t.to_string());
+    assert_eq!(keys(&c.groups), vec![pair("tanks", "Tanks"), pair("avionics", "Avionics")]);
+    assert_eq!(keys(&c.groups[0].children), vec![pair("methalox", "Methalox"), pair("xenon", "Xenon")]);
+    assert_eq!(keys(&c.groups[0].children[0].children), vec![pair("1-25m", "1.25 m"), pair("2-5m", "2.5 m")]);
+    assert!(c.groups[0].children[1].children.is_empty() && c.groups[0].children[0].children.iter().all(|n| n.children.is_empty()));
+    assert_eq!(keys(&c.groups[1].children), vec![pair("probe-cores", "Probe cores"), pair("communication", "Communication")]);
+    // The reverse order is kept as well: nothing is sorted.
+    let reversed = GROUPS.replacen("key = \"1-25m\"\ntitle = \"1.25 m\"", "key = \"9-9m\"\ntitle = \"9.9 m\"", 1);
+    let c = grouped(&reversed, "group = \"tanks.xenon\"\n");
+    assert_eq!(keys(&c.groups[0].children[0].children), vec![pair("9-9m", "9.9 m"), pair("2-5m", "2.5 m")]);
+}
+
+#[test]
+fn every_shipped_definition_has_a_declared_group() {
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    assert_eq!(shipped.problems(), &[] as &[String]);
+    // The owner's taxonomy (docs/superpowers/specs/2026-12-15-editor-parts-browser-design.md).
+    let categories: Vec<&str> = shipped.groups.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(categories, vec!["avionics", "crew", "propulsion", "tanks", "power", "aeronautics", "structural", "science"]);
+    let mut leaves = Vec::new();
+    for c in &shipped.groups {
+        for s in &c.children {
+            if s.children.is_empty() {
+                leaves.push(format!("{}.{}", c.key, s.key));
+            }
+            for sub in &s.children {
+                leaves.push(format!("{}.{}.{}", c.key, s.key, sub.key));
+            }
+        }
+    }
+    for p in shipped.parts() {
+        assert!(leaves.contains(&p.group), "{}: {}", p.name, p.group);
+    }
+    assert_eq!(shipped.parts().count(), 223);
+}
+
 // ---- Flying on definitions read from disk ----------------------------------
 
 #[test]
@@ -630,9 +787,9 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
 fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     // A definition for a part no PART config under GameData defines.
     let definitions = copy_dir(&slice_definitions(), "ghost");
-    std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ndry_mass_kg = 1\n").unwrap();
+    std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ngroup = \"structural.coupling\"\ndry_mass_kg = 1\n").unwrap();
     // And one that names a part by its config name, not by KSP's.
-    std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ndry_mass_kg = 1\n").unwrap();
+    std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ngroup = \"structural.coupling\"\ndry_mass_kg = 1\n").unwrap();
     let dirs = [definitions.clone(), extracted_definitions()];
     let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
     assert_eq!(c.problems(), &[] as &[String], "a missing part is not a wrong file");
@@ -894,13 +1051,13 @@ fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column(
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("capacity_l = 2000"));
     std::fs::write(&path, text.replace("capacity_l = 2000", "capacity_l = -2000")).unwrap();
-    std::fs::write(gamedata.join("Nova/Data/Parts/rtg.toml"), "part = \"rtg\"\ndry_mass_kg = 80\n[generator]\npower_watts = 40\n").unwrap();
+    std::fs::write(gamedata.join("Nova/Data/Parts/rtg.toml"), "part = \"rtg\"\ngroup = \"power.generation\"\ndry_mass_kg = 80\n[generator]\npower_watts = 40\n").unwrap();
     let c = Catalog::from_dirs(Some(&gamedata), &[gamedata.join("Nova/Data")]);
     assert_eq!(
         c.problems(),
         &[
-            "Nova/Data/Parts/cryoTank.toml:7:14: `capacity_l = -2000` is not a number of at least 0".to_string(),
-            "Nova/Data/Parts/rtg.toml:4:1: unknown field `power_watts`, expected `power_w`".to_string(),
+            "Nova/Data/Parts/cryoTank.toml:8:14: `capacity_l = -2000` is not a number of at least 0".to_string(),
+            "Nova/Data/Parts/rtg.toml:5:1: unknown field `power_watts`, expected `power_w`".to_string(),
         ]
     );
     assert!(c.part("cryoTank").is_none() && c.part("rtg").is_none(), "a wrong definition is not used");
@@ -912,13 +1069,13 @@ fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column(
     // No game starts, from the start: with a KSP or without.
     let refused = c.command(cp::command::Op::NewGame(cp::NewGame::default())).unwrap();
     assert_eq!(refused.status, cp::Status::Refused as i32);
-    assert!(refused.message.contains("Nova/Data/Parts/cryoTank.toml:7:14: `capacity_l = -2000`") && refused.message.contains("rtg.toml:4:1"), "{}", refused.message);
+    assert!(refused.message.contains("Nova/Data/Parts/cryoTank.toml:8:14: `capacity_l = -2000`") && refused.message.contains("rtg.toml:5:1"), "{}", refused.message);
     // What KSP loaded is beside the point; the definition is what is wrong.
     let mut r = report(&gamedata);
     r.parts.push(cp::LoadedPart { name: "cryoTank".into(), ..Default::default() });
     let result = send_report(&mut c, r);
     assert_eq!(result.status, cp::Status::Refused as i32);
-    assert!(result.message.starts_with("Nova's definitions (") && result.message.contains("cryoTank.toml:7:14"), "{}", result.message);
+    assert!(result.message.starts_with("Nova's definitions (") && result.message.contains("cryoTank.toml:8:14"), "{}", result.message);
     assert_eq!(result.install.unwrap().problems.len(), 2);
     assert_eq!(launch(&mut c, "probe").status, cp::Status::Refused as i32);
     let _ = std::fs::remove_dir_all(gamedata);

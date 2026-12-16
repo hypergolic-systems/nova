@@ -6,6 +6,7 @@
 # It removed the part's ModuleDockingNode. It left the part's
 # ModuleAnimateGeneric, ModuleCargoPart, ModuleColorChanger in place.
 part = "dockingPort1"
+group = "structural.coupling"
 dry_mass_kg = 100          # stock's mass: the patch leaves it alone
 
 [docking_port]

@@ -13,6 +13,7 @@
 #   - reaction wheel power 100 W → 50 W (a reaction wheel draws 50 W per
 #     kN·m; this one drew 100)
 part = "restock-drone-core-1875-1"
+group = "avionics.probe-cores"
 dry_mass_kg = 250          # ReStock Plus's mass: the patch leaves it alone
 command = true
 

@@ -5,6 +5,7 @@
 #
 # It left the part's ModuleCargoPart in place.
 part = "xenonTank"
+group = "tanks.xenon"
 dry_mass_kg = 24           # stock's mass: the patch leaves it alone
 
 # Stock holds 720 units of XenonGas (72 kg); this holds 36 L of Xenon (72 kg).

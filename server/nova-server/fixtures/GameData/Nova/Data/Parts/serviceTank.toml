@@ -1,6 +1,7 @@
 # SM-2 Service Tank (fixture). The format: server/nova-server/src/defs.rs.
 # A tank volume larger than its default loadout takes: 100 L are free.
 part = "serviceTank"
+group = "tanks.kerolox.1-25m"
 dry_mass_kg = 60
 
 [tank_volume]

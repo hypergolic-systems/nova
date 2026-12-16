@@ -23,6 +23,7 @@
 #   - Liquid Oxygen 3840 L → 19200 L (an LF/Ox tank is 5 L per stock unit;
 #     this one was 1)
 part = "Size2LFB.v2"
+group = "propulsion.booster.kerolox"
 dry_mass_kg = 10500        # stock's mass: the patch leaves it alone
 
 # Stock holds 2880 units of LiquidFuel and 3520 units of Oxidizer (32000 kg);

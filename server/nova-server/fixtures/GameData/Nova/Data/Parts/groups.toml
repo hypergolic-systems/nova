@@ -1,0 +1,61 @@
+# The editor's tree of the fixture's parts. The format: server/nova-server/src/defs.rs.
+
+[[category]]
+key = "avionics"
+title = "Avionics"
+
+[[category.section]]
+key = "probe-cores"
+title = "Probe cores"
+
+[[category]]
+key = "propulsion"
+title = "Propulsion"
+
+[[category.section]]
+key = "booster"
+title = "Booster"
+
+[[category.section]]
+key = "vacuum"
+title = "Vacuum"
+
+[[category.section]]
+key = "solid"
+title = "Solid"
+
+[[category]]
+key = "tanks"
+title = "Tanks"
+
+[[category.section]]
+key = "kerolox"
+title = "Kerolox"
+
+[[category.section.subsection]]
+key = "1-25m"
+title = "1.25 m"
+
+[[category.section]]
+key = "hydrolox"
+title = "Hydrolox"
+
+[[category.section]]
+key = "monopropellant"
+title = "Monopropellant"
+
+[[category]]
+key = "power"
+title = "Power"
+
+[[category.section]]
+key = "generation"
+title = "Generation"
+
+[[category]]
+key = "structural"
+title = "Structural"
+
+[[category.section]]
+key = "coupling"
+title = "Coupling"

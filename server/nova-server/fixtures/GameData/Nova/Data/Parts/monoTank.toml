@@ -1,5 +1,6 @@
 # FL-R25 RCS Tank (fixture). The format: server/nova-server/src/defs.rs.
 part = "monoTank"
+group = "tanks.monopropellant"
 dry_mass_kg = 40
 
 [tank_volume]

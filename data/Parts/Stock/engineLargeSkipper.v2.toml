@@ -9,6 +9,7 @@
 # ModuleJettison, ModulePartVariants, ModuleSurfaceFX, ModuleTestSubject in
 # place.
 part = "engineLargeSkipper.v2"
+group = "propulsion.sustainer.kerolox"
 dry_mass_kg = 3000         # stock's mass: the patch leaves it alone
 
 [engine]

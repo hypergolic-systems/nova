@@ -15,6 +15,7 @@
 # ModuleGimbal, ModuleJettison, ModulePartVariants, ModuleSurfaceFX,
 # ModuleTestSubject in place.
 part = "restock-engine-galleon-1"
+group = "propulsion.booster.kerolox"
 dry_mass_kg = 5000         # ReStock Plus's mass: the patch leaves it alone
 
 [engine]

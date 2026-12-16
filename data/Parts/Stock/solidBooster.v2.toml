@@ -8,6 +8,7 @@
 # ModuleJettison, ModulePartVariants, ModuleSurfaceFX, ModuleTestSubject in
 # place.
 part = "solidBooster.v2"
+group = "propulsion.solid"
 dry_mass_kg = 750          # stock's mass: the patch leaves it alone
 
 # Stock: 375u × 7.5 kg/u = 2812 kg. Nova: 2812/1.8 ≈ 1562 L → 1565.

@@ -1,5 +1,6 @@
 # CT-2 Cryogenic Tank (fixture). The format: server/nova-server/src/defs.rs.
 part = "cryoTank"
+group = "tanks.hydrolox"
 dry_mass_kg = 350
 
 [[tank]]

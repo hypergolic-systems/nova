@@ -12,6 +12,7 @@
 # It removed the part's ModuleResourceConverter. It left the part's
 # ModuleCargoPart in place.
 part = "FuelCell"
+group = "power.generation"
 dry_mass_kg = 50           # stock's mass: the patch leaves it alone
 
 [fuel_cell]

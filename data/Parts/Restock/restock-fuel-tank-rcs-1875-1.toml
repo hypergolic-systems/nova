@@ -10,6 +10,7 @@
 #   - Hydrazine 2000 L → 1600 L (a monopropellant tank is 4 L per stock
 #     unit; this one was 5)
 part = "restock-fuel-tank-rcs-1875-1"
+group = "tanks.monopropellant"
 dry_mass_kg = 250          # ReStock Plus's mass: the patch leaves it alone
 
 # The part as ReStock Plus has it holds 400 units of MonoPropellant (1600 kg);

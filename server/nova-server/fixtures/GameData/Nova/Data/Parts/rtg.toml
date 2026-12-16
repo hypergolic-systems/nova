@@ -1,5 +1,6 @@
 # PB-NUK Generator (fixture). The format: server/nova-server/src/defs.rs.
 part = "rtg"
+group = "power.generation"
 dry_mass_kg = 80
 
 [generator]

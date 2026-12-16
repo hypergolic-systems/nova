@@ -14,6 +14,7 @@
 # ModuleCargoPart, ModuleWheelBase, ModuleWheelDamage, ModuleWheelLock,
 # ModuleWheelSuspension in place.
 part = "miniLandingLeg"
+group = "structural.landing"
 dry_mass_kg = 15           # stock's mass: the patch leaves it alone
 
 [landing_leg]

@@ -7,6 +7,7 @@
 # FXModuleAnimateThrottle, ModuleCargoPart, ModuleJettison,
 # ModulePartVariants, ModuleSurfaceFX in place.
 part = "liquidEngine.v2"
+group = "propulsion.booster.kerolox"
 dry_mass_kg = 1250         # stock's mass: the patch leaves it alone
 
 [engine]

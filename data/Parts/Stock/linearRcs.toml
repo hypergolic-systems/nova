@@ -6,6 +6,7 @@
 # It removed the part's FXModuleAnimateRCS, ModuleRCSFX. It left the part's
 # ModuleCargoPart in place.
 part = "linearRcs"
+group = "avionics.attitude"
 dry_mass_kg = 20           # stock's mass: the patch leaves it alone
 
 [rcs]
