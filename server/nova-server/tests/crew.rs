@@ -3,6 +3,9 @@
 //! launch seats, who is aboard on VESSEL_CREW and VESSELS, and what becomes
 //! of them.
 
+mod common;
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -53,7 +56,7 @@ fn catalog() -> Catalog {
                 tanks: None,
                 antenna_relay: false,
                 shape: Default::default(),
-                seat_titles: Vec::new(),
+                seat_titles: Vec::new(), source: (0, 0),
             })
             .collect(),
     };
@@ -150,12 +153,14 @@ impl Rig {
             .expect("a command result")
     }
 
+    /// Launch a fixture craft with `crew` in its seats, one after another in
+    /// part order and seat order (a fixture's part is named by its index + 1).
     fn launch(&mut self, craft: &str, crew: &[&str]) -> cp::CommandResult {
-        self.command(cp::command::Op::Launch(cp::Launch {
-            craft: craft.into(),
-            site: String::new(),
-            crew: crew.iter().map(|s| s.to_string()).collect(),
-        }))
+        let cat = self.core.catalog().clone();
+        let def = cat.craft(craft).expect("a fixture craft");
+        let seats = def.parts.iter().enumerate().flat_map(|(i, p)| (0..cat.part(&p.part).map_or(0, |d| d.seats.len())).map(move |s| (i as u32 + 1, s as u32)));
+        let crew = seats.zip(crew).map(|((part, seat), name)| cp::LaunchSeatPick { slot: 0, part, seat, kerbal: name.to_string() }).collect();
+        self.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), site: String::new(), crew }))
     }
 
     /// A frame at `ut` with KSP's throttle for the active vessel.
@@ -197,19 +202,21 @@ fn crew_1_a_new_game_has_four_kerbals_and_every_one_is_available() {
 }
 
 #[test]
-fn crew_2_3_a_launch_fills_its_command_seats_from_the_roster_and_the_vessel_says_who_is_aboard() {
+fn crew_2_3_a_launch_with_no_crew_named_is_prefilled_and_the_vessel_says_who_is_aboard() {
+    // seats §3: with no picks the server pre-fills the titled seats by trait.
     let mut rig = Rig::new("seat");
     let r = rig.launch("capsule", &[]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     let c = rig.subscribe_crew(r.vessel);
-    // The pod's three seats, in roster order; the cabin, commanding nothing, empty.
-    assert_eq!(Rig::names(&c), vec![vec!["Jebediah Kerman", "Bill Kerman", "Bob Kerman"], vec![]]);
+    // The pod's Pilot and Engineer seats; its untitled seat and the cabin's stay empty.
+    assert_eq!(seats_of(rig.core.world(), r.vessel), vec![vec![Some("Jebediah Kerman".into()), Some("Bill Kerman".into()), None], vec![None, None]]);
+    assert_eq!(Rig::names(&c), vec![vec!["Jebediah Kerman", "Bill Kerman"], vec![]]);
     assert_eq!(c.parts.iter().map(|p| p.seats).collect::<Vec<_>>(), vec![3, 2]);
     assert_eq!(c.parts[0].kerbals[0].r#trait, "Pilot");
     let summary = rig.vessels.iter().rev().find(|v| v.id == r.vessel).unwrap();
-    assert_eq!(summary.crew, 3);
+    assert_eq!(summary.crew, 2);
     assert_eq!(summary.kind(), tp::VesselKind::Ship, "a crewed vessel is a ship");
-    assert_eq!(rig.core.world().available_crew().iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["Valentina Kerman"]);
+    assert_eq!(rig.core.world().available_crew().iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["Bob Kerman", "Valentina Kerman"]);
 }
 
 #[test]
@@ -403,4 +410,223 @@ fn a_crewed_pods_preview_assumes_a_pilot_and_its_flight_figures_who_is_aboard() 
     let r = rig.launch("pod-rocket", &["Jebediah Kerman"]);
     let figures = nova_server::preview::vessel_stages(rig.core.world(), r.vessel);
     assert!(figures.stages[0].delta_v > 0.0);
+}
+
+// ---- Choosing the crew at launch (crew seats design §3) -----------------------
+
+/// A session on this file's catalogue with LAUNCH_SETUP subscribed and
+/// `parts` built in the editor as the craft "Capsule": the document's ids.
+fn dialog(name: &str, parts: &[(&str, Option<usize>)]) -> (common::session::Session, Vec<u32>) {
+    let mut s = common::session::Session::new(name, catalog());
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 79, topic: Some(tp::TopicRef { kind: TopicKind::LaunchSetup as i32, id: 0 }) }));
+    let ids = common::session::build(&mut s, "Capsule", parts);
+    (s, ids)
+}
+
+/// The editor's document as the draft's launcher; `crew` the player's
+/// picks (part id, seat, name), or `None` for the server's pre-fill.
+fn draft(crew: Option<&[(u32, u32, &str)]>) -> tp::LaunchDraft {
+    tp::LaunchDraft {
+        crew: crew.unwrap_or_default().iter().map(|&(part, seat, kerbal)| tp::SeatPick { slot: 0, part, seat, kerbal: kerbal.into() }).collect(),
+        set_crew: crew.is_some(),
+        ..Default::default()
+    }
+}
+
+fn set_draft(s: &mut common::session::Session, crew: Option<&[(u32, u32, &str)]>) -> tp::LaunchSetup {
+    s.ui(tp::command::Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft(crew)) }));
+    last_setup(s)
+}
+
+fn launch_mission(s: &mut common::session::Session, crew: Option<&[(u32, u32, &str)]>) -> tp::CommandResult {
+    s.ui_result(tp::command::Op::LaunchMission(tp::LaunchMission { draft: Some(draft(crew)) }))
+}
+
+/// The last LAUNCH_SETUP frame.
+fn last_setup(s: &common::session::Session) -> tp::LaunchSetup {
+    s.outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter().rev())
+        .flat_map(|(_, m)| m.events.iter().rev())
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(Payload::LaunchSetup(l)) => Some(l.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a LAUNCH_SETUP frame")
+}
+
+/// Who the setup seats where, by (part, seat); empty seats left out.
+fn seated(setup: &tp::LaunchSetup) -> BTreeMap<(u32, u32), String> {
+    setup.seats.iter().filter(|r| !r.kerbal.is_empty()).map(|r| ((r.part, r.seat), r.kerbal.clone())).collect()
+}
+
+fn names(pairs: &[((u32, u32), &str)]) -> BTreeMap<(u32, u32), String> {
+    pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+}
+
+fn seat_title(s: &mut common::session::Session, part: u32, seat: u32, title: &str) {
+    s.ui(tp::command::Op::SetSeatTitle(tp::SetSeatTitle { part, seat, title: title.into() }));
+}
+
+#[test]
+fn the_dialog_prefills_titled_seats_by_trait() {
+    // seats §3, pre-fill: Pilot, Engineer, untitled in each pod; the
+    // preset titles take the first kerbal of their trait in roster order.
+    let (mut s, ids) = dialog("prefill", &[("pod", None), ("pod", Some(0))]);
+    let setup = set_draft(&mut s, None);
+    assert!(setup.launchable, "{}", setup.problem);
+    assert_eq!(
+        seated(&setup),
+        names(&[((ids[0], 0), "Jebediah Kerman"), ((ids[0], 1), "Bill Kerman"), ((ids[1], 0), "Valentina Kerman")]),
+        "the second pod's Engineer seat has no engineer left, and the untitled seats stay empty"
+    );
+    let row = setup.seats.iter().find(|r| (r.part, r.seat) == (ids[0], 0)).unwrap();
+    assert_eq!((row.part_title.as_str(), row.title.as_str(), row.console.as_str(), row.payload.as_str(), row.slot), ("Mk1-3 Command Pod", "Pilot", "flight", "", 0));
+    assert!(row.warnings.is_empty(), "{:?}", row.warnings);
+    assert_eq!(setup.available.iter().map(|k| (k.name.as_str(), k.r#trait.as_str())).collect::<Vec<_>>(), [
+        ("Jebediah Kerman", "Pilot"),
+        ("Bill Kerman", "Engineer"),
+        ("Bob Kerman", "Scientist"),
+        ("Valentina Kerman", "Pilot")
+    ]);
+    // And it launches so.
+    let r = launch_mission(&mut s, None);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let w = s.core.world();
+    assert_eq!(seats_of(w, w.active_vessel), vec![
+        vec![Some("Jebediah Kerman".into()), Some("Bill Kerman".into()), None],
+        vec![Some("Valentina Kerman".into()), None, None]
+    ]);
+}
+
+#[test]
+fn custom_titles_take_whoever_is_left() {
+    // seats §3: other titled seats get any kerbal left, in roster order.
+    let (mut s, ids) = dialog("custom", &[("pod", None)]);
+    seat_title(&mut s, ids[0], 2, "Commander");
+    let setup = set_draft(&mut s, None);
+    assert_eq!(seated(&setup), names(&[((ids[0], 0), "Jebediah Kerman"), ((ids[0], 1), "Bill Kerman"), ((ids[0], 2), "Bob Kerman")]));
+}
+
+#[test]
+fn titled_seats_are_listed_first() {
+    // seats §3, rows: titled seats before untitled, each in part and seat order.
+    let (mut s, ids) = dialog("order", &[("cabin", None), ("pod", Some(0))]);
+    seat_title(&mut s, ids[0], 1, "Scientist");
+    let setup = set_draft(&mut s, None);
+    let rows: Vec<(u32, u32, &str)> = setup.seats.iter().map(|r| (r.part, r.seat, r.title.as_str())).collect();
+    assert_eq!(rows, vec![(ids[0], 1, "Scientist"), (ids[1], 0, "Pilot"), (ids[1], 1, "Engineer"), (ids[0], 0, ""), (ids[1], 2, "")]);
+    assert_eq!(seated(&setup)[&(ids[0], 1)], "Bob Kerman");
+}
+
+#[test]
+fn a_mismatch_warns_and_still_launches() {
+    // seats §3, warnings never refuse; seats §4: a scientist at Flight
+    // Controls gives no authority.
+    let (mut s, ids) = dialog("mismatch", &[("pod", None)]);
+    let picks = [(ids[0], 0, "Bob Kerman")];
+    let setup = set_draft(&mut s, Some(&picks));
+    assert!(setup.launchable, "{}", setup.problem);
+    assert_eq!(seated(&setup), names(&[((ids[0], 0), "Bob Kerman")]), "exactly the picks");
+    let first = &setup.seats[0];
+    assert_eq!((first.part, first.seat), (ids[0], 0));
+    assert_eq!(first.warnings, vec![
+        "Bob Kerman is a Scientist, not a Pilot".to_string(),
+        "Bob Kerman cannot fly: this seat is the flight controls".to_string(),
+        "Capsule has no pilot at its flight controls and no probe core: it cannot be flown".to_string(),
+    ]);
+    assert!(setup.seats[1..].iter().all(|r| r.warnings.is_empty()));
+
+    let r = launch_mission(&mut s, Some(&picks));
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let w = s.core.world();
+    let v = &w.vessels[&w.active_vessel];
+    assert_eq!(seats_of(w, v.id), vec![vec![Some("Bob Kerman".into()), None, None]]);
+    assert_eq!(v.authority_source(&w.roster, w.ut), AuthoritySource::None);
+}
+
+#[test]
+fn launch_refuses_a_pick_who_is_no_longer_available() {
+    // seats §3, refusals: the draft names a kerbal who launched, then died,
+    // after it was set up. The launcher is a craft file, its parts named
+    // 1.. in file order.
+    let (mut s, _) = dialog("gone", &[("pod", None)]);
+    s.ui(tp::command::Op::SaveCraft(tp::SaveCraft { name: "Capsule".into() }));
+    let file_draft = |kerbal: &str| tp::LaunchDraft {
+        launcher: "Capsule".into(),
+        crew: vec![tp::SeatPick { slot: 0, part: 1, seat: 0, kerbal: kerbal.into() }],
+        set_crew: true,
+        ..Default::default()
+    };
+    let mission = |s: &mut common::session::Session, kerbal: &str| s.ui_result(tp::command::Op::LaunchMission(tp::LaunchMission { draft: Some(file_draft(kerbal)) }));
+    s.ui(tp::command::Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(file_draft("Jebediah Kerman")) }));
+    let setup = last_setup(&s);
+    assert!(setup.launchable, "{}", setup.problem);
+    assert_eq!(seated(&setup), names(&[((1, 0), "Jebediah Kerman")]));
+
+    // Jebediah goes up from a fixture, by the control channel.
+    let lander = cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: "Jebediah Kerman".into() };
+    let flying = s.command(cp::command::Op::Launch(cp::Launch { craft: "lander".into(), site: String::new(), crew: vec![lander] })).vessel;
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+    let setup = last_setup(&s);
+    assert!(!setup.launchable);
+    assert_eq!(setup.problem, "Jebediah Kerman is not available");
+    assert_eq!(seated(&setup), names(&[((1, 0), "Jebediah Kerman")]), "shown as picked");
+    let before = nova_server::save::encode(s.core.world());
+    let r = mission(&mut s, "Jebediah Kerman");
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "Jebediah Kerman is not available"));
+    assert_eq!(nova_server::save::encode(s.core.world()), before, "nothing launched");
+
+    // He dies with his vessel.
+    s.ui(tp::command::Op::TerminateVessel(tp::TerminateVessel { vessel: flying }));
+    assert_eq!(s.core.world().roster.iter().find(|k| k.name == "Jebediah Kerman").unwrap().fate, Fate::Dead);
+    let r = mission(&mut s, "Jebediah Kerman");
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "Jebediah Kerman is dead"));
+    // And one who never was.
+    let r = mission(&mut s, "Nobody Kerman");
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "there is no kerbal called Nobody Kerman"));
+    assert!(s.core.world().vessels.is_empty(), "nothing launched");
+}
+
+#[test]
+fn one_kerbal_in_two_seats_is_refused() {
+    let (mut s, ids) = dialog("twice", &[("pod", None)]);
+    let picks = [(ids[0], 0, "Jebediah Kerman"), (ids[0], 2, "Jebediah Kerman")];
+    let setup = set_draft(&mut s, Some(&picks));
+    assert!(!setup.launchable);
+    assert_eq!(setup.problem, "Jebediah Kerman is in two seats");
+    let r = launch_mission(&mut s, Some(&picks));
+    assert_eq!((r.status, r.message.as_str()), (tp::CommandStatus::Refused as i32, "Jebediah Kerman is in two seats"));
+    assert!(s.core.world().vessels.is_empty());
+}
+
+#[test]
+fn an_empty_crew_launches_uncrewed() {
+    let (mut s, _) = dialog("uncrewed", &[("pod", None)]);
+    let setup = set_draft(&mut s, Some(&[]));
+    assert!(setup.launchable, "{}", setup.problem);
+    assert!(seated(&setup).is_empty());
+    let r = launch_mission(&mut s, Some(&[]));
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let w = s.core.world();
+    assert_eq!(w.vessels[&w.active_vessel].crew_count(), 0);
+    assert_eq!(w.available_crew().len(), 4);
+}
+
+#[test]
+fn control_launch_with_no_crew_uses_the_prefill() {
+    // seats §3: the control channel's Launch with no crew is the pre-fill;
+    // with picks, exactly those, by document id.
+    let (mut s, ids) = dialog("control", &[("pod", None)]);
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    assert_eq!(seats_of(s.core.world(), v), vec![vec![Some("Jebediah Kerman".into()), Some("Bill Kerman".into()), None]]);
+
+    let (mut s, _) = dialog("control-picked", &[("pod", None)]);
+    let pick = cp::LaunchSeatPick { slot: 0, part: ids[0], seat: 2, kerbal: "Valentina Kerman".into() };
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![pick] })).vessel;
+    assert_eq!(seats_of(s.core.world(), v), vec![vec![None, None, Some("Valentina Kerman".into())]]);
 }

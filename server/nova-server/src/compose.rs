@@ -352,7 +352,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
         shift(&mut p.feeds, deepest);
     }
 
-    for (slot, (payload, node)) in slot_parts.iter().zip(&stripped) {
+    for (index, (slot, (payload, node))) in slot_parts.iter().zip(&stripped).enumerate() {
         let stand_in = &base.parts[*slot];
         let Some(neighbour) = stand_in.parent.and_then(|q| out_index[q]) else {
             return Err(format!("{launcher_title} is not one tree"));
@@ -384,6 +384,8 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
                 p.parent = p.parent.map(|q| q + offset);
             }
             p.stage = p.stage.map(|s| s + launcher_depth);
+            // Its part of the payload craft in slot `index`.
+            p.source = (index as u32 + 1, p.source.1);
             shift(&mut p.feeds, deepest - own_depth);
             // 3. After the launcher's parts.
             parts.push(p);

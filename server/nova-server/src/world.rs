@@ -1255,9 +1255,7 @@ impl World {
                 // Full at launch (CMD-7).
                 commands: pd.probe.as_ref().map(|p| Ledger::full(ut, p.capacity_bytes, p.decay_bytes_per_s)),
                 crew: vec![None; pd.seats.len()],
-                // A craft that does not title its seats one by one (a
-                // test's) launches them as a new part's.
-                seat_titles: if cp.seat_titles.len() == pd.seats.len() { cp.seat_titles.clone() } else { crate::craft::default_seat_titles(pd) },
+                seat_titles: cp.launch_seat_titles(pd),
                 files: Vec::new(),
                 thermometer: pd.thermometer_watts.map(|_| crate::science::Thermometer::default()),
                 // A fresh flight starts with every panel, folding radiator
@@ -1515,47 +1513,35 @@ impl World {
         self.roster.iter().filter(|k| k.fate == Fate::Alive && !aboard.contains(k.name.as_str())).collect()
     }
 
-    /// Seat kerbals in a vessel just launched (CREW-2): the ones named, in
-    /// order, in the empty seats of its command parts and then its other
-    /// crewed parts, in part and seat order; with none named, every seat of
-    /// its command parts from the kerbals available, in roster order.
-    pub fn seat_crew(&mut self, vessel: VesselId, names: &[String]) -> Result<(), WorldError> {
-        let available: Vec<String> = self.available_crew().iter().map(|k| k.name.clone()).collect();
+    /// Seat kerbals in a vessel just launched (CREW-2): each `(part,
+    /// seat, name)` puts the kerbal in that seat of the vessel's part at
+    /// that index of the craft it was launched from (its parts are in craft
+    /// order). Who goes where is chosen before ([`crate::crew`]); each must
+    /// be available and in one seat. Nothing changes unless all are seated.
+    pub fn seat_crew(&mut self, vessel: VesselId, seated: &[(usize, u32, String)]) -> Result<(), WorldError> {
+        let available: BTreeSet<String> = self.available_crew().iter().map(|k| k.name.clone()).collect();
         let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        // (part index, seat index) of every empty seat.
-        let seats = |command_only: bool| -> Vec<(usize, usize)> {
-            v.parts
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.def().is_some_and(|d| !d.seats.is_empty() && (!command_only || d.command)))
-                .flat_map(|(i, p)| (0..p.def().map_or(0, |d| d.seats.len())).filter(move |s| p.crew.get(*s).is_none_or(Option::is_none)).map(move |s| (i, s)))
-                .collect()
-        };
-        let chosen: Vec<String> = if names.is_empty() {
-            available.iter().take(seats(true).len()).cloned().collect()
-        } else {
-            for n in names {
-                if !self.roster.iter().any(|k| &k.name == n) {
-                    return Err(WorldError::Invalid(format!("there is no kerbal called {n}")));
-                }
-                if !available.contains(n) {
-                    return Err(WorldError::Invalid(format!("{n} cannot fly: not available")));
-                }
+        let mut names = BTreeSet::new();
+        for (part, seat, name) in seated {
+            let seats = v.parts.get(*part).and_then(|p| p.def()).map_or(0, |d| d.seats.len());
+            if *seat as usize >= seats {
+                return Err(WorldError::Invalid(format!("{} has no seat {seat} in its part {part}", v.name)));
             }
-            names.to_vec()
-        };
-        let mut order = seats(true);
-        order.extend(seats(false).into_iter().filter(|s| !seats(true).contains(s)));
-        if chosen.len() > order.len() {
-            return Err(WorldError::Invalid(format!("{} has {} seats for {} kerbals", v.name, order.len(), chosen.len())));
+            if !available.contains(name) {
+                return Err(WorldError::Invalid(format!("{name} is not available")));
+            }
+            if !names.insert(name) {
+                return Err(WorldError::Invalid(format!("{name} is in two seats")));
+            }
         }
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        for (name, (pi, si)) in chosen.into_iter().zip(order) {
-            let crew = &mut v.parts[pi].crew;
-            if crew.len() <= si {
-                crew.resize(si + 1, None);
+        for (part, seat, name) in seated {
+            let crew = &mut v.parts[*part].crew;
+            let seat = *seat as usize;
+            if crew.len() <= seat {
+                crew.resize(seat + 1, None);
             }
-            crew[si] = Some(name);
+            crew[seat] = Some(name.clone());
         }
         v.kind = v.classify(&self.roster);
         Ok(())
@@ -1950,7 +1936,7 @@ mod tests {
                 tanks: None,
                 antenna_relay: false,
                 shape: Default::default(),
-                seat_titles: Vec::new(),
+                seat_titles: Vec::new(), source: (0, 0),
             }],
         };
         let mut w = World::new("t");

@@ -639,9 +639,24 @@ pub struct CraftPart {
     /// empty is untitled (crew seats design §2). A craft made outside a
     /// document gives a new part's ([`crate::craft::default_seat_titles`]).
     pub seat_titles: Vec<String>,
+    /// Where the part comes from, as the Launch dialog names it (crew
+    /// seats design §3): the craft (0 the launcher, n payload slot n-1)
+    /// and the part's id in that craft's document or file; a fixture's
+    /// part, its index + 1.
+    pub source: (u32, crate::world::PartId),
 }
 
 impl CraftPart {
+    /// Its seats' titles at launch: the craft's, or a new part's where the
+    /// craft does not title them one by one (a test's).
+    pub fn launch_seat_titles(&self, def: &PartDef) -> Vec<String> {
+        if self.seat_titles.len() == def.seats.len() {
+            self.seat_titles.clone()
+        } else {
+            crate::craft::default_seat_titles(def)
+        }
+    }
+
     /// The tanks a part of this definition is launched with: the craft's,
     /// or the definition's default loadout where the craft says nothing.
     pub fn launch_tanks<'a>(&'a self, def: &'a PartDef) -> &'a [TankDef] {
@@ -820,7 +835,11 @@ impl Catalog {
         self.insert_craft(craft);
     }
 
-    pub(crate) fn insert_craft(&mut self, craft: CraftDef) {
+    pub(crate) fn insert_craft(&mut self, mut craft: CraftDef) {
+        // A fixture's parts are named by their place in it.
+        for (i, p) in craft.parts.iter_mut().enumerate() {
+            p.source = (0, i as crate::world::PartId + 1);
+        }
         self.crafts.insert(craft.name.clone(), Arc::new(craft));
     }
 

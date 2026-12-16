@@ -78,7 +78,7 @@ impl Rig {
                     tanks: None,
                     antenna_relay: false,
                     shape: Default::default(),
-                    seat_titles: Vec::new(),
+                    seat_titles: Vec::new(), source: (0, 0),
                 }],
             });
             c
@@ -734,7 +734,7 @@ fn choose_active_skips_an_empty_pod() {
     let (a, parts) = (rig.vessel, rig.parts.clone());
     // Every kerbal is lost, so the next pod flies empty.
     for crew in [["Jebediah Kerman", "Bob Kerman"], ["Valentina Kerman", "Bill Kerman"]] {
-        let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), crew: crew.iter().map(|s| s.to_string()).collect(), ..Default::default() }));
+        let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), crew: crew.iter().enumerate().map(|(seat, s)| cp::LaunchSeatPick { slot: 0, part: 1, seat: seat as u32, kerbal: s.to_string() }).collect(), ..Default::default() }));
         let pod = result(&out).vessel;
         assert!(rig.vessel(pod).controllable(&rig.world().roster), "a pilot at Flight Controls");
         assert_eq!(result(&rig.command(cp::command::Op::Terminate(cp::Terminate { vessel: pod }))).status, cp::Status::Ok as i32);

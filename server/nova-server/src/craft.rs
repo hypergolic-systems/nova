@@ -1325,6 +1325,7 @@ impl CraftDoc {
                 antenna_relay: p.config.antenna_relay,
                 shape: p.config.shape.clone(),
                 seat_titles: p.config.seat_titles.clone(),
+                source: (0, p.id),
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };

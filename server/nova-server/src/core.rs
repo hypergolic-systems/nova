@@ -27,6 +27,7 @@ use crate::world::{
 };
 use crate::catalog::{self, Catalog};
 use crate::compose;
+use crate::crew;
 use crate::preview;
 use crate::craft::{self, CraftDoc};
 use crate::orbit;
@@ -171,6 +172,23 @@ struct Mission {
     /// The craft that would go up, under the mission's name; or the first
     /// reason it cannot, as the player reads it.
     craft: Result<catalog::CraftDef, String>,
+    /// The seats of that craft ([`crew::seat_rows`]); empty while it
+    /// cannot go up.
+    seats: Vec<crew::SeatRow>,
+    /// Who sits in each seat (the draft's picks, or the pre-fill), or why
+    /// the picks cannot go up.
+    crew: Result<Vec<Option<String>>, String>,
+}
+
+/// A draft's picks of seats.
+fn draft_picks(draft: &tp::LaunchDraft) -> Vec<crew::SeatPick> {
+    draft.crew.iter().map(|p| crew::SeatPick { slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal.clone() }).collect()
+}
+
+/// The seats taken, as [`World::seat_crew`] takes them: (part index, seat,
+/// name).
+fn crew_places(rows: &[crew::SeatRow], seated: &[Option<String>]) -> Vec<(usize, u32, String)> {
+    rows.iter().zip(seated).filter_map(|(r, name)| name.clone().map(|n| (r.index, r.seat, n))).collect()
 }
 
 struct PendingSeparation {
@@ -544,8 +562,11 @@ pub struct Core {
     /// mission is launched.
     launch_draft: Option<tp::LaunchDraft>,
     /// What LAUNCH_SETUP serves: [`Core::launch_setup`] of the draft, as of
-    /// the last change of the draft or of the craft files.
+    /// the last change of the draft, of the craft files or of the roster.
     launch_setup: Option<tp::LaunchSetup>,
+    /// The roster as `launch_setup` was worked out with it
+    /// ([`Core::roster_state`]).
+    launch_roster: Vec<(String, bool, bool)>,
     /// The payloads last launched from each launcher in this session, slot
     /// by slot: by its craft file's name, or the document's name for the
     /// editor's document. Not saved.
@@ -638,6 +659,7 @@ impl Core {
             editor_shapes: BTreeMap::new(),
             launch_draft: None,
             launch_setup: None,
+            launch_roster: Vec::new(),
             last_payloads: BTreeMap::new(),
             out: Output::default(),
         }
@@ -1097,10 +1119,14 @@ impl Core {
             self.refresh_preview();
             // The dialog over the editor shows the document as it is now.
             if self.launch_draft.as_ref().is_some_and(|d| d.launcher.is_empty()) {
-                self.launch_setup = Some(self.launch_setup());
-                pending.launch_setup = true;
+                self.refresh_launch_setup();
             }
         }
+        // A kerbal launched, lost or recovered: who can be picked changed.
+        if self.launch_draft.is_some() && self.launch_roster != self.roster_state() {
+            self.refresh_launch_setup();
+        }
+        pending.launch_setup |= std::mem::take(&mut self.pending.launch_setup);
         let owed = topics::staging_owed(self.topic_conns.values(), &pending);
         for v in &owed {
             let burning = self.burning(*v);
@@ -3265,13 +3291,33 @@ impl Core {
                 None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft)),
             }
         };
-        self.launch_def(craft, &launch.site, &launch.crew)
+        // Its crew (CREW-2, crew seats design §3): the seats named, or the
+        // server's pre-fill.
+        let rows = crew::seat_rows(&self.catalog, &craft, &[]);
+        let picks: Vec<crew::SeatPick> =
+            launch.crew.iter().map(|p| crew::SeatPick { slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal.clone() }).collect();
+        let seated = match self.choose_crew(&rows, (!picks.is_empty()).then_some(picks.as_slice())) {
+            Ok(seated) => seated,
+            Err(why) => return Outcome::new(cp::Status::Refused, why),
+        };
+        self.launch_def(craft, &launch.site, &crew_places(&rows, &seated))
     }
 
-    /// Launch `craft` at `site` with `crew` (or the kerbals available) and
-    /// go to flight: the one way a vessel is launched, for `Launch` and
+    /// Who sits in each of `rows`: the picks checked, or with none the
+    /// server's pre-fill.
+    fn choose_crew(&self, rows: &[crew::SeatRow], picks: Option<&[crew::SeatPick]>) -> Result<Vec<Option<String>>, String> {
+        let available = self.world.available_crew();
+        match picks {
+            None => Ok(crew::prefill(rows, &available)),
+            Some(picks) => crew::resolve(rows, picks, &available, &self.world.roster),
+        }
+    }
+
+    /// Launch `craft` at `site` with `crew` seated ((part index, seat,
+    /// name), checked by [`crew::resolve`] or chosen by [`crew::prefill`])
+    /// and go to flight: the one way a vessel is launched, for `Launch` and
     /// `LaunchMission`. Nothing changes unless it is launched.
-    fn launch_def(&mut self, craft: catalog::CraftDef, site: &str, crew: &[String]) -> Outcome {
+    fn launch_def(&mut self, craft: catalog::CraftDef, site: &str, crew: &[(usize, u32, String)]) -> Outcome {
         let kinematics = self.catalog.site(site).and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
         let Some(mut kinematics) = kinematics else {
             return Outcome::new(cp::Status::Unavailable, "the catalogue has no launch site");
@@ -3286,7 +3332,6 @@ impl Core {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
-        // Its crew (CREW-2): the kerbals named, or those available.
         if let Err(e) = self.world.seat_crew(id, crew) {
             let _ = self.world.remove_vessel(id);
             return e.into();
@@ -3349,6 +3394,8 @@ impl Core {
             slots: Vec::new(),
             default_name: String::new(),
             craft: Err(String::new()),
+            seats: Vec::new(),
+            crew: Ok(Vec::new()),
         };
         let launcher = if draft.launcher.is_empty() {
             match self.world.editor.as_ref() {
@@ -3438,6 +3485,12 @@ impl Core {
                 m.craft = Err(format!("{} carries a {part}", m.launcher_title));
             }
         }
+        // Its crew, seat by seat (crew seats design §3).
+        if let Ok(craft) = &m.craft {
+            let payload_titles: Vec<String> = payloads.iter().map(|p| p.title.clone()).collect();
+            m.seats = crew::seat_rows(&self.catalog, craft, &payload_titles);
+            m.crew = self.choose_crew(&m.seats, draft.set_crew.then_some(draft_picks(draft).as_slice()));
+        }
         m
     }
 
@@ -3461,6 +3514,44 @@ impl Core {
             },
             Err(why) => (Vec::new(), 0.0, why.clone()),
         };
+        // Who sits where: as chosen, or as picked where the picks are
+        // refused (the refusal is the problem).
+        let (shown, problem) = match &m.crew {
+            Ok(seated) => (seated.clone(), problem),
+            Err(why) => (crew::placed(&m.seats, &draft_picks(&draft)), if problem.is_empty() { why.clone() } else { problem }),
+        };
+        let roster = &self.world.roster;
+        let kerbal = |name: &Option<String>| name.as_ref().and_then(|n| roster.iter().find(|k| &k.name == n));
+        let vehicle = m.craft.as_ref().ok().and_then(|craft| crew::authority_warning(&self.catalog, craft, &shown, &m.seats, roster));
+        let seats: Vec<tp::LaunchSeat> = m
+            .seats
+            .iter()
+            .zip(&shown)
+            .enumerate()
+            .map(|(i, (row, name))| {
+                let mut warnings = crew::warnings(row, kerbal(name));
+                if i == 0 {
+                    warnings.extend(vehicle.clone());
+                }
+                tp::LaunchSeat {
+                    slot: row.source.0,
+                    part: row.source.1,
+                    seat: row.seat,
+                    part_title: row.part_title.clone(),
+                    payload: row.payload.clone(),
+                    title: row.title.clone(),
+                    console: row.console.map_or("", |c| c.key()).to_string(),
+                    kerbal: name.clone().unwrap_or_default(),
+                    warnings,
+                }
+            })
+            .collect();
+        let available = self
+            .world
+            .available_crew()
+            .iter()
+            .map(|k| tp::RosterKerbal { name: k.name.clone(), r#trait: k.r#trait.name().to_string(), veteran: k.veteran })
+            .collect();
         tp::LaunchSetup {
             draft: Some(draft),
             launcher_title: m.launcher_title,
@@ -3474,6 +3565,8 @@ impl Core {
             mass,
             launchable: problem.is_empty(),
             problem,
+            seats,
+            available,
         }
     }
 
@@ -3481,8 +3574,16 @@ impl Core {
     fn refresh_launch_setup(&mut self) {
         if self.launch_draft.is_some() {
             self.launch_setup = Some(self.launch_setup());
+            self.launch_roster = self.roster_state();
             self.pending.launch_setup = true;
         }
+    }
+
+    /// What the Launch dialog depends on of the roster: each kerbal's
+    /// name, whether alive, whether available.
+    fn roster_state(&self) -> Vec<(String, bool, bool)> {
+        let available: BTreeSet<&str> = self.world.available_crew().iter().map(|k| k.name.as_str()).collect();
+        self.world.roster.iter().map(|k| (k.name.clone(), k.fate == world::Fate::Alive, available.contains(k.name.as_str()))).collect()
     }
 
     fn op_set_launch_draft(&mut self, mut draft: tp::LaunchDraft) -> Outcome {
@@ -3504,9 +3605,44 @@ impl Core {
                 }
             }
         }
+        self.keep_crew(&mut draft);
         self.launch_draft = Some(draft);
         self.refresh_launch_setup();
         Outcome::ok()
+    }
+
+    /// The player's picks carried into a new draft (crew seats design §3).
+    /// Another launcher: the pre-fill again. Otherwise each pick of a seat
+    /// the vehicle still has is kept; the seats of a payload that changed
+    /// are pre-filled from the kerbals no pick has taken.
+    fn keep_crew(&self, draft: &mut tp::LaunchDraft) {
+        let Some(old) = self.launch_draft.as_ref() else { return };
+        if old.launcher != draft.launcher {
+            draft.crew.clear();
+            draft.set_crew = false;
+            return;
+        }
+        if !draft.set_crew {
+            return;
+        }
+        let changed: BTreeSet<u32> =
+            (0..old.payloads.len().max(draft.payloads.len())).filter(|&i| old.payloads.get(i) != draft.payloads.get(i)).map(|i| i as u32 + 1).collect();
+        draft.crew.retain(|p| !changed.contains(&p.slot));
+        let probe = tp::LaunchDraft { set_crew: false, crew: Vec::new(), ..draft.clone() };
+        let m = self.mission(&probe);
+        draft.crew.retain(|p| m.seats.iter().any(|r| r.source == (p.slot, p.part) && r.seat == p.seat));
+        if changed.is_empty() {
+            return;
+        }
+        let taken: BTreeSet<&str> = draft.crew.iter().map(|p| p.kerbal.as_str()).collect();
+        let available: Vec<&world::Kerbal> = self.world.available_crew().into_iter().filter(|k| !taken.contains(k.name.as_str())).collect();
+        let rows: Vec<crew::SeatRow> = m.seats.into_iter().filter(|r| changed.contains(&r.source.0)).collect();
+        let filled = crew::prefill(&rows, &available);
+        for (row, name) in rows.iter().zip(filled) {
+            if let Some(kerbal) = name {
+                draft.crew.push(tp::SeatPick { slot: row.source.0, part: row.source.1, seat: row.seat, kerbal });
+            }
+        }
     }
 
     /// The dialog closed: nothing is being set up, and LAUNCH_SETUP goes
@@ -3531,6 +3667,10 @@ impl Core {
             Ok(craft) => craft,
             Err(why) => return Outcome::new(cp::Status::Refused, why),
         };
+        let crew = match &mission.crew {
+            Ok(seated) => crew_places(&mission.seats, seated),
+            Err(why) => return Outcome::new(cp::Status::Refused, why.clone()),
+        };
         let key = self.launcher_key(&draft.launcher);
         let kept = (self.world.editor.clone(), self.history.clone(), self.saved.clone(), self.world.next_part_id);
         // From the space centre the launcher's file becomes the editor's
@@ -3554,7 +3694,7 @@ impl Core {
                 Err(why) => return Outcome::new(cp::Status::Refused, format!("The craft file {} cannot be read: {why}", draft.launcher)),
             }
         }
-        let outcome = self.launch_def(craft, "LaunchPad", &[]);
+        let outcome = self.launch_def(craft, "LaunchPad", &crew);
         if outcome.status != cp::Status::Ok {
             let (editor, history, saved, next) = kept;
             self.world.editor = editor;

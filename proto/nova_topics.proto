@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 27;
+  PROTOCOL_VERSION_CURRENT = 28;
 }
 
 // ---------------------------------------------------------------------------
@@ -970,6 +970,14 @@ message LaunchSetup {
   // as it is). The slots' checks never make it false.
   bool launchable = 7;
   string problem = 8;
+  // One row per seat of the composed vehicle (crew seats design §3):
+  // titled seats first, then untitled ones, each in the composed craft's
+  // part order and seat order, with who sits there (the player's picks, or
+  // the server's pre-fill while LaunchDraft.set_crew is false). Empty while
+  // the vehicle cannot be composed.
+  repeated LaunchSeat seats = 9;
+  // The kerbals who can be picked: alive and in no vessel, in roster order.
+  repeated RosterKerbal available = 10;
 }
 
 // What a mission is launched from. `launcher` names a craft file; empty is
@@ -980,6 +988,45 @@ message LaunchDraft {
   string launcher = 1;
   repeated string payloads = 2;
   string name = 3;
+  // Who sits where, when `set_crew`: exactly these (none is an uncrewed
+  // launch). A pick naming a seat the vehicle does not have is dropped.
+  repeated SeatPick crew = 4;
+  // Whether the player has chosen the crew; false: the server's pre-fill,
+  // and `crew` is not read. When a payload changes, the server keeps the
+  // picks of the other slots and pre-fills the new payload's seats.
+  bool set_crew = 5;
+}
+
+// A kerbal in one seat. `slot` 0 is the launcher, n is payload slot n-1;
+// `part` is the part's id in that craft's document or file, as
+// LaunchSeat.part gives it; `seat` its seat index.
+message SeatPick {
+  uint32 slot = 1;
+  uint32 part = 2;
+  uint32 seat = 3;
+  string kerbal = 4;
+}
+
+// One seat of the vehicle being launched.
+message LaunchSeat {
+  uint32 slot = 1;         // as SeatPick.slot
+  uint32 part = 2;         // as SeatPick.part
+  uint32 seat = 3;
+  string part_title = 4;
+  string payload = 5;      // the payload craft's title; empty for the launcher's
+  string title = 6;        // the seat's title; empty is untitled (Passenger)
+  string console = 7;      // "flight", "engineering", "remote"; empty for none
+  string kerbal = 8;       // who sits there; empty for nobody
+  // What is odd about it, never refusing; the first row also carries the
+  // vehicle's own ("... cannot be flown").
+  repeated string warnings = 9;
+}
+
+// A kerbal of the roster, as a picker lists them.
+message RosterKerbal {
+  string name = 1;
+  string trait = 2;        // "Pilot", "Engineer", "Scientist", "Tourist"
+  bool veteran = 3;
 }
 
 // A Payload part of the launcher, its contract, and the checks of the
@@ -1241,8 +1288,9 @@ message SetLaunchDraft {
 }
 
 // Launch a mission: the launcher with a payload craft in each of its slots,
-// composed into one vessel, on the launch pad, its crew chosen
-// automatically. From the space centre or the editor (UNAVAILABLE
+// composed into one vessel, on the launch pad, its crew as the draft says
+// (LaunchDraft.set_crew). A pick of a kerbal who is dead, flying, unknown
+// or in two seats refuses it. From the space centre or the editor (UNAVAILABLE
 // elsewhere). REFUSED, with LaunchSetup.problem, and nothing changed, while
 // it cannot be launched. From the space centre a launcher file becomes the
 // editor's document, as OpenCraft would open it, so that RevertToEditor

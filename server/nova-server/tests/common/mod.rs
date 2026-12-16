@@ -256,7 +256,8 @@ pub fn payload_catalog() -> nova_server::catalog::Catalog {
 /// a bounding box ([`FIXTURE_BOUNDS`]; the fixture's configs carry no
 /// nodes): a `top` and a `bottom` node half the part's height above and
 /// below its origin, every one of size 1 (1.25 m) but the decoupler's, of
-/// `decoupler_size`, and its bounding box. What composition needs.
+/// `decoupler_size`, and its bounding box; the same for the crew pod. What
+/// composition needs.
 pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
     use nova_proto::control as cp;
     use nova_server::catalog::{AttachNode, NodeKind};
@@ -268,8 +269,10 @@ pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
         orientation: [0.0, dir, 0.0],
         size,
     };
+    // The crew pod too, so that crewed craft compose.
     let mut loaded: Vec<cp::LoadedPart> = FIXTURE_BOUNDS
         .iter()
+        .chain(&[("crewPod", 0.5, 1.25)])
         .map(|(name, h, d)| {
             let size = if *name == "decoupler" { decoupler_size } else { 1 };
             cp::LoadedPart {

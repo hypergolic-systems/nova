@@ -1823,7 +1823,7 @@ fn shape_mesh(ctx: &mut Ctx, part: u32) -> Result<Option<(f64, f64)>> {
 }
 
 fn launch_draft(launcher: &str, payloads: &[&str]) -> tp::LaunchDraft {
-    tp::LaunchDraft { launcher: launcher.into(), payloads: payloads.iter().map(|p| p.to_string()).collect(), name: String::new() }
+    tp::LaunchDraft { launcher: launcher.into(), payloads: payloads.iter().map(|p| p.to_string()).collect(), ..Default::default() }
 }
 
 fn part_names(v: &Value) -> Vec<String> {

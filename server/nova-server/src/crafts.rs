@@ -87,7 +87,7 @@ fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new() }
+    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -130,7 +130,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
             tanks: None,
             antenna_relay: false,
             shape: Default::default(),
-            seat_titles: crate::craft::default_seat_titles(def),
+            seat_titles: crate::craft::default_seat_titles(def), source: (0, 0),
         });
         previous = Some(def);
     }
