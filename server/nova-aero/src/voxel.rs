@@ -4,12 +4,17 @@
 //! are scanned into one grid of cubic cells aligned with the vessel frame.
 //! A cell's fill is the volume fraction the pieces take of it; its owner is
 //! the part with the largest share. Cells the outside air reaches (a flood
-//! from the padding over cells less than half full) are *exterior*: a face
-//! between a solid cell and an exterior one is exposed to the flow, and a
+//! from the padding over cells less than half full) are *exterior*, and a
 //! cavity enclosed by the shape counts as solid, so a part inside a fairing
-//! presents nothing and changes no cross-section.
+//! changes no cross-section.
+//!
+//! The surface is measured where the scan lines cross the pieces' faces, not
+//! from the cells, so a panel thinner than a cell keeps its area. A crossing
+//! is exposed when its cell, or the cell beyond it along the line, is
+//! exterior: a part inside a fairing, or a face pressed against another
+//! part, presents nothing.
 
-use crate::geometry::{PartShape, Pose, V3};
+use crate::geometry::{PartShape, Piece, Pose, V3};
 
 /// One part as the voxeliser sees it.
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +24,20 @@ pub struct VoxelPart<'a> {
     /// Its rest pose in the vessel frame.
     pub pose: Pose,
     pub shape: &'a PartShape,
+}
+
+/// A piece of exposed surface: where a scan line crosses a face of a piece
+/// and the air reaches it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crossing {
+    /// The cell the crossing is in.
+    pub cell: u32,
+    /// The index of the part whose piece it is.
+    pub part: u32,
+    /// The true surface area the crossing stands for.
+    pub area_m2: f64,
+    /// The face's outward unit normal, in vessel axes.
+    pub normal: V3,
 }
 
 /// The voxels of a vessel. Cell `(i, j, k)` is `[origin + (i, j, k)·cell_m,
@@ -35,6 +54,8 @@ pub struct Grid {
     pub owner: Vec<u32>,
     /// Whether the outside air reaches the cell.
     pub exterior: Vec<bool>,
+    /// The exposed surface, in part order, then piece, axis and line order.
+    pub surface: Vec<Crossing>,
 }
 
 /// The lines per cell along each of the two axes across the scan.
@@ -87,18 +108,61 @@ impl Grid {
             (c > 0).then(|| cell - stride)
         }
     }
+}
 
-    /// The fill of cell `(i, j, k)` offset by `d`, 0 outside the grid.
-    fn fill_at(&self, at: [usize; 3], d: [isize; 3]) -> f64 {
-        let mut c = [0usize; 3];
-        for a in 0..3 {
-            let v = at[a] as isize + d[a];
-            if v < 0 || v as usize >= self.dims[a] {
-                return 0.0;
+/// Where the grid's cells are: what a scan needs of it.
+#[derive(Clone, Copy)]
+struct Frame {
+    origin: V3,
+    cell: f64,
+    dims: [usize; 3],
+    stride: [usize; 3],
+}
+
+/// One line of a scan: the index of its first cell (coordinate 0 along the
+/// line), and where it enters and leaves the piece, in cells along the line
+/// from the grid's origin, unclipped, with the planes that bound each end.
+struct Line {
+    base: usize,
+    enter: (f64, usize),
+    leave: (f64, usize),
+}
+
+impl Frame {
+    /// Every line of the 4×4 lattice per cell along axis `w` that meets
+    /// `piece` (bounds `lo`, `hi`), in a fixed order.
+    fn lines(&self, piece: &Piece, lo: V3, hi: V3, w: usize, mut f: impl FnMut(Line)) {
+        let (u, v) = ((w + 1) % 3, (w + 2) % 3);
+        let range = |a: usize| -> (usize, usize) {
+            let to_cell = |x: f64| ((x - self.origin[a]) / self.cell).floor().max(0.0) as usize;
+            let last = self.dims[a] - 1;
+            (to_cell(lo[a]).min(last), to_cell(hi[a]).min(last))
+        };
+        let (u0, u1) = range(u);
+        let (v0, v1) = range(v);
+        let at = |a: usize, i: usize, s: usize| {
+            self.origin[a] + (i as f64 + (s as f64 + 0.5) / LATTICE as f64) * self.cell
+        };
+        for iu in u0..=u1 {
+            for su in 0..LATTICE {
+                for iv in v0..=v1 {
+                    for sv in 0..LATTICE {
+                        let mut o = [0.0; 3];
+                        o[u] = at(u, iu, su);
+                        o[v] = at(v, iv, sv);
+                        let Some(((t0, p0), (t1, p1))) = piece.line_crossings(o, w) else {
+                            continue;
+                        };
+                        let s = |t: f64| (t - self.origin[w]) / self.cell;
+                        f(Line {
+                            base: iu * self.stride[u] + iv * self.stride[v],
+                            enter: (s(t0), p0),
+                            leave: (s(t1), p1),
+                        });
+                    }
+                }
             }
-            c[a] = v as usize;
         }
-        self.fill[self.index(c[0], c[1], c[2])] as f64
     }
 }
 
@@ -107,10 +171,16 @@ impl Grid {
 /// and for a part alone).
 ///
 /// The cell edge starts at `cbrt(bounding-box volume / budget)` and grows by
-/// 1 % at a time while the padded grid would exceed the budget. Each piece
-/// is scanned along the grid axis in which it is thinnest, on a 4×4 lattice
-/// of lines per cell, exact along each line. A part with no pieces is left
-/// out; with none at all the grid is one exterior cell.
+/// 1 % at a time while the padded grid would exceed the budget, so the grid
+/// never has more cells than the budget. Each piece's fill is scanned along
+/// the grid axis in which it is thinnest, on a 4×4 lattice of lines per
+/// cell, exact along each line. Its surface is scanned along all three axes:
+/// a line's entry and exit are crossings of the faces that bound them, each
+/// standing for `(cell²/16) / |n|₁` of true area (a face of unit normal `n`
+/// is crossed by the lines along axis `a` at `|n_a|` per unit of the
+/// lattice's area, so the three scans together count it once, whatever its
+/// slope). A part with no pieces is left out; with none at all the grid is
+/// one exterior cell.
 pub fn voxelise(parts: &[VoxelPart], budget: u32) -> Grid {
     // Every piece in the vessel frame, with its part and bounds.
     let mut pieces = Vec::new();
@@ -139,6 +209,7 @@ pub fn voxelise(parts: &[VoxelPart], budget: u32) -> Grid {
             fill: vec![0.0],
             owner: vec![u32::MAX],
             exterior: vec![true],
+            surface: Vec::new(),
         };
     }
 
@@ -160,9 +231,13 @@ pub fn voxelise(parts: &[VoxelPart], budget: u32) -> Grid {
         cell *= 1.01;
     }
     let dims = dims_for(cell);
-    let origin = [lo[0] - cell, lo[1] - cell, lo[2] - cell];
+    let frame = Frame {
+        origin: [lo[0] - cell, lo[1] - cell, lo[2] - cell],
+        cell,
+        dims,
+        stride: [1, dims[0], dims[0] * dims[1]],
+    };
     let total = dims[0] * dims[1] * dims[2];
-    let stride = [1, dims[0], dims[0] * dims[1]];
 
     let mut fill = vec![0.0f64; total];
     let mut best = vec![0.0f64; total];
@@ -178,17 +253,7 @@ pub fn voxelise(parts: &[VoxelPart], budget: u32) -> Grid {
         let mut end = start;
         while end < pieces.len() && pieces[end].0 == index {
             let (_, piece, plo, phi) = &pieces[end];
-            scan(
-                piece,
-                *plo,
-                *phi,
-                origin,
-                cell,
-                dims,
-                stride,
-                &mut part_fill,
-                &mut touched,
-            );
+            scan_fill(&frame, piece, *plo, *phi, &mut part_fill, &mut touched);
             end += 1;
         }
         touched.sort_unstable();
@@ -213,26 +278,36 @@ pub fn voxelise(parts: &[VoxelPart], budget: u32) -> Grid {
     let fill: Vec<f32> = fill.iter().map(|f| f.min(1.0) as f32).collect();
     let mut grid = Grid {
         cell_m: cell,
-        origin,
+        origin: frame.origin,
         dims,
         fill,
         owner,
         exterior: vec![false; total],
+        surface: Vec::new(),
     };
     flood_exterior(&mut grid);
+    let mut surface = Vec::new();
+    for (index, piece, plo, phi) in &pieces {
+        scan_surface(
+            &frame,
+            &grid,
+            *index as u32,
+            piece,
+            *plo,
+            *phi,
+            &mut surface,
+        );
+    }
+    grid.surface = surface;
     grid
 }
 
 /// Adds one piece's volume fractions to `fill`, recording the cells touched.
-#[allow(clippy::too_many_arguments)]
-fn scan(
-    piece: &crate::geometry::Piece,
+fn scan_fill(
+    frame: &Frame,
+    piece: &Piece,
     lo: V3,
     hi: V3,
-    origin: V3,
-    cell: f64,
-    dims: [usize; 3],
-    stride: [usize; 3],
     fill: &mut [f64],
     touched: &mut Vec<usize>,
 ) {
@@ -243,58 +318,81 @@ fn scan(
             w = a;
         }
     }
-    let (u, v) = ((w + 1) % 3, (w + 2) % 3);
-    let range = |a: usize| -> (usize, usize) {
-        let to_cell = |x: f64| ((x - origin[a]) / cell).floor().max(0.0) as usize;
-        let last = dims[a] - 1;
-        (to_cell(lo[a]).min(last), to_cell(hi[a]).min(last))
-    };
-    let (u0, u1) = range(u);
-    let (v0, v1) = range(v);
     let weight = 1.0 / (LATTICE * LATTICE) as f64;
-    let last_w = dims[w] - 1;
-    for iu in u0..=u1 {
-        for su in 0..LATTICE {
-            let cu = origin[u] + (iu as f64 + (su as f64 + 0.5) / LATTICE as f64) * cell;
-            for iv in v0..=v1 {
-                for sv in 0..LATTICE {
-                    let cv = origin[v] + (iv as f64 + (sv as f64 + 0.5) / LATTICE as f64) * cell;
-                    let mut o = [0.0; 3];
-                    o[u] = cu;
-                    o[v] = cv;
-                    let Some((t0, t1)) = piece.line_interval(o, w) else {
-                        continue;
-                    };
-                    // In cell units along w, clipped to the grid.
-                    let s0 = ((t0 - origin[w]) / cell).max(0.0);
-                    let s1 = ((t1 - origin[w]) / cell).min(dims[w] as f64);
-                    if s1.partial_cmp(&s0) != Some(std::cmp::Ordering::Greater) {
-                        continue;
-                    }
-                    let k0 = (s0.floor() as usize).min(last_w);
-                    let k1 = (s1.floor() as usize).min(last_w);
-                    let base = iu * stride[u] + iv * stride[v];
-                    for k in k0..=k1 {
-                        // A cell the line crosses whole takes exactly its
-                        // share, so a cell inside a piece fills to exactly 1.
-                        let share = if k > k0 && k < k1 {
-                            1.0
-                        } else {
-                            let a = s0.max(k as f64);
-                            let b = s1.min(k as f64 + 1.0);
-                            (b - a).max(0.0)
-                        };
-                        if share > 0.0 {
-                            let c = base + k * stride[w];
-                            if fill[c] == 0.0 {
-                                touched.push(c);
-                            }
-                            fill[c] += share * weight;
-                        }
-                    }
+    let n = frame.dims[w];
+    frame.lines(piece, lo, hi, w, |line| {
+        // Clipped to the grid.
+        let s0 = line.enter.0.max(0.0);
+        let s1 = line.leave.0.min(n as f64);
+        if s1.partial_cmp(&s0) != Some(std::cmp::Ordering::Greater) {
+            return;
+        }
+        let k0 = (s0.floor() as usize).min(n - 1);
+        let k1 = (s1.floor() as usize).min(n - 1);
+        for k in k0..=k1 {
+            // A cell the line crosses whole takes exactly its share, so a
+            // cell inside a piece fills to exactly 1.
+            let share = if k > k0 && k < k1 {
+                1.0
+            } else {
+                let a = s0.max(k as f64);
+                let b = s1.min(k as f64 + 1.0);
+                (b - a).max(0.0)
+            };
+            if share > 0.0 {
+                let c = line.base + k * frame.stride[w];
+                if fill[c] == 0.0 {
+                    touched.push(c);
                 }
+                fill[c] += share * weight;
             }
         }
+    });
+}
+
+/// Appends one piece's exposed crossings to `surface`, scanning along each
+/// axis in turn.
+fn scan_surface(
+    frame: &Frame,
+    grid: &Grid,
+    part: u32,
+    piece: &Piece,
+    lo: V3,
+    hi: V3,
+    surface: &mut Vec<Crossing>,
+) {
+    let lattice_m2 = frame.cell * frame.cell / (LATTICE * LATTICE) as f64;
+    for w in 0..3 {
+        let n = frame.dims[w];
+        frame.lines(piece, lo, hi, w, |line| {
+            if line.leave.0.partial_cmp(&line.enter.0) != Some(std::cmp::Ordering::Greater) {
+                return;
+            }
+            // The cell each end is in, and the one beyond it along the line
+            // (None past the grid's edge).
+            let first = (line.enter.0.floor().max(0.0) as usize).min(n - 1);
+            let last = ((line.leave.0.ceil() - 1.0).max(0.0) as usize).clamp(first, n - 1);
+            let ends = [
+                (first, first.checked_sub(1), line.enter.1),
+                (last, (last + 1 < n).then_some(last + 1), line.leave.1),
+            ];
+            for (k, beyond, plane) in ends {
+                let cell = line.base + k * frame.stride[w];
+                let open = grid.exterior[cell]
+                    || beyond.is_none_or(|b| grid.exterior[line.base + b * frame.stride[w]]);
+                if !open {
+                    continue;
+                }
+                let normal = piece.normals[plane];
+                let l1 = normal[0].abs() + normal[1].abs() + normal[2].abs();
+                surface.push(Crossing {
+                    cell: cell as u32,
+                    part,
+                    area_m2: lattice_m2 / l1,
+                    normal,
+                });
+            }
+        });
     }
 }
 
@@ -331,67 +429,26 @@ fn flood_exterior(grid: &mut Grid) {
 /// What of a part the flow touches.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exposure {
-    /// Exposed face area by the direction the face looks, in vessel axes:
-    /// +x, −x, +y, −y, +z, −z.
+    /// Exposed area projected on each direction it faces, in vessel axes:
+    /// +x, −x, +y, −y, +z, −z (a face of area `A` and outward normal `n`
+    /// counts `A·max(n_x, 0)` to +x).
     pub faces_m2: [f64; 6],
     /// The true area of the exposed surface.
     pub wetted_m2: f64,
 }
 
-/// Each part's exposure, for part indices `0..parts` (AERO-2). A face is
-/// exposed where a solid cell (fill ≥ 0.5) meets an exterior cell, or the
-/// edge of the grid; it counts to the solid cell's owner. A surface cell's
-/// exposed faces count `|n|₁` per unit of true area (`n` its unit normal,
-/// from the central-difference gradient of fill over its 3×3×3
-/// neighbourhood), so its wetted area is its exposed face area over `|n|₁`.
+/// Each part's exposure, for part indices `0..parts`, summed from the grid's
+/// exposed crossings (AERO-2).
 pub fn exposure(grid: &Grid, parts: usize) -> Vec<Exposure> {
     let mut out = vec![Exposure::default(); parts];
-    let face_m2 = grid.cell_m * grid.cell_m;
-    let [nx, ny, nz] = grid.dims;
-    for k in 0..nz {
-        for j in 0..ny {
-            for i in 0..nx {
-                let c = grid.index(i, j, k);
-                if grid.fill[c] < SOLID {
-                    continue;
-                }
-                let owner = grid.owner[c] as usize;
-                if owner >= parts {
-                    continue;
-                }
-                let mut faces = 0usize;
-                for face in 0..6 {
-                    let open = grid.neighbour(c, face).is_none_or(|n| grid.exterior[n]);
-                    if open {
-                        out[owner].faces_m2[face] += face_m2;
-                        faces += 1;
-                    }
-                }
-                if faces == 0 {
-                    continue;
-                }
-                let mut g = [0.0f64; 3];
-                for a in 0..3 {
-                    let (b, d) = ((a + 1) % 3, (a + 2) % 3);
-                    for db in -1..=1isize {
-                        for dd in -1..=1isize {
-                            let mut up = [0isize; 3];
-                            up[a] = 1;
-                            up[b] = db;
-                            up[d] = dd;
-                            let mut down = up;
-                            down[a] = -1;
-                            let weight = ((2 - db.abs()) * (2 - dd.abs())) as f64;
-                            g[a] += weight
-                                * (grid.fill_at([i, j, k], up) - grid.fill_at([i, j, k], down));
-                        }
-                    }
-                }
-                let l2 = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
-                let l1 = g[0].abs() + g[1].abs() + g[2].abs();
-                let ratio = if l2 > 0.0 { l1 / l2 } else { 1.0 };
-                out[owner].wetted_m2 += faces as f64 * face_m2 / ratio;
-            }
+    for c in &grid.surface {
+        let Some(e) = out.get_mut(c.part as usize) else {
+            continue;
+        };
+        e.wetted_m2 += c.area_m2;
+        for a in 0..3 {
+            e.faces_m2[2 * a] += c.area_m2 * c.normal[a].max(0.0);
+            e.faces_m2[2 * a + 1] += c.area_m2 * (-c.normal[a]).max(0.0);
         }
     }
     out
@@ -401,7 +458,6 @@ pub fn exposure(grid: &Grid, parts: usize) -> Vec<Exposure> {
 mod tests {
     use super::*;
     use crate::geometry::test_shapes::*;
-    use crate::geometry::Piece;
     use std::f64::consts::PI;
 
     const VESSEL: u32 = 250_000;
@@ -452,8 +508,14 @@ mod tests {
             let grid = voxelise(&[at(0, &s, Pose::IDENTITY)], budget);
             let v = volume(&grid);
             let a = wetted(&grid, 1);
+            // The piece is a 162-plane k-DOP of the sphere's points, which
+            // circumscribes the sphere: its own volume is about 1.9 % more,
+            // at every budget. The voxels hold that volume, so the bound is
+            // one-sided: no less than the sphere (to the voxels' error), no
+            // more than the circumscription's 3 %.
+            let sphere = 4.0 * PI / 3.0;
             assert!(
-                close(v, 4.0 * PI / 3.0, 0.02),
+                v >= sphere * 0.995 && v <= sphere * 1.03,
                 "budget {budget}: volume {v}"
             );
             assert!(close(a, 4.0 * PI, 0.05), "budget {budget}: wetted {a}");
@@ -494,6 +556,38 @@ mod tests {
             let a = wetted(&grid, 1);
             assert!(close(v, 0.12, 0.10), "budget {budget}: volume {v}");
             assert!(close(a, 8.0, 0.10), "budget {budget}: wetted {a}");
+        }
+    }
+
+    /// AERO-2, Decision 3: a fin much thinner than the cells of the vessel it
+    /// is on keeps its whole surface, as it has alone.
+    #[test]
+    fn a_thin_wing_on_a_large_vessel_is_exposed() {
+        let body = shape(&cylinder(2.5, 30.0, 64));
+        for thickness in [0.06, 0.03] {
+            let fin = shape(&plate(4.0, 1.0, thickness));
+            // Root against the body's side, spanning out along −X.
+            let on_side = Pose {
+                position: [-2.5, 0.0, 0.0],
+                ..Pose::IDENTITY
+            };
+            let vessel = voxelise(
+                &[at(0, &body, Pose::IDENTITY), at(1, &fin, on_side)],
+                VESSEL,
+            );
+            assert!(vessel.cell_m > 2.0 * thickness, "cell {}", vessel.cell_m);
+            let on_vessel = exposure(&vessel, 2)[1].wetted_m2;
+            let alone = wetted(&voxelise(&[at(0, &fin, Pose::IDENTITY)], ALONE), 1);
+            let want = 2.0 * 4.0 + 2.0 * (4.0 + 1.0) * thickness;
+            assert!(
+                close(on_vessel, 8.0, 0.10),
+                "{thickness} m: wetted {on_vessel}"
+            );
+            assert!(close(alone, want, 0.05), "{thickness} m: alone {alone}");
+            assert!(
+                on_vessel / alone >= 0.9,
+                "{thickness} m: {on_vessel} of {alone}"
+            );
         }
     }
 
@@ -542,7 +636,9 @@ mod tests {
         assert_eq!(voxelise(&parts, ALONE), voxelise(&parts, ALONE));
     }
 
-    /// Decision 3: the grid, padding included, keeps to its budget.
+    /// Decision 3: the grid, padding included, keeps to its budget. The cell
+    /// grows from `cbrt(volume / budget)` until it does, so this holds
+    /// exactly, not just to a margin.
     #[test]
     fn the_budget_bounds_the_cells() {
         let shapes = [
@@ -556,10 +652,7 @@ mod tests {
                     let grid = voxelise(&[at(0, s, pose)], budget);
                     let cells = grid.dims.iter().product::<usize>();
                     assert_eq!(cells, grid.len());
-                    assert!(
-                        cells as f64 <= budget as f64 * 1.3,
-                        "{cells} cells for {budget}"
-                    );
+                    assert!(cells <= budget as usize, "{cells} cells for {budget}");
                 }
             }
         }

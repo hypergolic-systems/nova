@@ -343,11 +343,19 @@ impl Piece {
     /// inside the piece, as `(from, to)` coordinates along that axis, or
     /// `None` if it misses. `origin`'s own coordinate along `axis` is ignored.
     pub fn line_interval(&self, origin: V3, axis: usize) -> Option<(f64, f64)> {
+        self.line_crossings(origin, axis)
+            .map(|((from, _), (to, _))| (from, to))
+    }
+
+    /// [`line_interval`](Self::line_interval) with the plane that bounds each
+    /// end: `((from, entry plane), (to, exit plane))`, indices into
+    /// `normals`. On a tie the first plane in order bounds the end.
+    pub fn line_crossings(&self, origin: V3, axis: usize) -> Option<((f64, usize), (f64, usize))> {
         let mut o = origin;
         o[axis] = 0.0;
-        let mut from = f64::NEG_INFINITY;
-        let mut to = f64::INFINITY;
-        for (n, h) in self.normals.iter().zip(&self.offsets) {
+        let mut from = (f64::NEG_INFINITY, usize::MAX);
+        let mut to = (f64::INFINITY, usize::MAX);
+        for (k, (n, h)) in self.normals.iter().zip(&self.offsets).enumerate() {
             let along = n[axis];
             let room = h - dot(*n, o);
             if !room.is_finite() {
@@ -358,12 +366,18 @@ impl Piece {
                     return None;
                 }
             } else if along > 0.0 {
-                to = to.min(room / along);
+                let t = room / along;
+                if t < to.0 {
+                    to = (t, k);
+                }
             } else {
-                from = from.max(room / along);
+                let t = room / along;
+                if t > from.0 {
+                    from = (t, k);
+                }
             }
         }
-        (from <= to && from.is_finite() && to.is_finite()).then_some((from, to))
+        (from.0 <= to.0 && from.0.is_finite() && to.0.is_finite()).then_some((from, to))
     }
 }
 
@@ -568,6 +582,18 @@ mod tests {
         }
         assert!(!inside([1.05, 0.0, 0.0]));
         assert_eq!(piece.bounds(), ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]));
+    }
+
+    /// The planes that bound a line's ends are the faces it enters and leaves
+    /// by.
+    #[test]
+    fn line_crossings_name_the_faces_entered_and_left() {
+        let piece = Piece::from_points(&cuboid([0.5, 1.0, 1.5])).unwrap();
+        let ((from, entry), (to, exit)) = piece.line_crossings([0.1, 0.0, 0.2], 1).unwrap();
+        assert_eq!((from, to), (-1.0, 1.0));
+        assert_eq!(piece.normals[entry], [0.0, -1.0, 0.0]);
+        assert_eq!(piece.normals[exit], [0.0, 1.0, 0.0]);
+        assert_eq!(piece.line_interval([0.1, 0.0, 0.2], 1), Some((from, to)));
     }
 
     #[test]
