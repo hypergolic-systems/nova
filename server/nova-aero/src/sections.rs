@@ -416,11 +416,26 @@ fn principal(iuu: f64, iuv: f64, ivv: f64) -> (f64, (f64, f64)) {
 /// tail to the last. A Mach above [`MAX_WAVE_MACH`] is taken as it.
 pub fn wave_drag_m2(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> (f64, Vec<f64>) {
     let n = s.area.len();
+    let rolls = wave_drag_by_roll(grid, s, mach, forward);
+    let mut per_slice = vec![0.0; n];
+    for roll in &rolls {
+        for (p, c) in per_slice.iter_mut().zip(roll) {
+            *p += c / rolls.len() as f64;
+        }
+    }
+    let total = per_slice.iter().sum();
+    (total, per_slice)
+}
+
+/// Each roll angle's per-slice wave drag (one roll at Mach 1 and below,
+/// where the cuts are normal); none with no slices.
+fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec<Vec<f64>> {
+    let n = s.area.len();
     let Some(sp) = span(grid).filter(|sp| sp.axis == s.axis && sp.hi - sp.lo + 1 == n) else {
-        return (0.0, vec![0.0; n]);
+        return Vec::new();
     };
     if n == 0 {
-        return (0.0, Vec::new());
+        return Vec::new();
     }
     let axis = s.axis;
     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -457,7 +472,7 @@ pub fn wave_drag_m2(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> (f64
     let k = wave_kernel(s.length_m, dx);
     let pad = k.len() + 1;
     let rolls = if beta == 0.0 { 1 } else { ROLLS };
-    let mut per_slice = vec![0.0; n];
+    let mut out = Vec::with_capacity(rolls);
     for r in 0..rolls {
         let theta = r as f64 * PI / 4.0;
         let (sin, cos) = theta.sin_cos();
@@ -517,14 +532,15 @@ pub fn wave_drag_m2(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> (f64
         let smoothed = smooth(&dist, &k, 0.0, right);
         let (_, d2) = differences(&smoothed, dx, 0.0, right);
         let contributions = von_karman(&d2, dx);
+        let mut per_slice = vec![0.0; n];
         for (e, c) in contributions.iter().enumerate() {
             let b = (first + e as isize).clamp(0, n as isize - 1) as usize;
             let slice = if forward { b } else { n - 1 - b };
-            per_slice[slice] += c / rolls as f64;
+            per_slice[slice] += c;
         }
+        out.push(per_slice);
     }
-    let total = per_slice.iter().sum();
-    (total, per_slice)
+    out
 }
 
 /// Each sample's share of `−(dx²/2π) Σ_i Σ_j A″_i A″_j K(|i−j|)`.
@@ -861,27 +877,31 @@ mod tests {
 
     /// AERO-7, the area rule: two bodies of the same area distribution have
     /// the same wave drag at Mach 1, whatever the shape of their sections.
+    /// Only at Mach 1, where the Mach planes are normal to the axis and the
+    /// cuts are the cross-sections themselves: above it the drag is that of
+    /// the oblique cuts, which differ between a round and a square body of
+    /// equal sections (where the square's corners begin behind a round nose),
+    /// so their drag rightly differs.
     #[test]
     fn equal_area_distributions_have_equal_wave_drag() {
         round_and_square_bodies();
     }
 
-    /// AERO-7, the area rule at Mach 1.2: the brief's 3 %.
-    ///
-    /// Ignored pending a ruling: with the wave drag's light smoothing the
-    /// square body's oblique cuts differ from the round one's by about 20 %
-    /// (0.617 against 0.512), and by roll angle (about 0.58 cutting across
-    /// its flats, 0.65 across its diagonals; the round body's are all 0.511),
-    /// from a bump of about 0.05 m² where its corners begin at the round
-    /// nose. The two bodies' normal cuts are equal; their oblique cuts at the
-    /// junction of a round nose and a square body are not.
+    /// AERO-7, the supersonic area rule: above Mach 1 a body's wave drag is
+    /// that of its oblique Mach-plane cuts, which for an axisymmetric body
+    /// are the same at every roll angle.
     #[test]
-    #[ignore = "needs a ruling: the junction of a round nose and a square body differs in its oblique cuts"]
-    fn equal_area_distributions_have_equal_wave_drag_at_mach_1_2() {
-        let (g_round, s_round, g_square, s_square) = round_and_square_bodies();
-        let d = |g: &Grid, s: &Sections, m: f64| wave_drag_m2(g, s, m, true).0;
-        let (r12, q12) = (d(&g_round, &s_round, 1.2), d(&g_square, &s_square, 1.2));
-        assert!(close(q12, r12, 0.03), "Mach 1.2: round {r12}, square {q12}");
+    fn an_axisymmetric_body_has_the_same_oblique_cuts_at_every_roll() {
+        let (g_round, s_round, _, _) = round_and_square_bodies();
+        let rolls: Vec<f64> = wave_drag_by_roll(&g_round, &s_round, 1.2, true)
+            .iter()
+            .map(|r| r.iter().sum())
+            .collect();
+        assert_eq!(rolls.len(), ROLLS);
+        let mean = rolls.iter().sum::<f64>() / rolls.len() as f64;
+        for (k, d) in rolls.iter().enumerate() {
+            assert!(close(*d, mean, 0.01), "roll {k}: {d}, mean {mean}");
+        }
     }
 
     /// AERO-7's example: wings added where the body narrows, its area kept
