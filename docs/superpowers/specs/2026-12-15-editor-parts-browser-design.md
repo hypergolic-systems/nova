@@ -52,12 +52,12 @@ For the turning part: the part camera lives in Nova (`Nova.Client.Dragonglass`),
 
 - The hierarchy is KAD's (owner's decision): a category list down the side; inside a category, collapsible sections; inside a section, optional collapsible subsections; then the tiles.
 - One file, `data/Parts/groups.toml`, declares the categories, their sections and any subsections, in display order, each with a key and a title. Its format is documented in `defs.rs` with the rest.
-- Every part definition names its full path with one key: `group = "avionics.communication"`, or with a subsection `group = "tanks.methalox.1.25m"`. A part with no `group`, or one naming a path that is not declared, is an error in that file (refuses the game). The fixtures under `server/nova-server/fixtures` get groups too. A category or section with no part in the catalogue is not shown.
+- Every part definition names its full path with one key: `group = "avionics.communication"`, or with a subsection `group = "propulsion.vacuum.hydrolox"`. A part with no `group`, or one naming a path that is not declared, is an error in that file (refuses the game). The fixtures under `server/nova-server/fixtures` get groups too. A category or section with no part in the catalogue is not shown.
 - The taxonomy (owner-approved; the builder places all 223 definitions in it and the owner corrects placements at review):
   - **Avionics:** Probe cores · Attitude (reaction wheels, RCS) · Communication (antennas)
   - **Crew:** Command (pods, cockpits) · Living (cupola) · Airlocks
   - **Propulsion:** by class (booster, sustainer, vacuum, solid, ion), subsections by propellant
-  - **Tanks:** by contents (kerolox, methalox, hydrolox, hypergolic, monopropellant, xenon), subsections by size
+  - **Tanks:** by size (0.625 m, 1.25 m, 1.875 m, 2.5 m, 3.75 m, 5 m, Mk2, Mk3, radial, adapters), plus monopropellant and xenon for the tanks whose contents are fixed. *(Controller's ruling at build: the owner's line was "by contents, subsections by size", but every general tank's default loadout is kerolox, and a general tank is loaded for whatever engine it feeds, so "by contents" put every general tank in one section.)*
   - **Power:** Storage (batteries) · Generation (solar, RTG, fuel cells) · Heat (radiators)
   - **Aeronautics:** declared, nothing designed yet
   - **Structural:** Coupling (decouplers, docking ports) · Landing (legs) · Lights

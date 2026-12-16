@@ -5,7 +5,7 @@
 # Fluids are litres and kg/L; electric charge and heat are joules, their
 # rates watts, and neither has mass. These are gameplay densities, round
 # and near the real ones: the stock parts' tank volumes and the engines'
-# mixture ratios (legacy/configs/overrides/_finalize/chemistry.cfg) were balanced
+# mixture ratios (the old design's chemistry, in git history) were balanced
 # against them. Do not correct one toward its real value without rebalancing
 # both.
 #

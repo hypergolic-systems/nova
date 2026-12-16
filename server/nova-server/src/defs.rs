@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! part = "cryoStage"
-//! group = "tanks.hydrolox.2-5m"   # where it sits in the editor's tree
+//! group = "tanks.2-5m"       # where it sits in the editor's tree
 //!                            # (groups.toml, below)
 //! stand_in = true            # optional: provisional values, to be replaced
 //! dry_mass_kg = 350          # the part with nothing in it
@@ -251,24 +251,26 @@
 //!
 //! ```toml
 //! [[category]]
-//! key = "tanks"
-//! title = "Tanks"
+//! key = "propulsion"
+//! title = "Propulsion"
 //!
 //! [[category.section]]
-//! key = "methalox"
-//! title = "Methalox"
+//! key = "vacuum"
+//! title = "Vacuum"
 //!
 //! [[category.section.subsection]]   # optional
-//! key = "1-25m"
-//! title = "1.25 m"
+//! key = "hydrolox"
+//! title = "Hydrolox"
 //! ```
 //!
 //! A key is lower-case letters, digits and `-`, and is not shared by two
 //! nodes of the same parent. A part's `group` is the path of keys joined
 //! by `.`: a section that has no subsections (`avionics.communication`), or
-//! a subsection (`tanks.methalox.1-25m`). Naming a category, a section that
-//! has subsections, or anything not declared is a problem; so is a second
-//! file of groups.
+//! a subsection (`propulsion.vacuum.hydrolox`). Naming a category, a
+//! section that has subsections, or anything not declared is a problem; so
+//! is a second file of groups. With no file of groups, or one that is
+//! wrong, that is the one problem: the parts' groups are not checked
+//! against a tree that is not there.
 //!
 //! # Attach nodes: `[[attach_nodes]]`
 //!
@@ -944,7 +946,7 @@ fn part(
     doc: PartDoc,
     raw: &toml::Table,
     resources: &BTreeMap<String, ResourceDef>,
-    groups: &BTreeMap<String, GroupKind>,
+    groups: Option<&BTreeMap<String, GroupKind>>,
 ) -> Result<PartDef, String> {
     let known = |name: &Spanned<String>| -> Result<&ResourceDef, String> {
         resources
@@ -1288,9 +1290,12 @@ fn groups(place: &Place, doc: &GroupsDoc) -> Result<(Vec<GroupNode>, BTreeMap<St
     Ok((tree, paths))
 }
 
-/// A part's `group`, if it names a place for a part.
-fn group_of(place: &Place, group: &Spanned<String>, groups: &BTreeMap<String, GroupKind>) -> Result<String, String> {
+/// A part's `group`, if it names a place for a part. With no tree to check
+/// it against (`groups` is None: the file of groups is missing or wrong,
+/// and that is a problem of its own), it is taken as written.
+fn group_of(place: &Place, group: &Spanned<String>, groups: Option<&BTreeMap<String, GroupKind>>) -> Result<String, String> {
     let path = group.get_ref();
+    let Some(groups) = groups else { return Ok(path.clone()) };
     match groups.get(path) {
         Some(GroupKind::Leaf) => Ok(path.clone()),
         Some(GroupKind::Category) => Err(place.problem(group.span(), format!("group {path:?} is a category, which has sections: name one of them"))),
@@ -1306,8 +1311,14 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     let mut resource_files: BTreeMap<String, String> = BTreeMap::new();
     let mut node_files: BTreeMap<String, String> = BTreeMap::new();
     let mut part_files: Vec<&SourceFile> = Vec::new();
-    let mut group_paths: BTreeMap<String, GroupKind> = BTreeMap::new();
+    // The declared tree's paths; None until a file of groups is read
+    // without a problem.
+    let mut group_paths: Option<BTreeMap<String, GroupKind>> = None;
     let mut groups_file: Option<&str> = None;
+    // A file of groups, or a file that might have been one (not TOML at
+    // all), has a problem already: parts are not checked against a tree
+    // that is not there, and its absence is not said again.
+    let mut groups_unread = false;
 
     // Resources, groups and extracted nodes first: parts name them.
     for file in files {
@@ -1321,6 +1332,7 @@ pub fn read(files: &[SourceFile]) -> Definitions {
                 Ok(doc) => doc,
                 Err(e) => {
                     out.problems.push(place.toml(&e));
+                    groups_unread = true;
                     continue;
                 }
             };
@@ -1333,9 +1345,12 @@ pub fn read(files: &[SourceFile]) -> Definitions {
             match groups(&place, &doc) {
                 Ok((tree, paths)) => {
                     out.groups = tree;
-                    group_paths = paths;
+                    group_paths = Some(paths);
                 }
-                Err(why) => out.problems.push(why),
+                Err(why) => {
+                    out.problems.push(why);
+                    groups_unread = true;
+                }
             }
             continue;
         }
@@ -1405,6 +1420,12 @@ pub fn read(files: &[SourceFile]) -> Definitions {
         }
     }
 
+    if group_paths.is_none() && !groups_unread && !part_files.is_empty() {
+        let unreadable = part_files.iter().any(|f| toml::from_str::<toml::Table>(&f.text).is_err());
+        if !unreadable {
+            out.problems.push("no file declares the groups of parts ([[category]], in Parts/groups.toml): no part's `group` can be placed".to_string());
+        }
+    }
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for file in part_files {
         let place = Place { file };
@@ -1416,7 +1437,7 @@ pub fn read(files: &[SourceFile]) -> Definitions {
             }
         };
         let span = doc.part.span();
-        match part(&place, doc, &raw, &resources, &group_paths) {
+        match part(&place, doc, &raw, &resources, group_paths.as_ref()) {
             Ok(def) => match seen.get(&def.name) {
                 // One definition per part: there is no telling which is meant.
                 Some(first) => out.problems.push(place.problem(span, format!("part {:?} is already defined in {first}", def.name))),

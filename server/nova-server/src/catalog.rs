@@ -305,7 +305,7 @@ pub struct PartDef {
     pub file: String,
     /// Where the part sits in the editor's tree: the keys of its category,
     /// section and any subsection, joined by `.` (`avionics.communication`,
-    /// `tanks.methalox.1-25m`). Always a declared section with no
+    /// `propulsion.vacuum.hydrolox`). Always a declared section with no
     /// subsections, or a subsection ([`crate::defs`], groups.toml).
     pub group: String,
     /// Provisional values standing in for a part of Nova's own.

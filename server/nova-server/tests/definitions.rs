@@ -537,6 +537,36 @@ fn groups_declared_twice_or_with_a_bad_key_are_refused() {
 }
 
 #[test]
+fn groups_that_cannot_be_read_are_one_problem_not_one_per_part() {
+    let parts = |groups: Option<&str>| {
+        let mut files: Vec<defs::SourceFile> = ["one", "two", "three"]
+            .iter()
+            .map(|n| defs::SourceFile { path: format!("Data/Parts/{n}.toml"), text: format!("part = \"{n}\"\ngroup = \"tanks.xenon\"\ndry_mass_kg = 1\n") })
+            .collect();
+        if let Some(g) = groups {
+            files.push(defs::SourceFile { path: "Data/Parts/groups.toml".into(), text: g.into() });
+        }
+        Catalog::from_sources(None, &files, "test")
+    };
+    // A groups file that is wrong: its own problem, and nothing for the parts.
+    let c = parts(Some(&GROUPS.replacen("key = \"xenon\"", "key = \"Xenon\"", 1)));
+    assert_eq!(c.problems().len(), 1, "{:?}", c.problems());
+    assert!(c.problems()[0].starts_with("Data/Parts/groups.toml:") && c.problems()[0].contains("is not a key"), "{}", c.problems()[0]);
+    // One that is not TOML at all.
+    let c = parts(Some("[[category]\nkey = \"tanks\"\n"));
+    assert_eq!(c.problems().len(), 1, "{:?}", c.problems());
+    assert!(c.problems()[0].starts_with("Data/Parts/groups.toml:"), "{}", c.problems()[0]);
+    // One that is not TOML of groups.
+    let c = parts(Some("[[category]]\nkey = \"tanks\"\n"));
+    assert_eq!(c.problems().len(), 1, "{:?}", c.problems());
+    assert!(c.problems()[0].starts_with("Data/Parts/groups.toml:") && c.problems()[0].contains("title"), "{}", c.problems()[0]);
+    // None at all: said once.
+    let c = parts(None);
+    assert_eq!(c.problems().len(), 1, "{:?}", c.problems());
+    assert!(c.problems()[0].contains("no file declares the groups"), "{}", c.problems()[0]);
+}
+
+#[test]
 fn the_catalogue_keeps_the_declared_order() {
     let c = grouped(GROUPS, "group = \"tanks.xenon\"\n");
     assert_eq!(c.problems(), &[] as &[String]);
