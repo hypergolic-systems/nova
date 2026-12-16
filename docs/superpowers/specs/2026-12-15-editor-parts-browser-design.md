@@ -11,7 +11,7 @@ The UI is a copy of KAD's parts browser (`~/dev/kad`, `ui/apps/kad/src/PartBrows
 ## Goals
 
 - A column at the left edge of the editor (layout A of the mockup, `/home/alx/dev/nova/target/mockups/parts-browser.html`, untracked), where stock's list was. The rack stays at the right.
-- Categories down the side, a grid of tiles in the chosen category divided into groups, and a search field. A tile is the part's still picture and its title.
+- Categories down the side, the chosen category's parts in collapsible sections and subsections of tiles, and a search field. A tile is the part's still picture and its title.
 - Pointing at a tile shows the part's card (EDIT-36, ENG-22) beside the browser, with the part turning in it.
 - Clicking a tile puts the part in the player's hand; stock's editor attaches it as it does today. While a part (or a subtree taken off the craft) is held, clicking anywhere in the browser, a tile included, throws it away and picks nothing up, as stock's list does (`EditorLogic.OnPartListIconTap`). *(My call: KAD's replace-in-one-click is not copied, since one click would then end a carried subtree's ids, configuration and staging places.)*
 - The categories, the groups and which part is in which are designed data in Nova's definition files, served on `CATALOG`. The UI draws whatever the catalogue gives; no group (diameter included) is special to it.
@@ -50,14 +50,24 @@ For the turning part: the part camera lives in Nova (`Nova.Client.Dragonglass`),
 
 ### Data: categories and groups
 
-- One file, `data/Parts/groups.toml` *(name my call)*, declares the categories and, under each, its groups, in display order, each with a key and a title. Its format is documented in `defs.rs` with the rest.
-- Every part definition names its group with one key: `group = "<category>.<group>"`. A part with no `group`, or one naming a group that is not declared, is an error in that file (refuses the game). The fixtures under `server/nova-server/fixtures` get groups too.
+- The hierarchy is KAD's (owner's decision): a category list down the side; inside a category, collapsible sections; inside a section, optional collapsible subsections; then the tiles.
+- One file, `data/Parts/groups.toml`, declares the categories, their sections and any subsections, in display order, each with a key and a title. Its format is documented in `defs.rs` with the rest.
+- Every part definition names its full path with one key: `group = "avionics.communication"`, or with a subsection `group = "tanks.methalox.1.25m"`. A part with no `group`, or one naming a path that is not declared, is an error in that file (refuses the game). The fixtures under `server/nova-server/fixtures` get groups too. A category or section with no part in the catalogue is not shown.
+- The taxonomy (owner-approved; the builder places all 223 definitions in it and the owner corrects placements at review):
+  - **Avionics:** Probe cores · Attitude (reaction wheels, RCS) · Communication (antennas)
+  - **Crew:** Command (pods, cockpits) · Living (cupola) · Airlocks
+  - **Propulsion:** by class (booster, sustainer, vacuum, solid, ion), subsections by propellant
+  - **Tanks:** by contents (kerolox, methalox, hydrolox, hypergolic, monopropellant, xenon), subsections by size
+  - **Power:** Storage (batteries) · Generation (solar, RTG, fuel cells) · Heat (radiators)
+  - **Aeronautics:** declared, nothing designed yet
+  - **Structural:** Coupling (decouplers, docking ports) · Landing (legs) · Lights
+  - **Science:** Instruments (thermometer, Mystery Goo) · Data storage
 - `data/Parts` is hand-maintained from now on: the `port` command and `just port-parts`, its stale check, the test holding definitions to the converter's output and the header / `# Hand-ported` requirement are removed. `legacy/configs/overrides` is deleted (owner's decision), and with it everything in `tools/stock-census` that reads it: `port.rs`'s comparison code, the census README's tables built from the port (removed, dropped, patch counts) and the tests comparing definitions with the converter's output. The census keeps what it learns from KSP's parts and Nova's definitions. CLAUDE.md and `specs/part-data.md` change with it.
 - The taxonomy is drafted by the builder for all 223 definitions and corrected by the owner at review. Starting proposal *(my call)*: Command (pods, probe cores, reaction wheels), Engines (by class then propellant: booster kerolox, booster hypergolic, sustainer, vacuum methalox, vacuum hydrolox, solid, ionic), Tanks (by size: 0.625 m, 1.25 m, 2.5 m, 3.75 m, radial, Mk2/Mk3 as they exist), Power (batteries, solar, RTG, fuel cells), Coupling (decouplers, docking ports), Utility (RCS, antennas, legs, lights, radiators, science).
 
 ### Server
 
-- `CATALOG` gains the categories with their groups in order (key, title) and each `PartInfo` gains its group key. The browser shows the parts the catalogue lists. Two of them are parts stock hides from its own list (`Size2LFB`, `HighGainAntenna5`: `TechHidden`, `category = none`); they have a Nova design, so Nova's browser shows them like any other *(my call)*.
+- `CATALOG` gains the declared tree in order (key, title per node) and each `PartInfo` gains its group path. The browser shows the parts the catalogue lists. Two of them are parts stock hides from its own list (`Size2LFB`, `HighGainAntenna5`: `TechHidden`, `category = none`); they have a Nova design, so Nova's browser shows them like any other *(my call)*.
 - Two new `EditorActionKind`s (with a new string field for the part name; `arg` is a `uint32`; both protocol versions bump): pick a part up by name, and throw away the held part. The server refuses a pick for a part not in the catalogue (message names the part by title where it has one) and passes the rest to KSP as the existing `EditorAction` directive. Neither touches the craft document: a part enters the document when stock's editor attaches it and the structure report says so, as today.
 
 ### Plugin (`Nova.Client`)
@@ -95,4 +105,4 @@ For the turning part: the part camera lives in Nova (`Nova.Client.Dragonglass`),
 
 ## Left to the builder
 
-The exact group taxonomy (draft for the owner), file and component names, how the camera is lit and framed (stock's tooltip camera is the reference), the frame rate of the turning stream, the topic shape of the pictures, and the order of work (the pictures and the turning part depend on nothing else and can go in parallel with the data and server work).
+Placing each part in the taxonomy (the owner corrects at review), file and component names, how the camera is lit and framed (stock's tooltip camera is the reference), the frame rate of the turning stream, the topic shape of the pictures, and the order of work (the pictures and the turning part depend on nothing else and can go in parallel with the data and server work).
