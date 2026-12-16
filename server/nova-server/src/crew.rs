@@ -51,9 +51,16 @@ impl From<&nova_proto::control::LaunchSeatPick> for SeatPick {
     }
 }
 
-/// The trait a seat's title names, if it is a preset.
+/// The trait a seat's title names, if it is a preset, in any case (as
+/// "Passenger" is read in any case).
 fn preset(title: &str) -> Option<Trait> {
-    PRESETS.into_iter().find(|t| t.name() == title)
+    PRESETS.into_iter().find(|t| t.name().eq_ignore_ascii_case(title))
+}
+
+/// `noun` with its indefinite article: "an Engineer", "a Pilot".
+fn a_or_an(noun: &str) -> String {
+    let vowel = noun.chars().next().is_some_and(|c| "aeiouAEIOU".contains(c));
+    format!("{} {noun}", if vowel { "an" } else { "a" })
 }
 
 /// Every seat of `craft`: the titled ones first, then the untitled, each
@@ -160,7 +167,7 @@ pub fn warnings(row: &SeatRow, kerbal: Option<&Kerbal>) -> Vec<String> {
     let Some(k) = kerbal else { return Vec::new() };
     let mut out = Vec::new();
     if preset(&row.title).is_some_and(|t| t != k.r#trait) {
-        out.push(format!("{} is a {}, not a {}", k.name, k.r#trait.name(), row.title));
+        out.push(format!("{} is {}, not {}", k.name, a_or_an(k.r#trait.name()), a_or_an(&row.title)));
     }
     if row.console == Some(Console::Flight) && !k.can_fly() {
         out.push(format!("{} cannot fly: this seat is the flight controls", k.name));
@@ -206,6 +213,22 @@ mod tests {
         let got = prefill(&rows, &available);
         let names: Vec<Option<&str>> = got.iter().map(|n| n.as_deref()).collect();
         assert_eq!(names, [Some("Jebediah Kerman"), Some("Bob Kerman"), None, Some("Valentina Kerman"), Some("Bill Kerman")]);
+    }
+
+    /// CREW-14: a preset title is read in any case, for the pre-fill and
+    /// for the warning; the warning's articles follow their nouns.
+    #[test]
+    fn presets_are_read_in_any_case_and_warnings_are_grammatical() {
+        let roster = starting_roster();
+        let available: Vec<&Kerbal> = roster.iter().collect();
+        let rows = [row(0, 0, "engineer", None), row(0, 1, "PILOT", None)];
+        let names: Vec<Option<String>> = prefill(&rows, &available);
+        assert_eq!(names, [Some("Bill Kerman".to_string()), Some("Jebediah Kerman".to_string())], "by trait, whatever the case");
+        let k = |name: &str| roster.iter().find(|k| k.name == name).unwrap();
+        assert_eq!(warnings(&row(0, 0, "Pilot", None), Some(k("Bill Kerman"))), vec!["Bill Kerman is an Engineer, not a Pilot"]);
+        assert_eq!(warnings(&row(0, 0, "engineer", None), Some(k("Jebediah Kerman"))), vec!["Jebediah Kerman is a Pilot, not an engineer"]);
+        assert!(warnings(&row(0, 0, "pilot", None), Some(k("Jebediah Kerman"))).is_empty(), "a match in another case is no mismatch");
+        assert!(warnings(&row(0, 0, "Commander", None), Some(k("Bill Kerman"))).is_empty(), "not a preset");
     }
 
     #[test]

@@ -122,6 +122,10 @@ const ROSTER: readonly MockKerbal[] = [
   { name: 'Valentina Kerman', trait: 'Pilot', veteran: true },
 ];
 const PRESET_TRAITS = ['Pilot', 'Engineer', 'Scientist'];
+/** The trait a seat's title names, in any case (crew.rs `preset`). */
+const preset = (title: string): string | undefined => PRESET_TRAITS.find((t) => t.toLowerCase() === title.toLowerCase());
+/** A noun with its indefinite article (crew.rs `a_or_an`). */
+const aOrAn = (noun: string): string => `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
 
 /** Every seat of a craft about to go up, titled first (crew.rs `seat_rows`). */
 function seatRows(crafts: readonly { slot: number; craft: MockCraft; payload: string }[]): MockSeatRow[] {
@@ -141,12 +145,13 @@ function prefill(rows: readonly MockSeatRow[], available: readonly MockKerbal[])
   const seated = rows.map(() => '');
   const taken = new Set<string>();
   rows.forEach((r, i) => {
-    if (!PRESET_TRAITS.includes(r.title)) return;
-    const k = available.find((k) => k.trait === r.title && !taken.has(k.name));
+    const t = preset(r.title);
+    if (!t) return;
+    const k = available.find((k) => k.trait === t && !taken.has(k.name));
     if (k) { taken.add(k.name); seated[i] = k.name; }
   });
   rows.forEach((r, i) => {
-    if (r.title === '' || PRESET_TRAITS.includes(r.title)) return;
+    if (r.title === '' || preset(r.title)) return;
     const k = available.find((k) => !taken.has(k.name));
     if (k) { taken.add(k.name); seated[i] = k.name; }
   });
@@ -168,7 +173,8 @@ function seatWarnings(row: MockSeatRow, name: string): string[] {
   const k = ROSTER.find((k) => k.name === name);
   if (!k) return [];
   const out: string[] = [];
-  if (PRESET_TRAITS.includes(row.title) && row.title !== k.trait) out.push(`${k.name} is a ${k.trait}, not a ${row.title}`);
+  const t = preset(row.title);
+  if (t && t !== k.trait) out.push(`${k.name} is ${aOrAn(k.trait)}, not ${aOrAn(row.title)}`);
   if (row.console === 'flight' && k.trait !== 'Pilot') out.push(`${k.name} cannot fly: this seat is the flight controls`);
   return out;
 }
