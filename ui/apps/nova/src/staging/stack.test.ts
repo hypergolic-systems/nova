@@ -457,6 +457,30 @@ describe('the capped flight stack (STAGE-64)', () => {
     expect(s.rows()).toHaveLength(3);
   });
 
+  it('keeps the next stage in view when it opens, and when it comes up open (STAGE-27)', async () => {
+    const proto = Element.prototype as unknown as { scrollIntoView?: (o?: unknown) => void };
+    const had = proto.scrollIntoView;
+    const scrolled: Element[] = [];
+    proto.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      const f = await flight();
+      await f.addStage();
+      await f.addStage();
+      const lit = () => document.querySelector('.stage-card--active');
+      scrolled.length = 0;
+      f.stack().toggleMore();
+      expect(scrolled.at(-1)).toBe(lit());
+      // Entering flight with it kept open: the stack is open from the first
+      // drawing, and the next stage is brought into view once all are drawn.
+      scrolled.length = 0;
+      const again = f.remount();
+      await until('the stages again', () => again.rows().length === 4);
+      expect(scrolled.at(-1)).toBe(lit());
+    } finally {
+      proto.scrollIntoView = had;
+    }
+  });
+
   it('keeps its expanded state', async () => {
     const f = await flight();
     await f.addStage();

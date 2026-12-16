@@ -60,15 +60,17 @@
 
   const stages = $derived(model.stages);
 
-  let expanded = $state(false);
-  $effect(() => {
-    if (!cap) return;
+  // Read before the first drawing, so a stack kept open is open from the
+  // start (and keep-in-view below sees every card).
+  function storedOpen(): boolean {
+    if (!cap) return false;
     try {
-      expanded = localStorage.getItem(cap.storageKey) === '1';
+      return localStorage.getItem(cap.storageKey) === '1';
     } catch {
-      /* disabled storage: closed */
+      return false; /* disabled storage: closed */
     }
-  });
+  }
+  let expanded = $state(storedOpen());
   function toggleExpanded(): void {
     expanded = !expanded;
     if (!cap) return;
@@ -117,6 +119,9 @@
   $effect(() => {
     void model.next;
     void stages.length;
+    // Opening or closing the capped stack changes what is drawn above the
+    // next stage: bring it back into view (STAGE-27).
+    void drawn.length;
     if (!container || model.mode !== 'live') return;
     const cards = container.querySelectorAll<HTMLElement>('[data-stage-id]');
     const bottom = cards[cards.length - 1];
