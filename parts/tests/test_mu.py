@@ -8,8 +8,13 @@ import pytest
 
 from nova_parts.mu import (
     MU_VERSION,
+    AnimationType,
+    MuAnimation,
+    MuAnimationClip,
+    MuAnimationCurve,
     MuBoxCollider,
     MuCapsuleCollider,
+    MuKeyframe,
     MuMaterial,
     MuMesh,
     MuMeshCollider,
@@ -23,6 +28,7 @@ from nova_parts.mu import (
     MuTexture,
     ShaderPropertyType,
     TextureType,
+    WrapMode,
     dumps_mu,
     loads_mu,
     read_mu,
@@ -122,6 +128,50 @@ def test_mu_v4_roundtrip_all_components() -> None:
     assert len(parsed.materials[0].properties) == 6
     assert parsed.textures == model.textures
     assert "visual" in summarize_mu(parsed)
+
+
+def test_mu_v4_roundtrip_animation() -> None:
+    anim = MuAnimation(
+        clips=[
+            MuAnimationClip(
+                name="Deploy",
+                bounds_center=(0.0, 0.5, 0.0),
+                bounds_size=(2.0, 1.0, 0.5),
+                wrap_mode=WrapMode.CLAMP_FOREVER,
+                curves=[
+                    MuAnimationCurve(
+                        path="hinge/wing",
+                        property="localRotation.y",
+                        anim_type=AnimationType.TRANSFORM,
+                        pre_wrap_mode=WrapMode.CLAMP_FOREVER,
+                        post_wrap_mode=WrapMode.CLAMP_FOREVER,
+                        keys=[
+                            MuKeyframe(time=0.0, value=0.0, in_tangent=0.0, out_tangent=0.5),
+                            MuKeyframe(time=2.0, value=0.70710677, in_tangent=0.5, out_tangent=0.0),
+                        ],
+                    )
+                ],
+            )
+        ],
+        default_clip="Deploy",
+        play_automatically=False,
+    )
+    model = MuModel(
+        name="deployable",
+        root=MuObject(name="deployable", animation=anim),
+    )
+    parsed = loads_mu(dumps_mu(model))
+    assert parsed.root.animation is not None
+    assert parsed.root.animation.default_clip == "Deploy"
+    assert parsed.root.animation.play_automatically is False
+    assert len(parsed.root.animation.clips) == 1
+    clip = parsed.root.animation.clips[0]
+    assert clip.name == "Deploy"
+    assert clip.bounds_size == pytest.approx((2.0, 1.0, 0.5))
+    assert len(clip.curves) == 1
+    assert clip.curves[0].path == "hinge/wing"
+    assert clip.curves[0].keys[1].value == pytest.approx(0.70710677, abs=1e-5)
+    assert "anim=['Deploy']" in summarize_mu(parsed)
 
 
 def test_renderer_rejects_multiple_materials() -> None:

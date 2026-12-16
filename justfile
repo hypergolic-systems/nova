@@ -320,6 +320,14 @@ parts-list:
 parts-inspect file:
     uv run --project parts nova-parts inspect "{{file}}"
 
+# Render a fast 2x2 shaded preview sheet PNG (default: tmp/<part>-preview.png, no KSP needed).
+parts-render part out="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dest="{{out}}"
+    [ -n "$dest" ] || dest="tmp/{{part}}-preview.png"
+    uv run --project parts nova-parts render "{{part}}" -o "$dest"
+
 # Run the Python unit and invariant tests for the build123d -> KSP pipeline.
 parts-test *args:
     uv run --project parts pytest "$@"

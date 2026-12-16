@@ -176,3 +176,18 @@ jobs:
       - name: Test
         run: just ui-test-server
 
+  parts:
+    name: Parts pipeline (build123d -> KSP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "parts/uv.lock"
+      - uses: extractions/setup-just@v2
+      - name: Test parts pipeline
+        run: just parts-test
+      - name: Build parts
+        run: just parts-build
+

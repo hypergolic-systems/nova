@@ -45,9 +45,10 @@ def test_nova_truss_builds_cleanly(tmp_path: Path) -> None:
             navg = n[tris[:, 0]] + n[tris[:, 1]] + n[tris[:, 2]]
             assert np.all(np.einsum("ij,ij->i", cross, navg) > 0.0)
 
-    # Verify .cfg contains flush attach nodes and well-formed DRAG_CUBE
+    # Verify .cfg uses shared Assets/ MODEL node, flush attach nodes, and well-formed DRAG_CUBE
     cfg = built.cfg_path.read_text(encoding="utf-8")
     assert "name = novaTruss" in cfg
+    assert "model = Nova/Parts/Assets/novaTruss" in cfg
     assert "node_stack_top = 0, 1, 0, 0, 1, 0, 1" in cfg
     assert "node_stack_bottom = 0, -1, 0, 0, -1, 0, 1" in cfg
     m = re.search(r"cube = Default, (.+)", cfg)

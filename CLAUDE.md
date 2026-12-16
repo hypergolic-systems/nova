@@ -101,6 +101,9 @@ just ui-bootstrap     # symlink Dragonglass into ui/external + npm install
 just ui-proto         # regenerate TypeScript bindings from proto/nova_topics.proto (output is gitignored)
 just ui-typecheck
 just ui-build
+just parts-build      # build Nova's build123d KSP parts (.mu, shared textures, PART .cfg) into parts/build/
+just parts-test       # Python unit and invariant tests for the parts pipeline
+just parts-render <p> # fast 2x2 offscreen preview sheet -> tmp/<p>-preview.png (no KSP needed)
 just dist             # release/Nova.zip of the OLD mod
 just install ./game   # build + install the old mod into a KSP directory
 ```
@@ -277,8 +280,9 @@ legacy/                 # the OLD design, kept for porting only. Do not extend
 data/                   # Nova's definition files (TOML), installed as GameData/Nova/Data. Checked in and
                         #   hand-owned: Resources/Nova.toml, Parts/Stock/, Parts/Restock/ and Parts/Nova/ (one file
                         #   per part that has a design; maintained by hand)
-parts/                  # Nova's own parts' KSP PART configs (NovaPayload, NovaPayloadAdapter), installed as
-                        #   GameData/Nova/Parts
+parts/                  # Nova's own KSP parts: static PART configs (NovaPayload, NovaPayloadAdapter) and the
+                        #   build123d -> KSP pipeline (uv + Python 3.12: nova_parts/ library + defs/ part models;
+                        #   builds to gitignored parts/build/); both install into GameData/Nova/Parts/
 proto/
   nova.proto            # persistence schema for .nvs (save) and .nvc (craft); shared by C# and Rust
   nova_control.proto    # control channel, KSP client <-> server
