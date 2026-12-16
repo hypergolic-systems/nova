@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::catalog::{Catalog, Console, CraftDef};
-use crate::world::{Fate, Kerbal, PartId, Trait};
+use crate::world::{self, Fate, Kerbal, PartId, Trait};
 
 /// The seat titles that are a trait's name: a seat with one is pre-filled
 /// with a kerbal of that trait, and a kerbal of another trait in it is
@@ -37,6 +37,18 @@ pub struct SeatPick {
     pub part: PartId,
     pub seat: u32,
     pub kerbal: String,
+}
+
+impl From<&nova_proto::topics::SeatPick> for SeatPick {
+    fn from(p: &nova_proto::topics::SeatPick) -> SeatPick {
+        SeatPick { slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal.clone() }
+    }
+}
+
+impl From<&nova_proto::control::LaunchSeatPick> for SeatPick {
+    fn from(p: &nova_proto::control::LaunchSeatPick) -> SeatPick {
+        SeatPick { slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal.clone() }
+    }
 }
 
 /// The trait a seat's title names, if it is a preset.
@@ -164,13 +176,17 @@ pub fn authority_warning(catalog: &Catalog, craft: &CraftDef, seated: &[Option<S
     if rows.is_empty() {
         return None;
     }
-    let defs: Vec<_> = craft.parts.iter().filter_map(|p| catalog.part(&p.part)).collect();
-    let hardware = defs.iter().any(|d| d.command || d.seats.iter().any(|s| s.console.is_some()));
-    let core = defs.iter().any(|d| d.command && d.seats.is_empty());
-    let pilot = rows.iter().zip(seated).any(|(row, name)| {
-        row.console == Some(Console::Flight) && name.as_ref().is_some_and(|n| roster.iter().any(|k| &k.name == n && k.can_fly()))
-    });
-    (hardware && !core && !pilot).then(|| format!("{} has no pilot at its flight controls and no probe core: it cannot be flown", craft.title))
+    // Each part's seats as they would be filled: the vessel's rules, on the craft.
+    let defs: Vec<_> = craft.parts.iter().map(|p| catalog.part(&p.part)).collect();
+    let mut crews: Vec<Vec<Option<String>>> = defs.iter().map(|d| vec![None; d.map_or(0, |d| d.seats.len())]).collect();
+    for (row, name) in rows.iter().zip(seated) {
+        if let Some(seat) = crews.get_mut(row.index).and_then(|c| c.get_mut(row.seat as usize)) {
+            seat.clone_from(name);
+        }
+    }
+    let parts = || defs.iter().zip(&crews).filter_map(|(d, c)| d.map(|d| (&**d, c.as_slice())));
+    let hardware = parts().any(|(d, _)| world::has_command_hardware(d));
+    (hardware && !world::controllable(parts(), roster)).then(|| format!("{} has no pilot at its flight controls and no probe core: it cannot be flown", craft.title))
 }
 
 #[cfg(test)]

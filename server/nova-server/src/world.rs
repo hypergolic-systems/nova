@@ -562,6 +562,32 @@ pub struct Vessel {
     pub fault: Option<String>,
 }
 
+/// Whether a kerbal who can fly sits in one of this part's seats at
+/// `console`; `crew` is its seats' occupants, in seat order.
+pub fn pilot_at(def: &PartDef, crew: &[Option<String>], roster: &[Kerbal], console: catalog::Console) -> bool {
+    def.seats.iter().zip(crew).any(|(seat, name)| seat.console == Some(console) && name.as_ref().is_some_and(|n| roster.iter().any(|k| &k.name == n && k.can_fly())))
+}
+
+/// Whether the part is a core: a command part with no seats, commanded
+/// with a store or without one.
+pub fn is_core(def: &PartDef) -> bool {
+    def.command && def.seats.is_empty()
+}
+
+/// Whether the part is something to command from: a command part, or one
+/// with a seat at a console.
+pub fn has_command_hardware(def: &PartDef) -> bool {
+    def.command || def.seats.iter().any(|s| s.console.is_some())
+}
+
+/// Whether parts crewed so could have authority: a kerbal who can fly at
+/// Flight Controls, or a core (crew seats design §4). The one rule behind
+/// [`Vessel::controllable`] and the Launch dialog's warning
+/// ([`crate::crew::authority_warning`]).
+pub fn controllable<'a>(mut parts: impl Iterator<Item = (&'a PartDef, &'a [Option<String>])>, roster: &[Kerbal]) -> bool {
+    parts.any(|(def, crew)| pilot_at(def, crew, roster, catalog::Console::Flight) || is_core(def))
+}
+
 impl Vessel {
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|p| p.id == id)
@@ -585,26 +611,27 @@ impl Vessel {
         self.part_mut(id)
     }
 
+    /// Its parts' definitions with the crew in their seats: what the
+    /// command rules ([`pilot_at`], [`is_core`], [`controllable`]) read.
+    fn crewed_parts(&self) -> impl Iterator<Item = (&PartDef, &[Option<String>])> {
+        self.parts.iter().filter_map(|p| p.def().map(|d| (d, p.crew.as_slice())))
+    }
+
     /// Whether a kerbal who can fly sits in a seat at `console`.
     pub fn pilot_at(&self, roster: &[Kerbal], console: catalog::Console) -> bool {
-        self.parts.iter().any(|p| {
-            let Some(def) = p.def() else { return false };
-            def.seats.iter().zip(&p.crew).any(|(seat, name)| {
-                seat.console == Some(console) && name.as_ref().is_some_and(|n| roster.iter().any(|k| &k.name == n && k.can_fly()))
-            })
-        })
+        self.crewed_parts().any(|(def, crew)| pilot_at(def, crew, roster, console))
     }
 
     /// Its cores: command parts with no seats, commanded with a store or
     /// without one.
     fn cores(&self) -> impl Iterator<Item = &Part> {
-        self.parts.iter().filter(|p| p.def().is_some_and(|d| d.command && d.seats.is_empty()))
+        self.parts.iter().filter(|p| p.def().is_some_and(is_core))
     }
 
     /// Whether it has anything to command it from: a command part, or a
     /// seat at a console. Wreckage and a dropped stage have neither.
     pub fn has_command_hardware(&self) -> bool {
-        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command || d.seats.iter().any(|s| s.console.is_some())))
+        self.parts.iter().any(|p| p.def().is_some_and(has_command_hardware))
     }
 
     /// Where the vessel's authority comes from at `ut` (CMD-5, crew seats
@@ -633,7 +660,7 @@ impl Vessel {
     /// Controls, or a core (crew seats design §4). An empty crewed pod
     /// cannot be controlled.
     pub fn controllable(&self, roster: &[Kerbal]) -> bool {
-        self.pilot_at(roster, catalog::Console::Flight) || self.cores().next().is_some()
+        controllable(self.crewed_parts(), roster)
     }
 
     pub fn root(&self) -> PartId {
@@ -1525,7 +1552,8 @@ impl World {
         for (part, seat, name) in seated {
             let seats = v.parts.get(*part).and_then(|p| p.def()).map_or(0, |d| d.seats.len());
             if *seat as usize >= seats {
-                return Err(WorldError::Invalid(format!("{} has no seat {seat} in its part {part}", v.name)));
+                let title = v.parts.get(*part).and_then(|p| p.def()).map_or("part", |d| d.title.as_str());
+                return Err(WorldError::Invalid(format!("{}'s {title} has no seat {}", v.name, seat + 1)));
             }
             if !available.contains(name) {
                 return Err(WorldError::Invalid(format!("{name} is not available")));

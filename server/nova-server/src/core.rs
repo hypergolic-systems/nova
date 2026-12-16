@@ -182,7 +182,7 @@ struct Mission {
 
 /// A draft's picks of seats.
 fn draft_picks(draft: &tp::LaunchDraft) -> Vec<crew::SeatPick> {
-    draft.crew.iter().map(|p| crew::SeatPick { slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal.clone() }).collect()
+    draft.crew.iter().map(crew::SeatPick::from).collect()
 }
 
 /// The seats taken, as [`World::seat_crew`] takes them: (part index, seat,
@@ -3294,8 +3294,7 @@ impl Core {
         // Its crew (CREW-2, crew seats design §3): the seats named, or the
         // server's pre-fill.
         let rows = crew::seat_rows(&self.catalog, &craft, &[]);
-        let picks: Vec<crew::SeatPick> =
-            launch.crew.iter().map(|p| crew::SeatPick { slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal.clone() }).collect();
+        let picks: Vec<crew::SeatPick> = launch.crew.iter().map(crew::SeatPick::from).collect();
         let seated = match self.choose_crew(&rows, (!picks.is_empty()).then_some(picks.as_slice())) {
             Ok(seated) => seated,
             Err(why) => return Outcome::new(cp::Status::Refused, why),

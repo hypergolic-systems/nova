@@ -992,8 +992,12 @@ message LaunchDraft {
   // launch). A pick naming a seat the vehicle does not have is dropped.
   repeated SeatPick crew = 4;
   // Whether the player has chosen the crew; false: the server's pre-fill,
-  // and `crew` is not read. When a payload changes, the server keeps the
-  // picks of the other slots and pre-fills the new payload's seats.
+  // and `crew` is not read. When a SetLaunchDraft changes a slot's payload
+  // (from the draft the server holds), the picks for that slot are dropped,
+  // even those sent with it, and its seats are pre-filled again from the
+  // kerbals the other picks leave; the other slots' picks are kept where
+  // their seats still exist. LaunchSetup.draft shows the result. Another
+  // launcher clears `crew` and `set_crew`.
   bool set_crew = 5;
 }
 
