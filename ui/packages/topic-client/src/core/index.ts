@@ -30,6 +30,7 @@ export {
   BodiesTopic,
   VesselOrbitTopic,
   VesselStagingTopic,
+  VesselCommsTopic,
   EditorCraftTopic,
   CatalogTopic,
   CraftFilesTopic,

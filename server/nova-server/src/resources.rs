@@ -189,11 +189,13 @@ pub struct Changes {
     pub output: BTreeSet<PartId>,
     /// The vessel's fault state.
     pub summary: bool,
+    /// An antenna deployed, retracted, tripped or recovered (COMM-3, COMM-7).
+    pub comms: bool,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.tanks.is_empty() && self.power.is_empty() && self.output.is_empty() && !self.summary
+        self.tanks.is_empty() && self.power.is_empty() && self.output.is_empty() && !self.summary && !self.comms
     }
 
     /// Add what `other` names.
@@ -202,6 +204,7 @@ impl Changes {
         self.power.extend(other.power);
         self.output.extend(other.output);
         self.summary |= other.summary;
+        self.comms |= other.comms;
     }
 }
 
@@ -243,6 +246,8 @@ enum ProcessKey {
     Refill(PartId),
     TestLoad(PartId),
     Light(PartId),
+    /// An antenna drawing transmit power in relay mode or while originating (COMM-5, COMM-6).
+    Antenna(PartId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -250,6 +255,9 @@ enum WatchKey {
     /// A fuel cell's controller, on the total of these batteries.
     CellStart { cell: PartId, batteries: Vec<PartId> },
     CellStop { cell: PartId, batteries: Vec<PartId> },
+    /// Tripped antenna auto-recovery on total battery charge rising above
+    /// [`catalog::ANTENNA_RECOVERY_FRACTION`] (COMM-7).
+    AntennaRecover { batteries: Vec<PartId> },
     RefillStart(PartId),
     RefillStop(PartId),
     LowRaise(PartId),
@@ -423,6 +431,11 @@ impl Layout {
                 b.process(Process::load(CLASS_LOW).named("light").input(bus, def.light_watts));
                 processes.push((ProcessKey::Light(part.id), def.light_watts));
             }
+            if let Some(antenna) = def.antenna.as_ref().filter(|a| a.tx_power_w > 0.0) {
+                let demand = if part.antenna_wants_power() { 1.0 } else { 0.0 };
+                b.process(Process::load(CLASS_LOW).named("antenna").demand(demand).input(bus, antenna.tx_power_w));
+                processes.push((ProcessKey::Antenna(part.id), antenna.tx_power_w));
+            }
             if def.generator_watts > 0.0 {
                 let demand = generator_demand(part, ut);
                 b.process(Process::producer(GENERATOR_RANK).named("generator").demand(demand).output(bus, def.generator_watts));
@@ -503,11 +516,14 @@ fn solar_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
 }
 
 /// The next time a part of `vessel` changes on its own after `ut`: a panel
-/// ends a move, an RTG takes a step of decay.
+/// or antenna ends a move, an RTG takes a step of decay.
 fn next_local_change(vessel: &Vessel, ut: f64) -> f64 {
     let mut next = f64::INFINITY;
     for p in &vessel.parts {
         if let Some(end) = p.deploy.as_ref().and_then(|d| d.ends()) {
+            next = next.min(end);
+        }
+        if let Some(end) = p.antenna_deploy.as_ref().and_then(|d| d.ends()) {
             next = next.min(end);
         }
         if let (Some(half_life), Some(since), true) =
@@ -519,16 +535,25 @@ fn next_local_change(vessel: &Vessel, ut: f64) -> f64 {
     next
 }
 
-/// Settle the moves of `vessel`'s panels that have ended by `ut`. The
-/// parts that did.
-fn settle_deploys(vessel: &mut Vessel, ut: f64) -> Vec<PartId> {
+/// Settle the moves of `vessel`'s panels and antennas that have ended by
+/// `ut`. Returns `(all_settled, any_antenna_settled)`.
+fn settle_deploys(vessel: &mut Vessel, ut: f64) -> (Vec<PartId>, bool) {
     let mut settled = Vec::new();
+    let mut antenna_settled = false;
     for p in &mut vessel.parts {
+        let mut hit = false;
         if p.deploy.as_mut().is_some_and(|d| d.settle(ut)) {
+            hit = true;
+        }
+        if p.antenna_deploy.as_mut().is_some_and(|d| d.settle(ut)) {
+            hit = true;
+            antenna_settled = true;
+        }
+        if hit {
             settled.push(p.id);
         }
     }
-    settled
+    (settled, antenna_settled)
 }
 
 /// When a vessel on rails is in shadow: from `sunset + k·period` to
@@ -963,6 +988,12 @@ impl GroupSim {
                     wanted.insert(key, total_watch(fraction * total, direction, vec![]));
                 }
             }
+            if self.layout.processes.iter().any(|(k, _)| matches!(k, ProcessKey::Antenna(_))) {
+                wanted.insert(
+                    WatchKey::AntennaRecover { batteries: members.clone() },
+                    total_watch(catalog::ANTENNA_RECOVERY_FRACTION * total, Direction::Rising, vec![]),
+                );
+            }
         }
         for (i, (key, _)) in self.layout.processes.iter().enumerate() {
             let ProcessKey::FuelCell(cell) = *key else { continue };
@@ -1025,7 +1056,15 @@ impl GroupSim {
                 }
                 _ => {}
             }
-            let id = if w.stores.len() == 1 && !matches!(key, WatchKey::CellStart { .. } | WatchKey::CellStop { .. } | WatchKey::Gauge { battery: None, .. }) {
+            let id = if w.stores.len() == 1
+                && !matches!(
+                    key,
+                    WatchKey::CellStart { .. }
+                        | WatchKey::CellStop { .. }
+                        | WatchKey::AntennaRecover { .. }
+                        | WatchKey::Gauge { battery: None, .. }
+                )
+            {
                 self.sim.watch(w.stores[0], w.level, w.direction, w.actions)?
             } else {
                 self.sim.watch_total(&w.stores, w.level, w.direction, w.actions)?
@@ -1096,6 +1135,13 @@ impl GroupSim {
                 },
                 ProcessKey::TestLoad(part) => {
                     if vessel.part(part).is_some_and(|p| p.test_load) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                ProcessKey::Antenna(part) => {
+                    if vessel.part(part).is_some_and(|p| p.antenna_wants_power()) {
                         1.0
                     } else {
                         0.0
@@ -1236,7 +1282,8 @@ impl GroupSim {
                 | ProcessKey::FuelCell(part)
                 | ProcessKey::Refill(part)
                 | ProcessKey::TestLoad(part)
-                | ProcessKey::Light(part) => {
+                | ProcessKey::Light(part)
+                | ProcessKey::Antenna(part) => {
                     let running = self.sim.setpoint(id) > 0.0;
                     let Some(p) = self.part_mut(vessel, part) else { continue };
                     let mut devices = p.devices;
@@ -1247,6 +1294,7 @@ impl GroupSim {
                         ProcessKey::Refill(_) => devices.refill = snap(activity),
                         ProcessKey::TestLoad(_) => devices.test_load = snap(activity),
                         ProcessKey::Light(_) => devices.light = snap(activity),
+                        ProcessKey::Antenna(_) => devices.antenna = snap(activity),
                         _ => devices.fuel_cell = snap(activity),
                     }
                     let mut changed = false;
@@ -1410,12 +1458,131 @@ impl GroupSim {
         (self.sim.stores() + self.sim.processes()) as f64 * events
     }
 
+    /// Enforce `COMM-7` on every antenna of `vessel`: an antenna asking for
+    /// power that gets less than its full draw trips offline (demand -> 0)
+    /// rather than derating; a tripped antenna recovers automatically once
+    /// batteries reach [`catalog::ANTENNA_RECOVERY_FRACTION`] (or with no
+    /// battery) and the bus can sustain its full draw.
+    fn reconcile_antennas(
+        &mut self,
+        vessel: &mut Vessel,
+        touched: &mut Touched,
+        changes: &mut Changes,
+    ) -> Result<(), SimError> {
+        let antennas: Vec<(usize, PartId)> = self
+            .layout
+            .processes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (k, _))| match *k {
+                ProcessKey::Antenna(p) => Some((i, p)),
+                _ => None,
+            })
+            .collect();
+        if antennas.is_empty() {
+            return Ok(());
+        }
+
+        // Clear trip flag if the antenna was retracted: a folded antenna
+        // draws no power and resets its breaker.
+        for &(_, part_id) in &antennas {
+            if let Some(p) = self.part_mut(vessel, part_id) {
+                if p.antenna_tripped && !p.antenna_deployed() {
+                    p.antenna_tripped = false;
+                    changes.comms = true;
+                    changes.power.insert(part_id);
+                }
+            }
+        }
+
+        // Trip pass: any active antenna receiving less than full power trips.
+        let mut just_tripped: BTreeSet<PartId> = BTreeSet::new();
+        let mut to_trip: Vec<(usize, PartId)> = Vec::new();
+        for &(pi, part_id) in &antennas {
+            let id = ProcessId(pi);
+            if self.sim.setpoint(id) > 0.0 && self.sim.activity(id) < 1.0 - ACTIVITY_EPS {
+                to_trip.push((pi, part_id));
+            }
+        }
+        for (pi, part_id) in to_trip {
+            if let Some(p) = self.part_mut(vessel, part_id) {
+                p.antenna_tripped = true;
+            }
+            just_tripped.insert(part_id);
+            touched.note(&self.sim.set_demand(ProcessId(pi), 0.0)?);
+            changes.power.insert(part_id);
+            changes.comms = true;
+        }
+
+        // Recovery pass: tripped deployed antennas probe the bus once total
+        // battery charge is at/above the recovery threshold (or on a
+        // batteryless vessel). If the bus sustains full draw without starving
+        // any active antenna, the breaker resets; if the antenna is not
+        // currently demanding power (e.g. a non-relay antenna whose flow was
+        // dropped while tripped), its demand returns to 0 until comms uses it.
+        let candidates: Vec<(usize, PartId)> = antennas
+            .iter()
+            .copied()
+            .filter(|&(_, part_id)| {
+                !just_tripped.contains(&part_id)
+                    && vessel.part(part_id).is_some_and(|p| p.antenna_tripped && p.antenna_deployed())
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        let (mut bat_level, mut bat_cap) = (0.0, 0.0);
+        for (i, key) in self.layout.stores.iter().enumerate() {
+            if let StoreKey::Battery(part_id) = *key {
+                if let Some(b) = vessel.part(part_id).and_then(|p| p.battery.as_ref()) {
+                    bat_level += self.sim.level(StoreId(i));
+                    bat_cap += b.capacity;
+                }
+            }
+        }
+        if bat_cap > 0.0 && bat_level < catalog::ANTENNA_RECOVERY_FRACTION * bat_cap - TOTAL_ON_THRESHOLD * bat_cap {
+            return Ok(());
+        }
+
+        for (pi, part_id) in candidates {
+            let ev = self.sim.set_demand(ProcessId(pi), 1.0)?;
+            let all_full = antennas.iter().all(|&(ai, _)| {
+                let id = ProcessId(ai);
+                self.sim.setpoint(id) == 0.0 || self.sim.activity(id) >= 1.0 - ACTIVITY_EPS
+            });
+            if all_full {
+                let wants_now = vessel.part(part_id).is_some_and(|p| p.antenna_relay || p.antenna_originating);
+                if let Some(p) = self.part_mut(vessel, part_id) {
+                    p.antenna_tripped = false;
+                }
+                if wants_now {
+                    touched.note(&ev);
+                } else {
+                    let _ = self.sim.set_demand(ProcessId(pi), 0.0)?;
+                }
+                changes.power.insert(part_id);
+                changes.comms = true;
+            } else {
+                let _ = self.sim.set_demand(ProcessId(pi), 0.0)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
     /// but the group's own simulation and vessel: this is what a worker
     /// thread runs.
     fn advance(&mut self, vessel: &mut Vessel, bodies: &Ephemeris, ut: f64) -> Outcome {
         let mut touched = Touched::default();
         let mut out = Outcome { vessel: vessel.id, changes: Changes::default(), failure: None, out_of_budget: None };
+        let antenna_procs: Vec<usize> = self
+            .layout
+            .processes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (k, _))| matches!(k, ProcessKey::Antenna(_)).then_some(i))
+            .collect();
         // One sunlight window at a time: at the end of each the schedule is
         // worked out again for the next.
         for _ in 0..100_000 {
@@ -1423,28 +1590,59 @@ impl GroupSim {
             if !(ut > self.sim.time()) {
                 break;
             }
-            // Parts that change on their own (a panel ending a move, an
-            // RTG's decay) are brought in line at the time they do.
+            // Parts that change on their own (a panel or antenna ending a
+            // move, an RTG's decay) are brought in line at the time they do.
             let now = self.sim.time();
             let local = next_local_change(vessel, now);
             let target = ut.min(self.sun_until.max(now)).min(local.max(now));
             let skips = self.sim.stats().skips;
-            let result = self.sim.advance_with(target, &mut |e| touched.note(e));
+            let any_tripped = vessel.parts.iter().any(|p| p.antenna_tripped);
+            let watch_keys = &self.watch_keys;
+            let mut antenna_stop = false;
+            let result = if antenna_procs.is_empty() {
+                self.sim.advance_with(target, &mut |e| touched.note(e))
+            } else {
+                self.sim.advance_while(target, &mut |e| {
+                    touched.note(e);
+                    let tripped = e.processes.iter().any(|p| {
+                        antenna_procs.contains(&p.process.0) && p.demand > 0.0 && p.activity < 1.0 - ACTIVITY_EPS
+                    });
+                    let recover = any_tripped
+                        && e.causes.iter().any(|c| match c {
+                            Cause::Threshold { watch, .. } => {
+                                matches!(watch_keys.get(&watch.0), Some(WatchKey::AntennaRecover { .. }))
+                            }
+                            Cause::Scheduled { .. } => true,
+                            _ => false,
+                        });
+                    if tripped || recover {
+                        antenna_stop = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+            };
             if self.sim.stats().skips != skips {
                 // Whole cycles were skipped: every store is on a segment
                 // anchored after the skip, and no event said so.
                 touched = Touched::everything();
             }
             let result = match result {
+                Ok(_) if antenna_stop => self.reconcile_antennas(vessel, &mut touched, &mut out.changes).map(|()| true),
                 Ok(_) if target < ut => {
-                    let settled = settle_deploys(vessel, self.sim.time());
+                    let (settled, antenna_settled) = settle_deploys(vessel, self.sim.time());
+                    if antenna_settled {
+                        out.changes.comms = true;
+                    }
                     out.changes.power.extend(settled.iter().copied());
                     out.changes.output.extend(settled);
                     self.sync_sun(vessel, bodies, &mut touched)
                         .and_then(|()| self.sync_demands(vessel, &mut touched))
+                        .and_then(|()| self.reconcile_antennas(vessel, &mut touched, &mut out.changes))
                         .map(|()| true)
                 }
-                Ok(_) => Ok(false),
+                Ok(_) => self.reconcile_antennas(vessel, &mut touched, &mut out.changes).map(|()| false),
                 Err(e) => Err(e),
             };
             match result {
@@ -1654,8 +1852,18 @@ impl Sims {
             };
             match result {
                 Ok(()) => {
-                    if let Some(vs) = self.sim_of(vessel.id) {
-                        vs.refresh(vessel, &touched, &mut changes);
+                    let ant_res = if let Some(vs) = self.sim_of_mut(vessel.id) {
+                        vs.reconcile_antennas(vessel, &mut touched, &mut changes)
+                    } else {
+                        Ok(())
+                    };
+                    match ant_res {
+                        Ok(()) => {
+                            if let Some(vs) = self.sim_of(vessel.id) {
+                                vs.refresh(vessel, &touched, &mut changes);
+                            }
+                        }
+                        Err(e) => self.fail(vessel, ut, &e, &mut changes),
                     }
                 }
                 Err(e) => self.fail(vessel, ut, &e, &mut changes),
@@ -2391,6 +2599,7 @@ mod tests {
                         feeds: Vec::new(),
                         placement: Default::default(),
                         tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef::full("Liquid Hydrogen".to_string(), 2000.0, tier)]),
+                        antenna_relay: false,
                     })
                     .collect(),
             };

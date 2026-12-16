@@ -26,6 +26,7 @@
 //! - [`net`], [`logging`]: sockets, process lifecycle, the log file.
 
 pub mod catalog;
+pub mod comms;
 pub mod core;
 pub mod craft;
 pub mod crafts;

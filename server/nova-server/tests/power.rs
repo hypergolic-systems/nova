@@ -589,6 +589,7 @@ fn panels_unfold_and_fold_on_the_uis_command_and_a_test_load_switches_pow12_pow2
         feeds: vec![],
         placement: Default::default(),
         tanks: None,
+        antenna_relay: false,
     };
     let craft = nova_server::catalog::CraftDef {
         name: "panels".into(),

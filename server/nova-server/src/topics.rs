@@ -41,6 +41,8 @@ pub struct View<'a> {
     /// The figures of the stages still to fire of the vessels whose
     /// staging is to be sent ([`crate::preview::vessel_stages`]).
     pub staging: &'a BTreeMap<VesselId, VesselPreview>,
+    /// The world-level communications network (COMM-1..COMM-16).
+    pub comms: &'a crate::comms::CommsNetwork,
 }
 
 /// What [`crate::preview::vessel_stages`] gives for a vessel.
@@ -91,6 +93,9 @@ pub struct Pending {
     /// Vessels whose stages still to fire changed (a stage fired, a
     /// reorder). A structure change counts as one too.
     pub staging: BTreeSet<VesselId>,
+    /// Vessels whose communications state (path-to-home or antenna status)
+    /// changed.
+    pub comms: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -117,6 +122,7 @@ impl Pending {
             && self.summary.is_empty()
             && self.orbit.is_empty()
             && self.staging.is_empty()
+            && self.comms.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -423,6 +429,7 @@ fn has_power(p: &crate::world::Part) -> bool {
                 || d.generator_watts > 0.0
                 || d.solar.is_some()
                 || d.fuel_cell.is_some()
+                || d.antenna.is_some()
         })
 }
 
@@ -518,6 +525,9 @@ fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
                 ..device(Kind::FuelCell, cell.watts, p.devices.fuel_cell, 1.0, running && p.fuel_cell_running)
             });
         }
+        if let Some(ant) = &d.antenna {
+            devices.push(device(Kind::Antenna, ant.tx_power_w, p.devices.antenna, -1.0, running && p.antenna_wants_power()));
+        }
     }
     // The cryocoolers of its tanks, as one consumer.
     if p.tanks.iter().any(|t| !t.cooler_stages.is_empty()) {
@@ -544,6 +554,61 @@ fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
         }),
         devices,
     }
+}
+
+fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
+    let state = if d.position.rate > 0.0 {
+        pb::DeployState::Extending
+    } else if d.position.rate < 0.0 {
+        pb::DeployState::Retracting
+    } else if d.position.value >= 1.0 {
+        pb::DeployState::Extended
+    } else {
+        pb::DeployState::Folded
+    };
+    pb::Deploy { state: state as i32, position: Some(ramp(&d.position, 1.0)), retractable }
+}
+
+fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork) -> Payload {
+    let s = net.summary(v.id);
+    let antennas = v
+        .parts
+        .iter()
+        .filter_map(|p| {
+            let ant = p.def()?.antenna.as_ref()?;
+            let deploy = ant.deploy.as_ref().map(|dd| {
+                let d = p.antenna_deploy.unwrap_or_else(|| crate::world::Deploy::folded(0.0));
+                deploy_proto(d, dd.retractable)
+            });
+            Some(pb::AntennaStatus {
+                part: p.id,
+                tx_power_w: ant.tx_power_w,
+                gain: ant.gain,
+                max_rate_bps: ant.max_rate_bps,
+                ref_distance_m: ant.ref_distance_m,
+                deploy,
+                relay_mode: p.antenna_relay,
+                tripped: p.antenna_tripped,
+                originating: p.antenna_originating,
+                power_w: ant.tx_power_w * p.devices.antenna,
+            })
+        })
+        .collect();
+    Payload::Comms(pb::VesselComms {
+        vessel: v.id,
+        has_path: s.is_some_and(|x| x.has_path),
+        peer_label: s.map(|x| x.peer_label.clone()).unwrap_or_default(),
+        link_rate_bps: s.map_or(0.0, |x| x.link_rate_bps),
+        link_max_rate_bps: s.map_or(0.0, |x| x.link_max_rate_bps),
+        link_snr: s.map_or(0.0, |x| x.link_snr),
+        link_snr_floor: s.map_or(0.0, |x| x.link_snr_floor),
+        bottleneck_bps: s.map_or(0.0, |x| x.bottleneck_bps),
+        slowest_hop: s.map(|x| x.slowest_hop.clone()).unwrap_or_default(),
+        direct_snr: s.map_or(0.0, |x| x.direct_snr),
+        direct_rate_bps: s.map_or(0.0, |x| x.direct_rate_bps),
+        direct_max_rate_bps: s.map_or(0.0, |x| x.direct_max_rate_bps),
+        antennas,
+    })
 }
 
 /// The full state of one topic, or its absence.
@@ -578,6 +643,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselStaging => match world.vessels.get(&id) {
             Some(v) => data(sub, false, staging_payload(v, view.staging.get(&id))),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselComms => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, comms_payload(v, view.comms)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselTanks => match world.vessels.get(&id) {
@@ -754,6 +823,8 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     isp: p.engine().map_or(0.0, |e| e.isp),
                     rated_power: preview.and_then(|x| x.power.get(&p.id)).map(|x| rated_power(&x.devices)).unwrap_or_default(),
                     battery_capacity: def.and_then(|d| d.battery).unwrap_or(0.0),
+                    has_antenna: def.is_some_and(|d| d.antenna.is_some()),
+                    antenna_relay: p.config.antenna_relay,
                 }
             })
             .collect(),
@@ -795,6 +866,7 @@ fn rated_power(devices: &[(crate::preview::RatedKind, f64)]) -> Vec<pb::RatedPow
                 R::Generator => K::Generator,
                 R::Cryocooler => K::Cryocooler,
                 R::Light => K::Light,
+                R::Antenna => K::Antenna,
                 R::ReactionWheel => K::ReactionWheel,
                 R::IonEngine => K::IonEngine,
                 R::RadiatorPump => K::RadiatorPump,
@@ -832,6 +904,14 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
         rated_power: power.as_ref().map(|p| rated_power(&p.devices)).unwrap_or_default(),
         battery_capacity: def.battery.unwrap_or(0.0),
         group: def.group.clone(),
+        antenna: def.antenna.as_ref().map(|a| pb::AntennaInfo {
+            tx_power_w: a.tx_power_w,
+            gain: a.gain,
+            max_rate_bps: a.max_rate_bps,
+            ref_distance_m: a.ref_distance_m,
+            deployable: a.deploy.is_some(),
+            retractable: a.deploy.as_ref().is_some_and(|d| d.retractable),
+        }),
     }
 }
 
@@ -896,7 +976,12 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }),
                 ));
             }
-            TopicKind::VesselStructure | TopicKind::VesselTanks | TopicKind::VesselPower | TopicKind::VesselOrbit | TopicKind::VesselStaging => {
+            TopicKind::VesselStructure
+            | TopicKind::VesselTanks
+            | TopicKind::VesselPower
+            | TopicKind::VesselOrbit
+            | TopicKind::VesselStaging
+            | TopicKind::VesselComms => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
@@ -908,6 +993,10 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }
                 } else if kind == TopicKind::VesselStaging {
                     if pending.structure.contains(&id) || pending.staging.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselComms {
+                    if pending.structure.contains(&id) || pending.comms.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselOrbit {

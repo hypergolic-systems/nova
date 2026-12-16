@@ -5,10 +5,12 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 import {
+  AntennaStatusSchema,
   ClockSchema,
   ElementsSchema,
   OrbitPatchSchema,
   SurfacePositionSchema,
+  VesselCommsSchema,
   VesselOrbitSchema,
   VesselSummarySchema,
 } from '@nova/topic-client/proto';
@@ -62,9 +64,26 @@ describe('topBarFromServer', () => {
     expect(m.orbit!.period).toBeNaN();
   });
 
-  it('leaves comms undefined: the server serves no link yet', () => {
+  it('leaves comms undefined when no VesselComms frame or no antennas exist', () => {
     const m = topBarFromServer(clock(1125), vessel(7, 1000), orbitOf(7, patch(900, 1, 2, 3, 0, 0)));
     expect(m.comms).toBeUndefined();
+    const empty = create(VesselCommsSchema, { vessel: 7, hasPath: false, antennas: [] });
+    expect(topBarFromServer(clock(1125), vessel(7, 1000), undefined, empty).comms).toBeUndefined();
+  });
+
+  it('populates comms from VesselComms for the active vessel (COMM-16)', () => {
+    const c = create(VesselCommsSchema, {
+      vessel: 7,
+      hasPath: true,
+      linkRateBps: 4_000,
+      linkMaxRateBps: 5_000,
+      linkSnr: 120,
+      antennas: [create(AntennaStatusSchema, { part: 2, txPowerW: 100 })],
+    });
+    const m = topBarFromServer(clock(1125), vessel(7, 1000), undefined, c);
+    expect(m.comms).toEqual({ linkUp: true, rateBps: 4_000, maxRateBps: 5_000, snr: 120 });
+    // Ignores comms from a previously active vessel during a switch.
+    expect(topBarFromServer(clock(1125), vessel(8, 1100), undefined, c).comms).toBeUndefined();
   });
 
   it('has no orbit while the orbit topic is absent, or for a vessel on the ground', () => {

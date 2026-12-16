@@ -24,6 +24,7 @@
   import AccordionSection from './common/AccordionSection.svelte';
   import VesselHeader from './vessel/VesselHeader.svelte';
   import SystemView from './system/SystemView.svelte';
+  import SystemViewServer from './system/SystemViewServer.svelte';
   import PowerViewLegacy from './power/PowerViewLegacy.svelte';
   import PowerViewServer from './power/PowerViewServer.svelte';
   import ThermalView from './thermal/ThermalView.svelte';
@@ -101,7 +102,9 @@
       bind:open={open.system}
       vacant={!has.system}
     >
-      {#if flight.vesselId}
+      {#if hasNovaServer}
+        <SystemViewServer bind:hasContent={has.system} />
+      {:else if flight.vesselId}
         <SystemView vesselId={flight.vesselId} bind:hasContent={has.system} />
       {/if}
     </AccordionSection>

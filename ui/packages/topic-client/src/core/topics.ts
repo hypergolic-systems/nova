@@ -18,6 +18,7 @@ import {
   type PartTanks,
   type Session,
   type TopicData,
+  type VesselComms,
   type VesselOrbit,
   type VesselStaging,
   type VesselStructure,
@@ -107,6 +108,13 @@ export const VesselPowerTopic: TopicDef<VesselPowerState, 'power'> = {
  */
 export const VesselStagingTopic: TopicDef<VesselStaging, 'staging'> =
   plain(TopicKind.VESSEL_STAGING, 'vessel', 'staging');
+
+/**
+ * A vessel's path-to-home summary and per-antenna state
+ * (specs/design/comms.md COMM-16). Never a delta.
+ */
+export const VesselCommsTopic: TopicDef<VesselComms, 'comms'> =
+  plain(TopicKind.VESSEL_COMMS, 'vessel', 'comms');
 
 /** The celestial bodies, as KSP reported them. Never a delta. */
 export const BodiesTopic: TopicDef<BodyList, 'bodies'> =

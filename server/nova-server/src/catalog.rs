@@ -353,8 +353,26 @@ pub struct PartDef {
     pub solar: Option<SolarDef>,
     /// A light's constant draw, watts (POW-23); zero for none.
     pub light_watts: f64,
+    /// A communications antenna (COMM-2).
+    pub antenna: Option<AntennaDef>,
     pub fuel_cell: Option<FuelCellDef>,
     pub decoupler: Option<DecouplerDef>,
+}
+
+/// A communications antenna as its definition and KSP describe it (COMM-2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AntennaDef {
+    /// Transmit power, watts — both the link budget and the antenna's local
+    /// electrical draw while relaying or originating (COMM-5, COMM-6).
+    pub tx_power_w: f64,
+    /// Dimensionless antenna gain.
+    pub gain: f64,
+    /// Hardware ceiling on data rate, bits per second.
+    pub max_rate_bps: f64,
+    /// Design distance, metres.
+    pub ref_distance_m: f64,
+    /// An antenna that unfolds; `None` for a fixed or internal one (COMM-3).
+    pub deploy: Option<DeployDef>,
 }
 
 /// A solar panel as its definition and KSP describe it.
@@ -406,6 +424,10 @@ pub struct ManifoldDef {
 /// The old design's `Accumulator.RefillOnFraction`; it refilled to full
 /// (`RefillOffFraction` 1.00).
 pub const MANIFOLD_REFILL_BELOW: f64 = 0.10;
+
+/// A tripped antenna resets automatically once total battery charge rises to
+/// this share of capacity and the bus can sustain its draw (COMM-7).
+pub const ANTENNA_RECOVERY_FRACTION: f64 = 0.20;
 
 impl PartDef {
     /// The stack or dock node with this id, and its index.
@@ -489,6 +511,8 @@ pub struct CraftPart {
     /// definition's default loadout: what the editor's tank configuration
     /// will state, each tank filled to its `amount`.
     pub tanks: Option<Vec<TankDef>>,
+    /// Antenna relay mode at launch (COMM-4, COMM-18).
+    pub antenna_relay: bool,
 }
 
 /// A part's rest pose and how it is attached to its parent
@@ -576,17 +600,22 @@ impl Catalog {
         self.resources.get(name).map(Arc::as_ref)
     }
 
-    /// Take what KSP's model says of a solar panel: the axis of its face
-    /// or of its turning, in the part's axes, and how long it takes to
-    /// unfold. Whether the part is a simulated panel.
+    /// Take what KSP's model says of a solar panel or deployable antenna:
+    /// the sun axis (panels) and how long the deploy animation takes.
+    /// Returns whether the part has a panel or deployable antenna.
     pub fn set_solar_geometry(&mut self, name: &str, axis: [f64; 3], deploy_seconds: f64) -> bool {
-        let Some(part) = self.parts.get(name).filter(|p| p.solar.is_some()) else { return false };
+        let Some(part) = self.parts.get(name).filter(|p| p.solar.is_some() || p.antenna.as_ref().is_some_and(|a| a.deploy.is_some())) else {
+            return false;
+        };
         let mut part = PartDef::clone(part);
         if let Some(solar) = part.solar.as_mut() {
             solar.axis = Some(axis);
             if let Some(deploy) = solar.deploy.as_mut() {
                 deploy.seconds = Some(deploy_seconds);
             }
+        }
+        if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
+            deploy.seconds = Some(deploy_seconds);
         }
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
         self.parts.insert(name.to_string(), Arc::new(part));
@@ -596,6 +625,11 @@ impl Catalog {
     /// The simulated part with this KSP name.
     pub fn part(&self, name: &str) -> Option<&Arc<PartDef>> {
         self.parts.get(name)
+    }
+
+    #[doc(hidden)]
+    pub fn insert_part_for_test(&mut self, def: Arc<PartDef>) {
+        self.parts.insert(def.name.clone(), def);
     }
 
     /// What to call a part where a player will read it: the definition's
@@ -767,9 +801,14 @@ impl Catalog {
                 part.surface_node = nodes.surface.clone();
                 part.variant_nodes = nodes.variants.clone();
             }
-            if let (Some(solar), Some((axis, seconds))) = (part.solar.as_mut(), self.solar_geometry.get(&def.name)) {
-                solar.axis = Some(*axis);
-                if let Some(deploy) = solar.deploy.as_mut() {
+            if let Some((axis, seconds)) = self.solar_geometry.get(&def.name) {
+                if let Some(solar) = part.solar.as_mut() {
+                    solar.axis = Some(*axis);
+                    if let Some(deploy) = solar.deploy.as_mut() {
+                        deploy.seconds = Some(*seconds);
+                    }
+                }
+                if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
                     deploy.seconds = Some(*seconds);
                 }
             }

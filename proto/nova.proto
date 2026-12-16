@@ -156,6 +156,8 @@ message PartConfiguration {
   // The engine (part id) its tanks were last loaded for; 0 once the player
   // has set a loadout by hand.
   uint32 loaded_for = 4;
+  // Antenna relay mode at launch (specs/design/comms.md COMM-4, COMM-18).
+  bool antenna_relay = 5;
 }
 
 // One tank of a tank volume's loadout in a craft document.
@@ -426,6 +428,13 @@ message SolarPanelState {
 // deployState` doesn't survive Nova's proto save path).
 message AntennaState {
   bool is_deployed = 1;
+  // nova-server: how far a deployable antenna is unfolded, 0 folded to 1
+  // extended, as a ramp (COMM-3).
+  StoreSegment position = 2;
+  // Relay mode on/off (COMM-4).
+  bool relay_mode = 3;
+  // Tripped offline on power shortage (COMM-7).
+  bool tripped = 4;
 }
 
 // Landing-leg deploy state. `requires_staging` and `starts_deployed`

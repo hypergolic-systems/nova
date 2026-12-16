@@ -1316,15 +1316,30 @@ impl Sim {
         t: f64,
         sink: &mut dyn FnMut(&Event),
     ) -> Result<Advance, SimError> {
+        self.advance_while(t, &mut |e| {
+            sink(e);
+            true
+        })
+    }
+
+    /// Advance to `t`, handing every event to `sink` in time order and
+    /// stopping immediately after any event for which `sink` returns `false`.
+    pub fn advance_while(
+        &mut self,
+        t: f64,
+        sink: &mut dyn FnMut(&Event) -> bool,
+    ) -> Result<Advance, SimError> {
         self.check()?;
         if !(t >= self.now) || !t.is_finite() {
             return invalid(format!("advance to {t} from {}", self.now));
         }
         let mut out = Advance::default();
         if self.options.cycle_skipping {
-            self.advance_cycles(t, sink, &mut out)?;
+            if !self.advance_cycles(t, sink, &mut out)? {
+                return Ok(out);
+            }
         }
-        self.run_until(t, sink, &mut out)?;
+        let _ = self.run_until(t, sink, &mut out)?;
         Ok(out)
     }
 
@@ -1352,12 +1367,14 @@ impl Sim {
     fn run_until(
         &mut self,
         t: f64,
-        sink: &mut dyn FnMut(&Event),
+        sink: &mut dyn FnMut(&Event) -> bool,
         out: &mut Advance,
-    ) -> Result<(), SimError> {
+    ) -> Result<bool, SimError> {
         while let Some(event) = self.step(t)? {
             out.events += 1;
-            sink(&event);
+            if !sink(&event) {
+                return Ok(false);
+            }
             if let Some(max) = self.options.max_events {
                 if out.events > max {
                     // Not a failure of the state: the caller may go on.
@@ -1365,7 +1382,7 @@ impl Sim {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     // -----------------------------------------------------------------

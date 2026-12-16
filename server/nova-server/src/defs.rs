@@ -318,7 +318,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
     "reaction_wheel",
     "rcs",
     "ion_engine",
-    "antenna",
     "docking_port",
     "data_storage",
     "thermometer",
@@ -668,14 +667,14 @@ struct IonEngineDoc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct AntennaDoc {
-    tx_power_w: f64,
-    gain: f64,
+    tx_power_w: Spanned<f64>,
+    gain: Spanned<f64>,
     /// Bits per second between two of these `ref_distance_m` apart.
-    max_rate_bps: f64,
-    ref_distance_m: f64,
+    max_rate_bps: Spanned<f64>,
+    ref_distance_m: Spanned<f64>,
     deploy_animation: Option<String>,
+    retractable: Option<Spanned<bool>>,
 }
 
 #[derive(Deserialize)]
@@ -1162,12 +1161,32 @@ fn part(
         }
         def.light_watts = watts;
     }
-    let spans: [(&str, Option<Range<usize>>); 12] = [
+    if let Some(antenna) = &doc.antenna {
+        let antenna = antenna.get_ref();
+        let deploy = match (&antenna.deploy_animation, &antenna.retractable) {
+            (Some(animation), retractable) => Some(crate::catalog::DeployDef {
+                animation: animation.clone(),
+                retractable: retractable.as_ref().is_none_or(|r| *r.get_ref()),
+                seconds: None,
+            }),
+            (None, Some(retractable)) => {
+                return Err(place.problem(retractable.span(), "`retractable` is for an antenna with a `deploy_animation`"));
+            }
+            (None, None) => None,
+        };
+        def.antenna = Some(crate::catalog::AntennaDef {
+            tx_power_w: place.positive(&antenna.tx_power_w, "tx_power_w")?,
+            gain: place.positive(&antenna.gain, "gain")?,
+            max_rate_bps: place.positive(&antenna.max_rate_bps, "max_rate_bps")?,
+            ref_distance_m: place.positive(&antenna.ref_distance_m, "ref_distance_m")?,
+            deploy,
+        });
+    }
+    let spans: [(&str, Option<Range<usize>>); 11] = [
         ("probe", doc.probe.as_ref().map(Spanned::span)),
         ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
         ("rcs", doc.rcs.as_ref().map(Spanned::span)),
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
-        ("antenna", doc.antenna.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
         ("data_storage", doc.data_storage.as_ref().map(Spanned::span)),
         ("thermometer", doc.thermometer.as_ref().map(Spanned::span)),

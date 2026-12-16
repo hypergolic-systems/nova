@@ -114,11 +114,11 @@ export interface SolarGroup {
 }
 
 /** The icons a load row may carry (ComponentIcon's kinds). */
-export type LoadIcon = 'command' | 'wheel' | 'light' | 'radiator' | 'ion' | 'leg' | 'tank';
+export type LoadIcon = 'command' | 'wheel' | 'light' | 'radiator' | 'ion' | 'leg' | 'tank' | 'antenna';
 
 export interface LoadRow {
   key: string;
-  kind: 'command' | 'probe' | 'wheel' | 'light' | 'radiator' | 'ion' | 'leg' | 'cooler' | 'testLoad' | 'other';
+  kind: 'command' | 'probe' | 'wheel' | 'light' | 'radiator' | 'ion' | 'leg' | 'cooler' | 'testLoad' | 'antenna' | 'other';
   icon: LoadIcon;
   title: string;
   /** After the title, dimmed: what on the part this row is ("LH2"). */
@@ -693,6 +693,14 @@ export function powerFromServer(input: ServerPowerInput, ut: number): PowerModel
             control: testLoadChip(part, d.on, d.ratedPower, pending),
           });
           return;
+        case PowerDeviceKind.ANTENNA:
+          // Shown when drawing power (relay mode or originating, COMM-5/6).
+          if (!d.on && magnitude <= EPS) return;
+          others.push({
+            ...base, kind: 'antenna', icon: 'antenna', served: 'after',
+            rateTitle: 'Transmit power drawn by this antenna',
+          });
+          return;
         default:
           others.push({ ...base, kind: 'other', icon: 'command' });
       }
@@ -851,6 +859,7 @@ const PREVIEW_LOAD: Partial<Record<number, { kind: LoadRow['kind']; icon: LoadIc
   [PowerDeviceKind.LIGHT]: { kind: 'light', icon: 'light' },
   [PowerDeviceKind.ION_ENGINE]: { kind: 'ion', icon: 'ion' },
   [PowerDeviceKind.RADIATOR_PUMP]: { kind: 'radiator', icon: 'radiator' },
+  [PowerDeviceKind.ANTENNA]: { kind: 'antenna', icon: 'antenna' },
 };
 
 /**

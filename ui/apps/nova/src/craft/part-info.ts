@@ -42,6 +42,15 @@ export interface PartDef {
   ratedPower: { kind: number; watts: number }[];
   /** Joules; 0 for none. */
   batteryCapacity: number;
+  /** Communications antenna radio figures (COMM-2, COMM-18). */
+  antenna?: {
+    txPowerW: number;
+    gain: number;
+    maxRateBps: number;
+    refDistanceM: number;
+    deployable: boolean;
+    retractable: boolean;
+  };
 }
 
 export function partDefFromWire(w: PartInfoWire): PartDef {
@@ -64,6 +73,16 @@ export function partDefFromWire(w: PartInfoWire): PartDef {
       : undefined,
     ratedPower: w.ratedPower.map((r) => ({ kind: r.kind, watts: r.watts })),
     batteryCapacity: w.batteryCapacity,
+    antenna: w.antenna
+      ? {
+          txPowerW: w.antenna.txPowerW,
+          gain: w.antenna.gain,
+          maxRateBps: w.antenna.maxRateBps,
+          refDistanceM: w.antenna.refDistanceM,
+          deployable: w.antenna.deployable,
+          retractable: w.antenna.retractable,
+        }
+      : undefined,
   };
 }
 
@@ -113,6 +132,7 @@ const POWER_LABEL: Partial<Record<number, string>> = {
   [PowerDeviceKind.ION_ENGINE]: 'Ion engine',
   [PowerDeviceKind.RADIATOR_PUMP]: 'Radiator pump',
   [PowerDeviceKind.LANDING_LEG]: 'Landing-leg motor',
+  [PowerDeviceKind.ANTENNA]: 'Antenna',
 };
 
 /** What a figure of rated power means, beside its watts. */
@@ -126,6 +146,7 @@ const POWER_HINT: Partial<Record<number, string>> = {
   [PowerDeviceKind.CRYOCOOLER]: 'at their highest stage',
   [PowerDeviceKind.RADIATOR_PUMP]: 'at full cooling',
   [PowerDeviceKind.LANDING_LEG]: 'while moving',
+  [PowerDeviceKind.ANTENNA]: 'in relay mode or transmitting',
 };
 
 function capitalised(s: string): string {
@@ -180,6 +201,19 @@ export function partSheet(def: PartDef): PartSheet {
       figures: [{ label: p.watts > 0 ? 'Gives' : 'Draws', value: q(Math.abs(p.watts), 'W') }],
     });
   }
+  if (def.antenna) {
+    const a = def.antenna;
+    groups.push({
+      label: 'Antenna',
+      hint: a.deployable ? (a.retractable ? 'deployable' : 'deployable, one-shot') : 'fixed',
+      figures: [
+        { label: 'Max rate', value: q(a.maxRateBps, 'bps') },
+        { label: 'Ref distance', value: q(a.refDistanceM, 'm') },
+        { label: 'Tx power', value: q(a.txPowerW, 'W') },
+        { label: 'Gain', value: `${Number(a.gain.toPrecision(3))}` },
+      ],
+    });
+  }
   if (def.command) {
     groups.push({ label: 'Command', figures: [], hint: 'the vessel can be flown from it' });
   }
@@ -188,7 +222,20 @@ export function partSheet(def: PartDef): PartSheet {
   }
 
   if (!e) {
-    if (def.command) {
+    if (def.antenna) {
+    const a = def.antenna;
+    groups.push({
+      label: 'Antenna',
+      hint: a.deployable ? (a.retractable ? 'deployable' : 'deployable, one-shot') : 'fixed',
+      figures: [
+        { label: 'Max rate', value: q(a.maxRateBps, 'bps') },
+        { label: 'Ref distance', value: q(a.refDistanceM, 'm') },
+        { label: 'Tx power', value: q(a.txPowerW, 'W') },
+        { label: 'Gain', value: `${Number(a.gain.toPrecision(3))}` },
+      ],
+    });
+  }
+  if (def.command) {
       kind = 'Command part';
       const avionics = power.find((p) => p.kind === PowerDeviceKind.LOAD);
       if (avionics) headline.push({ label: 'Avionics', value: q(-avionics.watts, 'W') });
@@ -203,6 +250,13 @@ export function partSheet(def: PartDef): PartSheet {
       headline.push({ label: 'Capacity', value: q(def.batteryCapacity, 'J') });
     } else if (def.decoupler) {
       kind = 'Decoupler';
+    } else if (def.antenna && def.tankVolume === 0) {
+      kind = 'Antenna';
+      headline.push(
+        { label: 'Max rate', value: q(def.antenna.maxRateBps, 'bps') },
+        { label: 'Ref dist', value: q(def.antenna.refDistanceM, 'm') },
+        { label: 'Tx', value: q(def.antenna.txPowerW, 'W') },
+      );
     } else if (power.length > 0 && def.tankVolume === 0) {
       kind = POWER_LABEL[power[0].kind] ?? 'Electrical part';
       headline.push({ label: 'Draws', value: q(-power[0].watts, 'W') });
