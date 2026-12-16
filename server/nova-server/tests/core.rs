@@ -398,3 +398,82 @@ fn an_editor_action_with_no_ksp_to_carry_it_out_is_unavailable() {
     assert_eq!(result.message, "KSP is not connected");
     assert!(out.control.is_empty(), "nothing is sent to a client that is not there");
 }
+
+#[test]
+fn persistent_save_auto_saves_and_resumes_from_main_menu() {
+    let dir = data_dir("persistent-resume");
+    let make = |dir: &PathBuf| {
+        let mut c = Core::new(Config {
+            data_dir: dir.clone(),
+            dev: false,
+            dev_commands: true,
+            token: "t".into(),
+            build: "b".into(),
+            instance: "i".into(),
+            topics_url: "ws://x/topics".into(),
+            log_path: String::new(),
+        });
+        c.handle(0.001, Input::ControlOpened(KSP));
+        c.handle(0.002, control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() })));
+        c
+    };
+
+    // First session: entering from main menu with no persistent.nvs starts fresh
+    // and writes persistent.nvs; launching and advancing time updates it on
+    // scene change / disconnect.
+    let mut c1 = make(&dir);
+    let out = c1.handle(0.1, command(1, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
+    assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.status == cp::Status::Ok as i32)));
+    assert_eq!(c1.world().scene, nova_server::world::Scene::SpaceCenter);
+    assert!(dir.join("saves/persistent.nvs").exists(), "entering the game creates persistent.nvs");
+
+    let out = c1.handle(0.2, command(2, cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() })));
+    let id = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Result(r)) => Some(r.vessel),
+            _ => None,
+        })
+        .expect("launch result");
+    c1.handle(0.3, frame(1, c1.epoch(), 42.0, vec![]));
+    // Returning to main menu and re-entering in the same session keeps the live
+    // world and epoch without reloading from disk.
+    let epoch_before = c1.epoch();
+    c1.handle(0.4, command(3, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::MainMenu as i32 })));
+    c1.handle(0.5, command(4, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
+    assert_eq!(c1.epoch(), epoch_before, "re-entering in the same session keeps the timeline");
+    assert!(c1.world().vessels.contains_key(&id));
+    // Simulate KSP quitting.
+    c1.handle(0.6, Input::ControlClosed(KSP));
+
+    // A server that starts and exits while still on the main menu (never
+    // entering a game) must not overwrite persistent.nvs with an empty world.
+    let mut c_idle = make(&dir);
+    assert!(c_idle.world().vessels.is_empty(), "boot stays empty at main menu so ReportInstall is accepted");
+    c_idle.save_persistent();
+    c_idle.handle(0.1, Input::ControlClosed(KSP));
+
+    // Second session: entering SpaceCenter from MainMenu resumes persistent.nvs
+    // with the vessel and UT intact, on rails at SpaceCenter.
+    let mut c2 = make(&dir);
+    assert!(c2.world().vessels.is_empty(), "empty until entering the game");
+    let out = c2.handle(0.1, command(1, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
+    assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.status == cp::Status::Ok as i32)));
+    assert_eq!(c2.world().scene, nova_server::world::Scene::SpaceCenter);
+    assert_eq!(c2.world().ut, 42.0);
+    assert!(c2.world().vessels.contains_key(&id), "saved vessel resumed");
+    assert!(c2.world().vessels[&id].on_rails(), "resumed into SpaceCenter puts vessels on rails");
+
+    // Corrupt persistent.nvs: entering from MainMenu warns and starts fresh
+    // rather than leaving the player stuck on the menu.
+    std::fs::write(dir.join("saves/persistent.nvs"), b"not a valid save").unwrap();
+    let mut c3 = make(&dir);
+    let out = c3.handle(0.1, command(1, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
+    assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.status == cp::Status::Ok as i32)));
+    assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Notice(_)))), "player is told why it started fresh");
+    assert_eq!(c3.world().scene, nova_server::world::Scene::SpaceCenter);
+    assert!(c3.world().vessels.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

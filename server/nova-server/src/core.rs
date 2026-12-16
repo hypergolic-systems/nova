@@ -35,6 +35,10 @@ use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 const CLOCK_TOLERANCE: f64 = 0.02;
 
 pub const QUICKSAVE: &str = "quicksave";
+/// The single persistent save (`<data_dir>/saves/persistent.nvs`), auto-saved
+/// on scene changes and exit, and resumed when entering the game from the main
+/// menu if present. Proper named saves are tracked in issue #137.
+pub const PERSISTENT: &str = "persistent";
 
 /// The latest UT a frame may report, seconds: about 3,000 years. Beyond it
 /// absolute times are too coarse to place events, and a frame claiming it is
@@ -445,6 +449,11 @@ pub struct Core {
     prelaunch_history: craft::History,
     pending_saves: Vec<PendingSave>,
     next_snapshot: u32,
+    /// Whether this server has entered or loaded a game yet. While false (still
+    /// at the initial main menu after boot), exiting never overwrites
+    /// `persistent.nvs`, and entering the game from the main menu resumes
+    /// `persistent.nvs` if it exists on disk.
+    in_game: bool,
     /// The history of the open craft document (architecture §9). Of this
     /// session and this timeline: not saved, and started afresh by a new
     /// document, an opened file and a new world.
@@ -550,6 +559,7 @@ impl Core {
             prelaunch_history: craft::History::default(),
             pending_saves: Vec::new(),
             next_snapshot: 1,
+            in_game: false,
             history: craft::History::default(),
             preview: None,
             saved: None,
@@ -984,6 +994,7 @@ impl Core {
     /// revert, new game.
     fn replace_world(&mut self, world: World) {
         self.world = world;
+        self.in_game = true;
         self.history.clear();
         self.set_saved(None);
         self.sims.clear();
@@ -1039,6 +1050,15 @@ impl Core {
         }
     }
 
+    /// Write the single persistent save (`persistent.nvs`) if a game has been
+    /// entered or loaded on this server. Replaced by named saves in issue #137.
+    pub fn save_persistent(&mut self) {
+        if !self.in_game {
+            return;
+        }
+        let _ = self.write_save(PERSISTENT);
+    }
+
     // ---- Game operations, shared by both channels --------------------------
 
     /// Save now, or ask the client for the kinematic snapshot first
@@ -1070,6 +1090,9 @@ impl Core {
             Ok(world) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
                 self.replace_world(world);
+                if name != PERSISTENT {
+                    self.save_persistent();
+                }
                 Outcome::ok()
             }
             Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1105,6 +1128,7 @@ impl Core {
                     world.scene = scene;
                 }
                 self.replace_world(world);
+                self.save_persistent();
                 Outcome::ok()
             }
             Err(e) => Outcome::new(cp::Status::Internal, format!("could not revert: {e}")),
@@ -1144,10 +1168,49 @@ impl Core {
     /// The player asked for a scene; the server grants it with EnterScene
     /// and the desired world for it.
     fn op_request_scene(&mut self, scene: Scene) -> Outcome {
+        // Leaving the initial main menu into a game scene for the first time
+        // on this server resumes the single persistent save if it exists, or
+        // starts fresh (issue #137 tracks proper named saves).
+        let mut corrupt_persistent = false;
+        if !self.in_game && self.world.scene == Scene::MainMenu && scene != Scene::MainMenu {
+            if let Some(why) = self.refusal() {
+                return Outcome::new(cp::Status::Refused, why);
+            }
+            let path = self.save_path(PERSISTENT);
+            match save::read_with(&self.catalog, &path) {
+                Ok(mut world) => {
+                    if scene == Scene::Flight && !world.vessels.contains_key(&world.active_vessel) {
+                        return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
+                    }
+                    log::info!(
+                        target: "save",
+                        "resumed {} (UT {:.3}, {} vessels)",
+                        path.display(),
+                        world.ut,
+                        world.vessels.len(),
+                    );
+                    world.scene = scene;
+                    self.launch_snapshot = None;
+                    self.prelaunch_snapshot = None;
+                    self.replace_world(world);
+                    return Outcome::ok();
+                }
+                Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());
+                    corrupt_persistent = true;
+                }
+            }
+        }
         if scene == Scene::Flight && !self.world.vessels.contains_key(&self.world.active_vessel) {
             return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
         }
-        if self.world.scene != scene {
+        let entering = !self.in_game && scene != Scene::MainMenu;
+        if entering {
+            self.in_game = true;
+        }
+        let changed = self.world.scene != scene;
+        if changed {
             self.world.scene = scene;
             self.pending.session = true;
             // Entering the editor from elsewhere starts a new craft. (A
@@ -1161,6 +1224,12 @@ impl Core {
         }
         self.reset_bubble();
         self.send_desired_world(true);
+        if corrupt_persistent {
+            self.notice("Could not load the previous save; starting a fresh game.".to_string());
+        }
+        if entering || changed {
+            self.save_persistent();
+        }
         Outcome::ok()
     }
 
@@ -1324,6 +1393,7 @@ impl Core {
         log::info!(target: "control", "{message}");
         let outcome = self.remove_vessel(vessel, "was recovered");
         if outcome.status == cp::Status::Ok {
+            self.save_persistent();
             Outcome { message, ..outcome }
         } else {
             outcome
@@ -1334,7 +1404,11 @@ impl Core {
         if let Some(v) = self.world.vessels.get(&vessel) {
             log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
         }
-        self.remove_vessel(vessel, "was terminated")
+        let outcome = self.remove_vessel(vessel, "was terminated");
+        if outcome.status == cp::Status::Ok {
+            self.save_persistent();
+        }
+        outcome
     }
 
     /// DEVELOPMENT AND TESTS ONLY (proto/nova_control.proto, DevPlace): a
@@ -1406,6 +1480,7 @@ impl Core {
             self.world.active_vessel = id;
             self.pending.session = true;
         }
+        self.in_game = true;
         self.pending.upserted.insert(id);
         self.send_desired_world(false);
         Outcome { vessel: id, ..Outcome::ok() }
@@ -1462,6 +1537,11 @@ impl Core {
         self.hold_clock();
         for s in std::mem::take(&mut self.pending_saves) {
             self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "KSP disconnected before the save completed"));
+        }
+        // On a normal non-dev Goodbye, net::run saves right after exiting the loop.
+        // Save immediately on unexpected disconnects or in dev mode where the server stays up.
+        if !self.out.goodbye || self.cfg.dev {
+            self.save_persistent();
         }
     }
 
@@ -2216,6 +2296,7 @@ impl Core {
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
                 self.replace_world(World::new(title));
+                self.save_persistent();
                 Outcome::ok()
             }
             Op::LoadGame(g) => {
@@ -2798,6 +2879,7 @@ impl Core {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
+        self.in_game = true;
         self.prelaunch_snapshot = Some(prelaunch);
         self.prelaunch_history = self.history.clone();
         self.world.active_vessel = id;
@@ -2807,6 +2889,7 @@ impl Core {
         self.pending.session = true;
         self.reset_bubble();
         self.send_desired_world(false);
+        self.save_persistent();
         Outcome { vessel: id, ..Outcome::ok() }
     }
 

@@ -68,6 +68,14 @@ namespace Nova.Client {
         case "stock_save": return GamePersistence.SaveGame("persistent", HighLogic.SaveFolder, SaveMode.OVERWRITE);
         // Stock's way into the editor, which RequestScene then answers.
         case "stock_editor": EditorDriver.StartEditor(EditorFacility.VAB); return true;
+        // Stock's Start Game button on the main menu, which skips KSP's
+        // save submenu and enters the server's single persistent save.
+        case "stock_main_menu_start": {
+          MainMenu menu = UnityEngine.Object.FindObjectOfType<MainMenu>();
+          if (menu == null) throw new InvalidOperationException("no MainMenu in scene " + HighLogic.LoadedScene);
+          menu.startBtn.onTap();
+          return true;
+        }
         // ---- The editor (EditorHooks.cs) -------------------------------------
         case "editor": return HookEditor();
         case "editor_part_list": return HookEditorPartList();
