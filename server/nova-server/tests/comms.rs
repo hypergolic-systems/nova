@@ -1284,6 +1284,51 @@ fn a_full_own_store_keeps_its_decay_and_broadcasts_the_rest() {
     assert_eq!(comms.remote_broadcast_offered, 200.0 - decay);
 }
 
+/// CMD-9, CMD-4: a store a console fills flips between taking its ceiling
+/// on board and only its decay at every spend and refill, which changes its
+/// broadcast's target and the probe's receive cap each time. The network's
+/// jobs are changed in place, not piled up: over many cycles their number
+/// stays what it was after the first.
+#[test]
+fn console_churn_leaves_the_networks_jobs_bounded() {
+    let (cat, mut world, c, p) = console_world("churn", JEB);
+    let craft = craft_of("Console", &[("crewPod", false), ("cmdCore", false), ("testRtg200", false), ("dish100w", false)]);
+    let pos = world.vessels[&c].kinematics.position;
+    world.vessels.remove(&c);
+    let c = place_vessel(&mut world, &cat, &craft, pos);
+    seat_remote(&mut world, c, JEB);
+    world.active_vessel = c;
+    let mut rig = Rig::with_catalog("churn", cat);
+    rig.load_world("churn", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, c);
+    rig.subscribe(SUB_COMMS_2, TopicKind::VesselComms, p);
+    rig.frame(0.0);
+    rig.frame(0.1);
+    assert_eq!(rig.comms[&c].authority_source, "store", "throttle changes spend the store");
+
+    let mut ut = 0.1;
+    let mut after_first = None;
+    for cycle in 0..8 {
+        // A whole throttle change draws the store down (CMD-4) ...
+        ut += 0.02;
+        rig.frame_throttle(ut, if cycle % 2 == 0 { 1.0 } else { 0.0 });
+        assert_eq!(rig.comms[&c].remote_onboard, 100.0, "cycle {cycle}: filling on board");
+        // ... and it is full again within a second.
+        let end = ut + 1.0;
+        while ut < end {
+            ut += 0.02;
+            rig.frame_throttle(ut, if cycle % 2 == 0 { 1.0 } else { 0.0 });
+        }
+        assert_eq!(rig.comms[&c].remote_onboard, 0.5, "cycle {cycle}: full, only its decay");
+        assert_eq!(command_jobs(&rig, c), (1, 0));
+        let n = rig.core.comms().jobs().len();
+        match after_first {
+            None => after_first = Some(n),
+            Some(first) => assert_eq!(n, first, "cycle {cycle}: the network's jobs pile up"),
+        }
+    }
+}
+
 /// CMD-9: a Remote Console never gives authority by itself:
 /// a pod with a pilot at its Remote Console only, and no core, has none.
 #[test]

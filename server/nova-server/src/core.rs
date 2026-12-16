@@ -968,10 +968,9 @@ impl Core {
     /// job for what its core's ceiling leaves, unless it broadcasts.
     fn sync_command_jobs(&mut self) {
         use crate::comms::{CommsJob, EndpointId};
-        // Home's broadcast and the receive jobs need home; what a console
-        // puts in its own store, and its broadcast, do not.
-        let home = self.comms.home();
-        if let Some(home) = home {
+        // Home's broadcast needs home; the receive jobs, what a console puts
+        // in its own store, and its broadcast, do not.
+        if let Some(home) = self.comms.home() {
             if self.command_broadcast.is_none_or(|id| !self.job_active(id)) {
                 self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
             }
@@ -1006,24 +1005,35 @@ impl Core {
                 self.pending.propulsion.insert(v.id);
             }
             let broadcast = (budget - onboard).max(0.0) * 8.0;
-            let receive = if broadcast > 0.0 || home.is_none() { 0.0 } else { (ceiling - onboard).max(0.0) * 8.0 };
+            // Without home there is no home broadcast, but another
+            // vessel's console may still be heard (CMD-9).
+            let receive = if broadcast > 0.0 { 0.0 } else { (ceiling - onboard).max(0.0) * 8.0 };
             if broadcast > 0.0 || receive > 0.0 {
                 wanted.insert(v.id, (receive, broadcast));
             }
         }
-        // Receive jobs: one per vessel at its cap; a changed cap is a new job.
+        // Receive jobs: one per vessel, its cap changed in place; a job no
+        // longer wanted leaves the network.
         let receives: Vec<(VesselId, crate::comms::JobId)> = self.command_jobs.iter().map(|(v, id)| (*v, *id)).collect();
         for (v, id) in receives {
-            let keep = wanted.get(&v).is_some_and(|w| w.0 > 0.0) && self.job_active(id) && self.comms.job(id).is_some_and(|j| matches!(j, CommsJob::Receive { max_rate_bps, .. } if (max_rate_bps - wanted[&v].0).abs() <= 1e-9));
-            if !keep {
+            let cap = wanted.get(&v).map_or(0.0, |w| w.0);
+            if !(cap > 0.0 && self.comms.set_rate(id, cap)) {
                 self.comms.cancel(id);
                 self.command_jobs.remove(&v);
             }
         }
+        // Broadcasts from consoles: the same, their target changed in place.
         let broadcasts: Vec<(VesselId, crate::comms::JobId, f64)> = self.remote_broadcasts.iter().map(|(v, b)| (*v, b.0, b.1)).collect();
         for (v, id, target) in broadcasts {
-            let keep = wanted.get(&v).is_some_and(|w| w.1 > 0.0 && (w.1 - target).abs() <= 1e-9) && self.job_active(id);
-            if !keep {
+            let want = wanted.get(&v).map_or(0.0, |w| w.1);
+            if want > 0.0 && self.comms.set_rate(id, want) {
+                if (want - target).abs() > 1e-9 {
+                    if let Some(b) = self.remote_broadcasts.get_mut(&v) {
+                        b.1 = want;
+                    }
+                    self.pending.comms.insert(v);
+                }
+            } else {
                 self.comms.cancel(id);
                 self.remote_broadcasts.remove(&v);
                 self.pending.comms.insert(v);
