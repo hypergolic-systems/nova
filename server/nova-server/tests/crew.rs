@@ -53,6 +53,7 @@ fn catalog() -> Catalog {
                 tanks: None,
                 antenna_relay: false,
                 shape: Default::default(),
+                seat_titles: Vec::new(),
             })
             .collect(),
     };

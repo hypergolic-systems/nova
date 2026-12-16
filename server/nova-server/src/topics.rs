@@ -1062,6 +1062,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     has_antenna: def.is_some_and(|d| d.antenna.is_some()),
                     antenna_relay: p.config.antenna_relay,
                     shape: p.config.shape.clone(),
+                    seat_titles: p.config.seat_titles.clone(),
                 }
             })
             .collect(),
@@ -1153,6 +1154,11 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
             kind: s.kind.name().to_string(),
             dims: s.dims.iter().map(|(key, r)| pb::ShapeDim { key: key.clone(), min: r.min, max: r.max, default_value: r.default }).collect(),
         }),
+        seats: def
+            .seats
+            .iter()
+            .map(|s| pb::SeatInfo { console: s.console.map_or("", |c| c.key()).to_string(), remote_command_bytes_per_s: s.remote_command_bytes_per_s })
+            .collect(),
     }
 }
 

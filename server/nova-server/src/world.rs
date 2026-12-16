@@ -366,6 +366,10 @@ pub struct Part {
     /// definition, in seat order, `None` for an empty seat (crew.md CREW-3,
     /// crew seats design §4). They go where the part goes.
     pub crew: Vec<Option<String>>,
+    /// Each seat's title, as the craft gave it: one per seat of its
+    /// definition, in seat order; empty is untitled, a Passenger (crew
+    /// seats design §2).
+    pub seat_titles: Vec<String>,
     /// A data storage's files (science.md SCI-2).
     pub files: Vec<crate::science::ScienceFile>,
     /// A thermometer (SCI-4).
@@ -1251,6 +1255,9 @@ impl World {
                 // Full at launch (CMD-7).
                 commands: pd.probe.as_ref().map(|p| Ledger::full(ut, p.capacity_bytes, p.decay_bytes_per_s)),
                 crew: vec![None; pd.seats.len()],
+                // A craft that does not title its seats one by one (a
+                // test's) launches them as a new part's.
+                seat_titles: if cp.seat_titles.len() == pd.seats.len() { cp.seat_titles.clone() } else { crate::craft::default_seat_titles(pd) },
                 files: Vec::new(),
                 thermometer: pd.thermometer_watts.map(|_| crate::science::Thermometer::default()),
                 // A fresh flight starts with every panel, folding radiator
@@ -1943,6 +1950,7 @@ mod tests {
                 tanks: None,
                 antenna_relay: false,
                 shape: Default::default(),
+                seat_titles: Vec::new(),
             }],
         };
         let mut w = World::new("t");

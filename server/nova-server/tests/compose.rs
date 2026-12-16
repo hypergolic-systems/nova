@@ -101,6 +101,7 @@ fn part(name: &str, parent: Option<usize>, p: [f64; 3], q: Quat, attachment: Opt
         tanks: None,
         antenna_relay: false,
         shape: Default::default(),
+        seat_titles: Vec::new(),
     }
 }
 

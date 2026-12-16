@@ -86,6 +86,27 @@ pub struct PartConfig {
     /// A procedural part's dimensions, by key: those the player set; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: ShapeValues,
+    /// Each seat's title, one per seat of the definition in seat order;
+    /// empty is untitled, shown as Passenger (crew seats design §2). A new
+    /// part's are [`default_seat_titles`].
+    pub seat_titles: Vec<String>,
+}
+
+impl PartConfig {
+    /// The configuration a part has when the document first holds it.
+    pub fn new_part(def: Option<&PartDef>) -> PartConfig {
+        PartConfig { seat_titles: def.map(default_seat_titles).unwrap_or_default(), ..PartConfig::default() }
+    }
+}
+
+/// The longest seat title, in characters.
+pub const MAX_SEAT_TITLE: usize = 64;
+
+/// What a new part's seats are titled: from their consoles (Flight
+/// Controls and a Remote Console Pilot, an Engineering Console Engineer),
+/// a plain seat untitled (crew seats design §2).
+pub fn default_seat_titles(def: &PartDef) -> Vec<String> {
+    def.seats.iter().map(|seat| seat.console.map_or("", |c| c.default_title()).to_string()).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -539,7 +560,7 @@ impl CraftDoc {
                         symmetry,
                         mirror: p.mirror,
                         staging_decided: false,
-                        config: source.map(|source| source.config.clone()).unwrap_or_default(),
+                        config: source.map_or_else(|| PartConfig::new_part(catalog.part(&p.name).map(|d| &**d)), |source| source.config.clone()),
                         editor: p.editor.clone(),
                     }
                 }
@@ -1165,6 +1186,36 @@ impl CraftDoc {
         Ok(())
     }
 
+    /// Title seat `seat` of `part`. Trimmed; "Passenger" (any case) or
+    /// nothing leaves it untitled (crew seats design §2).
+    pub fn set_seat_title(&mut self, part: PartId, seat: u32, title: &str) -> Result<(), DocError> {
+        let p = self.part(part).ok_or(DocError::UnknownPart(part))?;
+        let def = p.def.as_deref().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;
+        if def.seats.is_empty() {
+            return Err(DocError::Refused(format!("{} has no seats", p.title)));
+        }
+        let seats = def.seats.len();
+        let index = usize::try_from(seat).ok().filter(|s| *s < seats).ok_or_else(|| DocError::Invalid(format!("{} has no such seat", p.title)))?;
+        let title = title.trim();
+        if title.chars().count() > MAX_SEAT_TITLE {
+            return Err(DocError::Invalid(format!("a seat's title can be {MAX_SEAT_TITLE} characters long")));
+        }
+        if title.chars().any(char::is_control) {
+            return Err(DocError::Invalid("a seat's title cannot hold control characters".to_string()));
+        }
+        let title = if title.eq_ignore_ascii_case("passenger") { "" } else { title };
+        let mut titles = p.config.seat_titles.clone();
+        titles.resize(seats, String::new());
+        titles[index] = title.to_string();
+        if let Some(p) = self.part_mut(part) {
+            if p.config.seat_titles != titles {
+                p.config.seat_titles = titles;
+                self.revision += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// The definitions of `parts`, which must each be a part of the
     /// document with a tank, named once.
     fn tank_parts(&self, parts: &[PartId]) -> Result<Vec<Arc<PartDef>>, DocError> {
@@ -1273,6 +1324,7 @@ impl CraftDoc {
                 tanks: if p.uninitialised() { Some(Vec::new()) } else { p.config.tanks.clone() },
                 antenna_relay: p.config.antenna_relay,
                 shape: p.config.shape.clone(),
+                seat_titles: p.config.seat_titles.clone(),
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
@@ -1373,6 +1425,7 @@ impl CraftDoc {
                         loaded_for: p.config.loaded_for,
                         antenna_relay: p.config.antenna_relay,
                         shape: p.config.shape.clone(),
+                        seat_titles: p.config.seat_titles.clone(),
                     }),
                 })
                 .collect(),
@@ -1420,6 +1473,7 @@ impl CraftDoc {
                             loaded_for: c.loaded_for,
                             antenna_relay: c.antenna_relay,
                             shape: c.shape.clone(),
+                            seat_titles: c.seat_titles.clone(),
                         },
                     }
                 })

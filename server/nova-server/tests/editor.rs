@@ -2469,3 +2469,96 @@ fn an_editor_action_that_is_not_one_or_comes_outside_the_editor_is_refused_and_n
     }
     assert_eq!(told(&mut c, 0), vec![]);
 }
+
+// ---- Seat titles (crew seats design §2) ----------------------------------
+
+/// A Mk1-3 command pod on its own in the editor, on the shipped
+/// definitions: seats at Flight Controls, an Engineering Console and a
+/// plain seat.
+fn a_pod_in_the_editor(name: &str) -> (Session, u32) {
+    let mut s = Session::new(name, common::shipped_catalog());
+    let ids = build(&mut s, "Pod", &[("mk1-3pod", None)]);
+    subscribe_craft(&mut s);
+    (s, ids[0])
+}
+
+fn seat_titles(s: &Session, part: u32) -> Vec<String> {
+    last_craft(s).parts.iter().find(|p| p.id == part).expect("the pod").seat_titles.clone()
+}
+
+fn title(part: u32, seat: u32, title: &str) -> Op {
+    Op::SetSeatTitle(tp::SetSeatTitle { part, seat, title: title.into() })
+}
+
+#[test]
+fn a_new_pods_seats_are_titled_from_their_consoles() {
+    let (s, pod) = a_pod_in_the_editor("seat-defaults");
+    assert_eq!(seat_titles(&s, pod), vec!["Pilot", "Engineer", ""], "seats §2: Flight Controls Pilot, Engineering Console Engineer, a plain seat untitled");
+    assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", ""]);
+}
+
+#[test]
+fn set_seat_title_is_undoable_and_saved() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-history");
+    s.ui(title(pod, 2, "  Commander "));
+    assert_eq!(seat_titles(&s, pod), vec!["Pilot", "Engineer", "Commander"], "trimmed");
+    assert_eq!(last_craft(&s).undo_steps, 2, "one step of history");
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", ""]);
+    assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Ok);
+    assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", "Commander"]);
+    // Saved, a new craft, opened again: the title is the file's.
+    assert_eq!(s.status(cp::command::Op::SaveCraft(cp::SaveCraft { name: "Titled".into() })), cp::Status::Ok);
+    assert_eq!(s.status(cp::command::Op::NewCraft(cp::NewCraft {})), cp::Status::Ok);
+    assert!(s.doc().parts.is_empty());
+    assert_eq!(s.status(cp::command::Op::OpenCraft(cp::OpenCraft { name: "Titled".into() })), cp::Status::Ok);
+    let doc = s.doc();
+    assert_eq!(doc.parts.len(), 1);
+    assert_eq!(doc.parts[0].config.seat_titles, vec!["Pilot", "Engineer", "Commander"]);
+    assert_eq!(last_craft(&s).parts[0].seat_titles, vec!["Pilot", "Engineer", "Commander"]);
+}
+
+#[test]
+fn passenger_clears_the_title() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-passenger");
+    s.ui(title(pod, 0, "pAsSeNgEr"));
+    assert_eq!(seat_titles(&s, pod), vec!["", "Engineer", ""], "Passenger, in any case, is untitled");
+    s.ui(title(pod, 1, "   "));
+    assert_eq!(seat_titles(&s, pod), vec!["", "", ""], "so is a blank title");
+    // At most 64 characters.
+    s.ui(title(pod, 2, &"x".repeat(64)));
+    let long = s.ui_result(title(pod, 2, &"x".repeat(65)));
+    assert_eq!(long.status, tp::CommandStatus::InvalidArgument as i32);
+    assert_eq!(seat_titles(&s, pod)[2], "x".repeat(64), "a refused title changes nothing");
+}
+
+#[test]
+fn seat_title_out_of_range_is_invalid_argument() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-range");
+    let before = s.doc();
+    let out = s.ui_result(title(pod, 3, "Pilot"));
+    assert_eq!(out.status, tp::CommandStatus::InvalidArgument as i32, "{}", out.message);
+    let unknown = s.ui_result(title(pod + 100, 0, "Pilot"));
+    assert_eq!(unknown.status, tp::CommandStatus::UnknownTarget as i32);
+    assert_eq!(s.doc(), before, "nothing changed");
+    // A part with no seats is refused, named by its title.
+    let mut s = Session::new("seat-none", Catalog::builtin().clone());
+    let ids = build(&mut s, "Probe", &[("probeCore", None)]);
+    let refused = s.ui_result(title(ids[0], 0, "Pilot"));
+    assert_eq!(refused.status, tp::CommandStatus::Refused as i32);
+    no_ids(&refused.message);
+}
+
+#[test]
+fn titles_go_to_flight() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-flight");
+    s.ui(title(pod, 2, "Scientist"));
+    let titles = s.doc().part(pod).unwrap().config.seat_titles.clone();
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    assert_eq!(s.core.world().vessels[&v].parts[0].seat_titles, titles, "the launched part keeps its titles");
+    // And in the saved world, read back.
+    let catalog = s.core.catalog().clone();
+    let saved = nova_server::save::to_proto(s.core.world());
+    let loaded = nova_server::save::from_proto_with(&catalog, &saved).unwrap();
+    assert_eq!(loaded.vessels[&v].parts[0].seat_titles, titles, "saved and loaded");
+}

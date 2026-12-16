@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 26;
+  PROTOCOL_VERSION_CURRENT = 27;
 }
 
 // ---------------------------------------------------------------------------
@@ -879,6 +879,10 @@ message CraftPart {
   // (SetPartShape), by key; the rest are its definition's defaults. Empty
   // for any other part, and for one left at its defaults.
   map<string, double> shape = 29;
+  // Each seat's title (SetSeatTitle), one per seat of PartInfo.seats in
+  // seat order; empty is untitled, shown as "Passenger". Empty for a part
+  // with no seats.
+  repeated string seat_titles = 30;
 }
 
 message EnginePropellant {
@@ -1045,6 +1049,16 @@ message PartInfo {
   // A procedural part: its kind and the range of each dimension the player
   // sets (SetPartShape). Absent for any other part.
   ShapeInfo shape = 12;
+  // Its seats, in seat order; empty for a part with no seats.
+  repeated SeatInfo seats = 13;
+}
+
+// One seat of a crewed part.
+message SeatInfo {
+  // "flight", "engineering" or "remote"; empty for a plain seat.
+  string console = 1;
+  // What a pilot at a Remote Console sends, bytes per second; 0 otherwise.
+  double remote_command_bytes_per_s = 2;
 }
 
 // A procedural part's shape, as its definition declares it
@@ -1195,6 +1209,7 @@ message Command {
     // The Launch dialog: the launch being set up, and launching it.
     SetLaunchDraft set_launch_draft = 68;
     LaunchMission launch_mission = 69;
+    SetSeatTitle set_seat_title = 70;
   }
 }
 
@@ -1584,6 +1599,18 @@ message SetAntennaRelay {
 message SetPartShape {
   uint32 part = 1;
   map<string, double> dims = 2;
+}
+
+// Title one seat of a part of the editor's open craft document (one step
+// of history; CraftPart.seat_titles). The title is trimmed; "Passenger"
+// (any case) or empty leaves the seat untitled; at most 64 characters, or
+// INVALID_ARGUMENT. UNKNOWN_TARGET for a part the document does not hold;
+// INVALID_ARGUMENT for a seat the part does not have; REFUSED for a part
+// with no seats.
+message SetSeatTitle {
+  uint32 part = 1;
+  uint32 seat = 2;  // index into PartInfo.seats
+  string title = 3;
 }
 
 // Switch a command part's test load (POW-21), in flight.

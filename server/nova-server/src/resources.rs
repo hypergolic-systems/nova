@@ -2737,6 +2737,7 @@ mod tests {
                         tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef::full("Liquid Hydrogen".to_string(), 2000.0, tier)]),
                         antenna_relay: false,
                         shape: Default::default(),
+                        seat_titles: Vec::new(),
                     })
                     .collect(),
             };
@@ -3346,6 +3347,7 @@ mod tests {
                     tanks: None,
                     antenna_relay: false,
                     shape: Default::default(),
+                    seat_titles: Vec::new(),
                 })
                 .collect(),
         }

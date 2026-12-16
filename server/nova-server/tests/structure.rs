@@ -78,6 +78,7 @@ impl Rig {
                     tanks: None,
                     antenna_relay: false,
                     shape: Default::default(),
+                    seat_titles: Vec::new(),
                 }],
             });
             c

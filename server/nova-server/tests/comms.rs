@@ -418,6 +418,7 @@ fn craft_of(name: &str, parts: &[(&str, bool)]) -> CraftDef {
                 tanks: None,
                 antenna_relay: *relay,
                 shape: Default::default(),
+                seat_titles: Vec::new(),
             })
             .collect(),
         root_height: 0.0,

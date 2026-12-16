@@ -635,6 +635,10 @@ pub struct CraftPart {
     /// A procedural part's dimensions, by key: those the craft sets; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: crate::shape::ShapeValues,
+    /// Each seat's title, one per seat of the definition in seat order;
+    /// empty is untitled (crew seats design §2). A craft made outside a
+    /// document gives a new part's ([`crate::craft::default_seat_titles`]).
+    pub seat_titles: Vec<String>,
 }
 
 impl CraftPart {

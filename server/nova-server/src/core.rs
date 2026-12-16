@@ -4231,6 +4231,7 @@ impl Core {
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
             Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
             Op::SetPartShape(c) => self.op_document(|doc, _| doc.set_part_shape(c.part, &c.dims)),
+            Op::SetSeatTitle(c) => self.op_document(|doc, _| doc.set_seat_title(c.part, c.seat, &c.title)),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
             Op::LoadGame(_) if self.refusal().is_some() => {

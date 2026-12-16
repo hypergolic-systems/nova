@@ -262,6 +262,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     .is_some_and(|d| d.engine.is_some())
                     .then_some(pb::EngineState { active: p.ignited, shut_down: p.shut_down }),
                 activated: p.fired,
+                seat_titles: p.seat_titles.clone(),
                 ..Default::default()
             })
             .collect(),
@@ -589,6 +590,11 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             rtg_heat,
             commands,
             crew: vec![None; seats],
+            seat_titles: {
+                let mut titles = st.map(|s| s.seat_titles.clone()).unwrap_or_default();
+                titles.resize(seats, String::new());
+                titles
+            },
             files: st.and_then(|s| s.data_storage.as_ref()).map(|d| d.files.iter().map(file_from_proto).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default(),
             thermometer,
             rtg_since,
