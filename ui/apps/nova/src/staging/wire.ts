@@ -84,7 +84,13 @@ function stageFromWire(s: EditorCraft['stages'][number]): DocStage {
 }
 
 export function vesselStagingFromWire(w: VesselStaging): LiveStagingDoc {
-  return { vessel: w.vessel, stages: w.stages.map(stageFromWire), next: w.next, previewProblem: w.previewProblem };
+  return {
+    vessel: w.vessel,
+    stages: w.stages.map(stageFromWire),
+    next: w.next,
+    previewProblem: w.previewProblem,
+    burning: w.burning ? { deltaV: w.burning.deltaV, twr: w.burning.twr, burnTime: w.burning.burnTime } : undefined,
+  };
 }
 
 /** The command for an intent: on the editor's craft with `vessel` 0, on

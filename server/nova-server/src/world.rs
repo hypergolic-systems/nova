@@ -829,6 +829,33 @@ pub fn engine_demand(vessel: &Vessel, part: &Part) -> f64 {
     }
 }
 
+/// What an engine is doing (specs/design/engines.md ENG-20).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EngineState {
+    /// Not ignited: its stage has not fired.
+    Off,
+    /// Ignited, no thrust asked: the throttle is at zero.
+    Idle,
+    /// Giving thrust.
+    Burning,
+    /// Thrust asked and none given: no propellant reaches it (ENG-16).
+    FlamedOut,
+}
+
+/// An engine's state, from [`engine_demand`] and the thrust the solver
+/// gives it: the one rule for it.
+pub fn engine_state(vessel: &Vessel, part: &Part) -> EngineState {
+    if !part.ignited {
+        EngineState::Off
+    } else if part.thrust_fraction > 0.0 {
+        EngineState::Burning
+    } else if engine_demand(vessel, part) > 0.0 {
+        EngineState::FlamedOut
+    } else {
+        EngineState::Idle
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Scene {
     MainMenu,

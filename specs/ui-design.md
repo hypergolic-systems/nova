@@ -64,7 +64,7 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 - **Top left: the top bar** (`FlightTopBar`), 48 px high, as wide as its cells, then a bezel rule to the rack.
 - **Right edge: the vessel rack** (§5), under the top bar and above the staging stack.
 - **Right edge, bottom: the staging stack** (§6), where stock's stager is.
-- **Bottom left: the navball** with its speed and altitude tapes and the SAS and RCS lamps (Dragonglass's instruments), and beside it Nova's propulsion readout: the stage that fires next, its delta-v and thrust-to-weight, the delta-v left from its ignition on (the server's stage figures, STAGE-60, the same as the staging stack's), and the throttle. Nothing on the flight screen shows stock's delta-v, engine or fuel figures.
+- **Bottom left: the navball** with its speed and altitude tapes and the SAS and RCS lamps (Dragonglass's instruments), and beside it Nova's propulsion readout: what is burning now, or with nothing burning the stage that fires next, with its delta-v, burn time and thrust-to-weight; the delta-v left in all; and the throttle. The figures are the server's (STAGE-60), the same as the staging stack's. Nothing on the flight screen shows stock's delta-v, engine or fuel figures.
 
 ### 4.1 The top bar
 

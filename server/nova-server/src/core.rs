@@ -373,6 +373,10 @@ fn scene_from_control(s: i32) -> Option<Scene> {
     })
 }
 
+/// How often, in seconds of server time, a burning stage's figures are
+/// worked out again (topic-protocol §5.7).
+const FIGURES_REFRESH: f64 = 1.0;
+
 pub struct Core {
     cfg: Config,
     /// Part, resource and craft definitions: read from Nova's definition
@@ -422,6 +426,11 @@ pub struct Core {
     /// Server time at which the background's resource simulations were
     /// last advanced.
     background_advanced: f64,
+    /// Per vessel whose staging a UI watches: when its figures were last
+    /// worked out (server time) and whether an engine was burning then. A
+    /// burning stage's figures are worked out again while it burns
+    /// (topic-protocol §5.7), at most every [`FIGURES_REFRESH`] seconds.
+    figures_at: BTreeMap<VesselId, (f64, bool)>,
     /// Events one vessel's simulation may process in one advance; for
     /// tests of the lag it causes.
     lagging: bool,
@@ -550,6 +559,7 @@ impl Core {
             end_flight: None,
             warp_limit: (0.0, 0.0),
             background_advanced: 0.0,
+            figures_at: BTreeMap::new(),
             lagging: false,
             osculating: BTreeMap::new(),
             osculating_checked: 0.0,
@@ -725,6 +735,13 @@ impl Core {
                 self.pending.power_changed(vessel, c.power);
             }
             if !c.output.is_empty() {
+                // An engine's thrust changed: what it is doing may have too.
+                let engine = |id: &PartId| {
+                    self.world.vessels.get(&vessel).and_then(|v| v.part(*id)).is_some_and(|p| p.def().is_some_and(|d| d.engine.is_some()))
+                };
+                if c.output.iter().any(engine) {
+                    self.pending.propulsion.insert(vessel);
+                }
                 self.out_parts.entry(vessel).or_default().extend(c.output);
             }
             if c.summary {
@@ -804,6 +821,7 @@ impl Core {
                         | K::VesselOrbit
                         | K::VesselStaging
                         | K::VesselComms
+                        | K::VesselPropulsion
                 )
             })
             .map(|(_, id)| *id)
@@ -843,8 +861,41 @@ impl Core {
             .collect()
     }
 
+    /// Whether an engine on the vessel is giving thrust.
+    fn burning(&self, vessel: VesselId) -> bool {
+        self.world.vessels.get(&vessel).is_some_and(|v| {
+            v.parts.iter().any(|p| world::engine_state(v, p) == world::EngineState::Burning)
+        })
+    }
+
+    /// Owe a `VESSEL_STAGING` frame for every watched vessel whose burning
+    /// stage's figures are stale: an engine started or stopped burning, or
+    /// one has burnt for [`FIGURES_REFRESH`] since they were worked out.
+    fn refresh_burning_figures(&mut self, pending: &mut topics::Pending) {
+        let watched: BTreeSet<VesselId> = self
+            .topic_conns
+            .values()
+            .filter(|c| c.welcomed)
+            .flat_map(|c| c.subs.values())
+            .filter(|(kind, _)| *kind == tp::TopicKind::VesselStaging)
+            .map(|(_, id)| *id)
+            .collect();
+        self.figures_at.retain(|v, _| watched.contains(v));
+        for v in watched {
+            let burning = self.burning(v);
+            let stale = match self.figures_at.get(&v) {
+                Some(&(at, was)) => burning != was || (burning && self.now - at >= FIGURES_REFRESH),
+                None => false,
+            };
+            if stale {
+                pending.figures.insert(v);
+            }
+        }
+    }
+
     fn flush_topics(&mut self) {
-        let pending = std::mem::take(&mut self.pending);
+        let mut pending = std::mem::take(&mut self.pending);
+        self.refresh_burning_figures(&mut pending);
         let mut results = std::mem::take(&mut self.topic_results);
         if pending.is_empty() && results.is_empty() {
             return;
@@ -852,7 +903,12 @@ impl Core {
         if pending.editor {
             self.refresh_preview();
         }
-        let staging = self.vessel_previews(topics::staging_owed(self.topic_conns.values(), &pending));
+        let owed = topics::staging_owed(self.topic_conns.values(), &pending);
+        for v in &owed {
+            let burning = self.burning(*v);
+            self.figures_at.insert(*v, (self.now, burning));
+        }
+        let staging = self.vessel_previews(owed);
         let clock = self.clock_frame();
         let view = topics::View {
             world: &self.world,
@@ -1803,6 +1859,7 @@ impl Core {
                     if throttle != v.throttle {
                         v.throttle = throttle;
                         v.dirty = true;
+                        self.pending.propulsion.insert(target);
                     }
                 }
             }
@@ -3582,7 +3639,13 @@ impl Core {
                 if kind == tp::TopicKind::EditorCraft {
                     self.refresh_preview();
                 }
-                let staging = if kind == tp::TopicKind::VesselStaging { self.vessel_previews([topic.id].into()) } else { BTreeMap::new() };
+                let staging = if kind == tp::TopicKind::VesselStaging {
+                    let burning = self.burning(topic.id);
+                    self.figures_at.insert(topic.id, (self.now, burning));
+                    self.vessel_previews([topic.id].into())
+                } else {
+                    BTreeMap::new()
+                };
                 let view = topics::View {
             world: &self.world,
             catalog: &self.catalog,

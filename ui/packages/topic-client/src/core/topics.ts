@@ -19,6 +19,7 @@ import {
   type Session,
   type TopicData,
   type VesselComms,
+  type VesselPropulsion,
   type VesselOrbit,
   type VesselStaging,
   type VesselStructure,
@@ -115,6 +116,14 @@ export const VesselStagingTopic: TopicDef<VesselStaging, 'staging'> =
  */
 export const VesselCommsTopic: TopicDef<VesselComms, 'comms'> =
   plain(TopicKind.VESSEL_COMMS, 'vessel', 'comms');
+
+/**
+ * A vessel's engines and what each is doing, and its throttle
+ * (specs/design/engines.md ENG-20). Never a delta: resent whole when an
+ * engine's state or thrust changes, or the throttle.
+ */
+export const VesselPropulsionTopic: TopicDef<VesselPropulsion, 'propulsion'> =
+  plain(TopicKind.VESSEL_PROPULSION, 'vessel', 'propulsion');
 
 /** The celestial bodies, as KSP reported them. Never a delta. */
 export const BodiesTopic: TopicDef<BodyList, 'bodies'> =

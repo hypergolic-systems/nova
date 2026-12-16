@@ -152,6 +152,9 @@ export interface LiveStagingDoc {
   /** The id of stages[0]; 0 when nothing is left to fire. */
   next: number;
   previewProblem: string;
+  /** What is burning now, to the moment the next stage would fire
+   *  (STAGE-60); undefined when nothing is. */
+  burning?: StagePreview;
 }
 
 /** What the live stack needs of a part on the vessel: VESSEL_STRUCTURE's
@@ -304,6 +307,9 @@ export interface StagingModel {
   /** Live: the id of the stage that fires next; undefined in the editor
    *  and when nothing is left to fire (STAGE-40). */
   next?: number;
+  /** Live: what is burning now, to the moment the next stage would fire
+   *  (STAGE-60); undefined in the editor and when nothing is. */
+  burning?: StagePreview;
 }
 
 /** The launch state of a craft being designed, for the view around the

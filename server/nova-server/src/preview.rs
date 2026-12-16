@@ -285,26 +285,36 @@ fn fire_and_burn(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeri
     Ok(true)
 }
 
-/// What each stage still to fire on a vessel in flight gives from here on
-/// (specs/design/staging.md STAGE-40, STAGE-29): the editor's burn, on a
-/// copy of the vessel as it is now, at full throttle. What is burning
-/// already burns first, until the next stage would be fired (its
-/// figures are not a stage's: that stage has fired); then each stage
-/// fires in order and burns. In the order of `Vessel::stages`; with the
-/// reason, if the burn could not be worked out (the figures are then
-/// zero).
+/// A vessel's figures in flight: what is burning now and what each stage
+/// still to fire gives from here on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VesselFigures {
+    /// In the order of `Vessel::stages`.
+    pub stages: Vec<StagePreview>,
+    /// What is burning already, from now until the next stage would be
+    /// fired (STAGE-60); `None` when nothing gives thrust. Its `stage` is 0:
+    /// it is no stage's, that stage has fired.
+    pub burning: Option<StagePreview>,
+    /// Why the burn could not be worked out (the figures are then zero).
+    pub problem: Option<String>,
+}
+
+/// What a vessel in flight gives (specs/design/staging.md STAGE-40,
+/// STAGE-29): the editor's burn, on a copy of the vessel as it is now, at
+/// full throttle. What is burning already burns first, until the next
+/// stage would be fired; then each stage fires in order and burns.
 ///
 /// Pure and deterministic, a function of the vessel and the world's UT.
-pub fn vessel_stages(world: &World, vessel: VesselId) -> (Vec<StagePreview>, Option<String>) {
-    let Some(live) = world.vessels.get(&vessel) else { return (Vec::new(), None) };
+pub fn vessel_stages(world: &World, vessel: VesselId) -> VesselFigures {
+    let Some(live) = world.vessels.get(&vessel) else { return VesselFigures::default() };
     let zero = || live.stages.iter().map(|s| StagePreview { stage: s.id, ..StagePreview::default() }).collect::<Vec<_>>();
     match burn_vessel(world, live) {
-        Ok(stages) => (stages, None),
-        Err(why) => (zero(), Some(why)),
+        Ok((burning, stages)) => VesselFigures { stages, burning: (burning.delta_v > 0.0).then_some(burning), problem: None },
+        Err(why) => VesselFigures { stages: zero(), burning: None, problem: Some(why) },
     }
 }
 
-fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<Vec<StagePreview>, String> {
+fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePreview, Vec<StagePreview>), String> {
     let mut scratch = World::new("preview");
     scratch.ut = world.ut;
     scratch.next_vessel_id = world.next_vessel_id;
@@ -331,14 +341,15 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<Vec<StagePr
         return Err("the vessel's resources cannot be simulated".to_string());
     }
     // What is burning already, to the moment the next stage would fire.
-    burn_stage(&mut scratch, &mut sims, &bodies, id, &mut StagePreview::default())?;
+    let mut burning = StagePreview::default();
+    burn_stage(&mut scratch, &mut sims, &bodies, id, &mut burning)?;
     let mut out = Vec::with_capacity(order.len());
     for stage in order {
         let mut preview = StagePreview { stage, ..StagePreview::default() };
         fire_and_burn(&mut scratch, &mut sims, &bodies, id, &mut preview)?;
         out.push(preview);
     }
-    Ok(out)
+    Ok((burning, out))
 }
 
 /// Burn the vessel's current stage until the next stage that drops tanks

@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 16;
+  PROTOCOL_VERSION_CURRENT = 17;
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +118,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_ORBIT = 23;      // payload: VesselOrbit
   TOPIC_KIND_VESSEL_STAGING = 24;    // payload: VesselStaging
   TOPIC_KIND_VESSEL_COMMS = 25;      // payload: VesselComms
+  TOPIC_KIND_VESSEL_PROPULSION = 26; // payload: VesselPropulsion
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -156,6 +157,7 @@ message TopicData {
     VesselOrbit orbit = 23;
     VesselStaging staging = 24;
     VesselComms comms = 25;
+    VesselPropulsion propulsion = 26;
   }
 }
 
@@ -360,6 +362,11 @@ message VesselStaging {
   // Why the stages have no figures (their preview is zero); empty
   // otherwise.
   string preview_problem = 4;
+  // What is burning now, from now to the moment the next stage would
+  // fire, at full throttle: its delta-v, its thrust-to-weight now and its
+  // burn time (STAGE-60). Absent when no ignited engine has propellant to
+  // burn. Worked out again while an engine burns (topic-protocol §5.7).
+  StagePreview burning = 5;
 }
 
 // Never sent as a delta: a structure change resends the whole structure.
@@ -1425,4 +1432,31 @@ message CommandResult {
   uint32 id = 1;
   CommandStatus status = 2;
   string message = 3;  // human-readable; for display on REFUSED, else for logs
+}
+
+// VESSEL_PROPULSION: a vessel's engines and what each is doing
+// (specs/design/engines.md ENG-20). Never a delta: resent whole when an
+// engine's state or thrust changes, or the throttle.
+message VesselPropulsion {
+  uint32 vessel = 1;
+  // Every engine on the vessel, in part order.
+  repeated EngineStatus engines = 2;
+  // The vessel's throttle, 0 to 1, as the server holds it.
+  double throttle = 3;
+}
+
+enum EngineState {
+  ENGINE_STATE_UNSPECIFIED = 0;
+  ENGINE_STATE_OFF = 1;         // not ignited: its stage has not fired
+  ENGINE_STATE_IDLE = 2;        // ignited, no thrust asked (the throttle at zero)
+  ENGINE_STATE_BURNING = 3;     // giving thrust
+  ENGINE_STATE_FLAMED_OUT = 4;  // thrust asked and none given: no propellant reaches it (ENG-16)
+}
+
+message EngineStatus {
+  uint32 part = 1;
+  EngineState state = 2;
+  double thrust = 3;        // newtons, now
+  double rated_thrust = 4;  // newtons, in vacuum at full throttle (ENG-6)
+  bool solid = 5;           // a solid motor (ENG-13): ignores the throttle
 }

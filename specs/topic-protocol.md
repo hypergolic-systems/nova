@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS` | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_PROPULSION`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8) | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -318,6 +318,7 @@ VesselStaging {
   stages: [CraftStage]     // still to fire: stages[0] fires next; loose_parts always 0
   next                     // the id of stages[0]; 0 when nothing is left to fire
   preview_problem          // why the stages have no figures; "" otherwise
+  burning: StagePreview?   // what is burning now, to the moment the next stage would fire
 }
 ```
 
@@ -325,9 +326,26 @@ VesselStaging {
 - **A stage can be empty**: one the player added in flight and has not filled. It stays until it is removed, or filled and emptied, through separations and break-ups (a piece takes none of it). Firing it does nothing.
 - **A part whose stage has fired** (an engine lit, a decoupler released) is in no stage still to fire and is put in none: `SetPartStage` naming it is `REFUSED` ("LV-T45 Engine has already fired").
 - **Figures** (`CraftStage.preview`) are the editor's (§5.4, STAGE-29), from a burn of the vessel as it is now on the server's simulation: what is burning already burns until the next stage would be fired (those figures are no stage's: that stage has fired), then each stage fires in order and burns. They are for the conditions the player chooses (STAGE-62), as the editor's are; in flight the thrust-to-weight ratio is against gravity where the vessel is. They are worked out when the stages change and when a UI subscribes, not as propellant burns.
+- **What is burning** (`burning`, STAGE-60) is the first part of that burn: what the ignited engines give from now until the next stage would be fired, at full throttle: its delta-v, its thrust-to-weight now and its burn time. It is no stage's, so it has no id. Absent when no ignited engine has propellant to burn. Because it changes as propellant burns, the frame is sent again while an engine is burning, at most once a second, and once more when the last one stops.
 - **Commands.** The editor's four staging commands with `vessel` set: `SetPartStage { parts, stage | new_stage_at | unstaged, vessel }`, `MoveStage { stage, to, vessel }`, `AddStage { at, vessel }`, `RemoveStage { stage, vessel }`, by the rules and with the refusals of §5.4 (STAGE-41), positions being indices into `VesselStaging.stages`. The frame showing the result precedes the result. `UNKNOWN_TARGET`: no such vessel, or a part or stage that is not on it (a stage that has fired). `REFUSED`: a vessel the player cannot command (one with no command part, such as debris), named by its name. A part that is not stageable is refused as in the editor.
 - **Feed marks stay with their stages** (STAGE-21): a tank marked as feeding a stage goes on feeding that stage whatever number a reorder gives it, and a mark whose stage is removed names none and feeds nothing (STAGE-42). Marks themselves do not change in flight.
 - The order a reorder makes is the one the next `Stage` fires and the one the resource simulation drains by (solver-spec §3.5).
+
+### 5.8 A vessel's engines: `VESSEL_PROPULSION`
+
+`TopicRef { kind: VESSEL_PROPULSION, id: vessel }`. Every engine on the vessel and what it is doing (`design/engines.md` ENG-20), and the vessel's throttle. Never a delta: resent whole when an engine's state or thrust changes, the throttle moves, or the vessel's stages or structure change.
+
+```
+VesselPropulsion {
+  vessel
+  engines: [EngineStatus { part, state, thrust, rated_thrust, solid }]   // in part order
+  throttle                 // 0 to 1, as the server holds it
+}
+```
+
+- **State** (ENG-20): `OFF` (not ignited: its stage has not fired), `IDLE` (ignited, the throttle at zero), `BURNING` (giving thrust), `FLAMED_OUT` (thrust asked and none given: no propellant reaches it, ENG-16). An engine gives thrust exactly when it is `BURNING`. A solid motor (`solid`, ENG-13) ignores the throttle.
+- `thrust` is what it gives now and `rated_thrust` its vacuum rating at full throttle (ENG-6), both in newtons. A part's title is on `VESSEL_STRUCTURE`.
+- Shutting an engine down and starting it again (ENG-11), and what propellant it can still reach (ENG-21), are not on it yet.
 
 ## 6. Time-varying values
 

@@ -94,6 +94,9 @@ export function useVesselStaging(opts: { highlight?: (parts: number[]) => void }
     get next() {
       return live && live.next ? live.next : undefined;
     },
+    get burning() {
+      return status === 'ready' ? live?.burning : undefined;
+    },
   };
 
   const ops: StagingOps = {

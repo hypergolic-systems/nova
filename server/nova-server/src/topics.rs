@@ -46,7 +46,7 @@ pub struct View<'a> {
 }
 
 /// What [`crate::preview::vessel_stages`] gives for a vessel.
-pub type VesselPreview = (Vec<crate::preview::StagePreview>, Option<String>);
+pub type VesselPreview = crate::preview::VesselFigures;
 
 pub type ConnId = u64;
 
@@ -96,6 +96,12 @@ pub struct Pending {
     /// Vessels whose communications state (path-to-home or antenna status)
     /// changed.
     pub comms: BTreeSet<VesselId>,
+    /// Vessels whose engines changed what they are doing (state, thrust),
+    /// or whose throttle moved.
+    pub propulsion: BTreeSet<VesselId>,
+    /// Vessels whose stage figures are to be worked out again (an engine
+    /// burning: §5.7), though their stages have not changed.
+    pub figures: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -123,6 +129,8 @@ impl Pending {
             && self.orbit.is_empty()
             && self.staging.is_empty()
             && self.comms.is_empty()
+            && self.propulsion.is_empty()
+            && self.figures.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -363,7 +371,7 @@ fn stage_preview(x: &crate::preview::StagePreview) -> pb::StagePreview {
 /// have been worked out.
 fn staging_payload(v: &Vessel, preview: Option<&VesselPreview>) -> Payload {
     let figures: BTreeMap<u32, &crate::preview::StagePreview> =
-        preview.map(|p| p.0.iter().map(|s| (s.stage, s)).collect()).unwrap_or_default();
+        preview.map(|p| p.stages.iter().map(|s| (s.stage, s)).collect()).unwrap_or_default();
     Payload::Staging(pb::VesselStaging {
         vessel: v.id,
         stages: v
@@ -372,7 +380,8 @@ fn staging_payload(v: &Vessel, preview: Option<&VesselPreview>) -> Payload {
             .map(|s| pb::CraftStage { id: s.id, parts: s.parts.clone(), loose_parts: 0, preview: figures.get(&s.id).map(|x| stage_preview(x)) })
             .collect(),
         next: v.stages.first().map_or(0, |s| s.id),
-        preview_problem: preview.and_then(|p| p.1.clone()).unwrap_or_default(),
+        preview_problem: preview.and_then(|p| p.problem.clone()).unwrap_or_default(),
+        burning: preview.and_then(|p| p.burning.as_ref()).map(stage_preview),
     })
 }
 
@@ -611,6 +620,32 @@ fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork) -> Payload {
     })
 }
 
+/// A vessel's engines and what each is doing (ENG-20).
+fn propulsion_payload(v: &Vessel) -> Payload {
+    use crate::world::EngineState as S;
+    Payload::Propulsion(pb::VesselPropulsion {
+        vessel: v.id,
+        engines: v
+            .parts
+            .iter()
+            .filter_map(|p| p.def().and_then(|d| d.engine.as_ref()).map(|e| (p, e)))
+            .map(|(p, e)| pb::EngineStatus {
+                part: p.id,
+                state: match crate::world::engine_state(v, p) {
+                    S::Off => pb::EngineState::Off,
+                    S::Idle => pb::EngineState::Idle,
+                    S::Burning => pb::EngineState::Burning,
+                    S::FlamedOut => pb::EngineState::FlamedOut,
+                } as i32,
+                thrust: p.thrust(),
+                rated_thrust: e.max_thrust,
+                solid: e.solid,
+            })
+            .collect(),
+        throttle: v.throttle,
+    })
+}
+
 /// The full state of one topic, or its absence.
 pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
     let world = view.world;
@@ -647,6 +682,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselComms => match world.vessels.get(&id) {
             Some(v) => data(sub, false, comms_payload(v, view.comms)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselPropulsion => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, propulsion_payload(v)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselTanks => match world.vessels.get(&id) {
@@ -933,7 +972,7 @@ pub fn staging_owed<'a>(conns: impl Iterator<Item = &'a TopicConn>, pending: &Pe
         .flat_map(|c| c.subs.values())
         .filter(|(kind, _)| *kind == TopicKind::VesselStaging)
         .map(|(_, id)| *id)
-        .filter(|id| pending.reset || pending.upserted.contains(id) || pending.structure.contains(id) || pending.staging.contains(id))
+        .filter(|id| pending.reset || pending.upserted.contains(id) || pending.structure.contains(id) || pending.staging.contains(id) || pending.figures.contains(id))
         .collect()
 }
 
@@ -981,7 +1020,8 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselPower
             | TopicKind::VesselOrbit
             | TopicKind::VesselStaging
-            | TopicKind::VesselComms => {
+            | TopicKind::VesselComms
+            | TopicKind::VesselPropulsion => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
@@ -992,7 +1032,12 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselStaging {
-                    if pending.structure.contains(&id) || pending.staging.contains(&id) {
+                    if pending.structure.contains(&id) || pending.staging.contains(&id) || pending.figures.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselPropulsion {
+                    // A stage firing ignites engines; a separation takes some.
+                    if pending.structure.contains(&id) || pending.staging.contains(&id) || pending.propulsion.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselComms {

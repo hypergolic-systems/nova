@@ -29,6 +29,7 @@
   import PowerViewServer from './power/PowerViewServer.svelte';
   import ThermalView from './thermal/ThermalView.svelte';
   import PrpView from './prp/PrpView.svelte';
+  import PropulsionViewServer from './prp/PropulsionViewServer.svelte';
   import TanksViewLegacy from './tanks/TanksViewLegacy.svelte';
   import TanksViewServer from './tanks/TanksViewServer.svelte';
   import { useNovaConnection } from '@nova/topic-client/svelte';
@@ -154,7 +155,9 @@
       bind:open={open.prp}
       vacant={!has.prp}
     >
-      {#if flight.vesselId}
+      {#if hasNovaServer}
+        <PropulsionViewServer bind:hasContent={has.prp} />
+      {:else if flight.vesselId}
         <PrpView vesselId={flight.vesselId} bind:hasContent={has.prp} />
       {/if}
     </AccordionSection>
