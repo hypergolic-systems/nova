@@ -59,6 +59,19 @@ pub fn slots(catalog: &Catalog, craft: &CraftDef) -> Vec<usize> {
     (0..craft.parts.len()).filter(|&i| kind(catalog, &craft.parts[i]) == Some(ShapeKind::Payload)).collect()
 }
 
+/// Whether the craft is one tree, parents first, as a launch requires
+/// ([`crate::world::World::launch_craft`]): what every index below relies on.
+fn check_tree(craft: &CraftDef) -> Result<(), String> {
+    let tree = !craft.parts.is_empty()
+        && craft.parts[0].parent.is_none()
+        && craft.parts.iter().enumerate().skip(1).all(|(i, p)| p.parent.is_some_and(|q| q < i));
+    if tree {
+        Ok(())
+    } else {
+        Err(format!("{} is not one tree", craft_title(craft)))
+    }
+}
+
 fn children(craft: &CraftDef, of: usize) -> Vec<usize> {
     (0..craft.parts.len()).filter(|&i| craft.parts[i].parent == Some(of)).collect()
 }
@@ -67,17 +80,19 @@ fn children(craft: &CraftDef, of: usize) -> Vec<usize> {
 /// root reversed, each reversed joint's node indices swapped, the parts
 /// ordered parents first with `new_root` first. Placements are unchanged
 /// (they are in the craft's frame, which does not move); stages, feed
-/// marks and configuration go with their parts.
-pub fn reroot(craft: &CraftDef, new_root: usize) -> CraftDef {
-    reroot_mapped(craft, new_root).0
+/// marks and configuration go with their parts. A reversed surface joint
+/// keeps its old `srf_attach_pos`/`srf_attach_normal`. `Err` if the craft
+/// is not one tree or has no such part.
+pub fn reroot(craft: &CraftDef, new_root: usize) -> Result<CraftDef, String> {
+    reroot_mapped(craft, new_root).map(|(c, _)| c)
 }
 
-/// [`reroot`], and where each old index went (`None`: a part that was
-/// not in the tree).
-fn reroot_mapped(craft: &CraftDef, new_root: usize) -> (CraftDef, Vec<Option<usize>>) {
+/// [`reroot`], and where each old index went.
+fn reroot_mapped(craft: &CraftDef, new_root: usize) -> Result<(CraftDef, Vec<usize>), String> {
     let n = craft.parts.len();
+    let not_a_tree = || format!("{} is not one tree", craft_title(craft));
     if new_root >= n {
-        return (craft.clone(), (0..n).map(Some).collect());
+        return Err(not_a_tree());
     }
     let mut parent: Vec<Option<usize>> = craft.parts.iter().map(|p| p.parent.filter(|&q| q < n)).collect();
     let mut attachment: Vec<Option<pb::Attachment>> = craft.parts.iter().map(|p| p.placement.attachment.clone()).collect();
@@ -118,20 +133,24 @@ fn reroot_mapped(craft: &CraftDef, new_root: usize) -> (CraftDef, Vec<Option<usi
         order.push(i);
         ready.extend(kids[i].iter().copied().filter(|&c| !seen[c]));
     }
-    let mut map = vec![None; n];
+    // A part the new root does not reach is not one tree with it.
+    if order.len() != n {
+        return Err(not_a_tree());
+    }
+    let mut map = vec![0; n];
     for (new, &old) in order.iter().enumerate() {
-        map[old] = Some(new);
+        map[old] = new;
     }
     let parts = order
         .iter()
         .map(|&old| {
             let mut p = craft.parts[old].clone();
-            p.parent = parent[old].and_then(|q| map[q]);
+            p.parent = parent[old].map(|q| map[q]);
             p.placement.attachment = attachment[old].clone();
             p
         })
         .collect();
-    (CraftDef { parts, ..craft.clone() }, map)
+    Ok((CraftDef { parts, ..craft.clone() }, map))
 }
 
 /// The craft without part `leaf`, which has no children.
@@ -158,6 +177,7 @@ pub fn strip_adapter(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, M
 
 /// [`strip_adapter`], and whether it re-rooted the craft.
 fn strip(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, Mount, bool), String> {
+    check_tree(craft)?;
     let title = craft_title(craft);
     if let Some(&p) = slots(catalog, craft).first() {
         return Err(format!("{title} carries a {} of its own, so it is not a payload", part_title(catalog, &craft.parts[p].part)));
@@ -182,10 +202,8 @@ fn strip(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, Mount, bool),
     if node < 0 || node as usize >= nodes {
         return Err(format!("{title}'s payload adapter is not on an attach node of its {mount_title}"));
     }
-    let (rooted, map) = if reroot { reroot_mapped(craft, mount) } else { (craft.clone(), (0..craft.parts.len()).map(Some).collect()) };
-    let (Some(new_adapter), Some(new_mount)) = (map[adapter], map[mount]) else {
-        return Err(format!("{title} is not one tree"));
-    };
+    let (rooted, map) = if reroot { reroot_mapped(craft, mount)? } else { (craft.clone(), (0..craft.parts.len()).collect()) };
+    let (new_adapter, new_mount) = (map[adapter], map[mount]);
     let stripped = remove_leaf(&rooted, new_adapter);
     let part = if new_mount > new_adapter { new_mount - 1 } else { new_mount };
     Ok((stripped, Mount { part, node }, reroot))
@@ -224,6 +242,7 @@ fn root_height(catalog: &Catalog, craft: &CraftDef) -> f64 {
 /// The launcher with `payloads[i]` in its slot `i`, as one craft named
 /// `title`. Each payload is a payload craft as saved.
 pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], title: &str) -> Result<CraftDef, String> {
+    check_tree(launcher)?;
     let launcher_title = craft_title(launcher);
     let slot_list = slots(catalog, launcher);
     if payloads.len() != slot_list.len() {
@@ -233,10 +252,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
     for p in payloads {
         let (craft, mount) = strip_adapter(catalog, p)?;
         // The payload hangs from its mounting part.
-        let (craft, map) = reroot_mapped(&craft, mount.part);
-        if map.get(mount.part).copied().flatten() != Some(0) {
-            return Err(format!("{} is not one tree", craft_title(p)));
-        }
+        let (craft, _) = reroot_mapped(&craft, mount.part)?;
         stripped.push((craft, mount.node));
     }
 
@@ -246,14 +262,14 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
         let Some(&next) = children(launcher, 0).first() else {
             return Err(format!("{launcher_title}'s {} is attached to nothing", part_title(catalog, &launcher.parts[0].part)));
         };
-        reroot_mapped(launcher, next)
+        reroot_mapped(launcher, next)?
     } else {
-        (launcher.clone(), (0..launcher.parts.len()).map(Some).collect())
+        (launcher.clone(), (0..launcher.parts.len()).collect())
     };
     let mut slot_parts = Vec::with_capacity(slot_list.len());
     for (i, &s) in slot_list.iter().enumerate() {
         let name = part_title(catalog, &launcher.parts[s].part);
-        let Some(at) = map[s] else { return Err(format!("{launcher_title} is not one tree")) };
+        let at = map[s];
         if base.parts[at].parent.is_none() || !children(&base, at).is_empty() {
             return Err(format!("{launcher_title}'s {name} {} must be attached to exactly one part", i + 1));
         }
@@ -335,12 +351,19 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
         }
     }
 
-    let root_height = if root_is_slot {
-        root_height(catalog, &CraftDef { name: String::new(), title: String::new(), parts: parts.clone(), root_height: 0.0 })
-    } else {
-        launcher.root_height
+    // The root's height: the launcher's (what KSP measured, engine bells
+    // and all), moved to the composed root if that changed, or what the
+    // nodes give where a payload reaches lower.
+    let launcher_height = match (launcher.parts.first(), base.parts.first()) {
+        (Some(old), Some(new)) if root_is_slot => {
+            let up = quat_rotate(rotation(old), [0.0, 1.0, 0.0]);
+            launcher.root_height + dot(up, sub(position(new), position(old)))
+        }
+        _ => launcher.root_height,
     };
-    Ok(CraftDef { name: title.to_string(), title: title.to_string(), parts, root_height })
+    let mut composed = CraftDef { name: title.to_string(), title: title.to_string(), parts, root_height: 0.0 };
+    composed.root_height = launcher_height.max(root_height(catalog, &composed));
+    Ok(composed)
 }
 
 /// The shortest turn taking unit `a` to unit `b`; half a turn about an

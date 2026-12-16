@@ -333,6 +333,37 @@ fn payloads_of_different_depths_merge_level_by_level() {
     for (i, p) in craft.parts.iter().enumerate().skip(1) {
         assert!(p.parent.is_some_and(|parent| parent < i));
     }
+    // The root stands high enough for the lower payload, which reaches
+    // below the launcher's own nodes: every node above the ground.
+    assert!(craft.root_height > launcher.root_height, "{} against the launcher's {}", craft.root_height, launcher.root_height);
+    assert_eq!((pos(&craft.parts[0]), rot(&craft.parts[0])), ([0.0; 3], IDENTITY), "the root is the frame here");
+    for p in &craft.parts {
+        for n in &c.part(&p.part).unwrap().attach_nodes {
+            let y = node_at(&c, p, &n.id)[1];
+            assert!(y > -craft.root_height, "{}'s {} node at {y} m is under the ground ({} m below the root)", p.part, n.id, craft.root_height);
+        }
+    }
+}
+
+#[test]
+fn a_craft_that_is_not_one_tree_is_refused() {
+    let c = catalog();
+    // A part left dangling: its parent is not in the craft.
+    let mut dangling = payload(&c);
+    dangling.parts[1].parent = Some(99);
+    let err = compose::strip_adapter(&c, &dangling).unwrap_err();
+    assert!(err.contains("Probe") && err.contains("not one tree"), "{err}");
+    assert!(compose::compose(&c, &launcher(&c, 0.0), &[dangling], "Mission").is_err());
+    // A second root: not reached from any root.
+    let mut lifter = launcher(&c, 0.0);
+    let mut stray = lifter.parts[1].clone();
+    stray.parent = None;
+    lifter.parts.push(stray);
+    let err = compose::compose(&c, &lifter, &[payload(&c)], "Mission").unwrap_err();
+    assert!(err.contains("Lifter") && err.contains("not one tree"), "{err}");
+    let err = compose::reroot(&lifter, 1).unwrap_err();
+    assert!(err.contains("not one tree"), "{err}");
+    assert!(compose::reroot(&lifter, 99).is_err());
 }
 
 #[test]
