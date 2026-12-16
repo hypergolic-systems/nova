@@ -421,6 +421,8 @@ impl Editor {
                         editor: p.editor.clone(),
                         // A copy says so until it has an id of its own.
                         copy_of: if p.id == 0 { p.copy_of.map_or(0, |source| self.id(source)) } else { 0 },
+                        // The server does not read it in a report.
+                        shape: None,
                     }
                 })
                 .collect(),

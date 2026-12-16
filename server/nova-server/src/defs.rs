@@ -1331,10 +1331,7 @@ fn shape_def(place: &Place, doc: &Spanned<ShapeDoc>) -> Result<ShapeDef, String>
         (shape::BOTTOM_END, &doc.bottom_taper_end_fraction),
         (shape::MASS, &doc.mass_kg),
     ];
-    let kind_name = match kind {
-        ShapeKind::Payload => "payload",
-        ShapeKind::Adapter => "adapter",
-    };
+    let kind_name = kind.name();
     // The most a fraction may be: a taper is at most half the length, its
     // end at most the whole diameter.
     let ceiling = |key: &str| match key {

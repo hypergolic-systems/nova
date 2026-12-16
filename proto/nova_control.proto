@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 15;
+  PROTOCOL_VERSION_CURRENT = 16;
 }
 
 // ---------------------------------------------------------------------------
@@ -123,6 +123,7 @@ message ServerToClient {
     // DEVELOPMENT ONLY (see DevEval).
     DevEval dev_eval = 21;
     DevScreenshot dev_screenshot = 22;
+    EditorShapes editor_shapes = 23;
   }
 }
 
@@ -940,6 +941,28 @@ message EditorPart {
   // counterpart). The new part starts with that part's configuration and
   // its place in the staging order, not the defaults. 0: not a copy.
   uint32 copy_of = 11;
+  // SetEditorCraft, on a procedural part: its shape, resolved (every
+  // dimension, defaults included). The client builds the part's mesh and
+  // places its attach nodes from it. Unset on any other part, and in
+  // StructureChanged (the server does not read it).
+  PartShape shape = 12;
+}
+
+// A procedural part's shape, resolved: its kind and every dimension of it,
+// by key (the unit in the key), defaults included.
+message PartShape {
+  uint32 part = 1;  // the server's id
+  string kind = 2;  // "payload" or "adapter"
+  map<string, double> dims = 3;
+}
+
+// Directive: these parts of the editor's craft have these shapes now (a
+// change of dimensions from Nova's UI). Sent only in the editor, after a
+// change to the document that changed a part's dimensions; the client
+// rebuilds those parts' meshes and moves their attach nodes, and touches
+// nothing else. SetEditorCraft carries the same on each part.
+message EditorShapes {
+  repeated PartShape shapes = 1;
 }
 
 // In CommandResult for the editor's commands.

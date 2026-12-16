@@ -417,6 +417,7 @@ fn craft_of(name: &str, parts: &[(&str, bool)]) -> CraftDef {
                 placement: Default::default(),
                 tanks: None,
                 antenna_relay: *relay,
+                shape: Default::default(),
             })
             .collect(),
         root_height: 0.0,

@@ -582,6 +582,9 @@ pub struct CraftPart {
     pub tanks: Option<Vec<TankDef>>,
     /// Antenna relay mode at launch (COMM-4, COMM-18).
     pub antenna_relay: bool,
+    /// A procedural part's dimensions, by key: those the craft sets; the
+    /// rest are its definition's defaults ([`crate::shape`]).
+    pub shape: crate::shape::ShapeValues,
 }
 
 /// A part's rest pose and how it is attached to its parent

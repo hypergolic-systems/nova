@@ -44,6 +44,7 @@ use nova_proto::save as pb;
 use crate::catalog::{Catalog, CraftDef, CraftPart, EngineDef, PartDef, Placement, TankDef, TIER_MLI, TIER_ZBO};
 use crate::crafts::LAUNCH_CLEARANCE;
 use crate::defs;
+use crate::shape::{self, Shape, ShapeValues};
 use crate::world::{self, PartId, NEVER_DISCARDED};
 
 pub use crate::staging::{StageId, StageTarget, MAX_STAGES};
@@ -82,6 +83,9 @@ pub struct PartConfig {
     pub feeds: Vec<i32>,
     /// Antenna relay mode at launch (COMM-4, COMM-18).
     pub antenna_relay: bool,
+    /// A procedural part's dimensions, by key: those the player set; the
+    /// rest are its definition's defaults ([`crate::shape`]).
+    pub shape: ShapeValues,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +136,13 @@ impl DocPart {
             (None, Some(def)) if !starts_uninitialised(def) => &def.tanks,
             _ => &[],
         }
+    }
+
+    /// Kilograms with nothing in its tanks: a Payload's configured mass,
+    /// otherwise its definition's dry mass; 0 for a part with no
+    /// definition.
+    pub fn dry_mass(&self) -> f64 {
+        self.def.as_deref().map_or(0.0, |def| dry_mass_of(def, &self.config.shape))
     }
 
     /// The engine it is, if its definition has one.
@@ -308,6 +319,16 @@ fn editor_close(a: &Option<pb::EditorPlacement>, b: &Option<pb::EditorPlacement>
                 && a.srf_mesh == b.srf_mesh
         }
         _ => false,
+    }
+}
+
+/// Kilograms of a part of this definition with these dimensions, nothing
+/// in its tanks: a Payload's mass is its `mass_kg`; any other part's is its
+/// definition's dry mass.
+pub fn dry_mass_of(def: &PartDef, shape: &ShapeValues) -> f64 {
+    match def.shape.as_ref().map(|s| shape::resolve(s, shape)) {
+        Some(Shape::Payload(p)) => p.mass,
+        _ => def.dry_mass,
     }
 }
 
@@ -691,7 +712,7 @@ impl CraftDoc {
     /// Kilograms of the craft with nothing in its tanks; of the parts that
     /// have definitions.
     pub fn dry_mass(&self) -> f64 {
-        self.craft_parts().filter_map(|p| p.def.as_deref()).map(|d| d.dry_mass).sum()
+        self.craft_parts().map(DocPart::dry_mass).sum()
     }
 
     /// Kilograms of the craft as it would be launched: its dry mass and
@@ -1084,6 +1105,28 @@ impl CraftDoc {
         Ok(())
     }
 
+    /// Set dimensions of a procedural part: `values` is merged into what
+    /// it has. All of them or none: every key one of its dimensions, every
+    /// value within its range.
+    pub fn set_part_shape(&mut self, part: PartId, values: &ShapeValues) -> Result<(), DocError> {
+        let p = self.part(part).ok_or(DocError::UnknownPart(part))?;
+        let def = p.def.as_deref().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;
+        let shape = def.shape.as_ref().ok_or_else(|| DocError::Refused(format!("{} has no dimensions to set", p.title)))?;
+        if values.is_empty() {
+            return Err(DocError::Invalid("no dimensions named".to_string()));
+        }
+        shape::check(shape, values).map_err(|why| DocError::Invalid(format!("{}: {why}", p.title)))?;
+        let mut merged = p.config.shape.clone();
+        merged.extend(values.iter().map(|(k, v)| (k.clone(), *v)));
+        if let Some(p) = self.part_mut(part) {
+            if p.config.shape != merged {
+                p.config.shape = merged;
+                self.revision += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// The definitions of `parts`, which must each be a part of the
     /// document with a tank, named once.
     fn tank_parts(&self, parts: &[PartId]) -> Result<Vec<Arc<PartDef>>, DocError> {
@@ -1191,6 +1234,7 @@ impl CraftDoc {
                 // An uninitialised tank goes up as it is: empty.
                 tanks: if p.uninitialised() { Some(Vec::new()) } else { p.config.tanks.clone() },
                 antenna_relay: p.config.antenna_relay,
+                shape: p.config.shape.clone(),
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
@@ -1290,6 +1334,7 @@ impl CraftDoc {
                         feeds_stages: p.config.feeds.clone(),
                         loaded_for: p.config.loaded_for,
                         antenna_relay: p.config.antenna_relay,
+                        shape: p.config.shape.clone(),
                     }),
                 })
                 .collect(),
@@ -1336,6 +1381,7 @@ impl CraftDoc {
                             feeds: c.feeds_stages.clone(),
                             loaded_for: c.loaded_for,
                             antenna_relay: c.antenna_relay,
+                            shape: c.shape.clone(),
                         },
                     }
                 })
@@ -1349,6 +1395,21 @@ impl CraftDoc {
             return Err("the craft document has a pose that is not a number".to_string());
         }
         for p in &doc.parts {
+            if !p.config.shape.is_empty() {
+                // Dimensions on a part with no shape, or outside its
+                // ranges, are a damaged document; a part the catalogue
+                // does not know keeps what it has.
+                let checked = match p.def.as_deref() {
+                    None => Ok(()),
+                    Some(def) => match &def.shape {
+                        Some(shape) => shape::check(shape, &p.config.shape),
+                        None => Err("it has no dimensions".to_string()),
+                    },
+                };
+                if let Err(why) = checked {
+                    return Err(format!("the craft document gives part {} dimensions it cannot have: {why}", p.id));
+                }
+            }
             for t in p.config.tanks.iter().flatten() {
                 if !t.capacity.is_finite() || t.capacity < 0.0 {
                     return Err(format!("the craft document gives part {} a tank of {} L", p.id, t.capacity));

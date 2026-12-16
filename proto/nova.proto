@@ -158,6 +158,10 @@ message PartConfiguration {
   uint32 loaded_for = 4;
   // Antenna relay mode at launch (specs/design/comms.md COMM-4, COMM-18).
   bool antenna_relay = 5;
+  // A procedural part's dimensions, by key (its definition's `[shape]`,
+  // units in the key): only those the player set; the rest are the
+  // definition's defaults.
+  map<string, double> shape = 6;
 }
 
 // One tank of a tank volume's loadout in a craft document.

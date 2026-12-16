@@ -1143,6 +1143,15 @@ impl World {
             let pd = catalog
                 .part(&cp.part)
                 .ok_or_else(|| WorldError::Invalid(format!("craft {craft} uses part {}, which has no Nova definition", cp.part)))?;
+            // A Payload weighs what the craft says it does: its own copy
+            // of the definition carries that mass.
+            let mass = crate::craft::dry_mass_of(pd, &cp.shape);
+            let pd = if mass != pd.dry_mass {
+                Arc::new(PartDef { dry_mass: mass, ..(**pd).clone() })
+            } else {
+                pd.clone()
+            };
+            let pd = &pd;
             parts.push(Part {
                 id: ids[i],
                 parent: cp.parent.map_or(0, |p| ids[p]),

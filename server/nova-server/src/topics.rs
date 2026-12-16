@@ -1031,7 +1031,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                         .iter()
                         .map(|t| pb::LoadoutTank { resource: t.resource.clone(), capacity: t.capacity, tier: t.tier, amount: t.amount })
                         .collect(),
-                    dry_mass: def.map_or(0.0, |d| d.dry_mass),
+                    dry_mass: p.dry_mass(),
                     tank_volume: def.and_then(crate::craft::tank_volume).unwrap_or(0.0),
                     tank_holds: def.and_then(|d| d.tank_volume.as_ref()).and_then(|v| v.holds.clone()).unwrap_or_default(),
                     tanks_uninitialised: p.uninitialised(),
@@ -1048,6 +1048,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     battery_capacity: def.and_then(|d| d.battery).unwrap_or(0.0),
                     has_antenna: def.is_some_and(|d| d.antenna.is_some()),
                     antenna_relay: p.config.antenna_relay,
+                    shape: p.config.shape.clone(),
                 }
             })
             .collect(),
@@ -1134,6 +1135,10 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
             ref_distance_m: a.ref_distance_m,
             deployable: a.deploy.is_some(),
             retractable: a.deploy.as_ref().is_some_and(|d| d.retractable),
+        }),
+        shape: def.shape.as_ref().map(|s| pb::ShapeInfo {
+            kind: s.kind.name().to_string(),
+            dims: s.dims.iter().map(|(key, r)| pb::ShapeDim { key: key.clone(), min: r.min, max: r.max, default_value: r.default }).collect(),
         }),
     }
 }

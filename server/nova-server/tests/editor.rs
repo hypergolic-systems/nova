@@ -6,8 +6,8 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
+use common::session::{build, editing, last_craft, subscribe_craft, Session, KSP};
 use common::{stock_catalog, TestServer};
 use nova_proto::control as cp;
 use nova_proto::save as pb;
@@ -16,14 +16,14 @@ use nova_scripted_client::editor::{Editor, Key};
 use nova_scripted_client::topics::TopicState;
 use nova_scripted_client::{ScriptedClient, TopicProbe};
 use nova_server::catalog::Catalog;
-use nova_server::core::{Config, Core, Input, Output};
+use nova_server::core::Input;
 use nova_server::crafts;
 use nova_server::world::Vessel;
 use tp::command::Op;
 use tp::server_event::Kind as Ev;
 use tp::TopicKind;
 
-const OK: i32 = tp::CommandStatus::Ok as i32;
+use common::session::OK;
 
 /// A server in the editor, an empty document, its KSP stand-in and a UI.
 fn in_the_editor() -> (TestServer, ScriptedClient, TopicProbe) {
@@ -790,134 +790,6 @@ fn a_tank_is_empty_until_an_engine_is_connected_and_then_holds_what_that_engine_
 
 // ---- The same vessel as the fixture ------------------------------------------
 
-const KSP: u64 = 1;
-const UI: u64 = 2;
-
-fn data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nova-editor-test-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-struct Session {
-    core: Core,
-    now: f64,
-    next: u32,
-    outs: Vec<Output>,
-}
-
-impl Session {
-    fn new(name: &str, catalog: Catalog) -> Session {
-        let core = Core::with_catalog(
-            Config {
-                data_dir: data_dir(name),
-                dev: false,
-                dev_commands: false,
-                token: "t".into(),
-                build: "b".into(),
-                instance: "i".into(),
-                topics_url: "ws://x/topics".into(),
-                log_path: String::new(),
-            },
-            catalog,
-        );
-        let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new() };
-        s.feed(Input::ControlOpened(KSP));
-        s.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
-        s.feed(Input::TopicOpened(UI));
-        s.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, token: "t".into(), ..Default::default() }));
-        s.command(cp::command::Op::NewGame(cp::NewGame::default()));
-        s
-    }
-
-    fn feed(&mut self, input: Input) -> &Output {
-        self.now += 0.001;
-        let out = self.core.handle(self.now, input);
-        self.outs.push(out);
-        self.outs.last().unwrap()
-    }
-
-    fn control(&mut self, kind: cp::client_to_server::Kind) -> &Output {
-        self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(kind) }))
-    }
-
-    fn topic(&mut self, kind: tp::client_message::Kind) -> &Output {
-        self.feed(Input::Topic(UI, tp::ClientMessage { kind: Some(kind) }))
-    }
-
-    /// A report that does not say is based on the last directive the
-    /// server sent: the mod holds every one it is sent.
-    fn based(&self, mut op: cp::command::Op) -> cp::command::Op {
-        if let cp::command::Op::StructureChanged(r) = &mut op {
-            if r.based_on == 0 {
-                r.based_on = self
-                    .outs
-                    .iter()
-                    .flat_map(|o| &o.control)
-                    .filter_map(|(_, m)| match &m.kind {
-                        Some(cp::server_to_client::Kind::SetEditorCraft(c)) => Some(c.directive),
-                        _ => None,
-                    })
-                    .last()
-                    .unwrap_or(0);
-            }
-        }
-        op
-    }
-
-    fn command(&mut self, op: cp::command::Op) -> cp::CommandResult {
-        let op = self.based(op);
-        let id = self.next;
-        self.next += 1;
-        let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
-        let result = out
-            .control
-            .iter()
-            .find_map(|(_, m)| match &m.kind {
-                Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
-                _ => None,
-            })
-            .expect("a command result");
-        assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
-        result
-    }
-
-    fn ui(&mut self, op: Op) {
-        let id = self.next;
-        self.next += 1;
-        let out = self.topic(tp::client_message::Kind::Command(tp::Command { id, op: Some(op) }));
-        let result = out
-            .topics
-            .iter()
-            .flat_map(|(_, m)| &m.events)
-            .find_map(|e| match &e.kind {
-                Some(Ev::Result(r)) => Some(r.clone()),
-                _ => None,
-            })
-            .expect("a command result");
-        assert_eq!(result.status, OK, "{}", result.message);
-    }
-
-    /// A topic command's result, whatever it is.
-    fn ui_result(&mut self, op: Op) -> tp::CommandResult {
-        let id = self.next;
-        self.next += 1;
-        let out = self.topic(tp::client_message::Kind::Command(tp::Command { id, op: Some(op) }));
-        out.topics
-            .iter()
-            .flat_map(|(_, m)| &m.events)
-            .find_map(|e| match &e.kind {
-                Some(Ev::Result(r)) => Some(r.clone()),
-                _ => None,
-            })
-            .expect("a command result")
-    }
-
-    fn transcript(&self) -> String {
-        self.outs.iter().map(|o| format!("{:?}\n{:?}\n", o.control, o.topics)).collect()
-    }
-}
-
 /// A vessel with its part ids counted from its first part's, so that two
 /// vessels built from the same craft at different points of the id counter
 /// compare equal exactly when everything else about them is.
@@ -1044,26 +916,6 @@ fn frame_at(s: &mut Session, seq: u64, ut: f64, throttle: f64) {
         controls: Some(cp::Controls { vessel, throttle, ..Default::default() }),
         ..Default::default()
     }));
-}
-
-/// Builds a craft in the editor from `(part, parent)` with a report after
-/// every part, and returns the document's part ids.
-fn build(s: &mut Session, name: &str, parts: &[(&str, Option<usize>)]) -> Vec<u32> {
-    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
-    s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
-    let mut e = Editor::new(name);
-    let mut keys: Vec<Key> = Vec::new();
-    let mut ids = Vec::new();
-    for (part, parent) in parts {
-        keys.push(match parent {
-            None => e.pick(part),
-            Some(parent) => e.add(part, keys[*parent]),
-        });
-        let answer = s.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
-        e.take_ids(&answer.part_ids).unwrap();
-        ids = answer.part_ids;
-    }
-    ids
 }
 
 #[test]
@@ -1204,63 +1056,6 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
 /// far its history reaches, and how it stands to the craft files.
 fn craft_of(doc: &tp::EditorCraft) -> tp::EditorCraft {
     tp::EditorCraft { revision: 0, undo_steps: 0, redo_steps: 0, unsaved: false, saved_file: String::new(), ..doc.clone() }
-}
-
-impl Session {
-    fn doc(&self) -> nova_server::craft::CraftDoc {
-        self.core.world().editor.clone().expect("an open document")
-    }
-
-    /// The last thing the editor was told to hold.
-    fn told(&self) -> cp::SetEditorCraft {
-        self.outs
-            .iter()
-            .flat_map(|o| &o.control)
-            .filter_map(|(_, m)| match &m.kind {
-                Some(cp::server_to_client::Kind::SetEditorCraft(c)) => Some(c.clone()),
-                _ => None,
-            })
-            .last()
-            .expect("a SetEditorCraft directive")
-    }
-
-    /// Report what the stand-in editor holds, as the mod does after any
-    /// change.
-    fn report(&mut self, e: &mut Editor) {
-        let answer = self.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
-        e.take_ids(&answer.part_ids).unwrap();
-    }
-
-    /// What the mod does when told what to hold: hold it, and report.
-    fn follow(&mut self, e: &mut Editor) {
-        let told = self.told();
-        e.hold(&told);
-        self.report(e);
-    }
-
-    fn status(&mut self, op: cp::command::Op) -> cp::Status {
-        let op = self.based(op);
-        let id = self.next;
-        self.next += 1;
-        let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
-        let status = out
-            .control
-            .iter()
-            .find_map(|(_, m)| match &m.kind {
-                Some(cp::server_to_client::Kind::Result(r)) => Some(r.status),
-                _ => None,
-            })
-            .expect("a command result");
-        cp::Status::try_from(status).unwrap()
-    }
-}
-
-/// A session in the editor with an empty document and the stand-in editor.
-fn editing(name: &str) -> (Session, Editor) {
-    let mut s = Session::new(name, Catalog::builtin().clone());
-    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
-    assert!(s.told().parts.is_empty(), "entering the editor, it is told to hold the new, empty craft");
-    (s, Editor::new(name))
 }
 
 #[test]
@@ -2333,26 +2128,6 @@ fn a_decoupler_cuts_the_joint_at_its_explosive_node_and_stays_if_that_faces_away
 // ---- Previews: delta-v, thrust-to-weight and the power budget ------------
 
 /// The latest EDITOR_CRAFT frame the UI was sent.
-fn last_craft(s: &Session) -> tp::EditorCraft {
-    s.outs
-        .iter()
-        .rev()
-        .flat_map(|o| o.topics.iter().rev())
-        .flat_map(|(_, m)| m.events.iter().rev())
-        .find_map(|e| match &e.kind {
-            Some(Ev::Data(d)) => match &d.payload {
-                Some(tp::topic_data::Payload::EditorCraft(c)) => Some(c.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("an EDITOR_CRAFT frame")
-}
-
-fn subscribe_craft(s: &mut Session) {
-    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 77, topic: Some(tp::TopicRef { kind: TopicKind::EditorCraft as i32, id: 0 }) }));
-}
-
 #[test]
 fn stage29_one_stage_gives_the_rocket_equation_and_its_thrust_to_weight_at_ignition() {
     let mut s = Session::new("dv-one", Catalog::builtin().clone());

@@ -38,6 +38,14 @@ impl ShapeKind {
             ShapeKind::Adapter => &ADAPTER_KEYS,
         }
     }
+
+    /// Its name in a definition's `kind` and on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKind::Payload => "payload",
+            ShapeKind::Adapter => "adapter",
+        }
+    }
 }
 
 pub const DIAMETER: &str = "diameter_m";
@@ -140,6 +148,22 @@ pub fn resolve(def: &ShapeDef, values: &ShapeValues) -> Shape {
         }
         ShapeKind::Adapter => Shape::Adapter { diameter: dim(DIAMETER) },
     }
+}
+
+/// Every dimension of the shape these values give, by key, defaults
+/// included: what [`resolve`] reads, held to its range. What the client is
+/// sent to build the part from.
+pub fn resolved_values(def: &ShapeDef, values: &ShapeValues) -> ShapeValues {
+    def.dims
+        .iter()
+        .map(|(key, range)| {
+            let v = match values.get(key) {
+                Some(v) if v.is_finite() => v.clamp(range.min, range.max),
+                _ => range.default,
+            };
+            (key.clone(), v)
+        })
+        .collect()
 }
 
 /// The size of attach node for a face of this diameter: the index of the

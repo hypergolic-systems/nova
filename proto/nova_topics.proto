@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 22;
+  PROTOCOL_VERSION_CURRENT = 23;
 }
 
 // ---------------------------------------------------------------------------
@@ -873,6 +873,10 @@ message CraftPart {
   // launch (COMM-4, COMM-18).
   bool has_antenna = 27;
   bool antenna_relay = 28;
+  // A procedural part (PartInfo.shape): the dimensions the player has set
+  // (SetPartShape), by key; the rest are its definition's defaults. Empty
+  // for any other part, and for one left at its defaults.
+  map<string, double> shape = 29;
 }
 
 message EnginePropellant {
@@ -969,6 +973,25 @@ message PartInfo {
   // with no children.
   string group = 10;
   AntennaInfo antenna = 11;  // absent for no antenna (COMM-18)
+  // A procedural part: its kind and the range of each dimension the player
+  // sets (SetPartShape). Absent for any other part.
+  ShapeInfo shape = 12;
+}
+
+// A procedural part's shape, as its definition declares it
+// (docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md §1).
+message ShapeInfo {
+  string kind = 1;  // "payload" or "adapter"
+  repeated ShapeDim dims = 2;  // in key order
+}
+
+// One dimension of a shape: its key (the unit is in it: `diameter_m`,
+// `mass_kg`; a `_fraction` is of another dimension), range and default.
+message ShapeDim {
+  string key = 1;
+  double min = 2;
+  double max = 3;
+  double default_value = 4;
 }
 
 message AntennaInfo {
@@ -1099,6 +1122,7 @@ message Command {
     // What only KSP's editor does: its tools, symmetry, angle snap,
     // coordinate space, launch and exit.
     EditorAction editor_action = 66;
+    SetPartShape set_part_shape = 67;
   }
 }
 
@@ -1456,6 +1480,17 @@ message SetAntennaRelay {
   repeated uint32 parts = 1;
   bool relay = 2;
   uint32 vessel = 3;
+}
+
+// Set dimensions of a procedural part of the editor's open craft document
+// (one step of history; CraftPart.shape). `dims` is merged into what the
+// part has: keys not named keep their values. Every key must be one of the
+// part's dimensions (PartInfo.shape) and every value within its range, or
+// nothing changes (INVALID_ARGUMENT, naming the dimension). UNKNOWN_TARGET
+// for a part the document does not hold; REFUSED for a part with no shape.
+message SetPartShape {
+  uint32 part = 1;
+  map<string, double> dims = 2;
 }
 
 // Switch a command part's test load (POW-21), in flight.

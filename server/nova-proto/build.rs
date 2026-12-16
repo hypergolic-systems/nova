@@ -9,6 +9,9 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let descriptors = out.join("descriptors.bin");
     prost_build::Config::new()
+        // Maps in key order: the same message is the same bytes (the
+        // server core is deterministic).
+        .btree_map(["."])
         .file_descriptor_set_path(&descriptors)
         .compile_protos(&files, &[&root])
         .expect("compile proto/*.proto");
@@ -21,6 +24,7 @@ fn main() {
             .register_descriptors(&set)
             .expect("register descriptors")
             .preserve_proto_field_names()
+            .btree_map(["."])
             // Default values printed too: a debugging tool shows `false` and 0.
             .emit_fields()
             .build(&[".nova"])

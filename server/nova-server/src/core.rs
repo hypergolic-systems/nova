@@ -219,6 +219,13 @@ fn topic_status(s: cp::Status) -> tp::CommandStatus {
     }
 }
 
+/// A procedural part's shape as the client is sent it: every dimension,
+/// defaults included. `None` for any other part.
+fn part_shape(p: &craft::DocPart) -> Option<cp::PartShape> {
+    let def = p.def.as_deref()?.shape.as_ref()?;
+    Some(cp::PartShape { part: p.id, kind: def.kind.name().to_string(), dims: crate::shape::resolved_values(def, &p.config.shape) })
+}
+
 fn s2c(kind: cp::server_to_client::Kind) -> cp::ServerToClient {
     cp::ServerToClient { kind: Some(kind) }
 }
@@ -2707,6 +2714,7 @@ impl Core {
                     mirror: p.mirror,
                     editor: p.editor.clone(),
                     copy_of: 0,
+                    shape: part_shape(p),
                 })
                 .collect(),
             root_position: doc.root_position.clone(),
@@ -2714,6 +2722,25 @@ impl Core {
             description: doc.description.clone(),
         };
         self.send_control(cp::server_to_client::Kind::SetEditorCraft(directive));
+    }
+
+    /// Tell the control client the shapes of the editor's parts whose
+    /// dimensions changed since `before` (proto/nova_control.proto,
+    /// EditorShapes). Only in the editor, like SetEditorCraft.
+    fn send_editor_shapes(&mut self, before: &CraftDoc) {
+        if self.control.is_none() || self.world.scene != Scene::Editor {
+            return;
+        }
+        let Some(doc) = self.world.editor.as_ref() else { return };
+        let shapes: Vec<cp::PartShape> = doc
+            .parts
+            .iter()
+            .filter(|p| before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape))
+            .filter_map(part_shape)
+            .collect();
+        if !shapes.is_empty() {
+            self.send_control(cp::server_to_client::Kind::EditorShapes(cp::EditorShapes { shapes }));
+        }
     }
 
     /// One step along the open document's history: back, or forward again.
@@ -3075,6 +3102,7 @@ impl Core {
             Ok(()) => {
                 self.pending.editor |= doc.revision != before.revision;
                 self.history.record(&before, doc);
+                self.send_editor_shapes(&before);
                 Outcome::ok()
             }
             Err(e) => {
@@ -3870,6 +3898,7 @@ impl Core {
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
             Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
+            Op::SetPartShape(c) => self.op_document(|doc, _| doc.set_part_shape(c.part, &c.dims)),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
             Op::LoadGame(_) if self.refusal().is_some() => {

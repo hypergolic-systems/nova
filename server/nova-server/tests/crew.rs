@@ -41,6 +41,7 @@ fn catalog() -> Catalog {
                 placement: Default::default(),
                 tanks: None,
                 antenna_relay: false,
+                shape: Default::default(),
             })
             .collect(),
     };

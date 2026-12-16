@@ -2733,6 +2733,7 @@ mod tests {
                         placement: Default::default(),
                         tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef::full("Liquid Hydrogen".to_string(), 2000.0, tier)]),
                         antenna_relay: false,
+                        shape: Default::default(),
                     })
                     .collect(),
             };
@@ -3341,6 +3342,7 @@ mod tests {
                     placement: Default::default(),
                     tanks: None,
                     antenna_relay: false,
+                    shape: Default::default(),
                 })
                 .collect(),
         }
