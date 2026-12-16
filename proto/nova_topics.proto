@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 14;
+  PROTOCOL_VERSION_CURRENT = 15;
 }
 
 // ---------------------------------------------------------------------------
@@ -873,6 +873,18 @@ message Catalog {
   // Every part the server simulates, by name: what it is before it is
   // placed (specs/design/engines.md ENG-22; editor.md EDIT-36).
   repeated PartInfo parts = 3;
+  // The editor's tree of parts (data/Parts/groups.toml): the categories,
+  // in display order.
+  repeated PartGroup groups = 4;
+}
+
+// A node of the parts' tree: a category, a section or a subsection.
+message PartGroup {
+  // The full path of keys from the category down, joined by '.'
+  // ("tanks.1-25m"): what PartInfo.group names.
+  string key = 1;
+  string title = 2;
+  repeated PartGroup children = 3;  // in display order
 }
 
 message PartInfo {
@@ -885,6 +897,9 @@ message PartInfo {
   EngineInfo engine = 7;   // absent for no engine
   repeated RatedPower rated_power = 8;
   double battery_capacity = 9;  // joules
+  // The full key of the node of Catalog.groups the part belongs to: one
+  // with no children.
+  string group = 10;
 }
 
 message EngineInfo {

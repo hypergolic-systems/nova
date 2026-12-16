@@ -686,7 +686,20 @@ pub fn catalog_payload(catalog: &Catalog) -> Payload {
             })
             .collect(),
         parts: catalog.parts().map(|p| part_info(p, catalog)).collect(),
+        groups: part_groups(&catalog.groups, ""),
     })
+}
+
+/// The parts' tree as a UI draws it: each node's key the full path to it,
+/// the form `PartInfo.group` names a node in.
+fn part_groups(nodes: &[crate::catalog::GroupNode], parent: &str) -> Vec<pb::PartGroup> {
+    nodes
+        .iter()
+        .map(|n| {
+            let key = if parent.is_empty() { n.key.clone() } else { format!("{parent}.{}", n.key) };
+            pb::PartGroup { children: part_groups(&n.children, &key), title: n.title.clone(), key }
+        })
+        .collect()
 }
 
 /// The open craft document as a UI draws it: the craft's parts and the
@@ -818,6 +831,7 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
         }),
         rated_power: power.as_ref().map(|p| rated_power(&p.devices)).unwrap_or_default(),
         battery_capacity: def.battery.unwrap_or(0.0),
+        group: def.group.clone(),
     }
 }
 

@@ -312,4 +312,23 @@ describe('the mock catalogue\'s parts (ENG-22, EDIT-36)', () => {
     const names = new Set(parts.map((p) => p.name));
     for (const p of craft.state.data!.parts) if (p.title !== 'Mk1-3 Command Pod') expect(names.has(p.name), p.title).toBe(true);
   });
+
+  it('serves the parts\' tree with full keys, and every part in one of its leaves', async () => {
+    const r = setup();
+    const catalog = r.client.subscribe(CatalogTopic, undefined, () => {});
+    await Promise.resolve();
+    const { groups, parts } = catalog.state.data!;
+    const leaves: string[] = [];
+    const walk = (nodes: typeof groups, parent: string) => {
+      for (const g of nodes) {
+        expect(g.key).toBe(parent ? `${parent}.${g.key.split('.').pop()}` : g.key);
+        if (g.children.length === 0) leaves.push(g.key);
+        else walk(g.children, g.key);
+      }
+    };
+    walk(groups, '');
+    expect(groups.map((g) => g.key)).toContain('tanks');
+    expect(leaves).toContain('propulsion.vacuum.methalox');
+    for (const p of parts) expect(leaves, p.title).toContain(p.group);
+  });
 });

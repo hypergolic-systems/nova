@@ -260,6 +260,8 @@ Catalog {
   resources:  [Resource { name, abbreviation, density (kg/L), cryogenic, boiloff_per_second, fluid,
                           insulation: [ResourceInsulation { tier, stages: [CoolingStage] }] }]
   insulation: [Insulation { tier, volume_penalty, cooling_max_stage, name, abbreviation, boiloff_fraction: [..] }]   // indexed by InsulationTier
+  parts:      [PartInfo { name, title, ..., group }]
+  groups:     [PartGroup { key, title, children: [PartGroup] }]   // the categories, in display order
 }
 CoolingStage { boiloff_per_day, power_per_litre, heat_per_litre }
 ```
@@ -284,6 +286,8 @@ A cooler is an electrical device on the vessel's bus (`PowerDeviceKind` `CRYOCOO
 A tank is launched with its cooler at its highest stage; `SetTankCooling` sets the stage in flight, naming the part and the tank's index in its tank volume (`Tank.index`). `cooling_max_stage` is zero for a tank that cannot be cooled whatever its tier.
 
 **Part definitions.** `parts`, every part the server simulates as `PartInfo`: title, dry mass, whether it commands or decouples, tank volume, rated electrical figures and battery, and for an engine `EngineInfo` (class, vacuum thrust and specific impulse, gimbal range, propellants by volume, solid or not). For a parts-list popup (ENG-22, EDIT-36); the hover itself is not on the topic.
+
+**The parts' tree.** `groups` is the editor's tree of parts as `data/Parts/groups.toml` designs it: categories, their sections and the sections' subsections, each list in display order. A node's `key` is the full path of keys from its category down, joined by `.` (`tanks.1-25m`, `propulsion.vacuum.hydrolox`), so a UI never builds one. Every part is in exactly one node with no children: `PartInfo.group` is that node's `key`.
 
 ### 5.6 Craft files: `CRAFT_FILES`
 

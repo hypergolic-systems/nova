@@ -326,3 +326,50 @@ fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_ex
     assert!(close(ui.amount(v, "RP-1", c.ut), expect(c.ut), 1e-6));
     assert!(c.event_failures.is_empty());
 }
+
+/// The keys, titles and children of a tree of groups, in order.
+fn tree(groups: &[tp::PartGroup]) -> Vec<(String, String, Vec<(String, String, usize)>)> {
+    groups
+        .iter()
+        .map(|g| (g.key.clone(), g.title.clone(), g.children.iter().map(|c| (c.key.clone(), c.title.clone(), c.children.len())).collect()))
+        .collect()
+}
+
+/// The keys of the nodes with no children: what a part may belong to.
+fn leaves(groups: &[tp::PartGroup], out: &mut Vec<String>) {
+    for g in groups {
+        if g.children.is_empty() {
+            out.push(g.key.clone());
+        } else {
+            leaves(&g.children, out);
+        }
+    }
+}
+
+#[test]
+fn catalog_serves_the_tree_in_order_and_each_parts_leaf() {
+    let server = TestServer::start(&[]);
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Catalog, 0).unwrap();
+    let catalog = ui.catalog.clone().expect("the catalogue");
+    // The fixture's groups.toml, in the order it declares, every key the
+    // full path from its category down.
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string(), 0);
+    let c = |key: &str, title: &str, children: Vec<(String, String, usize)>| (key.to_string(), title.to_string(), children);
+    assert_eq!(
+        tree(&catalog.groups),
+        vec![
+            c("avionics", "Avionics", vec![s("avionics.probe-cores", "Probe cores")]),
+            c("propulsion", "Propulsion", vec![s("propulsion.booster", "Booster"), s("propulsion.vacuum", "Vacuum"), s("propulsion.solid", "Solid")]),
+            c("tanks", "Tanks", vec![s("tanks.1-25m", "1.25 m"), s("tanks.2-5m", "2.5 m"), s("tanks.monopropellant", "Monopropellant")]),
+            c("power", "Power", vec![s("power.generation", "Generation")]),
+            c("structural", "Structural", vec![s("structural.coupling", "Coupling")]),
+        ]
+    );
+    let mut leaf = Vec::new();
+    leaves(&catalog.groups, &mut leaf);
+    assert!(!catalog.parts.is_empty());
+    for part in &catalog.parts {
+        assert!(leaf.contains(&part.group), "{} is in {:?}, which is not a leaf of the tree", part.name, part.group);
+    }
+}

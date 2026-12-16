@@ -104,6 +104,13 @@ function insulationOf(r: { density: number; boiloffPerSecond: number; boilingPoi
   }));
 }
 
+/** A node of the parts' tree as CATALOG carries it: its key the full path. */
+interface MockGroup { key: string; title: string; children: MockGroup[] }
+type GroupSpec = [string, string, GroupSpec[]?];
+function group(key: string, title: string, children: GroupSpec[] = []): MockGroup {
+  return { key, title, children: children.map(([k, t, c]) => group(`${key}.${k}`, t, c)) };
+}
+
 const RESOURCES = [
   { name: 'Electric Charge', abbreviation: 'EC', density: 0, cryogenic: false, boiloffPerSecond: 0, fluid: false },
   { name: 'Liquid Hydrogen', abbreviation: 'LH2', density: 0.07, cryogenic: true, boiloffPerSecond: 5.0e-6, fluid: true, boilingPointK: 20.3, latentHeat: 1000 },
@@ -126,6 +133,21 @@ export const MOCK_CATALOG = {
   })),
   /** Filled in once the fixtures' definitions below are made. */
   parts: [] as ReturnType<typeof catalogueParts>,
+  /** The parts' tree, shaped like data/Parts/groups.toml (a subset of
+   *  its keys): every key the full path, every mock part in a leaf. */
+  groups: [
+    group('avionics', 'Avionics', [['probe-cores', 'Probe cores'], ['attitude', 'Attitude'], ['communication', 'Communication']]),
+    group('crew', 'Crew', [['command', 'Command']]),
+    group('propulsion', 'Propulsion', [
+      ['booster', 'Booster', [['kerolox', 'Kerolox']]],
+      ['vacuum', 'Vacuum', [['methalox', 'Methalox'], ['hydrolox', 'Hydrolox']]],
+      ['solid', 'Solid'],
+      ['ion', 'Ion'],
+    ]),
+    group('tanks', 'Tanks', [['1-25m', '1.25 m'], ['2-5m', '2.5 m'], ['monopropellant', 'Monopropellant'], ['xenon', 'Xenon']]),
+    group('power', 'Power', [['storage', 'Storage'], ['generation', 'Generation'], ['heat', 'Heat']]),
+    group('structural', 'Structural', [['coupling', 'Coupling'], ['landing', 'Landing'], ['lights', 'Lights']]),
+  ],
 };
 
 /** Capacity and insulation together: what a loadout takes of a tank. */
@@ -789,6 +811,9 @@ export function ratedPower(p: { power: { kind: number; watts: number }[] }, load
 type Kind = 'command' | 'engine' | 'decoupler' | 'plain';
 
 interface MockDef {
+  /** The full key of its leaf of MOCK_CATALOG.groups; empty for the part
+   *  with no definition. */
+  group: string;
   title: string;
   kind: Kind;
   dryMass: number;
@@ -815,51 +840,51 @@ interface MockDef {
 const K = { LOAD: 1, SOLAR_PANEL: 3, FUEL_CELL: 4, CRYOCOOLER: 5, LIGHT: 7, RTG: 8, REACTION_WHEEL: 9, ION_ENGINE: 10, RADIATOR_PUMP: 11, LANDING_LEG: 12 } as const;
 const KEROLOX: [string, number][] = [['RP-1', 2], ['Liquid Oxygen', 3]];
 const METHALOX: [string, number][] = [['Methane', 4], ['Liquid Oxygen', 5]];
-const d = (title: string, kind: Kind, dryMass: number, more: Partial<MockDef> = {}): MockDef => ({ title, kind, dryMass, ...more });
+const d = (group: string, title: string, kind: Kind, dryMass: number, more: Partial<MockDef> = {}): MockDef => ({ group, title, kind, dryMass, ...more });
 const t = (resource: string, capacity: number, tier = 0): MockTank => ({ resource, capacity, tier, amount: capacity });
 
 const CATALOGUE: Record<string, MockDef> = {
   // Avionics, battery and reaction wheel as data/Parts gives them (POW-19,
   // POW-22).
-  probe: d('Probodobodyne OKTO', 'command', 100, { power: [[K.LOAD, -5], [K.REACTION_WHEEL, -15]], battery: 360_000 }),
-  pod: d('Mk1 Command Pod', 'command', 800, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -250]], battery: 900_000 }),
-  tank: d('FL-T400 Fuel Tank', 'plain', 250, { tanks: [t('RP-1', 800), t('Liquid Oxygen', 1200)] }),
-  bigTank: d('Rockomax X200-32 Fuel Tank', 'plain', 2000, { tanks: [t('RP-1', 6400), t('Liquid Oxygen', 9600)] }),
+  probe: d('avionics.probe-cores', 'Probodobodyne OKTO', 'command', 100, { power: [[K.LOAD, -5], [K.REACTION_WHEEL, -15]], battery: 360_000 }),
+  pod: d('crew.command', 'Mk1 Command Pod', 'command', 800, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -250]], battery: 900_000 }),
+  tank: d('tanks.1-25m', 'FL-T400 Fuel Tank', 'plain', 250, { tanks: [t('RP-1', 800), t('Liquid Oxygen', 1200)] }),
+  bigTank: d('tanks.2-5m', 'Rockomax X200-32 Fuel Tank', 'plain', 2000, { tanks: [t('RP-1', 6400), t('Liquid Oxygen', 9600)] }),
   // Cryogenic, with its hydrogen under an active cooler, and not full:
   // 150 L of its 2 800 L are free.
-  cryoTank: d('CT-2 Cryogenic Tank', 'plain', 350, { tankVolume: 2800, tanks: [t('Liquid Hydrogen', 1800, 2), t('Liquid Oxygen', 760)] }),
-  monoTank: d('FL-R25 RCS Fuel Tank', 'plain', 40, { tanks: [t('Hydrazine', 250)], holds: ['Hydrazine'], tankVolume: 250 }),
-  xenonTank: d('PB-X150 Xenon Container', 'plain', 24, { tanks: [t('Xenon', 400)], holds: ['Xenon'], tankVolume: 400 }),
-  solar: d('OX-STAT Photovoltaic Panels', 'plain', 5, { power: [[K.SOLAR_PANEL, 90]] }),
-  spw: d('SP-W 3x2 Photovoltaic Panels', 'plain', 25, { power: [[K.SOLAR_PANEL, 150]] }),
-  ox4l: d('OX-4L 1x6 Photovoltaic Panels', 'plain', 17.5, { power: [[K.SOLAR_PANEL, 230]] }),
-  rtg: d('PB-NUK Radioisotope Thermoelectric Generator', 'plain', 80, { power: [[K.RTG, 125]] }),
-  battery: d('Z-100 Rechargeable Battery Pack', 'plain', 5, { battery: 900_000 }),
-  fuelCell: d('Fuel Cell', 'plain', 50, { power: [[K.FUEL_CELL, 2500]] }),
-  light: d('Illuminator Mk1', 'plain', 15, { power: [[K.LIGHT, -50]] }),
-  wheel: d('Small Inline Reaction Wheel', 'plain', 50, { power: [[K.REACTION_WHEEL, -250]] }),
+  cryoTank: d('tanks.2-5m', 'CT-2 Cryogenic Tank', 'plain', 350, { tankVolume: 2800, tanks: [t('Liquid Hydrogen', 1800, 2), t('Liquid Oxygen', 760)] }),
+  monoTank: d('tanks.monopropellant', 'FL-R25 RCS Fuel Tank', 'plain', 40, { tanks: [t('Hydrazine', 250)], holds: ['Hydrazine'], tankVolume: 250 }),
+  xenonTank: d('tanks.xenon', 'PB-X150 Xenon Container', 'plain', 24, { tanks: [t('Xenon', 400)], holds: ['Xenon'], tankVolume: 400 }),
+  solar: d('power.generation', 'OX-STAT Photovoltaic Panels', 'plain', 5, { power: [[K.SOLAR_PANEL, 90]] }),
+  spw: d('power.generation', 'SP-W 3x2 Photovoltaic Panels', 'plain', 25, { power: [[K.SOLAR_PANEL, 150]] }),
+  ox4l: d('power.generation', 'OX-4L 1x6 Photovoltaic Panels', 'plain', 17.5, { power: [[K.SOLAR_PANEL, 230]] }),
+  rtg: d('power.generation', 'PB-NUK Radioisotope Thermoelectric Generator', 'plain', 80, { power: [[K.RTG, 125]] }),
+  battery: d('power.storage', 'Z-100 Rechargeable Battery Pack', 'plain', 5, { battery: 900_000 }),
+  fuelCell: d('power.generation', 'Fuel Cell', 'plain', 50, { power: [[K.FUEL_CELL, 2500]] }),
+  light: d('structural.lights', 'Illuminator Mk1', 'plain', 15, { power: [[K.LIGHT, -50]] }),
+  wheel: d('avionics.attitude', 'Small Inline Reaction Wheel', 'plain', 50, { power: [[K.REACTION_WHEEL, -250]] }),
   // Its pump at its larger cooling, 35 kW, at 2.5 µW a watt (POW-24).
-  radiator: d('Thermal Control System (medium)', 'plain', 125, { power: [[K.RADIATOR_PUMP, -0.0875]] }),
-  leg: d('LT-1 Landing Struts', 'plain', 50, { power: [[K.LANDING_LEG, -30]] }),
-  antenna: d('Communotron 16', 'plain', 5),
-  terrier: d('LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX, kn: 60, isp: 360, class: 'vacuum', gimbal: 4 }),
-  swivel: d('LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
-  reliant: d('LV-T30 "Reliant" Liquid Fuel Engine', 'engine', 1250, { burns: KEROLOX, kn: 240, isp: 304, class: 'booster' }),
-  mainsail: d('RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX, kn: 1500, isp: 304, class: 'booster', gimbal: 2 }),
-  spark: d('48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX, kn: 20, isp: 350, class: 'vacuum', gimbal: 3 }),
-  dawn: d('IX-6315 "Dawn" Electric Propulsion System', 'engine', 250, { burns: [['Xenon', 1]], kn: 0.09, isp: 3100, class: 'ionic', power: [[K.ION_ENGINE, -2300]] }),
-  hammer: d('RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true, kn: 227, isp: 235, class: 'booster' }),
-  sepratron: d('Sepratron I', 'engine', 12, { solid: true, kn: 18, isp: 180, class: 'booster' }),
+  radiator: d('power.heat', 'Thermal Control System (medium)', 'plain', 125, { power: [[K.RADIATOR_PUMP, -0.0875]] }),
+  leg: d('structural.landing', 'LT-1 Landing Struts', 'plain', 50, { power: [[K.LANDING_LEG, -30]] }),
+  antenna: d('avionics.communication', 'Communotron 16', 'plain', 5),
+  terrier: d('propulsion.vacuum.methalox', 'LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX, kn: 60, isp: 360, class: 'vacuum', gimbal: 4 }),
+  swivel: d('propulsion.booster.kerolox', 'LV-T45 "Swivel" Liquid Fuel Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
+  reliant: d('propulsion.booster.kerolox', 'LV-T30 "Reliant" Liquid Fuel Engine', 'engine', 1250, { burns: KEROLOX, kn: 240, isp: 304, class: 'booster' }),
+  mainsail: d('propulsion.booster.kerolox', 'RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX, kn: 1500, isp: 304, class: 'booster', gimbal: 2 }),
+  spark: d('propulsion.vacuum.methalox', '48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX, kn: 20, isp: 350, class: 'vacuum', gimbal: 3 }),
+  dawn: d('propulsion.ion', 'IX-6315 "Dawn" Electric Propulsion System', 'engine', 250, { burns: [['Xenon', 1]], kn: 0.09, isp: 3100, class: 'ionic', power: [[K.ION_ENGINE, -2300]] }),
+  hammer: d('propulsion.solid', 'RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true, kn: 227, isp: 235, class: 'booster' }),
+  sepratron: d('propulsion.solid', 'Sepratron I', 'engine', 12, { solid: true, kn: 18, isp: 180, class: 'booster' }),
   // A solid motor with its grain as a tank the definition fixes.
-  flea: d('RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, kn: 192, isp: 225, class: 'booster', burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
-  decoupler: d('TD-12 Decoupler', 'decoupler', 40),
-  bigDecoupler: d('TD-25 Decoupler', 'decoupler', 160),
-  radial: d('TT-38K Radial Decoupler', 'decoupler', 25),
+  flea: d('propulsion.solid', 'RT-5 "Flea" Solid Fuel Booster', 'engine', 450, { solid: true, kn: 192, isp: 225, class: 'booster', burns: [['Solid Propellant', 1]], tanks: [t('Solid Propellant', 560)], holds: ['Solid Propellant'], tankVolume: 560 }),
+  decoupler: d('structural.coupling', 'TD-12 Decoupler', 'decoupler', 40),
+  bigDecoupler: d('structural.coupling', 'TD-25 Decoupler', 'decoupler', 160),
+  radial: d('structural.coupling', 'TT-38K Radial Decoupler', 'decoupler', 25),
   // The flight script's vessel's engines (world.ts), under its names.
-  vacEngine: d('LV-H Vacuum Engine', 'engine', 450, { burns: [['Liquid Hydrogen', 60], ['Liquid Oxygen', 21]], kn: 30, isp: 440, class: 'vacuum' }),
-  boosterEngine: d('LV-T45 Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
+  vacEngine: d('propulsion.vacuum.hydrolox', 'LV-H Vacuum Engine', 'engine', 450, { burns: [['Liquid Hydrogen', 60], ['Liquid Oxygen', 21]], kn: 30, isp: 440, class: 'vacuum' }),
+  boosterEngine: d('propulsion.booster.kerolox', 'LV-T45 Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
   // A part Nova has no definition for.
-  unknownPod: d('Mk1-3 Command Pod', 'command', 0),
+  unknownPod: d('', 'Mk1-3 Command Pod', 'command', 0),
 };
 
 /** The CATALOG's part definitions (ENG-22, EDIT-36): every part the mock's
@@ -874,6 +899,7 @@ function catalogueParts() {
       return {
         name,
         title: def.title,
+        group: def.group,
         dryMass: def.dryMass,
         command: def.kind === 'command',
         decoupler: def.kind === 'decoupler',
