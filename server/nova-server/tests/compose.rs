@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{node_to_proto, payload_catalog};
+use common::{bounds_to_proto, node_to_proto, payload_catalog, FIXTURE_BOUNDS};
 use nova_proto::control as cp;
 use nova_proto::save as pb;
 use nova_server::catalog::{AttachNode, Catalog, CraftDef, CraftPart, NodeKind, Placement};
@@ -14,33 +14,40 @@ use nova_server::world::{Kinematics, Situation, World, NEVER_DISCARDED};
 const PAYLOAD: &str = "NovaPayload";
 const ADAPTER: &str = "NovaPayloadAdapter";
 
-/// Half-heights of the fixture parts used here, m: each gets a `top` and a
-/// `bottom` node that far above and below its origin, as KSP would report.
-const HALF: [(&str, f64); 5] = [("probeCore", 0.2), ("boosterTank", 1.5), ("boosterEngine", 0.6), ("decoupler", 0.1), ("vacEngine", 0.4)];
-
-/// The payload catalogue with KSP's report of attach nodes for the
-/// fixture parts used here (the fixture's configs carry none).
+/// The payload catalogue with KSP's report for the fixture parts used here
+/// ([`FIXTURE_BOUNDS`]; the fixture's configs carry no nodes): a `top` and
+/// a `bottom` node half the part's height above and below its origin,
+/// every one of size 1 (1.25 m), and its bounding box.
 fn catalog() -> Catalog {
+    catalog_with_decoupler_size(1)
+}
+
+/// [`catalog`], the decoupler's nodes of size `size`.
+fn catalog_with_decoupler_size(size: i32) -> Catalog {
     let mut c = payload_catalog();
-    let node = |id: &str, y: f64, dir: f64| AttachNode {
+    let node = |id: &str, y: f64, dir: f64, size: i32| AttachNode {
         id: id.to_string(),
         kind: NodeKind::Stack,
         position: [0.0, y, 0.0],
         orientation: [0.0, dir, 0.0],
-        size: 1,
+        size,
     };
-    let mut loaded: Vec<cp::LoadedPart> = HALF
+    let mut loaded: Vec<cp::LoadedPart> = FIXTURE_BOUNDS
         .iter()
-        .map(|(name, h)| cp::LoadedPart {
-            name: name.to_string(),
-            attach_nodes: vec![node_to_proto(&node("top", *h, 1.0)), node_to_proto(&node("bottom", -*h, -1.0))],
-            surface_node: Some(node_to_proto(&node("srfAttach", 0.0, -1.0))),
-            variants: vec![],
+        .map(|(name, h, d)| {
+            let size = if *name == "decoupler" { size } else { 1 };
+            cp::LoadedPart {
+                name: name.to_string(),
+                attach_nodes: vec![node_to_proto(&node("top", *h, 1.0, size)), node_to_proto(&node("bottom", -*h, -1.0, size))],
+                surface_node: Some(node_to_proto(&node("srfAttach", 0.0, -1.0, size))),
+                variants: vec![],
+                bounds: Some(bounds_to_proto(*h, *d)),
+            }
         })
         .collect();
     for name in [PAYLOAD, ADAPTER] {
         // Their nodes are their shapes': what KSP says does not count.
-        loaded.push(cp::LoadedPart { name: name.to_string(), attach_nodes: vec![], surface_node: None, variants: vec![] });
+        loaded.push(cp::LoadedPart { name: name.to_string(), attach_nodes: vec![], surface_node: None, variants: vec![], bounds: None });
     }
     c.accept_report(&loaded, &[], &Default::default()).expect("the report is accepted");
     c
@@ -413,4 +420,111 @@ fn a_payload_craft_alone_flies_without_its_adapter() {
 fn a_launcher_with_too_few_payloads_is_refused() {
     let c = catalog();
     assert!(compose::compose(&c, &launcher(&c, 0.0), &[], "Mission").is_err());
+}
+
+// The contract checks (design §5): mass, envelope, interface.
+
+/// The launcher of [`launcher`] with its Payload's dimensions set.
+fn launcher_sized(c: &Catalog, dims: &[(&str, f64)]) -> CraftDef {
+    let mut l = launcher(c, 0.0);
+    let slot = compose::slots(c, &l)[0];
+    for (key, value) in dims {
+        l.parts[slot].shape.insert(key.to_string(), *value);
+    }
+    l
+}
+
+/// What the payload craft weighs launched alone, kg: the launch's own rule.
+fn launched_mass(c: &Catalog, payload: &CraftDef) -> f64 {
+    let solo = compose::solo(c, payload).unwrap();
+    let mut world = World::new("weigh");
+    let kin = Kinematics {
+        body: 1,
+        position: [700_000.0, 0.0, 0.0],
+        velocity: [0.0; 3],
+        rotation: IDENTITY,
+        angular_velocity: [0.0; 3],
+        situation: Situation::Orbiting,
+    };
+    let v = world.launch_craft(c, &solo, kin).unwrap();
+    world.vessels[&v].mass(world.ut)
+}
+
+#[test]
+fn a_payload_inside_and_under_mass_warns_of_nothing() {
+    let c = catalog();
+    // The payload stands 4.6 m tall and 1.25 m across (its box's corners
+    // 0.88 m from the axis): inside 2.5 m by 6 m.
+    let l = launcher_sized(&c, &[("length_m", 6.0), ("mass_kg", 200_000.0)]);
+    let checks = compose::check_slots(&c, &l, &[payload(&c)]).unwrap();
+    assert_eq!(checks.len(), 1);
+    let check = &checks[0];
+    assert_eq!(check.outside, Vec::<(String, f64)>::new());
+    assert_eq!(check.interface, None, "a 1.25 m adapter on a 1.25 m node");
+    assert!(check.mass_kg <= check.rating_kg);
+    assert_eq!(check.rating_kg, 200_000.0);
+}
+
+#[test]
+fn a_heavy_payload_says_by_how_much() {
+    let c = catalog();
+    let l = launcher_sized(&c, &[("length_m", 6.0), ("mass_kg", 10.0)]);
+    let p = payload(&c);
+    let check = &compose::check_slots(&c, &l, &[p.clone()]).unwrap()[0];
+    assert_eq!(check.rating_kg, 10.0, "the Payload's mass_kg");
+    // Its launch mass, adapter and all (the adapter weighs nothing),
+    // tanks loaded as the launch loads them.
+    let want = launched_mass(&c, &p);
+    assert!((check.mass_kg - want).abs() < 1e-6, "{} against the launch's {want}", check.mass_kg);
+    assert!(check.mass_kg > check.rating_kg);
+}
+
+#[test]
+fn a_part_sticking_out_is_named_with_its_excess() {
+    let c = catalog();
+    // 0.625 m across: the 1.25 m tank's box sticks out by its corner,
+    // 0.625·√2 m from the axis, against a radius of 0.3125 m.
+    let l = launcher_sized(&c, &[("diameter_m", 0.625), ("length_m", 20.0)]);
+    let check = &compose::check_slots(&c, &l, &[payload(&c)]).unwrap()[0];
+    let tank = &c.part("boosterTank").unwrap().title;
+    let (_, by) = check.outside.iter().find(|(t, _)| t == tank).unwrap_or_else(|| panic!("{tank} is named in {:?}", check.outside));
+    let want = 0.625 * 2f64.sqrt() - 0.3125;
+    assert!((by - want).abs() < 1e-3, "{by} m against {want} m");
+    // The probe core, 0.625 m across, sticks out by its corners only.
+    let probe = &c.part("probeCore").unwrap().title;
+    let (_, by) = check.outside.iter().find(|(t, _)| t == probe).unwrap();
+    assert!((by - (0.3125 * 2f64.sqrt() - 0.3125)).abs() < 1e-3, "{by}");
+    // Long enough and wide enough, nothing sticks out.
+    let wide = launcher_sized(&c, &[("diameter_m", 1.875), ("length_m", 20.0)]);
+    assert!(compose::check_slots(&c, &wide, &[payload(&c)]).unwrap()[0].outside.is_empty());
+    // Too short: the probe core on top sticks out of the top face by
+    // what it reaches past it (4.6 m tall against 4.5 m).
+    let short = launcher_sized(&c, &[("length_m", 4.5)]);
+    let check = &compose::check_slots(&c, &short, &[payload(&c)]).unwrap()[0];
+    assert_eq!(check.outside.len(), 1, "{:?}", check.outside);
+    assert_eq!(&check.outside[0].0, probe);
+    assert!((check.outside[0].1 - 0.1).abs() < 1e-3, "{:?}", check.outside);
+}
+
+#[test]
+fn a_mismatched_interface_is_reported() {
+    // The decoupler's nodes are 2.5 m (size 2); the adapter is 1.25 m.
+    let c = catalog_with_decoupler_size(2);
+    let l = launcher_sized(&c, &[("length_m", 6.0)]);
+    let check = &compose::check_slots(&c, &l, &[payload(&c)]).unwrap()[0];
+    assert_eq!(check.interface, Some((1.25, 2)));
+    // A launcher built from its Payload: the decoupler is its child.
+    let mut b = Builder::new(&c, "Lifter", PAYLOAD, IDENTITY);
+    let dec = b.add("decoupler", 0, "bottom", "top", IDENTITY);
+    b.add("boosterTank", dec, "bottom", "top", IDENTITY);
+    let check = &compose::check_slots(&c, &b.done(), &[payload(&c)]).unwrap()[0];
+    assert_eq!(check.interface, Some((1.25, 2)));
+}
+
+#[test]
+fn checks_refuse_what_composition_refuses() {
+    let c = catalog();
+    assert!(compose::check_slots(&c, &launcher(&c, 0.0), &[]).is_err());
+    let err = compose::check_slots(&c, &launcher(&c, 0.0), &[launcher(&c, 0.0)]).unwrap_err();
+    assert!(err.contains("Lifter"), "{err}");
 }

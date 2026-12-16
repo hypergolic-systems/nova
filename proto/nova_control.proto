@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 17;
+  PROTOCOL_VERSION_CURRENT = 18;
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,6 +1056,16 @@ message LoadedPart {
   // differs from the prefab's: the whole node list as it is under that
   // variant, in the same order.
   repeated VariantNodes variants = 4;
+  // The prefab's bounding box; unset if it has no renderer.
+  Bounds bounds = 5;
+}
+
+// An axis-aligned box in the part's own axes (as AttachNode's position),
+// metres: the extent of the part's renderers, for the server's check that
+// a payload fits its fairing.
+message Bounds {
+  Vec3d min = 1;
+  Vec3d max = 2;
 }
 
 enum NodeKind {
@@ -1079,6 +1089,8 @@ message AttachNode {
 message VariantNodes {
   string variant = 1;  // PartVariant.Name
   repeated AttachNode attach_nodes = 2;
+  // The part's bounding box under the variant; unset if it has no renderer.
+  Bounds bounds = 3;
 }
 
 message InstallCheck {

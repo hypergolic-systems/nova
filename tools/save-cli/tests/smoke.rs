@@ -52,6 +52,7 @@ fn dump_craft_roundtrip() {
             y: 2.0,
             z: 3.0,
         }),
+        ..Default::default()
     });
     craft.rotation = Some(Quat {
         x: 0.0,

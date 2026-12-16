@@ -10,6 +10,10 @@
 //! with the roll the Payload part had. The Payload parts go; the payloads'
 //! stages are merged above the launcher's, level by level.
 //!
+//! The contract checks (§5) say how a payload craft meets its slot: its
+//! mass, whether its parts stay inside the Payload's solid, and whether
+//! its adapter is the size of the node it goes on ([`check_slots`]).
+//!
 //! Pure functions over [`CraftDef`]s: placements are in the craft's frame
 //! (KSP's part axes, +Y up the stack), and nothing here panics on any
 //! craft.
@@ -19,7 +23,7 @@ use std::collections::BTreeSet;
 use nova_proto::save as pb;
 
 use crate::catalog::{Catalog, CraftDef, CraftPart};
-use crate::shape::ShapeKind;
+use crate::shape::{self, Shape, ShapeKind};
 use crate::world::{quat_conj, quat_mul, quat_rotate, quat_unit};
 
 type Quat = [f64; 4];
@@ -250,10 +254,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
     }
     let mut stripped = Vec::with_capacity(payloads.len());
     for p in payloads {
-        let (craft, mount) = strip_adapter(catalog, p)?;
-        // The payload hangs from its mounting part.
-        let (craft, _) = reroot_mapped(&craft, mount.part)?;
-        stripped.push((craft, mount.node));
+        stripped.push(mountable(catalog, p)?);
     }
 
     // A launcher built from a Payload part is re-rooted at its neighbour.
@@ -312,23 +313,17 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
         let Some(neighbour) = stand_in.parent.and_then(|q| out_index[q]) else {
             return Err(format!("{launcher_title} is not one tree"));
         };
-        let Some(mount) = payload.parts.first() else { continue };
-        let Some(m) = catalog.part(&mount.part).and_then(|d| d.attach_nodes.get(*node as usize)) else {
-            return Err(format!("{} is not mounted by an attach node", craft_title(payload)));
-        };
-        // 1. The mount node's direction in the payload's frame, and the
-        //    turn that points it the way the Payload part's node points.
-        let (pos_m, rot_m) = (position(mount), rotation(mount));
-        let q = shortest_arc(normalised(quat_rotate(rot_m, m.orientation)), PAYLOAD_NODE_DIRECTION);
-        // 2. The payload's frame in the launcher's: the Payload part's
-        //    pose, turned by that; the mount node on the Payload's origin.
-        let r = quat_unit(quat_mul(rotation(stand_in), q));
-        let t = sub(position(stand_in), quat_rotate(r, add(pos_m, quat_rotate(rot_m, m.position))));
+        // 1. The payload's frame in the Payload part's ([`mating`]), and
+        //    so in the launcher's: through the Payload part's pose.
+        let (q, o) = mating(catalog, payload, *node)?;
+        let rot_s = rotation(stand_in);
+        let r = quat_unit(quat_mul(rot_s, q));
+        let t = add(position(stand_in), quat_rotate(rot_s, o));
         let offset = parts.len();
         let own_depth = depth(payload);
         for (j, p) in payload.parts.iter().enumerate() {
             let mut p = p.clone();
-            // 3. Every part moved into the launcher's frame.
+            // 2. Every part moved into the launcher's frame.
             p.placement.org_pos = Some(vec3(add(quat_rotate(r, position(&p)), t)));
             p.placement.org_rot = Some(quat(quat_unit(quat_mul(r, rotation(&p)))));
             if j == 0 {
@@ -346,7 +341,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
             }
             p.stage = p.stage.map(|s| s + launcher_depth);
             shift(&mut p.feeds, deepest - own_depth);
-            // 4. After the launcher's parts.
+            // 3. After the launcher's parts.
             parts.push(p);
         }
     }
@@ -364,6 +359,120 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
     let mut composed = CraftDef { name: title.to_string(), title: title.to_string(), parts, root_height: 0.0 };
     composed.root_height = launcher_height.max(root_height(catalog, &composed));
     Ok(composed)
+}
+
+/// A payload craft as it is mated: without its adapter, re-rooted at its
+/// mounting part, and the index of the mounting part's node that held the
+/// adapter.
+fn mountable(catalog: &Catalog, payload: &CraftDef) -> Result<(CraftDef, i32), String> {
+    let (craft, mount) = strip_adapter(catalog, payload)?;
+    let (craft, _) = reroot_mapped(&craft, mount.part)?;
+    Ok((craft, mount.node))
+}
+
+/// Where a [`mountable`] payload goes in its Payload part's axes: the turn
+/// `q` and offset `o` taking a point `x` of the payload's frame to
+/// `q·x + o`. The mounting node is put on the Payload part's node, at its
+/// origin, facing the way that node faces; the roll is the Payload part's.
+/// The one rule for where a payload is, for [`compose`] and
+/// [`check_slots`].
+fn mating(catalog: &Catalog, payload: &CraftDef, node: i32) -> Result<(Quat, Vec3), String> {
+    let Some(mount) = payload.parts.first() else { return Ok((IDENTITY, [0.0; 3])) };
+    let Some(m) = catalog.part(&mount.part).and_then(|d| usize::try_from(node).ok().and_then(|i| d.attach_nodes.get(i))) else {
+        return Err(format!("{} is not mounted by an attach node", craft_title(payload)));
+    };
+    // The mount node's direction in the payload's frame, and the turn that
+    // points it the way the Payload part's node points.
+    let (pos_m, rot_m) = (position(mount), rotation(mount));
+    let q = shortest_arc(normalised(quat_rotate(rot_m, m.orientation)), PAYLOAD_NODE_DIRECTION);
+    let o = quat_rotate(q, add(pos_m, quat_rotate(rot_m, m.position)));
+    Ok((q, [-o[0], -o[1], -o[2]]))
+}
+
+/// How a payload craft meets the contract of the slot it is chosen for
+/// (design §5). Never a refusal: what the Launch dialog shows beside the
+/// slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotCheck {
+    /// The payload's launch mass, kg, without its adapter.
+    pub mass_kg: f64,
+    /// The Payload part's `mass_kg`. Over mass is `mass_kg > rating_kg`.
+    pub rating_kg: f64,
+    /// Each payload part whose bounding box sticks out of the Payload's
+    /// solid, by title, and by how far its farthest corner lies outside,
+    /// m; the mounting part first, then the rest of the payload, parents
+    /// first.
+    pub outside: Vec<(String, f64)>,
+    /// The adapter's diameter and the size of the node the Payload part
+    /// was attached by, where they are not the same size.
+    pub interface: Option<(f64, i32)>,
+}
+
+/// A box corner closer to the solid than this is not outside it, m: the
+/// placements are single precision.
+const OUTSIDE_TOLERANCE: f64 = 1e-4;
+
+/// The contract checks of each of the launcher's slots, `payloads[i]` in
+/// slot `i`. `Err` where [`compose`] would refuse the payloads: their
+/// number, or a craft that is not a payload craft.
+pub fn check_slots(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef]) -> Result<Vec<SlotCheck>, String> {
+    check_tree(launcher)?;
+    let slot_list = slots(catalog, launcher);
+    if payloads.len() != slot_list.len() {
+        return Err(format!("{} has {} payload slots, and {} payloads were given", craft_title(launcher), slot_list.len(), payloads.len()));
+    }
+    slot_list.iter().enumerate().zip(payloads).map(|((i, &s), p)| check_slot(catalog, launcher, i, s, p)).collect()
+}
+
+fn check_slot(catalog: &Catalog, launcher: &CraftDef, index: usize, slot: usize, payload: &CraftDef) -> Result<SlotCheck, String> {
+    let stand_in = &launcher.parts[slot];
+    let def = catalog.part(&stand_in.part);
+    let name = part_title(catalog, &stand_in.part);
+    let Some(Shape::Payload(dims)) = def.as_deref().and_then(|d| d.shape.as_ref()).map(|s| shape::resolve(s, &stand_in.shape)) else {
+        return Err(format!("{}'s {name} {} has no dimensions", craft_title(launcher), index + 1));
+    };
+    // The part it is attached by: its parent, or its one child where it
+    // is the root.
+    let neighbour = match (stand_in.parent, children(launcher, slot).as_slice()) {
+        (Some(p), []) => stand_in.placement.attachment.as_ref().map(|a| (p, a.parent_node_index)),
+        (None, [c]) => launcher.parts[*c].placement.attachment.as_ref().map(|a| (*c, a.child_node_index)),
+        _ => return Err(format!("{}'s {name} {} must be attached to exactly one part", craft_title(launcher), index + 1)),
+    };
+    // A surface attachment is by no node of the neighbour's.
+    let node_size = neighbour.and_then(|(n, node)| {
+        let d = catalog.part(&launcher.parts[n].part)?;
+        usize::try_from(node).ok().and_then(|i| d.attach_nodes.get(i)).map(|a| a.size)
+    });
+    let adapter = payload.parts.iter().find_map(|p| match catalog.part(&p.part)?.shape.as_ref().map(|s| shape::resolve(s, &p.shape)) {
+        Some(Shape::Adapter { diameter }) => Some(diameter),
+        _ => None,
+    });
+    let interface = match (adapter, node_size) {
+        (Some(d), Some(size)) if shape::node_size(d) != size => Some((d, size)),
+        _ => None,
+    };
+
+    let (craft, node) = mountable(catalog, payload)?;
+    let (q, o) = mating(catalog, &craft, node)?;
+    let mut outside = Vec::new();
+    for p in &craft.parts {
+        let Some((min, max)) = catalog.part(&p.part).and_then(|d| d.bounds) else { continue };
+        let (pos, rot) = (position(p), rotation(p));
+        let mut worst = 0.0f64;
+        for corner in 0..8 {
+            let c = [
+                if corner & 1 == 0 { min[0] } else { max[0] },
+                if corner & 2 == 0 { min[1] } else { max[1] },
+                if corner & 4 == 0 { min[2] } else { max[2] },
+            ];
+            let at = add(quat_rotate(q, add(pos, quat_rotate(rot, c))), o);
+            worst = worst.max(shape::excess(&dims, at));
+        }
+        if worst > OUTSIDE_TOLERANCE {
+            outside.push((part_title(catalog, &p.part), worst));
+        }
+    }
+    Ok(SlotCheck { mass_kg: crate::craft::launch_mass(catalog, &craft), rating_kg: dims.mass, outside, interface })
 }
 
 /// The shortest turn taking unit `a` to unit `b`; half a turn about an

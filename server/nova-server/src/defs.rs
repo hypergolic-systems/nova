@@ -391,6 +391,9 @@ pub struct NodeSet {
     pub surface: Option<AttachNode>,
     /// For each variant that moves a node: the whole list under it.
     pub variants: BTreeMap<String, Vec<AttachNode>>,
+    /// The prefab's bounding box, `(min, max)` in the part's axes, metres:
+    /// what KSP reports (nothing extracted carries it).
+    pub bounds: Option<([f64; 3], [f64; 3])>,
 }
 
 #[derive(Debug, Default)]
@@ -1399,6 +1402,7 @@ fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> 
         nodes: list(&doc.nodes)?,
         surface: doc.surface.as_ref().map(|n| node(place, n, true)).transpose()?,
         variants: BTreeMap::new(),
+        bounds: None,
     };
     for v in &doc.variant {
         let variant = place.name(&v.name, "name")?;

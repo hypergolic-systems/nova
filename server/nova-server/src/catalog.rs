@@ -238,6 +238,11 @@ impl TankDef {
     pub fn full(resource: impl Into<String>, capacity: f64, tier: i32) -> TankDef {
         TankDef { resource: resource.into(), capacity, tier, amount: capacity }
     }
+
+    /// Litres in it when it is launched: its `amount`, within its capacity.
+    pub fn launch_amount(&self) -> f64 {
+        self.amount.clamp(0.0, self.capacity)
+    }
 }
 
 /// What a part's tanks share: a volume that a craft can divide
@@ -322,6 +327,10 @@ pub struct PartDef {
     pub surface_node: Option<AttachNode>,
     /// For each variant that moves a node: the whole list under it.
     pub variant_nodes: BTreeMap<String, Vec<AttachNode>>,
+    /// The prefab's bounding box, `(min, max)` in the part's axes, metres,
+    /// as KSP reports it; `None` where KSP has not said or the part is
+    /// procedural (its prefab's box is not its shape's).
+    pub bounds: Option<([f64; 3], [f64; 3])>,
     /// A command part: the vessel can be controlled from it.
     pub command: bool,
     pub engine: Option<EngineDef>,
@@ -585,6 +594,14 @@ pub struct CraftPart {
     /// A procedural part's dimensions, by key: those the craft sets; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: crate::shape::ShapeValues,
+}
+
+impl CraftPart {
+    /// The tanks a part of this definition is launched with: the craft's,
+    /// or the definition's default loadout where the craft says nothing.
+    pub fn launch_tanks<'a>(&'a self, def: &'a PartDef) -> &'a [TankDef] {
+        self.tanks.as_deref().unwrap_or(&def.tanks)
+    }
 }
 
 /// A part's rest pose and how it is attached to its parent
@@ -877,12 +894,14 @@ impl Catalog {
                 part.attach_nodes = nodes.nodes.clone();
                 part.surface_node = nodes.surface.clone();
                 part.variant_nodes = nodes.variants.clone();
+                part.bounds = nodes.bounds;
             }
             // A procedural part's nodes are its shape's, at its origin:
             // what KSP or an extracted file says of them does not count.
             if let Some(shape) = &part.shape {
                 (part.attach_nodes, part.surface_node) = crate::shape::nodes(shape);
                 part.variant_nodes.clear();
+                part.bounds = None;
             }
             if let Some((axis, seconds)) = self.solar_geometry.get(&def.name) {
                 if let Some(solar) = part.solar.as_mut() {
@@ -1001,6 +1020,13 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
         let id = if surface { defs::SURFACE_NODE_ID } else { n.id.as_str() };
         Ok(defs::attach_node(id, kind, position, orientation, n.size))
     }
+    fn bounds(b: &cp::Bounds) -> Result<([f64; 3], [f64; 3]), String> {
+        let v = |v: &Option<cp::Vec3d>| v.as_ref().map(|v| [v.x, v.y, v.z]).filter(|v| v.iter().all(|x| x.is_finite()));
+        match (v(&b.min), v(&b.max)) {
+            (Some(min), Some(max)) if (0..3).all(|i| min[i] <= max[i]) => Ok((min, max)),
+            _ => Err("a bounding box that is not a finite box, min below max".into()),
+        }
+    }
     if part.attach_nodes.len() > MAX_NODES || part.variants.len() > MAX_NODES {
         return Err("too many attach nodes".into());
     }
@@ -1009,8 +1035,12 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
         nodes: list(&part.attach_nodes)?,
         surface: part.surface_node.as_ref().map(|n| node(n, true)).transpose()?,
         variants: BTreeMap::new(),
+        bounds: part.bounds.as_ref().map(bounds).transpose()?,
     };
     for v in &part.variants {
+        // A variant's box is checked, and kept by nothing yet: a craft
+        // records no variant, so checks use the prefab's.
+        v.bounds.as_ref().map(bounds).transpose().map_err(|why| format!("variant {:?} with {why}", v.variant))?;
         let nodes = list(&v.attach_nodes)?;
         if nodes.len() != set.nodes.len() || nodes.iter().zip(&set.nodes).any(|(a, b)| a.id != b.id) {
             return Err(format!("variant {:?} that does not have the part's own nodes, in order", v.variant));

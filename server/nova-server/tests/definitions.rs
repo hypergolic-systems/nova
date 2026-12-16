@@ -998,7 +998,8 @@ fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_afte
     bottom.position.as_mut().unwrap().y -= 0.5;
     let mut tall = tank.attach_nodes.clone();
     tall.iter_mut().find(|n| n.id == "top").unwrap().position.as_mut().unwrap().y += 1.0;
-    tank.variants.push(cp::VariantNodes { variant: "Tall".into(), attach_nodes: tall });
+    tank.variants.push(cp::VariantNodes { variant: "Tall".into(), attach_nodes: tall, bounds: None });
+    tank.bounds = Some(cp::Bounds { min: Some(cp::Vec3d { x: -0.625, y: -0.9, z: -0.625 }), max: Some(cp::Vec3d { x: 0.625, y: 0.9, z: 0.625 }) });
     tank.surface_node = Some(cp::AttachNode { id: "ignored".into(), kind: 0, position: Some(cp::Vec3d { x: 0.625, y: 0.0, z: 0.0 }), orientation: Some(cp::Vec3d { x: 1.0, y: 0.0, z: 0.0 }), size: 1 });
     catalog.accept_report(&moved, &[], &Default::default()).unwrap();
     let (before, after) = (stack_y(&offline), stack_y(catalog.craft("slice").unwrap()));
@@ -1010,6 +1011,7 @@ fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_afte
     assert!(close(tall_top, base_top + 1.0, 1e-6), "per-variant nodes are kept beside the prefab's");
     let surface = tank.surface_node.as_ref().unwrap();
     assert_eq!((surface.id.as_str(), surface.kind, surface.position), ("srfAttach", NodeKind::Surface, [0.625, 0.0, 0.0]));
+    assert_eq!(tank.bounds, Some(([-0.625, -0.9, -0.625], [0.625, 0.9, 0.625])), "the bounding box KSP reported");
 
     // KSP reports a part with no nodes: then it has none, whatever the file says.
     let mut none = loaded.clone();
@@ -1066,10 +1068,31 @@ fn a_report_that_cannot_be_used_refuses_the_game_until_one_can() {
             "a variant with other nodes than the part's",
             Box::new(move |r| {
                 let i = tank(r);
-                r.parts[i].variants.push(cp::VariantNodes { variant: "Odd".into(), attach_nodes: vec![] });
+                r.parts[i].variants.push(cp::VariantNodes { variant: "Odd".into(), attach_nodes: vec![], bounds: None });
             }),
             cp::Status::Refused,
             "KSP reported part \"fuelTank\" with variant \"Odd\" that does not have the part's own nodes",
+        ),
+        (
+            "a bounding box inside out",
+            Box::new(move |r| {
+                let i = tank(r);
+                let v = |x: f64| Some(cp::Vec3d { x, y: x, z: x });
+                r.parts[i].bounds = Some(cp::Bounds { min: v(1.0), max: v(-1.0) });
+            }),
+            cp::Status::Refused,
+            "KSP reported part \"fuelTank\" with a bounding box that is not a finite box",
+        ),
+        (
+            "a variant's bounding box at NaN",
+            Box::new(move |r| {
+                let i = tank(r);
+                let nodes = r.parts[i].attach_nodes.clone();
+                let v = |x: f64| Some(cp::Vec3d { x, y: x, z: x });
+                r.parts[i].variants.push(cp::VariantNodes { variant: "Odd".into(), attach_nodes: nodes, bounds: Some(cp::Bounds { min: v(f64::NAN), max: v(1.0) }) });
+            }),
+            cp::Status::Refused,
+            "KSP reported part \"fuelTank\" with variant \"Odd\" with a bounding box that is not a finite box",
         ),
         ("a launch site on no body", Box::new(|r| r.launch_sites[0].body = 9), cp::Status::Refused, "launch site \"LaunchPad\" is on unknown body 9"),
         ("a launch site at NaN", Box::new(|r| r.launch_sites[0].latitude = f64::NAN), cp::Status::Refused, "launch site \"LaunchPad\" has a coordinate that is not a number"),

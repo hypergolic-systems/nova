@@ -1159,15 +1159,13 @@ impl World {
                 def: Some(pd.clone()),
                 placement: cp.placement.clone(),
                 tanks: cp
-                    .tanks
-                    .as_ref()
-                    .unwrap_or(&pd.tanks)
+                    .launch_tanks(pd)
                     .iter()
                     .map(|t| {
                         // Filled to what the craft says: a definition's
                         // loadout is full, a document's states its amounts.
                         let mut tank = Tank::new(catalog, &t.resource, t.capacity, t.tier, ut);
-                        tank.level = Level::constant(ut, t.amount.clamp(0.0, t.capacity));
+                        tank.level = Level::constant(ut, t.launch_amount());
                         tank
                     })
                     .collect(),

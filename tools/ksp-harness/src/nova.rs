@@ -1231,7 +1231,7 @@ fn reported_nodes(ctx: &mut Ctx, all: bool) -> Result<BTreeMap<String, NodeSet>>
         if !all && !simulated.contains(&name) {
             continue;
         }
-        let mut set = NodeSet { nodes: list(&part["nodes"])?, surface: None, variants: BTreeMap::new() };
+        let mut set = NodeSet { nodes: list(&part["nodes"])?, surface: None, variants: BTreeMap::new(), bounds: None };
         if !part["surface"].is_null() {
             set.surface = Some(node(&part["surface"])?);
         }

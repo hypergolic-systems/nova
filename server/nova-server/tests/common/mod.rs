@@ -169,8 +169,23 @@ pub fn node_to_proto(n: &nova_server::catalog::AttachNode) -> nova_proto::contro
     }
 }
 
+/// A bounding box as KSP reports it: a part `2 * half_height` tall and
+/// `diameter` across, about its origin.
+pub fn bounds_to_proto(half_height: f64, diameter: f64) -> nova_proto::control::Bounds {
+    use nova_proto::control as cp;
+    let r = diameter / 2.0;
+    cp::Bounds { min: Some(cp::Vec3d { x: -r, y: -half_height, z: -r }), max: Some(cp::Vec3d { x: r, y: half_height, z: r }) }
+}
+
+/// The fixture parts' bounding boxes, as KSP would report them: `(name,
+/// half-height, diameter)`, m. Made up, of the size the fixture's configs
+/// and nodes suggest.
+pub const FIXTURE_BOUNDS: [(&str, f64, f64); 5] =
+    [("probeCore", 0.2, 0.625), ("boosterTank", 1.5, 1.25), ("boosterEngine", 0.6, 1.25), ("decoupler", 0.1, 1.25), ("vacEngine", 0.4, 0.625)];
+
 /// What a KSP that loaded `gamedata` would report: every part by name, as
-/// plugins/Nova.Client does, with the attach nodes of its prefab.
+/// plugins/Nova.Client does, with the attach nodes of its prefab and, for
+/// the fixture's parts ([`FIXTURE_BOUNDS`]), its bounding box.
 pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
     let nodes = ksp_nodes();
     let mut parts = Vec::new();
@@ -179,6 +194,7 @@ pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
             let Some(name) = node.get("name") else { continue };
             let name = name.replace('_', ".");
             let set = nodes.get(&name).cloned().unwrap_or_default();
+            let bounds = FIXTURE_BOUNDS.iter().find(|(n, _, _)| *n == name).map(|(_, h, d)| bounds_to_proto(*h, *d));
             parts.push(nova_proto::control::LoadedPart {
                 name,
                 attach_nodes: set.nodes.iter().map(node_to_proto).collect(),
@@ -186,8 +202,13 @@ pub fn loaded_parts(gamedata: &Path) -> Vec<nova_proto::control::LoadedPart> {
                 variants: set
                     .variants
                     .iter()
-                    .map(|(variant, nodes)| nova_proto::control::VariantNodes { variant: variant.clone(), attach_nodes: nodes.iter().map(node_to_proto).collect() })
+                    .map(|(variant, nodes)| nova_proto::control::VariantNodes {
+                        variant: variant.clone(),
+                        attach_nodes: nodes.iter().map(node_to_proto).collect(),
+                        bounds: None,
+                    })
                     .collect(),
+                bounds,
             });
         }
     }

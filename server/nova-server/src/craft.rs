@@ -332,6 +332,21 @@ pub fn dry_mass_of(def: &PartDef, shape: &ShapeValues) -> f64 {
     }
 }
 
+/// Kilograms of a craft as [`world::World::launch_craft`] launches it: each
+/// part's [`dry_mass_of`] and what its tanks start with; a part with no
+/// definition (which cannot be launched) counts nothing.
+pub fn launch_mass(catalog: &Catalog, craft: &CraftDef) -> f64 {
+    craft
+        .parts
+        .iter()
+        .filter_map(|p| catalog.part(&p.part).map(|def| (p, def)))
+        .map(|(p, def)| {
+            let contents: f64 = p.launch_tanks(def).iter().map(|t| t.launch_amount() * catalog.resource(&t.resource).map_or(0.0, |r| r.density)).sum();
+            dry_mass_of(def, &p.shape) + contents
+        })
+        .sum()
+}
+
 /// Why a command on the document was not carried out. Nothing changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocError {
