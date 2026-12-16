@@ -331,7 +331,7 @@ namespace Nova.Client {
       EditorLogic editor = EditorLogic.fetch;
       var parts = new List<Part>();
       var treeRoot = new List<Part>();
-      var report = new P.StructureChanged { Name = editor.ship.shipName ?? "", Description = ShipDescription(editor), BasedOn = editorHeldDirective };
+      var report = new P.StructureChanged { Name = ShipName(editor), Description = ShipDescription(editor), BasedOn = editorHeldDirective };
 
       Part root = EditorLogic.RootPart;
       int craftCount = 0;
@@ -705,6 +705,14 @@ namespace Nova.Client {
       if (editor.shipNameField != null && editor.shipNameField.text != (name ?? "")) editor.shipNameField.text = name ?? "";
       if (editor.ship != null) editor.ship.shipDescription = description ?? "";
       if (editor.shipDescriptionField != null && editor.shipDescriptionField.text != (description ?? "")) editor.shipDescriptionField.text = description ?? "";
+    }
+
+    // The craft's name as stock holds it. Stock names a new craft
+    // "Untitled Space Craft" (#autoLOC_900530) on its own; that is not a
+    // name anybody gave it, and the document's name stays empty.
+    static string ShipName(EditorLogic editor) {
+      string name = editor.ship.shipName ?? "";
+      return name == KSP.Localization.Localizer.Format("#autoLOC_900530") ? "" : name;
     }
 
     // What stock's description field holds: stock copies it to the ship

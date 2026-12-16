@@ -179,8 +179,12 @@ key = "structural"
 title = "Structural"
 
 [[category.section]]
-key = "coupling"
-title = "Coupling"
+key = "separation"
+title = "Separation"
+
+[[category.section]]
+key = "docking"
+title = "Docking"
 
 [[category.section]]
 key = "landing"

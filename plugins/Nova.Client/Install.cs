@@ -198,13 +198,30 @@ namespace Nova.Client {
         string clip = "";
         if (simulated.Solar != null) Geometry.Add(Solar(prefab, simulated.Name, simulated.Solar, out clip));
 
+        // Presentation only: a part with variants (ModulePartVariants) has
+        // every variant's meshes in its model, and the module is what
+        // switches them on and off. Without it they would all show (an
+        // engine with several shrouds and bells in one place), so the base
+        // variant's are set now, once. Choosing a variant is not Nova's yet.
+        ModulePartVariants variants = prefab.FindModuleImplementing<ModulePartVariants>();
+        if (variants != null && variants.variantList != null && variants.variantList.Count > 0) {
+          PartVariant chosen = prefab.baseVariant != null && variants.variantList.Contains(prefab.baseVariant)
+            ? prefab.baseVariant : variants.variantList[0];
+          chosen.UpdateModel(prefab.transform.Find("model") ?? prefab.transform);
+        }
+
         // Presentation only: the engine shroud is the stock module's to
         // show and drop; without the module it would stay on for ever.
+        // jettisonName may list several, one per variant ("Shroud,Shroud_Compact").
         foreach (ConfigNode module in info.partConfig.GetNodes("MODULE")) {
           if (module.GetValue("name") != "ModuleJettison") continue;
-          string shroud = module.GetValue("jettisonName");
-          if (!string.IsNullOrEmpty(shroud))
-            foreach (Transform t in prefab.FindModelTransforms(shroud)) t.gameObject.SetActive(false);
+          string shrouds = module.GetValue("jettisonName");
+          if (string.IsNullOrEmpty(shrouds)) continue;
+          foreach (string shroud in shrouds.Split(',')) {
+            string name = shroud.Trim();
+            if (name.Length == 0) continue;
+            foreach (Transform t in prefab.FindModelTransforms(name)) t.gameObject.SetActive(false);
+          }
         }
 
         for (int i = prefab.Modules.Count - 1; i >= 0; i--) prefab.RemoveModule(prefab.Modules[i]);

@@ -14,14 +14,13 @@
   //                  keys of TANK-57; 0 / F are quick-pegs.
   //   3. THERMAL   — the insulation tier of each tank that boils off,
   //                  with what the tier pointed at would do.
-  //   4. BALANCE   — the engines that draw from the tank, the one
-  //                  automatic loading takes first, and AUTOMATIC to
-  //                  hand the tank back to the server (RESET for a part
-  //                  whose contents its definition fixes).
-  //   5. FEEDS     — its own stage, and a latch per other stage it can
+  //   4. FEEDS     — its own stage, and a latch per other stage it can
   //                  be marked as feeding (STAGE-43).
   //
-  // Footer carries the loaded propellant mass and a REVERT. Edits to the
+  // Footer carries the loaded propellant mass and one button: BALANCE
+  // for the first engine that draws from the tank (TANK-45), AUTOMATIC
+  // where none does, RESET for a part whose contents its definition
+  // fixes (TANK-29). Edits to the
   // loadout are made on a working copy and sent as one SetTankLoadout a
   // quarter of a second after the last of them (TANK-42); a drag is sent
   // when it is let go. Balance, Automatic and the feed marks are commands
@@ -52,8 +51,6 @@
     catalog: CatalogDoc | undefined;
     /** The craft's liquid engines, first to fire first. */
     engines: EngineGroup[];
-    /** How many solid motors the craft has (they load no tank). */
-    solidMotors: number;
     /** The craft's stages for propellant, in drain order. */
     feedStages: FeedStage[];
     /** Changes are accepted right now. */
@@ -76,7 +73,7 @@
     onHeld?: (held: boolean) => void;
   }
   const {
-    tank, catalog, engines, solidMotors, feedStages, editable, pending, refusal,
+    tank, catalog, engines, feedStages, editable, pending, refusal,
     onApply, onAutomatic, onEngine, onFeeds, onDismiss, onHeld,
   }: Props = $props();
 
@@ -97,6 +94,8 @@
   const tierOf = (tier: number) => catalog?.tiers.find((t) => t.tier === tier);
   const tierLabel = (tier: number): string => tierOf(tier)?.abbreviation || `T${tier}`;
   const tierLong = (tier: number): string => tierOf(tier)?.name || `Tier ${tier}`;
+  /** Rows the most cooler stages of any tier take (with "off"). */
+  const stageSlots = $derived(tiers.reduce((n, t) => Math.max(n, t.coolingMaxStage + 1), 0));
 
   // Compact %/day formatter for boiloff readouts. Three decimals keeps
   // 3.000, 0.300, 0.030, 0.003 in column alignment.
@@ -379,15 +378,12 @@
     onHeld?.(saving && !can);
   });
 
-  function revert(): void {
-    reseed();
-  }
-
   // ---------- BALANCE / AUTOMATIC / FEEDS ------------------------
   /** The engines that draw from this tank, the server's choice first. */
   const drawing = $derived(tankEngines(tank, engines));
-  const pctOf = (f: number): string => `${Math.round(f * 100)}%`;
-  const mixture = (e: EngineGroup): string => e.propellants.map((x) => `${codeOf(x.resource)} ${pctOf(x.fraction)}`).join(' + ');
+  /** What an engine burns, by volume (ENG-24). */
+  const mixture = (e: EngineGroup): string =>
+    e.propellants.map((x) => `${codeOf(x.resource)} ${Math.round(x.fraction * 100)}%`).join(' + ');
   function balanceFor(engine: number): void {
     if (can) onEngine(engine);
   }
@@ -521,8 +517,8 @@
       </p>
     {:else}
       <p class="tre__why">
-        Nothing in this tank: it was emptied by hand and launches empty. Nothing loads it until it is handed back to
-        {tank.fixed ? 'what this part comes with (RESET)' : 'the server (AUTOMATIC)'}, or a resource is added.
+        Nothing in this tank: it was emptied by hand and launches empty. Nothing loads it until it is
+        {tank.fixed ? 'returned to what this part comes with (RESET)' : drawing.length > 0 ? 'balanced (BALANCE)' : 'handed back to the server (AUTOMATIC)'}, or a resource is added.
       </p>
     {/if}
   {/if}
@@ -587,7 +583,6 @@
       <div class="tre__section-head">
         <span class="tre__rule"></span>
         <span class="tre__section-title">THERMAL</span>
-        <span class="tre__section-sub">insulation · cryocooling</span>
       </div>
 
       <ul class="tre__therms">
@@ -668,73 +663,17 @@
                   {/if}
                 </li>
               {/each}
+              <!-- Room for the most stages any tier has, so pointing at
+                   another tier does not move what is under it. -->
+              {#each Array(Math.max(0, stageSlots - view.stages.length)) as _, i (i)}
+                <li class="tre__stage tre__stage--blank" aria-hidden="true">&nbsp;</li>
+              {/each}
             </ul>
           </li>
         {/each}
       </ul>
     </div>
   {/if}
-
-  <!-- BALANCE: the engines that draw from this tank, the server's choice
-       first (TANK-45, ENG-24), and the way back to automatic loading. A
-       part whose contents are fixed has only RESET (TANK-29). -->
-  <div class="tre__section">
-    <div class="tre__section-head">
-      <span class="tre__rule"></span>
-      <span class="tre__section-title">{tank.fixed ? 'CONTENTS' : 'BALANCE'}</span>
-      {#if !tank.fixed}<span class="tre__section-sub">what an engine burns, filling the tank</span>{/if}
-    </div>
-    <ul class="tre__engines">
-      {#if tank.fixed}
-        <li class="tre__engine tre__engine--auto">
-          <span class="tre__engine-note">This part's contents are fixed: it holds what it comes with, and no engine's mixture.</span>
-          <span class="tre__chip" class:tre__chip--off={!can}>
-            <Chip kind="action" intent="idle" label="RESET" pending={pending} aria-label="Reset" title="Return it to what this part comes with" onclick={automatic} />
-          </span>
-        </li>
-      {:else}
-        {#each drawing as e (e.group.key)}
-          <li class="tre__engine">
-            <span class="tre__engine-what">
-              <span class="tre__engine-name" title={e.group.title}>{e.group.title}{#if e.group.parts.length > 1}<em> ×{e.group.parts.length}</em>{/if}</span>
-              <span class="tre__engine-meta">{e.group.stage > 0 ? `stage ${e.group.stage}` : 'not staged'} · {mixture(e.group)}</span>
-            </span>
-            {#if e.balanced}
-              <span class="tre__engine-same">BALANCED</span>
-            {:else}
-              <span class="tre__chip" class:tre__chip--off={!can}>
-                <Chip kind="action" intent="ok" label="BALANCE" aria-label="Balance" title="Fill this tank with what {e.group.title} burns, in its proportions. Insulation chosen for a resource that stays is kept." onclick={() => balanceFor(e.engine)} />
-              </span>
-            {/if}
-          </li>
-        {:else}
-          <li class="tre__engine tre__engine--none">
-            No engine draws from this tank{engines.length === 0 && solidMotors > 0 ? ': a solid motor carries its own propellant' : ''}.
-          </li>
-        {/each}
-        <li class="tre__engine tre__engine--auto">
-          <span class="tre__engine-note">
-            {#if tank.uninitialised}
-              Automatic is on: the server balances this tank for the first engine that comes to draw from it.
-            {:else if drawing.length > 0}
-              Automatic: balanced for {drawing[0].group.title}, the first of {drawing.length === 1 ? 'its engines' : 'these'} to fire.
-            {:else}
-              Automatic: emptied, to be balanced for the first engine that comes to draw from it.
-            {/if}
-          </span>
-          {#if !tank.uninitialised}
-            {#if tank.loadedFor !== 0 && drawing[0]?.balanced}
-              <span class="tre__engine-same">AUTO</span>
-            {:else}
-              <span class="tre__chip" class:tre__chip--off={!can}>
-                <Chip kind="action" intent="idle" label="AUTOMATIC" aria-label="Automatic" title="Hand this tank back to the server" onclick={automatic} />
-              </span>
-            {/if}
-          {/if}
-        </li>
-      {/if}
-    </ul>
-  </div>
 
   <!-- FEEDS: its own stage, then a latch per other stage it can be
        marked as feeding, each named by what drops it, with its engines
@@ -744,7 +683,6 @@
       <div class="tre__section-head">
         <span class="tre__rule"></span>
         <span class="tre__section-title">FEEDS</span>
-        <span class="tre__section-sub">the engines that draw from this tank</span>
       </div>
       <ul class="tre__feeds">
         <li class="tre__feed" data-feed="own">
@@ -781,7 +719,6 @@
           </li>
         {/each}
       </ul>
-      <p class="tre__feed-note">Marked tanks drain with the stage they feed, in staging order.</p>
     </div>
   {/if}
 
@@ -801,9 +738,23 @@
       {#if tank.parts.length > 1}<span class="tre__label tre__label--dim">EACH</span>{/if}
       {#if saving || pending}<span class="tre__saving" aria-label="Saving">∙∙∙</span>{/if}
     </span>
-    <button type="button" class="tre__revert"
-            disabled={JSON.stringify(tanks) === propsKey}
-            onclick={revert}>REVERT</button>
+    {#if tank.fixed}
+      <span class="tre__chip" class:tre__chip--off={!can}>
+        <Chip kind="action" intent="idle" label="RESET" pending={pending} aria-label="Reset" title="Return it to what this part comes with" onclick={automatic} />
+      </span>
+    {:else if drawing.length > 0}
+      {@const first = drawing[0]}
+      <span class="tre__chip" class:tre__chip--off={!can}>
+        <Chip kind="action" intent="ok" label="BALANCE" aria-label="Balance"
+              disabled={first.balanced}
+              title={first.balanced ? `Balanced for ${first.group.title}` : `Fill this tank with what ${first.group.title} burns: ${mixture(first.group)}`}
+              onclick={() => balanceFor(first.engine)} />
+      </span>
+    {:else if !tank.uninitialised}
+      <span class="tre__chip" class:tre__chip--off={!can}>
+        <Chip kind="action" intent="idle" label="AUTOMATIC" aria-label="Automatic" title="Hand this tank back to the server: it is balanced for the first engine that comes to draw from it" onclick={automatic} />
+      </span>
+    {/if}
   </div>
 </div>
 
@@ -1127,14 +1078,6 @@
      Active blade lights up in the tank's resource colour; inactive
      blades are dim outlines; over-volume tiers carry a hatched alert
      so the gating is visible at a glance without having to click. */
-  .tre__section-sub {
-    margin-left: auto;
-    font-family: var(--font-display);
-    font-size: 9px;
-    letter-spacing: 0.18em;
-    color: var(--fg-mute);
-    text-transform: lowercase;
-  }
   .tre__therms {
     list-style: none;
     margin: 0; padding: 0;
@@ -1429,7 +1372,7 @@
     color: var(--fg-mute); margin-left: 1px; letter-spacing: 0.12em;
   }
 
-  /* Footer: cumulative mass on the left, REVERT on the right.
+  /* Footer: cumulative mass on the left, the tank's button on the right.
      Accentuated divider above so the section reads as a tray. */
   .tre__footer {
     display: flex;
@@ -1465,24 +1408,6 @@
     0%, 100% { opacity: 0.35; }
     50%      { opacity: 1; }
   }
-  .tre__revert {
-    background: transparent;
-    border: 1px solid var(--line);
-    color: var(--fg-dim);
-    font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.18em;
-    padding: 3px 8px;
-    cursor: pointer;
-    transition: color 160ms ease, border-color 160ms ease, background 160ms ease;
-  }
-  .tre__revert:hover:not(:disabled) {
-    color: var(--warn);
-    border-color: var(--warn);
-    background: rgba(240, 180, 41, 0.06);
-  }
-  .tre__revert:disabled { opacity: 0.35; cursor: not-allowed; }
-
   /* Portal host for the add-resource ContextMenu. Sits at body level
      (via `use:portal`) so the menu's `position: fixed` resolves against
      the viewport. `position: relative` + a high `z-index` creates a new
@@ -1526,7 +1451,7 @@
   }
   .tre__stage {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     column-gap: 6px;
     align-items: baseline;
     white-space: nowrap;
@@ -1538,7 +1463,7 @@
   .tre__stage-heat { color: color-mix(in srgb, var(--alert) 70%, var(--warn) 30%); }
   .tre__stage em { font-style: normal; color: var(--fg-mute); margin-left: 1px; }
 
-  .tre__engines, .tre__feeds {
+  .tre__feeds {
     list-style: none;
     margin: 0;
     padding: 0;
@@ -1546,48 +1471,32 @@
     flex-direction: column;
     gap: 4px;
   }
-  .tre__engine, .tre__feed {
+  .tre__feed {
     display: flex;
     align-items: center;
     gap: 8px;
     min-height: 22px;
   }
-  .tre__engine-what, .tre__feed-what {
+  .tre__feed-what {
     flex: 1 1 auto;
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 1px;
   }
-  .tre__engine-name, .tre__feed-name {
+  .tre__feed-name {
     color: var(--fg);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .tre__engine-name em { font-style: normal; color: var(--fg-dim); }
-  .tre__engine-meta, .tre__feed-eng {
+  .tre__feed-eng {
     font-size: 10px;
     color: var(--fg-dim);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .tre__engine-same {
-    flex: 0 0 auto;
-    font-family: var(--font-display);
-    font-size: 10px;
-    letter-spacing: 0.16em;
-    color: var(--accent);
-  }
-  .tre__engine-note {
-    flex: 1 1 auto;
-    min-width: 0;
-    font-size: 10px;
-    line-height: 1.4;
-    color: var(--fg-dim);
-  }
-  .tre__engine--none { font-size: 10px; color: var(--fg-mute); }
   .tre__chip { flex: 0 0 auto; display: inline-flex; }
   .tre__chip--off { opacity: 0.35; pointer-events: none; }
   .tre__feed-own {
@@ -1602,7 +1511,6 @@
     height: 9px;
     background: var(--fg-mute);
   }
-  .tre__feed-note { margin: 2px 0 0; font-size: 10px; color: var(--fg-mute); }
 
   .tre__refusal {
     display: flex;

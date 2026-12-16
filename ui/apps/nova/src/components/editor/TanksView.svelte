@@ -80,7 +80,7 @@
       unloaded > 0 ? `${unloaded} not loaded: ${unloaded === 1 ? 'it launches' : 'they launch'} empty` : '',
       emptied > 0 ? `${emptied} emptied by hand` : '',
       partFull > 0 ? `${partFull} ${partFull === 1 ? 'starts' : 'start'} part full` : '',
-    ].filter(Boolean).join('; ') || 'every tank launches full';
+    ].filter(Boolean).join('; ');
   });
 
   const nothing = $derived(
@@ -133,7 +133,7 @@
       <span class="tv__empty-rule"></span>
     </p>
   {:else}
-    <p class="tv__note">{note}</p>
+    {#if note}<p class="tv__note">{note}</p>{/if}
     {#if stale}
       <p class="tv__stale">CONNECTION LOST · loadouts as last reported, not to be changed</p>
     {/if}
@@ -172,7 +172,6 @@
               tank={t}
               {catalog}
               {engines}
-              solidMotors={model.solidMotors}
               {feedStages}
               editable={!stale && pending === null}
               pending={pending === t.key}

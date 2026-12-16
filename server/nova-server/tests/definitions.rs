@@ -817,9 +817,9 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
 fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     // A definition for a part no PART config under GameData defines.
     let definitions = copy_dir(&slice_definitions(), "ghost");
-    std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ngroup = \"structural.coupling\"\ndry_mass_kg = 1\n").unwrap();
+    std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ngroup = \"structural.separation\"\ndry_mass_kg = 1\n").unwrap();
     // And one that names a part by its config name, not by KSP's.
-    std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ngroup = \"structural.coupling\"\ndry_mass_kg = 1\n").unwrap();
+    std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ngroup = \"structural.separation\"\ndry_mass_kg = 1\n").unwrap();
     let dirs = [definitions.clone(), extracted_definitions()];
     let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
     assert_eq!(c.problems(), &[] as &[String], "a missing part is not a wrong file");

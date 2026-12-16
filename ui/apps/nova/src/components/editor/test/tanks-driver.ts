@@ -30,10 +30,15 @@ export interface Tanks {
   menuItems(tank: string, on: string, ...path: string[]): string[];
   /** A change is waiting to be sent, or on its way. */
   busy(tank: string): boolean;
-  /** The open tank's engine rows: "LV-909 … stage 2 · CH4 44% + LOX 56% BALANCE". */
+  /** The engines the bar's Balance for menu offers, the server's choice
+   *  first; " (off)" on the one the tank is balanced for. */
   engines(tank: string): string[];
-  /** Press BALANCE on the engine row that starts with `engine`. */
+  /** Balance the tank for the engine whose title starts with `engine`,
+   *  from the bar's menu. */
   balance(tank: string, engine: string): void;
+  /** The button beside Σ MASS: "BALANCE", "BALANCE (off)", "AUTOMATIC",
+   *  "RESET", or "" for none; then its title. */
+  footer(tank: string): { label: string; title: string };
   /** Point at an insulation tier of a tank (by its short name); null
    *  takes the pointer away. */
   point(tank: string, code: string, tier: string | null): void;
@@ -82,6 +87,8 @@ export function tanksDriver(root: () => ParentNode): Tanks {
     target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
     flushSync();
   }
+  /** Somewhere on the bar to right-click: its first tank, or what is free. */
+  const barTarget = (name: string): string => q('.tre__tank:not(.tre__tank--unused)', editor(name))[0]?.dataset.code ?? 'FREE';
   function pick(label: string): void {
     const b = menuButtons().find((x) => clean(x.textContent) === label);
     if (!b || b.disabled) throw new Error(`the menu has no enabled ${JSON.stringify(label)}: ${menuButtons().map((x) => clean(x.textContent)).join(' / ')}`);
@@ -154,13 +161,25 @@ export function tanksDriver(root: () => ParentNode): Tanks {
       return out;
     },
     busy: (name) => rowEl(name).querySelector('.tre')?.getAttribute('aria-busy') === 'true',
-    engines: (name) => q('.tre__engine:not(.tre__engine--auto):not(.tre__engine--none)', editor(name)).map((e) => clean(e.textContent)),
+    engines(name) {
+      rightClick(name, barTarget(name));
+      const offered = menuButtons().some((b) => clean(b.textContent) === 'Balance for… ▸');
+      if (offered) pick('Balance for… ▸');
+      const out = offered ? menuButtons().map((b) => clean(b.textContent) + (b.disabled ? ' (off)' : '')) : [];
+      dismissMenu();
+      return out;
+    },
     balance(name, engine) {
-      const row = q('.tre__engine', editor(name)).find((e) => clean(e.textContent).startsWith(engine));
-      const button = row && [...row.querySelectorAll<HTMLButtonElement>('button')].find((b) => clean(b.textContent) === 'BALANCE' && usable(b));
-      if (!button) throw new Error(`no engine row of ${name} starting ${JSON.stringify(engine)} has an enabled BALANCE`);
-      button.click();
-      flushSync();
+      rightClick(name, barTarget(name));
+      pick('Balance for… ▸');
+      const item = menuButtons().find((b) => clean(b.textContent).startsWith(engine));
+      if (!item) throw new Error(`${name} cannot be balanced for ${JSON.stringify(engine)}: ${menuButtons().map((b) => clean(b.textContent)).join(' / ')}`);
+      pick(clean(item.textContent));
+    },
+    footer(name) {
+      const b = editor(name).querySelector<HTMLButtonElement>('.tre__footer button');
+      if (!b) return { label: '', title: '' };
+      return { label: clean(b.textContent) + (usable(b) ? '' : ' (off)'), title: b.getAttribute('title') ?? '' };
     },
     point(name, code, tier) {
       const row = editor(name).querySelector(`.tre__therm-row[data-code="${code}"]`);
@@ -175,7 +194,7 @@ export function tanksDriver(root: () => ParentNode): Tanks {
       if (!row) return [];
       return [
         clean(row.querySelector('.tre__therm-sub')?.textContent),
-        ...[...row.querySelectorAll<HTMLElement>('.tre__stage')].map((r) => [...r.children].map((c) => clean(c.textContent)).filter(Boolean).join(' | ')),
+        ...[...row.querySelectorAll<HTMLElement>('.tre__stage:not(.tre__stage--blank)')].map((r) => [...r.children].map((c) => clean(c.textContent)).filter(Boolean).join(' | ')),
       ];
     },
     amounts: (name) =>

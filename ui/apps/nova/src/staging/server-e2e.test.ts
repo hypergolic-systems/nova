@@ -353,15 +353,15 @@ describe.skipIf(!available)('the editor against the real nova-server', () => {
     expect(tanks().text(BOOSTERS)).toContain('Σ MASS 2.78t EACH');
   });
 
-  it('adds a resource into what is free, and returns the group to automatic loading', async () => {
+  it('adds a resource into what is free, and balances the group again for its engine', async () => {
     tanks().menu(BOOSTERS, 'FREE', 'Add resource… ▸', 'Hydrazine');
     await done(BOOSTERS, 'the new tank', () => tanks().loadout(BOOSTERS).length === 3);
     expect(tanks().loadout(BOOSTERS)[2]).toBe('N2H4 350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1000 0, Liquid Oxygen 1650 0, Hydrazine 350 0'));
 
-    // Automatic again: what the booster engine under each burns.
-    tanks().click(BOOSTERS, 'AUTOMATIC');
-    await done(BOOSTERS, 'the automatic loadout', () => tanks().loadout(BOOSTERS).length === 2 && tanks().loadout(BOOSTERS)[0] === 'RP1 1350');
+    // Balanced again: what the booster engine under each burns.
+    tanks().click(BOOSTERS, 'BALANCE');
+    await done(BOOSTERS, 'the balanced loadout', () => tanks().loadout(BOOSTERS).length === 2 && tanks().loadout(BOOSTERS)[0] === 'RP1 1350');
     expect(loaded('FL-T800 Booster Tank', true)).toEqual(Array(4).fill('RP-1 1350 0, Liquid Oxygen 1650 0'));
     expect(tanks().rows()[3]).toBe('FL-T800 Booster Tank ×4 RP1 + LOX 100%');
   });

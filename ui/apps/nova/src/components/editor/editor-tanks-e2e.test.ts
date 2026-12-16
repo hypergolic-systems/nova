@@ -75,7 +75,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     // the tank's own list (tank_engines) is what is shown.
     expect(tanks().engines(UPPER_EMPTY)).toEqual([]);
     expect(s.doc().parts.filter((p) => p.title === 'FL-T800 Booster Tank').map((p) => p.tankEngines.length)).toEqual([0, 1]);
-    expect(text).toContain('Automatic is on');
+    expect(tanks().footer(UPPER_EMPTY).label).toBe('');
   });
 
   it('is balanced by the server the moment an engine is attached to its stage, and says for which', async () => {
@@ -85,11 +85,11 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(loaded('FL-T800 Booster Tank')).toEqual(['Liquid Hydrogen 2222.2 0, Liquid Oxygen 777.8 0', 'RP-1 1350 0, Liquid Oxygen 1650 0']);
     expect(loaded('SM-2 Service Tank')).toEqual(['Liquid Hydrogen 296.3 0, Liquid Oxygen 103.7 0']);
     expect(tanks().rows().slice(0, 2)).toEqual(['FL-T800 Booster Tank LH2 + LOX 100%', 'SM-2 Service Tank LH2 + LOX 100%']);
-    expect(tanks().all()).toContain('every tank launches full');
+    expect(tanks().all()).not.toMatch(/not loaded|emptied|part full|launches full/);
     // The open editor followed. Only the engine that draws from it is listed.
     expect(tanks().loadout(UPPER)).toEqual(['LH2 2222.2 MLI', 'LOX 777.8']);
-    expect(tanks().engines(UPPER)).toEqual(['LV-H Vacuum Engine stage 3 · LH2 74% + LOX 26% BALANCED']);
-    expect(tanks().text(UPPER)).toContain('Automatic: balanced for LV-H Vacuum Engine, the first of its engines to fire.');
+    expect(tanks().engines(UPPER)).toEqual(['LV-H Vacuum Engine (off)']);
+    expect(tanks().footer(UPPER)).toEqual({ label: 'BALANCE (off)', title: 'Balanced for LV-H Vacuum Engine' });
   });
 
   it('shows what each insulation tier would do, from the server\'s catalogue: percent a day, and the cooler\'s power and heat for this tank', () => {
@@ -126,23 +126,20 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     await until('the new engine to be listed', () => tanks().engines(UPPER).length === 2);
     expect(loaded('FL-T800 Booster Tank')).toEqual(before);
     // The first stage's LV-T45 still does not draw from it and is not here.
-    expect(tanks().engines(UPPER)).toEqual([
-      'LV-T45 Engine stage 3 · RP1 45% + LOX 55% BALANCE',
-      'LV-H Vacuum Engine stage 3 · LH2 74% + LOX 26% BALANCED',
-    ]);
-    expect(tanks().text(UPPER)).toContain('Automatic: balanced for LV-T45 Engine, the first of these to fire.');
+    expect(tanks().engines(UPPER)).toEqual(['LV-T45 Engine', 'LV-H Vacuum Engine (off)']);
+    expect(tanks().footer(UPPER)).toEqual({ label: 'BALANCE', title: 'Fill this tank with what LV-T45 Engine burns: RP1 45% + LOX 55%' });
   });
 
-  it('is handed back to the server with Automatic, which takes the engine it named, and balanced for the other on request', async () => {
-    tanks().click(UPPER, 'AUTOMATIC');
+  it('is balanced with BALANCE for the first engine to fire, and for the other from the bar\'s menu', async () => {
+    tanks().click(UPPER, 'BALANCE');
     await done(UPPER, 'the kerosene', () => tanks().loadout(UPPER)[0]?.startsWith('RP1'));
     expect(loaded('FL-T800 Booster Tank')[0]).toBe('RP-1 1350 0, Liquid Oxygen 1650 0');
-    expect(tanks().engines(UPPER).map((e) => e.replace(/^.*% /, ''))).toEqual(['BALANCED', 'BALANCE']);
+    expect(tanks().engines(UPPER)).toEqual(['LV-T45 Engine (off)', 'LV-H Vacuum Engine']);
 
     tanks().balance(UPPER, 'LV-H Vacuum Engine');
     await done(UPPER, 'the hydrogen', () => tanks().loadout(UPPER)[0]?.startsWith('LH2'));
     expect(loaded('FL-T800 Booster Tank')[0]).toBe('Liquid Hydrogen 2222.2 0, Liquid Oxygen 777.8 0');
-    expect(tanks().engines(UPPER).map((e) => e.replace(/^.*% /, ''))).toEqual(['BALANCE', 'BALANCED']);
+    expect(tanks().engines(UPPER)).toEqual(['LV-T45 Engine', 'LV-H Vacuum Engine (off)']);
   });
 
   it('keeps a chosen tier through Balance, with the capacities fitted to it', async () => {
@@ -151,7 +148,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     tanks().click(SERVICE, 'ZBO', 'LH2');
     await done(SERVICE, 'the tier', () => tanks().loadout(SERVICE)[0] === 'LH2 269.4 ZBO');
     // Changed by hand: balanced for no engine now, and nothing warns of losing the tier.
-    expect(tanks().engines(SERVICE).every((e) => e.endsWith('BALANCE'))).toBe(true);
+    expect(tanks().engines(SERVICE).some((e) => e.endsWith('(off)'))).toBe(false);
     expect(tanks().text(SERVICE)).not.toMatch(/discard|(tier|insulation)[^.]*(dropped|lost)/i);
 
     // Balanced for the kerosene engine and back for the hydrogen one: the
@@ -161,7 +158,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     await done(SERVICE, 'the capacity', () => tanks().loadout(SERVICE)[0] === 'LH2 200 ZBO');
     expect(tanks().text(SERVICE)).toContain('FREE 76.3L');
     tanks().balance(SERVICE, 'LV-H Vacuum Engine');
-    await done(SERVICE, 'the balance', () => tanks().engines(SERVICE).some((e) => e.endsWith('BALANCED')));
+    await done(SERVICE, 'the balance', () => tanks().engines(SERVICE).some((e) => e.endsWith('(off)')));
     const [hydrogen, oxygen] = s.doc().parts.find((p) => p.title === 'SM-2 Service Tank')!.tanks;
     expect([hydrogen.resource, hydrogen.tier, oxygen.resource, oxygen.tier]).toEqual(['Liquid Hydrogen', 3, 'Liquid Oxygen', 0]);
     // The engine's proportions, and the tank full with the insulation counted.
@@ -176,7 +173,7 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(tanks().loadout(SOLID)).toEqual(['SP 1565']);
     expect(tanks().engines(SOLID)).toEqual([]);
     const text = tanks().text(SOLID);
-    expect(text).toContain('This part\'s contents are fixed');
+    expect(tanks().footer(SOLID).label).toBe('RESET');
     expect(text).not.toContain('BALANCE');
     expect(tanks().menuItems(SOLID, 'SP')).toEqual([]);
     expect(loaded('RT-10 Solid Booster')).toEqual(Array(2).fill('Solid Propellant 1565 0'));
@@ -198,8 +195,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     const service = () => s.doc().parts.find((p) => p.title === 'SM-2 Service Tank')!;
     expect([service().tanks.length, service().tanksUninitialised]).toEqual([0, false]);
     expect(tanks().text(SERVICE)).toContain('emptied by hand');
-    tanks().click(SERVICE, 'AUTOMATIC');
-    await done(SERVICE, 'the server\'s loading', () => tanks().loadout(SERVICE).length === 2);
+    tanks().click(SERVICE, 'BALANCE');
+    await done(SERVICE, 'the balance', () => tanks().loadout(SERVICE).length === 2);
     expect(service().tanks.every((t) => t.amount === t.capacity)).toBe(true);
   });
 
@@ -245,8 +242,8 @@ describe.skipIf(!serverAvailable)('tank loadouts and engines against the real no
     expect(tanks().all()).not.toContain('not loaded');
     expect(tanks().text(SERVICE)).toContain('EMPTIED');
     expect(tanks().text(SERVICE)).not.toContain('NOT LOADED');
-    // Automatic: the server's again, loaded for the engine that draws from it.
-    tanks().click(SERVICE, 'AUTOMATIC');
+    // BALANCE: loaded again for the first engine that draws from it.
+    tanks().click(SERVICE, 'BALANCE');
     await done(SERVICE, 'loaded', () => tanks().loadout(SERVICE).length === 2);
     expect(tanks().rows()[1]).toMatch(/^SM-2 Service Tank \S+ \+ LOX 100%$/);
   });

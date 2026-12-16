@@ -135,8 +135,7 @@ describe('what the Tanks section shows', () => {
     tanks.open('PB-X150');
     const text = tanks.text('PB-X150');
     expect(text).not.toContain('BALANCE');
-    expect(text).toContain('This part\'s contents are fixed');
-    expect(text).toContain('RESET');
+    expect(tanks.footer('PB-X150').label).toBe('RESET');
     expect(tanks.engines('PB-X150')).toEqual([]);
     expect(tanks.menuItems('PB-X150', 'Xe')).toEqual([]);
   });
@@ -407,40 +406,56 @@ describe('what insulation does, before it is chosen (TANK-18, TANK-19)', () => {
     expect(o.commands).toEqual([]);
     expect(tanks.loadout(CRYO)[0]).toBe('LH2 1800 BAC');
   });
+
+  it('keeps the same rows whichever tier is pointed at, so nothing under it moves', async () => {
+    const { tanks } = await ready();
+    tanks.open(CRYO);
+    const rows = () => document.querySelectorAll('.tre__therm-row[data-code="LH2"] .tre__stage').length;
+    const committed = rows();
+    for (const tier of ['MLI', 'Heavy MLI', 'BAC', 'ZBO', null]) {
+      tanks.point(CRYO, 'LH2', tier);
+      expect(rows()).toBe(committed);
+    }
+    // As many as the tier with the most cooler stages has, with "off".
+    expect(committed).toBe(3);
+  });
 });
 
 describe('balancing a tank for an engine (TANK-45, ENG-24)', () => {
   const CRYO2 = 'CT-2 Cryogenic Tank';
   const FUEL = 'FL-T400 Fuel Tank';
 
-  it('a tank loaded by the server is automatic: it shows its engine\'s loadout, and the engines that draw from it, the server\'s choice first', async () => {
+  const TERRIER = 'LV-909 "Terrier" Liquid Fuel Engine';
+  const SWIVEL = 'LV-T45 "Swivel" Liquid Fuel Engine';
+
+  it('a tank loaded by the server is balanced for the first engine to fire, and BALANCE says so by resting', async () => {
     const { tanks } = await ready('engines');
     tanks.open(FUEL);
-    // The server balanced this tank for the first engine to fire.
     expect(tanks.loadout(FUEL)).toEqual(['CH4 888.9 MLI', 'LOX 1111.1 MLI']);
-    expect(tanks.engines(FUEL)).toEqual([
-      'LV-909 "Terrier" Liquid Fuel Engine stage 3 · CH4 44% + LOX 56% BALANCED',
-      'LV-T45 "Swivel" Liquid Fuel Engine stage 3 · RP1 40% + LOX 60% BALANCE',
-    ]);
-    expect(tanks.text(FUEL)).toContain('Automatic: balanced for LV-909 "Terrier" Liquid Fuel Engine, the first of these to fire. AUTO');
+    // The engines that draw from it, the server's choice first.
+    expect(tanks.engines(FUEL)).toEqual([`${TERRIER} (off)`, SWIVEL]);
+    // One button, no section declaring it: dimmed while balanced, naming the engine.
+    expect(tanks.footer(FUEL)).toEqual({ label: 'BALANCE (off)', title: `Balanced for ${TERRIER}` });
+    expect(tanks.text(FUEL)).not.toContain('BALANCED');
+    expect(tanks.text(FUEL)).not.toContain('REVERT');
   });
 
-  it('balances it for the engine chosen, and says so until it is changed by hand; AUTOMATIC hands it back', async () => {
+  it('BALANCE fills it for the first engine to fire, with that engine\'s mixture on the button (ENG-24); another engine is chosen from the bar', async () => {
     const o = await ready('engines');
     const { tanks } = o;
     tanks.open(FUEL);
     tanks.balance(FUEL, 'LV-T45');
     await settled(o, FUEL, 'the kerosene', () => tanks.loadout(FUEL)[0]?.startsWith('RP1'));
     expect(tanks.loadout(FUEL)).toEqual(['RP1 800', 'LOX 1200 MLI']);
-    expect(tanks.engines(FUEL).map((e) => e.replace(/^.*% /, ''))).toEqual(['BALANCE', 'BALANCED']);
+    expect(tanks.engines(FUEL)).toEqual([TERRIER, `${SWIVEL} (off)`]);
+    expect(tanks.footer(FUEL)).toEqual({ label: 'BALANCE', title: `Fill this tank with what ${TERRIER} burns: CH4 44% + LOX 56%` });
     // Resized by hand: it is the player's loadout now, balanced for neither.
     tanks.resize(FUEL, 'RP1', 700);
-    await settled(o, FUEL, 'the change', () => tanks.loadout(FUEL)[0] === 'RP1 700' && tanks.engines(FUEL)[1].endsWith('BALANCE'));
-    expect(tanks.engines(FUEL).map((e) => e.replace(/^.*% /, ''))).toEqual(['BALANCE', 'BALANCE']);
-    // AUTOMATIC hands it back: the server's choice, the first to fire.
-    tanks.click(FUEL, 'AUTOMATIC');
+    await settled(o, FUEL, 'the change', () => tanks.loadout(FUEL)[0] === 'RP1 700' && !tanks.engines(FUEL)[1].endsWith('(off)'));
+    expect(tanks.engines(FUEL)).toEqual([TERRIER, SWIVEL]);
+    tanks.click(FUEL, 'BALANCE');
     await settled(o, FUEL, 'the methane', () => tanks.loadout(FUEL)[0]?.startsWith('CH4'));
-    expect(tanks.engines(FUEL)[0]).toMatch(/BALANCED$/);
+    expect(tanks.footer(FUEL).label).toBe('BALANCE (off)');
   });
 
   it('balances from the bar\'s menu too', async () => {
@@ -479,13 +494,14 @@ describe('balancing a tank for an engine (TANK-45, ENG-24)', () => {
     expect(text).toContain('Left like this it launches empty.');
     expect(tanks.engines(EMPTY)).toEqual([]);
     // Already automatic: there is no button to make it so.
-    expect(text).toContain('Automatic is on');
+    expect(tanks.footer(EMPTY).label).toBe('');
     expect(() => tanks.click(EMPTY, 'AUTOMATIC')).toThrow(/no enabled button/);
     // Filled by hand instead: it is the player's from then on.
     expect(text).toContain('Or fill it by hand');
     tanks.menu(EMPTY, 'FREE', 'Add resource… ▸', 'RP-1');
     await until('the tank', () => tanks.rows().at(-1) === 'FL-T400 Fuel Tank RP1 100%');
-    expect(tanks.all()).toContain('every tank launches full');
+    // Nothing to count: no note (TANK-30).
+    expect(document.querySelector('.tv__note')).toBeNull();
   });
 
   it('says there is no engine yet, where there is none', async () => {
@@ -495,7 +511,7 @@ describe('balancing a tank for an engine (TANK-45, ENG-24)', () => {
     tanks.open('FL-T400');
     expect(tanks.text('FL-T400')).toContain('There is no engine on the craft yet. This tank is balanced for the first one that comes to draw from it.');
     expect(tanks.engines('FL-T400')).toEqual([]);
-    expect(tanks.text('FL-T400')).toContain('No engine draws from this tank: a solid motor carries its own propellant.');
+    expect(tanks.footer('FL-T400').label).toBe('');
   });
 });
 

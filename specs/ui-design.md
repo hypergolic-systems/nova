@@ -321,13 +321,10 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
       LOX ▮▮▮▮▮▮▮▮▮▮   0  F    760 L   0.87 t
       THERMAL   MLI  Heavy MLI  BAC  ZBO
         holds 1800 L, hw 90 L   OFF 4.320 %/d   ON 0.432 %/d  3.6 W
-      BALANCE
-        LV-909 "Terrier"  stage 2  CH4 44% + LOX 56%      BALANCE
-        AUTOMATIC
       FEEDS
         ■ its own stage
         □ what stage 1 drops: no engine                  FEED
-      Σ MASS  996 kg                                     REVERT
+      Σ MASS  996 kg                                    BALANCE
   ▸ FL-T400 Fuel Tank ×4           RP1 + LOX, feeds 1 more  100%
   ▸ FL-T200 Fuel Tank              emptied by hand          empty
 ```
@@ -348,7 +345,7 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 
 **TANK-40.** Each tank's starting amount has its mass beside it, and Σ MASS under the tanks is the tank volume's contents in all (for a symmetric row, EACH).
 
-**TANK-42.** A change is sent a quarter of a second after the player's last edit, as the whole loadout, so a run of edits is applied once. Closing the tank's row within that quarter sends the change at once; a change that cannot be sent yet (another on its way, the connection lost) keeps the row open until it goes. REVERT puts back what the server holds. Undo steps back through the editor's history.
+**TANK-42.** A change is sent a quarter of a second after the player's last edit, as the whole loadout, so a run of edits is applied once. Closing the tank's row within that quarter sends the change at once; a change that cannot be sent yet (another on its way, the connection lost) keeps the row open until it goes. Undo steps back through the editor's history.
 
 **TANK-43.** The editor does not decide whether a loadout fits. It shows what is free, sends what was asked, and shows the server's reason when a change is refused, inside the tank volume it is about, which opens; the tank volume goes back to what the server holds.
 
@@ -360,9 +357,9 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 
 **TANK-22.** A tank not loaded yet says so on its row: a grey ring, why, and "empty"; open, its bar reads NOT LOADED and a paragraph says why and what would change it (no engine yet; or no engine draws from it, "It is balanced for one when one does"), ending "Left like this it launches empty."
 
-**TANK-56.** A tank the player emptied reads "emptied by hand" and "empty", its bar EMPTIED, and says what would fill it again (AUTOMATIC, RESET for a fixed part, or adding a resource).
+**TANK-56.** A tank the player emptied reads "emptied by hand" and "empty", its bar EMPTIED, and says what would fill it again (BALANCE, AUTOMATIC where no engine draws from it, RESET for a fixed part, or adding a resource).
 
-**TANK-30.** There is no list of warnings about a craft. The section's note counts tanks not loaded, emptied and starting part full ("1 not loaded: it launches empty"). Nothing is amber: launching a tank empty may be what the player wants.
+**TANK-30.** There is no list of warnings about a craft. The section's note counts tanks not loaded, emptied and starting part full ("1 not loaded: it launches empty"); with none of them there is no note. Nothing is amber: launching a tank empty may be what the player wants.
 
 ### 8.2 Insulation
 
@@ -374,11 +371,11 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 
 ### 8.3 Balance
 
-**TANK-45.** BALANCE: a row per engine that draws from the tank, the one automatic loading would choose first, each with the stage it fires in and what it burns, with BALANCE, or BALANCED on the engine the tank was last balanced for; then AUTOMATIC, which hands the tank back to the server (AUTO where it already is).
+**TANK-45.** One button beside Σ MASS. BALANCE fills the tank with what the first engine that draws from it burns, in its proportions; it is dimmed while the tank is balanced for that engine. Another engine that draws from it is chosen from the bar's right-click menu (Balance for). Where no engine draws from the tank, AUTOMATIC hands it back to the server, which balances it for the first that comes to.
 
-**ENG-24.** An engine's propellants are shown as percentages by volume ("CH4 44% + LOX 56%").
+**ENG-24.** An engine's propellants are shown as percentages by volume ("CH4 44% + LOX 56%"), on BALANCE.
 
-**TANK-29.** A fixed part (a solid motor's grain, a tank built for one resource) shows CONTENTS in place of BALANCE, offers no other resource, and has RESET.
+**TANK-29.** A fixed part (a solid motor's grain, a tank built for one resource) offers no other resource, and has RESET in place of BALANCE.
 
 ### 8.4 Feed marks
 

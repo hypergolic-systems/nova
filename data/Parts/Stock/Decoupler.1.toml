@@ -6,7 +6,7 @@
 # It removed the part's ModuleDecouple. It left the part's ModuleCargoPart,
 # ModulePartVariants, ModuleTestSubject, ModuleToggleCrossfeed in place.
 part = "Decoupler.1"
-group = "structural.coupling"
+group = "structural.separation"
 dry_mass_kg = 40           # stock's mass: the patch leaves it alone
 
 [decoupler]
