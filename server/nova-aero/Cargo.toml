@@ -1,0 +1,13 @@
+[package]
+name = "nova-aero"
+description = "Nova's aerodynamics: vessel shapes from convex pieces, the flow laws, and the per-part model the server builds and every client evaluates (docs/superpowers/specs/2026-12-16-aero-design.md)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "nova_aero"
+path = "src/lib.rs"
+
+[dependencies]

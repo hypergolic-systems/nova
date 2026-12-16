@@ -587,6 +587,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-aero"
+version = "0.0.0"
+
+[[package]]
 name = "nova-dbg"
 version = "0.0.0"
 dependencies = [
