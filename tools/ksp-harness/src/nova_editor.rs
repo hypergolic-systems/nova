@@ -63,6 +63,11 @@ pub const ALL: &[Scenario] = &[
         about: "starting amounts, the craft's name and description, craft files renamed and deleted, the explosive node: a craft with its decoupler upside down and its tank a quarter full is renamed and described from the UI's channel (stock's fields follow), saved, its file renamed and deleted, opened again, launched at the mass the document gave, burnt to the predicted burn-out, and staged: the decoupler stays with the pod",
         run: loadout,
     },
+    Scenario {
+        name: "nova-editor-payload",
+        about: "a launcher and its payload (the launch dialog's design): a payload craft on a Payload Adapter and a launcher with a Payload part are built and saved; the Payload is resized from the UI's channel and KSP redraws it from the server's shape; from the space centre the pad is Nova's, and the mission set up on LAUNCH_SETUP is launched: one vessel without the Payload or the adapter, which lifts off, drops the launcher at its decoupler and leaves the payload flying on its own engine",
+        run: payload,
+    },
 ];
 
 /// A part of stock's that Nova has no definition for.
@@ -1799,4 +1804,196 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
         ctx.check(off.abs() < 0.01, format!("{what}: flown {flown:.1} m/s, the preview said {:.1} m/s ({:+.2} %)", p.delta_v, off * 100.0))?;
     }
     crate::nova::finish(ctx, log_from, warnings)
+}
+
+// ---- nova-editor-payload -----------------------------------------------------
+
+/// The height and the width of the mesh NovaShapeModule drew for an editor
+/// part, metres, through the C# evaluator; None while there is none.
+fn shape_mesh(ctx: &mut Ctx, part: u32) -> Result<Option<(f64, f64)>> {
+    let code = format!(
+        "System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(System.Linq.Enumerable.Where(System.Linq.Enumerable.First(EditorLogic.fetch.ship.parts, p => p.persistentId == {part}u).GetComponentsInChildren<UnityEngine.MeshFilter>(true), m => m.name == \"NovaShape\" && m.sharedMesh != null), m => new double[] {{ m.sharedMesh.bounds.size.y, m.sharedMesh.bounds.size.x }}))"
+    );
+    let out = nova(ctx, "eval", json!({"code": code, "depth": 3}))?;
+    if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        bail!("the evaluation of the Payload's mesh failed: {}", out["error"]);
+    }
+    let v: Value = serde_json::from_str(out["json"].as_str().unwrap_or("null"))?;
+    Ok(v.as_array().and_then(|a| a.first()).and_then(|m| Some((m.get(0)?.as_f64()?, m.get(1)?.as_f64()?))))
+}
+
+fn launch_draft(launcher: &str, payloads: &[&str]) -> tp::LaunchDraft {
+    tp::LaunchDraft { launcher: launcher.into(), payloads: payloads.iter().map(|p| p.to_string()).collect(), name: String::new() }
+}
+
+fn part_names(v: &Value) -> Vec<String> {
+    v["parts"].as_array().map(|a| a.iter().map(|p| p["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default()
+}
+
+fn payload(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    enter_editor(ctx)?;
+    let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+
+    ctx.step("a payload craft: a probe core, a small tank and an LV-909 on a Payload Adapter, saved as Lander");
+    let core = pick(ctx, "probeCoreOcto.v2")?;
+    let tank = add(ctx, "fuelTankSmallFlat", core, stack("bottom"))?[0];
+    let engine = add(ctx, "liquidEngine3.v2", tank, stack("bottom"))?[0];
+    let adapter = add(ctx, "NovaPayloadAdapter", engine, stack("bottom"))?[0];
+    let (_, lander) = check_same(ctx, "the payload craft")?;
+    ctx.check(lander.parts.len() == 4 && lander.parts.iter().any(|p| p.id == adapter && p.name == "NovaPayloadAdapter"), "four parts, the adapter under the engine")?;
+    let adapter_mesh = wait_mesh(ctx, adapter, |_, w| (w - 1.25).abs() < 0.01)?;
+    ctx.check(true, format!("KSP draws the adapter from the server's shape: a ring {:.3} m across", adapter_mesh.1))?;
+    editor_op(ctx, "editor_save", json!({"name": "Lander"}))?;
+    let saved = state(ctx)?["last_save"] == "Lander";
+    ctx.check(saved, "saved as Lander")?;
+
+    ctx.step("a launcher: a tank and an LV-T45, a decoupler on the tank's top and a Payload on the decoupler, 3 m long; saved as Launcher");
+    editor_op(ctx, "editor_new", json!({}))?;
+    let lower_tank = pick(ctx, "fuelTank")?;
+    let lower = add(ctx, "liquidEngine2.v2", lower_tank, stack("bottom"))?[0];
+    let decoupler = add(ctx, "Decoupler.1", lower_tank, json!({"node": "top", "child_node": "bottom"}))?[0];
+    let slot = add(ctx, "NovaPayload", decoupler, json!({"node": "top", "child_node": "bottom"}))?[0];
+    let before = wait_mesh(ctx, slot, |h, _| h > 0.0)?;
+    ctx.check((before.0 - 4.0).abs() < 0.01 && (before.1 - 2.5).abs() < 0.01, format!("the Payload is drawn at its default shape, 4 m long and 2.5 m across ({:.3} m, {:.3} m)", before.0, before.1))?;
+    let dims = [("length_m".to_string(), 3.0)].into_iter().collect();
+    ui_command(ctx, tp::command::Op::SetPartShape(tp::SetPartShape { part: slot, dims }), "the Payload is made 3 m long")?;
+    let after = wait_mesh(ctx, slot, |h, _| (h - 3.0).abs() < 0.01)?;
+    ctx.check((after.1 - 2.5).abs() < 0.01, format!("KSP redraws the Payload from the server's shape: its mesh is {:.3} m high and {:.3} m across", after.0, after.1))?;
+    // The decoupler joined the craft after the engine and is given its own
+    // stage by the default rule; the player puts the engine first.
+    ui_command(ctx, tp::command::Op::SetPartStage(tp::SetPartStage { parts: vec![lower], to: Some(tp::set_part_stage::To::NewStageAt(0)), vessel: 0 }), "the LV-T45 is staged to fire first")?;
+    let (_, launcher) = check_same(ctx, "the launcher")?;
+    let stage_of = |part: u32| launcher.stages.iter().position(|st| st.parts.contains(&part));
+    ctx.check(launcher.stages.len() == 2 && (stage_of(lower), stage_of(decoupler)) == (Some(0), Some(1)), format!("the LV-T45 fires first, then the decoupler ({:?})", (stage_of(lower), stage_of(decoupler))))?;
+    editor_op(ctx, "editor_save", json!({"name": "Launcher"}))?;
+    let saved = state(ctx)?["last_save"] == "Launcher";
+    ctx.check(saved, "saved as Launcher")?;
+    let listed = topics(ctx, &[(tp::TopicKind::CraftFiles, 0)])?;
+    let names: BTreeSet<String> = listed.craft_files.as_ref().map(|c| c.crafts.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+    drop(listed);
+    ctx.check(names.contains("Lander") && names.contains("Launcher"), format!("both are craft files on the server ({names:?})"))?;
+
+    ctx.step("the space centre: the launch pad is Nova's");
+    ui_command(ctx, editor_action(tp::EditorActionKind::Exit, 0), "the toolbar's exit is passed on")?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
+    let clicks = f(&nova(ctx, "pad_clicks", json!({}))?);
+    nova(ctx, "pad_click", json!({}))?;
+    let now = f(&nova(ctx, "pad_clicks", json!({}))?);
+    ctx.check(now > clicks, format!("a click on the pad is Nova's ({clicks} -> {now}): it opens the Launch dialog"))?;
+
+    ctx.step("the Launch dialog's draft: Launcher with Lander in its slot, then launched");
+    let mut setup = topics(ctx, &[(tp::TopicKind::LaunchSetup, 0)])?;
+    let draft = launch_draft("Launcher", &["Lander"]);
+    let (result, _) = setup.command(tp::command::Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft.clone()) }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("the draft is set ({})", result.message))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let evaluated = loop {
+        setup.sync()?;
+        if let Some(s) = setup.launch_setup.clone().filter(|s| s.slots.first().is_some_and(|slot| slot.craft == "Lander")) {
+            break s;
+        }
+        if Instant::now() > deadline {
+            bail!("LAUNCH_SETUP never showed the draft: {:?}", setup.launch_setup);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let s0 = evaluated.slots[0].clone();
+    ctx.metric("launch_setup", format!("{} slot(s); slot 0 {} m x {} m rated {} kg holding {:?} of {:.1} kg; {} stages, {:.1} kg; {:?}", evaluated.slots.len(), s0.diameter, s0.length, s0.rating_kg, s0.craft, s0.mass_kg, evaluated.stages.len(), evaluated.mass, evaluated.problem));
+    ctx.check(evaluated.launchable && evaluated.problem.is_empty(), format!("it can be launched ({:?})", evaluated.problem))?;
+    ctx.check(evaluated.slots.len() == 1 && s0.position == "top" && (s0.length - 3.0).abs() < 1e-9 && (s0.diameter - 2.5).abs() < 1e-9, "one slot, on top, 3 m long and 2.5 m across: the Payload as it was saved")?;
+    ctx.check(s0.mass_kg > 0.0 && s0.mass_kg < s0.rating_kg && s0.outside.is_empty(), format!("Lander fits it: {:.1} kg of {:.0}, nothing outside ({:?})", s0.mass_kg, s0.rating_kg, s0.outside))?;
+    // Only the number of stages: which piece the figures follow once a
+    // decoupler has fired is a design gap (GitHub #167), and with a launcher
+    // rooted at a tank it reaches back to the first stage's.
+    ctx.check(evaluated.stages.len() == 3, format!("the composed vehicle has three stages: the launcher's two, then the payload's ({:?})", evaluated.stages.iter().map(|s| s.preview.clone().unwrap_or_default().twr).collect::<Vec<_>>()))?;
+    let (result, _) = setup.command(tp::command::Op::LaunchMission(tp::LaunchMission { draft: Some(draft) }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("LaunchMission is accepted ({})", result.message))?;
+    drop(setup);
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
+    wait_status(ctx, "the flight scene's desired world", 30, |s| s["desired_applied"] == true)?;
+    let vessels = wait_vessels(ctx, "the composed vessel under physics", 60, |v| {
+        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number())
+    })?;
+    let flown = vessels["vessels"][0].clone();
+    let id = f(&flown["id"]) as u32;
+    let names = part_names(&flown);
+    ctx.metric("composed", names.join(", "));
+    ctx.check(flown["active"] == true && flown["situation"] == "PRELAUNCH", "one vessel on the pad, the active one")?;
+    ctx.check(!names.iter().any(|n| n == "NovaPayload" || n == "NovaPayloadAdapter"), "neither the Payload nor the adapter is in KSP's vessel: they are not flown")?;
+    let mut want: Vec<&str> = vec!["probeCoreOcto.v2", "fuelTankSmallFlat", "liquidEngine3.v2", "Decoupler.1", "fuelTank", "liquidEngine2.v2"];
+    want.sort_unstable();
+    let mut have: Vec<&str> = names.iter().map(String::as_str).collect();
+    have.sort_unstable();
+    ctx.check(have == want, format!("it is the launcher with Lander on it: {have:?}"))?;
+    let (mass, server_mass) = (f(&flown["mass"]), f(&flown["server_mass"]));
+    ctx.check((mass - server_mass).abs() < 0.5 && (server_mass - evaluated.mass).abs() < 1.0, format!("KSP's mass is the server's, and the dialog's ({mass:.1} kg, {:.1} kg)", evaluated.mass))?;
+
+    ctx.step("fly: the LV-T45 lifts it, then the decoupler drops the launcher");
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING" && f(&x["applied_thrust"]) > 0.0 && f(&x["altitude"]) > 120.0))?;
+    // Coasting, so that the dropped stage does not run into the lander.
+    set_throttle(ctx, 0.0)?;
+    wait_vessels(ctx, "the LV-T45 to stop", 10, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) == 0.0))?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let two = wait_vessels(ctx, "two vessels after the decoupler", 30, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true)))?;
+    let pieces: Vec<(u32, Vec<String>, bool)> = two["vessels"].as_array().unwrap().iter().map(|x| (f(&x["id"]) as u32, part_names(x), x["active"] == true)).collect();
+    ctx.metric("pieces", format!("{pieces:?}"));
+    let lander_piece = pieces.iter().find(|p| p.1.iter().any(|n| n == "liquidEngine3.v2"));
+    let launcher_piece = pieces.iter().find(|p| p.1.iter().any(|n| n == "liquidEngine2.v2"));
+    let ok = match (lander_piece, launcher_piece) {
+        (Some(a), Some(b)) => {
+            let mut a1: Vec<&str> = a.1.iter().map(String::as_str).collect();
+            a1.sort_unstable();
+            let mut b1: Vec<&str> = b.1.iter().map(String::as_str).collect();
+            b1.sort_unstable();
+            a.0 != b.0 && a1 == ["fuelTankSmallFlat", "liquidEngine3.v2", "probeCoreOcto.v2"] && b1 == ["Decoupler.1", "fuelTank", "liquidEngine2.v2"]
+        }
+        _ => false,
+    };
+    ctx.check(ok, "the payload's three parts are one vessel, the launcher with its decoupler the other")?;
+
+    // Which piece is flown after a separation is a design gap (GitHub
+    // #167): the server's choice is reported, and the lander is then asked
+    // for as a player would switch to it.
+    let lander_id = lander_piece.map(|p| p.0).unwrap_or(0);
+    let active = pieces.iter().find(|p| p.2).map(|p| p.0);
+    ctx.metric("active_after_separation", format!("{active:?} (the lander is {lander_id})"));
+    ctx.step("the lander, switched to through the server, stages and burns");
+    if active != Some(lander_id) {
+        command_ok(ctx, "switch_to", "switch_to", json!({"vessel": lander_id}))?;
+    }
+    wait_vessels(ctx, "the lander to be the active vessel", 20, |v| vessel(v, lander_id).is_ok_and(|x| x["active"] == true && x["packed"] == false))?;
+    ctx.check(true, "the lander is flown")?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_vessels(ctx, "the lander's engine to burn", 30, |v| vessel(v, lander_id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    ctx.check(true, "its stage fires and the LV-909 burns")?;
+    set_throttle(ctx, 0.0)?;
+    let _ = (core, tank, engine, lower_tank);
+
+    let stock_errors = errors_since(ctx, &errors_from)?;
+    ctx.check(stock_errors.is_empty(), format!("stock logged no error through all of it ({stock_errors:?})"))?;
+    let problems = server_log_problems(ctx, log_from)?;
+    ctx.check(problems.is_empty(), format!("no WARN or ERROR in the server log ({problems:?})"))?;
+    finish(ctx, log_from, warnings)
+}
+
+/// Wait until NovaShapeModule's mesh of `part` (height, width) is as wanted.
+fn wait_mesh(ctx: &mut Ctx, part: u32, want: impl Fn(f64, f64) -> bool) -> Result<(f64, f64)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mesh = shape_mesh(ctx, part)?;
+        if let Some((h, w)) = mesh.filter(|&(h, w)| want(h, w)) {
+            return Ok((h, w));
+        }
+        if Instant::now() > deadline {
+            bail!("the shape of part {part} was not drawn as expected: {mesh:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
