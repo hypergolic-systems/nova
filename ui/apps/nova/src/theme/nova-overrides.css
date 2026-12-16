@@ -50,6 +50,17 @@
   --fg-dim:  #a8b6cd;
   --fg-mute: #7384a0;
 
+  /* Colour means a few things only (specs/ui-design.md §1, §2). Flows:
+   * the accent mint (with ▲) while something charges, fills or
+   * supplies; sky blue (with ▼) while it drains or draws. Gauges are a
+   * neutral cool white, turning amber and red with severity; a
+   * resource's own hue is on its code tile and nowhere else. */
+  --flow-in:        var(--accent);
+  --flow-out:       #62adff;
+  --flow-out-glow:  rgba(98, 173, 255, 0.35);
+  --gauge:          #c3cfdf;
+  --gauge-glow:     rgba(195, 207, 223, 0.30);
+
   /* Typography — one face everywhere. Both DG tokens point at Plex
    * Sans so the historical "display vs mono" split collapses into a
    * single visual identity; --font-tab is the escape hatch for true

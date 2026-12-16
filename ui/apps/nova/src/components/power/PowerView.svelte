@@ -61,9 +61,9 @@
   const storedFmt = $derived(fmtCapPair(model.storage?.stored ?? 0, model.storage?.capacity ?? 0));
   const netStorageFmt = $derived(fmtRate(model.storage?.rate ?? 0));
 
-  // Unsigned flow-rate readout. Sign is conveyed entirely by colour
-  // (green = power flowing OUT / provider; amber = power flowing IN /
-  // consumer); the magnitude is always shown without a leading `-`.
+  // Unsigned flow-rate readout. Direction is conveyed by colour and, in
+  // flight, an arrow (specs/ui-design.md §2): green ▲ for what supplies or
+  // charges, sky blue ▼ for what draws or drains.
   function fmtRate(value: number): { mag: string; unit: string } {
     const abs = Math.abs(value);
     const p = siPrefix(abs);
@@ -373,7 +373,7 @@
   </li>
 {/snippet}
 
-<section class="pwr" class:pwr--stale={stale}>
+<section class="pwr" class:pwr--stale={stale} class:pwr--flight={!isEditor}>
   <!-- Generation -------------------------------------------------- -->
   {#if model.generation}
   {@const gen = model.generation}
@@ -481,11 +481,17 @@
           {storedFmt.cMag}<em>{storedFmt.unit}</em>
         </span>
       {:else}
-        <span class="pwr__total"
+        <span class="pwr__total pwr__total--stored"
               class:pwr__total--zero={st.capacity <= 0}
-              class:pwr__total--hot={st.capacity > 0}>
-          {storedFmt.sMag}/{storedFmt.cMag}
-          <em>{storedFmt.unit} · {netStorageFmt.mag} {netStorageFmt.unit}</em>
+              class:pwr__total--caution={st.alarms.some((a) => a.severity === 'caution')}
+              class:pwr__total--warning={st.alarms.some((a) => a.severity === 'warning')}>
+          <b>{storedFmt.sMag}</b>/{storedFmt.cMag}<em>{storedFmt.unit}</em>
+        </span>
+        <span class="pwr__row-rate pwr__net"
+              class:pwr__row-rate--neg={st.rate < -RATE_EPSILON}
+              class:pwr__row-rate--zero={isZero(st.rate)}
+              title={st.rate < -RATE_EPSILON ? 'Draining' : st.rate > RATE_EPSILON ? 'Charging' : 'Holding'}>
+          {netStorageFmt.mag}<em>{netStorageFmt.unit}</em>
         </span>
       {/if}
     {/snippet}
@@ -494,10 +500,17 @@
       <div class="pwr__store-gauge">
         <SegmentGauge fraction={batteryFraction(st.stored, st.capacity)} />
       </div>
-      {#if st.eta}<div class="pwr__store-eta">{st.eta}</div>{/if}
       {#each st.alarms as a (a.text)}
         <div class="pwr__alarm pwr__alarm--{a.severity}" role="status">{a.text}</div>
       {/each}
+      <!-- How long is the headline of an alarm, not a footnote to it. -->
+      {#if st.eta}
+        {@const [what, ...when] = st.eta.split(' in ')}
+        <div class="pwr__store-eta" class:pwr__store-eta--alarm={st.alarms.length > 0}
+             class:pwr__store-eta--warning={st.alarms.some((a) => a.severity === 'warning')}>
+          <span>{what} in</span>{" "}<span class="pwr__store-eta-time">{when.join(' in ')}</span>
+        </div>
+      {/if}
     {/if}
       {#if isEditor}
         <ul class="pwr__rows">
@@ -534,14 +547,12 @@
               <div class="pwr__row-stack">
                 <div class="pwr__row-line">
                   <span class="pwr__row-name">{b.title}</span>
-                  <span class="pwr__row-rate">
+                  <span class="pwr__row-rate pwr__row-rate--figures">
                     <span class="pwr__row-rate-stored">{cp.sMag}</span>
                     <span class="pwr__row-rate-cap">/{cp.cMag} {cp.unit}</span>
-                    <span class="pwr__row-rate-net"
-                          class:pwr__row-rate-net--neg={b.rate > RATE_EPSILON}
-                          class:pwr__row-rate-net--zero={isZero(b.rate)}>
-                      <span class="pwr__row-rate-sep">·</span>{rp.mag} {rp.unit}
-                    </span>
+                    <span class="pwr__row-rate-sep">·</span><span class="pwr__row-rate-net"
+                          class:pwr__row-rate-net--charging={b.rate > RATE_EPSILON}
+                          class:pwr__row-rate-net--zero={isZero(b.rate)}>{rp.mag} {rp.unit}</span>
                   </span>
                 </div>
                 <div class="pwr__row-line pwr__row-line--gauge">
@@ -634,9 +645,14 @@
     text-shadow: 0 0 6px var(--accent-glow);
   }
   .pwr__total--neg {
-    color: var(--warn);
-    text-shadow: 0 0 6px var(--warn-glow);
+    color: var(--flow-out);
+    text-shadow: 0 0 6px var(--flow-out-glow);
   }
+  .pwr__total--stored { color: var(--fg); text-shadow: none; }
+  .pwr__total--stored b { font-weight: inherit; }
+  .pwr__total--caution b { color: var(--warn); }
+  .pwr__total--warning b { color: var(--alert); }
+  .pwr__net { margin-left: 8px; }
   .pwr__total--zero {
     color: var(--fg-dim);
     text-shadow: none;
@@ -723,14 +739,26 @@
   }
   .pwr__row-rate {
     flex: 0 0 auto;
-    color: var(--accent);
+    color: var(--flow-in);
     font-family: var(--font-mono);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
   .pwr__row-rate--neg {
-    color: var(--warn);
+    color: var(--flow-out);
   }
+  /* In flight a rate says its direction twice: colour and an arrow. */
+  .pwr--flight .pwr__row-rate:not(.pwr__row-rate--zero):not(.pwr__row-rate--figures)::before,
+  .pwr--flight .pwr__row-rate-net:not(.pwr__row-rate-net--zero)::before {
+    content: '▲';
+    font-size: 0.7em;
+    margin-right: 3px;
+    position: relative;
+    top: -1px;
+  }
+  .pwr--flight .pwr__row-rate--neg::before,
+  .pwr--flight .pwr__row-rate-net:not(.pwr__row-rate-net--charging)::before { content: '▼' !important; }
+
   /* Zero rates render in the same dim tone we use for secondary
      metadata — readable, but visibly "off" against the active green
      and warn-orange siblings. */
@@ -753,8 +781,10 @@
      previous `<em>` rendering at 8 px was unreadable next to the
      11 px stored value. */
   .pwr__row-rate-stored {
-    color: var(--accent);
+    color: var(--fg);
   }
+  .pwr__row--caution .pwr__row-rate-stored { color: var(--warn); }
+  .pwr__row--warning .pwr__row-rate-stored { color: var(--alert); }
   .pwr__row-rate-cap {
     color: var(--fg-dim);
   }
@@ -763,8 +793,9 @@
      "0.50/1.20 kJ". Current is the live LP-throttled rate; max is the
      orientation-optimal rate the panel could deliver if asked. */
   .pwr__row-rate-cur {
-    color: var(--accent);
+    color: var(--flow-in);
   }
+  .pwr__row-rate--zero .pwr__row-rate-cur { color: inherit; }
   .pwr__row-rate-max {
     color: var(--fg-dim);
   }
@@ -779,10 +810,10 @@
      charging from the bus. Mirrors the system-wide rate-colour
      convention: green out, amber in. */
   .pwr__row-rate-net {
-    color: var(--accent);
+    color: var(--flow-out);
   }
-  .pwr__row-rate-net--neg {
-    color: var(--warn);
+  .pwr__row-rate-net--charging {
+    color: var(--flow-in);
   }
   .pwr__row-rate-net--zero {
     color: var(--fg-dim);
@@ -1209,6 +1240,10 @@
     color: var(--fg-mute);
   }
   .pwr__fact,
+  /* While an alarm is raised the time to empty is its headline. */
+  .pwr__store-eta--alarm { align-items: baseline; color: var(--fg-dim); }
+  .pwr__store-eta--alarm .pwr__store-eta-time { font-size: 15px; font-weight: 500; color: var(--warn); }
+  .pwr__store-eta--warning .pwr__store-eta-time { color: var(--alert); }
   .pwr__store-eta {
     display: flex;
     justify-content: space-between;
@@ -1236,13 +1271,8 @@
   .pwr__alarm--warning {
     color: var(--alert);
   }
-  /* A battery whose own charge gauge is raised (POW-8). */
-  .pwr__row--caution .pwr__row-name {
-    color: var(--warn);
-  }
-  .pwr__row--warning .pwr__row-name {
-    color: var(--alert);
-  }
+  /* A battery whose own charge is low colours its figure, never its
+     name (specs/ui-design.md §2): see .pwr__row-rate-stored. */
   .pwr__refusal {
     display: flex;
     align-items: center;

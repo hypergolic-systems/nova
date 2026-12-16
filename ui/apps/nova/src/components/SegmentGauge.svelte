@@ -1,8 +1,9 @@
 <script lang="ts">
-  // Discrete N-segment fuel gauge. Color encodes severity:
+  // Discrete N-segment gauge. Colour encodes severity only
+  // (specs/ui-design.md §2):
   //   < 10% alert (red, with a slow pulse on lit segments),
-  //   < 30% warn (orange),
-  //   otherwise accent (green).
+  //   < 30% warn (amber),
+  //   otherwise the neutral gauge colour, whatever it measures.
   // The leading partial cell renders a horizontal lit-to-dark fill so
   // the gauge reads as a continuous bar with cell boundaries on top
   // rather than rounding "about half" up or down to the nearest cell.
@@ -51,12 +52,6 @@
      suggests a bezel cut. The cells sit inside as discrete LEDs:
      a light-to-dark vertical gradient and an inner top-highlight on
      each lit cell give them shape against the well. */
-  /* Per-resource tinting: callers can set `--sg-color-tint`,
-     `--sg-glow-tint`, `--sg-tint-tint` on the gauge wrapper to
-     override the OK-state palette without affecting the warn/alert
-     fallbacks. The OK class reads them with the accent-green default;
-     warn/alert classes ignore them entirely so a low-fill gauge still
-     flips to severity tint. */
   .sg {
     display: flex;
     width: 100%;
@@ -74,9 +69,9 @@
     border-radius: 1px;
   }
   .sg--ok {
-    --sg-color: var(--sg-color-tint, var(--accent));
-    --sg-glow:  var(--sg-glow-tint,  var(--accent-glow));
-    --sg-tint:  var(--sg-tint-tint,  rgba(126, 245, 184, 0.05));
+    --sg-color: var(--gauge, #c3cfdf);
+    --sg-glow:  var(--gauge-glow, rgba(195, 207, 223, 0.30));
+    --sg-tint:  rgba(195, 207, 223, 0.05);
   }
   .sg--warn {
     --sg-color: var(--warn);

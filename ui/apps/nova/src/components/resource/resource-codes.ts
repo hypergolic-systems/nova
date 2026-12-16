@@ -23,8 +23,8 @@ export interface ResourceMeta {
   /** Unit symbol for flow rates. For most resources this is just
    *  `<unit>/s`; for Electric Charge it's W (Watts = J/s). */
   rateUnit: string;
-  /** Per-resource hue. Used as the gauge's OK colour via
-   *  `--sg-color-tint` and as the code-tile foreground. */
+  /** Per-resource hue: the code tile's colour, and nowhere else
+   *  (specs/ui-design.md §1). Gauges are neutral. */
   color: string;
   /** Glow halo for lit gauge cells. ~0.45 alpha of `color`. */
   glow: string;

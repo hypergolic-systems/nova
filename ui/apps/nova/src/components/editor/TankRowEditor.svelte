@@ -540,9 +540,6 @@
                   style:--tank-color={meta.color}
                   style:--tank-tint={meta.tint}>{codeOf(s.resource)}</span>
             <div class="tre__row-gauge"
-                 style:--sg-color-tint={meta.color}
-                 style:--sg-glow-tint={meta.glow}
-                 style:--sg-tint-tint={meta.tint}
                  onpointerdown={(e) => onFillPointerDown(e, i)}
                  onkeydown={(e) => onFillKey(e, i)}
                  role="slider"

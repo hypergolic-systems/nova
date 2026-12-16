@@ -306,7 +306,7 @@
                 {@const rp = fmtRate(a.rate, m.rateUnit)}
                 <li class="tnk__row"
                     style:--tnk-fill={frac}
-                    style:--tnk-fill-color={fillColor(frac, m.color)}>
+                    style:--tnk-fill-color={fillColor(frac, 'var(--gauge)')}>
                   {@render codeTile(a.resourceId)}
                   <span class="tnk__row-spacer"></span>
                   <!-- Self-contained readout: each BY-PART row is its
@@ -316,12 +316,12 @@
                     <span class="tnk__row-readout-val">{ap.sMag}</span><span
                       class="tnk__row-readout-cap">/{ap.cMag}</span><span
                       class="tnk__row-readout-unit">{ap.unit}</span>
-                    <span class="tnk__row-readout-rate"
-                          class:tnk__row-readout-rate--neg={a.rate < -RATE_EPSILON}
-                          class:tnk__row-readout-rate--zero={isZero(a.rate)}>
-                      <span class="tnk__row-readout-sep">·</span>{rp.mag}<em
-                        class="tnk__row-readout-rate-unit">{rp.unit}</em>
-                    </span>
+                    <!-- A rate is shown only when something flows (issue #153). -->
+                    {#if !isZero(a.rate)}
+                      <span class="tnk__row-readout-sep">·</span><span class="tnk__row-readout-rate"
+                            class:tnk__row-readout-rate--neg={a.rate < -RATE_EPSILON}>{rp.mag}<em
+                        class="tnk__row-readout-rate-unit">{rp.unit}</em></span>
+                    {/if}
                   </span>
                 </li>
                 {@render coolingSubLine(a, false)}
@@ -369,8 +369,6 @@
           <div class="tnk__node-gauge-line">
             <div
               class="tnk__node-gauge"
-              style:--sg-color-tint={m.color}
-              style:--sg-glow-tint={m.glow}
             >
               <SegmentGauge fraction={frac} />
             </div>
@@ -398,7 +396,7 @@
                 {@const erp = fmtRate(e.row.rate, m.rateUnit)}
                 <li class="tnk__row tnk__row--nested"
                     style:--tnk-fill={efrac}
-                    style:--tnk-fill-color={fillColor(efrac, m.color)}
+                    style:--tnk-fill-color={fillColor(efrac, 'var(--gauge)')}
                     onmouseenter={() => highlightOn([e.part.id])}
                     onmouseleave={highlightOff}>
                   <span class="tnk__row-icon">
@@ -411,11 +409,10 @@
                   <span class="tnk__row-readout">
                     <span class="tnk__row-readout-val">{eap.sMag}</span><span
                       class="tnk__row-readout-cap">/{eap.cMag}</span>
-                    <span class="tnk__row-readout-rate"
-                          class:tnk__row-readout-rate--neg={e.row.rate < -RATE_EPSILON}
-                          class:tnk__row-readout-rate--zero={isZero(e.row.rate)}>
-                      <span class="tnk__row-readout-sep">·</span>{erp.mag}
-                    </span>
+                    {#if !isZero(e.row.rate)}
+                      <span class="tnk__row-readout-sep">·</span><span class="tnk__row-readout-rate"
+                            class:tnk__row-readout-rate--neg={e.row.rate < -RATE_EPSILON}>{erp.mag}</span>
+                    {/if}
                   </span>
                 </li>
                 {@render coolingSubLine(e.row, true)}
@@ -722,7 +719,17 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .tnk__rate--neg  { color: var(--warn); }
+  .tnk__rate--neg  { color: var(--flow-out); }
+  .tnk__rate:not(.tnk__rate--zero)::before,
+  .tnk__row-readout-rate::before {
+    content: '▲';
+    font-size: 0.7em;
+    margin-right: 3px;
+    position: relative;
+    top: -1px;
+  }
+  .tnk__rate--neg::before,
+  .tnk__row-readout-rate--neg::before { content: '▼' !important; }
   .tnk__rate--zero { color: var(--fg-dim); }
   .tnk__rate em {
     font-style: normal;
@@ -893,8 +900,8 @@
 
   /* Per-part readout (stored / cap · rate). Three semantic atoms,
      each carrying its own colour: stored value (accent), capacity
-     (dim), rate (signed — accent when filling, warn when draining,
-     dim at zero). Mirrors Power's storage-row rate splits. */
+     (dim), rate (green with ▲ when filling, sky blue with ▼ when
+     draining, dim at zero: specs/ui-design.md §2). Mirrors Power's storage-row rate splits. */
   .tnk__row-readout {
     flex: 0 0 auto;
     color: var(--accent);
@@ -903,16 +910,15 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .tnk__row-readout-val { color: var(--accent); }
+  .tnk__row-readout-val { color: var(--fg); }
   .tnk__row-readout-cap { color: var(--fg-dim); }
   .tnk__row-readout-sep {
     color: var(--fg-dim);
     margin: 0 4px 0 6px;
     letter-spacing: 0;
   }
-  .tnk__row-readout-rate { color: var(--accent); }
-  .tnk__row-readout-rate--neg { color: var(--warn); }
-  .tnk__row-readout-rate--zero { color: var(--fg-dim); }
+  .tnk__row-readout-rate { color: var(--flow-in); }
+  .tnk__row-readout-rate--neg { color: var(--flow-out); }
   /* Unit subordinates inside the readout. Used by BY-PART rows where
      the row stands alone; BY-RESOURCE per-part rows omit unit because
      the parent header already declares it. */
@@ -958,7 +964,7 @@
     font-size: 9px;
     letter-spacing: 0.16em;
     text-transform: uppercase;
-    color: var(--warn);
+    color: var(--fg-dim);
     opacity: 0.85;
   }
   .tnk__sub-val { color: var(--fg); opacity: 0.78; }
