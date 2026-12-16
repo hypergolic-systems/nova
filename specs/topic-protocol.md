@@ -89,7 +89,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
-| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6), `LAUNCH_SETUP` (§5.12) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
 | Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11) | `VESSEL_SUMMARY` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
@@ -179,6 +179,7 @@ CraftPart {
   leaves_with              // the stage that drops it, as a stage number (last stage 0); -1: none
   tank_feeds: [number]     // a tank: other stages it is marked as feeding (stage numbers)
   max_thrust, isp          // an engine: newtons at full throttle; seconds (vacuum). 0 otherwise
+  shape: {key: value}      // a part whose shape the player sets: the dimensions set, by key; the rest are its definition's defaults
 }
 CraftStage {
   id                       // stable while the stage exists; never 0; never reused in a document
@@ -222,6 +223,7 @@ What a UI can rely on:
 | `SetTankLoadout { parts, automatic }` | *Automatic* (no tanks): the tank volume is uninitialised again, so it is loaded at once, full, for an engine that draws from it if one does, and is empty otherwise; a part with fixed contents holds its definition's again. | As above; `INVALID_ARGUMENT` with any tanks. |
 | `SetTankFeeds { parts, stages }` | Marks the tank of every part named as feeding these stages (stage numbers as `leaves_with` gives them; -1: the parts nothing drops), in place of the marks it had; an empty list removes them. A part's own number is dropped from the list. A mark that connects an engine to an unloaded tank loads it. One step of history. All or none. | `REFUSED`: a part has no tank; no part of the craft leaves with a stage named. `INVALID_ARGUMENT`: a number below -1, a stage named twice, no parts. |
 | `LoadTanksForEngine { parts, engine }` | Balances the tank of every part named for an engine that draws from it: the engine's propellants in its proportions, filling the volume. A resource already in the tank keeps the insulation tier the player gave it and stays as full as it was (the same fraction of its new capacity), a new one gets plain insulation and is full, and the capacities are what fits with that insulation counted; resources the engine does not burn go. `engine` 0: the engine the server would choose (the first to fire). Otherwise that engine. All or none. | `REFUSED`: a part has no tank; no engine draws from it; the engine named does not, is not an engine, or is a solid motor; the tank cannot hold what the engine burns. `UNKNOWN_TARGET`, `INVALID_ARGUMENT` as above. |
+| `SetPartShape { part, dims }` | Sets dimensions of a part whose shape the player sets (`PartInfo.shape`; `design/payloads.md` PAY-3, PAY-7): `dims`, by key, merged into what the part has. One step of history. KSP is told the part's whole shape and redraws it; the part's attach nodes are where the shape puts them. | `UNKNOWN_TARGET`: no such part in the document. `REFUSED`: the part has no shape. `INVALID_ARGUMENT`: a key that is not one of its dimensions, or a value outside its range, naming the dimension. All or nothing. |
 | `UndoCraft`, `RedoCraft` | One step back in the document's history, or forward again (below). KSP's editor is told separately and rebuilds its craft to match. | `REFUSED`: no step to take (`undo_steps`, `redo_steps`). |
 | `NewCraft` | A new, empty document replaces the open one; its history starts afresh. | `UNAVAILABLE` unless the game is in the editor. |
 | `SaveCraft { name }` | Saves the craft (not its detached parts) as a craft file, replacing one of that name; empty `name`: the craft's own. The `CRAFT_FILES` frame precedes the result (§5.6). | `INVALID_ARGUMENT`: not a name (empty, over 120 characters, control characters, a leading or trailing space). `REFUSED`: no parts. |
@@ -231,7 +233,7 @@ What a UI can rely on:
 | `DeleteCraftFile { name }`, `RenameCraftFile { name, to }` | Craft files (§5.6). | §5.6. |
 | `EditorAction { kind, arg, part }` | What only KSP's editor does (below). Passed on to KSP; `OK` once it has been. | `UNAVAILABLE`: not in the editor, or KSP is not connected. `INVALID_ARGUMENT`: no such kind, or an argument it does not take; a `PICK_PART` that names no part, or a part the catalogue does not have (named by its title where KSP has one, else as given). `REFUSED` for `LAUNCH` while the craft cannot be launched, with `problem`'s reason. |
 
-**The editor's toolbar.** Nova draws the editor's toolbar; stock's is not shown. What it does to the document is the commands above (`UndoCraft`, `RedoCraft`, `NewCraft`, `OpenCraft`, `SaveCraft`, `RenameCraft`, `SetCraftDescription`). What only KSP's editor can do is `EditorAction`, which the server checks and passes on to KSP as the control channel's `EditorAction` directive; KSP carries it out with stock's own editor actions, as a click on stock's button would. The kinds: `TOOL` (`arg` an `EditorTool`: place, offset, rotate, re-root), `SYMMETRY` (`arg` 0 one step more, 1 one step fewer), `SYMMETRY_METHOD` (radial and mirror, one for the other), `ANGLE_SNAP` and `COORDINATE_SPACE` (each on or off, whichever it is not), `LAUNCH` (the document, onto the launch pad, the one site (`design/editor.md` EDIT-32), as stock's Launch button; the scene changes when the launch is made), `EXIT` (to the space centre), `PICK_PART` (`part` a part's name from `CATALOG`: a new one of it in the player's hand, as a click on its icon in stock's parts list; while a part or a subtree is held that click throws it away and picks nothing up, as stock's does) and `DISCARD_HELD` (throw away what is held, as a click on the background of stock's parts list). `part` is for `PICK_PART` only; KSP is passed it for no other kind. Neither touches the document: a part enters it when stock's editor attaches it and the structure report says so. Which tool, symmetry, snap and coordinate space the editor has, and which part is in hand, is KSP's visual state: the UI reads it from KSP (Dragonglass's `NovaEditorState` topic), not from this channel.
+**The editor's toolbar.** Nova draws the editor's toolbar; stock's is not shown. What it does to the document is the commands above (`UndoCraft`, `RedoCraft`, `NewCraft`, `OpenCraft`, `SaveCraft`, `RenameCraft`, `SetCraftDescription`). What only KSP's editor can do is `EditorAction`, which the server checks and passes on to KSP as the control channel's `EditorAction` directive; KSP carries it out with stock's own editor actions, as a click on stock's button would. The kinds: `TOOL` (`arg` an `EditorTool`: place, offset, rotate, re-root), `SYMMETRY` (`arg` 0 one step more, 1 one step fewer), `SYMMETRY_METHOD` (radial and mirror, one for the other), `ANGLE_SNAP` and `COORDINATE_SPACE` (each on or off, whichever it is not), `LAUNCH` (the document, onto the launch pad, the one site (`design/editor.md` EDIT-32), as stock's Launch button, under the rules of `LaunchMission` with no payload chosen (§5.12): a launcher is refused, a payload craft goes without its adapter; the scene changes when the launch is made. Nova's own UI launches through the Launch dialog's `LaunchMission` instead), `EXIT` (to the space centre), `PICK_PART` (`part` a part's name from `CATALOG`: a new one of it in the player's hand, as a click on its icon in stock's parts list; while a part or a subtree is held that click throws it away and picks nothing up, as stock's does) and `DISCARD_HELD` (throw away what is held, as a click on the background of stock's parts list). `part` is for `PICK_PART` only; KSP is passed it for no other kind. Neither touches the document: a part enters it when stock's editor attaches it and the structure report says so. Which tool, symmetry, snap and coordinate space the editor has, and which part is in hand, is KSP's visual state: the UI reads it from KSP (Dragonglass's `NovaEditorState` topic), not from this channel.
 
 **History.** Every change to the craft is one step of the document's history, whichever side made it: a part placed, moved or deleted in KSP's editor, a staging command, a loadout. `UndoCraft` and `RedoCraft` (and Ctrl-Z and Ctrl-Y in KSP's editor, which send the same thing) walk it, and what comes back is exact: the parts under their ids, their configuration, the stages under their ids in their order.
 
@@ -289,6 +291,8 @@ A tank is launched with its cooler at its highest stage; `SetTankCooling` sets t
 
 **Part definitions.** `parts`, every part the server simulates as `PartInfo`: title, dry mass, whether it commands or decouples, tank volume, rated electrical figures and battery, and for an engine `EngineInfo` (class, vacuum thrust and specific impulse, gimbal range, propellants by volume, solid or not). For a parts-list popup (ENG-22, EDIT-36); the hover itself is not on the topic.
 
+**Shapes.** A part whose shape the player sets (the Payload part and the Payload Adapter, `design/payloads.md`) has `PartInfo.shape`: its kind (`payload`, `adapter`) and each dimension as `ShapeDim { key, min, max, default_value }`, in key order. The unit is in the key (`diameter_m`, `mass_kg`); a `_fraction` is of another dimension (a taper's length of the part's length, its end diameter of the part's diameter). A UI checks a value against the range before sending `SetPartShape`.
+
 **The parts' tree.** `groups` is the editor's tree of parts as `data/Parts/groups.toml` designs it: categories, their sections and the sections' subsections, each list in display order. A node's `key` is the full path of keys from its category down, joined by `.` (`tanks.1-25m`, `propulsion.vacuum.hydrolox`), so a UI never builds one. Every part is in exactly one node with no children: `PartInfo.group` is that node's `key`.
 
 ### 5.6 Craft files: `CRAFT_FILES`
@@ -296,12 +300,14 @@ A tank is launched with its cooler at its highest stage; `SetTankCooling` sets t
 `TopicRef { kind: CRAFT_FILES, id: 0 }`. The craft files of the save being played (EDIT-61), for a list a player opens a craft from. Never a delta: the whole list, by name, resent when a file is written, renamed or deleted.
 
 ```
-CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg), loaded_mass (kg), description, saved_at }] }
+CraftFiles { crafts: [CraftFileSummary { name, parts, stages, dry_mass (kg), loaded_mass (kg), description, saved_at,
+                                         payload_slots, adapters, adapter_diameter (m) }] }
 ```
 
 - A craft's `name` is its key: `SaveCraft` and `OpenCraft` name a craft by it. Any name a player might type is one (the server writes what a file system would not take as `%XX` in the file's name).
 - A file holds the craft and no identity: its parts are numbered 1 to n, and opening it gives every part a new id. Detached parts are not saved.
 - KSP's own Load button and craft browser are not shown in the editor: a craft is opened from a list drawn from this topic. (The list is Nova's open dialog, opened from the editor's toolbar; ui-design §7.3.)
+- `payload_slots` counts the craft's Payload parts, `adapters` its Payload Adapters, and `adapter_diameter` is the adapter's diameter when there is exactly one (0 otherwise): a launcher has `payload_slots` > 0, a payload craft `adapters` = 1 and `payload_slots` = 0 (`design/payloads.md` PAY-2). The Launch dialog's lists are drawn from them.
 - `loaded_mass` is the craft as it would be launched: `dry_mass` and what its tanks start with. `saved_at` is when the file was written, in seconds since 1970-01-01 UTC (the file's modification time; 0 if the file system does not say). A list can be sorted by it.
 - **`DeleteCraftFile { name }`** deletes a file; the frame without it precedes the result. Not undoable. The open document is not touched; if that was the file it was last saved to or opened from, it is unsaved from then on (`EditorCraft.unsaved`, `saved_file`). `INVALID_ARGUMENT`: not a name; `UNKNOWN_TARGET`: no file of that name.
 - **`RenameCraftFile { name, to }`** gives a file another name, keeping its craft, its description and `saved_at`. Nothing is replaced: `REFUSED` if there is already a file `to`. `UNKNOWN_TARGET`: no file `name`; `INVALID_ARGUMENT`: either is not a name. `to` equal to `name` changes nothing. The open craft is not renamed (`RenameCraft` is for that); its `saved_file` follows the file.
@@ -380,6 +386,41 @@ VesselCrew { vessel, parts: [CrewPart { part, seats, kerbals: [CrewMember { name
 `TopicRef { kind: VESSEL_SCIENCE, id: vessel }`. Each instrument (whether it is on, the body and layer the vessel is in, and per layer the fidelity aboard and at home), each data storage (capacity, what its files take, the files), and the file on its way home with how much has gone, as a ramp of bytes (`design/science.md` SCI-9). Never a delta: resent whole when any of it changes.
 
 - **`SetExperimentEnabled { part, experiment, enabled }`** switches an instrument's experiment (`"atm-profile"`) on or off (SCI-4, SCI-6). Switched on, what is stored of the subject it observes now, not yet complete, is discarded. `UNKNOWN_TARGET`: no such part or experiment.
+
+### 5.12 Setting up a launch: `LAUNCH_SETUP`
+
+`TopicRef { kind: LAUNCH_SETUP, id: 0 }`: world scope. The launch the Launch dialog is setting up (`design/payloads.md` PAY-18; `ui-design.md` §7.8). `TopicAbsent` until a `SetLaunchDraft`; resent whole when the draft changes, when the craft files change, and, for the editor's document, when the document changes; absent again once a mission is launched.
+
+```
+LaunchDraft { launcher, payloads: [craft file name], name }
+  // launcher: a craft file's name; "" is the editor's open document.
+  // payloads[i]: the craft file for slot i; "" is none. name: the vessel's; "" is default_name.
+LaunchSetup {
+  draft                    // as the server holds it, slots filled in (PAY-21)
+  launcher_title
+  slots: [LaunchSlot]      // one per Payload part, in slot order (PAY-2)
+  default_name             // the launcher's title; with one payload, "<payload> on <launcher>" (PAY-15)
+  stages: [CraftStage]     // the composed vehicle's, in firing order, each with its preview; `parts` empty
+  mass                     // kg at launch; stages empty and 0 while it cannot be composed
+  launchable, problem      // whether LaunchMission would launch it; if not, why (display text)
+}
+LaunchSlot {
+  slot, position           // index; "top" (on a stack node) or "side" (on a surface)
+  diameter, length, rating_kg   // the Payload part's contract
+  craft                    // the craft file chosen; "" if none
+  mass_kg                  // its mass at launch without its adapter; 0 if none
+  outside: [Outside { part (title), metres }]   // its parts outside the envelope (PAY-17)
+  adapter_diameter, interface_mismatch          // its adapter, and whether it is not the node's size
+}
+```
+
+- The checks of a slot (`mass_kg` against `rating_kg`, `outside`, `interface_mismatch`) never make `launchable` false (PAY-17). An empty slot does ("Payload 2 has no craft", PAY-13); so does a craft chosen that is not a payload craft, or a file that cannot be read, named by its name.
+- The stages' figures are the editor's preview (§5.4, *Previews*) of the craft as composed.
+
+| Command | Effect | Refusals |
+|---|---|---|
+| `SetLaunchDraft { draft }` | Sets the launch being set up. With a launcher other than the draft's, each slot the draft leaves empty is filled with the craft last launched in it from that launcher in this server session (PAY-21; not saved). The frame precedes the result. | `INVALID_ARGUMENT`: more than 1024 payloads. |
+| `LaunchMission { draft }` | Launches the mission: the launcher with a payload craft in each slot, composed into one vessel (`design/payloads.md` PAY-9), named `name` or `default_name`, on the launch pad, its crew chosen as `Launch` chooses it; the game goes to flight. From the space centre a launcher craft file becomes the editor's document, as `OpenCraft` would open it, so that `RevertToEditor` opens it (PAY-16). | `UNAVAILABLE`: not in the space centre or the editor. `REFUSED`, with `problem`'s reason: it cannot be launched; nothing changes. |
 
 ## 6. Time-varying values
 

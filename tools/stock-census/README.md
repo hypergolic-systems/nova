@@ -52,14 +52,14 @@ The four *analysis only* rows are about **stock's behaviour, not about Nova part
 <!-- census:designed -->
 | | Count |
 |---|---:|
-| Parts with a designed Nova definition (`data/Parts`) | 223 |
+| Parts with a designed Nova definition (`data/Parts`) | 225 |
 | … stock parts (`data/Parts/Stock`) | 146 |
 | …… offered to the player, of 461 | 144 |
 | …… not offered (`HighGainAntenna5`, `Size2LFB`) | 2 |
 | … ReStock Plus parts (`data/Parts/Restock`) | 77 |
-| Of the 144 player stock parts with a design: everything in the definition is simulated today | 20 |
-| … every component is simulated; some attributes are declared and unused | 66 |
-| … at least one component is declared and inert | 58 |
+| Of the 144 player stock parts with a design: everything in the definition is simulated today | 41 |
+| … every component is simulated; some attributes are declared and unused | 65 |
+| … at least one component is declared and inert | 38 |
 | Player stock parts the old design removed from the game (`!PART`) | 16 |
 | Player stock parts with no design: not Nova parts (the backlog) | 301 |
 <!-- /census:designed -->
@@ -73,22 +73,22 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Aero | 69 | 0 | 0 | 0 | 0 | 0 | 69 |
 | Cargo | 20 | 0 | 0 | 0 | 0 | 0 | 20 |
-| Communication | 9 | 9 | 0 | 0 | 9 | 0 | 0 |
+| Communication | 9 | 9 | 9 | 0 | 0 | 0 | 0 |
 | Control | 9 | 8 | 0 | 0 | 8 | 0 | 1 |
 | Coupling | 30 | 13 | 4 | 3 | 6 | 4 | 13 |
-| Electrical | 19 | 16 | 15 | 1 | 0 | 0 | 3 |
+| Electrical | 19 | 16 | 16 | 0 | 0 | 0 | 3 |
 | Engine | 42 | 27 | 0 | 25 | 2 | 6 | 9 |
 | FuelTank | 55 | 29 | 0 | 29 | 0 | 3 | 23 |
 | Ground | 14 | 3 | 0 | 0 | 3 | 0 | 11 |
 | Payload | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
-| Pods | 28 | 22 | 0 | 0 | 22 | 0 | 6 |
+| Pods | 28 | 22 | 4 | 0 | 18 | 0 | 6 |
 | Propulsion | 16 | 8 | 0 | 8 | 0 | 3 | 5 |
 | Robotics | 22 | 0 | 0 | 0 | 0 | 0 | 22 |
-| Science | 17 | 2 | 0 | 0 | 2 | 0 | 15 |
+| Science | 17 | 2 | 1 | 0 | 1 | 0 | 15 |
 | Structural | 51 | 0 | 0 | 0 | 0 | 0 | 51 |
-| Thermal | 12 | 6 | 0 | 0 | 6 | 0 | 6 |
+| Thermal | 12 | 6 | 6 | 0 | 0 | 0 | 6 |
 | Utility | 32 | 1 | 1 | 0 | 0 | 0 | 31 |
-| **All** | **461** | **144** | **20** | **66** | **58** | **16** | **301** |
+| **All** | **461** | **144** | **41** | **65** | **38** | **16** | **301** |
 <!-- /census:designed-categories -->
 
 No part of the airframe has a design: no wing, fin, nose cone, adapter without propellant, strut, truss, fairing, bay or wheel. The old design covered what its simulation covered (propulsion, power, command, comms, a little science and thermal) and left structure to stock.
@@ -100,24 +100,18 @@ The definition format (`server/nova-server/src/defs.rs`) states everything that 
 <!-- census:inert -->
 | Declared, not simulated | Stock parts | ReStock Plus parts | Stock parts carrying it |
 |---|---:|---:|---|
-| **inert** `[probe]` | 1 | 0 | `probeCoreOcto2.v2` |
 | **inert** `[reaction_wheel]` | 21 | 6 | `HECS2.ProbeCore`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `advSasModule`, `asasmodule1-2`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeStackLarge`, `probeStackSmall`, `sasModule` |
 | **inert** `[rcs]` | 6 | 12 | `RCSBlock.v2`, `RCSLinearSmall`, `RCSblock.01.small`, `linearRcs`, `mk1-3pod`, `vernierEngine` |
 | **inert** `[ion_engine]` | 1 | 0 | `ionEngine` |
-| **inert** `[antenna]` | 31 | 11 | `HECS2.ProbeCore`, `HighGainAntenna`, `HighGainAntenna5`, `HighGainAntenna5.v2`, `Mark1Cockpit`, `Mark2Cockpit`, `MpoProbe`, `MtmStage`, `RelayAntenna100`, `RelayAntenna5`, `RelayAntenna50`, `SurfAntenna`, `commDish`, `cupola`, `landerCabinSmall`, `longAntenna`, `mediumDishAntenna`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2DroneCore`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreSphere.v2`, `probeStackLarge`, `probeStackSmall`, `roverBody.v2` |
 | **inert** `[docking_port]` | 6 | 2 | `dockingPort1`, `dockingPort2`, `dockingPort3`, `dockingPortLarge`, `dockingPortLateral`, `mk2DockingPort` |
-| **inert** `[data_storage]` | 8 | 0 | `HECS2.ProbeCore`, `mk1pod.v2`, `probeCoreCube`, `probeCoreHex.v2`, `probeCoreOcto.v2`, `probeCoreOcto2.v2`, `probeCoreSphere.v2`, `probeStackSmall` |
-| **inert** `[thermometer]` | 1 | 0 | `sensorThermometer` |
 | **inert** `[mystery_goo]` | 1 | 0 | `GooExperiment` |
 | **inert** `[landing_leg]` | 3 | 0 | `landingLeg1-2`, `landingLeg1`, `miniLandingLeg` |
-| **inert** `[radiator]` | 6 | 0 | `foldingRadLarge`, `foldingRadMed`, `foldingRadSmall`, `radPanelEdge`, `radPanelLg`, `radPanelSm` |
 | **inert** `[effects]` | 2 | 0 | `engineLargeSkipper.v2`, `ionEngine` |
 | unused `crew_capacity` | 10 | 4 | `Mark1Cockpit`, `Mark2Cockpit`, `cupola`, `landerCabinSmall`, `mk1-3pod`, `mk1pod.v2`, `mk2Cockpit.Inline`, `mk2Cockpit.Standard`, `mk2LanderCabin.v2`, `mk3Cockpit.Shuttle` |
 | unused `tank_volume` | 50 | 35 | `Clydesdale`, `MassiveBooster`, `Mite`, `RCSFuelTank`, `RCSTank1-2`, `Rockomax16.BW`, `Rockomax32.BW`, `Rockomax64.BW`, `Rockomax8BW`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3LargeTank`, `Size3MediumTank`, `Size3SmallTank`, `Thoroughbred`, `adapterMk3-Mk2`, `adapterMk3-Size2`, `adapterMk3-Size2Slant`, `adapterSize2-Mk2`, `adapterSize2-Size1`, `adapterSize2-Size1Slant`, `adapterSize3-Mk3`, `externalTankCapsule`, `externalTankRound`, `externalTankToroid`, `fuelTank.long`, `fuelTank`, `fuelTankSmall`, `fuelTankSmallFlat`, `miniFuelTank`, `mk1-3pod`, `mk1pod.v2`, `mk2FuselageLongLFO`, `mk2FuselageShortLFO`, `mk2FuselageShortMono`, `mk3FuselageLFO.100`, `mk3FuselageLFO.25`, `mk3FuselageLFO.50`, `mk3FuselageMONO`, `radialRCSTank`, `rcsTankMini`, `rcsTankRadialLong`, `sepMotor1`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `xenonTank`, `xenonTankLarge`, `xenonTankRadial` |
 | unused `engine.class` | 27 | 15 | `Clydesdale`, `MassiveBooster`, `Mite`, `SSME`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `Thoroughbred`, `engineLargeSkipper.v2`, `liquidEngine.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `microEngine.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `sepMotor1`, `smallRadialEngine.v2`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `toroidalAerospike` |
 | unused `engine.gimbal` | 15 | 10 | `SSME`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `engineLargeSkipper.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `smallRadialEngine.v2` |
 | unused `decoupler.crossfeed` | 3 | 0 | `radialDecoupler`, `radialDecoupler1-2`, `radialDecoupler2` |
-| unused `rtg.*` (all but `power_w`) | 1 | 0 | `rtg` |
 <!-- /census:inert -->
 
 Worth knowing before flying the ported parts:

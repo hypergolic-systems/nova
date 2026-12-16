@@ -1,6 +1,6 @@
 # The editor's craft
 
-The craft in the editor: what a craft is, building it, its name and description, undo and redo, craft files and whether the craft is saved, launching, reverting to the editor, part information, part options and parts' starting poses. How rules are written and kept: [`README.md`](README.md). Staging is in [`staging.md`](staging.md), except where a part added in the editor first goes in the firing order (STAGE-6, STAGE-7, below); tank loadouts in [`tanks.md`](tanks.md) §5 to §7; the editor's power budget is POW-28 in [`power.md`](power.md). How any of it is shown is `specs/ui-design.md` §7 and §8.
+The craft in the editor: what a craft is, building it, its name and description, undo and redo, craft files and whether the craft is saved, launching (payloads and their composition are in [`payloads.md`](payloads.md)), reverting to the editor, part information, part options and parts' starting poses. How rules are written and kept: [`README.md`](README.md). Staging is in [`staging.md`](staging.md), except where a part added in the editor first goes in the firing order (STAGE-6, STAGE-7, below); tank loadouts in [`tanks.md`](tanks.md) §5 to §7; the editor's power budget is POW-28 in [`power.md`](power.md). How any of it is shown is `specs/ui-design.md` §7 and §8.
 
 ## 1. What a craft is
 
@@ -80,7 +80,9 @@ The craft in the editor: what a craft is, building it, its name and description,
 
 ## 7. Launch
 
-**EDIT-28.** A craft cannot be launched when it has no parts, or when it uses a part that has no Nova definition (which a craft file can hold though no such part can be added in the editor). A refused launch gives the reason.
+**EDIT-68.** Every launch is set up first (PAY-18): the vehicle, a payload craft for each of its Payload parts, the mission's name and the crew. The editor's launch sets up a launch of the craft in the editor; the space centre's launch pad sets up a launch of any of the save's craft files. A launcher goes up with its payloads, composed into one vessel ([`payloads.md`](payloads.md)).
+
+**EDIT-28.** A craft cannot be launched when it has no parts, when it uses a part that has no Nova definition (which a craft file can hold though no such part can be added in the editor), or when it is a launcher with a slot that has no payload craft (PAY-13). A refused launch gives the reason.
 
 **EDIT-29.** A tank nobody has loaded launches empty; that does not stop the launch (TANK-30).
 
@@ -89,15 +91,15 @@ The craft in the editor: what a craft is, building it, its name and description,
 **EDIT-31.** A launch is checked against the craft (EDIT-28 to EDIT-30) and against Nova's own state of the game. Stock's career state (a facility's limits, parts bought, funds) plays no part in it.
 Open: is a launch checked against an occupied launch site; and once career exists, against facility limits, parts bought and funds, as a refusal or a warning?
 
-**EDIT-32.** There is one launch site, the launch pad, and every craft is launched onto it. The player does not choose a site.
+**EDIT-32.** There is one launch site, the launch pad, and every craft is launched onto it. The player does not choose a site; the space centre's other sites (the runway) launch nothing.
 
-**EDIT-33.** The craft launches as it was built: each tank with its starting amounts (TANK-41), batteries full (POW-3), standing on the site as it stood in the editor. Loose parts are not launched. The craft stays open in the editor and can be launched again.
+**EDIT-33.** The craft launches as it was built (a launcher composed with its payloads, PAY-9): each tank with its starting amounts (TANK-41), batteries full (POW-3), standing on the site as it stood in the editor. Loose parts are not launched. The craft stays open in the editor and can be launched again.
 
-**EDIT-34.** Before launching a crewed craft the player assigns kerbals to its seats. Crew assignment is Nova's: it works from Nova's parts and seats, not stock's.
+**EDIT-34.** Before launching a crewed craft the player assigns kerbals to its seats, as part of setting up the launch (EDIT-68). Crew assignment is Nova's: it works from Nova's parts and seats, not stock's (CREW-2).
 
 ## 8. Revert to the editor
 
-**EDIT-35.** From a flight the player can revert to the editor: the editor opens with the craft as it was launched, with the history it had at launch (EDIT-18) and counting as saved or unsaved against the save's files as they are (EDIT-26).
+**EDIT-35.** From a flight the player can revert to the editor: the editor opens with the craft as it was launched (for a launcher, the launcher without its payloads, PAY-16), with the history it had at launch (EDIT-18) and counting as saved or unsaved against the save's files as they are (EDIT-26).
 
 ## 9. Part information, part options and starting poses
 
@@ -105,6 +107,6 @@ Open: is a launch checked against an occupied launch site; and once career exist
 
 **EDIT-60.** The same information (EDIT-36) can be read for any part already on the craft that has a Nova definition.
 
-**EDIT-37.** In the editor the player can set the options a part has, such as a stack decoupler's full separation (STAGE-12).
+**EDIT-37.** In the editor the player can set the options a part has, such as a stack decoupler's full separation (STAGE-12), or the dimensions of a part whose shape the player sets (a Payload part or a Payload Adapter, PAY-3, PAY-7).
 
 **EDIT-38.** In the editor the player sets how some parts start: a landing leg can be set to launch extended.

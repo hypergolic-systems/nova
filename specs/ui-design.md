@@ -214,10 +214,10 @@ Two bars in the top bar's chassis: cells with a small label, separated by etched
 
 - The top bar fits a screen 1024 points wide: the craft's name is what gives way, cut short.
 
-- What changes the craft document is the server's own commands. Tool, symmetry, snap, coordinate space, launch and exit are `EditorAction`, which the server passes on to KSP. A button lights when KSP says the editor is in that state, not when it is clicked.
+- What changes the craft document is the server's own commands. Tool, symmetry, snap, coordinate space and exit are `EditorAction`, which the server passes on to KSP. A button lights when KSP says the editor is in that state, not when it is clicked.
 - One action at a time, across both bars: the chip pressed is dashed until the answer, and a refusal is said beside the bar it came from (under the top bar, above the bottom one) in the server's words, with DISMISS.
 - With no connection to nova-server the bar is drawn with every control disabled and says so.
-- LAUNCH is lit when the craft can be launched; otherwise its title says why (EDIT-28).
+- LAUNCH is lit when the craft can be launched; otherwise its title says why (EDIT-28). It opens the Launch dialog (§7.8) for the craft in the editor (EDIT-68); it does not launch by itself.
 
 **EDIT-13.** UNDO and REDO walk the server's history, as Ctrl-Z and Ctrl-Y in KSP's editor do; each is enabled when there is a step that way and says how many in its title. Every change to the craft is a step, whichever side made it.
 
@@ -293,6 +293,23 @@ The part information (`components/editor/PartSheet`, in the part menu's `PartInf
 
 **ENG-22.** For an engine: its class, thrust in kN, specific impulse in s, gimbal range in degrees, and its propellants with their proportions.
 
+**PAY-3.** On a part whose shape the player sets (a Payload part, a Payload Adapter, PAY-7) the menu offers "Shape…", which opens its dimensions beside the click (`components/editor/ShapePopup`), until closed:
+
+```
+◇ Payload                                    ×
+Diameter          [ 2.5    ] m        0.625–10
+Length            [ 4      ] m         0.25–20
+Top taper         [ 0      ] × length    0–0.5
+Top end           [ 0.5    ] × diameter    0–1
+Bottom taper      [ 0      ] × length    0–0.5
+Bottom end        [ 0.5    ] × diameter    0–1
+Mass              [ 2000   ] kg     10–200000
+```
+
+- One field per dimension the part's definition has (`CATALOG`), with its unit and range, showing what the craft holds or the definition's default.
+- A value is sent when it is committed (Enter, or leaving the field): one step of history. A value outside the range is not sent and the field says the range; the server's refusal is shown under the fields in its words.
+- KSP redraws the part from the server's dimensions; the popup works out no geometry.
+
 **ENG-26.** An engine's class (booster, sustainer, vacuum, ionic) names it in its information.
 
 ### 7.7 The parts browser
@@ -311,6 +328,40 @@ The part information (`components/editor/PartSheet`, in the part menu's `PartInf
 - A refusal is shown at the browser's foot in the server's words, with ×.
 - With no picture (no graphics device, no Dragonglass) a tile and the card show a placeholder and everything else works.
 - Without the catalogue the browser says it is waiting for nova-server's catalogue.
+
+### 7.8 The Launch dialog
+
+`components/launch/LaunchDialog`, one component in the old `Modal`, opened by the editor's LAUNCH (§7.1) and by a click on the space centre's launch pad (§9). Everything in it is the server's: the launch being set up (`LAUNCH_SETUP`), the craft files (`CRAFT_FILES`); each choice is sent as it is made and what comes back is drawn as it is.
+
+```
+┌ LAUNCH ──────────────────────────────── Kerbal X ┐
+│ [ VEHICLE ] [ PAYLOADS ] [ CREW ]                 │
+├───────────────────────────────────────────────────┤
+│ Payload 1  (top, Ø 2.5 m × 6.0 m, ≤ 4.2 t)        │
+│   [ Mun Lander II            ▾ ]                  │
+│   ⚠ 4.6 t: 0.4 t over this payload's mass         │
+│ Payload 2  (side, Ø 1.25 m × 2.0 m, ≤ 0.8 t)      │
+│   [ choose a craft…          ▾ ]                  │
+├───────────────────────────────────────────────────┤
+│ MISSION  [ Mun Lander II on Kerbal X ]            │
+│ Payload 2 has no craft                   LAUNCH   │
+└───────────────────────────────────────────────────┘
+```
+
+**PAY-18.** Three tabs. VEHICLE: from the space centre, a list of the save's craft files to choose the vehicle from, each with its mass and how many payloads it takes ("2 payloads") or that it is a payload craft; from the editor, the craft in the editor, not changeable. PAYLOADS: one row per slot. CREW: who sits in each seat, chosen from the roster (EDIT-34, CREW-2). The dialog opens on VEHICLE from the space centre and on PAYLOADS from the editor.
+
+**PAY-20.** Under the vehicle, the composed vehicle's mass at launch and each stage's delta-v and thrust-to-weight, as the staging stack numbers its stages; "No figures while it cannot be put together" when it cannot.
+
+**PAY-19.** A slot's row is labelled by its number and its contract: "top" or "side" (on a stack node or a surface), diameter, length and mass ("Payload 1 (top, Ø 2.5 m × 6.0 m, ≤ 4.2 t)"). Its list offers the save's payload crafts, each with its mass. With no Payload part the tab says the vehicle is launched as it is; with no payload craft saved it says what a payload craft is.
+
+**PAY-17.** Under a slot's list, one amber line for each check the chosen craft fails: "4.6 t: 0.4 t over this payload's mass", "*part* sticks out 0.12 m", "Adapter Ø 1.25 m on a 2.5 m node". A check that passes says nothing. None of them dims LAUNCH.
+
+**PAY-15.** MISSION, under the tabs, is the launched vessel's name: empty, it shows the default (the server's) and that is the name.
+
+**PAY-21.** Opened for a launcher, the slots already hold what last went up in them from it.
+
+- LAUNCH is lit when the server would launch the mission; otherwise the reason is beside it in the server's words ("Payload 2 has no craft", PAY-13). The dialog closes when the server has launched it, and shows the refusal in its place otherwise.
+- With no connection to nova-server it says so and LAUNCH stays dim.
 
 ## 8. The tank loadout editor
 
@@ -390,6 +441,7 @@ The TANKS section of the editor's rack (`components/editor/TanksView`, `TankRowE
 ## 9. Other scenes
 
 - **Main menu.** The mark (§2), and nothing else.
+- **Space centre.** Nothing but the Launch dialog (§7.8), which a click on the launch pad opens in place of stock's craft list (EDIT-68). KSP carries the click to the UI over Dragonglass (`NovaSpaceCentre`, a count of the clicks); what is launched is set up and launched through nova-server. The runway opens nothing (EDIT-32).
 - **R&D.** A full-screen scene in place of stock's building: tabs (the science archive; the tech tree), the bodies with their completion on the left and the selected body's detail on the right: its atmospheric layers, long-term-study cells, and what has been observed. Exit or Escape leaves it.
 - **The tracking station and map view are KSP's own** and show Nova's vessels; Nova draws nothing over them.
 

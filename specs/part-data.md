@@ -12,6 +12,8 @@ The definitions are Nova's old design for stock's and ReStock Plus's parts, carr
 
 ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, beside `data/Parts/Stock`). They apply only on an install that has ReStock Plus.
 
+**Nova's own parts.** Parts that are Nova's, not stock's or another mod's, have their KSP `PART` configs and models in `parts/` (installed as `GameData/Nova/Parts`) and their definitions in `data/Parts/Nova`. Their `PART` configs carry what KSP needs and nothing of Nova's design, as for any other part (D20). The first are the Payload part and the Payload Adapter (`design/payloads.md`), both procedural (§9.1, `[shape]`).
+
 **A definition states everything designed about a part.** Every key is read and checked strictly and kept as written. The format is documented in the head of `server/nova-server/src/defs.rs` (§9).
 
 **When the server takes a part over, the client strips every stock module and resource from its prefab and attaches one stateless Nova module**, except the stock modules on the keep-list (§8.3). Whatever stock did on that part that Nova does not replace stops existing.
@@ -27,7 +29,8 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 | The definition format | The head of `server/nova-server/src/defs.rs`, which documents every key. |
 | That a part exists, and under which name | **KSP's report** (`ReportInstall`, `LoadedPart.name`): the post-patch truth. A definition is matched to `AvailablePart.name`, so a cloned or renamed part is defined under the name it ends up with, and a deleted one is a warning. The raw `PART` files are only the offline answer, before KSP connects. |
 | A part's title | **KSP's report** (`AvailablePart.title`, already localised and patched). The files (`title`, through the localisation dictionary) only offline. |
-| Attach nodes, per variant | KSP's report; offline, a file extracted from a report. Attach nodes stay out of part definitions (D20). |
+| Attach nodes, per variant | KSP's report; offline, a file extracted from a report. Attach nodes stay out of part definitions (D20). A procedural part's are the server's, from its shape (§9.1), and replace KSP's report. |
+| A part's bounding box, per variant | KSP's report (`LoadedPart.bounds`), from the prefab's renderers; for the payload envelope check (`design/payloads.md` PAY-17). |
 | Transform names the client acts on (`engine.thrust_transform`, `engine.gimbal.transform`, `rcs.thruster_transform`, the solar and deploy names) | **KSP's report**: the client reads them from the prefab's stock modules *before* it strips them, and they override the definition's. The definition's value is the fallback for a part with no such stock module. ReStock renames these on stock engines in memory; the old design copied them at load for the same reason. |
 | Whether a part is offered to the player (`category`, `TechHidden`), and career data | KSP's report, not the files, when the server needs them (an editor part list, a tech tree). ReStock Plus hides some of its parts only in memory. Career data: §11, question 18. |
 | Temperature limits (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces, drag cubes | KSP physics: they stay in the `PART` config and in KSP. |
@@ -314,6 +317,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]`, `[landing_leg]`, `[radiator]` | One table per old module. |
 | `[effects]` | The Waterfall plume template the old patches named. |
 | `stand_in` | Marks a provisional value. |
+| `[shape]`: `kind`, and per dimension `{ min, max, default }` | A procedural part: one whose dimensions the player sets in the editor (`design/payloads.md` PAY-3, PAY-7). `kind` is `payload` (`diameter_m`, `length_m`, `top_taper_fraction`, `top_taper_end_fraction`, `bottom_taper_fraction`, `bottom_taper_end_fraction`, `mass_kg`) or `adapter` (`diameter_m`); every dimension of the kind is required. A taper's length is a fraction (at most half) of the part's length and its end diameter a fraction of its diameter, so no dimension can contradict another. The dimensions a craft gives the part are its configuration; from them the server works out the part's attach nodes, its body and its mass (a Payload's mass is its `mass_kg`). |
 
 ### 9.2 Proposed additions
 
@@ -420,7 +424,7 @@ cost = -50
 
 ### 9.3 Deliberately not in the format
 
-- **Attach nodes** stay out of part files (D20): KSP reports them. Many parts take nodes from model transforms, variants or modules, not from the config alone.
+- **Attach nodes** stay out of part files (D20): KSP reports them. Many parts take nodes from model transforms, variants or modules, not from the config alone. A procedural part's nodes are worked out by the server from its `[shape]` and its dimensions, not written down.
 - **Drag cubes** stay KSP's. A fresh install started with `-nographics` cannot render cubes for parts that do not give one in their config, and computes wrong drag without the cache in `PartDatabase.cfg` written by an earlier run with graphics.
 - **`physicsless`.** Parts with `PhysicsSignificance = 1` get no rigid body from KSP, which adds their mass to the parent. The server states each part's mass through `IPartMassModifier`; if stock does not move a physicsless part's Nova-stated mass to its parent correctly, the server needs the flag to fold the mass in itself (§11, question 21).
 - **Crossfeed, `fuelCrossFeed`**: replaced by staging-derived reach (D8).
