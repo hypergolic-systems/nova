@@ -1,0 +1,4 @@
+# 1.25 m x 2.0 m structural spaceframe truss (built from parts/defs/truss.py).
+part = "novaTruss"
+group = "structural.trusses"
+dry_mass_kg = 180

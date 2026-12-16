@@ -305,6 +305,25 @@ harness-run-fast scenario="smoke" crafts="Jumping Flea": (harness-fast-install c
 
 harness-smoke-fast: (harness-run-fast "smoke")
 
+# --- Parts (parts/: build123d -> KSP .mu + .cfg + textures) ---
+
+# Build KSP part assets (.mu, textures, PART .cfg) from build123d scripts
+# into parts/build/<name>/. Pass part names to build a subset.
+parts-build *args:
+    uv run --project parts nova-parts build "$@"
+
+# List all build123d part definitions registered under parts/defs/.
+parts-list:
+    uv run --project parts nova-parts list
+
+# Inspect a KSP .mu model file (generated or stock).
+parts-inspect file:
+    uv run --project parts nova-parts inspect "{{file}}"
+
+# Run the Python unit and invariant tests for the build123d -> KSP pipeline.
+parts-test *args:
+    uv run --project parts pytest "$@"
+
 # --- Nova.Client: the KSP mod as a client of nova-server (plugins/Nova.Client) ---
 #
 # Replaces legacy/Nova (the old design); never install the two together.
@@ -332,10 +351,11 @@ client-dragonglass-build config="Release": _dragonglass-check client-build
 
 # Install Nova.Client and a release nova-server into a KSP directory as
 # GameData/Nova (the mod, Harmony, protobuf-net, Mono's C# evaluator,
-# bin/nova-server, Parts/: Nova's own parts' PART configs, from parts/, and
-# Data/: Nova's definition files, from data/); where
-# Dragonglass is, Nova.Client.Dragonglass.dll and the UI too.
-client-install ksp_path: client-build
+# bin/nova-server, Parts/: Nova's own parts (static PART configs from parts/
+# plus built build123d parts from parts/build/), and Data/: Nova's definition
+# files, from data/); where Dragonglass is, Nova.Client.Dragonglass.dll and the
+# UI too.
+client-install ksp_path: client-build parts-build
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release -p nova-server
@@ -357,7 +377,7 @@ client-install ksp_path: client-build
         just ui-build
     fi
     rm -rf "$ksp/GameData/Nova"
-    mkdir -p "$ksp/GameData/Nova/bin"
+    mkdir -p "$ksp/GameData/Nova/bin" "$ksp/GameData/Nova/Parts"
     cp plugins/Nova.Client/build/Nova.Client.dll plugins/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
     # KSP loads a folder's assemblies in name order and logs an error for one
     # whose reference is not loaded yet; the library has to sort first.
@@ -366,8 +386,23 @@ client-install ksp_path: client-build
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
     cp -R data "$ksp/GameData/Nova/Data"
-    mkdir -p "$ksp/GameData/Nova/Parts"
-    cp -R parts/. "$ksp/GameData/Nova/Parts/"
+    # Static hand-written PART configs in parts/<dir>/ (e.g. NovaPayload),
+    # skipping the Python build123d workspace directories.
+    for d in parts/*/; do
+        base="$(basename "$d")"
+        case "$base" in
+            build|defs|nova_parts|tests|.*) continue ;;
+        esac
+        cp -R "$d" "$ksp/GameData/Nova/Parts/$base"
+    done
+    # Built build123d parts from parts/build/ (excluding dotfiles like .manifest.json).
+    if [ -d parts/build ]; then
+        (cd parts/build && find . -type f ! -name '.*') | while read -r f; do
+            dest="$ksp/GameData/Nova/Parts/${f#./}"
+            mkdir -p "$(dirname "$dest")"
+            cp "parts/build/$f" "$dest"
+        done
+    fi
     if $dragonglass; then
         cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
         mkdir -p "$ksp/GameData/Nova/UI"
@@ -385,8 +420,8 @@ client-install ksp_path: client-build
 # attach.txt names this box's tailnet address and the token in
 # nova-data/laptop/token (made once, then reused).
 #
-# Build Nova.Client, its Dragonglass bridge and the UI into the laptop's GameData/Nova, attaching to this box
-laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui-build
+# Build Nova.Client, its Dragonglass bridge, parts and the UI into the laptop's GameData/Nova, attaching to this box
+laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui-build parts-build
     #!/usr/bin/env bash
     set -euo pipefail
     gd="{{gamedata}}"
@@ -400,7 +435,7 @@ laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui
     [ -s nova-data/laptop/token ] || od -An -tx1 -N16 /dev/urandom | tr -d ' \n' > nova-data/laptop/token
     token="$(cat nova-data/laptop/token)"
     nova="$gd/Nova"
-    mkdir -p "$nova/UI"
+    mkdir -p "$nova/UI" "$nova/Parts"
     # Copy $1 to $2 unless it is the same already: written beside it, then
     # renamed, so the sync never carries a half-written file.
     put() {
@@ -415,15 +450,31 @@ laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui
     put plugins/Nova.Client/build/protobuf-net.dll "$nova/0protobuf-net.dll"
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
-    (cd parts && find . -type f) | while read -r f; do
-        put "parts/$f" "$nova/Parts/${f#./}"
-    done
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
         put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
     done
     # Files of an earlier bundle (chunk names carry a hash).
     (cd "$nova/UI" && find . -type f) | while read -r f; do
         [ -e "ui/apps/nova/dist/$f" ] || { rm -f "$nova/UI/${f#./}"; echo "  removed $nova/UI/${f#./}"; }
+    done
+    # Static hand-written PART configs in parts/<dir>/ plus built build123d parts in parts/build/.
+    for d in parts/*/; do
+        base="$(basename "$d")"
+        case "$base" in
+            build|defs|nova_parts|tests|.*) continue ;;
+        esac
+        (cd "parts/$base" && find . -type f ! -name '.*') | while read -r f; do
+            put "parts/$base/${f#./}" "$nova/Parts/$base/${f#./}"
+        done
+    done
+    if [ -d parts/build ]; then
+        (cd parts/build && find . -type f ! -name '.*') | while read -r f; do
+            put "parts/build/$f" "$nova/Parts/${f#./}"
+        done
+    fi
+    (cd "$nova/Parts" && find . -type f) | while read -r f; do
+        rel="${f#./}"
+        [ -e "parts/build/$rel" ] || [ -e "parts/$rel" ] || { rm -f "$nova/Parts/$rel"; echo "  removed $nova/Parts/$rel"; }
     done
     printf 'control=%s:47600\ntoken=%s\n' "$ip" "$token" > "$nova/attach.txt.laptop-tmp"
     if cmp -s "$nova/attach.txt.laptop-tmp" "$nova/attach.txt"; then

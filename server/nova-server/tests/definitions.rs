@@ -248,7 +248,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();
     let restock = shipped.parts().filter(|p| p.file.contains("/Parts/Restock/")).count();
     let nova = shipped.parts().filter(|p| p.file.contains("/Parts/Nova/")).count();
-    assert_eq!((stock, restock, nova, shipped.parts().count()), (146, 77, 2, 225));
+    assert_eq!((stock, restock, nova, shipped.parts().count()), (146, 77, 3, 226));
     for p in shipped.parts() {
         assert!(p.file.ends_with(&format!("/{}.toml", p.name)), "{} is in {}", p.name, p.file);
         assert_eq!(p.name.starts_with("restock-"), p.file.contains("/Parts/Restock/"), "{}", p.file);
@@ -404,13 +404,18 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
     println!("{} parts, {} resources, {} crafts in {:?}", c.parts().count(), c.resources().count(), c.crafts().count(), began.elapsed());
     assert_eq!(c.problems(), &[] as &[String]);
     // Every definition under Parts/Stock names a part stock's configs
-    // define. The ones under Parts/Restock name ReStock Plus's, which this
-    // install may not have: each of those is a warning and is not used.
+    // define. The ones under Parts/Restock name ReStock Plus's, and the ones
+    // under Parts/Nova name Nova's own built parts (GameData/Nova/Parts), which
+    // this base install may not have: each missing one is a warning and not used.
     let restock = dir.join("ReStockPlus").is_dir();
+    let nova_parts = dir.join("Nova/Parts").is_dir();
     for w in c.warnings() {
-        assert!(!restock && w.contains("/Parts/Restock/") && w.contains("which no PART config defines"), "{w}");
+        let expected_restock = !restock && w.contains("/Parts/Restock/");
+        let expected_nova = !nova_parts && w.contains("/Parts/Nova/");
+        assert!((expected_restock || expected_nova) && w.contains("which no PART config defines"), "{w}");
     }
-    assert_eq!(c.warnings().len(), if restock { 0 } else { 77 });
+    let expected_warnings = if restock { 0 } else { 77 } + if nova_parts { 0 } else { 1 };
+    assert_eq!(c.warnings().len(), expected_warnings);
     assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), 146);
     // The real configs give the titles the stock-shaped fixture was written
     // with, and nothing else is taken from them: the slice's seven parts
@@ -610,7 +615,7 @@ fn every_shipped_definition_has_a_declared_group() {
     for p in shipped.parts() {
         assert!(leaves.contains(&p.group), "{}: {}", p.name, p.group);
     }
-    assert_eq!(shipped.parts().count(), 225);
+    assert_eq!(shipped.parts().count(), 226);
 }
 
 // ---- Nova's own parts: procedural shapes ------------------------------------

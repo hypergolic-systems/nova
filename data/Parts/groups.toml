@@ -179,6 +179,10 @@ key = "structural"
 title = "Structural"
 
 [[category.section]]
+key = "trusses"
+title = "Trusses"
+
+[[category.section]]
 key = "separation"
 title = "Separation"
 

@@ -1366,6 +1366,15 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
     // Nova's own parts: their PART configs are installed with the mod
     // (GameData/Nova/Parts), so KSP loads them and nothing warns.
     let own: BTreeSet<String> = defined_parts(&data.join("Nova"))?.into_values().collect();
+    let own_shapes: BTreeSet<String> = defined_parts(&data.join("Nova"))?
+        .into_iter()
+        .filter(|(file, _)| {
+            std::fs::read_to_string(data.join("Nova").join(file))
+                .map(|s| s.contains("[shape]"))
+                .unwrap_or(false)
+        })
+        .map(|(_, part)| part)
+        .collect();
     let elsewhere: BTreeMap<String, String> = defined_parts(&data)?.into_iter().filter(|(file, _)| !file.starts_with("Stock/") && !file.starts_with("Nova/")).collect();
     ctx.check(stock.len() > CRAFT.len() && !own.is_empty(), format!("the install has Nova's definitions for {} stock parts, {} of Nova's own and {} others", stock.len(), own.len(), elsewhere.len()))?;
 
@@ -1397,12 +1406,12 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
     let unclean: Vec<String> = prefabs
         .iter()
         .filter(|p| {
-            let modules = if p["name"].as_str().is_some_and(|n| own.contains(n)) { json!(["NovaPartModule", "NovaShapeModule"]) } else { json!(["NovaPartModule"]) };
+            let modules = if p["name"].as_str().is_some_and(|n| own_shapes.contains(n)) { json!(["NovaPartModule", "NovaShapeModule"]) } else { json!(["NovaPartModule"]) };
             p["loaded"] != true || p["modules"] != modules || p["resources"] != 0 || p["staging_icon"] != ""
         })
         .map(|p| format!("{}: modules {} resources {}", p["name"], p["modules"], p["resources"]))
         .collect();
-    ctx.check(prefabs.len() == defined.len() && unclean.is_empty(), format!("each of the {} has the Nova module and nothing else (Nova's own: and its shape module): no stock module, no stock resource, no staging icon ({unclean:?})", prefabs.len()))?;
+    ctx.check(prefabs.len() == defined.len() && unclean.is_empty(), format!("each of the {} has the Nova module and nothing else (procedural parts: and their shape module): no stock module, no stock resource, no staging icon ({unclean:?})", prefabs.len()))?;
     let dialogs = ctx.call("dialogs", json!({}))?;
     ctx.check(dialogs.as_array().is_some_and(|a| !a.iter().any(|d| d == "Nova")), "the player is not stopped by a dialog")?;
 

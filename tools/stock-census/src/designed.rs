@@ -87,6 +87,7 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
     let by_name: BTreeMap<&str, &Entry> = entries.iter().map(|e| (e.part.name.as_str(), e)).collect();
     let stock: Vec<&PartDef> = defs.parts.iter().filter(|d| is_stock(d)).collect();
     let restock = defs.parts.iter().filter(|d| d.file.contains("Parts/Restock/")).count();
+    let nova = defs.parts.iter().filter(|d| d.file.contains("Parts/Nova/")).count();
     let designed: BTreeMap<&str, &PartDef> = stock.iter().map(|d| (d.name.as_str(), *d)).collect();
     let player: Vec<&Entry> = entries.iter().filter(|e| !e.part.hidden).collect();
     let offered = |d: &PartDef| by_name.get(d.name.as_str()).is_some_and(|e| !e.part.hidden);
@@ -112,6 +113,9 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
     let _ = writeln!(s, "| …… offered to the player, of {} | {} |", player.len(), player_designed.len());
     let _ = writeln!(s, "| …… not offered ({}) | {} |", ticks(stock.iter().filter(|d| !offered(d)).map(|d| d.name.as_str())), stock.len() - player_designed.len());
     let _ = writeln!(s, "| … ReStock Plus parts (`data/Parts/Restock`) | {restock} |");
+    if nova > 0 {
+        let _ = writeln!(s, "| … Nova's own parts (`data/Parts/Nova`) | {nova} |");
+    }
     let _ = writeln!(s, "| Of the {} player stock parts with a design: everything in the definition is simulated today | {} |", player_designed.len(), count(Coverage::Full, &player_designed));
     let _ = writeln!(s, "| … every component is simulated; some attributes are declared and unused | {} |", count(Coverage::UnusedAttributes, &player_designed));
     let _ = writeln!(s, "| … at least one component is declared and inert | {} |", count(Coverage::InertComponents, &player_designed));
