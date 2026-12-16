@@ -232,7 +232,7 @@ server-test:
 # The debug channel's CLI (tools/nova-dbg): `just dbg --data-dir nova-data/laptop status`.
 # Finds the server through <data dir>/server.json (or NOVA_DATA_DIR).
 dbg *args:
-    cargo run -q -p nova-dbg -- {{args}}
+    cargo run -q -p nova-dbg -- "$@"
 
 # Run every Rust crate's tests. Building HiGHS needs cmake and libclang.
 rust-test:
