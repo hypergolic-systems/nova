@@ -1043,10 +1043,10 @@ fn cmd_5_eng_12_an_empty_store_takes_the_probes_authority_and_its_engines_take_n
     def.engine = cat.part("boosterEngine").unwrap().engine.clone();
     engine.def = Some(Arc::new(def.clone()));
     engine.ignited = true;
-    assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 0.0);
+    assert_eq!(nova_server::world::engine_demand(vessel, &engine, &w.roster, ut), 0.0);
     def.engine.as_mut().unwrap().solid = true;
     engine.def = Some(Arc::new(def));
-    assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 1.0, "a solid motor is no command");
+    assert_eq!(nova_server::world::engine_demand(vessel, &engine, &w.roster, ut), 1.0, "a solid motor is no command");
 }
 
 

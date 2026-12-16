@@ -132,7 +132,7 @@ use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Stor
 use crate::catalog::{self, ELECTRIC_CHARGE};
 use crate::pool::Pool;
 use crate::trajectory;
-use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
+use crate::world::{Kerbal, Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
 
 /// A boil-off rate below this, litres per second, is solver noise.
 const RATE_EPS: f64 = 1e-9;
@@ -349,7 +349,7 @@ impl Fluids {
 
 impl Layout {
     /// The vessel's problem with store levels as the mirror has them at `ut`.
-    fn build(vessel: &Vessel, ut: f64) -> Layout {
+    fn build(vessel: &Vessel, roster: &[Kerbal], ut: f64) -> Layout {
         let stage_of = vessel.discard_stages();
         let present: BTreeSet<i32> = stage_of.values().copied().collect();
         let events = vessel.stages.len();
@@ -560,7 +560,7 @@ impl Layout {
                 processes.push((ProcessKey::FuelCell(part.id), cell.watts));
             }
             if let Some(engine) = &def.engine {
-                let demand = crate::world::engine_demand(vessel, part, ut);
+                let demand = crate::world::engine_demand(vessel, part, roster, ut);
                 let mut p = Process::load(CLASS_ENGINE).named("engine").demand(demand);
                 for (name, flow) in engine.max_volume_flows() {
                     p = p.input(fluids.stage(&mut b, stage, name), flow);
@@ -956,12 +956,13 @@ struct GroupSim {
 impl GroupSim {
     fn start(
         vessel: &Vessel,
+        roster: &[Kerbal],
         ut: f64,
         bodies: &Ephemeris,
         options: Options,
         touched: &mut Touched,
     ) -> Result<GroupSim, SimError> {
-        let layout = Layout::build(vessel, ut);
+        let layout = Layout::build(vessel, roster, ut);
         let mut sim = Sim::with_options(&layout.problem, ut, options)?;
         let sun = sim.add_condition(1.0);
         let mut vs = GroupSim {
@@ -977,7 +978,7 @@ impl GroupSim {
             sun_until: f64::INFINITY,
             sun_set_up: false,
         };
-        vs.settle(vessel, bodies, touched)?;
+        vs.settle(vessel, roster, bodies, touched)?;
         // Stores that were already on their way (a load, a split) carry on
         // from the segments the mirror holds.
         vs.adopt_mirror(vessel);
@@ -987,8 +988,8 @@ impl GroupSim {
 
     /// The vessel's part set or tree changed: rebuild the problem, carrying
     /// over everything that survives.
-    fn restructure(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
-        let layout = Layout::build(vessel, self.sim.time());
+    fn restructure(&mut self, vessel: &Vessel, roster: &[Kerbal], bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+        let layout = Layout::build(vessel, roster, self.sim.time());
         let new_store: BTreeMap<StoreKey, usize> = layout.stores.iter().enumerate().map(|(i, k)| (*k, i)).collect();
         let new_process: BTreeMap<ProcessKey, usize> =
             layout.processes.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
@@ -1000,7 +1001,7 @@ impl GroupSim {
         self.sim.rebuild(&layout.problem, &remap)?;
         self.layout = layout;
         self.revision = Some(vessel.revision);
-        self.settle(vessel, bodies, touched)?;
+        self.settle(vessel, roster, bodies, touched)?;
         // A rebuild re-anchors every store. Those the change did not affect
         // go back on the segments they had, which the mirror holds; so do
         // the stores of a vessel that has just docked.
@@ -1028,14 +1029,14 @@ impl GroupSim {
 
     /// Everything that is derived from the vessel and registered with the
     /// simulation: bindings, watches, the sunlight schedule, demands.
-    fn settle(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+    fn settle(&mut self, vessel: &Vessel, roster: &[Kerbal], bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
         for (i, (key, _)) in self.layout.processes.iter().enumerate() {
             if matches!(key, ProcessKey::Solar(_)) {
                 touched.note(&self.sim.bind(ProcessId(i), self.sun)?);
             }
         }
         self.sync_sun(vessel, bodies, touched)?;
-        self.sync_demands(vessel, touched)?;
+        self.sync_demands(vessel, roster, touched)?;
         self.sync_watches(vessel, touched)
     }
 
@@ -1211,13 +1212,13 @@ impl GroupSim {
 
     /// Bring the demands the player and the world set in line with the
     /// vessel. Fuel cells are left alone: their controller owns them.
-    fn sync_demands(&mut self, vessel: &Vessel, touched: &mut Touched) -> Result<(), SimError> {
+    fn sync_demands(&mut self, vessel: &Vessel, roster: &[Kerbal], touched: &mut Touched) -> Result<(), SimError> {
         let now = self.sim.time();
         let batteries = self.layout.stores.iter().any(|k| matches!(k, StoreKey::Battery(_)));
         let fraction = crate::world::solar_fraction(vessel);
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
-                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p, now)),
+                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p, roster, now)),
                 ProcessKey::Generator(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
                 ProcessKey::Solar(part) => match vessel.part(part) {
                     Some(p) if p.deploy.as_ref().is_none_or(|d| d.generating()) => fraction,
@@ -1706,7 +1707,7 @@ impl GroupSim {
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
     /// but the group's own simulation and vessel: this is what a worker
     /// thread runs.
-    fn advance(&mut self, vessel: &mut Vessel, bodies: &Ephemeris, ut: f64) -> Outcome {
+    fn advance(&mut self, vessel: &mut Vessel, roster: &[Kerbal], bodies: &Ephemeris, ut: f64) -> Outcome {
         let mut touched = Touched::default();
         let mut out = Outcome { vessel: vessel.id, changes: Changes::default(), failure: None, out_of_budget: None };
         let antenna_procs: Vec<usize> = self
@@ -1771,7 +1772,7 @@ impl GroupSim {
                     out.changes.power.extend(settled.iter().copied());
                     out.changes.output.extend(settled);
                     self.sync_sun(vessel, bodies, &mut touched)
-                        .and_then(|()| self.sync_demands(vessel, &mut touched))
+                        .and_then(|()| self.sync_demands(vessel, roster, &mut touched))
                         .and_then(|()| self.reconcile_antennas(vessel, &mut touched, &mut out.changes))
                         .map(|()| true)
                 }
@@ -1963,6 +1964,7 @@ impl Sims {
             .filter_map(|v| self.group_of(v.id))
             .collect();
         let mut out = self.advance_groups(world, bodies, &behind, ut);
+        let roster = &world.roster;
         for vessel in world.vessels.values_mut() {
             let mut changes = Changes::default();
             let mut touched = Touched::default();
@@ -1970,16 +1972,16 @@ impl Sims {
             let group = self.group_of.get(&vessel.id).copied();
             let result = match group.and_then(|g| self.groups.get_mut(&g)) {
                 None if self.failed.get(&vessel.id) == Some(&vessel.revision) => continue,
-                None => GroupSim::start(vessel, ut, bodies, self.options, &mut touched).map(|vs| {
+                None => GroupSim::start(vessel, roster, ut, bodies, self.options, &mut touched).map(|vs| {
                     self.found(vessel.id, vs);
                     self.failed.remove(&vessel.id);
                     if vessel.fault.take().is_some() {
                         changes.summary = true;
                     }
                 }),
-                Some(vs) if vs.revision != Some(vessel.revision) => vs.restructure(vessel, bodies, &mut touched),
+                Some(vs) if vs.revision != Some(vessel.revision) => vs.restructure(vessel, roster, bodies, &mut touched),
                 Some(vs) if dirty => {
-                    vs.sync_sun(vessel, bodies, &mut touched).and_then(|()| vs.sync_demands(vessel, &mut touched))
+                    vs.sync_sun(vessel, bodies, &mut touched).and_then(|()| vs.sync_demands(vessel, roster, &mut touched))
                 }
                 Some(_) => continue,
             };
@@ -2081,7 +2083,8 @@ impl Sims {
         // least two and enough work between them to be worth the hand-over;
         // the rest only have their clocks moved, here. Which thread runs a
         // task makes no difference to what it computes.
-        let run = |t: &mut Task| t.group.advance(t.vessel, bodies, ut);
+        let roster = &world.roster;
+        let run = |t: &mut Task| t.group.advance(t.vessel, roster, bodies, ut);
         let loads: Vec<f64> = if self.pool.fans_out(tasks.len()) {
             tasks.iter().map(|t| t.group.load_before(ut)).collect()
         } else {
@@ -2832,7 +2835,7 @@ mod tests {
 
         // Drain rank is the staging order, as `drain_rank_from_staging`
         // gives it: the decoupler's stage is the second of three events.
-        let layout = Layout::build(vessel, 0.0);
+        let layout = Layout::build(vessel, &w.roster, 0.0);
         for (i, key) in layout.stores.iter().enumerate() {
             let StoreKey::Tank(p, _) = key else { continue };
             let expect = if *p == part(&w, v, "boosterTank").id {
@@ -2969,20 +2972,19 @@ mod tests {
         assert!((b.level.rate + 30.0 + cooler_watts()).abs() < 1e-9, "the avionics and the cooler: {}", b.level.rate);
         assert!((w.vessels[&v].mass(10.0) - (mass_before - 80.0)).abs() < 1e-9);
 
-        // Staging: the booster leaves, still burning. Each half has its own
-        // simulation; the booster's tank carries on along its segment.
+        // Staging: the booster leaves. Each half has its own simulation.
+        // The booster has no command part, so no authority: its liquid
+        // engine takes no throttle (CMD-5) and its tank holds what it had.
         let decoupler = part(&w, v, "decoupler").id;
         let set = crate::world::subtree(&w.vessels[&v], decoupler);
-        let tank_before = part(&w, v, "boosterTank").tanks.clone();
         let debris = w.split(v, &[(set, None)]).unwrap()[0];
+        let left = total(&w, debris, "RP-1", 10.0);
         w.vessels.get_mut(&debris).unwrap().throttle = 1.0;
         let changes = sims.sync(&mut w, &bodies());
         assert!(!changes.contains_key(&v), "nothing on the upper stage changed: {changes:?}");
-        assert_eq!(part(&w, debris, "boosterTank").tanks, tank_before);
-        assert_eq!(part(&w, debris, "boosterEngine").thrust_fraction, 1.0);
-        let rp1 = flows("boosterEngine")[0].1;
+        assert_eq!(part(&w, debris, "boosterEngine").thrust_fraction, 0.0);
         sims.advance(&mut w, &bodies(), 20.0);
-        assert!((total(&w, debris, "RP-1", 20.0) - (1350.0 - 20.0 * rp1)).abs() < 1e-9);
+        assert!((total(&w, debris, "RP-1", 20.0) - left).abs() < 1e-9);
     }
 
     // ---- Sunlight, the fuel cell and long spans ----------------------------

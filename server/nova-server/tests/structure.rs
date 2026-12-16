@@ -63,7 +63,24 @@ impl Rig {
         let catalog = if craft == "slice" {
             stock_catalog()
         } else {
-            Catalog::builtin().clone()
+            let mut c = Catalog::builtin().clone();
+            // The fixture's crewed command pod alone.
+            c.insert_craft_for_test(nova_server::catalog::CraftDef {
+                name: "lone-pod".into(),
+                title: "Lone Pod".into(),
+                root_height: 0.0,
+                parts: vec![nova_server::catalog::CraftPart {
+                    part: "crewPod".into(),
+                    parent: None,
+                    stage: None,
+                    feeds: vec![],
+                    placement: Default::default(),
+                    tanks: None,
+                    antenna_relay: false,
+                    shape: Default::default(),
+                }],
+            });
+            c
         };
         let core = Core::with_catalog(
             Config {
@@ -687,7 +704,8 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     let split = frame_output(&out).event_results[0].clone();
     let (small, large) = (split.vessels[1].vessel, split.vessels[2].vessel);
     assert!(rig.vessel(large).mass(rig.world().ut) > rig.vessel(probe).mass(rig.world().ut));
-    assert!(!rig.vessel(large).controllable() && !rig.vessel(small).controllable() && rig.vessel(probe).controllable());
+    let roster = &rig.world().roster;
+    assert!(!rig.vessel(large).controllable(roster) && !rig.vessel(small).controllable(roster) && rig.vessel(probe).controllable(roster));
     assert_eq!(rig.world().active_vessel, probe);
     assert_eq!(active_directives(&out), vec![probe], "one directive, after the results");
     assert!(reconciles(&out).is_empty());
@@ -705,6 +723,47 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     assert_eq!(reconcile.ghosts.iter().map(|g| g.vessel).collect::<Vec<_>>(), vec![small, large]);
     assert!(active_directives(&out).is_empty());
     assert!(notices(&out).pop().unwrap().contains("was terminated"));
+}
+
+#[test]
+fn choose_active_skips_an_empty_pod() {
+    // seats §4: a crewed pod nobody can fly is not controllable, so the
+    // server never hands it to the player after a break-up.
+    let mut rig = Rig::new("empty-pod", "two-stage");
+    let (a, parts) = (rig.vessel, rig.parts.clone());
+    // Every kerbal is lost, so the next pod flies empty.
+    for crew in [["Jebediah Kerman", "Bob Kerman"], ["Valentina Kerman", "Bill Kerman"]] {
+        let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), crew: crew.iter().map(|s| s.to_string()).collect(), ..Default::default() }));
+        let pod = result(&out).vessel;
+        assert!(rig.vessel(pod).controllable(&rig.world().roster), "a pilot at Flight Controls");
+        assert_eq!(result(&rig.command(cp::command::Op::Terminate(cp::Terminate { vessel: pod }))).status, cp::Status::Ok as i32);
+    }
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), ..Default::default() }));
+    let pod = result(&out).vessel;
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "probe".into(), ..Default::default() }));
+    let probe = result(&out).vessel;
+    assert!(pod < probe, "the pod is the lower id: equally near, it would be chosen first if it could be");
+    assert_eq!(rig.vessel(pod).crew_count(), 0);
+    assert!(!rig.vessel(pod).controllable(&rig.world().roster));
+    assert_eq!(rig.vessel(pod).kind, nova_server::world::VesselKind::Debris, "an empty pod is debris");
+    rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: a }));
+    assert_eq!(rig.world().active_vessel, a);
+
+    // The active vessel's root is destroyed: neither piece can be
+    // controlled. The empty pod stands as near as the probe; the probe is flown.
+    let out = rig.frame(
+        &[],
+        vec![
+            cp::event::Kind::VesselSplit(cp::VesselSplit {
+                vessel: a,
+                new_vessels: vec![cp::PartSet { parts: vec![parts[1]], kinematics: None }, cp::PartSet { parts: parts[2..].to_vec(), kinematics: None }],
+            }),
+            cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: a, part: parts[0] }),
+        ],
+    );
+    assert!(frame_output(&out).event_results.iter().all(|r| r.status == cp::Status::Ok as i32));
+    assert_eq!(rig.world().active_vessel, probe);
+    assert_eq!(active_directives(&out), vec![probe]);
 }
 
 #[test]

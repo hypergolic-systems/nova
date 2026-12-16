@@ -1057,7 +1057,7 @@ impl Core {
     /// Whether an engine on the vessel is giving thrust.
     fn burning(&self, vessel: VesselId) -> bool {
         self.world.vessels.get(&vessel).is_some_and(|v| {
-            v.parts.iter().any(|p| world::engine_state(v, p, self.world.ut) == world::EngineState::Burning)
+            v.parts.iter().any(|p| world::engine_state(v, p, &self.world.roster, self.world.ut) == world::EngineState::Burning)
         })
     }
 
@@ -1725,7 +1725,7 @@ impl Core {
         if let Some(v) = self.world.vessels.get(&vessel) {
             log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
             // Its kerbals are lost with it (CREW-5).
-            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.clone()).collect();
+            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
             self.world.crew_die(&aboard);
         }
         let outcome = self.remove_vessel(vessel, "was terminated");
@@ -2063,10 +2063,12 @@ impl Core {
                     if throttle != v.throttle {
                         // A change of throttle costs stored commands (CMD-4);
                         // with too few the store empties and the vessel
-                        // cannot throttle (CMD-5).
+                        // cannot throttle (CMD-5). A pilot at Flight
+                        // Controls spends nothing (crew seats design §4).
                         let ut = self.world.ut;
                         let delta = (throttle - v.throttle).abs();
-                        if let Some(p) = v.primary_probe_mut() {
+                        let from_store = v.authority_source(&self.world.roster, ut) == world::AuthoritySource::Store;
+                        if let Some(p) = v.primary_probe_mut().filter(|_| from_store) {
                             let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * delta;
                             if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
                                 l.spend(ut, cost);
@@ -3211,8 +3213,8 @@ impl Core {
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
             return Outcome::new(cp::Status::UnknownTarget, "that vessel no longer exists");
         };
-        if !v.controllable() {
-            return Outcome::new(cp::Status::Refused, format!("{} has no command part: its staging cannot be changed", v.name));
+        if !v.controllable(&self.world.roster) {
+            return Outcome::new(cp::Status::Refused, format!("{} has no core and no pilot at its controls: its staging cannot be changed", v.name));
         }
         let name = v.name.clone();
         let parts = v.parts.clone();
@@ -4420,7 +4422,7 @@ impl Core {
         let Some(v) = self.world.vessels.get_mut(&vid) else {
             return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
         };
-        let controllable = v.controllable();
+        let controllable = v.controllable(&self.world.roster);
         let name = v.name.clone();
         let Some(p) = v.part_mut(c.part) else {
             return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
@@ -4435,7 +4437,7 @@ impl Core {
             return Outcome::new(cp::Status::Refused, format!("{} has not been staged", p.title()));
         }
         if !controllable {
-            return Outcome::new(cp::Status::Refused, format!("{name} has no command part: its engines cannot be commanded"));
+            return Outcome::new(cp::Status::Refused, format!("{name} has no core and no pilot at its controls: its engines cannot be commanded"));
         }
         if p.shut_down == !c.running {
             return Outcome::ok();

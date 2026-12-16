@@ -391,7 +391,9 @@ pub fn crew_to_proto(world: &World) -> Vec<pb::Kerbal> {
     for v in world.vessels.values() {
         for p in &v.parts {
             for (i, name) in p.crew.iter().enumerate() {
-                seat.insert(name.as_str(), (v.id, p.id, i as i32));
+                if let Some(name) = name {
+                    seat.insert(name.as_str(), (v.id, p.id, i as i32));
+                }
             }
         }
     }
@@ -524,6 +526,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             }
             None => None,
         };
+        let seats = def.as_deref().map_or(0, |d| d.seats.len());
         let thermometer = def.as_deref().and_then(|d| d.thermometer_watts).map(|_| crate::science::Thermometer {
             atm_enabled: st.and_then(|s| s.thermometer.as_ref()).is_some_and(|t| t.atm_enabled),
             last: None,
@@ -583,7 +586,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             manifold,
             rtg_heat,
             commands,
-            crew: Vec::new(),
+            crew: vec![None; seats],
             files: st.and_then(|s| s.data_storage.as_ref()).map(|d| d.files.iter().map(file_from_proto).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default(),
             thermometer,
             rtg_since,
@@ -691,7 +694,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         sunlit: true,
         fault: None,
     };
-    vessel.kind = kind_from_i32(state.vessel_type).unwrap_or_else(|| vessel.classify());
+    vessel.kind = kind_from_i32(state.vessel_type).unwrap_or_else(|| vessel.classify(&[]));
     // Never an id one of its stages has.
     vessel.next_stage_id = flight.next_stage_id.max(vessel.stages.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1));
     Ok(vessel)
@@ -779,11 +782,18 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
         }
     }
     seated.sort_by_key(|s| (s.0, s.1, s.2));
-    for (vessel, part, _, name) in seated {
+    for (vessel, part, seat, name) in seated {
         let Some(p) = world.vessels.get_mut(&vessel).and_then(|v| v.part_mut(part)) else {
             return invalid(format!("{name} is in part {part} of vessel {vessel}, which the save does not have"));
         };
-        p.crew.push(name);
+        let seats = p.def().map_or(0, |d| d.seats.len());
+        let Some(slot) = usize::try_from(seat).ok().filter(|s| *s < seats).and_then(|s| p.crew.get_mut(s)) else {
+            return invalid(format!("{name} is in seat {seat} of part {part}, which has {seats} seats"));
+        };
+        if slot.is_some() {
+            return invalid(format!("{name} is in seat {seat} of part {part}, which someone else is in"));
+        }
+        *slot = Some(name);
     }
     if let Some(d) = &file.editor_craft {
         let doc = CraftDoc::from_proto(catalog, d).map_err(SaveError::Invalid)?;

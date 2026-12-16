@@ -39,10 +39,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::catalog::{Catalog, CraftDef, PartDef};
+use crate::catalog::{Catalog, Console, CraftDef, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
-use crate::world::{Kinematics, PartId, Situation, VesselId, World};
+use crate::world::{Fate, Kerbal, Kinematics, PartId, Situation, Trait, VesselId, World};
 
 /// Standard gravity, m/s²: what the editor's thrust-to-weight ratio is
 /// against (STAGE-29).
@@ -239,9 +239,25 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
 
 /// The craft launched into a world of its own, nowhere: what a preview
 /// burns.
+///
+/// The burn assumes the craft is flown: a stand-in pilot sits at its first
+/// Flight Controls, so that a crewed command pod's engines answer the
+/// throttle as they will with a pilot aboard (crew seats design §4). Who
+/// flies it is chosen at launch, after the figures.
 fn scratch_launch(catalog: &Catalog, craft: &CraftDef) -> Result<(World, VesselId), String> {
     let mut world = World::new("preview");
     let v = world.launch_craft(catalog, craft, nowhere()).map_err(|e| e.to_string())?;
+    let pilot = Kerbal { name: "Preview Pilot".into(), r#trait: Trait::Pilot, gender: 0, veteran: false, fate: Fate::Alive };
+    let seat = world.vessels.get_mut(&v).and_then(|vessel| {
+        vessel.parts.iter_mut().find_map(|p| {
+            let at = p.def()?.seats.iter().position(|s| s.console == Some(Console::Flight))?;
+            p.crew.get_mut(at)
+        })
+    });
+    if let Some(seat) = seat {
+        *seat = Some(pilot.name.clone());
+        world.roster.push(pilot);
+    }
     Ok((world, v))
 }
 
@@ -337,6 +353,8 @@ pub fn vessel_stages(world: &World, vessel: VesselId) -> VesselFigures {
 
 fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePreview, Vec<StagePreview>), String> {
     let mut scratch = World::new("preview");
+    // Whoever is aboard flies it as they would (crew seats design §4).
+    scratch.roster = world.roster.clone();
     scratch.ut = world.ut;
     scratch.next_vessel_id = world.next_vessel_id;
     scratch.next_part_id = world.next_part_id;

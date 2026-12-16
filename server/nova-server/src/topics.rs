@@ -601,7 +601,7 @@ fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
     pb::Deploy { state: state as i32, position: Some(ramp(&d.position, 1.0)), retractable }
 }
 
-fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
+fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
     let s = net.summary(v.id);
     let primary = v.primary_probe().map(|p| p.id);
     let antennas = v
@@ -654,12 +654,12 @@ fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork, ut: f64) -> Paylo
                 primary: primary == Some(p.id),
             })
             .collect(),
-        authority: v.authority(ut),
+        authority: v.authority(roster, ut),
     })
 }
 
 /// A vessel's engines and what each is doing (ENG-20).
-fn propulsion_payload(v: &Vessel, ut: f64) -> Payload {
+fn propulsion_payload(v: &Vessel, roster: &[crate::world::Kerbal], ut: f64) -> Payload {
     use crate::world::EngineState as S;
     Payload::Propulsion(pb::VesselPropulsion {
         vessel: v.id,
@@ -669,7 +669,7 @@ fn propulsion_payload(v: &Vessel, ut: f64) -> Payload {
             .filter_map(|p| p.def().and_then(|d| d.engine.as_ref()).map(|e| (p, e)))
             .map(|(p, e)| pb::EngineStatus {
                 part: p.id,
-                state: match crate::world::engine_state(v, p, ut) {
+                state: match crate::world::engine_state(v, p, roster, ut) {
                     S::Off => pb::EngineState::Off,
                     S::Idle => pb::EngineState::Idle,
                     S::Burning => pb::EngineState::Burning,
@@ -743,13 +743,14 @@ fn crew_payload(world: &crate::world::World, v: &Vessel) -> Payload {
         parts: v
             .parts
             .iter()
-            .filter(|p| p.def().is_some_and(|d| !d.seats.is_empty()) || !p.crew.is_empty())
+            .filter(|p| p.def().is_some_and(|d| !d.seats.is_empty()) || p.crew.iter().any(Option::is_some))
             .map(|p| pb::CrewPart {
                 part: p.id,
                 seats: p.def().map_or(0, |d| d.seats.len() as u32),
                 kerbals: p
                     .crew
                     .iter()
+                    .flatten()
                     .map(|name| {
                         let k = world.roster.iter().find(|k| &k.name == name);
                         pb::CrewMember {
@@ -858,11 +859,11 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselComms => match world.vessels.get(&id) {
-            Some(v) => data(sub, false, comms_payload(v, view.comms, world.ut)),
+            Some(v) => data(sub, false, comms_payload(v, &world.roster, view.comms, world.ut)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
-            Some(v) => data(sub, false, propulsion_payload(v, world.ut)),
+            Some(v) => data(sub, false, propulsion_payload(v, &world.roster, world.ut)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselScience => match world.vessels.get(&id) {
