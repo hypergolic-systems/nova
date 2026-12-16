@@ -1407,7 +1407,7 @@ impl CraftDoc {
                     },
                 };
                 if let Err(why) = checked {
-                    return Err(format!("the craft document gives part {} dimensions it cannot have: {why}", p.id));
+                    return Err(format!("the craft document gives {} dimensions it cannot have: {why}", p.title));
                 }
             }
             for t in p.config.tanks.iter().flatten() {

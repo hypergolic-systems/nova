@@ -956,11 +956,13 @@ message PartShape {
   map<string, double> dims = 3;
 }
 
-// Directive: these parts of the editor's craft have these shapes now (a
-// change of dimensions from Nova's UI). Sent only in the editor, after a
-// change to the document that changed a part's dimensions; the client
-// rebuilds those parts' meshes and moves their attach nodes, and touches
-// nothing else. SetEditorCraft carries the same on each part.
+// Directive: these parts of the editor have these shapes now. Sent only in
+// the editor, after a change to the document that added a procedural part
+// (a report's new part or copy, loose parts included) or changed a part's
+// dimensions (Nova's UI), and after the CommandResult of that change, so
+// that a new part's id is already known. The client rebuilds those parts'
+// meshes and moves their attach nodes, and touches nothing else.
+// SetEditorCraft carries the same on each part of the craft.
 message EditorShapes {
   repeated PartShape shapes = 1;
 }

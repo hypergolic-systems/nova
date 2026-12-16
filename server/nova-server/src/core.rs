@@ -521,6 +521,10 @@ pub struct Core {
     /// this stay in the editor: a StructureChanged based on any other is
     /// stale. `None` before the first.
     directive_sent: Option<u32>,
+    /// Shapes of the editor's parts that changed in this input, sent as
+    /// one EditorShapes after its replies: the client holds the ids a
+    /// report's answer gives new parts by then.
+    editor_shapes: BTreeMap<PartId, cp::PartShape>,
 
     out: Output,
 }
@@ -606,6 +610,7 @@ impl Core {
             run: None,
             last_directive: 0,
             directive_sent: None,
+            editor_shapes: BTreeMap::new(),
             out: Output::default(),
         }
     }
@@ -717,6 +722,7 @@ impl Core {
             Input::Tick => self.on_tick(),
         }
         self.solve_dirty();
+        self.send_editor_shapes();
         // After everything else this input caused: a vessel named here is
         // one the client has already been told of.
         self.tell_active();
@@ -2724,21 +2730,31 @@ impl Core {
         self.send_control(cp::server_to_client::Kind::SetEditorCraft(directive));
     }
 
-    /// Tell the control client the shapes of the editor's parts whose
-    /// dimensions changed since `before` (proto/nova_control.proto,
-    /// EditorShapes). Only in the editor, like SetEditorCraft.
-    fn send_editor_shapes(&mut self, before: &CraftDoc) {
+    /// Note the shapes of the editor's parts that are new or whose
+    /// dimensions changed since `before`, for EditorShapes
+    /// (proto/nova_control.proto). Only in the editor, like SetEditorCraft.
+    fn note_editor_shapes(&mut self, before: &CraftDoc) {
         if self.control.is_none() || self.world.scene != Scene::Editor {
             return;
         }
         let Some(doc) = self.world.editor.as_ref() else { return };
-        let shapes: Vec<cp::PartShape> = doc
-            .parts
-            .iter()
-            .filter(|p| before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape))
-            .filter_map(part_shape)
-            .collect();
-        if !shapes.is_empty() {
+        for p in &doc.parts {
+            if before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape || old.name != p.name) {
+                if let Some(shape) = part_shape(p) {
+                    self.editor_shapes.insert(p.id, shape);
+                }
+            }
+        }
+    }
+
+    /// Send what [`Self::note_editor_shapes`] noted in this input, after
+    /// its replies.
+    fn send_editor_shapes(&mut self) {
+        if self.editor_shapes.is_empty() {
+            return;
+        }
+        let shapes = std::mem::take(&mut self.editor_shapes).into_values().collect();
+        if self.world.scene == Scene::Editor {
             self.send_control(cp::server_to_client::Kind::EditorShapes(cp::EditorShapes { shapes }));
         }
     }
@@ -3084,6 +3100,7 @@ impl Core {
                 self.pending.editor |= doc.revision != before.revision;
                 self.history.record(&before, &doc);
                 self.world.editor = Some(doc);
+                self.note_editor_shapes(&before);
                 return Outcome { editor: self.editor_answer(ids), ..Outcome::ok() };
             }
             Err(e) => Outcome::new(cp::Status::InvalidArgument, e.to_string()),
@@ -3102,7 +3119,7 @@ impl Core {
             Ok(()) => {
                 self.pending.editor |= doc.revision != before.revision;
                 self.history.record(&before, doc);
-                self.send_editor_shapes(&before);
+                self.note_editor_shapes(&before);
                 Outcome::ok()
             }
             Err(e) => {

@@ -9,7 +9,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::payload_catalog;
-use common::session::{build, last_craft, subscribe_craft, Session};
+use common::session::{build, editing_with, last_craft, subscribe_craft, Session};
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_server::shape::{self, Shape};
@@ -207,4 +207,58 @@ fn ksp_is_told_the_resolved_shape() {
     s.ui(set_shape(payload, &[(shape::DIAMETER, 3.75)]));
     s.ui(Op::RenameCraft(tp::RenameCraft { name: "Other".into() }));
     assert!(!s.outs[from..].iter().flat_map(|o| &o.control).any(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::EditorShapes(_)))));
+}
+
+/// Every EditorShapes sent since `from`, in order.
+fn shapes_sent(s: &Session, from: usize) -> Vec<cp::EditorShapes> {
+    s.outs[from..]
+        .iter()
+        .flat_map(|o| &o.control)
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::EditorShapes(e)) => Some(e.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_copy_of_a_resized_payload_is_told_to_ksp_with_its_dimensions() {
+    let (mut s, mut e) = editing_with("pay-copy", payload_catalog());
+    let probe = e.pick("probeCore");
+    s.report(&mut e);
+    let decoupler = e.add("decoupler", probe);
+    s.report(&mut e);
+    let from = s.outs.len();
+    let original = e.add(PAYLOAD, decoupler);
+    s.report(&mut e);
+    let payload = e.id(original);
+    // A part new to the document is told with its shape, defaults and all.
+    let sent = shapes_sent(&s, from);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].shapes.iter().map(|p| (p.part, p.dims[shape::DIAMETER])).collect::<Vec<_>>(), vec![(payload, 2.5)]);
+
+    s.ui(set_shape(payload, &[(shape::DIAMETER, 3.75), (shape::LENGTH, 6.0)]));
+
+    // Copied in KSP's editor and reported: the copy starts as its source
+    // is configured, and KSP is told so under the copy's new id, after the
+    // answer that gives it that id.
+    let from = s.outs.len();
+    let copy = e.copy(original)[0];
+    let answer = s.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
+    e.take_ids(&answer.part_ids).unwrap();
+    let copy_id = e.id(copy);
+    assert!(copy_id != 0 && copy_id != payload);
+    let sent = shapes_sent(&s, from);
+    assert_eq!(sent.len(), 1, "told once: {sent:?}");
+    let told: Vec<(u32, f64, f64)> = sent[0].shapes.iter().map(|p| (p.part, p.dims[shape::DIAMETER], p.dims[shape::LENGTH])).collect();
+    assert_eq!(told, vec![(copy_id, 3.75, 6.0)], "only the new part");
+    let control = &s.outs.last().unwrap().control;
+    let result_at = control.iter().position(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::Result(_)))).expect("a result");
+    let shapes_at = control.iter().position(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::EditorShapes(_)))).expect("EditorShapes");
+    assert!(shapes_at > result_at, "the shapes follow the answer that gives the copy its id");
+
+    // A report that restates the document tells nothing.
+    let from = s.outs.len();
+    s.report(&mut e);
+    assert!(shapes_sent(&s, from).is_empty());
 }
