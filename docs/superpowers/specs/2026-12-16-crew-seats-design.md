@@ -14,7 +14,7 @@ This answers questions the specs leave open: command.md's "does a crewed vessel 
 - **Seat titles** in the craft document: set per seat in the editor, a combo box of presets (Pilot, Engineer, Scientist, Passenger) that also takes any text. Titles need not be unique. An untitled seat is a "Passenger".
 - **The Crew tab** of the Launch dialog: one row per seat, titled seats first, a kerbal picked for each; pre-filled; warnings, never refusals, for a plan the crew does not match.
 - **Flight Controls**: a pilot sitting at them gives the vessel authority (CMD-5) without spending a command store.
-- **Remote Console**: a pilot sitting at one broadcasts commands on the comms network, as home does, at a rate the part's definition gives; other vessels' stores fill from it.
+- **Remote Console**: a pilot sitting at one generates stored commands at a rate the part's definition gives: into its own vessel's store, and broadcast on the comms network, as home does, for other vessels' stores. Commands are only executed by a computer: a vessel still needs a core with a store to use them.
 - **Engineering Console**: declared in definitions and shown, with no effect yet (inert, like other designed-but-unbuilt features).
 - In flight, the rack's Crew section shows each seat's title and console beside who sits there.
 
@@ -82,7 +82,10 @@ remote_command_bytes_per_s = 200   # what a pilot here broadcasts
   | Mk1-3 pod, sphere-3 | flight, engineering, — |
   | Mk2 cockpits (standard, inline), restock Mk2 pod, sphere-2, Mk2 lander can | flight, flight |
   | Mk3 cockpit | flight, flight, engineering, — |
-  | Cupola | remote (200 B/s) |
+  | Cupola | — (one plain seat; and no longer a command part, below) |
+
+- **The cupola is not a command part** (`command = true` removed; agreed 2026-12-16): it is for observation, science and the crew's wellbeing, which are designed later; for now it is one plain seat. It keeps its battery, avionics load and reaction wheel. Its role as science or wellness hardware is a later design.
+- **No shipped part has a Remote Console yet.** It belongs on a part designed for it (a station's control module, say); the test fixtures carry one so the rule is built and tested. *(My call.)*
 
 ### 2. Seat titles
 
@@ -120,20 +123,23 @@ remote_command_bytes_per_s = 200   # what a pilot here broadcasts
 ### 4. Authority (command.md)
 
 A vessel has authority (CMD-5) when any of:
-- a kerbal who can fly (trait pilot) sits at Flight Controls or at a Remote Console (a console that commands other craft also commands its own; *my call, open question 1 of the review*);
+- a kerbal who can fly (trait pilot) sits at Flight Controls;
 - its primary store (CMD-6) holds commands;
 - it has a command part with no seats and no store (a core commanded without limit, CMD-1).
 
 A crewed command part gives no authority by itself: an empty Mk1 pod cannot be flown, but still stages (CMD-5's exceptions stand).
 
-**Controllable** (`Vessel::controllable`, behind `world::choose_active`, the wreck rule and the vessel's kind) follows: a vessel is controllable when it could have authority: a kerbal who can fly at Flight Controls or a Remote Console, or a command part with no seats (a core, with a store or without). An empty crewed pod is not controllable, so after a break-up the server never hands the player a pod nobody can fly, and an uncrewed piece holding only an empty pod is debris. *(My call, open question 2 of the review: flights end to the tracking station somewhat more often.)* `choose_active`'s tests and the kinds in `tests/structure.rs` change with it. While a pilot at Flight Controls gives authority, the player's inputs spend no store (CMD-4 applies only when authority comes from a store). The pilot needs nothing else for now (no power or comms condition). *(My call; a pilot losing control with no power is a later question.)*
+**Controllable** (`Vessel::controllable`, behind `world::choose_active`, the wreck rule and the vessel's kind) follows: a vessel is controllable when it could have authority: a kerbal who can fly at Flight Controls, or a command part with no seats (a core, with a store or without). An empty crewed pod is not controllable (agreed 2026-12-16), so after a break-up the server never hands the player a pod nobody can fly, and an uncrewed piece holding only an empty pod is debris; flights end to the tracking station somewhat more often. `choose_active`'s tests and the kinds in `tests/structure.rs` change with it. While a pilot at Flight Controls gives authority, the player's inputs spend no store (CMD-4 applies only when authority comes from a store). The pilot needs nothing else for now (no power or comms condition). *(My call; a pilot losing control with no power is a later question.)*
 
 ### 5. Remote Console (comms.md, command.md)
 
-- A vessel with a kerbal who can fly at a Remote Console broadcasts on the command topic at the sum of those seats' `remote_command_bytes_per_s`, from the vessel as an endpoint (it needs antennas to reach anyone, like any vessel). `Core::sync_command_jobs` keeps one broadcast per such vessel, created and cancelled as its seats change, beside home's.
-- Receivers match it by topic, as they match home's: a probe's store refills from whatever the network delivers on that topic, from home and from remote consoles together, up to its ceiling (CMD-2 reworded: "from home or a remote console").
-- A vessel does not receive its own broadcast. *(My call.)*
-- VESSEL_COMMS shows the broadcast (rate offered, rate delivered).
+Agreed 2026-12-16: a Remote Console generates stored commands, for its own craft as well as others, but commands are executed only by a computer on the craft that receives them.
+
+- **Budget.** A vessel with a kerbal who can fly at a Remote Console generates commands at the sum of those seats' `remote_command_bytes_per_s`.
+- **Its own vessel first.** If the vessel has a store (a core with a `[probe]` table, its primary store, CMD-6), the store refills from the budget directly, on board, with no link, up to the core's receive ceiling and only while the store is not full. *(Own vessel first: my call.)* That refill adds to what the network delivers, both under the one ceiling (CMD-2). The console never gives authority by itself: a vessel whose only command hardware is a crewed pod and a Remote Console has no store to fill and no authority from it.
+- **The rest is broadcast.** What its own store does not take is broadcast on the command topic from the vessel as an endpoint (it needs antennas to reach anyone, like any vessel). `Core::sync_command_jobs` keeps one broadcast per such vessel beside home's, its target rate the remainder, updated as its own store's intake and its seats change. A vessel does not also receive its own broadcast over the network.
+- **Receivers** match it by topic, as they match home's: a store refills from whatever the network delivers on that topic, from home and from remote consoles together, up to its ceiling (CMD-2 reworded: "from home or a remote console").
+- VESSEL_COMMS shows the console's budget, what its own store takes, and the broadcast's offered and delivered rates.
 
 ### 6. Engineering Console
 
@@ -149,6 +155,6 @@ VESSEL_CREW's `CrewPart` gains a seat list: per seat its title (or Passenger), c
 - How a composed craft's seats are addressed in the draft before part ids are minted (payload slot + its document's part id is one way).
 - Save format for seat titles on vessel parts and in craft files.
 - Updating the 14 definitions and the fixture parts (`server/nova-server/fixtures/GameData/Nova/Data/Parts`), and every `crew_capacity` reader (`seat_crew`, `Reconcile.crew`, topics).
-- Harness coverage: a craft whose seat titles are set in the editor, launched through the Crew tab with chosen kerbals, the seated kerbals checked in KSP; an empty pod with no authority; a probe refilled from a crewed station's Remote Console with home out of reach.
+- Harness coverage: a craft whose seat titles are set in the editor, launched through the Crew tab with chosen kerbals, the seated kerbals checked in KSP; an empty pod with no authority; a probe refilled from a crewed vessel's Remote Console with home out of reach; a crewed vessel with a core whose store refills from its own console with no link.
 - Rule ids and wording in the specs.
 - An earlier crew attempt (2026-12-15) is set aside on branch `crew-wip-2026-12-15`; the work starts fresh on `crew` from `main`. Pieces of it (proto comments, a `crewPod` fixture part) may be reused where they fit this design.
