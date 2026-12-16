@@ -284,6 +284,12 @@ fn root_height(catalog: &Catalog, craft: &CraftDef) -> f64 {
 /// The launcher with `payloads[i]` in its slot `i`, as one craft named
 /// `title`. Each payload is a payload craft as saved.
 pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], title: &str) -> Result<CraftDef, String> {
+    compose_mounted(catalog, launcher, payloads, title).map(|(c, _)| c)
+}
+
+/// [`compose`], and where each slot's mounting part is in the composed
+/// craft: the part that took the slot's Payload part's place.
+pub fn compose_mounted(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], title: &str) -> Result<(CraftDef, Vec<usize>), String> {
     check_tree(launcher)?;
     let launcher_title = craft_title(launcher);
     let slot_list = slots(catalog, launcher);
@@ -346,6 +352,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
         shift(&mut p.feeds, deepest);
     }
 
+    let mut mounts = Vec::with_capacity(stripped.len());
     for (slot, (payload, node)) in slot_parts.iter().zip(&stripped) {
         let stand_in = &base.parts[*slot];
         let Some(neighbour) = stand_in.parent.and_then(|q| out_index[q]) else {
@@ -358,6 +365,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
         let r = quat_unit(quat_mul(rot_s, q));
         let t = add(position(stand_in), quat_rotate(rot_s, o));
         let offset = parts.len();
+        mounts.push(offset);
         let own_depth = depth(payload);
         for (j, p) in payload.parts.iter().enumerate() {
             let mut p = p.clone();
@@ -396,7 +404,7 @@ pub fn compose(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef], ti
     };
     let mut composed = CraftDef { name: title.to_string(), title: title.to_string(), parts, root_height: 0.0 };
     composed.root_height = launcher_height.max(root_height(catalog, &composed));
-    Ok(composed)
+    Ok((composed, mounts))
 }
 
 /// A payload craft as it is mated: without its adapter, re-rooted at its

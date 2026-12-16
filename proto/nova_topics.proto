@@ -1214,7 +1214,8 @@ message Command {
 // Set the launch the Launch dialog is setting up (LAUNCH_SETUP). With a
 // launcher other than the draft's, each slot the request leaves empty is
 // filled with the craft last launched in it from that launcher in this
-// server session. Always OK.
+// server session. INVALID_ARGUMENT for more than 1024 payloads; otherwise
+// OK.
 message SetLaunchDraft {
   LaunchDraft draft = 1;
 }

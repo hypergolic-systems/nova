@@ -507,10 +507,9 @@ fn the_setup_warns_without_refusing() {
     assert_eq!((slot.slot, slot.position.as_str(), slot.craft.as_str()), (0, "top", "P"));
     assert_eq!((slot.diameter, slot.length, slot.rating_kg), (2.5, 4.0, 10.0));
     assert!(slot.mass_kg > slot.rating_kg, "{} kg against {} kg", slot.mass_kg, slot.rating_kg);
-    // The composed vehicle's figures: the launcher's stages and the
-    // payload's, and what it all weighs.
+    // The composed vehicle: the launcher's stages and the payload's, and
+    // what it all weighs.
     assert_eq!(setup.stages.len(), 3, "{:?}", setup.stages);
-    assert!(setup.stages.iter().any(|st| st.preview.as_ref().is_some_and(|p| p.delta_v > 0.0)), "{:#?}", setup.stages);
     assert!(setup.mass > slot.mass_kg, "{} kg", setup.mass);
 
     // And it launches.
@@ -557,4 +556,75 @@ fn a_launcher_cannot_go_up_with_an_empty_slot_through_the_old_launch() {
     let status = s.status(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] }));
     assert_eq!(status, cp::Status::Refused);
     assert!(s.core.world().vessels.is_empty(), "a Payload part never flies");
+}
+
+/// Each stage's figures in an EDITOR_CRAFT frame, of the stages that hold
+/// parts, in firing order.
+fn doc_figures(s: &Session) -> Vec<tp::StagePreview> {
+    last_craft(s).stages.iter().filter(|st| !st.parts.is_empty()).map(|st| st.preview.clone().expect("a preview")).collect()
+}
+
+fn same_figures(composed: &tp::StagePreview, alone: &tp::StagePreview) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= 0.005 * a.abs().max(b.abs()) + 1e-6;
+    close(composed.delta_v, alone.delta_v) && close(composed.start_mass, alone.start_mass) && close(composed.end_mass, alone.end_mass)
+}
+
+#[test]
+fn the_composed_figures_are_the_launchers_then_the_payloads() {
+    let mut s = mission_session("mission-figures");
+    subscribe_craft(&mut s);
+    // The payload, and its own figures.
+    save_payload(&mut s);
+    let payload_alone = doc_figures(&s);
+    assert!(!payload_alone.is_empty());
+    // A launcher built from its Payload part, which the launcher drops at
+    // its decoupler, as a craft is built from its command part.
+    let ids = build_on_nodes(
+        &mut s,
+        "L",
+        &[
+            (PAYLOAD, None),
+            ("decoupler", Some((0, "bottom", "top"))),
+            ("probeCore", Some((1, "bottom", "top"))),
+            ("boosterTank", Some((2, "bottom", "top"))),
+            ("boosterEngine", Some((3, "bottom", "top"))),
+        ],
+    );
+    let last = s.doc().stages.len() as u32;
+    s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![ids[1]], to: Some(tp::set_part_stage::To::NewStageAt(last)), vessel: 0 }));
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
+    // The Payload part weighs what the payload does: the launcher alone
+    // carries what it carries composed.
+    let payload_mass = last_setup(&s).slots[0].mass_kg;
+    assert!(payload_mass > 0.0);
+    s.ui(set_shape(ids[0], &[(shape::MASS, payload_mass)]));
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
+    let launcher_alone = doc_figures(&s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
+    let setup = last_setup(&s);
+    assert!(setup.launchable, "{}", setup.problem);
+    let composed: Vec<tp::StagePreview> = setup.stages.iter().map(|st| st.preview.clone().expect("a preview")).collect();
+
+    assert_eq!(composed.len(), launcher_alone.len() + payload_alone.len(), "{composed:#?}");
+    let (first, rest) = composed.split_at(launcher_alone.len());
+    for (c, a) in first.iter().zip(&launcher_alone) {
+        assert!(same_figures(c, a), "a launcher stage: composed {c:?}, the launcher alone {a:?}");
+    }
+    for (c, a) in rest.iter().zip(&payload_alone) {
+        assert!(same_figures(c, a), "a payload stage: composed {c:?}, the payload alone {a:?}");
+    }
+    // Each engine's stage burns: the launcher's and the payload's.
+    assert!(first[0].delta_v > 0.0 && rest[0].delta_v > 0.0, "{composed:#?}");
+    assert!((setup.mass - composed[0].start_mass).abs() < 1e-6 * setup.mass, "{} kg", setup.mass);
+}
+
+#[test]
+fn the_setup_follows_the_document_in_the_editor() {
+    let mut s = mission_session("mission-live");
+    let ids = save_launcher(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("", &[])) }));
+    assert_eq!(last_setup(&s).slots[0].rating_kg, 2000.0);
+    s.ui(set_shape(ids[4], &[(shape::MASS, 3500.0)]));
+    assert_eq!(last_setup(&s).slots[0].rating_kg, 3500.0, "the setup is worked out again as the document changes");
 }

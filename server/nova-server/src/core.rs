@@ -171,6 +171,9 @@ struct Mission {
     /// The craft that would go up, under the mission's name; or the first
     /// reason it cannot, as the player reads it.
     craft: Result<catalog::CraftDef, String>,
+    /// Where in `craft` the first slot's payload is mounted (its mounting
+    /// part), when it has payloads.
+    first_mount: Option<usize>,
 }
 
 struct PendingSeparation {
@@ -1095,6 +1098,11 @@ impl Core {
         }
         if pending.editor {
             self.refresh_preview();
+            // The dialog over the editor shows the document as it is now.
+            if self.launch_draft.as_ref().is_some_and(|d| d.launcher.is_empty()) {
+                self.launch_setup = Some(self.launch_setup());
+                pending.launch_setup = true;
+            }
         }
         let owed = topics::staging_owed(self.topic_conns.values(), &pending);
         for v in &owed {
@@ -3327,18 +3335,23 @@ impl Core {
     /// Whose last payloads a launcher is offered: its file's, or the
     /// document's, by name.
     fn launcher_key(&self, launcher: &str) -> String {
-        if launcher.is_empty() {
-            self.world.editor.as_ref().map_or_else(String::new, |d| d.name.clone())
-        } else {
-            launcher.to_string()
-        }
+        let name = if launcher.is_empty() { self.world.editor.as_ref().map_or("", |d| d.name.as_str()) } else { launcher };
+        // The file a name means: spellings of the same file share a key.
+        craft::file_stem(name).unwrap_or_else(|_| name.to_string())
     }
 
     /// The mission a draft names, worked out: the launcher, each slot's
     /// contract and checks, and the craft that would go up, or the first
     /// reason it cannot.
     fn mission(&self, draft: &tp::LaunchDraft) -> Mission {
-        let mut m = Mission { launcher_title: String::new(), launcher_file: None, slots: Vec::new(), default_name: String::new(), craft: Err(String::new()) };
+        let mut m = Mission {
+            launcher_title: String::new(),
+            launcher_file: None,
+            slots: Vec::new(),
+            default_name: String::new(),
+            craft: Err(String::new()),
+            first_mount: None,
+        };
         let launcher = if draft.launcher.is_empty() {
             match self.world.editor.as_ref() {
                 None => Err("no craft is open in the editor".to_string()),
@@ -3414,7 +3427,10 @@ impl Core {
         let name = if draft.name.trim().is_empty() { m.default_name.clone() } else { draft.name.clone() };
         m.craft = match problem {
             Some(why) => Err(why),
-            None if !contracts.is_empty() => compose::compose(&self.catalog, &launcher, &payloads, &name),
+            None if !contracts.is_empty() => compose::compose_mounted(&self.catalog, &launcher, &payloads, &name).map(|(craft, mounts)| {
+                m.first_mount = mounts.first().copied();
+                craft
+            }),
             // A payload craft goes up alone, without its adapter.
             None if compose::adapters(&self.catalog, &launcher).0 > 0 => compose::solo(&self.catalog, &launcher).map(|c| catalog::CraftDef { title: name, ..c }),
             None => Ok(catalog::CraftDef { title: name, ..launcher }),
@@ -3428,7 +3444,15 @@ impl Core {
     fn launch_setup(&self) -> tp::LaunchSetup {
         let draft = self.launch_draft.clone().unwrap_or_default();
         let m = self.mission(&draft);
-        let (stages, mass, problem) = match &m.craft {
+        // The burn follows the root's piece at each separation, as for a
+        // craft rooted at its command part: rooted at the first payload's
+        // mounting part, it follows the payload when the launcher drops
+        // away, and the payload's own stages are its figures after that.
+        let burnt = match (&m.craft, m.first_mount) {
+            (Ok(craft), Some(mount)) => compose::reroot(craft, mount),
+            (craft, _) => craft.clone(),
+        };
+        let (stages, mass, problem) = match &burnt {
             Ok(craft) => match preview::craft_stages(&self.catalog, craft) {
                 Ok((stages, mass)) => (stages, mass, String::new()),
                 // No figures; it can still be launched.
@@ -3437,7 +3461,8 @@ impl Core {
                     (Vec::new(), 0.0, String::new())
                 }
             },
-            Err(why) => (Vec::new(), 0.0, why.clone()),
+            // Composition's own problem, not a re-rooting's.
+            Err(_) => (Vec::new(), 0.0, m.craft.as_ref().err().cloned().unwrap_or_default()),
         };
         tp::LaunchSetup {
             draft: Some(draft),
