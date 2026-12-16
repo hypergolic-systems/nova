@@ -38,7 +38,7 @@ The craft in the editor: what a craft is, building it, its name and description,
 
 ## 4. Configuration through edits
 
-**EDIT-12.** A part's configuration (tank loadout and starting amounts, feed marks, stage) lasts as long as the part: through being moved, pulled off and re-attached, undo and redo, saving and opening, a launch and a revert to the editor. Only deleting the part ends it.
+**EDIT-12.** A part's configuration (tank loadout and starting amounts, feed marks, stage, seat titles) lasts as long as the part: through being moved, pulled off and re-attached, undo and redo, saving and opening, a launch and a revert to the editor. Only deleting the part ends it.
 
 ## 5. Undo and redo
 
@@ -95,7 +95,7 @@ Open: is a launch checked against an occupied launch site; and once career exist
 
 **EDIT-33.** The craft launches as it was built (a launcher composed with its payloads, PAY-9): each tank with its starting amounts (TANK-41), batteries full (POW-3), standing on the site as it stood in the editor. Loose parts are not launched. The craft stays open in the editor and can be launched again.
 
-**EDIT-34.** Before launching a crewed craft the player assigns kerbals to its seats, as part of setting up the launch (EDIT-68). Crew assignment is Nova's: it works from Nova's parts and seats, not stock's (CREW-2).
+**EDIT-34.** Before launching a crewed craft the player chooses a kerbal for each of its seats, or leaves it empty, as part of setting up the launch (EDIT-68), starting from the game's suggestion by the seats' titles (CREW-2, CREW-14, CREW-15). Crew assignment is Nova's: it works from Nova's parts and seats, not stock's.
 
 ## 8. Revert to the editor
 
@@ -108,5 +108,7 @@ Open: is a launch checked against an occupied launch site; and once career exist
 **EDIT-60.** The same information (EDIT-36) can be read for any part already on the craft that has a Nova definition.
 
 **EDIT-37.** In the editor the player can set the options a part has, such as a stack decoupler's full separation (STAGE-12), or the dimensions of a part whose shape the player sets (a Payload part or a Payload Adapter, PAY-3, PAY-7).
+
+**EDIT-69.** In the editor the player titles each seat of a crewed part (CREW-13), choosing Pilot, Engineer, Scientist or Passenger or typing any title. A title is the part's configuration, kept like the rest of it (EDIT-12), each change a step of the history; the Launch dialog only reads it.
 
 **EDIT-38.** In the editor the player sets how some parts start: a landing leg can be set to launch extended.

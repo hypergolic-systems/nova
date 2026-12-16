@@ -180,6 +180,7 @@ CraftPart {
   tank_feeds: [number]     // a tank: other stages it is marked as feeding (stage numbers)
   max_thrust, isp          // an engine: newtons at full throttle; seconds (vacuum). 0 otherwise
   shape: {key: value}      // a part whose shape the player sets: the dimensions set, by key; the rest are its definition's defaults
+  seat_titles: [title]     // a part with seats: one per seat of PartInfo.seats, in seat order; "" is untitled (Passenger)
 }
 CraftStage {
   id                       // stable while the stage exists; never 0; never reused in a document
@@ -224,6 +225,7 @@ What a UI can rely on:
 | `SetTankFeeds { parts, stages }` | Marks the tank of every part named as feeding these stages (stage numbers as `leaves_with` gives them; -1: the parts nothing drops), in place of the marks it had; an empty list removes them. A part's own number is dropped from the list. A mark that connects an engine to an unloaded tank loads it. One step of history. All or none. | `REFUSED`: a part has no tank; no part of the craft leaves with a stage named. `INVALID_ARGUMENT`: a number below -1, a stage named twice, no parts. |
 | `LoadTanksForEngine { parts, engine }` | Balances the tank of every part named for an engine that draws from it: the engine's propellants in its proportions, filling the volume. A resource already in the tank keeps the insulation tier the player gave it and stays as full as it was (the same fraction of its new capacity), a new one gets plain insulation and is full, and the capacities are what fits with that insulation counted; resources the engine does not burn go. `engine` 0: the engine the server would choose (the first to fire). Otherwise that engine. All or none. | `REFUSED`: a part has no tank; no engine draws from it; the engine named does not, is not an engine, or is a solid motor; the tank cannot hold what the engine burns. `UNKNOWN_TARGET`, `INVALID_ARGUMENT` as above. |
 | `SetPartShape { part, dims }` | Sets dimensions of a part whose shape the player sets (`PartInfo.shape`; `design/payloads.md` PAY-3, PAY-7): `dims`, by key, merged into what the part has. One step of history. KSP is told the part's whole shape and redraws it; the part's attach nodes are where the shape puts them. | `UNKNOWN_TARGET`: no such part in the document. `REFUSED`: the part has no shape. `INVALID_ARGUMENT`: a key that is not one of its dimensions, or a value outside its range, naming the dimension. All or nothing. |
+| `SetSeatTitle { part, seat, title }` | Titles one seat of a part (`design/crew.md` CREW-13, `design/editor.md` EDIT-69). The title is trimmed; empty or "Passenger" (any case) leaves the seat untitled. One step of history. A new part's seats are titled by their consoles (Flight Controls and Remote Console "Pilot", Engineering Console "Engineer"). | `UNKNOWN_TARGET`: no such part in the document. `REFUSED`: the part has no seats. `INVALID_ARGUMENT`: a seat the part does not have; over 64 characters or a control character. |
 | `UndoCraft`, `RedoCraft` | One step back in the document's history, or forward again (below). KSP's editor is told separately and rebuilds its craft to match. | `REFUSED`: no step to take (`undo_steps`, `redo_steps`). |
 | `NewCraft` | A new, empty document replaces the open one; its history starts afresh. | `UNAVAILABLE` unless the game is in the editor. |
 | `SaveCraft { name }` | Saves the craft (not its detached parts) as a craft file, replacing one of that name; empty `name`: the craft's own. The `CRAFT_FILES` frame precedes the result (§5.6). | `INVALID_ARGUMENT`: not a name (empty, over 120 characters, control characters, a leading or trailing space). `REFUSED`: no parts. |
@@ -290,6 +292,8 @@ A cooler is an electrical device on the vessel's bus (`PowerDeviceKind` `CRYOCOO
 A tank is launched with its cooler at its highest stage; `SetTankCooling` sets the stage in flight, naming the part and the tank's index in its tank volume (`Tank.index`). `cooling_max_stage` is zero for a tank that cannot be cooled whatever its tier.
 
 **Part definitions.** `parts`, every part the server simulates as `PartInfo`: title, dry mass, whether it commands or decouples, tank volume, rated electrical figures and battery, and for an engine `EngineInfo` (class, vacuum thrust and specific impulse, gimbal range, propellants by volume, solid or not). For a parts-list popup (ENG-22, EDIT-36); the hover itself is not on the topic.
+
+**Seats.** A crewed part has `PartInfo.seats`, in seat order, each `SeatInfo { console, remote_command_bytes_per_s }`: `console` is `flight`, `engineering`, `remote`, or empty for a plain seat; the rate is what a pilot at a Remote Console generates, 0 for any other seat (`design/crew.md` CREW-8, `design/command.md` CMD-9). A seat is addressed by its index everywhere.
 
 **Shapes.** A part whose shape the player sets (the Payload part and the Payload Adapter, `design/payloads.md`) has `PartInfo.shape`: its kind (`payload`, `adapter`) and each dimension as `ShapeDim { key, min, max, default_value }`, in key order. The unit is in the key (`diameter_m`, `mass_kg`); a `_fraction` is of another dimension (a taper's length of the part's length, its end diameter of the part's diameter). A UI checks a value against the range before sending `SetPartShape`.
 
@@ -392,9 +396,14 @@ VesselCrew { vessel, parts: [CrewPart { part, seats: [CrewSeat { title, console,
 `TopicRef { kind: LAUNCH_SETUP, id: 0 }`: world scope. The launch the Launch dialog is setting up (`design/payloads.md` PAY-18; `ui-design.md` §7.8). `TopicAbsent` until a `SetLaunchDraft`; resent whole when the draft changes, when the craft files change, and, for the editor's document, when the document changes; absent again once a mission is launched or the draft is cleared (the dialog closed).
 
 ```
-LaunchDraft { launcher, payloads: [craft file name], name }
+LaunchDraft { launcher, payloads: [craft file name], name, crew: [SeatPick], set_crew }
   // launcher: a craft file's name; "" is the editor's open document.
   // payloads[i]: the craft file for slot i; "" is none. name: the vessel's; "" is default_name.
+  // set_crew: the player has chosen the crew, and it is exactly `crew` (none: an uncrewed launch);
+  //   false: the server's suggestion (CREW-14), and `crew` is not read.
+SeatPick { slot, part, seat, kerbal }
+  // slot 0: the launcher; n: payload slot n-1. part: the part's id in that craft's document or file.
+  // seat: its index. kerbal: a name; "" leaves the seat empty.
 LaunchSetup {
   draft                    // as the server holds it, slots filled in (PAY-21)
   launcher_title
@@ -403,6 +412,15 @@ LaunchSetup {
   stages: [CraftStage]     // the composed vehicle's, in firing order, each with its preview; `parts` empty
   mass                     // kg at launch; stages empty and 0 while it cannot be composed
   launchable, problem      // whether LaunchMission would launch it; if not, why (display text)
+  seats: [LaunchSeat]      // every seat of the composed vehicle: titled seats first, then untitled, each in part and seat order
+  available: [RosterKerbal { name, trait, veteran }]   // who can be picked: alive and in no vessel, in roster order
+}
+LaunchSeat {
+  slot, part, seat         // as SeatPick names it
+  part_title, payload      // the part's title; the payload craft's title, "" for the launcher's
+  title, console           // the seat's title ("" untitled); "flight", "engineering", "remote" or ""
+  kerbal                   // who sits there: the player's choice, or the suggestion while set_crew is false; "" for nobody
+  warnings: [text]         // what is odd about it, never refusing (CREW-15); the first row also carries the vehicle's own
 }
 LaunchSlot {
   slot, position           // index; "top" (on a stack node) or "side" (on a surface)
@@ -417,11 +435,12 @@ LaunchSlot {
 
 - The checks of a slot (`mass_kg` against `rating_kg`, `outside`, `interface_mismatch`) never make `launchable` false (PAY-17). An empty slot does ("Payload 2 has no craft", PAY-13); so does a Payload part or Payload Adapter that would go up in the composed craft ("Kerbal X carries a Payload Adapter", PAY-13); so does a craft chosen that is not a payload craft, or a file that cannot be read, named by its name.
 - The stages' figures are the editor's preview (§5.4, *Previews*) of the craft as composed.
+- **The crew** (`design/crew.md` CREW-2, CREW-14, CREW-15). A pick naming a seat the vehicle does not have is dropped. A draft that changes a slot's payload drops that slot's picks, even those sent with it, and suggests its seats again from the kerbals the other picks leave; the other slots' picks are kept where their seats still exist. Another launcher clears `crew` and `set_crew`. `draft` shows the result. A pick of a kerbal who is unknown, dead or not available, or one kerbal in two seats, makes `launchable` false with the reason, naming the kerbal ("Jebediah Kerman is not available"). The warnings never do.
 
 | Command | Effect | Refusals |
 |---|---|---|
 | `SetLaunchDraft { draft }` | Sets the launch being set up; with no `draft`, clears it, and `LAUNCH_SETUP` goes absent (the dialog sends this as it closes). With a launcher other than the draft's, each slot the draft leaves empty is filled with the craft last launched in it from that launcher in this server session (PAY-21; not saved). The frame precedes the result. | `INVALID_ARGUMENT`: more than 1024 payloads. |
-| `LaunchMission { draft }` | Launches the mission: the launcher with a payload craft in each slot, composed into one vessel (`design/payloads.md` PAY-9), named `name` or `default_name`, on the launch pad, its crew chosen as `Launch` chooses it; the game goes to flight. From the space centre a launcher craft file becomes the editor's document, as `OpenCraft` would open it, so that `RevertToEditor` opens it (PAY-16). | `UNAVAILABLE`: not in the space centre or the editor. `REFUSED`, with `problem`'s reason: it cannot be launched; nothing changes. |
+| `LaunchMission { draft }` | Launches the mission: the launcher with a payload craft in each slot, composed into one vessel (`design/payloads.md` PAY-9), named `name` or `default_name`, on the launch pad, its crew as the draft says (`set_crew`), or the server's suggestion; the game goes to flight. From the space centre a launcher craft file becomes the editor's document, as `OpenCraft` would open it, so that `RevertToEditor` opens it (PAY-16). | `UNAVAILABLE`: not in the space centre or the editor. `REFUSED`, with `problem`'s reason: it cannot be launched; nothing changes. |
 
 ## 6. Time-varying values
 

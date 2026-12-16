@@ -48,6 +48,8 @@ Open: terrain occlusion for endpoints on the ground (as in POW-66).
 
 **COMM-15.** Active flows sharing links divide link capacity by lexicographic max-min fairness (water-filling), bounded by each link's quantised rate, each flow's ceiling, and (for broadcasts) the broadcast's target rate.
 
+**COMM-19.** Stored commands ([`command.md`](command.md)) are broadcast on one topic, from home and from each vessel whose Remote Consoles generate more than its own store takes (CMD-9). A vessel broadcasts from itself as an endpoint: it reaches only what its antennas reach. A store receives on that topic from every broadcaster together.
+
 ## 5. What there is to know, and what the player controls
 
 **COMM-16.** In flight, each vessel has its path-to-home summary (whether a path exists, bottleneck rate, slowest hop, direct SNR and direct rate) and, per antenna, its deploy state, relay mode, power or tripped state, and current electrical draw.

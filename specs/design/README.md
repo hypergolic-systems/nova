@@ -9,8 +9,8 @@ These specs say what the game does: what the player sees and can do, and what th
 | Engines, propellants, thrust, ignition, gimbal, flameout | [`engines.md`](engines.md) | `ENG-` |
 | Electrical power | [`power.md`](power.md) | `POW-` |
 | Communications | [`comms.md`](comms.md) | `COMM-` |
-| Command: a probe's store of commands, authority | [`command.md`](command.md) | `CMD-` |
-| Crew: the roster, who flies, where they sit | [`crew.md`](crew.md) | `CREW-` |
+| Command: authority, a probe core's store of commands, remote consoles | [`command.md`](command.md) | `CMD-` |
+| Crew: the roster, seats and their consoles, who sits where | [`crew.md`](crew.md) | `CREW-` |
 | Science: instruments, files, storage, the archive | [`science.md`](science.md) | `SCI-` |
 | Heat: the heat bus, radiators, RTG heat | [`thermal.md`](thermal.md) | `THERM-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |

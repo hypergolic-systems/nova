@@ -309,7 +309,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
 | `[rcs]`, `[reaction_wheel]`, `[probe]` | Attitude hardware, the probe's stored-command ledger and SAS level. |
-| `[[seat]]`: `console`, `remote_command_bytes_per_s` | A crewed part's seats, in order (a seat is addressed by its index). `console` is what the seat faces: `flight` (Flight Controls), `engineering` (an Engineering Console, no effect yet) or `remote` (a Remote Console, which must give the `remote_command_bytes_per_s` a pilot there sends; no other seat may); absent, a plain seat. A part without `[[seat]]` tables has no seats. |
+| `[[seat]]`: `console`, `remote_command_bytes_per_s` | A crewed part's seats, in order (a seat is addressed by its index). `console` is what the seat faces: `flight` (Flight Controls), `engineering` (an Engineering Console, `design/crew.md` CREW-12) or `remote` (a Remote Console, which must give the `remote_command_bytes_per_s` a pilot there generates, `design/command.md` CMD-9; no other seat may); absent, a plain seat. A part without `[[seat]]` tables has no seats. |
 | `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's test load, a debugging aid and not a player feature. |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
