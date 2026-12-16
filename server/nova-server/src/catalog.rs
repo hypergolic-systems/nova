@@ -356,6 +356,8 @@ pub struct PartDef {
     pub rtg_heat: Option<RtgHeatDef>,
     /// A radiator (thermal.md THERM-2, THERM-3).
     pub radiator: Option<RadiatorDef>,
+    /// A probe core's store of commands (command.md CMD-1).
+    pub probe: Option<ProbeDef>,
     /// A solar panel (POW-10 to POW-12).
     pub solar: Option<SolarDef>,
     /// A light's constant draw, watts (POW-23); zero for none.
@@ -393,6 +395,18 @@ impl RtgHeatDef {
     pub fn capacity_j(&self) -> f64 {
         self.thermal_mass_j_per_k * self.max_temp_c
     }
+}
+
+/// A probe core's store of commands (command.md CMD-1 to CMD-4).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProbeDef {
+    pub capacity_bytes: f64,
+    /// Lost all the time, bytes a second.
+    pub decay_bytes_per_s: f64,
+    /// The most it takes from the network, bytes a second.
+    pub receive_bytes_per_s: f64,
+    /// What a whole unit of control input costs: a full throttle change.
+    pub input_cost_bytes: f64,
 }
 
 /// A radiator (thermal.md THERM-2, THERM-3).

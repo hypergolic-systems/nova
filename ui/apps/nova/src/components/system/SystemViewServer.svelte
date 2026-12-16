@@ -17,7 +17,9 @@
     describeFailure,
   } from '@nova/topic-client/core';
   import { DeployState } from '@nova/topic-client/proto';
-  import { useCommands, useTopic } from '@nova/topic-client/svelte';
+  import { useCommands, useSimClock, useTopic } from '@nova/topic-client/svelte';
+  import SegmentGauge from '../SegmentGauge.svelte';
+  import { commandFromServer } from './command-model';
   import { useStageOps } from '@dragonglass/telemetry/svelte';
   import { onDestroy } from 'svelte';
   import ComponentIcon from '../ComponentIcon.svelte';
@@ -133,12 +135,62 @@
 
   const refusal = $derived(commands.failure ? describeFailure(commands.failure) : null);
 
+  // The stores of commands (command.md CMD-8), evaluated on the clock.
+  const clock = useSimClock();
+  const command = $derived(
+    commandFromServer(comms.data && comms.data.vessel === vesselId ? comms.data : undefined, structure.data, clock.utAt(2)),
+  );
+  function fmtBytes(b: number): string {
+    return b >= 10_000 ? `${(b / 1000).toFixed(1)} kB` : `${Math.round(b)} B`;
+  }
+  function fmtBps(v: number): string {
+    return `${Math.abs(v) >= 10 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(2)} B/s`;
+  }
+  function fmtEta(s: number): string {
+    const t = Math.round(s);
+    if (t < 60) return `${t}s`;
+    if (t < 3600) return `${Math.floor(t / 60)}m ${String(t % 60).padStart(2, '0')}s`;
+    return `${Math.floor(t / 3600)}h ${String(Math.floor((t % 3600) / 60)).padStart(2, '0')}m`;
+  }
+
   $effect(() => {
-    hasContent = antennas.length > 0;
+    hasContent = antennas.length > 0 || command.stores.length > 0;
   });
 </script>
 
 <section class="sys" class:sys--stale={comms.stale}>
+  {#if command.stores.length > 0}
+  <Subheading title="Stored commands">
+    {#snippet summary()}
+      {#if !command.authority}
+        <span class="sys__chip sys__rate-neg" title="Its store is empty: its engines take no throttle (ENG-12)">NO AUTHORITY</span>
+      {/if}
+    {/snippet}
+    <ul class="cmd__list">
+      {#each command.stores as st (st.part)}
+        <li class="cmd" class:cmd--idle={!st.primary}>
+          <div class="cmd__head">
+            <span class="cmd__name">{st.title}{#if !st.primary} <em>(not in use)</em>{/if}</span>
+            <span class="cmd__amt">{fmtBytes(st.bytes)}<em>/{fmtBytes(st.capacity)}</em></span>
+          </div>
+          <SegmentGauge fraction={st.fraction} />
+          <dl class="cmd__flows">
+            <dt>Receive</dt><dd class:cmd__in={st.receive > 0}>{fmtBps(st.receive)}</dd>
+            <dt>Decay</dt><dd class:cmd__out={st.decay > 0}>{fmtBps(st.decay)}</dd>
+            <dt>Net</dt>
+            <dd class:cmd__in={st.net > 0} class:cmd__out={st.net < 0}>{st.net > 0 ? '▲ ' : st.net < 0 ? '▼ ' : ''}{fmtBps(st.net)}</dd>
+          </dl>
+          {#if st.eta}
+            <div class="cmd__eta" class:cmd__eta--warn={st.eta.to === 'empty' && st.fraction < 0.3}>
+              {st.eta.to} in {fmtEta(st.eta.seconds)}
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </Subheading>
+  {/if}
+
   {#if antennas.length > 0}
   <Subheading title="Communications">
     {#snippet summary()}
@@ -278,6 +330,27 @@
 </section>
 
 <style>
+  .cmd__list { list-style: none; margin: 0; padding: 0 0 6px; }
+  .cmd { padding: 4px 10px 6px 14px; display: flex; flex-direction: column; gap: 4px; }
+  .cmd--idle { opacity: 0.6; }
+  .cmd__head { display: flex; align-items: baseline; gap: 6px; font-size: 11px; }
+  .cmd__name { flex: 1 1 auto; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmd__name em, .cmd__amt em { font-style: normal; color: var(--fg-mute); }
+  .cmd__amt { font-variant-numeric: tabular-nums; }
+  .cmd__flows {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 1px 10px;
+    margin: 0;
+    font-size: 10px;
+  }
+  .cmd__flows dt { color: var(--fg-dim); letter-spacing: 0.12em; text-transform: uppercase; }
+  .cmd__flows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; color: var(--fg-dim); }
+  .cmd__in { color: var(--flow-in) !important; }
+  .cmd__out { color: var(--flow-out) !important; }
+  .cmd__eta { font-size: 10px; color: var(--fg-dim); }
+  .cmd__eta--warn { color: var(--warn); }
+
   .sys {
     display: flex;
     flex-direction: column;

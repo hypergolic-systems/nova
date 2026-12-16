@@ -553,7 +553,7 @@ impl Layout {
                 processes.push((ProcessKey::FuelCell(part.id), cell.watts));
             }
             if let Some(engine) = &def.engine {
-                let demand = crate::world::engine_demand(vessel, part);
+                let demand = crate::world::engine_demand(vessel, part, ut);
                 let mut p = Process::load(CLASS_ENGINE).named("engine").demand(demand);
                 for (name, flow) in engine.max_volume_flows() {
                     p = p.input(fluids.stage(&mut b, stage, name), flow);
@@ -602,6 +602,11 @@ fn next_local_change(vessel: &Vessel, ut: f64) -> f64 {
         {
             next = next.min(catalog::rtg_decay(half_life, since, ut).1);
         }
+        // A store of commands reaching empty or full: emptied, the vessel
+        // loses its authority (CMD-5).
+        if let Some(end) = p.commands.and_then(|l| l.bound()).filter(|t| *t > ut) {
+            next = next.min(end);
+        }
     }
     next
 }
@@ -613,6 +618,12 @@ fn settle_deploys(vessel: &mut Vessel, ut: f64) -> (Vec<PartId>, bool) {
     let mut antenna_settled = false;
     for p in &mut vessel.parts {
         let mut hit = false;
+        // A store of commands at a bound stays there (CMD-3).
+        if let Some(l) = p.commands.as_mut().filter(|l| l.bound().is_some_and(|t| t <= ut)) {
+            l.rebase(ut);
+            hit = true;
+            antenna_settled = true;
+        }
         if p.deploy.as_mut().is_some_and(|d| d.settle(ut)) {
             hit = true;
         }
@@ -1199,7 +1210,7 @@ impl GroupSim {
         let fraction = crate::world::solar_fraction(vessel);
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
-                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p)),
+                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p, now)),
                 ProcessKey::Generator(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
                 ProcessKey::Solar(part) => match vessel.part(part) {
                     Some(p) if p.deploy.as_ref().is_none_or(|d| d.generating()) => fraction,

@@ -238,6 +238,9 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     reference_ut: since,
                     heat: p.rtg_heat.as_ref().map(|h| pb::AccumulatorState { contents: h.at(ut, f64::INFINITY), segment: segment(h) }),
                 }),
+                // What the store holds; its refill is the network's, worked
+                // out again after a load (CMD-7).
+                probe: p.commands.map(|l| pb::ProbeState { command_baseline_bytes: l.at(ut), command_baseline_ut: ut }),
                 solar_panel: p.deploy.as_ref().filter(|_| p.def().is_some_and(|d| d.solar.is_some())).map(|d| pb::SolarPanelState {
                     is_deployed: d.generating(),
                     position: segment(&d.position),
@@ -428,6 +431,16 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             }
             None => None,
         };
+        let commands = match def.as_deref().and_then(|d| d.probe.as_ref()) {
+            Some(probe) => {
+                let saved = st.and_then(|s| s.probe.as_ref());
+                let bytes = finite(saved.map_or(probe.capacity_bytes, |s| s.command_baseline_bytes), "stored commands")?.clamp(0.0, probe.capacity_bytes);
+                let mut l = crate::world::Ledger { level: Level::constant(ut, bytes), capacity: probe.capacity_bytes, refill: 0.0, decay: probe.decay_bytes_per_s };
+                l.rebase(ut);
+                Some(l)
+            }
+            None => None,
+        };
         let rtg_heat = match def.as_deref().and_then(|d| d.rtg_heat.as_ref()) {
             Some(h) => {
                 let saved = st.and_then(|s| s.rtg.as_ref()).and_then(|r| r.heat.as_ref());
@@ -472,6 +485,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             fuel_cell_running: cell.is_some_and(|f| f.is_active),
             manifold,
             rtg_heat,
+            commands,
             rtg_since,
             deploy,
             antenna_deploy,

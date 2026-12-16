@@ -376,6 +376,8 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 /// How often, in seconds of server time, a burning stage's figures are
 /// worked out again (topic-protocol §5.7).
 const FIGURES_REFRESH: f64 = 1.0;
+/// The network topic stored commands travel on (command.md CMD-2).
+const COMMAND_TOPIC: &str = "StoredCommands";
 
 pub struct Core {
     cfg: Config,
@@ -393,6 +395,10 @@ pub struct Core {
     sims: Sims,
     /// World-level communications network (COMM-1..COMM-16).
     comms: crate::comms::CommsNetwork,
+    /// Stored commands' traffic on the network (command.md CMD-2): home's
+    /// broadcast, and a vessel's receive job for its store.
+    command_broadcast: Option<crate::comms::JobId>,
+    command_jobs: BTreeMap<VesselId, crate::comms::JobId>,
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
     clock: Clock,
@@ -545,6 +551,8 @@ impl Core {
             world,
             sims: Sims::new(),
             comms,
+            command_broadcast: None,
+            command_jobs: BTreeMap::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
             awaiting_frame: false,
@@ -779,6 +787,7 @@ impl Core {
     /// vessel's local electrical simulation (COMM-6, COMM-7, COMM-8).
     fn sync_comms(&mut self) {
         let ut = self.world.ut;
+        self.sync_command_jobs();
         for _ in 0..16 {
             if !self.comms.needs_solve_at(&self.world, &self.bodies, ut, &self.bubble) {
                 break;
@@ -798,6 +807,60 @@ impl Core {
             }
             let changes = self.sims.sync(&mut self.world, &self.bodies);
             self.note_changed(changes);
+        }
+        self.apply_command_refill();
+    }
+
+    /// The network's jobs for stored commands, in line with the vessels
+    /// that have a store (CMD-2): one broadcast from home, and a receive
+    /// job per vessel up to its primary core's ceiling.
+    fn sync_command_jobs(&mut self) {
+        use crate::comms::{CommsJob, EndpointId};
+        let Some(home) = self.comms.home() else { return };
+        if self.command_broadcast.is_none_or(|id| self.comms.job(id).is_none()) {
+            self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
+        }
+        let wanted: BTreeMap<VesselId, f64> = self
+            .world
+            .vessels
+            .values()
+            .filter_map(|v| {
+                let rate = v.primary_probe()?.def()?.probe.as_ref()?.receive_bytes_per_s;
+                (rate > 0.0).then_some((v.id, rate * 8.0))
+            })
+            .collect();
+        let stale: Vec<VesselId> = self.command_jobs.keys().copied().filter(|v| !wanted.contains_key(v)).collect();
+        for v in stale {
+            if let Some(id) = self.command_jobs.remove(&v) {
+                self.comms.cancel(id);
+            }
+        }
+        for (v, bps) in wanted {
+            if self.command_jobs.get(&v).is_none_or(|id| self.comms.job(*id).is_none()) {
+                let id = self.comms.submit(CommsJob::receive(EndpointId::Vessel(v), COMMAND_TOPIC, bps));
+                self.command_jobs.insert(v, id);
+            }
+        }
+    }
+
+    /// What the network delivers to each store, as its refill (CMD-2).
+    fn apply_command_refill(&mut self) {
+        let ut = self.world.ut;
+        let jobs: Vec<(VesselId, f64)> = self
+            .command_jobs
+            .iter()
+            .map(|(v, id)| (*v, self.comms.job(*id).map_or(0.0, |j| j.allocated_rate_bps()) / 8.0))
+            .collect();
+        for (vid, refill) in jobs {
+            let Some(v) = self.world.vessels.get_mut(&vid) else { continue };
+            let Some(l) = v.primary_probe_mut().and_then(|p| p.commands.as_mut()) else { continue };
+            if (l.refill - refill).abs() > 1e-9 {
+                l.refill = refill;
+                l.rebase(ut);
+                v.dirty = true;
+                self.pending.comms.insert(vid);
+                self.pending.propulsion.insert(vid);
+            }
         }
     }
 
@@ -870,7 +933,7 @@ impl Core {
     /// Whether an engine on the vessel is giving thrust.
     fn burning(&self, vessel: VesselId) -> bool {
         self.world.vessels.get(&vessel).is_some_and(|v| {
-            v.parts.iter().any(|p| world::engine_state(v, p) == world::EngineState::Burning)
+            v.parts.iter().any(|p| world::engine_state(v, p, self.world.ut) == world::EngineState::Burning)
         })
     }
 
@@ -1863,6 +1926,18 @@ impl Core {
                 if controls.throttle.is_finite() {
                     let throttle = controls.throttle.clamp(0.0, 1.0);
                     if throttle != v.throttle {
+                        // A change of throttle costs stored commands (CMD-4);
+                        // with too few the store empties and the vessel
+                        // cannot throttle (CMD-5).
+                        let ut = self.world.ut;
+                        let delta = (throttle - v.throttle).abs();
+                        if let Some(p) = v.primary_probe_mut() {
+                            let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * delta;
+                            if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
+                                l.spend(ut, cost);
+                                self.pending.comms.insert(target);
+                            }
+                        }
                         v.throttle = throttle;
                         v.dirty = true;
                         self.pending.propulsion.insert(target);

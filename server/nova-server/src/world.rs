@@ -264,6 +264,61 @@ pub struct Devices {
     pub rtg_outlet: f64,
 }
 
+/// A probe core's store of commands, bytes (command.md CMD-1 to CMD-4):
+/// a level that refills at what the network delivers and decays, never
+/// below empty or above its capacity.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Ledger {
+    pub level: Level,
+    pub capacity: f64,
+    /// Bytes a second the network delivers now (CMD-2).
+    pub refill: f64,
+    pub decay: f64,
+}
+
+impl Ledger {
+    pub fn full(ut: f64, capacity: f64, decay: f64) -> Ledger {
+        let mut l = Ledger { level: Level::constant(ut, capacity), capacity, refill: 0.0, decay };
+        l.rebase(ut);
+        l
+    }
+
+    pub fn at(&self, ut: f64) -> f64 {
+        self.level.at(ut, self.capacity)
+    }
+
+    /// Start a new segment at `ut` from what it holds then: changing at
+    /// refill less decay, unless it is at a bound it would pass.
+    pub fn rebase(&mut self, ut: f64) {
+        let value = self.at(ut);
+        let net = self.refill - self.decay;
+        let rate = if (value >= self.capacity && net > 0.0) || (value <= 0.0 && net < 0.0) { 0.0 } else { net };
+        self.level = Level { ut, value, rate };
+    }
+
+    /// When it reaches a bound on its present segment, if it does.
+    pub fn bound(&self) -> Option<f64> {
+        let l = &self.level;
+        if l.rate > 0.0 {
+            Some(l.ut + (self.capacity - l.value) / l.rate)
+        } else if l.rate < 0.0 {
+            Some(l.ut + l.value / -l.rate)
+        } else {
+            None
+        }
+    }
+
+    /// Spend `bytes` at `ut`, all of them or, short, what there is
+    /// (CMD-4). Whether there were enough.
+    pub fn spend(&mut self, ut: f64, bytes: f64) -> bool {
+        let value = self.at(ut);
+        let enough = value >= bytes;
+        self.level = Level { ut, value: (value - bytes).max(0.0), rate: 0.0 };
+        self.rebase(ut);
+        enough
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub id: PartId,
@@ -303,6 +358,8 @@ pub struct Part {
     /// RTGs: the heat their own mass holds, joules (THERM-4); its
     /// temperature is this over the thermal mass.
     pub rtg_heat: Option<Level>,
+    /// Probe cores with a store of commands (command.md).
+    pub commands: Option<Ledger>,
     /// Panels and radiators that unfold.
     pub deploy: Option<Deploy>,
     /// Antennas that unfold (COMM-3).
@@ -501,6 +558,26 @@ impl Vessel {
     }
 
     /// Whether it has a command part: the player can fly it.
+    /// The probe core whose store of commands is the vessel's: the one
+    /// with the largest store (CMD-6). `None`: no core has one.
+    pub fn primary_probe(&self) -> Option<&Part> {
+        self.parts
+            .iter()
+            .filter(|p| p.commands.is_some())
+            .max_by(|a, b| a.commands.unwrap().capacity.total_cmp(&b.commands.unwrap().capacity).then(b.id.cmp(&a.id)))
+    }
+
+    pub fn primary_probe_mut(&mut self) -> Option<&mut Part> {
+        let id = self.primary_probe()?.id;
+        self.part_mut(id)
+    }
+
+    /// Whether the vessel can be commanded at `ut`: it has no store of
+    /// commands to run out of, or its store is not empty (CMD-5).
+    pub fn authority(&self, ut: f64) -> bool {
+        self.primary_probe().and_then(|p| p.commands).is_none_or(|l| l.at(ut) > 0.0)
+    }
+
     pub fn controllable(&self) -> bool {
         self.parts.iter().any(|p| p.def().is_some_and(|d| d.command))
     }
@@ -836,12 +913,14 @@ pub fn tank_feeds_stage(tank_stage: i32, feeds: &[i32], consumer_stage: i32) -> 
 /// that has been staged follows its vessel's throttle. A solid motor burns
 /// at full from the moment it is staged until its propellant is gone,
 /// whatever the throttle says and whichever vessel it ends up on.
-pub fn engine_demand(vessel: &Vessel, part: &Part) -> f64 {
+pub fn engine_demand(vessel: &Vessel, part: &Part, ut: f64) -> f64 {
     if !part.ignited || part.shut_down {
         return 0.0;
     }
     match part.def().and_then(|d| d.engine.as_ref()) {
         Some(e) if e.solid => 1.0,
+        // A probe that has run out of commands cannot throttle (ENG-12, CMD-5).
+        Some(_) if !vessel.authority(ut) => 0.0,
         Some(_) => vessel.throttle.clamp(0.0, 1.0),
         None => 0.0,
     }
@@ -862,12 +941,12 @@ pub enum EngineState {
 
 /// An engine's state, from [`engine_demand`] and the thrust the solver
 /// gives it: the one rule for it.
-pub fn engine_state(vessel: &Vessel, part: &Part) -> EngineState {
+pub fn engine_state(vessel: &Vessel, part: &Part, ut: f64) -> EngineState {
     if !part.ignited || part.shut_down {
         EngineState::Off
     } else if part.thrust_fraction > 0.0 {
         EngineState::Burning
-    } else if engine_demand(vessel, part) > 0.0 {
+    } else if engine_demand(vessel, part, ut) > 0.0 {
         EngineState::FlamedOut
     } else {
         EngineState::Idle
@@ -1013,6 +1092,8 @@ impl World {
                 rtg_since: pd.rtg_half_life.map(|_| ut),
                 // It starts cold (THERM-4).
                 rtg_heat: pd.rtg_heat.as_ref().map(|_| Level::constant(ut, 0.0)),
+                // Full at launch (CMD-7).
+                commands: pd.probe.as_ref().map(|p| Ledger::full(ut, p.capacity_bytes, p.decay_bytes_per_s)),
                 // A fresh flight starts with every panel, folding radiator
                 // and deployable antenna folded (POW-12, THERM-3, COMM-3).
                 deploy: pd

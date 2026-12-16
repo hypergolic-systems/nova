@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 19;
+  PROTOCOL_VERSION_CURRENT = 20;
 }
 
 // ---------------------------------------------------------------------------
@@ -667,6 +667,20 @@ message VesselComms {
   double direct_rate_bps = 11;
   double direct_max_rate_bps = 12;
   repeated AntennaStatus antennas = 13;
+  // Each probe core's store of commands (specs/design/command.md CMD-8).
+  repeated CommandStore stores = 14;
+  // Whether the vessel can be commanded now: it has no store, or its
+  // primary core's is not empty (CMD-5).
+  bool authority = 15;
+}
+
+message CommandStore {
+  uint32 part = 1;
+  Ramp held = 2;          // bytes, against `max` (its capacity)
+  double capacity = 3;
+  double refill = 4;      // bytes a second the network delivers now (CMD-2)
+  double decay = 5;       // bytes a second lost all the time (CMD-3)
+  bool primary = 6;       // the vessel's store (CMD-6); the others do nothing
 }
 
 message AntennaStatus {

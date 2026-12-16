@@ -158,14 +158,14 @@
 //! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
 //! deploy_animation = "Deploy"    # optional: it unfolds
 //!
-//! # Inert components, each one table:
-//!
-//! [probe]                    # an uncrewed core's control over a link
+//! [probe]                    # a store of commands (command.md); sas_level unused
 //! sas_level = 2
 //! command_capacity_bytes = 2000
 //! command_decay_bytes_per_s = 0.1667
 //! command_receive_bytes_per_s = 100
-//! input_cost_bytes_per_s = 50
+//! input_cost_bytes_per_s = 50   # a whole throttle change costs this many bytes
+//!
+//! # Inert components, each one table:
 //!
 //! [reaction_wheel]
 //! pitch_torque_nm = 5000
@@ -314,7 +314,6 @@ use crate::catalog::{
 /// Components a definition can declare that the server does not simulate
 /// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
 pub const INERT_COMPONENTS: &[&str] = &[
-    "probe",
     "reaction_wheel",
     "rcs",
     "ion_engine",
@@ -1157,6 +1156,19 @@ fn part(
         def.rtg_half_life = Some(half_life * SECONDS_PER_DAY);
         let _ = table;
     }
+    if let Some(probe) = &doc.probe {
+        let _ = declared("probe", probe.span())?;
+        let p = probe.get_ref();
+        if !(p.command_capacity_bytes > 0.0) {
+            return Err(place.problem(probe.span(), "`probe.command_capacity_bytes` is a number above zero"));
+        }
+        def.probe = Some(crate::catalog::ProbeDef {
+            capacity_bytes: p.command_capacity_bytes,
+            decay_bytes_per_s: p.command_decay_bytes_per_s,
+            receive_bytes_per_s: p.command_receive_bytes_per_s,
+            input_cost_bytes: p.input_cost_bytes_per_s,
+        });
+    }
     if let Some(radiator) = &doc.radiator {
         let _ = declared("radiator", radiator.span())?;
         let r = radiator.get_ref();
@@ -1206,8 +1218,7 @@ fn part(
             deploy,
         });
     }
-    let spans: [(&str, Option<Range<usize>>); 10] = [
-        ("probe", doc.probe.as_ref().map(Spanned::span)),
+    let spans: [(&str, Option<Range<usize>>); 9] = [
         ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
         ("rcs", doc.rcs.as_ref().map(Spanned::span)),
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),

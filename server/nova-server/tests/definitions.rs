@@ -291,12 +291,12 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.radiator.is_some()), 6, "every radiator is simulated (thermal.md THERM-2)");
     assert_eq!(with(&|p| p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())), 3, "three fold (THERM-3)");
     assert_eq!(with(&|p| p.rtg_heat.is_some()), 1, "the RTG's heat (POW-67, THERM-4)");
+    assert_eq!(with(&|p| p.probe.is_some()), 1, "the one core with a store of commands (command.md CMD-1)");
     let inert = |kind: &str| with(&|p| p.inert.contains_key(kind));
     let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).collect();
     assert_eq!(
         counts,
         vec![
-            ("probe", 1),
             ("reaction_wheel", 27),
             ("rcs", 18),
             ("ion_engine", 1),

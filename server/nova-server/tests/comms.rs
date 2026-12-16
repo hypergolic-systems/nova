@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
-use nova_server::catalog::{AntennaDef, Catalog, CraftDef, CraftPart, DeployDef, PartDef, SolarDef};
+use nova_server::catalog::{AntennaDef, Catalog, CraftDef, CraftPart, DeployDef, PartDef, ProbeDef, SolarDef};
 use nova_server::comms::{CommsJob, EndpointId, JobStatus};
 use nova_server::core::{Config, Core, Input};
 use nova_server::world::{Kinematics, Orbit, Scene, Situation, VesselId, World};
@@ -170,6 +170,22 @@ impl Rig {
         self.control(cp::client_to_server::Kind::Frame(frame));
     }
 
+    /// A frame with KSP's throttle for the active vessel.
+    fn frame_throttle(&mut self, ut: f64, throttle: f64) {
+        self.seq += 1;
+        self.ut = ut;
+        let frame = cp::FrameInput {
+            seq: self.seq,
+            epoch: self.core.epoch(),
+            ut,
+            warp_rate: 1.0,
+            paused: false,
+            controls: Some(cp::Controls { vessel: 0, throttle, ..Default::default() }),
+            ..Default::default()
+        };
+        self.control(cp::client_to_server::Kind::Frame(frame));
+    }
+
     fn step_to(&mut self, target_ut: f64, dt: f64) {
         while self.ut + dt < target_ut {
             let next = self.ut + dt;
@@ -196,6 +212,22 @@ fn test_catalog() -> Catalog {
             command: true,
             load_watts: 5.0,
             battery: Some(100_000.0),
+            ..Default::default()
+        },
+    );
+    // A probe core with a store of commands (command.md): 2000 bytes, a
+    // ceiling of 100 bytes a second from the network, 50 bytes for a whole
+    // throttle change.
+    add(
+        &mut cat,
+        PartDef {
+            name: "cmdCore".into(),
+            title: "Command Probe Core".into(),
+            dry_mass: 100.0,
+            command: true,
+            load_watts: 5.0,
+            battery: Some(100_000.0),
+            probe: Some(ProbeDef { capacity_bytes: 2000.0, decay_bytes_per_s: 0.5, receive_bytes_per_s: 100.0, input_cost_bytes: 50.0 }),
             ..Default::default()
         },
     );
@@ -911,4 +943,89 @@ fn comm18_pow28_editor_relay_budget_undo_launch_and_save_roundtrip() {
     let encoded = nova_server::save::encode(rig.core.world());
     let decoded = nova_server::save::decode_with(rig.core.catalog(), &encoded).unwrap();
     assert!(decoded.vessels[&v].parts[1].antenna_relay);
+}
+
+
+fn store(rig: &Rig, v: VesselId) -> tp::CommandStore {
+    rig.comms[&v].stores.iter().find(|s| s.primary).cloned().expect("a store of commands")
+}
+
+fn held(s: &tp::CommandStore, ut: f64) -> f64 {
+    let r = s.held.as_ref().unwrap();
+    (r.value + r.rate * (ut - r.ut)).clamp(0.0, s.capacity)
+}
+
+/// CMD-1, CMD-2, CMD-3, CMD-4, CMD-7: a probe's store starts full, a throttle
+/// change costs bytes, and the store refills at what the network delivers,
+/// up to the core's ceiling, less its decay.
+#[test]
+fn cmd_1_to_4_a_store_starts_full_pays_for_throttle_changes_and_refills_over_the_link() {
+    let cat = test_catalog();
+    let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+    let d = ksc_dir(&cat, &bodies, 0.0);
+    let mut world = World::new("store");
+    let pos = [d[0] * 1_200_000.0, d[1] * 1_200_000.0, d[2] * 1_200_000.0];
+    let v = place_vessel(&mut world, &cat, &craft_of("Probe", &[("cmdCore", false), ("dish100w", false)]), pos);
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("store", cat);
+    rig.load_world("store", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+
+    let s = store(&rig, v);
+    assert_eq!(held(&s, 0.0), 2000.0, "full at launch (CMD-7)");
+    assert!(rig.comms[&v].authority);
+
+    // A whole throttle change costs 50 bytes (CMD-4).
+    rig.frame_throttle(0.5, 1.0);
+    let s = store(&rig, v);
+    // Full and refilling, it held at its capacity until then.
+    assert!((held(&s, 0.5) - (2000.0 - 50.0)).abs() < 1e-6, "{}", held(&s, 0.5));
+    // It refills from home at its ceiling, 100 bytes a second, less its
+    // decay, while the link can carry it (CMD-2, CMD-3).
+    assert!((s.refill - 100.0).abs() < 1e-6, "refill {}", s.refill);
+    assert!((s.held.as_ref().unwrap().rate - (100.0 - 0.5)).abs() < 1e-6);
+    // And never above its capacity.
+    rig.step_to(10.0, 1.0);
+    assert_eq!(held(&store(&rig, v), 10.0), 2000.0);
+}
+
+/// CMD-5, ENG-12: with no link the store runs down, and an empty store
+/// takes the vessel's authority: its liquid engines take no throttle.
+#[test]
+fn cmd_5_eng_12_an_empty_store_takes_the_probes_authority_and_its_engines_take_no_throttle() {
+    let cat = test_catalog();
+    let mut world = World::new("dark");
+    // No antenna: nothing refills it.
+    let v = place_vessel(&mut world, &cat, &craft_of("Dark", &[("cmdCore", false)]), [0.0, 0.0, -1_200_000.0]);
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("dark", cat.clone());
+    rig.load_world("dark", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+    // Forty whole throttle changes spend its 2000 bytes.
+    let mut ut = 0.0;
+    for i in 0..41 {
+        ut += 0.02;
+        rig.frame_throttle(ut, if i % 2 == 0 { 1.0 } else { 0.0 });
+    }
+    let s = store(&rig, v);
+    assert_eq!(held(&s, ut), 0.0, "spent");
+    assert!(!rig.comms[&v].authority, "no authority with an empty store (CMD-5)");
+
+    // An ignited liquid engine on such a vessel asks for nothing (ENG-12); a
+    // solid motor burns on.
+    let w = rig.core.world();
+    let vessel = &w.vessels[&v];
+    let mut engine = vessel.parts[0].clone();
+    let mut def = (**engine.def.as_ref().unwrap()).clone();
+    def.engine = cat.part("boosterEngine").unwrap().engine.clone();
+    engine.def = Some(Arc::new(def.clone()));
+    engine.ignited = true;
+    assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 0.0);
+    def.engine.as_mut().unwrap().solid = true;
+    engine.def = Some(Arc::new(def));
+    assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 1.0, "a solid motor is no command");
 }

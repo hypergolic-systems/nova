@@ -586,8 +586,9 @@ fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
     pb::Deploy { state: state as i32, position: Some(ramp(&d.position, 1.0)), retractable }
 }
 
-fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork) -> Payload {
+fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
     let s = net.summary(v.id);
+    let primary = v.primary_probe().map(|p| p.id);
     let antennas = v
         .parts
         .iter()
@@ -625,11 +626,25 @@ fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork) -> Payload {
         direct_rate_bps: s.map_or(0.0, |x| x.direct_rate_bps),
         direct_max_rate_bps: s.map_or(0.0, |x| x.direct_max_rate_bps),
         antennas,
+        stores: v
+            .parts
+            .iter()
+            .filter_map(|p| p.commands.map(|l| (p, l)))
+            .map(|(p, l)| pb::CommandStore {
+                part: p.id,
+                held: Some(ramp(&l.level, l.capacity)),
+                capacity: l.capacity,
+                refill: l.refill,
+                decay: l.decay,
+                primary: primary == Some(p.id),
+            })
+            .collect(),
+        authority: v.authority(ut),
     })
 }
 
 /// A vessel's engines and what each is doing (ENG-20).
-fn propulsion_payload(v: &Vessel) -> Payload {
+fn propulsion_payload(v: &Vessel, ut: f64) -> Payload {
     use crate::world::EngineState as S;
     Payload::Propulsion(pb::VesselPropulsion {
         vessel: v.id,
@@ -639,7 +654,7 @@ fn propulsion_payload(v: &Vessel) -> Payload {
             .filter_map(|p| p.def().and_then(|d| d.engine.as_ref()).map(|e| (p, e)))
             .map(|(p, e)| pb::EngineStatus {
                 part: p.id,
-                state: match crate::world::engine_state(v, p) {
+                state: match crate::world::engine_state(v, p, ut) {
                     S::Off => pb::EngineState::Off,
                     S::Idle => pb::EngineState::Idle,
                     S::Burning => pb::EngineState::Burning,
@@ -741,11 +756,11 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselComms => match world.vessels.get(&id) {
-            Some(v) => data(sub, false, comms_payload(v, view.comms)),
+            Some(v) => data(sub, false, comms_payload(v, view.comms, world.ut)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
-            Some(v) => data(sub, false, propulsion_payload(v)),
+            Some(v) => data(sub, false, propulsion_payload(v, world.ut)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselThermal => match world.vessels.get(&id) {
