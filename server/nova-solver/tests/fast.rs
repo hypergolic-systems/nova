@@ -386,3 +386,74 @@ fn a_large_demand_change_rebuilds() {
     common::close(s.activity[small.0], 2.0);
     common::close(s.activity[other.0], 4.0);
 }
+
+/// Issue #139: toggling a demand or emptying a store in a multi-stage block
+/// shifts the number of fill rounds / witness LPs. Replaying cached bases by
+/// logical LP identity instead of a flat call counter must keep warm re-solves
+/// from spiking simplex iterations above a cold solve.
+#[test]
+fn warm_resolve_does_not_desync_bases_when_lp_count_shifts() {
+    for (label, problem, empty_store) in [
+        ("comms(100,35) demand*", gen::comms_network(100, 35), false),
+        ("comms(100,27) empty", gen::comms_network(100, 27), true),
+        ("comms(200,36) demand*", gen::comms_network(200, 36), false),
+    ] {
+        let mut solver = Solver::with_options(&problem, STRICT);
+        let t0 = std::time::Instant::now();
+        let ref_sol = solver.solve().expect("cold solve");
+        let cold_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let cold_iters = solver.stats().simplex_iterations;
+        let cold_lps = solver.stats().lp_solves;
+
+        let mut worst_iters = 0i64;
+        let mut worst_ms = 0.0f64;
+        let mut lp_counts = Vec::new();
+        if empty_store {
+            let busiest = (0..problem.stores.len())
+                .max_by(|&a, &b| ref_sol.discharge[a].partial_cmp(&ref_sol.discharge[b]).unwrap())
+                .unwrap();
+            let level = problem.stores[busiest].level;
+            for i in 0..4 {
+                let value = if i % 2 == 0 { 0.0 } else { level };
+                solver.set_level(StoreId(busiest), value);
+                let t = std::time::Instant::now();
+                let s = solver.solve().expect("warm solve");
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                worst_iters = worst_iters.max(solver.stats().simplex_iterations);
+                worst_ms = worst_ms.max(ms);
+                lp_counts.push((solver.stats().lp_solves, solver.stats().simplex_iterations, ms));
+                let changed = solver.problem().clone();
+                assert_same(&changed, &s, &fast_strict(&changed), label);
+            }
+        } else {
+            let largest = (0..solver.blocks()).max_by_key(|&b| solver.block_len(b));
+            let p = (0..problem.processes.len())
+                .find(|&p| {
+                    let q = &problem.processes[p];
+                    q.demand > 0.0 && !q.inputs.is_empty() && solver.block_of(ProcessId(p)) == largest
+                })
+                .unwrap();
+            let d = problem.processes[p].demand;
+            for i in 0..4 {
+                let value = if i % 2 == 0 { 0.0 } else { d };
+                solver.set_demand(ProcessId(p), value);
+                let t = std::time::Instant::now();
+                let s = solver.solve().expect("warm solve");
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                worst_iters = worst_iters.max(solver.stats().simplex_iterations);
+                worst_ms = worst_ms.max(ms);
+                lp_counts.push((solver.stats().lp_solves, solver.stats().simplex_iterations, ms));
+                let changed = solver.problem().clone();
+                assert_same(&changed, &s, &fast_strict(&changed), label);
+            }
+        }
+        eprintln!(
+            "{label}: cold={cold_lps} LPs, {cold_iters} iters ({cold_ms:.2} ms); warm steps={lp_counts:?}"
+        );
+        assert!(
+            worst_iters <= cold_iters,
+            "{label}: warm simplex iterations ({worst_iters}) exceeded cold ({cold_iters}); steps={lp_counts:?}"
+        );
+        let _ = worst_ms;
+    }
+}
