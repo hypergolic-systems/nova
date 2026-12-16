@@ -271,7 +271,7 @@ impl Piece {
         }
         let dirs = directions();
         let opp = opposites();
-        let support = |pts: &[V3]| -> Vec<f64> {
+        let offsets_of = |pts: &[V3]| -> Vec<f64> {
             dirs.iter()
                 .map(|d| {
                     pts.iter()
@@ -280,8 +280,9 @@ impl Piece {
                 })
                 .collect()
         };
-        let mut points = points.to_vec();
-        let mut offsets = support(&points);
+        // Only support points matter: at most one per direction is kept.
+        let mut points = support_points(points);
+        let mut offsets = offsets_of(&points);
         // Each thin pair ±d once (k < its opposite), padded on both sides.
         let pads: Vec<(usize, f64)> = (0..dirs.len())
             .filter(|&k| k < opp[k])
@@ -291,15 +292,16 @@ impl Piece {
             })
             .collect();
         if !pads.is_empty() {
-            let original = std::mem::take(&mut points);
-            for p in &original {
-                points.push(*p);
+            let mut padded = Vec::with_capacity(points.len() * (1 + 2 * pads.len()));
+            for p in &points {
+                padded.push(*p);
                 for &(k, pad) in &pads {
-                    points.push(add(*p, scale(dirs[k], pad)));
-                    points.push(sub(*p, scale(dirs[k], pad)));
+                    padded.push(add(*p, scale(dirs[k], pad)));
+                    padded.push(sub(*p, scale(dirs[k], pad)));
                 }
             }
-            offsets = support(&points);
+            offsets = offsets_of(&padded);
+            points = support_points(&padded);
         }
         Some(Piece {
             points,
@@ -348,6 +350,9 @@ impl Piece {
         for (n, h) in self.normals.iter().zip(&self.offsets) {
             let along = n[axis];
             let room = h - dot(*n, o);
+            if !room.is_finite() {
+                return None;
+            }
             if along.abs() < 1e-15 {
                 if room < 0.0 {
                     return None;
@@ -360,6 +365,25 @@ impl Piece {
         }
         (from <= to && from.is_finite() && to.is_finite()).then_some((from, to))
     }
+}
+
+/// The support points of `points` along [`directions`]: for each direction
+/// the point furthest along it, first-found order, no duplicates (at most
+/// 162). Empty for no points.
+fn support_points(points: &[V3]) -> Vec<V3> {
+    let mut out: Vec<V3> = Vec::new();
+    for d in directions() {
+        let best = points
+            .iter()
+            .copied()
+            .max_by(|a, b| dot(*d, *a).total_cmp(&dot(*d, *b)));
+        if let Some(best) = best {
+            if !out.contains(&best) {
+                out.push(best);
+            }
+        }
+    }
+    out
 }
 
 /// A part's shape in one state: its convex pieces, in the part's axes.
@@ -375,20 +399,10 @@ pub mod test_shapes {
     use std::f64::consts::PI;
 
     /// The support points of `points` along [`directions`], first-found
-    /// order, no duplicates: what a client sends for a mesh.
+    /// order, no duplicates: what a client sends for a mesh. Empty for no
+    /// points.
     pub fn support(points: &[V3]) -> Vec<V3> {
-        let mut out: Vec<V3> = Vec::new();
-        for d in directions() {
-            let best = points
-                .iter()
-                .copied()
-                .max_by(|a, b| dot(*d, *a).total_cmp(&dot(*d, *b)))
-                .expect("support of no points");
-            if !out.contains(&best) {
-                out.push(best);
-            }
-        }
-        out
+        support_points(points)
     }
 
     /// A sphere of radius `r` about the origin: an icosahedron subdivided
@@ -655,6 +669,53 @@ mod tests {
         let many = vec![[0.0; 3]; MAX_POINTS + 1];
         assert!(Piece::from_points(&many).is_none());
         assert!(Piece::from_points(&many[..MAX_POINTS]).is_some());
+    }
+
+    /// Review Focus 4: a hostile piece, tiny in every direction and sent with
+    /// as many points as allowed, keeps no more than one point per direction.
+    #[test]
+    fn a_piece_never_holds_more_points_than_directions() {
+        let piece = Piece::from_points(&[[0.0; 3]; MAX_POINTS]).unwrap();
+        assert!(
+            piece.points.len() <= directions().len(),
+            "{} points",
+            piece.points.len()
+        );
+        assert!((thinnest(&piece) - MIN_THICKNESS_M).abs() < 1e-12);
+        // A tiny sphere of many distinct points: every pair thin, still bounded.
+        let tiny: Vec<V3> = sphere(0.001).into_iter().take(MAX_POINTS).collect();
+        let piece = Piece::from_points(&tiny).unwrap();
+        assert!(piece.points.len() <= directions().len());
+        assert!((thinnest(&piece) - MIN_THICKNESS_M).abs() < 1e-12);
+        // The points are still inside the piece, and its support.
+        for p in &piece.points {
+            assert!(piece
+                .normals
+                .iter()
+                .zip(&piece.offsets)
+                .all(|(n, h)| dot(*n, *p) <= h + 1e-15));
+        }
+        for (n, h) in piece.normals.iter().zip(&piece.offsets) {
+            let best = piece
+                .points
+                .iter()
+                .map(|p| dot(*n, *p))
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert_eq!(best, *h);
+        }
+        assert!(support(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_line_with_a_coordinate_that_is_not_finite_misses() {
+        let piece = Piece::from_points(&cuboid([1.0, 1.0, 1.0])).unwrap();
+        assert!(piece.line_interval([f64::NAN, 0.0, 0.0], 1).is_none());
+        assert!(piece.line_interval([0.0, 0.0, f64::INFINITY], 1).is_none());
+        let moved = piece.transformed(&Pose {
+            position: [f64::NAN, 0.0, 0.0],
+            ..Pose::IDENTITY
+        });
+        assert!(moved.line_interval([0.0; 3], 1).is_none());
     }
 
     #[test]
