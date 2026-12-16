@@ -195,17 +195,6 @@ save-cli *args: save-cli-build
 stock-census *args:
     cargo run --release -q -p stock-census -- --doc tools/stock-census/README.md "$@"
 
-# Port the old design's part data (legacy/configs/overrides) into Nova's
-# definition files (data/Parts/Stock, data/Parts/Restock). The files are
-# checked in and hand-owned; this is how they were first written, and a
-# test holds them to it until a file is marked `# Hand-ported`.
-# `just port-parts --check` only compares. Needs a KSP install, as above.
-# ReStock Plus's parts are read from an install that has it:
-#   RESTOCK_GAMEDATA=~/games/KSP-restock/GameData just port-parts
-# Without one, data/Parts/Restock is neither rewritten nor checked.
-port-parts *args:
-    cargo run --release -q -p stock-census -- port "$@"
-
 # --- nova-server (server/nova-server, tools/scripted-client) ---
 
 # Build the server and the scripted client that stands in for KSP.
@@ -584,14 +573,13 @@ extract-attach-nodes parts="simulated" out=(justfile_directory() / "server/nova-
 #   Nova.Core.dll + Nova.dll
 #   0Harmony.dll (KSP doesn't bundle Harmony)
 #   Google.OrTools managed + osx-x64 native dylib
-#   ModuleManager Patches/
 #   UI/ — Vite-built Dragonglass UI bundle (hud.js + chunks)
 dist: (legacy-build "Release") ui-build
     #!/usr/bin/env bash
     set -euo pipefail
     stage=$(mktemp -d)
     root="$stage/GameData/Nova"
-    mkdir -p "$root/Patches" "$root/UI"
+    mkdir -p "$root/UI"
 
     # Managed assemblies
     cp legacy/Nova.Core/build/Nova.Core.dll  "$root/"
@@ -613,9 +601,6 @@ dist: (legacy-build "Release") ui-build
     else
         echo "warning: OR-Tools native runtime not found at $ortools_native" >&2
     fi
-
-    # ModuleManager config overrides
-    cp -R legacy/configs/overrides/. "$root/Patches/"
 
     # UI bundle — Dragonglass importmap exposes these as @nova/<file>
     cp -R ui/apps/nova/dist/. "$root/UI/"

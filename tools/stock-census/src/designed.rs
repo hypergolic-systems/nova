@@ -7,13 +7,13 @@
 //! part; the tables here list those as the backlog, and nothing fills it
 //! in automatically.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use nova_server::catalog::PartDef;
 use nova_server::defs::{Definitions, INERT_COMPONENTS, UNUSED_ATTRIBUTES};
 
-use crate::port::Port;
+use crate::model::StockResource;
 use crate::Entry;
 
 /// How much of a definition the server acts on today.
@@ -45,25 +45,35 @@ pub fn is_stock(def: &PartDef) -> bool {
     def.file.contains("Parts/Stock/")
 }
 
+/// Stock resources a Nova tank volume takes the place of.
+const TANKED: &[&str] = &["LiquidFuel", "Oxidizer", "MonoPropellant", "XenonGas", "SolidFuel"];
+
 /// The tables `designed`, `designed-categories`, `inert`, `backlog`,
-/// `removed` and `port-notes`.
-pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'static str, String> {
+/// `tanks` and `chemistry`. `stock_resources` is the install's resources,
+/// for stock's densities.
+pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockResource]) -> BTreeMap<&'static str, String> {
     let mut out = BTreeMap::new();
     let by_name: BTreeMap<&str, &Entry> = entries.iter().map(|e| (e.part.name.as_str(), e)).collect();
     let stock: Vec<&PartDef> = defs.parts.iter().filter(|d| is_stock(d)).collect();
     let restock = defs.parts.len() - stock.len();
     let designed: BTreeMap<&str, &PartDef> = stock.iter().map(|d| (d.name.as_str(), *d)).collect();
-    let removed: BTreeSet<&str> = port.removed.iter().map(|r| r.0.as_str()).collect();
     let player: Vec<&Entry> = entries.iter().filter(|e| !e.part.hidden).collect();
     let offered = |d: &PartDef| by_name.get(d.name.as_str()).is_some_and(|e| !e.part.hidden);
     let count = |c: Coverage, of: &[&PartDef]| of.iter().filter(|d| coverage(d) == c).count();
     let player_designed: Vec<&PartDef> = stock.iter().copied().filter(|d| offered(d)).collect();
-    let player_removed = player.iter().filter(|e| removed.contains(e.part.name.as_str())).count();
+    // Tonnes per unit of a stock resource a tank volume replaces; kg per
+    // litre of one of Nova's.
+    let stock_density = |name: &str| {
+        if !TANKED.contains(&name) {
+            return 0.0;
+        }
+        stock_resources.iter().find(|r| r.name == name).map_or(0.0, |r| r.density)
+    };
+    let density = |name: &str| defs.resources.iter().find(|r| r.name == name).map(|r| r.density);
 
     // ---- summary -----------------------------------------------------------
     let mut s = String::new();
     let _ = writeln!(s, "| | Count |\n|---|---:|");
-    let _ = writeln!(s, "| Patch files of the old design (`legacy/configs/overrides`) | {} |", port.files);
     let _ = writeln!(s, "| Parts with a designed Nova definition (`data/Parts`) | {} |", defs.parts.len());
     let _ = writeln!(s, "| … stock parts (`data/Parts/Stock`) | {} |", stock.len());
     let _ = writeln!(s, "| …… offered to the player, of {} | {} |", player.len(), player_designed.len());
@@ -72,8 +82,7 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
     let _ = writeln!(s, "| Of the {} player stock parts with a design: everything in the definition is simulated today | {} |", player_designed.len(), count(Coverage::Full, &player_designed));
     let _ = writeln!(s, "| … every component is simulated; some attributes are declared and unused | {} |", count(Coverage::UnusedAttributes, &player_designed));
     let _ = writeln!(s, "| … at least one component is declared and inert | {} |", count(Coverage::InertComponents, &player_designed));
-    let _ = writeln!(s, "| Player stock parts the old design removed from the game (`!PART`) | {player_removed} |");
-    let _ = writeln!(s, "| Player stock parts with no design: not Nova parts (the backlog) | {} |", player.len() - player_designed.len() - player_removed);
+    let _ = writeln!(s, "| Player stock parts with no design: not Nova parts (the backlog) | {} |", player.len() - player_designed.len());
     out.insert("designed", s);
 
     // ---- by category ----------------------------------------------------------
@@ -82,19 +91,17 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
         categories.entry(e.part.category.as_str()).or_default().push(e);
     }
     let mut s = String::new();
-    let _ = writeln!(s, "| Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | Removed by the old design | No design |\n|---|---:|---:|---:|---:|---:|---:|---:|");
-    let mut totals = [0usize; 7];
+    let _ = writeln!(s, "| Category | Player parts | Designed | … all simulated | … unused attributes only | … inert components | No design |\n|---|---:|---:|---:|---:|---:|---:|");
+    let mut totals = [0usize; 6];
     for (category, parts) in &categories {
         let defs: Vec<&PartDef> = parts.iter().filter_map(|e| designed.get(e.part.name.as_str()).copied()).collect();
-        let gone = parts.iter().filter(|e| removed.contains(e.part.name.as_str())).count();
         let row = [
             parts.len(),
             defs.len(),
             count(Coverage::Full, &defs),
             count(Coverage::UnusedAttributes, &defs),
             count(Coverage::InertComponents, &defs),
-            gone,
-            parts.len() - defs.len() - gone,
+            parts.len() - defs.len(),
         ];
         for (total, x) in totals.iter_mut().zip(row) {
             *total += x;
@@ -128,33 +135,12 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
     let mut s = String::new();
     let _ = writeln!(s, "| Category | No design | Parts |\n|---|---:|---|");
     for (category, parts) in &categories {
-        let none: Vec<&str> = parts.iter().map(|e| e.part.name.as_str()).filter(|n| !designed.contains_key(n) && !removed.contains(n)).collect();
+        let none: Vec<&str> = parts.iter().map(|e| e.part.name.as_str()).filter(|n| !designed.contains_key(n)).collect();
         if !none.is_empty() {
             let _ = writeln!(s, "| {category} | {} | {} |", none.len(), ticks(none.iter().copied()));
         }
     }
     out.insert("backlog", s);
-
-    // ---- removed -------------------------------------------------------------------
-    let mut s = String::new();
-    let _ = writeln!(s, "| Part | Title | Category | Patch |\n|---|---|---|---|");
-    for (name, file, _) in &port.removed {
-        let (title, category) = by_name.get(name.as_str()).map_or(("(not a stock part)", ""), |e| (e.part.title.as_str(), e.part.category.as_str()));
-        let _ = writeln!(s, "| `{name}` | {title} | {category} | `{file}` |");
-    }
-    out.insert("removed", s);
-
-    out.insert("port-notes", crate::port::report(port));
-    out.insert("corrections", crate::port::report_corrections(port));
-
-    // ---- designs not carried over ---------------------------------------------------
-    let mut s = String::new();
-    let _ = writeln!(s, "| Part | Title | Old patch | Why it has no definition |\n|---|---|---|---|");
-    for (name, file, why) in &port.dropped {
-        let title = by_name.get(name.as_str()).map_or("(ReStock Plus)", |e| e.part.title.as_str());
-        let _ = writeln!(s, "| `{name}` | {title} | `{file}` | {why} |");
-    }
-    out.insert("dropped", s);
 
     // ---- how stock's tanks were converted --------------------------------------------
     // By what the part holds in stock: litres of Nova tank volume per stock
@@ -162,13 +148,13 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
     let mut kinds: BTreeMap<String, Vec<(&str, f64, f64)>> = BTreeMap::new();
     for d in &stock {
         let (Some(volume), Some(e)) = (&d.tank_volume, by_name.get(d.name.as_str())) else { continue };
-        let held: Vec<&crate::model::Resource> = e.part.resources.iter().filter(|r| crate::port::stock_density(&r.name) > 0.0).collect();
+        let held: Vec<&crate::model::Resource> = e.part.resources.iter().filter(|r| stock_density(&r.name) > 0.0).collect();
         if held.is_empty() {
             continue;
         }
         let units: f64 = held.iter().map(|r| r.max_amount).sum();
-        let stock_kg: f64 = held.iter().map(|r| r.max_amount * crate::port::stock_density(&r.name) * 1000.0).sum();
-        let nova_kg: f64 = d.tanks.iter().map(|t| t.capacity * crate::port::density(&t.resource).unwrap_or(0.0)).sum();
+        let stock_kg: f64 = held.iter().map(|r| r.max_amount * stock_density(&r.name) * 1000.0).sum();
+        let nova_kg: f64 = d.tanks.iter().map(|t| t.capacity * density(&t.resource).unwrap_or(0.0)).sum();
         let kind = format!(
             "{} → {}",
             held.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(" + "),
@@ -217,7 +203,7 @@ pub fn tables(entries: &[Entry], defs: &Definitions, port: &Port) -> BTreeMap<&'
                     .iter()
                     .filter_map(|p| {
                         let name = p.get("resource")?.as_str()?;
-                        Some((name.to_string(), number(p.get("ratio")?)?, crate::port::density(name)?))
+                        Some((name.to_string(), number(p.get("ratio")?)?, density(name)?))
                     })
                     .collect();
                 Some((t.get("chemistry")?.as_str()?.to_string(), propellants))

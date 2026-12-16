@@ -8,7 +8,7 @@ The census of stock's parts against these rules (every count, the coverage matri
 
 **No part has an identity in Nova unless it has been explicitly designed** (§10, decision 1). A part's definition (`data/Parts`) is checked in and hand-owned; nothing is generated into `data/`. There is no default rule that gives an undesigned part propellants or a mass, and no fallback: a stock part with no definition is not a Nova part. The server does not simulate it and it cannot be launched.
 
-The definitions are Nova's old design for stock's and ReStock Plus's parts, carried over from its ModuleManager patches (`legacy/configs/overrides`): SI units, real propellants, tanks as volumes (decision 2). They were written once from those patches by a converter (`just port-parts`) and are edited by hand from then on (decision 3). The converter departs from the old patches only through two tables, each entry with its reason: designs not carried over (`DROPPED`) and scaling errors corrected (`CORRECTIONS`, §7). A definition edited by hand starts with the line `# Hand-ported`, which says it has left the old patch behind; until then it is held to what the converter writes.
+The definitions are Nova's old design for stock's and ReStock Plus's parts, carried over from its ModuleManager patches: SI units, real propellants, tanks as volumes (decision 2). They are checked in and edited by hand (decision 3). They depart from the old patches only by decision, each with its reason: designs not carried over (decision 10) and scaling errors corrected (§7, decision 11).
 
 ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, beside `data/Parts/Stock`). They apply only on an install that has ReStock Plus.
 
@@ -16,7 +16,7 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 
 **When the server takes a part over, the client strips every stock module and resource from its prefab and attaches one stateless Nova module**, except the stock modules on the keep-list (§8.3). Whatever stock did on that part that Nova does not replace stops existing.
 
-**Parts with no definition by decision.** The old design's nuclear thermal engine is not carried over (decision 10): the LV-N (`nuclearEngine`) and ReStock Plus's Cherenkov (`restock-engine-cherenkov`) have no definition, and nothing in the format, the converter or `data/` models a nuclear thermal rocket. The old design also removed parts from the game with `!PART`: the jets and the RAPIER (no air-breathing model), the LiquidFuel-only fuselages (nothing burned LiquidFuel alone) and the stack separators (any decoupler could separate both sides). They have no definition. Under D20 nothing of Nova's edits a `PART` config, so "removed" would have to become "hidden by the client" (§11, question 15).
+**Parts with no definition by decision.** The old design's nuclear thermal engine is not carried over (decision 10): the LV-N (`nuclearEngine`) and ReStock Plus's Cherenkov (`restock-engine-cherenkov`) have no definition, and nothing in the format or `data/` models a nuclear thermal rocket. The old design also removed parts from the game with `!PART`: the jets and the RAPIER (no air-breathing model), the LiquidFuel-only fuselages (nothing burned LiquidFuel alone) and the stack separators (any decoupler could separate both sides). They have no definition. Under D20 nothing of Nova's edits a `PART` config, so "removed" would have to become "hidden by the client" (§11, question 15).
 
 ## 2. Sources of truth
 
@@ -150,7 +150,7 @@ The old design's data follows rules of its own, inferred from the data, each fol
 - **A reaction wheel draws 50 W per kN·m** of torque, averaged over its axes.
 - **Dry mass is the part's own** (stock's).
 
-**Corrections policy** (decision 11): what is a scaling error, or an inconsistency against the old design's own rules above, is corrected; design choices are not touched (mixture ratios, Isp, thrust, what a part holds by default, and the delta-v departures of §6). Rounding is not scale and is left alone. Each correction is an entry in the converter's `CORRECTIONS` table with its reason, and is written into the head of the definition it changes, old value and new. The list of corrections is in the census.
+**Corrections policy** (decision 11): what is a scaling error, or an inconsistency against the old design's own rules above, is corrected; design choices are not touched (mixture ratios, Isp, thrust, what a part holds by default, and the delta-v departures of §6). Rounding is not scale and is left alone. Each correction is written into the head of the definition it changes, with its reason, old value and new. The list of corrections is in the census.
 
 ## 8. Stock modules: what Nova does about each kind
 
@@ -433,22 +433,22 @@ Decided by the owner, 2026-12-10:
 |---|---|
 | 1 | **No part has an identity in Nova unless it has been explicitly designed.** A definition is checked in and hand-owned. Nothing is generated into `data/`; there is no default rule that gives an undesigned part propellants or a mass, and no fallback: a stock part with no definition is not a Nova part (not simulated, not launchable). The census generator, which restates stock's own configs, is an analysis aid whose output stays under `target/`. |
 | 2 | **Nova's old design for stock parts is kept**, not replaced by stock's numbers: SI units (kg, N, J, W, litres); realistic-ish, gamer-friendly propellants and mixture ratios (kerolox, hydrolox, methalox, hypergolics, solids, xenon, hydrazine monopropellant); stock tanks converted to volumes with default contents (§5), such that a stock tank and engine have roughly the delta-v in Nova that they have in stock, with leeway for round propellant fractions (§6). |
-| 3 | **Definition files are checked in**, not generated at build. `data/Parts` was written once from the old patches (`just port-parts`) and is edited by hand from then on. |
+| 3 | **Definition files are checked in**, not generated at build. `data/Parts` is edited by hand. |
 | 4 | **Stateless stock modules may stay** on a taken-over prefab (the keep-list, §8.3). **Nova owns all gameplay state.** |
 | 5 | **Driven systems are not "stock, driven".** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. A stock module is not kept running under Nova's control with its PAW scrubbed. (This overrides the earlier recommendation to drive stock's control-surface, wheel and parachute modules; the parts of §8.2 and §8.5 that lean on it need revisiting.) |
 | 6 | **KSP's science system is discarded entirely.** Parts are physical instruments which over time may support a variety of experiments. What is built first is the physical model of the environment at the spacecraft (for example the temperature where it is), not experiments. |
 | 7 | **Inventories and EVA construction, ISRU, asteroids, fireworks and flags will all be redone later**: deferred, and their parts hidden. **KerbNet is dropped.** |
 | 8 | **Crewed pods: lay the foundation now.** A crewed pod counts as supported before life support exists. |
 | 9 | **Hydrogen is working as intended.** A hydrolox stage on stock-sized tanks has about 40 % less delta-v than in stock (§6): hydrogen stages need bigger tanks. Nothing is resized for it. |
-| 10 | **The old nuclear engine is dropped entirely.** Nova will design its own nuclear thruster later, more immersive and technically founded, "not just magically throw hydrogen out the back for high-dV thrust". The LV-N and ReStock Plus's Cherenkov have no definition; there is no `[nuclear_engine]` table and no `ntr-lh2` mixture in the format or the converter. (The old patches and the old C# model remain in `legacy/configs/overrides` and `legacy/Nova.Core` as history, like the rest of the old design.) |
-| 11 | **Scaling errors in the old data are corrected**, through an explicit table in the converter (`CORRECTIONS`, §7); design choices are not touched (mixture ratios, Isp, thrust, and the hypergolic, solid and ion delta-v differences of §6 stand). |
+| 10 | **The old nuclear engine is dropped entirely.** Nova will design its own nuclear thruster later, more immersive and technically founded, "not just magically throw hydrogen out the back for high-dV thrust". The LV-N and ReStock Plus's Cherenkov have no definition; there is no `[nuclear_engine]` table and no `ntr-lh2` mixture in the format. (The old C# model remains in `legacy/Nova.Core`, and the old patches in git history, like the rest of the old design.) |
+| 11 | **Scaling errors in the old data are corrected**, each noted in the definition it changes (§7); design choices are not touched (mixture ratios, Isp, thrust, and the hypergolic, solid and ion delta-v differences of §6 stand). |
 | 12 | **ModuleManager is fine and will be needed**: Nova runs alongside it, since other mods (ReStock among them) load through it. What stays true is D20: Nova does not use ModuleManager for its *own* data, which is its TOML files, and Nova's design must not depend on ModuleManager patches of its own. The consequence for where the server gets facts about parts is §2. |
 
 ## 11. Open questions
 
 | # | Question | Recommendation |
 |---|---|---|
-| 13 | **What the old data left half-done**: stock propellant left on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. The findings are listed in the census (`tools/stock-census/README.md`, "Left half-done"). | Design decisions, one file each; a file edited by hand is then `# Hand-ported`. |
+| 13 | **What the old data left half-done**: stock propellant left on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. The findings are listed in the census (`tools/stock-census/README.md`, "Left half-done"). | Design decisions, one file each. |
 | 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (§7). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
 | 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |

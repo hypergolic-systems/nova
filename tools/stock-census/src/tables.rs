@@ -38,9 +38,8 @@ fn weight(size: &str) -> f64 {
     }
 }
 
-/// `designed`: the stock parts with a Nova definition; `removed`: the ones
-/// the old design removed from the game.
-pub fn tables(census: &Census, entries: &[Entry], designed: &BTreeSet<String>, removed: &BTreeSet<String>) -> BTreeMap<&'static str, String> {
+/// `designed`: the stock parts with a Nova definition.
+pub fn tables(census: &Census, entries: &[Entry], designed: &BTreeSet<String>) -> BTreeMap<&'static str, String> {
     let mut t: BTreeMap<&'static str, String> = BTreeMap::new();
     let player: Vec<&Entry> = entries.iter().filter(|e| !e.part.hidden).collect();
     let hidden: Vec<&Entry> = entries.iter().filter(|e| e.part.hidden).collect();
@@ -524,13 +523,7 @@ pub fn tables(census: &Census, entries: &[Entry], designed: &BTreeSet<String>, r
                 _ => "",
             },
             e.part.mass_t.map_or("–".into(), gen::num),
-            if designed.contains(&e.part.name) {
-                "**yes**"
-            } else if removed.contains(&e.part.name) {
-                "removed"
-            } else {
-                ""
-            },
+            if designed.contains(&e.part.name) { "**yes**" } else { "" },
             list(true),
             list(false),
             milestone_label(e.functional_at),

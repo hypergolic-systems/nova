@@ -4,15 +4,7 @@
 //!
 //! ```text
 //! stock-census [--gamedata DIR] [--definitions DIR] [--out DIR] [--doc FILE] [--with item,item,...]
-//! stock-census port [--gamedata DIR] [--restock DIR] [--overrides DIR] [--data DIR] [--check]
 //! ```
-//!
-//! `port` writes Nova's definitions of the parts the old design covered
-//! (`legacy/configs/overrides`) into `data/Parts`; see [`port`]. ReStock
-//! Plus's parts are read from an install that has them (`--restock DIR` or
-//! `$RESTOCK_GAMEDATA`); without one its definitions are left alone.
-//!
-//! The census itself:
 //!
 //! - `--gamedata`: a KSP install's GameData (default `$KSP_GAMEDATA`, else
 //!   `game/GameData` in the repository).
@@ -32,7 +24,6 @@ mod dv;
 mod gen;
 mod matrix;
 mod model;
-mod port;
 mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +46,7 @@ struct Args {
 }
 
 fn args() -> Result<Args> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root();
     let mut a = Args {
         gamedata: std::env::var_os("KSP_GAMEDATA").map(PathBuf::from).unwrap_or_else(|| root.join("game/GameData")),
         definitions: root.join("data"),
@@ -138,83 +129,7 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A GameData holding ReStock Plus, where there is one: `$RESTOCK_GAMEDATA`.
-fn restock_gamedata() -> Option<PathBuf> {
-    std::env::var_os("RESTOCK_GAMEDATA").map(PathBuf::from)
-}
-
-/// Stock's parts, with ReStock Plus's where an install has them, and the
-/// old design ported onto them. `gamedata` may itself be the modded
-/// install; `restock` is another GameData of which only `ReStockPlus/` is
-/// read.
-fn ported(gamedata: &Path, restock: Option<&Path>, overrides: &Path) -> Result<(port::Overrides, port::Port)> {
-    let mut files = ksp_cfg::read_gamedata(gamedata).with_context(|| format!("reading {}", gamedata.display()))?;
-    if let Some(restock) = restock.filter(|r| !files.iter().any(|f| f.path.starts_with("ReStockPlus/")) && r.join("ReStockPlus").is_dir()) {
-        let more = ksp_cfg::read_gamedata(restock).with_context(|| format!("reading {}", restock.display()))?;
-        files.extend(more.into_iter().filter(|f| f.path.starts_with("ReStockPlus/")));
-    }
-    let census = model::census(&files, None);
-    if !census.parts.iter().any(|p| p.expansion == "Squad") {
-        bail!("no stock PART in {}", gamedata.display());
-    }
-    let o = port::read_overrides(overrides)?;
-    let ported = port::port(&o, &census.parts)?;
-    Ok((o, ported))
-}
-
-/// `stock-census port [--check]`: write the old design's parts as
-/// definition files under `data/`, or check that they are as written.
-fn port_command(mut rest: impl Iterator<Item = String>) -> Result<()> {
-    let root = root();
-    let mut gamedata = std::env::var_os("KSP_GAMEDATA").map(PathBuf::from).unwrap_or_else(|| root.join("game/GameData"));
-    let mut overrides = root.join("legacy/configs/overrides");
-    let mut data = root.join("data");
-    let mut restock = restock_gamedata();
-    let mut check = false;
-    while let Some(flag) = rest.next() {
-        let mut value = || rest.next().with_context(|| format!("{flag} needs a value"));
-        match flag.as_str() {
-            "--gamedata" => gamedata = value()?.into(),
-            "--overrides" => overrides = value()?.into(),
-            "--data" => data = value()?.into(),
-            "--restock" => restock = Some(value()?.into()),
-            "--check" => check = true,
-            other => bail!("unknown argument {other:?} to `port`"),
-        }
-    }
-    let (_, ported) = ported(&gamedata, restock.as_deref(), &overrides)?;
-    for (name, files) in ported.orphans.iter().filter(|o| ported.restock || !o.0.starts_with("restock-")) {
-        eprintln!("not ported: {name} ({files}) is not a part of the install");
-    }
-    if !ported.restock {
-        eprintln!("no ReStock Plus install (--restock DIR or $RESTOCK_GAMEDATA): data/Parts/Restock is left as it is and not checked");
-    }
-    if check {
-        let wrong = port::stale(&ported, &data)?;
-        for w in &wrong {
-            eprintln!("{w}");
-        }
-        if !wrong.is_empty() {
-            bail!("{} definition file(s) under {} are not what `stock-census port` writes", wrong.len(), data.display());
-        }
-        println!("{} ported definitions are as the converter writes them", ported.parts.len());
-        return Ok(());
-    }
-    let written = port::write(&ported, &data)?;
-    let out = root.join("target/stock-census");
-    std::fs::create_dir_all(&out)?;
-    std::fs::write(out.join("port-report.md"), port::report(&ported))?;
-    let stock = ported.parts.iter().filter(|p| !p.restock).count();
-    println!("{} patch files: {} parts ported ({stock} stock, {} ReStock Plus), {written} files written under {}", ported.files, ported.parts.len(), ported.parts.len() - stock, data.display());
-    println!("{} parts the old design removed; {} patched parts that do not exist; what was noticed: target/stock-census/port-report.md", ported.removed.len(), ported.orphans.len());
-    Ok(())
-}
-
 fn main() -> Result<()> {
-    match std::env::args().nth(1).as_deref() {
-        Some("port") => return port_command(std::env::args().skip(2)),
-        _ => {}
-    }
     let args = args()?;
     let files = ksp_cfg::read_gamedata(&args.gamedata).with_context(|| format!("reading {}", args.gamedata.display()))?;
     let cache = args.gamedata.parent().map(|p| p.join("PartDatabase.cfg")).and_then(|p| std::fs::read_to_string(p).ok());
@@ -269,16 +184,9 @@ fn main() -> Result<()> {
     if !defs.problems.is_empty() {
         bail!("{} problem(s) in the definitions under {}", defs.problems.len(), args.definitions.display());
     }
-    // The old design, ported: what the definitions were written from.
-    let (_, port) = ported(&args.gamedata, restock_gamedata().as_deref(), &root().join("legacy/configs/overrides"))?;
-    let stale = port::stale(&port, &args.definitions)?;
-    for w in &stale {
-        eprintln!("{w}");
-    }
     let designed: BTreeSet<String> = defs.parts.iter().filter(|d| designed::is_stock(d)).map(|d| d.name.clone()).collect();
-    let removed: BTreeSet<String> = port.removed.iter().map(|r| r.0.clone()).collect();
-    let mut tables = tables::tables(&census, &entries, &designed, &removed);
-    tables.extend(designed::tables(&entries, &defs, &port));
+    let mut tables = tables::tables(&census, &entries, &designed);
+    tables.extend(designed::tables(&entries, &defs, &census.resources));
     tables.extend(dv::tables(&census, &defs));
 
     // ---- machine-readable -------------------------------------------------
@@ -441,7 +349,7 @@ fn main() -> Result<()> {
     let player = entries.iter().filter(|e| !e.part.hidden).count();
     println!("{} files, {} parts ({} offered to the player), {} modules classified", census.files, entries.len(), player, ROWS.len());
     println!("generated: {} complete, {} functional definitions; all {} read back through nova_server::defs", counts[0], counts[1], expected);
-    println!("designed definitions: {} parts ({} stock); {} not as `stock-census port` writes them", defs.parts.len(), designed.len(), stale.len());
+    println!("designed definitions: {} parts ({} stock)", defs.parts.len(), designed.len());
     println!("output in {}", args.out.display());
     Ok(())
 }
@@ -450,98 +358,25 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A KSP install's GameData, where there is one.
-    fn gamedata() -> Option<PathBuf> {
-        let dir = std::env::var_os("KSP_GAMEDATA").map(PathBuf::from).unwrap_or_else(|| root().join("game/GameData"));
-        dir.join("Squad").is_dir().then_some(dir)
-    }
-
     #[test]
-    fn the_checked_in_definitions_are_what_the_converter_writes_and_it_writes_the_same_twice() {
-        let Some(gamedata) = gamedata() else {
-            eprintln!("no KSP install: skipped");
-            return;
-        };
-        // ReStock Plus's half is ported and checked where an install has
-        // it ($RESTOCK_GAMEDATA, or the install itself); elsewhere its
-        // definitions are left alone.
-        let restock = restock_gamedata();
-        let overrides = root().join("legacy/configs/overrides");
-        let (_, first) = ported(&gamedata, restock.as_deref(), &overrides).unwrap();
-        let (_, second) = ported(&gamedata, restock.as_deref(), &overrides).unwrap();
-        if first.restock {
-            assert_eq!(first.parts.len(), 223);
-            assert!(first.orphans.is_empty(), "{:?}", first.orphans);
-        } else {
-            eprintln!("no ReStock Plus install: its 77 definitions are not checked");
-            assert_eq!(first.parts.len(), 146);
-            assert!(first.orphans.len() == 77 && first.orphans.iter().all(|o| o.0.starts_with("restock-")), "{:?}", first.orphans);
-        }
-        // The densities the notes on tanks are worked out with are the install's.
-        let census = model::census(&ksp_cfg::read_gamedata(&gamedata).unwrap(), None);
-        for name in ["LiquidFuel", "Oxidizer", "MonoPropellant", "XenonGas", "SolidFuel"] {
-            assert_eq!(census.resources.iter().find(|r| r.name == name).map(|r| r.density), Some(port::stock_density(name)), "{name}");
-        }
-        for (a, b) in first.parts.iter().zip(&second.parts) {
-            assert_eq!((&a.path, &a.text), (&b.path, &b.text));
-        }
-        assert_eq!(port::stale(&first, &root().join("data")).unwrap(), Vec::<String>::new(), "run `just port-parts`, or mark a file `# Hand-ported`");
-        // Every part the old design removed is a part stock has.
-        assert_eq!(first.removed.len(), 16);
-        assert!(first.removed.iter().all(|r| r.2), "{:?}", first.removed);
-        // The old design's batteries, carried over as they were (part-data.md
-        // §7): each is a whole number of kilograms of battery at
-        // 50 Wh/kg, and charges or discharges in an hour. There is no one
-        // rate per stock unit: only the battery parts are 9 kJ a unit.
-        let value = |text: &str, key: &str| {
-            text.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')?.split('#').next()?.trim().parse::<f64>().ok())
-        };
-        let mut batteries = 0;
-        for p in &first.parts {
-            let Some(capacity) = value(&p.text, "capacity_j") else { continue };
-            batteries += 1;
-            let kg = capacity / 180_000.0;
-            assert!(kg >= 1.0 && kg.fract() == 0.0, "{}: {capacity} J is not a whole number of kg at 180 kJ/kg", p.part);
-            assert_eq!(value(&p.text, "max_rate_w"), Some(capacity / 3600.0), "{}: not an hour", p.part);
-            assert!(p.kj_per_ec.is_some(), "{}", p.part);
-        }
-        assert_eq!(batteries, if first.restock { 33 } else { 26 });
-    }
-
-    #[test]
-    fn what_the_port_changes_is_in_its_two_tables_and_said_in_the_file() {
-        // On the server's stock-shaped fixture (seven parts) in place of an
-        // install: parts it lacks are simply not ported.
-        let fixture = root().join("server/nova-server/fixtures/stock-shaped/GameData");
-        let (_, port) = ported(&fixture, None, &root().join("legacy/configs/overrides")).unwrap();
-        assert!(!port.restock && port.parts.len() == 7);
-        // The old nuclear engines are not carried over, and nothing of
-        // them is in any definition.
-        assert_eq!(port.dropped.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), vec!["nuclearEngine", "restock-engine-cherenkov"]);
-        assert!(port.parts.iter().all(|p| !p.text.contains("nuclear") && !p.text.contains("ntr")));
-        // A core's battery is the old patch's, not rescaled to stock's
-        // units (part-data.md §7): 360 kJ for the OKTO's 10 units.
-        let core = port.parts.iter().find(|p| p.part == "probeCoreOcto.v2").unwrap();
-        assert!(core.text.contains("capacity_j = 360000 ") && core.text.contains("max_rate_w = 100 "), "{}", core.text);
-        assert!(core.corrections.is_empty() && !core.text.contains("CORRECTED"), "{}", core.text);
-        // A part with no entry in the table is the old patch, untouched.
-        let tank = port.parts.iter().find(|p| p.part == "fuelTank").unwrap();
-        assert!(tank.corrections.is_empty() && !tank.text.contains("CORRECTED") && tank.text.contains("volume_l = 2000"));
-    }
-
-    #[test]
-    fn every_ported_definition_reads_strictly_beside_the_shipped_resources() {
+    fn every_shipped_definition_reads_strictly_beside_the_shipped_resources() {
         let sources = nova_server::defs::read_dir(&root().join("data"), "data").unwrap();
         let defs = nova_server::defs::read(&sources);
         assert_eq!(defs.problems, Vec::<String>::new());
         assert_eq!(defs.parts.len(), 223);
         assert!(defs.parts.iter().all(|p| !p.inert.contains_key("nuclear_engine")));
-        // One file per part, named for it, and every one of them ported or
-        // marked as ported by hand.
-        for file in sources.iter().filter(|f| f.path.contains("/Parts/")) {
-            let header = file.text.lines().take(8).map(|l| l.trim_start_matches('#').trim()).collect::<Vec<_>>().join(" ");
-            assert!(header.contains("by `stock-census port`") || file.text.starts_with(port::HAND_PORTED), "{}", file.path);
+        // The old design's batteries, carried over as they were (part-data.md
+        // §7): each is a whole number of kilograms of battery at 50 Wh/kg
+        // (180 kJ/kg), and charges or discharges in an hour.
+        let mut batteries = 0;
+        for p in &defs.parts {
+            let Some(capacity) = p.battery else { continue };
+            batteries += 1;
+            let kg = capacity / 180_000.0;
+            assert!(kg >= 1.0 && kg.fract() == 0.0, "{}: {capacity} J is not a whole number of kg at 180 kJ/kg", p.name);
+            assert_eq!(p.battery_max_rate, Some(capacity / 3600.0), "{}: not an hour", p.name);
         }
+        assert_eq!(batteries, 33);
     }
 
     #[test]
