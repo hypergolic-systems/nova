@@ -1,0 +1,20 @@
+# Payload: a stand-in for a payload in a launcher's design, of a size and a
+# mass the player sets (docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md
+# §2). Nova's own part. The format: server/nova-server/src/defs.rs.
+#
+# A cylinder of a diameter and a length, with a taper at each end, standing
+# on its bottom face, where its one attach node is. Its mass is all its
+# `mass_kg`: nothing of it is dry mass, and it holds no resources.
+part = "NovaPayload"
+group = "payload.payload"
+dry_mass_kg = 0
+
+[shape]
+kind = "payload"
+diameter_m = { min = 0.625, max = 10.0, default = 2.5 }
+length_m = { min = 0.25, max = 20.0, default = 4.0 }
+top_taper_fraction = { min = 0.0, max = 0.5, default = 0.0 }      # of the length
+top_taper_end_fraction = { min = 0.0, max = 1.0, default = 0.5 }  # end diameter over diameter
+bottom_taper_fraction = { min = 0.0, max = 0.5, default = 0.0 }
+bottom_taper_end_fraction = { min = 0.0, max = 1.0, default = 0.5 }
+mass_kg = { min = 10.0, max = 200000.0, default = 2000.0 }

@@ -63,7 +63,27 @@
 //!
 //! [decoupler]
 //! ejection_impulse_ns = 500  # optional, to each side; default 0
+//!
+//! [shape]                    # a procedural part: the player sets its size
+//! kind = "payload"           # payload or adapter (`crate::shape`)
+//! diameter_m = { min = 0.625, max = 10.0, default = 2.5 }
+//! length_m = { min = 0.25, max = 20.0, default = 4.0 }
 //! ```
+//!
+//! A `[shape]` names its kind and gives, for every dimension the kind
+//! has and no other, its range and default (`min <= default <= max`,
+//! finite, none below zero). The kind fixes the keys:
+//!
+//! - `payload`, a cylinder standing on its bottom face with a taper at each
+//!   end: `diameter_m`, `length_m`, `mass_kg` (all of it; its
+//!   `dry_mass_kg` is 0), and for each end (`top_`, `bottom_`)
+//!   `*_taper_fraction`, the taper's length over the part's (at most 0.5),
+//!   and `*_taper_end_fraction`, the end's diameter over the part's (at
+//!   most 1). Its one node is `bottom`, at its origin.
+//! - `adapter`, a ring: `diameter_m`. Its one node is `top`, at its origin.
+//!
+//! The attach nodes of a part with a shape are the shape's
+//! (`shape::nodes`), whatever KSP or an extracted file says.
 //!
 //! Units are in the key names: kilograms, litres, joules, watts, newtons,
 //! seconds. Everything but `part`, `group` and `dry_mass_kg` is optional; a
@@ -310,6 +330,7 @@ use crate::catalog::{
     AttachNode, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
+use crate::shape::ShapeDef;
 
 /// Components a definition can declare that the server does not simulate
 /// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
@@ -425,6 +446,37 @@ struct PartDoc {
     landing_leg: Option<Spanned<LandingLegDoc>>,
     radiator: Option<Spanned<RadiatorDoc>>,
     effects: Option<Spanned<EffectsDoc>>,
+    shape: Option<Spanned<ShapeDoc>>,
+}
+
+/// `[shape]`: every dimension any kind has, each optional here; the kind
+/// says which must be present and which may not be.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShapeDoc {
+    kind: ShapeKindDoc,
+    diameter_m: Option<Spanned<DimDoc>>,
+    length_m: Option<Spanned<DimDoc>>,
+    top_taper_fraction: Option<Spanned<DimDoc>>,
+    top_taper_end_fraction: Option<Spanned<DimDoc>>,
+    bottom_taper_fraction: Option<Spanned<DimDoc>>,
+    bottom_taper_end_fraction: Option<Spanned<DimDoc>>,
+    mass_kg: Option<Spanned<DimDoc>>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ShapeKindDoc {
+    Payload,
+    Adapter,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DimDoc {
+    min: f64,
+    max: f64,
+    default: f64,
 }
 
 #[derive(Deserialize)]
@@ -1118,6 +1170,10 @@ fn part(
         });
     }
 
+    if let Some(shape) = &doc.shape {
+        def.shape = Some(shape_def(place, shape)?);
+    }
+
     // Declared, not simulated: checked, and kept as written.
     let declared = |name: &str, span: Range<usize>| -> Result<toml::Value, String> {
         let value = raw[name].clone();
@@ -1254,6 +1310,69 @@ fn part(
         }
     }
     Ok(def)
+}
+
+/// A `[shape]`, checked: the kind's dimensions and no other, each a sound
+/// range.
+fn shape_def(place: &Place, doc: &Spanned<ShapeDoc>) -> Result<ShapeDef, String> {
+    use crate::shape::{self, DimRange, ShapeKind};
+    let span = doc.span();
+    let doc = doc.get_ref();
+    let kind = match doc.kind {
+        ShapeKindDoc::Payload => ShapeKind::Payload,
+        ShapeKindDoc::Adapter => ShapeKind::Adapter,
+    };
+    let given: [(&str, &Option<Spanned<DimDoc>>); 7] = [
+        (shape::DIAMETER, &doc.diameter_m),
+        (shape::LENGTH, &doc.length_m),
+        (shape::TOP_TAPER, &doc.top_taper_fraction),
+        (shape::TOP_END, &doc.top_taper_end_fraction),
+        (shape::BOTTOM_TAPER, &doc.bottom_taper_fraction),
+        (shape::BOTTOM_END, &doc.bottom_taper_end_fraction),
+        (shape::MASS, &doc.mass_kg),
+    ];
+    let kind_name = match kind {
+        ShapeKind::Payload => "payload",
+        ShapeKind::Adapter => "adapter",
+    };
+    // The most a fraction may be: a taper is at most half the length, its
+    // end at most the whole diameter.
+    let ceiling = |key: &str| match key {
+        shape::TOP_TAPER | shape::BOTTOM_TAPER => Some(0.5),
+        shape::TOP_END | shape::BOTTOM_END => Some(1.0),
+        _ => None,
+    };
+    let mut dims = BTreeMap::new();
+    for (key, dim) in given {
+        let wanted = kind.keys().contains(&key);
+        let Some(dim) = dim else {
+            if wanted {
+                return Err(place.problem(span, format!("a {kind_name} shape needs `{key}`")));
+            }
+            continue;
+        };
+        if !wanted {
+            return Err(place.problem(dim.span(), format!("a {kind_name} shape has no `{key}`")));
+        }
+        let d = dim.get_ref();
+        if ![d.min, d.max, d.default].iter().all(|x| x.is_finite() && *x >= 0.0) {
+            return Err(place.problem(dim.span(), format!("`{key}`'s min, max and default are to be numbers of at least 0")));
+        }
+        if !(d.min <= d.max) {
+            return Err(place.problem(dim.span(), format!("`{key}`'s min {} is above its max {}", d.min, d.max)));
+        }
+        if !(d.min <= d.default && d.default <= d.max) {
+            return Err(place.problem(dim.span(), format!("`{key}`'s default {} is not within {} to {}", d.default, d.min, d.max)));
+        }
+        if let Some(most) = ceiling(key).filter(|most| d.max > *most) {
+            return Err(place.problem(dim.span(), format!("`{key}`'s max {} is above {most}", d.max)));
+        }
+        if matches!(key, shape::DIAMETER | shape::LENGTH) && !(d.min > 0.0) {
+            return Err(place.problem(dim.span(), format!("`{key}`'s min is to be above zero")));
+        }
+        dims.insert(key.to_string(), DimRange { min: d.min, max: d.max, default: d.default });
+    }
+    Ok(ShapeDef { kind, dims })
 }
 
 fn node(place: &Place, doc: &Spanned<NodeDoc>, surface: bool) -> Result<AttachNode, String> {

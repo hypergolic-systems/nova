@@ -1,0 +1,13 @@
+# Payload Adapter: the marker that says where a payload craft is mounted
+# on a launcher (docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md
+# §3). Nova's own part. The format: server/nova-server/src/defs.rs.
+#
+# A thin ring of one diameter, the interface the launcher's decoupler must
+# match. No mass, no components: it never flies.
+part = "NovaPayloadAdapter"
+group = "payload.payload"
+dry_mass_kg = 0
+
+[shape]
+kind = "adapter"
+diameter_m = { min = 0.3125, max = 10.0, default = 1.25 }

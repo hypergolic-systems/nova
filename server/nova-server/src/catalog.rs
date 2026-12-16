@@ -370,6 +370,9 @@ pub struct PartDef {
     pub antenna: Option<AntennaDef>,
     pub fuel_cell: Option<FuelCellDef>,
     pub decoupler: Option<DecouplerDef>,
+    /// A procedural part: the dimensions the player sets, their ranges and
+    /// defaults ([`crate::shape`]). Its attach nodes are the shape's.
+    pub shape: Option<crate::shape::ShapeDef>,
 }
 
 /// An RTG's decay heat and its own thermal mass (thermal.md THERM-4).
@@ -871,6 +874,12 @@ impl Catalog {
                 part.attach_nodes = nodes.nodes.clone();
                 part.surface_node = nodes.surface.clone();
                 part.variant_nodes = nodes.variants.clone();
+            }
+            // A procedural part's nodes are its shape's, at its origin:
+            // what KSP or an extracted file says of them does not count.
+            if let Some(shape) = &part.shape {
+                (part.attach_nodes, part.surface_node) = crate::shape::nodes(shape);
+                part.variant_nodes.clear();
             }
             if let Some((axis, seconds)) = self.solar_geometry.get(&def.name) {
                 if let Some(solar) = part.solar.as_mut() {

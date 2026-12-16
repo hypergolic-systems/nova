@@ -201,3 +201,30 @@ pub fn close(a: f64, b: f64, tol: f64) -> bool {
 pub fn shipped_catalog() -> nova_server::catalog::Catalog {
     nova_server::catalog::Catalog::from_dirs(None, &[shipped_definitions()])
 }
+
+/// Nova's own parts' KSP `PART` configs (`parts/`), name and title.
+pub fn nova_parts_gamedata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../parts")
+}
+
+/// The definitions of Nova's own parts (`data/Parts/Nova`).
+pub fn nova_part_definitions() -> PathBuf {
+    shipped_definitions().join("Parts/Nova")
+}
+
+/// The built-in fixture catalogue with Nova's own parts beside it: the
+/// fixture's configs and definitions, Nova's parts' `PART` configs
+/// (`parts/*/*.cfg`) and their definitions (`data/Parts/Nova/*.toml`).
+pub fn payload_catalog() -> nova_server::catalog::Catalog {
+    use nova_server::catalog::{Catalog, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS};
+    use nova_server::defs::SourceFile;
+    let mut configs: Vec<ksp_cfg::File> = FIXTURE_CONFIGS
+        .iter()
+        .map(|(path, text)| ksp_cfg::File { path: path.to_string(), bytes: text.as_bytes().to_vec(), parsed: ksp_cfg::parse(text) })
+        .collect();
+    configs.extend(ksp_cfg::read_gamedata(&nova_parts_gamedata()).expect("reading parts/"));
+    let mut definitions: Vec<SourceFile> =
+        FIXTURE_DEFINITIONS.iter().map(|(path, text)| SourceFile { path: path.to_string(), text: text.to_string() }).collect();
+    definitions.extend(nova_server::defs::read_dir(&nova_part_definitions(), "Nova/Data/Parts/Nova").expect("reading data/Parts/Nova"));
+    Catalog::from_sources(Some(&configs), &definitions, "the built-in fixture and Nova's own parts")
+}

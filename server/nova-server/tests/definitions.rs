@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     close, copy_dir, extracted_definitions, fixture_gamedata, ksp_nodes, loaded_parts, server_args, shipped_definitions,
-    slice_definitions, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
+    payload_catalog, slice_definitions, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
 };
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
@@ -219,7 +219,8 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
     assert_eq!((shipped.problems(), shipped.warnings()), (&[] as &[String], &[] as &[String]));
     assert!(shipped.parts().all(|p| !p.stand_in), "these are Nova's design, not stand-ins");
-    assert!(shipped.parts().all(|p| p.title == p.name && p.attach_nodes.is_empty()), "with no KSP side there is no title and no node");
+    assert!(shipped.parts().all(|p| p.title == p.name), "with no KSP side there is no title");
+    assert!(shipped.parts().all(|p| p.attach_nodes.is_empty() == p.shape.is_none()), "and no node but a procedural part's own");
     assert!(shipped.crafts().next().is_none(), "and so no craft can be stacked");
 
     // The old design's registry, with its densities; boil-off a day.
@@ -246,7 +247,8 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     // One file per part, in the directory of where the part comes from.
     let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();
     let restock = shipped.parts().filter(|p| p.file.contains("/Parts/Restock/")).count();
-    assert_eq!((stock, restock, shipped.parts().count()), (146, 77, 223));
+    let nova = shipped.parts().filter(|p| p.file.contains("/Parts/Nova/")).count();
+    assert_eq!((stock, restock, nova, shipped.parts().count()), (146, 77, 2, 225));
     for p in shipped.parts() {
         assert!(p.file.ends_with(&format!("/{}.toml", p.name)), "{} is in {}", p.name, p.file);
         assert_eq!(p.name.starts_with("restock-"), p.file.contains("/Parts/Restock/"), "{}", p.file);
@@ -593,7 +595,7 @@ fn every_shipped_definition_has_a_declared_group() {
     assert_eq!(shipped.problems(), &[] as &[String]);
     // The owner's taxonomy (docs/superpowers/specs/2026-12-15-editor-parts-browser-design.md).
     let categories: Vec<&str> = shipped.groups.iter().map(|g| g.key.as_str()).collect();
-    assert_eq!(categories, vec!["avionics", "crew", "propulsion", "tanks", "power", "aeronautics", "structural", "science"]);
+    assert_eq!(categories, vec!["avionics", "crew", "propulsion", "tanks", "power", "aeronautics", "structural", "science", "payload"]);
     let mut leaves = Vec::new();
     for c in &shipped.groups {
         for s in &c.children {
@@ -608,7 +610,95 @@ fn every_shipped_definition_has_a_declared_group() {
     for p in shipped.parts() {
         assert!(leaves.contains(&p.group), "{}: {}", p.name, p.group);
     }
-    assert_eq!(shipped.parts().count(), 223);
+    assert_eq!(shipped.parts().count(), 225);
+}
+
+// ---- Nova's own parts: procedural shapes ------------------------------------
+
+#[test]
+fn the_payload_parts_are_defined_with_their_shapes() {
+    use nova_server::shape::{DimRange, ShapeKind};
+    let c = payload_catalog();
+    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
+    let range = |min, max, default| DimRange { min, max, default };
+
+    let payload = c.part("NovaPayload").expect("the Payload is a Nova part");
+    assert_eq!((payload.title.as_str(), payload.group.as_str(), payload.dry_mass), ("Payload", "payload.payload", 0.0));
+    let shape = payload.shape.as_ref().expect("with a shape");
+    assert_eq!(shape.kind, ShapeKind::Payload);
+    let dims: Vec<(&str, DimRange)> = shape.dims.iter().map(|(k, r)| (k.as_str(), r.clone())).collect();
+    let mut expected = vec![
+        ("diameter_m", range(0.625, 10.0, 2.5)),
+        ("length_m", range(0.25, 20.0, 4.0)),
+        ("top_taper_fraction", range(0.0, 0.5, 0.0)),
+        ("top_taper_end_fraction", range(0.0, 1.0, 0.5)),
+        ("bottom_taper_fraction", range(0.0, 0.5, 0.0)),
+        ("bottom_taper_end_fraction", range(0.0, 1.0, 0.5)),
+        ("mass_kg", range(10.0, 200_000.0, 2000.0)),
+    ];
+    expected.sort_by_key(|(k, _)| *k);
+    assert_eq!(dims, expected);
+    // Its one node is at its origin, the centre of its bottom face, sized
+    // for the default 2.5 m; it may surface-attach by the same face.
+    let bottom = defs::attach_node("bottom", NodeKind::Stack, [0.0; 3], [0.0, -1.0, 0.0], 2);
+    assert_eq!(payload.attach_nodes, vec![bottom]);
+    let surface = payload.surface_node.as_ref().expect("a surface node");
+    assert_eq!((surface.kind, surface.position, surface.size), (NodeKind::Surface, [0.0; 3], 2));
+
+    let adapter = c.part("NovaPayloadAdapter").expect("the Payload Adapter is a Nova part");
+    assert_eq!((adapter.title.as_str(), adapter.group.as_str(), adapter.dry_mass), ("Payload Adapter", "payload.payload", 0.0));
+    let shape = adapter.shape.as_ref().expect("with a shape");
+    assert_eq!(shape.kind, ShapeKind::Adapter);
+    assert_eq!(shape.dims.iter().map(|(k, r)| (k.as_str(), r.clone())).collect::<Vec<_>>(), vec![("diameter_m", range(0.3125, 10.0, 1.25))]);
+    assert_eq!(adapter.attach_nodes, vec![defs::attach_node("top", NodeKind::Stack, [0.0; 3], [0.0, 1.0, 0.0], 1)]);
+    assert!(adapter.surface_node.is_none());
+    assert!(adapter.engine.is_none() && adapter.tanks.is_empty() && adapter.battery.is_none() && !adapter.command, "no components");
+
+    // The nodes are the shape's, whatever an extracted file or KSP says.
+    let mut sources = vec![defs::SourceFile {
+        path: "extracted.toml".into(),
+        text: "[[attach_nodes]]\npart = \"NovaPayload\"\nnodes = [{ id = \"top\", kind = \"stack\", position = [0.0, 2.0, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 }]\n".into(),
+    }];
+    sources.extend(defs::read_dir(&shipped_definitions().join("Parts/Nova"), "Nova").unwrap());
+    sources.push(defs::SourceFile { path: "groups.toml".into(), text: std::fs::read_to_string(shipped_definitions().join("Parts/groups.toml")).unwrap() });
+    let c = Catalog::from_sources(None, &sources, "test");
+    assert_eq!(c.problems(), &[] as &[String]);
+    assert_eq!(c.part("NovaPayload").unwrap().attach_nodes, payload_catalog().part("NovaPayload").unwrap().attach_nodes);
+}
+
+#[test]
+fn a_shape_table_with_an_unknown_kind_or_a_min_above_max_refuses_the_file() {
+    const ADAPTER: &str = "diameter_m = { min = 0.5, max = 2.0, default = 1.0 }\n";
+    let wrong: &[(&str, String, &str, &str)] = &[
+        ("an unknown kind", format!("kind = \"fairing\"\n{ADAPTER}"), "Data/Parts/thing.toml:5:8", "unknown variant `fairing`"),
+        ("a min above max", "kind = \"adapter\"\ndiameter_m = { min = 2.0, max = 1.0, default = 1.5 }\n".into(), "Data/Parts/thing.toml:6:14", "diameter_m"),
+        ("a default outside its range", "kind = \"adapter\"\ndiameter_m = { min = 1.0, max = 2.0, default = 3.0 }\n".into(), "Data/Parts/thing.toml:6:14", "default"),
+        ("a range that is not a number", "kind = \"adapter\"\ndiameter_m = { min = nan, max = 2.0, default = 1.0 }\n".into(), "Data/Parts/thing.toml:6:14", "diameter_m"),
+        ("an unknown key in a range", "kind = \"adapter\"\ndiameter_m = { min = 1.0, max = 2.0, default = 1.5, step = 0.1 }\n".into(), "Data/Parts/thing.toml:6:", "unknown field `step`"),
+        ("an unknown dimension", format!("kind = \"adapter\"\n{ADAPTER}radius_m = {{ min = 1.0, max = 2.0, default = 1.5 }}\n"), "Data/Parts/thing.toml:7:1", "unknown field `radius_m`"),
+        ("a dimension its kind lacks", format!("kind = \"adapter\"\n{ADAPTER}length_m = {{ min = 1.0, max = 2.0, default = 1.5 }}\n"), "Data/Parts/thing.toml:7:12", "length_m"),
+        ("a dimension its kind needs", "kind = \"adapter\"\n".into(), "Data/Parts/thing.toml:4:1", "diameter_m"),
+        ("no kind", ADAPTER.to_string(), "Data/Parts/thing.toml:4:1", "missing field `kind`"),
+    ];
+    let groups = std::fs::read_to_string(shipped_definitions().join("Parts/groups.toml")).unwrap();
+    let mut unexpected = Vec::new();
+    for (what, shape, place, words) in wrong {
+        let files = [
+            defs::SourceFile { path: "Data/Parts/groups.toml".into(), text: groups.clone() },
+            defs::SourceFile {
+                path: "Data/Parts/thing.toml".into(),
+                text: format!("part = \"thing\"\ngroup = \"payload.payload\"\ndry_mass_kg = 0\n[shape]\n{shape}"),
+            },
+        ];
+        let c = Catalog::from_sources(None, &files, "test");
+        assert_eq!(c.problems().len(), 1, "{what}: {:?}", c.problems());
+        let problem = &c.problems()[0];
+        if !problem.starts_with(place) || !problem.contains(words) {
+            unexpected.push(format!("{what}: {problem}"));
+        }
+        assert!(c.part("thing").is_none(), "{what}: a wrong definition is not used");
+    }
+    assert_eq!(unexpected, Vec::<String>::new());
 }
 
 // ---- Flying on definitions read from disk ----------------------------------

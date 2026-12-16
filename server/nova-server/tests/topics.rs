@@ -364,6 +364,7 @@ fn catalog_serves_the_tree_in_order_and_each_parts_leaf() {
             c("tanks", "Tanks", vec![s("tanks.1-25m", "1.25 m"), s("tanks.2-5m", "2.5 m"), s("tanks.monopropellant", "Monopropellant")]),
             c("power", "Power", vec![s("power.generation", "Generation"), s("power.thermal", "Thermal")]),
             c("structural", "Structural", vec![s("structural.coupling", "Coupling")]),
+            c("payload", "Payload", vec![s("payload.payload", "Payload")]),
         ]
     );
     let mut leaf = Vec::new();

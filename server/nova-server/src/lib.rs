@@ -40,6 +40,7 @@ pub mod preview;
 pub mod resources;
 pub mod save;
 pub mod science;
+pub mod shape;
 pub mod staging;
 pub mod topics;
 pub mod trajectory;

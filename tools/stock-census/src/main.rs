@@ -364,7 +364,7 @@ mod tests {
         let sources = nova_server::defs::read_dir(&root().join("data"), "data").unwrap();
         let defs = nova_server::defs::read(&sources);
         assert_eq!(defs.problems, Vec::<String>::new());
-        assert_eq!(defs.parts.len(), 223);
+        assert_eq!(defs.parts.len(), 225);
         assert!(defs.parts.iter().all(|p| !p.inert.contains_key("nuclear_engine")));
         // The old design's batteries, carried over as they were (part-data.md
         // §7): each is a whole number of kilograms of battery at 50 Wh/kg

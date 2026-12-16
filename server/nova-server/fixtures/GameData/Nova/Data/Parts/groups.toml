@@ -59,3 +59,11 @@ title = "Structural"
 [[category.section]]
 key = "coupling"
 title = "Coupling"
+
+[[category]]
+key = "payload"
+title = "Payload"
+
+[[category.section]]
+key = "payload"
+title = "Payload"

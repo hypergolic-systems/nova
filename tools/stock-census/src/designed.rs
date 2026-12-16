@@ -86,7 +86,7 @@ pub fn tables(entries: &[Entry], defs: &Definitions, stock_resources: &[StockRes
     let mut out = BTreeMap::new();
     let by_name: BTreeMap<&str, &Entry> = entries.iter().map(|e| (e.part.name.as_str(), e)).collect();
     let stock: Vec<&PartDef> = defs.parts.iter().filter(|d| is_stock(d)).collect();
-    let restock = defs.parts.len() - stock.len();
+    let restock = defs.parts.iter().filter(|d| d.file.contains("Parts/Restock/")).count();
     let designed: BTreeMap<&str, &PartDef> = stock.iter().map(|d| (d.name.as_str(), *d)).collect();
     let player: Vec<&Entry> = entries.iter().filter(|e| !e.part.hidden).collect();
     let offered = |d: &PartDef| by_name.get(d.name.as_str()).is_some_and(|e| !e.part.hidden);

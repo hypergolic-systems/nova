@@ -205,3 +205,11 @@ title = "Instruments"
 [[category.section]]
 key = "data-storage"
 title = "Data storage"
+
+[[category]]
+key = "payload"
+title = "Payload"
+
+[[category.section]]
+key = "payload"
+title = "Payload"
