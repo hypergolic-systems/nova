@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES, buildCraftFixture } from '../../../../packages/topic-client/mock/craft';
 import { buildLiveStaging, buildStaging, craftStatus, splitGroup } from './build';
 import { intentFor, nextTarget, placesTopDown, targetAt, targetKey, type Carried, type DropTarget, type RowBox } from './drop';
-import { fmtDeltaV, fmtTwr, stagingHeadline, type CraftDoc, type StagingIntent } from './model';
+import { fmtDeltaV, fmtTwr, stackShown, stagingHeadline, type CraftDoc, type StageRow, type StagingIntent, type StagingModel } from './model';
+import { capStages } from './cap';
 import { commandFor, craftFromWire, loadoutCommand } from './wire';
 
 const fixture = (name: string): CraftDoc => craftFromWire(create(EditorCraftSchema, buildCraftFixture(name)!.payload()));
@@ -336,5 +337,54 @@ describe('per-stage delta-v in the stack (STAGE-29, STAGE-52, STAGE-60)', () => 
     expect(fmtTwr(12.34)).toBe('12.3');
     expect(fmtTwr(123.4)).toBe('123');
     expect(fmtTwr(0)).toBe('—');
+  });
+});
+
+describe('what the stack shows (STAGE-63, STAGE-64)', () => {
+  const model = (over: Partial<StagingModel>): StagingModel => ({
+    mode: 'design', status: 'ready', stale: false, stages: [], unstaged: [], partCount: 0, stageableCount: 0, looseParts: 0,
+    previewProblem: '', busy: false, refusal: null, ...over,
+  });
+  const row = (id: number, index: number): StageRow => ({ id, index, groups: [], partCount: 0, looseParts: 0, drops: [] });
+  const rows = [11, 12, 13, 14, 15].map((id, i) => row(id, i));
+  const ids = (r: { shown: StageRow[] }) => r.shown.map((s) => s.id);
+
+  it('shows the stack only when it is ready and has a stage, an unstaged part or something to stage', () => {
+    expect(stackShown(model({ status: 'waiting', stages: rows }))).toBe(false);
+    expect(stackShown(model({}))).toBe(false);
+    expect(stackShown(model({ stages: rows }))).toBe(true);
+    expect(stackShown(model({ unstaged: [{ key: 'k', parts: [1], kind: 'engine', title: 't', count: 1 } as unknown as StagingModel['unstaged'][number]] }))).toBe(true);
+    expect(stackShown(model({ stageableCount: 1 }))).toBe(true);
+  });
+
+  it('keeps the next stage and the two after it, never hiding the next one', () => {
+    expect(capStages(rows, 11, 3, false)).toEqual({ shown: rows.slice(0, 3), hidden: 2, collapsible: false });
+    expect(ids(capStages(rows, 13, 3, false))).toEqual([13, 14, 15]);
+    expect(capStages(rows, 13, 3, false).hidden).toBe(2);
+    expect(ids(capStages(rows, 14, 3, false))).toEqual([14, 15]);
+    expect(capStages(rows, 14, 3, false).hidden).toBe(3);
+    expect(ids(capStages(rows, undefined, 3, false))).toEqual([11, 12, 13]);
+    expect(ids(capStages(rows, 99, 3, false))).toEqual([11, 12, 13]);
+    expect(capStages(rows, 11, 3, true)).toEqual({ shown: rows, hidden: 0, collapsible: true });
+    expect(capStages(rows.slice(0, 3), 11, 3, true).collapsible).toBe(false);
+    expect(capStages([], undefined, 3, false)).toEqual({ shown: [], hidden: 0, collapsible: false });
+  });
+});
+
+describe('dropping on a capped stack (STAGE-64)', () => {
+  const rows5 = [11, 12, 13, 14, 15].map((id) => ({ id, partCount: 1 }));
+  // Drawn: 13 (top), 12, 11 (bottom); 14 and 15 are hidden above.
+  const drawn: RowBox[] = [13, 12, 11].map((id, i) => ({ target: { kind: 'stage', stage: id }, top: i * 110, bottom: i * 110 + 100 }));
+  const carried: Carried = { kind: 'parts', key: 'k', parts: [99], from: 0 };
+
+  it('puts a part held above the top drawn card in a new stage just after it, not after the hidden ones', () => {
+    expect(targetAt(carried, -5, drawn, rows5)).toEqual({ kind: 'gap', at: 3 });
+  });
+  it('puts a part held below the bottom drawn card in a new stage just before it', () => {
+    expect(targetAt(carried, 400, drawn, rows5)).toEqual({ kind: 'gap', at: 0 });
+  });
+  it('is unchanged when every card is drawn', () => {
+    const all: RowBox[] = [15, 14, 13, 12, 11].map((id, i) => ({ target: { kind: 'stage', stage: id }, top: i * 110, bottom: i * 110 + 100 }));
+    expect(targetAt(carried, -5, all, rows5)).toEqual({ kind: 'gap', at: 5 });
   });
 });

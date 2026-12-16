@@ -29,7 +29,8 @@
 
   // Nova's staging stack, live: the flown vessel's stages still to fire,
   // from nova-server (STAGE-40, STAGE-41), at the right edge under the
-  // rack where stock's stager is. A stage's parts are lit through
+  // rack where stock's stager is (STAGE-63), capped to the next stage and
+  // the two after it (STAGE-64). A stage's parts are lit through
   // Dragonglass's stage topic by the server's part ids, which are KSP's
   // `persistentId` (Nova.Client writes them).
   const stageOps = useStageOps();
@@ -87,5 +88,5 @@
 <VesselPanel />
 
 <StagerDock>
-  <StagingStack model={staging.staging} ops={staging.ops} />
+  <StagingStack model={staging.staging} ops={staging.ops} cap={{ count: 3, storageKey: 'nova.flight.stager.expanded' }} />
 </StagerDock>

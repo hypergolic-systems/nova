@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Test host: the staging stack (design), the editor toolbar (with its
+  // Test host: the staging stack (design, wide, as in the rack), the editor toolbar (with its
   // craft dialogs) and the editor rack's Tanks section (the old TanksView)
   // on the page's topic client, with the craft's launch state beside them.
   import EditorToolbar from '../../components/editor/EditorToolbar.svelte';
@@ -29,6 +29,7 @@
 <h1 data-test="headline">{stagingHeadline(craft.staging)}</h1>
 <p data-test="launch">{craft.status ? (craft.status.launchable ? 'launchable' : craft.status.problem) : ''}</p>
 <EditorToolbar files={craft.files} status={craft.status} shows={toolState} />
-<div data-test="stack"><StagingStack model={craft.staging} ops={craft.stagingOps} /></div>
+<!-- As in the editor's rack (STAGE-63): wide, in something that scrolls. -->
+<div data-test="stack" data-scroll-root><StagingStack model={craft.staging} ops={craft.stagingOps} layout="wide" /></div>
 <TanksView model={craft.loadout} {focusPartId} bind:hasContent={tanksShown} />
 <p data-test="tanks-section">{tanksShown ? 'shown' : 'left out'}</p>

@@ -21,8 +21,10 @@
   //
   // `--nova-rack-w` on <html> reports the effective visible width
   // (TAB_W when collapsed) for any future external consumers. The rack's
-  // bottom is `--nova-stager-h`: the staging stack docks under it, where
-  // stock's stager is (StagerDock).
+  // bottom is `--nova-stager-h`: in flight the staging stack docks under
+  // it, where stock's stager is (StagerDock); the editor has no dock, and
+  // the rack runs to the bottom. The body is the `[data-scroll-root]` a
+  // stack inside the rack scrolls by during a drag (StagingStack).
 
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
@@ -174,7 +176,7 @@
     </button>
   </div>
 
-  <div id="sr-body" class="sr__body nova-surface">
+  <div id="sr-body" class="sr__body nova-surface" data-scroll-root>
     {@render children()}
   </div>
 </aside>

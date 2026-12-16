@@ -8,7 +8,8 @@
 
 import { EditorCraftTopic, TopicClient, type CommandOp, type SocketLike } from '@nova/topic-client/core';
 import type { EditorCraft } from '@nova/topic-client/proto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { flushSync } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CRAFT_FIXTURES } from '../../../../packages/topic-client/mock/craft';
 import { MockHost } from '../../../../packages/topic-client/mock/session';
 import { fmtDeltaV, fmtTwr } from './model';
@@ -196,6 +197,58 @@ describe('changing the order with the pointer', () => {
   });
 });
 
+describe('in the editor\'s rack (STAGE-63)', () => {
+  it('draws the wide cards with the same contents', async () => {
+    const { stack, doc } = await editor('three-stage');
+    expect(stack.rows()).toEqual(THREE_STAGE);
+    const stages = [...doc().stages].reverse();
+    expect(stack.figures().map((f) => [f.dv, f.twr])).toEqual(stages.map((s) => [fmtDeltaV(s.preview!.deltaV), fmtTwr(s.preview!.twr)]));
+    expect(document.querySelector('.nova-stager')?.classList.contains('nova-stager--wide')).toBe(true);
+  });
+
+  it('drops where the pointer is after the rack scrolled under it (Review Focus 1)', async () => {
+    const { stack, sent, doc } = await editor('three-stage');
+    const first = doc().stages[0].id;
+    // Aimed at stage 2's card; the rack scrolls one card (and its gap)
+    // before the drop, so the pointer is over stage 1's by then.
+    stack.drag('TD-12', { into: 2 }, { midway: () => stack.scroll(110) });
+    await stack.settled('the move');
+    expect(sent.at(-1)).toMatchObject({ case: 'setPartStage', value: { to: { case: 'stage', value: first }, vessel: 0 } });
+  });
+
+  it('puts its menu and its drag ghost outside the rack, which would clip and offset them', async () => {
+    const { stack } = await editor('three-stage');
+    const inRack = (sel: string) => document.querySelector(sel)?.closest('[data-scroll-root]') ?? null;
+    let ghost: Element | null | undefined;
+    let ghostInRack: Element | null = null;
+    stack.drag('RT-10', { into: 1 }, { midway: () => { ghost = document.querySelector('.drag-ghost'); ghostInRack = inRack('.drag-ghost'); } });
+    expect(ghost).toBeTruthy();
+    expect(ghostInRack).toBeNull();
+    // The menu, while open.
+    document.querySelector<HTMLElement>('[aria-label^="TD-12"]')!.dispatchEvent(new MouseEvent('contextmenu', { clientX: 10, clientY: 10, button: 2, bubbles: true, cancelable: true }));
+    flushSync();
+    expect(document.querySelector('.ctx-menu__item')).toBeTruthy();
+    expect(inRack('.ctx-menu__item')).toBeNull();
+    document.querySelector<HTMLButtonElement>('.ctx-menu__dismiss')?.click();
+    flushSync();
+  });
+
+  it('does not scroll itself when the stage count changes (Review Focus 4)', async () => {
+    const { stack } = await editor('three-stage');
+    const proto = Element.prototype as unknown as { scrollIntoView?: (o?: unknown) => void };
+    const had = proto.scrollIntoView;
+    let calls = 0;
+    proto.scrollIntoView = () => { calls++; };
+    try {
+      stack.click('+ STAGE');
+      await stack.settled('the new stage', () => stack.rows().length === 5);
+      expect(calls).toBe(0);
+    } finally {
+      proto.scrollIntoView = had;
+    }
+  });
+});
+
 describe('changing the order from the menus', () => {
   it('moves a part to the next stage, and a new stage below it', async () => {
     const { stack } = await editor('three-stage');
@@ -344,5 +397,107 @@ describe('in flight (STAGE-40, STAGE-41)', () => {
     expect(host.world.vessels.get(1)!.staging.stages.map((s) => s.id)).toEqual([3, 2]);
     // Parts are not taken out of staging in flight: they could not be found again.
     expect(stack.menuItems('LV-H')).not.toContain('Remove from staging');
+  });
+});
+
+describe('the capped flight stack (STAGE-64)', () => {
+  beforeEach(() => localStorage.clear());
+
+  async function flight() {
+    const t = { now: 0 };
+    const host = new MockHost(() => t.now);
+    const { client } = connect(host);
+    let stack = mountFlightStack(client);
+    const entry = { client, stack };
+    live.push(entry);
+    t.now = 1;
+    host.tick();
+    await until('the stages', () => stack.rows().length === 2);
+    const addStage = async () => {
+      const n = stack.rows().length + hiddenCount();
+      stack.click('+ STAGE');
+      await stack.settled('the new stage', () => stack.rows().length + hiddenCount() === n + 1);
+    };
+    const hiddenCount = () => Number(/^\+(\d+) more$/.exec(stack.more())?.[1] ?? 0);
+    const remount = () => {
+      stack.destroy();
+      stack = mountFlightStack(client);
+      entry.stack = stack;
+      return stack;
+    };
+    return { stack: () => stack, addStage, remount };
+  }
+
+  it('has no toggle with three stages or fewer', async () => {
+    const f = await flight();
+    expect(f.stack().more()).toBe('');
+    expect(f.stack().rows()).toHaveLength(2);
+  });
+
+  it('shows the next stage and the two after it, and how many more', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    const s = f.stack();
+    expect(s.rows()).toHaveLength(3);
+    expect(s.more()).toBe('+1 more');
+    // The next stage is the bottom card.
+    expect(s.next()).toBe(Number(s.rows().at(-1)!.split(':')[0]));
+  });
+
+  it('opens to every stage and closes again', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    const s = f.stack();
+    s.toggleMore();
+    expect(s.rows()).toHaveLength(4);
+    expect(s.more()).toBe('Show fewer');
+    s.toggleMore();
+    expect(s.rows()).toHaveLength(3);
+  });
+
+  it('keeps the next stage in view when it opens, and when it comes up open (STAGE-27)', async () => {
+    const proto = Element.prototype as unknown as { scrollIntoView?: (o?: unknown) => void };
+    const had = proto.scrollIntoView;
+    const scrolled: Element[] = [];
+    proto.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      const f = await flight();
+      await f.addStage();
+      await f.addStage();
+      const lit = () => document.querySelector('.stage-card--active');
+      scrolled.length = 0;
+      f.stack().toggleMore();
+      expect(scrolled.at(-1)).toBe(lit());
+      // Entering flight with it kept open: the stack is open from the first
+      // drawing, and the next stage is brought into view once all are drawn.
+      scrolled.length = 0;
+      const again = f.remount();
+      await until('the stages again', () => again.rows().length === 4);
+      expect(scrolled.at(-1)).toBe(lit());
+    } finally {
+      proto.scrollIntoView = had;
+    }
+  });
+
+  it('keeps its expanded state', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    f.stack().toggleMore();
+    const again = f.remount();
+    await until('the stages again', () => again.rows().length > 0);
+    expect(again.rows()).toHaveLength(4);
+  });
+
+  it('a stage added while capped raises the count, and the next stage stays on show (Review Focus 3)', async () => {
+    const f = await flight();
+    await f.addStage();
+    await f.addStage();
+    await f.addStage();
+    const s = f.stack();
+    expect(s.more()).toBe('+2 more');
+    expect(s.next()).toBe(Number(s.rows().at(-1)!.split(':')[0]));
   });
 });

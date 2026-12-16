@@ -2,8 +2,8 @@
   // Editor-scene HUD root: Nova's toolbar across the top (in place of
   // stock's, which the mod hides), Nova's parts browser at the left edge
   // under it (in place of stock's parts list, also hidden; its card opens
-  // beside it), the rack (EditorVesselPanel) under the toolbar at the right
-  // and, under the rack, Nova's staging stack. Two
+  // beside it) and the rack (EditorVesselPanel) under the toolbar at the
+  // right, whose first section is Nova's staging stack (STAGE-63). Two
   // things share the right-click PAW pulse:
   //
   //   1. EditorVesselPanel uses it as a `focusPartId` signal — the
@@ -38,8 +38,6 @@
   import { useEditorState } from './components/editor/editor-state.svelte';
   import { decodeEditorState, type EditorStateWire, type EditorToolState } from './components/editor/editor-state';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
-  import StagerDock from './components/staging/StagerDock.svelte';
-  import StagingStack from './components/staging/StagingStack.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
   import PartsBrowser from './components/editor/parts/PartsBrowser.svelte';
   import type { DocPart } from './staging/model';
@@ -130,12 +128,6 @@
 
 <EditorVesselPanel {craft} {focusPartId} />
 
-<!-- Nova's staging stack, on the craft document, where stock's stager is:
-     the right edge, under the rack. Stock's own is hidden by Nova.Client
-     (Patches, ShowHideStageStack). -->
-<StagerDock>
-  <StagingStack model={craft.staging} ops={craft.stagingOps} />
-</StagerDock>
 
 {#if infoDef && info}
   <PartInfoPopup def={infoDef} x={info.x} y={info.y} onclose={() => (info = null)} />

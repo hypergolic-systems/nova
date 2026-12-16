@@ -19,24 +19,72 @@
   // `(alpha > 0)` hit test. Without it, wheel events over the
   // inter-card gaps would pass through to KSP (zoom-camera).
   //
-  // Auto-scroll. When the stage that fires next changes, or the number
-  // of stages, the bottom card is brought into view with
-  // `block: 'nearest'`.
+  // Auto-scroll. In flight, when the stage that fires next changes, or the
+  // number of stages, the bottom card is brought into view with
+  // `block: 'nearest'`. Not in the editor: there the stack is a section of
+  // the rack (STAGE-63), and placing an engine must not move the rack.
+  //
+  // Layout. `compact` is the column at the right edge (flight), zoomed to
+  // two thirds; `wide` is a section of the editor's rack at its width and
+  // at 1:1. In `wide` the rack scrolls the stack: a drag reads how far its
+  // nearest `[data-scroll-root]` has scrolled since it began, and scrolls
+  // it while the pointer is held near its top or bottom edge.
 
   import { ContextMenu, type MenuItem } from '@dragonglass/instruments';
   import Chip from '../common/Chip.svelte';
   import StageCard from './StageCard.svelte';
   import { intentFor, targetAt, type Carried, type DropTarget, type RowBox } from '../../staging/drop';
-  import type { StageRow, StagingIntent, StagingModel, StagingOps } from '../../staging/model';
+  import { stackShown, type StageRow, type StagingIntent, type StagingModel, type StagingOps } from '../../staging/model';
   import { buildPartMenu, buildStageMenu } from '../../staging/staging-actions';
   import { expandStageGroups, iconKind, iconName, itemLabel, itemTitle, type PartRenderItem } from '../../staging/stage-render';
   import StagingIcon from './StagingIcon.svelte';
+  import { edgeScrollSpeed } from '../../util/edge-scroll';
+  import { portal } from '../../util/portal';
+  import { capStages } from '../../staging/cap';
+  import { onDestroy } from 'svelte';
 
-  let { model, ops }: { model: StagingModel; ops: StagingOps } = $props();
+  let {
+    model,
+    ops,
+    layout = 'compact',
+    cap,
+  }: {
+    model: StagingModel;
+    ops: StagingOps;
+    layout?: 'compact' | 'wide';
+    /** Flight: draw the next stage and at most `count - 1` after it, with a
+     *  toggle to every stage (STAGE-64); whether it is open is kept at
+     *  `storageKey`. Absent: every stage. */
+    cap?: { count: number; storageKey: string };
+  } = $props();
 
   const stages = $derived(model.stages);
-  /** Top of the drawing first: the last stage to fire. */
-  const topDown = $derived([...stages].reverse());
+
+  // Read before the first drawing, so a stack kept open is open from the
+  // start (and keep-in-view below sees every card).
+  function storedOpen(): boolean {
+    if (!cap) return false;
+    try {
+      return localStorage.getItem(cap.storageKey) === '1';
+    } catch {
+      return false; /* disabled storage: closed */
+    }
+  }
+  let expanded = $state(storedOpen());
+  function toggleExpanded(): void {
+    expanded = !expanded;
+    if (!cap) return;
+    try {
+      localStorage.setItem(cap.storageKey, expanded ? '1' : '0');
+    } catch {
+      /* disabled storage: not kept */
+    }
+  }
+  const capped = $derived(cap ? capStages(stages, model.next, cap.count, expanded) : { shown: [...stages], hidden: 0, collapsible: false });
+  /** The stages drawn, in firing order. */
+  const drawn = $derived(capped.shown);
+  /** Top of the drawing first: the last stage drawn. */
+  const topDown = $derived([...drawn].reverse());
   const design = $derived(model.mode === 'design');
   const editable = $derived(model.status === 'ready' && !model.busy && !model.stale);
 
@@ -71,7 +119,10 @@
   $effect(() => {
     void model.next;
     void stages.length;
-    if (!container) return;
+    // Opening or closing the capped stack changes what is drawn above the
+    // next stage: bring it back into view (STAGE-27).
+    void drawn.length;
+    if (!container || model.mode !== 'live') return;
     const cards = container.querySelectorAll<HTMLElement>('[data-stage-id]');
     const bottom = cards[cards.length - 1];
     bottom?.scrollIntoView?.({ block: 'nearest' });
@@ -174,6 +225,9 @@
         right: number;
         active: boolean;
         target: DropTarget | null;
+        pointerX: number;
+        pointerY: number;
+        scrolled: number;
       }
     | {
         kind: 'stage';
@@ -194,13 +248,19 @@
         right: number;
         active: boolean;
         target: DropTarget | null;
+        pointerX: number;
+        pointerY: number;
+        /** How far the scroll root has scrolled since the drag began, px:
+         *  the rectangles above are from then. */
+        scrolled: number;
       };
 
   const DRAG_THRESHOLD_PX = 5;
-  // `.nova-stager` applies `zoom: 0.67` so authored pixels render as
-  // 0.67× visible. The dragged card's transform lives inside that zoom
-  // context too, so we scale the client-px cursor delta up by 1/ZOOM.
-  const ZOOM_FACTOR = 0.67;
+  // The compact `.nova-stager` applies `zoom: 0.67` so authored pixels
+  // render as 0.67× visible. The dragged card's transform lives inside that
+  // zoom context too, so we scale the client-px cursor delta up by 1/ZOOM.
+  // The wide stack is not zoomed.
+  const zoom = $derived(layout === 'wide' ? 1 : 0.67);
   // Flex gap between cards, in authored px — must stay in lockstep
   // with `.staging-stack-inner { gap: 6px }` below.
   const STACK_GAP_PX = 6;
@@ -242,6 +302,9 @@
       right: s.right,
       active: false,
       target: null,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      scrolled: 0,
     };
     beginDragListeners();
   }
@@ -266,6 +329,9 @@
       right: s.right,
       active: false,
       target: null,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      scrolled: 0,
     };
     beginDragListeners();
   }
@@ -277,8 +343,10 @@
     const t = drag.target;
     if (t.kind === 'stage') return t.stage === stage.id ? 'on' : null;
     if (t.kind === 'gap') {
-      if (t.at < stages.length) return t.at === stage.index ? 'below' : null;
-      return stage.index === stages.length - 1 ? 'above' : null;
+      // Below the card the gap is before; past the top drawn card, above it.
+      const top = drawn[drawn.length - 1];
+      if (drawn.some((s) => s.index === t.at)) return t.at === stage.index ? 'below' : null;
+      return top && stage.id === top.id && t.at === top.index + 1 ? 'above' : null;
     }
     return null;
   }
@@ -287,11 +355,12 @@
   // Authored-pixel translateY for the dragged stage card, clamped so the
   // card stays inside the stack's visible bounds.
   function stageDragTranslate(d: DragState & { kind: 'stage' }): number {
-    const delta = d.currentY - d.startY;
+    // The card is laid out where it was, less what has scrolled.
+    const delta = d.currentY - d.startY + d.scrolled;
     const minDelta = d.stackTop - d.cardInitialTop;
     const maxDelta = d.stackBottom - d.cardInitialBottom;
     const clamped = Math.max(minDelta, Math.min(maxDelta, delta));
-    return clamped / ZOOM_FACTOR;
+    return clamped / zoom;
   }
 
   // Sibling shift during a stage-drag, in authored px. In top-down
@@ -303,12 +372,14 @@
   //   I < F (F moving up): cards with I <= N < F shift DOWN.
   function siblingShift(stage: StageRow): number {
     if (!drag || drag.kind !== 'stage' || !drag.active || !drag.target || drag.target.kind !== 'gap') return 0;
-    const n = stages.length;
-    const N = n - 1 - stage.index;
-    const F = n - 1 - drag.stage.index;
+    // Positions among the cards drawn (the cap may hide some).
+    const n = drawn.length;
+    const carried = drag.stage.id;
+    const N = n - 1 - drawn.findIndex((s) => s.id === stage.id);
+    const F = n - 1 - drawn.findIndex((s) => s.id === carried);
     if (N === F) return 0;
-    const I = n - drag.target.at;
-    const slot = (drag.cardInitialBottom - drag.cardInitialTop) / ZOOM_FACTOR + STACK_GAP_PX;
+    const I = n - (drag.target.at - (drawn[0]?.index ?? 0));
+    const slot = (drag.cardInitialBottom - drag.cardInitialTop) / zoom + STACK_GAP_PX;
     if (I > F && N > F && N < I) return -slot;
     if (I < F && N >= I && N < F) return slot;
     return 0;
@@ -321,14 +392,52 @@
     return s === 0 ? null : s;
   }
 
+  // What scrolls the stack (the rack's body, in the wide layout), and where
+  // it stood when the drag began.
+  let scrollRoot: HTMLElement | null = null;
+  let scrollStart = 0;
+  let edgeFrame = 0;
+
   function beginDragListeners(): void {
+    scrollRoot = container?.closest<HTMLElement>('[data-scroll-root]') ?? null;
+    scrollStart = scrollRoot?.scrollTop ?? 0;
     document.addEventListener('pointermove', onDragMove);
     document.addEventListener('pointerup', onDragEnd);
     document.addEventListener('pointercancel', onDragEnd);
+    if (scrollRoot) {
+      scrollRoot.addEventListener('scroll', retarget);
+      edgeFrame = requestAnimationFrame(edgeScroll);
+    }
+  }
+
+  /** Where the drag would drop now: the pointer against the rectangles
+   *  read when it began, moved by what has scrolled since. */
+  function retarget(): void {
+    if (!drag) return;
+    drag.scrolled = scrollRoot ? scrollRoot.scrollTop - scrollStart : 0;
+    if (!drag.active) return;
+    const inside = drag.pointerX >= drag.left && drag.pointerX <= drag.right;
+    drag.target = inside ? targetAt(drag.carried, drag.pointerY + drag.scrolled, drag.rows, stages) : null;
+  }
+
+  /** While a drag is held near the scroll root's top or bottom, scroll it. */
+  function edgeScroll(): void {
+    if (!drag || !scrollRoot) return;
+    if (drag.active) {
+      const r = scrollRoot.getBoundingClientRect();
+      const step = edgeScrollSpeed(drag.pointerY, r.top, r.bottom);
+      if (step !== 0) {
+        scrollRoot.scrollTop += step;
+        retarget();
+      }
+    }
+    edgeFrame = requestAnimationFrame(edgeScroll);
   }
 
   function onDragMove(e: PointerEvent): void {
     if (!drag) return;
+    drag.pointerX = e.clientX;
+    drag.pointerY = e.clientY;
     if (drag.kind === 'part') {
       drag.ghostX = e.clientX;
       drag.ghostY = e.clientY;
@@ -340,16 +449,21 @@
       const dy = e.clientY - drag.startY;
       if (dx * dx + dy * dy >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) drag.active = true;
     }
-    if (drag.active) {
-      const inside = e.clientX >= drag.left && e.clientX <= drag.right;
-      drag.target = inside ? targetAt(drag.carried, e.clientY, drag.rows, stages) : null;
-    }
+    retarget();
   }
 
-  function onDragEnd(): void {
+  function endDragListeners(): void {
     document.removeEventListener('pointermove', onDragMove);
     document.removeEventListener('pointerup', onDragEnd);
     document.removeEventListener('pointercancel', onDragEnd);
+    scrollRoot?.removeEventListener('scroll', retarget);
+    cancelAnimationFrame(edgeFrame);
+    scrollRoot = null;
+  }
+  onDestroy(endDragListeners);
+
+  function onDragEnd(): void {
+    endDragListeners();
     const d = drag;
     if (d && d.active && d.target) act(intentFor(d.carried, d.target, stages), d.carried.key);
     if (d && d.active && d.kind === 'stage') {
@@ -367,8 +481,8 @@
   const showHead = $derived(model.stale || !!model.refusal || (model.busy && slow) || (!!model.previewProblem && stages.length > 0) || model.looseParts > 0);
 </script>
 
-{#if model.status === 'ready' && (stages.length > 0 || model.unstaged.length > 0 || model.stageableCount > 0)}
-  <div class="nova-stager" class:nova-stager--stale={model.stale} aria-busy={model.busy} aria-label="Staging">
+{#if stackShown(model)}
+  <div class="nova-stager" class:nova-stager--wide={layout === 'wide'} class:nova-stager--stale={model.stale} aria-busy={model.busy} aria-label="Staging">
     {#if showHead}
       <div class="stager-head" data-test="stager-head">
         {#if model.stale}
@@ -394,10 +508,18 @@
 
     <button type="button" class="stager-add" disabled={!editable} title="Add an empty stage that fires last" onclick={() => act({ kind: 'add-stage', at: stages.length }, null)}>+ STAGE</button>
 
+    {#if capped.hidden > 0 || capped.collapsible}
+      <!-- The flight stack's cap (STAGE-64): the stages beyond it, or back. -->
+      <button type="button" class="stager-add stager-more" data-test="stager-more" aria-expanded={expanded} onclick={toggleExpanded}>
+        {capped.hidden > 0 ? `+${capped.hidden} more` : 'Show fewer'}
+      </button>
+    {/if}
+
     <div class="staging-stack-inner" bind:this={container}>
       {#each topDown as stage (stage.id)}
         <StageCard
           {stage}
+          {layout}
           active={stage.id === model.next}
           dropHint={dropHintFor(stage)}
           translateY={cardTranslate(stage)}
@@ -442,13 +564,17 @@
   </div>
 {/if}
 
+<!-- The menu and the ghost go to <body>: in the editor the stack is inside
+     the rack, whose transform and overflow would offset and clip them. -->
 {#if menu}
-  <ContextMenu
-    items={menu.items}
-    x={menu.x}
-    y={menu.y}
-    onDismiss={() => (menu = null)}
-  />
+  <div use:portal class="stager-portal">
+    <ContextMenu
+      items={menu.items}
+      x={menu.x}
+      y={menu.y}
+      onDismiss={() => (menu = null)}
+    />
+  </div>
 {/if}
 
 {#if drag && drag.active && drag.kind === 'part'}
@@ -456,6 +582,7 @@
        carried, by title. Stage-drags don't use a ghost — the card
        itself follows the cursor. -->
   <div
+    use:portal
     class="drag-ghost drag-ghost--{iconKind(drag.item.group.kind)}"
     style:left="{drag.ghostX}px"
     style:top="{drag.ghostY}px"
@@ -543,6 +670,9 @@
     color: var(--accent);
     border-color: var(--line-accent);
   }
+  .stager-more {
+    border-style: solid;
+  }
   .stager-add:disabled {
     cursor: default;
     opacity: 0.5;
@@ -629,6 +759,11 @@
     background: var(--accent-dim);
   }
 
+  .stager-portal {
+    position: relative;
+    z-index: 9999;
+  }
+
   /* Drag ghost — follows the cursor during a drag. Fixed-position
      so the page-scroll transform on the stack container doesn't
      drag us along. Offset via translate so the cursor is at the
@@ -661,5 +796,34 @@
     text-transform: uppercase;
     line-height: 1;
     white-space: nowrap;
+  }
+
+  /* Wide: a section of the editor's rack (STAGE-63). Full width, 1:1, and
+     no scroller of its own: the rack scrolls. */
+  .nova-stager--wide {
+    zoom: 1;
+    align-items: stretch;
+    padding: 4px 12px 10px;
+    animation: none;
+  }
+  .nova-stager--wide .stager-head,
+  .nova-stager--wide .stager-add,
+  .nova-stager--wide .stage-card--unstaged {
+    width: auto;
+  }
+  .nova-stager--wide .stager-head {
+    font-size: 10px;
+  }
+  .nova-stager--wide .stager-add {
+    font-size: 9px;
+    padding: 4px 0;
+  }
+  .nova-stager--wide .stage-card--unstaged .stage-card__head-label {
+    font-size: 9px;
+  }
+  .nova-stager--wide .staging-stack-inner {
+    max-height: none;
+    overflow: visible;
+    padding: 0;
   }
 </style>

@@ -6,10 +6,13 @@
   // vessel in operation (PWR/THM/PRP/SCI/…); editor sections describe a
   // vessel under construction.
   //
-  // Wired sections, both from nova-server's craft document (EDITOR_CRAFT):
-  // TANKS (per-tank loadout editing) and POWER (the flight PowerView in
-  // editor mode, on the server's preview of the craft's rated figures).
-  // Staging is not in the rack: the staging stack stands beside it.
+  // Wired sections, all from nova-server's craft document (EDITOR_CRAFT):
+  // STAGING (the staging stack, wide, STAGE-63: the editor's place for
+  // setting staging up, first because the tanks' feed marks are read in
+  // its terms), TANKS (per-tank loadout editing) and POWER (the flight
+  // PowerView in editor mode, on the server's preview of the craft's rated
+  // figures). The rack runs to the bottom of the screen: the editor has no
+  // stager dock under it.
   //
   // Two layout deltas from the flight rack:
   //   • Top inset clears KSP's launch/save/load button row in the
@@ -25,6 +28,8 @@
   import AccordionSection from '../common/AccordionSection.svelte';
   import TanksView from './TanksView.svelte';
   import PowerViewEditor from '../power/PowerViewEditor.svelte';
+  import StagingStack from '../staging/StagingStack.svelte';
+  import { stackShown } from '../../staging/model';
 
   interface Props {
     /** The craft document and its models. */
@@ -39,13 +44,13 @@
   // stock's, which is hidden), as flight's rack docks below FlightTopBar.
   const EDITOR_RACK_TOP = 48;
 
-  type SectionId = 'tanks' | 'power';
+  type SectionId = 'staging' | 'tanks' | 'power';
 
   const STORAGE_KEY = 'nova.editor.rack.sections';
 
-  // Default disposition: tanks + power open (the editor's two primary
-  // readouts).
+  // Default disposition: every section open.
   const DEFAULTS: Record<SectionId, boolean> = {
+    staging: true,
     tanks: true,
     power: true,
   };
@@ -55,7 +60,7 @@
   // Per-section content presence, mirrored from each view's $bindable
   // hasContent. Default true so sections render optimistically on the
   // first frame before the view's $effect runs.
-  let has = $state<Record<SectionId, boolean>>({
+  let has = $state<Record<Exclude<SectionId, 'staging'>, boolean>>({
     tanks: true,
     power: true,
   });
@@ -75,6 +80,7 @@
 
   $effect(() => {
     const snapshot: Record<SectionId, boolean> = {
+      staging: open.staging,
       tanks: open.tanks,
       power: open.power,
     };
@@ -101,6 +107,16 @@
   </header>
 
   <Accordion>
+    <!-- STAGING — the firing order, set up here (STAGE-63). Vacant while
+         the craft has nothing to stage. -->
+    <AccordionSection
+      id="staging" title="Staging"
+      bind:open={open.staging}
+      vacant={!stackShown(craft.staging)}
+    >
+      <StagingStack model={craft.staging} ops={craft.stagingOps} layout="wide" />
+    </AccordionSection>
+
     <!-- TANKS — per-tank loadout editing. Auto-hides until the ship
          has at least one tank part. -->
     <AccordionSection
