@@ -27,7 +27,7 @@
   import Chip from '../common/Chip.svelte';
   import StageCard from './StageCard.svelte';
   import { intentFor, targetAt, type Carried, type DropTarget, type RowBox } from '../../staging/drop';
-  import type { StageRow, StagingIntent, StagingModel, StagingOps } from '../../staging/model';
+  import { stackShown, type StageRow, type StagingIntent, type StagingModel, type StagingOps } from '../../staging/model';
   import { buildPartMenu, buildStageMenu } from '../../staging/staging-actions';
   import { expandStageGroups, iconKind, iconName, itemLabel, itemTitle, type PartRenderItem } from '../../staging/stage-render';
   import StagingIcon from './StagingIcon.svelte';
@@ -367,7 +367,7 @@
   const showHead = $derived(model.stale || !!model.refusal || (model.busy && slow) || (!!model.previewProblem && stages.length > 0) || model.looseParts > 0);
 </script>
 
-{#if model.status === 'ready' && (stages.length > 0 || model.unstaged.length > 0 || model.stageableCount > 0)}
+{#if stackShown(model)}
   <div class="nova-stager" class:nova-stager--stale={model.stale} aria-busy={model.busy} aria-label="Staging">
     {#if showHead}
       <div class="stager-head" data-test="stager-head">

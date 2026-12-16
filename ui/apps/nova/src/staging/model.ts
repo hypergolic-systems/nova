@@ -339,3 +339,9 @@ export function stagingHeadline(m: Pick<StagingModel, 'status' | 'stages' | 'uns
   const counted = loose > 0 ? `${stages}, ${loose} not staged` : stages;
   return m.deltaV !== undefined && m.deltaV > 0 ? `${counted}  Δv ${fmtDeltaV(m.deltaV)} m/s` : counted;
 }
+
+/** Whether the stack has anything to draw: a stage, a part in no stage,
+ *  or a part that could be staged. */
+export function stackShown(model: StagingModel): boolean {
+  return model.status === 'ready' && (model.stages.length > 0 || model.unstaged.length > 0 || model.stageableCount > 0);
+}
