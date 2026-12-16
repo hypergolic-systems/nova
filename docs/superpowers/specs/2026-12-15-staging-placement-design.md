@@ -62,7 +62,7 @@ One card component, with a compact layout in flight and a wide one in the editor
 
 - `specs/ui-design.md` changes in the same piece of work: §6's placement paragraph (two placements, one per scene, and the flight cap as a rule), the §7 diagram and intro (no stack under the rack), §7.4 (the rack's sections now include STAGING). Any gap this leaves between spec and code gets a `porting` issue.
 - `StagingStack` and `StageCard` stay the one implementation of the stack: the editor and flight differ by layout props, not by forked components.
-- Pointer drags keep going through `util/drag.ts`.
+- The stack's drags keep their own pointer handling (document listeners, rectangles read when the drag begins); scrolling during a drag must not make a drop land on the wrong card.
 
 ## Left to the builder
 
