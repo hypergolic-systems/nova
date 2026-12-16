@@ -1,23 +1,32 @@
 # Nova Parts (`build123d -> KSP`)
 
 Core parametric KSP part authoring pipeline built on [build123d](https://build123d.readthedocs.io/).
-Builds KSP-native `.mu` (format v4), shared procedural/custom PNG textures, and `PART` `.cfg`
-files with computed `DRAG_CUBE` entries — no Unity Editor or Blender required.
+Builds KSP-native `.mu` (format v4), shared procedural or artist-painted PNG/DDS textures, and
+`PART` `.cfg` files with computed `DRAG_CUBE` entries — no Unity Editor or Blender required.
+
+## Ownership & repo boundaries
+
+Nova keeps **simulation identity** separate from **KSP visual/physics assets** (see `specs/part-data.md`):
+
+- **`data/Parts/Nova/<name>.toml`** (hand-owned, checked in) — authoritative simulation design read by `nova-server` (`part`, `group`, `dry_mass_kg`, tanks, engines, power, thermal, science). Nothing is auto-generated into `data/`.
+- **`parts/defs/*.py`** (checked in) — `build123d` geometry, materials, colliders, attach nodes, transforms, animations, variants, flag decals, and KSP physics fields (`crashTolerance`, `maxTemp`, etc.).
+- **`parts/build/`** (gitignored, built by `just parts-build`) — generated `<name>.cfg`, `Assets/<name>.mu`, and `Assets/*.{png,dds}`. Installed to `GameData/Nova/Parts/` by `just client-install` and `just laptop` (excluding `.manifest.json`).
+- **CI** (`.github/workflows/ci.yml`, `parts` job) runs `just parts-test` and `just parts-build` on every push/PR.
 
 ## Commands
 
 From the repository root:
 
 ```sh
-just parts-build               # incremental build of all parts into parts/build/
-just parts-build --force       # force full rebuild
-just parts-build --dds         # build with native KSP DXT5 / DXT5nm DDS textures
-just parts-build novaTruss     # build one part
-just parts-list                # list part definitions in parts/defs/
-just parts-render novaTruss    # render 2x2 engineering preview sheet -> tmp/novaTruss-preview.png
-just parts-export-glb novaTruss "" --unwrap  # export glTF (.glb) with xatlas UVs for Blender/Substance
-just parts-inspect <file.mu>   # inspect any KSP .mu model (generated or stock)
-just parts-test                # run unit and invariant tests
+just parts-build                              # incremental build of all parts into parts/build/
+just parts-build --force                      # force full rebuild
+just parts-build --dds                        # build with native KSP DXT5 / DXT5nm DDS textures
+just parts-build novaTruss                    # build one part
+just parts-list                               # list part definitions in parts/defs/
+just parts-render novaTruss                   # 2x2 shaded preview + collider/node overlay -> tmp/novaTruss-preview.png
+just parts-export-glb novaTruss "" --unwrap   # export glTF (.glb) with xatlas UVs for Blender/Substance
+just parts-inspect <file.mu>                  # inspect any KSP .mu model (generated or stock)
+just parts-test                               # run unit and invariant tests
 ```
 
 Export CAD geometry to STL for external CAD inspection:
@@ -25,9 +34,6 @@ Export CAD geometry to STL for external CAD inspection:
 ```sh
 cd parts && uv run nova-parts export-stl novaTruss -o ../tmp/novaTruss.stl
 ```
-
-`just client-install <ksp>` and `just laptop` run `parts-build` and install `parts/build/` into
-`GameData/Nova/Parts/` (excluding the build cache `.manifest.json`).
 
 ## Output layout & texture sharing
 
@@ -62,20 +68,56 @@ with matching triangle winding and quaternion sign conversion.
 ## Adding a part
 
 1. Add a module under `parts/defs/<module>.py` exporting `PARTS = {"myPart": build_fn}` where
-   `build_fn() -> KspPart`. Reuse `nova_parts.primitives` (standard bulkhead rings, struts,
-   collars, domes, bolts, plates), `nova_parts.materials` (shared aerospace palette), and
-   `nova_parts.animate` (deployable rotation/translation clips). Avoid `_` in `KspPart.name`.
-2. Add the hand-owned Nova simulation definition at `data/Parts/Nova/<name>.toml` (never
-   auto-generated — see `specs/part-data.md`).
-3. Run `just parts-render myPart`, `just parts-build`, and `just parts-test`.
+   `build_fn() -> KspPart`. Avoid `_` in `KspPart.name` (KSP rewrites `_` to `.` in
+   `AvailablePart.name`).
+2. Add the hand-owned Nova simulation definition at `data/Parts/Nova/<name>.toml` (and place
+   its `group` in `data/Parts/groups.toml`).
+3. Verify visually and structurally: `just parts-render myPart`, `just parts-build`, `just parts-test`.
+
+Minimal example:
+
+```python
+from build123d import Cylinder
+from nova_parts import AttachNode, BoxColliderSpec, KspPart, MeshPart, materials, primitives
+
+def make_spacer() -> KspPart:
+    ring = primitives.interface_ring(primitives.SIZE_1, 0.90, 0.25)
+    return KspPart(
+        name="novaSpacer",
+        title="Nova 1.25m Spacer",
+        description="Machined 1.25 m structural spacer ring.",
+        meshes=(MeshPart("ring", ring, materials.BRUSHED_ALUMINUM, uv_projection="cylindrical"),),
+        colliders=(BoxColliderSpec("col", (0.0, 0.0, 0.0), (1.1, 1.1, 0.25)),),
+        attach_nodes=(
+            AttachNode("stack_top", (0.0, 0.0, 0.125), (0.0, 0.0, 1.0), size=1),
+            AttachNode("stack_bottom", (0.0, 0.0, -0.125), (0.0, 0.0, -1.0), size=1),
+        ),
+        dry_mass_kg=35.0,
+    )
+
+PARTS = {"novaSpacer": make_spacer}
+```
 
 ## Texturing
 
 Three tiers are built into the pipeline:
 
-1. **CAD-aware UVs, per-face materials, & rich procedural textures** — `MeshPart.uv_projection` supports `"box"`, seam-safe `"cylindrical"` (tanks/adapters/nozzles), `"planar"` (solar wings/flags), and `"ocp"` (native OpenCascade surface UV). Use `split_faces_by_material(...)` to assign different materials to B-Rep faces of a single solid without cutting geometry. Built-in procedural styles include `anodized_metal`, `brushed_aluminum`, `white_paint`, `panel_sheet` (seams, rivets, paint bands), `solar_grid`, `crinkled_foil` (MLI), and `carbon_weave`.
-2. **Automatic UV atlas & geometry baking (`BakeSpec`)** — Setting `bake=BakeSpec(...)` on a `KspPart` unwraps all visual meshes with `xatlas` into a single non-overlapping `[0, 1]^2` atlas, bakes multi-view hemisphere ambient occlusion, sharp convex edge wear, and concave crevice darkening over per-material procedural textures, and emits a single draw-call baked albedo+gloss and normal map with gutter dilation.
-3. **Artist painting & KSP texture features** — `just parts-export-glb <part> [out] --unwrap` exports a glTF 2.0 `.glb` with clean UVs for Blender/Substance/ArmorPaint; feed painted PNG/DDS maps back via `MaterialSpec(texture=Path(...))`. Pass `--dds` to encode KSP-native DXT5 / DXT5nm DDS with full mipmaps. `MaterialSpec` supports `KSP/Emissive/*` shaders, and `KspPart` supports `VariantSpec` (`ModulePartVariants`) and `FlagDecalSpec` (`FlagDecal`).
+1. **CAD-aware UVs, per-face materials, & rich procedural textures**
+   - `MeshPart.uv_projection`: `"box"` (triplanar metric, default), seam-safe `"cylindrical"` (tanks, adapters, nozzles — wraps `u = θ/2π` with planar end caps), `"planar"` (solar wings, flags), and `"ocp"` (OpenCascade native surface UVs).
+   - `split_faces_by_material(shape, ...)`: partitions a single `build123d` solid into per-material `MeshPart`s by `face.label` or predicate rules without cutting solids manually.
+   - Procedural styles (`TextureSpec.style`): `anodized_metal`, `brushed_aluminum`, `white_paint`, `panel_sheet` (seams, recessed grooves, rivets, optional horizontal `stripe_bands`), `solar_grid`, `crinkled_foil` (MLI), `carbon_weave`, and `solid`.
+   - Shared presets in `nova_parts.materials`: `ANODIZED_CHARCOAL`, `BRUSHED_ALUMINUM`, `TITANIUM`, `WHITE_THERMAL`, `HULL_WHITE_PANELS`, `HULL_ORANGE_FOAM`, `GOLD_MLI`, `DARK_COMPOSITE`, `SOLAR_CELL`, `NOZZLE_CARBON`.
+2. **Automatic UV atlas & geometry baking (`BakeSpec`)**
+   - Setting `bake=BakeSpec(...)` on a `KspPart` unwraps visual meshes with `xatlas` into a single non-overlapping `[0, 1]^2` atlas, bakes multi-view Fibonacci-sphere hemisphere ambient occlusion, sharp convex edge wear, and concave crevice darkening over per-material procedural textures, applies gutter dilation, and emits a single baked draw call (`Assets/<name>_baked.{png|dds}` + `_NRM`).
+3. **Artist painting & KSP shader/module features**
+   - `just parts-export-glb <part> [out] --unwrap` exports a glTF 2.0 `.glb` with clean UVs and material slots for Blender / Substance Painter / ArmorPaint; reference painted maps back via `MaterialSpec(texture=Path(...), normal_texture=Path(...))`.
+   - `--dds` encodes KSP-native DXT5 albedo+gloss and DXT5nm normal maps (`R=G=B=ny, A=nx`, `DDPF_NORMAL` flag, vertical flip, full mipmaps) for fast KSP loading.
+   - `MaterialSpec` supports `KSP/Emissive/*` (`emissive_texture`, `emissive_color`); `KspPart` supports `VariantSpec` (`ModulePartVariants`) and `FlagDecalSpec` + `primitives.flag_quad(...)` (`FlagDecal`).
+
+## Transforms & animations
+
+- **Empty & nested transforms (`TransformSpec`)**: add named KSP transforms (`thrustTransform`, `suncatcher`, `dockingNode`, or hierarchical hinge pivots with nested `meshes`/`colliders`/`children`) directly in CAD coordinates.
+- **Deployable animations (`AnimationSpec`)**: build `AnimationClipSpec` clips using `rotation_curves(path, axis_cad, [(t, deg), ...])` (with automatic CAD→Unity quaternion conversion and shortest-arc continuity) and `translation_curves(path, [(t, (x, y, z)), ...])`.
 
 ## Module layout
 
