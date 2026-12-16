@@ -538,7 +538,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             Some(probe) => {
                 let saved = st.and_then(|s| s.probe.as_ref());
                 let bytes = finite(saved.map_or(probe.capacity_bytes, |s| s.command_baseline_bytes), "stored commands")?.clamp(0.0, probe.capacity_bytes);
-                let mut l = crate::world::Ledger { level: Level::constant(ut, bytes), capacity: probe.capacity_bytes, refill: 0.0, decay: probe.decay_bytes_per_s };
+                let mut l = crate::world::Ledger { level: Level::constant(ut, bytes), capacity: probe.capacity_bytes, refill: 0.0, onboard: 0.0, decay: probe.decay_bytes_per_s };
                 l.rebase(ut);
                 Some(l)
             }

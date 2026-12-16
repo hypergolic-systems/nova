@@ -604,6 +604,15 @@ fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
 fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
     let s = net.summary(v.id);
     let primary = v.primary_probe().map(|p| p.id);
+    // Its consoles' broadcast (crew seats design §5): target and delivered.
+    let remote = net.jobs().iter().find_map(|j| match j {
+        crate::comms::CommsJob::Broadcast { source, topic, target_rate_bps, allocated_rate_bps, status: crate::comms::JobStatus::Active, .. }
+            if *source == crate::comms::EndpointId::Vessel(v.id) && topic == crate::core::COMMAND_TOPIC =>
+        {
+            Some((*target_rate_bps, *allocated_rate_bps))
+        }
+        _ => None,
+    });
     let antennas = v
         .parts
         .iter()
@@ -656,6 +665,10 @@ fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms
             .collect(),
         authority: v.authority(roster, ut),
         authority_source: v.authority_source(roster, ut).key().to_string(),
+        remote_budget: v.remote_budget(roster),
+        remote_onboard: v.primary_probe().and_then(|p| p.commands).map_or(0.0, |l| l.onboard),
+        remote_broadcast_offered: remote.map_or(0.0, |j| j.0 / 8.0),
+        remote_broadcast_delivered: remote.map_or(0.0, |j| j.1 / 8.0),
     })
 }
 

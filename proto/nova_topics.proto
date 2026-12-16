@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 29;
+  PROTOCOL_VERSION_CURRENT = 30;
 }
 
 // ---------------------------------------------------------------------------
@@ -683,6 +683,14 @@ message VesselComms {
   // kerbal who can fly, at Flight Controls), "store" (the primary core's
   // store of commands), "unlimited" (a core with no store), or "" for none.
   string authority_source = 16;
+  // Its Remote Consoles (crew seats design §5), bytes a second: what the
+  // pilots at them generate; what its own primary store takes of that on
+  // board, off the network; and the broadcast of the rest on the stored
+  // commands' topic, as offered and as the network delivers it.
+  double remote_budget = 17;
+  double remote_onboard = 18;
+  double remote_broadcast_offered = 19;
+  double remote_broadcast_delivered = 20;
 }
 
 message CommandStore {

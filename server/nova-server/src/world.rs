@@ -275,12 +275,16 @@ pub struct Ledger {
     pub capacity: f64,
     /// Bytes a second the network delivers now (CMD-2).
     pub refill: f64,
+    /// Bytes a second a Remote Console on the same vessel puts in directly,
+    /// off the network (crew seats design §5). Derived, never saved:
+    /// `Core::sync_command_jobs` works it out.
+    pub onboard: f64,
     pub decay: f64,
 }
 
 impl Ledger {
     pub fn full(ut: f64, capacity: f64, decay: f64) -> Ledger {
-        let mut l = Ledger { level: Level::constant(ut, capacity), capacity, refill: 0.0, decay };
+        let mut l = Ledger { level: Level::constant(ut, capacity), capacity, refill: 0.0, onboard: 0.0, decay };
         l.rebase(ut);
         l
     }
@@ -290,10 +294,11 @@ impl Ledger {
     }
 
     /// Start a new segment at `ut` from what it holds then: changing at
-    /// refill less decay, unless it is at a bound it would pass.
+    /// what arrives (over the network and on board) less decay, unless it
+    /// is at a bound it would pass.
     pub fn rebase(&mut self, ut: f64) {
         let value = self.at(ut);
-        let net = self.refill - self.decay;
+        let net = self.refill + self.onboard - self.decay;
         let rate = if (value >= self.capacity && net > 0.0) || (value <= 0.0 && net < 0.0) { 0.0 } else { net };
         self.level = Level { ut, value, rate };
     }
@@ -565,7 +570,13 @@ pub struct Vessel {
 /// Whether a kerbal who can fly sits in one of this part's seats at
 /// `console`; `crew` is its seats' occupants, in seat order.
 pub fn pilot_at(def: &PartDef, crew: &[Option<String>], roster: &[Kerbal], console: catalog::Console) -> bool {
-    def.seats.iter().zip(crew).any(|(seat, name)| seat.console == Some(console) && name.as_ref().is_some_and(|n| roster.iter().any(|k| &k.name == n && k.can_fly())))
+    flown_seats(def, crew, roster).any(|seat| seat.console == Some(console))
+}
+
+/// This part's seats a kerbal who can fly sits in; `crew` is its seats'
+/// occupants, in seat order.
+fn flown_seats<'a>(def: &'a PartDef, crew: &'a [Option<String>], roster: &'a [Kerbal]) -> impl Iterator<Item = &'a catalog::SeatDef> {
+    def.seats.iter().zip(crew).filter(|(_, name)| name.as_ref().is_some_and(|n| roster.iter().any(|k| &k.name == n && k.can_fly()))).map(|(seat, _)| seat)
 }
 
 /// Whether the part is a core: a command part with no seats, commanded
@@ -641,7 +652,9 @@ impl Vessel {
         if self.pilot_at(roster, catalog::Console::Flight) {
             return AuthoritySource::Pilot;
         }
-        if self.primary_probe().and_then(|p| p.commands).is_some_and(|l| l.at(ut) > 0.0) {
+        // A store holds commands, or they are arriving: authority returns
+        // as soon as they do (CMD-5).
+        if self.primary_probe().and_then(|p| p.commands).is_some_and(|l| l.at(ut) > 0.0 || l.level.rate > 0.0) {
             return AuthoritySource::Store;
         }
         if self.cores().any(|p| p.commands.is_none()) {
@@ -654,6 +667,17 @@ impl Vessel {
     /// Whether the vessel can be commanded at `ut` (CMD-5).
     pub fn authority(&self, roster: &[Kerbal], ut: f64) -> bool {
         self.authority_source(roster, ut) != AuthoritySource::None
+    }
+
+    /// What its Remote Consoles generate, bytes a second (crew seats
+    /// design §5): the sum of the remote seats a kerbal who can fly sits
+    /// at. It gives no authority by itself.
+    pub fn remote_budget(&self, roster: &[Kerbal]) -> f64 {
+        self.crewed_parts()
+            .flat_map(|(def, crew)| flown_seats(def, crew, roster))
+            .filter(|seat| seat.console == Some(catalog::Console::Remote))
+            .map(|seat| seat.remote_command_bytes_per_s)
+            .sum()
     }
 
     /// Whether it could have authority: a kerbal who can fly at Flight

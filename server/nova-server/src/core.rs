@@ -416,7 +416,7 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 /// worked out again (topic-protocol §5.7).
 const FIGURES_REFRESH: f64 = 1.0;
 /// The network topic stored commands travel on (command.md CMD-2).
-const COMMAND_TOPIC: &str = "StoredCommands";
+pub(crate) const COMMAND_TOPIC: &str = "StoredCommands";
 
 pub struct Core {
     cfg: Config,
@@ -438,6 +438,10 @@ pub struct Core {
     /// broadcast, and a vessel's receive job for its store.
     command_broadcast: Option<crate::comms::JobId>,
     command_jobs: BTreeMap<VesselId, crate::comms::JobId>,
+    /// Each vessel's broadcast of what its Remote Consoles generate beyond
+    /// what its own store takes on board (crew seats design §5): the job,
+    /// its target rate and the rate last delivered, bits a second.
+    remote_broadcasts: BTreeMap<VesselId, (crate::comms::JobId, f64, f64)>,
     /// The file each vessel is sending home, as its packet (science.md SCI-7).
     science_packets: BTreeMap<VesselId, (crate::comms::JobId, String)>,
     /// Timeline epoch: changes whenever the world is replaced.
@@ -612,6 +616,7 @@ impl Core {
             comms,
             command_broadcast: None,
             command_jobs: BTreeMap::new(),
+            remote_broadcasts: BTreeMap::new(),
             science_packets: BTreeMap::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
@@ -956,46 +961,100 @@ impl Core {
     }
 
     /// The network's jobs for stored commands, in line with the vessels
-    /// that have a store (CMD-2): one broadcast from home, and a receive
-    /// job per vessel up to its primary core's ceiling.
+    /// that have a store or a manned Remote Console (CMD-2, crew seats
+    /// design §5): one broadcast from home; per vessel, what its consoles
+    /// put into its own store on board (`Ledger::onboard`, never through
+    /// the network), a broadcast of the rest of their budget, and a receive
+    /// job for what its core's ceiling leaves, unless it broadcasts.
     fn sync_command_jobs(&mut self) {
         use crate::comms::{CommsJob, EndpointId};
         let Some(home) = self.comms.home() else { return };
-        if self.command_broadcast.is_none_or(|id| self.comms.job(id).is_none()) {
+        if self.command_broadcast.is_none_or(|id| !self.job_active(id)) {
             self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
         }
-        let wanted: BTreeMap<VesselId, f64> = self
-            .world
-            .vessels
-            .values()
-            .filter_map(|v| {
-                let rate = v.primary_probe()?.def()?.probe.as_ref()?.receive_bytes_per_s;
-                (rate > 0.0).then_some((v.id, rate * 8.0))
-            })
-            .collect();
-        let stale: Vec<VesselId> = self.command_jobs.keys().copied().filter(|v| !wanted.contains_key(v)).collect();
-        for v in stale {
-            if let Some(id) = self.command_jobs.remove(&v) {
-                self.comms.cancel(id);
+        let ut = self.world.ut;
+        // Per vessel: (receive cap, broadcast target), bits a second.
+        let mut wanted: BTreeMap<VesselId, (f64, f64)> = BTreeMap::new();
+        for v in self.world.vessels.values_mut() {
+            let budget = v.remote_budget(&self.world.roster);
+            let ceiling = v.primary_probe().and_then(|p| p.def()).and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.receive_bytes_per_s.max(0.0));
+            let mut onboard = 0.0;
+            if let Some(l) = v.primary_probe_mut().and_then(|p| p.commands.as_mut()) {
+                // Below capacity it takes up to its ceiling; full, only what
+                // keeps it full against its decay, so that it does not fall
+                // back below at once.
+                let take = if l.at(ut) < l.capacity { ceiling } else { ceiling.min(l.decay) };
+                onboard = budget.min(take).max(0.0);
+                if (l.onboard - onboard).abs() > 1e-9 {
+                    l.onboard = onboard;
+                    l.rebase(ut);
+                    v.dirty = true;
+                    self.pending.comms.insert(v.id);
+                    self.pending.propulsion.insert(v.id);
+                }
+            }
+            let broadcast = (budget - onboard).max(0.0) * 8.0;
+            let receive = if broadcast > 0.0 { 0.0 } else { (ceiling - onboard).max(0.0) * 8.0 };
+            if broadcast > 0.0 || receive > 0.0 {
+                wanted.insert(v.id, (receive, broadcast));
             }
         }
-        for (v, bps) in wanted {
-            if self.command_jobs.get(&v).is_none_or(|id| self.comms.job(*id).is_none()) {
-                let id = self.comms.submit(CommsJob::receive(EndpointId::Vessel(v), COMMAND_TOPIC, bps));
+        // Receive jobs: one per vessel at its cap; a changed cap is a new job.
+        let receives: Vec<(VesselId, crate::comms::JobId)> = self.command_jobs.iter().map(|(v, id)| (*v, *id)).collect();
+        for (v, id) in receives {
+            let keep = wanted.get(&v).is_some_and(|w| w.0 > 0.0) && self.job_active(id) && self.comms.job(id).is_some_and(|j| matches!(j, CommsJob::Receive { max_rate_bps, .. } if (max_rate_bps - wanted[&v].0).abs() <= 1e-9));
+            if !keep {
+                self.comms.cancel(id);
+                self.command_jobs.remove(&v);
+            }
+        }
+        let broadcasts: Vec<(VesselId, crate::comms::JobId, f64)> = self.remote_broadcasts.iter().map(|(v, b)| (*v, b.0, b.1)).collect();
+        for (v, id, target) in broadcasts {
+            let keep = wanted.get(&v).is_some_and(|w| w.1 > 0.0 && (w.1 - target).abs() <= 1e-9) && self.job_active(id);
+            if !keep {
+                self.comms.cancel(id);
+                self.remote_broadcasts.remove(&v);
+                self.pending.comms.insert(v);
+            }
+        }
+        for (v, (receive, broadcast)) in wanted {
+            if receive > 0.0 && !self.command_jobs.contains_key(&v) {
+                let id = self.comms.submit(CommsJob::receive(EndpointId::Vessel(v), COMMAND_TOPIC, receive));
                 self.command_jobs.insert(v, id);
+            }
+            if broadcast > 0.0 && !self.remote_broadcasts.contains_key(&v) {
+                let id = self.comms.submit(CommsJob::broadcast(EndpointId::Vessel(v), COMMAND_TOPIC, broadcast));
+                self.remote_broadcasts.insert(v, (id, broadcast, 0.0));
+                self.pending.comms.insert(v);
             }
         }
     }
 
-    /// What the network delivers to each store, as its refill (CMD-2).
+    /// When a store a Remote Console fills on board next reaches full: its
+    /// share then moves to the broadcast (crew seats design §5), so an
+    /// advance lands there like on a network event.
+    fn next_console_bound(&self) -> f64 {
+        self.world
+            .vessels
+            .values()
+            .filter_map(|v| v.primary_probe()?.commands)
+            .filter(|l| l.onboard > 0.0 && l.level.rate > 0.0)
+            .filter_map(|l| l.bound())
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn job_active(&self, id: crate::comms::JobId) -> bool {
+        self.comms.job(id).is_some_and(|j| j.status() == crate::comms::JobStatus::Active)
+    }
+
+    /// What the network delivers to each store, as its refill (CMD-2): its
+    /// receive job's rate, or nothing without one. A change in what a
+    /// console's broadcast delivers is news for its vessel too.
     fn apply_command_refill(&mut self) {
         let ut = self.world.ut;
-        let jobs: Vec<(VesselId, f64)> = self
-            .command_jobs
-            .iter()
-            .map(|(v, id)| (*v, self.comms.job(*id).map_or(0.0, |j| j.allocated_rate_bps()) / 8.0))
-            .collect();
-        for (vid, refill) in jobs {
+        let ids: Vec<VesselId> = self.world.vessels.keys().copied().collect();
+        for vid in ids {
+            let refill = self.command_jobs.get(&vid).and_then(|id| self.comms.job(*id)).map_or(0.0, |j| j.allocated_rate_bps()) / 8.0;
             let Some(v) = self.world.vessels.get_mut(&vid) else { continue };
             let Some(l) = v.primary_probe_mut().and_then(|p| p.commands.as_mut()) else { continue };
             if (l.refill - refill).abs() > 1e-9 {
@@ -1004,6 +1063,13 @@ impl Core {
                 v.dirty = true;
                 self.pending.comms.insert(vid);
                 self.pending.propulsion.insert(vid);
+            }
+        }
+        for (vid, (id, _, last)) in self.remote_broadcasts.iter_mut() {
+            let rate = self.comms.job(*id).map_or(0.0, |j| j.allocated_rate_bps());
+            if (*last - rate).abs() > 1e-9 {
+                *last = rate;
+                self.pending.comms.insert(*vid);
             }
         }
     }
@@ -1345,6 +1411,10 @@ impl Core {
         self.set_saved(None);
         self.sims.clear();
         self.comms.reset(&self.catalog, &self.bodies);
+        // The network's jobs went with it.
+        self.command_broadcast = None;
+        self.command_jobs.clear();
+        self.remote_broadcasts.clear();
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
@@ -2174,7 +2244,7 @@ impl Core {
         let has_active_jobs = self.comms.jobs().iter().any(|j| j.status() == crate::comms::JobStatus::Active);
         if has_active_jobs {
             for _ in 0..256 {
-                let next = self.comms.next_event_ut();
+                let next = self.comms.next_event_ut().min(self.next_console_bound());
                 if !(next < ut && next > self.world.ut) {
                     break;
                 }
