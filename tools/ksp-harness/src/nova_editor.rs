@@ -68,6 +68,11 @@ pub const ALL: &[Scenario] = &[
         about: "a launcher and its payload (the launch dialog's design): a payload craft on a Payload Adapter and a launcher with a Payload part are built and saved; the Payload is resized from the UI's channel and KSP redraws it from the server's shape; from the space centre the pad is Nova's, and the mission set up on LAUNCH_SETUP is launched: one vessel without the Payload or the adapter, which lifts off, drops the launcher at its decoupler and leaves the payload flying on its own engine",
         run: payload,
     },
+    Scenario {
+        name: "nova-editor-crew",
+        about: "crew seats (docs/superpowers/specs/2026-12-16-crew-seats-design.md): a Mk1-3 pod on the slice stack has its seats titled Pilot, Engineer and Scientist in the editor; the Launch dialog's draft pre-fills Jebediah, Bill and Bob, the player puts Valentina in the pilot's seat and launches; KSP seats the three in the pod in seat order, VESSEL_CREW names Valentina at Flight Controls, the vessel's authority is the pilot's, the engine burns without the probe core's store spending a byte, and a revert to launch keeps everyone in their seat",
+        run: crew,
+    },
 ];
 
 /// A part of stock's that Nova has no definition for.
@@ -638,6 +643,9 @@ const SAMPLES: &[Sample] = &[
             ("asasmodule1-2", Stack(0, "bottom")),
             ("Rockomax8BW", Stack(2, "bottom")),
             ("batteryBankLarge", Stack(3, "bottom")),
+            // The cupola seats crew but commands nothing: the OKTO makes the
+            // station controllable.
+            ("probeCoreOcto.v2", Stack(4, "bottom")),
             ("largeSolarPanel", Surface(3, 0.0, 0.0, 2)),
             ("foldingRadSmall", Surface(3, 90.0, 0.0, 2)),
             ("rtg", Surface(3, 45.0, 0.0, 1)),
@@ -1582,8 +1590,17 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     new_game(ctx)?;
     // Said once, when KSP reported its install.
     let lines = crate::nova::server_log_since(ctx, 0)?;
-    let described = lines.iter().find(|l| l.contains("KSP described") && l.contains("solar panel"));
-    ctx.check(described.is_some_and(|l| l.contains("described 8 solar")), format!("KSP measured the eight panels' models for the server ({described:?})"))?;
+    // "KSP described <taken> deployable part(s) of <reported>": the eight
+    // solar panels are among the deployable parts, and every part KSP
+    // reported geometry for was taken.
+    let described = lines.iter().find(|l| l.contains("KSP described") && l.contains("deployable part(s)")).cloned();
+    let counts = described.as_deref().and_then(|l| {
+        let rest = &l[l.find("KSP described ")? + "KSP described ".len()..];
+        let taken: usize = rest.split_whitespace().next()?.parse().ok()?;
+        let of: usize = rest[rest.find(" of ")? + 4..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        Some((taken, of))
+    });
+    ctx.check(counts.is_some_and(|(taken, of)| taken == of && taken >= 8), format!("KSP measured the deployable parts' models, the eight panels among them, for the server ({described:?})"))?;
 
     ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell, two SP-W 3x2 and an OX-4L");
     enter_editor(ctx)?;
@@ -2008,4 +2025,228 @@ fn wait_mesh(ctx: &mut Ctx, part: u32, want: impl Fn(f64, f64) -> bool) -> Resul
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+// ---- nova-editor-crew --------------------------------------------------------
+
+const JEB: &str = "Jebediah Kerman";
+const BILL: &str = "Bill Kerman";
+const BOB: &str = "Bob Kerman";
+const VAL: &str = "Valentina Kerman";
+
+/// The kerbals KSP holds in the active vessel's parts, as "name@seat" in
+/// each part's crew order, through the C# evaluator.
+fn ksp_crew(ctx: &mut Ctx) -> Result<Vec<String>> {
+    let code = "System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(FlightGlobals.ActiveVessel.GetVesselCrew(), c => c.name + \"@\" + c.seatIdx))";
+    let out = nova(ctx, "eval", json!({"code": code, "depth": 2}))?;
+    if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        bail!("the evaluation of KSP's crew failed: {}", out["error"]);
+    }
+    let v: Value = serde_json::from_str(out["json"].as_str().unwrap_or("null"))?;
+    Ok(v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default())
+}
+
+/// The seats of the vessel's one crewed part on VESSEL_CREW: (title,
+/// console, kerbal) in seat order.
+fn served_seats(ui: &TopicProbe, vessel: u32) -> Vec<(String, String, String)> {
+    ui.crew
+        .get(&vessel)
+        .and_then(|c| c.parts.iter().find(|p| !p.seats.is_empty()))
+        .map(|p| p.seats.iter().map(|s| (s.title.clone(), s.console.clone(), s.kerbal.as_ref().map(|k| k.name.clone()).unwrap_or_default())).collect())
+        .unwrap_or_default()
+}
+
+fn wait_served_seats(ctx: &mut Ctx, vessel: u32, want: &[(&str, &str, &str)]) -> Result<Vec<(String, String, String)>> {
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselCrew, vessel)])?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        ui.sync()?;
+        let seats = served_seats(&ui, vessel);
+        let wanted: Vec<(String, String, String)> = want.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect();
+        if seats == wanted || Instant::now() > deadline {
+            return Ok(seats);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The vessel's primary store of commands on VESSEL_COMMS.
+fn primary_store(c: &tp::VesselComms) -> Option<tp::CommandStore> {
+    c.stores.iter().find(|s| s.primary).cloned()
+}
+
+fn crew(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    enter_editor(ctx)?;
+    let errors_from = ctx.driver.status()?["log"]["seq"].clone();
+
+    ctx.step("a Mk1-3 pod on the slice stack, its OKTO an OKTO2 (the core with a store of commands): the OKTO2, a battery, a tank and an LV-909, a decoupler, a tank and an LV-T45");
+    let pod = pick(ctx, "mk1-3pod")?;
+    let core = add(ctx, "probeCoreOcto2.v2", pod, stack("bottom"))?[0];
+    let battery = add(ctx, "batteryBankMini", core, stack("bottom"))?[0];
+    let upper_tank = add(ctx, "fuelTankSmallFlat", battery, stack("bottom"))?[0];
+    let upper = add(ctx, "liquidEngine3.v2", upper_tank, stack("bottom"))?[0];
+    let decoupler = add(ctx, "Decoupler.1", upper, stack("bottom"))?[0];
+    let lower_tank = add(ctx, "fuelTank", decoupler, stack("bottom"))?[0];
+    let lower = add(ctx, "liquidEngine2.v2", lower_tank, stack("bottom"))?[0];
+    let (_, doc) = check_same(ctx, "the crewed slice")?;
+    let titles = |doc: &tp::EditorCraft| doc.parts.iter().find(|p| p.id == pod).map(|p| p.seat_titles.clone()).unwrap_or_default();
+    ctx.check(titles(&doc) == ["Pilot", "Engineer", ""], format!("the pod's seats start titled by their consoles: Pilot, Engineer and untitled ({:?})", titles(&doc)))?;
+    let stage_of = |part: u32| doc.stages.iter().position(|st| st.parts.contains(&part));
+    ctx.check(stage_of(lower) == Some(0), format!("the LV-T45 fires first ({:?})", stage_of(lower)))?;
+
+    ctx.step("the third seat is titled Scientist from the UI's channel");
+    let doc = ui_command(ctx, tp::command::Op::SetSeatTitle(tp::SetSeatTitle { part: pod, seat: 2, title: "Scientist".into() }), "SetSeatTitle is accepted")?;
+    ctx.check(titles(&doc) == ["Pilot", "Engineer", "Scientist"], format!("the document holds the title ({:?})", titles(&doc)))?;
+
+    ctx.step("the Launch dialog's draft for the open document: the server's pre-fill");
+    let mut setup = topics(ctx, &[(tp::TopicKind::LaunchSetup, 0)])?;
+    let draft = launch_draft("", &[]);
+    let (result, _) = setup.command(tp::command::Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft) }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("the draft is set ({})", result.message))?;
+    let seats_of = |s: &tp::LaunchSetup| -> Vec<(u32, String, String, String)> {
+        let mut rows: Vec<(u32, String, String, String)> = s.seats.iter().filter(|r| r.slot == 0 && r.part == pod).map(|r| (r.seat, r.title.clone(), r.console.clone(), r.kerbal.clone())).collect();
+        rows.sort();
+        rows
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let evaluated = loop {
+        setup.sync()?;
+        if let Some(s) = setup.launch_setup.clone().filter(|s| s.seats.len() == 3) {
+            break s;
+        }
+        if Instant::now() > deadline {
+            bail!("LAUNCH_SETUP never showed the pod's three seats: {:?}", setup.launch_setup);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let rows = seats_of(&evaluated);
+    ctx.metric("prefill", format!("{rows:?}"));
+    ctx.check(evaluated.launchable && evaluated.problem.is_empty(), format!("it can be launched ({:?})", evaluated.problem))?;
+    let want: Vec<(u32, String, String, String)> = [(0, "Pilot", "flight", JEB), (1, "Engineer", "engineering", BILL), (2, "Scientist", "", BOB)]
+        .iter()
+        .map(|&(i, t, c, k)| (i, t.to_string(), c.to_string(), k.to_string()))
+        .collect();
+    ctx.check(rows == want, "the pre-fill seats a kerbal of each title's trait: Jebediah the Pilot, Bill the Engineer, Bob the Scientist")?;
+    ctx.check(evaluated.available.iter().any(|k| k.name == VAL), "Valentina is among the kerbals who can be picked")?;
+
+    ctx.step("the player puts Valentina in the pilot's seat and launches");
+    let pick_of = |seat: u32, kerbal: &str| tp::SeatPick { slot: 0, part: pod, seat, kerbal: kerbal.into() };
+    let draft = tp::LaunchDraft { crew: vec![pick_of(0, VAL), pick_of(1, BILL), pick_of(2, BOB)], set_crew: true, ..launch_draft("", &[]) };
+    let (result, _) = setup.command(tp::command::Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft.clone()) }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("the picks are set ({})", result.message))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let picked = loop {
+        setup.sync()?;
+        let rows = setup.launch_setup.as_ref().map(seats_of).unwrap_or_default();
+        if rows.first().is_some_and(|r| r.3 == VAL) || Instant::now() > deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let kerbals: Vec<&str> = picked.iter().map(|r| r.3.as_str()).collect();
+    ctx.check(kerbals == [VAL, BILL, BOB], format!("LAUNCH_SETUP shows the picks ({kerbals:?})"))?;
+    let (result, _) = setup.command(tp::command::Op::LaunchMission(tp::LaunchMission { draft: Some(draft) }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("LaunchMission is accepted ({})", result.message))?;
+    drop(setup);
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
+    wait_status(ctx, "the flight scene's desired world", 30, |s| s["desired_applied"] == true)?;
+    let vessels = wait_vessels(ctx, "the crewed vessel under physics", 60, |v| {
+        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number())
+    })?;
+    let flown = vessels["vessels"][0].clone();
+    let id = f(&flown["id"]) as u32;
+    ctx.check(flown["active"] == true && flown["situation"] == "PRELAUNCH" && flown["controllable"] == true, "one vessel on the pad, active and controllable")?;
+
+    ctx.step("seated: KSP's vessel and VESSEL_CREW");
+    let aboard = ksp_crew(ctx)?;
+    ctx.metric("ksp_crew", format!("{aboard:?}"));
+    let seated = [format!("{VAL}@0"), format!("{BILL}@1"), format!("{BOB}@2")];
+    ctx.check(aboard == seated, format!("KSP holds the three in the pod, each in the seat the server gave ({aboard:?})"))?;
+    let want_seats = [("Pilot", "flight", VAL), ("Engineer", "engineering", BILL), ("Scientist", "", BOB)];
+    let served = wait_served_seats(ctx, id, &want_seats)?;
+    ctx.check(
+        served.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect::<Vec<_>>() == want_seats,
+        format!("VESSEL_CREW: Valentina at Flight Controls, Bill at the engineering console, Bob in the Scientist's seat ({served:?})"),
+    )?;
+
+    ctx.step("authority is the pilot's: the engine burns and the OKTO2's store spends nothing");
+    let mut comms = topics(ctx, &[(tp::TopicKind::VesselComms, id)])?;
+    // The store refills from home on the pad; wait for it to be full, so
+    // that any spending shows as a store below its capacity.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let store = loop {
+        comms.sync()?;
+        let ut = f(&ctx.driver.status()?["ut"]);
+        if let Some(s) = comms.comms.get(&id).and_then(primary_store) {
+            if let Some(held) = &s.held {
+                if nova_scripted_client::topics::sample(held, ut) >= s.capacity - 0.5 {
+                    break s;
+                }
+            }
+        }
+        if Instant::now() > deadline {
+            bail!("the OKTO2's store did not fill: {:?}", comms.comms.get(&id));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let c = comms.comms.get(&id).cloned().unwrap_or_default();
+    ctx.check(c.authority && c.authority_source == "pilot", format!("VESSEL_COMMS: authority, from the pilot ({}, {:?})", c.authority, c.authority_source))?;
+    let from = comms.messages.len();
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let burning = wait_vessels(ctx, "the LV-T45 to burn", 30, |v| {
+        vessel(v, id).is_ok_and(|x| x["parts"].as_array().is_some_and(|a| a.iter().any(|p| p["name"] == "liquidEngine2.v2" && f(&p["applied_thrust"]) > 0.0)))
+    })?;
+    let thrust = f(&vessel(&burning, id)?["applied_thrust"]);
+    ctx.check(thrust > 0.0, format!("full throttle and staged: the LV-T45 burns ({thrust:.0} N)"))?;
+    // Watch the store for a while, every update it gets.
+    let t0 = f(&ctx.driver.status()?["ut"]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while f(&ctx.driver.status()?["ut"]) < t0 + 2.0 && Instant::now() < deadline {
+        comms.sync()?;
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    set_throttle(ctx, 0.0)?;
+    std::thread::sleep(Duration::from_millis(500));
+    comms.sync()?;
+    let lowest = comms.messages[from..]
+        .iter()
+        .flat_map(|m| m.events.iter())
+        .filter_map(|e| match &e.kind {
+            Some(tp::server_event::Kind::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::Comms(c)) if c.vessel == id => primary_store(c).and_then(|s| s.held.map(|h| nova_scripted_client::topics::sample(&h, h.ut))),
+                _ => None,
+            },
+            _ => None,
+        })
+        .fold(f64::INFINITY, f64::min);
+    ctx.metric("store_after_throttle", format!("capacity {:.0} B, lowest published {lowest:.1} B", store.capacity));
+    ctx.check(lowest == f64::INFINITY || lowest >= store.capacity - 0.5, format!("the throttle up and down spent no stored commands: the store never fell below its capacity ({lowest:.1} of {:.0} B)", store.capacity))?;
+    let c = comms.comms.get(&id).cloned().unwrap_or_default();
+    ctx.check(c.authority_source == "pilot", format!("still the pilot's authority ({:?})", c.authority_source))?;
+    drop(comms);
+    let _ = (upper, upper_tank, lower_tank, decoupler);
+
+    ctx.step("revert to launch: everyone in the same seat");
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "stock_revert", "revert_to_launch", json!({}))?;
+    wait_status(ctx, "the launch state to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > epoch)?;
+    ctx.wait(&["flight_ready==true", "vessel.situation==PRELAUNCH"], 60)?;
+    wait_vessels(ctx, "the vessel back on the pad under physics", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+    let aboard = ksp_crew(ctx)?;
+    ctx.check(aboard == seated, format!("KSP holds the same three in the same seats ({aboard:?})"))?;
+    let served = wait_served_seats(ctx, id, &want_seats)?;
+    ctx.check(
+        served.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect::<Vec<_>>() == want_seats,
+        format!("VESSEL_CREW after the revert: Valentina still at Flight Controls ({served:?})"),
+    )?;
+
+    let stock_errors = errors_since(ctx, &errors_from)?;
+    ctx.check(stock_errors.is_empty(), format!("stock logged no error through all of it ({stock_errors:?})"))?;
+    let problems = server_log_problems(ctx, log_from)?;
+    ctx.check(problems.is_empty(), format!("no WARN or ERROR in the server log ({problems:?})"))?;
+    finish(ctx, log_from, warnings)
 }
