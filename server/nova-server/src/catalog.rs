@@ -23,7 +23,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: twelve parts of its own) and two
+//! compiled into it (`fixtures/GameData`: fourteen parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -43,6 +43,9 @@ use crate::defs::{self, NodeSet, SourceFile};
 pub const G0: f64 = 9.80665;
 
 pub const ELECTRIC_CHARGE: &str = "Electric Charge";
+/// The heat a vessel's parts make and its radiators reject, joules
+/// (thermal.md THERM-1). Not a resource of the definition files.
+pub const HEAT: &str = "Heat";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResourceDef {
@@ -349,6 +352,10 @@ pub struct PartDef {
     pub generator_watts: f64,
     /// An RTG's half-life, seconds: its output falls in steps (POW-13).
     pub rtg_half_life: Option<f64>,
+    /// An RTG's heat and how it sheds it (POW-67, thermal.md THERM-4).
+    pub rtg_heat: Option<RtgHeatDef>,
+    /// A radiator (thermal.md THERM-2, THERM-3).
+    pub radiator: Option<RadiatorDef>,
     /// A solar panel (POW-10 to POW-12).
     pub solar: Option<SolarDef>,
     /// A light's constant draw, watts (POW-23); zero for none.
@@ -357,6 +364,47 @@ pub struct PartDef {
     pub antenna: Option<AntennaDef>,
     pub fuel_cell: Option<FuelCellDef>,
     pub decoupler: Option<DecouplerDef>,
+}
+
+/// An RTG's decay heat and its own thermal mass (thermal.md THERM-4).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RtgHeatDef {
+    /// Heat when new, watts, before what becomes electricity; it decays as
+    /// the electrical output does (POW-67).
+    pub thermal_w: f64,
+    /// The temperature its heat cannot raise it above, °C: excess heat is
+    /// lost at it.
+    pub max_temp_c: f64,
+    /// Joules per kelvin.
+    pub thermal_mass_j_per_k: f64,
+    /// The most heat it passes to the vessel's radiators, watts.
+    pub max_heat_out_w: f64,
+    /// What it sheds by itself, watts, in vacuum and at one atmosphere.
+    pub vacuum_rejection_w: f64,
+    pub atm_rejection_w: f64,
+}
+
+impl RtgHeatDef {
+    /// Waste heat when new: decay heat less the electricity made of it.
+    pub fn waste_w(&self, electric_w: f64) -> f64 {
+        (self.thermal_w - electric_w).max(0.0)
+    }
+    /// The heat its buffer holds at its temperature limit, joules.
+    pub fn capacity_j(&self) -> f64 {
+        self.thermal_mass_j_per_k * self.max_temp_c
+    }
+}
+
+/// A radiator (thermal.md THERM-2, THERM-3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RadiatorDef {
+    /// The most heat it rejects, watts, in vacuum and at one atmosphere.
+    pub vacuum_w: f64,
+    pub atm_w: f64,
+    /// Watts of electricity its pump draws per watt rejected.
+    pub pump_w_per_w: f64,
+    /// A radiator that unfolds; `None` for a fixed panel, always out.
+    pub deploy: Option<DeployDef>,
 }
 
 /// A communications antenna as its definition and KSP describe it (COMM-2).
@@ -740,7 +788,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): twelve parts of its own, the crafts built from
+    /// (`fixtures/GameData`): fourteen parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -945,8 +993,10 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
+    ("NovaFixture/Parts/hotRtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/hotRtg.cfg")),
     ("NovaFixture/Parts/monoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/monoTank.cfg")),
     ("NovaFixture/Parts/probeCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/probeCore.cfg")),
+    ("NovaFixture/Parts/radiator.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/radiator.cfg")),
     ("NovaFixture/Parts/rtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rtg.cfg")),
     ("NovaFixture/Parts/serviceTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/serviceTank.cfg")),
     ("NovaFixture/Parts/solarPanel.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solarPanel.cfg")),
@@ -963,8 +1013,10 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
     ("Nova/Data/Parts/groups.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/groups.toml")),
+    ("Nova/Data/Parts/hotRtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/hotRtg.toml")),
     ("Nova/Data/Parts/monoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/monoTank.toml")),
     ("Nova/Data/Parts/probeCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/probeCore.toml")),
+    ("Nova/Data/Parts/radiator.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/radiator.toml")),
     ("Nova/Data/Parts/rtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rtg.toml")),
     ("Nova/Data/Parts/serviceTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/serviceTank.toml")),
     ("Nova/Data/Parts/solarPanel.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solarPanel.toml")),

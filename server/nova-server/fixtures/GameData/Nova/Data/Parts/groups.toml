@@ -48,6 +48,10 @@ title = "Power"
 key = "generation"
 title = "Generation"
 
+[[category.section]]
+key = "thermal"
+title = "Thermal"
+
 [[category]]
 key = "structural"
 title = "Structural"

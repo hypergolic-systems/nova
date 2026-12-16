@@ -729,7 +729,12 @@ impl Core {
     fn note_changed(&mut self, changes: resources::ChangeSet) {
         for (vessel, c) in changes {
             if !c.tanks.is_empty() {
+                // A cooler's activity is its heat (thermal.md).
+                self.pending.thermal.insert(vessel);
                 self.pending.tanks_changed(vessel, c.tanks);
+            }
+            if !c.thermal.is_empty() {
+                self.pending.thermal.insert(vessel);
             }
             if !c.power.is_empty() {
                 self.pending.power_changed(vessel, c.power);
@@ -822,6 +827,7 @@ impl Core {
                         | K::VesselStaging
                         | K::VesselComms
                         | K::VesselPropulsion
+                        | K::VesselThermal
                 )
             })
             .map(|(_, id)| *id)
@@ -3686,6 +3692,7 @@ impl Core {
             Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
+            Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
             Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
@@ -3784,6 +3791,44 @@ impl Core {
             part: if kind == K::PickPart { a.part.clone() } else { String::new() },
         };
         self.send_control(cp::server_to_client::Kind::EditorAction(directive));
+        Outcome::ok()
+    }
+
+    /// Extend or retract folding radiators (thermal.md THERM-3).
+    fn op_set_radiator_deployed(&mut self, c: &tp::SetRadiatorDeployed) -> Outcome {
+        if c.parts.is_empty() {
+            return Outcome::new(cp::Status::InvalidArgument, "no radiator named");
+        }
+        let mut found: Vec<(VesselId, PartId, f64)> = Vec::new();
+        for &part in &c.parts {
+            let Some(v) = self.world.find_part(part).and_then(|id| self.world.vessels.get(&id)) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            let Some(p) = v.part(part) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            let Some(deploy) = p.def().and_then(|d| d.radiator.as_ref()).and_then(|r| r.deploy.as_ref()) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("{} is not a radiator that unfolds", p.title()));
+            };
+            if !c.extended && !deploy.retractable {
+                return Outcome::new(cp::Status::Refused, format!("{} cannot be retracted once extended", p.title()));
+            }
+            found.push((v.id, part, deploy.seconds.unwrap_or(0.0)));
+        }
+        let ut = self.world.ut;
+        for (vessel, part, seconds) in found {
+            let Some(v) = self.world.vessels.get_mut(&vessel) else { continue };
+            let Some(d) = v.part_mut(part).and_then(|p| p.deploy.as_mut()) else { continue };
+            let at = d.position.at(ut, 1.0);
+            if d.moving() || at == if c.extended { 1.0 } else { 0.0 } {
+                continue;
+            }
+            d.start(c.extended, seconds, ut);
+            v.dirty = true;
+            self.pending.thermal.insert(vessel);
+            self.pending.power_changed(vessel, [part]);
+            self.out_parts.entry(vessel).or_default().insert(part);
+        }
         Outcome::ok()
     }
 

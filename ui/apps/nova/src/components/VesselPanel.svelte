@@ -28,6 +28,7 @@
   import PowerViewLegacy from './power/PowerViewLegacy.svelte';
   import PowerViewServer from './power/PowerViewServer.svelte';
   import ThermalView from './thermal/ThermalView.svelte';
+  import ThermalViewServer from './thermal/ThermalViewServer.svelte';
   import PrpView from './prp/PrpView.svelte';
   import PropulsionViewServer from './prp/PropulsionViewServer.svelte';
   import TanksViewLegacy from './tanks/TanksViewLegacy.svelte';
@@ -144,7 +145,9 @@
       bind:open={open.thermal}
       vacant={!has.thermal}
     >
-      {#if flight.vesselId}
+      {#if hasNovaServer}
+        <ThermalViewServer bind:hasContent={has.thermal} />
+      {:else if flight.vesselId}
         <ThermalView vesselId={flight.vesselId} bind:hasContent={has.thermal} />
       {/if}
     </AccordionSection>

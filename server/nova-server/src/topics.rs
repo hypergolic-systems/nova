@@ -102,6 +102,8 @@ pub struct Pending {
     /// Vessels whose stage figures are to be worked out again (an engine
     /// burning: §5.7), though their stages have not changed.
     pub figures: BTreeSet<VesselId>,
+    /// Vessels whose heat changed (thermal.md).
+    pub thermal: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -131,6 +133,7 @@ impl Pending {
             && self.comms.is_empty()
             && self.propulsion.is_empty()
             && self.figures.is_empty()
+            && self.thermal.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -439,6 +442,7 @@ fn has_power(p: &crate::world::Part) -> bool {
                 || d.solar.is_some()
                 || d.fuel_cell.is_some()
                 || d.antenna.is_some()
+                || d.radiator.as_ref().is_some_and(|r| r.pump_w_per_w > 0.0)
         })
 }
 
@@ -536,6 +540,10 @@ fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
         }
         if let Some(ant) = &d.antenna {
             devices.push(device(Kind::Antenna, ant.tx_power_w, p.devices.antenna, -1.0, running && p.antenna_wants_power()));
+        }
+        // A radiator's pump draws for the heat it rejects (POW-24, THERM-2).
+        if let Some(r) = d.radiator.as_ref().filter(|r| r.pump_w_per_w > 0.0) {
+            devices.push(device(Kind::RadiatorPump, r.vacuum_w * r.pump_w_per_w, p.devices.radiator, -1.0, running && p.radiator_out()));
         }
     }
     // The cryocoolers of its tanks, as one consumer.
@@ -647,6 +655,57 @@ fn propulsion_payload(v: &Vessel) -> Payload {
     })
 }
 
+/// A vessel's heat: its RTGs, radiators and cryocoolers (thermal.md).
+fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
+    let mut out = pb::VesselThermal { vessel: v.id, ..Default::default() };
+    for p in &v.parts {
+        let Some(d) = p.def() else { continue };
+        if let (Some(h), Some(held)) = (&d.rtg_heat, p.rtg_heat) {
+            let factor = match (d.rtg_half_life, p.rtg_since) {
+                (Some(half_life), Some(since)) => crate::catalog::rtg_decay(half_life, since, ut).0,
+                _ => 1.0,
+            };
+            let made = h.waste_w(d.generator_watts) * factor;
+            let passive = h.vacuum_rejection_w * p.devices.rtg_passive;
+            let outlet = h.max_heat_out_w * p.devices.rtg_outlet;
+            out.rtgs.push(pb::RtgThermal {
+                part: p.id,
+                heat: made,
+                passive,
+                outlet,
+                held: Some(ramp(&held, h.capacity_j())),
+                thermal_mass: h.thermal_mass_j_per_k,
+                max_temp_c: h.max_temp_c,
+                max_passive: h.vacuum_rejection_w,
+                max_outlet: h.max_heat_out_w,
+            });
+            out.made += made;
+        }
+        if let Some(r) = &d.radiator {
+            let rejecting = r.vacuum_w * p.devices.radiator;
+            out.radiators.push(pb::RadiatorStatus {
+                part: p.id,
+                rejecting,
+                capacity: r.vacuum_w,
+                pump: rejecting * r.pump_w_per_w,
+                out: p.radiator_out(),
+                deploy: r.deploy.as_ref().map(|dd| deploy_proto(p.deploy.unwrap_or(crate::world::Deploy::extended(0.0)), dd.retractable)),
+            });
+            out.rejecting += rejecting;
+            if p.radiator_out() {
+                out.capacity += r.vacuum_w;
+            }
+        }
+        for (ti, t) in p.tanks.iter().enumerate().filter(|(_, t)| !t.cooler_stages.is_empty()) {
+            let heat = t.cooler_heat();
+            let wanted: f64 = t.cooler_stages.iter().take(t.cooling_stage as usize).map(|c| c.heat).sum();
+            out.coolers.push(pb::CoolerHeat { part: p.id, tank: ti as u32, heat, wanted });
+            out.made += heat;
+        }
+    }
+    Payload::Thermal(out)
+}
+
 /// The full state of one topic, or its absence.
 pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
     let world = view.world;
@@ -687,6 +746,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
             Some(v) => data(sub, false, propulsion_payload(v)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselThermal => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, thermal_payload(v, world.ut)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselTanks => match world.vessels.get(&id) {
@@ -1022,7 +1085,8 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselOrbit
             | TopicKind::VesselStaging
             | TopicKind::VesselComms
-            | TopicKind::VesselPropulsion => {
+            | TopicKind::VesselPropulsion
+            | TopicKind::VesselThermal => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
                 } else if pending.upserted.contains(&id) {
@@ -1034,6 +1098,12 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }
                 } else if kind == TopicKind::VesselStaging {
                     if pending.structure.contains(&id) || pending.staging.contains(&id) || pending.figures.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselThermal {
+                    // Heat follows power and tanks: a cooler's stage, a
+                    // radiator's pump, a part leaving.
+                    if pending.structure.contains(&id) || pending.thermal.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselPropulsion {

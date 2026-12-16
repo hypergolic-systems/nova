@@ -70,7 +70,7 @@
                 {@const running = r.control.running}
                 <Chip
                   kind="latch"
-                  intent={running ? 'warn' : 'idle'}
+                  intent={running ? 'ok' : 'idle'}
                   pressed={running}
                   pending={commands.isPending(key(r.part))}
                   glyph={running ? '■' : '▸'}

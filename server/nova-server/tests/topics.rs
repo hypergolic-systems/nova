@@ -362,7 +362,7 @@ fn catalog_serves_the_tree_in_order_and_each_parts_leaf() {
             c("avionics", "Avionics", vec![s("avionics.probe-cores", "Probe cores")]),
             c("propulsion", "Propulsion", vec![s("propulsion.booster", "Booster"), s("propulsion.vacuum", "Vacuum"), s("propulsion.solid", "Solid")]),
             c("tanks", "Tanks", vec![s("tanks.1-25m", "1.25 m"), s("tanks.2-5m", "2.5 m"), s("tanks.monopropellant", "Monopropellant")]),
-            c("power", "Power", vec![s("power.generation", "Generation")]),
+            c("power", "Power", vec![s("power.generation", "Generation"), s("power.thermal", "Thermal")]),
             c("structural", "Structural", vec![s("structural.coupling", "Coupling")]),
         ]
     );

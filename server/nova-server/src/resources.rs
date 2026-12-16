@@ -137,13 +137,21 @@ use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NE
 /// A boil-off rate below this, litres per second, is solver noise.
 const RATE_EPS: f64 = 1e-9;
 /// Priority classes of loads (power.md POW-18): lower is served first.
-/// The old design's `Critical` class held radiator pumps only, which are
-/// not simulated (POW-24).
+/// An RTG's heat leaves it first (thermal.md THERM-5): by itself, and to the
+/// radiators ahead of every other heat source, as in the old design's
+/// `Critical` class.
+pub const CLASS_THERMAL: i32 = -1;
+/// What an RTG sheds by itself comes before what it passes to the
+/// radiators, so that it takes no radiator capacity it does not need.
+pub const CLASS_PASSIVE: i32 = -2;
 pub const CLASS_HIGH: i32 = 0;
 /// Engines: they draw propellant, never power, so they meet the power
 /// classes only where propellant is shared with a fuel cell's manifold.
 pub const CLASS_ENGINE: i32 = 1;
 pub const CLASS_LOW: i32 = 2;
+/// Radiators come last: they take what heat there is, and no more, once
+/// every load that makes heat has been served as far as it can be.
+pub const CLASS_RADIATOR: i32 = 3;
 /// Curtail ranks of generators: a fuel cell is turned down before solar
 /// panels and RTGs, which turn down only once it is at nothing, so that
 /// reactants are not burnt while free power is thrown away (solver-spec
@@ -191,11 +199,14 @@ pub struct Changes {
     pub summary: bool,
     /// An antenna deployed, retracted, tripped or recovered (COMM-3, COMM-7).
     pub comms: bool,
+    /// Heat: an RTG's temperature, a radiator's or an RTG's flows, a
+    /// cooler held back by heat (thermal.md).
+    pub thermal: BTreeSet<PartId>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.tanks.is_empty() && self.power.is_empty() && self.output.is_empty() && !self.summary && !self.comms
+        self.tanks.is_empty() && self.power.is_empty() && self.output.is_empty() && !self.summary && !self.comms && self.thermal.is_empty()
     }
 
     /// Add what `other` names.
@@ -205,6 +216,7 @@ impl Changes {
         self.output.extend(other.output);
         self.summary |= other.summary;
         self.comms |= other.comms;
+        self.thermal.extend(other.thermal);
     }
 }
 
@@ -227,6 +239,10 @@ enum StoreKey {
     /// Where the boil-off a cooler stage could have kept goes when it is
     /// not kept: part, tank, stage (from 1).
     Vent(PartId, usize, u32),
+    /// The heat an RTG's own mass holds (THERM-4).
+    RtgHeat(PartId),
+    /// Where an RTG's heat goes once it is at its limit (THERM-4).
+    HeatVent(PartId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -248,6 +264,13 @@ enum ProcessKey {
     Light(PartId),
     /// An antenna drawing transmit power in relay mode or while originating (COMM-5, COMM-6).
     Antenna(PartId),
+    /// A radiator taking heat from the bus, its pump drawing power (THERM-2).
+    Radiator(PartId),
+    /// An RTG's decay heat into its own mass (THERM-4).
+    RtgHeat(PartId),
+    /// What an RTG sheds by itself, and what it passes to the bus (THERM-4).
+    RtgPassive(PartId),
+    RtgOutlet(PartId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -339,6 +362,10 @@ impl Layout {
         let mut b = Builder::new();
         let ec = b.resource(ELECTRIC_CHARGE);
         let bus = b.node_named(ec, "bus");
+        // The vessel's heat bus (thermal.md THERM-1): no store of its own;
+        // what is put on it is what radiators take.
+        let heat = b.resource(catalog::HEAT);
+        let heat_bus = b.node_named(heat, "heat bus");
         let mut fluids = Fluids::default();
         let mut stores = Vec::new();
         let mut processes = Vec::new();
@@ -400,7 +427,13 @@ impl Layout {
                         b.process(Process::load(CLASS_HIGH).named("boiloff").input(own, kept).output(boiled, kept));
                         processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
                         let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
-                        b.process(Process::load(CLASS_HIGH).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept));
+                        // Its heat goes on the heat bus, and a cooler runs
+                        // only as far as something takes it (TANK-14).
+                        let mut p = Process::load(CLASS_HIGH).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept);
+                        if cooler.heat > 0.0 {
+                            p = p.output(heat_bus, cooler.heat);
+                        }
+                        b.process(p);
                         processes.push((ProcessKey::Cooler(part.id, ti, stage), kept));
                     }
                     continue;
@@ -440,6 +473,44 @@ impl Layout {
                 let demand = generator_demand(part, ut);
                 b.process(Process::producer(GENERATOR_RANK).named("generator").demand(demand).output(bus, def.generator_watts));
                 processes.push((ProcessKey::Generator(part.id), def.generator_watts));
+            }
+            if let (Some(rtg), Some(held)) = (&def.rtg_heat, part.rtg_heat) {
+                // An RTG's heat (THERM-4): decay heat into its own mass, a
+                // store whose level over its thermal mass is its
+                // temperature; it sheds some by itself, passes up to its
+                // outlet's limit to the radiators, and at its limit the
+                // rest is lost.
+                let waste = rtg.waste_w(def.generator_watts);
+                let node = b.node_named(heat, &format!("rtg {}", part.id));
+                let capacity = rtg.capacity_j();
+                b.store(node, Store::new(held.at(ut, capacity), capacity).named(&format!("rtg heat {}", part.id)));
+                stores.push(StoreKey::RtgHeat(part.id));
+                b.vent(node);
+                stores.push(StoreKey::HeatVent(part.id));
+                if waste > 0.0 {
+                    b.process(Process::producer(GENERATOR_RANK).named("rtg heat").demand(generator_demand(part, ut)).output(node, waste));
+                    processes.push((ProcessKey::RtgHeat(part.id), waste));
+                }
+                if rtg.vacuum_rejection_w > 0.0 {
+                    b.process(Process::load(CLASS_PASSIVE).named("rtg passive").input(node, rtg.vacuum_rejection_w));
+                    processes.push((ProcessKey::RtgPassive(part.id), rtg.vacuum_rejection_w));
+                }
+                if rtg.max_heat_out_w > 0.0 {
+                    b.process(Process::load(CLASS_THERMAL).named("rtg outlet").input(node, rtg.max_heat_out_w).output(heat_bus, rtg.max_heat_out_w));
+                    processes.push((ProcessKey::RtgOutlet(part.id), rtg.max_heat_out_w));
+                }
+            }
+            if let Some(radiator) = def.radiator.as_ref().filter(|r| r.vacuum_w > 0.0) {
+                // A radiator takes heat off the bus up to its rating, its
+                // pump drawing in proportion (THERM-2), while it is out
+                // (THERM-3). In the radiator pumps' class (POW-18).
+                let demand = if part.radiator_out() { 1.0 } else { 0.0 };
+                let mut p = Process::load(CLASS_RADIATOR).named("radiator").demand(demand).input(heat_bus, radiator.vacuum_w);
+                if radiator.pump_w_per_w > 0.0 {
+                    p = p.input(bus, radiator.vacuum_w * radiator.pump_w_per_w);
+                }
+                b.process(p);
+                processes.push((ProcessKey::Radiator(part.id), radiator.vacuum_w));
             }
             if let Some(solar) = def.solar.as_ref().filter(|s| s.watts > 0.0) {
                 b.process(Process::producer(GENERATOR_RANK).named("solar").demand(solar_demand(vessel, part)).output(bus, solar.watts));
@@ -928,7 +999,8 @@ impl GroupSim {
                 StoreKey::Tank(part, ti) => vessel.part(part).and_then(|p| p.tanks.get(ti)).map(|t| t.level),
                 StoreKey::Battery(part) => vessel.part(part).and_then(|p| p.battery.as_ref()).map(|b| b.level),
                 StoreKey::Manifold(part) => vessel.part(part).and_then(|p| p.manifold.as_ref()).map(|m| m.level),
-                StoreKey::Vent(..) => None,
+                StoreKey::RtgHeat(part) => vessel.part(part).and_then(|p| p.rtg_heat),
+                StoreKey::Vent(..) | StoreKey::HeatVent(_) => None,
             };
             if let Some(level) = level {
                 self.sim.adopt(StoreId(i), Sample { value: level.value, rate: level.rate, time: level.ut });
@@ -1161,6 +1233,15 @@ impl GroupSim {
                     }
                 }
                 ProcessKey::Boiloff(..) | ProcessKey::Leak(..) | ProcessKey::Avionics(_) | ProcessKey::Light(_) => 1.0,
+                ProcessKey::RtgHeat(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
+                ProcessKey::RtgPassive(_) | ProcessKey::RtgOutlet(_) => 1.0,
+                ProcessKey::Radiator(part) => {
+                    if vessel.part(part).is_some_and(|p| p.radiator_out()) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
             };
             if self.sim.setpoint(ProcessId(i)) != wanted {
                 touched.note(&self.sim.set_demand(ProcessId(i), wanted)?);
@@ -1231,7 +1312,14 @@ impl GroupSim {
                         changes.power.insert(part);
                     }
                 }
-                StoreKey::Vent(..) => {}
+                StoreKey::RtgHeat(part) => {
+                    let Some(held) = self.part_mut(vessel, part).and_then(|p| p.rtg_heat.as_mut()) else { continue };
+                    if *held != level {
+                        *held = level;
+                        changes.thermal.insert(part);
+                    }
+                }
+                StoreKey::Vent(..) | StoreKey::HeatVent(_) => {}
             }
         }
 
@@ -1275,6 +1363,24 @@ impl GroupSim {
                 ProcessKey::Boiloff(part, ti) | ProcessKey::Leak(part, ti, _) | ProcessKey::Cooler(part, ti, _) => {
                     let _ = (activity, rated);
                     cooled.insert((part, ti));
+                }
+                ProcessKey::Radiator(part) | ProcessKey::RtgPassive(part) | ProcessKey::RtgOutlet(part) | ProcessKey::RtgHeat(part) => {
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    let mut devices = p.devices;
+                    match key {
+                        ProcessKey::Radiator(_) => devices.radiator = snap(activity),
+                        ProcessKey::RtgPassive(_) => devices.rtg_passive = snap(activity),
+                        ProcessKey::RtgOutlet(_) => devices.rtg_outlet = snap(activity),
+                        _ => {}
+                    }
+                    if p.devices != devices {
+                        p.devices = devices;
+                        changes.thermal.insert(part);
+                        // A radiator's pump is an electrical load.
+                        if matches!(key, ProcessKey::Radiator(_)) {
+                            changes.power.insert(part);
+                        }
+                    }
                 }
                 ProcessKey::Avionics(part)
                 | ProcessKey::Generator(part)
@@ -3187,5 +3293,123 @@ mod tests {
         assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.5);
         sims.advance(&mut w, &bodies(), 60.0);
         assert!(total(&w, v, "RP-1", 60.0) < rp1_at_failure);
+    }
+
+    // ---- Heat (thermal.md) ---------------------------------------------------
+
+    /// A craft of fixture parts, each on the root but the root.
+    fn craft_of(names: &[&str]) -> catalog::CraftDef {
+        catalog::CraftDef {
+            name: String::new(),
+            title: "Heat".to_string(),
+            root_height: 0.0,
+            parts: names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| catalog::CraftPart {
+                    part: name.to_string(),
+                    parent: i.checked_sub(1).map(|_| 0),
+                    stage: None,
+                    feeds: Vec::new(),
+                    placement: Default::default(),
+                    tanks: None,
+                    antenna_relay: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn launch_of(names: &[&str]) -> (World, Sims, VesselId) {
+        let mut w = World::new("heat");
+        let v = w.launch_craft(catalog::Catalog::builtin(), &craft_of(names), kin()).unwrap();
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        (w, sims, v)
+    }
+
+    fn rtg_def() -> catalog::RtgHeatDef {
+        catalog::Catalog::builtin().part("hotRtg").unwrap().rtg_heat.clone().unwrap()
+    }
+
+    /// Joules in the RTG's mass at `ut`.
+    fn held(w: &World, v: VesselId, ut: f64) -> f64 {
+        part(w, v, "hotRtg").rtg_heat.unwrap().at(ut, rtg_def().capacity_j())
+    }
+
+    #[test]
+    fn therm_4_an_rtg_that_cannot_shed_its_heat_grows_hot_to_its_limit_and_no_further() {
+        let (mut w, mut sims, v) = launch_of(&["probeCore", "hotRtg"]);
+        let h = rtg_def();
+        // What it makes beyond what it sheds by itself warms its own mass.
+        let surplus = h.waste_w(125.0) - h.vacuum_rejection_w;
+        assert!(surplus > 0.0);
+        sims.advance(&mut w, &bodies(), 1000.0);
+        assert!((held(&w, v, 1000.0) - surplus * 1000.0).abs() < 1e-6, "{} J", held(&w, v, 1000.0));
+        assert_eq!(part(&w, v, "hotRtg").devices.rtg_passive, 1.0, "it sheds all it can by itself");
+        // At its limit it holds there: the rest is lost.
+        let full = h.capacity_j() / surplus;
+        sims.advance(&mut w, &bodies(), full + 1000.0);
+        assert!((held(&w, v, full + 1000.0) - h.capacity_j()).abs() < 1e-6);
+        assert_eq!(part(&w, v, "hotRtg").rtg_heat.unwrap().rate, 0.0);
+    }
+
+    #[test]
+    fn therm_2_5_a_radiator_takes_the_rtgs_surplus_and_it_stays_cold() {
+        let (mut w, mut sims, v) = launch_of(&["probeCore", "hotRtg", "radiator"]);
+        let h = rtg_def();
+        let surplus = h.waste_w(125.0) - h.vacuum_rejection_w;
+        sims.advance(&mut w, &bodies(), 1000.0);
+        assert_eq!(held(&w, v, 1000.0), 0.0, "nothing is left to warm it");
+        let r = part(&w, v, "radiator");
+        let rejecting = 500.0 * r.devices.radiator;
+        assert!((rejecting - surplus).abs() < 1e-9, "the radiator rejects what the RTG passes it: {rejecting} W");
+        assert!((h.max_heat_out_w * part(&w, v, "hotRtg").devices.rtg_outlet - surplus).abs() < 1e-9);
+    }
+
+    /// A part's definition with its radiator taken off.
+    fn without_radiator(w: &mut World, v: VesselId, name: &str) {
+        let mut def = (**part(w, v, name).def.as_ref().unwrap()).clone();
+        def.radiator = None;
+        part_mut(w, v, name).def = Some(std::sync::Arc::new(def));
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.revision += 1;
+        vessel.dirty = true;
+    }
+
+    #[test]
+    fn tank_14_a_cooler_with_nowhere_to_put_its_heat_does_not_run_and_its_tank_loses_the_passive_share() {
+        let (mut w, mut sims, v) = running("two-stage");
+        let cooled = part(&w, v, "cryoTank").tanks[0].clone();
+        assert_eq!(cooled.cooler_stages[0].activity, 1.0, "its own radiator takes its heat");
+        // Without a radiator its heat has nowhere to go.
+        without_radiator(&mut w, v, "cryoTank");
+        sims.sync(&mut w, &bodies());
+        let bare = part(&w, v, "cryoTank").tanks[0].clone();
+        assert_eq!(bare.cooler_stages[0].activity, 0.0, "its heat has nowhere to go");
+        assert!(bare.boiloff_rate > cooled.boiloff_rate, "it loses more uncooled");
+        assert_eq!(bare.cooler_power().0, 0.0, "and draws nothing");
+    }
+
+    #[test]
+    fn therm_5_the_rtgs_heat_takes_the_radiators_before_a_coolers_and_heat_is_conserved() {
+        let (mut w, mut sims, v) = launch_of(&["probeCore", "hotRtg", "cryoTank", "radiator"]);
+        without_radiator(&mut w, v, "cryoTank");
+        let h = rtg_def();
+        let surplus = h.waste_w(125.0) - h.vacuum_rejection_w;
+        // A radiator that can take the RTG's surplus and one watt more.
+        let mut def = (**part(&w, v, "radiator").def.as_ref().unwrap()).clone();
+        def.radiator.as_mut().unwrap().vacuum_w = surplus + 1.0;
+        part_mut(&mut w, v, "radiator").def = Some(std::sync::Arc::new(def));
+        w.vessels.get_mut(&v).unwrap().revision += 1;
+        w.vessels.get_mut(&v).unwrap().dirty = true;
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 10.0);
+        let outlet = h.max_heat_out_w * part(&w, v, "hotRtg").devices.rtg_outlet;
+        assert!((outlet - surplus).abs() < 1e-9, "the RTG passes all its surplus: {outlet} W");
+        let cooler_heat: f64 = part(&w, v, "cryoTank").tanks.iter().map(|t| t.cooler_heat()).sum();
+        assert!((cooler_heat - 1.0).abs() < 1e-9, "the cooler gets the watt that is left: {cooler_heat} W");
+        let rejecting = (surplus + 1.0) * part(&w, v, "radiator").devices.radiator;
+        assert!((rejecting - (outlet + cooler_heat)).abs() < 1e-9, "what the radiator rejects is what is put on the bus");
+        assert_eq!(held(&w, v, 10.0), 0.0);
     }
 }

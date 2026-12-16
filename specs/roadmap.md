@@ -29,7 +29,7 @@ Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude. EN
 
 ### Thermal
 
-Radiators, the heat bus, RTG and ion-engine heat. TANK-14, TANK-52, ENG-18 and an RTG's heat (POW-67) wait on it.
+Radiators, the heat bus, RTG and ion-engine heat: [`design/thermal.md`](design/thermal.md). ENG-18's heat waits on the ion engine.
 
 ### Vessel lifecycle, time and warp, the tracking station
 

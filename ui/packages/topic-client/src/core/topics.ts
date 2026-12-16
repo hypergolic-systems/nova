@@ -20,6 +20,7 @@ import {
   type TopicData,
   type VesselComms,
   type VesselPropulsion,
+  type VesselThermal,
   type VesselOrbit,
   type VesselStaging,
   type VesselStructure,
@@ -124,6 +125,13 @@ export const VesselCommsTopic: TopicDef<VesselComms, 'comms'> =
  */
 export const VesselPropulsionTopic: TopicDef<VesselPropulsion, 'propulsion'> =
   plain(TopicKind.VESSEL_PROPULSION, 'vessel', 'propulsion');
+
+/**
+ * A vessel's heat: its RTGs, radiators and cryocoolers
+ * (specs/design/thermal.md THERM-6). Never a delta.
+ */
+export const VesselThermalTopic: TopicDef<VesselThermal, 'thermal'> =
+  plain(TopicKind.VESSEL_THERMAL, 'vessel', 'thermal');
 
 /** The celestial bodies, as KSP reported them. Never a delta. */
 export const BodiesTopic: TopicDef<BodyList, 'bodies'> =

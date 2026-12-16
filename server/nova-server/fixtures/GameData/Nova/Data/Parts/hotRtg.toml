@@ -1,0 +1,16 @@
+# PB-NUK Radioisotope Thermoelectric Generator (fixture): an RTG with its
+# heat, as the shipped stock part has it. The format:
+# server/nova-server/src/defs.rs.
+part = "hotRtg"
+group = "power.generation"
+dry_mass_kg = 80
+
+[rtg]
+power_w = 125
+half_life_days = 32032
+thermal_output_w = 2000
+max_operating_temp_c = 525
+thermal_mass_j_per_k = 2000
+max_heat_out_w = 3000
+vacuum_rejection_w = 1800
+atm_rejection_w = 2200

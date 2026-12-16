@@ -143,7 +143,7 @@
 //! direction = "up"           # optional: up, or both (default)
 //!
 //! [rtg]                      # in place of [generator]: a generator whose
-//! power_w = 125              # output decays; its heat is unused
+//! power_w = 125              # output decays, and its heat (thermal.md)
 //! half_life_days = 32032
 //! thermal_output_w = 2000
 //! max_operating_temp_c = 525
@@ -151,6 +151,12 @@
 //! max_heat_out_w = 3000
 //! vacuum_rejection_w = 1800
 //! atm_rejection_w = 2200
+//!
+//! [radiator]                 # takes heat off the vessel's heat bus (thermal.md)
+//! vacuum_cooling_w = 5000
+//! atm_cooling_w = 7000
+//! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
+//! deploy_animation = "Deploy"    # optional: it unfolds
 //!
 //! # Inert components, each one table:
 //!
@@ -211,12 +217,6 @@
 //! deploy_threshold = 1.0
 //! requires_staging = true
 //! starts_deployed = false
-//!
-//! [radiator]
-//! vacuum_cooling_w = 5000
-//! atm_cooling_w = 7000
-//! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
-//! deploy_animation = "Deploy"    # optional
 //!
 //! [effects]                  # the engine's plume, for Waterfall
 //! waterfall_template = "waterfall-kerolox-sustainer-1"
@@ -323,13 +323,11 @@ pub const INERT_COMPONENTS: &[&str] = &[
     "thermometer",
     "mystery_goo",
     "landing_leg",
-    "radiator",
     "effects",
 ];
 
 /// Attributes that are read and checked but that nothing acts on yet
-/// ([`PartDef::unused`]). Of an `[rtg]`, everything but `power_w` and
-/// `half_life_days` (its heat waits for a thermal model).
+/// ([`PartDef::unused`]).
 pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "crew_capacity",
     "tank_volume",
@@ -1136,17 +1134,43 @@ fn part(
         if let Some(generator) = &doc.generator {
             return Err(place.problem(generator.span(), "a part has a [generator] or an [rtg], not both"));
         }
-        // Simulated as far as the server can: a generator whose output
-        // decays (POW-13). Its heat waits for a thermal model.
+        // A generator whose output decays (POW-13), and its heat (POW-67,
+        // thermal.md THERM-4).
         def.generator_watts = rtg.get_ref().power_w;
+        let r = rtg.get_ref();
+        let heat = crate::catalog::RtgHeatDef {
+            thermal_w: r.thermal_output_w,
+            max_temp_c: r.max_operating_temp_c,
+            thermal_mass_j_per_k: r.thermal_mass_j_per_k,
+            max_heat_out_w: r.max_heat_out_w,
+            vacuum_rejection_w: r.vacuum_rejection_w,
+            atm_rejection_w: r.atm_rejection_w,
+        };
+        if !(heat.thermal_mass_j_per_k > 0.0) || !(heat.max_temp_c > 0.0) {
+            return Err(place.problem(rtg.span(), "an RTG's `thermal_mass_j_per_k` and `max_operating_temp_c` are numbers above zero"));
+        }
+        def.rtg_heat = Some(heat);
         let half_life = rtg.get_ref().half_life_days;
         if !(half_life > 0.0) {
             return Err(place.problem(rtg.span(), format!("`rtg.half_life_days = {half_life}` is not a number above zero")));
         }
         def.rtg_half_life = Some(half_life * SECONDS_PER_DAY);
-        for (key, value) in table.as_table().into_iter().flatten().filter(|(key, _)| *key != "power_w" && *key != "half_life_days") {
-            def.unused.insert(format!("rtg.{key}"), value.clone());
-        }
+        let _ = table;
+    }
+    if let Some(radiator) = &doc.radiator {
+        let _ = declared("radiator", radiator.span())?;
+        let r = radiator.get_ref();
+        def.radiator = Some(crate::catalog::RadiatorDef {
+            vacuum_w: r.vacuum_cooling_w,
+            atm_w: r.atm_cooling_w,
+            pump_w_per_w: r.power_per_cooling_w,
+            deploy: r.deploy_animation.as_ref().map(|animation| crate::catalog::DeployDef {
+                animation: animation.clone(),
+                // The old module: a folding radiator folds again in flight.
+                retractable: true,
+                seconds: None,
+            }),
+        });
     }
     if let Some(rcs) = &doc.rcs {
         propellants(&rcs.get_ref().propellant, rcs.span(), "RCS")?;
@@ -1182,7 +1206,7 @@ fn part(
             deploy,
         });
     }
-    let spans: [(&str, Option<Range<usize>>); 11] = [
+    let spans: [(&str, Option<Range<usize>>); 10] = [
         ("probe", doc.probe.as_ref().map(Spanned::span)),
         ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
         ("rcs", doc.rcs.as_ref().map(Spanned::span)),
@@ -1192,7 +1216,6 @@ fn part(
         ("thermometer", doc.thermometer.as_ref().map(Spanned::span)),
         ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
         ("landing_leg", doc.landing_leg.as_ref().map(Spanned::span)),
-        ("radiator", doc.radiator.as_ref().map(Spanned::span)),
         ("effects", doc.effects.as_ref().map(Spanned::span)),
     ];
     debug_assert!(spans.iter().map(|(name, _)| *name).eq(INERT_COMPONENTS.iter().copied()));
@@ -1810,11 +1833,12 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         assert_eq!(p.inert.keys().map(String::as_str).collect::<Vec<_>>(), inert);
         assert_eq!(p.inert["reaction_wheel"]["power_w"].as_integer(), Some(250));
         assert_eq!(p.inert["rcs"]["propellant"][0]["resource"].as_str(), Some("Fuel"));
-        assert_eq!(p.inert["radiator"]["power_per_cooling_w"].as_float(), Some(2.5e-6));
+        // A radiator and an RTG's heat are simulated (thermal.md).
+        let r = p.radiator.as_ref().expect("a radiator");
+        assert_eq!((r.vacuum_w, r.atm_w, r.pump_w_per_w, r.deploy.as_ref().map(|d| d.animation.as_str())), (5000.0, 7000.0, 2.5e-6, Some("Deploy")));
         assert_eq!(p.inert["mystery_goo"]["initial_samples"].as_array().map(Vec::len), Some(3));
         // Every attribute the format lists as unused is here too.
         let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| a != "tank_volume").collect();
-        unused.extend(["thermal_output_w", "max_operating_temp_c", "thermal_mass_j_per_k", "max_heat_out_w", "vacuum_rejection_w", "atm_rejection_w"].map(|k| format!("rtg.{k}")));
         unused.sort_unstable();
         assert_eq!(p.unused.keys().cloned().collect::<Vec<_>>(), unused);
         assert_eq!(p.unused["engine.gimbal"]["range_deg"].as_integer(), Some(3));

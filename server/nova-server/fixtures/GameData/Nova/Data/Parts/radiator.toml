@@ -1,0 +1,10 @@
+# Thermal Control Panel (fixture): a fixed radiator, always out, with no
+# pump. The format: server/nova-server/src/defs.rs.
+part = "radiator"
+group = "power.thermal"
+dry_mass_kg = 10
+
+[radiator]
+vacuum_cooling_w = 500
+atm_cooling_w = 500
+power_per_cooling_w = 0

@@ -401,12 +401,16 @@ message ReactionWheelState {
 // need lerp baseline/rate too.
 message RtgState {
   double reference_ut = 1;   // UT at which decay clock started
+  // nova-server: the heat its own mass holds, joules (thermal.md THERM-4).
+  AccumulatorState heat = 2;
 }
 
 // Radiator deploy state. Fixed (non-deployable) panels ignore this;
 // deployable folding rads round-trip the player's toggle.
 message RadiatorState {
   bool is_deployed = 1;
+  // nova-server: how far it is unfolded, as SolarPanelState.position.
+  StoreSegment position = 2;
 }
 
 // Solar-panel deploy state. Fixed panels ignore this; deployable

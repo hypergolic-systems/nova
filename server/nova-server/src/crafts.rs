@@ -10,6 +10,7 @@
 //!
 //! `two-stage`: a probe core with an RTG on a hydrolox upper stage, over a
 //! kerolox booster. Firing order: booster engine; decoupler; upper engine.
+//! The cryo tank's own radiator takes its cooler's heat.
 //!
 //! `probe`: a probe core alone, running its battery down.
 //!

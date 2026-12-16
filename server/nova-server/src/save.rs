@@ -234,8 +234,15 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                         segment: segment(&m.level),
                     }),
                 }),
-                rtg: p.rtg_since.map(|since| pb::RtgState { reference_ut: since }),
-                solar_panel: p.deploy.as_ref().map(|d| pb::SolarPanelState {
+                rtg: p.rtg_since.map(|since| pb::RtgState {
+                    reference_ut: since,
+                    heat: p.rtg_heat.as_ref().map(|h| pb::AccumulatorState { contents: h.at(ut, f64::INFINITY), segment: segment(h) }),
+                }),
+                solar_panel: p.deploy.as_ref().filter(|_| p.def().is_some_and(|d| d.solar.is_some())).map(|d| pb::SolarPanelState {
+                    is_deployed: d.generating(),
+                    position: segment(&d.position),
+                }),
+                radiator: p.deploy.as_ref().filter(|_| p.def().is_some_and(|d| d.radiator.is_some())).map(|d| pb::RadiatorState {
                     is_deployed: d.generating(),
                     position: segment(&d.position),
                 }),
@@ -401,17 +408,32 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             Some(_) => Some(finite(st.and_then(|s| s.rtg.as_ref()).map_or(ut, |r| r.reference_ut), "RTG reference")?),
             None => None,
         };
-        let deploy = match def.as_deref().and_then(|d| d.solar.as_ref()).and_then(|s| s.deploy.as_ref()) {
+        // A panel's or a folding radiator's unfolding.
+        let unfolds = def.as_deref().and_then(|d| d.solar.as_ref().and_then(|s| s.deploy.as_ref()).or(d.radiator.as_ref().and_then(|r| r.deploy.as_ref())));
+        let deploy = match unfolds {
             Some(_) => {
-                let saved = st.and_then(|s| s.solar_panel.as_ref());
+                let (deployed, position) = match (st.and_then(|s| s.solar_panel.as_ref()), st.and_then(|s| s.radiator.as_ref())) {
+                    (Some(s), _) => (s.is_deployed, s.position.as_ref()),
+                    (None, Some(r)) => (r.is_deployed, r.position.as_ref()),
+                    (None, None) => (false, None),
+                };
                 let at = |v: f64| crate::world::Deploy { position: Level::constant(ut, v) };
-                Some(match saved.and_then(|s| s.position.as_ref()) {
+                Some(match position {
                     Some(seg) => {
                         let (t, v, r) = (finite(seg.ut, "panel")?, finite(seg.value, "panel")?, finite(seg.rate, "panel")?);
                         crate::world::Deploy { position: Level { ut: t, value: v.clamp(0.0, 1.0), rate: r } }
                     }
-                    None => at(if saved.is_some_and(|s| s.is_deployed) { 1.0 } else { 0.0 }),
+                    None => at(if deployed { 1.0 } else { 0.0 }),
                 })
+            }
+            None => None,
+        };
+        let rtg_heat = match def.as_deref().and_then(|d| d.rtg_heat.as_ref()) {
+            Some(h) => {
+                let saved = st.and_then(|s| s.rtg.as_ref()).and_then(|r| r.heat.as_ref());
+                let cap = h.capacity_j();
+                let value = finite(saved.map_or(0.0, |s| s.contents), "RTG heat")?.clamp(0.0, cap);
+                Some(level_from(saved.and_then(|s| s.segment.as_ref()), value, cap, ut))
             }
             None => None,
         };
@@ -449,6 +471,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             fired: st.is_some_and(|s| s.activated),
             fuel_cell_running: cell.is_some_and(|f| f.is_active),
             manifold,
+            rtg_heat,
             rtg_since,
             deploy,
             antenna_deploy,

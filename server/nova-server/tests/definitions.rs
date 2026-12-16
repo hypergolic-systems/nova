@@ -154,7 +154,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    assert!(server.process.log_text().contains("12 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
+    assert!(server.process.log_text().contains("14 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
     no_warnings(&server);
 }
 
@@ -162,7 +162,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
 fn the_fixture_parts_are_what_their_definition_files_say() {
     let c = Catalog::builtin();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
-    assert_eq!(c.parts().count(), 12);
+    assert_eq!(c.parts().count(), 14);
     assert!(c.parts().all(|p| !p.stand_in && p.file == format!("Nova/Data/Parts/{}.toml", p.name)));
     let part = |name: &str| c.part(name).unwrap();
 
@@ -288,6 +288,9 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.test_load_watts > 0.0), 29, "a test load on every command part (POW-21)");
     assert_eq!(with(&|p| p.fuel_cell.as_ref().is_some_and(|c| c.manifold.is_some())), 2, "both fuel cells' manifolds (POW-16)");
     assert_eq!(with(&|p| p.crew_capacity > 0), 14);
+    assert_eq!(with(&|p| p.radiator.is_some()), 6, "every radiator is simulated (thermal.md THERM-2)");
+    assert_eq!(with(&|p| p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())), 3, "three fold (THERM-3)");
+    assert_eq!(with(&|p| p.rtg_heat.is_some()), 1, "the RTG's heat (POW-67, THERM-4)");
     let inert = |kind: &str| with(&|p| p.inert.contains_key(kind));
     let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).collect();
     assert_eq!(
@@ -302,7 +305,6 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("thermometer", 1),
             ("mystery_goo", 1),
             ("landing_leg", 3),
-            ("radiator", 6),
             ("effects", 2),
         ]
     );
@@ -1030,14 +1032,14 @@ fn a_report_that_cannot_be_used_refuses_the_game_until_one_can() {
 #[test]
 fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulates_what_both_have() {
     // Started on the fixture compiled in, as with no directories: a real
-    // KSP has none of its parts. Ten definitions are out of use; nothing
+    // KSP has none of its parts. Its definitions are all out of use; nothing
     // is refused.
     let server = TestServer::start(&[]);
     let mut c = server.client();
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 12, 0), "{:?}", install.warnings);
+    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 14, 0), "{:?}", install.warnings);
     assert!(install.warnings.iter().all(|w| w.starts_with("Nova/Data/Parts/") && w.contains("which KSP did not load")));
     c.new_game().unwrap();
     assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);

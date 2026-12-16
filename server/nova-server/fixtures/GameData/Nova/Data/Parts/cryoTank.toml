@@ -11,3 +11,10 @@ insulation = "bac"
 [[tank]]
 resource = "Liquid Oxygen"
 capacity_l = 700
+
+# A radiator panel of its own, for its cryocooler's heat (thermal.md
+# THERM-2, TANK-14): fixed, no pump.
+[radiator]
+vacuum_cooling_w = 50
+atm_cooling_w = 50
+power_per_cooling_w = 0

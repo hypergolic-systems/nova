@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 18;
+  PROTOCOL_VERSION_CURRENT = 19;
 }
 
 // ---------------------------------------------------------------------------
@@ -119,6 +119,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_STAGING = 24;    // payload: VesselStaging
   TOPIC_KIND_VESSEL_COMMS = 25;      // payload: VesselComms
   TOPIC_KIND_VESSEL_PROPULSION = 26; // payload: VesselPropulsion
+  TOPIC_KIND_VESSEL_THERMAL = 27;    // payload: VesselThermal
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -158,6 +159,7 @@ message TopicData {
     VesselStaging staging = 24;
     VesselComms comms = 25;
     VesselPropulsion propulsion = 26;
+    VesselThermal thermal = 27;
   }
 }
 
@@ -1045,6 +1047,7 @@ message Command {
     SetAntennaDeployed set_antenna_deployed = 13;
     SetAntennaRelay set_antenna_relay = 14;
     SetEngineRunning set_engine_running = 15;
+    SetRadiatorDeployed set_radiator_deployed = 16;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1387,6 +1390,14 @@ message SetSolarDeployed {
   bool extended = 2;
 }
 
+// Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
+// vessels in flight. Each named part must be a folding radiator
+// (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
+message SetRadiatorDeployed {
+  repeated uint32 parts = 1;
+  bool extended = 2;
+}
+
 // Shut an ignited engine down, or start it again (specs/design/engines.md
 // ENG-11), on a vessel in flight; nothing is consumed and there is no limit.
 // The part must be an engine (UNKNOWN_TARGET). REFUSED: a solid motor
@@ -1473,4 +1484,47 @@ message EngineStatus {
   // Shut down by the player (ENG-11): its state is OFF and it can be
   // started again (SetEngineRunning).
   bool shut_down = 6;
+}
+
+// VESSEL_THERMAL: a vessel's heat (specs/design/thermal.md): what its parts
+// make, what its radiators reject, and how hot its RTGs are. Never a delta:
+// resent whole when any of it changes. Watts and joules; vacuum figures.
+message VesselThermal {
+  uint32 vessel = 1;
+  repeated RtgThermal rtgs = 2;
+  repeated RadiatorStatus radiators = 3;
+  repeated CoolerHeat coolers = 4;
+  double made = 5;       // heat made now: RTGs' waste heat and coolers' heat
+  double rejecting = 6;  // what the radiators reject now
+  double capacity = 7;   // what the radiators that are out could reject
+}
+
+message RtgThermal {
+  uint32 part = 1;
+  double heat = 2;       // waste heat made now (decays with its output)
+  double passive = 3;    // shed by itself now
+  double outlet = 4;     // passed to the radiators now
+  // The heat its mass holds, joules, against `max` (its limit); the
+  // temperature is held / thermal_mass, in °C.
+  Ramp held = 5;
+  double thermal_mass = 6;
+  double max_temp_c = 7;
+  double max_passive = 8;
+  double max_outlet = 9;
+}
+
+message RadiatorStatus {
+  uint32 part = 1;
+  double rejecting = 2;  // heat rejected now
+  double capacity = 3;   // its rating
+  double pump = 4;       // what its pump draws now, watts of electricity
+  bool out = 5;          // it can reject: fixed, or unfolded
+  Deploy deploy = 6;     // a folding one's state; absent for a fixed panel
+}
+
+message CoolerHeat {
+  uint32 part = 1;
+  uint32 tank = 2;
+  double heat = 3;       // heat it puts on the bus now
+  double wanted = 4;     // what it would at the stage it is set to
 }

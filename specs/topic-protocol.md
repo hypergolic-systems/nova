@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8) | `VESSEL_SUMMARY`, `VESSEL_THERMAL`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9) | `VESSEL_SUMMARY`, `VESSEL_CREW`, `VESSEL_SCIENCE` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -347,6 +347,25 @@ VesselPropulsion {
 - `thrust` is what it gives now and `rated_thrust` its vacuum rating at full throttle (ENG-6), both in newtons. A part's title is on `VESSEL_STRUCTURE`.
 - **`SetEngineRunning { part, running }`** shuts an ignited engine down or starts it again (ENG-11): nothing is consumed and there is no limit; a shut-down engine ignores the throttle, is saved so, and burns again when started. `UNKNOWN_TARGET`: not an engine. `REFUSED`, naming the part by title: a solid motor (ENG-13), an engine whose stage has not fired, a vessel with no command part. An engine already as asked is left as it is. The frame showing the change precedes the result.
 - What propellant an engine can still reach (ENG-21) is not on it yet.
+
+### 5.9 A vessel's heat: `VESSEL_THERMAL`
+
+`TopicRef { kind: VESSEL_THERMAL, id: vessel }`. What makes heat on the vessel, what its radiators reject, and how hot its RTGs are (`design/thermal.md` THERM-6). Never a delta: resent whole when any of it changes.
+
+```
+VesselThermal {
+  vessel
+  rtgs: [RtgThermal { part, heat, passive, outlet, held: Ramp, thermal_mass, max_temp_c, max_passive, max_outlet }]
+  radiators: [RadiatorStatus { part, rejecting, capacity, pump, out, deploy? }]
+  coolers: [CoolerHeat { part, tank, heat, wanted }]
+  made, rejecting, capacity          // the vessel's totals
+}
+```
+
+- Watts, joules and °C. An RTG's temperature is `held` (joules, a ramp the client evaluates at the clock's UT) over `thermal_mass`.
+- `capacity` is what the radiators that are out could reject; `made` is the RTGs' waste heat and the coolers' heat now.
+- A cooler giving less than `wanted` is held back by too little radiator capacity or power (TANK-14).
+- **`SetRadiatorDeployed { parts, extended }`** extends or retracts folding radiators (THERM-3). `UNKNOWN_TARGET`: not a folding radiator. `REFUSED`: retracting one that cannot be retracted. One already where asked, or moving, is left as it is.
 
 ## 6. Time-varying values
 

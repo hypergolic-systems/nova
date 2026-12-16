@@ -256,6 +256,12 @@ pub struct Devices {
     pub antenna: f64,
     /// A fuel cell's manifold being refilled, as a fraction of its rate.
     pub refill: f64,
+    /// A radiator: the share of its rating it is rejecting (THERM-2).
+    pub radiator: f64,
+    /// An RTG: the share of its passive rejection it is shedding, and of
+    /// its outlet it is passing to the radiators (THERM-4).
+    pub rtg_passive: f64,
+    pub rtg_outlet: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,7 +300,10 @@ pub struct Part {
     pub manifold: Option<Manifold>,
     /// RTGs: the UT their decay counts from, the first moment they flew.
     pub rtg_since: Option<f64>,
-    /// Panels that unfold.
+    /// RTGs: the heat their own mass holds, joules (THERM-4); its
+    /// temperature is this over the thermal mass.
+    pub rtg_heat: Option<Level>,
+    /// Panels and radiators that unfold.
     pub deploy: Option<Deploy>,
     /// Antennas that unfold (COMM-3).
     pub antenna_deploy: Option<Deploy>,
@@ -322,6 +331,12 @@ impl Part {
 
     pub fn is_decoupler(&self) -> bool {
         self.def().is_some_and(|d| d.decoupler.is_some())
+    }
+
+    /// A radiator that is out: a fixed panel always, a folding one once
+    /// fully extended (THERM-3).
+    pub fn radiator_out(&self) -> bool {
+        self.def().is_some_and(|d| d.radiator.is_some()) && self.deploy.as_ref().is_none_or(|d| d.generating())
     }
 
     pub fn has_antenna(&self) -> bool {
@@ -996,8 +1011,16 @@ impl World {
                 }),
                 // Its age counts from its first moment in flight.
                 rtg_since: pd.rtg_half_life.map(|_| ut),
-                // A fresh flight starts with every panel and deployable antenna folded (POW-12, COMM-3).
-                deploy: pd.solar.as_ref().and_then(|s| s.deploy.as_ref()).map(|_| Deploy::folded(ut)),
+                // It starts cold (THERM-4).
+                rtg_heat: pd.rtg_heat.as_ref().map(|_| Level::constant(ut, 0.0)),
+                // A fresh flight starts with every panel, folding radiator
+                // and deployable antenna folded (POW-12, THERM-3, COMM-3).
+                deploy: pd
+                    .solar
+                    .as_ref()
+                    .and_then(|s| s.deploy.as_ref())
+                    .or(pd.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
+                    .map(|_| Deploy::folded(ut)),
                 antenna_deploy: pd.antenna.as_ref().and_then(|a| a.deploy.as_ref()).map(|_| Deploy::folded(ut)),
                 antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
                 antenna_tripped: false,
@@ -1694,7 +1717,8 @@ mod tests {
         assert_eq!(all_parts(&w), before_parts);
         let merged = &w.vessels[&v];
         assert_eq!(merged.part(booster_engine).unwrap().parent, engine);
-        assert_eq!(merged.part(decoupler).unwrap().parent, merged.parts[6].id);
+        let booster_tank = merged.parts.iter().find(|p| p.name == "boosterTank").unwrap().id;
+        assert_eq!(merged.part(decoupler).unwrap().parent, booster_tank);
         assert_eq!(merged.stages.iter().map(|s| s.parts.len()).sum::<usize>(), 3);
     }
 
