@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 24;
+  PROTOCOL_VERSION_CURRENT = 25;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +111,7 @@ enum TopicKind {
   TOPIC_KIND_EDITOR_CRAFT = 5;  // payload: EditorCraft
   TOPIC_KIND_CATALOG = 6;       // payload: Catalog
   TOPIC_KIND_CRAFT_FILES = 7;   // payload: CraftFiles
+  TOPIC_KIND_LAUNCH_SETUP = 8;  // payload: LaunchSetup
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
@@ -154,6 +155,7 @@ message TopicData {
     EditorCraft editor_craft = 14;
     Catalog catalog = 15;
     CraftFiles craft_files = 16;
+    LaunchSetup launch_setup = 17;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
     VesselPower power = 22;
@@ -943,6 +945,61 @@ message CraftFileSummary {
   double adapter_diameter = 10;
 }
 
+// LAUNCH_SETUP: the launch being set up in the Launch dialog (design
+// docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md §4-§6).
+// World scope (id 0). Absent until a SetLaunchDraft; resent whole when the
+// draft or the craft files change, and gone again once a mission is
+// launched.
+message LaunchSetup {
+  LaunchDraft draft = 1;     // as the server holds it, slots filled in
+  string launcher_title = 2;
+  repeated LaunchSlot slots = 3;  // one per Payload part, in slot order
+  // The mission's name when LaunchDraft.name is empty: the launcher's
+  // title; with exactly one slot filled, "<payload> on <launcher>".
+  string default_name = 4;
+  // The composed vehicle's stages in firing order, each with its figures
+  // (StagePreview; `parts` empty), and its mass at launch, kg. Empty and
+  // zero while it cannot be composed.
+  repeated CraftStage stages = 5;
+  double mass = 6;
+  // Whether LaunchMission would launch it; if not, why (`problem`, shown
+  // as it is). The slots' checks never make it false.
+  bool launchable = 7;
+  string problem = 8;
+}
+
+// What a mission is launched from. `launcher` names a craft file; empty is
+// the editor's open document. `payloads[i]` names the craft file for slot
+// `i`; empty is none. `name` is the vessel's; empty is
+// LaunchSetup.default_name.
+message LaunchDraft {
+  string launcher = 1;
+  repeated string payloads = 2;
+  string name = 3;
+}
+
+// A Payload part of the launcher, its contract, and the checks of the
+// craft chosen for it (never refusing).
+message LaunchSlot {
+  uint32 slot = 1;
+  string position = 2;   // "top" (stack-attached) or "side" (surface)
+  double diameter = 3;   // m
+  double length = 4;     // m
+  double rating_kg = 5;  // the Payload part's mass
+  string craft = 6;      // the craft file chosen; empty if none
+  double mass_kg = 7;    // its launch mass without its adapter; 0 if none
+  // Its parts that stick out of the Payload's solid, by title.
+  repeated Outside outside = 8;
+  double adapter_diameter = 9;  // m; 0 if none chosen
+  // The adapter is not the size of the node the Payload part is on.
+  bool interface_mismatch = 10;
+}
+
+message Outside {
+  string part = 1;     // title
+  double metres = 2;   // how far its farthest corner is outside
+}
+
 // CATALOG: what things are, for display and for checking a choice before
 // it is sent. World scope (id 0). Static: sent on subscribing, and again
 // only if the definitions in use change (KSP reporting its install).
@@ -1131,6 +1188,9 @@ message Command {
     // coordinate space, launch and exit.
     EditorAction editor_action = 66;
     SetPartShape set_part_shape = 67;
+    // The Launch dialog: the launch being set up, and launching it.
+    SetLaunchDraft set_launch_draft = 68;
+    LaunchMission launch_mission = 69;
   }
 }
 
@@ -1150,6 +1210,25 @@ message Command {
 // A stage that loses its last part to one of these commands, or to the
 // part being deleted, is removed. A stage added empty stays until it is
 // removed or has been filled and emptied again.
+
+// Set the launch the Launch dialog is setting up (LAUNCH_SETUP). With a
+// launcher other than the draft's, each slot the request leaves empty is
+// filled with the craft last launched in it from that launcher in this
+// server session. Always OK.
+message SetLaunchDraft {
+  LaunchDraft draft = 1;
+}
+
+// Launch a mission: the launcher with a payload craft in each of its slots,
+// composed into one vessel, on the launch pad, its crew chosen
+// automatically. From the space centre or the editor (UNAVAILABLE
+// elsewhere). REFUSED, with LaunchSetup.problem, and nothing changed, while
+// it cannot be launched. From the space centre a launcher file becomes the
+// editor's document, as OpenCraft would open it, so that RevertToEditor
+// opens it.
+message LaunchMission {
+  LaunchDraft draft = 1;
+}
 
 // Put parts in a stage, taking them out of the one they are in. All of
 // `parts` must be stageable parts of the document (UNKNOWN_TARGET, REFUSED);

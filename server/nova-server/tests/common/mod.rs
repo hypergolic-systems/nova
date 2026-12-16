@@ -251,3 +251,43 @@ pub fn payload_catalog() -> nova_server::catalog::Catalog {
     definitions.extend(nova_server::defs::read_dir(&nova_part_definitions(), "Nova/Data/Parts/Nova").expect("reading data/Parts/Nova"));
     Catalog::from_sources(Some(&configs), &definitions, "the built-in fixture and Nova's own parts")
 }
+
+/// The payload catalogue with KSP's report for the fixture parts that have
+/// a bounding box ([`FIXTURE_BOUNDS`]; the fixture's configs carry no
+/// nodes): a `top` and a `bottom` node half the part's height above and
+/// below its origin, every one of size 1 (1.25 m) but the decoupler's, of
+/// `decoupler_size`, and its bounding box. What composition needs.
+pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
+    use nova_proto::control as cp;
+    use nova_server::catalog::{AttachNode, NodeKind};
+    let mut c = payload_catalog();
+    let node = |id: &str, y: f64, dir: f64, size: i32| AttachNode {
+        id: id.to_string(),
+        kind: NodeKind::Stack,
+        position: [0.0, y, 0.0],
+        orientation: [0.0, dir, 0.0],
+        size,
+    };
+    let mut loaded: Vec<cp::LoadedPart> = FIXTURE_BOUNDS
+        .iter()
+        .map(|(name, h, d)| {
+            let size = if *name == "decoupler" { decoupler_size } else { 1 };
+            cp::LoadedPart {
+                name: name.to_string(),
+                attach_nodes: vec![node_to_proto(&node("top", *h, 1.0, size)), node_to_proto(&node("bottom", -*h, -1.0, size))],
+                surface_node: Some(node_to_proto(&node("srfAttach", 0.0, -1.0, size))),
+                variants: vec![],
+                bounds: Some(bounds_to_proto(*h, *d)),
+            }
+        })
+        .collect();
+    for name in ["NovaPayload", "NovaPayloadAdapter"] {
+        // Their nodes are their shapes': what KSP says does not count.
+        loaded.push(cp::LoadedPart { name: name.to_string(), attach_nodes: vec![], surface_node: None, variants: vec![], bounds: None });
+    }
+    // The fixture's launch site, reported back as KSP would report it.
+    let site = c.site("LaunchPad").expect("the fixture's launch site").clone();
+    let sites = [cp::LaunchSite { name: site.name, body: site.body, latitude: site.latitude, longitude: site.longitude, altitude: site.altitude }];
+    c.accept_report(&loaded, &sites, &[site.body].into()).expect("the report is accepted");
+    c
+}

@@ -36,6 +36,8 @@ pub struct View<'a> {
     pub saved_file: &'a str,
     /// The craft files there are.
     pub craft_files: &'a [nova_proto::control::CraftSummary],
+    /// The launch being set up, if one is (LAUNCH_SETUP).
+    pub launch_setup: Option<&'a pb::LaunchSetup>,
     /// The editor's previews of the open document, as of its revision.
     pub preview: Option<&'a crate::preview::Preview>,
     /// The figures of the stages still to fire of the vessels whose
@@ -114,6 +116,8 @@ pub struct Pending {
     pub catalog: bool,
     /// The set of craft files changed.
     pub craft_files: bool,
+    /// The launch being set up changed, appeared or went.
+    pub launch_setup: bool,
     /// Per vessel: parts whose tank state changed, and parts that left.
     pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
     /// Per vessel: parts whose electrical state changed, and parts that left.
@@ -128,6 +132,7 @@ impl Pending {
             && !self.editor
             && !self.catalog
             && !self.craft_files
+            && !self.launch_setup
             && self.upserted.is_empty()
             && self.removed.is_empty()
             && self.structure.is_empty()
@@ -364,7 +369,7 @@ fn orbit_payload(view: &View, v: &Vessel) -> Payload {
     Payload::Orbit(out)
 }
 
-fn stage_preview(x: &crate::preview::StagePreview) -> pb::StagePreview {
+pub(crate) fn stage_preview(x: &crate::preview::StagePreview) -> pb::StagePreview {
     pb::StagePreview {
         delta_v: x.delta_v,
         twr: x.twr,
@@ -922,6 +927,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
                     .collect(),
             }),
         ),
+        TopicKind::LaunchSetup => match view.launch_setup {
+            Some(setup) => data(sub, false, Payload::LaunchSetup(setup.clone())),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
     }
 }
@@ -1194,6 +1203,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             TopicKind::EditorCraft if pending.editor => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Catalog if pending.catalog => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::CraftFiles if pending.craft_files => out.push(snapshot(view, clock, sub, kind, id)),
+            TopicKind::LaunchSetup if pending.launch_setup => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Vessels
                 if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
             {

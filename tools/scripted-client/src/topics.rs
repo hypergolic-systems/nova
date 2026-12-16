@@ -58,6 +58,8 @@ pub struct TopicProbe {
     pub catalog: Option<tp::Catalog>,
     /// The craft files the server keeps, as last sent.
     pub craft_files: Option<tp::CraftFiles>,
+    /// The launch being set up, as last sent.
+    pub launch_setup: Option<tp::LaunchSetup>,
     /// How many VesselOrbit frames have arrived for each vessel.
     pub orbit_frames: BTreeMap<u32, u32>,
 
@@ -130,6 +132,7 @@ impl TopicProbe {
                 editor_craft: None,
                 catalog: None,
                 craft_files: None,
+                launch_setup: None,
                 orbit_frames: BTreeMap::new(),
                 results: BTreeMap::new(),
                 messages: Vec::new(),
@@ -369,6 +372,7 @@ impl TopicProbe {
             Some(topic_data::Payload::EditorCraft(c)) => self.editor_craft = Some(c.clone()),
             Some(topic_data::Payload::Catalog(c)) => self.catalog = Some(c.clone()),
             Some(topic_data::Payload::CraftFiles(c)) => self.craft_files = Some(c.clone()),
+            Some(topic_data::Payload::LaunchSetup(l)) => self.launch_setup = Some(l.clone()),
             None => return,
         }
         self.states.insert(key, TopicState::Live);

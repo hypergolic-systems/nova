@@ -4,53 +4,24 @@
 
 mod common;
 
-use common::{bounds_to_proto, node_to_proto, payload_catalog, FIXTURE_BOUNDS};
-use nova_proto::control as cp;
+use common::composing_catalog;
 use nova_proto::save as pb;
-use nova_server::catalog::{AttachNode, Catalog, CraftDef, CraftPart, NodeKind, Placement};
+use nova_server::catalog::{Catalog, CraftDef, CraftPart, Placement};
 use nova_server::compose;
 use nova_server::world::{Kinematics, Situation, World, NEVER_DISCARDED};
 
 const PAYLOAD: &str = "NovaPayload";
 const ADAPTER: &str = "NovaPayloadAdapter";
 
-/// The payload catalogue with KSP's report for the fixture parts used here
-/// ([`FIXTURE_BOUNDS`]; the fixture's configs carry no nodes): a `top` and
-/// a `bottom` node half the part's height above and below its origin,
-/// every one of size 1 (1.25 m), and its bounding box.
+/// The payload catalogue with KSP's report for the fixture parts
+/// ([`common::composing_catalog`]).
 fn catalog() -> Catalog {
-    catalog_with_decoupler_size(1)
+    composing_catalog(1)
 }
 
 /// [`catalog`], the decoupler's nodes of size `size`.
 fn catalog_with_decoupler_size(size: i32) -> Catalog {
-    let mut c = payload_catalog();
-    let node = |id: &str, y: f64, dir: f64, size: i32| AttachNode {
-        id: id.to_string(),
-        kind: NodeKind::Stack,
-        position: [0.0, y, 0.0],
-        orientation: [0.0, dir, 0.0],
-        size,
-    };
-    let mut loaded: Vec<cp::LoadedPart> = FIXTURE_BOUNDS
-        .iter()
-        .map(|(name, h, d)| {
-            let size = if *name == "decoupler" { size } else { 1 };
-            cp::LoadedPart {
-                name: name.to_string(),
-                attach_nodes: vec![node_to_proto(&node("top", *h, 1.0, size)), node_to_proto(&node("bottom", -*h, -1.0, size))],
-                surface_node: Some(node_to_proto(&node("srfAttach", 0.0, -1.0, size))),
-                variants: vec![],
-                bounds: Some(bounds_to_proto(*h, *d)),
-            }
-        })
-        .collect();
-    for name in [PAYLOAD, ADAPTER] {
-        // Their nodes are their shapes': what KSP says does not count.
-        loaded.push(cp::LoadedPart { name: name.to_string(), attach_nodes: vec![], surface_node: None, variants: vec![], bounds: None });
-    }
-    c.accept_report(&loaded, &[], &Default::default()).expect("the report is accepted");
-    c
+    composing_catalog(size)
 }
 
 type Quat = [f64; 4];

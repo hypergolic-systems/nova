@@ -26,6 +26,8 @@ use crate::world::{
     WorldError,
 };
 use crate::catalog::{self, Catalog};
+use crate::compose;
+use crate::preview;
 use crate::craft::{self, CraftDoc};
 use crate::orbit;
 use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
@@ -157,6 +159,18 @@ impl SavedCraft {
     fn is(&self, doc: &CraftDoc) -> bool {
         self.name == doc.name && self.description == doc.description && self.craft == doc.craft_only()
     }
+}
+
+/// A mission as a LaunchDraft names it, worked out ([`Core::mission`]).
+struct Mission {
+    launcher_title: String,
+    /// The launcher's craft file, when it is one.
+    launcher_file: Option<nova_proto::save::CraftFile>,
+    slots: Vec<tp::LaunchSlot>,
+    default_name: String,
+    /// The craft that would go up, under the mission's name; or the first
+    /// reason it cannot, as the player reads it.
+    craft: Result<catalog::CraftDef, String>,
 }
 
 struct PendingSeparation {
@@ -526,6 +540,17 @@ pub struct Core {
     /// report's answer gives new parts by then.
     editor_shapes: BTreeMap<PartId, cp::PartShape>,
 
+    /// The launch the Launch dialog is setting up (SetLaunchDraft), until a
+    /// mission is launched.
+    launch_draft: Option<tp::LaunchDraft>,
+    /// What LAUNCH_SETUP serves: [`Core::launch_setup`] of the draft, as of
+    /// the last change of the draft or of the craft files.
+    launch_setup: Option<tp::LaunchSetup>,
+    /// The payloads last launched from each launcher in this session, slot
+    /// by slot: by its craft file's name, or the document's name for the
+    /// editor's document. Not saved.
+    last_payloads: BTreeMap<String, Vec<String>>,
+
     out: Output,
 }
 
@@ -611,6 +636,9 @@ impl Core {
             last_directive: 0,
             directive_sent: None,
             editor_shapes: BTreeMap::new(),
+            launch_draft: None,
+            launch_setup: None,
+            last_payloads: BTreeMap::new(),
             out: Output::default(),
         }
     }
@@ -1085,6 +1113,7 @@ impl Core {
             unsaved: self.unsaved(),
             saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
+            launch_setup: self.launch_setup.as_ref(),
             preview: self.preview.as_ref(),
             staging: &staging,
             comms: &self.comms,
@@ -2823,6 +2852,8 @@ impl Core {
         if crafts != self.craft_files {
             self.craft_files = crafts;
             self.pending.craft_files = true;
+            // What the launch being set up names may have come or gone.
+            self.refresh_launch_setup();
         }
     }
 
@@ -3210,24 +3241,31 @@ impl Core {
 
     fn op_launch(&mut self, launch: &cp::Launch) -> Outcome {
         // The craft: the document open in the editor, or a named fixture.
-        let craft: std::sync::Arc<catalog::CraftDef> = if launch.craft.is_empty() {
-            let Some(doc) = self.world.editor.as_ref() else {
+        let craft: catalog::CraftDef = if launch.craft.is_empty() {
+            if self.world.editor.is_none() {
                 return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
-            };
-            match doc.to_craft(&self.catalog) {
-                Ok(craft) => std::sync::Arc::new(craft),
-                Err(why) => return Outcome::new(cp::Status::Refused, format!("the craft cannot be launched: {why}")),
+            }
+            // As the Launch dialog would launch it with no payload chosen:
+            // a launcher is refused, a payload craft goes without its
+            // adapter.
+            match self.mission(&tp::LaunchDraft::default()).craft {
+                Ok(craft) => craft,
+                Err(why) => return Outcome::new(cp::Status::Refused, why),
             }
         } else {
             match self.catalog.craft(&launch.craft) {
-                Some(craft) => craft.clone(),
+                Some(craft) => (**craft).clone(),
                 None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft)),
             }
         };
-        let kinematics = self
-            .catalog
-            .site(&launch.site)
-            .and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
+        self.launch_def(craft, &launch.site, &launch.crew)
+    }
+
+    /// Launch `craft` at `site` with `crew` (or the kerbals available) and
+    /// go to flight: the one way a vessel is launched, for `Launch` and
+    /// `LaunchMission`. Nothing changes unless it is launched.
+    fn launch_def(&mut self, craft: catalog::CraftDef, site: &str, crew: &[String]) -> Outcome {
+        let kinematics = self.catalog.site(site).and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
         let Some(mut kinematics) = kinematics else {
             return Outcome::new(cp::Status::Unavailable, "the catalogue has no launch site");
         };
@@ -3242,7 +3280,7 @@ impl Core {
             Err(e) => return e.into(),
         };
         // Its crew (CREW-2): the kerbals named, or those available.
-        if let Err(e) = self.world.seat_crew(id, &launch.crew) {
+        if let Err(e) = self.world.seat_crew(id, crew) {
             let _ = self.world.remove_vessel(id);
             return e.into();
         }
@@ -3258,6 +3296,247 @@ impl Core {
         self.send_desired_world(false);
         self.save_persistent();
         Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    // ---- Launching a mission (docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md §4-§6) ----
+
+    /// A craft file, read and decoded. `Err` says why, naming the file.
+    fn read_craft_file(&self, name: &str) -> Result<nova_proto::save::CraftFile, String> {
+        use prost::Message;
+        let stem = craft::file_stem(name)?;
+        let path = self.craft_dir().join(format!("{stem}.nvc"));
+        match std::fs::read(&path) {
+            Ok(bytes) => nova_proto::save::CraftFile::decode(bytes.as_slice()).map_err(|e| format!("The craft file {name} cannot be read: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("No craft file named {name}")),
+            Err(e) => Err(format!("The craft file {name} cannot be read: {e}")),
+        }
+    }
+
+    /// The craft a craft file holds, as it would be launched. Its parts get
+    /// ids of their own: the world's are not spent on a look.
+    fn file_craft(&self, name: &str, file: &nova_proto::save::CraftFile) -> Result<catalog::CraftDef, String> {
+        let mut next: PartId = 0;
+        let doc = CraftDoc::from_file(&self.catalog, file, || {
+            next = next.saturating_add(1);
+            next
+        })
+        .map_err(|why| format!("The craft file {name} cannot be read: {why}"))?;
+        doc.to_craft(&self.catalog).map_err(|why| format!("{name} cannot be launched: {why}"))
+    }
+
+    /// Whose last payloads a launcher is offered: its file's, or the
+    /// document's, by name.
+    fn launcher_key(&self, launcher: &str) -> String {
+        if launcher.is_empty() {
+            self.world.editor.as_ref().map_or_else(String::new, |d| d.name.clone())
+        } else {
+            launcher.to_string()
+        }
+    }
+
+    /// The mission a draft names, worked out: the launcher, each slot's
+    /// contract and checks, and the craft that would go up, or the first
+    /// reason it cannot.
+    fn mission(&self, draft: &tp::LaunchDraft) -> Mission {
+        let mut m = Mission { launcher_title: String::new(), launcher_file: None, slots: Vec::new(), default_name: String::new(), craft: Err(String::new()) };
+        let launcher = if draft.launcher.is_empty() {
+            match self.world.editor.as_ref() {
+                None => Err("no craft is open in the editor".to_string()),
+                Some(doc) => doc.to_craft(&self.catalog).map_err(|why| format!("the craft cannot be launched: {why}")),
+            }
+        } else {
+            match self.read_craft_file(&draft.launcher) {
+                Ok(file) => {
+                    let craft = self.file_craft(&draft.launcher, &file);
+                    m.launcher_file = Some(file);
+                    craft
+                }
+                Err(why) => Err(why),
+            }
+        };
+        let launcher = match launcher {
+            Ok(craft) => craft,
+            Err(why) => {
+                m.craft = Err(why);
+                return m;
+            }
+        };
+        m.launcher_title = launcher.title.clone();
+
+        let contracts = compose::slot_contracts(&self.catalog, &launcher);
+        let mut problem: Option<String> = None;
+        let mut payloads = Vec::with_capacity(contracts.len());
+        // The titles of the payloads chosen, for the mission's name.
+        let mut chosen: Vec<String> = Vec::new();
+        for (i, contract) in contracts.iter().enumerate() {
+            let name = draft.payloads.get(i).cloned().unwrap_or_default();
+            let mut slot = tp::LaunchSlot {
+                slot: i as u32,
+                position: if contract.side { "side" } else { "top" }.to_string(),
+                diameter: contract.dims.diameter,
+                length: contract.dims.length,
+                rating_kg: contract.dims.mass,
+                craft: name.clone(),
+                ..Default::default()
+            };
+            if name.is_empty() {
+                problem.get_or_insert(format!("Payload {} has no craft", i + 1));
+                m.slots.push(slot);
+                continue;
+            }
+            match self.read_craft_file(&name).and_then(|file| self.file_craft(&name, &file)) {
+                Err(why) => {
+                    chosen.push(name.clone());
+                    problem.get_or_insert(why);
+                }
+                Ok(craft) => {
+                    chosen.push(craft.title.clone());
+                    slot.adapter_diameter = compose::adapters(&self.catalog, &craft).1.unwrap_or(0.0);
+                    match compose::check_slot_at(&self.catalog, &launcher, i, &craft) {
+                        Ok(check) => {
+                            slot.mass_kg = check.mass_kg;
+                            slot.outside = check.outside.into_iter().map(|(part, metres)| tp::Outside { part, metres }).collect();
+                            slot.interface_mismatch = check.interface.is_some();
+                            payloads.push(craft);
+                        }
+                        Err(why) => {
+                            problem.get_or_insert(why);
+                        }
+                    }
+                }
+            }
+            m.slots.push(slot);
+        }
+        m.default_name = match chosen.as_slice() {
+            [one] => format!("{one} on {}", m.launcher_title),
+            _ => m.launcher_title.clone(),
+        };
+        let name = if draft.name.trim().is_empty() { m.default_name.clone() } else { draft.name.clone() };
+        m.craft = match problem {
+            Some(why) => Err(why),
+            None if !contracts.is_empty() => compose::compose(&self.catalog, &launcher, &payloads, &name),
+            // A payload craft goes up alone, without its adapter.
+            None if compose::adapters(&self.catalog, &launcher).0 > 0 => compose::solo(&self.catalog, &launcher).map(|c| catalog::CraftDef { title: name, ..c }),
+            None => Ok(catalog::CraftDef { title: name, ..launcher }),
+        };
+        m
+    }
+
+    /// LAUNCH_SETUP for the draft (an empty draft if there is none): the
+    /// mission worked out, and the composed vehicle's figures from the
+    /// editor's burn ([`preview::craft_stages`]).
+    fn launch_setup(&self) -> tp::LaunchSetup {
+        let draft = self.launch_draft.clone().unwrap_or_default();
+        let m = self.mission(&draft);
+        let (stages, mass, problem) = match &m.craft {
+            Ok(craft) => match preview::craft_stages(&self.catalog, craft) {
+                Ok((stages, mass)) => (stages, mass, String::new()),
+                // No figures; it can still be launched.
+                Err(why) => {
+                    log::warn!(target: "craft", "the figures of the mission {:?} cannot be worked out: {why}", craft.title);
+                    (Vec::new(), 0.0, String::new())
+                }
+            },
+            Err(why) => (Vec::new(), 0.0, why.clone()),
+        };
+        tp::LaunchSetup {
+            draft: Some(draft),
+            launcher_title: m.launcher_title,
+            slots: m.slots,
+            default_name: m.default_name,
+            stages: stages
+                .iter()
+                .enumerate()
+                .map(|(i, p)| tp::CraftStage { id: i as u32 + 1, parts: Vec::new(), loose_parts: 0, preview: Some(topics::stage_preview(p)) })
+                .collect(),
+            mass,
+            launchable: problem.is_empty(),
+            problem,
+        }
+    }
+
+    /// Work LAUNCH_SETUP out again, if a launch is being set up.
+    fn refresh_launch_setup(&mut self) {
+        if self.launch_draft.is_some() {
+            self.launch_setup = Some(self.launch_setup());
+            self.pending.launch_setup = true;
+        }
+    }
+
+    fn op_set_launch_draft(&mut self, mut draft: tp::LaunchDraft) -> Outcome {
+        const MAX_SLOTS: usize = 1024;
+        if draft.payloads.len() > MAX_SLOTS {
+            return Outcome::new(cp::Status::InvalidArgument, format!("a launch has at most {MAX_SLOTS} payloads"));
+        }
+        // Another launcher: each slot left empty is offered what went up in
+        // it last time.
+        if self.launch_draft.as_ref().is_none_or(|old| old.launcher != draft.launcher) {
+            if let Some(last) = self.last_payloads.get(&self.launcher_key(&draft.launcher)) {
+                if draft.payloads.len() < last.len() {
+                    draft.payloads.resize(last.len(), String::new());
+                }
+                for (chosen, last) in draft.payloads.iter_mut().zip(last) {
+                    if chosen.is_empty() {
+                        chosen.clone_from(last);
+                    }
+                }
+            }
+        }
+        self.launch_draft = Some(draft);
+        self.refresh_launch_setup();
+        Outcome::ok()
+    }
+
+    fn op_launch_mission(&mut self, draft: &tp::LaunchDraft) -> Outcome {
+        if let Some(why) = self.refusal() {
+            return Outcome::new(cp::Status::Refused, why);
+        }
+        if !matches!(self.world.scene, Scene::SpaceCenter | Scene::Editor) {
+            return Outcome::new(cp::Status::Unavailable, "a mission is launched from the space centre or the editor");
+        }
+        let mission = self.mission(draft);
+        let craft = match mission.craft {
+            Ok(craft) => craft,
+            Err(why) => return Outcome::new(cp::Status::Refused, why),
+        };
+        let key = self.launcher_key(&draft.launcher);
+        let kept = (self.world.editor.clone(), self.history.clone(), self.saved.clone(), self.world.next_part_id);
+        // From the space centre the launcher's file becomes the editor's
+        // document, as OpenCraft opens it: reverting to the editor opens
+        // the launcher the mission came from.
+        if let (Some(file), Scene::SpaceCenter) = (&mission.launcher_file, self.world.scene) {
+            let mut next = self.world.next_part_id;
+            let opened = CraftDoc::from_file(&self.catalog, file, || {
+                let id = next;
+                next = next.saturating_add(1);
+                id
+            });
+            match opened {
+                Ok(doc) => {
+                    self.world.next_part_id = next;
+                    self.set_saved(Some(SavedCraft::of(&doc, &draft.launcher)));
+                    self.world.editor = Some(doc);
+                    self.history.clear();
+                    self.pending.editor = true;
+                }
+                Err(why) => return Outcome::new(cp::Status::Refused, format!("The craft file {} cannot be read: {why}", draft.launcher)),
+            }
+        }
+        let outcome = self.launch_def(craft, "LaunchPad", &[]);
+        if outcome.status != cp::Status::Ok {
+            let (editor, history, saved, next) = kept;
+            self.world.editor = editor;
+            self.history = history;
+            self.set_saved(saved);
+            self.world.next_part_id = next;
+            return outcome;
+        }
+        log::info!(target: "craft", "launched the mission {:?}", self.world.vessels.get(&outcome.vessel).map_or("", |v| v.name.as_str()));
+        self.last_payloads.insert(key, draft.payloads.iter().take(mission.slots.len()).cloned().collect());
+        self.launch_draft = None;
+        self.launch_setup = None;
+        self.pending.launch_setup = true;
+        outcome
     }
 
     /// Why no game may start, if none may: a definition file is wrong, or
@@ -3882,6 +4161,7 @@ impl Core {
             unsaved: self.unsaved(),
             saved_file: self.saved.as_ref().map_or("", |s| s.file.as_str()),
             craft_files: &self.craft_files,
+            launch_setup: self.launch_setup.as_ref(),
             preview: self.preview.as_ref(),
             staging: &staging,
             comms: &self.comms,
@@ -3962,6 +4242,8 @@ impl Core {
             Op::SetCraftDescription(c) => self.op_craft_info(|doc| doc.describe(&c.description)),
             Op::SetTankFeeds(c) => self.op_document(|doc, _| doc.set_tank_feeds(&c.parts, &c.stages)),
             Op::EditorAction(a) => self.op_editor_action(&a),
+            Op::SetLaunchDraft(d) => self.op_set_launch_draft(d.draft.unwrap_or_default()),
+            Op::LaunchMission(m) => self.op_launch_mission(&m.draft.unwrap_or_default()),
         };
         self.reply(origin, outcome);
     }
@@ -4000,11 +4282,12 @@ impl Core {
             return Outcome::new(cp::Status::Unavailable, "KSP is not connected");
         }
         if kind == K::Launch {
-            let Some(doc) = self.world.editor.as_ref() else {
+            if self.world.editor.is_none() {
                 return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
-            };
-            if let Err(why) = doc.to_craft(&self.catalog) {
-                return Outcome::new(cp::Status::Refused, format!("the craft cannot be launched: {why}"));
+            }
+            // As the Launch dialog would launch the document alone.
+            if let Err(why) = self.mission(&tp::LaunchDraft::default()).craft {
+                return Outcome::new(cp::Status::Refused, why);
             }
         }
         // The two enums have the same numbers (nova_control.proto).

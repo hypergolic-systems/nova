@@ -247,3 +247,40 @@ pub fn subscribe_craft(s: &mut Session) {
     s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 77, topic: Some(tp::TopicRef { kind: TopicKind::EditorCraft as i32, id: 0 }) }));
 }
 
+
+/// Builds a craft in the editor from `(part, joint)`, each part placed so
+/// that its node meets its parent's, unturned: `joint` is `(parent, the
+/// parent's node, the part's own node)`, by node id, and `None` for the
+/// root. A report after every part; returns the document's part ids.
+pub fn build_on_nodes(s: &mut Session, name: &str, parts: &[(&str, Option<(usize, &str, &str)>)]) -> Vec<u32> {
+    use nova_proto::save as pb;
+    let catalog = s.core.catalog().clone();
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
+    let mut e = Editor::new(name);
+    let mut keys: Vec<Key> = Vec::new();
+    let mut at: Vec<[f64; 3]> = Vec::new();
+    let mut ids = Vec::new();
+    for (part, joint) in parts {
+        let (key, position, attachment) = match joint {
+            None => (e.pick(part), [0.0; 3], None),
+            Some((parent, parent_node, own_node)) => {
+                let pdef = catalog.part(&parts[*parent].0).expect("the parent's definition");
+                let cdef = catalog.part(part).expect("the part's definition");
+                let (pi, pn) = pdef.node(parent_node).expect("the parent's node");
+                let (ci, cn) = cdef.node(own_node).expect("the part's node");
+                let p = at[*parent];
+                let position = [0, 1, 2].map(|k| p[k] + pn.position[k] - cn.position[k]);
+                let attachment = pb::Attachment { parent_node_index: pi as i32, child_node_index: ci as i32, ..Default::default() };
+                (e.add(part, keys[*parent]), position, Some(attachment))
+            }
+        };
+        e.place(key, position.map(|v| v as f32), attachment);
+        keys.push(key);
+        at.push(position);
+        let answer = s.command(cp::command::Op::StructureChanged(e.report())).editor.expect("ids");
+        e.take_ids(&answer.part_ids).unwrap();
+        ids = answer.part_ids;
+    }
+    ids
+}

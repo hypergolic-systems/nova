@@ -63,6 +63,44 @@ pub fn slots(catalog: &Catalog, craft: &CraftDef) -> Vec<usize> {
     (0..craft.parts.len()).filter(|&i| kind(catalog, &craft.parts[i]) == Some(ShapeKind::Payload)).collect()
 }
 
+/// A slot's contract: the Payload part's dimensions, and whether it is on
+/// its neighbour's side (surface-attached) rather than on a stack node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slot {
+    pub dims: shape::PayloadDims,
+    pub side: bool,
+}
+
+/// The contract of each of the craft's slots, in slot order ([`slots`]).
+pub fn slot_contracts(catalog: &Catalog, craft: &CraftDef) -> Vec<Slot> {
+    slots(catalog, craft)
+        .into_iter()
+        .filter_map(|i| {
+            let p = &craft.parts[i];
+            let dims = match catalog.part(&p.part)?.shape.as_ref().map(|s| shape::resolve(s, &p.shape))? {
+                Shape::Payload(d) => d,
+                _ => return None,
+            };
+            let side = p.parent.is_some() && p.placement.attachment.as_ref().is_some_and(|a| a.parent_node_index < 0);
+            Some(Slot { dims, side })
+        })
+        .collect()
+}
+
+/// How many Payload Adapters the craft has, and the diameter of the one
+/// when it has exactly one.
+pub fn adapters(catalog: &Catalog, craft: &CraftDef) -> (usize, Option<f64>) {
+    let found: Vec<f64> = craft
+        .parts
+        .iter()
+        .filter_map(|p| match catalog.part(&p.part)?.shape.as_ref().map(|s| shape::resolve(s, &p.shape))? {
+            Shape::Adapter { diameter } => Some(diameter),
+            _ => None,
+        })
+        .collect();
+    (found.len(), if found.len() == 1 { found.first().copied() } else { None })
+}
+
 /// Whether the craft is one tree, parents first, as a launch requires
 /// ([`crate::world::World::launch_craft`]): what every index below relies on.
 fn check_tree(craft: &CraftDef) -> Result<(), String> {
@@ -183,8 +221,8 @@ pub fn strip_adapter(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, M
 fn strip(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, Mount, bool), String> {
     check_tree(craft)?;
     let title = craft_title(craft);
-    if let Some(&p) = slots(catalog, craft).first() {
-        return Err(format!("{title} carries a {} of its own, so it is not a payload", part_title(catalog, &craft.parts[p].part)));
+    if !slots(catalog, craft).is_empty() {
+        return Err(format!("{title} has payload slots of its own"));
     }
     let adapters: Vec<usize> = (0..craft.parts.len()).filter(|&i| kind(catalog, &craft.parts[i]) == Some(ShapeKind::Adapter)).collect();
     let adapter = match adapters.as_slice() {
@@ -422,6 +460,16 @@ pub fn check_slots(catalog: &Catalog, launcher: &CraftDef, payloads: &[CraftDef]
         return Err(format!("{} has {} payload slots, and {} payloads were given", craft_title(launcher), slot_list.len(), payloads.len()));
     }
     slot_list.iter().enumerate().zip(payloads).map(|((i, &s), p)| check_slot(catalog, launcher, i, s, p)).collect()
+}
+
+/// [`check_slots`] for the one slot `index` alone, `payload` in it: what
+/// the Launch dialog shows while other slots are still empty.
+pub fn check_slot_at(catalog: &Catalog, launcher: &CraftDef, index: usize, payload: &CraftDef) -> Result<SlotCheck, String> {
+    check_tree(launcher)?;
+    let Some(&slot) = slots(catalog, launcher).get(index) else {
+        return Err(format!("{} has no payload slot {}", craft_title(launcher), index + 1));
+    };
+    check_slot(catalog, launcher, index, slot, payload)
 }
 
 fn check_slot(catalog: &Catalog, launcher: &CraftDef, index: usize, slot: usize, payload: &CraftDef) -> Result<SlotCheck, String> {

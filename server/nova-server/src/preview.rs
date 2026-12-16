@@ -39,7 +39,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::catalog::{Catalog, PartDef};
+use crate::catalog::{Catalog, CraftDef, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
 use crate::world::{Kinematics, PartId, Situation, VesselId, World};
@@ -222,8 +222,7 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
     let fired: Vec<StageId> = doc.stages.iter().filter(|s| s.parts.iter().any(|p| in_craft.contains(p))).map(|s| s.id).collect();
     let mut out: BTreeMap<StageId, StagePreview> = doc.stages.iter().map(|s| (s.id, StagePreview { stage: s.id, ..Default::default() })).collect();
 
-    let mut world = World::new("preview");
-    let v = world.launch_craft(catalog, &craft, nowhere()).map_err(|e| e.to_string())?;
+    let (mut world, v) = scratch_launch(catalog, &craft)?;
     world.vessels.get_mut(&v).ok_or("no vessel")?.throttle = 1.0;
     let bodies = nova_sim::Ephemeris::new(Vec::new());
     let mut sims = Sims::with_workers(1);
@@ -236,6 +235,28 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
         }
     }
     Ok(doc.stages.iter().filter_map(|s| out.remove(&s.id)).collect())
+}
+
+/// The craft launched into a world of its own, nowhere: what a preview
+/// burns.
+fn scratch_launch(catalog: &Catalog, craft: &CraftDef) -> Result<(World, VesselId), String> {
+    let mut world = World::new("preview");
+    let v = world.launch_craft(catalog, craft, nowhere()).map_err(|e| e.to_string())?;
+    Ok((world, v))
+}
+
+/// What a craft that is not the editor's document gives (the Launch
+/// dialog's composed vehicle): each stage's figures, in firing order, as
+/// [`vessel_stages`] gives them for the vessel it launches as, and its mass
+/// at launch, kg.
+pub fn craft_stages(catalog: &Catalog, craft: &CraftDef) -> Result<(Vec<StagePreview>, f64), String> {
+    let (world, v) = scratch_launch(catalog, craft)?;
+    let mass = world.vessels.get(&v).map_or(0.0, |x| x.mass(world.ut));
+    let figures = vessel_stages(&world, v);
+    match figures.problem {
+        Some(why) => Err(why),
+        None => Ok((figures.stages, mass)),
+    }
 }
 
 /// Nowhere in particular: no body, always lit, nothing to orbit.

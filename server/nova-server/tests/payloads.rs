@@ -9,7 +9,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::payload_catalog;
-use common::session::{build, editing_with, last_craft, subscribe_craft, Session};
+use common::session::{build, build_on_nodes, editing_with, last_craft, subscribe_craft, Session};
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_server::shape::{self, Shape};
@@ -303,4 +303,258 @@ fn craft_files_say_what_is_a_launcher_and_what_a_payload() {
     let files = last_craft_files(&s);
     let kinds: Vec<(&str, u32, u32, f64)> = files.iter().map(|c| (c.name.as_str(), c.payload_slots, c.adapters, c.adapter_diameter)).collect();
     assert_eq!(kinds, vec![("Launcher", 2, 0, 0.0), ("Plain", 0, 0, 0.0), ("Spacecraft", 0, 1, 1.25), ("Twice", 0, 2, 0.0)]);
+}
+
+// ---- Launching a mission (design §4 to §6) ------------------------------------
+
+/// A session on the catalogue composition needs (KSP's nodes for the
+/// fixture's parts), with LAUNCH_SETUP subscribed.
+fn mission_session(name: &str) -> Session {
+    let mut s = Session::new(name, common::composing_catalog(1));
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 79, topic: Some(tp::TopicRef { kind: tp::TopicKind::LaunchSetup as i32, id: 0 }) }));
+    s
+}
+
+/// Saved as craft file "L": a probe core, a tank and an engine under it, a
+/// decoupler on its top and a Payload on the decoupler. The engine's stage
+/// fires first, then the decoupler's. Returns the document's ids.
+fn save_launcher(s: &mut Session) -> Vec<u32> {
+    let ids = build_on_nodes(
+        s,
+        "L",
+        &[
+            ("probeCore", None),
+            ("boosterTank", Some((0, "bottom", "top"))),
+            ("boosterEngine", Some((1, "bottom", "top"))),
+            ("decoupler", Some((0, "top", "bottom"))),
+            (PAYLOAD, Some((3, "top", "bottom"))),
+        ],
+    );
+    let last = s.doc().stages.len() as u32;
+    s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![ids[3]], to: Some(tp::set_part_stage::To::NewStageAt(last)), vessel: 0 }));
+    let doc = s.doc();
+    let stage_of = |id: u32| doc.stages.iter().position(|st| st.parts.contains(&id));
+    assert!(stage_of(ids[2]).is_some() && stage_of(ids[2]) < stage_of(ids[3]), "the engine fires before the decoupler: {:?}", doc.stages);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
+    ids
+}
+
+/// Saved as craft file "P": a probe core, a tank, a vacuum engine and a
+/// Payload Adapter under the engine.
+fn save_payload(s: &mut Session) -> Vec<u32> {
+    let ids = build_on_nodes(
+        s,
+        "P",
+        &[
+            ("probeCore", None),
+            ("boosterTank", Some((0, "bottom", "top"))),
+            ("vacEngine", Some((1, "bottom", "top"))),
+            (ADAPTER, Some((2, "bottom", "top"))),
+        ],
+    );
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "P".into() }));
+    ids
+}
+
+fn to_space_centre(s: &mut Session) {
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+}
+
+fn draft(launcher: &str, payloads: &[&str]) -> tp::LaunchDraft {
+    tp::LaunchDraft { launcher: launcher.into(), payloads: payloads.iter().map(|p| p.to_string()).collect(), name: String::new() }
+}
+
+fn launch_mission(s: &mut Session, launcher: &str, payloads: &[&str]) -> tp::CommandResult {
+    s.ui_result(Op::LaunchMission(tp::LaunchMission { draft: Some(draft(launcher, payloads)) }))
+}
+
+/// The last LAUNCH_SETUP frame.
+fn last_setup(s: &Session) -> tp::LaunchSetup {
+    s.outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter().rev())
+        .flat_map(|(_, m)| m.events.iter().rev())
+        .find_map(|e| match &e.kind {
+            Some(tp::server_event::Kind::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::LaunchSetup(l)) => Some(l.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a LAUNCH_SETUP frame")
+}
+
+fn part_names(v: &nova_server::world::Vessel) -> Vec<String> {
+    v.parts.iter().map(|p| p.name.clone()).collect()
+}
+
+#[test]
+fn a_mission_launches_the_launcher_with_its_payload() {
+    let mut s = mission_session("mission-launch");
+    save_launcher(&mut s);
+    save_payload(&mut s);
+    let payload_stages = s.doc().stages.iter().filter(|st| !st.parts.is_empty()).count();
+    to_space_centre(&mut s);
+
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let world = s.core.world();
+    assert_eq!(world.scene, nova_server::world::Scene::Flight);
+    assert_eq!(world.vessels.len(), 1);
+    let v = &world.vessels[&world.active_vessel];
+    assert_eq!(v.name, "P on L", "one payload: the mission is named for it");
+    let names = part_names(v);
+    assert!(names.iter().all(|n| n != PAYLOAD && n != ADAPTER), "no stand-in and no adapter flies: {names:?}");
+    assert!(names.contains(&"vacEngine".to_string()), "the payload's parts fly: {names:?}");
+
+    // The launcher's stages fire first; the decoupler's lets the payload go,
+    // a vessel with exactly the stages it was built with.
+    let launcher_stages = v.stages.len() - payload_stages;
+    for _ in 0..launcher_stages {
+        s.command(cp::command::Op::Stage(cp::Stage {}));
+    }
+    let world = s.core.world();
+    assert_eq!(world.vessels.len(), 2, "the decoupler separated the payload");
+    let payload = world.vessels.values().find(|v| v.parts.iter().any(|p| p.name == "vacEngine")).expect("the payload's vessel");
+    // Rooted at the part it was mounted by.
+    assert_eq!(part_names(payload), vec!["vacEngine", "boosterTank", "probeCore"]);
+    assert_eq!(payload.stages.len(), payload_stages, "{:?}", payload.stages);
+}
+
+#[test]
+fn an_empty_slot_refuses_the_launch() {
+    let mut s = mission_session("mission-empty");
+    save_launcher(&mut s);
+    to_space_centre(&mut s);
+    let r = launch_mission(&mut s, "L", &[""]);
+    assert_eq!(r.status, tp::CommandStatus::Refused as i32, "{}", r.message);
+    assert_eq!(r.message, "Payload 1 has no craft");
+    assert!(s.core.world().vessels.is_empty());
+    assert_eq!(s.core.world().scene, nova_server::world::Scene::SpaceCenter);
+}
+
+#[test]
+fn a_missing_payload_file_refuses_and_changes_nothing() {
+    let mut s = mission_session("mission-missing");
+    save_launcher(&mut s);
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
+    assert!(last_setup(&s).launchable, "{}", last_setup(&s).problem);
+    s.ui(Op::DeleteCraftFile(tp::DeleteCraftFile { name: "P".into() }));
+    assert!(!last_setup(&s).launchable, "the setup is worked out again when the files change");
+
+    let before = nova_server::save::encode(s.core.world());
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Refused as i32, "{}", r.message);
+    assert_eq!(r.message, "No craft file named P");
+    assert_eq!(nova_server::save::encode(s.core.world()), before, "nothing changed");
+}
+
+#[test]
+fn a_payload_craft_launches_alone_without_its_adapter() {
+    let mut s = mission_session("mission-solo");
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    let r = launch_mission(&mut s, "P", &[]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let world = s.core.world();
+    assert_eq!(world.vessels.len(), 1);
+    let v = &world.vessels[&world.active_vessel];
+    assert_eq!(part_names(v), vec!["probeCore", "boosterTank", "vacEngine"]);
+    assert_eq!(v.name, "P");
+}
+
+#[test]
+fn the_last_payload_is_offered_again() {
+    let mut s = mission_session("mission-again");
+    save_launcher(&mut s);
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    // Not from flight.
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Unavailable as i32, "{}", r.message);
+    assert_eq!(s.core.world().vessels.len(), 1);
+    to_space_centre(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &[])) }));
+    assert_eq!(last_setup(&s).draft.unwrap().payloads, vec!["P".to_string()]);
+    // A choice the request makes is kept.
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("P", &[])) }));
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["L"])) }));
+    assert_eq!(last_setup(&s).draft.unwrap().payloads, vec!["L".to_string()]);
+}
+
+#[test]
+fn the_setup_warns_without_refusing() {
+    let mut s = mission_session("mission-heavy");
+    let ids = save_launcher(&mut s);
+    // A Payload rated at the least mass there is: any payload is heavier.
+    s.ui(set_shape(ids[4], &[(shape::MASS, 10.0)]));
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
+    let setup = last_setup(&s);
+    assert!(setup.launchable, "{}", setup.problem);
+    assert_eq!(setup.problem, "");
+    assert_eq!(setup.launcher_title, "L");
+    assert_eq!(setup.default_name, "P on L");
+    assert_eq!(setup.slots.len(), 1);
+    let slot = &setup.slots[0];
+    assert_eq!((slot.slot, slot.position.as_str(), slot.craft.as_str()), (0, "top", "P"));
+    assert_eq!((slot.diameter, slot.length, slot.rating_kg), (2.5, 4.0, 10.0));
+    assert!(slot.mass_kg > slot.rating_kg, "{} kg against {} kg", slot.mass_kg, slot.rating_kg);
+    // The composed vehicle's figures: the launcher's stages and the
+    // payload's, and what it all weighs.
+    assert_eq!(setup.stages.len(), 3, "{:?}", setup.stages);
+    assert!(setup.stages.iter().any(|st| st.preview.as_ref().is_some_and(|p| p.delta_v > 0.0)), "{:#?}", setup.stages);
+    assert!(setup.mass > slot.mass_kg, "{} kg", setup.mass);
+
+    // And it launches.
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+}
+
+#[test]
+fn the_editors_document_launches_through_the_dialog() {
+    let craft = |s: &mut Session| {
+        build_on_nodes(s, "Plain", &[("probeCore", None), ("boosterTank", Some((0, "bottom", "top"))), ("boosterEngine", Some((1, "bottom", "top")))]);
+    };
+    let mut by_launch = mission_session("mission-doc-a");
+    craft(&mut by_launch);
+    by_launch.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] }));
+
+    let mut by_mission = mission_session("mission-doc-b");
+    craft(&mut by_mission);
+    let r = launch_mission(&mut by_mission, "", &[]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    assert_eq!(by_mission.core.world().vessels.len(), 1);
+    assert_eq!(nova_server::save::encode(by_mission.core.world()), nova_server::save::encode(by_launch.core.world()));
+}
+
+#[test]
+fn reverting_a_pad_launch_opens_the_launcher_in_the_editor() {
+    let mut s = mission_session("mission-revert");
+    save_launcher(&mut s);
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    let r = launch_mission(&mut s, "L", &["P"]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    s.command(cp::command::Op::RevertToEditor(cp::RevertToEditor {}));
+    assert_eq!(s.core.world().scene, nova_server::world::Scene::Editor);
+    let doc = s.doc();
+    assert_eq!(doc.name, "L");
+    assert!(doc.parts.iter().any(|p| p.name == PAYLOAD), "the launcher as it was saved, its Payload part and all");
+}
+
+#[test]
+fn a_launcher_cannot_go_up_with_an_empty_slot_through_the_old_launch() {
+    let mut s = mission_session("mission-old-launch");
+    save_launcher(&mut s);
+    let status = s.status(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] }));
+    assert_eq!(status, cp::Status::Refused);
+    assert!(s.core.world().vessels.is_empty(), "a Payload part never flies");
 }
