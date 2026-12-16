@@ -5,7 +5,9 @@
 //! - [`geometry`]: vectors, poses, and a part's shape as convex pieces (k-DOPs).
 //! - [`flow`]: the air's laws that do not depend on a vessel (viscosity, skin friction).
 //! - [`curve`]: coefficients tabulated against Mach at fixed knots.
+//! - [`voxel`]: a vessel's shape as voxels; what of each part the flow touches.
 
 pub mod curve;
 pub mod flow;
 pub mod geometry;
+pub mod voxel;
