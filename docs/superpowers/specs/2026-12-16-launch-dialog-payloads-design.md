@@ -90,7 +90,7 @@ For the envelope check: **KSP reports each part's bounding box** (per variant) i
 - A marker, not a real part. It says "this craft is mounted at this attach node": the node of the spacecraft part it is attached to (normally its engine's bottom node) is the one that will meet the launcher's decoupler.
 - Shape: a thin ring of one diameter, 0.3125–10 m, default 1.25 m (agreed 2026-12-16); the diameter is the interface the launcher's decoupler must match. Its thickness is fixed and drawn only. One attach node.
 - No mass, no resources, no behaviour. It counts in none of the spacecraft's figures: mass, delta-v, thrust-to-weight, power. The editor's previews leave it out entirely.
-- It never flies. Composition removes it (§4). Launching a payload craft on its own (no launcher) removes it too: it marks something and is nothing, so it does not stop a test flight of the spacecraft. *(My call.)* A placeholder drag cube is enough.
+- It never flies. Composition removes it (§4). A payload craft launched on its own, as the vehicle (from the pad or the editor's LAUNCH alike), flies as the spacecraft alone with the adapter removed (agreed 2026-12-16). A placeholder drag cube is enough.
 - A craft is a **payload craft** if it has exactly one Payload Adapter and no Payload part. A craft with two adapters is not offered, and the dialog's list says why if the player looks for it. *(My call.)*
 
 ### 4. Composition at launch
@@ -140,7 +140,6 @@ Computed by the server for each slot as soon as a craft is chosen, shown in the 
 - **Mission name.** The launched vessel's name. Default: the launcher's name; with one payload, "<payload> on <launcher>". Editable.
 - **LAUNCH** is lit when the server would accept the launch; otherwise the reason is beside it (EDIT-28 and the empty slot). The launch is a topic command (working name `LaunchMission`: launcher = document or a craft file, a craft file per Payload part id, the name); the server launches and directs KSP into flight.
 - **The last launch is remembered** for the server session: opening the dialog for a launcher (by its craft file, or the editor's document by its name) fills each slot with the payload last launched in it. Not saved (agreed 2026-12-16).
-- **Without Nova's UI** (no Dragonglass): the pad does nothing of Nova's, and the editor's LAUNCH launches the document directly, as today. A craft with Payload parts launches with its slots empty: the Payload parts are removed and the launcher flies free (agreed 2026-12-16). The refusal of an empty slot is the dialog's alone.
 
 ### 7. Data the server needs that it lacks
 
