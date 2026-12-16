@@ -3685,6 +3685,7 @@ impl Core {
         let outcome = match op {
             Op::SetTankCooling(c) => self.op_set_tank_cooling(&c),
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
+            Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
             Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
@@ -3783,6 +3784,40 @@ impl Core {
             part: if kind == K::PickPart { a.part.clone() } else { String::new() },
         };
         self.send_control(cp::server_to_client::Kind::EditorAction(directive));
+        Outcome::ok()
+    }
+
+    /// Shut an ignited engine down or start it again (engines.md ENG-11).
+    fn op_set_engine_running(&mut self, c: &tp::SetEngineRunning) -> Outcome {
+        let Some(vid) = self.world.find_part(c.part) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let Some(v) = self.world.vessels.get_mut(&vid) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let controllable = v.controllable();
+        let name = v.name.clone();
+        let Some(p) = v.part_mut(c.part) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
+        };
+        let Some(engine) = p.def().and_then(|d| d.engine.as_ref()) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("{} is not an engine", p.title()));
+        };
+        if engine.solid {
+            return Outcome::new(cp::Status::Refused, format!("{} is a solid motor: it burns until its propellant is gone", p.title()));
+        }
+        if !p.ignited {
+            return Outcome::new(cp::Status::Refused, format!("{} has not been staged", p.title()));
+        }
+        if !controllable {
+            return Outcome::new(cp::Status::Refused, format!("{name} has no command part: its engines cannot be commanded"));
+        }
+        if p.shut_down == !c.running {
+            return Outcome::ok();
+        }
+        p.shut_down = !c.running;
+        v.dirty = true;
+        self.pending.propulsion.insert(vid);
         Outcome::ok()
     }
 

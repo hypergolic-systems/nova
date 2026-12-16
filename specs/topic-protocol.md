@@ -338,14 +338,15 @@ VesselStaging {
 ```
 VesselPropulsion {
   vessel
-  engines: [EngineStatus { part, state, thrust, rated_thrust, solid }]   // in part order
+  engines: [EngineStatus { part, state, thrust, rated_thrust, solid, shut_down }]   // in part order
   throttle                 // 0 to 1, as the server holds it
 }
 ```
 
-- **State** (ENG-20): `OFF` (not ignited: its stage has not fired), `IDLE` (ignited, the throttle at zero), `BURNING` (giving thrust), `FLAMED_OUT` (thrust asked and none given: no propellant reaches it, ENG-16). An engine gives thrust exactly when it is `BURNING`. A solid motor (`solid`, ENG-13) ignores the throttle.
+- **State** (ENG-20): `OFF` (not ignited: its stage has not fired; or shut down, `shut_down`), `IDLE` (ignited, the throttle at zero), `BURNING` (giving thrust), `FLAMED_OUT` (thrust asked and none given: no propellant reaches it, ENG-16). An engine gives thrust exactly when it is `BURNING`. A solid motor (`solid`, ENG-13) ignores the throttle.
 - `thrust` is what it gives now and `rated_thrust` its vacuum rating at full throttle (ENG-6), both in newtons. A part's title is on `VESSEL_STRUCTURE`.
-- Shutting an engine down and starting it again (ENG-11), and what propellant it can still reach (ENG-21), are not on it yet.
+- **`SetEngineRunning { part, running }`** shuts an ignited engine down or starts it again (ENG-11): nothing is consumed and there is no limit; a shut-down engine ignores the throttle, is saved so, and burns again when started. `UNKNOWN_TARGET`: not an engine. `REFUSED`, naming the part by title: a solid motor (ENG-13), an engine whose stage has not fired, a vessel with no command part. An engine already as asked is left as it is. The frame showing the change precedes the result.
+- What propellant an engine can still reach (ENG-21) is not on it yet.
 
 ## 6. Time-varying values
 

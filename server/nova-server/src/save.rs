@@ -248,7 +248,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 engine: p
                     .def()
                     .is_some_and(|d| d.engine.is_some())
-                    .then_some(pb::EngineState { active: p.ignited }),
+                    .then_some(pb::EngineState { active: p.ignited, shut_down: p.shut_down }),
                 activated: p.fired,
                 ..Default::default()
             })
@@ -445,6 +445,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             battery,
             feeds: ps.tank_volume.as_ref().map(|tv| tv.feeds_stages.clone()).unwrap_or_default(),
             ignited: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.active)),
+            shut_down: st.is_some_and(|s| s.engine.as_ref().is_some_and(|e| e.shut_down)),
             fired: st.is_some_and(|s| s.activated),
             fuel_cell_running: cell.is_some_and(|f| f.is_active),
             manifold,
@@ -714,6 +715,10 @@ mod tests {
             booster.ignited = true;
             booster.fired = true;
             vessel.throttle = 0.5;
+            // The upper engine was lit and shut down again (ENG-11).
+            let upper = vessel.parts.iter_mut().find(|p| p.name == "vacEngine").unwrap();
+            upper.ignited = true;
+            upper.shut_down = true;
             vessel.stages.remove(0);
         }
         let mut sims = Sims::new();

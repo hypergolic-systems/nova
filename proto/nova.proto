@@ -483,6 +483,7 @@ message NuclearEngineState {
 // mainThrottle would stop being applied.
 message EngineState {
   bool active = 1;
+  bool shut_down = 2;  // shut down by the player (ENG-11)
 }
 
 // Ion engine (NSTAR-class) state. Two cross-system inputs (Xenon

@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 17;
+  PROTOCOL_VERSION_CURRENT = 18;
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,6 +1044,7 @@ message Command {
     SetTestLoad set_test_load = 12;
     SetAntennaDeployed set_antenna_deployed = 13;
     SetAntennaRelay set_antenna_relay = 14;
+    SetEngineRunning set_engine_running = 15;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1386,6 +1387,16 @@ message SetSolarDeployed {
   bool extended = 2;
 }
 
+// Shut an ignited engine down, or start it again (specs/design/engines.md
+// ENG-11), on a vessel in flight; nothing is consumed and there is no limit.
+// The part must be an engine (UNKNOWN_TARGET). REFUSED: a solid motor
+// (ENG-13), an engine whose stage has not fired, a vessel with no command
+// part; then nothing changes. An engine already as asked is left as it is.
+message SetEngineRunning {
+  uint32 part = 1;
+  bool running = 2;
+}
+
 // Extend or retract deployable antennas (specs/design/comms.md COMM-3,
 // COMM-17), on vessels in flight. Each named part must be a deployable
 // antenna (UNKNOWN_TARGET); retracting a non-retractable antenna is
@@ -1447,7 +1458,7 @@ message VesselPropulsion {
 
 enum EngineState {
   ENGINE_STATE_UNSPECIFIED = 0;
-  ENGINE_STATE_OFF = 1;         // not ignited: its stage has not fired
+  ENGINE_STATE_OFF = 1;         // not ignited (its stage has not fired), or shut down (ENG-11)
   ENGINE_STATE_IDLE = 2;        // ignited, no thrust asked (the throttle at zero)
   ENGINE_STATE_BURNING = 3;     // giving thrust
   ENGINE_STATE_FLAMED_OUT = 4;  // thrust asked and none given: no propellant reaches it (ENG-16)
@@ -1459,4 +1470,7 @@ message EngineStatus {
   double thrust = 3;        // newtons, now
   double rated_thrust = 4;  // newtons, in vacuum at full throttle (ENG-6)
   bool solid = 5;           // a solid motor (ENG-13): ignores the throttle
+  // Shut down by the player (ENG-11): its state is OFF and it can be
+  // started again (SetEngineRunning).
+  bool shut_down = 6;
 }

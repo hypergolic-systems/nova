@@ -136,6 +136,25 @@ impl Rig {
         self.frame(0.02);
     }
 
+    /// A command from the UI: its status and message.
+    fn ui(&mut self, op: tp::command::Op) -> (i32, String) {
+        let id = 1000 + self.next;
+        self.next += 1;
+        let out = self.topic(tp::client_message::Kind::Command(tp::Command { id, op: Some(op) }));
+        out.topics
+            .iter()
+            .flat_map(|(_, m)| &m.events)
+            .find_map(|e| match &e.kind {
+                Some(Ev::Result(r)) if r.id == id => Some((r.status, r.message.clone())),
+                _ => None,
+            })
+            .expect("a command result")
+    }
+
+    fn set_running(&mut self, part: u32, running: bool) -> (i32, String) {
+        self.ui(tp::command::Op::SetEngineRunning(tp::SetEngineRunning { part, running }))
+    }
+
     fn engines(&self) -> Vec<tp::EngineStatus> {
         self.propulsion.last().expect("a VESSEL_PROPULSION frame").1.engines.clone()
     }
@@ -260,4 +279,55 @@ fn stage_60_what_is_burning_has_its_figures_and_they_follow_the_burn() {
     }
     rig.frame(1.0);
     assert!(rig.last_staging().burning.is_none(), "no figures once nothing can burn");
+}
+
+#[test]
+fn eng_11_an_ignited_engine_is_shut_down_and_started_again_from_the_ui() {
+    let mut rig = Rig::new("stop-start");
+    rig.stage();
+    // What the vessel's tanks do with nothing burning: boil-off alone.
+    let rates = |rig: &Rig| -> f64 { rig.core.world().vessels[&rig.vessel].parts.iter().flat_map(|p| &p.tanks).map(|t| t.level.rate.abs()).sum() };
+    let idle = rates(&rig);
+    rig.throttle = 1.0;
+    rig.frame(0.02);
+    let booster = rig.engines().iter().find(|e| e.state() == EngineState::Burning).expect("the booster burning").clone();
+
+    // STOP: it is off and gives nothing, though the throttle is up.
+    let (status, message) = rig.set_running(booster.part, false);
+    assert_eq!(status, tp::CommandStatus::Ok as i32, "{message}");
+    rig.frame(0.02);
+    let e = rig.engines().into_iter().find(|e| e.part == booster.part).unwrap();
+    assert_eq!((e.state(), e.shut_down, e.thrust), (EngineState::Off, true, 0.0), "a shut-down engine ignores the throttle");
+    assert!((rates(&rig) - idle).abs() < 1e-9, "nothing burns while it is shut down: only boil-off goes");
+    assert!(rig.last_staging().burning.is_none(), "nothing is burning");
+
+    // START: it burns again, and nothing was consumed by the restart.
+    let (status, _) = rig.set_running(booster.part, true);
+    assert_eq!(status, tp::CommandStatus::Ok as i32);
+    rig.frame(0.02);
+    let e = rig.engines().into_iter().find(|e| e.part == booster.part).unwrap();
+    assert_eq!((e.state(), e.shut_down), (EngineState::Burning, false));
+
+    // As often as the player likes.
+    for _ in 0..3 {
+        assert_eq!(rig.set_running(booster.part, false).0, tp::CommandStatus::Ok as i32);
+        assert_eq!(rig.set_running(booster.part, true).0, tp::CommandStatus::Ok as i32);
+    }
+}
+
+#[test]
+fn eng_11_an_engine_not_yet_staged_is_refused_and_says_why_by_title() {
+    let mut rig = Rig::new("not-staged");
+    let upper = rig.engines()[0].part;
+    let (status, message) = rig.set_running(upper, true);
+    assert_eq!(status, tp::CommandStatus::Refused as i32);
+    assert!(message.contains("has not been staged") && !message.chars().any(|c| c.is_ascii_digit()), "{message}");
+    assert_eq!(rig.core.world().vessels[&rig.vessel].part(upper).unwrap().ignited, false, "nothing changes");
+}
+
+#[test]
+fn eng_11_a_part_that_is_not_an_engine_is_an_unknown_target() {
+    let mut rig = Rig::new("not-engine");
+    let probe = rig.core.world().vessels[&rig.vessel].parts[0].id;
+    assert_eq!(rig.set_running(probe, false).0, tp::CommandStatus::UnknownTarget as i32);
 }

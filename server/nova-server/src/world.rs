@@ -281,6 +281,9 @@ pub struct Part {
     pub feeds: Vec<i32>,
     /// Engines: staged, so the throttle applies.
     pub ignited: bool,
+    /// Engines: shut down by the player (specs/design/engines.md ENG-11);
+    /// ignited still, but asks nothing until started again.
+    pub shut_down: bool,
     /// Its stage has fired (an engine lit, a decoupler released): it is
     /// in no stage still to fire, and cannot be put back in one
     /// (specs/design/staging.md STAGE-40).
@@ -819,7 +822,7 @@ pub fn tank_feeds_stage(tank_stage: i32, feeds: &[i32], consumer_stage: i32) -> 
 /// at full from the moment it is staged until its propellant is gone,
 /// whatever the throttle says and whichever vessel it ends up on.
 pub fn engine_demand(vessel: &Vessel, part: &Part) -> f64 {
-    if !part.ignited {
+    if !part.ignited || part.shut_down {
         return 0.0;
     }
     match part.def().and_then(|d| d.engine.as_ref()) {
@@ -832,7 +835,7 @@ pub fn engine_demand(vessel: &Vessel, part: &Part) -> f64 {
 /// What an engine is doing (specs/design/engines.md ENG-20).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EngineState {
-    /// Not ignited: its stage has not fired.
+    /// Not ignited (its stage has not fired), or shut down (ENG-11).
     Off,
     /// Ignited, no thrust asked: the throttle is at zero.
     Idle,
@@ -845,7 +848,7 @@ pub enum EngineState {
 /// An engine's state, from [`engine_demand`] and the thrust the solver
 /// gives it: the one rule for it.
 pub fn engine_state(vessel: &Vessel, part: &Part) -> EngineState {
-    if !part.ignited {
+    if !part.ignited || part.shut_down {
         EngineState::Off
     } else if part.thrust_fraction > 0.0 {
         EngineState::Burning
@@ -982,6 +985,7 @@ impl World {
                 battery: pd.battery.map(|capacity| Battery { capacity, level: Level::constant(ut, capacity), low: false, gauge: Gauge::Nominal }),
                 feeds: cp.feeds.to_vec(),
                 ignited: false,
+                shut_down: false,
                 fired: false,
                 fuel_cell_running: false,
                 // Primed (the old `ComponentFactory.CreateFuelCell`).

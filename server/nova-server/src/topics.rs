@@ -640,6 +640,7 @@ fn propulsion_payload(v: &Vessel) -> Payload {
                 thrust: p.thrust(),
                 rated_thrust: e.max_thrust,
                 solid: e.solid,
+                shut_down: p.ignited && p.shut_down,
             })
             .collect(),
         throttle: v.throttle,

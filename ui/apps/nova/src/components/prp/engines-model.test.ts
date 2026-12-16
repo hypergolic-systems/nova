@@ -14,11 +14,11 @@ const structure = create(VesselStructureSchema, {
   parts: [create(PartNodeSchema, { id: 5, name: 'liquidEngine', title: 'LV-T45 "Swivel"' }), create(PartNodeSchema, { id: 9, name: 'srb', title: 'RT-5 "Flea"' })],
 });
 
-const frame = (...engines: [number, EngineState, number, number, boolean?][]) =>
+const frame = (...engines: [number, EngineState, number, number, boolean?, boolean?][]) =>
   create(VesselPropulsionSchema, {
     vessel: 7,
     throttle: 1,
-    engines: engines.map(([part, state, thrust, ratedThrust, solid]) => create(EngineStatusSchema, { part, state, thrust, ratedThrust, solid: !!solid })),
+    engines: engines.map(([part, state, thrust, ratedThrust, solid, shutDown]) => create(EngineStatusSchema, { part, state, thrust, ratedThrust, solid: !!solid, shutDown: !!shutDown })),
   });
 
 describe('the Propulsion section from the server (ENG-20)', () => {
@@ -49,5 +49,16 @@ describe('the Propulsion section from the server (ENG-20)', () => {
 
   it('no frame, no engines', () => {
     expect(enginesFromServer(undefined, structure).rows).toEqual([]);
+  });
+
+  it('ENG-11: an ignited liquid engine offers STOP, a shut-down one START; a solid motor and an unstaged engine offer neither', () => {
+    const m = enginesFromServer(frame(
+      [5, EngineState.BURNING, 1, 215_000],
+      [6, EngineState.OFF, 0, 215_000, false, true],
+      [7, EngineState.OFF, 0, 215_000],
+      [9, EngineState.BURNING, 1, 162_910, true],
+    ), structure);
+    expect(m.rows.map((r) => r.control)).toEqual([{ running: true }, { running: false }, undefined, undefined]);
+    expect(m.rows[1].meaning).toMatch(/Shut down/);
   });
 });

@@ -19,6 +19,10 @@ export interface EngineRowModel {
   ratedKn: number;
   /** What the state means, for the row's title. */
   meaning: string;
+  /** STOP or START (ENG-11): offered on an ignited liquid engine, never on
+   *  a solid motor or one whose stage has not fired. `running` is what the
+   *  engine is now; the chip asks for the other. */
+  control?: { running: boolean };
 }
 
 export interface EnginesModel {
@@ -49,7 +53,10 @@ export function enginesFromServer(p: VesselPropulsion | undefined, structure: Ve
       off: e.state === EngineState.OFF,
       thrustKn: e.thrust / 1000,
       ratedKn: e.ratedThrust / 1000,
-      meaning: e.solid && e.state === EngineState.BURNING ? 'Burning until its propellant is gone (solid motor)' : s.meaning,
+      meaning: e.shutDown
+        ? 'Shut down: ignores the throttle until started again'
+        : e.solid && e.state === EngineState.BURNING ? 'Burning until its propellant is gone (solid motor)' : s.meaning,
+      control: e.solid || (e.state === EngineState.OFF && !e.shutDown) ? undefined : { running: !e.shutDown },
     };
   });
   return {
