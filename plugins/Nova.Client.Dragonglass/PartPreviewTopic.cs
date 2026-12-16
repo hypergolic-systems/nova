@@ -37,7 +37,9 @@ namespace Nova.Client.Dragonglass {
   // vertical axis (the old one tilted the part first and then turned it
   // about the camera's vertical, so the part's axis went round a cone). It
   // pushes 30 frames a second, not one a frame. It stops with the stream
-  // removed (shortly after, see Stop) as well as at the end of the scene.
+  // removed (shortly after, see Stop) when the card closes or a frame
+  // cannot be made, and at once at the end of the scene; a show sent while
+  // the scene is changing is ignored.
   // It lives on Dragonglass's telemetry host for the KSP process rather
   // than as an editor addon, so the op always has a topic to reach.
   //
@@ -68,15 +70,19 @@ namespace Nova.Client.Dragonglass {
     float nextFrame;
     bool streamExists;    // pushed to since it was last removed
     float removeAt = -1f; // when a stopped stream is removed; < 0: none due
+    bool leavingScene;    // a scene change is under way: shows are ignored
+    bool warned;          // a frame has failed this scene, and said so
 
     protected override void OnEnable() {
       base.OnEnable();
       GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
+      GameEvents.onLevelWasLoaded.Add(OnSceneLoaded);
       MarkDirty();
     }
 
     protected override void OnDisable() {
       GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
+      GameEvents.onLevelWasLoaded.Remove(OnSceneLoaded);
       Release();
       base.OnDisable();
     }
@@ -106,6 +112,10 @@ namespace Nova.Client.Dragonglass {
 
     void Show(string name) {
       if (name == modelPart) return;
+      // The old scene's UI is still up until the new scene loads, and a
+      // show it sends then would build a model and a camera that outlive
+      // the scene.
+      if (leavingScene) return;
       if (!HighLogic.LoadedSceneIsEditor || !PartIconCapture.Possible || !HudStream.Available) return;
       AvailablePart part = PartLoader.getPartInfoByName(name);
       if (part == null || part.iconPrefab == null) {
@@ -132,11 +142,11 @@ namespace Nova.Client.Dragonglass {
       SetShown(null);
     }
 
-    // The card has closed. The model goes at once; the stream is removed
-    // half a second later. Removing it at once would race the UI taking its
-    // PunchThrough rect down (the op and the rect travel separately): a
-    // rect left with no stream behind it is drawn as the chroma fill, a
-    // flash of magenta. The old mod never removed it until the scene ended
+    // The card has closed, or a frame failed (Push). The model goes at
+    // once; the stream is removed half a second later. Removing it at once
+    // would race the UI taking its PunchThrough rect down (the op and the
+    // rect travel separately): a rect left with no stream behind it is
+    // drawn as the chroma fill, a flash of magenta. The old mod never removed it until the scene ended
     // for that reason; half a second covers the UI's unmount and keeps no
     // stream alive with no card. A show before then keeps the stream.
     void Stop() {
@@ -148,8 +158,14 @@ namespace Nova.Client.Dragonglass {
 
     // Leaving the scene: the UI's scene goes with it, so the stream is
     // removed at once, and the camera and its textures are released until
-    // the next show.
-    void OnSceneLoadRequested(GameScenes scene) => Release();
+    // the next show, which waits for the next scene.
+    void OnSceneLoadRequested(GameScenes scene) {
+      leavingScene = true;
+      warned = false;
+      Release();
+    }
+
+    void OnSceneLoaded(GameScenes scene) => leavingScene = false;
 
     void Release() {
       DestroyModel();
@@ -196,6 +212,7 @@ namespace Nova.Client.Dragonglass {
       nextFrame = Time.unscaledTime + FrameInterval;
       Pose();
       if (Push()) SetShown(modelPart);
+      else Stop();
     }
 
     // Stock's three-quarter view, as the still pictures have it
@@ -205,6 +222,10 @@ namespace Nova.Client.Dragonglass {
       model.transform.localRotation = Quaternion.Euler(-15f, 0f, 0f) * Quaternion.Euler(0f, -30f + yaw, 0f);
     }
 
+    // Renders a frame and pushes it. False when any of that failed (the
+    // render, the readback, the HUD's native plugin): the caller stops the
+    // turning part, so the data says none and the stream goes, and the
+    // failure is logged once a scene rather than every frame.
     bool Push() {
       RenderTexture previous = RenderTexture.active;
       try {
@@ -212,10 +233,6 @@ namespace Nova.Client.Dragonglass {
         RenderTexture.active = target;
         readback.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
         readback.Apply(updateMipmaps: false);
-      } finally {
-        RenderTexture.active = previous;
-      }
-      try {
         // The texture's own bytes, no copy: the native plugin copies them
         // before the call returns.
         NativeArray<byte> raw = readback.GetRawTextureData<byte>();
@@ -225,12 +242,13 @@ namespace Nova.Client.Dragonglass {
         streamExists = true;
         return true;
       } catch (Exception e) {
-        // The HUD's native plugin is missing or failed: no turning part this
-        // scene, and no exception every frame.
-        Debug.LogWarning("[Nova] NovaPartPreview: the frame could not be pushed (" + e.GetType().Name + ": " + e.Message + "); the turning part is off until the next show");
-        DestroyModel();
-        modelPart = null;
+        if (!warned) {
+          warned = true;
+          Debug.LogWarning("[Nova] NovaPartPreview: a frame could not be made (" + e.GetType().Name + ": " + e.Message + "); the turning part is off until the next show");
+        }
         return false;
+      } finally {
+        RenderTexture.active = previous;
       }
     }
 
