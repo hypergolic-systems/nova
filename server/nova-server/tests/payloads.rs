@@ -12,6 +12,8 @@ use common::payload_catalog;
 use common::session::{build, build_on_nodes, editing_with, last_craft, subscribe_craft, Session};
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
+use nova_server::compose;
+use nova_server::preview;
 use nova_server::shape::{self, Shape};
 use tp::command::Op;
 
@@ -558,65 +560,33 @@ fn a_launcher_cannot_go_up_with_an_empty_slot_through_the_old_launch() {
     assert!(s.core.world().vessels.is_empty(), "a Payload part never flies");
 }
 
-/// Each stage's figures in an EDITOR_CRAFT frame, of the stages that hold
-/// parts, in firing order.
-fn doc_figures(s: &Session) -> Vec<tp::StagePreview> {
-    last_craft(s).stages.iter().filter(|st| !st.parts.is_empty()).map(|st| st.preview.clone().expect("a preview")).collect()
-}
-
-fn same_figures(composed: &tp::StagePreview, alone: &tp::StagePreview) -> bool {
-    let close = |a: f64, b: f64| (a - b).abs() <= 0.005 * a.abs().max(b.abs()) + 1e-6;
-    close(composed.delta_v, alone.delta_v) && close(composed.start_mass, alone.start_mass) && close(composed.end_mass, alone.end_mass)
-}
-
 #[test]
-fn the_composed_figures_are_the_launchers_then_the_payloads() {
+fn the_composed_figures_are_the_editors_preview_of_the_composed_craft() {
     let mut s = mission_session("mission-figures");
-    subscribe_craft(&mut s);
-    // The payload, and its own figures.
+    save_launcher(&mut s);
+    let catalog = s.core.catalog().clone();
+    let launcher = s.doc().to_craft(&catalog).expect("the launcher");
     save_payload(&mut s);
-    let payload_alone = doc_figures(&s);
-    assert!(!payload_alone.is_empty());
-    // A launcher built from its Payload part, which the launcher drops at
-    // its decoupler, as a craft is built from its command part.
-    let ids = build_on_nodes(
-        &mut s,
-        "L",
-        &[
-            (PAYLOAD, None),
-            ("decoupler", Some((0, "bottom", "top"))),
-            ("probeCore", Some((1, "bottom", "top"))),
-            ("boosterTank", Some((2, "bottom", "top"))),
-            ("boosterEngine", Some((3, "bottom", "top"))),
-        ],
-    );
-    let last = s.doc().stages.len() as u32;
-    s.ui(Op::SetPartStage(tp::SetPartStage { parts: vec![ids[1]], to: Some(tp::set_part_stage::To::NewStageAt(last)), vessel: 0 }));
-    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
-    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
-    // The Payload part weighs what the payload does: the launcher alone
-    // carries what it carries composed.
-    let payload_mass = last_setup(&s).slots[0].mass_kg;
-    assert!(payload_mass > 0.0);
-    s.ui(set_shape(ids[0], &[(shape::MASS, payload_mass)]));
-    s.ui(Op::SaveCraft(tp::SaveCraft { name: "L".into() }));
-    let launcher_alone = doc_figures(&s);
+    let payload = s.doc().to_craft(&catalog).expect("the payload");
     s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("L", &["P"])) }));
     let setup = last_setup(&s);
     assert!(setup.launchable, "{}", setup.problem);
-    let composed: Vec<tp::StagePreview> = setup.stages.iter().map(|st| st.preview.clone().expect("a preview")).collect();
 
-    assert_eq!(composed.len(), launcher_alone.len() + payload_alone.len(), "{composed:#?}");
-    let (first, rest) = composed.split_at(launcher_alone.len());
-    for (c, a) in first.iter().zip(&launcher_alone) {
-        assert!(same_figures(c, a), "a launcher stage: composed {c:?}, the launcher alone {a:?}");
-    }
-    for (c, a) in rest.iter().zip(&payload_alone) {
-        assert!(same_figures(c, a), "a payload stage: composed {c:?}, the payload alone {a:?}");
-    }
-    // Each engine's stage burns: the launcher's and the payload's.
-    assert!(first[0].delta_v > 0.0 && rest[0].delta_v > 0.0, "{composed:#?}");
-    assert!((setup.mass - composed[0].start_mass).abs() < 1e-6 * setup.mass, "{} kg", setup.mass);
+    // No second rule: the same burn of the same composed craft.
+    let composed = compose::compose(&catalog, &launcher, &[payload], &setup.default_name).expect("it composes");
+    let (stages, mass) = preview::craft_stages(&catalog, &composed).expect("its figures");
+    let got: Vec<preview::StagePreview> = setup
+        .stages
+        .iter()
+        .map(|st| {
+            let p = st.preview.clone().expect("a preview");
+            preview::StagePreview { stage: 0, delta_v: p.delta_v, twr: p.twr, thrust: p.thrust, burn_time: p.burn_time, start_mass: p.start_mass, end_mass: p.end_mass }
+        })
+        .collect();
+    let expected: Vec<preview::StagePreview> = stages.into_iter().map(|p| preview::StagePreview { stage: 0, ..p }).collect();
+    assert_eq!(got, expected);
+    assert_eq!(setup.mass, mass);
+    assert!(got.iter().any(|p| p.delta_v > 0.0), "{got:#?}");
 }
 
 #[test]
