@@ -109,6 +109,6 @@ Open: is a launch checked against an occupied launch site; and once career exist
 
 **EDIT-37.** In the editor the player can set the options a part has, such as a stack decoupler's full separation (STAGE-12), or the dimensions of a part whose shape the player sets (a Payload part or a Payload Adapter, PAY-3, PAY-7).
 
-**EDIT-69.** In the editor the player titles each seat of a crewed part (CREW-13), choosing Pilot, Engineer, Scientist or Passenger or typing any title. A title is the part's configuration, kept like the rest of it (EDIT-12), each change a step of the history; the Launch dialog only reads it.
+**EDIT-69.** In the editor the player titles each seat of a crewed part (CREW-13), choosing Pilot, Engineer, Scientist or Passenger or typing any title. A title is the part's configuration, kept like the rest of it (EDIT-12), each change a step of the history; a launch never changes it.
 
 **EDIT-38.** In the editor the player sets how some parts start: a landing leg can be set to launch extended.

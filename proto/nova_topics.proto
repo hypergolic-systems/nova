@@ -676,8 +676,8 @@ message VesselComms {
   repeated AntennaStatus antennas = 13;
   // Each probe core's store of commands (specs/design/command.md CMD-8).
   repeated CommandStore stores = 14;
-  // Whether the vessel can be commanded now: it has no store, or its
-  // primary core's is not empty (CMD-5).
+  // Whether the vessel can be commanded now: whether `authority_source`
+  // names a source (CMD-5).
   bool authority = 15;
   // Where that authority comes from (CMD-5): "pilot" (a
   // kerbal who can fly, at Flight Controls), "store" (the primary core's
