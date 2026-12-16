@@ -308,7 +308,8 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. |
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
-| `[rcs]`, `[reaction_wheel]`, `[probe]`, `crew_capacity` | Attitude hardware, the probe's stored-command ledger and SAS level, seats. |
+| `[rcs]`, `[reaction_wheel]`, `[probe]` | Attitude hardware, the probe's stored-command ledger and SAS level. |
+| `[[seat]]`: `console`, `remote_command_bytes_per_s` | A crewed part's seats, in order (a seat is addressed by its index). `console` is what the seat faces: `flight` (Flight Controls), `engineering` (an Engineering Console, no effect yet) or `remote` (a Remote Console, which must give the `remote_command_bytes_per_s` a pilot there sends; no other seat may); absent, a plain seat. A part without `[[seat]]` tables has no seats. |
 | `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's test load, a debugging aid and not a player feature. |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
@@ -321,12 +322,11 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 
 ### 9.2 Proposed additions
 
-Proposed, not decided. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are of stock's configs. Where §9.1 already has a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `crew_capacity`, `explosive_node`, the solar attributes), the §9.1 form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' and parachutes' attributes, variants, career data.
+Proposed, not decided. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are of stock's configs. Where §9.1 already has a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `[[seat]]`, `explosive_node`, the solar attributes), the §9.1 form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' and parachutes' attributes, variants, career data.
 
 ```toml
 part = "liquidEngine2.v2"
 dry_mass_kg = 1500
-crew_capacity = 0                 # NEW. Seats. (21 parts)
 physicsless = false               # NEW? See below.
 
 # NEW: career data, or leave it in KSP's config (owner, §11).

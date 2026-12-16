@@ -1456,8 +1456,8 @@ impl World {
             v.parts
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.def().is_some_and(|d| d.crew_capacity > 0 && (!command_only || d.command)))
-                .flat_map(|(i, p)| std::iter::repeat_n(i, p.def().map_or(0, |d| d.crew_capacity) as usize).zip(0..))
+                .filter(|(_, p)| p.def().is_some_and(|d| !d.seats.is_empty() && (!command_only || d.command)))
+                .flat_map(|(i, p)| std::iter::repeat_n(i, p.def().map_or(0, |d| d.seats.len())).zip(0..))
                 .collect()
         };
         let chosen: Vec<String> = if names.is_empty() {

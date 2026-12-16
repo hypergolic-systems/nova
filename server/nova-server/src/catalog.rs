@@ -338,8 +338,9 @@ pub struct PartDef {
     pub tanks: Vec<TankDef>,
     /// The volume the tanks divide, where the definition gives one.
     pub tank_volume: Option<TankVolumeDef>,
-    /// Seats. Declared: crew is not simulated yet.
-    pub crew_capacity: u32,
+    /// The part's seats, in the order of its definition's tables: a seat is
+    /// addressed by its index here (crew seats design §1).
+    pub seats: Vec<SeatDef>,
     /// Components the definition declares that the server does not
     /// simulate yet, by table name, as written ([`crate::defs`]). The part
     /// is simulated without them.
@@ -382,6 +383,46 @@ pub struct PartDef {
     /// A procedural part: the dimensions the player sets, their ranges and
     /// defaults ([`crate::shape`]). Its attach nodes are the shape's.
     pub shape: Option<crate::shape::ShapeDef>,
+}
+
+/// What a seat faces (crew seats design §1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Console {
+    /// Flight Controls.
+    Flight,
+    /// An Engineering Console. Declared; it has no effect yet.
+    Engineering,
+    /// A Remote Console: commands for other craft, over the network.
+    Remote,
+}
+
+impl Console {
+    /// The value of `console` in a definition.
+    pub fn key(self) -> &'static str {
+        match self {
+            Console::Flight => "flight",
+            Console::Engineering => "engineering",
+            Console::Remote => "remote",
+        }
+    }
+
+    /// The title a new part's seat at this console is given.
+    pub fn default_title(self) -> &'static str {
+        match self {
+            Console::Flight | Console::Remote => "Pilot",
+            Console::Engineering => "Engineer",
+        }
+    }
+}
+
+/// One seat of a crewed part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatDef {
+    /// `None`: a plain seat.
+    pub console: Option<Console>,
+    /// What a pilot at a Remote Console sends, bytes per second; 0 for any
+    /// other seat.
+    pub remote_command_bytes_per_s: f64,
 }
 
 /// An RTG's decay heat and its own thermal mass (thermal.md THERM-4).
@@ -1055,6 +1096,7 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
     ("NovaFixture/Parts/boosterTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterTank.cfg")),
+    ("NovaFixture/Parts/crewPod.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/crewPod.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
@@ -1074,6 +1116,7 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
 pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
+    ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),

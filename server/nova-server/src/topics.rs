@@ -743,10 +743,10 @@ fn crew_payload(world: &crate::world::World, v: &Vessel) -> Payload {
         parts: v
             .parts
             .iter()
-            .filter(|p| p.def().is_some_and(|d| d.crew_capacity > 0) || !p.crew.is_empty())
+            .filter(|p| p.def().is_some_and(|d| !d.seats.is_empty()) || !p.crew.is_empty())
             .map(|p| pb::CrewPart {
                 part: p.id,
-                seats: p.def().map_or(0, |d| d.crew_capacity),
+                seats: p.def().map_or(0, |d| d.seats.len() as u32),
                 kerbals: p
                     .crew
                     .iter()

@@ -19,7 +19,12 @@ part = "restock-mk2-pod"
 group = "crew.command"
 dry_mass_kg = 1560         # ReStock Plus's mass: the patch leaves it alone
 command = true
-crew_capacity = 2
+
+[[seat]]
+console = "flight"
+
+[[seat]]
+console = "flight"
 
 [load]
 power_w = 75               # avionics, always on

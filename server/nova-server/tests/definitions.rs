@@ -20,7 +20,7 @@ use common::{
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
 use nova_scripted_client::ScriptedClient;
-use nova_server::catalog::{Catalog, DecouplerDef, NodeKind, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS, G0, TIER_BAC, TIER_MLI};
+use nova_server::catalog::{Catalog, Console, DecouplerDef, NodeKind, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS, G0, TIER_BAC, TIER_MLI};
 use nova_server::defs;
 
 const BOOSTER_THRUST: f64 = 215_000.0;
@@ -154,7 +154,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    assert!(server.process.log_text().contains("14 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
+    assert!(server.process.log_text().contains("15 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
     no_warnings(&server);
 }
 
@@ -162,7 +162,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
 fn the_fixture_parts_are_what_their_definition_files_say() {
     let c = Catalog::builtin();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
-    assert_eq!(c.parts().count(), 14);
+    assert_eq!(c.parts().count(), 15);
     assert!(c.parts().all(|p| !p.stand_in && p.file == format!("Nova/Data/Parts/{}.toml", p.name)));
     let part = |name: &str| c.part(name).unwrap();
 
@@ -188,6 +188,11 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     assert_eq!(cell.reactants, vec![("Liquid Hydrogen".to_string(), 1.25e-5), ("Liquid Oxygen".to_string(), 5.8e-6)]);
     assert_eq!(part("decoupler").decoupler, Some(DecouplerDef { ejection_impulse: 500.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert!(part("boosterTank").decoupler.is_none() && !part("boosterTank").command);
+    // A pod with Flight Controls and a Remote Console (crew seats design §1).
+    let pod = part("crewPod");
+    assert_eq!((pod.title.as_str(), pod.dry_mass, pod.command, pod.probe.is_none()), ("Fixture Crew Pod", 1000.0, true, true));
+    let seats: Vec<(Option<Console>, f64)> = pod.seats.iter().map(|s| (s.console, s.remote_command_bytes_per_s)).collect();
+    assert_eq!(seats, vec![(Some(Console::Flight), 0.0), (Some(Console::Remote), 200.0)]);
 
     let hydrogen = c.resource("Liquid Hydrogen").unwrap();
     assert_eq!((hydrogen.density, hydrogen.boiloff_per_second), (0.07, 5.0e-6));
@@ -278,7 +283,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.engine.is_some()), 42);
     assert_eq!(with(&|p| !p.tanks.is_empty()), 85);
     assert_eq!(with(&|p| p.battery.is_some()), 33);
-    assert_eq!(with(&|p| p.command), 29);
+    assert_eq!(with(&|p| p.command), 28, "the cupola is not a command part (crew seats design §1)");
     assert_eq!(with(&|p| p.decoupler.is_some()), 15);
     assert_eq!(with(&|p| p.fuel_cell.is_some()), 2);
     // Every panel is simulated (power.md POW-12): one fixed, seven that unfold.
@@ -287,9 +292,9 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert_eq!(with(&|p| p.generator_watts > 0.0 && p.rtg_half_life.is_some()), 1, "the RTG, decaying (POW-13)");
     assert_eq!(with(&|p| p.light_watts > 0.0), 1, "the spotlight's draw (POW-23)");
     assert_eq!(with(&|p| p.antenna.is_some()), 42, "every antenna is simulated (COMM-2)");
-    assert_eq!(with(&|p| p.test_load_watts > 0.0), 29, "a test load on every command part (POW-21)");
+    assert_eq!(with(&|p| p.test_load_watts > 0.0), 29, "a test load on every command part and the cupola (POW-21)");
     assert_eq!(with(&|p| p.fuel_cell.as_ref().is_some_and(|c| c.manifold.is_some())), 2, "both fuel cells' manifolds (POW-16)");
-    assert_eq!(with(&|p| p.crew_capacity > 0), 14);
+    assert_eq!(with(&|p| !p.seats.is_empty()), 14);
     assert_eq!(with(&|p| p.radiator.is_some()), 6, "every radiator is simulated (thermal.md THERM-2)");
     assert_eq!(with(&|p| p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())), 3, "three fold (THERM-3)");
     assert_eq!(with(&|p| p.rtg_heat.is_some()), 1, "the RTG's heat (POW-67, THERM-4)");
@@ -1153,7 +1158,7 @@ fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulat
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 14, 0), "{:?}", install.warnings);
+    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 15, 0), "{:?}", install.warnings);
     assert!(install.warnings.iter().all(|w| w.starts_with("Nova/Data/Parts/") && w.contains("which KSP did not load")));
     c.new_game().unwrap();
     assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);

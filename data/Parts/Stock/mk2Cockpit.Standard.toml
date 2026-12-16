@@ -12,7 +12,12 @@ part = "mk2Cockpit.Standard"
 group = "crew.command"
 dry_mass_kg = 2000         # stock's mass: the patch leaves it alone
 command = true
-crew_capacity = 2
+
+[[seat]]
+console = "flight"
+
+[[seat]]
+console = "flight"
 
 [load]
 power_w = 75               # avionics, always on

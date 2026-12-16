@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
-use nova_server::catalog::{Catalog, CraftDef, CraftPart, PartDef};
+use nova_server::catalog::{Catalog, Console, CraftDef, CraftPart, PartDef, SeatDef};
 use nova_server::core::{Config, Core, Input, Output};
 use nova_server::world::Fate;
 use tp::server_event::Kind as Ev;
@@ -22,8 +22,9 @@ const UI: u64 = 2;
 /// that commands nothing, and crafts of them.
 fn catalog() -> Catalog {
     let mut c = Catalog::builtin().clone();
-    let pod = PartDef { name: "pod".into(), title: "Mk1-3 Command Pod".into(), dry_mass: 2600.0, command: true, crew_capacity: 3, ..Default::default() };
-    let cabin = PartDef { name: "cabin".into(), title: "Hitchhiker Storage Container".into(), dry_mass: 2500.0, crew_capacity: 2, ..Default::default() };
+    let seats = |consoles: &[Option<Console>]| -> Vec<SeatDef> { consoles.iter().map(|&console| SeatDef { console, ..Default::default() }).collect() };
+    let pod = PartDef { name: "pod".into(), title: "Mk1-3 Command Pod".into(), dry_mass: 2600.0, command: true, seats: seats(&[Some(Console::Flight), Some(Console::Engineering), None]), ..Default::default() };
+    let cabin = PartDef { name: "cabin".into(), title: "Hitchhiker Storage Container".into(), dry_mass: 2500.0, seats: seats(&[None, None]), ..Default::default() };
     c.insert_part_for_test(Arc::new(pod));
     c.insert_part_for_test(Arc::new(cabin));
     let craft = |name: &str, parts: &[&str]| CraftDef {

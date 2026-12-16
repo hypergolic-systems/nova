@@ -13,7 +13,14 @@ part = "mk1-3pod"
 group = "crew.command"
 dry_mass_kg = 2600         # stock's mass: the patch leaves it alone
 command = true
-crew_capacity = 3
+
+[[seat]]
+console = "flight"
+
+[[seat]]
+console = "engineering"
+
+[[seat]]
 
 [load]
 power_w = 150              # avionics, always on

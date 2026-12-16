@@ -104,8 +104,18 @@
 //! [`UNUSED_ATTRIBUTES`] list them; when the server learns one, it leaves
 //! the list and nothing else about the files changes.
 //!
+//! A seat's engineering console (`console = "engineering"`) is read and
+//! kept in [`PartDef::seats`] like the other consoles; it has no effect yet.
+//!
 //! ```toml
-//! crew_capacity = 3          # unused: seats
+//! [[seat]]                   # a seat, any number; the order is the
+//! console = "flight"         # seats' order. Optional console: flight,
+//!                            # engineering (no effect yet) or remote;
+//! [[seat]]                   # absent, a plain seat.
+//! [[seat]]
+//! console = "remote"         # commands other craft over the network
+//! remote_command_bytes_per_s = 200   # what a pilot here sends; required
+//!                            # for a remote console, refused on any other
 //!
 //! [tank_volume]              # unused, but checked against the [[tank]]s:
 //! volume_l = 2000            # what the part holds, however it is divided.
@@ -327,7 +337,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TankVolumeDef,
+    AttachNode, Console, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
@@ -347,7 +357,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
 /// Attributes that are read and checked but that nothing acts on yet
 /// ([`PartDef::unused`]).
 pub const UNUSED_ATTRIBUTES: &[&str] = &[
-    "crew_capacity",
     "tank_volume",
     "engine.class",
     "engine.gimbal",
@@ -423,7 +432,8 @@ struct PartDoc {
     group: Spanned<String>,
     #[serde(default)]
     command: bool,
-    crew_capacity: Option<Spanned<i64>>,
+    #[serde(default)]
+    seat: Vec<Spanned<SeatDoc>>,
     tank_volume: Option<Spanned<TankVolumeDoc>>,
     #[serde(default)]
     tank: Vec<TankDoc>,
@@ -653,6 +663,14 @@ struct RtgDoc {
     /// Passive rejection when hot, in vacuum and at one atmosphere.
     vacuum_rejection_w: f64,
     atm_rejection_w: f64,
+}
+
+/// A seat of a crewed part.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeatDoc {
+    console: Option<Spanned<String>>,
+    remote_command_bytes_per_s: Option<Spanned<f64>>,
 }
 
 /// An uncrewed core: SAS, and control inputs paid for from a ledger of
@@ -1013,12 +1031,11 @@ fn part(
     };
     // What the server will show until KSP's config gives a title.
     def.title = def.name.clone();
-    if let Some(crew) = &doc.crew_capacity {
-        let seats = *crew.get_ref();
-        if !(0..=1000).contains(&seats) {
-            return Err(place.problem(crew.span(), format!("`crew_capacity = {seats}` is not a number of seats")));
+    for (i, seat) in doc.seat.iter().enumerate() {
+        if i == MAX_SEATS {
+            return Err(place.problem(seat.span(), format!("a part has at most {MAX_SEATS} seats")));
         }
-        def.crew_capacity = seats as u32;
+        def.seats.push(seat_def(place, seat)?);
     }
     for tank in &doc.tank {
         def.tanks.push(TankDef::full(
@@ -1313,6 +1330,35 @@ fn part(
         }
     }
     Ok(def)
+}
+
+/// The most seats a part may have.
+const MAX_SEATS: usize = 1000;
+
+/// A `[[seat]]`, checked: a known console, and a rate on a remote console's
+/// seat and on no other.
+fn seat_def(place: &Place, doc: &Spanned<SeatDoc>) -> Result<SeatDef, String> {
+    let seat = doc.get_ref();
+    let console = match &seat.console {
+        None => None,
+        Some(name) => Some(match name.get_ref().as_str() {
+            "flight" => Console::Flight,
+            "engineering" => Console::Engineering,
+            "remote" => Console::Remote,
+            other => return Err(place.problem(name.span(), format!("`console = {other:?}` is not flight, engineering or remote"))),
+        }),
+    };
+    let rate = match (console, &seat.remote_command_bytes_per_s) {
+        (Some(Console::Remote), Some(rate)) => place.positive(rate, "remote_command_bytes_per_s")?,
+        (Some(Console::Remote), None) => {
+            return Err(place.problem(doc.span(), "a seat with a remote console gives its `remote_command_bytes_per_s`"));
+        }
+        (_, Some(rate)) => {
+            return Err(place.problem(rate.span(), "`remote_command_bytes_per_s` is for a seat with a remote console"));
+        }
+        (_, None) => 0.0,
+    };
+    Ok(SeatDef { console, remote_command_bytes_per_s: rate })
 }
 
 /// A `[shape]`, checked: the kind's dimensions and no other, each a sound
@@ -1844,7 +1890,11 @@ mod tests {
 
     /// One of every component the server does not simulate, as a part
     /// might carry them.
-    const DECLARED: &str = r#"crew_capacity = 2
+    const DECLARED: &str = r#"[[seat]]
+console = "flight"
+[[seat]]
+console = "remote"
+remote_command_bytes_per_s = 200
 [load]
 power_w = 5
 test_power_w = 1000
@@ -1985,7 +2035,7 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         assert_eq!(p.unused["decoupler.crossfeed"][0]["direction"].as_str(), Some("up"));
         // What the server does simulate of the part is as if the rest were
         // not there: power (power.md POW-4, POW-12, POW-13, POW-16, POW-21, POW-23).
-        assert_eq!((p.crew_capacity, p.battery, p.load_watts, p.generator_watts), (2, Some(100.0), 5.0, 125.0));
+        assert_eq!((p.seats.len(), p.battery, p.load_watts, p.generator_watts), (2, Some(100.0), 5.0, 125.0));
         assert_eq!((p.battery_max_rate, p.test_load_watts, p.light_watts), (Some(10.0), 1000.0, 50.0));
         assert_eq!(p.rtg_half_life, Some(32032.0 * SECONDS_PER_DAY));
         let solar = p.solar.as_ref().unwrap();
@@ -1998,6 +2048,31 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         let p = &d.parts[0];
         let solar = p.solar.as_ref().unwrap();
         assert_eq!((solar.watts, solar.tracking, solar.sun_transform.as_str(), solar.deploy.is_none(), p.inert.is_empty(), p.unused.is_empty()), (60.0, false, "suncatcher", true, true, true));
+    }
+
+    /// Seats are the part's in the order of their tables, each with its
+    /// console or none (crew seats design §1).
+    #[test]
+    fn seats_are_read_in_order_with_their_consoles() {
+        let d = part_with("[[seat]]\nconsole = \"flight\"\n[[seat]]\n[[seat]]\nconsole = \"remote\"\nremote_command_bytes_per_s = 200\n[[seat]]\nconsole = \"engineering\"");
+        assert_eq!(d.problems, Vec::<String>::new());
+        let seats = &d.parts[0].seats;
+        assert_eq!(
+            seats,
+            &vec![
+                SeatDef { console: Some(Console::Flight), remote_command_bytes_per_s: 0.0 },
+                SeatDef { console: None, remote_command_bytes_per_s: 0.0 },
+                SeatDef { console: Some(Console::Remote), remote_command_bytes_per_s: 200.0 },
+                SeatDef { console: Some(Console::Engineering), remote_command_bytes_per_s: 0.0 },
+            ]
+        );
+        assert_eq!(seats.iter().map(|s| s.console.map(Console::key)).collect::<Vec<_>>(), [Some("flight"), None, Some("remote"), Some("engineering")]);
+        assert_eq!([Console::Flight, Console::Engineering, Console::Remote].map(Console::default_title), ["Pilot", "Engineer", "Pilot"]);
+        // A part with no seat tables has no seats; one has at most a thousand.
+        assert!(part_with("").parts[0].seats.is_empty());
+        assert_eq!(part_with(&"[[seat]]\n".repeat(1000)).parts[0].seats.len(), 1000);
+        let d = part_with(&"[[seat]]\n".repeat(1001));
+        assert!(d.parts.is_empty() && d.problems.len() == 1 && d.problems[0].contains("at most 1000 seats"), "{:?}", d.problems);
     }
 
     #[test]
@@ -2017,7 +2092,13 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
             ("crossfeed of what nobody defines", "[[decoupler.crossfeed]]\nresource = \"Fuel\"", "[[decoupler.crossfeed]]\nresource = \"Unobtainium\"", "resource \"Unobtainium\" is not defined"),
             ("a negative gimbal", "range_deg = 3", "range_deg = -3", "`range_deg = -3`"),
             ("a battery that charges at nothing", "max_rate_w = 10", "max_rate_w = 0", "`max_rate_w = 0` is not a number above zero"),
-            ("seats that are not a count", "crew_capacity = 2", "crew_capacity = -1", "`crew_capacity = -1` is not a number of seats"),
+            ("seats counted the old way", "[[seat]]\nconsole = \"flight\"", "crew_capacity = 2\n[[seat]]\nconsole = \"flight\"", "unknown field `crew_capacity`"),
+            ("a remote seat with no rate", "remote_command_bytes_per_s = 200\n", "", "a seat with a remote console gives its `remote_command_bytes_per_s`"),
+            ("a remote seat that sends nothing", "remote_command_bytes_per_s = 200", "remote_command_bytes_per_s = 0", "`remote_command_bytes_per_s = 0` is not a number above zero"),
+            ("a rate on a flight seat", "console = \"flight\"", "console = \"flight\"\nremote_command_bytes_per_s = 5", "`remote_command_bytes_per_s` is for a seat with a remote console"),
+            ("a rate on a plain seat", "console = \"flight\"", "remote_command_bytes_per_s = 5", "`remote_command_bytes_per_s` is for a seat with a remote console"),
+            ("an unknown console", "console = \"flight\"", "console = \"helm\"", "`console = \"helm\"` is not flight, engineering or remote"),
+            ("an unknown key in a seat", "console = \"flight\"", "console = \"flight\"\ncolour = 2", "unknown field `colour`"),
             ("a fixed panel that retracts", "deploy_animation = \"solarpanels\"\nretractable = false", "retractable = false", "`retractable` is for a panel with a `deploy_animation`"),
             ("a generator beside an RTG", "[probe]", "[generator]\npower_w = 1\n[probe]", "a part has a [generator] or an [rtg], not both"),
             ("an RTG with a negative half-life", "half_life_days = 32032", "half_life_days = -1", "`rtg.half_life_days = -1`"),
