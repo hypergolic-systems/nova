@@ -100,7 +100,7 @@ The server, given the launcher (the editor's document or a craft file) and a cra
 1. Checks the launcher as today (EDIT-28) and that every Payload part has a craft chosen; otherwise refuses, naming the empty slot by its title and position.
 2. For each slot: removes the adapter from the payload craft and re-roots the payload's tree at the part the adapter was attached to (the *mounting part*). It places the payload so that the mounting part's node that held the adapter coincides with the node the Payload part was attached by, facing it, and attaches the mounting part by that node to the Payload part's parent in the Payload part's place. Roll about that axis: the payload keeps the orientation it was built in, relative to the Payload part's pose on the launcher. *(My call.)*
 3. Removes the Payload parts.
-4. Staging: the payload's stages go above the launcher's, in the payload's own order: they fire after every stage of the launcher, including the decoupler under the payload. With several payloads, each slot's stages are one block, in slot order (the order of the Payload parts in the launcher's tree). This only matters until they separate, when each vessel has its own stages (`Vessel::restage`). *(My call.)* Feed marks keep their stages. One rule for both (`staging.rs`), as when parts join a craft.
+4. Staging: the payload's stages are kept as they are and merged above the launcher's stack (agreed 2026-12-16). The decoupler under the payload is the launcher's, so it fires first; once it has, the payload is an independent vessel with its own staging stack, exactly the stages it was built with (`Vessel::restage`). With several payloads, their stages are merged level by level above the launcher's (each payload's first stage together, then each one's second); this only shows before separation. Feed marks keep their stages. One rule for both (`staging.rs`), as when parts join a craft.
 5. Tank loadouts, starting amounts, solar and radiator starting states, antenna modes: each part keeps what its own document said.
 6. Launches the result through `World::launch_craft`. The vessel is named by the mission name (§5).
 
@@ -139,8 +139,8 @@ Computed by the server for each slot as soon as a craft is chosen, shown in the 
 - **Crew tab.** A placeholder: "Crew is assigned automatically." (EDIT-34 stays a porting gap.)
 - **Mission name.** The launched vessel's name. Default: the launcher's name; with one payload, "<payload> on <launcher>". Editable.
 - **LAUNCH** is lit when the server would accept the launch; otherwise the reason is beside it (EDIT-28 and the empty slot). The launch is a topic command (working name `LaunchMission`: launcher = document or a craft file, a craft file per Payload part id, the name); the server launches and directs KSP into flight.
-- **Choices are remembered** for the server session: reopening the dialog for the same launcher offers the last payloads chosen. Not saved. *(My call.)*
-- **Without Nova's UI** (no Dragonglass): the pad does nothing of Nova's, and the editor's LAUNCH launches the document directly, as today, refused if it has a Payload part.
+- **The last launch is remembered** for the server session: opening the dialog for a launcher (by its craft file, or the editor's document by its name) fills each slot with the payload last launched in it. Not saved (agreed 2026-12-16).
+- **Without Nova's UI** (no Dragonglass): the pad does nothing of Nova's, and the editor's LAUNCH launches the document directly, as today. A craft with Payload parts launches with its slots empty: the Payload parts are removed and the launcher flies free (agreed 2026-12-16). The refusal of an empty slot is the dialog's alone.
 
 ### 7. Data the server needs that it lacks
 
