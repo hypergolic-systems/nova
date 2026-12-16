@@ -39,8 +39,9 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 
 ## 3. Layering and the scene
 
-- **Every action goes to nova-server**, over its topic channel. What only KSP can do (an editor tool, a launch, leaving the editor) is a command the server checks and passes on to KSP (`specs/topic-protocol.md` §8). The UI never acts on the game through Dragonglass.
-- **Dragonglass carries what KSP owns visually** to the UI: attitude and velocities for the navball, which vessel the pointer is on, the editor's tool, symmetry and snap, part highlights, and host configuration (scene routes, capabilities).
+- **Every action goes to nova-server**, over its topic channel. What only KSP can do (an editor tool, picking a part up, a launch, leaving the editor) is a command the server checks and passes on to KSP (`specs/topic-protocol.md` §8). The UI never acts on the game through Dragonglass.
+- **Dragonglass carries what KSP owns visually** to the UI: attitude and velocities for the navball, which vessel the pointer is on, the editor's tool, symmetry and snap and the part in hand, part highlights, and host configuration (scene routes, capabilities).
+- **Visual composition is between the UI and the KSP mod**, over Nova's Dragonglass topics, with no server: pictures of parts, and which part the parts browser's card shows turning. It changes nothing in the game; picking a part up does, and goes to nova-server.
 - **Nova UI never tracks a moving 3D position.** The page is composited a frame or more behind the camera, so anything pinned to something in the scene trails it. The game draws what lives in 3D; Nova's panels sit at fixed places; the link between them is which part or vessel is meant, by id. Pointing at a row lights its parts in the scene.
 - **Dragging** goes through one helper (`util/drag.ts`): it asks for pointer capture and listens for moves, release and cancel on the document only, because KSP's CEF drops a captured pointer's moves. The drag also ends if the window loses focus or the component goes.
 - **Keys typed in a field** do not reach KSP's own bindings.
@@ -177,18 +178,20 @@ In the editor, parts that are in no stage are drawn on a "Not staged" card under
 ┌ TOOL ─────────────── SYMMETRY ──────── ALIGN ─────── CRAFT ─────────── HISTORY ─── FILE ────────────────────┐
 │ PLACE OFFSET ROTATE ROOT │ − ×4 + RADIAL │ SNAP LOCAL │ Kerbal X  Not saved │ UNDO REDO │ NEW OPEN SAVE  LAUNCH EXIT │
 └────────────────────────────────────────────────────────────────────────────────────────────┘┌ rack ──────┐
-  KSP's parts list                                                                              │ KERBAL X   │
-                                     the craft                                                  │ ▾ TANKS    │
-                                                                                                │ ▸ POWER    │
-                                                                                                └────────────┘
-                                                                                                  ┌ stack ┐
+┌ PARTS ───────────────────────────┐                                                            │ KERBAL X   │
+│ [ Search parts                 ] │      the craft                                             │ ▾ TANKS    │
+│ AVIONICS   12│ ▾ VACUUM          │                                                            │ ▸ POWER    │
+│ PROPULSION 32│   ▾ METHALOX      │                                                            └────────────┘
+│ TANKS      61│   ▣ ▣ ▣ ▣         │      ┌ part card ┐                                           ┌ stack ┐
+│ POWER      18│ ▸ SOLID           │      (pointing at a tile)
+└──────────────┴───────────────────┘
 ```
 
-Nova's toolbar is across the top in place of stock's (which is not shown where Nova's UI is installed), the rack is at the right edge under it, and the staging stack (§6) under the rack. KSP's parts list stays.
+Nova's toolbar is across the top in place of stock's, Nova's parts browser (§7.7) at the left edge under it in place of KSP's parts list, the rack at the right edge under the toolbar, and the staging stack (§6) under the rack. Where Nova's UI is installed, stock's toolbar, parts list, category bar and part tooltip are not shown.
 
 **EDIT-3.** Parts are placed, attached, mirrored, moved, offset, rotated, re-rooted, copied (Alt-click) and deleted with KSP's own editor controls.
 
-**EDIT-4.** KSP's parts list shows only parts Nova has a definition for.
+**EDIT-4.** The parts browser offers only parts Nova has a definition for: the parts of `CATALOG`. Where Nova's UI is not installed, KSP's parts list stays and shows only those parts.
 
 ### 7.1 The toolbar
 
@@ -274,15 +277,32 @@ Kerbal X        in editor       19       4    34.9 t   OPEN
 
 **EDIT-37.** Right-clicking a part in the editor opens Nova's menu of what can be set on that part (a stack decoupler's Full Separation, STAGE-12), in place of KSP's part window, and opens that part's row in the TANKS section and brings it into view (TANK-34). The menu also offers "Part information" (EDIT-60). A menu with no item does not open.
 
-**EDIT-36.** Pointing at a part in KSP's parts list shows Nova's part information in place of KSP's tooltip.
+**EDIT-36.** Pointing at a tile in the parts browser shows the part's card beside the browser, in place of KSP's tooltip: the part information below, with the part turning at its head.
 
 **EDIT-60.** "Part information" opens the part's information beside the click, until closed.
 
-The part information (`components/editor/PartInfoPopup`) is what the part's definition says, from `CATALOG`: a title bar with ×; what it is in words and up to three headline figures; dry mass; a group per thing it has, with its icon; one line naming what the catalogue does not carry for that part.
+The part information (`components/editor/PartSheet`, in the part menu's `PartInfoPopup` and the parts browser's card) is what the part's definition says, from `CATALOG`: a title bar with ×; what it is in words and up to three headline figures; dry mass; a group per thing it has, with its icon; one line naming what the catalogue does not carry for that part.
 
 **ENG-22.** For an engine: its class, thrust in kN, specific impulse in s, gimbal range in degrees, and its propellants with their proportions.
 
 **ENG-26.** An engine's class (booster, sustainer, vacuum, ionic) names it in its information.
+
+### 7.7 The parts browser
+
+`components/editor/parts/` (`PartsBrowser`, `PartTile`, `PartCard`): a column at the left edge under the toolbar, where KSP's parts list is in stock, drawn from `CATALOG` alone. The categories, their sections and subsections, their order and which part is in which are the catalogue's (`groups`, `PartInfo.group`); the browser gives no group a meaning of its own.
+
+**EDIT-64.** The categories are down the browser's side, each with how many parts it holds; the chosen category's parts are in folding sections and subsections, as tiles of the part's still picture and its title, in order of title. A category, section or subsection with no part is not shown.
+
+**EDIT-65.** The search field keeps the parts whose title, or the title of a group they are in, holds what is typed; categories left with no part are not shown, and with none left the browser says that no part matches. The chosen category stays chosen while it has parts, else the first is chosen.
+
+**EDIT-66.** Clicking a tile picks the part up: a new one of it is in the player's hand, and KSP's editor attaches it as it attaches any held part. While a part, or a subtree taken off the craft, is in hand, clicking a tile or the browser's background throws it away and picks nothing up, as a click on KSP's parts list does. The search field, the category list and the folds of the sections do not throw anything away.
+
+**EDIT-67.** The pointer resting on a tile opens the part's card (EDIT-36) beside the browser; leaving the browser closes it. One part turns at a time.
+
+- What is in hand is KSP's visual state, read from Dragonglass (`NovaEditorState`); picking up and throwing away are `EditorAction`s to nova-server.
+- A refusal is shown at the browser's foot in the server's words, with ×.
+- With no picture (no graphics device, no Dragonglass) a tile and the card show a placeholder and everything else works.
+- Without the catalogue the browser says it is waiting for nova-server's catalogue.
 
 ## 8. The tank loadout editor
 
