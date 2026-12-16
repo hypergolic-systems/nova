@@ -328,7 +328,7 @@
     flex-direction: column;
     justify-content: center;
     gap: 4px;
-    padding: 5px 12px;
+    padding: 5px 10px;
     box-sizing: border-box;
     flex: 0 0 auto;
     border-left: 1px solid var(--line);
@@ -365,8 +365,13 @@
 
   /* The craft: its name, and whether a file holds it. A button: it opens
      the save dialog, where the name and description are changed. */
+  /* The one cell that gives way: on a narrow screen (1024 px) the name
+     is cut short rather than LAUNCH and EXIT pushed off the edge. */
   .etb__cell--craft {
-    width: 240px;
+    flex: 0 1 240px;
+    min-width: 96px;
+    overflow: hidden;
+    white-space: nowrap;
     appearance: none;
     background: transparent;
     border-top: 0;
@@ -379,6 +384,11 @@
   }
   .etb__cell--craft:hover:not(:disabled) { background: rgba(126, 245, 184, 0.04); }
   .etb__cell--craft:disabled { cursor: default; }
+  .etb__cell--craft .etb__label {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .etb__name {
     font-size: 13px;
     color: var(--fg);
@@ -397,7 +407,7 @@
     flex: 1 1 auto;
     align-self: center;
     height: 1px;
-    margin: 0 12px;
+    margin: 0 6px;
     background: linear-gradient(to right, transparent 0, var(--line) 20%, var(--line) 80%, transparent 100%);
     opacity: 0.7;
   }
