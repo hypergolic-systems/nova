@@ -43,10 +43,6 @@ Mostly settled in [`architecture.md`](architecture.md); a spec states it in the 
 - Open: approximate cycle skipping (`solver-spec.md` §6.5, §9 question 17).
 - Open: one calendar: durations use the Kerbin six-hour day while boil-off uses the Earth day (`ui-design.md` §11 item 1).
 
-### Comms
-
-- Open: is a retracted antenna's reach hidden until it is deployed? (Provisionally hidden.)
-
 ### Science
 
 Parts are physical instruments that observe the environment at the spacecraft; KSP's science system is discarded (`part-data.md` §10 decision 6).

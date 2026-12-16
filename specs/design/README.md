@@ -8,6 +8,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Stages, firing order, decouplers, feed and drain order | [`staging.md`](staging.md) | `STAGE-` |
 | Engines, propellants, thrust, ignition, gimbal, flameout | [`engines.md`](engines.md) | `ENG-` |
 | Electrical power | [`power.md`](power.md) | `POW-` |
+| Communications | [`comms.md`](comms.md) | `COMM-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |
 | Vessels: break-up, which vessel is flown | [`vessels.md`](vessels.md) | `VES-` |
 

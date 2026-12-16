@@ -14,7 +14,7 @@ The constraints of the problem are linear. The required *result* is not a linear
 
 - **Resources:** propellants, electric charge, heat, and life-support resources (O₂, CO₂, water, food, waste). Closed loops are in scope.
 - **Scale target:** a station of about 1,000 parts and several hundred active processes; a save with on the order of 100 vessels.
-- **Coupling across vessels:** comms. Transmission consumes resources on every vessel along a path, so allocation is a world-level problem.
+- **Coupling across vessels:** logistics links (`architecture.md` D25). Vessels joined by a resource-carrying link form one resource group and are solved together. Comms does not couple vessels into one resource problem (`design/comms.md` COMM-8).
 - **Time:** the solver computes rates that hold until the next event. It runs on events, not per frame.
 
 Performance targets are to be set from measurement. Proposed starting points: a typical vessel solve under 1 ms, a station under 10 ms, and no per-frame cost for a vessel with no pending event.
@@ -33,7 +33,7 @@ Reach is a small directed graph of nodes, ports and one-way edges, not a relatio
 
 **Store.** Holds one resource and sits on one node: a tank, battery or internal buffer. Has a level `L`, capacity `C`, maximum discharge rate, maximum charge rate and a drain rank. Both rates may be unbounded.
 
-**Process.** Anything that consumes or produces resources at a rate proportional to a single activity level `a`: an engine, fuel cell, solar array, cryocooler, life-support unit, transmission. A process has:
+**Process.** Anything that consumes or produces resources at a rate proportional to a single activity level `a`: an engine, fuel cell, solar array, cryocooler, life-support unit, antenna load, logistics transfer. A process has:
 - a demand `d ≥ 0`: the activity it wants now (throttle, on/off, available sunlight);
 - *ports*: inputs and outputs, each a rate per unit of activity at one node;
 - a *role*: a **load**, wanted for its own sake, with a priority class (R1, R2); or a **producer**, wanted only as far as its output has somewhere to go, with a curtail rank (R3). A fuel cell is a producer: it gets the propellant that loads leave;
@@ -41,7 +41,7 @@ Reach is a small directed graph of nodes, ports and one-way edges, not a relatio
 
 Inputs and outputs are in fixed proportion. An engine starved of one propellant runs at the activity its scarcest input allows and consumes all inputs at that activity. A process may mix resources of any kind, and its ports may sit on nodes of several vessels (§5).
 
-**Activity limit.** A linear bound on activities, `Σ coefficient × a ≤ max`: the capacity of a comms link over the transmissions routed across it (§5).
+**Activity limit.** A linear bound on activities, `Σ coefficient × a ≤ max`: a shared capacity over several processes (for example, a shared transfer limit across a logistics link, §5).
 
 **Reach.** Process `p` reaches store `s` exactly when there is a directed path between a port of `p` and the node of `s`, in the direction the resource has to move. Reach is explicit data, built by the caller; the solver does not walk the part tree.
 - A vessel-wide resource (power, life support) is one node.
@@ -142,11 +142,9 @@ R1 to R5 together determine a unique set of activities and a unique rate for eve
 
 ## 5. Coupling across vessels
 
-A transmission is a process whose inputs include resources on several vessels (transmit power at each hop) and whose activity is its data rate as a fraction of demand. Link capacities are additional linear constraints.
+Vessels joined by a resource-carrying logistics link (`architecture.md` D25) share one solver problem: a cross-vessel transfer is a process whose ports sit on nodes of several vessels, and any shared throughput cap is an activity limit. With that definition cross-vessel transfers need no special treatment: they sit in a priority class, and R2 makes their fairness span the linked vessels. The feasible set has a block structure (one block per vessel, coupled by transfer processes and limits), which an implementation is free to exploit.
 
-With that definition comms needs no special treatment: transmissions are processes in a priority class, and R2 makes their fairness span vessels. The feasible set has a block structure (one block per vessel, coupled by link constraints), which an implementation is free to exploit.
-
-Vessels with no active cross-vessel process are independent and are solved independently.
+Vessels with no active cross-vessel process are independent and are solved independently. Communications does not couple vessels here: relay and originating antennas draw fixed power locally on their own vessel's bus (`design/comms.md` COMM-5 to COMM-8), and link bandwidth is allocated independently by water-filling (COMM-15).
 
 ## 6. Time and events
 
@@ -286,7 +284,7 @@ Findings that shape the choice:
 - The split (R5) needs no QP: the lexicographic form is solved with LPs. QP solvers (Clarabel, HiGHS QP) gave wrong or non-converging answers on tiny instances.
 - Each stage's optimum must be carried exactly into the next. Imposing it with a tolerance makes later LPs spuriously infeasible.
 - Cost follows the number of distinct fairness levels, and each LP call has a fixed cost, so the gains are in structure: split the problem into independent blocks; skip the LP when everything can run at demand; aggregate interchangeable processes and stores (exact); solve activities on the merged LP; compute store rates with closed-form water-filling and max-flow, with no LP.
-- Comms is the hard shape: many fairness levels in one large coupled block, each an LP. It needs a method specialised to that shape.
+- Many fairness levels in one large coupled block (the shape cross-vessel activity-limited transfers produce) is the hard shape for progressive filling on an LP, because each level takes LP calls. Comms no longer produces this shape (`design/comms.md` COMM-8); if multi-vessel logistics links do, they need a method specialised to that shape.
 - Discardable outputs need no solver change: a vent is an empty store that cannot discharge and is charged last (§3.4).
 
 ## 11. Structure changes and saves
