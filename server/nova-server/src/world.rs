@@ -1661,7 +1661,7 @@ pub fn subtree(v: &Vessel, root: PartId) -> Vec<PartId> {
     out
 }
 
-fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [
         a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
         a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -1670,16 +1670,16 @@ fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-fn quat_conj(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn quat_conj(q: [f64; 4]) -> [f64; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
-fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let r = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), quat_conj(q));
     [r[0], r[1], r[2]]
 }
 
-fn quat_unit(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn quat_unit(q: [f64; 4]) -> [f64; 4] {
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     if n > 0.0 && n.is_finite() {
         [q[0] / n, q[1] / n, q[2] / n, q[3] / n]

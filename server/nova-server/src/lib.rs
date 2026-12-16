@@ -16,6 +16,7 @@
 //! - [`craft`]: the craft document open in the editor: structure, staging, configuration.
 //! - [`staging`]: a firing order and the commands that change it, for the editor and a flight.
 //! - [`crafts`]: fixture crafts, for tests and development.
+//! - [`compose`]: a launcher and its payload crafts made into one craft.
 //! - [`resources`]: TEMPORARY seam to `nova_solver`: one simulation per resource group.
 //! - [`pool`]: the worker threads the resource groups are advanced on.
 //! - [`orbit`]: Kepler orbits: state vectors to elements and back, at any time.
@@ -26,6 +27,7 @@
 //! - [`net`], [`logging`]: sockets, process lifecycle, the log file.
 
 pub mod catalog;
+pub mod compose;
 pub mod comms;
 pub mod core;
 pub mod craft;
