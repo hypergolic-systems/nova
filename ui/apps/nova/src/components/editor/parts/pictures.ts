@@ -21,8 +21,9 @@
 //   "<part name>" | null    the part the stream PREVIEW_STREAM_ID shows
 //
 //   Op `show` with [name] starts the stream or turns it to another part;
-//   [""] stops it. One stream; stopped by KSP itself when the scene changes
-//   or the topic goes away. 256 px at 30 frames a second, turning about the
+//   [""] stops it. One stream; stopped by KSP itself when the scene changes,
+//   the topic goes away or the picture cannot be made, and the frame is
+//   then null. 256 px at 30 frames a second, turning about the
 //   part's vertical axis. Mount `<PunchThrough id={PREVIEW_STREAM_ID}>` only
 //   while the frame names the part the card shows: before that the stream
 //   holds another part's picture, or none.
@@ -66,7 +67,8 @@ export class PreviewRequest {
   }
 
   /** Forget what was asked: KSP stopped the stream on its own (the topic
-   *  went away, the scene changed), so the next `want` asks again. */
+   *  went away, the scene changed, the picture failed), so the next `want`
+   *  asks again. */
   forget(): void {
     this.#asked = null;
   }

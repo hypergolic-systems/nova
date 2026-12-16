@@ -13,16 +13,20 @@
   //   ...          │ ▾ COMMUNICATION      1
   //
   // A click on a tile picks the part up, and with something held (a new
-  // part, or a subtree taken off the craft) a click anywhere in the
-  // browser throws that away and picks nothing (clickCommand): an
-  // EditorAction to nova-server, which passes it on to KSP. What is held
+  // part, or a subtree taken off the craft) a click on a tile or on the
+  // list's empty background throws that away and picks nothing
+  // (clickCommand, EDIT-66): an EditorAction to nova-server, which passes
+  // it on to KSP. The search field, the categories and the folds never
+  // do, so a player can look for a part while carrying one. What is held
   // is KSP's to say (NovaEditorState).
   //
   // The pointer resting on a tile for REST_MS opens the part's card beside
   // the browser and asks KSP's side, over Dragonglass, to turn that part
-  // in the preview stream; leaving the browser closes the card and stops
-  // the stream. That is visual composition, never the server's. One
-  // `show` per change of part (PreviewRequest).
+  // in the preview stream; leaving the browser, picking the part or the
+  // browser going away closes the card and stops the stream. That is
+  // visual composition, never the server's. One `show` per change of part
+  // (PreviewRequest); when KSP stops the stream on its own while a card is
+  // open, the next rest on a tile asks again.
 
   import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -60,10 +64,18 @@
   }
   const held = $derived(editorState.current?.held ?? devHeld);
 
+  /** The open card: its part, and where the pointed tile is. */
+  let card = $state<{ name: string; top: number } | null>(null);
+  const preview = new PreviewRequest();
   let icons = $state.raw<ReadonlyMap<string, string>>(new Map());
   let streamShows = $state<string | null>(null);
   onDestroy(ksp.subscribe(IconsTopic, (frame) => (icons = decodeIcons(frame))));
-  onDestroy(ksp.subscribe(PreviewTopic, (frame) => (streamShows = decodePreview(frame))));
+  onDestroy(
+    ksp.subscribe(PreviewTopic, (frame) => {
+      streamShows = decodePreview(frame);
+      if (card && streamShows !== card.name) preview.forget();
+    }),
+  );
 
   // ----- Tree, category, folds ------------------------------------
 
@@ -84,21 +96,22 @@
 
   const commands = useCommands();
   const refusal = $derived(commands.failure ? describeFailure(commands.failure) : null);
-  function click(tile: string | null): void {
+  async function click(tile: string | null): Promise<void> {
     const op = clickCommand(held, tile);
     if (!op || commands.busy) return;
-    void commands.run('parts', op);
+    const picked = held === null;
+    if ((await commands.run('parts', op)) && picked) closeCard();
   }
-  function onBackground(e: MouseEvent): void {
-    if ((e.target as Element | null)?.closest('[data-part]')) return;
-    click(null);
+  // The list's own empty background; a fold's head is a button and
+  // keeps its click.
+  function onListBackground(e: MouseEvent): void {
+    if ((e.target as Element | null)?.closest('button, input, [data-part]')) return;
+    void click(null);
   }
 
   // ----- The card and the turning part -----------------------------
 
-  let card = $state<{ name: string; top: number } | null>(null);
   let resting: ReturnType<typeof setTimeout> | undefined;
-  const preview = new PreviewRequest();
   function show(next: { name: string; top: number } | null): void {
     card = next;
     const args = preview.want(next?.name ?? null);
@@ -111,27 +124,27 @@
   function leaveTile(): void {
     clearTimeout(resting);
   }
-  function leaveBrowser(): void {
+  function closeCard(): void {
     clearTimeout(resting);
     show(null);
   }
-  onDestroy(leaveBrowser);
+  onDestroy(closeCard);
   const cardDef = $derived.by(() => {
     const p = card && parts.get(card.name);
     return p ? partDefFromWire(p) : undefined;
   });
 </script>
 
-{#snippet tiles(list: PartInfo[])}
+{#snippet tiles(list: PartInfo[], inSection = false)}
   {#if list.length > 0}
-    <div class="pbr__tiles">
+    <div class="pbr__tiles" class:pbr__tiles--section={inSection}>
       {#each list as p (p.name)}
         <PartTile
           name={p.name}
           title={p.title}
           icon={icons.get(p.name)}
           pointed={card?.name === p.name}
-          onclick={() => click(p.name)}
+          onclick={() => void click(p.name)}
           onenter={(el) => enter(p.name, el)}
           onleave={leaveTile}
         />
@@ -151,14 +164,11 @@
   {/each}
 {/snippet}
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   class="pbr nova-surface"
   style:width="{WIDTH}px"
   aria-label="Parts"
-  onclick={onBackground}
-  onpointerleave={leaveBrowser}
+  onpointerleave={closeCard}
 >
   <header class="pbr__head">
     <input
@@ -195,14 +205,15 @@
         {/each}
       </nav>
 
-      <div class="pbr__list">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="pbr__list" onclick={onListBackground}>
         {#if node}
-          {@render tiles(node.parts)}
           {#each node.children as s (s.key)}
             {@const f = fold(s.key)}
             <AccordionSection id={`parts-${s.key}`} title={s.title} bind:open={f.get, f.set}>
               {#snippet summary()}{s.count}{/snippet}
-              {@render tiles(s.parts)}
+              {@render tiles(s.parts, true)}
               {@render subsections(s.children)}
             </AccordionSection>
           {/each}
@@ -214,7 +225,7 @@
   {#if refusal}
     <div class="pbr__refusal" role="alert">
       <span class="pbr__refusal-text">{refusal}</span>
-      <button type="button" class="pbr__refusal-close" aria-label="Dismiss" onclick={(e) => { e.stopPropagation(); commands.dismiss(); }}>×</button>
+      <button type="button" class="pbr__refusal-close" aria-label="Dismiss" onclick={() => commands.dismiss()}>×</button>
     </div>
   {/if}
 </section>
@@ -338,8 +349,11 @@
     gap: 4px;
     padding: 4px 0 6px;
   }
-  .pbr__list > .pbr__tiles {
-    padding: 8px 10px;
+  /* Tiles directly in a section sit at a subsection body's indent
+     (Subsection's 13 px padding and 3 px margin), so every grid of tiles
+     in the list has one left edge and one tile size. */
+  .pbr__tiles--section {
+    padding-left: 16px;
   }
 
   .pbr__empty {

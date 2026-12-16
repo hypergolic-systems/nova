@@ -281,7 +281,7 @@ Kerbal X        in editor       19       4    34.9 t   OPEN
 
 **EDIT-60.** "Part information" opens the part's information beside the click, until closed.
 
-The part information (`components/editor/PartSheet`, in the part menu's `PartInfoPopup` and the parts browser's card) is what the part's definition says, from `CATALOG`: a title bar with ×; what it is in words and up to three headline figures; dry mass; a group per thing it has, with its icon; one line naming what the catalogue does not carry for that part.
+The part information (`components/editor/PartSheet`, in the part menu's `PartInfoPopup` and the parts browser's card) is what the part's definition says, from `CATALOG`: its title; what it is in words and up to three headline figures; dry mass; a group per thing it has, with its icon. What the catalogue does not hold for a part is said in its information, so that its absence is not read as none. Opened from the part menu (EDIT-60), its title bar has × to close it.
 
 **ENG-22.** For an engine: its class, thrust in kN, specific impulse in s, gimbal range in degrees, and its propellants with their proportions.
 
@@ -295,9 +295,9 @@ The part information (`components/editor/PartSheet`, in the part menu's `PartInf
 
 **EDIT-65.** The search field keeps the parts whose title, or the title of a group they are in, holds what is typed; categories left with no part are not shown, and with none left the browser says that no part matches. The chosen category stays chosen while it has parts, else the first is chosen.
 
-**EDIT-66.** Clicking a tile picks the part up: a new one of it is in the player's hand, and KSP's editor attaches it as it attaches any held part. While a part, or a subtree taken off the craft, is in hand, clicking a tile or the browser's background throws it away and picks nothing up, as a click on KSP's parts list does. The search field, the category list and the folds of the sections do not throw anything away.
+**EDIT-66.** Clicking a tile picks the part up: a new one of it is in the player's hand, and KSP's editor attaches it as it attaches any held part. While a part, or a subtree taken off the craft, is in hand, clicking a tile or the parts list's empty background throws it away and picks nothing up, as a click on KSP's parts list does. The search field, the category list and the folds of the sections do not throw anything away.
 
-**EDIT-67.** The pointer resting on a tile opens the part's card (EDIT-36) beside the browser; leaving the browser closes it. One part turns at a time.
+**EDIT-67.** The pointer resting on a tile opens the part's card (EDIT-36) beside the browser; picking the part up or leaving the browser closes it. One part turns at a time.
 
 - What is in hand is KSP's visual state, read from Dragonglass (`NovaEditorState`); picking up and throwing away are `EditorAction`s to nova-server.
 - A refusal is shown at the browser's foot in the server's words, with ×.

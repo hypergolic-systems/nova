@@ -63,13 +63,18 @@ async function open() {
   const target = document.createElement('div');
   document.body.appendChild(target);
   const app = mount(PartsBrowser, { target, props: {} });
+  let mounted = true;
+  const close = () => {
+    if (mounted) unmount(app);
+    mounted = false;
+  };
   teardown.push(() => {
-    unmount(app);
+    close();
     target.remove();
     m.client.destroy();
   });
   await until('the tiles', () => target.querySelectorAll('[data-part]').length > 0);
-  return { ...m, target };
+  return { ...m, target, close };
 }
 
 const tiles = (root: Element): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('[data-part]')];
@@ -143,6 +148,26 @@ describe('the parts browser', () => {
     expect(host.world.editorActions).toEqual([{ kind: EditorActionKind.DISCARD_HELD, arg: 0 }]);
   });
 
+  it('throws nothing away on a click on the search field, a category or a fold while something is held (EDIT-66)', async () => {
+    const { target, host, sent } = await open();
+    dg.publish(EDITOR_STATE_TOPIC, [0, 1, 0, 1, 0, 'tank']);
+    flushSync();
+    target.querySelector<HTMLInputElement>('input[type=search]')!.click();
+    for (const c of categories(target)) c.click();
+    flushSync();
+    const fold = target.querySelector<HTMLElement>('.pbr__list .acs__head');
+    expect(fold).not.toBeNull();
+    fold!.click();
+    flushSync();
+    await sleep(20);
+    expect(sent).toEqual([]);
+    expect(host.world.editorActions).toEqual([]);
+    // The list's own empty background still throws it away.
+    target.querySelector<HTMLElement>('.pbr__list')!.click();
+    await until('the throw-away', () => host.world.editorActions.length === 1);
+    expect(host.world.editorActions).toEqual([{ kind: EditorActionKind.DISCARD_HELD, arg: 0 }]);
+  });
+
   it('asks for the turning part once the pointer rests on a tile, only for the last of quick moves', async () => {
     const { target } = await open();
     pointer(tile(target, 'probe'), 'pointerenter');
@@ -184,6 +209,44 @@ describe('the parts browser', () => {
     pointer(target.querySelector('.pbr')!, 'pointerleave');
     await sleep(200);
     expect(previews()).toHaveLength(2);
+  });
+
+  it('asks again for a part whose stream KSP stopped on its own while its card is open', async () => {
+    const { target } = await open();
+    pointer(tile(target, 'wheel'), 'pointerenter');
+    await sleep(200);
+    flushSync();
+    dg.publish(PART_PREVIEW_TOPIC, 'wheel');
+    flushSync();
+    // KSP stops the stream (the topic went away, a failure there).
+    dg.publish(PART_PREVIEW_TOPIC, null);
+    flushSync();
+    pointer(tile(target, 'wheel'), 'pointerleave');
+    pointer(tile(target, 'wheel'), 'pointerenter');
+    await sleep(200);
+    flushSync();
+    expect(previews().map((p) => p.args)).toEqual([['wheel'], ['wheel']]);
+  });
+
+  it('closes the card and stops the turning part when its part is picked (EDIT-67)', async () => {
+    const { target, host } = await open();
+    pointer(tile(target, 'probe'), 'pointerenter');
+    await sleep(200);
+    flushSync();
+    expect(document.querySelector('.pcard')).not.toBeNull();
+    tile(target, 'probe').click();
+    await until('the pick', () => host.world.editorActions.length === 1);
+    await until('the card closed', () => document.querySelector('.pcard') === null);
+    expect(previews().map((p) => p.args)).toEqual([['probe'], ['']]);
+  });
+
+  it('stops the turning part when the browser goes away', async () => {
+    const { target, close } = await open();
+    pointer(tile(target, 'probe'), 'pointerenter');
+    await sleep(200);
+    flushSync();
+    close();
+    expect(previews().map((p) => p.args)).toEqual([['probe'], ['']]);
   });
 
   it('says so when the search matches nothing, and offers the parts again when it is cleared', async () => {
