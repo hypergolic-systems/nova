@@ -78,8 +78,12 @@ export function novaMockTopicServer(): Plugin {
           // The editor's craft document: a fixture of ./craft.ts, or `none`.
           '/craft': (w) => w.openCraft(url.searchParams.get('name') ?? 'three-stage'),
           // Serve CATALOG or not (`?serve=0`), to look at a view before it arrives.
-          // The saved crafts: a shelf of fixtures (`?set=some`) or none.
-          '/files': (w) => w.seedCraftFiles(url.searchParams.get('set') !== 'none'),
+          // The saved crafts: a shelf of fixtures (`?set=some`), that and a
+          // launcher with a payload craft for it (`?set=launch`), or none.
+          '/files': (w) => {
+            const set = url.searchParams.get('set');
+            w.seedCraftFiles(set === 'none' ? false : set === 'launch' ? 'launch' : true);
+          },
           // The flight vessel's electrical state (./world.ts POWER_FIXTURES).
           '/power': (w) => w.setPowerFixture(url.searchParams.get('name') ?? 'default'),
           '/catalog': (w) => { w.serveCatalog = url.searchParams.get('serve') !== '0'; },

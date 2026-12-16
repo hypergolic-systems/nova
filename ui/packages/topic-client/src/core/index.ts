@@ -38,6 +38,7 @@ export {
   EditorCraftTopic,
   CatalogTopic,
   CraftFilesTopic,
+  LaunchSetupTopic,
   type TopicDef,
   type TopicScope,
 } from './topics';

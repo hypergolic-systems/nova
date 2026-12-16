@@ -47,12 +47,14 @@ const scene = params.get('scene') ?? 'flight';
 // The editor's craft document is nova-server's. Against the mock server
 // the page picks a fixture (packages/topic-client/mock/craft.ts):
 //   ?scene=editor&doc=three-stage|two-stage|large|empty|probe|satellite|
-//                     detached|undefined-part|unstaged|power|none
+//                     detached|undefined-part|unstaged|power|launcher|lander|none
 //     (`power` has one part of every rated electrical kind)
 //     (`tanks` has one of each kind of tank, for the loadout editor)
 //   &delay=3000     hold every command's answer, to see a pending control
 //   &catalog=off    the server has not sent its catalogue yet
 //   &files=none     no craft has been saved yet (the craft browser's empty state)
+//   &files=launch   the usual files, "Kerbal X" a launcher with a payload slot
+//                   and "Mun Lander II" a payload craft for it (the Launch dialog)
 // Against a real server (`?nova=ws://...`) the document is whatever is
 // open there; `just ui-dev-editor` opens one.
 // The parts browser at the left edge draws the mock's catalogue, with the
@@ -64,7 +66,7 @@ if (scene === 'editor' && !nova) {
   await fetch(`/nova-mock/craft?name=${encodeURIComponent(params.get('doc') ?? 'three-stage')}`).catch(() => {});
   await fetch(`/nova-mock/delay?ms=${delay}`).catch(() => {});
   await fetch(`/nova-mock/catalog?serve=${params.get('catalog') === 'off' ? 0 : 1}`).catch(() => {});
-  await fetch(`/nova-mock/files?set=${params.get('files') === 'none' ? 'none' : 'some'}`).catch(() => {});
+  await fetch(`/nova-mock/files?set=${params.get('files') === 'none' ? 'none' : params.get('files') === 'launch' ? 'launch' : 'some'}`).catch(() => {});
 }
 
 // The flight vessel's power on the mock server (packages/topic-client/mock/

@@ -13,6 +13,7 @@ import {
   type Clock,
   type CraftFiles,
   type EditorCraft,
+  type LaunchSetup,
   type BusCharge,
   type PartPower,
   type PartTanks,
@@ -177,3 +178,12 @@ export const CatalogTopic: TopicDef<Catalog, 'catalog'> =
  */
 export const CraftFilesTopic: TopicDef<CraftFiles, 'craftFiles'> =
   plain(TopicKind.CRAFT_FILES, 'world', 'craftFiles');
+
+/**
+ * The launch being set up in the Launch dialog: the launcher, a payload
+ * craft per slot, each slot's checks, the mission's default name and its
+ * figures. World scope. Never a delta. Absent until a SetLaunchDraft, and
+ * again once the mission is launched.
+ */
+export const LaunchSetupTopic: TopicDef<LaunchSetup, 'launchSetup'> =
+  plain(TopicKind.LAUNCH_SETUP, 'world', 'launchSetup');

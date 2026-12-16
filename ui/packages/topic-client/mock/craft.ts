@@ -63,6 +63,47 @@ export interface MockCraftPart {
   loadedFor?: number;
   /** Stage numbers its tanks are marked as feeding (SetTankFeeds). */
   feeds?: number[];
+  /** A procedural part (Nova's Payload or Payload Adapter): its kind. */
+  shapeKind?: ShapeKind;
+  /** The dimensions the player has set (SetPartShape), by key; the rest
+   *  are its definition's defaults. */
+  shape?: Record<string, number>;
+}
+
+export type ShapeKind = 'payload' | 'adapter';
+
+/** A dimension of a shape as data/Parts/Nova declares it: key, min, max,
+ *  default. */
+type ShapeDimSpec = [string, number, number, number];
+
+/** The shapes of Nova's own parts (data/Parts/Nova/*.toml). */
+export const SHAPES: Record<ShapeKind, ShapeDimSpec[]> = {
+  payload: [
+    ['diameter_m', 0.625, 10.0, 2.5],
+    ['length_m', 0.25, 20.0, 4.0],
+    ['top_taper_fraction', 0.0, 0.5, 0.0],
+    ['top_taper_end_fraction', 0.0, 1.0, 0.5],
+    ['bottom_taper_fraction', 0.0, 0.5, 0.0],
+    ['bottom_taper_end_fraction', 0.0, 1.0, 0.5],
+    ['mass_kg', 10.0, 200000.0, 2000.0],
+  ],
+  adapter: [['diameter_m', 0.3125, 10.0, 1.25]],
+};
+
+/** A dimension of a part as it stands: what the player set, or its
+ *  definition's default. */
+export function dimension(p: Pick<MockCraftPart, 'shapeKind' | 'shape'>, key: string): number {
+  const spec = p.shapeKind ? SHAPES[p.shapeKind].find(([k]) => k === key) : undefined;
+  return p.shape?.[key] ?? spec?.[3] ?? 0;
+}
+
+/** The stock node size a diameter is drawn at: the index of the nearest of
+ *  KSP's sizes (shape.rs `node_size`). */
+export function nodeSize(diameter: number): number {
+  const sizes = [0.625, 1.25, 2.5, 3.75, 5.0, 7.5, 10.0];
+  let best = 0;
+  sizes.forEach((d, i) => { if (Math.abs(diameter - d) < Math.abs(diameter - sizes[best])) best = i; });
+  return best;
 }
 
 export interface MockTank {
@@ -147,6 +188,7 @@ export const MOCK_CATALOG = {
     group('tanks', 'Tanks', [['1-25m', '1.25 m'], ['2-5m', '2.5 m'], ['monopropellant', 'Monopropellant'], ['xenon', 'Xenon']]),
     group('power', 'Power', [['storage', 'Storage'], ['generation', 'Generation'], ['heat', 'Heat']]),
     group('structural', 'Structural', [['coupling', 'Coupling'], ['landing', 'Landing'], ['lights', 'Lights']]),
+    group('payload', 'Payload', [['payload', 'Payload']]),
   ],
 };
 
@@ -537,6 +579,30 @@ export class MockCraft {
     if (JSON.stringify(configs.map(([p]) => p.tanks ?? null)) !== before) this.revision += 1;
   }
 
+  /** Set dimensions of a procedural part (SetPartShape): merged into what
+   *  it has, every key one of its dimensions and every value within its
+   *  range, or nothing changes. Its mass is its `mass_kg`. */
+  setPartShape(part: number, dims: Readonly<Record<string, number>>): CraftError | undefined {
+    const p = this.part(part);
+    if (!p) return unknown(NO_PART);
+    if (p.undefinedPart) return refused(`${p.title} has no Nova definition`);
+    if (!p.shapeKind) return refused(`${p.title} has no dimensions to set`);
+    const keys = Object.keys(dims).sort();
+    if (keys.length === 0) return invalid('no dimensions named');
+    for (const key of keys) {
+      const spec = SHAPES[p.shapeKind].find(([k]) => k === key);
+      const value = dims[key];
+      if (!spec) return invalid(`${p.title}: this part has no dimension \`${key}\``);
+      if (!(value >= spec[1] && value <= spec[2])) return invalid(`${p.title}: \`${key}\` = ${value} is not within ${spec[1]} to ${spec[2]}`);
+    }
+    const merged = { ...(p.shape ?? {}), ...dims };
+    if (JSON.stringify(Object.entries(merged).sort()) === JSON.stringify(Object.entries(p.shape ?? {}).sort())) return undefined;
+    p.shape = merged;
+    if (p.shapeKind === 'payload') p.dryMass = dimension(p, 'mass_kg');
+    this.revision += 1;
+    return undefined;
+  }
+
   moveStage(stage: number, to: number): CraftError | undefined {
     const from = this.stages.findIndex((s) => s.id === stage);
     if (from < 0) return unknown(NO_STAGE);
@@ -615,6 +681,7 @@ export class MockCraft {
         isp: p.isp,
         ratedPower: rated.get(p.id) ?? [],
         batteryCapacity: p.battery,
+        shape: { ...(p.shape ?? {}) },
       })),
       stages: this.stages.map((s, i) => ({
         id: s.id,
@@ -638,6 +705,101 @@ export class MockCraft {
       },
       previewProblem: preview.problem,
     };
+  }
+
+  // ---- Payloads (compose.rs) -------------------------------------------------
+
+  /** Its slots: its Payload parts, in the craft's order (parents first). */
+  payloadSlots(): MockCraftPart[] {
+    return this.craftParts().filter((p) => p.shapeKind === 'payload');
+  }
+  /** Its Payload Adapters. A payload craft has exactly one. */
+  payloadAdapters(): MockCraftPart[] {
+    return this.craftParts().filter((p) => p.shapeKind === 'adapter');
+  }
+
+  /** Make `id` the root: the links on the way up to the old root turn
+   *  round, and the parts are put back in parents-first order. */
+  private reroot(id: number): void {
+    const byId = new Map(this.parts.map((p) => [p.id, p]));
+    const chain: MockCraftPart[] = [];
+    for (let p = byId.get(id); p; p = p.parent === 0 ? undefined : byId.get(p.parent)) chain.push(p);
+    for (let i = chain.length - 1; i > 0; i--) chain[i].parent = chain[i - 1].id;
+    if (chain[0]) chain[0].parent = 0;
+    const order: MockCraftPart[] = chain[0] ? [chain[0]] : [];
+    for (let i = 0; i < order.length; i++) for (const p of this.parts) if (p.parent === order[i].id && p !== chain[0]) order.push(p);
+    this.parts = order;
+  }
+
+  /**
+   * A payload craft as it is mounted: without its adapter, rooted at the
+   * part the adapter was on (compose.rs `strip_adapter`); or why it cannot
+   * be one, by title.
+   */
+  stripAdapter(): MockCraft | string {
+    const title = this.name;
+    if (this.payloadSlots().length > 0) return `${title} has payload slots of its own`;
+    const adapters = this.payloadAdapters();
+    if (adapters.length === 0) return `${title} has no payload adapter`;
+    if (adapters.length === 2) return `${title} has two payload adapters`;
+    if (adapters.length > 2) return `${title} has ${adapters.length} payload adapters`;
+    const a = adapters[0];
+    const below = this.craftParts().filter((p) => p.parent === a.id);
+    if (a.parent === 0 && below.length === 0) return `${title}'s payload adapter is attached to nothing`;
+    if (below.length > (a.parent === 0 ? 1 : 0)) return `${title}'s payload adapter is attached to more than one part`;
+    const mount = a.parent !== 0 ? a.parent : below[0].id;
+    const c = this.copy();
+    c.parts = c.parts.filter((p) => !p.loose && p.id !== a.id);
+    const kept = new Set(c.parts.map((p) => p.id));
+    c.stages = c.stages.map((s) => ({ id: s.id, parts: s.parts.filter((id) => kept.has(id)) })).filter((s) => s.parts.length > 0);
+    c.reroot(mount);
+    return c;
+  }
+
+  /**
+   * A launcher with each slot filled by its payload craft (stripped), as
+   * one craft (compose.rs `compose`): each payload hangs where its Payload
+   * part did, the Payload parts go, and the payloads' stages follow the
+   * launcher's, level by level; the launcher's feed marks are moved on by
+   * the stages added after them. Where the parts sit is not worked out
+   * here: the mock has no attach nodes.
+   */
+  static compose(launcher: MockCraft, payloads: readonly MockCraft[], title: string): MockCraft {
+    const out = launcher.copy();
+    out.name = title;
+    out.parts = out.parts.filter((p) => !p.loose);
+    const slots = out.payloadSlots();
+    // A launcher built from its Payload: rooted at the part it is on.
+    const root = out.parts[0];
+    if (root && root.shapeKind === 'payload') {
+      const child = out.parts.find((p) => p.parent === root.id);
+      if (child) out.reroot(child.id);
+    }
+    const gone = new Set(slots.map((p) => p.id));
+    out.parts = out.parts.filter((p) => !gone.has(p.id));
+    const kept = new Set(out.parts.map((p) => p.id));
+    out.stages = out.stages.map((s) => ({ id: s.id, parts: s.parts.filter((id) => kept.has(id)) })).filter((s) => s.parts.length > 0);
+    const deepest = Math.max(0, ...payloads.map((c) => c.stages.length));
+    for (const p of out.parts) if (p.feeds) p.feeds = p.feeds.map((k) => (k >= 0 ? k + deepest : k));
+    let next = Math.max(0, ...out.parts.map((p) => p.id)) + 1;
+    const levels: number[][] = Array.from({ length: deepest }, () => []);
+    payloads.forEach((payload, i) => {
+      const slot = slots[i];
+      if (!slot) return;
+      const id = new Map(payload.parts.map((p) => [p.id, next++]));
+      for (const p of payload.parts) {
+        out.parts.push({
+          ...structuredClone(p),
+          id: id.get(p.id)!,
+          parent: p.parent === 0 ? slot.parent : id.get(p.parent) ?? 0,
+          symmetry: p.symmetry.filter((m) => id.has(m)).map((m) => id.get(m)!),
+          loadedFor: p.loadedFor ? id.get(p.loadedFor) : p.loadedFor,
+        });
+      }
+      payload.stages.forEach((s, k) => levels[k].push(...s.parts.filter((x) => id.has(x)).map((x) => id.get(x)!)));
+    });
+    for (const parts of levels) out.stages.push({ id: out.mintStage(), parts });
+    return out;
   }
 
   // ---- The previews (STAGE-29, STAGE-50 to STAGE-52) ------------------------
@@ -789,6 +951,15 @@ export interface StagePreviewInit {
   endMass: number;
 }
 
+/** Kilograms as the craft would be launched: its parts' dry mass and what
+ *  their tanks start with (LoadoutTank.amount). */
+export function loadedMass(c: MockCraft): number {
+  return c.craftParts().reduce(
+    (a, p) => a + p.dryMass + (p.tanks ?? (p.auto ? [] : p.defaultTanks)).reduce((m, t) => m + t.amount * density(t.resource), 0),
+    0,
+  );
+}
+
 const density = (resource: string): number => MOCK_CATALOG.resources.find((r) => r.name === resource)?.density ?? 0;
 
 /** A part's rated figures (POW-28): its definition's, and its cryocoolers
@@ -835,6 +1006,8 @@ interface MockDef {
   power?: [number, number][];
   /** Battery, joules. */
   battery?: number;
+  /** A procedural part: the kind of its shape (SHAPES). */
+  shape?: ShapeKind;
 }
 /** PowerDeviceKind, as numbers (nova_topics.proto). */
 const K = { LOAD: 1, SOLAR_PANEL: 3, FUEL_CELL: 4, CRYOCOOLER: 5, LIGHT: 7, RTG: 8, REACTION_WHEEL: 9, ION_ENGINE: 10, RADIATOR_PUMP: 11, LANDING_LEG: 12 } as const;
@@ -883,6 +1056,10 @@ const CATALOGUE: Record<string, MockDef> = {
   // The flight script's vessel's engines (world.ts), under its names.
   vacEngine: d('propulsion.vacuum.hydrolox', 'LV-H Vacuum Engine', 'engine', 450, { burns: [['Liquid Hydrogen', 60], ['Liquid Oxygen', 21]], kn: 30, isp: 440, class: 'vacuum' }),
   boosterEngine: d('propulsion.booster.kerolox', 'LV-T45 Engine', 'engine', 1500, { burns: KEROLOX, kn: 215, isp: 315, class: 'booster', gimbal: 3 }),
+  // Nova's own parts (data/Parts/Nova): a payload's stand-in, whose mass
+  // is its `mass_kg`, and the marker of where a payload craft is mounted.
+  NovaPayload: d('payload.payload', 'Payload', 'plain', 2000, { shape: 'payload' }),
+  NovaPayloadAdapter: d('payload.payload', 'Payload Adapter', 'plain', 0, { shape: 'adapter' }),
   // A part Nova has no definition for.
   unknownPod: d('', 'Mk1-3 Command Pod', 'command', 0),
 };
@@ -916,6 +1093,9 @@ function catalogueParts() {
           : undefined,
         ratedPower: ratedPower({ power: (def.power ?? []).map(([kind, watts]) => ({ kind, watts })) }, fixed ? tanks : []),
         batteryCapacity: def.battery ?? 0,
+        shape: def.shape
+          ? { kind: def.shape, dims: SHAPES[def.shape].map(([key, min, max, defaultValue]) => ({ key, min, max, defaultValue })) }
+          : undefined,
       };
     });
 }
@@ -950,6 +1130,7 @@ class Builder {
       gimbal: CATALOGUE[def].gimbal ?? 0,
       power: power.map(([kind, watts]) => ({ kind, watts })),
       battery,
+      shapeKind: CATALOGUE[def].shape,
     });
     return id;
   }
@@ -985,7 +1166,7 @@ class Builder {
 
 export const CRAFT_FIXTURES = [
   'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks', 'engines', 'no-engine',
-  'boosters', 'fed', 'amounts', 'power',
+  'boosters', 'fed', 'amounts', 'power', 'launcher', 'lander',
 ] as const;
 export type CraftFixture = (typeof CRAFT_FIXTURES)[number];
 
@@ -1186,6 +1367,35 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
         if (ring) b.ring(ring, tank, ['radial', 'tank', 'hammer', '^sepratron', '^sepratron']);
         if (level < engines.length - 1) on = b.add(level < 4 ? 'decoupler' : 'bigDecoupler', on);
       });
+      b.craft.stageByDefault();
+      return b.craft;
+    }
+
+    case 'launcher': {
+      // A launcher (one Payload part, so one slot): a core stage, then a
+      // decoupler that lets the payload go once the core has burnt out. The
+      // Payload 2.5 m by 4 m (its defaults), rated for 3 t.
+      const b = new Builder('Kerbal X');
+      const core = b.add('probe');
+      const tank = b.add('bigTank', core);
+      const main = b.add('swivel', tank);
+      const sep = b.add('bigDecoupler', core);
+      const payload = b.add('NovaPayload', sep);
+      b.craft.arrange([[main], [sep]]);
+      b.craft.setPartShape(payload, { mass_kg: 3000 });
+      return b.craft;
+    }
+
+    case 'lander': {
+      // A payload craft: its one Payload Adapter under its engine, 2.5 m,
+      // where a launcher's 2.5 m decoupler takes it.
+      const b = new Builder('Mun Lander II');
+      const core = b.add('probe');
+      const tank = b.add('tank', core);
+      const engine = b.add('terrier', tank);
+      const adapter = b.add('NovaPayloadAdapter', engine);
+      b.craft.setPartShape(adapter, { diameter_m: 2.5 });
+      b.craft.parts[tank - 1].tanks = MockCraft.engineLoadout(b.craft.parts[tank - 1].tankVolume, b.craft.parts[engine - 1]);
       b.craft.stageByDefault();
       return b.craft;
     }

@@ -14,7 +14,7 @@
 //
 // The only thing the player can change is a cryocooler stage.
 
-import { buildCraftFixture, MOCK_CATALOG, MockCraft, type CraftError } from './craft';
+import { buildCraftFixture, dimension, loadedMass, MockCraft, nodeSize, type CraftError } from './craft';
 import { MockStaging, type StagedPart } from './staging';
 import {
   MockBus, battery, coolerWatts, deploy, fuelCell, hasCooler, noOutput, rtgFactor,
@@ -71,10 +71,41 @@ export type Change =
   | { kind: 'vessels'; upserted: number[]; removed: number[] }
   | { kind: 'craft' }
   | { kind: 'craft-files' }
+  | { kind: 'launch-setup' }
   | { kind: 'structure'; vessel: number }
   | { kind: 'staging'; vessel: number }
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] }
   | { kind: 'power'; vessel: number; parts: number[]; removed: number[] };
+
+/** What a mission is launched from (LaunchDraft). */
+export interface LaunchDraft {
+  launcher: string;
+  payloads: string[];
+  name: string;
+}
+
+/** A slot of a launcher and the checks of the craft chosen for it
+ *  (LaunchSlot). */
+interface MockSlot {
+  slot: number;
+  position: string;
+  diameter: number;
+  length: number;
+  ratingKg: number;
+  craft: string;
+  massKg: number;
+  outside: { part: string; metres: number }[];
+  adapterDiameter: number;
+  interfaceMismatch: boolean;
+}
+
+interface Mission {
+  launcherTitle: string;
+  slots: MockSlot[];
+  defaultName: string;
+  /** The craft that would go up, or why none can. */
+  craft: MockCraft | string;
+}
 
 function tank(
   index: number, resource: string, capacity: number,
@@ -552,10 +583,14 @@ export class MockWorld {
 
   /** Put a few crafts on the shelf, as a player some way into a game
    *  would have; `false` empties it. A dev and test convenience. */
-  seedCraftFiles(on: boolean): void {
+  seedCraftFiles(on: boolean | 'launch'): void {
     this.craftFiles.clear();
     if (on) {
-      for (const name of ['three-stage', 'two-stage', 'large', 'tanks', 'satellite', 'engines']) {
+      // `launch`: for the Launch dialog, "Kerbal X" is a launcher with one
+      // payload slot, and "Mun Lander II" a payload craft for it.
+      const names = ['three-stage', 'two-stage', 'large', 'tanks', 'satellite', 'engines'];
+      if (on === 'launch') names.push('launcher', 'lander');
+      for (const name of names) {
         const craft = buildCraftFixture(name);
         if (craft) {
           this.craftFiles.set(craft.name, craft);
@@ -601,14 +636,145 @@ export class MockWorld {
         parts: c.craftParts().length,
         stages: c.stages.filter((s) => s.parts.length > 0).length,
         dryMass: c.craftParts().reduce((a, p) => a + p.dryMass, 0),
-        loadedMass: c.craftParts().reduce(
-          (a, p) => a + p.dryMass + (p.tanks ?? (p.auto ? [] : p.defaultTanks)).reduce((m, t) => m + t.amount * (MOCK_CATALOG.resources.find((r) => r.name === t.resource)?.density ?? 0), 0),
-          0,
-        ),
+        loadedMass: loadedMass(c),
         description: c.description,
         savedAt: BigInt(this.savedAt.get(name) ?? 0),
+        payloadSlots: c.payloadSlots().length,
+        adapters: c.payloadAdapters().length,
+        adapterDiameter: c.payloadAdapters().length === 1 ? dimension(c.payloadAdapters()[0], 'diameter_m') : 0,
       })),
     };
+  }
+
+  // ---- The Launch dialog (core.rs `mission`, `launch_setup`) ----------------
+
+  /** The launch being set up (SetLaunchDraft); none until one is set and
+   *  again once it is launched. */
+  launchDraft: LaunchDraft | undefined;
+  /** What went up in each slot of a launcher, by the launcher's file name
+   *  ('' the editor's document by its name), in this session. */
+  private lastPayloads = new Map<string, string[]>();
+  /** The missions launched (the mock flies none of them). */
+  readonly launched: { name: string; parts: number; launcher: string; payloads: string[] }[] = [];
+
+  private launcherKey(launcher: string): string {
+    return launcher || this.craft?.name || '';
+  }
+
+  /** Set the draft (SetLaunchDraft). Another launcher than the draft's has
+   *  each slot it leaves empty filled with what went up in it last. */
+  setLaunchDraft(draft: LaunchDraft): string | undefined {
+    if (draft.payloads.length > 1024) return 'a launch has at most 1024 payloads';
+    const payloads = [...draft.payloads];
+    if (!this.launchDraft || this.launchDraft.launcher !== draft.launcher) {
+      const last = this.lastPayloads.get(this.launcherKey(draft.launcher)) ?? [];
+      while (payloads.length < last.length) payloads.push('');
+      last.forEach((name, i) => { if (!payloads[i]) payloads[i] = name; });
+    }
+    this.launchDraft = { launcher: draft.launcher, payloads, name: draft.name };
+    this.changes.push({ kind: 'launch-setup' });
+    return undefined;
+  }
+
+  /** The mission a draft names: the launcher, each slot's contract and
+   *  checks, and the craft that would go up or the first reason it cannot,
+   *  in the server's words. */
+  mission(draft: LaunchDraft): Mission {
+    const m: Mission = { launcherTitle: '', slots: [], defaultName: '', craft: '' };
+    let launcher: MockCraft;
+    if (draft.launcher === '') {
+      if (!this.craft) return { ...m, craft: 'no craft is open in the editor' };
+      if (this.craft.problem()) return { ...m, craft: `the craft cannot be launched: ${this.craft.problem()}` };
+      launcher = this.craft;
+    } else {
+      const file = this.craftFiles.get(draft.launcher);
+      if (!file) return { ...m, craft: `No craft file named ${draft.launcher}` };
+      if (file.problem()) return { ...m, craft: `the craft cannot be launched: ${file.problem()}` };
+      launcher = file;
+    }
+    m.launcherTitle = launcher.name;
+    const stands = launcher.payloadSlots();
+    let problem: string | undefined;
+    const chosen: string[] = [];
+    const payloads: MockCraft[] = [];
+    stands.forEach((stand, i) => {
+      const name = draft.payloads[i] ?? '';
+      // The mock has no attach nodes: every Payload sits on top, and its
+      // interface is its own diameter's node size.
+      const slot: MockSlot = {
+        slot: i, position: 'top',
+        diameter: dimension(stand, 'diameter_m'), length: dimension(stand, 'length_m'), ratingKg: dimension(stand, 'mass_kg'),
+        craft: name, massKg: 0, outside: [], adapterDiameter: 0, interfaceMismatch: false,
+      };
+      m.slots.push(slot);
+      if (!name) {
+        problem ??= `Payload ${i + 1} has no craft`;
+        return;
+      }
+      const file = this.craftFiles.get(name);
+      chosen.push(file?.name ?? name);
+      if (!file) {
+        problem ??= `No craft file named ${name}`;
+        return;
+      }
+      const adapters = file.payloadAdapters();
+      if (adapters.length === 1) slot.adapterDiameter = dimension(adapters[0], 'diameter_m');
+      const stripped = file.stripAdapter();
+      if (typeof stripped === 'string') {
+        problem ??= stripped;
+        return;
+      }
+      slot.massKg = loadedMass(stripped);
+      slot.interfaceMismatch = nodeSize(slot.adapterDiameter) !== nodeSize(slot.diameter);
+      payloads.push(stripped);
+    });
+    m.defaultName = chosen.length === 1 ? `${chosen[0]} on ${m.launcherTitle}` : m.launcherTitle;
+    const name = draft.name.trim() === '' ? m.defaultName : draft.name;
+    if (problem) m.craft = problem;
+    else if (stands.length > 0) m.craft = MockCraft.compose(launcher, payloads, name);
+    else if (launcher.payloadAdapters().length > 0) {
+      // A payload craft goes up alone, without its adapter.
+      const alone = launcher.stripAdapter();
+      if (typeof alone !== 'string') alone.name = name;
+      m.craft = alone;
+    } else {
+      m.craft = launcher.copy();
+      m.craft.name = name;
+    }
+    return m;
+  }
+
+  /** The LAUNCH_SETUP payload, or undefined while no launch is set up. */
+  launchSetupPayload() {
+    const draft = this.launchDraft;
+    if (!draft) return undefined;
+    const m = this.mission(draft);
+    const composed = typeof m.craft === 'string' ? undefined : m.craft;
+    const preview = composed?.preview();
+    return {
+      draft: { ...draft, payloads: [...draft.payloads] },
+      launcherTitle: m.launcherTitle,
+      slots: m.slots,
+      defaultName: m.defaultName,
+      stages: composed && preview && !preview.problem
+        ? preview.stages.map((p, i) => ({ id: i + 1, parts: [], looseParts: 0, preview: p }))
+        : [],
+      mass: composed ? loadedMass(composed) : 0,
+      launchable: composed !== undefined,
+      problem: typeof m.craft === 'string' ? m.craft : '',
+    };
+  }
+
+  /** Launch a mission (LaunchMission): refused, changing nothing, while it
+   *  cannot be launched. The mock records it and flies nothing. */
+  launchMission(draft: LaunchDraft): string | undefined {
+    const m = this.mission(draft);
+    if (typeof m.craft === 'string') return m.craft;
+    this.launched.push({ name: m.craft.name, parts: m.craft.craftParts().length, launcher: draft.launcher, payloads: [...draft.payloads] });
+    this.lastPayloads.set(this.launcherKey(draft.launcher), draft.payloads.slice(0, m.slots.length));
+    this.launchDraft = undefined;
+    this.changes.push({ kind: 'launch-setup' });
+    return undefined;
   }
 
   /** Open a craft fixture in the editor; a name that is not one closes it. */

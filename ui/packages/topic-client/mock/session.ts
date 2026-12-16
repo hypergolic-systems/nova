@@ -219,7 +219,7 @@ export class MockSession {
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
-      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds'
+      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds' || cmd.op.case === 'setPartShape'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -239,6 +239,7 @@ export class MockSession {
               )
             : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks, op.value.automatic)
             : op.case === 'setTankFeeds' ? craft.setTankFeeds(op.value.parts, op.value.stages)
+            : op.case === 'setPartShape' ? craft.setPartShape(op.value.part, op.value.dims)
             : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
@@ -283,6 +284,15 @@ export class MockSession {
         : why.startsWith('there is no craft named') ? CommandStatus.UNKNOWN_TARGET
         : why.startsWith('there is already') ? CommandStatus.REFUSED
         : CommandStatus.INVALID_ARGUMENT;
+      message = why ?? '';
+    }
+    else if (cmd.op.case === 'setLaunchDraft' || cmd.op.case === 'launchMission') {
+      // The Launch dialog (LAUNCH_SETUP). The mock has no scenes: a mission
+      // may be launched from anywhere, and nothing flies.
+      const draft = cmd.op.value.draft ?? { launcher: '', payloads: [], name: '' };
+      const plain = { launcher: draft.launcher, payloads: [...draft.payloads], name: draft.name };
+      const why = cmd.op.case === 'setLaunchDraft' ? this.world.setLaunchDraft(plain) : this.world.launchMission(plain);
+      status = !why ? CommandStatus.OK : cmd.op.case === 'setLaunchDraft' ? CommandStatus.INVALID_ARGUMENT : CommandStatus.REFUSED;
       message = why ?? '';
     }
     else if (cmd.op.case === 'editorAction') {
@@ -363,10 +373,16 @@ export class MockSession {
             removed: change.removed,
           },
         });
+      // A launch being set up is worked out again whenever what it names
+      // may have changed: the open document or the craft files.
       case 'craft':
-        return topic.kind === TopicKind.EDITOR_CRAFT ? this.snapshot(sub, topic) : undefined;
+        return topic.kind === TopicKind.EDITOR_CRAFT || (topic.kind === TopicKind.LAUNCH_SETUP && this.world.launchDraft)
+          ? this.snapshot(sub, topic) : undefined;
       case 'craft-files':
-        return topic.kind === TopicKind.CRAFT_FILES ? this.snapshot(sub, topic) : undefined;
+        return topic.kind === TopicKind.CRAFT_FILES || (topic.kind === TopicKind.LAUNCH_SETUP && this.world.launchDraft)
+          ? this.snapshot(sub, topic) : undefined;
+      case 'launch-setup':
+        return topic.kind === TopicKind.LAUNCH_SETUP ? this.snapshot(sub, topic) : undefined;
       case 'structure':
         // A change of structure is a change of staging too.
         return (topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_STAGING) && topic.id === change.vessel
@@ -456,6 +472,10 @@ export class MockSession {
         return w.serveCatalog ? data(sub, false, { case: 'catalog', value: MOCK_CATALOG }) : absent(sub);
       case TopicKind.CRAFT_FILES:
         return data(sub, false, { case: 'craftFiles', value: w.craftFilesPayload() });
+      case TopicKind.LAUNCH_SETUP: {
+        const setup = w.launchSetupPayload();
+        return setup ? data(sub, false, { case: 'launchSetup', value: setup }) : absent(sub);
+      }
       case TopicKind.EDITOR_CRAFT:
         // Never a delta: the whole document, every time.
         return w.craft ? data(sub, false, { case: 'editorCraft', value: w.craft.payload() }) : absent(sub);
