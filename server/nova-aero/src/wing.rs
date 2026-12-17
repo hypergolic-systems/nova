@@ -50,6 +50,14 @@ const OSWALD_REYNOLDS: f64 = 1e7;
 /// The profile drag's skin friction: two faces, 1.1 for thickness (study
 /// §5.D.1).
 pub const PROFILE_SKIN_FACTOR: f64 = 2.2;
+/// A group of panels is a whole wing when its ends reach past the vessel's
+/// centre on both sides by this share of its span, and by at least
+/// [`WHOLE_WING_MARGIN_M`]: a root that sits a little across the
+/// centreline (a panel rooted at the middle of a thin body, a few
+/// centimetres of placement) is still a half-wing's, while two halves
+/// joined across the centre reach out on each side by about half the span.
+pub const WHOLE_WING_MARGIN: f64 = 0.05;
+pub const WHOLE_WING_MARGIN_M: f64 = 0.05;
 /// A half-wing is ahead of another when its aerodynamic centre is this far
 /// ahead along the vessel's axis (Decision 10).
 const AHEAD_M: f64 = 0.1;
@@ -357,10 +365,14 @@ fn overlap(points: &[V3], dir: V3, lo: f64, hi: f64) -> f64 {
 /// A half-wing's span `b` is the extent of its panels' root and tip
 /// mid-chord points along its span direction (so panels joined chordwise
 /// add area, not span), and its aspect ratio `2b²/S`, reflected across the
-/// body (Decision 9). A group whose panels span both ways (a panel's span
-/// direction against the first's: the two halves joined to each other
-/// across the centreline) is a whole wing: `b` is tip to tip and its
-/// aspect ratio `b²/S`.
+/// body (Decision 9). A group whose ends lie on both sides of the vessel's
+/// centre (the point of `model_axis`, through the vessel's origin, nearest
+/// the group's centre, projected on the span line), each by more than
+/// [`WHOLE_WING_MARGIN`] of `b` and at least [`WHOLE_WING_MARGIN_M`], is a
+/// whole wing (two halves joined to each other across the centreline): `b`
+/// is tip to tip and its aspect ratio `b²/S`. Which way a panel's span
+/// points plays no part: a panel turned over or drawn mirrored on one side
+/// is still a half-wing's.
 ///
 /// Downwash (Decision 10, audit row 26): for each other half-wing U whose
 /// centre is more than 0.1 m ahead of this one's W along `model_axis`,
@@ -383,6 +395,7 @@ pub fn wing_coeffs(
         .iter()
         .map(|p| p.wing.as_ref().and_then(panel))
         .collect();
+    let axis = unit(model_axis);
     let groups = half_wings(parts);
     let mut group_of = vec![usize::MAX; parts.len()];
     let mut halves = Vec::with_capacity(groups.len());
@@ -401,7 +414,6 @@ pub fn wing_coeffs(
             first.pose.rotate(first_panel.span),
         );
         let (mut ac, mut normal, mut span) = ([0.0; 3], [0.0; 3], [0.0; 3]);
-        let mut whole = false;
         let mut ends = Vec::with_capacity(2 * members.len());
         for &i in members {
             let (part, p) = (&parts[i], panels[i].as_ref().expect("a wing"));
@@ -410,9 +422,7 @@ pub fn wing_coeffs(
             let n = part.pose.rotate(p.normal);
             normal = add(normal, scale(n, w * dot(n, n0).signum()));
             let s = part.pose.rotate(p.span);
-            let along = dot(s, s0);
-            whole |= along < 0.0;
-            span = add(span, scale(s, w * along.signum()));
+            span = add(span, scale(s, w * dot(s, s0).signum()));
             ends.push(part.pose.apply(p.root_mid));
             ends.push(part.pose.apply(p.tip_mid));
         }
@@ -426,6 +436,11 @@ pub fn wing_coeffs(
         } else {
             longest
         };
+        // Where the vessel's centre is on the span line.
+        let centre = dot(scale(axis, dot(ac, axis)), span);
+        let margin = (WHOLE_WING_MARGIN * b).max(WHOLE_WING_MARGIN_M);
+        let whole = along.iter().any(|x| *x < centre - margin)
+            && along.iter().any(|x| *x > centre + margin);
         let (semispan_m, reflected) = if whole { (b / 2.0, 1.0) } else { (b, 2.0) };
         let aspect_ratio = (reflected * b * b / area).clamp(MIN_ASPECT_RATIO, MAX_ASPECT_RATIO);
         let slope = members
@@ -446,7 +461,6 @@ pub fn wing_coeffs(
         });
     }
 
-    let axis = unit(model_axis);
     let downwash: Vec<f64> = halves
         .iter()
         .enumerate()
@@ -727,6 +741,28 @@ mod tests {
             c[1].as_ref().unwrap().aspect_ratio,
             lone(panel()).aspect_ratio
         );
+        // On one side, an outer panel turned 180° about its normal, or drawn
+        // mirrored, spans back toward the root: still one half-wing, 4 m.
+        let turned_over = Pose {
+            position: [-4.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 1.0, 0.0],
+        };
+        let mut drawn_mirrored = panel();
+        drawn_mirrored.mirrored = true;
+        for outer in [
+            wing_part(3, 2, turned_over, panel()),
+            wing_part(3, 2, at([-4.0, 0.0, 0.0]), drawn_mirrored),
+        ] {
+            let parts = vec![
+                body_part(1),
+                wing_part(2, 1, Pose::IDENTITY, panel()),
+                outer,
+            ];
+            assert_eq!(half_wings(&parts), vec![vec![1, 2]]);
+            let c = coeffs(parts);
+            let ar = c[1].as_ref().unwrap().aspect_ratio;
+            assert!((ar - 2.0 * 4.0 * 4.0 / 4.0).abs() < 1e-12, "AR {ar}");
+        }
         // Panels not joined to each other (both on the body) stay apart.
         let apart = vec![
             body_part(1),
