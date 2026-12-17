@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::world::PartId;
 
+pub mod actuators;
 pub mod mass;
 
 /// A part's pose relative to the vessel's root, in the root's axes.

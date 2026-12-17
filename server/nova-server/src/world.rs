@@ -1107,6 +1107,22 @@ pub fn tank_feeds_stage(tank_stage: i32, feeds: &[i32], consumer_stage: i32) -> 
     tank_stage == consumer_stage || feeds.contains(&consumer_stage)
 }
 
+/// Whether propellant reaches an RCS part at `ut` (ENG-19): every
+/// propellant of its nozzles is held above zero by some tank that feeds the
+/// stage the part is discarded with ([`tank_feeds_stage`], the engines' rule;
+/// the stage a tank on that part would have).
+pub fn rcs_has_propellant(vessel: &Vessel, part: &Part, ut: f64) -> bool {
+    let Some(rcs) = part.def().and_then(|d| d.rcs.as_ref()) else { return false };
+    let stages = vessel.discard_stages();
+    let Some(&stage) = stages.get(&part.id) else { return false };
+    rcs.propellants.iter().all(|propellant| {
+        vessel.parts.iter().any(|tank_part| {
+            stages.get(&tank_part.id).is_some_and(|&tank_stage| tank_feeds_stage(tank_stage, &tank_part.feeds, stage))
+                && tank_part.tanks.iter().any(|t| t.resource == propellant.resource && t.level.at(ut, t.capacity) > 0.0)
+        })
+    })
+}
+
 /// The demand an engine puts on its propellants, 0 to 1. A liquid engine
 /// that has been staged follows its vessel's throttle. A solid motor burns
 /// at full from the moment it is staged until its propellant is gone,
