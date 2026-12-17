@@ -73,6 +73,8 @@ fn sane(v: f64) -> bool {
 /// Whether every number of the problem is one HiGHS can take.
 fn sane_problem(acts: &Actuators, vectors: &[[f64; 3]]) -> bool {
     acts.columns.iter().all(|c| c.torque.iter().chain(&c.force).chain([&c.lo, &c.hi]).all(|&v| sane(v)) && c.lo <= c.hi)
+        && acts.columns.iter().filter(|c| c.tier == TIER_WHEEL).all(|c| c.lo.abs().max(c.hi.abs()) > 0.0)
+        && acts.wheel_supply.values().all(|&v| sane(v) && v >= 0.0)
         && vectors.iter().flatten().all(|&v| sane(v))
 }
 
@@ -111,12 +113,14 @@ impl Model {
     fn new(acts: &Actuators, engine_torque: [f64; 3], t_coef: [f64; 3], f_coef: [f64; 3], with_abs: bool) -> Model {
         let mut h = Highs::new();
         let x: Vec<ColIdx> = acts.columns.iter().map(|c| h.add_column(0.0, c.lo, c.hi)).collect();
-        let abs = acts
+        let abs: Vec<Option<ColIdx>> = acts
             .columns
             .iter()
             .zip(&x)
             .map(|(c, &xj)| {
-                (with_abs && c.tier != TIER_RCS).then(|| {
+                // A wheel limited by its supply needs them for its row.
+                let limited = c.tier == TIER_WHEEL && acts.wheel_supply.contains_key(&c.part);
+                ((with_abs && c.tier != TIER_RCS) || limited).then(|| {
                     let a = h.add_column(0.0, 0.0, c.lo.abs().max(c.hi.abs()));
                     row(&mut h, 0.0, INFINITY, &[(a, 1.0), (xj, -1.0)]);
                     row(&mut h, 0.0, INFINITY, &[(a, 1.0), (xj, 1.0)]);
@@ -124,6 +128,20 @@ impl Model {
                 })
             })
             .collect();
+        // A wheel short of power: its axes together within its supply
+        // (POW-22), `Σ |x_j| / rated_j <= supply`.
+        for (part, supply) in &acts.wheel_supply {
+            let coeffs: Vec<(ColIdx, f64)> = acts
+                .columns
+                .iter()
+                .zip(&abs)
+                .filter(|(c, _)| c.tier == TIER_WHEEL && c.part == *part)
+                .filter_map(|(c, a)| Some(((*a)?, 1.0 / c.lo.abs().max(c.hi.abs()))))
+                .collect();
+            if !coeffs.is_empty() {
+                row(&mut h, -INFINITY, *supply, &coeffs);
+            }
+        }
         let s_t = h.add_column(0.0, 0.0, 0.0);
         let s_f = h.add_column(0.0, 0.0, 0.0);
         let tp = [0; 3].map(|_| h.add_column(1.0, 0.0, INFINITY));
@@ -488,7 +506,7 @@ mod tests {
             }
         }
         let engine_torque = if engines > 0 { scale(unit(rng), rng.uniform(0.0, 800.0)) } else { [0.0; 3] };
-        Craft { acts: Actuators { columns }, engine_torque, axes }
+        Craft { acts: Actuators { columns, ..Default::default() }, engine_torque, axes }
     }
 
     /// What is left of the engines' lean once gimbals and wheels have
@@ -542,7 +560,7 @@ mod tests {
         let mut columns = vec![gimbal(1, 0, [-1e4, 0.0, 0.0], 0.1), gimbal(1, 1, [0.0, 0.0, 2e3], 0.1)];
         columns.extend(wheels(2, 600.0, &IDENTITY));
         columns.extend(symmetric_rcs(3, 500.0));
-        let acts = Actuators { columns };
+        let acts = Actuators { columns, ..Default::default() };
         let lean = [500.0, 500.0, 0.0];
         let alloc = allocate(&acts, lean, &Demand::default());
         let (t, f) = net(&acts, lean, &alloc);
@@ -556,7 +574,7 @@ mod tests {
 
     #[test]
     fn ctl_15_uncancellable_lean_left_for_sas() {
-        let acts = Actuators { columns: symmetric_rcs(1, 500.0) };
+        let acts = Actuators { columns: symmetric_rcs(1, 500.0), ..Default::default() };
         let lean = [300.0, -200.0, 50.0];
         let alloc = allocate(&acts, lean, &Demand::default());
         assert!(tier_values(&acts, &alloc, TIER_RCS).iter().all(|&x| x == 0.0), "{alloc:?}");
@@ -597,7 +615,7 @@ mod tests {
     fn ctl_17_rotation_before_translation() {
         let mut rng = Rng::new(0xC7171);
         for _ in 0..100 {
-            let acts = Actuators { columns: symmetric_rcs(1, rng.uniform(100.0, 1000.0)) };
+            let acts = Actuators { columns: symmetric_rcs(1, rng.uniform(100.0, 1000.0)), ..Default::default() };
             let torque = scale(unit(&mut rng), 1e5);
             let force = scale(unit(&mut rng), 1e5);
             let both = net(&acts, [0.0; 3], &allocate(&acts, [0.0; 3], &Demand { torque, force }));
@@ -611,7 +629,7 @@ mod tests {
     fn ctl_18_a_wheel_before_rcs() {
         let mut columns = wheels(1, 100.0, &IDENTITY);
         columns.extend(symmetric_rcs(2, 500.0));
-        let acts = Actuators { columns };
+        let acts = Actuators { columns, ..Default::default() };
         let demand = Demand { torque: [60.0, -30.0, 40.0], force: [0.0; 3] };
         let alloc = allocate(&acts, [0.0; 3], &demand);
         assert!(tier_values(&acts, &alloc, TIER_RCS).iter().all(|&x| x == 0.0), "{alloc:?}");
@@ -619,11 +637,40 @@ mod tests {
     }
 
     #[test]
+    fn pow_22_a_wheel_short_of_power_gives_its_supply_over_its_axes_together() {
+        // POW-22: with its store empty a wheel gives, over its three axes
+        // together, no more than the bus keeps up; one axis alone keeps its
+        // rated bound; the authority on an axis is the supply's share.
+        let supply = 0.4;
+        let mut acts = Actuators { columns: wheels(1, 100.0, &IDENTITY), ..Default::default() };
+        acts.wheel_supply.insert(1, supply);
+        let wheel_share = |alloc: &Allocation| alloc.parts[&1].wheel.iter().map(|t| t.abs() / 100.0).sum::<f64>();
+        let alloc = allocate(&acts, [0.0; 3], &Demand { torque: [100.0, -100.0, 100.0], force: [0.0; 3] });
+        assert!(wheel_share(&alloc) <= supply + 1e-9, "{alloc:?}");
+        assert!(wheel_share(&alloc) >= supply - 1e-6, "all it has: {alloc:?}");
+        // The direction asked for is kept (CTL-17).
+        let w = alloc.parts[&1].wheel;
+        assert!((w[0] + w[1]).abs() < 1e-6 && (w[0] - w[2]).abs() < 1e-6 && w[0] > 0.0, "{w:?}");
+        let auth = authority(&acts, [0.0; 3], &IDENTITY);
+        for a in 0..3 {
+            assert!((auth.torque_pos[a] - supply * 100.0).abs() < 1e-6 && (auth.torque_neg[a] - supply * 100.0).abs() < 1e-6, "{auth:?}");
+        }
+        // Charged: every axis at its rating at once.
+        acts.wheel_supply.clear();
+        let alloc = allocate(&acts, [0.0; 3], &Demand { torque: [100.0, -100.0, 100.0], force: [0.0; 3] });
+        assert!((wheel_share(&alloc) - 3.0).abs() < 1e-6, "{alloc:?}");
+        // Nothing from the bus: nothing.
+        acts.wheel_supply.insert(1, 0.0);
+        let alloc = allocate(&acts, [0.0; 3], &Demand { torque: [100.0, 0.0, 0.0], force: [0.0; 3] });
+        assert!(wheel_share(&alloc) <= 1e-9, "{alloc:?}");
+    }
+
+    #[test]
     fn ctl_18_a_gimbal_before_wheels_and_rcs() {
         let mut columns = vec![gimbal(1, 0, [1e4, 0.0, 0.0], 0.1), gimbal(1, 1, [0.0, 1e4, 0.0], 0.1)];
         columns.extend(wheels(2, 100.0, &IDENTITY));
         columns.extend(symmetric_rcs(3, 500.0));
-        let acts = Actuators { columns };
+        let acts = Actuators { columns, ..Default::default() };
         let demand = Demand { torque: [600.0, -300.0, 0.0], force: [0.0; 3] };
         let alloc = allocate(&acts, [0.0; 3], &demand);
         assert!(tier_values(&acts, &alloc, TIER_WHEEL).iter().all(|&x| x == 0.0), "{alloc:?}");
@@ -633,7 +680,7 @@ mod tests {
 
     #[test]
     fn ctl_16_pure_translation_no_torque() {
-        let acts = Actuators { columns: symmetric_rcs(1, 500.0) };
+        let acts = Actuators { columns: symmetric_rcs(1, 500.0), ..Default::default() };
         for force in [[300.0, 0.0, 0.0], [0.0, -700.0, 200.0], [100.0, 100.0, 900.0]] {
             let alloc = allocate(&acts, [0.0; 3], &Demand { torque: [0.0; 3], force });
             let (t, f) = net(&acts, [0.0; 3], &alloc);
@@ -644,7 +691,7 @@ mod tests {
 
     #[test]
     fn ctl_19_gimbals_give_no_force() {
-        let acts = Actuators { columns: vec![gimbal(1, 0, [1e4, 0.0, 0.0], 0.1), gimbal(1, 1, [0.0, 1e4, 0.0], 0.1)] };
+        let acts = Actuators { columns: vec![gimbal(1, 0, [1e4, 0.0, 0.0], 0.1), gimbal(1, 1, [0.0, 1e4, 0.0], 0.1)], ..Default::default() };
         let auth = authority(&acts, [0.0; 3], &IDENTITY);
         assert_eq!((auth.force_pos, auth.force_neg), ([0.0; 3], [0.0; 3]));
         assert!((auth.torque_pos[0] - 1e3).abs() < 1e-6 && (auth.torque_neg[1] - 1e3).abs() < 1e-6, "{auth:?}");
@@ -673,7 +720,7 @@ mod tests {
         // A gimbal giving 1000 N m each way about x, cancelling a lean of
         // 400 N m about +x: 1400 N m is left toward +x (the lean helping) and
         // 600 N m toward -x.
-        let acts = Actuators { columns: vec![gimbal(1, 0, [-1e4, 0.0, 0.0], 0.1)] };
+        let acts = Actuators { columns: vec![gimbal(1, 0, [-1e4, 0.0, 0.0], 0.1)], ..Default::default() };
         let auth = authority(&acts, [400.0, 0.0, 0.0], &IDENTITY);
         assert!((auth.torque_pos[0] - 1400.0).abs() < 1e-6, "{auth:?}");
         assert!((auth.torque_neg[0] - 600.0).abs() < 1e-6, "{auth:?}");
@@ -689,7 +736,7 @@ mod tests {
         let axes = random_axes(&mut rng);
         let mut columns = wheels(1, 50.0, &axes);
         columns.extend(symmetric_rcs(2, 400.0));
-        let acts = Actuators { columns };
+        let acts = Actuators { columns, ..Default::default() };
         let auth = authority(&acts, [0.0; 3], &axes);
         for a in 0..3 {
             for t in [auth.torque_pos[a], auth.torque_neg[a]] {
@@ -717,7 +764,7 @@ mod tests {
 
     #[test]
     fn hostile_numbers_give_zero_not_a_panic() {
-        let acts = Actuators { columns: symmetric_rcs(1, 500.0) };
+        let acts = Actuators { columns: symmetric_rcs(1, 500.0), ..Default::default() };
         for bad in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1e300] {
             let alloc = allocate(&acts, [0.0; 3], &Demand { torque: [bad, 0.0, 0.0], force: [0.0; 3] });
             assert!(alloc.parts.values().all(|s| s.rcs.iter().all(|&x| x == 0.0)), "{alloc:?}");

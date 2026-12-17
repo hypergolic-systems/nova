@@ -113,6 +113,10 @@ fn catalog() -> nova_server::catalog::Catalog {
 
 impl Rig {
     fn new(name: &str) -> Rig {
+        Rig::with_catalog(name, catalog())
+    }
+
+    fn with_catalog(name: &str, catalog: nova_server::catalog::Catalog) -> Rig {
         let config = Config {
             data_dir: data_dir(name),
             dev: true,
@@ -124,7 +128,7 @@ impl Rig {
             log_path: String::new(),
         };
         let mut rig = Rig {
-            core: Core::with_catalog(config, catalog()),
+            core: Core::with_catalog(config, catalog),
             now: 0.0,
             seq: 0,
             ut: 0.0,
@@ -1030,32 +1034,7 @@ fn pow_22_wheel_store_empty_bus_short_limits_torque() {
     // POW-22, CTL-20: no battery, and a generator that leaves 100 W of the
     // wheel's 250: once its store is empty the wheel gives the share of its
     // torque that the bus can keep up, and no more.
-    let config = Config {
-        data_dir: data_dir("wheel-short"),
-        dev: true,
-        dev_commands: true,
-        token: String::new(),
-        build: "b".into(),
-        instance: "i".into(),
-        topics_url: String::new(),
-        log_path: String::new(),
-    };
-    let mut rig = Rig {
-        core: Core::with_catalog(config, short_catalog()),
-        now: 0.0,
-        seq: 0,
-        ut: 0.0,
-        next_command: 1,
-        control: BTreeMap::new(),
-        results: Vec::new(),
-        last_frame: None,
-        outputs: BTreeMap::new(),
-    };
-    rig.feed(Input::ControlOpened(KSP));
-    rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
-    rig.feed(Input::TopicOpened(UI));
-    rig.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, ..Default::default() }));
-    rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+    let mut rig = Rig::with_catalog("wheel-short", short_catalog());
     let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "ctl-short".into(), ..Default::default() }));
     rig.fly(0.7, vec![unpacked(v, [0.0; 3])], None);
     let part = rig.part_named(v, "ctlWheelGen")[0];
@@ -1069,12 +1048,14 @@ fn pow_22_wheel_store_empty_bus_short_limits_torque() {
     let w = rig.core.world();
     let p = w.vessels[&v].part(part).unwrap();
     let store = p.wheel.clone().unwrap();
-    assert_eq!(store.level.at(w.ut, store.capacity), 0.0, "{store:?}");
+    assert!(store.level.at(w.ut, store.capacity) <= 1e-6 * store.capacity, "empty: {store:?}");
     let share = 100.0 / WHEEL_POWER;
-    assert!((p.devices.wheel - share).abs() < 1e-9, "{:?}", p.devices);
+    // Within the solver's tolerance: asking a hair under what the bus
+    // gives leaves the hair in the store.
+    assert!((p.devices.wheel - share).abs() < 1e-6 * share, "{:?}", p.devices);
     assert!(w.vessels[&v].in_control(&w.roster));
     let authority = w.vessels[&v].attitude.authority;
-    assert!((authority.torque_pos[0] - share * 1000.0).abs() < 1e-6, "{authority:?}");
+    assert!((authority.torque_pos[0] - share * 1000.0).abs() < 1e-3, "{authority:?}");
     assert!((rig.wheel(part)[0] - share * 1000.0).abs() < 1e-3, "{:?}", rig.wheel(part));
 }
 
@@ -1102,4 +1083,45 @@ fn pow_22_wheel_store_saved() {
     let ut = rig.core.world().ut;
     assert!((loaded.level.at(ut, loaded.capacity) - saved.level.at(ut, saved.capacity)).abs() < 1e-9, "{loaded:?} {saved:?}");
     assert_eq!(loaded.refilling, saved.refilling);
+}
+
+#[test]
+fn pow_22_wheel_store_empty_three_axes_get_what_is_paid_for() {
+    // POW-22, CTL-22: with its store empty and the bus giving 100 W of its
+    // 250, a wheel asked for full torque on all three axes gives, over the
+    // three together, only what the bus keeps up; and what it is booked
+    // is the energy of the torque KSP applied.
+    let mut rig = Rig::with_catalog("wheel-three", short_catalog());
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "ctl-short".into(), ..Default::default() }));
+    rig.fly(0.7, vec![unpacked(v, [0.0; 3])], None);
+    let part = rig.part_named(v, "ctlWheelGen")[0];
+    let all = Some(input([1.0, 1.0, 1.0, 0.0, 0.0, 0.0], 0.0));
+    let mut checked = 0;
+    // The step in which the store runs dry is booked as RCS running dry
+    // is (ENG-19): the solver gives what there is, and the next answer
+    // asks no more. Every step that starts with it empty is checked.
+    let mut was_empty = false;
+    for i in 1..=200 {
+        rig.fly(0.7 + 0.1 * i as f64, vec![unpacked(v, [0.0; 3])], all.clone());
+        let w = rig.core.world();
+        let p = w.vessels[&v].part(part).unwrap();
+        let store = p.wheel.clone().unwrap();
+        let empty = store.level.at(w.ut, store.capacity) <= 1e-6 * store.capacity;
+        if !std::mem::replace(&mut was_empty, empty) || !empty {
+            continue;
+        }
+        // Booked over the step just ended: the draw the solver gave is the
+        // energy of the applied torque, and the store pays none of it.
+        let applied: f64 = w.vessels[&v].attitude.applied.parts.get(&part).map_or(0.0, |s| s.wheel.iter().map(|t| t.abs() / 1000.0).sum());
+        assert!((p.devices.wheel - applied).abs() <= 1e-9 + 1e-6 * applied, "step {i}: drew {} for {applied}", p.devices.wheel);
+        assert!(store.level.rate.abs() <= 1e-6 * WHEEL_POWER, "the store pays nothing: {store:?}");
+        // The next answer is within what the bus keeps up.
+        let next = w.vessels[&v].attitude.sent.back().unwrap().1.parts.get(&part).map_or(0.0, |s| s.wheel.iter().map(|t| t.abs() / 1000.0).sum::<f64>());
+        assert!(next <= p.devices.wheel + 1e-9, "step {i}: asks {next}, the bus keeps up {}", p.devices.wheel);
+        checked += 1;
+    }
+    assert!(checked > 50, "{checked}");
+    let w = rig.core.world();
+    let share = 100.0 / WHEEL_POWER;
+    assert!((w.vessels[&v].part(part).unwrap().devices.wheel - share).abs() < 1e-6);
 }

@@ -47,6 +47,11 @@ pub struct Column {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Actuators {
     pub columns: Vec<Column>,
+    /// Reaction wheels limited by what the bus keeps up (POW-22): for each
+    /// such part, the most `Σ_axis |torque_axis| / rated_axis` it may give,
+    /// in its ratings. A wheel not named here is limited by its columns'
+    /// bounds alone.
+    pub wheel_supply: std::collections::BTreeMap<PartId, f64>,
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -139,23 +144,23 @@ pub fn engine_torque(vessel: &Vessel, mass: &MassProps) -> [f64; 3] {
     torque
 }
 
-/// The share of its rated torque a reaction wheel gives at `ut` (POW-22):
-/// all of it while its store holds charge (or it has no store), else what
-/// the bus keeps up with: what it draws with its store empty, in its
-/// ratings. Asking less than the bus gives fills the store again, and then
-/// it has all of it.
-fn wheel_supply(part: &Part, ut: f64) -> f64 {
-    match &part.wheel {
-        Some(w) if !(w.level.at(ut, w.capacity) > 0.0) => {
-            let share = part.devices.wheel;
-            if share.is_finite() {
-                share.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
-        _ => 1.0,
+/// The share of its capacity below which a wheel's store counts as empty.
+const WHEEL_EMPTY: f64 = 1e-6;
+
+/// What a reaction wheel can give at `ut`, in its ratings (POW-22): with
+/// its store empty, what the bus keeps up with, which is what it draws
+/// then; `None` (its rated torque on every axis at once) while its store
+/// holds charge or it has no store. Asking less than the bus gives fills
+/// the store again, and then it is unlimited again.
+fn wheel_supply(part: &Part, ut: f64) -> Option<f64> {
+    let w = part.wheel.as_ref()?;
+    // A store the bus is just keeping up with gathers the solver's
+    // tolerance, a hair a second: that is not charge to run from.
+    if w.level.at(ut, w.capacity) > WHEEL_EMPTY * w.capacity {
+        return None;
     }
+    let share = part.devices.wheel;
+    Some(if share.is_finite() { share.clamp(0.0, 3.0) } else { 0.0 })
 }
 
 /// Every actuator of `vessel` able to act at `ut`, as columns about
@@ -168,14 +173,16 @@ fn wheel_supply(part: &Part, ut: f64) -> f64 {
 ///   deflection is a right-hand turn about the reported axis). It gives no
 ///   force (CTL-19).
 /// - A reaction wheel: three columns, N m about the control axes
-///   ([`control_axes`]), within its rated torque on each, less when its
-///   store is empty and the bus cannot keep up (POW-22, [`wheel_supply`]).
+///   ([`control_axes`]), within its rated torque on each; with its store
+///   empty, its axes together within what the bus keeps up (POW-22,
+///   [`Actuators::wheel_supply`]).
 /// - An RCS nozzle: one column, 0..1, its thrust opposite its exhaust at
 ///   where it is, while RCS is on (CTL-11) and propellant reaches it
 ///   (ENG-19, [`rcs_has_propellant`]).
 pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) -> Actuators {
     let axes = control_axes(vessel, roster);
     let mut columns = Vec::new();
+    let mut wheel_supply_of = std::collections::BTreeMap::new();
     for part in &vessel.parts {
         let Some(def) = part.def() else { continue };
         let Some(pose) = pose_of(vessel, part.id) else { continue };
@@ -200,12 +207,16 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
         }
 
         if let Some(wheel) = &def.wheel {
-            let supply = wheel_supply(part, ut);
+            let mut any = false;
             for (axis, torque) in axes.iter().enumerate() {
-                let rated = wheel.torque_nm[axis] * supply;
+                let rated = wheel.torque_nm[axis];
                 if rated > 0.0 && rated.is_finite() {
                     columns.push(Column { part: part.id, kind: Kind::Wheel { axis }, torque: *torque, force: [0.0; 3], lo: -rated, hi: rated, tier: TIER_WHEEL });
+                    any = true;
                 }
+            }
+            if let Some(supply) = wheel_supply(part, ut).filter(|_| any) {
+                wheel_supply_of.insert(part.id, supply);
             }
         }
 
@@ -220,7 +231,7 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
             }
         }
     }
-    Actuators { columns }
+    Actuators { columns, wheel_supply: wheel_supply_of }
 }
 
 #[cfg(test)]
