@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 18;
+  PROTOCOL_VERSION_CURRENT = 19;
 }
 
 // ---------------------------------------------------------------------------
@@ -124,6 +124,7 @@ message ServerToClient {
     DevEval dev_eval = 21;
     DevScreenshot dev_screenshot = 22;
     EditorShapes editor_shapes = 23;
+    SendMeshes send_meshes = 24;
   }
 }
 
@@ -1116,6 +1117,9 @@ message SimulatedPart {
   // Deployable antennas: the animation that unfolds it, measured and
   // reported in ReportPartGeometry alongside solar panels.
   string antenna_deploy_animation = 5;
+  // Every simulated part has one: report its mesh assembly
+  // (ReportPartGeometry.meshes).
+  ShapeRequest shape = 6;
 }
 
 message SolarModel {
@@ -1131,10 +1135,97 @@ message SolarModel {
 }
 
 // What KSP's models say about the parts the server named in
-// InstallCheck.parts[].solar, sent once after InstallCheck. Accepted at
-// any time; it replaces what was said before for the parts it names.
+// InstallCheck.parts[] (`solar`, `antenna_deploy_animation`, `shape`),
+// sent after InstallCheck. Accepted at any time; it replaces what was said
+// before for the parts it names (`parts`), and for the part and state each
+// PartMeshes names (`meshes`). A report may come in several messages.
 message ReportPartGeometry {
   repeated PartGeometry parts = 1;
+  // Each simulated part's mesh assembly, per state its ShapeRequest asks
+  // for. The server reads the model files itself (from its GameData) and
+  // asks with SendMeshes for the meshes it could not read; the client
+  // answers with a ReportPartGeometry holding the whole PartMeshes again,
+  // those placements carrying `triangles`.
+  repeated PartMeshes meshes = 2;
+}
+
+// What the server asks of a simulated part's shape (aero.md AERO-2).
+message ShapeRequest {
+  // Report the part's mesh assembly (PartMeshes). If set, at both ends of
+  // this animation (FOLDED at its start, EXTENDED at its end); else FIXED.
+  string deploy_animation = 1;
+}
+
+enum ShapeState {
+  SHAPE_STATE_UNSPECIFIED = 0;
+  SHAPE_STATE_FIXED = 1;     // a part that does not change shape
+  SHAPE_STATE_FOLDED = 2;    // at the start of its deploy animation
+  SHAPE_STATE_EXTENDED = 3;  // at the end of its deploy animation
+}
+
+// What a mesh is to Unity.
+enum MeshKind {
+  MESH_KIND_UNSPECIFIED = 0;
+  MESH_KIND_RENDERER = 1;          // a MeshFilter's mesh with a MeshRenderer
+  MESH_KIND_SKINNED = 2;           // a SkinnedMeshRenderer's mesh
+  MESH_KIND_MESH_COLLIDER = 3;
+  MESH_KIND_BOX_COLLIDER = 4;
+  MESH_KIND_SPHERE_COLLIDER = 5;
+  MESH_KIND_CAPSULE_COLLIDER = 6;
+}
+
+// A part's meshes in one state: every active mesh and collider, renderers
+// and colliders alike (the server chooses which to use).
+//
+// Limits, per part and state (beyond one, the PartMeshes is refused and
+// the command answered STATUS_INVALID_ARGUMENT, nothing taken): at most
+// 256 placements; at most 262,144 triangles in a placement, and in the
+// meshes the server chooses; every vertex finite and within 1000 m of the
+// part's origin once placed; every index in range; every `to_part` 12
+// finite numbers with a determinant of magnitude in [1e-9, 1e9].
+// Triangles of zero area are dropped.
+message PartMeshes {
+  string name = 1;             // AvailablePart.name
+  string variant = 2;          // the base variant's name; empty for none
+  ShapeState state = 3;
+  repeated MeshPlacement meshes = 4;
+}
+
+message MeshPlacement {
+  MeshKind kind = 1;
+  // GameDatabase URL of the .mu (relative to GameData, no extension);
+  // empty with `triangles`.
+  string model = 2;
+  // Child indices from the model's root object, file order.
+  repeated uint32 path = 3;
+  // Its index among the object's components of `kind` (0 for a renderer).
+  uint32 component = 4;
+  // 12 numbers: the rows of the 3x4 affine map from the mesh's own space
+  // to the part's axes, row by row; empty with `triangles`.
+  repeated double to_part = 5;
+  // A mesh with no file (made at run time, or skinned and baked in the
+  // state's pose), or one the server asked for: in the part's axes.
+  MeshTriangles triangles = 6;
+  int32 layer = 7;             // the object's Unity layer
+  bool trigger = 8;            // a collider that is a trigger
+  string object = 9;           // the object's name, for messages
+}
+
+message MeshTriangles {
+  repeated float vertices = 1;  // x,y,z triples
+  repeated uint32 indices = 2;  // three indices a triangle
+}
+
+// Directive: send the triangles of these meshes, which the server could
+// not read from their files. Answered with ReportPartGeometry.
+message SendMeshes {
+  repeated MeshWanted wanted = 1;
+}
+
+message MeshWanted {
+  string part = 1;             // PartMeshes.name
+  ShapeState state = 2;
+  uint32 mesh = 3;             // index into that PartMeshes' meshes
 }
 
 message PartGeometry {

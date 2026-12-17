@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::{Core, Input, Output};
 use crate::ksp_log::KspLogFile;
+use crate::meshes::{resolve_report, MeshLibrary};
 use crate::topics::ConnId;
 
 /// Path of the topic channel on the topics listener.
@@ -58,6 +59,9 @@ pub struct Options {
     pub watch_stdin: bool,
     /// The server's data directory: KSP's log is written to `ksp.log` in it.
     pub data_dir: PathBuf,
+    /// KSP's GameData, where the model files KSP's reports name are read
+    /// (`--gamedata`); `None`: the fixture's models compiled into the server.
+    pub gamedata: Option<PathBuf>,
 }
 
 pub struct Listeners {
@@ -497,6 +501,9 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
     // each Welcome.
     let mut ksp_log = KspLogFile::new(&opts.data_dir);
     let mut log_conn: Option<ConnId> = None;
+    // The model files KSP's mesh reports name are read here, before the
+    // core sees the report (plan Decision 20): the core holds triangles only.
+    let mut meshes = MeshLibrary::new(opts.gamedata.as_deref());
 
     if opts.watch_stdin {
         // A plain thread: a blocked read of stdin must not keep the runtime
@@ -633,6 +640,18 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                         let _ = tx.try_send(Out::Close);
                     }
                     continue;
+                }
+                // The welcomed KSP's mesh report: its file references
+                // resolved to triangles where the files can be read.
+                Input::Control(id, mut msg) if log_conn == Some(id) => {
+                    if let Some(cp::client_to_server::Kind::Command(cp::Command {
+                        op: Some(cp::command::Op::ReportPartGeometry(report)),
+                        ..
+                    })) = &mut msg.kind
+                    {
+                        resolve_report(&mut meshes, report);
+                    }
+                    Input::Control(id, msg)
                 }
                 other => other,
             };

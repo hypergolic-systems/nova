@@ -621,6 +621,7 @@ fn panels_unfold_and_fold_on_the_uis_command_and_a_test_load_switches_pow12_pow2
     };
     rig.command(cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry {
         parts: vec![geometry("solarPanels1", 4.0), geometry("solarPanels4", 6.0)],
+        meshes: vec![],
     }));
     rig.command(cp::command::Op::LoadGame(cp::LoadGame { name: "panels".into() }));
     rig.subscribe(POWER, TopicKind::VesselPower, v);

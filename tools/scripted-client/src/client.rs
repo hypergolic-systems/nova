@@ -133,6 +133,10 @@ pub struct ScriptedClient {
     /// Every EditorShapes directive received, in order: the dimensions
     /// procedural parts of the editor's craft were given.
     pub editor_shapes: Vec<cp::EditorShapes>,
+    /// Every SendMeshes directive received, in order: the meshes the
+    /// server could not read from their files. The scripted client has
+    /// none of its own to send.
+    pub send_meshes: Vec<cp::SendMeshes>,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -222,6 +226,7 @@ impl ScriptedClient {
             ignore_dev_requests: false,
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
+            send_meshes: Vec::new(),
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -361,6 +366,7 @@ impl ScriptedClient {
             }
             Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::EditorShapes(s)) => self.editor_shapes.push(s),
+            Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

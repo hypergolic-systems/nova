@@ -3642,6 +3642,18 @@ impl Core {
                     .and_then(|a| a.deploy.as_ref())
                     .map(|d| d.animation.clone())
                     .unwrap_or_default(),
+                // Every simulated part's meshes (Decision 2), at both ends
+                // of the animation that unfolds it where it has one.
+                shape: Some(cp::ShapeRequest {
+                    deploy_animation: p
+                        .solar
+                        .as_ref()
+                        .and_then(|s| s.deploy.as_ref())
+                        .or_else(|| p.antenna.as_ref().and_then(|a| a.deploy.as_ref()))
+                        .or_else(|| p.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
+                        .map(|d| d.animation.clone())
+                        .unwrap_or_default(),
+                }),
             })
             .collect();
         // Not a refusal: the definition is left out and the game goes on.
@@ -3675,7 +3687,58 @@ impl Core {
     /// answer to the install report: where each faces and how long it takes
     /// to unfold. Parts of the world and of the editor's document take it
     /// up at once.
+    ///
+    /// And each simulated part's meshes per state (Decisions 2, 19, 20),
+    /// which `net.rs` has resolved to triangles where it could read the
+    /// files: a part whose meshes are all triangles takes FAR's choice of
+    /// them as its shape in that state; one with a placement still a file
+    /// reference keeps its shape, and one `SendMeshes` asks KSP for every
+    /// such placement of the report. A `PartMeshes` that is not sound
+    /// refuses the whole command, naming the part by title, with nothing
+    /// taken.
     fn op_report_part_geometry(&mut self, report: &cp::ReportPartGeometry) -> Outcome {
+        let mut shapes = 0;
+        let mut wanted = Vec::new();
+        if !report.meshes.is_empty() {
+            let mut next = self.catalog.clone();
+            let mut changed = BTreeSet::new();
+            for pm in &report.meshes {
+                // A part the server does not simulate has no shape to take.
+                let Some(title) = next.part(&pm.name).map(|d| d.title.clone()) else { continue };
+                let (key, placements) = match crate::meshes::from_proto(pm) {
+                    Ok(p) => p,
+                    Err(e) => return Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}")),
+                };
+                let files: Vec<u32> = (0u32..)
+                    .zip(&placements)
+                    .filter(|(_, p)| matches!(p.source, crate::meshes::MeshSource::File { .. }))
+                    .map(|(i, _)| i)
+                    .collect();
+                if !files.is_empty() {
+                    let state = crate::meshes::shape_state(key) as i32;
+                    wanted.extend(files.into_iter().map(|mesh| cp::MeshWanted { part: pm.name.clone(), state, mesh }));
+                    continue;
+                }
+                let resolved = match placements.iter().map(crate::meshes::resolve_given).collect::<Result<Vec<_>, _>>() {
+                    Ok(r) => r,
+                    Err(e) => return Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}")),
+                };
+                if let Err(e) = next.set_part_meshes(&pm.name, key, &resolved) {
+                    return Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {e}"));
+                }
+                changed.insert(pm.name.clone());
+                shapes += 1;
+            }
+            self.catalog = next;
+            // Parts hold their definition: give them the new one. A shape
+            // changes nothing the resources simulate.
+            let catalog = &self.catalog;
+            for v in self.world.vessels.values_mut() {
+                for p in v.parts.iter_mut().filter(|p| changed.contains(&p.name)) {
+                    p.def = catalog.part(&p.name).cloned();
+                }
+            }
+        }
         let mut taken = 0;
         for g in &report.parts {
             let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
@@ -3701,6 +3764,17 @@ impl Core {
         }
         self.comms.invalidate();
         log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
+        if !report.meshes.is_empty() {
+            log::info!(
+                target: "install",
+                "KSP described the meshes of {} part state(s): {shapes} taken, {} mesh(es) asked for",
+                report.meshes.len(),
+                wanted.len()
+            );
+        }
+        if !wanted.is_empty() {
+            self.send_control(cp::server_to_client::Kind::SendMeshes(cp::SendMeshes { wanted }));
+        }
         Outcome::ok()
     }
 

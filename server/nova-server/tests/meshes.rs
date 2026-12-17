@@ -12,11 +12,15 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::{composing_catalog, shipped_definitions, FIXTURE_BOUNDS};
+use common::{composing_catalog, shipped_definitions, TestServer, FIXTURE_BOUNDS};
+use nova_proto::control as cp;
 use nova_aero::geometry::test_shapes::cylinder;
 use nova_aero::geometry::{box_mesh, PartShape, V3, MAX_TRIANGLES_PER_PART};
 use nova_server::catalog::{Catalog, FIXTURE_MODELS};
-use nova_server::meshes::{assemble_from_config, choose, MeshKind, MeshLibrary, MeshSource, Placement, Resolved, ShapeKey};
+use nova_server::meshes::{
+    assemble_from_config, choose, placement_from_proto, resolve_report, MeshKind, MeshLibrary, MeshSource, Placement, Resolved, ShapeKey,
+    MAX_CACHED_FAILURES,
+};
 
 fn config(text: &str) -> ksp_cfg::Node {
     let parsed = ksp_cfg::parse(text);
@@ -410,6 +414,122 @@ fn bad_placements_are_errors_not_panics() {
     std::fs::rename(gamedata.join("lower.mu"), gamedata.join("sub/lower.mu")).unwrap();
     assert_eq!(MeshLibrary::new(Some(&gamedata)).models_in("sub"), vec!["sub/lower".to_string()]);
     let _ = std::fs::remove_dir_all(&gamedata);
+}
+
+/// Review Focus 4, Task 9's review: a peer names the URLs, so the failed
+/// reads a library remembers are capped; past the cap a failure is still
+/// a failure, only not remembered.
+#[test]
+fn a_peer_cannot_grow_the_library_without_bound() {
+    let mut library = MeshLibrary::new(None);
+    for i in 0..MAX_CACHED_FAILURES + 100 {
+        assert!(library.model(&format!("Nowhere/model{i}")).is_err());
+    }
+    assert_eq!(library.cached_failures(), MAX_CACHED_FAILURES);
+    assert!(library.model("Nowhere/model0").is_err(), "a remembered failure");
+    assert!(library.model(&format!("Nowhere/model{}", MAX_CACHED_FAILURES + 50)).is_err(), "a failure past the cap");
+    assert_eq!(library.cached_failures(), MAX_CACHED_FAILURES);
+    // A URL outside GameData is refused before the cache: never remembered.
+    let mut library = MeshLibrary::new(None);
+    assert!(library.model("../x").is_err());
+    assert_eq!(library.cached_failures(), 0);
+    // A model that can be read still is.
+    assert!(library.model("NovaFixture/Models/decoupler").is_ok());
+}
+
+// ---- KSP's report (Decision 20) ---------------------------------------------------
+
+/// The path of the first object of a fixture model that has a renderer.
+fn renderer_path(name: &str) -> Vec<u32> {
+    let model = fixture_model(name);
+    let index = model.objects.iter().position(|o| o.mesh.is_some()).expect("a renderer");
+    model.path(index as u32)
+}
+
+/// Rows of a 3×4 map: scaled by 2 about the part's origin, then moved.
+const TO_PART: [f64; 12] = [2.0, 0.0, 0.0, 0.1, 0.0, 2.0, 0.0, -0.2, 0.0, 0.0, 2.0, 0.3];
+
+fn file_placement(model: &str, path: Vec<u32>) -> cp::MeshPlacement {
+    cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: model.into(),
+        path,
+        component: 0,
+        to_part: TO_PART.to_vec(),
+        object: "body".into(),
+        ..Default::default()
+    }
+}
+
+/// Decision 20: every file placement the library can read becomes its
+/// triangles in the part's axes, what `resolve` gives (as `float`, the
+/// protocol's type), with no model and no matrix; one it cannot read (a
+/// URL that leaves GameData, a model it lacks) stays a reference, and a URL
+/// outside GameData is not even tried.
+#[test]
+fn resolve_report_turns_files_into_triangles() {
+    let mut library = MeshLibrary::new(None);
+    let good = file_placement("NovaFixture/Models/decoupler", renderer_path("decoupler"));
+    let outside = file_placement("NovaFixture/../NovaFixture/Models/decoupler", renderer_path("decoupler"));
+    let missing = file_placement("NovaFixture/Models/noSuchModel", vec![]);
+    let given = cp::MeshPlacement {
+        kind: cp::MeshKind::BoxCollider as i32,
+        triangles: Some(cp::MeshTriangles { vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], indices: vec![0, 1, 2] }),
+        ..Default::default()
+    };
+    let mut report = cp::ReportPartGeometry {
+        parts: vec![],
+        meshes: vec![cp::PartMeshes {
+            name: "decoupler".into(),
+            variant: String::new(),
+            state: cp::ShapeState::Fixed as i32,
+            meshes: vec![good.clone(), outside.clone(), missing.clone(), given.clone()],
+        }],
+    };
+    resolve_report(&mut library, &mut report);
+    let after = &report.meshes[0].meshes;
+
+    let expected = library.resolve(&placement_from_proto(&good).unwrap()).unwrap().shape;
+    assert!(!expected.is_empty());
+    let t = after[0].triangles.as_ref().expect("resolved to triangles");
+    let vertices: Vec<f32> = expected.vertices.iter().flat_map(|v| v.map(|c| c as f32)).collect();
+    let indices: Vec<u32> = expected.triangles.iter().flatten().copied().collect();
+    assert_eq!((&t.vertices, &t.indices), (&vertices, &indices));
+    assert!(after[0].model.is_empty() && after[0].to_part.is_empty());
+    assert_eq!((after[0].kind, &after[0].object), (good.kind, &good.object));
+    // What the core then reads is a sound triangles placement.
+    assert!(matches!(placement_from_proto(&after[0]).unwrap().source, MeshSource::Triangles(_)));
+
+    assert_eq!(after[1], outside, "a URL leaving GameData stays a reference");
+    assert_eq!(after[2], missing, "a model the library lacks stays a reference");
+    assert_eq!(after[3], given, "triangles stay as they were");
+    // Only the missing model was tried and failed; the URL outside
+    // GameData was refused by its words.
+    assert_eq!(library.cached_failures(), 1);
+}
+
+/// The network layer resolves KSP's report before the core sees it: a
+/// real server asks with `SendMeshes` for the placement whose model it
+/// cannot read, and only for that one.
+#[test]
+fn the_server_asks_only_for_meshes_it_cannot_read() {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    let report = cp::ReportPartGeometry {
+        parts: vec![],
+        meshes: vec![cp::PartMeshes {
+            name: "boosterTank".into(),
+            variant: String::new(),
+            state: cp::ShapeState::Fixed as i32,
+            meshes: vec![
+                file_placement("NovaFixture/Models/boosterTank", renderer_path("boosterTank")),
+                file_placement("NovaFixture/Models/noSuchModel", vec![]),
+            ],
+        }],
+    };
+    c.command_ok(cp::command::Op::ReportPartGeometry(report)).expect("accepted");
+    let wanted = cp::MeshWanted { part: "boosterTank".into(), state: cp::ShapeState::Fixed as i32, mesh: 1 };
+    assert_eq!(c.send_meshes, vec![cp::SendMeshes { wanted: vec![wanted] }]);
 }
 
 // ---- The catalogue ----------------------------------------------------------------

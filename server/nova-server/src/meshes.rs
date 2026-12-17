@@ -11,20 +11,36 @@
 //! colliders or renderers.
 //!
 //! Files are read here and nowhere else, at startup
-//! ([`crate::catalog::Catalog::from_dirs`]) and, later, at the edge of the
-//! network; the core only ever holds triangles.
+//! ([`crate::catalog::Catalog::from_dirs`]) and at the edge of the network
+//! ([`resolve_report`], from `net.rs`, before the core sees KSP's report);
+//! the core only ever holds triangles.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use nova_aero::geometry::{box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3, MAX_TRIANGLES_PER_PART};
+use nova_aero::geometry::{
+    box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3, MAX_TRIANGLES_PER_PART, MAX_TRIANGLES_PER_VESSEL,
+};
+use nova_proto::control as cp;
 
 /// The most placements one part may have in one state (Decision 19).
 pub const MAX_MESHES_PER_PART: usize = 256;
 
 /// The largest model file read, bytes: stock's largest is a few megabytes.
 pub const MAX_MODEL_BYTES: u64 = 64 << 20;
+
+/// The most failed reads a [`MeshLibrary`] remembers. A URL in a peer's
+/// report is the peer's to choose, so the failures are capped: past the
+/// cap a failure is not remembered (it is read again if named again).
+pub const MAX_CACHED_FAILURES: usize = 1024;
+
+/// The most triangles [`resolve_report`] reads from files for one report;
+/// placements beyond it stay file references, which the core asks KSP for.
+pub const MAX_TRIANGLES_PER_REPORT: usize = MAX_TRIANGLES_PER_VESSEL;
+
+/// The deepest object path a placement may give (`ksp_mu::MAX_DEPTH`).
+const MAX_PATH: usize = ksp_mu::MAX_DEPTH;
 
 /// Unity's `TransparentFX` layer: meshes on it are not part of the
 /// renderers' bounds (FAR, study §1.1.3).
@@ -106,6 +122,8 @@ pub struct Resolved {
 pub struct MeshLibrary {
     gamedata: Option<PathBuf>,
     cache: BTreeMap<String, Result<Arc<ksp_mu::Model>, String>>,
+    /// How many of `cache` are failures ([`MAX_CACHED_FAILURES`]).
+    failures: usize,
 }
 
 /// Whether a URL names a file inside GameData: relative, no `..`, `.`, `\`
@@ -132,7 +150,12 @@ impl MeshLibrary {
     /// A library on a GameData directory; `None`: the compiled-in fixture
     /// models only.
     pub fn new(gamedata: Option<&Path>) -> MeshLibrary {
-        MeshLibrary { gamedata: gamedata.map(Path::to_path_buf), cache: BTreeMap::new() }
+        MeshLibrary { gamedata: gamedata.map(Path::to_path_buf), cache: BTreeMap::new(), failures: 0 }
+    }
+
+    /// How many failed reads are remembered (at most [`MAX_CACHED_FAILURES`]).
+    pub fn cached_failures(&self) -> usize {
+        self.failures
     }
 
     /// The model `<gamedata>/<url>.mu`, parsed once. Refuses a URL that is
@@ -144,7 +167,10 @@ impl MeshLibrary {
             return cached.clone();
         }
         let read = self.read(url);
-        self.cache.insert(url.to_string(), read.clone());
+        if read.is_ok() || self.failures < MAX_CACHED_FAILURES {
+            self.failures += usize::from(read.is_err());
+            self.cache.insert(url.to_string(), read.clone());
+        }
         read
     }
 
@@ -219,7 +245,7 @@ impl MeshLibrary {
     /// file and object.
     pub fn resolve(&mut self, p: &Placement) -> Result<Resolved, String> {
         let source = match &p.source {
-            MeshSource::Triangles(shape) => shape.clone(),
+            MeshSource::Triangles(_) => return resolve_given(p),
             MeshSource::File { model: url, path, component } => {
                 let model = self.model(url)?;
                 let Some((_, object)) = model.object(path) else {
@@ -229,12 +255,157 @@ impl MeshLibrary {
                     .ok_or_else(|| format!("{url}.mu: object {:?} has no {:?} number {component}", object.name, p.kind))?
             }
         };
-        let mut shape = PartShape::default();
-        shape.append(&source, &p.to_part).map_err(|e| match &p.source {
-            MeshSource::File { model, .. } => format!("{model}.mu: object {:?}: {e}", p.object),
-            MeshSource::Triangles(_) => format!("object {:?}: {e}", p.object),
-        })?;
-        Ok(Resolved { kind: p.kind, layer: p.layer, trigger: p.trigger, shape })
+        place(p, &source)
+    }
+}
+
+/// A placement's triangles in the part's axes, with [`MeshLibrary::resolve`]'s
+/// checks, for a placement that gives them as they are: no file is read, so
+/// the core may call it. `Err` for a file reference.
+pub fn resolve_given(p: &Placement) -> Result<Resolved, String> {
+    match &p.source {
+        MeshSource::Triangles(shape) => place(p, shape),
+        MeshSource::File { model, .. } => Err(format!("{model}.mu: object {:?} is a file reference", p.object)),
+    }
+}
+
+fn place(p: &Placement, source: &PartShape) -> Result<Resolved, String> {
+    let mut shape = PartShape::default();
+    shape.append(source, &p.to_part).map_err(|e| match &p.source {
+        MeshSource::File { model, .. } => format!("{model}.mu: object {:?}: {e}", p.object),
+        MeshSource::Triangles(_) => format!("object {:?}: {e}", p.object),
+    })?;
+    Ok(Resolved { kind: p.kind, layer: p.layer, trigger: p.trigger, shape })
+}
+
+// ---- KSP's report (proto/nova_control.proto, PartMeshes) --------------------------
+
+/// The state a report names; `None` for one that is not a state.
+pub fn shape_key(state: i32) -> Option<ShapeKey> {
+    match cp::ShapeState::try_from(state).ok()? {
+        cp::ShapeState::Fixed => Some(ShapeKey::Fixed),
+        cp::ShapeState::Folded => Some(ShapeKey::Folded),
+        cp::ShapeState::Extended => Some(ShapeKey::Extended),
+        cp::ShapeState::Unspecified => None,
+    }
+}
+
+/// The protocol's state for a key.
+pub fn shape_state(key: ShapeKey) -> cp::ShapeState {
+    match key {
+        ShapeKey::Fixed => cp::ShapeState::Fixed,
+        ShapeKey::Folded => cp::ShapeState::Folded,
+        ShapeKey::Extended => cp::ShapeState::Extended,
+    }
+}
+
+fn mesh_kind(kind: i32) -> Option<MeshKind> {
+    match cp::MeshKind::try_from(kind).ok()? {
+        cp::MeshKind::Renderer => Some(MeshKind::Renderer),
+        cp::MeshKind::Skinned => Some(MeshKind::Skinned),
+        cp::MeshKind::MeshCollider => Some(MeshKind::MeshCollider),
+        cp::MeshKind::BoxCollider => Some(MeshKind::BoxCollider),
+        cp::MeshKind::SphereCollider => Some(MeshKind::SphereCollider),
+        cp::MeshKind::CapsuleCollider => Some(MeshKind::CapsuleCollider),
+        cp::MeshKind::Unspecified => None,
+    }
+}
+
+/// One placement of a report, checked (Decision 19): a known kind; either
+/// triangles (no model, no matrix; whole triples, at most
+/// `MAX_TRIANGLES_PER_PART`, every vertex finite within `MAX_COORD_M`, every
+/// index in range) or a file reference (a model URL, a path at most
+/// `ksp_mu::MAX_DEPTH` deep, a matrix of 12 numbers that is
+/// [valid](Affine::is_valid)). The URL itself is not checked here: one that
+/// leaves GameData is never read ([`MeshLibrary::model`]) and so is asked
+/// of KSP. `Err` says what is wrong; the caller names the part.
+pub fn placement_from_proto(m: &cp::MeshPlacement) -> Result<Placement, String> {
+    let object = &m.object;
+    let kind = mesh_kind(m.kind).ok_or_else(|| format!("object {object:?}: mesh kind {} is not one", m.kind))?;
+    let (source, to_part) = match &m.triangles {
+        Some(t) => {
+            if !m.model.is_empty() || !m.to_part.is_empty() {
+                return Err(format!("object {object:?}: triangles with a model or a matrix"));
+            }
+            if t.vertices.len() % 3 != 0 || t.indices.len() % 3 != 0 {
+                return Err(format!("object {object:?}: vertices or indices that are not whole triples"));
+            }
+            let triangles = t.indices.len() / 3;
+            if triangles > MAX_TRIANGLES_PER_PART {
+                return Err(format!("object {object:?}: {triangles} triangles, more than the {MAX_TRIANGLES_PER_PART} a part may have"));
+            }
+            let vertices = t.vertices.as_chunks::<3>().0.iter().map(|v| v.map(f64::from)).collect();
+            let indices = t.indices.as_chunks::<3>().0.to_vec();
+            let shape = PartShape::new(vertices, indices).map_err(|e| format!("object {object:?}: {e}"))?;
+            (MeshSource::Triangles(shape), Affine::IDENTITY)
+        }
+        None => {
+            if m.model.is_empty() {
+                return Err(format!("object {object:?}: neither a model nor triangles"));
+            }
+            if m.path.len() > MAX_PATH {
+                return Err(format!("object {object:?}: a path more than {MAX_PATH} deep"));
+            }
+            let Ok(rows) = <[f64; 12]>::try_from(m.to_part.as_slice()) else {
+                return Err(format!("object {object:?}: a matrix of {} numbers, not 12", m.to_part.len()));
+            };
+            let to_part = Affine { m: std::array::from_fn(|r| std::array::from_fn(|c| rows[r * 4 + c])) };
+            if !to_part.is_valid() {
+                return Err(format!("object {object:?}: a matrix that is not finite or whose determinant is outside [1e-9, 1e9]"));
+            }
+            (MeshSource::File { model: m.model.clone(), path: m.path.clone(), component: m.component }, to_part)
+        }
+    };
+    Ok(Placement { kind, source, to_part, layer: m.layer, trigger: m.trigger, object: object.clone() })
+}
+
+/// KSP's report of a part's meshes in one state, checked (Decision 19: at
+/// most `MAX_MESHES_PER_PART` placements, each as [`placement_from_proto`]
+/// has it). `Err` says what is wrong without naming the part: the caller
+/// names it by its title.
+pub fn from_proto(p: &cp::PartMeshes) -> Result<(ShapeKey, Vec<Placement>), String> {
+    let key = shape_key(p.state).ok_or_else(|| format!("shape state {} is not one", p.state))?;
+    if p.meshes.len() > MAX_MESHES_PER_PART {
+        return Err(format!("{} meshes, more than the {MAX_MESHES_PER_PART} a part may have", p.meshes.len()));
+    }
+    let placements = p.meshes.iter().map(placement_from_proto).collect::<Result<Vec<_>, _>>()?;
+    Ok((key, placements))
+}
+
+/// KSP's report with every file reference the library can read replaced by
+/// its triangles in the part's axes (Decision 20): run by `net.rs` before
+/// the core sees the report, so that the core only ever holds triangles. A
+/// placement that is not sound, or names a file the library cannot read
+/// (missing, corrupt, outside GameData), stays as it was: the core refuses
+/// the first and asks KSP for the second. A part with more placements than
+/// a part may have is left alone (the core refuses it), and once
+/// [`MAX_TRIANGLES_PER_REPORT`] triangles have been read the rest stay
+/// references. Triangles go over the protocol as `float`, so they are what
+/// [`MeshLibrary::resolve`] gives rounded to `f32`.
+pub fn resolve_report(library: &mut MeshLibrary, report: &mut cp::ReportPartGeometry) {
+    let mut budget = MAX_TRIANGLES_PER_REPORT;
+    for part in &mut report.meshes {
+        if part.meshes.len() > MAX_MESHES_PER_PART {
+            continue;
+        }
+        for m in &mut part.meshes {
+            if m.triangles.is_some() {
+                continue;
+            }
+            let Ok(placement) = placement_from_proto(m) else { continue };
+            let Ok(resolved) = library.resolve(&placement) else { continue };
+            let count = resolved.shape.triangles.len();
+            if count > budget {
+                continue;
+            }
+            budget -= count;
+            m.triangles = Some(cp::MeshTriangles {
+                vertices: resolved.shape.vertices.iter().flat_map(|v| v.map(|c| c as f32)).collect(),
+                indices: resolved.shape.triangles.iter().flatten().copied().collect(),
+            });
+            m.model.clear();
+            m.to_part.clear();
+        }
     }
 }
 

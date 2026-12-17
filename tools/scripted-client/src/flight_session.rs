@@ -63,7 +63,7 @@ fn geometry() -> cp::ReportPartGeometry {
         sun_axis: Some(cp::Vec3d { x: 0.0, y: 1.0, z: 0.0 }),
         deploy_seconds: seconds,
     };
-    cp::ReportPartGeometry { parts: vec![g("solarPanels1", 4.0), g("solarPanels4", 6.0), g("solarPanels5", 0.0)] }
+    cp::ReportPartGeometry { parts: vec![g("solarPanels1", 4.0), g("solarPanels4", 6.0), g("solarPanels5", 0.0)], meshes: vec![] }
 }
 
 /// Most UT one frame may cover while looking for a condition.

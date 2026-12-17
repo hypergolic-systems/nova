@@ -2,6 +2,8 @@
 //! determinism, and structural events that the point-mass stand-in cannot
 //! produce (docking, a part destroyed mid-tree, rails).
 
+mod common;
+
 use std::path::PathBuf;
 
 use nova_proto::control as cp;
@@ -476,4 +478,242 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
     assert!(c3.world().vessels.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Part meshes (aero plan Task 10; Decisions 2, 19, 20) ----------------------
+
+/// A core with KSP connected and welcomed, nothing else.
+fn connected(mut c: Core) -> Core {
+    c.handle(0.001, Input::ControlOpened(KSP));
+    c.handle(
+        0.002,
+        control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() })),
+    );
+    c
+}
+
+fn command_result(out: &Output) -> &cp::CommandResult {
+    out.control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Result(r)) => Some(r),
+            _ => None,
+        })
+        .expect("a command result")
+}
+
+fn send_meshes(out: &Output) -> Vec<&cp::SendMeshes> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SendMeshes(s)) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A box of `size` about `center`, as KSP sends a mesh it has no file for.
+fn box_triangles(center: [f64; 3], size: [f64; 3]) -> cp::MeshTriangles {
+    let shape = nova_aero::geometry::box_mesh(center, size);
+    cp::MeshTriangles {
+        vertices: shape.vertices.iter().flat_map(|v| v.map(|c| c as f32)).collect(),
+        indices: shape.triangles.iter().flatten().copied().collect(),
+    }
+}
+
+fn given(t: cp::MeshTriangles) -> cp::MeshPlacement {
+    cp::MeshPlacement { kind: cp::MeshKind::Renderer as i32, triangles: Some(t), object: "body".into(), ..Default::default() }
+}
+
+fn part_meshes(name: &str, meshes: Vec<cp::MeshPlacement>) -> cp::PartMeshes {
+    cp::PartMeshes { name: name.into(), variant: String::new(), state: cp::ShapeState::Fixed as i32, meshes }
+}
+
+fn report_meshes(c: &mut Core, id: u32, meshes: Vec<cp::PartMeshes>) -> Output {
+    c.handle(1.0 + f64::from(id), command(id, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![], meshes })))
+}
+
+/// The shape as the core holds it: what KSP's triangles become.
+fn shape_of(t: &cp::MeshTriangles) -> nova_aero::geometry::PartShape {
+    nova_aero::geometry::PartShape::new(
+        t.vertices.as_chunks::<3>().0.iter().map(|v| v.map(f64::from)).collect(),
+        t.indices.as_chunks::<3>().0.to_vec(),
+    )
+    .unwrap()
+}
+
+/// AERO-2 (the shape the air sees is the part's own): the answer to KSP's
+/// install report asks every simulated part for its meshes, at both ends
+/// of the animation that unfolds a solar panel, antenna or radiator.
+#[test]
+fn install_check_asks_for_every_simulated_part_s_meshes() {
+    let catalog = nova_server::catalog::Catalog::from_dirs(None, &[common::shipped_definitions()]);
+    let mut c = connected(Core::with_catalog(
+        Config {
+            data_dir: data_dir("install-shapes"),
+            dev: false,
+            dev_commands: false,
+            token: "t".into(),
+            build: "b".into(),
+            instance: "i".into(),
+            topics_url: "ws://x/topics".into(),
+            log_path: String::new(),
+        },
+        catalog,
+    ));
+    let parts = ["largeSolarPanel", "commDish", "foldingRadSmall", "fuelTank", "probeCoreOcto.v2"];
+    let body = |index: u32, name: &str, parent: i32| cp::BodyDef {
+        index,
+        name: name.into(),
+        parent,
+        mu: 3.5316e12,
+        radius: 600_000.0,
+        soi_radius: if parent < 0 { f64::INFINITY } else { 84_159_286.0 },
+        rotates: true,
+        rotation_period: 21_549.425,
+        orbit: (parent >= 0).then(|| cp::Orbit { body: parent as u32, semi_major_axis: 13_599_840_256.0, ..Default::default() }),
+        ..Default::default()
+    };
+    let report = cp::ReportInstall {
+        parts: parts.iter().map(|p| cp::LoadedPart { name: p.to_string(), ..Default::default() }).collect(),
+        bodies: vec![body(0, "Sun", -1), body(1, "Kerbin", 0)],
+        launch_sites: vec![],
+    };
+    let out = c.handle(1.0, command(5, cp::command::Op::ReportInstall(report)));
+    let r = command_result(&out);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let install = r.install.as_ref().expect("an install check");
+    let mut asked: Vec<(&str, &str)> = install
+        .parts
+        .iter()
+        .map(|p| (p.name.as_str(), p.shape.as_ref().expect("every simulated part is asked for its meshes").deploy_animation.as_str()))
+        .collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        vec![
+            ("commDish", "dish"),
+            ("foldingRadSmall", "Deploy"),
+            ("fuelTank", ""),
+            ("largeSolarPanel", "bigsolarpanel"),
+            ("probeCoreOcto.v2", ""),
+        ]
+    );
+}
+
+/// Decision 2: what KSP reports of a part's meshes replaces what its
+/// config assembles to.
+#[test]
+fn reported_meshes_replace_the_config_s() {
+    let mut c = connected(core("meshes-replace"));
+    let config = c.catalog().shape("boosterTank", nova_server::meshes::ShapeKey::Fixed).unwrap().clone();
+    let cube = box_triangles([0.0, 0.5, 0.0], [1.25, 3.0, 1.25]);
+    let out = report_meshes(&mut c, 5, vec![part_meshes("boosterTank", vec![given(cube.clone())])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(send_meshes(&out).is_empty());
+    let shape = c.catalog().shape("boosterTank", nova_server::meshes::ShapeKey::Fixed).unwrap();
+    assert_eq!(**shape, shape_of(&cube));
+    assert_ne!(**shape, *config);
+    // A part the server does not simulate is passed over.
+    let out = report_meshes(&mut c, 6, vec![part_meshes("noSuchPart", vec![given(cube)])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32);
+}
+
+/// Decision 20: a placement still naming a file reached the core because
+/// the server could not read it: the part keeps its shape, and one
+/// `SendMeshes` asks for that part, state and placement; KSP's answer with
+/// the triangles is taken.
+#[test]
+fn meshes_the_server_cannot_read_are_asked_for() {
+    let mut c = connected(core("meshes-ask"));
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    let before = c.catalog().shape("boosterTank", key).unwrap().clone();
+    let lower = box_triangles([0.0, -1.0, 0.0], [1.25, 1.0, 1.25]);
+    let upper = box_triangles([0.0, 1.0, 0.0], [1.25, 1.0, 1.25]);
+    let file = cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: "NovaFixture/Models/noSuchModel".into(),
+        to_part: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        object: "upper".into(),
+        ..Default::default()
+    };
+    let out = report_meshes(&mut c, 5, vec![part_meshes("boosterTank", vec![given(lower.clone()), file])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    let wanted = cp::MeshWanted { part: "boosterTank".into(), state: cp::ShapeState::Fixed as i32, mesh: 1 };
+    assert_eq!(send_meshes(&out), vec![&cp::SendMeshes { wanted: vec![wanted] }]);
+    assert_eq!(c.catalog().shape("boosterTank", key), Some(&before), "kept until the triangles come");
+
+    let out = report_meshes(&mut c, 6, vec![part_meshes("boosterTank", vec![given(lower.clone()), given(upper.clone())])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(send_meshes(&out).is_empty());
+    let mut expected = shape_of(&lower);
+    expected.append(&shape_of(&upper), &nova_aero::geometry::Affine::IDENTITY).unwrap();
+    assert_eq!(**c.catalog().shape("boosterTank", key).unwrap(), expected);
+}
+
+/// Review Focus 4 (Decision 19): hostile meshes from KSP are refused with
+/// INVALID_ARGUMENT, naming the part by its title, with the catalogue
+/// unchanged and no panic; a good part in the same report is not taken
+/// either.
+#[test]
+fn report_part_geometry_refuses_bad_meshes() {
+    use nova_aero::geometry::MAX_TRIANGLES_PER_PART;
+    use nova_server::meshes::MAX_MESHES_PER_PART;
+    let mut c = connected(core("meshes-refuse"));
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    let title = c.catalog().part("boosterTank").unwrap().title.clone();
+    let tank = c.catalog().shape("boosterTank", key).unwrap().clone();
+    let decoupler = c.catalog().shape("decoupler", key).unwrap().clone();
+    let triangle = |a: [f32; 3]| cp::MeshTriangles { vertices: [a, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].concat(), indices: vec![0, 1, 2] };
+    let file = |to_part: Vec<f64>| cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: "NovaFixture/Models/boosterTank".into(),
+        to_part,
+        ..Default::default()
+    };
+    let identity = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let mut singular = identity.clone();
+    singular[5] = 0.0;
+    let mut nan_matrix = identity.clone();
+    nan_matrix[3] = f64::NAN;
+    // MAX + 1 triangles, all naming one vertex triple.
+    let too_many = cp::MeshTriangles {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: [0u32, 1, 2].repeat(MAX_TRIANGLES_PER_PART + 1),
+    };
+    let cases: Vec<(&str, cp::PartMeshes)> = vec![
+        ("a vertex that is not a number", part_meshes("boosterTank", vec![given(triangle([f32::NAN, 0.0, 0.0]))])),
+        ("a vertex 1e6 m out", part_meshes("boosterTank", vec![given(triangle([1.0e6, 0.0, 0.0]))])),
+        ("a matrix of 11 numbers", part_meshes("boosterTank", vec![file(identity[..11].to_vec())])),
+        ("a singular matrix", part_meshes("boosterTank", vec![file(singular)])),
+        ("a matrix that is not a number", part_meshes("boosterTank", vec![file(nan_matrix)])),
+        (
+            "an index out of range",
+            part_meshes("boosterTank", vec![given(cp::MeshTriangles { vertices: vec![0.0; 9], indices: vec![0, 1, 3] })]),
+        ),
+        (
+            "a vertex list that is not whole triples",
+            part_meshes("boosterTank", vec![given(cp::MeshTriangles { vertices: vec![0.0; 8], indices: vec![0, 1, 2] })]),
+        ),
+        ("too many triangles", part_meshes("boosterTank", vec![given(too_many)])),
+        ("too many placements", part_meshes("boosterTank", vec![given(triangle([0.0, 0.0, 1.0])); MAX_MESHES_PER_PART + 1])),
+        ("no kind", part_meshes("boosterTank", vec![cp::MeshPlacement { kind: 0, ..given(triangle([0.0, 0.0, 1.0])) }])),
+        ("no state", cp::PartMeshes { state: 0, ..part_meshes("boosterTank", vec![given(triangle([0.0, 0.0, 1.0]))]) }),
+        (
+            "triangles and a matrix",
+            part_meshes("boosterTank", vec![cp::MeshPlacement { to_part: identity.clone(), ..given(triangle([0.0, 0.0, 1.0])) }]),
+        ),
+        ("neither a model nor triangles", part_meshes("boosterTank", vec![cp::MeshPlacement::default()])),
+    ];
+    for (i, (what, bad)) in cases.into_iter().enumerate() {
+        // A good part first: refused with the rest.
+        let good = part_meshes("decoupler", vec![given(box_triangles([0.0; 3], [1.0; 3]))]);
+        let out = report_meshes(&mut c, 10 + i as u32, vec![good, bad]);
+        let r = command_result(&out);
+        assert_eq!(r.status, cp::Status::InvalidArgument as i32, "{what}: {}", r.message);
+        assert!(r.message.contains(&title), "{what}: named by title: {}", r.message);
+        assert!(send_meshes(&out).is_empty(), "{what}");
+        assert_eq!(c.catalog().shape("boosterTank", key), Some(&tank), "{what}: unchanged");
+        assert_eq!(c.catalog().shape("decoupler", key), Some(&decoupler), "{what}: unchanged");
+    }
 }
