@@ -89,7 +89,8 @@ fn sane_problem(acts: &Actuators, vectors: &[[f64; 3]]) -> bool {
 struct Model {
     h: Highs,
     x: Vec<ColIdx>,
-    /// `a_j >= |x_j|` for gimbal and wheel columns (stage 3's cost).
+    /// `a_j >= |base_j + x_j|`, the size of the setting, for gimbal and
+    /// wheel columns (stage 3's cost; a wheel's `base` is 0).
     abs: Vec<Option<ColIdx>>,
     s_t: ColIdx,
     s_f: ColIdx,
@@ -120,10 +121,12 @@ impl Model {
             .map(|(c, &xj)| {
                 // A wheel limited by its supply needs them for its row.
                 let limited = c.tier == TIER_WHEEL && acts.wheel_supply.contains_key(&c.part);
+                // `a >= |base + x|`: the setting's size, not its change, so
+                // a gimbal is centred, not merely held, when nothing asks.
                 ((with_abs && c.tier != TIER_RCS) || limited).then(|| {
-                    let a = h.add_column(0.0, 0.0, c.lo.abs().max(c.hi.abs()));
-                    row(&mut h, 0.0, INFINITY, &[(a, 1.0), (xj, -1.0)]);
-                    row(&mut h, 0.0, INFINITY, &[(a, 1.0), (xj, 1.0)]);
+                    let a = h.add_column(0.0, 0.0, (c.lo + c.base).abs().max((c.hi + c.base).abs()));
+                    row(&mut h, c.base, INFINITY, &[(a, 1.0), (xj, -1.0)]);
+                    row(&mut h, -c.base, INFINITY, &[(a, 1.0), (xj, 1.0)]);
                     a
                 })
             })
@@ -668,6 +671,32 @@ mod tests {
         acts.wheel_supply.insert(1, 0.0);
         let alloc = allocate(&acts, [0.0; 3], &Demand { torque: [100.0, 0.0, 0.0], force: [0.0; 3] });
         assert!(wheel_share(&alloc) <= 1e-9, "{alloc:?}");
+    }
+
+    /// A gimbal linearised about `base`, the deflection last sent.
+    fn gimbal_at(part: u32, torque: [f64; 3], range: f64, base: f64) -> Column {
+        Column { lo: -range - base, hi: range - base, base, ..gimbal(part, 0, torque, range) }
+    }
+
+    #[test]
+    fn redundant_gimbals_nothing_asks_for_return_to_centre() {
+        // Two gimbals on one axis, the second twice as strong. A demand
+        // beyond the second alone moves both off centre; once it goes, with
+        // each linearised about where it was sent, both centre again
+        // (GIMBAL_CENTRING is on the deflection, not on its change).
+        let (t1, t2, range) = ([1e4, 0.0, 0.0], [2e4, 0.0, 0.0], 0.1);
+        let acts = Actuators { columns: vec![gimbal_at(1, t1, range, 0.0), gimbal_at(2, t2, range, 0.0)], ..Default::default() };
+        let first = allocate(&acts, [0.0; 3], &Demand { torque: [2500.0, 0.0, 0.0], force: [0.0; 3] });
+        let sent = [first.parts[&1].gimbal[0], first.parts[&2].gimbal[0]];
+        assert!(sent.iter().all(|d| d.abs() > 1e-3), "both off centre: {sent:?}");
+        // The engines' torque now includes what those deflections give.
+        let lean = add(scale(t1, sent[0]), scale(t2, sent[1]));
+        let acts = Actuators { columns: vec![gimbal_at(1, t1, range, sent[0]), gimbal_at(2, t2, range, sent[1])], ..Default::default() };
+        let second = allocate(&acts, lean, &Demand::default());
+        for part in [1, 2] {
+            let g = second.parts[&part].gimbal;
+            assert!(g.iter().all(|d| d.abs() < 1e-9), "gimbal {part} still at {g:?}");
+        }
     }
 
     #[test]

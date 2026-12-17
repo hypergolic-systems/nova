@@ -12,7 +12,7 @@ mod common;
 use common::TestServer;
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
-use nova_scripted_client::physics::{quat_angle_between, quat_rotate};
+use nova_scripted_client::physics::{quat_angle_between, quat_conj, quat_mul, quat_rotate, quat_unit};
 use nova_scripted_client::ScriptedClient;
 use nova_server::catalog;
 
@@ -66,10 +66,25 @@ fn part_mass(c: &ScriptedClient, part: u32) -> f64 {
     m.value + m.rate * (c.ut - m.ut)
 }
 
+/// The turn from `from` to `to` as a rotation vector, inertial, degrees.
+fn turn_deg(from: [f64; 4], to: [f64; 4]) -> [f64; 3] {
+    let mut q = quat_unit(quat_mul(to, quat_conj(from)));
+    if q[3] < 0.0 {
+        q = q.map(|c| -c);
+    }
+    let s = norm([q[0], q[1], q[2]]);
+    if s < 1e-15 {
+        return [0.0; 3];
+    }
+    let angle = 2.0 * s.atan2(q[3]).to_degrees();
+    [q[0] / s * angle, q[1] / s * angle, q[2] / s * angle]
+}
+
 /// SAS holds from a kick (CTL-9, CTL-10): `delay` steps between an answer
-/// arriving and KSP applying it. Returns the angle off the held attitude,
-/// degrees, and the spin, rad/s, at every step after the kick.
-fn kick(delay: usize, seconds: f64) -> Vec<(f64, f64)> {
+/// arriving and KSP applying it. Returns, at every step after the kick,
+/// the angle off the held attitude, degrees, the spin, rad/s, and the turn
+/// off the held attitude as a rotation vector, degrees.
+fn kick(delay: usize, seconds: f64) -> Vec<(f64, f64, [f64; 3])> {
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
     c.answer_delay = delay;
@@ -85,20 +100,25 @@ fn kick(delay: usize, seconds: f64) -> Vec<(f64, f64)> {
     for _ in 0..steps {
         c.step().unwrap();
         let s = &c.vessels[&v];
-        run.push((quat_angle_between(held, s.rotation).to_degrees(), norm(s.angular_velocity)));
+        run.push((quat_angle_between(held, s.rotation).to_degrees(), norm(s.angular_velocity), turn_deg(held, s.rotation)));
     }
     run
 }
 
 #[test]
 fn sas_holds_after_kick() {
-    // CTL-10: one step late, it settles in 10 s within 2 degrees of
-    // overshoot past where the kick took it, and stays settled.
+    // CTL-10: one step late, it settles in 10 s, overshooting the held
+    // attitude by less than 2 degrees, and stays settled.
     let run = kick(1, 12.0);
-    let peak = run.iter().map(|r| r.0).fold(0.0, f64::max);
+    let (at_peak, peak) = run.iter().enumerate().map(|(i, r)| (i, r.0)).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
     assert!(peak > 1.0, "the kick turned the vessel: {peak} degrees");
+    // Overshoot: how far it goes past the held attitude, the other way
+    // from where the kick took it.
+    let away = run[at_peak].2.map(|c| c / peak);
+    let overshoot = run[at_peak..].iter().map(|r| -dot(r.2, away)).fold(0.0, f64::max);
+    assert!(overshoot < 2.0, "overshoot {overshoot} degrees past the held attitude");
     let after = &run[(10.0 / DT) as usize..];
-    for (i, (err, rate)) in after.iter().enumerate() {
+    for (i, (err, rate, _)) in after.iter().enumerate() {
         assert!(*err < 0.1 && *rate < 0.001, "{} s after the kick: {err} degrees, {rate} rad/s", 10.0 + i as f64 * DT);
     }
     let last: Vec<f64> = run[run.len() - (2.0 / DT) as usize..].iter().map(|r| r.0).collect();
@@ -107,7 +127,7 @@ fn sas_holds_after_kick() {
 
     // CTL-10: four steps late, still stable: back on its attitude.
     let run = kick(4, 30.0);
-    let (err, rate) = *run.last().unwrap();
+    let (err, rate, _) = *run.last().unwrap();
     assert!(err < 0.5 && rate < 0.001, "four steps late: {err} degrees, {rate} rad/s after 30 s");
 }
 
