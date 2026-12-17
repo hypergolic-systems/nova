@@ -179,20 +179,32 @@ fn moment_blend(with: f64, against: f64, mach: f64) -> f64 {
     }
 }
 
+/// The greatest body form factor. FAR's `1 + 60/FR³ + 0.0025·FR` is
+/// DATCOM's empirical law for slender bodies and grows without bound for
+/// stubby ones (about 481 at FR 0.5, 1.5×10⁴ for a decoupler alone), which
+/// would multiply a stubby body's skin drag far past anything felt in FAR
+/// (audit row 1, Decision 0): a stubby body's drag is its pressure terms'.
+/// Task 13a revisits the value.
+const MAX_FORM_FACTOR: f64 = 3.0;
+
 /// FAR's body skin-friction curve per unit of wetted area (audit row 1,
 /// study §3.2; `VehicleAerodynamics.cs` 1516–1521): `FF/D` at Mach 0 and 1,
 /// 1 at Mach 2 and above, FAR's Hermite with slope 0 at each of its knots
 /// (a smooth step from 1 to 2), held outside them; `D` is
-/// [`SUBSONIC_SKIN_DIVISOR`] and `FF = 1 + 60/FR³ + 0.0025·FR` the vessel's
-/// form factor (1 for a vessel with no fineness).
+/// [`SUBSONIC_SKIN_DIVISOR`] and `FF` the vessel's [`form_factor`].
 fn skin_shape(fineness_ratio: f64) -> MachCurve {
-    let ff = if fineness_ratio > 0.0 && fineness_ratio.is_finite() {
-        1.0 + 60.0 / fineness_ratio.powi(3) + 0.0025 * fineness_ratio
+    let low = form_factor(fineness_ratio) / SUBSONIC_SKIN_DIVISOR;
+    MachCurve::from_fn(|m| low + (1.0 - low) * smoothstep(1.0, 2.0, m))
+}
+
+/// The body form factor `FF = 1 + 60/FR³ + 0.0025·FR` (study §3.2), at
+/// most [`MAX_FORM_FACTOR`]; 1 for a body with no fineness.
+fn form_factor(fineness_ratio: f64) -> f64 {
+    if fineness_ratio > 0.0 && fineness_ratio.is_finite() {
+        (1.0 + 60.0 / fineness_ratio.powi(3) + 0.0025 * fineness_ratio).min(MAX_FORM_FACTOR)
     } else {
         1.0
-    };
-    let low = ff / SUBSONIC_SKIN_DIVISOR;
-    MachCurve::from_fn(|m| low + (1.0 - low) * smoothstep(1.0, 2.0, m))
+    }
 }
 
 /// Shares the vessel's per-part axial pressure curves so that no part pulls
@@ -556,6 +568,20 @@ mod tests {
             assert_eq!(c.at(m), 1.0);
         }
         assert!(c.at(1.5) > c.at(1.2) && c.at(1.75) > c.at(1.5));
+    }
+
+    /// Audit row 1, Decision 0: a stubby body's form factor is held at
+    /// [`MAX_FORM_FACTOR`]; a slender one's is FAR's.
+    #[test]
+    fn a_stubby_body_s_form_factor_is_held() {
+        assert_eq!(form_factor(0.3), MAX_FORM_FACTOR);
+        assert_eq!(
+            skin_shape(0.3).at(0.5),
+            MAX_FORM_FACTOR / SUBSONIC_SKIN_DIVISOR
+        );
+        let fr: f64 = 9.0;
+        assert_eq!(form_factor(fr), 1.0 + 60.0 / fr.powi(3) + 0.0025 * fr);
+        assert_eq!(form_factor(0.0), 1.0);
     }
 
     /// Sharing keeps the total and makes no part pull forward.

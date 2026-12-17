@@ -9,6 +9,7 @@ use crate::curve::MachCurve;
 use crate::geometry::{PartShape, Pose, MAX_TRIANGLES_PER_VESSEL, V3};
 use crate::sections::sections;
 use crate::voxel::{exposure, voxelise, Grid, VoxelPart};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The voxel budget of a vessel with a command part (Decision 3).
@@ -223,8 +224,10 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
 }
 
 /// A part's body by itself (Decision 11): voxelised alone at
-/// [`BUDGET_DEBRIS`] in its own axes, along its own longest extent.
-fn alone(shape: &PartShape) -> BodyCoeffs {
+/// [`BUDGET_DEBRIS`] in its own axes, along its own longest extent. It
+/// depends on the shape only, so a server may keep it for each part and
+/// shape state across rebuilds and hand it to [`build_with`].
+pub fn alone(shape: &PartShape) -> BodyCoeffs {
     let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS);
     body.coeffs
         .into_iter()
@@ -242,8 +245,18 @@ fn alone(shape: &PartShape) -> BodyCoeffs {
 /// one), and one the voxeliser leaves out ([`Grid::left_out`]) is named in
 /// [`Model::unshaped`] and has no body (`body` and `alone` are
 /// [`BodyCoeffs::none`]; it keeps its canopy, and in Task 5 its wing).
-/// Each shaped part's `alone` is its own build, by itself.
+/// Each shaped part's `alone` is [`alone`] of its shape, worked out once
+/// for each distinct shape (parts sharing one `Arc`, as symmetric copies
+/// do, share it).
 pub fn build(vessel: &VesselShape) -> Model {
+    build_with(vessel, &|_| None)
+}
+
+/// [`build`], with the `alone` coefficients of the parts `known` gives
+/// (by index in [`VesselShape::parts`]) taken as given: they must be
+/// [`alone`] of that part's shape. Those it does not give are worked out
+/// as [`build`] works them out.
+pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<BodyCoeffs>) -> Model {
     let mut triangles = 0usize;
     let mut over = false;
     let taken: Vec<Option<(&PartShape, Pose)>> = vessel
@@ -286,12 +299,28 @@ pub fn build(vessel: &VesselShape) -> Model {
         }
     }
 
+    // A vessel with no slices (no solid at all) has no body: its parts are
+    // unshaped, not shielded.
+    if body.area.is_empty() {
+        shaped.iter_mut().for_each(|s| *s = false);
+    }
+
+    // Each distinct shape's `alone`, once; looked up by the `Arc`'s address
+    // only, so the order of the map plays no part in the result.
+    let mut alone_of: BTreeMap<*const PartShape, BodyCoeffs> = BTreeMap::new();
     let mut parts = Vec::with_capacity(vessel.parts.len());
     let mut unshaped = Vec::new();
     for (i, (part, coeffs)) in vessel.parts.iter().zip(body.coeffs).enumerate() {
         let (exposed_faces_m2, wetted_m2) = faces[i];
         let (body, alone_coeffs) = if shaped[i] {
-            let alone_coeffs = taken[i].map_or_else(BodyCoeffs::none, |(shape, _)| alone(shape));
+            let alone_coeffs = match (known(i), &part.shape) {
+                (Some(c), _) => c,
+                (None, Some(shape)) => alone_of
+                    .entry(Arc::as_ptr(shape))
+                    .or_insert_with(|| alone(shape))
+                    .clone(),
+                (None, None) => BodyCoeffs::none(),
+            };
             (coeffs.into_part(&part.pose), alone_coeffs)
         } else {
             unshaped.push(part.id);
@@ -547,6 +576,9 @@ mod tests {
         assert_eq!(nowhere.parts[0], alone.parts[0]);
     }
 
+    /// Decision 0 (no result depends on evaluation order) and AERO-15 (the
+    /// editor and flight build the same model): the same vessel builds to
+    /// the same model.
     #[test]
     fn the_build_is_deterministic() {
         let v = vessel(vec![
@@ -689,5 +721,177 @@ mod tests {
         for (k, (a, b)) in debris.iter().zip(&vessel).enumerate() {
             assert!(close(*a, *b, 0.03), "figure {k}: 20,000 {a}, 250,000 {b}");
         }
+    }
+
+    /// Decision 11: `alone` depends on the shape only, so the coefficients
+    /// a server keeps and hands to `build_with` give the model `build`
+    /// gives, and parts sharing a shape share its `alone`.
+    #[test]
+    fn alone_given_or_shared_gives_the_same_model() {
+        let r = 0.625;
+        let tank = Arc::new(cylinder(r, 1.0, 48));
+        let fin = Arc::new(cuboid([0.3, 0.4, 0.02]));
+        let mut parts = vec![
+            part(1, Some(frustum(r, 0.0, 1.5, 3.0, 48)), at(0.0)),
+            part(2, None, at(1.0)),
+            part(3, None, at(0.0)),
+        ];
+        parts[1].shape = Some(tank.clone());
+        parts[2].shape = Some(tank.clone());
+        for k in 0..2 {
+            let side = if k == 0 { 1.0 } else { -1.0 };
+            let mut p = part(
+                4 + k,
+                None,
+                about_y(90.0 + 180.0 * k as f64, [side * (r + 0.3), 0.0, 0.0]),
+            );
+            p.shape = Some(fin.clone());
+            parts.push(p);
+        }
+        let v = vessel(parts);
+        let built = build(&v);
+        let given: Vec<BodyCoeffs> = v
+            .parts
+            .iter()
+            .map(|p| alone(p.shape.as_deref().unwrap()))
+            .collect();
+        assert_eq!(build_with(&v, &|i| Some(given[i].clone())), built);
+        // Only some given.
+        assert_eq!(
+            build_with(&v, &|i| (i % 2 == 0).then(|| given[i].clone())),
+            built
+        );
+        assert_eq!(built.parts[1].alone, built.parts[2].alone);
+        assert_eq!(built.parts[3].alone, built.parts[4].alone);
+        assert_ne!(built.parts[1].alone, BodyCoeffs::none());
+    }
+
+    /// A part under a rotated pose has its axis and flat normal in its own
+    /// axes: a plate thin along its X and long along its Y.
+    #[test]
+    fn a_rotated_part_has_its_directions_in_its_own_axes() {
+        let plate = || Some(cuboid([0.05, 2.0, 0.5]));
+        let quarter = |axis: usize| {
+            let (s, c) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
+            let mut rotation = [0.0, 0.0, 0.0, c];
+            rotation[axis] = s;
+            Pose {
+                position: [0.0; 3],
+                rotation,
+            }
+        };
+        let x = [1.0, 0.0, 0.0];
+        let y = [0.0, 1.0, 0.0];
+        let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // About Y: still long along the vessel's Y, thin along its Z.
+        // About Z: long along the vessel's X, thin along its Y.
+        for (axis, vessel_axis, vessel_normal) in [(1, y, [0.0, 0.0, 1.0]), (2, x, y)] {
+            let model = build(&VesselShape {
+                parts: vec![part(1, plate(), quarter(axis))],
+                controlled: false,
+            });
+            assert!((dot(model.axis, vessel_axis).abs() - 1.0).abs() < 1e-12);
+            let b = &model.parts[0].body;
+            assert!(b.flatness > 1.5, "flatness {}", b.flatness);
+            assert!(
+                (dot(b.axis, y).abs() - 1.0).abs() < 1e-9,
+                "axis {:?}",
+                b.axis
+            );
+            assert!(
+                (dot(b.flat_normal, x).abs() - 1.0).abs() < 1e-9,
+                "about {axis}: flat normal {:?}, the vessel's {vessel_normal:?}",
+                b.flat_normal
+            );
+            // The same as the plate unturned, in its own axes.
+            assert_eq!(model.parts[0].alone, alone(&cuboid([0.05, 2.0, 0.5])));
+        }
+    }
+
+    /// A shape with no solid in it gives no slices: its part is unshaped,
+    /// not shielded.
+    #[test]
+    fn a_vessel_with_no_slices_has_its_parts_unshaped() {
+        let model = build(&VesselShape {
+            parts: vec![part(1, Some(sheet(1.0, 1.0)), at(0.0))],
+            controlled: false,
+        });
+        assert!(model.area.is_empty(), "{} slices", model.area.len());
+        assert_eq!(model.unshaped, vec![1]);
+        assert!(!model.parts[0].shielded);
+        assert_eq!(model.parts[0].body, BodyCoeffs::none());
+        assert_eq!(model.parts[0].alone, BodyCoeffs::none());
+    }
+
+    /// A 50-part vessel of 4 distinct shapes (`cargo test --release -p
+    /// nova-aero fifty_parts -- --ignored --nocapture`): its build with
+    /// every part's shape its own, as before `alone` was shared, with the
+    /// shapes shared, and with every `alone` given.
+    #[test]
+    #[ignore]
+    fn the_build_of_fifty_parts_is_timed() {
+        use std::time::Instant;
+        let r = 0.625;
+        let nose = Arc::new(frustum(r, 0.0, 0.0, 1.5, 48));
+        let tank = Arc::new(cylinder(r, 1.0, 48));
+        let fin = Arc::new(cuboid([0.3, 0.4, 0.02]));
+        let bell = Arc::new(frustum(0.4, 0.15, -0.6, 0.0, 32));
+        let mut shapes: Vec<(Arc<PartShape>, Pose)> = vec![(nose, at(10.0))];
+        for k in 0..20 {
+            shapes.push((tank.clone(), at(9.5 - k as f64)));
+        }
+        for ring in 0..6 {
+            for k in 0..4 {
+                let angle = 90.0 * k as f64;
+                let pose = about_y(angle, [0.0; 3]);
+                let position = add(
+                    pose.rotate([r + 0.3, 0.0, 0.0]),
+                    [0.0, 8.0 - 3.0 * ring as f64, 0.0],
+                );
+                shapes.push((fin.clone(), about_y(angle, position)));
+            }
+        }
+        for k in 0..5 {
+            let offset = if k == 0 {
+                [0.0; 3]
+            } else {
+                about_y(90.0 * k as f64, [0.0; 3]).rotate([0.4, 0.0, 0.0])
+            };
+            shapes.push((
+                bell.clone(),
+                Pose {
+                    position: add(offset, [0.0, -10.5, 0.0]),
+                    ..Pose::IDENTITY
+                },
+            ));
+        }
+        assert_eq!(shapes.len(), 50);
+        let shared = vessel(
+            shapes
+                .iter()
+                .enumerate()
+                .map(|(i, (s, pose))| AeroPart {
+                    shape: Some(s.clone()),
+                    ..part(i as u32 + 1, None, *pose)
+                })
+                .collect(),
+        );
+        let mut own = shared.clone();
+        for p in &mut own.parts {
+            p.shape = p.shape.as_deref().map(|s| Arc::new(s.clone()));
+        }
+        let t = Instant::now();
+        let a = build(&own);
+        let before = t.elapsed();
+        let t = Instant::now();
+        let b = build(&shared);
+        let after = t.elapsed();
+        let given: Vec<BodyCoeffs> = b.parts.iter().map(|p| p.alone.clone()).collect();
+        let t = Instant::now();
+        let c = build_with(&shared, &|i| Some(given[i].clone()));
+        let cached = t.elapsed();
+        eprintln!("50 parts: every shape its own {before:?}, shapes shared {after:?}, every alone given {cached:?}");
+        assert_eq!(a, b);
+        assert_eq!(b, c);
     }
 }
