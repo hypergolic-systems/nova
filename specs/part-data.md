@@ -35,7 +35,7 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 | Whether a part is offered to the player (`category`, `TechHidden`), and career data | KSP's report, not the files, when the server needs them (an editor part list, a tech tree). ReStock Plus hides some of its parts only in memory. Career data: §11, question 18. |
 | Temperature limits (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces | KSP physics: they stay in the `PART` config and in KSP. |
 | A part's outer shape, per variant and per state where it changes shape | **KSP's model files** (`.mu`), read by the server; which meshes make the part and where they sit, **KSP's report** (`ReportPartGeometry`); offline, the `PART` config's `MODEL` nodes. The server builds a vessel's aerodynamics from it (`architecture.md` §5.8). Stock's drag cubes are not used. |
-| Aerodynamic figures: a wing's planform, a canopy's area and drag coefficient, a part's aerodynamic strength | Nova's definition files (`[wing]`, `[parachute]`, `[aero]`; §9.2). Never stock's `ModuleLiftingSurface` or `ModuleControlSurface` values. |
+| Aerodynamic figures: a wing's planform, a canopy's area and drag coefficient, a part's aerodynamic strength | Nova's definition files (`[wing]`, `[parachute]`, `[aero]`; §9.1). Never stock's `ModuleLiftingSurface` or `ModuleControlSurface` values. |
 
 **The rule: for anything about a part that KSP knows, KSP's report at `ReportInstall` is the truth, because it is taken from the compiled prefabs after every patch; the raw files are the offline fallback for when no KSP is connected, exactly as extracted attach nodes are.** The server reads raw `.cfg` files (through `ksp-cfg`) only for what it needs before KSP speaks. Dry mass, resources and modules are never read from them: they are Nova's (D20).
 
@@ -319,11 +319,14 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]`, `[landing_leg]`, `[radiator]` | One table per old module. |
 | `[effects]` | The Waterfall plume template the old patches named. |
 | `stand_in` | Marks a provisional value. |
+| `[wing]`: `span_m`, `root_chord_m`, `tip_chord_m`, `sweep_deg`, `incidence_deg`, `thickness_ratio`, `root_offset_m`, `max_load_pa`, `[wing.control]` (`chord_fraction`, `range_deg`, `flap_positions_deg`, `spoiler`) | A lifting panel: wings, fins, control surfaces (`design/aero.md` AERO-10 to AERO-13). The panel lies in the part's X–Y plane, its span along the part's −X from the root chord's middle (`root_offset_m`, default the part's origin), its leading edge toward +Y; the sweep is of the quarter-chord line, a tip chord of zero is a pointed tip. The section's thickness is stated and not used: the wing model has a fixed 4.8 % section. `max_load_pa` is the aerodynamic load per area of wing it breaks at (AERO-17); `[wing.control]` the moving share of the panel, a flap's settings and whether it is a spoiler. |
+| `[parachute]`: `min_pressure_atm`, `deploy_altitude_m`, `canopy_area_m2`, `drag_coefficient`, `semi_deployed_fraction`, `deploy_s`, `max_deploy_q_pa`, `semi_animation`, `full_animation`, `canopy_transform` | A parachute (AERO-16): it semi-deploys in air at `min_pressure_atm` or more, making `semi_deployed_fraction` of its full drag, and opens fully below `deploy_altitude_m` over `deploy_s`; deployed above `max_deploy_q_pa` of dynamic pressure it tears (AERO-17). The animations and the transform are what KSP poses to draw the canopy. |
+| `[aero]`: `max_force_n` | Any part's aerodynamic strength (AERO-17). |
 | `[shape]`: `kind`, and per dimension `{ min, max, default }` | A procedural part: one whose dimensions the player sets in the editor (`design/payloads.md` PAY-3, PAY-7). `kind` is `payload` (`diameter_m`, `length_m`, `top_taper_fraction`, `top_taper_end_fraction`, `bottom_taper_fraction`, `bottom_taper_end_fraction`, `mass_kg`) or `adapter` (`diameter_m`); every dimension of the kind is required. A taper's length is a fraction (at most half) of the part's length and its end diameter a fraction of its diameter, so no dimension can contradict another. The dimensions a craft gives the part are its configuration; from them the server works out the part's attach nodes, its body and its mass (a Payload's mass is its `mass_kg`). |
 
 ### 9.2 Proposed additions
 
-Proposed, not decided. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are of stock's configs. Where §9.1 already has a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `crew_capacity`, `explosive_node`, the solar attributes), the §9.1 form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' and parachutes' attributes, variants, career data.
+Proposed, not decided. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are of stock's configs. Where §9.1 already has a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `crew_capacity`, `explosive_node`, the solar attributes), the §9.1 form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' attributes, variants, career data.
 
 ```toml
 part = "liquidEngine2.v2"
@@ -411,31 +414,6 @@ deploy = "panels"                 # gated by a [deploy]
 
 [light]                           # NEW. (ModuleLight is on 14 parts)
 power_w = 40
-
-[parachute]                       # NEW. (5 + the kerbal's)
-min_pressure_atm = 0.04
-deploy_altitude_m = 1000
-canopy_area_m2 = 50               # deployed (design/aero.md AERO-16)
-drag_coefficient = 0.8
-semi_deployed_fraction = 0.02     # share of the full drag while semi-deployed
-max_deploy_q_pa = 5000            # deployed above this dynamic pressure, it tears (AERO-17)
-
-[wing]                            # NEW. Wings, fins, control surfaces (design/aero.md AERO-10..AERO-13)
-span_m = 4                        # of this part's panel, root to tip
-root_chord_m = 2
-tip_chord_m = 1
-sweep_deg = 25                    # of the quarter-chord line
-incidence_deg = 0
-thickness_ratio = 0.08
-max_load_pa = 20000               # aerodynamic load per area of wing it breaks at (AERO-17)
-[wing.control]                    # a control surface: the moving share of the panel
-chord_fraction = 0.3
-range_deg = 15
-flap_positions_deg = []           # a flap's settings; empty for none
-spoiler = false
-
-[aero]                            # NEW, optional. Any part's aerodynamic strength (AERO-17)
-max_force_n = 200000
 
 [[variant]]                       # NEW. Only variants that change simulation facts. (12 change mass, 7 cost)
 name = "Bare"

@@ -154,7 +154,8 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    assert!(server.process.log_text().contains("14 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
+    let simulated = format!("{} parts simulated (0 stand-ins), 6 resources, 5 crafts", FIXTURE_CONFIGS.len());
+    assert!(server.process.log_text().contains(&simulated), "{}", server.process.log_text());
     no_warnings(&server);
 }
 
@@ -162,7 +163,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
 fn the_fixture_parts_are_what_their_definition_files_say() {
     let c = Catalog::builtin();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
-    assert_eq!(c.parts().count(), 14);
+    assert_eq!(c.parts().count(), FIXTURE_CONFIGS.len(), "every fixture part with a config has a definition");
     assert!(c.parts().all(|p| !p.stand_in && p.file == format!("Nova/Data/Parts/{}.toml", p.name)));
     let part = |name: &str| c.part(name).unwrap();
 
@@ -1161,7 +1162,7 @@ fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulat
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 14, 0), "{:?}", install.warnings);
+    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, FIXTURE_CONFIGS.len(), 0), "{:?}", install.warnings);
     assert!(install.warnings.iter().all(|w| w.starts_with("Nova/Data/Parts/") && w.contains("which KSP did not load")));
     c.new_game().unwrap();
     assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);
@@ -1234,4 +1235,175 @@ fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column(
     assert_eq!(result.install.unwrap().problems.len(), 2);
     assert_eq!(launch(&mut c, "probe").status, cp::Status::Refused as i32);
     let _ = std::fs::remove_dir_all(gamedata);
+}
+
+// ---- Aerodynamics: [wing], [parachute], [aero] (specs/design/aero.md) ------
+
+/// The format's example (`src/defs.rs`): a wing with a control surface, a
+/// parachute and a part's strength, on one part.
+const AERO_EXAMPLE: &str = r#"part = "aeroThing"
+group = "c.s"
+dry_mass_kg = 10
+
+[wing]
+span_m = 4
+root_chord_m = 2
+tip_chord_m = 1
+sweep_deg = 25
+incidence_deg = 0
+thickness_ratio = 0.08
+root_offset_m = [0, 0, 0]
+max_load_pa = 20000
+[wing.control]
+chord_fraction = 0.3
+range_deg = 15
+flap_positions_deg = []
+spoiler = false
+
+[parachute]
+min_pressure_atm = 0.04
+deploy_altitude_m = 1000
+canopy_area_m2 = 50
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.02
+deploy_s = 2
+max_deploy_q_pa = 5000
+semi_animation = "semiDeploySmall"
+full_animation = "fullyDeploySmall"
+canopy_transform = "canopy"
+
+[aero]
+max_force_n = 200000
+"#;
+
+/// One category of one section, `c.s`, for the part to name.
+const AERO_GROUPS: &str = "[[category]]\nkey = \"c\"\ntitle = \"C\"\n[[category.section]]\nkey = \"s\"\ntitle = \"S\"\n";
+
+fn read_aero_part(text: &str) -> defs::Definitions {
+    defs::read(&[
+        defs::SourceFile { path: "g.toml".into(), text: AERO_GROUPS.into() },
+        defs::SourceFile { path: "Parts/aero.toml".into(), text: text.into() },
+    ])
+}
+
+/// AERO-10..AERO-12 and AERO-16: a wing's planform and a parachute's
+/// canopy are read into their typed fields; a wrong one is a problem
+/// naming the file, line and column, and the definition is not used.
+#[test]
+fn wing_parachute_and_aero_tables_read_strictly() {
+    use nova_server::catalog::{ParachuteDef, WingDef};
+    let d = read_aero_part(AERO_EXAMPLE);
+    assert_eq!(d.problems, Vec::<String>::new());
+    let p = &d.parts[0];
+    assert_eq!(
+        p.wing,
+        Some(WingDef { span_m: 4.0, root_chord_m: 2.0, tip_chord_m: 1.0, sweep_deg: 25.0, incidence_deg: 0.0, root_offset_m: [0.0; 3] })
+    );
+    assert_eq!(
+        p.parachute,
+        Some(ParachuteDef {
+            min_pressure_atm: 0.04,
+            deploy_altitude_m: 1000.0,
+            canopy_area_m2: 50.0,
+            drag_coefficient: 0.8,
+            semi_deployed_fraction: 0.02,
+            deploy_s: 2.0,
+            max_deploy_q_pa: Some(5000.0),
+            semi_animation: "semiDeploySmall".into(),
+            full_animation: "fullyDeploySmall".into(),
+            canopy_transform: "canopy".into(),
+        })
+    );
+
+    // The optional keys: incidence 0, root offset at the origin, no
+    // animations to pose; a pointed tip and a forward sweep are planforms.
+    let bare = "part = \"aeroThing\"\ngroup = \"c.s\"\ndry_mass_kg = 10\n[wing]\nspan_m = 1\nroot_chord_m = 1\ntip_chord_m = 0\nsweep_deg = -30\nthickness_ratio = 0.06\n[parachute]\nmin_pressure_atm = 0.04\ndeploy_altitude_m = 1000\ncanopy_area_m2 = 50\ndrag_coefficient = 0.8\nsemi_deployed_fraction = 1\ndeploy_s = 2\n";
+    let d = read_aero_part(bare);
+    assert_eq!(d.problems, Vec::<String>::new());
+    let p = &d.parts[0];
+    let w = p.wing.as_ref().unwrap();
+    assert_eq!((w.tip_chord_m, w.sweep_deg, w.incidence_deg, w.root_offset_m), (0.0, -30.0, 0.0, [0.0; 3]));
+    let c = p.parachute.as_ref().unwrap();
+    assert_eq!((c.semi_deployed_fraction, c.max_deploy_q_pa, c.semi_animation.as_str(), c.full_animation.as_str(), c.canopy_transform.as_str()), (1.0, None, "", "", ""));
+    assert!(p.unused.is_empty() || p.unused.keys().all(|k| k == "wing.thickness_ratio"));
+
+    // Each case changes one line of the example: what is wrong, the
+    // place, and the words.
+    let wrong: &[(&str, &str, &str, &str, &str)] = &[
+        ("a negative span", "span_m = 4", "span_m = -4", "Parts/aero.toml:6:10", "`span_m = -4` is not a number above zero"),
+        ("a root chord of nothing", "root_chord_m = 2", "root_chord_m = 0", "Parts/aero.toml:7:16", "`root_chord_m = 0` is not a number above zero"),
+        ("a negative tip chord", "tip_chord_m = 1", "tip_chord_m = -1", "Parts/aero.toml:8:15", "`tip_chord_m = -1` is not a number of at least 0"),
+        ("a sweep past 80°", "sweep_deg = 25", "sweep_deg = 80", "Parts/aero.toml:9:13", "`sweep_deg = 80` is not a number between -80 and 80"),
+        ("an incidence that is not a number", "incidence_deg = 0", "incidence_deg = nan", "Parts/aero.toml:10:17", "`incidence_deg = NaN` is not a finite number"),
+        ("a root offset that is not a point", "root_offset_m = [0, 0, 0]", "root_offset_m = [0, 0]", "Parts/aero.toml:12:17", "invalid length 2"),
+        ("an unknown key", "span_m = 4", "span_m = 4\nwingspan_m = 4", "Parts/aero.toml:7:1", "unknown field `wingspan_m`"),
+        ("an unknown key in a control surface", "spoiler = false", "spoiler = false\nflaps = 2", "Parts/aero.toml:19:1", "unknown field `flaps`"),
+        ("a control surface of no chord", "chord_fraction = 0.3", "chord_fraction = 0", "Parts/aero.toml:15:18", "`chord_fraction = 0`"),
+        ("no semi-deployed drag", "semi_deployed_fraction = 0.02", "semi_deployed_fraction = 0", "Parts/aero.toml:25:26", "`semi_deployed_fraction = 0` is not a number above 0 and at most 1"),
+        ("more than full drag semi-deployed", "semi_deployed_fraction = 0.02", "semi_deployed_fraction = 1.5", "Parts/aero.toml:25:26", "`semi_deployed_fraction = 1.5`"),
+        ("a canopy of no area", "canopy_area_m2 = 50", "canopy_area_m2 = 0", "Parts/aero.toml:23:18", "`canopy_area_m2 = 0` is not a number above zero"),
+        ("a parachute that never opens", "deploy_altitude_m = 1000", "deploy_altitude_m = -1", "Parts/aero.toml:22:21", "`deploy_altitude_m = -1` is not a number above zero"),
+        ("a tearing load of nothing", "max_deploy_q_pa = 5000", "max_deploy_q_pa = 0", "Parts/aero.toml:27:19", "`max_deploy_q_pa = 0` is not a number above zero"),
+        ("an animation that is not a name", "semi_animation = \"semiDeploySmall\"", "semi_animation = \"\"", "Parts/aero.toml:28:18", "`semi_animation = \"\"` is not a name"),
+        ("an unknown key in a parachute", "deploy_s = 2", "deploy_s = 2\nopen_s = 1", "Parts/aero.toml:27:1", "unknown field `open_s`"),
+        ("a strength of nothing", "max_force_n = 200000", "max_force_n = -1", "Parts/aero.toml:33:15", "`max_force_n = -1` is not a number above zero"),
+        ("an unknown key in [aero]", "max_force_n = 200000", "max_force_n = 200000\nmax_heat_k = 2000", "Parts/aero.toml:34:1", "unknown field `max_heat_k`"),
+    ];
+    for (what, from, to, at, words) in wrong {
+        assert!(AERO_EXAMPLE.contains(from), "{what}: the case changes the file");
+        let d = read_aero_part(&AERO_EXAMPLE.replacen(from, to, 1));
+        assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+        assert!(d.problems[0].starts_with(&format!("{at}: ")) && d.problems[0].contains(words), "{what}: {}", d.problems[0]);
+        assert!(d.parts.is_empty(), "{what}: a wrong definition is not used");
+    }
+}
+
+/// What the aerodynamics does not act on yet is read, checked and kept as
+/// written: the section's thickness (FAR's fixed 4.8 %), a wing's and a
+/// part's strength (AERO-17), control surfaces (AERO-13) and a canopy's
+/// tearing load.
+#[test]
+fn unused_aero_attributes_are_kept() {
+    let d = read_aero_part(AERO_EXAMPLE);
+    assert_eq!(d.problems, Vec::<String>::new());
+    let p = &d.parts[0];
+    let paths = ["aero.max_force_n", "parachute.max_deploy_q_pa", "wing.control", "wing.max_load_pa", "wing.thickness_ratio"];
+    for path in paths {
+        assert!(defs::UNUSED_ATTRIBUTES.contains(&path), "{path} is listed as unused");
+    }
+    assert_eq!(p.unused.keys().map(String::as_str).collect::<Vec<_>>(), paths);
+    assert_eq!(p.unused["wing.thickness_ratio"].as_float(), Some(0.08));
+    assert_eq!(p.unused["wing.max_load_pa"].as_integer(), Some(20_000));
+    assert_eq!(p.unused["wing.control"]["chord_fraction"].as_float(), Some(0.3));
+    assert_eq!(p.unused["wing.control"]["spoiler"].as_bool(), Some(false));
+    assert_eq!(p.unused["parachute.max_deploy_q_pa"].as_integer(), Some(5000));
+    assert_eq!(p.unused["aero.max_force_n"].as_integer(), Some(200_000));
+    assert!(p.inert.is_empty(), "the wing and the parachute are simulated, not inert");
+}
+
+/// The fixture has a nose cone, a fin and a parachute to build aero
+/// models from (plan Decision 16): test data, not design.
+#[test]
+fn the_fixture_catalogue_has_the_aero_fixture_parts() {
+    let c = Catalog::builtin();
+    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
+    let part = |name: &str| c.part(name).unwrap_or_else(|| panic!("{name} is in the fixture"));
+
+    let nose = part("fixtureNoseCone");
+    assert_eq!((nose.dry_mass, nose.wing.is_none(), nose.parachute.is_none()), (50.0, true, true));
+
+    let fin = part("fixtureFin");
+    assert_eq!(fin.dry_mass, 20.0);
+    let w = fin.wing.as_ref().expect("the fin is a wing");
+    assert_eq!((w.span_m, w.root_chord_m, w.tip_chord_m, w.sweep_deg, w.incidence_deg, w.root_offset_m), (1.0, 1.0, 0.5, 30.0, 0.0, [0.0; 3]));
+    assert_eq!(fin.unused["wing.thickness_ratio"].as_float(), Some(0.06));
+
+    let chute = part("fixtureChute");
+    assert_eq!(chute.dry_mass, 100.0);
+    let p = chute.parachute.as_ref().expect("the chute is a parachute");
+    assert_eq!(
+        (p.min_pressure_atm, p.deploy_altitude_m, p.canopy_area_m2, p.drag_coefficient, p.semi_deployed_fraction, p.deploy_s, p.max_deploy_q_pa),
+        (0.04, 1000.0, 50.0, 0.8, 0.02, 2.0, Some(5000.0))
+    );
+    assert_eq!((p.semi_animation.as_str(), p.full_animation.as_str(), p.canopy_transform.as_str()), ("", "", ""));
 }

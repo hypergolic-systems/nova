@@ -23,7 +23,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: fourteen parts of its own) and two
+//! compiled into it (`fixtures/GameData`: seventeen parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -382,6 +382,53 @@ pub struct PartDef {
     /// A procedural part: the dimensions the player sets, their ranges and
     /// defaults ([`crate::shape`]). Its attach nodes are the shape's.
     pub shape: Option<crate::shape::ShapeDef>,
+    /// A lifting panel (aero.md AERO-10 to AERO-12).
+    pub wing: Option<WingDef>,
+    /// A parachute (aero.md AERO-16).
+    pub parachute: Option<ParachuteDef>,
+}
+
+/// A wing panel's planform, in the part's axes: the panel lies in the
+/// part's X–Y plane, span along its −X, leading edge toward +Y
+/// (aero.md AERO-10). The section's thickness is not used: the wing model
+/// has a fixed 4.8 % section.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WingDef {
+    /// Root to tip, metres.
+    pub span_m: f64,
+    pub root_chord_m: f64,
+    /// Zero for a pointed tip.
+    pub tip_chord_m: f64,
+    /// Of the quarter-chord line, degrees; negative is swept forward.
+    pub sweep_deg: f64,
+    /// Of the chord to the part's Y axis, about the span, degrees.
+    pub incidence_deg: f64,
+    /// The root chord's middle, part axes, metres.
+    pub root_offset_m: [f64; 3],
+}
+
+/// A parachute: a canopy's drag, and when it opens (aero.md AERO-16).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParachuteDef {
+    /// It semi-deploys, once armed, in air at this pressure or more.
+    pub min_pressure_atm: f64,
+    /// It deploys fully below this altitude, metres.
+    pub deploy_altitude_m: f64,
+    /// Fully deployed.
+    pub canopy_area_m2: f64,
+    pub drag_coefficient: f64,
+    /// The share of the full drag it makes semi-deployed, in (0, 1].
+    pub semi_deployed_fraction: f64,
+    /// Seconds from semi-deployed to full.
+    pub deploy_s: f64,
+    /// Deployed above this dynamic pressure, pascals, it tears (AERO-17).
+    /// Also kept as written in [`PartDef::unused`] until it is acted on.
+    pub max_deploy_q_pa: Option<f64>,
+    /// Animations and the transform KSP poses to draw the canopy; empty
+    /// where the definition names none. Drawing only.
+    pub semi_animation: String,
+    pub full_animation: String,
+    pub canopy_transform: String,
 }
 
 /// An RTG's decay heat and its own thermal mass (thermal.md THERM-4).
@@ -834,7 +881,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): fourteen parts of its own, the crafts built from
+    /// (`fixtures/GameData`): seventeen parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -1050,13 +1097,16 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its twelve
+/// The fixture's KSP side, compiled in: the `PART` configs of its
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
     ("NovaFixture/Parts/boosterTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterTank.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
+    ("NovaFixture/Parts/fixtureChute.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureChute.cfg")),
+    ("NovaFixture/Parts/fixtureFin.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureFin.cfg")),
+    ("NovaFixture/Parts/fixtureNoseCone.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureNoseCone.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
     ("NovaFixture/Parts/hotRtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/hotRtg.cfg")),
     ("NovaFixture/Parts/monoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/monoTank.cfg")),
@@ -1076,6 +1126,9 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
+    ("Nova/Data/Parts/fixtureChute.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureChute.toml")),
+    ("Nova/Data/Parts/fixtureFin.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureFin.toml")),
+    ("Nova/Data/Parts/fixtureNoseCone.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureNoseCone.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
     ("Nova/Data/Parts/groups.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/groups.toml")),
     ("Nova/Data/Parts/hotRtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/hotRtg.toml")),

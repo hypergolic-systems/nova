@@ -85,8 +85,50 @@
 //! The attach nodes of a part with a shape are the shape's
 //! (`shape::nodes`), whatever KSP or an extracted file says.
 //!
+//! What the air does with a part (`specs/design/aero.md`) comes from its
+//! shape, which is KSP's model, never written here; a definition adds
+//! only what a shape cannot say:
+//!
+//! ```toml
+//! [wing]                      # a lifting panel (specs/design/aero.md AERO-10..12)
+//! span_m = 4                  # root to tip, along the part's -X
+//! root_chord_m = 2
+//! tip_chord_m = 1
+//! sweep_deg = 25              # of the quarter-chord line
+//! incidence_deg = 0           # optional
+//! thickness_ratio = 0.08      # unused: the wing model uses a fixed 4.8 % section
+//! root_offset_m = [0, 0, 0]   # optional: the root chord's middle, part axes
+//! max_load_pa = 20000         # unused: load per area it breaks at (AERO-17)
+//! [wing.control]              # unused: a control surface (AERO-13)
+//! chord_fraction = 0.3
+//! range_deg = 15
+//! flap_positions_deg = []
+//! spoiler = false
+//!
+//! [parachute]                 # AERO-16
+//! min_pressure_atm = 0.04
+//! deploy_altitude_m = 1000
+//! canopy_area_m2 = 50
+//! drag_coefficient = 0.8
+//! semi_deployed_fraction = 0.02
+//! deploy_s = 2                # semi to full
+//! max_deploy_q_pa = 5000      # unused until it tears (Task 15)
+//! semi_animation = "semiDeploySmall"     # optional, drawing only
+//! full_animation = "fullyDeploySmall"    # optional, drawing only
+//! canopy_transform = "canopy"            # optional, drawing only
+//!
+//! [aero]                      # unused: any part's strength (AERO-17)
+//! max_force_n = 200000
+//! ```
+//!
+//! Every length, area and coefficient is finite and above zero, except
+//! that a tip chord may be zero (a pointed tip) and a root offset is any
+//! point. Incidence and sweep may be zero or negative; the sweep is
+//! between -80° and 80°. `semi_deployed_fraction` is above 0 and at most 1;
+//! a control surface's `chord_fraction` too.
+//!
 //! Units are in the key names: kilograms, litres, joules, watts, newtons,
-//! seconds. Everything but `part`, `group` and `dry_mass_kg` is optional; a
+//! seconds, metres, square metres, degrees, pascals, atmospheres. Everything but `part`, `group` and `dry_mass_kg` is optional; a
 //! part with only those is structural.
 //!
 //! ## Declared, not yet simulated
@@ -352,6 +394,11 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "engine.class",
     "engine.gimbal",
     "decoupler.crossfeed",
+    "wing.thickness_ratio",
+    "wing.max_load_pa",
+    "wing.control",
+    "parachute.max_deploy_q_pa",
+    "aero.max_force_n",
 ];
 
 /// What a set of tanks takes of a tank volume, litres: each tank's
@@ -450,6 +497,60 @@ struct PartDoc {
     radiator: Option<Spanned<RadiatorDoc>>,
     effects: Option<Spanned<EffectsDoc>>,
     shape: Option<Spanned<ShapeDoc>>,
+    wing: Option<WingDoc>,
+    parachute: Option<ParachuteDoc>,
+    aero: Option<AeroDoc>,
+}
+
+/// `[wing]`: a lifting panel's planform (aero.md AERO-10).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WingDoc {
+    span_m: Spanned<f64>,
+    root_chord_m: Spanned<f64>,
+    tip_chord_m: Spanned<f64>,
+    sweep_deg: Spanned<f64>,
+    incidence_deg: Option<Spanned<f64>>,
+    thickness_ratio: Spanned<f64>,
+    root_offset_m: Option<Spanned<[f64; 3]>>,
+    max_load_pa: Option<Spanned<f64>>,
+    control: Option<WingControlDoc>,
+}
+
+/// `[wing.control]`: the moving share of a panel (AERO-13).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WingControlDoc {
+    chord_fraction: Spanned<f64>,
+    range_deg: Spanned<f64>,
+    #[serde(default)]
+    flap_positions_deg: Vec<Spanned<f64>>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    spoiler: bool,
+}
+
+/// `[parachute]` (AERO-16).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParachuteDoc {
+    min_pressure_atm: Spanned<f64>,
+    deploy_altitude_m: Spanned<f64>,
+    canopy_area_m2: Spanned<f64>,
+    drag_coefficient: Spanned<f64>,
+    semi_deployed_fraction: Spanned<f64>,
+    deploy_s: Spanned<f64>,
+    max_deploy_q_pa: Option<Spanned<f64>>,
+    semi_animation: Option<Spanned<String>>,
+    full_animation: Option<Spanned<String>>,
+    canopy_transform: Option<Spanned<String>>,
+}
+
+/// `[aero]`: what any part stands of the air (AERO-17).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AeroDoc {
+    max_force_n: Spanned<f64>,
 }
 
 /// `[shape]`: every dimension any kind has, each optional here; the kind
@@ -943,6 +1044,25 @@ impl Place<'_> {
         }
     }
 
+    fn finite(&self, value: &Spanned<f64>, key: &str) -> Result<f64, String> {
+        let x = *value.get_ref();
+        if x.is_finite() {
+            Ok(x)
+        } else {
+            Err(self.problem(value.span(), format!("`{key} = {x}` is not a finite number")))
+        }
+    }
+
+    /// A share: above 0 and at most 1.
+    fn fraction(&self, value: &Spanned<f64>, key: &str) -> Result<f64, String> {
+        let x = *value.get_ref();
+        if x > 0.0 && x <= 1.0 {
+            Ok(x)
+        } else {
+            Err(self.problem(value.span(), format!("`{key} = {x}` is not a number above 0 and at most 1")))
+        }
+    }
+
     fn name(&self, value: &Spanned<String>, key: &str) -> Result<String, String> {
         let name = value.get_ref();
         if name.is_empty() || name.trim() != name {
@@ -1176,6 +1296,15 @@ fn part(
     if let Some(shape) = &doc.shape {
         def.shape = Some(shape_def(place, shape)?);
     }
+    if let Some(wing) = &doc.wing {
+        def.wing = Some(wing_def(place, wing)?);
+    }
+    if let Some(chute) = &doc.parachute {
+        def.parachute = Some(parachute_def(place, chute)?);
+    }
+    if let Some(aero) = &doc.aero {
+        place.positive(&aero.max_force_n, "max_force_n")?;
+    }
 
     // Declared, not simulated: checked, and kept as written.
     let declared = |name: &str, span: Range<usize>| -> Result<toml::Value, String> {
@@ -1313,6 +1442,62 @@ fn part(
         }
     }
     Ok(def)
+}
+
+/// A `[wing]`, checked; what is unused of it is checked too, and kept by
+/// the caller as written.
+fn wing_def(place: &Place, doc: &WingDoc) -> Result<crate::catalog::WingDef, String> {
+    let sweep = place.finite(&doc.sweep_deg, "sweep_deg")?;
+    if !(-80.0 < sweep && sweep < 80.0) {
+        return Err(place.problem(doc.sweep_deg.span(), format!("`sweep_deg = {sweep}` is not a number between -80 and 80")));
+    }
+    let def = crate::catalog::WingDef {
+        span_m: place.positive(&doc.span_m, "span_m")?,
+        root_chord_m: place.positive(&doc.root_chord_m, "root_chord_m")?,
+        // A pointed tip (a delta, a fin's point) is a planform.
+        tip_chord_m: place.finite_at_least(&doc.tip_chord_m, 0.0, "tip_chord_m")?,
+        sweep_deg: sweep,
+        incidence_deg: doc.incidence_deg.as_ref().map_or(Ok(0.0), |i| place.finite(i, "incidence_deg"))?,
+        root_offset_m: match &doc.root_offset_m {
+            Some(offset) => {
+                let point = *offset.get_ref();
+                if !point.iter().all(|x| x.is_finite()) {
+                    return Err(place.problem(offset.span(), format!("`root_offset_m = {point:?}` is not a point")));
+                }
+                point
+            }
+            None => [0.0; 3],
+        },
+    };
+    place.positive(&doc.thickness_ratio, "thickness_ratio")?;
+    if let Some(load) = &doc.max_load_pa {
+        place.positive(load, "max_load_pa")?;
+    }
+    if let Some(control) = &doc.control {
+        place.fraction(&control.chord_fraction, "chord_fraction")?;
+        place.positive(&control.range_deg, "range_deg")?;
+        for flap in &control.flap_positions_deg {
+            place.finite(flap, "flap_positions_deg")?;
+        }
+    }
+    Ok(def)
+}
+
+/// A `[parachute]`, checked.
+fn parachute_def(place: &Place, doc: &ParachuteDoc) -> Result<crate::catalog::ParachuteDef, String> {
+    let name = |value: &Option<Spanned<String>>, key: &str| value.as_ref().map_or(Ok(String::new()), |v| place.name(v, key));
+    Ok(crate::catalog::ParachuteDef {
+        min_pressure_atm: place.positive(&doc.min_pressure_atm, "min_pressure_atm")?,
+        deploy_altitude_m: place.positive(&doc.deploy_altitude_m, "deploy_altitude_m")?,
+        canopy_area_m2: place.positive(&doc.canopy_area_m2, "canopy_area_m2")?,
+        drag_coefficient: place.positive(&doc.drag_coefficient, "drag_coefficient")?,
+        semi_deployed_fraction: place.fraction(&doc.semi_deployed_fraction, "semi_deployed_fraction")?,
+        deploy_s: place.positive(&doc.deploy_s, "deploy_s")?,
+        max_deploy_q_pa: doc.max_deploy_q_pa.as_ref().map(|q| place.positive(q, "max_deploy_q_pa")).transpose()?,
+        semi_animation: name(&doc.semi_animation, "semi_animation")?,
+        full_animation: name(&doc.full_animation, "full_animation")?,
+        canopy_transform: name(&doc.canopy_transform, "canopy_transform")?,
+    })
 }
 
 /// A `[shape]`, checked: the kind's dimensions and no other, each a sound
@@ -1959,7 +2144,27 @@ deploy_animation = "Deploy"
 [effects]
 waterfall_template = "waterfall-kerolox-sustainer-1"
 waterfall_module_id = "novaSkipperFX"
-waterfall_controllers = ["atmosphereDepth", "random"]"#;
+waterfall_controllers = ["atmosphereDepth", "random"]
+[wing]
+span_m = 4
+root_chord_m = 2
+tip_chord_m = 1
+sweep_deg = 25
+thickness_ratio = 0.08
+max_load_pa = 20000
+[wing.control]
+chord_fraction = 0.3
+range_deg = 15
+[parachute]
+min_pressure_atm = 0.04
+deploy_altitude_m = 1000
+canopy_area_m2 = 50
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.02
+deploy_s = 2
+max_deploy_q_pa = 5000
+[aero]
+max_force_n = 200000"#;
 
     #[test]
     fn what_is_declared_and_not_simulated_is_read_strictly_kept_as_written_and_leaves_the_part_usable() {

@@ -1,0 +1,4 @@
+# Fixture Nose Cone (fixture: test data, not design). The format: server/nova-server/src/defs.rs.
+part = "fixtureNoseCone"
+group = "aero.nose-cones"
+dry_mass_kg = 50
