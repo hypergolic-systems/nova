@@ -205,11 +205,11 @@ What the Nova module does in KSP, and what crosses the protocol. "Server → cli
 
 | Area | The Nova module does | Server → client | Client → server |
 |---|---|---|---|
-| `gimbal` | Rotates the gimbal transforms (names from the part's definition, overridden by KSP's report) before applying thrust | `PartOutput.gimbal` | Controls |
+| `gimbal` | Rotates the gimbal transforms (names from the part's definition, overridden by KSP's report) to the server's deflection before applying thrust; computes nothing | `PartOutput.gimbal` | the gimbal's pivot and axes (`ReportPartGeometry`); the part's flexed pose and which answer was applied (`FrameInput`) |
 | `engine-fx` | Drives the part's `EFFECTS` (`running`, `engage`, `flameout`, …) from thrust fraction and transitions *of state it is shown*, never of events; implements `IEngineStatus` and `IThrustProvider` so that kept `FXModuleAnimateThrottle` and `ModuleSurfaceFX` work unchanged (§8.3) | thrust fraction; ignited/flamed-out flags | – |
-| `rcs` | Applies force at each thruster transform; per-nozzle effect power | `PartOutput.rcs_throttles` | `Controls.rcs_translation`; RCS on/off |
-| `reaction-wheel` | `part.AddTorque` | `PartOutput.wheel_torque` | Controls |
-| `sas` | Reports the SAS level stock's autopilot asks the vessel for (stock sums `ModuleSAS.SASServiceLevel` through `PartValues`); stock's autopilot computes the demand | SAS level per command part (static: `SimulatedPart`) | SAS mode, for saves (arch §8) |
+| `rcs` | Applies each nozzle's force at its thruster transform, at the server's throttle; per-nozzle effect power; computes nothing | `PartOutput.rcs_throttles`; the vessel's RCS switch, for its lamp | each nozzle's position and direction (`ReportPartGeometry`); the part's flexed pose and which answer was applied (`FrameInput`); stock's RCS key as a command (`ToggleRcs`) |
+| `reaction-wheel` | `part.AddTorque` of the server's torque | `PartOutput.wheel_torque` | the part's flexed pose and which answer was applied (`FrameInput`) |
+| `sas` | Nothing: SAS, its mode and the demand are the server's (arch D23, `design/control.md`), and stock's autopilot is switched off. KSP shows the SAS lamp and controls from the server's control point | the vessel's SAS switch, its mode and its control point | the player's raw stick and translation (`Controls`); stock's SAS key as a command (`ToggleSas`); the control point's reference direction (`ReportPartGeometry`) |
 | `jettison` | Shows the shroud while the server says the node below is occupied and the shroud not yet shed; on shedding, spawns the mesh as a physics object (cosmetic debris, never a vessel) | shroud state per part | – |
 | `decoupler-radial`, `decoupler-omni` | Separates as a stack decoupler does, with a direction and one or two joints | `Separate`; the impulse direction | – |
 | `engine-plate` | Applies the node set the craft chose; scales the shroud | variant / node set in the vessel definition | attach nodes per set in `ReportInstall` |
