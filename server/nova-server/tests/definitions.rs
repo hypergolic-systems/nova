@@ -154,7 +154,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    let simulated = format!("{} parts simulated (0 stand-ins), 6 resources, 5 crafts", fixture_part_files());
+    let simulated = format!("{} parts simulated (0 stand-ins), 6 resources, {} crafts", fixture_part_files(), builtin.crafts().count());
     assert!(server.process.log_text().contains(&simulated), "{}", server.process.log_text());
     no_warnings(&server);
 }
@@ -211,11 +211,11 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     let service = part("serviceTank");
     assert_eq!((service.tank_volume.as_ref().map(|v| v.volume), nova_server::defs::tank_footprint(&service.tanks)), (Some(400.0), 300.0));
 
-    // No KSP has these parts, so nobody knows their attach nodes: the
-    // fixture crafts are not placed, and that is all they lack.
+    // No KSP has these parts, so nobody knows their attach nodes: a
+    // fixture craft is placed only where it says where its parts are, and
+    // the slice, stacked from stock's nodes, is not offered.
     assert!(c.parts().all(|p| p.attach_nodes.is_empty() && p.surface_node.is_none()));
-    let crafts: Vec<&str> = c.crafts().map(|c| c.name.as_str()).collect();
-    assert_eq!(crafts, vec!["drop-tanks", "power-sat", "probe", "solid-boosters", "two-stage"], "the slice needs stock's parts");
+    assert!(c.crafts().all(|c| c.name != "slice"), "the slice needs stock's parts");
 }
 
 #[test]

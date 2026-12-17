@@ -8,7 +8,10 @@
 //! clock while the rest lag and catch up once a second; an event budget
 //! too small for the warp rate, so that the server asks KSP to slow down
 //! and later lifts the limit; a save and a quicksave (each a catch-up of
-//! everything first); a quickload.
+//! everything first); a quickload. Before all that, a vessel is flown with
+//! SAS and RCS on, spinning, under the player's input, its answers applied
+//! at varying delays: attitude control and the booking of what its wheels
+//! and thrusters were applied for.
 
 mod common;
 
@@ -169,6 +172,26 @@ impl Rig {
         self.control("frame", cp::client_to_server::Kind::Frame(frame))
     }
 
+    /// A physics frame in flight at `ut`: `vessels` in the bubble, the
+    /// player's `controls`, `events`, and the answers up to `lag` frames
+    /// back applied.
+    fn fly(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: cp::Controls, events: Vec<cp::Event>, lag: u64) -> Output {
+        self.seq += 1;
+        let frame = cp::FrameInput {
+            seq: self.seq,
+            epoch: self.core.epoch(),
+            ut,
+            warp_rate: 1.0,
+            vessels,
+            controls: Some(controls),
+            events,
+            separations_applied: u32::MAX,
+            applied: self.seq.saturating_sub(1 + lag),
+            ..Default::default()
+        };
+        self.control("fly", cp::client_to_server::Kind::Frame(frame))
+    }
+
     fn look(&mut self, label: &str) {
         self.record.worlds.push((label.to_string(), save::encode(self.core.world())));
     }
@@ -179,13 +202,61 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     let mut rig = Rig::new(name, workers);
     let crafts = ["power-sat", "power-sat", "probe", "power-sat", "two-stage"];
     let ids: Vec<u32> = (0..vessels).map(|i| rig.place(crafts[i % crafts.len()], i)).collect();
+    let mut ut = 0.0;
+    // Attitude control: the `attitude` craft flown with SAS and RCS on,
+    // spinning, pitched and translated by the player, its answers applied
+    // zero to two frames late.
+    rig.command("geometry", cp::command::Op::ReportPartGeometry(nova_scripted_client::physics::geometry_report()));
+    let flown = rig
+        .command(
+            "place flown",
+            cp::command::Op::DevPlace(cp::DevPlace {
+                craft: "attitude".into(),
+                name: "Flown".into(),
+                place: Some(cp::dev_place::Place::Orbit(cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() })),
+                activate: true,
+            }),
+        )
+        .vessel;
+    rig.command("flight", cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    rig.command("sas", cp::command::Op::ToggleSas(cp::ToggleSas { vessel: flown }));
+    rig.command("rcs", cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: flown }));
+    let k = rig.core.world().vessels[&flown].kinematics;
+    let v3 = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    let hydrazine = |rig: &Rig| -> f64 {
+        let w = rig.core.world();
+        w.vessels[&flown].parts.iter().flat_map(|p| &p.tanks).filter(|t| t.resource == "Hydrazine").map(|t| t.level.at(w.ut, t.capacity)).sum()
+    };
+    let full = hydrazine(&rig);
+    for i in 0..60u64 {
+        ut += 0.02;
+        let spin = [0.3 - 0.005 * i as f64, -0.2, 0.1];
+        let input = cp::VesselInput {
+            vessel: flown,
+            kinematics: Some(cp::Kinematics {
+                body: k.body,
+                position: v3(k.position),
+                velocity: v3(k.velocity),
+                rotation: Some(cp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
+                angular_velocity: v3(spin),
+                situation: cp::Situation::Orbiting as i32,
+            }),
+            ..Default::default()
+        };
+        let pitch = if i < 30 { 1.0 } else { 0.0 };
+        let controls = cp::Controls { vessel: flown, pitch, rcs_translation: v3([0.0, 0.5, 0.0]), ..Default::default() };
+        // Physics takes it off rails in the first frame.
+        let events = if i == 0 { vec![cp::Event { kind: Some(cp::event::Kind::OffRails(cp::OffRails { vessel: flown })) }] } else { vec![] };
+        rig.fly(ut, vec![input], controls, events, i % 3);
+    }
+    rig.look("after attitude control");
+    assert!(hydrazine(&rig) < full, "RCS was meant to fire and be booked");
     rig.command("tracking station", cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::TrackingStation as i32 }));
     // A UI watches a few of them: those are kept at the clock.
     for id in ids.iter().step_by(7) {
         rig.subscribe(TopicKind::VesselPower, *id);
         rig.subscribe(TopicKind::VesselTanks, *id);
     }
-    let mut ut = 0.0;
     // Ordinary rates: everything every frame.
     for _ in 0..40 {
         ut += 0.5;
@@ -199,7 +270,7 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
         rig.frame(ut, 100_000.0, 0.02);
     }
     rig.look("lagging at high warp");
-    assert!(rig.core.world().vessels.len() == vessels);
+    assert!(rig.core.world().vessels.len() == vessels + 1);
     // A save is the whole world at the clock.
     rig.command("save", cp::command::Op::SaveAs(cp::SaveAs { name: "threads".into() }));
     rig.look("saved");

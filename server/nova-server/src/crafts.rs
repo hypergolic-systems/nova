@@ -23,6 +23,13 @@
 //!
 //! These four have no rest poses: nothing draws them.
 //!
+//! `attitude`: everything attitude control acts with
+//! (specs/design/control.md). A wheel probe core over a hydrazine tank
+//! with four RCS blocks around it at right angles, a cryogenic tank below,
+//! and a gimballed engine mounted a tenth of a metre off the stack's axis,
+//! so that its thrust misses the centre of mass. Firing order: the engine.
+//! Its parts are at explicit rest poses ([`placed`]).
+//!
 //! On stock parts (Nova's definitions for them, `data/Parts/Stock`):
 //!
 //! `slice`: the vertical slice's craft, a single stack. OKTO probe core,
@@ -88,6 +95,19 @@ fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
     CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
+}
+
+/// A part at rest pose `at`: stock's `orgPos` (KSP part axes, Y up the
+/// stack) relative to the root, unturned.
+fn placed(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3]) -> CraftPart {
+    CraftPart {
+        placement: Placement {
+            org_pos: Some(pb::Vec3 { x: at[0], y: at[1], z: at[2] }),
+            org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+            attachment: None,
+        },
+        ..part(name, parent, stage)
+    }
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -196,13 +216,29 @@ pub fn add_known(catalog: &mut Catalog) {
             ],
         ),
     ];
-    for (name, title, mut parts) in fixtures {
+    let attitude = (
+        "attitude",
+        "Nova Attitude",
+        vec![
+            placed("wheelCore", None, None, [0.0, 0.0, 0.0]),
+            placed("monoTank", Some(0), None, [0.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [1.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [0.0, -1.0, 1.0]),
+            placed("rcsBlock", Some(1), None, [-1.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [0.0, -1.0, -1.0]),
+            placed("cryoTank", Some(1), None, [0.0, -2.5, 0.0]),
+            placed("gimbalEngine", Some(6), Some(0), [0.1, -4.0, 0.0]),
+        ],
+    );
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             // Each part is new: its seats are titled from their consoles.
             for p in &mut parts {
                 p.seat_titles = catalog.part(&p.part).map(|d| crate::craft::default_seat_titles(d)).unwrap_or_default();
             }
-            catalog.insert_craft(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height: 0.0 });
+            // Only a craft with rest poses has a shape to stand on.
+            let root_height = if parts.iter().any(|p| p.placement.org_pos.is_some()) { root_height_from_nodes(catalog, &parts) } else { 0.0 };
+            catalog.insert_craft(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height });
         }
     }
     let slice = stack(

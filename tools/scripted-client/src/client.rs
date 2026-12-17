@@ -1,13 +1,14 @@
 //! The stand-in for the KSP mod.
 //!
 //! [`ScriptedClient`] holds what KSP would hold: the vessels it has
-//! materialised (as point masses), the last `PartOutput` the server sent for
-//! each part, the UT, and the player's controls. Each [`ScriptedClient::step`]
-//! is one physics frame: integrate, send `FrameInput`, receive `FrameOutput`.
-//! It applies directives the way the architecture describes them; in
-//! particular [`ScriptedClient::reconcile`] is the table in §7.
+//! materialised (as point masses that also turn as rigid bodies), the last
+//! `PartOutput` the server sent for each part, the UT, and the player's
+//! controls. Each [`ScriptedClient::step`] is one physics frame: integrate,
+//! send `FrameInput`, receive `FrameOutput`. It applies directives the way
+//! the architecture describes them; in particular
+//! [`ScriptedClient::reconcile`] is the table in §7.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
@@ -15,7 +16,7 @@ use nova_proto::control as cp;
 use nova_proto::control::{client_to_server, command, event, server_to_client};
 
 use crate::control::Connection;
-use crate::physics::{self, Body, V3, KERBIN};
+use crate::physics::{self, Body, Quat, V3, KERBIN};
 
 /// KSP's fixed physics step.
 pub const DT: f64 = 0.02;
@@ -25,6 +26,29 @@ pub struct SimPart {
     pub id: u32,
     pub parent: u32,
     pub name: String,
+    /// Its rest pose as the craft gives it (stock `orgPos`, `orgRot`: KSP
+    /// part axes, relative to the craft's original root).
+    pub org_pos: V3,
+    pub org_rot: Quat,
+}
+
+/// What KSP holds of an actuator's setting: the last one applied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setting {
+    /// Radians about the gimbal's x and y.
+    pub gimbal: [f64; 2],
+    /// 0..1 per nozzle, in the order reported.
+    pub rcs: Vec<f64>,
+    /// N m, root axes.
+    pub wheel: V3,
+}
+
+impl Setting {
+    fn of(o: &cp::PartOutput) -> Setting {
+        let g = o.gimbal.unwrap_or_default();
+        let w = o.wheel_torque.unwrap_or_default();
+        Setting { gimbal: [g.x, g.y], rcs: o.rcs_throttles.clone(), wheel: [w.x, w.y, w.z] }
+    }
 }
 
 /// A materialised vessel: its part tree and its state as a point mass.
@@ -36,6 +60,10 @@ pub struct SimVessel {
     pub parts: Vec<SimPart>,
     pub position: V3,
     pub velocity: V3,
+    /// The root part's attitude: root axes into the inertial frame.
+    pub rotation: Quat,
+    /// Inertial, rad/s.
+    pub angular_velocity: V3,
     pub situation: cp::Situation,
     /// The orbit the server last set for it (after `OnRails`).
     pub orbit: Option<cp::Orbit>,
@@ -71,15 +99,54 @@ impl SimVessel {
     }
 
     fn kinematics(&self, _body: &Body) -> cp::Kinematics {
+        let q = self.rotation;
         cp::Kinematics {
             body: self.body,
             position: Some(v3(self.position)),
             velocity: Some(v3(self.velocity)),
-            rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
-            angular_velocity: None,
+            rotation: Some(cp::Quatd { x: q[0], y: q[1], z: q[2], w: q[3] }),
+            angular_velocity: Some(v3(self.angular_velocity)),
             situation: self.situation as i32,
         }
     }
+
+    /// `part`'s rest pose relative to this vessel's root part, root axes
+    /// (protocol).
+    pub fn rest_pose(&self, part: &SimPart) -> (V3, Quat) {
+        physics::relative_pose(self.root_rest_pose(), (part.org_pos, part.org_rot))
+    }
+
+    /// The root part's rest pose as the craft gives it.
+    fn root_rest_pose(&self) -> (V3, Quat) {
+        self.parts.first().map_or(([0.0; 3], physics::IDENTITY), |r| (r.org_pos, r.org_rot))
+    }
+
+    /// The vessel `parts` (taken from this one, the first its root) make,
+    /// turning as this one does, at `velocity`. `root` is this vessel's
+    /// root's rest pose ([`Self::root_rest_pose`]) from before they were
+    /// taken.
+    fn piece(&self, root: (V3, Quat), parts: Vec<SimPart>, velocity: V3) -> SimVessel {
+        let rotation = parts.first().map_or(self.rotation, |r| {
+            physics::quat_unit(physics::quat_mul(self.rotation, physics::relative_pose(root, (r.org_pos, r.org_rot)).1))
+        });
+        SimVessel {
+            id: 0,
+            structure_hash: Vec::new(),
+            parts,
+            position: self.position,
+            velocity,
+            rotation,
+            angular_velocity: self.angular_velocity,
+            situation: self.situation,
+            orbit: None,
+            body: self.body,
+            packed: false,
+        }
+    }
+}
+
+fn quat(q: &Option<cp::Quatd>) -> Quat {
+    q.as_ref().map_or(physics::IDENTITY, |q| physics::quat_unit([q.x, q.y, q.z, q.w]))
 }
 
 fn v3(a: V3) -> cp::Vec3d {
@@ -134,6 +201,21 @@ pub struct ScriptedClient {
     /// procedural parts of the editor's craft were given.
     pub editor_shapes: Vec<cp::EditorShapes>,
     pub throttle: f64,
+    /// The player's attitude input for the active vessel, each -1..1:
+    /// pitch, yaw, roll, then translation right, up, forward.
+    pub input: [f64; 6],
+    /// How many physics steps after it arrives an answer's actuator
+    /// settings are applied (0: the next step, as in lockstep). KSP applies
+    /// an answer in the first step after it arrives, which comes a step or
+    /// more late when Unity runs steps back to back or the server is far.
+    pub answer_delay: usize,
+    /// The actuator settings applied now, per part.
+    pub settings: BTreeMap<u32, Setting>,
+    /// Answers received and not applied yet: each FrameOutput's seq and
+    /// the settings it changed.
+    waiting: VecDeque<(u64, Vec<(u32, Setting)>)>,
+    /// The seq of the last answer applied (`FrameInput.applied`).
+    applied: u64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
     pub warp_rate: f64,
@@ -223,6 +305,11 @@ impl ScriptedClient {
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
             throttle: 0.0,
+            input: [0.0; 6],
+            answer_delay: 0,
+            settings: BTreeMap::new(),
+            waiting: VecDeque::new(),
+            applied: 0,
             warp_rate: 1.0,
             warp: 1,
             paused: false,
@@ -381,6 +468,8 @@ impl ScriptedClient {
             self.pending_separations.clear();
             self.limbo.clear();
             self.outputs.clear();
+            self.waiting.clear();
+            self.settings.clear();
         } else if !self.hold_separations {
             // Directives and desired worlds are applied in the order they
             // were sent: this world includes these separations.
@@ -410,6 +499,8 @@ impl ScriptedClient {
                     if new_timeline || r.fresh_scene {
                         live.position = arr(&k.position);
                         live.velocity = arr(&k.velocity);
+                        live.rotation = quat(&k.rotation);
+                        live.angular_velocity = arr(&k.angular_velocity);
                         live.situation = situation;
                         live.orbit = d.orbit;
                         live.body = k.body;
@@ -438,6 +529,11 @@ impl ScriptedClient {
                                         s.parts.get(p.parent_index as usize).map_or(0, |x| x.id)
                                     },
                                     name: p.part_name.clone(),
+                                    org_pos: p.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]),
+                                    org_rot: p
+                                        .org_rot
+                                        .as_ref()
+                                        .map_or(physics::IDENTITY, |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
                                 })
                                 .collect()
                         })
@@ -450,6 +546,8 @@ impl ScriptedClient {
                             parts,
                             position: arr(&k.position),
                             velocity: arr(&k.velocity),
+                            rotation: quat(&k.rotation),
+                            angular_velocity: arr(&k.angular_velocity),
                             situation,
                             orbit: d.orbit,
                             body: k.body,
@@ -467,6 +565,7 @@ impl ScriptedClient {
             // from the frame the vessel is placed in.
             for o in &d.outputs {
                 self.outputs.insert(o.part, o.clone());
+                self.settings.insert(o.part, Setting::of(o));
             }
         }
         self.reconciles.push(r);
@@ -500,21 +599,12 @@ impl ScriptedClient {
             let piece_velocity = physics::add(v.velocity, kick(piece_mass, -1.0));
             let rest_velocity = physics::add(v.velocity, kick(rest_mass, 1.0));
             let Some(v) = self.vessels.get_mut(&d.vessel) else { return };
+            let root = v.root_rest_pose();
             let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
                 std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+            let piece = v.piece(root, gone, piece_velocity);
             v.parts = kept;
             v.velocity = rest_velocity;
-            let piece = SimVessel {
-                id: 0,
-                structure_hash: Vec::new(),
-                parts: gone,
-                position: v.position,
-                velocity: piece_velocity,
-                situation: v.situation,
-                orbit: None,
-                body: v.body,
-                packed: false,
-            };
             let _ = body;
             self.adopt(&d, Some(piece));
         } else {
@@ -604,20 +694,11 @@ impl ScriptedClient {
             return;
         }
         let set = v.subtree(part);
+        let root = v.root_rest_pose();
         let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
             std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+        let new = v.piece(root, gone, v.velocity);
         v.parts = kept;
-        let new = SimVessel {
-            id: 0,
-            structure_hash: Vec::new(),
-            parts: gone,
-            position: v.position,
-            velocity: v.velocity,
-            situation: v.situation,
-            orbit: None,
-                body: v.body,
-                packed: false,
-        };
         self.pending_events.push(cp::Event {
             kind: Some(event::Kind::VesselSplit(cp::VesselSplit {
                 vessel,
@@ -642,20 +723,11 @@ impl ScriptedClient {
         let mut sets = Vec::new();
         for child in children {
             let set = v.subtree(child);
+            let root = v.root_rest_pose();
             let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
                 std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+            let new = v.piece(root, gone, v.velocity);
             v.parts = kept;
-            let new = SimVessel {
-                id: 0,
-                structure_hash: Vec::new(),
-                parts: gone,
-                position: v.position,
-                velocity: v.velocity,
-                situation: v.situation,
-                orbit: None,
-                body: v.body,
-                packed: false,
-            };
             sets.push(cp::PartSet { parts: set, kinematics: Some(new.kinematics(&body)) });
             self.limbo.push(new);
         }
@@ -670,6 +742,58 @@ impl ScriptedClient {
 
     // ---- The frame ---------------------------------------------------------
 
+    /// What turns `v` and pushes it besides its engines' thrust, from the
+    /// settings applied now: its mass, inertia about its centre of mass,
+    /// and the torque and RCS force on it, root axes. Wheels give their
+    /// torque; each RCS nozzle pushes opposite its exhaust at its throttle;
+    /// each engine's thrust acts along its thrust lines turned by its
+    /// gimbal's deflection about the pivot. `None` until the server has
+    /// stated every part's mass.
+    fn actuation(&self, v: &SimVessel) -> Option<(f64, physics::Mat, V3, V3)> {
+        let table = physics::actuators();
+        let mut masses = Vec::with_capacity(v.parts.len());
+        for p in &v.parts {
+            let m = self.outputs.get(&p.id)?.mass.as_ref()?;
+            masses.push(physics::Mass { kg: m.value + m.rate * (self.ut - m.ut), position: v.rest_pose(p).0 });
+        }
+        let (mass, com, inertia) = physics::mass_properties(&masses);
+        let (mut torque, mut force) = ([0.0; 3], [0.0; 3]);
+        for p in &v.parts {
+            let Some(a) = table.iter().find(|a| a.part == p.name) else { continue };
+            let (at, rotation) = v.rest_pose(p);
+            let point = |x: V3| physics::add(at, physics::quat_rotate(rotation, x));
+            let setting = self.settings.get(&p.id).cloned().unwrap_or_default();
+            let moment = |position: V3, f: V3| physics::cross(physics::sub(position, com), f);
+            if a.wheel {
+                torque = physics::add(torque, setting.wheel.map(|x| if x.is_finite() { x } else { 0.0 }));
+            }
+            for (n, throttle) in a.rcs_nozzles.iter().zip(&setting.rcs) {
+                let throttle = if throttle.is_finite() { throttle.clamp(0.0, 1.0) } else { 0.0 };
+                let f = physics::scale(physics::unit(physics::quat_rotate(rotation, n.direction)), -a.rcs_thrust_n * throttle);
+                torque = physics::add(torque, moment(point(n.position), f));
+                force = physics::add(force, f);
+            }
+            let thrust = self.outputs.get(&p.id).map_or(0.0, |o| o.thrust);
+            if thrust > 0.0 && !a.thrusts.is_empty() {
+                let deflection = match a.gimbal {
+                    Some(g) => physics::quat_mul(
+                        physics::quat_exp(physics::scale(physics::unit(g.x), setting.gimbal[0])),
+                        physics::quat_exp(physics::scale(physics::unit(g.y), setting.gimbal[1])),
+                    ),
+                    None => physics::IDENTITY,
+                };
+                let pivot = a.gimbal.map_or([0.0; 3], |g| g.pivot);
+                let each = thrust / a.thrusts.len() as f64;
+                for n in &a.thrusts {
+                    let position = physics::add(pivot, physics::quat_rotate(deflection, physics::sub(n.position, pivot)));
+                    let exhaust = physics::quat_rotate(rotation, physics::quat_rotate(deflection, n.direction));
+                    torque = physics::add(torque, moment(point(position), physics::scale(physics::unit(exhaust), -each)));
+                }
+            }
+        }
+        Some((mass, inertia, torque, force))
+    }
+
     fn integrate(&mut self, dt: f64) {
         let body = self.body;
         let ids: Vec<u32> = self.vessels.keys().copied().collect();
@@ -680,7 +804,7 @@ impl ScriptedClient {
                 continue;
             }
             // A vessel whose mass the server has not stated yet is held.
-            let Some(mass) = self.mass(v) else { continue };
+            let Some((mass, inertia, torque, rcs_force)) = self.actuation(v) else { continue };
             let thrust = self.thrust(v);
             for p in &v.parts {
                 if let Some(o) = self.outputs.get(&p.id) {
@@ -697,6 +821,8 @@ impl ScriptedClient {
                 // Clamped to the pad: carried round with the ground.
                 v.position = body.rotate_with_surface(v.position, dt);
                 v.velocity = body.surface_velocity(v.position);
+                v.angular_velocity = [0.0, 0.0, body.omega()];
+                v.rotation = physics::quat_unit(physics::quat_mul(physics::quat_exp([0.0, 0.0, body.omega() * dt]), v.rotation));
                 continue;
             }
             if landed {
@@ -708,12 +834,16 @@ impl ScriptedClient {
                     })),
                 });
             }
-            // The scripted pilot holds the vessel pointing straight up.
-            let a = physics::scale(up, thrust / mass);
+            // The scripted pilot holds the engines' thrust straight up,
+            // whichever way the vessel turns; RCS pushes the way the vessel
+            // is turned.
+            let a = physics::add(physics::scale(up, thrust / mass), physics::scale(physics::quat_rotate(v.rotation, rcs_force), 1.0 / mass));
             (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, a, dt);
+            (v.rotation, v.angular_velocity) = physics::turn(v.rotation, v.angular_velocity, &inertia, torque, dt);
         }
         for v in &mut self.limbo {
             (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, [0.0; 3], dt);
+            v.rotation = physics::quat_unit(physics::quat_mul(physics::quat_exp(physics::scale(v.angular_velocity, dt)), v.rotation));
         }
         self.pending_events.append(&mut new_events);
 
@@ -772,6 +902,8 @@ impl ScriptedClient {
         for v in self.vessels.values_mut() {
             if warping && !v.packed {
                 v.packed = true;
+                // On rails a vessel keeps its attitude and stops turning.
+                v.angular_velocity = [0.0; 3];
                 let k = v.kinematics(&body);
                 let (position, velocity) = if v.landed() { (None, None) } else { (k.position, k.velocity) };
                 events.push(event::Kind::OnRails(cp::OnRails {
@@ -790,8 +922,21 @@ impl ScriptedClient {
         }
     }
 
+    /// Apply the answers whose time has come: each `answer_delay` steps
+    /// after the step it arrived before.
+    fn apply_answers(&mut self) {
+        while self.waiting.front().is_some_and(|(seq, _)| seq + self.answer_delay as u64 <= self.seq) {
+            let Some((seq, changes)) = self.waiting.pop_front() else { break };
+            for (part, setting) in changes {
+                self.settings.insert(part, setting);
+            }
+            self.applied = seq;
+        }
+    }
+
     /// One physics frame.
     pub fn step(&mut self) -> Result<()> {
+        self.apply_answers();
         if self.needs_sync {
             self.needs_sync = false;
         } else if !self.paused && self.rails_warp > 0.0 {
@@ -809,6 +954,7 @@ impl ScriptedClient {
             self.pack_and_unpack();
         }
         let body = self.body;
+        let actuated = physics::actuators();
         self.seq += 1;
         let seq = self.seq;
         let events = std::mem::take(&mut self.pending_events);
@@ -837,17 +983,31 @@ impl ScriptedClient {
                     kinematics: Some(v.kinematics(&body)),
                     static_pressure_kpa: 0.0,
                     packed: v.packed,
-                    ..Default::default()
+                    // The actuators' poses: at rest, nothing flexes here.
+                    poses: v
+                        .parts
+                        .iter()
+                        .filter(|p| actuated.iter().any(|a| a.part == p.name))
+                        .map(|p| {
+                            let (at, q) = v.rest_pose(p);
+                            cp::PartPose { part: p.id, position: Some(v3(at)), rotation: Some(cp::Quatd { x: q[0], y: q[1], z: q[2], w: q[3] }) }
+                        })
+                        .collect(),
                 })
                 .collect(),
-            controls: Some(cp::Controls { vessel: self.active_vessel, throttle: self.throttle, ..Default::default() }),
+            controls: Some(cp::Controls {
+                vessel: self.active_vessel,
+                throttle: self.throttle,
+                pitch: self.input[0],
+                yaw: self.input[1],
+                roll: self.input[2],
+                rcs_translation: Some(v3([self.input[3], self.input[4], self.input[5]])),
+            }),
             events: events.clone(),
             snapshots,
             separations_applied: self.separations_applied,
             separation_notes: std::mem::take(&mut self.separation_notes),
-            // Lockstep: the answer to the previous frame arrived before this
-            // one was sent.
-            applied: seq - 1,
+            applied: self.applied,
         };
         self.conn.send(client_to_server::Kind::Frame(frame))?;
         self.frames += 1;
@@ -914,19 +1074,29 @@ impl ScriptedClient {
                 }
             }
         }
+        let mut settings = Vec::new();
         for vo in output.vessels {
             if vo.full {
                 if let Some(v) = self.vessels.get(&vo.vessel) {
                     for p in &v.parts {
                         self.outputs.remove(&p.id);
+                        settings.push((p.id, Setting::default()));
                     }
                 }
             }
             for po in vo.parts {
                 self.part_outputs_received += 1;
+                settings.push((po.part, Setting::of(&po)));
                 self.outputs.insert(po.part, po);
             }
         }
+        self.waiting.push_back((output.seq, settings));
+    }
+
+    /// Report KSP's measure of the fixture parts' actuators
+    /// ([`physics::actuators`]), as the mod does at install.
+    pub fn report_geometry(&mut self) -> Result<()> {
+        self.command_ok(command::Op::ReportPartGeometry(physics::geometry_report())).map(drop)
     }
 
     pub fn run_for(&mut self, seconds: f64) -> Result<()> {
