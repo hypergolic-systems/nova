@@ -327,6 +327,9 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("radiator", p.radiator.is_some()),
             ("radiator.deploy_animation", p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())),
             ("probe", p.probe.is_some()),
+            ("reaction_wheel", p.wheel.is_some()),
+            ("rcs", p.rcs.is_some()),
+            ("engine.gimbal", p.engine.as_ref().is_some_and(|e| e.gimbal.is_some())),
             ("data_storage", p.data_storage_bytes.is_some()),
             ("thermometer", p.thermometer_watts.is_some()),
         ];
@@ -383,11 +386,11 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     let core = part("probeCoreOcto.v2");
     // The old patch's battery: 100 Wh, a core's class, not stock's 10 units at 9 kJ (part-data.md §7).
     assert_eq!((core.battery, core.load_watts, core.command), (Some(360_000.0), 5.0, true));
-    // Declared and kept, not simulated yet.
-    assert_eq!(core.inert.keys().map(String::as_str).collect::<Vec<_>>(), vec!["reaction_wheel"]);
+    assert!(core.inert.is_empty());
     assert_eq!(core.data_storage_bytes, Some(102_400.0), "its data storage (science.md SCI-2)");
     assert!(core.antenna.is_some(), "probe core internal antenna is simulated (COMM-2)");
-    assert_eq!(core.inert["reaction_wheel"]["pitch_torque_nm"].as_integer(), Some(300));
+    let wheel = core.wheel.as_ref().unwrap();
+    assert_eq!((wheel.torque_nm, wheel.power_w), ([300.0; 3], 15.0));
     // Its battery's rate (POW-4) and its test load (POW-21) are simulated.
     assert!(core.unused.is_empty());
     assert_eq!((core.battery_max_rate, core.test_load_watts), (Some(100.0), 1000.0));
@@ -404,8 +407,8 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     let booster = part("liquidEngine2.v2").engine.as_ref().unwrap();
     assert_eq!((booster.max_thrust, booster.isp), (BOOSTER_THRUST, BOOSTER_ISP));
     assert_eq!(booster.propellants.iter().map(|p| (p.resource.as_str(), p.ratio, p.density)).collect::<Vec<_>>(), vec![("RP-1", 2.0, RP1), ("Liquid Oxygen", 3.0, LOX)]);
-    let gimbal = &part("liquidEngine2.v2").unused["engine.gimbal"];
-    assert_eq!((gimbal["range_deg"].as_integer(), gimbal["transform"].as_str()), (Some(3), Some("Gimbal")));
+    let gimbal = booster.gimbal.as_ref().unwrap();
+    assert_eq!((gimbal.range_deg, gimbal.transform.as_str()), (3.0, "Gimbal"));
     assert_eq!((booster.chemistry.as_str(), booster.solid), ("kerolox", false));
     assert_eq!(part("Decoupler.1").decoupler, Some(DecouplerDef { ejection_impulse: 1000.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert_eq!(c.resource("Electric Charge").map(|r| r.density), Some(0.0), "charge has no mass: a part holds it in a battery");

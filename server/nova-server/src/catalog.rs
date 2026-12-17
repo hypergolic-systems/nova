@@ -95,6 +95,55 @@ pub struct EngineDef {
     /// Name of the model transform(s) thrust acts along. Not used by the
     /// simulation: handed to the client, which applies the force.
     pub thrust_transform: String,
+    /// The nozzle's swivel, where the definition gives one (control.md).
+    pub gimbal: Option<GimbalDef>,
+}
+
+/// An engine's gimbal: how far the nozzle swings, either way, about each
+/// axis, and the model transform KSP swings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GimbalDef {
+    pub range_deg: f64,
+    /// Defaults to the engine's `thrust_transform`.
+    pub transform: String,
+}
+
+/// A part's RCS nozzles: what each one gives, and what it burns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RcsDef {
+    /// Newtons per nozzle at full throttle, vacuum.
+    pub thrust_n: f64,
+    /// Seconds, vacuum.
+    pub isp_s: f64,
+    pub propellants: Vec<Propellant>,
+    /// Name of the model transform(s) of the nozzles; defaults to
+    /// `RCSthruster`.
+    pub thruster_transform: String,
+}
+
+impl RcsDef {
+    /// Mass flow of one nozzle at full throttle, kg/s.
+    pub fn max_mass_flow(&self) -> f64 {
+        self.thrust_n / (self.isp_s * G0)
+    }
+
+    /// Volume flow of each propellant through one nozzle at full throttle,
+    /// litres per second (as [`EngineDef::max_volume_flows`] for an engine).
+    pub fn max_volume_flows(&self) -> Vec<(String, f64)> {
+        let total_ratio: f64 = self.propellants.iter().map(|p| p.ratio).sum();
+        let mix_density: f64 = self.propellants.iter().map(|p| p.ratio * p.density).sum::<f64>() / total_ratio;
+        let total_flow = self.max_mass_flow() / mix_density;
+        self.propellants.iter().map(|p| (p.resource.clone(), total_flow * p.ratio / total_ratio)).collect()
+    }
+}
+
+/// A reaction wheel: torque about each axis of the part, and what it draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelDef {
+    /// N m about pitch, yaw and roll.
+    pub torque_nm: [f64; 3],
+    /// Watts with one axis at full torque.
+    pub power_w: f64,
 }
 
 impl EngineDef {
@@ -368,6 +417,10 @@ pub struct PartDef {
     pub radiator: Option<RadiatorDef>,
     /// A probe core's store of commands (command.md CMD-1).
     pub probe: Option<ProbeDef>,
+    /// RCS nozzles (control.md).
+    pub rcs: Option<RcsDef>,
+    /// A reaction wheel (control.md).
+    pub wheel: Option<WheelDef>,
     /// Where science files are kept, bytes (science.md SCI-2).
     pub data_storage_bytes: Option<f64>,
     /// A thermometer and what it draws while it observes, watts (SCI-4).
@@ -1139,15 +1192,18 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
+    ("NovaFixture/Parts/gimbalEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/gimbalEngine.cfg")),
     ("NovaFixture/Parts/hotRtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/hotRtg.cfg")),
     ("NovaFixture/Parts/monoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/monoTank.cfg")),
     ("NovaFixture/Parts/probeCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/probeCore.cfg")),
     ("NovaFixture/Parts/radiator.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/radiator.cfg")),
+    ("NovaFixture/Parts/rcsBlock.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rcsBlock.cfg")),
     ("NovaFixture/Parts/rtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rtg.cfg")),
     ("NovaFixture/Parts/serviceTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/serviceTank.cfg")),
     ("NovaFixture/Parts/solarPanel.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solarPanel.cfg")),
     ("NovaFixture/Parts/solidBooster.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solidBooster.cfg")),
     ("NovaFixture/Parts/vacEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/vacEngine.cfg")),
+    ("NovaFixture/Parts/wheelCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/wheelCore.cfg")),
 ];
 
 /// The fixture's Nova side, compiled in: its definition files, at the
@@ -1160,16 +1216,19 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
+    ("Nova/Data/Parts/gimbalEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/gimbalEngine.toml")),
     ("Nova/Data/Parts/groups.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/groups.toml")),
     ("Nova/Data/Parts/hotRtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/hotRtg.toml")),
     ("Nova/Data/Parts/monoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/monoTank.toml")),
     ("Nova/Data/Parts/probeCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/probeCore.toml")),
     ("Nova/Data/Parts/radiator.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/radiator.toml")),
+    ("Nova/Data/Parts/rcsBlock.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rcsBlock.toml")),
     ("Nova/Data/Parts/rtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rtg.toml")),
     ("Nova/Data/Parts/serviceTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/serviceTank.toml")),
     ("Nova/Data/Parts/solarPanel.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solarPanel.toml")),
     ("Nova/Data/Parts/solidBooster.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solidBooster.toml")),
     ("Nova/Data/Parts/vacEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/vacEngine.toml")),
+    ("Nova/Data/Parts/wheelCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/wheelCore.toml")),
     ("Nova/Data/Resources.toml", include_str!("../fixtures/GameData/Nova/Data/Resources.toml")),
 ];
 
@@ -1318,7 +1377,11 @@ mod tests {
                 .sum();
             assert!((mass - e.max_mass_flow()).abs() < 1e-9 * e.max_mass_flow(), "{}", p.name);
         }
-        assert_eq!(engines, 3);
+        assert_eq!(engines, 4);
+        // And an RCS nozzle's, the same way.
+        let rcs = Catalog::builtin().part("rcsBlock").and_then(|p| p.rcs.clone()).unwrap();
+        let mass: f64 = rcs.max_volume_flows().iter().map(|(name, flow)| flow * resource(name).unwrap().density).sum();
+        assert!((mass - rcs.max_mass_flow()).abs() < 1e-9 * rcs.max_mass_flow());
     }
 
     #[test]

@@ -1148,12 +1148,7 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
             class: def.unused.get("engine.class").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             max_thrust: e.max_thrust,
             isp: e.isp,
-            gimbal_range: def
-                .unused
-                .get("engine.gimbal")
-                .and_then(|g| g.get("range_deg"))
-                .and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)))
-                .unwrap_or(0.0),
+            gimbal_range: e.gimbal.as_ref().map(|g| g.range_deg).unwrap_or(0.0),
             propellants: engine_propellants(e),
             solid_motor: e.solid,
         }),

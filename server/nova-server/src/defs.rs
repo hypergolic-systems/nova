@@ -164,7 +164,7 @@
 //!
 //! [engine]
 //! class = "booster"          # unused: booster, sustainer or vacuum
-//! [engine.gimbal]            # unused
+//! [engine.gimbal]            # control.md: the nozzle swings
 //! range_deg = 3
 //! transform = "Gimbal"       # optional
 //!
@@ -211,18 +211,22 @@
 //! [thermometer]              # the atmospheric profile (science.md); draws while on
 //! power_w = 10
 //!
-//! # Inert components, each one table:
-//!
-//! [reaction_wheel]
+//! [reaction_wheel]           # control.md
 //! pitch_torque_nm = 5000
 //! yaw_torque_nm = 5000
 //! roll_torque_nm = 5000
 //! power_w = 250              # with one axis at full torque
 //!
-//! [rcs]
+//! [rcs]                      # control.md
 //! thrust_n = 1000            # per nozzle, vacuum
 //! isp_s = 230
 //! thruster_transform = "RCSthruster"
+//! [[rcs.propellant]]
+//! resource = "Hydrazine"
+//! ratio = 1
+//!
+//! # Inert components, each one table:
+//!
 //! [[rcs.propellant]]
 //! resource = "Hydrazine"
 //! ratio = 1
@@ -363,7 +367,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, Console, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, TankDef, TankVolumeDef,
+    AttachNode, Console, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
@@ -371,8 +375,6 @@ use crate::shape::ShapeDef;
 /// Components a definition can declare that the server does not simulate
 /// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
 pub const INERT_COMPONENTS: &[&str] = &[
-    "reaction_wheel",
-    "rcs",
     "ion_engine",
     "docking_port",
     "mystery_goo",
@@ -385,7 +387,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
 pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "tank_volume",
     "engine.class",
-    "engine.gimbal",
     "decoupler.crossfeed",
 ];
 
@@ -609,7 +610,6 @@ enum EngineClass {
 #[serde(deny_unknown_fields)]
 struct GimbalDoc {
     range_deg: Spanned<f64>,
-    #[allow(dead_code)]
     transform: Option<String>,
 }
 
@@ -717,7 +717,6 @@ struct ProbeDoc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct ReactionWheelDoc {
     pitch_torque_nm: f64,
     yaw_torque_nm: f64,
@@ -728,11 +727,10 @@ struct ReactionWheelDoc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct RcsDoc {
     /// Per nozzle, vacuum.
-    thrust_n: f64,
-    isp_s: f64,
+    thrust_n: Spanned<f64>,
+    isp_s: Spanned<f64>,
     thruster_transform: Option<String>,
     #[serde(default)]
     propellant: Vec<PropellantDoc>,
@@ -1174,16 +1172,22 @@ fn part(
         let span = engine.span();
         let engine = engine.get_ref();
         let propellants = propellants(&engine.propellant, span, "engine")?;
-        if let Some(gimbal) = &engine.gimbal {
-            place.finite_at_least(&gimbal.range_deg, 0.0, "range_deg")?;
-        }
+        let thrust_transform = engine.thrust_transform.clone().unwrap_or_else(|| "thrustTransform".to_string());
+        let gimbal = match &engine.gimbal {
+            Some(gimbal) => Some(GimbalDef {
+                range_deg: place.finite_at_least(&gimbal.range_deg, 0.0, "range_deg")?,
+                transform: gimbal.transform.clone().unwrap_or_else(|| thrust_transform.clone()),
+            }),
+            None => None,
+        };
         def.engine = Some(EngineDef {
             max_thrust: place.positive(&engine.thrust_n, "thrust_n")?,
             isp: place.positive(&engine.isp_s, "isp_s")?,
             propellants,
             solid: engine.chemistry.as_deref() == Some(crate::catalog::SOLID_CHEMISTRY),
             chemistry: engine.chemistry.clone().unwrap_or_default(),
-            thrust_transform: engine.thrust_transform.clone().unwrap_or_else(|| "thrustTransform".to_string()),
+            thrust_transform,
+            gimbal,
         });
     }
     if let Some(cell) = &doc.fuel_cell {
@@ -1318,7 +1322,19 @@ fn part(
         });
     }
     if let Some(rcs) = &doc.rcs {
-        propellants(&rcs.get_ref().propellant, rcs.span(), "RCS")?;
+        let _ = declared("rcs", rcs.span())?;
+        let r = rcs.get_ref();
+        def.rcs = Some(RcsDef {
+            thrust_n: place.positive(&r.thrust_n, "thrust_n")?,
+            isp_s: place.positive(&r.isp_s, "isp_s")?,
+            propellants: propellants(&r.propellant, rcs.span(), "RCS")?,
+            thruster_transform: r.thruster_transform.clone().unwrap_or_else(|| "RCSthruster".to_string()),
+        });
+    }
+    if let Some(wheel) = &doc.reaction_wheel {
+        let _ = declared("reaction_wheel", wheel.span())?;
+        let w = wheel.get_ref();
+        def.wheel = Some(WheelDef { torque_nm: [w.pitch_torque_nm, w.yaw_torque_nm, w.roll_torque_nm], power_w: w.power_w });
     }
     if let Some(engine) = &doc.ion_engine {
         propellants(&engine.get_ref().propellant, engine.span(), "ion engine")?;
@@ -1351,9 +1367,7 @@ fn part(
             deploy,
         });
     }
-    let spans: [(&str, Option<Range<usize>>); 7] = [
-        ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
-        ("rcs", doc.rcs.as_ref().map(Spanned::span)),
+    let spans: [(&str, Option<Range<usize>>); 5] = [
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
         ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
@@ -2075,6 +2089,27 @@ waterfall_module_id = "novaSkipperFX"
 waterfall_controllers = ["atmosphereDepth", "random"]"#;
 
     #[test]
+    fn the_fixture_attitude_parts_are_defined_and_an_rcs_nozzle_burns_by_volume() {
+        let c = crate::catalog::Catalog::builtin();
+        let rcs = c.part("rcsBlock").and_then(|p| p.rcs.as_ref()).expect("rcsBlock has RCS");
+        assert_eq!((rcs.thrust_n, rcs.isp_s, rcs.thruster_transform.as_str()), (1000.0, 230.0, "RCSthruster"));
+        // One propellant of density 1 kg/L: litres a second are kg a second.
+        let flows = rcs.max_volume_flows();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].0, "Hydrazine");
+        assert!((flows[0].1 - 1000.0 / (230.0 * crate::catalog::G0)).abs() < 1e-12);
+        let core = c.part("wheelCore").unwrap();
+        assert!(core.command && core.seats.is_empty() && core.probe.is_some());
+        assert_eq!(core.wheel.as_ref().map(|w| (w.torque_nm, w.power_w)), Some(([5000.0; 3], 250.0)));
+        let g = c.part("gimbalEngine").and_then(|p| p.engine.as_ref()).and_then(|e| e.gimbal.as_ref()).unwrap();
+        assert_eq!((g.range_deg, g.transform.as_str()), (5.0, "thrustTransform"));
+        assert!(c.part("vacEngine").and_then(|p| p.engine.as_ref()).unwrap().gimbal.is_none());
+        // An RCS block needs a thrust and an Isp to divide by.
+        let d = part_with("[rcs]\nthrust_n = 0\nisp_s = 230\n[[rcs.propellant]]\nresource = \"Fuel\"\nratio = 1");
+        assert_eq!(d.problems.len(), 1, "{:?}", d.problems);
+    }
+
+    #[test]
     fn what_is_declared_and_not_simulated_is_read_strictly_kept_as_written_and_leaves_the_part_usable() {
         let d = part_with(DECLARED);
         assert_eq!(d.problems, Vec::<String>::new());
@@ -2084,8 +2119,13 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         let mut inert: Vec<&str> = INERT_COMPONENTS.to_vec();
         inert.sort_unstable();
         assert_eq!(p.inert.keys().map(String::as_str).collect::<Vec<_>>(), inert);
-        assert_eq!(p.inert["reaction_wheel"]["power_w"].as_integer(), Some(250));
-        assert_eq!(p.inert["rcs"]["propellant"][0]["resource"].as_str(), Some("Fuel"));
+        let w = p.wheel.as_ref().expect("a reaction wheel");
+        assert_eq!((w.torque_nm, w.power_w), ([5000.0; 3], 250.0));
+        let r = p.rcs.as_ref().expect("RCS");
+        assert_eq!((r.thrust_n, r.isp_s, r.thruster_transform.as_str()), (1000.0, 230.0, "RCSthruster"));
+        assert_eq!(r.propellants.iter().map(|x| x.resource.as_str()).collect::<Vec<_>>(), vec!["Fuel"]);
+        let g = p.engine.as_ref().and_then(|e| e.gimbal.as_ref()).expect("a gimbal");
+        assert_eq!((g.range_deg, g.transform.as_str()), (3.0, "Gimbal"));
         // A radiator and an RTG's heat are simulated (thermal.md).
         let r = p.radiator.as_ref().expect("a radiator");
         assert_eq!((r.vacuum_w, r.atm_w, r.pump_w_per_w, r.deploy.as_ref().map(|d| d.animation.as_str())), (5000.0, 7000.0, 2.5e-6, Some("Deploy")));
@@ -2094,7 +2134,6 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| a != "tank_volume").collect();
         unused.sort_unstable();
         assert_eq!(p.unused.keys().cloned().collect::<Vec<_>>(), unused);
-        assert_eq!(p.unused["engine.gimbal"]["range_deg"].as_integer(), Some(3));
         assert_eq!(p.unused["decoupler.crossfeed"][0]["direction"].as_str(), Some("up"));
         // What the server does simulate of the part is as if the rest were
         // not there: power (power.md POW-4, POW-12, POW-13, POW-16, POW-21, POW-23).

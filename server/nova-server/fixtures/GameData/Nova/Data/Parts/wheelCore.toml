@@ -1,0 +1,24 @@
+# Reaction Wheel Core (fixture): a probe core with a strong wheel. The format: server/nova-server/src/defs.rs.
+part = "wheelCore"
+group = "avionics.probe-cores"
+dry_mass_kg = 100
+command = true
+
+[probe]
+sas_level = 2
+command_capacity_bytes = 2000
+command_decay_bytes_per_s = 0.1667
+command_receive_bytes_per_s = 100
+input_cost_bytes_per_s = 50
+
+[battery]
+capacity_j = 200000         # ten minutes of the wheel on one axis, and the avionics
+
+[load]
+power_w = 30
+
+[reaction_wheel]
+pitch_torque_nm = 5000
+yaw_torque_nm = 5000
+roll_torque_nm = 5000
+power_w = 250               # with one axis at full torque

@@ -186,7 +186,7 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
         devices.push((RatedKind::Light, -def.light_watts));
     }
     let inert = |table: &str, key: &str| def.inert.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)));
-    if let Some(w) = inert("reaction_wheel", "power_w").filter(|w| *w > 0.0) {
+    if let Some(w) = def.wheel.as_ref().map(|w| w.power_w).filter(|w| *w > 0.0) {
         devices.push((RatedKind::ReactionWheel, -w));
     }
     if let Some(w) = inert("ion_engine", "rated_power_w").filter(|w| *w > 0.0) {
