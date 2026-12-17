@@ -8,7 +8,7 @@
 //! cuts at Mach 1, of the oblique Mach-plane cuts above it.
 //!
 //! Everything here reads only the grid's fields (`fill` through
-//! [`Grid::solid`], `owner`, `surface`), never the pieces it was filled from.
+//! [`Grid::solid`], `owner`, `surface`), never the triangles it was filled from.
 
 use crate::curve::{MachCurve, MACH_KNOTS};
 use crate::flow::smoothstep;
@@ -681,25 +681,18 @@ pub fn newtonian_m2(s: &Sections, forward: bool) -> Vec<f64> {
 mod tests {
     use super::*;
     use crate::geometry::test_shapes::*;
-    use crate::geometry::{PartShape, Piece, Pose};
+    use crate::geometry::{PartShape, Pose};
     use crate::voxel::{exposure, voxelise, VoxelPart};
     use std::f64::consts::PI;
 
     const VESSEL: u32 = 250_000;
 
-    /// One part per point set, each at its pose.
-    fn build(parts: &[(Vec<V3>, Pose)]) -> (Grid, Sections) {
-        let shapes: Vec<PartShape> = parts
+    /// One part per shape, each at its pose.
+    fn build(parts: &[(PartShape, Pose)]) -> (Grid, Sections) {
+        let voxel_parts: Vec<VoxelPart> = parts
             .iter()
-            .map(|(points, _)| PartShape {
-                pieces: vec![Piece::from_points(&support(points)).expect("a valid piece")],
-            })
-            .collect();
-        let voxel_parts: Vec<VoxelPart> = shapes
-            .iter()
-            .zip(parts)
             .enumerate()
-            .map(|(index, (shape, (_, pose)))| VoxelPart {
+            .map(|(index, (shape, pose))| VoxelPart {
                 index,
                 pose: *pose,
                 shape,
@@ -717,13 +710,9 @@ mod tests {
         }
     }
 
-    fn mirrored_x(points: Vec<V3>) -> Vec<V3> {
-        points.into_iter().map(|[x, y, z]| [-x, y, z]).collect()
-    }
-
     /// A tangent ogive of `length` and base radius `r`, base at `y_base`,
     /// tip toward +Y, as `slices` frustums.
-    fn ogive(r: f64, length: f64, y_base: f64, slices: usize) -> Vec<(Vec<V3>, Pose)> {
+    fn ogive(r: f64, length: f64, y_base: f64, slices: usize) -> Vec<(PartShape, Pose)> {
         let rho = (r * r + length * length) / (2.0 * r);
         // Distance from the tip.
         let radius = |d: f64| (rho * rho - (length - d).powi(2)).max(0.0).sqrt() + r - rho;
@@ -766,8 +755,13 @@ mod tests {
         }
         assert!(checked > 20, "{checked} slices");
         // AERO-7: the Newtonian drag of its flat face is Cp = 2 on its area.
+        // To 4 %: the voxel grid is centred on the body (Task 3b), so the
+        // face ends 0.78 of the way into its layer of cells, which the 4×4
+        // lattice of lines across the axis samples as 3/4; the area then
+        // rises over two slices, and the Newtonian sum's slope term leaves
+        // it 3.9 % short.
         let h: f64 = newtonian_m2(&s, true).iter().sum();
-        assert!(close(h, 2.0 * PI * r * r, 0.03), "newtonian {h}");
+        assert!(close(h, 2.0 * PI * r * r, 0.04), "newtonian {h}");
     }
 
     /// AERO-7: the Sears–Haack body, the least wave drag for its length and
@@ -776,11 +770,7 @@ mod tests {
     #[test]
     fn a_sears_haack_body_has_its_closed_form_wave_drag() {
         let (l, r) = (10.0, 0.5);
-        let parts: Vec<(Vec<V3>, Pose)> = sears_haack(l, r, 200)
-            .into_iter()
-            .map(|p| (p, Pose::IDENTITY))
-            .collect();
-        let (grid, s) = build(&parts);
+        let (grid, s) = build(&[(sears_haack(l, r, 200), Pose::IDENTITY)]);
         let a_max = PI * r * r;
         let want = 9.0 * PI * a_max * a_max / (2.0 * l * l);
         let (forward, slices) = wave_drag_m2(&grid, &s, 1.0, true);
@@ -859,11 +849,11 @@ mod tests {
         let mut round = nose.clone();
         round.push((cylinder(r, 4.0, 64), at(-1.0)));
         let (g_round, s_round) = build(&round);
-        // The brief's side is r√π, the area of the circle. But a round piece
-        // is a k-DOP of its points, whose section across a long body is a
-        // polygon of the few directions square to it: about 1.6 % more than
-        // πr². The rule is about equal area distributions, so the square's
-        // side is that of the round body's own section, measured mid-body.
+        // The brief's side is r√π, the area of the circle. But the round
+        // body is a 64-gon, about 0.16 % less than πr², and its voxels
+        // measure it to their own error. The rule is about equal area
+        // distributions, so the square's side is that of the round body's
+        // own section, measured mid-body.
         let mid = s_round.area.len() * 3 / 4;
         let side = s_round.area[mid].sqrt();
         let mut square = nose;
@@ -915,14 +905,14 @@ mod tests {
         let r = 0.625;
         let (span, chord, thickness) = (2.0, 1.5, 0.1);
         let r_waist = (r * r - 2.0 * span * thickness / PI).sqrt();
-        let wing = |root: f64| -> [(Vec<V3>, Pose); 2] {
+        let wing = |root: f64| -> [(PartShape, Pose); 2] {
             let side = |x: f64| Pose {
                 position: [x, 0.0, 0.0],
                 ..Pose::IDENTITY
             };
             [
                 (plate(span, chord, thickness), side(-root)),
-                (mirrored_x(plate(span, chord, thickness)), side(root)),
+                (mirrored_x(&plate(span, chord, thickness)), side(root)),
             ]
         };
         // Nose from 2.5 to 5, body from −5 to 2.5, wings at mid-length.
@@ -955,11 +945,7 @@ mod tests {
         let (l, r_max) = (10.0, 0.5);
         let volume = 3.0 * PI * PI * r_max * r_max * l / 16.0;
         let r_cylinder = (volume / (PI * l)).sqrt();
-        let smooth: Vec<(Vec<V3>, Pose)> = sears_haack(l, r_max, 200)
-            .into_iter()
-            .map(|p| (p, Pose::IDENTITY))
-            .collect();
-        let (g_smooth, s_smooth) = build(&smooth);
+        let (g_smooth, s_smooth) = build(&[(sears_haack(l, r_max, 200), Pose::IDENTITY)]);
         let (g_blunt, s_blunt) = build(&[(cylinder(r_cylinder, l, 64), Pose::IDENTITY)]);
         let (m_smooth, m_blunt) = (critical_mach(&s_smooth), critical_mach(&s_blunt));
         eprintln!("critical Mach: blunt {m_blunt}, smooth {m_smooth}");

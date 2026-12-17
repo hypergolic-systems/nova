@@ -1,11 +1,13 @@
 //! Nova's aerodynamics, a pure and deterministic library with no dependencies
-//! outside `std`, so that its evaluator can be mirrored in C# for KSP
+//! outside `std` (`parry3d-f64` is a test oracle only), so that its evaluator
+//! can be mirrored in C# for KSP
 //! (`docs/superpowers/specs/2026-12-16-aero-design.md`, `specs/design/aero.md`).
 //!
-//! - [`geometry`]: vectors, poses, and a part's shape as convex pieces (k-DOPs).
+//! - [`geometry`]: vectors, poses, placements, and a part's shape as a triangle mesh.
 //! - [`flow`]: the air's laws that do not depend on a vessel (viscosity, skin friction).
 //! - [`curve`]: coefficients tabulated against Mach at fixed knots.
-//! - [`voxel`]: a vessel's shape as voxels; what of each part the flow touches.
+//! - [`voxel`]: a vessel's shape as voxels (a shell of its triangles and a flood of
+//!   the outside air); what of each part the flow touches.
 //! - [`sections`]: the area distribution along a vessel and its wave drag.
 
 pub mod curve;
