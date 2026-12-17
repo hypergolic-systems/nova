@@ -217,6 +217,53 @@ fn a_panel_that_ends_unfolding_is_rebuilt_once_the_interval_has_passed() {
     assert_eq!(serial(&s, v), Some(rebuilt), "nothing changed since: no rebuild");
 }
 
+/// A quickload or a revert replaces the world but not the vessels' shapes:
+/// each vessel takes the model already built from the same inputs, the
+/// very same one, and builds nothing; it is the model a build gives.
+#[test]
+fn a_revert_or_quickload_takes_the_models_already_built() {
+    let mut s = session("kept", Catalog::builtin().clone());
+    let v = launch(&mut s, "two-stage");
+    frame(&mut s, 0.0);
+    let (launched, first) = s.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("built at launch");
+    assert_eq!(*launched, build(&vessel_shape(&s.core.world().vessels[&v])));
+
+    s.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
+    frame(&mut s, 0.0);
+    let (reverted, serial) = s.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("a model after the revert");
+    assert!(serial > first, "the reverted vessel is given its model again");
+    assert!(Arc::ptr_eq(&launched, &reverted), "the revert took the model kept, not a new build");
+
+    // A quicksave answers once KSP has sent the snapshot it asks for.
+    let id = s.next;
+    s.next += 1;
+    let out = s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+    let snapshot = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
+            _ => None,
+        })
+        .expect("a snapshot asked for");
+    let seq = s.next as u64;
+    s.next += 1;
+    let epoch = s.core.epoch();
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+        seq,
+        epoch,
+        ut: 0.02,
+        warp_rate: 1.0,
+        separations_applied: u32::MAX,
+        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
+        ..Default::default()
+    }));
+    s.command(cp::command::Op::Quickload(cp::Quickload {}));
+    frame(&mut s, 0.02);
+    let (loaded, _) = s.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("a model after the quickload");
+    assert!(Arc::ptr_eq(&launched, &loaded), "the quickload took the model kept, not a new build");
+}
+
 /// AERO-5: aerodynamics acts only on vessels under physics, so models are
 /// built for materialised vessels only: not for a vessel on rails far
 /// away, and none outside flight.
@@ -252,7 +299,7 @@ fn nothing_is_built_for_ghosts() {
 /// the dart, the stock slice (with a stock install) and a 50-part vessel
 /// made of the slice's parts (the two-stage's without one), each built
 /// on one thread and on the server's pool; and the two-stage and the
-/// slice as the server builds them at a launch and at a rebuild. Run in release:
+/// slice as the server builds them at a launch and again (the model kept). Run in release:
 /// `cargo test --release -p nova-server --test aero build_timings -- --ignored --nocapture`;
 /// with `NOVA_AERO_DUMP=<dir>` each model's `{:?}` is written there.
 #[test]
@@ -264,7 +311,7 @@ fn build_timings() {
 
     let pool = nova_server::pool::Pool::new(0);
     // As the server builds at a launch (every part's `alone` worked out
-    // too) and at a rebuild (each kept).
+    // too), and the same vessel again (the model kept, as at a revert).
     let server = |name: &str, s: &Session, v: u32| {
         let world = s.core.world();
         let mut launch = Vec::new();
@@ -280,7 +327,7 @@ fn build_timings() {
         }
         launch.sort_by(f64::total_cmp);
         rebuild.sort_by(f64::total_cmp);
-        eprintln!("{name}: build_now, {} workers: at launch median {:.1} ms, rebuilt median {:.1} ms", pool.workers(), launch[2], rebuild[2]);
+        eprintln!("{name}: build_now, {} workers: at launch median {:.1} ms, again (kept) median {:.1} ms", pool.workers(), launch[2], rebuild[2]);
     };
     let mut s = session("timings", Catalog::builtin().clone());
     let v = launch(&mut s, "two-stage");

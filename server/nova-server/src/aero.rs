@@ -288,13 +288,92 @@ struct Built {
 /// derived from the world and never saved: built on the worker pool when a
 /// vessel's [`AeroKey`] changes, at most once per [`REBUILD_INTERVAL_S`].
 /// Each part's `alone` coefficients are kept across rebuilds, by
-/// definition and shape state, while the catalogue's shape stays the same.
+/// definition and shape state, while the catalogue's shape stays the same;
+/// and the last [`KEPT_MODELS`] models by everything they were built from,
+/// across replaced worlds, so a quickload or revert builds nothing it has
+/// built before.
 #[derive(Debug, Default)]
 pub struct AeroModels {
     built: BTreeMap<VesselId, Built>,
     alone: BTreeMap<AloneKey, (Arc<PartShape>, Alone)>,
+    /// Models by what they were built from, [`KEPT_MODELS`] at most, kept
+    /// across a replaced world: a quickload or revert finds every vessel's
+    /// model here, and so does a vessel that comes back into physics range
+    /// or a craft launched again.
+    kept: BTreeMap<BuildInput, Kept>,
+    /// Counts the models taken from or put into `kept`, so that the one
+    /// used longest ago goes first.
+    uses: u64,
     /// The serial of the last model built; every build gets the next.
     serial: u64,
+}
+
+/// How many models [`AeroModels`] keeps by what they were built from.
+pub const KEPT_MODELS: usize = 32;
+
+/// Everything a model build reads ([`nova_aero::build::build_with`] is a
+/// function of it alone), exactly: numbers by their bits, a part's mesh by
+/// the address of the catalogue's `Arc` (held in [`Kept`], so it cannot be
+/// reused by another mesh while the key exists).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BuildInput {
+    controlled: bool,
+    parts: Vec<PartInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PartInput {
+    id: u32,
+    parent: u32,
+    pose: [u64; 7],
+    shape: Option<usize>,
+    /// Span, root and tip chords, sweep, incidence, root offset; mirrored.
+    wing: Option<([u64; 8], bool)>,
+    /// Area, drag coefficient, point.
+    canopy: Option<[u64; 5]>,
+}
+
+fn bits<const N: usize>(xs: [f64; N]) -> [u64; N] {
+    xs.map(f64::to_bits)
+}
+
+fn build_input(shape: &VesselShape) -> BuildInput {
+    BuildInput {
+        controlled: shape.controlled,
+        parts: shape
+            .parts
+            .iter()
+            .map(|p| {
+                let [x, y, z] = p.pose.position;
+                let [qx, qy, qz, qw] = p.pose.rotation;
+                PartInput {
+                    id: p.id,
+                    parent: p.parent,
+                    pose: bits([x, y, z, qx, qy, qz, qw]),
+                    shape: p.shape.as_ref().map(|s| Arc::as_ptr(s) as usize),
+                    wing: p.wing.as_ref().map(|w| {
+                        let [ox, oy, oz] = w.root_offset_m;
+                        (bits([w.span_m, w.root_chord_m, w.tip_chord_m, w.sweep_deg, w.incidence_deg, ox, oy, oz]), w.mirrored)
+                    }),
+                    canopy: p.canopy.as_ref().map(|c| {
+                        let [x, y, z] = c.point;
+                        bits([c.area_m2, c.drag_coefficient, x, y, z])
+                    }),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// A model kept by what it was built from.
+#[derive(Debug)]
+struct Kept {
+    /// The meshes its key names by address, held so that the addresses
+    /// stay theirs.
+    _shapes: Vec<Arc<PartShape>>,
+    model: Arc<Model>,
+    /// When it was last taken or put ([`AeroModels::uses`]).
+    used: u64,
 }
 
 impl AeroModels {
@@ -320,10 +399,12 @@ impl AeroModels {
     }
 
     /// Build the models of `vessels` (those the world has) on `pool`: each
-    /// vessel, its own work fanned out on the same pool, working out the
-    /// `alone` coefficients not yet kept beside its body (and keeping
-    /// them); merged in id order, so the models and their serials are the
-    /// same on any number of workers. Returns the vessels built, ascending.
+    /// vessel whose inputs a model is kept for takes that model; the rest
+    /// are built, each vessel's own work fanned out on the same pool,
+    /// working out the `alone` coefficients not yet kept beside its body
+    /// (and keeping them); merged in id order, so the models and their
+    /// serials are the same on any number of workers. Returns the vessels
+    /// given a model, ascending.
     pub fn build_now(&mut self, pool: &Pool, world: &World, vessels: &[VesselId], ut: f64) -> Vec<VesselId> {
         let ids: BTreeSet<VesselId> = vessels.iter().copied().filter(|id| world.vessels.contains_key(id)).collect();
         let mut heads = Vec::with_capacity(ids.len());
@@ -337,9 +418,21 @@ impl AeroModels {
         // Each vessel with the parts by themselves the cache has for its
         // shapes; those it lacks are worked out within the vessel's build,
         // beside its body, and kept.
+        let inputs: Vec<BuildInput> = shapes.iter().map(|(shape, _)| build_input(shape)).collect();
+        let mut found: Vec<Option<Arc<Model>>> = Vec::with_capacity(inputs.len());
+        for input in &inputs {
+            self.uses += 1;
+            let uses = self.uses;
+            found.push(self.kept.get_mut(input).map(|k| {
+                k.used = uses;
+                k.model.clone()
+            }));
+        }
         let mut work: Vec<(VesselShape, Vec<Option<Alone>>)> = shapes
             .iter()
-            .map(|(shape, keys)| {
+            .zip(&found)
+            .filter(|(_, found)| found.is_none())
+            .map(|((shape, keys), _)| {
                 let known = shape
                     .parts
                     .iter()
@@ -353,8 +446,14 @@ impl AeroModels {
             })
             .collect();
         let built = pool.map(&mut work, |(shape, known)| build_keeping(shape, &|i| known.get(i).cloned().flatten(), pool));
-        let mut models = Vec::with_capacity(built.len());
-        for ((shape, keys), (model, made)) in shapes.iter().zip(built) {
+        let mut built = built.into_iter();
+        let mut models = Vec::with_capacity(shapes.len());
+        for (((shape, keys), input), found) in shapes.iter().zip(inputs).zip(found) {
+            if let Some(model) = found {
+                models.push(model);
+                continue;
+            }
+            let (model, made) = built.next().expect("a build for every vessel not kept");
             for (s, a) in made {
                 for (part, key) in shape.parts.iter().zip(keys) {
                     if let (Some(key), Some(p)) = (key, &part.shape) {
@@ -364,15 +463,34 @@ impl AeroModels {
                     }
                 }
             }
+            let model = Arc::new(model);
+            self.keep(shape, input, model.clone());
             models.push(model);
         }
         let mut out = Vec::with_capacity(heads.len());
         for ((id, key), model) in heads.into_iter().zip(models) {
             self.serial += 1;
-            self.built.insert(id, Built { key, ut, serial: self.serial, model: Arc::new(model) });
+            self.built.insert(id, Built { key, ut, serial: self.serial, model });
             out.push(id);
         }
         out
+    }
+
+    /// Keep `model` as built from `input` (`shape`'s), the one used longest
+    /// ago going if that makes more than [`KEPT_MODELS`].
+    fn keep(&mut self, shape: &VesselShape, input: BuildInput, model: Arc<Model>) {
+        self.uses += 1;
+        let shapes = shape.parts.iter().filter_map(|p| p.shape.clone()).collect();
+        self.kept.insert(input, Kept { _shapes: shapes, model, used: self.uses });
+        while self.kept.len() > KEPT_MODELS {
+            let oldest = self.kept.iter().min_by_key(|(_, k)| k.used).map(|(i, _)| i.clone()).expect("more than none");
+            self.kept.remove(&oldest);
+        }
+    }
+
+    /// How many models are kept by what they were built from.
+    pub fn kept(&self) -> usize {
+        self.kept.len()
     }
 
     /// A vessel's model and its serial, which grows with every build in
@@ -395,7 +513,8 @@ impl AeroModels {
     }
 
     /// Drop every vessel's model (the world was replaced: its ids and
-    /// revisions name other vessels). The parts' `alone` coefficients stay.
+    /// revisions name other vessels). The parts' `alone` coefficients and
+    /// the models kept by what they were built from stay.
     pub fn clear(&mut self) {
         self.built.clear();
     }
@@ -538,6 +657,56 @@ pub fn editor_analysis(doc: &CraftDoc, catalog: &Catalog, bodies: &nova_sim::Eph
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nova_aero::build::build;
+
+    /// A vessel of one part with no shape, `id` its part's id: as many
+    /// distinct build inputs as ids, each built at once.
+    fn tiny(id: u32) -> VesselShape {
+        let part = AeroPart { id, parent: 0, pose: Pose::IDENTITY, shape: None, wing: None, canopy: None };
+        VesselShape { parts: vec![part], controlled: false }
+    }
+
+    /// The models kept by what they were built from are bounded, and the
+    /// one used longest ago goes first: one taken again stays.
+    #[test]
+    fn kept_models_are_bounded_and_the_least_recently_used_goes() {
+        let mut m = AeroModels::default();
+        let first = tiny(1);
+        m.keep(&first, build_input(&first), Arc::new(build(&first)));
+        for id in 2..=(KEPT_MODELS as u32 + 8) {
+            // The first is taken again before every keep, as a vessel
+            // built from it each frame would be.
+            m.uses += 1;
+            m.kept.get_mut(&build_input(&first)).expect("still kept").used = m.uses;
+            let v = tiny(id);
+            m.keep(&v, build_input(&v), Arc::new(build(&v)));
+            assert!(m.kept() <= KEPT_MODELS, "{} kept", m.kept());
+        }
+        assert_eq!(m.kept(), KEPT_MODELS);
+        assert!(m.kept.contains_key(&build_input(&first)), "the one taken last stays");
+        assert!(!m.kept.contains_key(&build_input(&tiny(2))), "the one used longest ago went");
+        let last = tiny(KEPT_MODELS as u32 + 8);
+        assert!(m.kept.contains_key(&build_input(&last)), "the newest stays");
+    }
+
+    /// The key is every input exactly: a part moved by the least step of
+    /// its position, or another mesh of the same contents, is another key.
+    #[test]
+    fn a_build_input_is_its_inputs_exactly() {
+        let a = tiny(1);
+        let mut moved = a.clone();
+        moved.parts[0].pose.position[0] = f64::from_bits(0.0f64.to_bits() + 1);
+        assert_ne!(build_input(&a), build_input(&moved));
+        let mesh = Arc::new(PartShape::new(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]]).unwrap());
+        let copy = Arc::new(PartShape::clone(&mesh));
+        let (mut x, mut y) = (a.clone(), a.clone());
+        x.parts[0].shape = Some(mesh.clone());
+        y.parts[0].shape = Some(copy);
+        assert_ne!(build_input(&x), build_input(&y), "a mesh by its Arc, not its contents");
+        let mut z = a.clone();
+        z.parts[0].shape = Some(mesh);
+        assert_eq!(build_input(&x), build_input(&z));
+    }
 
     /// AERO-2, Decision 5: no atmosphere is no air at all; one gives its
     /// own figures, zero above its top.
