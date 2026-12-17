@@ -357,11 +357,12 @@ client-proto:
 client-build config="Release": client-proto
     dotnet build plugins/Nova.Client/Nova.Client.csproj -c {{config}}
 
-# Check the client's C# port of the server's air against the cases the Rust
-# writes (plugins/Nova.AeroCases, net8.0; `cargo test -p nova-server --test
-# atmosphere_cases` keeps the file current).
+# Check the client's C# ports of the server's air and of the aerodynamic
+# evaluator against the cases the Rust writes (plugins/Nova.AeroCases,
+# net8.0; `cargo test -p nova-server --test atmosphere_cases` and
+# `cargo test -p nova-aero --test cases` keep the files current).
 aero-cases:
-    dotnet run --project plugins/Nova.AeroCases -- server/nova-server/tests/atmosphere-cases.txt
+    dotnet run --project plugins/Nova.AeroCases -- server/nova-server/tests/atmosphere-cases.txt server/nova-aero/tests/cases.txt
 
 # Build the KSP plugins that run without Dragonglass: Nova.Client and the test driver.
 plugins-build config="Release": (client-build config) (test-driver-build config)

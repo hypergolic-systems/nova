@@ -22,10 +22,17 @@ fn the_checked_in_cases_are_current() {
         "tests/cases.txt is stale: regenerate it with \
          `NOVA_AERO_WRITE_CASES=1 cargo test -p nova-aero --test cases`"
     );
-    // About sixty cases, every one with a name and its forces.
-    let lines: Vec<&str> = now.lines().collect();
-    assert!((50..=90).contains(&lines.len()), "{} cases", lines.len());
-    assert!(lines
+    // A header the checker recognises the file by, then about sixty
+    // cases, every one with a name and its forces.
+    let mut lines = now.lines();
+    let header = lines.next().unwrap_or_default();
+    assert!(
+        header.starts_with(nova_aero::cases::HEADER),
+        "the first line is {header:?}"
+    );
+    let cases: Vec<&str> = lines.collect();
+    assert!((50..=90).contains(&cases.len()), "{} cases", cases.len());
+    assert!(cases
         .iter()
         .all(|l| l.starts_with("case ") && l.matches(" | ").count() == 3));
 }

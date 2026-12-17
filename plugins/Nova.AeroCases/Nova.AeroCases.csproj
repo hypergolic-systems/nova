@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Nova.AeroCases: checks the client's C# ports of the server's air (and,
-    later, of its aerodynamic evaluator) against the cases the Rust writes
+    Nova.AeroCases: checks the client's C# ports of the server's air and of
+    its aerodynamic evaluator against the cases the Rust writes
     (`just aero-cases`; plan Decision 15). It compiles the plain-.NET files
     of plugins/Nova.Client/Aero directly, so the code checked is the code
     KSP runs; those files use no UnityEngine and no protobuf.
@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <Compile Include="../Nova.Client/Aero/Air.cs" Link="Client/Air.cs" />
+    <Compile Include="../Nova.Client/Aero/AeroEval.cs" Link="Client/AeroEval.cs" />
   </ItemGroup>
 
 </Project>

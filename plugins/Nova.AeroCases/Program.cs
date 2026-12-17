@@ -29,6 +29,9 @@ namespace Nova.AeroCases {
         if (header.StartsWith("# nova atmosphere cases v1", StringComparison.Ordinal)) {
           failure = AtmosphereCases.Check(lines, out int n);
           if (failure == null) Console.WriteLine("ok " + n + " atmosphere cases, every figure exact");
+        } else if (header.StartsWith("# nova evaluator cases v1", StringComparison.Ordinal)) {
+          failure = EvaluatorCases.Check(lines, out int n);
+          if (failure == null) Console.WriteLine("ok " + n + " evaluator cases");
         } else {
           failure = "not a cases file this checker knows: " + header;
         }
@@ -137,5 +140,90 @@ namespace Nova.AeroCases {
       a.PressurePa = keys.GetRange(0, p).ToArray();
       a.TemperatureK = keys.GetRange(p, keys.Count - p).ToArray();
     }
+  }
+
+  // server/nova-aero/tests/cases.txt against AeroEval.cs: each case is
+  // `case <name> <flat part…> | <ρ a T γ> | <v 3> <ω 3> <exhaust> <chute>
+  // <alone> <L> <stall_before> <steady> | <F 3> <M 3> <stall_after>`
+  // (nova_aero::cases). The forces' resultant and their moment about the
+  // part's origin agree to 1e-9 of each component, floored at 1e-9 of the
+  // vector's length (a port may split a torque into forces as it likes);
+  // the stall after exactly.
+  static class EvaluatorCases {
+    const double Tolerance = 1e-9;
+
+    public static string Check(string[] lines, out int cases) {
+      cases = 0;
+      var forces = new List<AppliedForce>();
+      for (int l = 1; l < lines.Length; l++) {
+        string line = lines[l];
+        if (line.Length == 0 || line[0] == '#') continue;
+        string where = "line " + (l + 1) + ": ";
+        string[] parts = line.Split(new[] { " | " }, StringSplitOptions.None);
+        if (parts.Length != 4) return where + "not four fields";
+        string[] head = parts[0].Split(' ');
+        if (head.Length < 3 || head[0] != "case") return where + "not a case";
+        string name = head[1];
+        try {
+          var flat = new double[head.Length - 2];
+          for (int i = 0; i < flat.Length; i++) flat[i] = Numbers.Parse(head[i + 2]);
+          PartModel part = PartModel.FromFlat(flat);
+          if (part == null) return where + name + ": the part does not read";
+          double[] a = Fields(parts[1], 4);
+          double[] f = Fields(parts[2], 12);
+          double[] e = Fields(parts[3], 7);
+          if (a == null || f == null || e == null) return where + name + ": wrong count of numbers";
+          var air = new Air { DensityKgM3 = a[0], SpeedOfSoundMS = a[1], TemperatureK = a[2], AdiabaticIndex = a[3] };
+          var flow = new PartFlow {
+            Velocity = new Vec3d(f[0], f[1], f[2]),
+            AngularVelocity = new Vec3d(f[3], f[4], f[5]),
+            Exhaust = f[6],
+            Chute = f[7],
+            Alone = f[8] == 1.0,
+          };
+          var state = new WingState { Stall = f[10] };
+          AeroEval.EvaluatePart(part, air, flow, f[9], state, f[11] == 1.0, forces);
+
+          Vec3d force = default, moment = default;
+          foreach (AppliedForce x in forces) {
+            force = Vec3d.Add(force, x.Force);
+            moment = Vec3d.Add(moment, Vec3d.Cross(x.Point, x.Force));
+          }
+          var wantForce = new Vec3d(e[0], e[1], e[2]);
+          var wantMoment = new Vec3d(e[3], e[4], e[5]);
+          string bad = Compare("force", wantForce, force) ?? Compare("moment", wantMoment, moment);
+          if (bad == null && !Numbers.Same(e[6], state.Stall))
+            bad = "stall after expected " + Numbers.Show(e[6]) + ", got " + Numbers.Show(state.Stall);
+          if (bad != null) return where + name + ": " + bad;
+          cases++;
+        } catch (Exception x) when (x is FormatException || x is OverflowException) {
+          return where + name + ": malformed: " + x.Message;
+        }
+      }
+      if (cases == 0) return "no cases";
+      return null;
+    }
+
+    static double[] Fields(string s, int count) {
+      string[] f = s.Split(' ');
+      if (f.Length != count) return null;
+      var x = new double[count];
+      for (int i = 0; i < count; i++) x[i] = Numbers.Parse(f[i]);
+      return x;
+    }
+
+    static string Compare(string what, Vec3d expected, Vec3d got) {
+      double length = Math.Sqrt(Vec3d.Dot(expected, expected));
+      double[] e = { expected.X, expected.Y, expected.Z };
+      double[] g = { got.X, got.Y, got.Z };
+      for (int i = 0; i < 3; i++) {
+        double allowed = Math.Max(Math.Abs(e[i]), length) * Tolerance;
+        if (!(Math.Abs(e[i] - g[i]) <= allowed))
+          return what + " expected " + Show(expected) + ", got " + Show(got);
+      }
+      return null;
+    }
+
+    static string Show(Vec3d v) => "(" + Numbers.Show(v.X) + ", " + Numbers.Show(v.Y) + ", " + Numbers.Show(v.Z) + ")";
   }
 }

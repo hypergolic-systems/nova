@@ -2,9 +2,10 @@
 //! them, written to `tests/cases.txt`, which the C# port of the evaluator
 //! is checked against to 1e-9 (Decision 15; `plugins/Nova.AeroCases`).
 //!
-//! One case per line:
+//! A header line, `# nova evaluator cases v1`, then one case per line:
 //!
 //! ```text
+//! # nova evaluator cases v1
 //! case <name> <flat part…> | <ρ a T γ> | <v 3> <ω 3> <exhaust> <chute> <alone> <L> <stall_before> <steady> | <F 3> <M 3> <stall_after>
 //! ```
 //!
@@ -14,7 +15,7 @@
 //! forces as it likes); every number is in Rust's shortest round-trip form
 //! (`{:?}`). A port agrees when each component of `F` and `M` is within
 //! 1e-9 of the case's, relative to the component, with a floor of
-//! `1e-9·|F|` (and `1e-9·|M|`), and the stall within 1e-9.
+//! `1e-9·|F|` (and `1e-9·|M|`), and the stall after is the same number.
 //!
 //! The parts are made here by hand (a body, the same with a base, a fin, a
 //! canopy), so that a change to the build does not change the cases: they
@@ -461,6 +462,22 @@ pub fn cases() -> Vec<Case> {
         1.0,
         false,
     );
+    // Air from a table nobody validated (the client's is not): no density
+    // and a temperature that is not a number. No force, the stall reset.
+    let unvalidated = Air {
+        density_kg_m3: 0.0,
+        speed_of_sound_m_s: 0.0,
+        temperature_k: f64::NAN,
+        adiabatic_index: 1.4,
+    };
+    push(
+        "unvalidated-air-fin-stalled".into(),
+        &fin,
+        unvalidated,
+        still(velocity(200.0, 30.0, 0.0)),
+        1.0,
+        false,
+    );
     out
 }
 
@@ -474,9 +491,16 @@ pub fn resultant(forces: &[AppliedForce]) -> (V3, V3) {
     (force, moment)
 }
 
-/// Every case with the forces the evaluator gives, in the file's format.
+/// The first line of [`write`]'s file: the kind a checker recognises it
+/// by.
+pub const HEADER: &str = "# nova evaluator cases v1";
+
+/// Every case with the forces the evaluator gives, in the file's format,
+/// after [`HEADER`].
 pub fn write() -> String {
     let mut s = String::new();
+    s.push_str(HEADER);
+    s.push_str(": written by nova_aero::cases::write\n");
     for c in cases() {
         let mut state = WingState {
             stall: c.stall_before,
