@@ -1334,7 +1334,8 @@ fn check_mesh_assembly(ctx: &mut Ctx) -> Result<()> {
             .ok_or_else(|| anyhow!("no PART config for {part} in the clone's GameData"))?;
         let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
         let dir_models = library.models_in(&dir);
-        let (config, warnings) = meshes::assemble_from_config(node, &dir, &dir_models, &mut library);
+        // The slice has no parachute: no canopy to leave out.
+        let (config, warnings) = meshes::assemble_from_config(node, &dir, &dir_models, &mut library, None);
         ctx.check(warnings.is_empty(), format!("{part}: the server assembles its config with no warning ({warnings:?})"))?;
         let describe = |p: &Placement| match &p.source {
             MeshSource::File { model, path, component } => format!("{:?} {model} {path:?} #{component} ({})", p.kind, p.object),
@@ -1977,7 +1978,7 @@ fn angular_acceleration(a: &Motion, b: &Motion) -> [f64; 3] {
 /// Switch SAS or RCS as the player does, through stock's action group
 /// (the client turns it into ToggleSas / ToggleRcs), and wait for the
 /// server to say so on VESSEL_CONTROL and KSP to mirror it.
-fn switch(ctx: &mut Ctx, id: u32, group: &str, on: bool) -> Result<tp::VesselControl> {
+pub(crate) fn switch(ctx: &mut Ctx, id: u32, group: &str, on: bool) -> Result<tp::VesselControl> {
     ctx.call("action_group", json!({"group": group, "on": on}))?;
     let field = group.to_lowercase();
     let deadline = Instant::now() + Duration::from_secs(10);

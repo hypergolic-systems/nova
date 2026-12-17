@@ -170,6 +170,29 @@ namespace Nova.Client {
   //    32.  VesselAutopilot.Update: stock's SAS switches itself on from the
   //         SAS group and then flies the vessel through fly-by-wire. It
   //         never acts: SAS is the server's, and so is every actuator.
+  //
+  // I. The air's forces are the server's model (aero.md AERO-2;
+  //    specs/architecture.md §5.8, D28), applied by NovaPartModule. For a
+  //    part a model holds (Aero.Models), stock's drag and lift are off.
+  //    PhysicsGlobals.ApplyDrag is global and would also stop them on the
+  //    parts Nova does not simulate; skipping only the two Apply calls
+  //    leaves stock computing the dynamic pressure, Mach and the rest its
+  //    part-thermal model reads (which stays stock's: AERO-18 is open).
+  //    Stock's lifting surface, control surface, drag modifier and
+  //    parachute modules are gone with every module (Install.TakeOver).
+  //    33-34. FlightIntegrator.ApplyAeroDrag / ApplyAeroLift: the drag-cube
+  //         drag and the body lift, for such a part, are not applied.
+  //    35-36. FlightIntegrator.CalculateAreaExposed / CalculateAreaRadiative,
+  //         postfixes: stock's heating reads these areas from the drag
+  //         cubes; for such a part they are the model's (its faces exposed
+  //         toward the flow, and its wetted area), so that stock's heating
+  //         sees the shape Nova's drag does.
+  //    37.  FlightIntegrator.UpdateAerodynamics, a postfix: such a part is
+  //         shielded from the airstream as the model says (stock's own
+  //         shielding came from the cargo bay and fairing modules), and its
+  //         rigid body has no angular drag, stock's stand-in for the
+  //         damping the model makes. A physicsless part shares its
+  //         parent's body, whose own pass sets that.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -514,6 +537,57 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(VesselAutopilot), nameof(VesselAutopilot.Update))]
     static class StockSas {
       static bool Prefix() => !InCharge;
+    }
+
+    static Aero.Models.Held Model(Part part) => InCharge && part != null ? Aero.Models.Of(part.persistentId) : null;
+
+    [HarmonyPatch(typeof(FlightIntegrator), "ApplyAeroDrag")]
+    static class ApplyAeroDrag {
+      static bool Prefix(Part part) => Model(part) == null;
+    }
+
+    [HarmonyPatch(typeof(FlightIntegrator), "ApplyAeroLift")]
+    static class ApplyAeroLift {
+      static bool Prefix(Part part) => Model(part) == null;
+    }
+
+    // The faces of the part exposed toward where the air comes from: stock's
+    // dragVectorDirLocal, the upstream direction in the part's axes, as of
+    // the last physics step (this runs before it is updated). The model's
+    // faces are +x, -x, +y, -y, +z, -z of the part's own axes. At most the
+    // wetted area.
+    [HarmonyPatch(typeof(FlightIntegrator), "CalculateAreaExposed")]
+    static class CalculateAreaExposed {
+      static void Postfix(Part part, ref double __result) {
+        Aero.Models.Held held = Model(part);
+        if (held == null) return;
+        double[] faces = held.Model.ExposedFacesM2;
+        UnityEngine.Vector3 u = part.dragVectorDirLocal;
+        double area = 0.0;
+        for (int axis = 0; axis < 3; axis++) {
+          double c = u[axis];
+          area += c > 0.0 ? faces[2 * axis] * c : -faces[2 * axis + 1] * c;
+        }
+        __result = Math.Min(area, held.Model.WettedM2);
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightIntegrator), "CalculateAreaRadiative")]
+    static class CalculateAreaRadiative {
+      static void Postfix(Part part, ref double __result) {
+        Aero.Models.Held held = Model(part);
+        if (held != null) __result = held.Model.WettedM2;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightIntegrator), "UpdateAerodynamics")]
+    static class UpdateAerodynamics {
+      static void Postfix(Part part) {
+        Aero.Models.Held held = Model(part);
+        if (held == null) return;
+        part.ShieldedFromAirstream = held.Model.Shielded;
+        if (part.rb != null) part.rb.angularDrag = 0f;
+      }
     }
 
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ActivateNextStage))]

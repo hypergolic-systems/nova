@@ -19,6 +19,9 @@ namespace Nova.Client {
   //   wheel's torque. Applied as they are sent; nothing is worked out here.
   // - Control: a command part reports itself as a control source, which is
   //   what stock derives "controllable" from.
+  // - Aerodynamics (aero.md; Aero/AeroForces.cs): the server's model
+  //   evaluated at the part each physics step and its forces applied; a
+  //   parachute's canopy drawn from the server's share and state.
   //
   // The public fields are configuration, filled on the prefab from what the
   // server says of the part when the stock modules are taken off it
@@ -37,8 +40,19 @@ namespace Nova.Client {
     public bool command;
     // A panel that unfolds: the clip that unfolds it (Install.Solar).
     public string deployAnimation = "";
+    // A parachute (Install, from SimulatedPart.parachute): the clips posed
+    // semi-deployed and fully deployed, and the model's canopy object,
+    // hidden on the prefab and shown only while the canopy is out.
+    public string semiAnimation = "";
+    public string fullAnimation = "";
+    public string canopyTransform = "";
 
     Animation deployAnim;
+    Animation semiAnim, fullAnim;
+    Transform canopy;
+
+    // The part's aerodynamics, with its wing's stall between steps.
+    internal readonly Nova.Client.Aero.AeroForces Aerodynamics = new Nova.Client.Aero.AeroForces();
 
     Transform[] thrustTransforms;
     Transform[] rcsNozzles;
@@ -69,6 +83,9 @@ namespace Nova.Client {
         // posed from the server.
         Pose(HighLogic.LoadedSceneIsEditor ? 1f : 0f);
       }
+      if (!string.IsNullOrEmpty(canopyTransform)) canopy = part.FindModelTransform(canopyTransform);
+      semiAnim = Animator(semiAnimation);
+      fullAnim = Animator(fullAnimation);
       if (!HighLogic.LoadedSceneIsFlight) return;
       Register();
       if (!string.IsNullOrEmpty(thrustTransformName)) thrustTransforms = part.FindModelTransforms(thrustTransformName);
@@ -123,13 +140,61 @@ namespace Nova.Client {
       posed = fraction;
     }
 
+    Animation Animator(string clip) {
+      if (string.IsNullOrEmpty(clip)) return null;
+      Animation[] found = part.FindModelAnimators(clip);
+      return found != null && found.Length > 0 ? found[0] : null;
+    }
+
     void Update() {
-      if (deployAnim == null || !HighLogic.LoadedSceneIsFlight || part == null) return;
+      if (!HighLogic.LoadedSceneIsFlight || part == null) return;
       P.PartOutput output = NovaClient.Output(part.persistentId);
-      if (output == null || output.Deploy == null) return;
+      DrawCanopy(output);
+      if (deployAnim == null || output == null || output.Deploy == null) return;
       P.Ramp r = output.Deploy;
       double at = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);
       Pose((float)Math.Min(1.0, Math.Max(0.0, at)));
+    }
+
+    // A parachute's canopy (aero plan Decision 14), from the server's
+    // state and share: hidden stowed and armed; semi-deployed, the semi
+    // clip held at its end; fully deploying, the full clip sampled at how
+    // far the share has gone from the semi-deployed value (the ramp's
+    // start) to 1. Picture only.
+    P.ChuteState drawnState = P.ChuteState.ChuteStateUnspecified;
+    float drawnFull = -1f;
+    void DrawCanopy(P.PartOutput output) {
+      if (canopy == null && semiAnim == null && fullAnim == null) return;
+      P.ChuteState state = output != null ? output.ChuteState : P.ChuteState.ChuteStateUnspecified;
+      bool out_ = state == P.ChuteState.ChuteStateSemi || state == P.ChuteState.ChuteStateFull;
+      if (canopy != null && canopy.gameObject.activeSelf != out_) canopy.gameObject.SetActive(out_);
+      if (state == P.ChuteState.ChuteStateSemi) {
+        if (drawnState != state) Sample(semiAnim, semiAnimation, 1f);
+        drawnFull = -1f;
+      } else if (state == P.ChuteState.ChuteStateFull && output.Chute != null) {
+        P.Ramp r = output.Chute;
+        double share = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);
+        double span = 1.0 - r.Value;
+        float progress = (float)(span > 0.0 ? Math.Min(1.0, Math.Max(0.0, (share - r.Value) / span)) : 1.0);
+        if (progress != drawnFull) Sample(fullAnim, fullAnimation, progress);
+        drawnFull = progress;
+      } else {
+        drawnFull = -1f;
+      }
+      drawnState = state;
+    }
+
+    // A clip held at `fraction` of its length, as Pose holds the deploy clip.
+    static void Sample(Animation animation, string clip, float fraction) {
+      if (animation == null) return;
+      AnimationState s = animation[clip];
+      if (s == null) return;
+      s.enabled = true;
+      s.weight = 1f;
+      s.speed = 0f;
+      s.normalizedTime = fraction;
+      animation.Sample();
+      s.enabled = false;
     }
 
     void FixedUpdate() {
@@ -141,6 +206,10 @@ namespace Nova.Client {
       // First the gimbal, so that the thrust below acts along the
       // deflected thrust transforms.
       PoseGimbal(output);
+      // The air's forces (aero.md AERO-2), before thrust; a canopy over its
+      // load limit breaks the part off (AERO-17), after which it is a
+      // vessel of its own until the server has the split.
+      Aerodynamics.Apply(part, output);
       // A physicsless part (PhysicsSignificance = 1, as stock's RCS block
       // is) has no rigid body of its own: stock's AddForceAtPosition and
       // AddTorque act on the body it rides on (Part.RigidBodyPart), and a

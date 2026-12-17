@@ -420,6 +420,18 @@ namespace Nova.Client {
           }
         }
 
+        // A parachute's canopy is not part of its shape (aero plan Decision
+        // 14): the model term `Canopy` is its drag. Stock's ModuleParachute,
+        // which hid it while stowed, comes off below, so it is hidden here,
+        // before the meshes are described; NovaPartModule shows it while
+        // the canopy is out.
+        P.ParachuteDrawing chute = simulated.Parachute;
+        if (chute != null && !string.IsNullOrEmpty(chute.CanopyTransform)) {
+          Transform canopy = prefab.FindModelTransform(chute.CanopyTransform);
+          if (canopy != null) canopy.gameObject.SetActive(false);
+          else Log.Warn("the canopy " + chute.CanopyTransform + " of " + info.name + " was not found in its model");
+        }
+
         // The mesh assembly (aero.md AERO-2), of the model as it now shows
         // (the base variant's objects, no shrouds) and before the modules
         // come off: a module may have built a mesh of its own.
@@ -448,6 +460,9 @@ namespace Nova.Client {
         nova.controlTransformName = controlTransform;
         nova.command = simulated.Command;
         nova.deployAnimation = clip;
+        nova.semiAnimation = chute != null ? chute.SemiAnimation ?? "" : "";
+        nova.fullAnimation = chute != null ? chute.FullAnimation ?? "" : "";
+        nova.canopyTransform = chute != null ? chute.CanopyTransform ?? "" : "";
         // Stock staging has nothing to stage on this part.
         prefab.stagingIcon = "";
         prefab.inverseStage = -1;

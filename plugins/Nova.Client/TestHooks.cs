@@ -227,6 +227,7 @@ namespace Nova.Client {
         }
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
+        case "aero": return HookAero(args);
         case "tracking": return HookTracking();
         case "notices": return new List<object>(notices.ToArray());
         // What is holding stock's controls (time warp among them) locked.
@@ -356,6 +357,85 @@ namespace Nova.Client {
 
     // Every vessel KSP holds, whatever the server knows of it: the scene's
     // vessels must be exactly the server's.
+    // The aerodynamics of a vessel's parts in the last physics step (the
+    // active vessel, or `vessel` by the server's id): per simulated part,
+    // the model it flew on (vessel, serial) and whether alone, the altitude
+    // and the server's air used, the flow and the forces in the part's axes
+    // (N) and the forces in the world (kN, as applied); and the vessel's
+    // models as the server sent them, base64 protobuf, once each, so that
+    // the harness can evaluate the same model in Rust.
+    object HookAero(Dictionary<string, object> args) {
+      Vessel v = FlightGlobals.ActiveVessel;
+      if (args.TryGetValue("vessel", out object which) && which != null) {
+        uint id = Convert.ToUInt32(which, System.Globalization.CultureInfo.InvariantCulture);
+        v = live.TryGetValue(id, out LiveVessel lv) ? lv.Vessel : null;
+      }
+      if (v == null || !v.loaded) return new Dictionary<string, object> { ["vessel"] = null };
+      List<object> V(Aero.Vec3d x) => new List<object> { x.X, x.Y, x.Z };
+      List<object> U(Vector3 x) => new List<object> { (double)x.x, (double)x.y, (double)x.z };
+      var parts = new List<object>();
+      var models = new Dictionary<string, object>();
+      foreach (Part part in v.parts) {
+        NovaPartModule nova = part.FindModuleImplementing<NovaPartModule>();
+        if (nova == null) continue;
+        Aero.AeroForces a = nova.Aerodynamics;
+        Aero.Models.Held held = Aero.Models.Of(part.persistentId);
+        var entry = new Dictionary<string, object> {
+          ["id"] = part.persistentId,
+          ["name"] = part.partInfo.name,
+          ["has_model"] = held != null,
+          ["evaluated"] = a.Evaluated,
+        };
+        if (held != null) {
+          entry["model_vessel"] = held.Vessel;
+          entry["model_serial"] = (long)held.Serial;
+          string key = held.Vessel.ToString();
+          if (!models.ContainsKey(key)) {
+            P.AeroModel model = Aero.Models.OfVessel(held.Vessel);
+            if (model != null) {
+              using (var buffer = new System.IO.MemoryStream()) {
+                ProtoBuf.Serializer.Serialize(buffer, model);
+                models[key] = Convert.ToBase64String(buffer.ToArray());
+              }
+            }
+          }
+        }
+        if (a.Evaluated) {
+          entry["alone"] = a.Alone;
+          entry["altitude"] = a.AltitudeM;
+          entry["air"] = new Dictionary<string, object> {
+            ["density"] = a.Air.DensityKgM3,
+            ["speed_of_sound"] = a.Air.SpeedOfSoundMS,
+            ["temperature"] = a.Air.TemperatureK,
+            ["adiabatic_index"] = a.Air.AdiabaticIndex,
+          };
+          Aero.PartFlow f = a.Flow;
+          entry["flow"] = new Dictionary<string, object> {
+            ["velocity"] = V(f.Velocity),
+            ["angular_velocity"] = V(f.AngularVelocity),
+            ["exhaust"] = f.Exhaust,
+            ["chute"] = f.Chute,
+          };
+          entry["dynamic_pressure"] = a.DynamicPressurePa;
+          var local = new List<object>();
+          var world = new List<object>();
+          for (int i = 0; i < a.Forces.Count; i++) {
+            local.Add(new Dictionary<string, object> { ["point"] = V(a.Forces[i].Point), ["force"] = V(a.Forces[i].Force) });
+            world.Add(new Dictionary<string, object> { ["point"] = U(a.WorldPoints[i]), ["force"] = U(a.WorldForces[i]) });
+          }
+          entry["forces"] = local;
+          entry["world_forces"] = world;
+        }
+        parts.Add(entry);
+      }
+      return new Dictionary<string, object> {
+        ["vessel"] = v.persistentId,
+        ["atmospheres_ready"] = Aero.Atmospheres.Ready,
+        ["parts"] = parts,
+        ["models"] = models,
+      };
+    }
+
     object HookKspVessels() {
       var list = new List<object>();
       double ut = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0;
@@ -927,6 +1007,10 @@ namespace Nova.Client {
                 ["rcs_thrust"] = Objects(output != null ? output.RcsThrusts : null),
                 ["wheel_torque"] = output != null && output.WheelTorque != null
                   ? new List<object> { output.WheelTorque.X, output.WheelTorque.Y, output.WheelTorque.Z } : new List<object> { 0.0, 0.0, 0.0 },
+                // A parachute's share of its canopy's drag at this UT, and
+                // its state, as the server sent them.
+                ["chute"] = output != null && output.Chute != null ? output.Chute.Value + output.Chute.Rate * (ut - output.Chute.Ut) : 0.0,
+                ["chute_state"] = output != null ? output.ChuteState.ToString() : P.ChuteState.ChuteStateUnspecified.ToString(),
                 ["modules"] = modules,
                 ["resources"] = part.Resources.Count,
                 ["state"] = part.State.ToString(),

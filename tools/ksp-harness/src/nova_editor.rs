@@ -1812,6 +1812,12 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("fly it: full throttle, staging as each stage's tanks run dry");
     let id = launch(ctx)?;
+    // The slice has no fins: on the server's aerodynamics it is unstable,
+    // as a finless rocket is (AERO-1 keeps FAR's feel, and FAR flips one),
+    // and left to itself it turns over and comes down before its upper
+    // stage has burnt. SAS holds it straight up. What is measured, KSP's
+    // thrust over KSP's mass, is not touched by the air or by the gimbal.
+    crate::nova::switch(ctx, id, "SAS", true)?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
     let first = burn_out(ctx, id, 240)?;

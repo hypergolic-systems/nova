@@ -11,13 +11,23 @@ namespace Nova.Client.Aero {
   static class Atmospheres {
     static Dictionary<uint, Atmosphere> bodies = new Dictionary<uint, Atmosphere>();
 
+    // Whether the table is keyed by KSP's own body indices: a SetAtmospheres
+    // has arrived since the server accepted this KSP's install report
+    // (InstallAccepted). Until then `At` gives no air.
+    public static bool Ready { get; private set; }
+    static bool installAccepted;
+
+    // The server has accepted the install report; the SetAtmospheres that
+    // follows its InstallCheck is keyed by the indices reported.
+    public static void InstallAccepted() => installAccepted = true;
+
     // The latest replaces the last whole. The first comes just after
     // Welcome, keyed by the ids of the server's fixture bodies, which are
     // not KSP's indices; it is right only once the server has accepted
     // this KSP's install report, after whose InstallCheck the server sends
     // the table again keyed by the indices reported. Between the two, a
-    // lookup by KSP's index may find another body's air or none; nothing
-    // flies in that window (the report is made at the main menu).
+    // lookup by KSP's index may find another body's air or none, so `At`
+    // gives none until then (Ready).
     public static void Set(P.SetAtmospheres m) {
       var next = new Dictionary<uint, Atmosphere>();
       foreach (P.BodyAtmosphere b in m.Bodies) {
@@ -30,6 +40,7 @@ namespace Nova.Client.Aero {
         };
       }
       bodies = next;
+      if (installAccepted) Ready = true;
       Log.Info("the server's air: " + next.Count + " bodies");
     }
 
@@ -42,7 +53,7 @@ namespace Nova.Client.Aero {
 
     // The air at an altitude above `body`'s radius.
     public static Air At(CelestialBody body, double altitudeM) {
-      if (body == null) return Air.None;
+      if (!Ready || body == null) return Air.None;
       int index = FlightGlobals.Bodies.IndexOf(body);
       if (index < 0 || !bodies.TryGetValue((uint)index, out Atmosphere a)) return Air.None;
       return a.At(altitudeM);
