@@ -1861,6 +1861,12 @@ impl Sims {
         self.pool.workers()
     }
 
+    /// The worker pool, for other work fanned out the same way (the
+    /// vessels' aerodynamic models, [`crate::aero::AeroModels`]).
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     /// How many advances have handed groups to the worker threads.
     pub fn fan_outs(&self) -> u64 {
         self.fan_outs

@@ -8,10 +8,27 @@
 //! (`plugins/Nova.Client/Aero/Air.cs`, checked against
 //! `tests/atmosphere-cases.txt`). [`air`] is the one way the server and the
 //! scripted client turn an atmosphere into the evaluator's air.
+//!
+//! Each materialised vessel's model is built here from the world
+//! ([`vessel_shape`], [`AeroModels`]), and the editor's from its document
+//! ([`doc_shape`]); one adapter for both, so that the editor sees what
+//! flight does (AERO-15).
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use nova_aero::build::{alone, build_with, AeroPart, Alone, VesselShape, WingPlanform};
 use nova_aero::eval::Air;
+use nova_aero::geometry::{PartShape, Pose};
+use nova_aero::model::{Canopy, Model};
 use nova_proto::control as cp;
 use nova_sim::{Atmosphere, FloatCurve, FloatCurveKey};
+
+use crate::catalog::{PartDef, Placement};
+use crate::craft::CraftDoc;
+use crate::meshes::ShapeKey;
+use crate::pool::Pool;
+use crate::world::{quat_unit, Part, PartId, Vessel, VesselId, World};
 
 /// The air at an altitude above the body's radius (AERO-2): density, speed
 /// of sound and temperature from the atmosphere, and its gas's ratio of
@@ -87,6 +104,296 @@ pub fn atmosphere_from_proto(p: &cp::BodyAtmosphere) -> Option<Atmosphere> {
         adiabatic_index: p.adiabatic_index,
     };
     nova_sim::check_atmosphere(&a).ok().map(|()| a)
+}
+
+// ---------------------------------------------------------------------------
+// Models: the world and the editor's document as the build sees them, and
+// each materialised vessel's model, built on the worker pool.
+// ---------------------------------------------------------------------------
+
+/// A part by itself is the same for every part of one definition in one
+/// shape state (`nova_aero::build::alone` depends on the shape only): the
+/// definition's name and the state.
+type AloneKey = (String, ShapeKey);
+
+/// A part's rest pose in its craft's frame, as `nova_aero` takes it: KSP's
+/// part axes, not swapped (Decision 7). The identity rotation where the
+/// craft gave none or a zero quaternion.
+fn rest_pose(p: &Placement) -> Pose {
+    let position = p.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+    let rotation = match &p.org_rot {
+        Some(q) if [q.x, q.y, q.z, q.w].iter().any(|x| *x != 0.0) => quat_unit([q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
+        _ => [0.0, 0.0, 0.0, 1.0],
+    };
+    Pose { position, rotation }
+}
+
+/// The shape state a part last settled in (Decision 12): `Fixed` for a part
+/// with no deploy animation; else `Extended` once a move out has ended, and
+/// `Folded` until then. A move under way keeps the state it started from
+/// (`Deploy::start` keeps the start in `position.value` until
+/// `Deploy::settle`), so a panel unfolding is still `Folded`.
+pub fn shape_key(p: &Part) -> ShapeKey {
+    match p.deploy_ramp() {
+        None => ShapeKey::Fixed,
+        Some(d) if d.position.value >= 1.0 => ShapeKey::Extended,
+        Some(_) => ShapeKey::Folded,
+    }
+}
+
+/// The state a part of the document flies in when launched: folded, if it
+/// unfolds at all (`World::launch_craft`: POW-12, THERM-3, COMM-3).
+fn doc_shape_key(def: &PartDef) -> ShapeKey {
+    if def.deployable() {
+        ShapeKey::Folded
+    } else {
+        ShapeKey::Fixed
+    }
+}
+
+fn wing_of(def: &PartDef) -> Option<WingPlanform> {
+    let w = def.wing.as_ref()?;
+    Some(WingPlanform {
+        span_m: w.span_m,
+        root_chord_m: w.root_chord_m,
+        tip_chord_m: w.tip_chord_m,
+        sweep_deg: w.sweep_deg,
+        incidence_deg: w.incidence_deg,
+        root_offset_m: w.root_offset_m,
+        // Decision 9: the prefab's surface node points along −X.
+        mirrored: def.surface_node.as_ref().is_some_and(|n| n.orientation[0] < 0.0),
+    })
+}
+
+/// A parachute's canopy at the part's origin, fully deployed (Decision 14:
+/// how much of it is out is the part's output, not the model's).
+fn canopy_of(def: &PartDef) -> Option<Canopy> {
+    let c = def.parachute.as_ref()?;
+    Some(Canopy { area_m2: c.canopy_area_m2, drag_coefficient: c.drag_coefficient, point: [0.0; 3] })
+}
+
+/// One part as the build sees it, and the key its `alone` is cached by
+/// (`None` for a part whose shape is not the catalogue's).
+struct Taken {
+    part: AeroPart,
+    alone: Option<AloneKey>,
+}
+
+/// One part of a craft, wherever it comes from: its id and parent, its
+/// definition, its pose relative to the craft's first part, and its shape.
+fn take(id: PartId, parent: PartId, def: Option<&PartDef>, pose: Pose, shape: Option<(Arc<PartShape>, Option<AloneKey>)>) -> Taken {
+    let (shape, alone) = match shape {
+        Some((s, key)) if !s.is_empty() => (Some(s), key),
+        _ => (None, None),
+    };
+    Taken {
+        part: AeroPart {
+            id,
+            parent,
+            pose,
+            shape,
+            wing: def.and_then(wing_of),
+            canopy: def.and_then(canopy_of),
+        },
+        alone,
+    }
+}
+
+fn vessel_parts(v: &Vessel) -> (VesselShape, Vec<Option<AloneKey>>) {
+    let origin = v.parts.first().map_or(Pose::IDENTITY, |p| rest_pose(&p.placement)).inverse();
+    let taken: Vec<Taken> = v
+        .parts
+        .iter()
+        .map(|p| {
+            let def = p.def();
+            // A procedural part never flies (a Payload is replaced at
+            // launch and an adapter left out: payloads.md), and a vessel's
+            // part keeps no dimensions: it has no shape here.
+            let shape = def.filter(|d| d.shape.is_none()).and_then(|d| {
+                let key = shape_key(p);
+                d.shape(key).map(|s| (s.clone(), Some((d.name.clone(), key))))
+            });
+            take(p.id, p.parent, def, origin.then(&rest_pose(&p.placement)), shape)
+        })
+        .collect();
+    let (parts, keys) = taken.into_iter().map(|t| (t.part, t.alone)).unzip();
+    (VesselShape { parts, controlled: v.controllable() }, keys)
+}
+
+/// A vessel as the build sees it: each part at its rest pose relative to
+/// the first part, in its shape state ([`shape_key`]); wings from
+/// `[wing]`, canopies from `[parachute]`; the voxel budget of a vessel
+/// that can be controlled if it can.
+pub fn vessel_shape(v: &Vessel) -> VesselShape {
+    vessel_parts(v).0
+}
+
+/// The editor's document as the build sees it, as [`vessel_shape`] sees
+/// the vessel it launches (AERO-15): the craft's parts (loose ones left
+/// out), relative to the first, each in the state it is launched in; a
+/// procedural part's shape from its configured dimensions
+/// ([`crate::shape::aero_mesh`]). A document with no craft part has no
+/// part and no command part.
+pub fn doc_shape(doc: &CraftDoc) -> VesselShape {
+    let craft: Vec<&crate::craft::DocPart> = doc.parts.iter().filter(|p| !p.loose).collect();
+    let origin = craft.first().map_or(Pose::IDENTITY, |p| rest_pose(&p.placement)).inverse();
+    let parts = craft
+        .iter()
+        .map(|p| {
+            let def = p.def.as_deref();
+            let shape = def.and_then(|d| match &d.shape {
+                Some(procedural) => Some((Arc::new(crate::shape::aero_mesh(procedural, &p.config.shape)), None)),
+                None => d.shape(doc_shape_key(d)).map(|s| (s.clone(), None)),
+            });
+            take(p.id, p.parent, def, origin.then(&rest_pose(&p.placement)), shape).part
+        })
+        .collect();
+    let controlled = craft.iter().any(|p| p.def.as_ref().is_some_and(|d| d.command));
+    VesselShape { parts, controlled }
+}
+
+/// What a vessel's model was built from (Decision 11): its structure, and
+/// the state each part that changes shape last settled in. A model is
+/// rebuilt when this changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AeroKey {
+    pub revision: u64,
+    pub states: Vec<(PartId, ShapeKey)>,
+}
+
+pub fn aero_key(v: &Vessel) -> AeroKey {
+    AeroKey {
+        revision: v.revision,
+        states: v.parts.iter().filter(|p| p.deploy_ramp().is_some()).map(|p| (p.id, shape_key(p))).collect(),
+    }
+}
+
+/// A vessel's model at most this often, seconds of UT (Decision 11: FAR's
+/// 80 physics ticks).
+pub const REBUILD_INTERVAL_S: f64 = 1.6;
+
+#[derive(Debug)]
+struct Built {
+    key: AeroKey,
+    ut: f64,
+    serial: u64,
+    model: Arc<Model>,
+}
+
+/// The aerodynamic model of every materialised vessel (AERO-3, AERO-4),
+/// derived from the world and never saved: built on the worker pool when a
+/// vessel's [`AeroKey`] changes, at most once per [`REBUILD_INTERVAL_S`].
+/// Each part's `alone` coefficients are kept across rebuilds, by
+/// definition and shape state, while the catalogue's shape stays the same.
+#[derive(Debug, Default)]
+pub struct AeroModels {
+    built: BTreeMap<VesselId, Built>,
+    alone: BTreeMap<AloneKey, (Arc<PartShape>, Alone)>,
+    /// The serial of the last model built; every build gets the next.
+    serial: u64,
+}
+
+impl AeroModels {
+    /// The materialised vessels whose model is due, in ascending id: those
+    /// never built, and those whose key has changed at least
+    /// [`REBUILD_INTERVAL_S`] after their last build (or with the clock
+    /// behind it: a timeline that went back).
+    pub fn due(&self, world: &World, materialised: &BTreeSet<VesselId>, ut: f64) -> Vec<VesselId> {
+        materialised
+            .iter()
+            .filter(|id| {
+                let Some(v) = world.vessels.get(id) else { return false };
+                match self.built.get(id) {
+                    None => true,
+                    Some(b) => {
+                        let since = ut - b.ut;
+                        (since >= REBUILD_INTERVAL_S || since < 0.0) && b.key != aero_key(v)
+                    }
+                }
+            })
+            .copied()
+            .collect()
+    }
+
+    /// Build the models of `vessels` (those the world has) on `pool`: first
+    /// the `alone` coefficients not yet kept, then each vessel; merged in
+    /// id order, so the models and their serials are the same on any number
+    /// of workers. Returns the vessels built, ascending.
+    pub fn build_now(&mut self, pool: &Pool, world: &World, vessels: &[VesselId], ut: f64) -> Vec<VesselId> {
+        let ids: BTreeSet<VesselId> = vessels.iter().copied().filter(|id| world.vessels.contains_key(id)).collect();
+        let mut heads = Vec::with_capacity(ids.len());
+        let mut shapes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let v = &world.vessels[&id];
+            heads.push((id, aero_key(v)));
+            shapes.push(vessel_parts(v));
+        }
+
+        // Parts by themselves the cache lacks, or has for another shape.
+        let mut missing: BTreeMap<AloneKey, Arc<PartShape>> = BTreeMap::new();
+        for (shape, keys) in &shapes {
+            for (part, key) in shape.parts.iter().zip(keys) {
+                let (Some(key), Some(s)) = (key, &part.shape) else { continue };
+                if !self.alone.get(key).is_some_and(|(kept, _)| Arc::ptr_eq(kept, s)) {
+                    missing.entry(key.clone()).or_insert_with(|| s.clone());
+                }
+            }
+        }
+        let mut jobs: Vec<(AloneKey, Arc<PartShape>)> = missing.into_iter().collect();
+        let made = pool.map(&mut jobs, |(_, s)| alone(s));
+        for ((key, s), a) in jobs.into_iter().zip(made) {
+            self.alone.insert(key, (s, a));
+        }
+
+        let mut work: Vec<(VesselShape, Vec<Option<Alone>>)> = shapes
+            .into_iter()
+            .map(|(shape, keys)| {
+                let known = shape
+                    .parts
+                    .iter()
+                    .zip(&keys)
+                    .map(|(part, key)| {
+                        let (kept, a) = self.alone.get(key.as_ref()?)?;
+                        Arc::ptr_eq(kept, part.shape.as_ref()?).then(|| a.clone())
+                    })
+                    .collect();
+                (shape, known)
+            })
+            .collect();
+        let models = pool.map(&mut work, |(shape, known)| build_with(shape, &|i| known.get(i).cloned().flatten()));
+        let mut out = Vec::with_capacity(heads.len());
+        for ((id, key), model) in heads.into_iter().zip(models) {
+            self.serial += 1;
+            self.built.insert(id, Built { key, ut, serial: self.serial, model: Arc::new(model) });
+            out.push(id);
+        }
+        out
+    }
+
+    /// A vessel's model and its serial, which grows with every build in
+    /// this server process.
+    pub fn get(&self, v: VesselId) -> Option<(&Arc<Model>, u64)> {
+        self.built.get(&v).map(|b| (&b.model, b.serial))
+    }
+
+    /// Drop these vessels' models: the next [`Self::due`] finds them never
+    /// built.
+    pub fn forget(&mut self, gone: impl Iterator<Item = VesselId>) {
+        for v in gone {
+            self.built.remove(&v);
+        }
+    }
+
+    /// Keep only these vessels' models (those materialised).
+    pub fn retain(&mut self, keep: &BTreeSet<VesselId>) {
+        self.built.retain(|v, _| keep.contains(v));
+    }
+
+    /// Drop every vessel's model (the world was replaced: its ids and
+    /// revisions name other vessels). The parts' `alone` coefficients stay.
+    pub fn clear(&mut self) {
+        self.built.clear();
+    }
 }
 
 #[cfg(test)]

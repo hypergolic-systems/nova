@@ -555,6 +555,12 @@ pub struct Core {
     /// editor's document. Not saved.
     last_payloads: BTreeMap<String, Vec<String>>,
 
+    /// Each materialised vessel's aerodynamic model (aero.md AERO-3,
+    /// AERO-4): derived, never saved.
+    aero: crate::aero::AeroModels,
+    /// The vessels whose model has been built since it was last sent.
+    aero_pending: BTreeSet<VesselId>,
+
     out: Output,
 }
 
@@ -648,6 +654,8 @@ impl Core {
             launch_draft: None,
             launch_setup: None,
             last_payloads: BTreeMap::new(),
+            aero: crate::aero::AeroModels::default(),
+            aero_pending: BTreeSet::new(),
             out: Output::default(),
         }
     }
@@ -679,6 +687,16 @@ impl Core {
     /// The vessels the control client has been told to materialise.
     pub fn bubble(&self) -> &BTreeSet<VesselId> {
         &self.bubble
+    }
+
+    /// The materialised vessels' aerodynamic models.
+    pub fn aero_models(&self) -> &crate::aero::AeroModels {
+        &self.aero
+    }
+
+    /// The vessels whose model was built since it was last sent.
+    pub fn aero_pending(&self) -> &BTreeSet<VesselId> {
+        &self.aero_pending
     }
 
     /// Bound the events one vessel's resource simulation may process in one
@@ -1333,6 +1351,8 @@ impl Core {
         self.history.clear();
         self.set_saved(None);
         self.sims.clear();
+        self.aero.clear();
+        self.aero_pending.clear();
         self.comms.reset(&self.catalog, &self.bodies);
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
@@ -2108,6 +2128,7 @@ impl Core {
         self.proximity();
         self.watch_physics();
         self.solve_dirty();
+        self.build_aero();
 
         // What changed for the client since the last FrameOutput.
         let ut = self.world.ut;
@@ -2145,6 +2166,21 @@ impl Core {
         // After the answer: a scene change the frame's events caused.
         self.finish_flight();
         self.send_warp_limit();
+    }
+
+    /// Build the models of the materialised vessels that are due (aero
+    /// Decision 11), on the worker pool, and keep them to be sent. Models
+    /// of vessels no longer materialised are dropped.
+    fn build_aero(&mut self) {
+        self.aero_pending.retain(|v| self.bubble.contains(v));
+        self.aero.retain(&self.bubble);
+        let ut = self.world.ut;
+        let due = self.aero.due(&self.world, &self.bubble, ut);
+        if due.is_empty() {
+            return;
+        }
+        let built = self.aero.build_now(self.sims.pool(), &self.world, &due, ut);
+        self.aero_pending.extend(built);
     }
 
     /// Advance the resource simulations to `ut` and move the clock there.
@@ -3849,12 +3885,19 @@ impl Core {
             return;
         }
         let catalog = &self.catalog;
+        let mut reshaped = Vec::new();
         for v in self.world.vessels.values_mut() {
             for p in v.parts.iter_mut().filter(|p| names.contains(&p.name)) {
                 p.def = catalog.part(&p.name).cloned();
                 v.dirty |= dirty;
             }
+            if v.parts.iter().any(|p| names.contains(&p.name)) {
+                reshaped.push(v.id);
+            }
         }
+        // A definition's shape may have changed with no change of key: the
+        // model is built again.
+        self.aero.forget(reshaped.into_iter());
         let mut document = false;
         if let Some(doc) = self.world.editor.as_mut() {
             for p in doc.parts.iter_mut().filter(|p| names.contains(&p.name)) {

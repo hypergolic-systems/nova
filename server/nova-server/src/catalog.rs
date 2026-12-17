@@ -571,6 +571,22 @@ impl PartDef {
     pub fn node(&self, id: &str) -> Option<(usize, &AttachNode)> {
         self.attach_nodes.iter().enumerate().find(|(_, n)| n.id == id)
     }
+
+    /// Its shape in a state: that state's, else (no report for that state)
+    /// its `Fixed` one. `None`: no shape in that state (KSP's report left
+    /// it empty, or there is no `Fixed` shape to stand in).
+    pub fn shape(&self, key: ShapeKey) -> Option<&Arc<PartShape>> {
+        self.shapes.get(&key).or_else(|| self.shapes.get(&ShapeKey::Fixed)).filter(|s| !s.is_empty())
+    }
+
+    /// It has a deploy animation (a panel, a folding radiator, an antenna
+    /// that unfolds): its shape is `Folded` or `Extended`, never `Fixed`
+    /// (aero Decision 12).
+    pub fn deployable(&self) -> bool {
+        self.solar.as_ref().is_some_and(|s| s.deploy.is_some())
+            || self.radiator.as_ref().is_some_and(|r| r.deploy.is_some())
+            || self.antenna.as_ref().is_some_and(|a| a.deploy.is_some())
+    }
 }
 
 /// A fuel cell on a two-level controller: it starts when the vessel's
@@ -815,8 +831,7 @@ impl Catalog {
     /// shape in that state (KSP's report left it empty, or there is no
     /// `Fixed` shape to stand in).
     pub fn shape(&self, name: &str, key: ShapeKey) -> Option<&Arc<PartShape>> {
-        let shapes = &self.parts.get(name)?.shapes;
-        shapes.get(&key).or_else(|| shapes.get(&ShapeKey::Fixed)).filter(|s| !s.is_empty())
+        self.parts.get(name)?.shape(key)
     }
 
     /// Whether the part's shape in this state is the one KSP reported

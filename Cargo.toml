@@ -28,3 +28,11 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "io-std", "sync", "
 tokio-tungstenite = "0.26"
 tungstenite = "0.26"
 uuid = { version = "1", features = ["v4"] }
+
+# The aerodynamic build voxelises a vessel at up to 250,000 cells each time
+# its shape changes; unoptimised, every test that flies a vessel waits
+# seconds for it. Optimised in development and test builds too: rustc does
+# not contract or reorder f64 arithmetic at any level, so the results are
+# the same bytes as a release build's.
+[profile.dev.package.nova-aero]
+opt-level = 3
