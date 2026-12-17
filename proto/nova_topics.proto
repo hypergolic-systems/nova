@@ -1832,8 +1832,9 @@ message VesselControl {
   uint32 control_point = 5;  // part id; 0: the vessel has none
   bool in_control = 6;
   // Authority in the control point's axes: the most torque (N m) about
-  // pitch, yaw and roll each way, and the most force (N) along right, up
-  // and forward each way. All >= 0.
+  // pitch, yaw and roll each way, and the most force (N) along the control
+  // reference's protocol +x (right), +y (ventral: KSP's "down") and +z
+  // (forward) each way. All >= 0.
   Vec3d torque_pos = 7;
   Vec3d torque_neg = 8;
   Vec3d force_pos = 9;

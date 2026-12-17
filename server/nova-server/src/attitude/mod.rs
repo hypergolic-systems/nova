@@ -44,7 +44,7 @@ pub struct Allocation {
 }
 
 /// What the vessel can give each way along each control axis (pitch, yaw,
-/// roll; right, up, forward). All >= 0.
+/// roll; +x right, +y ventral, +z forward). All >= 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Authority {
     pub torque_pos: [f64; 3],
@@ -143,7 +143,8 @@ pub fn allocation_force(acts: &actuators::Actuators, alloc: &Allocation) -> [f64
 }
 
 /// The player's input, sanitised: each axis a number in -1..1, anything
-/// else 0. Order: pitch, yaw, roll, then translation right, up, forward.
+/// else 0. Order: pitch, yaw, roll, then translation along +x (right), +y
+/// (ventral: KSP's "down"), +z (forward).
 pub fn clamp_input(input: [f64; 6]) -> [f64; 6] {
     input.map(|x| if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 })
 }
@@ -161,7 +162,7 @@ fn share(fraction: f64, pos: f64, neg: f64) -> f64 {
 /// CTL-9, CTL-10, CTL-14 to CTL-21).
 ///
 /// `input` is the player's for the vessel being flown (`None` for any
-/// other), `[pitch, yaw, roll, right, up, forward]` each -1..1 as a fraction
+/// other), `[pitch, yaw, roll, x, y, z]` (translation along +x right, +y ventral, +z forward) each -1..1 as a fraction
 /// of the vessel's authority that way (already zero where CMD-5 drops it).
 /// `dt` is the frame's step; `delay` how many answers sent are still in
 /// flight (the newest `delay` of `attitude.sent`), over which the vessel's

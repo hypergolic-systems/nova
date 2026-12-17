@@ -202,7 +202,8 @@ pub struct ScriptedClient {
     pub editor_shapes: Vec<cp::EditorShapes>,
     pub throttle: f64,
     /// The player's attitude input for the active vessel, each -1..1:
-    /// pitch, yaw, roll, then translation right, up, forward.
+    /// pitch, yaw, roll, then translation along the control reference's
+    /// +x (right), +y (ventral: KSP's "down"), +z (forward).
     pub input: [f64; 6],
     /// How many physics steps after it arrives an answer's actuator
     /// settings are applied (0: the next step, as in lockstep). KSP applies

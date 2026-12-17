@@ -343,7 +343,7 @@ fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) 
 /// and wheels have cancelled the engines' own torque (CTL-15), the most
 /// torque about each control axis (`axes`: pitch, yaw, roll, unit vectors in
 /// root axes) each way with no torque about the other two and no net force,
-/// and the most force along each (right, up, forward) each way with none
+/// and the most force along each (+x right, +y ventral, +z forward) each way with none
 /// across it and no torque beyond that leftover. Only RCS gives force
 /// (CTL-19). Zero where nothing can act.
 pub fn authority(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3]) -> Authority {

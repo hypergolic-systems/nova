@@ -193,7 +193,7 @@ pub fn hold_torque(
 }
 
 /// Whether the player has let go of every rotation axis: `input` is pitch,
-/// yaw, roll, then translation right, up, forward. An axis that is not a
+/// yaw, roll, then translation along +x (right), +y (ventral), +z (forward). An axis that is not a
 /// number counts as let go.
 pub fn released(input: &[f64; 6]) -> bool {
     input[..3].iter().all(|v| !(v.is_finite() && *v != 0.0))

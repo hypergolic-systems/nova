@@ -401,8 +401,10 @@ message Controls {
   double pitch = 3;
   double yaw = 4;
   double roll = 5;
-  // Each -1..1: x along the control point's right, y its up, z its forward
-  // (the rows of the server's control axes, in that order).
+  // Each -1..1, along the control reference's protocol axes (the rows of
+  // the server's control axes, in that order): x along +x (right), y along
+  // +y (the reference's ventral side: KSP's "down" translation is +y, its
+  // "up" -y), z along +z (forward).
   Vec3d rcs_translation = 6;
 }
 
