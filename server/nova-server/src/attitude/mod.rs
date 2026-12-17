@@ -60,6 +60,50 @@ impl PartSetting {
     }
 }
 
+/// How far a setting may drift from what KSP was last told before it is
+/// told again. The allocator's answer moves a little every frame as the
+/// vessel flexes and its centre of mass shifts (CTL-15, CTL-21); sending
+/// each of those moves would fill every frame of a steady burn with part
+/// outputs while changing nothing KSP could show. A held setting's error
+/// is one-sided while the centre of mass drifts, and with SAS off nothing
+/// takes it out (CTL-15: the vessel burns straight on the cancelling
+/// alone), so each band is what that bias may cost: a gimbal held 1e-5
+/// rad off turns a 30 kN engine's thrust by 0.3 N, a fraction of a degree
+/// over a long burn of a small craft (`gimbal_burn_straight`); 1e-4 turned
+/// it 3.5 degrees in 10 s. Flex jitters the answer by about 1e-6 rad.
+pub const GIMBAL_DEADBAND_RAD: f64 = 1e-5;
+/// A wheel's, as a share of its rated torque (its largest axis).
+pub const WHEEL_DEADBAND_SHARE: f64 = 1e-3;
+/// An RCS nozzle's, in throttle.
+pub const RCS_DEADBAND: f64 = 1e-3;
+
+/// Whether `new` is within `band` of `old`; a change to or from exactly
+/// zero never is (an actuator starting or stopping is always told).
+fn near(new: f64, old: f64, band: f64) -> bool {
+    (new == 0.0) == (old == 0.0) && (new - old).abs() <= band
+}
+
+/// What KSP is to be told, given the allocator's setting `new` and what it
+/// was last told, `told` (no setting is idle): `told` again while `new` is
+/// within the deadbands of it, else `new`. `wheel_rated` is the wheel's
+/// rated torque on each axis. Both settings are as sent (the wheel's
+/// torque in the root's axes).
+pub fn to_tell(new: Option<&PartSetting>, told: Option<&PartSetting>, wheel_rated: [f64; 3]) -> Option<PartSetting> {
+    let idle = PartSetting::default();
+    let (n, t) = (new.unwrap_or(&idle), told.unwrap_or(&idle));
+    let wheel_band = WHEEL_DEADBAND_SHARE * wheel_rated.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let rcs_same = n.rcs.len().max(t.rcs.len());
+    let rcs_at = |r: &[f64], i: usize| r.get(i).copied().unwrap_or(0.0);
+    let same = (0..2).all(|i| near(n.gimbal[i], t.gimbal[i], GIMBAL_DEADBAND_RAD))
+        && (0..3).all(|i| near(n.wheel[i], t.wheel[i], wheel_band))
+        && (0..rcs_same).all(|i| near(rcs_at(&n.rcs, i), rcs_at(&t.rcs, i), RCS_DEADBAND));
+    if same {
+        told.cloned()
+    } else {
+        new.cloned()
+    }
+}
+
 /// Whether two parts' settings ask the same of KSP; no setting is idle.
 pub fn same_setting(a: Option<&PartSetting>, b: Option<&PartSetting>) -> bool {
     match (a, b) {

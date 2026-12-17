@@ -363,6 +363,14 @@ fn on_the_wire(s: &PartSetting, axes: &[[f64; 3]; 3]) -> PartSetting {
     PartSetting { gimbal: s.gimbal, wheel, rcs: s.rcs.clone() }
 }
 
+/// A setting as sent back in the form the allocator works in: the wheel's
+/// torque about the control axes (`axes` orthonormal rows), the inverse of
+/// [`on_the_wire`].
+fn off_the_wire(s: &PartSetting, axes: &[[f64; 3]; 3]) -> PartSetting {
+    let wheel = axes.map(|a| a[0] * s.wheel[0] + a[1] * s.wheel[1] + a[2] * s.wheel[2]);
+    PartSetting { gimbal: s.gimbal, wheel, rcs: s.rcs.clone() }
+}
+
 /// Every part's output for `v` (or those `only` names), with the settings
 /// of the newest answer attitude control sent.
 fn vessel_part_outputs(v: &Vessel, roster: &[Kerbal], ut: f64, kerbal_kg: f64, only: Option<&BTreeSet<PartId>>) -> Vec<cp::PartOutput> {
@@ -2486,18 +2494,37 @@ impl Core {
             }
             // Against what KSP was last told, wherever the part was then, as
             // it was told it: a wheel's torque in the root's axes, so a turn
-            // of the control axes resends it.
+            // of the control axes resends it. A setting within the deadbands
+            // of that is not told again (`attitude::to_tell`), and the answer
+            // kept is what KSP holds: booking (CTL-22), prediction and the
+            // gimbals' linearisation all go by what KSP applies.
             let axes = attitude::actuators::control_axes(v, roster);
+            let mut kept = Allocation::default();
             for p in &v.parts {
-                let setting = allocation.parts.get(&p.id).map(|s| on_the_wire(s, &axes));
-                if !attitude::same_setting(setting.as_ref(), self.told.get(&p.id)) {
+                let new = allocation.parts.get(&p.id).map(|s| on_the_wire(s, &axes));
+                let last = self.told.get(&p.id);
+                let rated = p.def().and_then(|d| d.wheel.as_ref()).map_or([0.0; 3], |w| w.torque_nm);
+                let tell = attitude::to_tell(new.as_ref(), last, rated);
+                if !attitude::same_setting(tell.as_ref(), last) {
                     self.out_parts.entry(*id).or_default().insert(p.id);
                 }
-                if let Some(s) = setting.filter(|s| !s.is_idle()) {
-                    told.insert(p.id, s);
+                if let Some(s) = tell {
+                    // The allocator's own setting where it is what is told;
+                    // what was told, about today's axes, where that stands.
+                    match allocation.parts.get(&p.id).filter(|_| new.as_ref() == Some(&s)) {
+                        Some(own) => {
+                            kept.parts.insert(p.id, own.clone());
+                        }
+                        None => {
+                            kept.parts.insert(p.id, off_the_wire(&s, &axes));
+                        }
+                    }
+                    if !s.is_idle() {
+                        told.insert(p.id, s);
+                    }
                 }
             }
-            v.attitude.sent.push_back((seq, allocation));
+            v.attitude.sent.push_back((seq, kept));
             while v.attitude.sent.len() > MAX_SENT {
                 v.attitude.sent.pop_front();
             }

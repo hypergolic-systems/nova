@@ -1170,3 +1170,85 @@ fn pow_22_wheel_store_empty_three_axes_get_what_is_paid_for() {
     let share = 100.0 / WHEEL_POWER;
     assert!((w.vessels[&v].part(part).unwrap().devices.wheel - share).abs() < 1e-6);
 }
+
+/// The parts a FrameOutput restated, for `v`.
+fn sent_parts(rig: &Rig, v: u32) -> Vec<u32> {
+    rig.last_frame.as_ref().map_or(Vec::new(), |f| f.vessels.iter().filter(|o| o.vessel == v).flat_map(|o| o.parts.iter().map(|p| p.part)).collect())
+}
+
+/// Fly `ctl-engine` burning at full throttle with SAS off for 60 frames,
+/// the engine reported at its rest pose moved by `flex(i)` metres along x.
+/// Returns how many frames after the tenth restated a part, and the
+/// engine's gimbal as kept and as KSP holds it.
+fn steady_burn(name: &str, flex: impl Fn(usize) -> f64) -> (usize, [f64; 2], [f64; 2]) {
+    let (mut rig, v) = Rig::launched(name, "ctl-engine");
+    assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let engine = rig.part_named(v, "gimbalEngine")[0];
+    let rest = nova_server::world::relative_pose(&rig.core.world().vessels[&v], engine).unwrap();
+    let mut restated = 0;
+    for i in 0..60 {
+        let mut vi = unpacked(v, [0.0; 3]);
+        let r = rest.rotation;
+        vi.poses = vec![cp::PartPose {
+            part: engine,
+            position: Some(cp::Vec3d { x: rest.offset[0] + flex(i), y: rest.offset[1], z: rest.offset[2] }),
+            rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
+        }];
+        rig.fly(0.72 + 0.02 * i as f64, vec![vi], Some(input([0.0; 6], 1.0)));
+        if i >= 10 && !sent_parts(&rig, v).is_empty() {
+            restated += 1;
+        }
+    }
+    let kept = rig.core.world().vessels[&v].attitude.sent.back().unwrap().1.parts[&engine].gimbal;
+    let g = rig.output(engine).gimbal.unwrap();
+    (restated, kept, [g.x, g.y])
+}
+
+#[test]
+fn a_steady_burn_is_not_restated_for_flex() {
+    // CTL-15, CTL-21: the engine off the axis burns with SAS off. The stack
+    // flexing by a micrometre frame to frame moves the cancelling by far
+    // less than the deadbands, and nothing more is sent for it than for a
+    // rigid stack, where only the drain's slow drift is restated now and
+    // then.
+    let (rigid, kept, held) = steady_burn("steady-rigid", |_| 0.0);
+    let (flexing, kept_flexing, held_flexing) = steady_burn("steady-flex", |i| if i % 2 == 0 { 1e-6 } else { -1e-6 });
+    // The drift may cross a deadband a frame earlier or later with flex.
+    assert!(flexing <= rigid + 1, "flex is not sent: {flexing} against {rigid}");
+    assert!(flexing <= 6, "{flexing} of 50 frames restated");
+    assert!(held[0].hypot(held[1]) > 1e-3, "the gimbal stands off centre: {held:?}");
+    // What is kept as sent is what KSP was told.
+    assert_eq!((kept, kept_flexing), (held, held_flexing));
+}
+
+#[test]
+fn booking_follows_what_ksp_was_told() {
+    // CTL-22: the allocator's answer jitters within the RCS deadband, KSP
+    // goes on firing what it was last told, and propellant is drawn for
+    // exactly that.
+    let (mut rig, v) = Rig::launched("told-booking", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([0.0, 0.0, 0.0, 0.3, 0.0, 0.0], 0.0)));
+    let before = rig.hydrazine(v);
+    let mut impulse_held = 0.0;
+    let mut restated = 0;
+    let actuators: Vec<u32> = rig.part_named(v, "rcsBlock").into_iter().chain(rig.part_named(v, "wheelCore")).collect();
+    let mut ut = rig.ut;
+    for i in 0..50 {
+        // What KSP holds, and fires over the step this frame ends.
+        let held: f64 = rig.nozzles(v).iter().sum();
+        let next = 0.82 + 0.1 * i as f64;
+        let jitter = 1e-5 * (i % 3) as f64;
+        rig.fly(next, vec![unpacked(v, [0.0; 3])], Some(input([0.0, 0.0, 0.0, 0.3 + jitter, 0.0, 0.0], 0.0)));
+        impulse_held += held * RCS_THRUST * (next - ut);
+        ut = next;
+        if sent_parts(&rig, v).iter().any(|p| actuators.contains(p)) {
+            restated += 1;
+        }
+    }
+    assert!(impulse_held > 0.0);
+    assert_eq!(restated, 0, "jitter within the deadbands is not sent");
+    let expected = impulse_held / (RCS_ISP * G0);
+    let burned = before - rig.hydrazine(v);
+    assert!((burned - expected).abs() <= 1e-6 * expected, "{burned} kg burned, {expected} kg for what KSP fired");
+}
