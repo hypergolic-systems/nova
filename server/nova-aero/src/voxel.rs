@@ -27,6 +27,7 @@
 //! vessel past [`WORK_PER_CELL`] pieces and line crossings a cell is left
 //! out whole, and named in [`Grid::left_out`].
 
+use crate::fork::{self, ForkJoin, Serial};
 use crate::geometry::{add, cross, norm, scale, sub, unit, PartShape, Pose, V3};
 
 /// One part as the voxeliser sees it.
@@ -206,10 +207,17 @@ impl Frame {
     /// meets, `f(lv, lu_first, lu_last)` with the lines on axis `u` across
     /// that row's chord of it (widened by a rounding, so that the edge test
     /// decides every line on an edge).
-    fn lines_meeting(
+    fn lines_meeting(&self, tri: &[V3; 3], uv: [usize; 2], f: impl FnMut(usize, usize, usize)) {
+        self.lines_meeting_in(tri, uv, (0, usize::MAX), f);
+    }
+
+    /// [`Frame::lines_meeting`] for the rows of lines on axis `v` from
+    /// `rows.0` to `rows.1` only.
+    fn lines_meeting_in(
         &self,
         tri: &[V3; 3],
         [u, v]: [usize; 2],
+        rows: (usize, usize),
         mut f: impl FnMut(usize, usize, usize),
     ) {
         let lo = tri[0][v].min(tri[1][v]).min(tri[2][v]);
@@ -217,6 +225,7 @@ impl Frame {
         let Some((v0, v1)) = self.lines(v, lo, hi) else {
             return;
         };
+        let (v0, v1) = (v0.max(rows.0), v1.min(rows.1));
         let slack = 1e-9 * self.cell;
         for lv in v0..=v1 {
             let y = self.line(v, lv);
@@ -299,11 +308,42 @@ fn dominant(n: V3) -> usize {
 /// take the vessel past its work budget, is left out and named in
 /// [`Grid::left_out`]. With no part at all the grid is one exterior cell.
 pub fn voxelise(parts: &[VoxelPart], budget: u32) -> Grid {
-    voxelise_counted(parts, budget).0
+    voxelise_on(parts, budget, &Serial)
+}
+
+/// [`voxelise`], the lattice lines' work fanned out on `fj`.
+pub fn voxelise_on(parts: &[VoxelPart], budget: u32, fj: &dyn ForkJoin) -> Grid {
+    voxelise_counted(parts, budget, fj).0
+}
+
+/// The triangles of `placed` in runs, as `(place, triangles)`: the tasks
+/// the lattice lines' work is shared out in. A run ends at about
+/// [`CHUNK_CELLS`] cells of triangle area (a triangle's pieces and the
+/// lines it crosses grow with its area in cells), or at [`CHUNK_TRIANGLES`]
+/// triangles. The runs depend on the shapes and the grid only.
+fn chunks(frame: &Frame, placed: &[Placed]) -> Vec<(usize, std::ops::Range<usize>)> {
+    const CHUNK_CELLS: f64 = 64.0;
+    const CHUNK_TRIANGLES: usize = 64;
+    let cell2 = frame.cell * frame.cell;
+    let mut out = Vec::new();
+    for (slot, p) in placed.iter().enumerate() {
+        let n = p.triangles.len();
+        let (mut start, mut work) = (0, 0.0);
+        for t in 0..n {
+            let [a, b, c] = p.corners(t);
+            work += 1.0 + norm(cross(sub(b, a), sub(c, a))) / 2.0 / cell2;
+            if work >= CHUNK_CELLS || t + 1 - start >= CHUNK_TRIANGLES || t + 1 == n {
+                out.push((slot, start..t + 1));
+                start = t + 1;
+                work = 0.0;
+            }
+        }
+    }
+    out
 }
 
 /// [`voxelise`], and the work it took (counted as for [`WORK_PER_CELL`]).
-fn voxelise_counted(parts: &[VoxelPart], budget: u32) -> (Grid, u64) {
+fn voxelise_counted(parts: &[VoxelPart], budget: u32, fj: &dyn ForkJoin) -> (Grid, u64) {
     // 1. Every part's vertices in the vessel frame.
     let mut left_out: Vec<u32> = Vec::new();
     let mut candidates: Vec<Placed> = Vec::new();
@@ -375,9 +415,9 @@ fn voxelise_counted(parts: &[VoxelPart], budget: u32) -> (Grid, u64) {
     let mut inside_len = vec![0.0f64; total];
     let mut surface: Vec<(u32, u32, u32, Crossing)> = Vec::new();
     for w in 0..3 {
-        let lines = Lines::new(&frame, &placed, &shell, &boundary, w);
-        lines.fill(&frame, &exterior, &boundary, &mut inside_len);
-        lines.surface(&frame, &placed, &exterior, &mut surface);
+        let lines = Lines::new(&frame, &placed, &shell, &boundary, w, fj);
+        lines.fill(&frame, &exterior, &boundary, &mut inside_len, fj);
+        surface.append(&mut lines.surface(&frame, &placed, &exterior, fj));
     }
     surface.sort_unstable_by_key(|&(slot, t, piece, _)| (slot, t, piece));
     let per_cell = (3 * LATTICE * LATTICE) as f64;
@@ -755,6 +795,19 @@ fn crossing(tri: &[V3; 3], [u, v, w]: [usize; 3], x: [f64; 2]) -> Option<f64> {
     Some(along.clamp(a[w].min(b[w]).min(c[w]), a[w].max(b[w]).max(c[w])))
 }
 
+/// A cell's own place across the lines, then the eight around it.
+const AROUND: [(i64, i64); 9] = [
+    (0, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
 /// A lattice line crossing a triangle.
 #[derive(Clone, Copy)]
 struct Hit {
@@ -791,7 +844,14 @@ struct Lines {
 }
 
 impl Lines {
-    fn new(frame: &Frame, placed: &[Placed], shell: &[bool], boundary: &[bool], w: usize) -> Lines {
+    fn new(
+        frame: &Frame,
+        placed: &[Placed],
+        shell: &[bool],
+        boundary: &[bool],
+        w: usize,
+        fj: &dyn ForkJoin,
+    ) -> Lines {
         let (u, v) = ((w + 1) % 3, (w + 2) % 3);
         let [su, sv, sw] = [frame.stride[u], frame.stride[v], frame.stride[w]];
         let (nu, nv, nw) = (frame.dims[u], frame.dims[v], frame.dims[w]);
@@ -819,47 +879,58 @@ impl Lines {
             }
         }
 
-        let mut hits: Vec<Hit> = Vec::new();
-        // Whether any row of cells along line row `lv` is live.
+        // Whether any row of cells in layer `iv` across `v` is live.
         let live_rows: Vec<bool> = (0..nv)
             .map(|iv| (0..nu).any(|iu| live[iu + nu * iv]))
             .collect();
-        let live_row = |lv: usize| live_rows[lv / LATTICE];
-        for (slot, p) in placed.iter().enumerate() {
-            for t in 0..p.triangles.len() {
-                let tri = p.corners(t);
-                let up = p.normal(t)[w] > 0.0;
-                frame.lines_meeting(&tri, [u, v], |lv, u0, u1| {
-                    if !live_row(lv) {
-                        return;
-                    }
-                    for lu in u0..=u1 {
-                        if !live[lu / LATTICE + nu * (lv / LATTICE)] {
-                            continue;
-                        }
-                        let x = [frame.line(u, lu), frame.line(v, lv)];
-                        if let Some(along) = crossing(&tri, [u, v, w], x) {
-                            hits.push(Hit {
-                                s: (along - frame.origin[w]) / frame.cell,
-                                line: (lu + lu_count * lv) as u32,
-                                part: p.index,
-                                slot: slot as u32,
-                                triangle: t as u32,
-                                up,
-                            });
-                        }
-                    }
-                });
+        // The crossings, one task per row of cells across `v` (its
+        // `LATTICE` rows of lines), each sorted by line, then position,
+        // part, place and triangle; a triangle crosses a line once, so the
+        // order is total. The rows in order are then the crossings sorted.
+        let rows: Vec<usize> = (0..nv).filter(|&iv| live_rows[iv]).collect();
+        let hits: Vec<Hit> = fork::map(fj, rows.len(), |k| {
+            let first = rows[k] * LATTICE;
+            let mut hits = Vec::new();
+            for (slot, p) in placed.iter().enumerate() {
+                for t in 0..p.triangles.len() {
+                    let tri = p.corners(t);
+                    let mut up = None;
+                    frame.lines_meeting_in(
+                        &tri,
+                        [u, v],
+                        (first, first + LATTICE - 1),
+                        |lv, u0, u1| {
+                            for lu in u0..=u1 {
+                                if !live[lu / LATTICE + nu * (lv / LATTICE)] {
+                                    continue;
+                                }
+                                let x = [frame.line(u, lu), frame.line(v, lv)];
+                                if let Some(along) = crossing(&tri, [u, v, w], x) {
+                                    hits.push(Hit {
+                                        s: (along - frame.origin[w]) / frame.cell,
+                                        line: (lu + lu_count * lv) as u32,
+                                        part: p.index,
+                                        slot: slot as u32,
+                                        triangle: t as u32,
+                                        up: *up.get_or_insert_with(|| p.normal(t)[w] > 0.0),
+                                    });
+                                }
+                            }
+                        },
+                    );
+                }
             }
-        }
-        hits.sort_unstable_by(|x, y| {
-            x.line
-                .cmp(&y.line)
-                .then(x.s.total_cmp(&y.s))
-                .then(x.part.cmp(&y.part))
-                .then(x.slot.cmp(&y.slot))
-                .then(x.triangle.cmp(&y.triangle))
-        });
+            hits.sort_unstable_by(|x, y| {
+                x.line
+                    .cmp(&y.line)
+                    .then(x.s.total_cmp(&y.s))
+                    .then(x.part.cmp(&y.part))
+                    .then(x.slot.cmp(&y.slot))
+                    .then(x.triangle.cmp(&y.triangle))
+            });
+            hits
+        })
+        .concat();
         let mut offsets = vec![0usize; lu_count * lv_count + 1];
         for h in &hits {
             offsets[h.line as usize + 1] += 1;
@@ -894,11 +965,41 @@ impl Lines {
     /// air; from the first crossing on from air to solid; up to the last
     /// from solid to air; all of it between solid and solid. A line that
     /// crosses nothing between air and anything has nothing inside.
-    fn fill(&self, frame: &Frame, exterior: &[bool], boundary: &[bool], inside_len: &mut [f64]) {
+    ///
+    /// The lines of each layer of cells across `v` are worked out on `fj`;
+    /// a layer's lines meet its cells only, and are added in order.
+    fn fill(
+        &self,
+        frame: &Frame,
+        exterior: &[bool],
+        boundary: &[bool],
+        inside_len: &mut [f64],
+        fj: &dyn ForkJoin,
+    ) {
+        let nv = frame.dims[self.axes[1]];
+        let layers = fork::map(fj, nv, |iv| {
+            let mut add = Vec::new();
+            self.fill_layer(frame, exterior, boundary, iv, &mut add);
+            add
+        });
+        for (c, len) in layers.into_iter().flatten() {
+            inside_len[c] += len;
+        }
+    }
+
+    /// [`Lines::fill`]'s lengths in layer `iv`, as `(cell, length)` in
+    /// the order they are added.
+    fn fill_layer(
+        &self,
+        frame: &Frame,
+        exterior: &[bool],
+        boundary: &[bool],
+        iv: usize,
+        inside_len: &mut Vec<(usize, f64)>,
+    ) {
         let [u, v, w] = self.axes;
         let (nu, nw, sw) = (frame.dims[u], frame.dims[w], frame.stride[w]);
-        let lv_count = frame.dims[v] * LATTICE;
-        for lv in 0..lv_count {
+        for lv in iv * LATTICE..(iv + 1) * LATTICE {
             for lu in 0..self.lu_count {
                 let (iu, iv) = (lu / LATTICE, lv / LATTICE);
                 if !self.live[iu + nu * iv] {
@@ -951,7 +1052,7 @@ impl Lines {
                         if boundary[c] {
                             let len = b.min(kk as f64 + 1.0) - a.max(kk as f64);
                             if len > 0.0 {
-                                inside_len[c] += len;
+                                inside_len.push((c, len));
                             }
                         }
                     }
@@ -981,18 +1082,41 @@ impl Lines {
         frame: &Frame,
         placed: &[Placed],
         exterior: &[bool],
+        fj: &dyn ForkJoin,
+    ) -> Vec<(u32, u32, u32, Crossing)> {
+        let chunks = chunks(frame, placed);
+        fork::map(fj, chunks.len(), |i| {
+            let (slot, ts) = chunks[i].clone();
+            let mut out = Vec::new();
+            self.surface_of(frame, &placed[slot], slot, ts, exterior, &mut out);
+            out
+        })
+        .concat()
+    }
+
+    /// [`Lines::surface`] of triangles `ts` of part `p`, at `slot`.
+    fn surface_of(
+        &self,
+        frame: &Frame,
+        p: &Placed,
+        slot: usize,
+        ts: std::ops::Range<usize>,
+        exterior: &[bool],
         out: &mut Vec<(u32, u32, u32, Crossing)>,
     ) {
         let [u, v, w] = self.axes;
         let (nu, nw, sw) = (frame.dims[u], frame.dims[w], frame.stride[w]);
-        for (slot, p) in placed.iter().enumerate() {
-            for t in 0..p.triangles.len() {
+        {
+            for t in ts {
                 let normal = p.normal(t);
                 if dominant(normal) != w {
                     continue;
                 }
                 let tri = p.corners(t);
                 let mut piece = 0u32;
+                let mut crossed: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
+                let mut beside: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
+                let mut all: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
                 clip(frame, &tri, &mut |c, area, poly| {
                     let seq = piece;
                     piece += 1;
@@ -1017,9 +1141,9 @@ impl Lines {
                     let kf = k as f64;
                     let in_cell = |s: f64| s >= kf - RUN_SLACK && s <= kf + 1.0 + RUN_SLACK;
                     let to_s = |along: f64| (along - frame.origin[w]) / frame.cell;
-                    let mut crossed: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
-                    let mut beside: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
-                    let mut all: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
+                    crossed.clear();
+                    beside.clear();
+                    all.clear();
                     let (nu_, nv_) = (frame.dims[u], frame.dims[v]);
                     // The lines across the triangle's bounds: no other can
                     // cross it.
@@ -1033,8 +1157,10 @@ impl Lines {
                         (su_range.0..=su_range.1).contains(&lu)
                             && (sv_range.0..=sv_range.1).contains(&lv)
                     };
-                    for dv in -1i64..=1 {
-                        for du in -1i64..=1 {
+                    // Its own cell first: the cells around it count only
+                    // where its triangle crosses no line through its own.
+                    for (du, dv) in AROUND {
+                        {
                             let (ju, jv) = (iu as i64 + du, iv as i64 + dv);
                             if ju < 0 || jv < 0 || ju >= nu_ as i64 || jv >= nv_ as i64 {
                                 continue;
@@ -1839,6 +1965,7 @@ mod tests {
         let (grid, work) = voxelise_counted(
             &[at(0, &ball, Pose::IDENTITY), at(1, &soup, Pose::IDENTITY)],
             VESSEL,
+            &Serial,
         );
         let took = start.elapsed();
         eprintln!("a soup of 20,000 grid-spanning triangles: left out in {took:?}, work {work}");
@@ -1972,7 +2099,7 @@ mod tests {
     fn the_work_of_a_dense_vessel_is_well_inside_its_budget() {
         let (vertices, triangles) = largest_sphere();
         let largest = PartShape::new(vertices, triangles).unwrap();
-        let (grid, work) = voxelise_counted(&[at(0, &largest, Pose::IDENTITY)], ALONE);
+        let (grid, work) = voxelise_counted(&[at(0, &largest, Pose::IDENTITY)], ALONE, &Serial);
         let per_cell = work as f64 / grid.len() as f64;
         eprintln!("largest part alone: {per_cell:.1} a cell");
         assert!(grid.left_out.is_empty());
@@ -2007,7 +2134,7 @@ mod tests {
             })
             .collect();
         let triangles: usize = shapes.iter().map(|s| s.triangles.len()).sum();
-        let (grid, work) = voxelise_counted(&parts, VESSEL);
+        let (grid, work) = voxelise_counted(&parts, VESSEL, &Serial);
         let per_cell = work as f64 / grid.len() as f64;
         eprintln!("a stack of 16 parts, {triangles} triangles: {per_cell:.1} a cell");
         assert!(grid.left_out.is_empty());

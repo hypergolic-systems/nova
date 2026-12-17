@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nova_aero::build::{alone, build, build_with, AeroPart, Alone, VesselShape, WingPlanform};
+use nova_aero::build::{build_keeping, build_on, AeroPart, Alone, VesselShape, WingPlanform};
 use nova_aero::eval::Air;
 use nova_aero::geometry::{PartShape, Pose};
 use nova_aero::model::{Canopy, Model};
@@ -319,10 +319,11 @@ impl AeroModels {
             .collect()
     }
 
-    /// Build the models of `vessels` (those the world has) on `pool`: first
-    /// the `alone` coefficients not yet kept, then each vessel; merged in
-    /// id order, so the models and their serials are the same on any number
-    /// of workers. Returns the vessels built, ascending.
+    /// Build the models of `vessels` (those the world has) on `pool`: each
+    /// vessel, its own work fanned out on the same pool, working out the
+    /// `alone` coefficients not yet kept beside its body (and keeping
+    /// them); merged in id order, so the models and their serials are the
+    /// same on any number of workers. Returns the vessels built, ascending.
     pub fn build_now(&mut self, pool: &Pool, world: &World, vessels: &[VesselId], ut: f64) -> Vec<VesselId> {
         let ids: BTreeSet<VesselId> = vessels.iter().copied().filter(|id| world.vessels.contains_key(id)).collect();
         let mut heads = Vec::with_capacity(ids.len());
@@ -333,38 +334,38 @@ impl AeroModels {
             shapes.push(vessel_parts(v));
         }
 
-        // Parts by themselves the cache lacks, or has for another shape.
-        let mut missing: BTreeMap<AloneKey, Arc<PartShape>> = BTreeMap::new();
-        for (shape, keys) in &shapes {
-            for (part, key) in shape.parts.iter().zip(keys) {
-                let (Some(key), Some(s)) = (key, &part.shape) else { continue };
-                if !self.alone.get(key).is_some_and(|(kept, _)| Arc::ptr_eq(kept, s)) {
-                    missing.entry(key.clone()).or_insert_with(|| s.clone());
-                }
-            }
-        }
-        let mut jobs: Vec<(AloneKey, Arc<PartShape>)> = missing.into_iter().collect();
-        let made = pool.map(&mut jobs, |(_, s)| alone(s));
-        for ((key, s), a) in jobs.into_iter().zip(made) {
-            self.alone.insert(key, (s, a));
-        }
-
+        // Each vessel with the parts by themselves the cache has for its
+        // shapes; those it lacks are worked out within the vessel's build,
+        // beside its body, and kept.
         let mut work: Vec<(VesselShape, Vec<Option<Alone>>)> = shapes
-            .into_iter()
+            .iter()
             .map(|(shape, keys)| {
                 let known = shape
                     .parts
                     .iter()
-                    .zip(&keys)
+                    .zip(keys)
                     .map(|(part, key)| {
                         let (kept, a) = self.alone.get(key.as_ref()?)?;
                         Arc::ptr_eq(kept, part.shape.as_ref()?).then(|| a.clone())
                     })
                     .collect();
-                (shape, known)
+                (shape.clone(), known)
             })
             .collect();
-        let models = pool.map(&mut work, |(shape, known)| build_with(shape, &|i| known.get(i).cloned().flatten()));
+        let built = pool.map(&mut work, |(shape, known)| build_keeping(shape, &|i| known.get(i).cloned().flatten(), pool));
+        let mut models = Vec::with_capacity(built.len());
+        for ((shape, keys), (model, made)) in shapes.iter().zip(built) {
+            for (s, a) in made {
+                for (part, key) in shape.parts.iter().zip(keys) {
+                    if let (Some(key), Some(p)) = (key, &part.shape) {
+                        if Arc::ptr_eq(p, &s) {
+                            self.alone.insert(key.clone(), (s.clone(), a.clone()));
+                        }
+                    }
+                }
+            }
+            models.push(model);
+        }
         let mut out = Vec::with_capacity(heads.len());
         for ((id, key), model) in heads.into_iter().zip(models) {
             self.serial += 1;
@@ -457,7 +458,7 @@ pub fn mass_points(v: &Vessel, ut: f64, kerbal_kg: f64) -> Vec<MassPoint> {
 /// with no air, or a craft the burn cannot launch gives no figures and a
 /// `problem` saying so; parts with no shape are named in
 /// `unshaped_parts`, and the rest has its figures.
-pub fn editor_analysis(doc: &CraftDoc, catalog: &Catalog, bodies: &nova_sim::Ephemeris, site_body: Option<u32>, condition: &tp::AeroCondition) -> tp::EditorAero {
+pub fn editor_analysis(doc: &CraftDoc, catalog: &Catalog, bodies: &nova_sim::Ephemeris, site_body: Option<u32>, condition: &tp::AeroCondition, pool: &Pool) -> tp::EditorAero {
     let mut out = tp::EditorAero { revision: doc.revision, condition: Some(*condition), ..Default::default() };
     let shape = doc_shape(doc);
     let figures = || -> Result<(Analysis, Vec<u32>), String> {
@@ -470,7 +471,7 @@ pub fn editor_analysis(doc: &CraftDoc, catalog: &Catalog, bodies: &nova_sim::Eph
         let body = site_body.and_then(|id| bodies.bodies().iter().find(|b| b.id.0 == id)).ok_or("there is no launch site")?;
         let atmosphere = body.atmosphere.as_ref().ok_or_else(|| format!("{} has no atmosphere", body.name))?;
         let stages = crate::preview::stage_masses(doc, catalog)?;
-        let model = build(&shape);
+        let model = build_on(&shape, &|_| None, pool);
         let r = body.radius + condition.altitude_m;
         let at = Condition {
             mach: condition.mach,

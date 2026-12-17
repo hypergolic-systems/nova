@@ -22,10 +22,11 @@
 
 use crate::curve::{MachCurve, MACH_KNOTS};
 use crate::flow::smoothstep;
+use crate::fork::{ForkJoin, Serial};
 use crate::geometry::{scale, unit, V3};
 use crate::model::BodyCoeffs;
 use crate::sections::{
-    axial_area, centre, coords, fineness, pressure_curves, Sections, BASE_CLAMP_SLICES,
+    axial_area, centre, coords, fineness, pressure_curves_both, Sections, BASE_CLAMP_SLICES,
     SUBSONIC_SKIN_DIVISOR,
 };
 use crate::voxel::{Exposure, Grid};
@@ -267,6 +268,16 @@ fn share_without_thrust(raw: &mut [&mut MachCurve]) {
 ///   direction of the slices' normals, each by `w·A·(F − 1)` (a round slice
 ///   has no normal to give).
 pub fn body_coeffs(grid: &Grid, s: &Sections, exposures: &[Exposure]) -> Vec<BodyCoeffs> {
+    body_coeffs_on(grid, s, exposures, &Serial)
+}
+
+/// [`body_coeffs`], its oblique cuts fanned out on `fj`.
+pub fn body_coeffs_on(
+    grid: &Grid,
+    s: &Sections,
+    exposures: &[Exposure],
+    fj: &dyn ForkJoin,
+) -> Vec<BodyCoeffs> {
     let parts = exposures.len();
     let n = s.area.len();
     let mut out = vec![BodyCoeffs::none(); parts];
@@ -316,8 +327,7 @@ pub fn body_coeffs(grid: &Grid, s: &Sections, exposures: &[Exposure]) -> Vec<Bod
         }
     }
 
-    let (pressure_forward, base) = pressure_curves(grid, s, true);
-    let (pressure_backward, _) = pressure_curves(grid, s, false);
+    let [(pressure_forward, base), (pressure_backward, _)] = pressure_curves_both(grid, s, fj);
     let sm: Vec<f64> = s.smoothed.iter().map(|a| a.max(0.0)).collect();
     let at = |i: isize| -> f64 {
         if i < 0 || i as usize >= n {

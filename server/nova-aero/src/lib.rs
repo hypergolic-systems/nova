@@ -14,6 +14,7 @@
 //! - [`wing`]: wing panels from their planforms: lift slope, stall, drag, interaction.
 //! - [`model`]: a vessel's aerodynamic model (plain data, mirrored in C#).
 //! - [`build`]: the model built from the parts' shapes and definitions.
+//! - [`fork`]: the fork-join a build fans its work out on.
 //! - [`eval`]: each part's forces from its model and the flow, and a rigid
 //!   vessel's total (mirrored in C#).
 //! - [`stability`]: the static stability analysis the editor serves: lift,
@@ -26,6 +27,7 @@ pub mod cases;
 pub mod curve;
 pub mod eval;
 pub mod flow;
+pub mod fork;
 pub mod frame;
 pub mod geometry;
 pub mod model;

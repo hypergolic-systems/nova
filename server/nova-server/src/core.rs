@@ -1371,7 +1371,7 @@ impl Core {
         if self.editor_aero.as_ref().is_some_and(|a| a.is_of(doc, &self.aero_condition, site)) {
             return false;
         }
-        let frame = crate::aero::editor_analysis(doc, &self.catalog, &self.bodies, site, &self.aero_condition);
+        let frame = crate::aero::editor_analysis(doc, &self.catalog, &self.bodies, site, &self.aero_condition, self.sims.pool());
         self.editor_aero = Some(EditorAeroOf { of: DocOf::new(doc), condition: self.aero_condition, site, frame });
         true
     }

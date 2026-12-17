@@ -4,13 +4,14 @@
 //! body model ([`crate::body`]); wings and canopies are terms of their own.
 //! The model itself is [`crate::model`]'s.
 
-use crate::body::body_coeffs;
+use crate::body::body_coeffs_on;
+use crate::fork::{self, ForkJoin, Serial};
 use crate::geometry::{PartShape, Pose, MAX_TRIANGLES_PER_VESSEL, V3};
 use crate::model::{BodyCoeffs, Canopy, Model, PartModel};
 use crate::sections::{longest_axis, sections};
-use crate::voxel::{exposure, voxelise, Exposure, Grid, VoxelPart};
+use crate::voxel::{exposure, voxelise_on, Exposure, Grid, VoxelPart};
 use crate::wing::wing_coeffs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The voxel budget of a vessel with a command part (Decision 3).
@@ -67,17 +68,22 @@ struct Body {
 
 /// The body as [`Body`] says, its main axis the grid axis `axis` gives, or
 /// the solid's longest extent with none.
-fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32, axis: Option<usize>) -> Body {
+fn body_of(
+    parts: &[Option<(&PartShape, Pose)>],
+    budget: u32,
+    axis: Option<usize>,
+    fj: &dyn ForkJoin,
+) -> Body {
     let voxel_parts: Vec<VoxelPart> = parts
         .iter()
         .enumerate()
         .filter_map(|(index, p)| p.map(|(shape, pose)| VoxelPart { index, pose, shape }))
         .collect();
-    let grid = voxelise(&voxel_parts, budget);
+    let grid = voxelise_on(&voxel_parts, budget, fj);
     let exposures = exposure(&grid, parts.len());
     let axis = axis.unwrap_or_else(|| longest_axis(&grid));
     let s = sections(&grid, &exposures, axis);
-    let coeffs = body_coeffs(&grid, &s, &exposures);
+    let coeffs = body_coeffs_on(&grid, &s, &exposures, fj);
     let mut axis = [0.0; 3];
     axis[s.axis] = 1.0;
     let area = s
@@ -156,7 +162,12 @@ pub struct Alone {
 /// only, so a server may keep it for each part and shape state across
 /// rebuilds and hand it to [`build_with`].
 pub fn alone(shape: &PartShape) -> Alone {
-    let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS, None);
+    alone_on(shape, &Serial)
+}
+
+/// [`alone`], its work fanned out on `fj`.
+pub fn alone_on(shape: &PartShape, fj: &dyn ForkJoin) -> Alone {
+    let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS, None, fj);
     let wetted_m2 = body.exposures.first().map_or(0.0, |e| e.wetted_m2);
     let coeffs = body
         .coeffs
@@ -197,6 +208,27 @@ pub fn build(vessel: &VesselShape) -> Model {
 /// [`build`] works them out; with every part given, nothing is voxelised
 /// but the vessel.
 pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) -> Model {
+    build_on(vessel, known, &Serial)
+}
+
+/// [`build_with`], its work (the voxeliser's lattice lines, the oblique
+/// cuts, the parts by themselves) fanned out on `fj`. The model is the same
+/// on any fork-join.
+pub fn build_on(
+    vessel: &VesselShape,
+    known: &dyn Fn(usize) -> Option<Alone>,
+    fj: &dyn ForkJoin,
+) -> Model {
+    build_keeping(vessel, known, fj).0
+}
+
+/// [`build_on`], and the parts by themselves it worked out (those `known`
+/// did not give), each distinct shape once, for a caller that keeps them.
+pub fn build_keeping(
+    vessel: &VesselShape,
+    known: &dyn Fn(usize) -> Option<Alone>,
+    fj: &dyn ForkJoin,
+) -> (Model, Vec<(Arc<PartShape>, Alone)>) {
     let mut triangles = 0usize;
     let mut over = false;
     let taken: Vec<Option<(&PartShape, Pose)>> = vessel
@@ -216,7 +248,30 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
     } else {
         BUDGET_DEBRIS
     };
-    let body = body_of(&taken, budget, main_axis(vessel, &taken));
+    // Each distinct shape's `alone` that `known` does not give, once,
+    // worked out beside the vessel's body; looked up by the `Arc`'s
+    // address only, so the order of the map plays no part in the result.
+    // Those of parts the body then leaves out are not used.
+    let given: Vec<Option<Alone>> = (0..vessel.parts.len())
+        .map(|i| taken[i].and_then(|_| known(i)))
+        .collect();
+    let mut wanted: Vec<&Arc<PartShape>> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (i, part) in vessel.parts.iter().enumerate() {
+        if let (Some(_), None, Some(shape)) = (taken[i], &given[i], &part.shape) {
+            if seen.insert(Arc::as_ptr(shape)) {
+                wanted.push(shape);
+            }
+        }
+    }
+    let (body, made) = fork::join(
+        fj,
+        || body_of(&taken, budget, main_axis(vessel, &taken), fj),
+        || fork::map(fj, wanted.len(), |k| alone_on(wanted[k], fj)),
+    );
+    let made: Vec<(Arc<PartShape>, Alone)> = wanted.into_iter().cloned().zip(made).collect();
+    let alone_of: BTreeMap<*const PartShape, &Alone> =
+        made.iter().map(|(w, a)| (Arc::as_ptr(w), a)).collect();
 
     let mut shaped: Vec<bool> = taken.iter().map(Option::is_some).collect();
     for &i in &body.grid.left_out {
@@ -245,21 +300,17 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
         shaped.iter_mut().for_each(|s| *s = false);
     }
 
-    // Each distinct shape's `alone`, once; looked up by the `Arc`'s address
-    // only, so the order of the map plays no part in the result.
-    let mut alone_of: BTreeMap<*const PartShape, Alone> = BTreeMap::new();
+    let mut given = given.into_iter();
     let mut alone_wetted = vec![0.0; vessel.parts.len()];
     let mut parts = Vec::with_capacity(vessel.parts.len());
     let mut unshaped = Vec::new();
     for (i, (part, coeffs)) in vessel.parts.iter().zip(body.coeffs).enumerate() {
         let (exposed_faces_m2, wetted_m2) = faces[i];
+        let given = given.next().flatten();
         let (body, alone_coeffs) = if shaped[i] {
-            let by_itself = match (known(i), &part.shape) {
+            let by_itself = match (given, &part.shape) {
                 (Some(a), _) => a,
-                (None, Some(shape)) => alone_of
-                    .entry(Arc::as_ptr(shape))
-                    .or_insert_with(|| alone(shape))
-                    .clone(),
+                (None, Some(shape)) => alone_of[&Arc::as_ptr(shape)].clone(),
                 (None, None) => Alone {
                     body: BodyCoeffs::none(),
                     wetted_m2: 0.0,
@@ -286,7 +337,7 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
     for (p, w) in parts.iter_mut().zip(wings) {
         p.wing = w;
     }
-    Model {
+    let model = Model {
         reference_length_m: body.length_m,
         axis: body.axis,
         nose_m: body.nose_m,
@@ -295,7 +346,8 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
         poses: vessel.parts.iter().map(|p| p.pose).collect(),
         area: body.area,
         unshaped,
-    }
+    };
+    (model, made)
 }
 
 #[cfg(test)]
@@ -592,7 +644,7 @@ mod tests {
                 shape,
             })
             .collect();
-        let grid = voxelise(&voxel_parts, BUDGET_CONTROLLED);
+        let grid = crate::voxel::voxelise(&voxel_parts, BUDGET_CONTROLLED);
         let s = sections(
             &grid,
             &exposure(&grid, parts.len()),

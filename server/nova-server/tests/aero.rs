@@ -246,3 +246,112 @@ fn nothing_is_built_for_ghosts() {
     assert!(s.core.bubble().is_empty());
     assert!(s.core.aero_models().get(active).is_none() && s.core.aero_models().get(ghost).is_none());
 }
+
+/// What a model build costs, and the models themselves for comparing one
+/// version of the build with another (task 12b): the two-stage fixture,
+/// the dart, the stock slice (with a stock install) and a 50-part vessel
+/// made of the slice's parts (the two-stage's without one), each built
+/// on one thread and on the server's pool; and the two-stage and the
+/// slice as the server builds them at a launch and at a rebuild. Run in release:
+/// `cargo test --release -p nova-server --test aero build_timings -- --ignored --nocapture`;
+/// with `NOVA_AERO_DUMP=<dir>` each model's `{:?}` is written there.
+#[test]
+#[ignore]
+fn build_timings() {
+    use nova_aero::build::{AeroPart, VesselShape};
+    use nova_aero::geometry::Pose;
+    let mut shapes: Vec<(&str, VesselShape)> = Vec::new();
+
+    let pool = nova_server::pool::Pool::new(0);
+    // As the server builds at a launch (every part's `alone` worked out
+    // too) and at a rebuild (each kept).
+    let server = |name: &str, s: &Session, v: u32| {
+        let world = s.core.world();
+        let mut launch = Vec::new();
+        let mut rebuild = Vec::new();
+        for _ in 0..5 {
+            let mut models = nova_server::aero::AeroModels::default();
+            let t = std::time::Instant::now();
+            models.build_now(&pool, world, &[v], world.ut);
+            launch.push(t.elapsed().as_secs_f64() * 1e3);
+            let t = std::time::Instant::now();
+            models.build_now(&pool, world, &[v], world.ut);
+            rebuild.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        launch.sort_by(f64::total_cmp);
+        rebuild.sort_by(f64::total_cmp);
+        eprintln!("{name}: build_now, {} workers: at launch median {:.1} ms, rebuilt median {:.1} ms", pool.workers(), launch[2], rebuild[2]);
+    };
+    let mut s = session("timings", Catalog::builtin().clone());
+    let v = launch(&mut s, "two-stage");
+    let two_stage = vessel_shape(&s.core.world().vessels[&v]);
+    shapes.push(("two-stage", two_stage.clone()));
+    server("two-stage", &s, v);
+
+    let mut s = session("timings-dart", dart_catalog());
+    build_dart(&mut s);
+    shapes.push(("dart", doc_shape(&s.core.world().editor.clone().unwrap())));
+
+    if let Some(gamedata) = stock_gamedata() {
+        let catalog = Catalog::from_dirs(Some(&gamedata), &[common::slice_definitions(), common::extracted_definitions()]);
+        let mut s = session("timings-slice", catalog);
+        let v = launch(&mut s, nova_server::crafts::SLICE);
+        shapes.push(("slice", vessel_shape(&s.core.world().vessels[&v])));
+        server("slice", &s, v);
+    }
+
+    // Fifty parts: copies of the slice's (the two-stage's with no stock
+    // install), two down the middle, four round it, and more on top.
+    let base = shapes.iter().find(|(n, _)| *n == "slice").map_or(two_stage.clone(), |(_, s)| s.clone());
+    let ys = base.parts.iter().map(|p| p.pose.position[1]);
+    let length = ys.clone().fold(f64::NEG_INFINITY, f64::max) - ys.fold(f64::INFINITY, f64::min) + 3.0;
+    let mut parts: Vec<AeroPart> = Vec::new();
+    let copy = |offset: [f64; 3], parts: &mut Vec<AeroPart>| {
+        for p in &base.parts {
+            if parts.len() == 50 {
+                return;
+            }
+            let mut q = p.clone();
+            q.pose = Pose { position: [p.pose.position[0] + offset[0], p.pose.position[1] + offset[1], p.pose.position[2] + offset[2]], ..p.pose };
+            q.id = parts.len() as u32 + 1;
+            q.parent = if parts.is_empty() { 0 } else { 1 };
+            parts.push(q);
+        }
+    };
+    copy([0.0, 0.0, 0.0], &mut parts);
+    copy([0.0, -length, 0.0], &mut parts);
+    for offset in [[2.5, -length / 2.0, 0.0], [-2.5, -length / 2.0, 0.0], [0.0, -length / 2.0, 2.5], [0.0, -length / 2.0, -2.5]] {
+        copy(offset, &mut parts);
+    }
+    let mut up = 1.0;
+    while parts.len() < 50 {
+        copy([0.0, up * length, 0.0], &mut parts);
+        up += 1.0;
+    }
+    assert_eq!(parts.len(), 50);
+    shapes.push(("fifty", VesselShape { parts, controlled: true }));
+
+    let dump = std::env::var_os("NOVA_AERO_DUMP").map(PathBuf::from);
+    let time = |f: &dyn Fn() -> Model| {
+        let mut times = Vec::new();
+        let mut model = None;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            model = Some(f());
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(f64::total_cmp);
+        (model.unwrap(), times[2], times[0])
+    };
+    for (name, shape) in &shapes {
+        let (serial, median, min) = time(&|| build(shape));
+        eprintln!("{name}: {} parts, serial: median {median:.1} ms, min {min:.1} ms", shape.parts.len());
+        let (pooled, median, min) = time(&|| nova_aero::build::build_on(shape, &|_| None, &pool));
+        eprintln!("{name}: {} parts, {} workers: median {median:.1} ms, min {min:.1} ms", shape.parts.len(), pool.workers());
+        assert_eq!(format!("{serial:?}"), format!("{pooled:?}"), "{name}: the same on any number of workers");
+        if let Some(dir) = &dump {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(format!("{name}.txt")), format!("{serial:#?}")).unwrap();
+        }
+    }
+}

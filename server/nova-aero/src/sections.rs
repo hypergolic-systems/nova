@@ -14,6 +14,7 @@
 
 use crate::curve::{MachCurve, MACH_KNOTS};
 use crate::flow::{smoothstep, stagnation_pressure_coefficient, ADIABATIC_INDEX_AIR};
+use crate::fork::{self, ForkJoin, Serial};
 use crate::geometry::V3;
 use crate::voxel::{Exposure, Grid};
 use std::f64::consts::PI;
@@ -613,10 +614,14 @@ fn principal(iuu: f64, iuv: f64, ivv: f64) -> (f64, (f64, f64)) {
 /// `ln|x − ξ|`. A cut ahead of the nose counts to slice 0, one behind the
 /// tail to the last. A Mach above [`MAX_WAVE_MACH`] is taken as it.
 pub fn wave_drag_m2(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> (f64, Vec<f64>) {
+    mean_of_rolls(s, &wave_drag_by_roll(grid, s, mach, forward))
+}
+
+/// The rolls' per-slice wave drag averaged, and its total.
+fn mean_of_rolls(s: &Sections, rolls: &[Vec<f64>]) -> (f64, Vec<f64>) {
     let n = s.area.len();
-    let rolls = wave_drag_by_roll(grid, s, mach, forward);
     let mut per_slice = vec![0.0; n];
-    for roll in &rolls {
+    for roll in rolls {
         for (p, c) in per_slice.iter_mut().zip(roll) {
             *p += c / rolls.len() as f64;
         }
@@ -628,76 +633,167 @@ pub fn wave_drag_m2(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> (f64
 /// Each roll angle's per-slice wave drag (one roll at Mach 1 and below,
 /// where the cuts are normal); none with no slices.
 fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec<Vec<f64>> {
-    let n = s.area.len();
-    let Some(sp) = span(grid, s.axis).filter(|sp| sp.hi - sp.lo + 1 == n) else {
-        return Vec::new();
-    };
-    if n == 0 {
-        return Vec::new();
+    Cuts::new(grid, s, &Serial).map_or_else(Vec::new, |cuts| cuts.by_roll(s, mach, forward))
+}
+
+/// The number of roll angles the cuts at `mach` are taken at: one at Mach 1
+/// and below, where the cuts are normal.
+fn rolls_at(mach: f64) -> usize {
+    if lean(mach) == 0.0 {
+        1
+    } else {
+        ROLLS
     }
-    let axis = s.axis;
-    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let dx = s.dx;
+}
+
+/// `β = √(M² − 1)` above Mach 1 (the Mach held to [`MAX_WAVE_MACH`]), the
+/// lean of the Mach planes; 0 at Mach 1 and below.
+fn lean(mach: f64) -> f64 {
     let mach = mach.min(MAX_WAVE_MACH);
     let beta = if mach > 1.0 {
         (mach * mach - 1.0).sqrt()
     } else {
         0.0
     };
-    let beta = if beta.is_finite() { beta } else { 0.0 };
+    if beta.is_finite() {
+        beta
+    } else {
+        0.0
+    }
+}
 
-    // Every solid cell: its slice nose to tail, offsets across, area.
-    let mut cells: Vec<(usize, f64, f64, f64)> = Vec::new();
-    for c in 0..grid.len() {
-        let sv = grid.solid(c);
-        if sv <= 0.0 {
-            continue;
+/// The solid's cells as the oblique cuts bin them, gathered once for every
+/// Mach number and both directions of flow: for each roll angle θ, the
+/// cells of each slice summed by their offset across the axis along θ,
+/// `y cos θ + z sin θ` (y and z about the solid's centroid line). Cells
+/// are summed together only where that offset is the same number to the
+/// last bit, so a cut bins exactly what binning the cells one by one bins,
+/// summed in another order.
+pub(crate) struct Cuts {
+    /// Per roll: `(slice nose first, offset, area)`, by slice, then offset.
+    rolls: Vec<Vec<(usize, f64, f64)>>,
+    /// Per roll and slice (nose first): its least and greatest offset, the
+    /// ends of its cut (a cell's bin moves monotonically with its offset).
+    ends: Vec<Vec<Option<(f64, f64)>>>,
+}
+
+impl Cuts {
+    /// `None` with no slices, or with slices that are not the grid's solid.
+    /// The roll angles are gathered on `fj`.
+    pub(crate) fn new(grid: &Grid, s: &Sections, fj: &dyn ForkJoin) -> Option<Cuts> {
+        let n = s.area.len();
+        let sp = span(grid, s.axis).filter(|sp| sp.hi - sp.lo + 1 == n)?;
+        if n == 0 {
+            return None;
         }
-        let ijk = coords(grid, c);
-        let mut t = sp.hi - ijk[axis];
-        if !forward {
-            t = n - 1 - t;
+        let axis = s.axis;
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let dx = s.dx;
+        let (nu, nv) = (grid.dims[u], grid.dims[v]);
+        let across =
+            |a: usize, i: usize| grid.origin[a] + (i as f64 + 0.5) * grid.cell_m - sp.centroid[a];
+        let ys: Vec<f64> = (0..nu).map(|i| across(u, i)).collect();
+        let zs: Vec<f64> = (0..nv).map(|i| across(v, i)).collect();
+        // Every solid cell: its slice nose first, its place across, area.
+        let mut cells: Vec<(usize, usize, f64)> = Vec::new();
+        for c in 0..grid.len() {
+            let sv = grid.solid(c);
+            if sv <= 0.0 {
+                continue;
+            }
+            let ijk = coords(grid, c);
+            cells.push((sp.hi - ijk[axis], ijk[u] + nu * ijk[v], sv * dx * dx));
         }
-        let p = centre(grid, ijk);
-        cells.push((
-            t,
-            p[u] - sp.centroid[u],
-            p[v] - sp.centroid[v],
-            sv * dx * dx,
-        ));
+        let rolls = fork::map(fj, ROLLS, |r| {
+            let theta = r as f64 * PI / 4.0;
+            let (sin, cos) = theta.sin_cos();
+            let offset: Vec<f64> = (0..nu * nv)
+                .map(|q| ys[q % nu] * cos + zs[q / nu] * sin)
+                .collect();
+            // The distinct offsets, ascending, and each place's.
+            let mut order: Vec<usize> = (0..offset.len()).collect();
+            order.sort_by(|&a, &b| offset[a].total_cmp(&offset[b]).then(a.cmp(&b)));
+            let mut group = vec![0usize; offset.len()];
+            let mut values: Vec<f64> = Vec::new();
+            for &q in &order {
+                if values.last().map(|l: &f64| l.to_bits()) != Some(offset[q].to_bits()) {
+                    values.push(offset[q]);
+                }
+                group[q] = values.len() - 1;
+            }
+            let g = values.len();
+            let mut sum = vec![0.0; n * g];
+            let mut seen = vec![false; n * g];
+            for &(t, q, a) in &cells {
+                let k = t * g + group[q];
+                sum[k] += a;
+                seen[k] = true;
+            }
+            (0..n * g)
+                .filter(|&k| seen[k])
+                .map(|k| (k / g, values[k % g], sum[k]))
+                .collect()
+        });
+        let ends = rolls
+            .iter()
+            .map(|cells: &Vec<(usize, f64, f64)>| {
+                let mut ends = vec![None; n];
+                for &(t, p, _) in cells {
+                    let e: &mut Option<(f64, f64)> = &mut ends[t];
+                    *e = Some(e.map_or((p, p), |(lo, _)| (lo, p)));
+                }
+                ends
+            })
+            .collect();
+        Some(Cuts { rolls, ends })
     }
 
-    // The wake is held at the larger of the last two slices (along the
-    // flow) by faired area: the last is often only partly filled, never
-    // more than its full neighbour, and holding it would make a step in the
-    // cut that is the voxels' and not the body's.
-    let along = |t: usize| s.faired.get(if forward { t } else { n - 1 - t }).copied();
-    let wake = if n >= 2 && along(n - 2) > along(n - 1) {
-        n - 2
-    } else {
-        n - 1
-    };
+    /// [`wave_drag_by_roll`].
+    pub(crate) fn by_roll(&self, s: &Sections, mach: f64, forward: bool) -> Vec<Vec<f64>> {
+        (0..rolls_at(mach))
+            .map(|r| self.roll(s, r, mach, forward))
+            .collect()
+    }
 
-    let k = kernel_for(s.length_m, dx);
-    // Room ahead of the nose for three passes of the kernel.
-    let pad = 3 * k.len() + 1;
-    let rolls = if beta == 0.0 { 1 } else { ROLLS };
-    let mut out = Vec::with_capacity(rolls);
-    for r in 0..rolls {
-        let theta = r as f64 * PI / 4.0;
-        let (sin, cos) = theta.sin_cos();
+    /// Roll `r`'s per-slice wave drag at `mach`.
+    pub(crate) fn roll(&self, s: &Sections, r: usize, mach: f64, forward: bool) -> Vec<f64> {
+        let n = s.area.len();
+        let dx = s.dx;
+        let beta = lean(mach);
+        let cells = &self.rolls[r];
+
+        // The wake is held at the larger of the last two slices (along the
+        // flow) by faired area: the last is often only partly filled, never
+        // more than its full neighbour, and holding it would make a step in the
+        // cut that is the voxels' and not the body's.
+        let along = |t: usize| s.faired.get(if forward { t } else { n - 1 - t }).copied();
+        let wake = if n >= 2 && along(n - 2) > along(n - 1) {
+            n - 2
+        } else {
+            n - 1
+        };
+        let slice = |t: usize| if forward { t } else { n - 1 - t };
+
+        let k = kernel_for(s.length_m, dx);
+        // Room ahead of the nose for three passes of the kernel.
+        let pad = 3 * k.len() + 1;
         // Bin coordinate (in slices, bin centres at integers) of a cell.
-        let shift = |y: f64, z: f64| -beta * (y * cos + z * sin) / dx;
+        let shift = |p: f64| -beta * p / dx;
         let mut lo_bin = 0isize;
         let mut hi_body = 0isize;
         let mut hi_last = 0isize;
-        for &(t, y, z, _) in &cells {
-            let b = t as f64 + shift(y, z);
-            lo_bin = lo_bin.min(b.floor() as isize);
-            hi_body = hi_body.max(b.floor() as isize + 1);
-            if t == wake {
-                let rel = shift(y, z);
-                hi_last = hi_last.max(rel.floor() as isize + 1);
+        // A slice's cells bin between the bins of its ends.
+        for (t, e) in self.ends[r].iter().enumerate() {
+            let Some((lo, hi)) = *e else { continue };
+            let t = slice(t);
+            for p in [lo, hi] {
+                let b = t as f64 + shift(p);
+                lo_bin = lo_bin.min(b.floor() as isize);
+                hi_body = hi_body.max(b.floor() as isize + 1);
+                if t == wake {
+                    let rel = shift(p);
+                    hi_last = hi_last.max(rel.floor() as isize + 1);
+                }
             }
         }
         let end = (2 * n as isize)
@@ -708,8 +804,9 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
         let mut dist = vec![0.0; len];
         // The wake slice's profile relative to its own place.
         let mut last = std::collections::BTreeMap::<isize, f64>::new();
-        for &(t, y, z, a) in &cells {
-            let rel = shift(y, z);
+        for &(t, p, a) in cells {
+            let t = slice(t);
+            let rel = shift(p);
             let b = t as f64 + rel;
             let f = b.floor();
             let w = b - f;
@@ -744,12 +841,10 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
         let mut per_slice = vec![0.0; n];
         for (e, c) in contributions.iter().enumerate() {
             let b = (first + e as isize).clamp(0, n as isize - 1) as usize;
-            let slice = if forward { b } else { n - 1 - b };
-            per_slice[slice] += c;
+            per_slice[slice(b)] += c;
         }
-        out.push(per_slice);
+        per_slice
     }
-    out
 }
 
 /// Each sample's share of `−(dx²/2π) Σ_i Σ_j A″_i A″_j K(|i−j|)`.
@@ -813,16 +908,79 @@ pub fn critical_mach(s: &Sections) -> f64 {
 /// drag blended linearly to the Newtonian drag ([`newtonian_m2`]) by
 /// `w = clamp((M − 3)/7, 0, 1)`, the Newtonian drag alone from Mach 10.
 pub fn wave_curve(grid: &Grid, s: &Sections, forward: bool) -> (MachCurve, Vec<MachCurve>) {
+    wave_curves(grid, s, &[forward], &Serial).remove(0)
+}
+
+/// [`wave_curve`] for each direction of flow in `directions`, in order,
+/// every cut fanned out on `fj`.
+pub(crate) fn wave_curves(
+    grid: &Grid,
+    s: &Sections,
+    directions: &[bool],
+    fj: &dyn ForkJoin,
+) -> Vec<(MachCurve, Vec<MachCurve>)> {
+    let n = s.area.len();
+    if n == 0 {
+        return directions
+            .iter()
+            .map(|_| (MachCurve::zero(), Vec::new()))
+            .collect();
+    }
+    // The Mach numbers cuts are taken at: Mach 1, and each knot above it
+    // short of the Newtonian drag alone.
+    let blend = |m: f64| ((m - OBLIQUE_UP_TO) / BLEND_OVER).clamp(0.0, 1.0);
+    let machs: Vec<f64> = std::iter::once(1.0)
+        .chain(
+            MACH_KNOTS
+                .iter()
+                .copied()
+                .filter(|&m| m > 1.0 && blend(m) < 1.0),
+        )
+        .collect();
+    let cuts = Cuts::new(grid, s, fj);
+    let mut tasks: Vec<(bool, f64, usize)> = Vec::new();
+    for &forward in directions {
+        for &m in &machs {
+            let rolls = if cuts.is_some() { rolls_at(m) } else { 0 };
+            tasks.extend((0..rolls).map(|r| (forward, m, r)));
+        }
+    }
+    let mut rolls = fork::map(fj, tasks.len(), |i| {
+        let (forward, m, r) = tasks[i];
+        cuts.as_ref()
+            .map_or_else(Vec::new, |c| c.roll(s, r, m, forward))
+    })
+    .into_iter();
+    directions
+        .iter()
+        .map(|&forward| {
+            let drag: Vec<(f64, Vec<f64>)> = machs
+                .iter()
+                .map(|&m| {
+                    let count = if cuts.is_some() { rolls_at(m) } else { 0 };
+                    let of_m: Vec<Vec<f64>> = rolls.by_ref().take(count).collect();
+                    mean_of_rolls(s, &of_m)
+                })
+                .collect();
+            let at = |m: f64| &drag[machs.iter().position(|&x| x == m).expect("a cut Mach")];
+            wave_curve_from(s, forward, at)
+        })
+        .collect()
+}
+
+/// [`wave_curve`] from the wave drag at each Mach of the cuts.
+fn wave_curve_from<'a>(
+    s: &Sections,
+    forward: bool,
+    wave_drag_m2: impl Fn(f64) -> &'a (f64, Vec<f64>),
+) -> (MachCurve, Vec<MachCurve>) {
     let n = s.area.len();
     let mut total = MachCurve::zero();
     let mut slices = vec![MachCurve::zero(); n];
-    if n == 0 {
-        return (total, slices);
-    }
     let m_crit = critical_mach(s);
     let newtonian = newtonian_m2(s, forward);
     let h_total: f64 = newtonian.iter().sum();
-    let at_one = wave_drag_m2(grid, s, 1.0, forward);
+    let at_one = wave_drag_m2(1.0);
     for (k, &m) in MACH_KNOTS.iter().enumerate() {
         if m < 1.0 {
             let f = if m < m_crit {
@@ -835,11 +993,7 @@ pub fn wave_curve(grid: &Grid, s: &Sections, forward: bool) -> (MachCurve, Vec<M
                 c.0[k] = d * f;
             }
         } else if m <= OBLIQUE_UP_TO {
-            let d = if m == 1.0 {
-                at_one.clone()
-            } else {
-                wave_drag_m2(grid, s, m, forward)
-            };
+            let d = wave_drag_m2(m);
             total.0[k] = d.0;
             for (c, x) in slices.iter_mut().zip(&d.1) {
                 c.0[k] = *x;
@@ -853,7 +1007,7 @@ pub fn wave_curve(grid: &Grid, s: &Sections, forward: bool) -> (MachCurve, Vec<M
                 }
                 continue;
             }
-            let d = wave_drag_m2(grid, s, m, forward);
+            let d = wave_drag_m2(m);
             total.0[k] = (1.0 - w) * d.0 + w * h_total;
             for ((c, x), h) in slices.iter_mut().zip(&d.1).zip(&newtonian) {
                 c.0[k] = (1.0 - w) * x + w * h;
@@ -991,6 +1145,32 @@ pub fn pressure_curves(
         return (vec![MachCurve::zero(); n], vec![MachCurve::zero(); n]);
     }
     let (_, wave) = wave_curve(grid, s, forward);
+    pressure_curves_from(s, forward, wave)
+}
+
+/// [`pressure_curves`] in both directions of flow, forward first, every
+/// oblique cut fanned out on `fj`.
+pub(crate) fn pressure_curves_both(
+    grid: &Grid,
+    s: &Sections,
+    fj: &dyn ForkJoin,
+) -> [(Vec<MachCurve>, Vec<MachCurve>); 2] {
+    let n = s.area.len();
+    if n == 0 || s.faired.len() != n || s.flatness.len() != n {
+        return [true, false].map(|_| (vec![MachCurve::zero(); n], vec![MachCurve::zero(); n]));
+    }
+    let mut waves = wave_curves(grid, s, &[true, false], fj).into_iter();
+    [true, false]
+        .map(|forward| pressure_curves_from(s, forward, waves.next().expect("a wave curve").1))
+}
+
+/// [`pressure_curves`] given the per-slice wave drag ([`wave_curve`]).
+fn pressure_curves_from(
+    s: &Sections,
+    forward: bool,
+    wave: Vec<MachCurve>,
+) -> (Vec<MachCurve>, Vec<MachCurve>) {
+    let n = s.area.len();
     let newtonian = newtonian_m2(s, forward);
     let m_crit = critical_mach(s);
     let axial = axial_area(s, forward);
