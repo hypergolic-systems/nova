@@ -1576,7 +1576,7 @@ fn a_craft_is_launched_with_its_starting_amounts_and_its_engine_burns_exactly_th
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
     let ut0 = s.core.world().ut;
     let vessel = &s.core.world().vessels[&v];
-    assert!((vessel.mass(ut0) - (dry + propellant)).abs() < 1e-6, "launched at {} kg, not {} kg", vessel.mass(ut0), dry + propellant);
+    assert!((vessel.mass(ut0, s.core.world().kerbal_mass_kg) - (dry + propellant)).abs() < 1e-6, "launched at {} kg, not {} kg", vessel.mass(ut0, s.core.world().kerbal_mass_kg), dry + propellant);
     for (tank, want) in vessel.parts[1].tanks.iter().zip(&part_full) {
         assert_eq!((tank.resource.as_str(), tank.capacity, tank.level.at(ut0, tank.capacity)), (want.resource.as_str(), want.capacity, want.amount));
     }
@@ -1591,12 +1591,12 @@ fn a_craft_is_launched_with_its_starting_amounts_and_its_engine_burns_exactly_th
     frame_at(&mut s, 2, burnout - 0.1, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert!(vessel.parts[2].thrust() > 0.0, "still burning a tenth of a second before the predicted burn-out");
-    assert!((vessel.mass(burnout - 0.1) - (dry + 0.1 * flow)).abs() < 0.05, "a tenth of a second of propellant is left");
+    assert!((vessel.mass(burnout - 0.1, s.core.world().kerbal_mass_kg) - (dry + 0.1 * flow)).abs() < 0.05, "a tenth of a second of propellant is left");
     frame_at(&mut s, 3, burnout + 0.1, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert_eq!(vessel.parts[2].thrust(), 0.0, "burnt out a tenth of a second after it");
     assert!(vessel.parts[1].tanks.iter().all(|t| t.level.at(burnout + 0.1, t.capacity) < 1e-6), "nothing is left");
-    assert!((vessel.mass(burnout + 0.1) - dry).abs() < 1e-3, "what burned is what it started with");
+    assert!((vessel.mass(burnout + 0.1, s.core.world().kerbal_mass_kg) - dry).abs() < 1e-3, "what burned is what it started with");
 }
 
 #[test]
@@ -2190,13 +2190,13 @@ fn stage29_a_staged_craft_gives_per_stage_what_a_burn_of_it_in_flight_gives() {
         while ut < start + p.burn_time + 1.0 {
             let w = s.core.world();
             let vessel = &w.vessels[&v];
-            let (f, m0, rate) = (vessel.parts.iter().map(|q| q.thrust()).sum::<f64>(), vessel.mass(ut), -vessel.parts.iter().map(|q| q.mass(ut).rate).sum::<f64>());
+            let (f, m0, rate) = (vessel.parts.iter().map(|q| q.thrust()).sum::<f64>(), vessel.mass(ut, w.kerbal_mass_kg), -vessel.parts.iter().map(|q| q.mass(ut, w.kerbal_mass_kg).rate).sum::<f64>());
             let next = (ut + dt).min(start + p.burn_time);
             let step = if next > ut { next - ut } else { dt };
             let next = ut + step;
             seq += 1;
             frame_at(&mut s, seq, next, 1.0);
-            let m1 = s.core.world().vessels[&v].mass(next);
+            let m1 = s.core.world().vessels[&v].mass(next, s.core.world().kerbal_mass_kg);
             if f > 0.0 {
                 dv += if rate > 0.0 && m0 > m1 { f / rate * (m0 / m1).ln() } else { f / m0 * step };
             }

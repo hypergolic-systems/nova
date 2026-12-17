@@ -574,7 +574,7 @@ fn the_composed_figures_are_the_editors_preview_of_the_composed_craft() {
 
     // No second rule: the same burn of the same composed craft.
     let composed = compose::compose(&catalog, &launcher, &[payload], &setup.default_name).expect("it composes");
-    let (stages, mass) = preview::craft_stages(&catalog, &composed).expect("its figures");
+    let (stages, mass) = preview::craft_stages(&catalog, &composed, &[]).expect("its figures");
     let got: Vec<preview::StagePreview> = setup
         .stages
         .iter()

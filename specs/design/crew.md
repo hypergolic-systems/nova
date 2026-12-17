@@ -32,6 +32,8 @@ Open: what that is. Until it is designed, a seat at one is a plain seat.
 
 **CREW-3.** A kerbal sits in one seat of one part, and goes wherever that part goes: through staging, a break-up and docking. A vessel with a kerbal aboard is a ship.
 
+**CREW-16.** A kerbal has mass, the same for every kerbal, and adds it to the part they sit in, so to the vessel and its every figure; the mass goes where the kerbal goes, and leaves with them. What a kerbal carries (EVA kit, jetpack, parachute) adds nothing.
+
 **CREW-4.** A kerbal is available when alive and in no vessel. A recovered vessel's kerbals are available again.
 
 **CREW-5.** A kerbal dies with the part they sit in, and is lost with a vessel that is terminated. A dead kerbal never flies again.

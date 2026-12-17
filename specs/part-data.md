@@ -26,6 +26,7 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 |---|---|
 | A part's Nova design (mass, tanks, engines, every component) | Its definition in `data/Parts`. A mass or contents patch by another mod does not reach a Nova part, by design. Where a mod changes what a stock part *is* (the Oscar-B under ReStock Plus, patched to 18 units and 11.25 kg to fit its smaller model), the definition is a design decision to make for that install. |
 | Resources (density, boil-off, boiling point, latent heat) | `data/Resources/Nova.toml` (§4). |
+| A kerbal's mass | `data/Crew/kerbal.toml` (`[kerbal] mass_kg`, `design/crew.md` CREW-16): 45 kg, stock's figure for a kerbal in a suit. Stock's own crew and inventory mass add nothing. |
 | The definition format | The head of `server/nova-server/src/defs.rs`, which documents every key. |
 | That a part exists, and under which name | **KSP's report** (`ReportInstall`, `LoadedPart.name`): the post-patch truth. A definition is matched to `AvailablePart.name`, so a cloned or renamed part is defined under the name it ends up with, and a deleted one is a warning. The raw `PART` files are only the offline answer, before KSP connects. |
 | A part's title | **KSP's report** (`AvailablePart.title`, already localised and patched). The files (`title`, through the localisation dictionary) only offline. |
@@ -305,6 +306,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | Key | For |
 |---|---|
 | `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank volume the craft divides (§5), checked against the `[[tank]]`s and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty (`design/tanks.md` TANK-29). |
+| `[kerbal]`: `mass_kg` | What one seated kerbal adds to their part (`data/Crew/kerbal.toml`, one file). |
 | `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. |
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |

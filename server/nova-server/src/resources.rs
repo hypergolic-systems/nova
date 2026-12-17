@@ -2574,7 +2574,7 @@ mod tests {
 
         // Propellant mass leaves the booster tank at exactly thrust / (Isp g0).
         let tank = part(&w, v, "boosterTank");
-        assert!((tank.mass(0.0).rate + def.max_mass_flow()).abs() < 1e-9);
+        assert!((tank.mass(0.0, 0.0).rate + def.max_mass_flow()).abs() < 1e-9);
         // The upper stage shares "Liquid Oxygen" by name but not by reach.
         assert_eq!(part(&w, v, "cryoTank").tanks[1].level.rate, 0.0);
         // Exactly the tank and the engine are reported changed.
@@ -2811,10 +2811,10 @@ mod tests {
         let (mut w, mut sims, v) = running("two-stage");
         ignite(&mut w, v, "boosterEngine", 1.0);
         sims.sync(&mut w, &bodies());
-        let full = part(&w, v, "boosterTank").mass(0.0).rate;
+        let full = part(&w, v, "boosterTank").mass(0.0, 0.0).rate;
         ignite(&mut w, v, "boosterEngine", 0.25);
         sims.sync(&mut w, &bodies());
-        let quarter = part(&w, v, "boosterTank").mass(0.0).rate;
+        let quarter = part(&w, v, "boosterTank").mass(0.0, 0.0).rate;
         assert!((quarter - 0.25 * full).abs() < 1e-9);
         assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.25);
     }
@@ -2952,7 +2952,7 @@ mod tests {
         sims.sync(&mut w, &bodies());
         sims.advance(&mut w, &bodies(), 10.0);
         let before = w.vessels[&v].clone();
-        let mass_before: f64 = w.vessels[&v].mass(10.0);
+        let mass_before: f64 = w.vessels[&v].mass(10.0, 0.0);
 
         // The RTG is knocked off. Tanks and engine are unaffected: their
         // segments are the same to the bit and nothing is reported for them.
@@ -2971,7 +2971,7 @@ mod tests {
         let b = core.battery.as_ref().unwrap();
         assert_eq!((b.level.ut, b.level.value), (10.0, 18_000.0));
         assert!((b.level.rate + 30.0 + cooler_watts()).abs() < 1e-9, "the avionics and the cooler: {}", b.level.rate);
-        assert!((w.vessels[&v].mass(10.0) - (mass_before - 80.0)).abs() < 1e-9);
+        assert!((w.vessels[&v].mass(10.0, 0.0) - (mass_before - 80.0)).abs() < 1e-9);
 
         // Staging: the booster leaves, still burning. Each half has its own
         // simulation; the booster's tank carries on along its segment.

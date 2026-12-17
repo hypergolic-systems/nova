@@ -4,7 +4,7 @@
 //! These are Nova's own files, in TOML, kept apart from KSP's configs. The
 //! server reads every `*.toml` below each definitions directory it is given
 //! (`--definitions`; in an install, `GameData/Nova/Data`). A file is one of
-//! four things, told apart by its top-level keys.
+//! five things, told apart by its top-level keys.
 //!
 //! # A part: `part = "<KSP part name>"`
 //!
@@ -283,6 +283,22 @@
 //!                            # which only a tank built for it (`holds`) holds.
 //! ```
 //!
+//! # A kerbal: `[kerbal]`
+//!
+//! What every kerbal is, in one file for all the definitions
+//! (`Crew/kerbal.toml`; specs/design/crew.md CREW-16):
+//!
+//! ```toml
+//! [kerbal]
+//! mass_kg = 45               # a kerbal in a suit; each seated kerbal adds
+//!                            # it to their part
+//! ```
+//!
+//! What a kerbal carries (EVA kit, jetpack, parachute) is not here: it
+//! adds nothing. A second file with `[kerbal]` is a problem; with none,
+//! kerbals weigh nothing and the catalogue warns
+//! ([`crate::catalog::Catalog::warnings`]).
+//!
 //! # Groups: `[[category]]`
 //!
 //! The editor's tree of parts, in one file for all the definitions
@@ -425,6 +441,8 @@ pub struct Definitions {
     pub attach_nodes: BTreeMap<String, NodeSet>,
     /// The editor's tree of parts: the categories, in the order declared.
     pub groups: Vec<GroupNode>,
+    /// What a kerbal weighs, kg: `None` when no file says.
+    pub kerbal_mass_kg: Option<f64>,
     /// What is wrong, each naming its file and place. See the module
     /// documentation.
     pub problems: Vec<String>,
@@ -858,6 +876,19 @@ struct SectionDoc {
 struct SubsectionDoc {
     key: Spanned<String>,
     title: Spanned<String>,
+}
+
+/// The file that says what a kerbal is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrewDoc {
+    kerbal: KerbalDoc,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KerbalDoc {
+    mass_kg: Spanned<f64>,
 }
 
 /// A file of resources and extracted attach nodes.
@@ -1480,10 +1511,11 @@ fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> 
 }
 
 /// Which of the two shapes a file has: one with `[[resource]]`,
-/// `[[attach_nodes]]` or `[[category]]` at the top is data, anything else
-/// is a part.
+/// `[[attach_nodes]]`, `[[category]]` or `[kerbal]` at the top is data,
+/// anything else is a part.
 fn is_data(text: &str) -> bool {
-    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes") || t.contains_key("category"))
+    toml::from_str::<toml::Table>(text)
+        .is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes") || t.contains_key("category") || t.contains_key("kerbal"))
 }
 
 /// What a path of group keys leads to.
@@ -1562,6 +1594,7 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     // all), has a problem already: parts are not checked against a tree
     // that is not there, and its absence is not said again.
     let mut groups_unread = false;
+    let mut crew_file: Option<&str> = None;
 
     // Resources, groups and extracted nodes first: parts name them.
     for file in files {
@@ -1594,6 +1627,27 @@ pub fn read(files: &[SourceFile]) -> Definitions {
                     out.problems.push(why);
                     groups_unread = true;
                 }
+            }
+            continue;
+        }
+        if toml::from_str::<toml::Table>(&file.text).is_ok_and(|t| t.contains_key("kerbal")) {
+            let doc: CrewDoc = match toml::from_str(&file.text) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    out.problems.push(place.toml(&e));
+                    continue;
+                }
+            };
+            if let Some(first) = crew_file {
+                out.problems.push(place.problem(doc.kerbal.mass_kg.span(), format!("a kerbal's mass is already given in {first}")));
+                continue;
+            }
+            match place.finite_at_least(&doc.kerbal.mass_kg, 0.0, "mass_kg") {
+                Ok(kg) => {
+                    crew_file = Some(&file.path);
+                    out.kerbal_mass_kg = Some(kg);
+                }
+                Err(why) => out.problems.push(why),
             }
             continue;
         }
@@ -2205,6 +2259,31 @@ waterfall_controllers = ["atmosphereDepth", "random"]"#;
         assert!(d.resources.is_empty());
         let d = read(&files(&[("r.toml", "[[resource]]\ndensity_kg_per_l = 1\n")]));
         assert!(d.problems[0].contains("missing field `name`"), "{}", d.problems[0]);
+    }
+
+    #[test]
+    fn a_kerbals_mass_is_read_strictly() {
+        // CREW-16: `[kerbal] mass_kg`, once, finite and not negative.
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = 45\n")]));
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.kerbal_mass_kg, Some(45.0));
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = -1\n")]));
+        assert_eq!(d.problems, vec!["Crew/kerbal.toml:2:11: `mass_kg = -1` is not a number of at least 0".to_string()]);
+        assert_eq!(d.kerbal_mass_kg, None);
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = nan\n")]));
+        assert_eq!(d.problems.len(), 1, "{:?}", d.problems);
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = 45\nsuit_kg = 3\n")]));
+        assert_eq!(d.problems.len(), 1);
+        assert!(d.problems[0].starts_with("Crew/kerbal.toml:3:1: unknown field `suit_kg`"), "{}", d.problems[0]);
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\n")]));
+        assert!(d.problems[0].contains("missing field `mass_kg`"), "{}", d.problems[0]);
+        // Said twice is a problem, naming where it was said first.
+        let d = read(&files(&[("a.toml", "[kerbal]\nmass_kg = 45\n"), ("b.toml", "[kerbal]\nmass_kg = 50\n")]));
+        assert_eq!(d.problems, vec!["b.toml:2:11: a kerbal's mass is already given in a.toml".to_string()]);
+        assert_eq!(d.kerbal_mass_kg, Some(45.0));
+        // Not said at all: not a problem (the catalogue warns).
+        let d = read(&files(&[("r.toml", RESOURCES)]));
+        assert_eq!((d.problems.len(), d.kerbal_mass_kg), (0, None));
     }
 
     const NODES: &str = r#"[[attach_nodes]]

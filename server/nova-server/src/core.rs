@@ -328,10 +328,10 @@ fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kine
     })
 }
 
-/// What the client applies to a part: its mass ramp anchored at `ut`, and
-/// its thrust.
-fn part_output(p: &world::Part, ut: f64) -> cp::PartOutput {
-    let mass = p.mass(ut);
+/// What the client applies to a part: its mass ramp anchored at `ut`, its
+/// crew's included (`kerbal_kg` each), and its thrust.
+fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64) -> cp::PartOutput {
+    let mass = p.mass(ut, kerbal_kg);
     cp::PartOutput {
         part: p.id,
         mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
@@ -604,6 +604,7 @@ impl Core {
         // a game is started or loaded.
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
+        world.kerbal_mass_kg = catalog.kerbal_mass_kg();
         let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
         let comms = crate::comms::CommsNetwork::new(&catalog, &bodies);
         Core {
@@ -1406,7 +1407,7 @@ impl Core {
                     kinematics: Some(kinematics_to_proto(&v.kinematics)),
                     orbit: v.orbit.as_ref().map(orbit_to_proto),
                     throttle: v.throttle,
-                    outputs: v.parts.iter().map(|p| part_output(p, ut)).collect(),
+                    outputs: v.parts.iter().map(|p| part_output(p, ut, self.world.kerbal_mass_kg)).collect(),
                     kind: kind_to_proto(v.kind) as i32,
                 });
                 self.out_full.insert(v.id);
@@ -1431,6 +1432,7 @@ impl Core {
     /// revert, new game.
     fn replace_world(&mut self, world: World) {
         self.world = world;
+        self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
         self.in_game = true;
         self.history.clear();
         self.set_saved(None);
@@ -1754,7 +1756,7 @@ impl Core {
                     target: "control",
                     "active vessel {ended} {how}; vessel {chosen} ({}) is active now: {what}, {:.0} kg",
                     v.name,
-                    v.mass(ut)
+                    v.mass(ut, self.world.kerbal_mass_kg)
                 );
                 if self.world.scene == Scene::Flight {
                     self.notice(format!("Now flying {}.", v.name));
@@ -2236,7 +2238,7 @@ impl Core {
                     .parts
                     .iter()
                     .filter(|p| is_full || changed.is_some_and(|c| c.contains(&p.id)))
-                    .map(|p| part_output(p, ut))
+                    .map(|p| part_output(p, ut, self.world.kerbal_mass_kg))
                     .collect(),
             });
         }
@@ -3594,11 +3596,18 @@ impl Core {
     fn launch_setup(&self) -> tp::LaunchSetup {
         let draft = self.launch_draft.clone().unwrap_or_default();
         let m = self.mission(&draft);
-        // The editor's preview rule, on the craft as composed: it follows
-        // the root's piece at each separation, which piece "the vessel" is
-        // being a design question (issue #167).
+        // Who sits where: as chosen, or as picked where the picks are
+        // refused (the refusal is the problem).
+        let shown = match &m.crew {
+            Ok(seated) => seated.clone(),
+            Err(_) => crew::placed(&m.seats, &draft_picks(&draft)),
+        };
+        // The editor's preview rule, on the craft as composed and crewed as
+        // shown (CREW-16): it follows the root's piece at each separation,
+        // which piece "the vessel" is being a design question (issue #167).
+        let aboard: Vec<(usize, u32)> = crew_places(&m.seats, &shown).into_iter().map(|(part, seat, _)| (part, seat)).collect();
         let (stages, mass, problem) = match &m.craft {
-            Ok(craft) => match preview::craft_stages(&self.catalog, craft) {
+            Ok(craft) => match preview::craft_stages(&self.catalog, craft, &aboard) {
                 Ok((stages, mass)) => (stages, mass, String::new()),
                 // No figures; it can still be launched.
                 Err(why) => {
@@ -3608,11 +3617,9 @@ impl Core {
             },
             Err(why) => (Vec::new(), 0.0, why.clone()),
         };
-        // Who sits where: as chosen, or as picked where the picks are
-        // refused (the refusal is the problem).
-        let (shown, problem) = match &m.crew {
-            Ok(seated) => (seated.clone(), problem),
-            Err(why) => (crew::placed(&m.seats, &draft_picks(&draft)), if problem.is_empty() { why.clone() } else { problem }),
+        let problem = match &m.crew {
+            Err(why) if problem.is_empty() => why.clone(),
+            _ => problem,
         };
         let roster = &self.world.roster;
         let kerbal = |name: &Option<String>| name.as_ref().and_then(|n| roster.iter().find(|k| &k.name == n));

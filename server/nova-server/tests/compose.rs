@@ -419,7 +419,7 @@ fn launched_mass(c: &Catalog, payload: &CraftDef) -> f64 {
         situation: Situation::Orbiting,
     };
     let v = world.launch_craft(c, &solo, kin).unwrap();
-    world.vessels[&v].mass(world.ut)
+    world.vessel_mass(v)
 }
 
 #[test]

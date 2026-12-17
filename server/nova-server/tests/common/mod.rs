@@ -76,7 +76,7 @@ pub const SLICE_PARTS: [&str; 7] =
     ["probeCoreOcto.v2", "batteryBankMini", "fuelTankSmallFlat", "liquidEngine3.v2", "Decoupler.1", "fuelTank", "liquidEngine2.v2"];
 
 /// The shipped definitions of the slice craft's parts, the shipped
-/// resources and groups: what an install pruned to those seven parts is
+/// resources, groups and crew: what an install pruned to those seven parts is
 /// given. The
 /// files are the shipped ones themselves, linked into a scratch directory
 /// laid out as `data/` is.
@@ -88,6 +88,7 @@ pub fn slice_definitions() -> PathBuf {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Parts/Stock")).unwrap();
         std::os::unix::fs::symlink(shipped.join("Resources"), dir.join("Resources")).unwrap();
+        std::os::unix::fs::symlink(shipped.join("Crew"), dir.join("Crew")).unwrap();
         std::os::unix::fs::symlink(shipped.join("Parts/groups.toml"), dir.join("Parts/groups.toml")).unwrap();
         for part in SLICE_PARTS {
             let file = format!("Parts/Stock/{part}.toml");

@@ -456,9 +456,11 @@ impl Part {
         self.def().and_then(|d| d.engine.as_ref()).map_or(0.0, |e| e.max_thrust * self.thrust_fraction)
     }
 
-    /// Wet mass in kg as a ramp anchored at `ut`.
-    pub fn mass(&self, ut: f64) -> Level {
-        let mut value = self.def().map_or(0.0, |d| d.dry_mass);
+    /// Mass in kg as a ramp anchored at `ut`: dry, what its tanks hold, and
+    /// `kerbal_kg` for each kerbal in its seats (crew.md CREW-16). The one
+    /// place crew mass is added.
+    pub fn mass(&self, ut: f64, kerbal_kg: f64) -> Level {
+        let mut value = self.def().map_or(0.0, |d| d.dry_mass) + self.crew.iter().flatten().count() as f64 * kerbal_kg;
         let mut rate = 0.0;
         for t in &self.tanks {
             value += t.level.at(ut, t.capacity) * t.density;
@@ -814,9 +816,9 @@ impl Vessel {
         self.parts.iter().map(|p| p.id).collect()
     }
 
-    /// Total wet mass at `ut`, kg.
-    pub fn mass(&self, ut: f64) -> f64 {
-        self.parts.iter().map(|p| p.mass(ut).value).sum()
+    /// Total mass at `ut`, kg, its crew included ([`Part::mass`]).
+    pub fn mass(&self, ut: f64, kerbal_kg: f64) -> f64 {
+        self.parts.iter().map(|p| p.mass(ut, kerbal_kg).value).sum()
     }
 
     /// The number of a remaining stage: how many stages are still to fire
@@ -1222,6 +1224,10 @@ pub struct World {
     /// What has been received at home, the best of each subject
     /// (science.md SCI-8).
     pub archive: BTreeMap<String, crate::science::ArchiveRecord>,
+    /// What one kerbal weighs, kg: the catalogue's
+    /// ([`crate::catalog::Catalog::kerbal_mass_kg`]), set by whoever builds
+    /// the world from one. Not saved: it is data, not state.
+    pub kerbal_mass_kg: f64,
 }
 
 impl World {
@@ -1237,7 +1243,13 @@ impl World {
             editor: None,
             roster: Vec::new(),
             archive: BTreeMap::new(),
+            kerbal_mass_kg: 0.0,
         }
+    }
+
+    /// A vessel's mass now, kg, its crew included; 0 for no such vessel.
+    pub fn vessel_mass(&self, vessel: VesselId) -> f64 {
+        self.vessels.get(&vessel).map_or(0.0, |v| v.mass(self.ut, self.kerbal_mass_kg))
     }
 
     fn mint_vessel_id(&mut self) -> VesselId {
@@ -1673,7 +1685,7 @@ pub fn choose_active(world: &World, pieces: &BTreeSet<VesselId>, nearby: &BTreeM
         .values()
         .filter(|v| pieces.contains(&v.id) && v.controllable(&world.roster))
         // max_by keeps the last of equals: the lower id is the greater.
-        .max_by(|a, b| a.mass(ut).total_cmp(&b.mass(ut)).then(b.id.cmp(&a.id)));
+        .max_by(|a, b| a.mass(ut, world.kerbal_mass_kg).total_cmp(&b.mass(ut, world.kerbal_mass_kg)).then(b.id.cmp(&a.id)));
     if let Some(v) = piece {
         return v.id;
     }
@@ -2050,7 +2062,7 @@ mod tests {
         let ids = w.vessels[&core].part_ids();
         let wreck = w.split(core, &[(ids[2..].to_vec(), None)]).unwrap()[0];
         let (a, b) = (w.launch("probe", k).unwrap(), w.launch("probe", k).unwrap());
-        let mass = |w: &World, id: VesselId| w.vessels[&id].mass(w.ut);
+        let mass = |w: &World, id: VesselId| w.vessel_mass(id);
         assert!(w.vessels[&core].controllable(&w.roster) && !w.vessels[&wreck].controllable(&w.roster));
         assert!(mass(&w, wreck) > mass(&w, core) && mass(&w, core) > mass(&w, a) && mass(&w, a) == mass(&w, b));
         assert_eq!((w.vessels[&core].kind, w.vessels[&wreck].kind), (VesselKind::Probe, VesselKind::Debris));
@@ -2076,7 +2088,7 @@ mod tests {
     fn split_conserves_parts_and_mass_and_keeps_the_root_side_identity() {
         let (mut w, v) = launched();
         let before_parts = all_parts(&w);
-        let before_mass = w.vessels[&v].mass(0.0);
+        let before_mass = w.vessels[&v].mass(0.0, 0.0);
         let root = w.vessels[&v].root();
         let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
         let set = subtree(&w.vessels[&v], decoupler);
@@ -2088,7 +2100,7 @@ mod tests {
         assert_eq!(w.vessels[&v].root(), root);
         assert_eq!(w.vessels[&v].revision, 2);
         assert_eq!(w.vessels[&new[0]].root(), decoupler);
-        let after_mass: f64 = w.vessels.values().map(|x| x.mass(0.0)).sum();
+        let after_mass: f64 = w.vessels.values().map(|x| x.mass(0.0, 0.0)).sum();
         assert!((after_mass - before_mass).abs() < 1e-9);
         // Stages follow their parts.
         assert_eq!(w.vessels[&v].stages.len(), 1);

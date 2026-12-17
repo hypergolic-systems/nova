@@ -440,7 +440,7 @@ fn a_crewed_pods_preview_assumes_a_pilot_and_its_flight_figures_who_is_aboard() 
     // flown; who flies it is chosen at launch.
     let cat = catalog();
     let craft = cat.craft("pod-rocket").unwrap().clone();
-    let (stages, _) = nova_server::preview::craft_stages(&cat, &craft).unwrap();
+    let (stages, _) = nova_server::preview::craft_stages(&cat, &craft, &[(0, 0)]).unwrap();
     assert!(stages[0].delta_v > 0.0, "{stages:?}");
 
     // In flight, the figures are the vessel's as it is: with a scientist at
@@ -673,4 +673,146 @@ fn control_launch_with_no_crew_uses_the_prefill() {
     let pick = cp::LaunchSeatPick { slot: 0, part: ids[0], seat: 2, kerbal: "Valentina Kerman".into() };
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![pick] })).vessel;
     assert_eq!(seats_of(s.core.world(), v), vec![vec![None, None, Some("Valentina Kerman".into())]]);
+}
+
+// ---- A kerbal's mass (crew.md CREW-16) --------------------------------------
+
+/// What one kerbal weighs: Nova's data (`Crew/kerbal.toml`), never a number
+/// of the tests'.
+fn kerbal_kg() -> f64 {
+    catalog().kerbal_mass_kg()
+}
+
+/// The mass each part was last given to KSP (`PartOutput.mass`), by part id.
+fn sent_masses(outs: &[&Output]) -> BTreeMap<u32, f64> {
+    let mut masses = BTreeMap::new();
+    for out in outs {
+        for (_, m) in &out.control {
+            let parts: Vec<&cp::PartOutput> = match &m.kind {
+                Some(cp::server_to_client::Kind::Reconcile(r)) => r.vessels.iter().flat_map(|v| &v.outputs).collect(),
+                Some(cp::server_to_client::Kind::Frame(f)) => f.vessels.iter().flat_map(|v| &v.parts).collect(),
+                _ => Vec::new(),
+            };
+            for p in parts {
+                if let Some(mass) = &p.mass {
+                    masses.insert(p.part, mass.value);
+                }
+            }
+        }
+    }
+    masses
+}
+
+/// A part's mass with nobody aboard: its definition's dry mass and what its
+/// tanks hold.
+fn empty_mass(w: &nova_server::world::World, part: &nova_server::world::Part) -> f64 {
+    part.def().map_or(0.0, |d| d.dry_mass) + part.tanks.iter().map(|t| t.level.at(w.ut, t.capacity) * t.density).sum::<f64>()
+}
+
+#[test]
+fn a_seated_kerbal_adds_their_mass_to_their_part() {
+    // CREW-16: each seated kerbal adds a kerbal's mass to their part, and
+    // so to the vessel, and to what KSP is sent.
+    assert!(kerbal_kg() > 0.0);
+    let mut rig = Rig::new("mass");
+    let cmd = cp::client_to_server::Kind::Command(cp::Command {
+        id: 500,
+        op: Some(cp::command::Op::Launch(cp::Launch {
+            craft: "capsule".into(),
+            site: String::new(),
+            crew: ["Jebediah Kerman", "Bill Kerman"]
+                .iter()
+                .enumerate()
+                .map(|(seat, k)| cp::LaunchSeatPick { slot: 0, part: 1, seat: seat as u32, kerbal: k.to_string() })
+                .collect(),
+        })),
+    });
+    let out = rig.control(cmd);
+    let w = rig.core.world();
+    let v = &w.vessels[&w.active_vessel];
+    let (pod, cabin) = (&v.parts[0], &v.parts[1]);
+    assert_eq!(pod.crew.iter().flatten().count(), 2);
+    let sent = sent_masses(&[&out]);
+    assert!((sent[&pod.id] - (empty_mass(w, pod) + 2.0 * kerbal_kg())).abs() < 1e-9, "{sent:?}");
+    assert!((sent[&cabin.id] - empty_mass(w, cabin)).abs() < 1e-9, "an empty seat weighs nothing");
+    let empty: f64 = v.parts.iter().map(|p| empty_mass(w, p)).sum();
+    assert!((w.vessel_mass(v.id) - (empty + 2.0 * kerbal_kg())).abs() < 1e-9);
+}
+
+#[test]
+fn crew_mass_moves_with_the_part_at_staging() {
+    // CREW-16, CREW-6: staging carries the pod away with its kerbal and
+    // their mass; nothing is lost or made.
+    let mut rig = Rig::new("mass-staged");
+    let r = rig.launch("drop-pod", &["Jebediah Kerman"]);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let total = |w: &nova_server::world::World| w.vessels.keys().map(|id| w.vessel_mass(*id)).sum::<f64>();
+    let before = total(rig.core.world());
+    let pod = rig.core.world().vessels[&r.vessel].parts[2].id;
+    assert_eq!(rig.command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let w = rig.core.world();
+    assert_eq!(w.vessels.len(), 2);
+    assert!((total(w) - before).abs() < 1e-9, "conserved across the separation");
+    let carried = w.find_part(pod).unwrap();
+    let piece = &w.vessels[&carried];
+    let empty: f64 = piece.parts.iter().map(|p| empty_mass(w, p)).sum();
+    assert!((w.vessel_mass(carried) - (empty + kerbal_kg())).abs() < 1e-9, "the pod's kerbal went with it");
+    let rest = &w.vessels[&r.vessel];
+    let empty: f64 = rest.parts.iter().map(|p| empty_mass(w, p)).sum();
+    assert!((w.vessel_mass(r.vessel) - empty).abs() < 1e-9, "and left nothing behind");
+}
+
+#[test]
+fn a_dead_kerbals_mass_goes_with_the_part() {
+    // CREW-5, CREW-16: the pod is destroyed and its kerbal dies with it;
+    // their mass leaves the vessel with the part.
+    let mut rig = Rig::new("mass-dead");
+    let r = rig.launch("tug", &["Jebediah Kerman"]);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let pod = rig.core.world().vessels[&r.vessel].parts[1].id;
+    let frame = cp::FrameInput {
+        seq: 1000,
+        epoch: rig.core.epoch(),
+        ut: rig.core.world().ut + 0.02,
+        warp_rate: 1.0,
+        events: vec![cp::Event { kind: Some(cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: r.vessel, part: pod })) }],
+        separations_applied: u32::MAX,
+        ..Default::default()
+    };
+    rig.control(cp::client_to_server::Kind::Frame(frame));
+    let w = rig.core.world();
+    assert!(w.find_part(pod).is_none());
+    assert_eq!(w.roster.iter().find(|k| k.name == "Jebediah Kerman").unwrap().fate, Fate::Dead);
+    let v = &w.vessels[&r.vessel];
+    let empty: f64 = v.parts.iter().map(|p| empty_mass(w, p)).sum();
+    assert!((w.vessel_mass(r.vessel) - empty).abs() < 1e-9);
+}
+
+#[test]
+fn the_editors_figures_count_a_kerbal_in_every_titled_seat() {
+    // CREW-16, STAGE-29: the editor's preview seats the planned crew, a
+    // kerbal in every titled seat (the pod's Pilot and Engineer; its
+    // untitled seat stays empty).
+    let (mut s, ids) = dialog("mass-editor", &[("pod", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    common::session::subscribe_craft(&mut s);
+    let crewed = common::session::last_craft(&s);
+    let start = |c: &tp::EditorCraft| c.stages.iter().find_map(|st| st.preview.as_ref().filter(|p| p.start_mass > 0.0).map(|p| p.start_mass)).unwrap();
+    assert!(crewed.stages.iter().any(|st| st.preview.as_ref().is_some_and(|p| p.delta_v > 0.0)), "a titled Flight Controls seat flies it");
+    seat_title(&mut s, ids[0], 0, "");
+    seat_title(&mut s, ids[0], 1, "");
+    let uncrewed = common::session::last_craft(&s);
+    assert!((start(&crewed) - start(&uncrewed) - 2.0 * kerbal_kg()).abs() < 1e-6, "{} {}", start(&crewed), start(&uncrewed));
+}
+
+#[test]
+fn the_launch_dialogs_figures_count_the_crew_picked() {
+    // CREW-16: LAUNCH_SETUP's mass and stage figures seat the draft's crew.
+    let (mut s, ids) = dialog("mass-dialog", &[("pod", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    let none = set_draft(&mut s, Some(&[]));
+    let one = set_draft(&mut s, Some(&[(ids[0], 0, "Jebediah Kerman")]));
+    let prefill = set_draft(&mut s, None);
+    assert!((one.mass - none.mass - kerbal_kg()).abs() < 1e-6, "{} {}", one.mass, none.mass);
+    assert!((prefill.mass - none.mass - 2.0 * kerbal_kg()).abs() < 1e-6, "{} {}", prefill.mass, none.mass);
+    let first = |l: &tp::LaunchSetup| l.stages.iter().find_map(|st| st.preview.as_ref().filter(|p| p.start_mass > 0.0).map(|p| p.start_mass)).unwrap();
+    assert!((first(&one) - first(&none) - kerbal_kg()).abs() < 1e-6);
 }

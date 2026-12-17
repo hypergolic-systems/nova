@@ -39,7 +39,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::catalog::{Catalog, Console, CraftDef, PartDef};
+use crate::catalog::{Catalog, CraftDef, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
 use crate::world::{Fate, Kerbal, Kinematics, PartId, Situation, Trait, VesselId, World};
@@ -222,7 +222,10 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
     let fired: Vec<StageId> = doc.stages.iter().filter(|s| s.parts.iter().any(|p| in_craft.contains(p))).map(|s| s.id).collect();
     let mut out: BTreeMap<StageId, StagePreview> = doc.stages.iter().map(|s| (s.id, StagePreview { stage: s.id, ..Default::default() })).collect();
 
-    let (mut world, v) = scratch_launch(catalog, &craft)?;
+    // The planned crew (CREW-16): a kerbal in every titled seat, as the
+    // pre-fill would seat them.
+    let planned: Vec<(usize, u32)> = crate::crew::seat_rows(catalog, &craft, &[]).iter().filter(|r| !r.title.is_empty()).map(|r| (r.index, r.seat)).collect();
+    let (mut world, v) = scratch_launch(catalog, &craft, &planned)?;
     world.vessels.get_mut(&v).ok_or("no vessel")?.throttle = 1.0;
     let bodies = nova_sim::Ephemeris::new(Vec::new());
     let mut sims = Sims::with_workers(1);
@@ -237,37 +240,37 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
     Ok(doc.stages.iter().filter_map(|s| out.remove(&s.id)).collect())
 }
 
-/// The craft launched into a world of its own, nowhere: what a preview
-/// burns.
+/// The craft launched into a world of its own, nowhere, with a kerbal in
+/// each of `crew`'s seats ((part index in the craft, seat)): what a
+/// preview burns.
 ///
-/// The burn assumes the craft is flown: a stand-in pilot sits at its first
-/// Flight Controls, so that a crewed command pod's engines answer the
-/// throttle as they will with a pilot aboard (STAGE-29). Who
-/// flies it is chosen at launch, after the figures.
-fn scratch_launch(catalog: &Catalog, craft: &CraftDef) -> Result<(World, VesselId), String> {
+/// Each kerbal weighs what a kerbal weighs (CREW-16), so the figures count
+/// the crew. They are stand-ins, every one a pilot: the burn assumes the
+/// craft is flown (STAGE-29), so a crewed command pod's engines answer
+/// the throttle wherever a kerbal sits at its Flight Controls. Who flies
+/// it is chosen at launch, after the figures.
+fn scratch_launch(catalog: &Catalog, craft: &CraftDef, crew: &[(usize, u32)]) -> Result<(World, VesselId), String> {
     let mut world = World::new("preview");
+    world.kerbal_mass_kg = catalog.kerbal_mass_kg();
     let v = world.launch_craft(catalog, craft, nowhere()).map_err(|e| e.to_string())?;
-    let pilot = Kerbal { name: "Preview Pilot".into(), r#trait: Trait::Pilot, gender: 0, veteran: false, fate: Fate::Alive };
-    let seat = world.vessels.get_mut(&v).and_then(|vessel| {
-        vessel.parts.iter_mut().find_map(|p| {
-            let at = p.def()?.seats.iter().position(|s| s.console == Some(Console::Flight))?;
-            p.crew.get_mut(at)
-        })
-    });
-    if let Some(seat) = seat {
-        *seat = Some(pilot.name.clone());
-        world.roster.push(pilot);
+    let mut seated = Vec::new();
+    for (i, (part, seat)) in crew.iter().enumerate() {
+        let name = format!("Preview Crew {}", i + 1);
+        world.roster.push(Kerbal { name: name.clone(), r#trait: Trait::Pilot, gender: 0, veteran: false, fate: Fate::Alive });
+        seated.push((*part, *seat, name));
     }
+    world.seat_crew(v, &seated).map_err(|e| e.to_string())?;
     Ok((world, v))
 }
 
 /// What a craft that is not the editor's document gives (the Launch
-/// dialog's composed vehicle): each stage's figures, in firing order, as
-/// [`vessel_stages`] gives them for the vessel it launches as, and its mass
-/// at launch, kg.
-pub fn craft_stages(catalog: &Catalog, craft: &CraftDef) -> Result<(Vec<StagePreview>, f64), String> {
-    let (world, v) = scratch_launch(catalog, craft)?;
-    let mass = world.vessels.get(&v).map_or(0.0, |x| x.mass(world.ut));
+/// dialog's composed vehicle) with a kerbal in each of `crew`'s seats
+/// ((part index in the craft, seat)): each stage's figures, in firing
+/// order, as [`vessel_stages`] gives them for the vessel it launches as,
+/// and its mass at launch, kg.
+pub fn craft_stages(catalog: &Catalog, craft: &CraftDef, crew: &[(usize, u32)]) -> Result<(Vec<StagePreview>, f64), String> {
+    let (world, v) = scratch_launch(catalog, craft, crew)?;
+    let mass = world.vessel_mass(v);
     let figures = vessel_stages(&world, v);
     match figures.problem {
         Some(why) => Err(why),
@@ -353,8 +356,10 @@ pub fn vessel_stages(world: &World, vessel: VesselId) -> VesselFigures {
 
 fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePreview, Vec<StagePreview>), String> {
     let mut scratch = World::new("preview");
-    // Whoever is aboard flies it as they would (STAGE-29).
+    // Whoever is aboard flies it as they would (STAGE-29), and weighs what
+    // they weigh (CREW-16).
     scratch.roster = world.roster.clone();
+    scratch.kerbal_mass_kg = world.kerbal_mass_kg;
     scratch.ut = world.ut;
     scratch.next_vessel_id = world.next_vessel_id;
     scratch.next_part_id = world.next_part_id;
@@ -394,7 +399,7 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
 /// Burn the vessel's current stage until the next stage that drops tanks
 /// would be fired, or nothing gives thrust.
 fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: VesselId, p: &mut StagePreview) -> Result<(), String> {
-    let mass = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.mass(w.ut));
+    let mass = |w: &World| w.vessel_mass(v);
     let thrust = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.thrust()).sum::<f64>());
     p.start_mass = mass(world);
     // The tanks whose emptying ends the stage: those the next firing that
@@ -424,7 +429,7 @@ fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, 
             first = false;
         }
         let m0 = mass(world);
-        let rate = -world.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.mass(world.ut).rate).sum::<f64>());
+        let rate = -world.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.mass(world.ut, world.kerbal_mass_kg).rate).sum::<f64>());
         let next = sims.next_event(v).filter(|t| t.is_finite() && *t > world.ut).unwrap_or(started + MAX_BURN).min(started + MAX_BURN);
         let ut = world.ut;
         sims.advance(world, bodies, next);

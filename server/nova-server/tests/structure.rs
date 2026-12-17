@@ -263,7 +263,7 @@ fn staging_a_decoupler_splits_the_servers_world_at_once_and_the_directive_carrie
     assert_eq!(rig.vessel(v).stages.iter().map(|s| s.parts.clone()).collect::<Vec<_>>(), vec![vec![parts[3]]], "the upper engine is next");
     assert!(rig.vessel(new).stages.is_empty());
     // Mass and parts are conserved by the server's own split.
-    let mass = |w: &World| w.vessels.values().map(|x| x.mass(w.ut)).sum::<f64>();
+    let mass = |w: &World| w.vessels.keys().map(|id| w.vessel_mass(*id)).sum::<f64>();
     assert!((mass(rig.world()) - mass(&world_before)).abs() < 1e-9);
 
     // The next frame output restates both vessels in full.
@@ -704,7 +704,7 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     );
     let split = frame_output(&out).event_results[0].clone();
     let (small, large) = (split.vessels[1].vessel, split.vessels[2].vessel);
-    assert!(rig.vessel(large).mass(rig.world().ut) > rig.vessel(probe).mass(rig.world().ut));
+    assert!(rig.world().vessel_mass(large) > rig.world().vessel_mass(probe));
     let roster = &rig.world().roster;
     assert!(!rig.vessel(large).controllable(roster) && !rig.vessel(small).controllable(roster) && rig.vessel(probe).controllable(roster));
     assert_eq!(rig.world().active_vessel, probe);
@@ -807,7 +807,7 @@ fn the_choice_of_active_vessel_is_the_servers_on_every_timeline() {
     // not the booster separated long ago, which is no piece of it and is
     // heavier than either. No wreckage is flown: the flight ends.
     let upper = results[0].vessels[2].vessel;
-    assert!(rig.vessel(booster).mass(rig.world().ut) > rig.vessel(upper).mass(rig.world().ut));
+    assert!(rig.world().vessel_mass(booster) > rig.world().vessel_mass(upper));
     assert_eq!(rig.world().active_vessel, 0);
     assert_eq!(rig.world().scene, nova_server::world::Scene::TrackingStation);
     assert!(active_directives(&out).is_empty());

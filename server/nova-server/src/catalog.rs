@@ -737,9 +737,14 @@ pub struct Catalog {
     /// how long the deploy animation takes (`ReportPartGeometry`).
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
 
+    /// What a kerbal weighs, kg (`Crew/kerbal.toml`); `None` when no file
+    /// says.
+    kerbal_mass: Option<f64>,
+
     /// What is wrong with the definition files. Not empty: no game starts.
     problems: Vec<String>,
-    /// Definitions that are not in use because their part does not exist.
+    /// Definitions that are not in use because their part does not exist,
+    /// and a kerbal's mass that no file gives.
     warnings: Vec<String>,
     /// Where it was read from, for messages.
     origin: String,
@@ -770,6 +775,12 @@ impl Catalog {
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
         self.parts.insert(name.to_string(), Arc::new(part));
         true
+    }
+
+    /// What one kerbal adds to the part they sit in, kg (crew.md CREW-16):
+    /// Nova's data, or nothing if no file gives it.
+    pub fn kerbal_mass_kg(&self) -> f64 {
+        self.kerbal_mass.unwrap_or(0.0)
     }
 
     /// The simulated part with this KSP name.
@@ -854,6 +865,7 @@ impl Catalog {
             definitions: read.parts,
             extracted: read.attach_nodes,
             groups: read.groups,
+            kerbal_mass: read.kerbal_mass_kg,
             problems: read.problems,
             origin: origin.to_string(),
             ..Default::default()
@@ -923,6 +935,9 @@ impl Catalog {
     fn rebuild(&mut self) {
         self.parts.clear();
         self.warnings.clear();
+        if self.kerbal_mass.is_none() && self.problems.is_empty() {
+            self.warnings.push(format!("no file gives a kerbal's mass ([kerbal], in Crew/kerbal.toml, under {}): kerbals weigh nothing", self.origin));
+        }
         for def in &self.definitions {
             let exists = match (&self.reported, &self.configs) {
                 (Some(loaded), _) => loaded.contains_key(&def.name),
@@ -1138,6 +1153,7 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
 /// The fixture's Nova side, compiled in: its definition files, at the
 /// paths they have below the fixture GameData.
 pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
+    ("Nova/Data/Crew/kerbal.toml", include_str!("../fixtures/GameData/Nova/Data/Crew/kerbal.toml")),
     ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
     ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),

@@ -217,6 +217,26 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
 }
 
 #[test]
+fn a_kerbal_weighs_what_novas_data_says() {
+    // CREW-16: Crew/kerbal.toml, in what Nova ships and in the fixture.
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    assert_eq!(shipped.kerbal_mass_kg(), 45.0);
+    assert_eq!(Catalog::builtin().kerbal_mass_kg(), 45.0);
+    assert_eq!(std::fs::read_to_string(shipped_definitions().join("Crew/kerbal.toml")).unwrap(), FIXTURE_DEFINITIONS.iter().find(|(p, _)| *p == "Nova/Data/Crew/kerbal.toml").unwrap().1);
+
+    // Definitions with no crew file: kerbals weigh nothing, and the server
+    // says so once; games proceed.
+    let definitions = copy_dir(&slice_definitions(), "no-crew");
+    std::fs::remove_file(definitions.join("Crew/kerbal.toml")).unwrap();
+    let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &[definitions, extracted_definitions()]);
+    assert_eq!(c.problems(), &[] as &[String]);
+    assert_eq!(c.kerbal_mass_kg(), 0.0);
+    assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
+    assert!(c.warnings()[0].contains("no file gives a kerbal's mass"), "{}", c.warnings()[0]);
+    assert!(c.craft("slice").is_some());
+}
+
+#[test]
 fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     // What Nova ships, by itself: sound. A file that is wrong in any way
     // (an unknown key, a resource or propellant nobody defines, a tank that
