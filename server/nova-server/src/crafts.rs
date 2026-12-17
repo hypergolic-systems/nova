@@ -62,6 +62,14 @@
 //! Firing order: the engine. The stack is placed by attach nodes as
 //! `slice` is; the radial parts as stock's editor puts a part on a
 //! surface ([`on_surface`]).
+//!
+//! `drop`: a Mk16 parachute on an OKTO probe core, for bringing a probe
+//! down through the air in KSP (aero.md AERO-16, AERO-17). Firing order:
+//! the chute. Stacked by attach nodes as `slice` is, and rooted at the
+//! core. Nova has no design
+//! for the Mk16; the KSP harness gives it a stand-in definition
+//! (`tools/ksp-harness/fixtures/aero`), and with none the craft is not
+//! offered.
 
 use nova_proto::save as pb;
 
@@ -70,6 +78,7 @@ use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
 pub const ATTITUDE_STOCK: &str = "attitude-stock";
+pub const DROP: &str = "drop";
 
 /// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
 /// the LV-909's 4:5 by volume, in round numbers.
@@ -373,6 +382,37 @@ pub fn add_known(catalog: &mut Catalog) {
     if let Some(craft) = attitude_stock(catalog) {
         catalog.insert_craft(craft);
     }
+    if let Some(craft) = drop(catalog) {
+        catalog.insert_craft(craft);
+    }
+}
+
+/// The `drop` craft: stacked chute first, then rooted at the probe core,
+/// as the editor roots a craft at its first command part. The chute hangs
+/// on the core's top node by its bottom node.
+fn drop(catalog: &Catalog) -> Option<CraftDef> {
+    let stacked = stack(catalog, DROP, "Nova Drop", &[("parachuteSingle", Some(0)), ("probeCoreOcto.v2", None)])?;
+    let [chute, core] = <[CraftPart; 2]>::try_from(stacked.parts).ok()?;
+    let at = |p: &CraftPart| p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+    let (c, k) = (at(&chute), at(&core));
+    let joint = core.placement.attachment?;
+    let core = CraftPart {
+        parent: None,
+        placement: Placement { org_pos: Some(pb::Vec3 { x: 0.0, y: 0.0, z: 0.0 }), attachment: None, ..core.placement },
+        ..core
+    };
+    let chute = CraftPart {
+        parent: Some(0),
+        placement: Placement {
+            org_pos: Some(pb::Vec3 { x: c[0] - k[0], y: c[1] - k[1], z: c[2] - k[2] }),
+            attachment: Some(pb::Attachment { parent_node_index: joint.child_node_index, child_node_index: joint.parent_node_index, ..joint }),
+            ..chute.placement
+        },
+        ..chute
+    };
+    let parts = vec![core, chute];
+    let root_height = root_height_from_nodes(catalog, &parts);
+    Some(CraftDef { parts, root_height, ..stacked })
 }
 
 fn attitude_stock(catalog: &Catalog) -> Option<CraftDef> {

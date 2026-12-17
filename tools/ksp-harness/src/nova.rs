@@ -1282,7 +1282,7 @@ fn reported_meshes(ctx: &mut Ctx) -> Result<BTreeMap<(String, String), cp::PartM
 }
 
 /// Standard base64, padded (C#'s `Convert.ToBase64String`).
-fn base64(text: &str) -> Result<Vec<u8>> {
+pub(crate) fn base64(text: &str) -> Result<Vec<u8>> {
     let value = |c: u8| -> Result<u32> {
         Ok(match c {
             b'A'..=b'Z' => c - b'A',
@@ -1882,23 +1882,23 @@ const LVT45_GIMBAL_DEG: f64 = 3.0;
 /// evaluator: its control reference (stock's `ReferenceTransform`, which
 /// the client sets to the server's control point) and its motion in that
 /// reference's axes.
-struct Motion {
-    ut: f64,
+pub(crate) struct Motion {
+    pub(crate) ut: f64,
     /// The reference's rotation in the world, Unity's (x, y, z, w).
-    rotation: [f64; 4],
+    pub(crate) rotation: [f64; 4],
     /// Rad/s in stock's sense of the input that would make it: positive
     /// pitch, yaw and roll. Stock's own wheel and RCS push the angular
     /// velocity `ReferenceTransform.rotation * -(pitch, roll, yaw)` in
     /// Unity's axes (ModuleReactionWheel, ModuleRCS), so this is Unity's
     /// angular velocity in the reference's axes as (-x, -z, -y).
-    turn: [f64; 3],
+    pub(crate) turn: [f64; 3],
     /// Acceleration other than gravity, m/s², along the reference's
     /// protocol axes: +x right, +y ventral (KSP's "down"), +z forward,
     /// which are Unity's +x, +z, +y.
-    push: [f64; 3],
+    pub(crate) push: [f64; 3],
 }
 
-fn motion(ctx: &mut Ctx) -> Result<Motion> {
+pub(crate) fn motion(ctx: &mut Ctx) -> Result<Motion> {
     let code = "var v = FlightGlobals.ActiveVessel; var r = v.ReferenceTransform.rotation; var q = Quaternion.Inverse(r); \
         var w = q * v.rootPart.rb.angularVelocity; var a = q * (Vector3)(v.acceleration - v.graviticAcceleration); \
         new double[] { Planetarium.GetUniversalTime(), r.x, r.y, r.z, r.w, w.x, w.y, w.z, a.x, a.y, a.z }";
@@ -1910,7 +1910,7 @@ fn motion(ctx: &mut Ctx) -> Result<Motion> {
 }
 
 /// A C# expression evaluated in KSP (`nova op=eval`), as numbers.
-fn eval_numbers(ctx: &mut Ctx, code: &str) -> Result<Vec<f64>> {
+pub(crate) fn eval_numbers(ctx: &mut Ctx, code: &str) -> Result<Vec<f64>> {
     let out = nova(ctx, "eval", json!({"code": code, "depth": 2}))?;
     if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
         bail!("the evaluation failed: {}", out["error"]);
@@ -1920,12 +1920,12 @@ fn eval_numbers(ctx: &mut Ctx, code: &str) -> Result<Vec<f64>> {
 }
 
 /// Degrees between two rotations.
-fn degrees_between(a: [f64; 4], b: [f64; 4]) -> f64 {
+pub(crate) fn degrees_between(a: [f64; 4], b: [f64; 4]) -> f64 {
     let d = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0);
     (2.0 * d.acos()).to_degrees()
 }
 
-fn norm3(v: [f64; 3]) -> f64 {
+pub(crate) fn norm3(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
@@ -1934,7 +1934,7 @@ fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// Wait for KSP's clock to reach `ut`.
-fn until_ut(ctx: &mut Ctx, ut: f64) -> Result<()> {
+pub(crate) fn until_ut(ctx: &mut Ctx, ut: f64) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     while f(&ctx.driver.status()?["ut"]) < ut {
         ctx.ksp.check_alive()?;
@@ -1951,7 +1951,7 @@ fn until_ut(ctx: &mut Ctx, ut: f64) -> Result<()> {
 /// server's answer to reach KSP and stock's smoothed acceleration to
 /// follow. Returns a reading from before, the two readings and KSP's
 /// vessels between them.
-fn hold(ctx: &mut Ctx, input: Value, secs: f64) -> Result<(Motion, Motion, Value, Motion)> {
+pub(crate) fn hold(ctx: &mut Ctx, input: Value, secs: f64) -> Result<(Motion, Motion, Value, Motion)> {
     // Stock's acceleration is smoothed over many frames: let what came
     // before pass out of it.
     let t = f(&ctx.driver.status()?["ut"]);
@@ -2036,11 +2036,11 @@ fn burn_for(ctx: &mut Ctx, id: u32, engine: u32, from: [f64; 4], secs: f64) -> R
     }
 }
 
-fn part<'a>(v: &'a Value, id: u32) -> Result<&'a Value> {
+pub(crate) fn part<'a>(v: &'a Value, id: u32) -> Result<&'a Value> {
     v["parts"].as_array().and_then(|a| a.iter().find(|p| f(&p["id"]) as u32 == id)).ok_or_else(|| anyhow!("no part {id} in {v}"))
 }
 
-fn numbers(v: &Value) -> Vec<f64> {
+pub(crate) fn numbers(v: &Value) -> Vec<f64> {
     v.as_array().map(|a| a.iter().map(f).collect()).unwrap_or_default()
 }
 

@@ -103,12 +103,12 @@ fn circular(radius: f64, phase: f64) -> OrbitalElements {
 
 /// Ask the server for a scene, as a building click does, and wait for KSP
 /// to be in it with the desired world applied.
-fn enter(ctx: &mut Ctx, scene: &str) -> Result<()> {
+pub(crate) fn enter(ctx: &mut Ctx, scene: &str) -> Result<()> {
     command_ok(ctx, "request_scene", "request_scene", json!({"scene": scene}))?;
     arrive(ctx, scene)
 }
 
-fn arrive(ctx: &mut Ctx, scene: &str) -> Result<()> {
+pub(crate) fn arrive(ctx: &mut Ctx, scene: &str) -> Result<()> {
     let mut conds = vec![format!("scene=={scene}"), "transitioning==false".to_string()];
     if scene == "FLIGHT" {
         conds.push("flight_ready==true".into());
@@ -240,7 +240,7 @@ fn elements_of(v: &Value) -> OrbitalElements {
 }
 
 /// The body table as the mod reports it, as the server takes it.
-fn ephemeris_of(bodies: &Value) -> Result<Ephemeris> {
+pub(crate) fn ephemeris_of(bodies: &Value) -> Result<Ephemeris> {
     let defs: Vec<cp::BodyDef> = bodies["bodies"]
         .as_array()
         .ok_or_else(|| anyhow!("no bodies"))?

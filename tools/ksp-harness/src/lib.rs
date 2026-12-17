@@ -17,6 +17,7 @@ pub mod driver;
 pub mod nova;
 pub mod nova_debug;
 pub mod nova_editor;
+pub mod nova_aero;
 pub mod nova_fleet;
 pub mod process;
 pub mod scenario;
