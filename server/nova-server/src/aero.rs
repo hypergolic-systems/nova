@@ -79,12 +79,13 @@ fn axial_swap(v: [f64; 3]) -> [f64; 3] {
     [-v[0], -v[2], -v[1]]
 }
 
-/// The aerodynamic moment about `com` the attitude prediction steps
+/// The aerodynamic moment the attitude prediction steps and SAS takes out
 /// (architecture §5.1, D27; control.md CTL-10), N m in root protocol axes,
-/// as a function of the vessel's state: `air_velocity` is the vessel's
-/// velocity through the air and the state's angular velocity is
-/// inertial, both turned into the root's axes by the state's rotation;
-/// `com` is in root protocol axes ([`crate::attitude::mass::mass_props`]);
+/// as a function of the vessel's state and the centre of mass it is taken
+/// about: `air_velocity` is the vessel's velocity through the air and the
+/// state's angular velocity is inertial, both turned into the root's axes
+/// by the state's rotation; the centre of mass is in root protocol axes
+/// ([`crate::attitude::mass::MassProps::com`]);
 /// `exhaust` and `chutes` by part id, as [`nova_aero::eval::evaluate`]
 /// takes them. Steady: a wing's stall hysteresis is KSP's to keep, and a
 /// prediction over a few steps does not need it. A moment that is not
@@ -94,12 +95,11 @@ pub fn prediction_torque<'a>(
     model: &'a Model,
     air: Air,
     air_velocity: [f64; 3],
-    com: [f64; 3],
     exhaust: BTreeMap<u32, f64>,
     chutes: BTreeMap<u32, f64>,
-) -> impl Fn(&crate::attitude::sas::State) -> [f64; 3] + 'a {
-    let com = polar_swap(com);
-    move |s| {
+) -> impl Fn(&crate::attitude::sas::State, [f64; 3]) -> [f64; 3] + 'a {
+    move |s, com| {
+        let com = polar_swap(com);
         let back = crate::world::quat_conj(quat_unit(s.rotation));
         let velocity = polar_swap(crate::world::quat_rotate(back, air_velocity));
         let spin = axial_swap(crate::world::quat_rotate(back, s.angular_velocity));
@@ -1047,7 +1047,7 @@ mod tests {
         let through_air = crate::world::quat_rotate(rotation, [150.0 * sin, 0.0, 150.0 * cos]);
         let spin = crate::world::quat_rotate(rotation, [0.1, 0.0, 0.0]);
         let com = [0.0, 0.0, 0.3];
-        let moment = prediction_torque(&model, air, through_air, com, BTreeMap::new(), BTreeMap::new());
+        let moment = prediction_torque(&model, air, through_air, BTreeMap::new(), BTreeMap::new());
         let state = crate::attitude::sas::State { rotation, angular_velocity: spin };
 
         // The same in KSP's axes (stack +Y, left-handed), stated directly:
@@ -1058,7 +1058,7 @@ mod tests {
         let mut states = BTreeMap::new();
         let (_, m) = nova_aero::eval::evaluate(&model, &air, [150.0 * sin, 150.0 * cos, 0.0], [-0.1, 0.0, 0.0], [0.0, 0.3, 0.0], &BTreeMap::new(), &BTreeMap::new(), &mut states, true);
         let expected = [-m[0], -m[2], -m[1]];
-        let got = moment(&state);
+        let got = moment(&state, com);
         for k in 0..3 {
             assert!((got[k] - expected[k]).abs() <= 1e-9 * (1.0 + expected[k].abs()), "{got:?} vs {expected:?}");
         }
@@ -1067,7 +1067,7 @@ mod tests {
         // fins turn it toward +X, about the root's +Y, and about nothing
         // else.
         let still = crate::attitude::sas::State { rotation, angular_velocity: [0.0; 3] };
-        let back = moment(&still);
+        let back = moment(&still, com);
         assert!(back[1] > 1.0, "turned back into the flow: {back:?}");
         assert!(back[0].abs() < 1e-6 * back[1] && back[2].abs() < 1e-6 * back[1], "only about +Y: {back:?}");
     }

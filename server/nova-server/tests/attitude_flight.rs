@@ -220,18 +220,11 @@ fn gimbal_burn_straight() {
 /// held there each step (the scripted client owns its physics state), so
 /// that the flow does not change while its attitude is judged. Kicked 5°
 /// off, it settles back without lasting oscillation, as
-/// `sas_holds_after_kick` judges a settled hold.
-///
-/// Ignored: a finding (aero Task 18). The hold law (`attitude::sas`)
-/// steps the aerodynamic moment in its prediction but does not counter it:
-/// the moment is left to the rate loop as a disturbance, and the loop's
-/// stiffness (inertia × K_v × k, about 17.5 kN m/rad for this craft) is
-/// below the air's destabilising stiffness at this dynamic pressure (about
-/// 24 kN m/rad), so the craft turns away before the integral can act.
-/// With the predicted moment subtracted from SAS's torque (a trial, not
-/// made) it passes.
+/// `sas_holds_after_kick` judges a settled hold. The air is unstable for
+/// this craft at this dynamic pressure (its destabilising stiffness is
+/// above the hold loop's): SAS holds because it takes out the moment it
+/// foresees, not because its loop outlasts it.
 #[test]
-#[ignore = "finding: SAS does not counter the predicted aerodynamic moment (see the doc comment)"]
 fn sas_holds_against_an_aerodynamic_moment_four_steps_late() {
     use common::aero_flight::{model_load_at, put};
     use nova_scripted_client::physics::{self, quat_exp, IDENTITY};

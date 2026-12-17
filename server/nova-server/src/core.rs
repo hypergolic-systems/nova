@@ -488,8 +488,7 @@ fn aero_moment<'a>(
     bodies: &nova_sim::Ephemeris,
     v: &Vessel,
     ut: f64,
-    kerbal_kg: f64,
-) -> Option<impl Fn(&attitude::sas::State) -> [f64; 3] + 'a> {
+) -> Option<impl Fn(&attitude::sas::State, [f64; 3]) -> [f64; 3] + 'a> {
     let (model, _) = models.get(v.id)?;
     if !crate::aero::model_is_of(model, v) {
         return None;
@@ -501,10 +500,9 @@ fn aero_moment<'a>(
     if air.density_kg_m3.is_nan() || air.density_kg_m3 <= 0.0 {
         return None;
     }
-    let com = attitude::mass::mass_props(v, ut, kerbal_kg).com;
     let exhaust = v.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
     let chutes = v.parts.iter().filter_map(|p| p.chute_share(ut).map(|l| (p.id, l.at(ut, 1.0)))).collect();
-    Some(crate::aero::prediction_torque(model, air, crate::aero::air_velocity(body, &v.kinematics), com, exhaust, chutes))
+    Some(crate::aero::prediction_torque(model, air, crate::aero::air_velocity(body, &v.kinematics), exhaust, chutes))
 }
 
 /// Answers worked out for a structure the vessel no longer has are dropped
@@ -2761,10 +2759,11 @@ impl Core {
             let allocation = if unpacked.contains(id) {
                 let input = (*id == *active_vessel).then_some(input);
                 // The moment its model gives in the air where it is, which
-                // the prediction steps (architecture §5.1).
-                match aero_moment(models, bodies, v, *ut, *kerbal_mass_kg) {
+                // the prediction steps (architecture §5.1) and SAS takes out
+                // (CTL-10).
+                match aero_moment(models, bodies, v, *ut) {
                     Some(moment) => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &moment),
-                    None => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &|_| [0.0; 3]),
+                    None => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &|_, _| [0.0; 3]),
                 }
             } else {
                 v.attitude.authority = Authority::default();
