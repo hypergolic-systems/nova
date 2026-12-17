@@ -3655,7 +3655,7 @@ impl Core {
             simulated.len(),
             self.catalog.origin(),
             self.catalog.parts().filter(|p| p.stand_in).count(),
-            self.catalog.warnings().len(),
+            self.catalog.not_in_use(),
             self.catalog.crafts().count(),
             bodies.len()
         );

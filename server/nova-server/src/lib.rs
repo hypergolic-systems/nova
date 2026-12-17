@@ -13,6 +13,7 @@
 //!   definitions and what KSP says of its parts.
 //! - [`defs`]: Nova's definition files (TOML): parts, resources, extracted
 //!   attach nodes.
+//! - [`meshes`]: part meshes from KSP's model files; FAR's choice of colliders or renderers.
 //! - [`craft`]: the craft document open in the editor: structure, staging, configuration.
 //! - [`staging`]: a firing order and the commands that change it, for the editor and a flight.
 //! - [`crafts`]: fixture crafts, for tests and development.
@@ -35,6 +36,7 @@ pub mod crafts;
 pub mod defs;
 pub mod ksp_log;
 pub mod logging;
+pub mod meshes;
 pub mod net;
 pub mod orbit;
 pub mod pool;

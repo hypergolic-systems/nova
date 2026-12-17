@@ -123,9 +123,22 @@ fn stack_y(craft: &nova_server::catalog::CraftDef) -> Vec<f64> {
     craft.parts.iter().map(|p| p.placement.org_pos.as_ref().unwrap().y as f64).collect()
 }
 
+/// The stock-shaped install has no model files: each of its parts has no
+/// shape for the air, a warning each, and the game goes on (plan Review
+/// Focus 1). Every other warning is one these tests are about.
+fn shapeless(warning: &str) -> bool {
+    warning.contains("has no shape for the air")
+}
+
+/// The warnings that are not [`shapeless`] ones.
+fn definition_warnings(warnings: &[String]) -> Vec<String> {
+    warnings.iter().filter(|w| !shapeless(w)).cloned().collect()
+}
+
 fn no_warnings(server: &TestServer) {
     let log = server.process.log_text();
-    assert!(!log.contains("\"WARN\"") && !log.contains("\"ERROR\""), "{log}");
+    let wrong: Vec<&str> = log.lines().filter(|l| (l.contains("\"WARN\"") && !shapeless(l)) || l.contains("\"ERROR\"")).collect();
+    assert!(wrong.is_empty(), "{log}");
 }
 
 // ---- Reading definitions ---------------------------------------------------
@@ -317,7 +330,13 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
 fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them() {
     // On an install shaped like stock's, with the extracted attach nodes.
     let c = stock_catalog();
-    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
+    assert_eq!((c.problems(), definition_warnings(c.warnings())), (&[] as &[String], Vec::new()));
+    // No model files there: each part has no shape, and says so.
+    assert_eq!(c.warnings().len(), 7, "{:?}", c.warnings());
+    for name in SLICE_PARTS {
+        assert!(c.part(name).unwrap().shapes.is_empty());
+        assert!(c.warnings().iter().any(|w| shapeless(w) && w.contains(&format!("{name:?}"))), "{name}");
+    }
     assert_eq!(c.parts().count(), 7, "the strut has a PART config and no definition: it is not simulated");
     assert!(c.part("strutCube").is_none());
     let part = |name: &str| c.part(name).unwrap();
@@ -867,7 +886,7 @@ fn a_report_is_answered_with_the_parts_the_server_simulates() {
     let result = send_report(&mut c, r);
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.warnings, install.problems), (Vec::<String>::new(), Vec::<String>::new()));
+    assert_eq!((definition_warnings(&install.warnings), install.problems), (Vec::<String>::new(), Vec::<String>::new()));
     let mut names: Vec<&str> = install.parts.iter().map(|p| p.name.as_str()).collect();
     names.sort_unstable();
     let mut expected = SLICE_PARTS.to_vec();
@@ -896,13 +915,14 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
     assert_eq!(result.status, cp::Status::Ok as i32, "not a refusal: {}", result.message);
     let install = result.install.unwrap();
     assert_eq!(install.problems, Vec::<String>::new());
-    assert_eq!(install.warnings.len(), 1, "{:?}", install.warnings);
-    let warning = &install.warnings[0];
+    let warnings = definition_warnings(&install.warnings);
+    assert_eq!(warnings.len(), 1, "{:?}", install.warnings);
+    let warning = &warnings[0];
     assert!(warning.contains("/Parts/Stock/fuelTank.toml: defines part \"fuelTank\", which KSP did not load; the definition is not used"), "{warning}");
     assert_eq!(install.parts.len(), 6);
     assert!(install.parts.iter().all(|p| p.name != "fuelTank"), "the part is not handed over as simulated");
     let log = server.process.log_text();
-    let warned: Vec<&str> = log.lines().filter(|l| l.contains("\"WARN\"")).collect();
+    let warned: Vec<&str> = log.lines().filter(|l| l.contains("\"WARN\"") && !shapeless(l)).collect();
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].contains("fuelTank.toml") && warned[0].contains("fuelTank") && !log.contains("\"ERROR\""), "{}", warned[0]);
 
@@ -912,7 +932,7 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
 
     // A KSP that has it: the warning is gone and the craft is back.
     let result = send_report(&mut c, report(&gamedata));
-    assert_eq!(result.install.unwrap().warnings, Vec::<String>::new());
+    assert_eq!(definition_warnings(&result.install.unwrap().warnings), Vec::<String>::new());
     c.launch("slice").unwrap();
 }
 
@@ -926,9 +946,10 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     let dirs = [definitions.clone(), extracted_definitions()];
     let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
     assert_eq!(c.problems(), &[] as &[String], "a missing part is not a wrong file");
-    assert_eq!(c.warnings().len(), 2, "{:?}", c.warnings());
-    assert!(c.warnings()[0].ends_with("Parts/ghost.toml: defines part \"ghostPart\", which no PART config defines; the definition is not used"), "{}", c.warnings()[0]);
-    assert!(c.warnings()[1].contains("Parts/underscore.toml: defines part \"Decoupler_1\", which no PART config defines (KSP's name for it is \"Decoupler.1\")"), "{}", c.warnings()[1]);
+    let warnings = definition_warnings(c.warnings());
+    assert_eq!(warnings.len(), 2, "{:?}", c.warnings());
+    assert!(warnings[0].ends_with("Parts/ghost.toml: defines part \"ghostPart\", which no PART config defines; the definition is not used"), "{}", warnings[0]);
+    assert!(warnings[1].contains("Parts/underscore.toml: defines part \"Decoupler_1\", which no PART config defines (KSP's name for it is \"Decoupler.1\")"), "{}", warnings[1]);
     assert!(c.part("ghostPart").is_none() && c.part("Decoupler_1").is_none());
     assert_eq!(c.parts().count(), 7, "the rest are in use");
     assert!(c.craft("slice").is_some());
@@ -945,8 +966,9 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     loaded.push(cp::LoadedPart { name: "ghostPart".into(), ..Default::default() });
     c.accept_report(&loaded, &[], &Default::default()).unwrap();
     assert!(c.reported());
-    assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
-    assert!(c.warnings()[0].contains("\"Decoupler_1\", which KSP did not load (KSP's name for it is \"Decoupler.1\")"));
+    let warnings = definition_warnings(c.warnings());
+    assert_eq!(warnings.len(), 1, "{:?}", c.warnings());
+    assert!(warnings[0].contains("\"Decoupler_1\", which KSP did not load (KSP's name for it is \"Decoupler.1\")"));
     let ghost = c.part("ghostPart").unwrap();
     assert_eq!(ghost.title, "ghostPart", "a part with no config the server read is called by its name");
 

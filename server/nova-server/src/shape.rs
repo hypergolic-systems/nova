@@ -208,6 +208,41 @@ pub fn nodes_of(shape: &Shape) -> (Vec<AttachNode>, Option<AttachNode>) {
     }
 }
 
+/// Segments of a ring of a procedural part's shape for the air.
+const AERO_SEGMENTS: usize = 48;
+
+/// The ring the client draws a Payload Adapter as, below its top face, m
+/// (`plugins/Nova.Client/Shapes.cs`, `AdapterThickness`).
+pub const ADAPTER_THICKNESS: f64 = 0.05;
+
+/// A procedural part's shape for the air, in its axes, from its dimensions
+/// (the arguments as [`resolve`] takes them): the Payload's cylinder and
+/// tapers as closed frusta, the Adapter's ring as a short closed tube, as
+/// the client draws them. A procedural part's catalogue shape is never
+/// used.
+pub fn aero_mesh(def: &ShapeDef, dims: &ShapeValues) -> nova_aero::geometry::PartShape {
+    // (radius, height) from the bottom up; a radius of 0 is a pole.
+    let profile: Vec<(f64, f64)> = match resolve(def, dims) {
+        Shape::Payload(p) => {
+            let r = p.diameter / 2.0;
+            let mut profile = vec![(if p.bottom_taper > 0.0 { p.bottom_end / 2.0 } else { r }, 0.0)];
+            if p.bottom_taper > 0.0 {
+                profile.push((r, p.bottom_taper));
+            }
+            if p.top_taper > 0.0 && p.length - p.top_taper > p.bottom_taper {
+                profile.push((r, p.length - p.top_taper));
+            }
+            profile.push((if p.top_taper > 0.0 { p.top_end / 2.0 } else { r }, p.length));
+            profile
+        }
+        Shape::Adapter { diameter } => vec![(diameter / 2.0, -ADAPTER_THICKNESS), (diameter / 2.0, 0.0)],
+    };
+    if profile.iter().all(|(r, _)| *r <= 0.0) || profile.windows(2).all(|w| w[0].1 >= w[1].1) {
+        return nova_aero::geometry::PartShape::default();
+    }
+    nova_aero::geometry::revolve(&profile, AERO_SEGMENTS)
+}
+
 /// The Payload's radius at height `y` above its bottom face; `None` off
 /// its length.
 pub fn radius_at(p: &PayloadDims, y: f64) -> Option<f64> {
@@ -312,6 +347,27 @@ mod tests {
         assert_eq!(excess(&p, [0.5, 1.0, 0.5]), 0.0);
         assert!((excess(&p, [1.5, 1.0, 0.0]) - 0.5).abs() < 1e-9);
         assert!((excess(&p, [0.0, 4.25, 0.0]) - 0.25).abs() < 1e-9);
+    }
+
+    /// Decision 2: a procedural part's shape for the air is its
+    /// dimensions', as the client draws it.
+    #[test]
+    fn the_aero_mesh_is_the_shape_the_dimensions_give() {
+        let d = payload_def();
+        let shape = aero_mesh(&d, &ShapeValues::new());
+        let (lo, hi) = shape.bounds().unwrap();
+        // The default Payload: 2.5 m across, 4 m long, from its bottom face up.
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(close(lo, [-1.25, 0.0, -1.25]) && close(hi, [1.25, 4.0, 1.25]), "{lo:?}..{hi:?}");
+        // A pointed top taper: the top is a pole.
+        let tapered: ShapeValues = [(TOP_TAPER.to_string(), 0.5), (TOP_END.to_string(), 0.0)].into();
+        let shape = aero_mesh(&d, &tapered);
+        let top: Vec<_> = shape.vertices.iter().filter(|v| (v[1] - 4.0).abs() < 1e-9).collect();
+        assert_eq!(top, vec![&[0.0, 4.0, 0.0]]);
+        // The adapter: a ring of its diameter below its top face.
+        let adapter = ShapeDef { kind: ShapeKind::Adapter, dims: [(DIAMETER.to_string(), DimRange { min: 0.5, max: 5.0, default: 1.25 })].into() };
+        let (lo, hi) = aero_mesh(&adapter, &ShapeValues::new()).bounds().unwrap();
+        assert!(close(lo, [-0.625, -ADAPTER_THICKNESS, -0.625]) && close(hi, [0.625, 0.0, 0.625]), "{lo:?}..{hi:?}");
     }
 
     #[test]

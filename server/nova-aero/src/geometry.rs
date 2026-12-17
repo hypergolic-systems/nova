@@ -442,8 +442,9 @@ pub fn capsule_mesh(center: V3, radius: f64, height: f64, direction: usize) -> P
 
 /// A closed body of revolution about +Y, wound outward: `profile` is
 /// `(radius, y)` from the bottom to the top; a radius of 0 is a pole, and an
-/// end with a radius is closed by a flat cap.
-fn revolve(profile: &[(f64, f64)], segments: usize) -> PartShape {
+/// end with a radius is closed by a flat cap. `segments` vertices a ring
+/// (at least 3), the first at angle 0 on +X, turning toward +Z.
+pub fn revolve(profile: &[(f64, f64)], segments: usize) -> PartShape {
     let segments = segments.max(3);
     let mut vertices: Vec<V3> = Vec::new();
     let mut triangles: Vec<[usize; 3]> = Vec::new();

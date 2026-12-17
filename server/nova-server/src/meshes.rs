@@ -1,0 +1,651 @@
+//! Part meshes: the triangles a part's shape is made of, from KSP's own
+//! `.mu` model files (plan Decisions 2, 19, 20).
+//!
+//! A part's shape is a list of [`Placement`]s, each one mesh of a model
+//! file (or triangles given as they are) and where it sits in the part.
+//! Which meshes make a part, and where, is KSP's to say: it reports them
+//! once per install (a later task). With no KSP the server works the same
+//! list out of the part's `PART` config, as KSP's part loader builds the
+//! model ([`assemble_from_config`]). Either way the triangles come from the
+//! files through a [`MeshLibrary`], and [`choose`] takes FAR's choice of
+//! colliders or renderers.
+//!
+//! Files are read here and nowhere else, at startup
+//! ([`crate::catalog::Catalog::from_dirs`]) and, later, at the edge of the
+//! network; the core only ever holds triangles.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use nova_aero::geometry::{box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3};
+
+/// The most placements one part may have in one state (Decision 19).
+pub const MAX_MESHES_PER_PART: usize = 256;
+
+/// The largest model file read, bytes: stock's largest is a few megabytes.
+pub const MAX_MODEL_BYTES: u64 = 64 << 20;
+
+/// Unity's `TransparentFX` layer: meshes on it are not part of the
+/// renderers' bounds (FAR, study §1.1.3).
+pub const TRANSPARENT_FX_LAYER: i32 = 1;
+
+/// KSP's `PART` default `rescaleFactor` (`PartLoader.ParsePart`, line 1768).
+pub const DEFAULT_RESCALE_FACTOR: f64 = 1.25;
+
+/// The state of a part a shape is for (Decision 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ShapeKey {
+    /// A part that does not change shape, or one at its model's rest pose.
+    Fixed,
+    /// A deployable part at the start of its deploy animation.
+    Folded,
+    /// A deployable part at the end of its deploy animation.
+    Extended,
+}
+
+/// What a mesh is to Unity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MeshKind {
+    /// A `MeshFilter`'s mesh with a `MeshRenderer` on the same object.
+    Renderer,
+    /// A `SkinnedMeshRenderer`'s mesh.
+    Skinned,
+    MeshCollider,
+    BoxCollider,
+    SphereCollider,
+    CapsuleCollider,
+}
+
+impl MeshKind {
+    fn is_collider(self) -> bool {
+        !matches!(self, MeshKind::Renderer | MeshKind::Skinned)
+    }
+}
+
+/// Where a mesh's triangles are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MeshSource {
+    /// In a model file: its GameData URL without `.mu`, the object's path
+    /// (child indices from the model's root object, file order), and which
+    /// component of the placement's kind on that object (0 for a renderer).
+    File { model: String, path: Vec<u32>, component: u32 },
+    /// Given as they are, already in the part's axes.
+    Triangles(PartShape),
+}
+
+/// One mesh of a part and where it sits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub kind: MeshKind,
+    pub source: MeshSource,
+    /// From the mesh's own space to the part's axes; the identity for
+    /// [`MeshSource::Triangles`].
+    pub to_part: Affine,
+    /// The object's Unity layer.
+    pub layer: i32,
+    /// A collider that is a trigger.
+    pub trigger: bool,
+    /// The object's name, for messages.
+    pub object: String,
+}
+
+/// A placement's triangles, in the part's axes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    pub kind: MeshKind,
+    pub layer: i32,
+    pub trigger: bool,
+    pub shape: PartShape,
+}
+
+/// The model files the server reads triangles from: a GameData directory,
+/// or the fixture's models compiled into the server
+/// ([`crate::catalog::FIXTURE_MODELS`]). Each file is parsed once.
+#[derive(Debug, Default)]
+pub struct MeshLibrary {
+    gamedata: Option<PathBuf>,
+    cache: BTreeMap<String, Result<Arc<ksp_mu::Model>, String>>,
+}
+
+/// Whether a URL names a file inside GameData: relative, no `..`, `.`, `\`
+/// or NUL, no empty step. Checked on the URL's own words, not by resolving
+/// links: an install may hold GameData's directories as symbolic links
+/// (the harness's clones do), and KSP follows them.
+fn check_url(url: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err("an empty model URL".to_string());
+    }
+    if url.contains('\\') || url.contains('\0') {
+        return Err(format!("the model URL {url:?} holds a backslash or a NUL"));
+    }
+    if url.split('/').any(|step| step.is_empty() || step == "." || step == "..") {
+        return Err(format!("the model URL {url:?} is not a path inside GameData"));
+    }
+    if !Path::new(url).components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!("the model URL {url:?} is not a path inside GameData"));
+    }
+    Ok(())
+}
+
+impl MeshLibrary {
+    /// A library on a GameData directory; `None`: the compiled-in fixture
+    /// models only.
+    pub fn new(gamedata: Option<&Path>) -> MeshLibrary {
+        MeshLibrary { gamedata: gamedata.map(Path::to_path_buf), cache: BTreeMap::new() }
+    }
+
+    /// The model `<gamedata>/<url>.mu`, parsed once. Refuses a URL that is
+    /// empty, absolute, holds `..`, `\` or NUL, or otherwise leaves
+    /// GameData, without reading anything.
+    pub fn model(&mut self, url: &str) -> Result<Arc<ksp_mu::Model>, String> {
+        check_url(url)?;
+        if let Some(cached) = self.cache.get(url) {
+            return cached.clone();
+        }
+        let read = self.read(url);
+        self.cache.insert(url.to_string(), read.clone());
+        read
+    }
+
+    fn read(&self, url: &str) -> Result<Arc<ksp_mu::Model>, String> {
+        let file = format!("{url}.mu");
+        let bytes = match &self.gamedata {
+            None => match crate::catalog::FIXTURE_MODELS.iter().find(|(path, _)| *path == file) {
+                Some((_, bytes)) => bytes.to_vec(),
+                None => return Err(format!("{file}: no such model in the built-in fixture")),
+            },
+            Some(dir) => {
+                let path = dir.join(&file);
+                let size = std::fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?.len();
+                if size > MAX_MODEL_BYTES {
+                    return Err(format!("{file}: {size} bytes, more than the {MAX_MODEL_BYTES} a model may have"));
+                }
+                std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?
+            }
+        };
+        ksp_mu::read(&bytes).map(Arc::new).map_err(|e| format!("{file}: {e}"))
+    }
+
+    /// The models directly in the directory `dir_url` (a GameData URL), as
+    /// URLs without `.mu`, in byte order of name. Nothing for a URL that
+    /// is not inside GameData or a directory that cannot be read.
+    pub fn models_in(&self, dir_url: &str) -> Vec<String> {
+        if check_url(dir_url).is_err() {
+            return Vec::new();
+        }
+        let mut found: Vec<String> = match &self.gamedata {
+            None => crate::catalog::FIXTURE_MODELS
+                .iter()
+                .filter_map(|(path, _)| {
+                    let (dir, name) = path.rsplit_once('/')?;
+                    let stem = name.strip_suffix(".mu")?;
+                    (dir == dir_url).then(|| format!("{dir}/{stem}"))
+                })
+                .collect(),
+            Some(root) => {
+                let Ok(entries) = std::fs::read_dir(root.join(dir_url)) else { return Vec::new() };
+                entries
+                    .flatten()
+                    .filter(|e| e.path().is_file())
+                    .filter_map(|e| {
+                        let name = e.file_name().into_string().ok()?;
+                        let (stem, ext) = name.rsplit_once('.')?;
+                        ext.eq_ignore_ascii_case("mu").then(|| format!("{dir_url}/{stem}"))
+                    })
+                    .collect()
+            }
+        };
+        found.sort();
+        found
+    }
+
+    /// The placement's triangles in the part's axes, with Decision 19's
+    /// checks (every vertex finite and within `MAX_COORD_M`, the placement's
+    /// matrix sound, at most `MAX_TRIANGLES_PER_PART`); box, sphere and
+    /// capsule colliders tessellated. `Err` says what is wrong, naming the
+    /// file and object.
+    pub fn resolve(&mut self, p: &Placement) -> Result<Resolved, String> {
+        let source = match &p.source {
+            MeshSource::Triangles(shape) => shape.clone(),
+            MeshSource::File { model: url, path, component } => {
+                let model = self.model(url)?;
+                let Some((_, object)) = model.object(path) else {
+                    return Err(format!("{url}.mu has no object at {path:?}"));
+                };
+                mesh_of(object, p.kind, *component as usize)
+                    .ok_or_else(|| format!("{url}.mu: object {:?} has no {:?} number {component}", object.name, p.kind))?
+            }
+        };
+        let mut shape = PartShape::default();
+        shape.append(&source, &p.to_part).map_err(|e| match &p.source {
+            MeshSource::File { model, .. } => format!("{model}.mu: object {:?}: {e}", p.object),
+            MeshSource::Triangles(_) => format!("object {:?}: {e}", p.object),
+        })?;
+        Ok(Resolved { kind: p.kind, layer: p.layer, trigger: p.trigger, shape })
+    }
+}
+
+fn shape_of(mesh: &ksp_mu::Mesh) -> PartShape {
+    // Unchecked here: `PartShape::append` checks it once it is placed.
+    PartShape { vertices: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(), triangles: mesh.triangles.clone() }
+}
+
+/// The `component`-th mesh of `kind` on an object, in the object's space.
+fn mesh_of(object: &ksp_mu::Object, kind: MeshKind, component: usize) -> Option<PartShape> {
+    use ksp_mu::ColliderShape as C;
+    let v = |c: [f32; 3]| c.map(f64::from);
+    match kind {
+        MeshKind::Renderer => (component == 0).then_some(object.mesh.as_ref()).flatten().map(shape_of),
+        MeshKind::Skinned => (component == 0).then_some(object.skinned.as_ref()).flatten().map(|s| shape_of(&s.mesh)),
+        _ => {
+            let shape = object
+                .colliders
+                .iter()
+                .filter(|c| collider_kind(&c.shape) == Some(kind))
+                .nth(component)?;
+            Some(match &shape.shape {
+                C::Mesh(mesh) => shape_of(mesh),
+                C::Box { center, size } => box_mesh(v(*center), v(*size)),
+                C::Sphere { center, radius } => sphere_mesh(v(*center), f64::from(*radius)),
+                C::Capsule { center, radius, height, direction } => {
+                    capsule_mesh(v(*center), f64::from(*radius), f64::from(*height), (*direction).clamp(0, 2) as usize)
+                }
+                C::Wheel => return None,
+            })
+        }
+    }
+}
+
+fn collider_kind(shape: &ksp_mu::ColliderShape) -> Option<MeshKind> {
+    use ksp_mu::ColliderShape as C;
+    match shape {
+        C::Mesh(_) => Some(MeshKind::MeshCollider),
+        C::Box { .. } => Some(MeshKind::BoxCollider),
+        C::Sphere { .. } => Some(MeshKind::SphereCollider),
+        C::Capsule { .. } => Some(MeshKind::CapsuleCollider),
+        C::Wheel => None,
+    }
+}
+
+// ---- The assembly from a PART config -----------------------------------------
+
+/// An object of the part as KSP builds it: `part`, `model` under it, and
+/// the objects of each model file placed under `model`.
+struct Node {
+    name: String,
+    parent: Option<usize>,
+    /// Sibling order: a child moved under a node is its last child, as
+    /// Unity's `Transform.SetParent` makes it.
+    children: Vec<usize>,
+    local: Affine,
+    active: bool,
+    /// The model file and object this node is, if it is one.
+    object: Option<(usize, u32)>,
+}
+
+struct Tree {
+    nodes: Vec<Node>,
+    /// The model files placed, by the index the nodes hold.
+    models: Vec<(String, Arc<ksp_mu::Model>)>,
+}
+
+const PART: usize = 0;
+const MODEL: usize = 1;
+
+impl Tree {
+    fn new(scale: f64) -> Tree {
+        let node = |name: &str, parent, local| Node { name: name.to_string(), parent, children: Vec::new(), local, active: true, object: None };
+        let model = node("model", Some(PART), Affine::from_trs([0.0; 3], [0.0, 0.0, 0.0, 1.0], [scale; 3]));
+        let mut part = node("part", None, Affine::IDENTITY);
+        part.children.push(MODEL);
+        Tree { nodes: vec![part, model], models: Vec::new() }
+    }
+
+    /// Every object of a model file: its root object as the node `root`,
+    /// which keeps its own name and transform (KSP's, not the file's), the
+    /// rest below it with their own.
+    fn place(&mut self, url: &str, model: Arc<ksp_mu::Model>, root: usize) {
+        let m = self.models.len();
+        let mut index_of: Vec<usize> = Vec::with_capacity(model.objects.len());
+        for (i, object) in model.objects.iter().enumerate() {
+            let at = match object.parent {
+                None => {
+                    self.nodes[root].object = Some((m, i as u32));
+                    root
+                }
+                Some(parent) => {
+                    let parent = index_of[parent as usize];
+                    self.nodes.push(Node {
+                        name: object.name.clone(),
+                        parent: Some(parent),
+                        children: Vec::new(),
+                        local: object_local(object),
+                        active: true,
+                        object: Some((m, i as u32)),
+                    });
+                    let at = self.nodes.len() - 1;
+                    self.nodes[parent].children.push(at);
+                    at
+                }
+            };
+            index_of.push(at);
+        }
+        self.models.push((url.to_string(), model));
+    }
+
+    fn new_child(&mut self, parent: usize, name: String) -> usize {
+        self.nodes.push(Node { name, parent: Some(parent), children: Vec::new(), local: Affine::IDENTITY, active: true, object: None });
+        let at = self.nodes.len() - 1;
+        self.nodes[parent].children.push(at);
+        at
+    }
+
+    fn reparent(&mut self, node: usize, parent: usize) {
+        if let Some(old) = self.nodes[node].parent {
+            self.nodes[old].children.retain(|&c| c != node);
+        }
+        self.nodes[node].parent = Some(parent);
+        self.nodes[parent].children.push(node);
+    }
+
+    /// Unity's `Transform.Find(path)` from `from`: `/`-separated names,
+    /// each the first child of that name.
+    fn find_path(&self, from: usize, path: &str) -> Option<usize> {
+        let mut at = from;
+        for step in path.split('/') {
+            at = *self.nodes[at].children.iter().find(|&&c| self.nodes[c].name == step)?;
+        }
+        Some(at)
+    }
+
+    /// `from` and everything below it, depth first in sibling order (what
+    /// `GetComponentsInChildren<Transform>` lists).
+    fn walk(&self, from: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack = vec![from];
+        while let Some(at) = stack.pop() {
+            out.push(at);
+            stack.extend(self.nodes[at].children.iter().rev());
+        }
+        out
+    }
+
+    fn to_part(&self, node: usize) -> Affine {
+        let mut m = self.nodes[node].local;
+        let mut at = node;
+        while let Some(parent) = self.nodes[at].parent {
+            m = self.nodes[parent].local.then(&m);
+            at = parent;
+        }
+        m
+    }
+}
+
+/// An object's local transform from its file, as Unity builds it: the
+/// quaternion normalised (a zero quaternion is no rotation).
+fn object_local(o: &ksp_mu::Object) -> Affine {
+    let q = o.rotation.map(f64::from);
+    let n = q.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let rotation = if n > 0.0 && n.is_finite() { q.map(|c| c / n) } else { [0.0, 0.0, 0.0, 1.0] };
+    Affine::from_trs(o.position.map(f64::from), rotation, o.scale.map(f64::from))
+}
+
+/// Unity's `Quaternion.Euler(x, y, z)`, degrees: about Z, then X, then Y
+/// (`q = q_y · q_x · q_z`).
+pub fn euler(degrees: V3) -> [f64; 4] {
+    let axis = |a: usize, deg: f64| {
+        let half = deg.to_radians() / 2.0;
+        let mut q = [0.0, 0.0, 0.0, half.cos()];
+        q[a] = half.sin();
+        Pose { position: [0.0; 3], rotation: q }
+    };
+    axis(1, degrees[1]).then(&axis(0, degrees[0])).then(&axis(2, degrees[2])).rotation
+}
+
+/// A config value as a vector, as `ConfigNode.ParseVector3`.
+fn vector(node: &ksp_cfg::Node, key: &str, warnings: &mut Vec<String>, what: &str) -> Option<V3> {
+    let text = node.get(key)?;
+    match ksp_cfg::numbers(text).as_deref() {
+        Some(&[x, y, z]) => Some([x, y, z]),
+        _ => {
+            warnings.push(format!("{what}: `{key} = {text}` is not three numbers; it is not used"));
+            None
+        }
+    }
+}
+
+/// How KSP builds a part's model from its `PART` config, in its `FIXED`
+/// state (Decision 2): the meshes of the model and where each sits in the
+/// part, and warnings for what could not be placed. `config_dir_url` is
+/// the GameData URL of the directory the config is in; `dir_models` the
+/// models in it ([`MeshLibrary::models_in`]).
+///
+/// Mirrors `PartLoader.ParsePart` (`rescaleFactor`, default 1.25, lines
+/// 1768–1783), `PartLoader.CompileModel` (lines 5826–6232) and
+/// `Install.TakeOver` (the base variant's objects, engine shrouds off).
+pub fn assemble_from_config(
+    part: &ksp_cfg::Node,
+    config_dir_url: &str,
+    dir_models: &[String],
+    library: &mut MeshLibrary,
+) -> (Vec<Placement>, Vec<String>) {
+    let what = format!("part {:?}", part.get("name").unwrap_or_default());
+    let mut warnings = Vec::new();
+    let scale = match part.get("rescaleFactor") {
+        None => DEFAULT_RESCALE_FACTOR,
+        Some(text) => match ksp_cfg::number(text).filter(|s| *s > 0.0) {
+            Some(s) => s,
+            None => {
+                warnings.push(format!("{what}: `rescaleFactor = {text}` is not a positive number; {DEFAULT_RESCALE_FACTOR} is used"));
+                DEFAULT_RESCALE_FACTOR
+            }
+        },
+    };
+    let mut tree = Tree::new(scale);
+    let model_nodes: Vec<&ksp_cfg::Node> = part.nodes_named("MODEL").collect();
+    if model_nodes.is_empty() {
+        // No MODEL node: the model in the config's own directory, made the
+        // `model` object itself, at the origin with the part's scale
+        // (lines 6180–6232; `mesh =` is not read by KSP 1.12). KSP takes the
+        // first model `GameDatabase` loaded from the directory, which is
+        // the file system's order: here the first by name.
+        match dir_models {
+            [] => warnings.push(format!("{what}: no MODEL node and no model in its directory {config_dir_url:?}")),
+            [first, rest @ ..] => {
+                if !rest.is_empty() {
+                    warnings.push(format!("{what}: no MODEL node and {} models in its directory {config_dir_url:?}; {first:?} is used", dir_models.len()));
+                }
+                match library.model(first) {
+                    Ok(model) => tree.place(first, model, MODEL),
+                    Err(e) => warnings.push(format!("{what}: its model cannot be read: {e}")),
+                }
+            }
+        }
+    }
+    for node in model_nodes {
+        // Lines 5856–6030.
+        let Some(url) = node.get("model").map(str::trim) else {
+            warnings.push(format!("{what}: a MODEL node names no model"));
+            continue;
+        };
+        let model = match library.model(url) {
+            Ok(model) => model,
+            Err(e) => {
+                warnings.push(format!("{what}: model {url:?} cannot be read, and is left out: {e}"));
+                continue;
+            }
+        };
+        // Its root goes under `model` as `<url>(Clone)`, then under what
+        // `parent` finds from `model` if anything (`NestToParent` resets its
+        // position and rotation), then takes `name`, `scale` (default 1),
+        // `position` and `rotation`.
+        let root = tree.new_child(MODEL, format!("{url}(Clone)"));
+        if let Some(parent) = node.get("parent") {
+            if let Some(found) = tree.find_path(MODEL, parent) {
+                if found != root {
+                    tree.reparent(root, found);
+                }
+            }
+        }
+        if let Some(name) = node.get("name") {
+            tree.nodes[root].name = name.to_string();
+        }
+        let scale = vector(node, "scale", &mut warnings, &what).unwrap_or([1.0; 3]);
+        let position = vector(node, "position", &mut warnings, &what).unwrap_or([0.0; 3]);
+        let rotation = vector(node, "rotation", &mut warnings, &what).map_or([0.0, 0.0, 0.0, 1.0], euler);
+        tree.nodes[root].local = Affine::from_trs(position, rotation, scale);
+        tree.place(url, model, root);
+    }
+
+    // The base variant's objects on or off (`PartVariant.UpdateModel` from
+    // `model`, each name the first object of that name, depth first).
+    for module in part.nodes_named("MODULE").filter(|m| m.get("name").map(str::trim) == Some("ModulePartVariants")) {
+        let base = module.get("baseVariant").map(str::trim);
+        let variants: Vec<&ksp_cfg::Node> = module.nodes_named("VARIANT").collect();
+        let Some(chosen) = variants.iter().find(|v| v.get("name").map(str::trim) == base).or(variants.first()) else { continue };
+        for objects in chosen.nodes_named("GAMEOBJECTS") {
+            for (name, state) in &objects.values {
+                let active = match state.trim().to_ascii_lowercase().as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        warnings.push(format!("{what}: variant object `{name} = {state}` is neither true nor false"));
+                        continue;
+                    }
+                };
+                if let Some(at) = tree.walk(MODEL).into_iter().find(|&n| tree.nodes[n].name == name.trim()) {
+                    tree.nodes[at].active = active;
+                }
+            }
+        }
+    }
+    // Every engine shroud off, as `Install.TakeOver` takes each off: every
+    // object of every name in `jettisonName`.
+    for module in part.nodes_named("MODULE").filter(|m| m.get("name").map(str::trim) == Some("ModuleJettison")) {
+        for name in module.get_all("jettisonName").flat_map(|list| list.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
+            for at in tree.walk(MODEL) {
+                if tree.nodes[at].name == name {
+                    tree.nodes[at].active = false;
+                }
+            }
+        }
+    }
+
+    // Each object that is active, its parents too, gives its meshes.
+    let mut placements = Vec::new();
+    let mut stack = vec![MODEL];
+    while let Some(at) = stack.pop() {
+        let node = &tree.nodes[at];
+        if !node.active {
+            continue;
+        }
+        stack.extend(node.children.iter().rev());
+        let Some((m, index)) = node.object else { continue };
+        let (url, model) = &tree.models[m];
+        let object = &model.objects[index as usize];
+        let to_part = tree.to_part(at);
+        let path = model.path(index);
+        let mut push = |kind: MeshKind, component: u32, trigger: bool| {
+            placements.push(Placement {
+                kind,
+                source: MeshSource::File { model: url.clone(), path: path.clone(), component },
+                to_part,
+                layer: object.layer,
+                trigger,
+                object: object.name.clone(),
+            })
+        };
+        // A MeshFilter with no renderer is left out (FAR's
+        // `ignoreIfNoRenderer`).
+        if object.mesh.is_some() && object.renderer {
+            push(MeshKind::Renderer, 0, false);
+        }
+        if object.skinned.is_some() {
+            push(MeshKind::Skinned, 0, false);
+        }
+        let mut counts: BTreeMap<MeshKind, u32> = BTreeMap::new();
+        for collider in &object.colliders {
+            let Some(kind) = collider_kind(&collider.shape) else { continue };
+            let n = counts.entry(kind).or_insert(0);
+            push(kind, *n, collider.trigger);
+            *n += 1;
+        }
+    }
+    if placements.len() > MAX_MESHES_PER_PART {
+        warnings.push(format!("{what}: {} meshes, more than the {MAX_MESHES_PER_PART} a part may have; it has no shape", placements.len()));
+        placements.clear();
+    }
+    (placements, warnings)
+}
+
+// ---- FAR's choice --------------------------------------------------------------
+
+fn union_bounds<'a>(shapes: impl Iterator<Item = &'a PartShape>) -> Option<(V3, V3)> {
+    let mut out: Option<(V3, V3)> = None;
+    for (lo, hi) in shapes.filter_map(PartShape::bounds) {
+        out = Some(match out {
+            None => (lo, hi),
+            Some((a, b)) => (std::array::from_fn(|i| a[i].min(lo[i])), std::array::from_fn(|i| b[i].max(hi[i]))),
+        });
+    }
+    out
+}
+
+/// FAR's choice of colliders or renderers (Decision 2, study §1.1.3), and
+/// the union of the chosen meshes' triangles in the part's axes.
+///
+/// Renderer bounds: renderers, skinned meshes and mesh colliders, those on
+/// the TransparentFX layer left out. Collider bounds: mesh, box, sphere and
+/// capsule colliders that are not triggers. The colliders are used when
+/// they roughly cover the renderers: footprint `Rx·Rz < 1.6·Cx·Cz`, height
+/// `Ry < 1.2·Cy` and centres less than 0.3 m apart; else the renderers. A
+/// part with only one of the two uses that one. Meshes that would take the
+/// part past `MAX_TRIANGLES_PER_PART` are left out.
+pub fn choose(meshes: &[Resolved]) -> PartShape {
+    let renderers: Vec<&Resolved> =
+        meshes.iter().filter(|m| matches!(m.kind, MeshKind::Renderer | MeshKind::Skinned | MeshKind::MeshCollider) && m.layer != TRANSPARENT_FX_LAYER).collect();
+    let colliders: Vec<&Resolved> = meshes.iter().filter(|m| m.kind.is_collider() && !m.trigger).collect();
+    let r = union_bounds(renderers.iter().map(|m| &m.shape));
+    let c = union_bounds(colliders.iter().map(|m| &m.shape));
+    let use_colliders = match (r, c) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some((rlo, rhi)), Some((clo, chi))) => {
+            let rs: V3 = std::array::from_fn(|i| rhi[i] - rlo[i]);
+            let cs: V3 = std::array::from_fn(|i| chi[i] - clo[i]);
+            let apart: f64 = (0..3).map(|i| ((rhi[i] + rlo[i]) / 2.0 - (chi[i] + clo[i]) / 2.0).powi(2)).sum::<f64>().sqrt();
+            rs[0] * rs[2] < 1.6 * cs[0] * cs[2] && rs[1] < 1.2 * cs[1] && apart < 0.3
+        }
+    };
+    let chosen = if use_colliders { colliders } else { renderers };
+    let mut shape = PartShape::default();
+    for m in chosen {
+        // A mesh that does not fit is left out; the rest stay.
+        let _ = shape.append(&m.shape, &Affine::IDENTITY);
+    }
+    shape
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn euler_turns_about_z_then_x_then_y() {
+        let p = |q: [f64; 4], v: V3| Pose { position: [0.0; 3], rotation: q }.rotate(v);
+        let close = |a: V3, b: V3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12);
+        // Unity: Quaternion.Euler(0, 90, 0) * right == back (−Z).
+        assert!(close(p(euler([0.0, 90.0, 0.0]), [1.0, 0.0, 0.0]), [0.0, 0.0, -1.0]));
+        // Z first: (90, 0, 90) takes X to Y (about Z), then to Z (about X).
+        assert!(close(p(euler([90.0, 0.0, 90.0]), [1.0, 0.0, 0.0]), [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn urls_are_checked_by_their_words() {
+        for bad in ["", "../x", "a/../b", "/etc/passwd", "a\\b", "a\0b", "./a", "a//b"] {
+            assert!(check_url(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_url("Squad/Parts/FuelTank/Size1_Tanks/Size1Tank_03").is_ok());
+    }
+}
