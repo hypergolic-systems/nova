@@ -74,6 +74,7 @@ export type Change =
   | { kind: 'launch-setup' }
   | { kind: 'structure'; vessel: number }
   | { kind: 'staging'; vessel: number }
+  | { kind: 'control'; vessel: number }
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] }
   | { kind: 'power'; vessel: number; parts: number[]; removed: number[] };
 
@@ -374,6 +375,8 @@ export class MockWorld {
   scripted = true;
   /** UT at which the sun last rose for every vessel (see SUN_PERIOD). */
   sunEpoch = SCRIPT_START_UT;
+  /** Each vessel's SAS and RCS switches (VESSEL_CONTROL); both start off. */
+  private controls = new Map<number, { sas: boolean; rcs: boolean }>();
   /** Each vessel's electrical bus (./power.ts). */
   private buses = new Map<number, MockBus>();
   /** The power entries and coolers last sent, to send only what changed. */
@@ -524,6 +527,23 @@ export class MockWorld {
       // A cooler short of power shows on its part's tanks too.
       if (coolers.length) this.changes.push({ kind: 'tanks', vessel: v.id, parts: coolers, removed: [] });
     }
+  }
+
+  /** What VESSEL_CONTROL says of a vessel, or undefined for no such vessel. */
+  controlOf(vessel: number): { sas: boolean; rcs: boolean } | undefined {
+    if (!this.vessels.has(vessel)) return undefined;
+    return this.controls.get(vessel) ?? { sas: false, rcs: false };
+  }
+
+  /** SetSas and SetRcs (CTL-11). Returns an error message, or undefined. */
+  setControl(vessel: number, which: 'sas' | 'rcs', on: boolean): string | undefined {
+    const now = this.controlOf(vessel);
+    if (!now) return `there is no vessel ${vessel}`;
+    if (now[which] !== on) {
+      this.controls.set(vessel, { ...now, [which]: on });
+      this.changes.push({ kind: 'control', vessel });
+    }
+    return undefined;
   }
 
   /** The player's SetSolarDeployed and SetTestLoad, on any vessel. */

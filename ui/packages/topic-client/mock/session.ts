@@ -184,6 +184,12 @@ export class MockSession {
         : out.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
         : CommandStatus.INVALID_ARGUMENT;
       message = out.status === 'ok' ? '' : out.message;
+    } else if (cmd.op.case === 'setSas' || cmd.op.case === 'setRcs') {
+      // The flight HUD's SAS and RCS lamps (CTL-11).
+      const op = cmd.op;
+      const err = this.world.setControl(op.value.vessel, op.case === 'setSas' ? 'sas' : 'rcs', op.value.on);
+      status = err === undefined ? CommandStatus.OK : CommandStatus.UNKNOWN_TARGET;
+      message = err ?? '';
     } else if (cmd.op.case === 'setTankCooling') {
       const { part, tank, stage } = cmd.op.value;
       const err = this.world.setTankCooling(part, tank, stage);
@@ -370,7 +376,8 @@ export class MockSession {
         // subscriptions that were waiting on it or were watching it.
         if (
           topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS ||
-          topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING
+          topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING ||
+          topic.kind === TopicKind.VESSEL_CONTROL
         ) {
           if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
           if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
@@ -401,6 +408,10 @@ export class MockSession {
           : undefined;
       case 'staging':
         return topic.kind === TopicKind.VESSEL_STAGING && topic.id === change.vessel
+          ? this.snapshot(sub, topic)
+          : undefined;
+      case 'control':
+        return topic.kind === TopicKind.VESSEL_CONTROL && topic.id === change.vessel
           ? this.snapshot(sub, topic)
           : undefined;
       case 'tanks': {
@@ -474,6 +485,15 @@ export class MockSession {
       case TopicKind.VESSEL_STAGING: {
         const vessel = w.vessels.get(topic.id);
         return vessel ? data(sub, false, { case: 'staging', value: vessel.staging.payload(vessel.id) }) : absent(sub);
+      }
+      case TopicKind.VESSEL_CONTROL: {
+        const c = w.controlOf(topic.id);
+        return c
+          ? data(sub, false, {
+              case: 'control',
+              value: { vessel: topic.id, sas: c.sas, rcs: c.rcs, inControl: true, controlPoint: 0 },
+            })
+          : absent(sub);
       }
       case TopicKind.VESSEL_POWER: {
         const power = w.powerPayload(topic.id);

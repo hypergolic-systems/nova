@@ -16,6 +16,7 @@
   import StagingStack from './components/staging/StagingStack.svelte';
   import PropulsionReadout from './components/staging/PropulsionReadout.svelte';
   import { useVesselStaging } from './staging/flight.svelte';
+  import { useControlLamps } from './control/flight.svelte';
 
   // Layout classes (.hud, .navslot, .navball-cluster)
   // and per-instrument SVG styling come from @dragonglass/instruments/
@@ -26,6 +27,15 @@
 
   const s = useFlightData();
   const ops = useFlightOps();
+
+  // The SAS and RCS lamps: nova-server's VESSEL_CONTROL where it is the
+  // source, Dragonglass's flight state and ops otherwise (CTL-11).
+  const lamps = useControlLamps({
+    get sas() { return s.sas; },
+    get rcs() { return s.rcs; },
+    setSas: (on) => ops.setSas(on),
+    setRcs: (on) => ops.setRcs(on),
+  });
 
   // Nova's staging stack, live: the flown vessel's stages still to fire,
   // from nova-server (STAGE-40, STAGE-41), at the right edge under the
@@ -73,13 +83,13 @@
       />
       <NavballIndicator
         kind="rcs"
-        active={s.rcs}
-        onclick={() => ops.setRcs(!s.rcs)}
+        active={lamps.rcs}
+        onclick={() => lamps.toggleRcs()}
       />
       <NavballIndicator
         kind="sas"
-        active={s.sas}
-        onclick={() => ops.setSas(!s.sas)}
+        active={lamps.sas}
+        onclick={() => lamps.toggleSas()}
       />
     </div>
   </div>
