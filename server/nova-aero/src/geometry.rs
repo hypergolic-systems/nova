@@ -323,6 +323,19 @@ fn check_vertex(v: &V3) -> Result<(), ShapeError> {
     }
 }
 
+/// The index check of Decision 19.
+fn check_indices(triangles: &[[u32; 3]], vertices: usize) -> Result<(), ShapeError> {
+    match triangles
+        .iter()
+        .find(|t| t.iter().any(|&i| i as usize >= vertices))
+    {
+        Some(t) => Err(ShapeError(format!(
+            "a triangle {t:?} names a vertex beyond the {vertices} given"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The triangles that have an area, in order.
 fn with_area(vertices: &[V3], triangles: impl Iterator<Item = [u32; 3]>) -> Vec<[u32; 3]> {
     triangles
@@ -344,15 +357,7 @@ impl PartShape {
             )));
         }
         vertices.iter().try_for_each(check_vertex)?;
-        if let Some(t) = triangles
-            .iter()
-            .find(|t| t.iter().any(|&i| i as usize >= vertices.len()))
-        {
-            return Err(ShapeError(format!(
-                "a triangle {t:?} names a vertex beyond the {} given",
-                vertices.len()
-            )));
-        }
+        check_indices(&triangles, vertices.len())?;
         let triangles = with_area(&vertices, triangles.into_iter());
         Ok(PartShape {
             vertices,
@@ -373,6 +378,7 @@ impl PartShape {
         }
         let placed: Vec<V3> = other.vertices.iter().map(|v| placement.apply(*v)).collect();
         placed.iter().try_for_each(check_vertex)?;
+        check_indices(&other.triangles, placed.len())?;
         let base = self.vertices.len();
         if base + placed.len() > u32::MAX as usize {
             return Err(ShapeError("too many vertices".into()));
@@ -383,7 +389,6 @@ impl PartShape {
             other
                 .triangles
                 .iter()
-                .filter(|t| t.iter().all(|&i| (i as usize) < placed.len()))
                 .map(|&[a, b, c]| if flip { [a, c, b] } else { [a, b, c] }),
         );
         if self.triangles.len() + triangles.len() > MAX_TRIANGLES_PER_PART {
@@ -932,5 +937,13 @@ mod tests {
         assert!(s.append(&before, &away).is_err());
         assert_eq!(s, before);
         assert_eq!(s.normal(0), [0.0, 0.0, 1.0]);
+        // A shape built around `new` with an index out of range is refused
+        // by `append` with the same check.
+        let bad = PartShape {
+            vertices: ok.clone(),
+            triangles: vec![[0, 1, 3]],
+        };
+        assert!(s.append(&bad, &Affine::IDENTITY).is_err());
+        assert_eq!(s, before);
     }
 }

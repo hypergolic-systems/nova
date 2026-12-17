@@ -755,13 +755,38 @@ mod tests {
         }
         assert!(checked > 20, "{checked} slices");
         // AERO-7: the Newtonian drag of its flat face is Cp = 2 on its area.
-        // To 4 %: the voxel grid is centred on the body (Task 3b), so the
-        // face ends 0.78 of the way into its layer of cells, which the 4×4
-        // lattice of lines across the axis samples as 3/4; the area then
-        // rises over two slices, and the Newtonian sum's slope term leaves
-        // it 3.9 % short.
+        // To 4 %, a dependence on placement the design builds in: a cell
+        // cut by the flat face has its fill from the 4×4 lattice of lines
+        // across each axis, so the lines along the face's plane count it in
+        // quarters. With the grid centred on the body (Task 3b) the face
+        // ends 0.78 of the way into its layer of cells, which those lines
+        // count as 3/4; the area then rises over two slices, and the
+        // Newtonian sum's slope term leaves it 3.9 % short.
         let h: f64 = newtonian_m2(&s, true).iter().sum();
         assert!(close(h, 2.0 * PI * r * r, 0.04), "newtonian {h}");
+    }
+
+    /// Decision 3, AERO-1: two parts that overlap (one clipped into the
+    /// other) have their union's volume, and no dip in section where they
+    /// overlap.
+    #[test]
+    fn overlapping_parts_have_their_union_s_volume_and_section() {
+        let r = 1.0;
+        let (_, s) = build(&[
+            (cylinder(r, 3.0, 64), at(-1.0)),
+            (cylinder(r, 3.0, 64), at(1.0)),
+        ]);
+        let volume: f64 = s.area.iter().sum::<f64>() * s.dx;
+        assert!(close(volume, PI * r * r * 5.0, 0.02), "volume {volume}");
+        let mut checked = 0;
+        for (i, a) in s.area.iter().enumerate() {
+            let y = s.x0 - i as f64 * s.dx;
+            if y.abs() <= 2.0 {
+                assert!(close(*a, PI * r * r, 0.02), "slice {i} at {y}: {a}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "{checked} slices");
     }
 
     /// AERO-7: the Sears–Haack body, the least wave drag for its length and
