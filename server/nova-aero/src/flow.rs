@@ -1,5 +1,5 @@
 //! The air's laws that do not depend on a vessel: viscosity and skin friction
-//! (AERO-5), and the smooth step the angle laws blend with.
+//! (AERO-6), and the smooth step the angle laws blend with.
 
 /// Sutherland's reference viscosity of air, Pa·s, at [`SUTHERLAND_T0_K`].
 pub const SUTHERLAND_MU0_PA_S: f64 = 1.716e-5;
@@ -10,8 +10,14 @@ pub const SUTHERLAND_S_K: f64 = 110.4;
 
 /// The Reynolds number at which the boundary layer is taken as turbulent.
 pub const TRANSITION_REYNOLDS: f64 = 5.0e5;
-/// The most skin friction there is: the rarefied limit.
-pub const MAX_SKIN_FRICTION: f64 = 0.075;
+/// The skin friction of fully rarefied flow, which FAR's blend tends to
+/// before roughness.
+pub const RAREFIED_SKIN_FRICTION: f64 = 0.075;
+/// FAR's factor on every skin-friction coefficient for surface roughness.
+pub const ROUGHNESS: f64 = 1.08;
+/// The boundary layer's temperature recovery factor in Eckert's reference
+/// temperature, FAR's.
+pub const RECOVERY_FACTOR: f64 = 0.843;
 
 /// The dynamic viscosity of air at `temperature_k` (Sutherland's law); 0 for
 /// a temperature that is not above absolute zero.
@@ -26,20 +32,49 @@ pub fn viscosity_pa_s(temperature_k: f64) -> f64 {
 }
 
 /// The mean skin-friction coefficient of a surface at `reynolds` (on its
-/// length) and `mach`: Blasius's laminar `1.328/√Re` below
-/// [`TRANSITION_REYNOLDS`], Prandtl–Schlichting's turbulent
-/// `0.455/(log₁₀Re)^2.58 − 1700/Re` above it, the turbulent value times
-/// `(1 + 0.144 M²)^-0.65` for compressibility. Re is floored at 1, and the
-/// result capped at [`MAX_SKIN_FRICTION`].
+/// length) and `mach`, FAR's (AERO-6; study §3.2, §5.D.1;
+/// `FARAeroUtil.cs` 702–724): Blasius's laminar `1.328/√Re` below
+/// [`TRANSITION_REYNOLDS`]; above it the turbulent `0.074·Re^-0.2` less the
+/// laminar run before transition, `(5×10⁵/Re)·(0.074·(5×10⁵)^-0.2 −
+/// 1.328/√(5×10⁵))`, which meets the laminar value at the transition. Where
+/// `M/Re > 0.01` the flow is rarefied and the coefficient is blended toward
+/// [`RAREFIED_SKIN_FRICTION`] by `(M/Re − 0.01)/(0.99 + M/Re)`. All of it
+/// times [`ROUGHNESS`], after the blend as in FAR, so the rarefied limit is
+/// `0.075·1.08`. Re is floored at 1.
+///
+/// FAR blends only in its laminar branch; here the blend applies on both
+/// sides of the transition, so the coefficient has no jump there at any
+/// Mach (the two differ only above Mach 5000, where FAR jumps).
 pub fn skin_friction(reynolds: f64, mach: f64) -> f64 {
-    let re = reynolds.max(1.0);
-    let cf = if re < TRANSITION_REYNOLDS {
-        1.328 / re.sqrt()
+    let re = if reynolds >= 1.0 {
+        reynolds.min(f64::MAX)
     } else {
-        let m2 = if mach.is_finite() { mach * mach } else { 0.0 };
-        (0.455 / re.log10().powf(2.58) - 1700.0 / re) * (1.0 + 0.144 * m2).powf(-0.65)
+        1.0
     };
-    cf.min(MAX_SKIN_FRICTION)
+    let laminar = |re: f64| 1.328 / re.sqrt();
+    let mut cf = if re < TRANSITION_REYNOLDS {
+        laminar(re)
+    } else {
+        let turbulent = |re: f64| 0.074 * re.powf(-0.2);
+        turbulent(re)
+            - (TRANSITION_REYNOLDS / re)
+                * (turbulent(TRANSITION_REYNOLDS) - laminar(TRANSITION_REYNOLDS))
+    };
+    let rarefied = mach / re;
+    if rarefied > 0.01 {
+        let rarefied = rarefied.min(f64::MAX);
+        cf += (RAREFIED_SKIN_FRICTION - cf) * (rarefied - 0.01) / (0.99 + rarefied);
+    }
+    cf * ROUGHNESS
+}
+
+/// Eckert's reference temperature, as FAR takes it for the Reynolds
+/// number's viscosity (AERO-6; study §5.D.1, `FARAeroUtil.cs` 652–683):
+/// `T·(1 + 0.58·r·(γ − 1)/2·M² + 0.032·M²)` with the recovery factor
+/// `r = 0.843`.
+pub fn reference_temperature_k(temperature_k: f64, mach: f64, adiabatic_index: f64) -> f64 {
+    let m2 = mach * mach;
+    temperature_k * (1.0 + 0.58 * RECOVERY_FACTOR * (adiabatic_index - 1.0) / 2.0 * m2 + 0.032 * m2)
 }
 
 /// The cubic smooth step: 0 at and below `x0`, 1 at and above `x1`, with zero
@@ -60,32 +95,65 @@ mod tests {
         ((a - b) / b).abs()
     }
 
-    /// AERO-5: laminar below transition, turbulent above, compressible.
+    /// AERO-6: FAR's skin friction (study §3.2, §5.D.1;
+    /// `FARAeroUtil.cs` 702–724): Blasius below the transition Reynolds
+    /// number, the turbulent law less the laminar run above it, the rarefied
+    /// blend toward 0.075, all times FAR's roughness factor 1.08.
     #[test]
-    fn skin_friction_follows_blasius_below_transition_and_schlichting_above_it() {
-        assert!(rel(skin_friction(1e5, 0.0), 1.328 / 1e5f64.sqrt()) < 1e-15);
-        let turbulent = 0.455 / 7f64.powf(2.58) - 1700.0 / 1e7;
+    fn skin_friction_is_far_s() {
+        // Re 10⁵, Mach 0: laminar.
+        let laminar = 1.328 / 1e5f64.sqrt() * 1.08;
+        assert!(rel(skin_friction(1e5, 0.0), laminar) < 1e-15);
+        // Re 10⁷, Mach 0: turbulent, less the laminar run up to 5×10⁵.
+        let turbulent = (0.074 * 1e7f64.powf(-0.2)
+            - (5e5 / 1e7) * (0.074 * 5e5f64.powf(-0.2) - 1.328 / 5e5f64.sqrt()))
+            * 1.08;
         assert!(rel(skin_friction(1e7, 0.0), turbulent) < 1e-15);
-        // Decreasing decade by decade, except across the transition: there the
-        // laminar law ends, and the mixed-flow correction (−1700/Re, the
-        // laminar run before transition) makes Schlichting's curve rise again
-        // up to about Re 3×10⁶, so the decade 10⁶→10⁷ is part of it.
-        let decades: Vec<f64> = (3..=9).map(|e| skin_friction(10f64.powi(e), 0.0)).collect();
-        for (i, w) in decades.windows(2).enumerate() {
-            let below = 10f64.powi(3 + i as i32);
-            let crosses = below < 10.0 * TRANSITION_REYNOLDS && below * 10.0 >= TRANSITION_REYNOLDS;
-            if !crosses {
-                assert!(w[1] < w[0], "not decreasing from Re {below:e}");
+        // Continuous at the transition.
+        let at = skin_friction(TRANSITION_REYNOLDS, 0.0);
+        let below = skin_friction(TRANSITION_REYNOLDS * (1.0 - 1e-15), 0.0);
+        assert!(rel(below, at) < 1e-12, "{below} vs {at}");
+        assert!(rel(at, 1.328 / 5e5f64.sqrt() * 1.08) < 1e-12);
+        // Mach does not change it in continuum flow.
+        assert_eq!(skin_friction(1e7, 2.0), skin_friction(1e7, 0.0));
+        assert_eq!(skin_friction(1e5, 2.0), skin_friction(1e5, 0.0));
+        // M/Re = 0.5: the rarefied blend.
+        let lam = 1.328 / 10f64.sqrt();
+        let blended = (lam + (0.075 - lam) * (0.5 - 0.01) / (0.99 + 0.5)) * 1.08;
+        assert!(rel(skin_friction(10.0, 5.0), blended) < 1e-15);
+        // It tends to the rarefied limit as M/Re grows.
+        assert!(rel(skin_friction(10.0, 1e12), 0.075 * 1.08) < 1e-9);
+        // Never above the rarefied limit wherever Blasius is below it (Re
+        // above (1.328/0.075)² ≈ 314; below that FAR's laminar law itself
+        // is above 0.075, and the blend comes down to it from above).
+        for e in 0..=40 {
+            let re = 314.0 * 10f64.powf(e as f64 * 0.2);
+            for m in [0.0, 0.5, 1.0, 3.0, 10.0, 25.0, 1e3, 1e6] {
+                let cf = skin_friction(re, m);
+                assert!(cf <= 0.075 * 1.08, "Re {re:e}, Mach {m}: {cf}");
+                assert!(cf > 0.0);
             }
         }
-        let ratio = skin_friction(1e7, 2.0) / skin_friction(1e7, 0.0);
-        assert!(rel(ratio, (1.0 + 0.144 * 4.0f64).powf(-0.65)) < 1e-12);
-        // Laminar flow takes no compressibility factor.
-        assert_eq!(skin_friction(1e5, 2.0), skin_friction(1e5, 0.0));
-        // The floor and the rarefied cap.
-        assert_eq!(skin_friction(0.0, 0.0), MAX_SKIN_FRICTION);
-        assert_eq!(skin_friction(f64::NAN, 0.0), MAX_SKIN_FRICTION);
+        // Re is floored at 1; nothing that is not a number.
+        assert_eq!(skin_friction(0.0, 0.0), 1.328 * 1.08);
+        assert_eq!(skin_friction(-5.0, 0.0), 1.328 * 1.08);
+        assert!(skin_friction(f64::NAN, 0.0).is_finite());
         assert!(skin_friction(1e9, f64::NAN).is_finite());
+        assert!(skin_friction(f64::INFINITY, 0.0).is_finite());
+    }
+
+    /// AERO-6: the Reynolds number's viscosity is taken at Eckert's
+    /// reference temperature, as FAR takes it (study §5.D.1,
+    /// `FARAeroUtil.cs` 652–683, recovery factor 0.843).
+    #[test]
+    fn the_reference_temperature_is_eckert_s() {
+        assert_eq!(reference_temperature_k(250.0, 0.0, 1.4), 250.0);
+        let want = 250.0 * (1.0 + 0.58 * 0.843 * (1.4 - 1.0) / 2.0 * 4.0 + 0.032 * 4.0);
+        assert!(rel(reference_temperature_k(250.0, 2.0, 1.4), want) < 1e-15);
+        // Hotter the faster.
+        assert!(
+            reference_temperature_k(250.0, 5.0, 1.4) > reference_temperature_k(250.0, 2.0, 1.4)
+        );
     }
 
     #[test]

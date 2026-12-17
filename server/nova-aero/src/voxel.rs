@@ -1,4 +1,4 @@
-//! A vessel's shape as voxels (design Decision 3; AERO-2): FAR's shell and
+//! A vessel's shape as voxels (design Decision 3; AERO-3): FAR's shell and
 //! flood on a triangle soup.
 //!
 //! Every part's triangles, placed at its rest pose in the vessel frame, are
@@ -1180,7 +1180,7 @@ pub struct Exposure {
 }
 
 /// Each part's exposure, for part indices `0..parts`, summed from the grid's
-/// exposed crossings (AERO-2).
+/// exposed crossings (AERO-3).
 pub fn exposure(grid: &Grid, parts: usize) -> Vec<Exposure> {
     let mut out = vec![Exposure::default(); parts];
     for c in &grid.surface {
@@ -1259,7 +1259,7 @@ mod tests {
         Vector::new(p[0], p[1], p[2])
     }
 
-    /// AERO-2: a sphere's voxels hold its volume, and its exposed surface
+    /// AERO-3: a sphere's voxels hold its volume, and its exposed surface
     /// its area.
     #[test]
     fn a_sphere_voxelises_to_its_volume_and_area() {
@@ -1279,7 +1279,7 @@ mod tests {
         }
     }
 
-    /// AERO-2: a cylinder's and a box's wetted areas, ends included, also
+    /// AERO-3: a cylinder's and a box's wetted areas, ends included, also
     /// when they lie askew in the grid.
     #[test]
     fn a_cylinder_and_a_box_have_their_wetted_areas() {
@@ -1316,7 +1316,7 @@ mod tests {
         }
     }
 
-    /// AERO-2, Decision 3: a fin much thinner than the cells of the vessel it
+    /// AERO-3, Decision 3: a fin much thinner than the cells of the vessel it
     /// is on keeps its whole surface, as it has alone.
     #[test]
     fn a_thin_wing_on_a_large_vessel_is_exposed() {
@@ -1348,7 +1348,7 @@ mod tests {
         }
     }
 
-    /// AERO-2: a part wholly inside another meets no air, and changes
+    /// AERO-3: a part wholly inside another meets no air, and changes
     /// neither the cross-section nor the outer part's exposure, bit for bit:
     /// also when it is closer to the outer wall than a cell (0.3, 0.8 and
     /// 1.5 cells, at its side and its ends), sharing the wall's cells.
@@ -1377,7 +1377,7 @@ mod tests {
         }
     }
 
-    /// AERO-2, Decision 3: a hollow part (its outer surface and an inner one
+    /// AERO-3, Decision 3: a hollow part (its outer surface and an inner one
     /// wound inward) is solid to the air: it has the outer sphere's volume,
     /// and only the outer surface is exposed.
     #[test]
@@ -1406,7 +1406,7 @@ mod tests {
         }
     }
 
-    /// AERO-2: where two parts touch, neither presents a face to the other.
+    /// AERO-3: where two parts touch, neither presents a face to the other.
     #[test]
     fn parts_that_touch_present_no_faces_to_each_other() {
         let (r, l) = (0.625, 2.0);
@@ -1910,7 +1910,7 @@ mod tests {
         );
     }
 
-    /// AERO-2: where two parts' surfaces coincide (same-diameter parts
+    /// AERO-3: where two parts' surfaces coincide (same-diameter parts
     /// overlapping along their axis, a part inside another of its radius,
     /// coplanar panels overlapping), the surface counts once: the vessel
     /// has its union's area.

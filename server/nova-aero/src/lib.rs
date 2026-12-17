@@ -8,7 +8,7 @@
 //! - [`curve`]: coefficients tabulated against Mach at fixed knots.
 //! - [`voxel`]: a vessel's shape as voxels (a shell of its triangles and a flood of
 //!   the outside air); what of each part the flow touches.
-//! - [`sections`]: the area distribution along a vessel and its wave drag.
+//! - [`sections`]: the area distribution along a vessel; its wave, pressure and base drag.
 
 pub mod curve;
 pub mod flow;
