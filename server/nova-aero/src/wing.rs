@@ -10,10 +10,11 @@
 //! edge toward +Z), its root mid-chord at `root_offset_m`. Its `sweep_deg`
 //! is of the quarter-chord line, aft toward the tip.
 
+use crate::build::{AeroPart, VesselShape, WingPlanform};
 use crate::curve::MachCurve;
 use crate::flow::{skin_friction, smoothstep};
 use crate::geometry::{add, dot, scale, sub, unit, V3};
-use crate::model::{AeroPart, VesselShape, WingCoeffs, WingPlanform};
+use crate::model::WingCoeffs;
 use crate::voxel::Exposure;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -528,7 +529,6 @@ mod tests {
     use super::*;
     use crate::curve::MACH_KNOTS;
     use crate::geometry::Pose;
-    use crate::model::WingPlanform;
 
     fn planform(span: f64, root: f64, tip: f64, sweep_deg: f64) -> WingPlanform {
         WingPlanform {

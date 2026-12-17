@@ -17,7 +17,7 @@
 //! a slice that shares by fill), which the grid gives and which lies where
 //! the part meets the air.
 //!
-//! Everything here is in the vessel's axes; [`crate::model::build`] turns
+//! Everything here is in the vessel's axes; [`crate::build::build`] turns
 //! it into each part's.
 
 use crate::curve::{MachCurve, MACH_KNOTS};

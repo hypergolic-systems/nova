@@ -5,20 +5,27 @@
 //! One case per line:
 //!
 //! ```text
-//! case <name> <flat part…> | <ρ a T γ> | <v 3> <ω 3> <exhaust> <chute> <alone> <L> <stall_before> <steady> | <n> (<point 3> <force 3>)×n <stall_after>
+//! case <name> <flat part…> | <ρ a T γ> | <v 3> <ω 3> <exhaust> <chute> <alone> <L> <stall_before> <steady> | <F 3> <M 3> <stall_after>
 //! ```
 //!
 //! The part is [`PartModel::to_flat`]; `alone` and `steady` are 0 or 1;
-//! every number is in Rust's shortest round-trip form (`{:?}`), `n` an
-//! integer. The parts are made here by hand (a body, the same with a base,
-//! a fin from its planform, a canopy): they are inputs, not anything a
-//! test asserts.
+//! `F` is the sum of the forces [`evaluate_part`] gives and `M` their
+//! moment about the part's origin (so a port may split its torques into
+//! forces as it likes); every number is in Rust's shortest round-trip form
+//! (`{:?}`). A port agrees when each component of `F` and `M` is within
+//! 1e-9 of the case's, relative to the component, with a floor of
+//! `1e-9·|F|` (and `1e-9·|M|`), and the stall within 1e-9.
+//!
+//! The parts are made here by hand (a body, the same with a base, a fin, a
+//! canopy), so that a change to the build does not change the cases: they
+//! are inputs, not anything a test asserts.
 
+use crate::build::{build, AeroPart, VesselShape, WingPlanform};
 use crate::curve::MachCurve;
-use crate::eval::{evaluate_part, Air, PartFlow, WingState};
+use crate::eval::{evaluate_part, Air, AppliedForce, PartFlow, WingState};
 use crate::flow::smoothstep;
-use crate::geometry::{Pose, V3};
-use crate::model::{build, AeroPart, BodyCoeffs, Canopy, PartModel, VesselShape, WingPlanform};
+use crate::frame::{add, cross, Pose, V3};
+use crate::model::{BodyCoeffs, Canopy, PartModel, WingCoeffs};
 use std::fmt::Write;
 
 /// One case: a part, its air and flow, and the stall it starts with.
@@ -132,9 +139,58 @@ pub fn wing_part(
     build(&vessel).parts.remove(0)
 }
 
-/// A tail fin: 0.6 m span, 0.8 m root chord, 0.3 m tip, 35° sweep.
+/// A tail fin of aspect ratio 2.2 and 0.33 m², in the part's X–Y plane
+/// (normal +Z, span −X, leading edge +Y), its curves made up by hand in
+/// the shapes the build gives (FAR's lift slope with `1 − M²` frozen from
+/// Mach 0.9, a stall angle of `1.6/CLα` to 60°, a transonic wave-drag rise
+/// to the diamond's `4τ²/β`, an induced factor with `e = 0.8`).
 pub fn fin() -> PartModel {
-    wing_part(4, 0.6, 0.8, 0.3, 35.0)
+    let aspect_ratio = 2.2;
+    let tan_half: f64 = 0.5;
+    let slope = move |m: f64| {
+        let b2 = if m < 0.9 { 1.0 - m * m } else { 0.19 };
+        2.0 * std::f64::consts::PI * aspect_ratio
+            / (2.0 + (aspect_ratio * aspect_ratio * (b2 + tan_half * tan_half) + 4.0).sqrt())
+    };
+    let sixty = 60f64.to_radians();
+    let beta = |m: f64| (m * m - 1.0).max(0.44).sqrt();
+    let supersonic_wave = |m: f64| 0.009216 / beta(m);
+    PartModel {
+        id: 4,
+        body: BodyCoeffs::none(),
+        alone: BodyCoeffs::none(),
+        wing: Some(WingCoeffs {
+            normal: [0.0, 0.0, 1.0],
+            chord: [0.0, 1.0, 0.0],
+            span: [-1.0, 0.0, 0.0],
+            area_m2: 0.33,
+            mac_m: 0.59,
+            aspect_ratio,
+            downwash_factor: 1.0,
+            exposure: 1.0,
+            lift_slope_per_rad: MachCurve::from_fn(slope),
+            stall_angle_rad: MachCurve::from_fn(|m| {
+                let low = 1.6 / slope(m.min(0.8));
+                low + (sixty - low) * ((m - 0.8) / 0.6).clamp(0.0, 1.0)
+            }),
+            wave_drag: MachCurve::from_fn(|m| {
+                let rise = 0.025 * smoothstep(0.85, 1.15, m);
+                let t = ((m - 1.2) / 0.2).clamp(0.0, 1.0);
+                rise * (1.0 - t) + supersonic_wave(m) * t
+            }),
+            induced_factor: MachCurve::from_fn(|m| {
+                let s = smoothstep(0.8, 1.4, m);
+                (s * beta(m) + 1.0 - s) / (std::f64::consts::PI * aspect_ratio * 0.8)
+            }),
+            k_le: MachCurve::from_fn(|m| 1.0 + 0.15 * smoothstep(1.2, 3.0, m)),
+            ac_subsonic: [-0.27, 0.05, 0.0],
+            ac_supersonic: [-0.27, -0.04, 0.0],
+        }),
+        canopy: None,
+        exposed_faces_m2: [0.0, 0.0, 0.01, 0.01, 0.33, 0.33],
+        wetted_m2: 0.68,
+        shielded: false,
+    }
 }
 
 /// A canopy of 20 m², Cd 0.8, 1 m above the part's origin, on a part with
@@ -184,10 +240,13 @@ pub fn cases() -> Vec<Case> {
     let mut out = Vec::new();
     let mut push =
         |name: String, part: &PartModel, air: Air, flow: PartFlow, stall: f64, steady: bool| {
+            // The rule of `evaluate_part`: alone, the alone coefficients'
+            // length; in its vessel, the model's, which every shaped part's
+            // body carries (each case's part is the whole of its vessel).
             let reynolds_length_m = if flow.alone {
                 part.alone.reference_length_m
             } else {
-                part.body.reference_length_m.max(1.0)
+                part.body.reference_length_m
             };
             out.push(Case {
                 name,
@@ -405,6 +464,16 @@ pub fn cases() -> Vec<Case> {
     out
 }
 
+/// The forces' sum and their moment about the part's origin.
+pub fn resultant(forces: &[AppliedForce]) -> (V3, V3) {
+    let (mut force, mut moment) = ([0.0; 3], [0.0; 3]);
+    for a in forces {
+        force = add(force, a.force);
+        moment = add(moment, cross(a.point, a.force));
+    }
+    (force, moment)
+}
+
 /// Every case with the forces the evaluator gives, in the file's format.
 pub fn write() -> String {
     let mut s = String::new();
@@ -455,11 +524,10 @@ pub fn write() -> String {
                 flag(c.steady),
             ],
         );
-        let _ = write!(line, " | {}", forces.len());
-        for a in &forces {
-            nums(&mut line, &a.point);
-            nums(&mut line, &a.force);
-        }
+        line.push_str(" |");
+        let (force, moment) = resultant(&forces);
+        nums(&mut line, &force);
+        nums(&mut line, &moment);
         nums(&mut line, &[state.stall]);
         s.push_str(&line);
         s.push('\n');
