@@ -141,7 +141,11 @@ namespace Nova.Client {
       // First the gimbal, so that the thrust below acts along the
       // deflected thrust transforms.
       PoseGimbal(output);
-      if (output == null || part.packed || part.rb == null) return;
+      // A physicsless part (PhysicsSignificance = 1, as stock's RCS block
+      // is) has no rigid body of its own: stock's AddForceAtPosition and
+      // AddTorque act on the body it rides on (Part.RigidBodyPart), and a
+      // force at the point given, so it still turns and pushes the vessel.
+      if (output == null || part.packed || part.RigidBodyPart == null) return;
       // KSP's force unit is the kilonewton (masses are tonnes).
       if (thrustTransforms != null && thrustTransforms.Length > 0 && output.Thrust > 0.0) {
         double each = output.Thrust / 1000.0 / thrustTransforms.Length;
