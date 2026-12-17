@@ -11,7 +11,13 @@ namespace Nova.Client.Aero {
   static class Atmospheres {
     static Dictionary<uint, Atmosphere> bodies = new Dictionary<uint, Atmosphere>();
 
-    // The latest replaces the last whole.
+    // The latest replaces the last whole. The first comes just after
+    // Welcome, keyed by the ids of the server's fixture bodies, which are
+    // not KSP's indices; it is right only once the server has accepted
+    // this KSP's install report, after whose InstallCheck the server sends
+    // the table again keyed by the indices reported. Between the two, a
+    // lookup by KSP's index may find another body's air or none; nothing
+    // flies in that window (the report is made at the main menu).
     public static void Set(P.SetAtmospheres m) {
       var next = new Dictionary<uint, Atmosphere>();
       foreach (P.BodyAtmosphere b in m.Bodies) {

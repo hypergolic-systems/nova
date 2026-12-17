@@ -41,7 +41,7 @@ namespace Nova.Client.Aero {
       CurveKey last = keys[keys.Length - 1];
       if (x >= last.AltitudeM) return last.Value;
 
-      // `keys.partition_point(|k| k.time <= x).clamp(1, len - 1) - 1`.
+      // `above.clamp(1, len - 1) - 1`.
       int p = PartitionPoint(keys, x);
       int i = (p < 1 ? 1 : (p > keys.Length - 1 ? keys.Length - 1 : p)) - 1;
       CurveKey k0 = keys[i];
@@ -61,10 +61,10 @@ namespace Nova.Client.Aero {
         + h11 * dt * k1.InTangent;
     }
 
-    // Rust's `partition_point(|k| k.time <= x)` step for step (core's
-    // binary_search_by: halve `size` from the base, no early exit, then one
-    // last comparison), so that keys out of order give the same segment as
-    // the server's.
+    // The first key whose time is above x, as FloatCurve::evaluate's
+    // search writes it out: halve `size` from the base, no early exit, then
+    // one last comparison, so that keys out of order give the server's
+    // segment.
     static int PartitionPoint(CurveKey[] keys, double x) {
       int size = keys.Length;
       if (size == 0) return 0;

@@ -1691,74 +1691,90 @@ fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> 
     Ok((name, set))
 }
 
-/// A body file, checked (the module documentation, "Bodies").
+/// A body file, checked (the module documentation, "Bodies"): the numbers
+/// as written make an atmosphere, which `nova_sim::check_atmosphere` holds
+/// to the rules (the one place they are checked, for files and peers
+/// alike); the first rule broken is a problem at the number that breaks it.
 fn body(place: &Place, doc: &BodyDoc) -> Result<BodyDef, String> {
+    use nova_sim::{AtmosphereCurve, AtmosphereFault, KeyField, KeyRule};
     let name = place.name(&doc.body, "body")?;
     let span = doc.body.span();
     let Some(air) = &doc.atmosphere else {
         return Err(place.problem(span, format!("body {name:?} has no [atmosphere]")));
     };
-    let depth = place.positive(&air.depth_m, "depth_m")?;
-    let molar_mass = place.positive(&air.molar_mass_kg_per_mol, "molar_mass_kg_per_mol")?;
-    let gamma = *air.adiabatic_index.get_ref();
-    if !(gamma.is_finite() && gamma > 1.0) {
-        return Err(place.problem(air.adiabatic_index.span(), format!("`adiabatic_index = {gamma}` is not a number above 1")));
-    }
-    // `keys`' names, for messages, are `names`; a value may not be below
-    // `min` (`strict`: nor equal to it).
-    let curve = |name: &str, span: Range<usize>, keys: Vec<CurveKeyDoc>, names: [&str; 4], min: f64, strict: bool| -> Result<nova_sim::FloatCurve, String> {
-        let [_, value, in_name, out_name] = names;
-        if keys.len() < 2 {
-            return Err(place.problem(span, format!("the {name} curve has {} keys, not at least two", keys.len())));
-        }
-        let mut out = Vec::new();
-        let mut previous: Option<f64> = None;
-        for [altitude, v, tangent_in, tangent_out] in keys {
-            let time = place.finite(altitude, "altitude_m")?;
-            let x = place.finite(v, value)?;
-            if x < min || (strict && x == min) {
-                let bound = if strict { "above" } else { "at least" };
-                return Err(place.problem(v.span(), format!("`{value} = {x}` is not a number {bound} {min}")));
-            }
-            match previous {
-                None if time != 0.0 => return Err(place.problem(altitude.span(), format!("the {name} curve starts at `altitude_m = {time}`, not 0"))),
-                Some(p) if time <= p => {
-                    return Err(place.problem(altitude.span(), format!("`altitude_m = {time}` is not above the key before it ({p})")))
-                }
-                _ => {}
-            }
-            if time > depth {
-                return Err(place.problem(altitude.span(), format!("`altitude_m = {time}` is above the top of the atmosphere ({depth})")));
-            }
-            previous = Some(time);
-            out.push(nova_sim::FloatCurveKey {
-                time,
-                value: x,
-                in_tangent: place.finite(tangent_in, in_name)?,
-                out_tangent: place.finite(tangent_out, out_name)?,
-            });
-        }
-        Ok(nova_sim::FloatCurve::new(out))
+    let pressure: Vec<CurveKeyDoc> =
+        air.pressure.get_ref().iter().map(|k| [&k.altitude_m, &k.pa, &k.in_pa_per_m, &k.out_pa_per_m]).collect();
+    let temperature: Vec<CurveKeyDoc> =
+        air.temperature.get_ref().iter().map(|k| [&k.altitude_m, &k.k, &k.in_k_per_m, &k.out_k_per_m]).collect();
+    let curve = |keys: &[CurveKeyDoc]| {
+        nova_sim::FloatCurve::new(
+            keys.iter()
+                .map(|[t, v, i, o]| nova_sim::FloatCurveKey {
+                    time: *t.get_ref(),
+                    value: *v.get_ref(),
+                    in_tangent: *i.get_ref(),
+                    out_tangent: *o.get_ref(),
+                })
+                .collect(),
+        )
     };
-    let pressure = air.pressure.get_ref().iter().map(|k| [&k.altitude_m, &k.pa, &k.in_pa_per_m, &k.out_pa_per_m]).collect();
-    let temperature = air.temperature.get_ref().iter().map(|k| [&k.altitude_m, &k.k, &k.in_k_per_m, &k.out_k_per_m]).collect();
-    Ok(BodyDef {
-        name,
-        atmosphere: nova_sim::Atmosphere {
-            depth_m: depth,
-            pressure_curve_pa: curve("pressure", air.pressure.span(), pressure, ["altitude_m", "pa", "in_pa_per_m", "out_pa_per_m"], 0.0, false)?,
-            temperature_curve_k: curve(
-                "temperature",
-                air.temperature.span(),
-                temperature,
-                ["altitude_m", "k", "in_k_per_m", "out_k_per_m"],
-                0.0,
-                true,
-            )?,
-            molar_mass_kg_per_mol: molar_mass,
-            adiabatic_index: gamma,
-        },
-        file: place.file.path.clone(),
+    let atmosphere = nova_sim::Atmosphere {
+        depth_m: *air.depth_m.get_ref(),
+        pressure_curve_pa: curve(&pressure),
+        temperature_curve_k: curve(&temperature),
+        molar_mass_kg_per_mol: *air.molar_mass_kg_per_mol.get_ref(),
+        adiabatic_index: *air.adiabatic_index.get_ref(),
+    };
+    let Err(fault) = nova_sim::check_atmosphere(&atmosphere) else {
+        return Ok(BodyDef { name, atmosphere, file: place.file.path.clone() });
+    };
+    // Each curve as written: its name, its keys, the names of a key's
+    // numbers, and the bound on its values.
+    let written = |c: AtmosphereCurve| match c {
+        AtmosphereCurve::Pressure => ("pressure", air.pressure.span(), &pressure, ["altitude_m", "pa", "in_pa_per_m", "out_pa_per_m"], "at least"),
+        AtmosphereCurve::Temperature => ("temperature", air.temperature.span(), &temperature, ["altitude_m", "k", "in_k_per_m", "out_k_per_m"], "above"),
+    };
+    let scalar = |value: &Spanned<f64>, key: &str, bound: &str| {
+        place.problem(value.span(), format!("`{key} = {}` is not a number above {bound}", value.get_ref()))
+    };
+    Err(match fault {
+        AtmosphereFault::Depth => scalar(&air.depth_m, "depth_m", "zero"),
+        AtmosphereFault::MolarMass => scalar(&air.molar_mass_kg_per_mol, "molar_mass_kg_per_mol", "zero"),
+        AtmosphereFault::AdiabaticIndex => scalar(&air.adiabatic_index, "adiabatic_index", "1"),
+        AtmosphereFault::TooFewKeys { curve } => {
+            let (name, span, keys, _, _) = written(curve);
+            place.problem(span, format!("the {name} curve has {} keys, not at least two", keys.len()))
+        }
+        AtmosphereFault::Key { curve, key, rule } => {
+            let (name, _, keys, names, bound) = written(curve);
+            let at = |field: usize| (keys[key][field].span(), *keys[key][field].get_ref());
+            let (altitude_span, time) = at(0);
+            match rule {
+                KeyRule::NotFinite(field) => {
+                    let field = match field {
+                        KeyField::Altitude => 0,
+                        KeyField::Value => 1,
+                        KeyField::InTangent => 2,
+                        KeyField::OutTangent => 3,
+                    };
+                    let (span, x) = at(field);
+                    place.problem(span, format!("`{} = {x}` is not a finite number", names[field]))
+                }
+                KeyRule::ValueTooLow => {
+                    let (span, x) = at(1);
+                    place.problem(span, format!("`{} = {x}` is not a number {bound} 0", names[1]))
+                }
+                KeyRule::FirstNotAtZero => place.problem(altitude_span, format!("the {name} curve starts at `altitude_m = {time}`, not 0")),
+                KeyRule::NotIncreasing => {
+                    let previous = *keys[key - 1][0].get_ref();
+                    place.problem(altitude_span, format!("`altitude_m = {time}` is not above the key before it ({previous})"))
+                }
+                KeyRule::AboveTop => place.problem(
+                    altitude_span,
+                    format!("`altitude_m = {time}` is above the top of the atmosphere ({})", air.depth_m.get_ref()),
+                ),
+            }
+        }
     })
 }
 

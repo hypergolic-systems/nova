@@ -62,52 +62,31 @@ pub fn atmospheres_to_proto(bodies: &nova_sim::Ephemeris) -> cp::SetAtmospheres 
 /// The most keys a curve from a peer may have.
 const MAX_KEYS: usize = 4096;
 
-/// A curve from the protocol, held to the rules the definition reader
-/// holds a body file to (`defs.rs`, "Bodies"): at least two keys, the first
-/// at altitude 0, altitudes strictly increasing and none above `depth`,
-/// every number finite, no value below `min` (nor equal to it if `strict`).
-fn curve_from_proto(keys: &[cp::CurveKey], depth: f64, min: f64, strict: bool) -> Option<FloatCurve> {
-    if keys.len() < 2 || keys.len() > MAX_KEYS {
-        return None;
-    }
-    let mut previous: Option<f64> = None;
-    let mut out = Vec::with_capacity(keys.len());
-    for k in keys {
-        if ![k.altitude_m, k.value, k.in_tangent, k.out_tangent].iter().all(|x| x.is_finite()) {
-            return None;
-        }
-        if k.value < min || (strict && k.value == min) {
-            return None;
-        }
-        match previous {
-            None if k.altitude_m != 0.0 => return None,
-            Some(p) if k.altitude_m <= p => return None,
-            _ => {}
-        }
-        if k.altitude_m > depth {
-            return None;
-        }
-        previous = Some(k.altitude_m);
-        out.push(FloatCurveKey { time: k.altitude_m, value: k.value, in_tangent: k.in_tangent, out_tangent: k.out_tangent });
-    }
-    Some(FloatCurve::new(out))
+fn curve_from_proto(keys: &[cp::CurveKey]) -> FloatCurve {
+    FloatCurve::new(
+        keys.iter()
+            .map(|k| FloatCurveKey { time: k.altitude_m, value: k.value, in_tangent: k.in_tangent, out_tangent: k.out_tangent })
+            .collect(),
+    )
 }
 
 /// A body's air as the protocol carries it, or `None` for a table the
-/// server's reader would refuse in a body file (the scripted client's
-/// guard: what a peer sends is never trusted blindly).
+/// server's reader would refuse in a body file (`nova_sim::check_atmosphere`,
+/// the rules of `defs.rs`, "Bodies"), or one with more than `MAX_KEYS` keys
+/// in a curve: the scripted client's guard, since what a peer sends is
+/// never trusted blindly.
 pub fn atmosphere_from_proto(p: &cp::BodyAtmosphere) -> Option<Atmosphere> {
-    let positive = |x: f64| x.is_finite() && x > 0.0;
-    if !positive(p.depth_m) || !positive(p.molar_mass_kg_per_mol) || !(p.adiabatic_index.is_finite() && p.adiabatic_index > 1.0) {
+    if p.pressure_pa.len() > MAX_KEYS || p.temperature_k.len() > MAX_KEYS {
         return None;
     }
-    Some(Atmosphere {
+    let a = Atmosphere {
         depth_m: p.depth_m,
-        pressure_curve_pa: curve_from_proto(&p.pressure_pa, p.depth_m, 0.0, false)?,
-        temperature_curve_k: curve_from_proto(&p.temperature_k, p.depth_m, 0.0, true)?,
+        pressure_curve_pa: curve_from_proto(&p.pressure_pa),
+        temperature_curve_k: curve_from_proto(&p.temperature_k),
         molar_mass_kg_per_mol: p.molar_mass_kg_per_mol,
         adiabatic_index: p.adiabatic_index,
-    })
+    };
+    nova_sim::check_atmosphere(&a).ok().map(|()| a)
 }
 
 #[cfg(test)]

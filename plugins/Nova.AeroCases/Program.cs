@@ -28,7 +28,7 @@ namespace Nova.AeroCases {
         string failure;
         if (header.StartsWith("# nova atmosphere cases v1", StringComparison.Ordinal)) {
           failure = AtmosphereCases.Check(lines, out int n);
-          if (failure == null) Console.WriteLine("ok " + n + " atmosphere cases");
+          if (failure == null) Console.WriteLine("ok " + n + " atmosphere cases, every figure exact");
         } else {
           failure = "not a cases file this checker knows: " + header;
         }
@@ -55,21 +55,16 @@ namespace Nova.AeroCases {
 
     public static string Show(double x) => x.ToString("R", CultureInfo.InvariantCulture);
 
-    // Equal (NaN with NaN too), or within `relative` of the larger. The
-    // operations are IEEE + − × ÷ √ in the Rust's order, so they should be
-    // bit-equal; the margin is for a compiler's contraction.
-    public static bool Agree(double expected, double got, double relative) {
-      if (expected == got) return true;
-      if (double.IsNaN(expected) && double.IsNaN(got)) return true;
-      double scale = Math.Max(Math.Abs(expected), Math.Abs(got));
-      return Math.Abs(expected - got) <= relative * scale;
+    // Exactly equal (NaN with NaN too; 0 and -0 are one number). The
+    // operations are IEEE + − × ÷ √ in the Rust's order, so the figures are
+    // the same to the bit: any difference is drift, and fails.
+    public static bool Same(double expected, double got) {
+      return expected == got || (double.IsNaN(expected) && double.IsNaN(got));
     }
   }
 
   // server/nova-server/tests/atmosphere-cases.txt against Air.cs.
   static class AtmosphereCases {
-    const double Relative = 1e-12;
-
     public static string Check(string[] lines, out int cases) {
       cases = 0;
       Atmosphere atmosphere = null;
@@ -115,11 +110,11 @@ namespace Nova.AeroCases {
               double[] viaAir = { got[0], air.TemperatureK, air.DensityKgM3, air.SpeedOfSoundMS };
               for (int i = 0; i < what.Length; i++) {
                 double expected = Numbers.Parse(f[2 + i]);
-                if (!Numbers.Agree(expected, got[i], Relative) || !Numbers.Agree(expected, viaAir[i], Relative))
+                if (!Numbers.Same(expected, got[i]) || !Numbers.Same(expected, viaAir[i]))
                   return where + name + " at " + Numbers.Show(x) + " m: " + what[i] + " expected " + Numbers.Show(expected) +
                     ", got " + Numbers.Show(got[i]) + " (Air: " + Numbers.Show(viaAir[i]) + ")";
               }
-              if (air.AdiabaticIndex != atmosphere.AdiabaticIndex && !(double.IsNaN(air.AdiabaticIndex) && double.IsNaN(atmosphere.AdiabaticIndex)))
+              if (!Numbers.Same(atmosphere.AdiabaticIndex, air.AdiabaticIndex))
                 return where + name + ": the air's adiabatic index is not the table's";
               cases++;
               break;

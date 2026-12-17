@@ -35,8 +35,23 @@ impl FloatCurve {
         let last = &keys[keys.len() - 1];
         if x >= last.time { return last.value; }
 
-        // Binary search for the segment containing x.
-        let i = keys.partition_point(|k| k.time <= x).clamp(1, keys.len() - 1) - 1;
+        // Binary search for the segment containing x: the first key whose
+        // time is above x, found by halving from a base with no early exit
+        // and one last comparison. Written out (not `partition_point`) so
+        // that keys out of order give the segment the C# port's
+        // `PartitionPoint` gives, whatever std's search does.
+        let mut size = keys.len();
+        let mut base = 0;
+        while size > 1 {
+            let half = size / 2;
+            let mid = base + half;
+            if keys[mid].time <= x {
+                base = mid;
+            }
+            size -= half;
+        }
+        let above = base + usize::from(keys[base].time <= x);
+        let i = above.clamp(1, keys.len() - 1) - 1;
         let k0 = &keys[i];
         let k1 = &keys[i + 1];
         let dt = k1.time - k0.time;
@@ -129,6 +144,104 @@ impl Atmosphere {
             0.0
         }
     }
+}
+
+/// Which of an atmosphere's two curves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtmosphereCurve {
+    Pressure,
+    Temperature,
+}
+
+/// One of a key's four numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyField {
+    Altitude,
+    Value,
+    InTangent,
+    OutTangent,
+}
+
+/// What is wrong with one key of a curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRule {
+    /// The number is not finite.
+    NotFinite(KeyField),
+    /// A pressure below 0, or a temperature at or below 0.
+    ValueTooLow,
+    /// The first key is not at altitude 0.
+    FirstNotAtZero,
+    /// The key is not above the key before it.
+    NotIncreasing,
+    /// The key is above the top of the atmosphere.
+    AboveTop,
+}
+
+/// The first rule an atmosphere breaks ([`check_atmosphere`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtmosphereFault {
+    /// `depth_m` is not a number above 0.
+    Depth,
+    /// `molar_mass_kg_per_mol` is not a number above 0.
+    MolarMass,
+    /// `adiabatic_index` is not a number above 1.
+    AdiabaticIndex,
+    /// The curve has fewer than two keys.
+    TooFewKeys { curve: AtmosphereCurve },
+    /// Key `key` (from 0) of the curve breaks `rule`.
+    Key { curve: AtmosphereCurve, key: usize, rule: KeyRule },
+}
+
+/// Whether an atmosphere is one Nova accepts: the rules of a body file
+/// (`nova_server::defs`, "Bodies", states them), held by everything that
+/// takes an atmosphere from outside, a file or a peer. Checked in the
+/// order the rules are written there, the scalars first, then each curve
+/// key by key; the first rule broken is the answer.
+pub fn check_atmosphere(a: &Atmosphere) -> Result<(), AtmosphereFault> {
+    let positive = |x: f64| x.is_finite() && x > 0.0;
+    if !positive(a.depth_m) {
+        return Err(AtmosphereFault::Depth);
+    }
+    if !positive(a.molar_mass_kg_per_mol) {
+        return Err(AtmosphereFault::MolarMass);
+    }
+    if !(a.adiabatic_index.is_finite() && a.adiabatic_index > 1.0) {
+        return Err(AtmosphereFault::AdiabaticIndex);
+    }
+    let curves = [(AtmosphereCurve::Pressure, &a.pressure_curve_pa, false), (AtmosphereCurve::Temperature, &a.temperature_curve_k, true)];
+    for (curve, c, strict) in curves {
+        if c.keys.len() < 2 {
+            return Err(AtmosphereFault::TooFewKeys { curve });
+        }
+        let fault = |key: usize, rule: KeyRule| Err(AtmosphereFault::Key { curve, key, rule });
+        for (i, k) in c.keys.iter().enumerate() {
+            if !k.time.is_finite() {
+                return fault(i, KeyRule::NotFinite(KeyField::Altitude));
+            }
+            if !k.value.is_finite() {
+                return fault(i, KeyRule::NotFinite(KeyField::Value));
+            }
+            if k.value < 0.0 || (strict && k.value == 0.0) {
+                return fault(i, KeyRule::ValueTooLow);
+            }
+            if i == 0 && k.time != 0.0 {
+                return fault(i, KeyRule::FirstNotAtZero);
+            }
+            if i > 0 && k.time <= c.keys[i - 1].time {
+                return fault(i, KeyRule::NotIncreasing);
+            }
+            if k.time > a.depth_m {
+                return fault(i, KeyRule::AboveTop);
+            }
+            if !k.in_tangent.is_finite() {
+                return fault(i, KeyRule::NotFinite(KeyField::InTangent));
+            }
+            if !k.out_tangent.is_finite() {
+                return fault(i, KeyRule::NotFinite(KeyField::OutTangent));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -237,6 +350,37 @@ mod tests {
         ]);
         for x in [0.25, 0.5, 1.0, 1.5, 1.9] {
             assert_relative_eq!(c.evaluate(x), x * x * x, max_relative = 1e-12);
+        }
+    }
+
+    /// AERO-2: an atmosphere is held to a body file's rules, and the fault
+    /// names the curve, the key and the rule, the first one broken.
+    #[test]
+    fn check_atmosphere_names_the_first_rule_broken() {
+        use AtmosphereCurve::*;
+        let kerbin = crate::fixtures::kerbin_atmosphere();
+        assert_eq!(check_atmosphere(&kerbin), Ok(()));
+        let key = |curve, key, rule| Err(AtmosphereFault::Key { curve, key, rule });
+        type Spoil = fn(&mut Atmosphere);
+        let cases: [(Spoil, Result<(), AtmosphereFault>); 13] = [
+            (|a| a.depth_m = f64::NAN, Err(AtmosphereFault::Depth)),
+            (|a| a.molar_mass_kg_per_mol = 0.0, Err(AtmosphereFault::MolarMass)),
+            (|a| a.adiabatic_index = 1.0, Err(AtmosphereFault::AdiabaticIndex)),
+            (|a| a.temperature_curve_k.keys.truncate(1), Err(AtmosphereFault::TooFewKeys { curve: Temperature })),
+            (|a| a.pressure_curve_pa.keys[3].time = f64::INFINITY, key(Pressure, 3, KeyRule::NotFinite(KeyField::Altitude))),
+            (|a| a.pressure_curve_pa.keys[2].value = f64::NAN, key(Pressure, 2, KeyRule::NotFinite(KeyField::Value))),
+            (|a| a.temperature_curve_k.keys[1].in_tangent = f64::NAN, key(Temperature, 1, KeyRule::NotFinite(KeyField::InTangent))),
+            (|a| a.temperature_curve_k.keys[4].out_tangent = f64::NEG_INFINITY, key(Temperature, 4, KeyRule::NotFinite(KeyField::OutTangent))),
+            (|a| a.pressure_curve_pa.keys[1].value = -1.0, key(Pressure, 1, KeyRule::ValueTooLow)),
+            (|a| a.temperature_curve_k.keys[2].value = 0.0, key(Temperature, 2, KeyRule::ValueTooLow)),
+            (|a| a.pressure_curve_pa.keys[0].time = 1.0, key(Pressure, 0, KeyRule::FirstNotAtZero)),
+            (|a| a.pressure_curve_pa.keys.swap(4, 5), key(Pressure, 5, KeyRule::NotIncreasing)),
+            (|a| a.depth_m = 60_000.0, key(Pressure, 19, KeyRule::AboveTop)), // the first key above 60 km is 62,300.84 m
+        ];
+        for (spoil, fault) in cases {
+            let mut a = kerbin.clone();
+            spoil(&mut a);
+            assert_eq!(check_atmosphere(&a), fault);
         }
     }
 
