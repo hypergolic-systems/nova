@@ -70,6 +70,30 @@ pub fn shipped_definitions() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
+/// How many definition files there are in `data/Parts/<origin>` (`Stock`,
+/// `Restock`, `Nova`; empty for all three): tests derive the number of
+/// parts from the files, never state it.
+pub fn shipped_part_files(origin: &str) -> usize {
+    let origins: Vec<&str> = if origin.is_empty() { vec!["Stock", "Restock", "Nova"] } else { vec![origin] };
+    origins
+        .iter()
+        .map(|o| {
+            std::fs::read_dir(shipped_definitions().join("Parts").join(o))
+                .map(|rd| rd.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "toml")).count())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+/// How many parts the fixture compiled into the server defines: its files
+/// under `Nova/Data/Parts/` (`FIXTURE_DEFINITIONS`), but the groups.
+pub fn fixture_part_files() -> usize {
+    nova_server::catalog::FIXTURE_DEFINITIONS
+        .iter()
+        .filter(|(path, _)| path.starts_with("Nova/Data/Parts/") && !path.ends_with("/groups.toml"))
+        .count()
+}
+
 /// The seven parts of the slice craft, which are all the stock-shaped
 /// install has.
 pub const SLICE_PARTS: [&str; 7] =

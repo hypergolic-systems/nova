@@ -14,8 +14,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{
-    close, copy_dir, extracted_definitions, fixture_gamedata, ksp_nodes, loaded_parts, server_args, shipped_definitions,
-    payload_catalog, slice_definitions, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
+    close, copy_dir, extracted_definitions, fixture_gamedata, fixture_part_files, ksp_nodes, loaded_parts, server_args, shipped_definitions,
+    payload_catalog, shipped_part_files, slice_definitions, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
 };
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
@@ -154,7 +154,8 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    assert!(server.process.log_text().contains("15 parts simulated (0 stand-ins), 6 resources, 5 crafts"), "{}", server.process.log_text());
+    let simulated = format!("{} parts simulated (0 stand-ins), 6 resources, 5 crafts", fixture_part_files());
+    assert!(server.process.log_text().contains(&simulated), "{}", server.process.log_text());
     no_warnings(&server);
 }
 
@@ -162,7 +163,8 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
 fn the_fixture_parts_are_what_their_definition_files_say() {
     let c = Catalog::builtin();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
-    assert_eq!(c.parts().count(), 15);
+    // One part per file, each read from its own.
+    assert_eq!(c.parts().count(), fixture_part_files());
     assert!(c.parts().all(|p| !p.stand_in && p.file == format!("Nova/Data/Parts/{}.toml", p.name)));
     let part = |name: &str| c.part(name).unwrap();
 
@@ -273,7 +275,10 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();
     let restock = shipped.parts().filter(|p| p.file.contains("/Parts/Restock/")).count();
     let nova = shipped.parts().filter(|p| p.file.contains("/Parts/Nova/")).count();
-    assert_eq!((stock, restock, nova, shipped.parts().count()), (146, 77, 3, 226));
+    assert_eq!(
+        (stock, restock, nova, shipped.parts().count()),
+        (shipped_part_files("Stock"), shipped_part_files("Restock"), shipped_part_files("Nova"), shipped_part_files(""))
+    );
     for p in shipped.parts() {
         assert!(p.file.ends_with(&format!("/{}.toml", p.name)), "{} is in {}", p.name, p.file);
         assert_eq!(p.name.starts_with("restock-"), p.file.contains("/Parts/Restock/"), "{}", p.file);
@@ -298,43 +303,68 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
         }
     }
 
-    // What is simulated of them today, and what is carried inert.
-    let with = |f: &dyn Fn(&nova_server::catalog::PartDef) -> bool| shipped.parts().filter(|p| f(p)).count();
-    assert_eq!(with(&|p| p.engine.is_some()), 42);
-    assert_eq!(with(&|p| !p.tanks.is_empty()), 85);
-    assert_eq!(with(&|p| p.battery.is_some()), 33);
-    assert_eq!(with(&|p| p.command), 28, "the cupola is not a command part (CMD-1)");
-    assert_eq!(with(&|p| p.decoupler.is_some()), 15);
-    assert_eq!(with(&|p| p.fuel_cell.is_some()), 2);
-    // Every panel is simulated (power.md POW-12): one fixed, seven that unfold.
-    assert_eq!(with(&|p| p.solar.is_some()), 8);
-    assert_eq!(with(&|p| p.solar.as_ref().is_some_and(|s| s.deploy.is_some())), 7);
-    assert_eq!(with(&|p| p.generator_watts > 0.0 && p.rtg_half_life.is_some()), 1, "the RTG, decaying (POW-13)");
-    assert_eq!(with(&|p| p.light_watts > 0.0), 1, "the spotlight's draw (POW-23)");
-    assert_eq!(with(&|p| p.antenna.is_some()), 42, "every antenna is simulated (COMM-2)");
-    assert_eq!(with(&|p| p.test_load_watts > 0.0), 29, "a test load on every command part and the cupola (POW-21)");
-    assert_eq!(with(&|p| p.fuel_cell.as_ref().is_some_and(|c| c.manifold.is_some())), 2, "both fuel cells' manifolds (POW-16)");
-    assert_eq!(with(&|p| !p.seats.is_empty()), 14);
-    assert_eq!(with(&|p| p.radiator.is_some()), 6, "every radiator is simulated (thermal.md THERM-2)");
-    assert_eq!(with(&|p| p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())), 3, "three fold (THERM-3)");
-    assert_eq!(with(&|p| p.rtg_heat.is_some()), 1, "the RTG's heat (POW-67, THERM-4)");
-    assert_eq!(with(&|p| p.probe.is_some()), 1, "the one core with a store of commands (command.md CMD-1)");
-    assert_eq!(with(&|p| p.data_storage_bytes.is_some()), 8, "every data storage (science.md SCI-2)");
-    assert_eq!(with(&|p| p.thermometer_watts.is_some()), 1, "the thermometer (SCI-4)");
-    let inert = |kind: &str| with(&|p| p.inert.contains_key(kind));
-    let counts: Vec<(&str, usize)> = defs::INERT_COMPONENTS.iter().map(|k| (*k, inert(k))).collect();
-    assert_eq!(
-        counts,
-        vec![
-            ("reaction_wheel", 27),
-            ("rcs", 18),
-            ("ion_engine", 1),
-            ("docking_port", 8),
-            ("mystery_goo", 1),
-            ("landing_leg", 3),
-            ("effects", 2),
-        ]
-    );
+    // What is simulated of them today, and what is carried inert: every
+    // part has exactly what its own file declares, none dropped and none
+    // made up, so the counts are the files' and no test states them.
+    for p in shipped.parts() {
+        let file = shipped_definitions().join(&p.file[p.file.find("Parts/").unwrap()..]);
+        let doc: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+        let declares = |path: &str| declares(&doc, path);
+        let simulated = [
+            ("engine", p.engine.is_some()),
+            ("tank_volume", !p.tanks.is_empty()),
+            ("battery", p.battery.is_some()),
+            ("command", p.command),
+            ("decoupler", p.decoupler.is_some()),
+            ("fuel_cell", p.fuel_cell.is_some()),
+            ("solar", p.solar.is_some()),
+            ("solar.deploy_animation", p.solar.as_ref().is_some_and(|s| s.deploy.is_some())),
+            ("rtg", p.generator_watts > 0.0 && p.rtg_half_life.is_some() && p.rtg_heat.is_some()),
+            ("light", p.light_watts > 0.0),
+            ("antenna", p.antenna.is_some()),
+            ("load.test_power_w", p.test_load_watts > 0.0),
+            ("seat", !p.seats.is_empty()),
+            ("radiator", p.radiator.is_some()),
+            ("radiator.deploy_animation", p.radiator.as_ref().is_some_and(|r| r.deploy.is_some())),
+            ("probe", p.probe.is_some()),
+            ("data_storage", p.data_storage_bytes.is_some()),
+            ("thermometer", p.thermometer_watts.is_some()),
+        ];
+        for (path, has) in simulated {
+            assert_eq!(has, declares(path), "{}: {path}", p.name);
+        }
+        for kind in defs::INERT_COMPONENTS {
+            assert_eq!(p.inert.contains_key(*kind), declares(kind), "{}: {kind}", p.name);
+        }
+        // Every antenna is simulated (COMM-2), and the RTG decays (POW-13),
+        // by the rows above; and every command part has a test load
+        // (POW-21), every fuel cell a manifold (POW-16).
+        assert!(!p.command || p.test_load_watts > 0.0, "{}: a command part with no test load (POW-21)", p.name);
+        assert!(p.fuel_cell.as_ref().is_none_or(|c| c.manifold.is_some()), "{}: a fuel cell with no manifold (POW-16)", p.name);
+    }
+    let cupola = shipped.part("cupola").unwrap();
+    assert!(!cupola.command && cupola.test_load_watts > 0.0, "the cupola is not a command part (CMD-1) and has a test load (POW-21)");
+}
+
+/// Whether a definition file declares `path` (dotted): a table, a key, or
+/// an array of tables with at least one entry; `command` is a flag.
+fn declares(doc: &toml::Table, path: &str) -> bool {
+    let mut value = None::<&toml::Value>;
+    let mut table = Some(doc);
+    for key in path.split('.') {
+        value = table.and_then(|t| t.get(key));
+        table = match value {
+            Some(toml::Value::Table(t)) => Some(t),
+            Some(toml::Value::Array(a)) => a.first().and_then(|v| v.as_table()),
+            _ => None,
+        };
+    }
+    match value {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(toml::Value::Array(a)) => !a.is_empty(),
+        Some(_) => true,
+    }
 }
 
 #[test]
@@ -342,7 +372,7 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     // On an install shaped like stock's, with the extracted attach nodes.
     let c = stock_catalog();
     assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
-    assert_eq!(c.parts().count(), 7, "the strut has a PART config and no definition: it is not simulated");
+    assert_eq!(c.parts().count(), SLICE_PARTS.len(), "the strut has a PART config and no definition: it is not simulated");
     assert!(c.part("strutCube").is_none());
     let part = |name: &str| c.part(name).unwrap();
 
@@ -439,12 +469,13 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
         let expected_nova = !nova_parts && w.contains("/Parts/Nova/");
         assert!((expected_restock || expected_nova) && w.contains("which no PART config defines"), "{w}");
     }
-    let nova_defined = std::fs::read_dir(shipped_definitions().join("Parts/Nova"))
-        .map(|rd| rd.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "toml")).count())
-        .unwrap_or(0);
-    let expected_warnings = if restock { 0 } else { 77 } + if nova_parts { 0 } else { nova_defined };
+    // Every ReStock definition is a warning on an install without ReStock
+    // Plus, every one of Nova's on an install without its built parts, and
+    // every stock definition is used.
+    let expected_warnings =
+        if restock { 0 } else { shipped_part_files("Restock") } + if nova_parts { 0 } else { shipped_part_files("Nova") };
     assert_eq!(c.warnings().len(), expected_warnings);
-    assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), 146);
+    assert_eq!(c.parts().filter(|p| p.file.contains("/Parts/Stock/")).count(), shipped_part_files("Stock"));
     // The real configs give the titles the stock-shaped fixture was written
     // with, and nothing else is taken from them: the slice's seven parts
     // are the same in both catalogues, but for where their files were read.
@@ -643,7 +674,7 @@ fn every_shipped_definition_has_a_declared_group() {
     for p in shipped.parts() {
         assert!(leaves.contains(&p.group), "{}: {}", p.name, p.group);
     }
-    assert_eq!(shipped.parts().count(), 226);
+    assert_eq!(shipped.parts().count(), shipped_part_files(""), "every file read");
 }
 
 // ---- Nova's own parts: procedural shapes ------------------------------------
@@ -923,7 +954,7 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
     assert_eq!(install.warnings.len(), 1, "{:?}", install.warnings);
     let warning = &install.warnings[0];
     assert!(warning.contains("/Parts/Stock/fuelTank.toml: defines part \"fuelTank\", which KSP did not load; the definition is not used"), "{warning}");
-    assert_eq!(install.parts.len(), 6);
+    assert_eq!(install.parts.len(), SLICE_PARTS.len() - 1);
     assert!(install.parts.iter().all(|p| p.name != "fuelTank"), "the part is not handed over as simulated");
     let log = server.process.log_text();
     let warned: Vec<&str> = log.lines().filter(|l| l.contains("\"WARN\"")).collect();
@@ -954,7 +985,7 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     assert!(c.warnings()[0].ends_with("Parts/ghost.toml: defines part \"ghostPart\", which no PART config defines; the definition is not used"), "{}", c.warnings()[0]);
     assert!(c.warnings()[1].contains("Parts/underscore.toml: defines part \"Decoupler_1\", which no PART config defines (KSP's name for it is \"Decoupler.1\")"), "{}", c.warnings()[1]);
     assert!(c.part("ghostPart").is_none() && c.part("Decoupler_1").is_none());
-    assert_eq!(c.parts().count(), 7, "the rest are in use");
+    assert_eq!(c.parts().count(), SLICE_PARTS.len(), "the rest are in use");
     assert!(c.craft("slice").is_some());
 
     // With no PART configs at all there is nothing to check against.
@@ -1010,7 +1041,7 @@ fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_afte
     // Without the extracted file and without KSP nobody knows the nodes:
     // the parts are simulated, and the craft that needs stacking is not offered.
     let bare = Catalog::from_dirs(Some(&gamedata), &[slice_definitions()]);
-    assert_eq!(bare.parts().count(), 7);
+    assert_eq!(bare.parts().count(), SLICE_PARTS.len());
     assert!(bare.parts().all(|p| p.attach_nodes.is_empty()) && bare.craft("slice").is_none());
 
     // KSP reports the same prefabs: the same parts, the same craft, to the bit.
@@ -1186,7 +1217,7 @@ fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulat
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, 15, 0), "{:?}", install.warnings);
+    assert_eq!((install.parts.len(), install.warnings.len(), install.problems.len()), (0, fixture_part_files(), 0), "{:?}", install.warnings);
     assert!(install.warnings.iter().all(|w| w.starts_with("Nova/Data/Parts/") && w.contains("which KSP did not load")));
     c.new_game().unwrap();
     assert_eq!(launch(&mut c, "two-stage").status, cp::Status::UnknownTarget as i32);
@@ -1198,7 +1229,7 @@ fn nothing_is_compared_file_by_file_a_server_on_other_definitions_simply_simulat
     let mut c = server.client();
     let result = send_report(&mut c, report(&stock_shaped_gamedata()));
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
-    assert_eq!(result.install.unwrap().parts.len(), 7);
+    assert_eq!(result.install.unwrap().parts.len(), SLICE_PARTS.len());
     c.new_game().unwrap();
     c.launch("slice").unwrap();
     no_warnings(&server);

@@ -364,7 +364,15 @@ mod tests {
         let sources = nova_server::defs::read_dir(&root().join("data"), "data").unwrap();
         let defs = nova_server::defs::read(&sources);
         assert_eq!(defs.problems, Vec::<String>::new());
-        assert_eq!(defs.parts.len(), 225);
+        // One part for every definition file under data/Parts' origins.
+        let files: Vec<String> = ["Stock", "Restock", "Nova"]
+            .iter()
+            .flat_map(|o| std::fs::read_dir(root().join("data/Parts").join(o)).unwrap())
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(defs.parts.len(), files.len());
         assert!(defs.parts.iter().all(|p| !p.inert.contains_key("nuclear_engine")));
         // The old design's batteries, carried over as they were (part-data.md
         // §7): each is a whole number of kilograms of battery at 50 Wh/kg
@@ -377,7 +385,7 @@ mod tests {
             assert!(kg >= 1.0 && kg.fract() == 0.0, "{}: {capacity} J is not a whole number of kg at 180 kJ/kg", p.name);
             assert_eq!(p.battery_max_rate, Some(capacity / 3600.0), "{}: not an hour", p.name);
         }
-        assert_eq!(batteries, 33);
+        assert_eq!(batteries, files.iter().filter(|t| t.lines().any(|l| l.trim() == "[battery]")).count());
         // A part the old design removed has no definition.
         let removed = designed::removed();
         assert_eq!(removed.len(), 16);
