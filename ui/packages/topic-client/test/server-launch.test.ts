@@ -3,8 +3,10 @@
 // files made the way a player makes them (launch-setup.test.ts states the
 // same against the mock).
 //
-// The server runs on its built-in fixture parts with Nova's own beside
-// them (data/Parts/Nova, and their PART configs in parts/ for the titles).
+// The server runs on its built-in fixture parts with the Payload and the
+// Payload Adapter beside them (their definitions from data/Parts/Nova, and
+// their PART configs from parts/ for the titles), and none of Nova's other
+// parts, whose groups the fixture does not declare.
 // `nova-scripted-client --editor probe` stands in for KSP's editor and
 // attaches the Payload Adapter and the Payload. The fixture parts have no
 // attach nodes (only KSP reports them), so a payload cannot be mounted
@@ -90,15 +92,20 @@ describe.skipIf(!available)('the Launch dialog\'s channel against the real nova-
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'nova-ui-launch-e2e-'));
     // KSP's GameData as far as titles go: the fixture's PART configs and
-    // Nova's own parts'.
+    // the two payload parts'; and the payload parts' definitions alone.
     const gamedata = join(dir, 'GameData');
-    mkdirSync(gamedata);
+    const payloadDefinitions = join(dir, 'definitions');
+    mkdirSync(join(gamedata, 'Nova'), { recursive: true });
+    mkdirSync(payloadDefinitions);
     symlinkSync(join(repo, 'server/nova-server/fixtures/GameData/NovaFixture'), join(gamedata, 'NovaFixture'));
-    symlinkSync(join(repo, 'parts'), join(gamedata, 'Nova'));
+    for (const part of ['NovaPayload', 'NovaPayloadAdapter']) {
+      symlinkSync(join(repo, 'parts', part), join(gamedata, 'Nova', part));
+      symlinkSync(join(repo, 'data/Parts/Nova', `${part}.toml`), join(payloadDefinitions, `${part}.toml`));
+    }
     server = spawn(serverBin, [
       '--data-dir', join(dir, 'data'), '--linger-secs', '600', '--gamedata', gamedata,
       '--definitions', join(repo, 'server/nova-server/fixtures/GameData/Nova/Data'),
-      '--definitions', join(repo, 'data/Parts/Nova'),
+      '--definitions', payloadDefinitions,
     ], { stdio: ['pipe', 'pipe', 'inherit'] });
     const line = await new Promise<string>((res, rej) => {
       createInterface({ input: server.stdout! }).once('line', res);
