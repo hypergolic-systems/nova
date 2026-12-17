@@ -9,9 +9,10 @@
 //! and saves are built from this mirror, never from the simulation
 //! directly, so a world is plain comparable data.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use crate::attitude::{Allocation, Authority, Pose};
 use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef, Placement};
 use crate::craft::CraftDoc;
 pub use crate::staging::{Stage, StageId};
@@ -538,6 +539,38 @@ pub struct PartKinematics {
     pub rotation: [f64; 4],
 }
 
+/// What SAS does (CTL-8). Only hold is built.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SasMode {
+    #[default]
+    Hold,
+}
+
+/// How a vessel is flown: what the player set (saved) and what attitude
+/// control works out each step (not saved).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attitude {
+    /// CTL-7.
+    pub sas: bool,
+    pub sas_mode: SasMode,
+    /// CTL-11.
+    pub rcs: bool,
+    /// The part it is controlled from, if the player chose one; `None`:
+    /// the default (CTL-12).
+    pub control_point: Option<PartId>,
+    /// The attitude SAS holds, inertial (CTL-9); set when SAS is switched on.
+    pub hold: Option<[f64; 4]>,
+    // Not saved.
+    /// Reported flexed poses of actuators, in the root's axes.
+    pub poses: BTreeMap<PartId, Pose>,
+    /// Answers sent and not yet applied, by sequence.
+    pub sent: VecDeque<(u64, Allocation)>,
+    /// The answer booked for the step being advanced.
+    pub applied: Allocation,
+    pub authority: Authority,
+    pub integral: [f64; 3],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vessel {
     pub id: VesselId,
@@ -585,6 +618,8 @@ pub struct Vessel {
     /// vessel of a game has it false. Never saved; a piece keeps its
     /// parent's.
     pub assume_flown: bool,
+    /// SAS, RCS and the control point (control.md).
+    pub attitude: Attitude,
 }
 
 /// Whether a kerbal who can fly sits in one of this part's seats at
@@ -722,6 +757,20 @@ impl Vessel {
         self.parts.iter().any(|p| {
             p.def().is_some_and(|def| part_can_control(def, &p.crew, roster) && (def.load_watts == 0.0 || p.devices.load >= 1.0 - 1e-9))
         })
+    }
+
+    /// The part the vessel is controlled from (CTL-12): the player's
+    /// choice while it is still a part that can control the vessel
+    /// (CMD-10), else the first such part in part order. `None`: there is
+    /// none, and the vessel is not controlled.
+    pub fn control_point(&self, roster: &[Kerbal]) -> Option<PartId> {
+        let can = |p: &Part| p.def().is_some_and(|def| part_can_control(def, &p.crew, roster));
+        self.attitude
+            .control_point
+            .and_then(|id| self.part(id))
+            .filter(|p| can(p))
+            .or_else(|| self.parts.iter().find(|p| can(p)))
+            .map(|p| p.id)
     }
 
     pub fn root(&self) -> PartId {
@@ -1416,6 +1465,7 @@ impl World {
                 bus_gauge: Gauge::Nominal,
                 fault: None,
                 assume_flown: false,
+                attitude: Default::default(),
             },
         );
         if let Some(v) = self.vessels.get_mut(&id) {
@@ -1514,6 +1564,7 @@ impl World {
                 sunlit: v.sunlit,
                 fault: None,
                 assume_flown: v.assume_flown,
+                attitude: Default::default(),
             };
             new.normalise_keeping(false);
             new.kind = new.classify(&self.roster);

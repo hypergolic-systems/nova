@@ -502,6 +502,9 @@ pub struct Core {
     /// whose output changed since the last FrameOutput.
     out_full: BTreeSet<VesselId>,
     out_parts: BTreeMap<VesselId, BTreeSet<PartId>>,
+    /// What each vessel's `VesselOutput.control` last said, so that it is
+    /// sent when it changes.
+    out_control: BTreeMap<VesselId, cp::VesselControlState>,
 
     /// Encoded worlds to rewind to. Held in memory for this session only.
     launch_snapshot: Option<Vec<u8>>,
@@ -643,6 +646,7 @@ impl Core {
             topic_results: Vec::new(),
             out_full: BTreeSet::new(),
             out_parts: BTreeMap::new(),
+            out_control: BTreeMap::new(),
             launch_snapshot: None,
             prelaunch_snapshot: None,
             prelaunch_history: craft::History::default(),
@@ -1128,6 +1132,7 @@ impl Core {
                         | K::VesselPropulsion
                         | K::VesselThermal
                         | K::VesselCrew
+                        | K::VesselControl
                         | K::VesselScience
                 )
             })
@@ -1446,6 +1451,7 @@ impl Core {
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
         self.out_parts.clear();
+        self.out_control.clear();
         // Directives of the timeline that is gone; the client drops them too.
         self.pending_separations.clear();
         self.split_from.clear();
@@ -1942,6 +1948,7 @@ impl Core {
         self.comms.forget_vessel(vessel);
         self.out_full.remove(&vessel);
         self.out_parts.remove(&vessel);
+        self.out_control.remove(&vessel);
         self.bubble.remove(&vessel);
         self.osculating.remove(&vessel);
     }
@@ -2228,12 +2235,24 @@ impl Core {
         for v in self.world.vessels.values() {
             let is_full = full.contains(&v.id);
             let changed = parts.get(&v.id);
-            if !is_full && changed.is_none() {
+            let state = cp::VesselControlState {
+                sas: v.attitude.sas,
+                rcs: v.attitude.rcs,
+                control_point: v.control_point(&self.world.roster).unwrap_or(0),
+            };
+            let control_changed = self.out_control.get(&v.id) != Some(&state);
+            if !is_full && changed.is_none() && !control_changed {
                 continue;
+            }
+            // Only for vessels KSP has; the rest are sent when they appear.
+            let control = (is_full || control_changed).then(|| state.clone());
+            if let Some(s) = &control {
+                self.out_control.insert(v.id, s.clone());
             }
             vessels.push(cp::VesselOutput {
                 vessel: v.id,
                 full: is_full,
+                control,
                 parts: v
                     .parts
                     .iter()
@@ -2812,6 +2831,14 @@ impl Core {
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
+            Op::ToggleSas(t) => match self.control_target(t.vessel).map(|v| v.attitude.sas) {
+                Some(on) => self.op_set_sas(self.control_target_id(t.vessel), !on),
+                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
+            },
+            Op::ToggleRcs(t) => match self.control_target(t.vessel).map(|v| v.attitude.rcs) {
+                Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
+                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
+            },
             Op::ReportInstall(r) => self.op_report_install(r),
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
@@ -4478,6 +4505,8 @@ impl Core {
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
+            Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
+            Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
             Op::SetExperimentEnabled(c) => self.op_set_experiment_enabled(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
@@ -4626,6 +4655,45 @@ impl Core {
         let _ = ut;
         self.pending.science.insert(vid);
         self.pending.power_changed(vid, [c.part]);
+        Outcome::ok()
+    }
+
+    /// The vessel a switch is for: `vessel`, or the active one for 0.
+    fn control_target_id(&self, vessel: VesselId) -> VesselId {
+        if vessel == 0 { self.world.active_vessel } else { vessel }
+    }
+
+    fn control_target(&self, vessel: VesselId) -> Option<&world::Vessel> {
+        self.world.vessels.get(&self.control_target_id(vessel))
+    }
+
+    /// Switch SAS on or off (control.md CTL-7). On, it holds the attitude
+    /// the vessel has now (CTL-9).
+    fn op_set_sas(&mut self, vessel: VesselId, on: bool) -> Outcome {
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
+        };
+        if v.attitude.sas == on {
+            return Outcome::ok();
+        }
+        v.attitude.sas = on;
+        v.attitude.hold = on.then_some(v.kinematics.rotation);
+        v.attitude.integral = [0.0; 3];
+        v.dirty = true;
+        self.pending.control.insert(vessel);
+        Outcome::ok()
+    }
+
+    /// Switch RCS on or off (control.md CTL-11).
+    fn op_set_rcs(&mut self, vessel: VesselId, on: bool) -> Outcome {
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
+        };
+        if v.attitude.rcs != on {
+            v.attitude.rcs = on;
+            v.dirty = true;
+            self.pending.control.insert(vessel);
+        }
         Outcome::ok()
     }
 

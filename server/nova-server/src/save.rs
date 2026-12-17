@@ -203,6 +203,13 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
         name: v.name.clone(),
         vessel_type: kind_to_i32(v.kind),
         launch_time: v.launched_ut,
+        control: Some(pb::VesselControl {
+            sas: v.attitude.sas,
+            sas_mode: 0,
+            rcs: v.attitude.rcs,
+            control_point: v.attitude.control_point.unwrap_or(0),
+            hold: v.attitude.hold.and_then(q4),
+        }),
         situation: situation_to_i32(k.situation),
         stages: v.stages.iter().map(|s| pb::Stage { part_ids: s.parts.clone(), id: s.id }).collect(),
         parts: v
@@ -662,6 +669,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         _ => None,
     };
 
+    let default_control = pb::VesselControl::default();
+    let control = state.control.as_ref().unwrap_or(&default_control);
     let mut vessel = Vessel {
         id,
         bus_gauge: Default::default(),
@@ -699,6 +708,14 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         sunlit: true,
         fault: None,
         assume_flown: false,
+        attitude: crate::world::Attitude {
+            sas: control.sas,
+            sas_mode: crate::world::SasMode::Hold,
+            rcs: control.rcs,
+            control_point: Some(control.control_point).filter(|id| ids.contains(id)),
+            hold: control.hold.as_ref().filter(|q| [q.x, q.y, q.z, q.w].iter().all(|x| x.is_finite())).map(|q| [q.x, q.y, q.z, q.w]),
+            ..Default::default()
+        },
     };
     let saved_kind = kind_from_i32(state.vessel_type);
     if let Some(kind) = saved_kind {

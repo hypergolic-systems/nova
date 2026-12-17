@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 30;
+  PROTOCOL_VERSION_CURRENT = 31;
 }
 
 // ---------------------------------------------------------------------------
@@ -123,6 +123,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_THERMAL = 27;    // payload: VesselThermal
   TOPIC_KIND_VESSEL_CREW = 28;       // payload: VesselCrew
   TOPIC_KIND_VESSEL_SCIENCE = 29;    // payload: VesselScience
+  TOPIC_KIND_VESSEL_CONTROL = 30;    // payload: VesselControl
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -166,6 +167,7 @@ message TopicData {
     VesselThermal thermal = 27;
     VesselCrew crew = 28;
     VesselScience science = 29;
+    VesselControl control = 30;
   }
 }
 
@@ -1237,6 +1239,8 @@ message Command {
     SetEngineRunning set_engine_running = 15;
     SetRadiatorDeployed set_radiator_deployed = 16;
     SetExperimentEnabled set_experiment_enabled = 17;
+    SetSas set_sas = 18;
+    SetRcs set_rcs = 19;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1619,6 +1623,18 @@ message SetExperimentEnabled {
 // Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
 // vessels in flight. Each named part must be a folding radiator
 // (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
+// Switch SAS on or off (CTL-7). On, it holds the attitude the vessel has.
+message SetSas {
+  uint32 vessel = 1;
+  bool on = 2;
+}
+
+// Switch RCS on or off (CTL-11).
+message SetRcs {
+  uint32 vessel = 1;
+  bool on = 2;
+}
+
 message SetRadiatorDeployed {
   repeated uint32 parts = 1;
   bool extended = 2;
@@ -1803,6 +1819,35 @@ message CrewMember {
   string trait = 2;     // Pilot, Engineer, Scientist, Tourist
   bool veteran = 3;
   int32 gender = 4;     // 0 male, 1 female
+}
+
+// VESSEL_CONTROL: how a vessel is flown (specs/design/control.md): the SAS
+// and RCS switches, the control point, whether the vessel is in control
+// (CTL-1) and its attitude authority (CTL-5). Never a delta.
+message VesselControl {
+  uint32 vessel = 1;
+  bool sas = 2;
+  SasMode sas_mode = 3;
+  bool rcs = 4;
+  uint32 control_point = 5;  // part id; 0: the vessel has none
+  bool in_control = 6;
+  // Authority in the control point's axes: the most torque (N m) about
+  // pitch, yaw and roll each way, and the most force (N) along right, up
+  // and forward each way. All >= 0.
+  Vec3d torque_pos = 7;
+  Vec3d torque_neg = 8;
+  Vec3d force_pos = 9;
+  Vec3d force_neg = 10;
+}
+
+enum SasMode {
+  SAS_MODE_HOLD = 0;
+}
+
+message Vec3d {
+  double x = 1;
+  double y = 2;
+  double z = 3;
 }
 
 // VESSEL_SCIENCE: a vessel's instruments, what its storages hold, and what

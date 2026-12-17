@@ -314,6 +314,18 @@ message VesselState {
   int32  situation = 6;        // Orbiting, Landed, Flying, SubOrbital, etc.
   double mission_time = 7;
   double launch_time = 8;
+  // nova-server: SAS and RCS switches, the control point and SAS's hold.
+  VesselControl control = 9;
+}
+
+// What the player set for how a vessel is flown (specs/design/control.md
+// CTL-7, CTL-9, CTL-11, CTL-12). Saved with the vessel.
+message VesselControl {
+  bool sas = 1;
+  uint32 sas_mode = 2;       // 0 hold
+  bool rcs = 3;
+  uint32 control_point = 4;  // part id; 0: the default
+  QuatD hold = 5;            // the attitude SAS holds, inertial; null: none
 }
 
 message Stage {

@@ -110,6 +110,9 @@ pub struct Pending {
     pub thermal: BTreeSet<VesselId>,
     /// Vessels whose instruments, files or transmission changed (science.md).
     pub science: BTreeSet<VesselId>,
+    /// Vessels whose SAS or RCS switch, or whose authority, changed
+    /// (control.md).
+    pub control: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -144,6 +147,7 @@ impl Pending {
             && self.figures.is_empty()
             && self.thermal.is_empty()
             && self.science.is_empty()
+            && self.control.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -601,6 +605,25 @@ fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
     pb::Deploy { state: state as i32, position: Some(ramp(&d.position, 1.0)), retractable }
 }
 
+/// How a vessel is flown (control.md): the switches, the control point,
+/// whether it is in control and its authority.
+pub fn control_payload(v: &Vessel, roster: &[crate::world::Kerbal]) -> Payload {
+    let vec = |a: [f64; 3]| Some(pb::Vec3d { x: a[0], y: a[1], z: a[2] });
+    let a = &v.attitude.authority;
+    Payload::Control(pb::VesselControl {
+        vessel: v.id,
+        sas: v.attitude.sas,
+        sas_mode: pb::SasMode::Hold as i32,
+        rcs: v.attitude.rcs,
+        control_point: v.control_point(roster).unwrap_or(0),
+        in_control: v.in_control(roster),
+        torque_pos: vec(a.torque_pos),
+        torque_neg: vec(a.torque_neg),
+        force_pos: vec(a.force_pos),
+        force_neg: vec(a.force_neg),
+    })
+}
+
 fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
     let s = net.summary(v.id);
     let primary = v.primary_probe().map(|p| p.id);
@@ -878,6 +901,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselComms => match world.vessels.get(&id) {
             Some(v) => data(sub, false, comms_payload(v, &world.roster, view.comms, world.ut)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselControl => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, control_payload(v, &world.roster)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
@@ -1246,6 +1273,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselPropulsion
             | TopicKind::VesselThermal
             | TopicKind::VesselCrew
+            | TopicKind::VesselControl
             | TopicKind::VesselScience => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
@@ -1262,6 +1290,12 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }
                 } else if kind == TopicKind::VesselScience {
                     if pending.structure.contains(&id) || pending.science.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselControl {
+                    // Control follows its parts (the control point, whether a
+                    // part can still control) and their power (CTL-1).
+                    if pending.structure.contains(&id) || pending.control.contains(&id) || pending.power.contains_key(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselCrew {

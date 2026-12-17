@@ -52,6 +52,7 @@ pub struct TopicProbe {
     pub thermal: BTreeMap<u32, tp::VesselThermal>,
     pub crew: BTreeMap<u32, tp::VesselCrew>,
     pub science: BTreeMap<u32, tp::VesselScience>,
+    pub control: BTreeMap<u32, tp::VesselControl>,
     pub bodies: Vec<tp::Body>,
     /// The craft document open in the editor, as last sent.
     pub editor_craft: Option<tp::EditorCraft>,
@@ -128,6 +129,7 @@ impl TopicProbe {
                 thermal: BTreeMap::new(),
                 crew: BTreeMap::new(),
                 science: BTreeMap::new(),
+                control: BTreeMap::new(),
                 bodies: Vec::new(),
                 editor_craft: None,
                 catalog: None,
@@ -285,6 +287,9 @@ impl TopicProbe {
             TopicKind::VesselScience => {
                 self.science.remove(&id);
             }
+            TopicKind::VesselControl => {
+                self.control.remove(&id);
+            }
             _ => {}
         }
     }
@@ -367,6 +372,9 @@ impl TopicProbe {
             }
             Some(topic_data::Payload::Science(c)) => {
                 self.science.insert(id, c.clone());
+            }
+            Some(topic_data::Payload::Control(c)) => {
+                self.control.insert(id, c.clone());
             }
             Some(topic_data::Payload::Bodies(b)) => self.bodies = b.bodies.clone(),
             Some(topic_data::Payload::EditorCraft(c)) => self.editor_craft = Some(c.clone()),

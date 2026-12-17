@@ -26,6 +26,7 @@
 //! - [`core`]: the two protocols.
 //! - [`net`], [`logging`]: sockets, process lifecycle, the log file.
 
+pub mod attitude;
 pub mod catalog;
 pub mod compose;
 pub mod comms;

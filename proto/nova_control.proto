@@ -406,6 +406,16 @@ message VesselOutput {
   // for the vessel is replaced. false: merge by part id.
   bool full = 2;
   repeated PartOutput parts = 3;
+  // The vessel's SAS and RCS switches and control point: sent when one
+  // changes, and with `full`. KSP mirrors the lamps and takes the control
+  // point's transform as its reference.
+  VesselControlState control = 4;
+}
+
+message VesselControlState {
+  bool sas = 1;
+  bool rcs = 2;
+  uint32 control_point = 3;  // part id; 0: none
 }
 
 message PartOutput {
@@ -604,6 +614,9 @@ message Command {
     Terminate terminate = 24;
     SwitchTo switch_to = 25;
     Stage stage = 26;
+    // KSP's SAS and RCS keys; vessel 0 is the active one.
+    ToggleSas toggle_sas = 27;
+    ToggleRcs toggle_rcs = 28;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -618,6 +631,13 @@ message Command {
     SaveCraft save_craft = 45;
     ListCrafts list_crafts = 46;
   }
+}
+
+message ToggleSas {
+  uint32 vessel = 1;
+}
+message ToggleRcs {
+  uint32 vessel = 1;
 }
 
 message NewGame {
