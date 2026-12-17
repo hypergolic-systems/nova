@@ -3879,6 +3879,8 @@ impl Core {
                     tracking: s.tracking,
                     deploy_animation: s.deploy.as_ref().map(|d| d.animation.clone()).unwrap_or_default(),
                 }),
+                rcs_transform: p.rcs.as_ref().map(|r| r.thruster_transform.clone()).unwrap_or_default(),
+                gimbal_transform: p.engine.as_ref().and_then(|e| e.gimbal.as_ref()).map(|g| g.transform.clone()).unwrap_or_default(),
                 antenna_deploy_animation: p
                     .antenna
                     .as_ref()
@@ -3921,6 +3923,12 @@ impl Core {
     fn op_report_part_geometry(&mut self, report: &cp::ReportPartGeometry) -> Outcome {
         let mut taken = 0;
         for g in &report.parts {
+            match actuator_geometry(g) {
+                Some(a) => {
+                    self.catalog.set_actuator_geometry(&g.name, a);
+                }
+                None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
+            }
             let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if axis.iter().any(|x| !x.is_finite()) || !(g.deploy_seconds.is_finite() && g.deploy_seconds >= 0.0) {
                 return Outcome::new(cp::Status::InvalidArgument, format!("the geometry of {} is not a number", g.name));
@@ -3933,10 +3941,13 @@ impl Core {
         let catalog = &self.catalog;
         for v in self.world.vessels.values_mut() {
             for p in &mut v.parts {
-                if let Some(def) = catalog
-                    .part(&p.name)
-                    .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
-                {
+                if let Some(def) = catalog.part(&p.name).filter(|d| {
+                    d.solar.is_some()
+                        || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some())
+                        || d.rcs.is_some()
+                        || d.engine.is_some()
+                        || d.geometry != Default::default()
+                }) {
                     p.def = Some(def.clone());
                     v.dirty = true;
                 }
@@ -4859,4 +4870,25 @@ impl Core {
         }
         Outcome::ok()
     }
+}
+
+/// The actuator geometry of one part's report; `None` when a number in it
+/// is not finite (the report's actuators are then ignored for that part).
+fn actuator_geometry(g: &cp::PartGeometry) -> Option<crate::catalog::ActuatorGeometry> {
+    use crate::catalog::{ActuatorGeometry, GimbalGeometry, Nozzle};
+    let v = |v: &cp::Vec3d| [v.x, v.y, v.z];
+    let nozzle = |n: &cp::Nozzle| Nozzle { position: n.position.as_ref().map_or([0.0; 3], v), direction: n.direction.as_ref().map_or([0.0; 3], v) };
+    let finite = |n: &Nozzle| n.position.iter().chain(&n.direction).all(|x| x.is_finite());
+    let rcs_nozzles: Vec<Nozzle> = g.rcs_nozzles.iter().map(nozzle).collect();
+    let thrusts: Vec<Nozzle> = g.thrusts.iter().map(nozzle).collect();
+    let gimbal = g.has_gimbal.then(|| GimbalGeometry {
+        pivot: g.gimbal_pivot.as_ref().map_or([0.0; 3], v),
+        x: g.gimbal_x.as_ref().map_or([0.0; 3], v),
+        y: g.gimbal_y.as_ref().map_or([0.0; 3], v),
+    });
+    let control_rotation = g.has_control.then(|| g.control_rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]));
+    let ok = rcs_nozzles.iter().chain(&thrusts).all(finite)
+        && gimbal.iter().all(|b| b.pivot.iter().chain(&b.x).chain(&b.y).all(|x| x.is_finite()))
+        && control_rotation.iter().all(|q| q.iter().all(|x| x.is_finite()));
+    ok.then_some(ActuatorGeometry { rcs_nozzles, thrusts, gimbal, control_rotation })
 }

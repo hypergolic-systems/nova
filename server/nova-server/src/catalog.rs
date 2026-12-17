@@ -350,10 +350,40 @@ pub enum ExplosiveNode {
     Surface,
 }
 
+/// One nozzle in the part's own axes (protocol convention): where it is and
+/// the way the exhaust leaves; its thrust is opposite.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Nozzle {
+    pub position: [f64; 3],
+    pub direction: [f64; 3],
+}
+
+/// A gimbal's pivot and the axes KSP rotates the transform about, in the
+/// part's axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GimbalGeometry {
+    pub pivot: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+}
+
+/// What KSP's models say of a part's actuators (`ReportPartGeometry`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActuatorGeometry {
+    pub rcs_nozzles: Vec<Nozzle>,
+    pub thrusts: Vec<Nozzle>,
+    pub gimbal: Option<GimbalGeometry>,
+    /// The part's control reference orientation (x, y, z, w) relative to
+    /// the part; `None` when it has no control point of its own.
+    pub control_rotation: Option<[f64; 4]>,
+}
+
 /// A part the server simulates: its Nova definition, with the title and
 /// attach nodes KSP has for the part it names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartDef {
+    /// What KSP measured of the part's actuators; empty until it says.
+    pub geometry: ActuatorGeometry,
     /// KSP's name for the part (`AvailablePart.name`).
     pub name: String,
     /// From KSP's config; the name where no config was read.
@@ -789,6 +819,8 @@ pub struct Catalog {
     /// What KSP's models say of solar panels: the axis, in part axes, and
     /// how long the deploy animation takes (`ReportPartGeometry`).
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
+    /// What KSP's models say of actuators (`ReportPartGeometry`), by part.
+    actuator_geometry: BTreeMap<String, ActuatorGeometry>,
 
     /// What a kerbal weighs, kg (`Crew/kerbal.toml`); `None` when no file
     /// says.
@@ -826,6 +858,19 @@ impl Catalog {
             deploy.seconds = Some(deploy_seconds);
         }
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
+        self.parts.insert(name.to_string(), Arc::new(part));
+        true
+    }
+
+    /// Take what KSP's model says of a part's actuators. Returns whether
+    /// the catalogue has the part.
+    pub fn set_actuator_geometry(&mut self, name: &str, g: ActuatorGeometry) -> bool {
+        let Some(part) = self.parts.get(name) else {
+            return false;
+        };
+        let mut part = PartDef::clone(part);
+        part.geometry = g.clone();
+        self.actuator_geometry.insert(name.to_string(), g);
         self.parts.insert(name.to_string(), Arc::new(part));
         true
     }
@@ -1046,6 +1091,9 @@ impl Catalog {
                 if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
                     deploy.seconds = Some(*seconds);
                 }
+            }
+            if let Some(g) = self.actuator_geometry.get(&def.name) {
+                part.geometry = g.clone();
             }
             self.parts.insert(part.name.clone(), Arc::new(part));
         }

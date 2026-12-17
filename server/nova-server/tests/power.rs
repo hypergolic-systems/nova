@@ -619,6 +619,7 @@ fn panels_unfold_and_fold_on_the_uis_command_and_a_test_load_switches_pow12_pow2
         name: name.into(),
         sun_axis: Some(cp::Vec3d { x: 0.0, y: 1.0, z: 0.0 }),
         deploy_seconds: seconds,
+        ..Default::default()
     };
     rig.command(cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry {
         parts: vec![geometry("solarPanels1", 4.0), geometry("solarPanels4", 6.0)],

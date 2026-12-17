@@ -1294,3 +1294,109 @@ fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column(
     assert_eq!(launch(&mut c, "probe").status, cp::Status::Refused as i32);
     let _ = std::fs::remove_dir_all(gamedata);
 }
+
+/// CTL-21: what KSP measures of the actuators is kept by the catalogue
+/// beside the definition, survives a new install report, and a report for
+/// a part the catalogue lacks, or with a number that is not finite, changes
+/// nothing.
+#[test]
+fn actuator_geometry_reported_by_ksp_is_kept_across_install_reports() {
+    use nova_server::core::{Config, Core, Input};
+    let mut core = Core::new(Config {
+        data_dir: std::env::temp_dir().join(format!("nova-defs-test-{}-geometry", std::process::id())),
+        dev: false,
+        dev_commands: false,
+        token: String::new(),
+        build: "b".into(),
+        instance: "i".into(),
+        topics_url: String::new(),
+        log_path: String::new(),
+    });
+    let mut now = 0.0;
+    let mut next = 0;
+    core.handle(now, Input::ControlOpened(1));
+    let hello = cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() });
+    core.handle(0.001, Input::Control(1, cp::ClientToServer { kind: Some(hello) }));
+    let mut command = |core: &mut Core, op: cp::command::Op| {
+        next += 1;
+        now += 0.001;
+        let kind = cp::client_to_server::Kind::Command(cp::Command { id: next, op: Some(op) });
+        let out = core.handle(1.0 + now, Input::Control(1, cp::ClientToServer { kind: Some(kind) }));
+        out.control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Result(r)) => Some(r.status),
+                _ => None,
+            })
+            .expect("a result")
+    };
+    let ok = cp::Status::Ok as i32;
+    assert_eq!(command(&mut core, cp::command::Op::ReportInstall(report(&fixture_gamedata()))), ok);
+
+    let v = |x: f64, y: f64, z: f64| Some(cp::Vec3d { x, y, z });
+    let nozzle = |p: [f64; 3], d: [f64; 3]| cp::Nozzle { position: v(p[0], p[1], p[2]), direction: v(d[0], d[1], d[2]) };
+    let rcs = vec![
+        nozzle([0.5, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        nozzle([-0.5, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        nozzle([0.0, 0.5, 0.0], [0.0, 1.0, 0.0]),
+        nozzle([0.0, -0.5, 0.0], [0.0, -1.0, 0.0]),
+    ];
+    let block = cp::PartGeometry { name: "rcsBlock".into(), rcs_nozzles: rcs.clone(), ..Default::default() };
+    let engine = cp::PartGeometry {
+        name: "gimbalEngine".into(),
+        thrusts: vec![nozzle([0.0, 0.0, -1.0], [0.0, 0.0, -1.0])],
+        has_gimbal: true,
+        gimbal_pivot: v(0.0, 0.0, -0.5),
+        gimbal_x: v(1.0, 0.0, 0.0),
+        gimbal_y: v(0.0, 1.0, 0.0),
+        has_control: true,
+        control_rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+        ..Default::default()
+    };
+    let bad = cp::PartGeometry { name: "rcsBlock".into(), rcs_nozzles: vec![nozzle([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0])], ..Default::default() };
+    let missing = cp::PartGeometry { name: "noSuchPart".into(), rcs_nozzles: rcs.clone(), ..Default::default() };
+    assert_eq!(command(&mut core, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![block, engine, missing] })), ok);
+
+    let check = |core: &Core| {
+        let c = core.catalog();
+        let b = &c.part("rcsBlock").unwrap().geometry;
+        assert_eq!(b.rcs_nozzles.len(), 4);
+        assert_eq!(b.rcs_nozzles[1].position, [-0.5, 0.0, 0.0]);
+        assert_eq!(b.rcs_nozzles[3].direction, [0.0, -1.0, 0.0]);
+        assert!(b.gimbal.is_none() && b.control_rotation.is_none());
+        let e = &c.part("gimbalEngine").unwrap().geometry;
+        assert_eq!(e.thrusts.len(), 1);
+        assert_eq!(e.thrusts[0].direction, [0.0, 0.0, -1.0]);
+        let g = e.gimbal.unwrap();
+        assert_eq!((g.pivot, g.x, g.y), ([0.0, 0.0, -0.5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        assert_eq!(e.control_rotation, Some([0.0, 0.0, 0.0, 1.0]));
+        assert!(c.part("noSuchPart").is_none());
+        // Every part without actuators has none recorded.
+        for p in c.parts().filter(|p| p.name != "rcsBlock" && p.name != "gimbalEngine") {
+            assert_eq!(p.geometry, Default::default(), "{}", p.name);
+        }
+    };
+    check(&core);
+
+    // A report with a non-number leaves that part as it was.
+    assert_eq!(command(&mut core, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![bad] })), ok);
+    check(&core);
+
+    // A second install report rebuilds the catalogue and keeps it.
+    assert_eq!(command(&mut core, cp::command::Op::ReportInstall(report(&fixture_gamedata()))), ok);
+    check(&core);
+}
+
+/// CTL-21: the install report names the transforms KSP is to measure.
+#[test]
+fn the_install_answer_names_the_actuator_transforms() {
+    let server = server_with(&fixture_gamedata(), &[]);
+    let mut c = server.client();
+    let r = send_report(&mut c, report(&fixture_gamedata()));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let simulated = r.install.expect("the install answer").parts;
+    let part = |n: &str| simulated.iter().find(|p| p.name == n).unwrap_or_else(|| panic!("{n}"));
+    assert_eq!(part("rcsBlock").rcs_transform, "RCSthruster");
+    assert_eq!(part("gimbalEngine").gimbal_transform, "thrustTransform");
+    assert!(simulated.iter().filter(|p| p.name != "rcsBlock").all(|p| p.rcs_transform.is_empty()));
+}

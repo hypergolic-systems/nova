@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 19;
+  PROTOCOL_VERSION_CURRENT = 20;
 }
 
 // ---------------------------------------------------------------------------
@@ -1126,6 +1126,11 @@ message SimulatedPart {
   // Deployable antennas: the animation that unfolds it, measured and
   // reported in ReportPartGeometry alongside solar panels.
   string antenna_deploy_animation = 5;
+  // RCS parts: the model transform of the nozzles (RcsDef.thruster_transform);
+  // empty when the part has none.
+  string rcs_transform = 6;
+  // Engines with a gimbal: the model transform KSP swings (empty when none).
+  string gimbal_transform = 7;
 }
 
 message SolarModel {
@@ -1156,6 +1161,26 @@ message PartGeometry {
   // How long the deploy animation takes at its own speed, seconds; zero
   // if the model has no animation (the panel then unfolds at once).
   double deploy_seconds = 3;
+  // Actuators (part axes, protocol convention).
+  repeated Nozzle rcs_nozzles = 4;  // one per RCS thruster transform
+  repeated Nozzle thrusts = 5;      // one per engine thrust transform
+  // The gimbal transform's pivot and its own x and y axes (the axes KSP
+  // rotates it about), when has_gimbal.
+  Vec3d gimbal_pivot = 6;
+  Vec3d gimbal_x = 7;
+  Vec3d gimbal_y = 8;
+  // The part's control reference orientation relative to the part: identity
+  // when the part has no control point of its own (has_control false).
+  Quatd control_rotation = 9;
+  bool has_gimbal = 10;
+  bool has_control = 11;
+}
+
+// A nozzle: where it is and the way the exhaust leaves (thrust is opposite),
+// in the part's axes.
+message Nozzle {
+  Vec3d position = 1;
+  Vec3d direction = 2;
 }
 
 message BodyDef {

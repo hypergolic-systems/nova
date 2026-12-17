@@ -62,6 +62,7 @@ fn geometry() -> cp::ReportPartGeometry {
         name: name.into(),
         sun_axis: Some(cp::Vec3d { x: 0.0, y: 1.0, z: 0.0 }),
         deploy_seconds: seconds,
+        ..Default::default()
     };
     cp::ReportPartGeometry { parts: vec![g("solarPanels1", 4.0), g("solarPanels4", 6.0), g("solarPanels5", 0.0)] }
 }
