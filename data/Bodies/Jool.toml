@@ -1,0 +1,29 @@
+# Jool's air: stock KSP 1.12.5's, transcribed once from the running game
+# (CelestialBody.atmospherePressureCurve, atmosphereTemperatureCurve,
+# atmosphereDepth, atmosphereMolarMass, atmosphereAdiabaticIndex; read
+# 2026-12-16). Pressure is stock's kilopascals with the point moved three
+# places. Format: server/nova-server/src/defs.rs.
+body = "Jool"
+
+[atmosphere]
+depth_m = 200000
+molar_mass_kg_per_mol = 0.0022
+adiabatic_index = 1.43
+pressure = [
+  { altitude_m = 0, pa = 5066250, in_pa_per_m = 0, out_pa_per_m = -672.3968 },
+  { altitude_m = 10000, pa = 1519875, in_pa_per_m = -134.6587, out_pa_per_m = -134.6587 },
+  { altitude_m = 29000, pa = 628043.6, in_pa_per_m = -14.49255, out_pa_per_m = -14.49255 },
+  { altitude_m = 123450, pa = 22260, in_pa_per_m = -1.562163, out_pa_per_m = -1.562163 },
+  { altitude_m = 150000, pa = 2000, in_pa_per_m = -0.1361465, out_pa_per_m = -0.1361465 },
+  { altitude_m = 170000, pa = 100, in_pa_per_m = -0.01001277, out_pa_per_m = -0.01001277 },
+  { altitude_m = 200000, pa = 0, in_pa_per_m = 0, out_pa_per_m = 0 },
+]
+temperature = [
+  { altitude_m = 0, k = 200, in_k_per_m = 0, out_k_per_m = -0.001182922 },
+  { altitude_m = 29000, k = 165, in_k_per_m = -0.001207278, out_k_per_m = -0.001207278 },
+  { altitude_m = 123450, k = 120, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 168000, k = 160, in_k_per_m = 0.0009967944, out_k_per_m = 0.0009967944 },
+  { altitude_m = 187500, k = 175, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 194000, k = 167, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 200000, k = 350, in_k_per_m = 0.08717471, out_k_per_m = 0 },
+]

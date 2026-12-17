@@ -543,7 +543,6 @@ pub struct Vessel {
     pub kind: VesselKind,
     /// UT at which it was launched; a piece keeps its parent's.
     pub launched_ut: f64,
-    pub static_pressure_kpa: f64,
     /// Something the simulation depends on changed (a demand, the orbit);
     /// bring it in line before reporting. Structure changes are detected by
     /// `revision`.
@@ -1231,7 +1230,6 @@ impl World {
                 surface: None,
                 kind: VesselKind::Debris,
                 launched_ut: ut,
-                static_pressure_kpa: 0.0,
                 dirty: true,
                 sunlit: true,
                 bus_gauge: Gauge::Nominal,
@@ -1329,7 +1327,6 @@ impl World {
                 surface: None,
                 kind: VesselKind::Debris,
                 launched_ut: v.launched_ut,
-                static_pressure_kpa: v.static_pressure_kpa,
                 dirty: true,
                 sunlit: v.sunlit,
                 fault: None,

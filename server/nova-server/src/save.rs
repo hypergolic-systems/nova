@@ -686,7 +686,6 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         surface,
         kind: VesselKind::Debris,
         launched_ut: finite(state.launch_time, "launch time")?,
-        static_pressure_kpa: 0.0,
         dirty: true,
         sunlit: true,
         fault: None,

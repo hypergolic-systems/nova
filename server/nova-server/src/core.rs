@@ -583,7 +583,11 @@ impl Core {
         // a game is started or loaded.
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
-        let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+        // The fixture's bodies until KSP reports its own, with Nova's air; a
+        // body file naming none of them is simply unused until then.
+        let mut bodies = nova_sim::fixtures::kerbol_bodies();
+        crate::catalog::with_air(&mut bodies, &catalog);
+        let bodies = nova_sim::Ephemeris::new(bodies);
         let comms = crate::comms::CommsNetwork::new(&catalog, &bodies);
         Core {
             cfg,
@@ -2045,9 +2049,6 @@ impl Core {
                     }
                     v.kinematics = k;
                 }
-            }
-            if vi.static_pressure_kpa.is_finite() {
-                v.static_pressure_kpa = vi.static_pressure_kpa.max(0.0);
             }
         }
 
@@ -3613,7 +3614,7 @@ impl Core {
         if report.parts.len() > MAX_PARTS || report.launch_sites.len() > MAX_PARTS {
             return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec!["the report is too large".into()]);
         }
-        let bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
+        let mut bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
             Ok(bodies) => bodies,
             Err(why) => return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec![format!("KSP's body table is not usable: {why}")]),
         };
@@ -3654,8 +3655,11 @@ impl Core {
                 }),
             })
             .collect();
+        // The air is Nova's, by body name.
+        let mut warnings = self.catalog.warnings().to_vec();
+        warnings.extend(crate::catalog::with_air(&mut bodies, &self.catalog));
         // Not a refusal: the definition is left out and the game goes on.
-        for warning in self.catalog.warnings() {
+        for warning in &warnings {
             log::warn!(target: "install", "{warning}");
         }
         log::info!(
@@ -3677,7 +3681,7 @@ impl Core {
         self.launch_snapshot = None;
         self.prelaunch_snapshot = None;
         Outcome {
-            install: Some(cp::InstallCheck { parts: simulated, warnings: self.catalog.warnings().to_vec(), problems: vec![] }),
+            install: Some(cp::InstallCheck { parts: simulated, warnings, problems: vec![] }),
             ..Outcome::ok()
         }
     }

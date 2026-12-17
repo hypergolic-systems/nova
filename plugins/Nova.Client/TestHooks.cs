@@ -453,6 +453,28 @@ namespace Nova.Client {
       if (enter) node.OnPointerEnter(null); else node.OnPointerExit(null);
     }
 
+    // Stock's air at fixed altitudes (0, 1, 5, 10, 20 and 40 km, half the
+    // depth, 1 m below the top), as CelestialBody gives it; null for a body
+    // with none.
+    static object StockAir(CelestialBody body) {
+      if (!body.atmosphere) return null;
+      var samples = new List<object>();
+      double depth = body.atmosphereDepth;
+      foreach (double h in new[] { 0.0, 1000.0, 5000.0, 10000.0, 20000.0, 40000.0, depth / 2.0, depth - 1.0 }) {
+        double kpa = body.GetPressure(h);
+        double k = body.GetTemperature(h);
+        double density = body.GetDensity(kpa, k);
+        samples.Add(new Dictionary<string, object> {
+          ["altitude_m"] = h,
+          ["pa"] = kpa * 1000.0,
+          ["k"] = k,
+          ["kg_m3"] = density,
+          ["m_s"] = body.GetSpeedOfSound(kpa, density),
+        });
+      }
+      return new Dictionary<string, object> { ["depth_m"] = depth, ["samples"] = samples };
+    }
+
     // The bodies as KSP has them now, and where its own orbits put them at
     // the UTs asked for (`uts`), each relative to its parent in the
     // protocol's frame: the server's ephemeris is checked against these.
@@ -475,7 +497,9 @@ namespace Nova.Client {
           ["rotation_period"] = body.rotationPeriod,
           ["initial_rotation"] = body.initialRotation * Math.PI / 180.0,
           ["tidally_locked"] = body.tidallyLocked,
-          ["atmosphere_depth"] = body.atmosphere ? body.atmosphereDepth : 0.0,
+          // Stock's own air, for the harness to hold Nova's data against
+          // (nova-ephemeris); nothing of Nova's reads it.
+          ["air"] = StockAir(body),
           // Where the scene has it now, from its transform: what is drawn,
           // and what a vessel's position is measured from.
           ["scene_position"] = parent != null && parent != body ? Vec(Frames.DirectionToInertial(body.position - parent.position)) : Vec(Vector3d.zero),

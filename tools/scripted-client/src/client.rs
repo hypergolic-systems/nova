@@ -841,7 +841,6 @@ impl ScriptedClient {
                 .map(|v| cp::VesselInput {
                     vessel: v.id,
                     kinematics: Some(v.kinematics(&body)),
-                    static_pressure_kpa: 0.0,
                     packed: v.packed,
                 })
                 .collect(),

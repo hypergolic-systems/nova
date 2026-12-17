@@ -900,3 +900,41 @@ fn a_mesh_report_reaches_the_open_document() {
     assert_eq!(def(&c).shapes.get(&key).map(|s| (**s).clone()), Some(shape_of(&cube)));
     assert!(std::sync::Arc::ptr_eq(&def(&c), c.catalog().part("boosterTank").unwrap()));
 }
+
+// ---- The air (aero plan Task 11; Decision 21, D28) ------------------------------
+
+/// The depths the bodies topic gives, by body name.
+fn atmosphere_depths(out: &Output) -> Vec<(String, f64)> {
+    topic_events(out)
+        .iter()
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::Bodies(l)) => Some(l.bodies.iter().map(|b| (b.name.clone(), b.atmosphere_depth)).collect()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the bodies topic")
+}
+
+/// AERO-2: the air is the server's own. Before KSP reports, the fixture's
+/// Kerbin has the data's atmosphere; after a report, which carries no air,
+/// KSP's Kerbin has it too, and a body with no file has none.
+#[test]
+fn the_server_flies_on_its_own_air_after_a_report() {
+    let stock = nova_sim::fixtures::kerbin_atmosphere();
+    let mut c = connected(core("own-air"));
+    c.handle(0.5, Input::TopicOpened(UI));
+    c.handle(0.55, topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, token: "t".into(), ..Default::default() })));
+    let before = atmosphere_depths(&c.handle(0.6, subscribe(1, TopicKind::Bodies, 0)));
+    assert!(before.contains(&("Kerbin".to_string(), stock.depth_m)), "{before:?}");
+    let kerbin = |c: &Core| c.bodies().bodies().iter().find(|b| b.name == "Kerbin").unwrap().atmosphere.clone();
+    assert_eq!(kerbin(&c).as_ref(), Some(&stock));
+
+    let out = c.handle(1.0, command(5, cp::command::Op::ReportInstall(install_report(vec![]))));
+    let r = command_result(&out);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let after = atmosphere_depths(&c.handle(1.1, subscribe(2, TopicKind::Bodies, 0)));
+    assert_eq!(after, vec![("Sun".to_string(), 0.0), ("Kerbin".to_string(), stock.depth_m)]);
+    assert_eq!(kerbin(&c).as_ref(), Some(&stock));
+}

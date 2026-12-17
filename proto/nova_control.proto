@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 19;
+  PROTOCOL_VERSION_CURRENT = 20;
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +370,6 @@ message SeparationNote {
 message VesselInput {
   uint32 vessel = 1;
   Kinematics kinematics = 2;
-  double static_pressure_kpa = 3;
   // On rails (packed). The kinematics of a packed vessel are informational;
   // the server's orbit is authoritative.
   bool packed = 4;
@@ -1266,9 +1265,9 @@ message BodyDef {
   double initial_rotation = 9;
   bool tidally_locked = 10;
   Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
-  // Height of the top of the atmosphere above `radius`, metres; 0 for a
-  // body with none.
-  double atmosphere_depth = 12;
+  // No air: each body's atmosphere is Nova's (data/Bodies, read by the
+  // server), never KSP's, and is sent back to the client with
+  // SetAtmospheres.
 }
 
 // Where a craft is put by Launch. A craft stands on a site with its root

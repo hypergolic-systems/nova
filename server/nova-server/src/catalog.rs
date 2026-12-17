@@ -11,6 +11,7 @@
 //! | That a part exists | KSP: its report of what it loaded; before one, the `PART` configs the server read |
 //! | Attach nodes, per variant | KSP: reported from the compiled prefabs; before a report, the extracted file ([`crate::defs`]) |
 //! | Bodies, launch sites | KSP's report ([`bodies_from_proto`]); before one, fixtures |
+//! | Atmospheres | Nova's definition files ([`crate::defs`], `Bodies/`), attached to the bodies by [`with_air`] |
 //! | A part's shape for the air | KSP's `.mu` model files; which meshes and where: KSP's report, before one the `PART` config's `MODEL` nodes, `rescaleFactor`, base variant and shrouds, as KSP's loader reads them ([`crate::meshes`]) |
 //!
 //! Nothing else is read from a `PART`: in particular not its `mass`, which
@@ -717,6 +718,10 @@ pub struct Catalog {
     /// The editor's tree of parts: the categories, in the order declared.
     pub groups: Vec<GroupNode>,
     resources: BTreeMap<String, Arc<ResourceDef>>,
+    /// Each body's air, by body name.
+    atmospheres: BTreeMap<String, nova_sim::Atmosphere>,
+    /// The file each atmosphere was read from, by body name, for warnings.
+    atmosphere_files: BTreeMap<String, String>,
     /// The parts in use: every sound definition whose part exists.
     parts: BTreeMap<String, Arc<PartDef>>,
     crafts: BTreeMap<String, Arc<CraftDef>>,
@@ -754,6 +759,11 @@ pub struct Catalog {
 impl Catalog {
     pub fn resource(&self, name: &str) -> Option<&ResourceDef> {
         self.resources.get(name).map(Arc::as_ref)
+    }
+
+    /// Each body's air, by body name: the definition files' `Bodies/`.
+    pub fn atmospheres(&self) -> &BTreeMap<String, nova_sim::Atmosphere> {
+        &self.atmospheres
     }
 
     /// Take what KSP's model says of a solar panel or deployable antenna:
@@ -911,6 +921,10 @@ impl Catalog {
         };
         for r in read.resources {
             c.resources.insert(r.name.clone(), Arc::new(r));
+        }
+        for b in read.bodies {
+            c.atmosphere_files.insert(b.name.clone(), b.file);
+            c.atmospheres.insert(b.name, b.atmosphere);
         }
         c.configs = configs.map(config_parts);
         if let Some(files) = configs {
@@ -1290,6 +1304,7 @@ pub const FIXTURE_MODELS: &[(&str, &[u8])] = &[
 /// The fixture's Nova side, compiled in: its definition files, at the
 /// paths they have below the fixture GameData.
 pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
+    ("Nova/Data/Bodies/Kerbin.toml", include_str!("../fixtures/GameData/Nova/Data/Bodies/Kerbin.toml")),
     ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
@@ -1413,9 +1428,8 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             mu: positive(b.mu, &what("mu"))?,
             radius: positive(b.radius, &what("radius"))?,
             soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
-            // The depth alone: the curves stay in KSP.
-            atmosphere: (num(b.atmosphere_depth, &what("atmosphere depth"), 0.0)? > 0.0)
-                .then(|| nova_sim::Atmosphere { depth_m: b.atmosphere_depth, ..Default::default() }),
+            // KSP's report has no air: it is Nova's ([`with_air`]).
+            atmosphere: None,
             rotation: nova_sim::BodyRotation {
                 rotates,
                 period_seconds: if rotates { b.rotation_period } else { 0.0 },
@@ -1427,6 +1441,21 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
     }
     bodies.sort_by_key(|b| b.id.0);
     Ok(bodies)
+}
+
+/// Give each body the catalogue's air for its name, or none: KSP's air is
+/// never read. Returns a warning for each body file that names no body in
+/// `bodies` (the game goes on without it).
+pub fn with_air(bodies: &mut [nova_sim::Body], catalog: &Catalog) -> Vec<String> {
+    for b in bodies.iter_mut() {
+        b.atmosphere = catalog.atmospheres.get(&b.name).cloned();
+    }
+    catalog
+        .atmosphere_files
+        .iter()
+        .filter(|(name, _)| !bodies.iter().any(|b| &b.name == *name))
+        .map(|(name, file)| format!("{file}: KSP has no body {name}"))
+        .collect()
 }
 
 /// A part of the built-in fixture. For tests.

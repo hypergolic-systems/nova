@@ -4,7 +4,7 @@
 //! These are Nova's own files, in TOML, kept apart from KSP's configs. The
 //! server reads every `*.toml` below each definitions directory it is given
 //! (`--definitions`; in an install, `GameData/Nova/Data`). A file is one of
-//! four things, told apart by its top-level keys.
+//! five things, told apart by its top-level keys.
 //!
 //! # A part: `part = "<KSP part name>"`
 //!
@@ -334,6 +334,43 @@
 //! wrong, that is the one problem: the parts' groups are not checked
 //! against a tree that is not there.
 //!
+//! # Bodies: `body = "<KSP body name>"`
+//!
+//! One body per file (`Bodies/<body>.toml`): its air. Each body's
+//! atmosphere is Nova's design, the server's alone (stock's, transcribed
+//! once from a running KSP); KSP's own is never read. A body KSP reports
+//! with no file has no air, for the server and every client.
+//!
+//! ```toml
+//! body = "Kerbin"                 # the body as KSP names it (CelestialBody.bodyName)
+//!
+//! [atmosphere]
+//! depth_m = 70000                 # the top, above the body's radius: no air at or above it
+//! molar_mass_kg_per_mol = 0.0289644
+//! adiabatic_index = 1.4           # the gas's ratio of specific heats, cp/cv
+//! # Curves against altitude above the body's radius, as KSP's FloatCurve keys:
+//! # between two keys the cubic Hermite through both values, with the left
+//! # key's out-tangent and the right key's in-tangent (Unity's AnimationCurve);
+//! # below the first key the first value, above the last the last.
+//! pressure = [
+//!   { altitude_m = 0, pa = 101325, in_pa_per_m = 0, out_pa_per_m = -15.01631 },
+//!   # ...
+//! ]
+//! temperature = [
+//!   { altitude_m = 0, k = 288.15, in_k_per_m = 0, out_k_per_m = -0.008125 },
+//!   # ...
+//! ]
+//! ```
+//!
+//! `[atmosphere]` is the only table and is required. `depth_m` and
+//! `molar_mass_kg_per_mol` are above 0, `adiabatic_index` above 1. Each
+//! curve has at least two keys, the first at altitude 0, altitudes strictly
+//! increasing and none above `depth_m`; every number is finite, no
+//! pressure is below 0 and no temperature at or below 0. Density and the
+//! speed of sound follow from the ideal gas law (`nova_sim::Atmosphere`).
+//! A file naming a body KSP's report does not have is a warning, and the
+//! game goes on; a body defined in two files is a problem.
+//!
 //! # Attach nodes: `[[attach_nodes]]`
 //!
 //! Generated, not written by hand (`just extract-attach-nodes`): what KSP's
@@ -453,9 +490,21 @@ pub struct Definitions {
     pub attach_nodes: BTreeMap<String, NodeSet>,
     /// The editor's tree of parts: the categories, in the order declared.
     pub groups: Vec<GroupNode>,
+    /// Sound body files, one per body.
+    pub bodies: Vec<BodyDef>,
     /// What is wrong, each naming its file and place. See the module
     /// documentation.
     pub problems: Vec<String>,
+}
+
+/// A body's air, from its file (`Bodies/<body>.toml`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyDef {
+    /// KSP's name for the body (`CelestialBody.bodyName`).
+    pub name: String,
+    pub atmosphere: nova_sim::Atmosphere,
+    /// The file, for messages.
+    pub file: String,
 }
 
 // ---- The files, as written ---------------------------------------------------
@@ -932,6 +981,45 @@ struct SubsectionDoc {
     key: Spanned<String>,
     title: Spanned<String>,
 }
+
+/// A body file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodyDoc {
+    body: Spanned<String>,
+    atmosphere: Option<AtmosphereDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AtmosphereDoc {
+    depth_m: Spanned<f64>,
+    molar_mass_kg_per_mol: Spanned<f64>,
+    adiabatic_index: Spanned<f64>,
+    pressure: Spanned<Vec<PressureKeyDoc>>,
+    temperature: Spanned<Vec<TemperatureKeyDoc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PressureKeyDoc {
+    altitude_m: Spanned<f64>,
+    pa: Spanned<f64>,
+    in_pa_per_m: Spanned<f64>,
+    out_pa_per_m: Spanned<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemperatureKeyDoc {
+    altitude_m: Spanned<f64>,
+    k: Spanned<f64>,
+    in_k_per_m: Spanned<f64>,
+    out_k_per_m: Spanned<f64>,
+}
+
+/// One key of a curve as written: altitude, value, in- and out-tangent.
+type CurveKeyDoc<'a> = [&'a Spanned<f64>; 4];
 
 /// A file of resources and extracted attach nodes.
 #[derive(Deserialize)]
@@ -1603,6 +1691,82 @@ fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> 
     Ok((name, set))
 }
 
+/// A body file, checked (the module documentation, "Bodies").
+fn body(place: &Place, doc: &BodyDoc) -> Result<BodyDef, String> {
+    let name = place.name(&doc.body, "body")?;
+    let span = doc.body.span();
+    let Some(air) = &doc.atmosphere else {
+        return Err(place.problem(span, format!("body {name:?} has no [atmosphere]")));
+    };
+    let depth = place.positive(&air.depth_m, "depth_m")?;
+    let molar_mass = place.positive(&air.molar_mass_kg_per_mol, "molar_mass_kg_per_mol")?;
+    let gamma = *air.adiabatic_index.get_ref();
+    if !(gamma.is_finite() && gamma > 1.0) {
+        return Err(place.problem(air.adiabatic_index.span(), format!("`adiabatic_index = {gamma}` is not a number above 1")));
+    }
+    // `keys`' names, for messages, are `names`; a value may not be below
+    // `min` (`strict`: nor equal to it).
+    let curve = |name: &str, span: Range<usize>, keys: Vec<CurveKeyDoc>, names: [&str; 4], min: f64, strict: bool| -> Result<nova_sim::FloatCurve, String> {
+        let [_, value, in_name, out_name] = names;
+        if keys.len() < 2 {
+            return Err(place.problem(span, format!("the {name} curve has {} keys, not at least two", keys.len())));
+        }
+        let mut out = Vec::new();
+        let mut previous: Option<f64> = None;
+        for [altitude, v, tangent_in, tangent_out] in keys {
+            let time = place.finite(altitude, "altitude_m")?;
+            let x = place.finite(v, value)?;
+            if x < min || (strict && x == min) {
+                let bound = if strict { "above" } else { "at least" };
+                return Err(place.problem(v.span(), format!("`{value} = {x}` is not a number {bound} {min}")));
+            }
+            match previous {
+                None if time != 0.0 => return Err(place.problem(altitude.span(), format!("the {name} curve starts at `altitude_m = {time}`, not 0"))),
+                Some(p) if time <= p => {
+                    return Err(place.problem(altitude.span(), format!("`altitude_m = {time}` is not above the key before it ({p})")))
+                }
+                _ => {}
+            }
+            if time > depth {
+                return Err(place.problem(altitude.span(), format!("`altitude_m = {time}` is above the top of the atmosphere ({depth})")));
+            }
+            previous = Some(time);
+            out.push(nova_sim::FloatCurveKey {
+                time,
+                value: x,
+                in_tangent: place.finite(tangent_in, in_name)?,
+                out_tangent: place.finite(tangent_out, out_name)?,
+            });
+        }
+        Ok(nova_sim::FloatCurve::new(out))
+    };
+    let pressure = air.pressure.get_ref().iter().map(|k| [&k.altitude_m, &k.pa, &k.in_pa_per_m, &k.out_pa_per_m]).collect();
+    let temperature = air.temperature.get_ref().iter().map(|k| [&k.altitude_m, &k.k, &k.in_k_per_m, &k.out_k_per_m]).collect();
+    Ok(BodyDef {
+        name,
+        atmosphere: nova_sim::Atmosphere {
+            depth_m: depth,
+            pressure_curve_pa: curve("pressure", air.pressure.span(), pressure, ["altitude_m", "pa", "in_pa_per_m", "out_pa_per_m"], 0.0, false)?,
+            temperature_curve_k: curve(
+                "temperature",
+                air.temperature.span(),
+                temperature,
+                ["altitude_m", "k", "in_k_per_m", "out_k_per_m"],
+                0.0,
+                true,
+            )?,
+            molar_mass_kg_per_mol: molar_mass,
+            adiabatic_index: gamma,
+        },
+        file: place.file.path.clone(),
+    })
+}
+
+/// Whether a file is a body's: `body` at the top.
+fn is_body(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("body"))
+}
+
 /// Which of the two shapes a file has: one with `[[resource]]`,
 /// `[[attach_nodes]]` or `[[category]]` at the top is data, anything else
 /// is a part.
@@ -1687,9 +1851,31 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     // that is not there, and its absence is not said again.
     let mut groups_unread = false;
 
+    let mut body_files: BTreeMap<String, String> = BTreeMap::new();
+
     // Resources, groups and extracted nodes first: parts name them.
     for file in files {
         let place = Place { file };
+        if is_body(&file.text) {
+            let doc: BodyDoc = match toml::from_str(&file.text) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    out.problems.push(place.toml(&e));
+                    continue;
+                }
+            };
+            match body(&place, &doc) {
+                Ok(def) => match body_files.get(&def.name) {
+                    Some(first) => out.problems.push(place.problem(doc.body.span(), format!("body {:?} is already defined in {first}", def.name))),
+                    None => {
+                        body_files.insert(def.name.clone(), file.path.clone());
+                        out.bodies.push(def);
+                    }
+                },
+                Err(why) => out.problems.push(why),
+            }
+            continue;
+        }
         if !is_data(&file.text) {
             part_files.push(file);
             continue;

@@ -1,0 +1,26 @@
+# Duna's air: stock KSP 1.12.5's, transcribed once from the running game
+# (CelestialBody.atmospherePressureCurve, atmosphereTemperatureCurve,
+# atmosphereDepth, atmosphereMolarMass, atmosphereAdiabaticIndex; read
+# 2026-12-16). Pressure is stock's kilopascals with the point moved three
+# places. Format: server/nova-server/src/defs.rs.
+body = "Duna"
+
+[atmosphere]
+depth_m = 50000
+molar_mass_kg_per_mol = 0.0430000014603138
+adiabatic_index = 1.2000000476837158
+pressure = [
+  { altitude_m = 0, pa = 6755, in_pa_per_m = 0, out_pa_per_m = -0.7 },
+  { altitude_m = 12000, pa = 1276, in_pa_per_m = -0.223, out_pa_per_m = -0.223 },
+  { altitude_m = 20000, pa = 241, in_pa_per_m = -0.0422, out_pa_per_m = -0.0422 },
+  { altitude_m = 35000, pa = 15, in_pa_per_m = -0.002787075, out_pa_per_m = -0.002787075 },
+  { altitude_m = 50000, pa = 0, in_pa_per_m = 0, out_pa_per_m = 0 },
+]
+temperature = [
+  { altitude_m = 0, k = 233, in_k_per_m = 0, out_k_per_m = -0.0004261126 },
+  { altitude_m = 1000, k = 232.8, in_k_per_m = -0.000573325, out_k_per_m = -0.000573325 },
+  { altitude_m = 25000, k = 153.7, in_k_per_m = -0.001877083, out_k_per_m = -0.001877083 },
+  { altitude_m = 30000, k = 150, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 45000, k = 150, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 50000, k = 160, in_k_per_m = 0.003746914, out_k_per_m = 0 },
+]

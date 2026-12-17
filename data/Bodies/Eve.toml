@@ -1,0 +1,30 @@
+# Eve's air: stock KSP 1.12.5's, transcribed once from the running game
+# (CelestialBody.atmospherePressureCurve, atmosphereTemperatureCurve,
+# atmosphereDepth, atmosphereMolarMass, atmosphereAdiabaticIndex; read
+# 2026-12-16). Pressure is stock's kilopascals with the point moved three
+# places. Format: server/nova-server/src/defs.rs.
+body = "Eve"
+
+[atmosphere]
+depth_m = 90000
+molar_mass_kg_per_mol = 0.0430000014603138
+adiabatic_index = 1.2000000476837158
+pressure = [
+  { altitude_m = 0, pa = 506625, in_pa_per_m = 0, out_pa_per_m = -44.23852 },
+  { altitude_m = 15000, pa = 95689.1, in_pa_per_m = -13.04926, out_pa_per_m = -13.04926 },
+  { altitude_m = 25000, pa = 18073.34, in_pa_per_m = -3.012223, out_pa_per_m = -3.012223 },
+  { altitude_m = 40000, pa = 3500, in_pa_per_m = -0.5689354, out_pa_per_m = -0.5689354 },
+  { altitude_m = 50000, pa = 121.7772, in_pa_per_m = -0.0202962, out_pa_per_m = -0.0202962 },
+  { altitude_m = 60000, pa = 23.00074, in_pa_per_m = -0.0038335, out_pa_per_m = -0.0038335 },
+  { altitude_m = 70000, pa = 4.344278, in_pa_per_m = -0.000724, out_pa_per_m = -0.000724 },
+  { altitude_m = 80000, pa = 0.8205283, in_pa_per_m = -0.0001368, out_pa_per_m = -0.0001368 },
+  { altitude_m = 90000, pa = 0, in_pa_per_m = -2.58e-5, out_pa_per_m = 0 },
+]
+temperature = [
+  { altitude_m = 0, k = 420, in_k_per_m = 0, out_k_per_m = -0.01029338 },
+  { altitude_m = 15000, k = 280, in_k_per_m = -0.004705439, out_k_per_m = -0.004705439 },
+  { altitude_m = 50000, k = 180, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 60000, k = 190, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 70000, k = 160, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 90000, k = 250, in_k_per_m = 0.005894589, out_k_per_m = 0 },
+]

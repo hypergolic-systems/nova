@@ -271,7 +271,6 @@ fn ephemeris_of(bodies: &Value) -> Result<Ephemeris> {
                         epoch: e.epoch,
                     }
                 }),
-                atmosphere_depth: f(&b["atmosphere_depth"]),
             }
         })
         .collect();
@@ -301,6 +300,43 @@ fn mun_transfer(eph: &Ephemeris, lead_deg: f64, start: f64) -> Result<OrbitalEle
 
 // ---- nova-ephemeris -----------------------------------------------------------
 
+/// Nova's air (the install's `GameData/Nova/Data/Bodies`, what the server
+/// reads) against stock's own at the altitudes the `bodies` hook samples:
+/// the transcription's check against the real game (AERO-2). KSP evaluates
+/// its curves in `float`: 1e-5 relative, and as near zero as a `float` can
+/// say next to the curve's largest value (1 m below the top KSP's pressure
+/// is rounding).
+fn air(ctx: &mut Ctx, bodies: &Value) -> Result<()> {
+    ctx.step("the air: Nova's data against KSP's own");
+    let catalog = nova_server::catalog::Catalog::from_dirs(None, &[ctx.ksp.ksp_dir.join("GameData/Nova/Data")]);
+    let close = |ours: f64, ksp: f64, scale: f64| (ours - ksp).abs() <= 1e-5 * ksp.abs() + f64::from(f32::EPSILON) * scale;
+    let (mut with_air, mut wrong, mut samples) = (Vec::new(), Vec::new(), 0);
+    for b in bodies["bodies"].as_array().into_iter().flatten() {
+        let name = b["name"].as_str().unwrap_or("");
+        if b["air"].is_null() {
+            continue;
+        }
+        with_air.push(name.to_string());
+        let Some(a) = catalog.atmospheres().get(name) else { continue };
+        if a.depth_m != f(&b["air"]["depth_m"]) {
+            wrong.push(format!("{name}: depth {} against KSP's {}", a.depth_m, b["air"]["depth_m"]));
+        }
+        let (p0, rho0) = (a.pressure_pa(0.0), a.density_kg_m3(0.0));
+        for s in b["air"]["samples"].as_array().into_iter().flatten() {
+            samples += 1;
+            let h = f(&s["altitude_m"]);
+            let ours = [a.pressure_pa(h), a.temperature_k(h), a.density_kg_m3(h), a.speed_of_sound_m_s(h)];
+            let ksp = [f(&s["pa"]), f(&s["k"]), f(&s["kg_m3"]), f(&s["m_s"])];
+            if !(close(ours[0], ksp[0], p0) && close(ours[1], ksp[1], 0.0) && close(ours[2], ksp[2], rho0) && close(ours[3], ksp[3], 0.0)) {
+                wrong.push(format!("{name} at {h} m: ours {ours:?}, KSP's {ksp:?}"));
+            }
+        }
+    }
+    let missing: Vec<&String> = with_air.iter().filter(|n| !catalog.atmospheres().contains_key(n.as_str())).collect();
+    ctx.check(!with_air.is_empty() && missing.is_empty(), format!("every body with air in KSP has a body file ({with_air:?}; missing {missing:?})"))?;
+    ctx.check(samples > 0 && wrong.is_empty(), format!("Nova's pressure, temperature, density and speed of sound are stock's at {samples} samples {wrong:?}"))
+}
+
 fn ephemeris(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
@@ -312,6 +348,7 @@ fn ephemeris(ctx: &mut Ctx) -> Result<()> {
     let uts: Vec<f64> = (0..400).map(|k| k as f64 * year * 10.0 / 400.0 + 1234.5).collect();
     let bodies = nova(ctx, "bodies", json!({"uts": uts}))?;
     let eph = ephemeris_of(&bodies)?;
+    air(ctx, &bodies)?;
     let now = f(&bodies["ut"]);
     let (mut worst_rel, mut worst_abs, mut worst_vel, mut worst_name) = (0.0f64, 0.0f64, 0.0f64, String::new());
     let (mut worst_scene, mut worst_meridian) = (0.0f64, 0.0f64);

@@ -102,7 +102,6 @@ namespace Nova.Client {
           frame.Vessels.Add(new P.VesselInput {
             Vessel = lv.Id,
             Kinematics = Frames.Of(lv.Vessel, true),
-            StaticPressureKpa = lv.Vessel.staticPressurekPa,
             Packed = lv.Vessel.packed,
           });
         }
