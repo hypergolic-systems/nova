@@ -12,9 +12,14 @@
 //! - [`body`]: each part's share of the body model, from the sections.
 //! - [`wing`]: wing panels from their planforms: lift slope, stall, drag, interaction.
 //! - [`model`]: a vessel's aerodynamic model and its build.
+//! - [`eval`]: each part's forces from its model and the flow, and a rigid
+//!   vessel's total (mirrored in C#).
+//! - [`cases`]: the shared cases the C# evaluator is checked against.
 
 pub mod body;
+pub mod cases;
 pub mod curve;
+pub mod eval;
 pub mod flow;
 pub mod geometry;
 pub mod model;

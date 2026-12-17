@@ -214,6 +214,9 @@ pub struct Model {
     pub axis: V3,
     /// In the order of [`VesselShape::parts`].
     pub parts: Vec<PartModel>,
+    /// Each part's rest pose relative to the root, in the order of
+    /// `parts`: where [`crate::eval::evaluate`] places it in the vessel.
+    pub poses: Vec<Pose>,
     /// (distance from the nose, smoothed area) of each slice.
     pub area: Vec<(f64, f64)>,
     /// The ids of the parts with no shape, in part order: none given, none
@@ -453,6 +456,7 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
         reference_length_m: body.length_m,
         axis: body.axis,
         parts,
+        poses: vessel.parts.iter().map(|p| p.pose).collect(),
         area: body.area,
         unshaped,
     }
