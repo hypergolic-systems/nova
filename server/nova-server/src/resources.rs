@@ -1514,9 +1514,14 @@ impl GroupSim {
                 }
                 ProcessKey::WheelRefill(part) => {
                     let running = self.sim.setpoint(id) > 0.0;
+                    let given = snap(activity);
                     let Some(p) = self.part_mut(vessel, part) else { continue };
                     if let Some(w) = p.wheel.as_mut().filter(|w| w.refilling != running) {
                         w.refilling = running;
+                        changes.power.insert(part);
+                    }
+                    if p.devices.wheel_refill != given {
+                        p.devices.wheel_refill = given;
                         changes.power.insert(part);
                     }
                 }

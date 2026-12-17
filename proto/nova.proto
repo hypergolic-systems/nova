@@ -422,6 +422,8 @@ message FuelCellState {
 message ReactionWheelState {
   bool              refill_active = 1;
   AccumulatorState buffer        = 2;
+  // Run out, until it holds a hundredth of its capacity again (POW-22).
+  bool              empty         = 3;
 }
 
 // Pu-238 RTG decay clock. Power output decays as

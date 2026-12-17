@@ -11,11 +11,13 @@
 //!   carrying the authority it kept itself from the frame before (so the
 //!   frames that work authority out again are counted). Budget: p99 under
 //!   1 ms on the 40-part craft and under 0.3 ms on the fixture.
-//! - **booking**: the frame's cost when KSP says it applied the newest
-//!   answer (the vessel's group is re-solved before the world advances),
-//!   less the cost of the same frame when it says it applied none (nothing
-//!   changes, no re-solve). Differences of whole `Core::handle` calls, so
-//!   it also includes the frame's other work, which the two share.
+//! - **booking**: the vessel's group re-solved after a change of the
+//!   answer KSP applied, alone: on a copy of the world with simulations of
+//!   its own, brought to the frame's UT first (not timed), then the newest
+//!   answer set as applied and `Sims::sync` timed (CTL-22).
+//!
+//! For context it also prints whole frames (`Core::handle`) with the newest
+//! answer applied and with none applied.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -216,8 +218,7 @@ fn us(s: f64) -> String {
     format!("{:.0} µs", s * 1e6)
 }
 
-/// Median and p99 of control_vessel, and of the frame with and without an
-/// applied change.
+/// Median and p99 of control_vessel and of booking.
 fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f64, f64)) {
     let (mut rig, v) = Rig::new(craft, extra);
     println!("{label}: {} parts", rig.core.world().vessels[&v].parts.len());
@@ -230,6 +231,11 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
     let mut with = Vec::new();
     let mut without = Vec::new();
     let mut kept = None;
+    // Booking's own world and simulations.
+    let mut world = rig.core.world().clone();
+    let mut sims = nova_server::resources::Sims::new();
+    sims.sync(&mut world, rig.core.bodies());
+    let mut booking = Vec::new();
     for i in 0..FRAMES {
         // The frame that books: everything sent so far is applied.
         let applied = rig.seq;
@@ -252,6 +258,17 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
         assert!(a.is_some());
         kept = copy.attitude.authority_kept.take();
 
+        // Booking alone: the newest answer applied, the group re-solved.
+        let bodies = rig.core.bodies();
+        sims.advance(&mut world, bodies, rig.core.world().ut);
+        let newest = rig.core.world().vessels[&v].attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default();
+        let bv = world.vessels.get_mut(&v).expect("the vessel");
+        bv.attitude.applied = newest;
+        bv.dirty = true;
+        let t = Instant::now();
+        sims.sync(&mut world, bodies);
+        booking.push(t.elapsed().as_secs_f64());
+
         // The same frame as if nothing had been applied: no change booked.
         let t = Instant::now();
         rig.fly(vec![unpacked(v)], Some(input(i + 50)), 0);
@@ -263,9 +280,9 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
     println!("  control_vessel      median {:>8}  p99 {:>8}", us(c.0), us(c.1));
     println!("  frame, applied      median {:>8}  p99 {:>8}", us(w.0), us(w.1));
     println!("  frame, none applied median {:>8}  p99 {:>8}", us(wo.0), us(wo.1));
-    let booking = (w.0 - wo.0, w.1 - wo.1);
-    println!("  booking (difference) median {:>7}  p99 {:>8}", us(booking.0), us(booking.1));
-    (c, booking)
+    let b = summarise(booking);
+    println!("  booking             median {:>8}  p99 {:>8}", us(b.0), us(b.1));
+    (c, b)
 }
 
 /// Where control_vessel's time goes, stage by stage, on the vessel as the

@@ -1006,6 +1006,41 @@ fn pow_22_wheel_store_drains_and_refills() {
     assert!((given - expected).abs() <= 1e-6 * expected, "{given} J from the battery, {expected} J expected");
 }
 
+#[test]
+fn pow_22_an_empty_wheel_store_holds_a_hundredth_before_it_is_charged() {
+    // POW-22: a store that has run out counts as empty until it holds a
+    // hundredth of its capacity again. Asked for all three axes (three
+    // times what the bus recharges it at) it runs out; then asked for that
+    // and for less than the bus gives by turns, it neither empties and
+    // fills frame by frame nor changes state but at a crossing.
+    let (mut rig, v) = Rig::launched("wheel-hysteresis", "ctl-rcs");
+    let capacity = WHEEL_POWER * 10.0;
+    let all = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+    let little = [0.2, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut seen: Vec<(bool, f64)> = Vec::new();
+    for i in 1..=400 {
+        let axes = if i < 80 || i % 2 == 0 { all } else { little };
+        rig.fly(0.7 + 0.05 * i as f64, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
+        let s = rig.wheel_store(v);
+        seen.push((s.empty, s.level.at(rig.ut, capacity)));
+    }
+    assert!(seen.iter().any(|(empty, _)| *empty), "the store ran out");
+    let changes: Vec<usize> = (1..seen.len()).filter(|&i| seen[i].0 != seen[i - 1].0).collect();
+    for &i in &changes {
+        let (empty, level) = seen[i];
+        if empty {
+            assert!(level <= 1e-6 * capacity, "ran out at {level} J");
+        } else {
+            assert!(level >= 0.01 * capacity, "charged again at {level} J");
+        }
+    }
+    // Between running out and charging again it fills by a hundredth of
+    // its capacity, which takes more than one frame at its rating.
+    for w in changes.windows(2) {
+        assert!(w[1] - w[0] > 1, "changed on consecutive frames at {w:?}");
+    }
+}
+
 fn short_catalog() -> nova_server::catalog::Catalog {
     use nova_server::catalog::{CraftDef, CraftPart, PartDef, WheelDef};
     let mut c = catalog();

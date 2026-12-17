@@ -188,6 +188,9 @@ pub struct WheelState {
     pub level: Level,
     /// Being recharged: from when it fell to a tenth until it is full.
     pub refilling: bool,
+    /// Run out (POW-22): from when it falls to nothing until it holds a
+    /// hundredth again ([`crate::attitude::actuators::note_wheel_stores`]).
+    pub empty: bool,
 }
 
 /// How far a panel that unfolds is unfolded (power.md POW-12): 0 folded,
@@ -278,8 +281,12 @@ pub struct Devices {
     /// RCS: the mean throttle of its nozzles that the tanks give (ENG-19).
     pub rcs: f64,
     /// A reaction wheel: what it draws, in its ratings (one axis at full
-    /// torque is 1; POW-22). With its store empty, what the bus keeps up.
+    /// torque is 1; POW-22).
     pub wheel: f64,
+    /// A reaction wheel's recharge: the share of its rating the bus gives
+    /// it while it runs (POW-22). With its store empty, what the wheel can
+    /// draw, whatever it was asked for.
+    pub wheel_refill: f64,
 }
 
 /// A probe core's store of commands, bytes (command.md CMD-1 to CMD-4):
@@ -1483,6 +1490,7 @@ impl World {
                     capacity,
                     level: Level::constant(ut, capacity),
                     refilling: false,
+                    empty: false,
                 }),
                 // Its age counts from its first moment in flight.
                 rtg_since: pd.rtg_half_life.map(|_| ut),

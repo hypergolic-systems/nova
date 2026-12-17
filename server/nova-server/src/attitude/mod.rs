@@ -152,6 +152,7 @@ pub fn control_vessel(
         vessel.attitude.controlled_from = from;
         vessel.attitude.integral = [0.0; 3];
     }
+    actuators::note_wheel_stores(vessel, ut);
     let mass = mass::mass_props(vessel, ut, kerbal_kg);
     let acts = actuators::actuators(vessel, ut, &mass, roster);
     let engine = actuators::engine_torque(vessel, &mass);

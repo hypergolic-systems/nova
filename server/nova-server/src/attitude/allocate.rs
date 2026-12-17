@@ -347,42 +347,77 @@ fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) 
 /// across it and no torque beyond that leftover. Only RCS gives force
 /// (CTL-19). Zero where nothing can act.
 pub fn authority(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3]) -> Authority {
-    authority_from(acts, engine_torque, axes, &[]).0
+    authority_from(acts, engine_torque, axes, &[]).authority
+}
+
+/// What [`authority_from`] worked out.
+struct Worked {
+    authority: Authority,
+    /// The basis each of the twelve programs ended on.
+    bases: Vec<Basis>,
+    /// Which of the twelve failed (in [`Authority::slot`] order); a failed
+    /// one is zero in `authority`. All of them when the problem was refused
+    /// or the cancelling failed; none when nothing can act.
+    failed: [bool; 12],
+}
+
+impl Authority {
+    /// The twelve figures in the order [`authority_from`] works them out:
+    /// per axis, torque that way, force that way, torque the other way,
+    /// force the other way.
+    fn slot(&mut self, k: usize) -> &mut f64 {
+        let (a, rest) = (k / 4, k % 4);
+        match rest {
+            0 => &mut self.torque_pos[a],
+            1 => &mut self.force_pos[a],
+            2 => &mut self.torque_neg[a],
+            _ => &mut self.force_neg[a],
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Programs of [`authority_from`] made to fail, by [`Authority::slot`]
+    /// index, for tests.
+    static FAIL_PROGRAMS: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
 }
 
 /// [`authority`], each of its twelve programs started from the basis of
 /// the same program in `previous` where that is feasible, else from the
-/// vertex the cancelling ended on; and the twelve bases it ended on.
-fn authority_from(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3], previous: &[Basis]) -> (Authority, Vec<Basis>) {
-    let mut out = Authority::default();
+/// vertex the cancelling ended on.
+fn authority_from(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3], previous: &[Basis]) -> Worked {
+    let mut out = Worked { authority: Authority::default(), bases: Vec::new(), failed: [false; 12] };
     if acts.columns.is_empty() {
-        return (out, Vec::new());
+        return out;
     }
+    out.failed = [true; 12];
     if !sane_problem(acts, &[engine_torque, axes[0], axes[1], axes[2]]) {
         log::warn!(target: "attitude", "authority refused a problem with numbers out of range");
-        return (out, Vec::new());
+        return out;
     }
     let mut m = Model::new(acts, engine_torque, [0.0; 3], [0.0; 3], true);
     if m.cancel(acts).is_none() {
-        return (out, Vec::new());
+        return out;
     }
     let cancelled: Basis = m.lp.basis();
-    let mut bases = Vec::with_capacity(12);
-    for a in 0..3 {
-        for (sign, torque, force) in [(1.0, &mut out.torque_pos[a], &mut out.force_pos[a]), (-1.0, &mut out.torque_neg[a], &mut out.force_neg[a])] {
-            for i in 0..3 {
-                m.lp.set_coef(T_ROWS[i], m.s_t, -sign * axes[a][i]);
-                m.lp.set_coef(F_ROWS[i], m.s_f, -sign * axes[a][i]);
-            }
-            for (col, value, stage) in [(m.s_t, torque, "torque authority"), (m.s_f, force, "force authority")] {
-                let starts: Vec<&Basis> = previous.get(bases.len()).into_iter().chain([&cancelled]).collect();
-                *value = m.maximise_from(col, INF, stage, Some(&starts)).unwrap_or(0.0);
-                bases.push(m.lp.basis());
-                m.lp.set_bounds(col, 0.0, 0.0);
-            }
+    for k in 0..12 {
+        let (a, sign) = (k / 4, if k % 4 < 2 { 1.0 } else { -1.0 });
+        for i in 0..3 {
+            m.lp.set_coef(T_ROWS[i], m.s_t, -sign * axes[a][i]);
+            m.lp.set_coef(F_ROWS[i], m.s_f, -sign * axes[a][i]);
         }
+        let (col, stage) = if k % 2 == 0 { (m.s_t, "torque authority") } else { (m.s_f, "force authority") };
+        let starts: Vec<&Basis> = previous.get(k).into_iter().chain([&cancelled]).collect();
+        let found = m.maximise_from(col, INF, stage, Some(&starts));
+        #[cfg(test)]
+        let found = found.filter(|_| FAIL_PROGRAMS.with(|f| f.get()) & (1 << k) == 0);
+        out.failed[k] = found.is_none();
+        *out.authority.slot(k) = found.unwrap_or(0.0);
+        out.bases.push(m.lp.basis());
+        m.lp.set_bounds(col, 0.0, 0.0);
     }
-    (out, bases)
+    out
 }
 
 /// How far a number behind a vessel's authority may move before the
@@ -464,19 +499,31 @@ pub struct KeptAuthority {
     pub authority: Authority,
     inputs: AuthorityInputs,
     bases: Vec<Basis>,
+    /// Some program failed: the figure it should have given is the one
+    /// kept before (or zero), and the next frame works it out again.
+    incomplete: bool,
 }
 
 impl KeptAuthority {
     /// The authority for `inputs` (made from the same `acts`, `engine_torque`
-    /// and `axes`), from `previous`'s bases where they serve.
+    /// and `axes`), from `previous`'s bases where they serve. A figure whose
+    /// program fails keeps `previous`'s (zero without one).
     pub fn work_out(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3], inputs: AuthorityInputs, previous: Option<&KeptAuthority>) -> KeptAuthority {
-        let (authority, bases) = authority_from(acts, engine_torque, axes, previous.map_or(&[], |p| &p.bases));
-        KeptAuthority { authority, inputs, bases }
+        let mut worked = authority_from(acts, engine_torque, axes, previous.map_or(&[], |p| &p.bases));
+        if let Some(p) = previous {
+            let mut before = p.authority;
+            for k in (0..12).filter(|&k| worked.failed[k]) {
+                *worked.authority.slot(k) = *before.slot(k);
+            }
+        }
+        let incomplete = worked.failed.iter().any(|f| *f);
+        KeptAuthority { authority: worked.authority, inputs, bases: worked.bases, incomplete }
     }
 
-    /// Whether this authority stands for `now` ([`AuthorityInputs::near`]).
+    /// Whether this authority stands for `now`: every program succeeded and
+    /// nothing moved beyond [`AuthorityInputs::near`].
     pub fn stands_for(&self, now: &AuthorityInputs) -> bool {
-        self.inputs.near(now)
+        !self.incomplete && self.inputs.near(now)
     }
 }
 
@@ -932,6 +979,40 @@ mod tests {
             let alloc = allocate(&broken, [0.0; 3], &Demand { torque: [10.0, 0.0, 0.0], force: [0.0; 3] });
             assert!(alloc.parts.values().all(|s| s.rcs.iter().all(|&x| x == 0.0)), "{alloc:?}");
         }
+    }
+
+    #[test]
+    fn ctl_5_a_failed_program_is_not_kept() {
+        // A program that fails keeps the figure worked out before (zero
+        // with none), and the next frame works it out again: an axis is
+        // never left dead on a vessel that does not change.
+        let mut columns = wheels(1, 50.0, &IDENTITY);
+        columns.extend(symmetric_rcs(2, 400.0));
+        let acts = Actuators { columns, ..Default::default() };
+        let inputs = || AuthorityInputs::new(&acts, [0.0; 3], &IDENTITY);
+        let good = authority(&acts, [0.0; 3], &IDENTITY);
+        assert!(good.torque_pos[0] > 0.0 && good.force_neg[2] > 0.0, "{good:?}");
+        let fail = |mask: u16| FAIL_PROGRAMS.with(|f| f.set(mask));
+
+        // Pitch up (slot 0) and backward force (slot 11) fail, nothing kept.
+        fail(1 | 1 << 11);
+        let first = KeptAuthority::work_out(&acts, [0.0; 3], &IDENTITY, inputs(), None);
+        fail(0);
+        assert_eq!((first.authority.torque_pos[0], first.authority.force_neg[2]), (0.0, 0.0));
+        assert_eq!(first.authority.torque_neg, good.torque_neg);
+        assert!(!first.stands_for(&inputs()), "worked out again next frame");
+
+        // The next frame recovers both.
+        let second = KeptAuthority::work_out(&acts, [0.0; 3], &IDENTITY, inputs(), Some(&first));
+        assert_eq!(second.authority, good);
+        assert!(second.stands_for(&inputs()));
+
+        // Failing again with a good one kept: the kept figure stands in.
+        fail(1);
+        let third = KeptAuthority::work_out(&acts, [0.0; 3], &IDENTITY, inputs(), Some(&second));
+        fail(0);
+        assert_eq!(third.authority, good);
+        assert!(!third.stands_for(&inputs()));
     }
 
     #[test]

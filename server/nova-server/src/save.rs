@@ -243,6 +243,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 }),
                 reaction_wheel: p.wheel.as_ref().map(|w| pb::ReactionWheelState {
                     refill_active: w.refilling,
+                    empty: w.empty,
                     buffer: Some(pb::AccumulatorState { contents: w.level.at(ut, w.capacity), segment: segment(&w.level) }),
                 }),
                 rtg: p.rtg_since.map(|since| pb::RtgState {
@@ -526,6 +527,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
                     capacity,
                     level: level_from(buffer.and_then(|b| b.segment.as_ref()), value, capacity, ut),
                     refilling: saved.is_some_and(|w| w.refill_active),
+                    empty: saved.is_some_and(|w| w.empty),
                 })
             }
             None => None,

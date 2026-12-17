@@ -191,22 +191,45 @@ pub fn engine_torque(vessel: &Vessel, mass: &MassProps) -> [f64; 3] {
     torque
 }
 
-/// The share of its capacity below which a wheel's store counts as empty.
+/// The share of its capacity at or below which a wheel's store runs out.
 const WHEEL_EMPTY: f64 = 1e-6;
+/// The share of its capacity an empty wheel's store must hold again to
+/// count as charged (POW-22): without it, a store the bus is keeping up
+/// with (gathering the solver's tolerance, a hair a second) or one asked a
+/// little less than the bus gives would empty and fill frame by frame.
+const WHEEL_CHARGED: f64 = 0.01;
 
-/// What a reaction wheel can give at `ut`, in its ratings (POW-22): with
-/// its store empty, what the bus keeps up with, which is what it draws
-/// then; `None` (its rated torque on every axis at once) while its store
-/// holds charge or it has no store. Asking less than the bus gives fills
-/// the store again, and then it is unlimited again.
-fn wheel_supply(part: &Part, ut: f64) -> Option<f64> {
+/// Whether each reaction wheel's store of `vessel` has run out at `ut`
+/// (POW-22, [`crate::world::WheelState::empty`]): it runs out at
+/// [`WHEEL_EMPTY`] of its capacity and is charged again at
+/// [`WHEEL_CHARGED`], each crossing changing it once.
+pub fn note_wheel_stores(vessel: &mut Vessel, ut: f64) {
+    for w in vessel.parts.iter_mut().filter_map(|p| p.wheel.as_mut()) {
+        let level = w.level.at(ut, w.capacity);
+        if !level.is_finite() {
+            continue;
+        }
+        if !w.empty && level <= WHEEL_EMPTY * w.capacity {
+            w.empty = true;
+        } else if w.empty && level >= WHEEL_CHARGED * w.capacity {
+            w.empty = false;
+        }
+    }
+}
+
+/// What a reaction wheel can give, in its ratings (POW-22): with its store
+/// empty ([`note_wheel_stores`]), what the bus keeps up with, which is what
+/// its recharge is given (not what it drew, which follows what it was
+/// asked for); `None` (its rated torque on every axis at once) while its
+/// store holds charge or it has no store. Asking less than the bus gives
+/// fills the store again, and once it holds [`WHEEL_CHARGED`] it is
+/// unlimited again.
+fn wheel_supply(part: &Part) -> Option<f64> {
     let w = part.wheel.as_ref()?;
-    // A store the bus is just keeping up with gathers the solver's
-    // tolerance, a hair a second: that is not charge to run from.
-    if w.level.at(ut, w.capacity) > WHEEL_EMPTY * w.capacity {
+    if !w.empty {
         return None;
     }
-    let share = part.devices.wheel;
+    let share = part.devices.wheel_refill;
     Some(if share.is_finite() { share.clamp(0.0, 3.0) } else { 0.0 })
 }
 
@@ -266,7 +289,7 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
                     any = true;
                 }
             }
-            if let Some(supply) = wheel_supply(part, ut).filter(|_| any) {
+            if let Some(supply) = wheel_supply(part).filter(|_| any) {
                 wheel_supply_of.insert(part.id, supply);
             }
         }
