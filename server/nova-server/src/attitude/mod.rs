@@ -9,6 +9,7 @@ use crate::world::PartId;
 pub mod actuators;
 pub mod allocate;
 pub mod mass;
+pub mod sas;
 
 /// A part's pose relative to the vessel's root, in the root's axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
