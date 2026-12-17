@@ -2,6 +2,7 @@
 //! scratch data directory.
 #![allow(dead_code)]
 
+pub mod aero_flight;
 pub mod session;
 
 use std::path::{Path, PathBuf};

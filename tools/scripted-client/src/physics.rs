@@ -1,6 +1,7 @@
-//! The stand-in for KSP's physics: a point mass under one body's gravity and
-//! a thrust force, and a rigid body turning under the torques of the
-//! actuators the server sets. No collision, no aerodynamics.
+//! The stand-in for KSP's physics: a point mass under one body's gravity, a
+//! thrust force and the aerodynamic force, and a rigid body turning under
+//! the torques of the actuators the server sets and the aerodynamic
+//! moment. No collision.
 //!
 //! Rotation: a vessel's attitude is its root part's, `[x, y, z, w]`, taking
 //! root axes (protocol axes: right-handed, KSP's Y and Z swapped) into the
@@ -188,6 +189,26 @@ pub fn relative_pose(root: (V3, Quat), part: (V3, Quat)) -> (V3, Quat) {
     let in_root = quat_rotate(quat_conj(root_rotation), sub(part.0, root_position));
     let r = quat_mul(quat_conj(root_rotation), quat_unit(part.1));
     ([in_root[0], in_root[2], in_root[1]], [-r[0], -r[2], -r[1], r[3]])
+}
+
+/// A polar vector or a point of the root's protocol axes in KSP's (the
+/// aerodynamic model's frame, `proto/nova_control.proto` AeroModel): Y and
+/// Z swapped. Its own inverse; as `nova_server::aero`'s `polar_swap`.
+pub fn to_ksp(v: V3) -> V3 {
+    [v[0], v[2], v[1]]
+}
+
+/// A polar vector or a point of KSP's axes in the root's protocol axes:
+/// [`to_ksp`] again.
+pub fn from_ksp_polar(v: V3) -> V3 {
+    to_ksp(v)
+}
+
+/// An axial vector (an angular velocity, a moment) between KSP's axes and
+/// the protocol's, either way: the swap is a reflection, so it is
+/// `−(x, z, y)`. Its own inverse; as `nova_server::aero`'s `axial_swap`.
+pub fn from_ksp_axial(v: V3) -> V3 {
+    [-v[0], -v[2], -v[1]]
 }
 
 // ---- The fixture parts' actuators, as KSP measures them -------------------
@@ -382,6 +403,17 @@ mod tests {
         let (p, q) = relative_pose(([0.0; 3], [1.0, 0.0, 0.0, 0.0]), ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]));
         assert!(norm(sub(p, [0.0, 0.0, -1.0])) < 1e-12, "{p:?}");
         assert!(quat_angle_between(IDENTITY, q) < 1e-12);
+    }
+
+    #[test]
+    fn the_swap_to_ksp_axes_keeps_cross_products() {
+        // A moment r × F worked out in KSP's axes is the protocol's, axially
+        // swapped: the swap is a reflection.
+        let (r, f) = ([0.3, -1.2, 2.0], [4.0, 0.5, -1.5]);
+        let in_ksp = cross(to_ksp(r), to_ksp(f));
+        assert!(norm(sub(from_ksp_axial(in_ksp), cross(r, f))) < 1e-12);
+        assert_eq!(from_ksp_polar(to_ksp(r)), r);
+        assert_eq!(from_ksp_axial(from_ksp_axial(r)), r);
     }
 
     #[test]

@@ -795,6 +795,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "nova-aero",
  "nova-proto",
  "nova-server",
  "nova-sim",

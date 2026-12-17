@@ -7,9 +7,12 @@
 //! gravity plus the thrust the server reports, and a rigid body that turns
 //! under the torques of the actuator settings the server sends (wheels,
 //! RCS nozzles, gimballed thrust), applied `answer_delay` steps after they
-//! arrive. It reports the fixture parts' actuator geometry from a table
+//! arrive. The aerodynamic force and moment come from the server's models
+//! and air, evaluated by the server's own evaluator (`nova_aero::eval`)
+//! as KSP evaluates them; `ScriptedClient::aero` turns them off. It
+//! reports the fixture parts' actuator geometry from a table
 //! (`ScriptedClient::report_geometry`) and sends the player's attitude
-//! input (`ScriptedClient::input`). No collision, no aerodynamics.
+//! input (`ScriptedClient::input`). No collision.
 //!
 //! - [`server`]: start a real `nova-server` process and read its
 //!   announcement.

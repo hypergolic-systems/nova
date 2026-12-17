@@ -27,6 +27,14 @@
 //! only stage (aero.md AERO-16). Its parts are at the rest poses their
 //! fixture models give them ([`placed`]).
 //!
+//! `dart`: a stable rocket for flying in air (aero.md AERO-14): a nose cone
+//! on a monopropellant tank (ballast forward, never drawn on) on a probe
+//! core, on a kerolox tank and engine, with four fins at right angles round
+//! the engine. Firing order: the engine. The layout of the editor's dart
+//! (`tests/common/session.rs`, `build_dart`) without its solar panel, at
+//! the rest poses its fixture models give it ([`placed`],
+//! [`placed_turned`]).
+//!
 //! `attitude`: everything attitude control acts with
 //! (specs/design/control.md). A wheel probe core over a hydrazine tank
 //! with four RCS blocks around it at right angles, a cryogenic tank below,
@@ -122,6 +130,14 @@ fn placed(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3])
         },
         ..part(name, parent, stage)
     }
+}
+
+/// A part at rest pose `at`, turned by `turn` (stock's `orgRot`, `[x, y,
+/// z, w]`, KSP part axes).
+fn placed_turned(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3], turn: [f32; 4]) -> CraftPart {
+    let mut p = placed(name, parent, stage, at);
+    p.placement.org_rot = Some(pb::Quat { x: turn[0], y: turn[1], z: turn[2], w: turn[3] });
+    p
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -306,7 +322,25 @@ pub fn add_known(catalog: &mut Catalog) {
             placed("fixtureChute", Some(0), Some(0), [0.0, 0.35, 0.0]),
         ],
     );
-    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe]) {
+    // A fin's span is along its −X: one as it is on the −X side, the
+    // others turned about Y so that the span points out of the engine.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let dart = (
+        "dart",
+        "Nova Dart",
+        vec![
+            placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+            placed("monoTank", Some(0), None, [0.0, 0.6, 0.0]),
+            placed("fixtureNoseCone", Some(1), None, [0.0, 1.2, 0.0]),
+            placed("boosterTank", Some(0), None, [0.0, -1.7, 0.0]),
+            placed("boosterEngine", Some(3), Some(0), [0.0, -3.8, 0.0]),
+            placed("fixtureFin", Some(4), None, [-0.625, -4.0, 0.0]),
+            placed_turned("fixtureFin", Some(4), None, [0.625, -4.0, 0.0], [0.0, 1.0, 0.0, 0.0]),
+            placed_turned("fixtureFin", Some(4), None, [0.0, -4.0, 0.625], [0.0, half, 0.0, half]),
+            placed_turned("fixtureFin", Some(4), None, [0.0, -4.0, -0.625], [0.0, -half, 0.0, half]),
+        ],
+    );
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe, dart]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             // Each part is new: its seats are titled from their consoles.
             for p in &mut parts {
