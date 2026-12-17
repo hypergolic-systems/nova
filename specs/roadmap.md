@@ -22,10 +22,9 @@ Systems with no behaviour spec in [`design/`](design/README.md) yet, in the orde
 
 ### Command and control
 
-Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude. ENG-12, ENG-17 and ENG-19 depend on it.
+Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude: [`design/command.md`](design/command.md) and [`design/control.md`](design/control.md). ENG-12, ENG-17 and ENG-19 depend on them.
 
-- Settled: the client owns SAS and attitude control; the server owns the mode, the targets and the resource accounting.
-- Open: does that split stand, or does more of attitude control move to the server?
+- Settled: SAS, its modes and the sharing of attitude work among gimbals, reaction wheels and RCS are the server's; KSP reports input, kinematics and actuator poses, applies the settings it is sent, and integrates (`architecture.md` D23). The server computes every force a part makes or feels; KSP adds the contact forces (D27).
 
 ### Thermal
 

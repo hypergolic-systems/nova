@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6), `LAUNCH_SETUP` (§5.12) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11) | `VESSEL_SUMMARY` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11), `VESSEL_CONTROL` (§5.13) | `VESSEL_SUMMARY` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -422,6 +422,25 @@ LaunchSlot {
 |---|---|---|
 | `SetLaunchDraft { draft }` | Sets the launch being set up; with no `draft`, clears it, and `LAUNCH_SETUP` goes absent (the dialog sends this as it closes). With a launcher other than the draft's, each slot the draft leaves empty is filled with the craft last launched in it from that launcher in this server session (PAY-21; not saved). The frame precedes the result. | `INVALID_ARGUMENT`: more than 1024 payloads. |
 | `LaunchMission { draft }` | Launches the mission: the launcher with a payload craft in each slot, composed into one vessel (`design/payloads.md` PAY-9), named `name` or `default_name`, on the launch pad, its crew chosen as `Launch` chooses it; the game goes to flight. From the space centre a launcher craft file becomes the editor's document, as `OpenCraft` would open it, so that `RevertToEditor` opens it (PAY-16). | `UNAVAILABLE`: not in the space centre or the editor. `REFUSED`, with `problem`'s reason: it cannot be launched; nothing changes. |
+
+### 5.13 A vessel's attitude control: `VESSEL_CONTROL`
+
+`TopicRef { kind: VESSEL_CONTROL, id: vessel }`. The vessel's SAS and RCS switches, the part it is controlled from, whether it is in control, and its attitude authority (`design/control.md` CTL-24). Never a delta: resent whole when a switch, the mode, the control point or whether it is in control changes, and when its authority changes; authority changes frame to frame (an engine throttling, a centre of mass moving as tanks drain) and is sent as a player-driven quantity (§6.4).
+
+```
+VesselControl {
+  vessel
+  sas, sas_mode            // SAS on or off (CTL-7); its mode, HOLD (CTL-8)
+  rcs                      // RCS on or off (CTL-11)
+  control_point            // part id (CTL-12)
+  in_control               // CTL-1 (POW-20)
+  torque_pos, torque_neg   // N·m about pitch, yaw, roll, each way; all >= 0 (CTL-5)
+  force_pos, force_neg     // N along right, up, forward, each way; all >= 0; zero with RCS off
+}
+```
+
+- The axes are the control point's (CTL-12).
+- **`SetSas { vessel, on }`** switches SAS on or off (CTL-7); switched on, it holds the attitude the vessel has then (CTL-9). **`SetRcs { vessel, on }`** switches RCS (CTL-11). Both are saved with the vessel and act on any vessel in flight, the flown one or another; a switch already as asked is left as it is. `UNKNOWN_TARGET`: no such vessel. The frame showing the change precedes the result.
 
 ## 6. Time-varying values
 

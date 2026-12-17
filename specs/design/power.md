@@ -104,8 +104,8 @@ Engines draw propellant, not power, and for propellant they are served between t
 
 **POW-19.** Every pod, cockpit and probe core draws power for its avionics all the time, in flight and on the pad, at the rate its definition states.
 
-**POW-20.** A pod or probe core whose avionics get less power than they ask cannot control the vessel. A vessel with no pod or core whose avionics are fully powered is out of control until power returns.
-Open: what being out of control takes away (attitude, throttle, staging), and whether a crewed pod differs from a probe core.
+**POW-20.** A pod or probe core whose avionics get less power than they ask cannot control the vessel. A vessel with no pod or core whose avionics are fully powered is out of control until power returns. Out of control it has no attitude control: SAS does not hold, the player's attitude and translation input is ignored, and no gimbal, wheel or RCS thruster acts ([`control.md`](control.md) CTL-1).
+Open: what else being out of control takes away (throttle, staging), and whether a crewed pod differs from a probe core.
 
 **POW-22.** A reaction wheel draws its rated power for each axis at full torque, so up to three times its rating with all three axes at full; the rating is its definition's, for one axis at full torque. Each wheel has its own energy store of 10 s at its rating, launched full, which it runs from; it recharges from the bus at its rating, starting when the store falls to 10 % and stopping when full. Recharging is in the third class. A wheel loses torque only when its store is empty and the bus cannot keep up, in proportion to what it gets. What drains a wheel's store is the torque attitude control asks of it.
 

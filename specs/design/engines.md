@@ -46,7 +46,7 @@ Open: can the player launch a solid motor with less than its full propellant, or
 
 ## 6. Gimbal
 
-**ENG-17.** An engine with a gimbal range (ENG-6), solid motors included, swivels its thrust to steer. The vessel's attitude control decides the deflection, sharing the work between gimbals, reaction wheels and RCS. A gimbal's authority is proportional to the thrust its engine is giving now: none when the engine is off or starved. The nozzle returns to centre when the engine stops.
+**ENG-17.** An engine with a gimbal range (ENG-6), solid motors included, swivels its thrust to steer. The vessel's attitude control decides the deflection, sharing the work between gimbals, reaction wheels and RCS ([`control.md`](control.md) CTL-14 to CTL-20): gimbals first, and they also cancel the torque of the engines' own thrust (CTL-15). A gimbal's range is never scaled; the torque it can give is proportional to the thrust its engine is giving now: none when the engine is off or starved. The nozzle returns to centre when the engine stops.
 
 ## 7. The ion engine
 
@@ -61,7 +61,7 @@ An ion engine drawing 2 kW at full throttle, 30 % of it becoming heat, makes 600
 
 ## 8. RCS thrusters
 
-**ENG-19.** An RCS thruster burns a mixture as an engine does (ENG-1), with a thrust per nozzle and a specific impulse from its definition. Thrusters draw from tanks by the same rule as engines.
+**ENG-19.** An RCS thruster burns a mixture as an engine does (ENG-1), with a thrust per nozzle and a specific impulse from its definition. Thrusters draw from tanks by the same rule as engines (STAGE-17, STAGE-20): a thruster's stage is the stage its part is discarded with, the stage a tank on that part would have. Each nozzle's thrust, from none to full, is decided by the vessel's attitude control ([`control.md`](control.md)); it fires only while RCS is switched on (CTL-11), and a nozzle at full burns its thrust ÷ (the specific impulse × 9.80665 m/s²) kilograms a second, in proportion to its thrust below full.
 
 ## 9. What there is to know about an engine
 

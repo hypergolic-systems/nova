@@ -52,10 +52,11 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D20 | What a part is to the simulation is defined in Nova's own files, in Nova's own format (TOML), each naming the KSP part it is for: Nova's parts, stock's and third parties' alike. The server reads them. KSP sends no simulation data; it reports what only it has: which parts it loaded, their attach nodes, the bodies and launch sites (§5.6). There is no ModuleManager, and nothing of Nova's is written into KSP's `PART` configs. | Decided |
 | D21 | The server chooses the active vessel, always: when the player asks to switch, and when the active vessel ends. KSP follows and never keeps a choice of its own. Wreckage that cannot be controlled is never flown: with nothing controllable left nearby the server ends the flight (§5.7). | Decided (revised 2026-12-10) |
 | D22 | Which vessels are materialised is the server's decision, by distance from the active vessel; a change is a new desired world (§7). | Proposed |
-| D23 | The client owns SAS and the fast attitude loop; the server owns the attitude mode and targets and the resource accounting for what the loop spends. The split is open to revision. | Decided (2026-12-10) |
+| D23 | SAS, its modes and actuator allocation are the server's; KSP reports input, kinematics and actuator poses, applies the settings it is sent, and integrates. The server shares every turn and translation asked of a vessel among its gimbals, reaction wheels and RCS thrusters (`design/control.md`), predicts each vessel's rotation to the step its answer will be applied in, and accounts for what KSP says it applied (§5.1). | Decided (revised 2026-12-16) |
 | D24 | ModuleManager may be installed, for loading other mods. Nova does not use it for its own data (D20 stands). | Decided (2026-12-10) |
 | D25 | The unit of resource simulation is the **resource group**: the vessels joined by logistics links (anything that carries a resource from one vessel to another). A group is one solver problem, one simulation, one clock. It is not the physics bubble: being near each other does not couple resources. A group with any vessel materialised or watched by a UI is advanced every frame, as a whole (§6). | Decided (2026-12-10) |
 | D26 | Resource groups are advanced in parallel on a fixed pool of worker threads, one per physical core, by fork-join: the main thread hands out groups, waits, and merges the results in group-id order. The simulations stay owned by the main thread, and the result is the same, bit for bit, on any number of threads. The core remains a deterministic function of its inputs (§6). | Decided (2026-12-10) |
+| D27 | The server computes every force a part makes or feels; KSP adds the contact forces and integrates. Thrust, gimbal, RCS and reaction-wheel torque, and in time gravity, drag, lift and heating, are the server's, from its models. Collisions, the ground and the joints between parts are KSP's, and KSP's rigid-body physics integrates the sum (D3 stands). A force that changes sharply with the state (aerodynamic forces at speed, gravity with position) may be sent as a value and its rate of change with attitude or velocity, evaluated by KSP at the state it actually has, as KSP evaluates the server's mass ramps at its own UT. Actuator forces are plain values, computed for the state the server predicts for the step they are applied in. | Decided (2026-12-16) |
 
 ## 3. Ownership
 
@@ -74,8 +75,10 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | Which vessels are materialised | Server | By distance from the active vessel (D22, §7). |
 | Flight plan: maneuver nodes and predicted patches | Server | KSP's map view renders orbits supplied by the server. |
 | Position, velocity, attitude, joints of a vessel in the bubble | KSP | Reported to the server each frame in summary, and in full for saves. |
-| Aerodynamic and contact forces, collisions, breakage | KSP | Outcomes reach the server as events. |
-| Player input (stick, throttle, SAS) | KSP | Sent each frame as commands. |
+| Attitude control: SAS, its mode and hold attitude, the RCS switch, the control point, sharing work among actuators | Server | Run each frame from the kinematics and actuator poses KSP reports (D23, §5.1; `design/control.md`). Switched by topic operations and by KSP's keys as commands; saved per vessel. |
+| Actuator forces: thrust, gimbal deflection, RCS nozzle thrust, reaction-wheel torque | Server | Sent per part; KSP applies them as they are and integrates (D27). |
+| Aerodynamic and contact forces, collisions, breakage | KSP | Outcomes reach the server as events. Aerodynamic forces become the server's in time (D27). |
+| Player input (stick, translation, throttle) | KSP | Read before fly-by-wire and sent each frame; stock's SAS is switched off. The SAS and RCS switches are commands to the server. |
 | Player operations from the UI (toggles, loadouts) | Server | Sent by the UI directly; never routed through KSP. |
 | Universal time while a player is in a scene | KSP | KSP is the time master; the server follows. See §6. |
 | Save files (`.nvs`) and craft files (`.nvc`) | Server | |
@@ -122,20 +125,26 @@ Each physics frame the client sends one `FrameInput` and applies the most recent
 - a sequence number, and the **epoch** of the timeline the client is on (below);
 - universal time, the warp rate being attempted, and whether the game is paused;
 - for each vessel in the bubble: kinematic state, situation, static pressure, and whether it is packed;
-- controls for the active vessel: throttle, attitude demand, RCS translation;
+- controls for the active vessel: throttle, and pitch, yaw, roll and translation, each -1 to 1 in the control point's axes, read from stock's input before fly-by-wire and without trim;
+- for each vessel in the bubble, the pose of every part that carries an actuator (engine, RCS, reaction wheel) and of its control point, in the root part's axes, as flexed now: the server's lever arms and thrust lines;
+- `applied`: the sequence number of the `FrameOutput` whose settings the client applied during the physics step this frame ends;
 - events since the last frame (§5.2), applied after the world has advanced to the frame's UT;
 - snapshots asked for by `SnapshotRequest` (§8).
 
 `FrameOutput`:
 - the sequence number it answers, the epoch, and the UT the server has simulated through;
-- per part, only where it changed since the last output: mass as a ramp in UT, thrust fraction and thrust. A vessel is restated in full after a reconcile, a split or a dock. A steady burn sends nothing;
+- per part, only where it changed since the last output: mass as a ramp in UT, thrust fraction and thrust, gimbal deflection, RCS nozzle throttles and reaction-wheel torque. A vessel is restated in full after a reconcile, a split or a dock. A steady burn sends nothing;
+- per vessel, when they change: the SAS and RCS switches and the control point, so KSP shows the switches and controls from that part;
 - one result per event, in order.
 
-Gimbal, RCS throttles and reaction-wheel torque are per-part outputs as well. The fast attitude loop (SAS) stays in the client; the server holds the mode and targets and accounts for the resources it spends (D23).
+**Attitude (D23, D27).** For each vessel it controls (`design/control.md` CTL-1 to CTL-3) the server runs SAS and shares the demand among the vessel's gimbals, wheels and RCS nozzles in the same frame, and sends each actuator's setting. Gimbal deflection is in the gimbal transform's axes, RCS throttles one per nozzle in the order KSP reported the nozzles (`ReportPartGeometry`), wheel torque about the vessel's axes; KSP applies them as they are and computes nothing.
+
+- **Prediction.** KSP applies an answer in the first physics step after it arrives, which may be one step or several after the frame it answers (on load, in physics warp, on a remote server). From the frame's kinematics, the answers still in flight (those sent after `applied`) and the vessel's mass properties (masses from the simulation, inertia from the reported poses and the other parts' rest poses), the server steps the vessel's rotation forward to the step the new answer will be applied in, and computes for that state. The delay is learned from `applied`. Torques it does not model (aerodynamic, contact) are not predicted; SAS takes them out as disturbances.
+- **Booking.** Before advancing the world to a frame's UT, the server sets each RCS part's and each wheel's demand for the step just ended from the answer the frame says was applied, from the previous frame's UT. Propellant and charge are drawn in the resource simulation for what was applied, over the step it was applied in, whatever the delay; never as a debit outside the solver. A tank or wheel store that runs dry within a step gives what it has, and the next answer drops the actuators it no longer supplies. Answers in flight are forgotten when a vessel's structure changes and on a new epoch; a vessel on rails is applied nothing.
 
 **Epoch.** Every load, quickload, revert and new game puts the server's world on a new timeline with a new epoch, carried by `Reconcile` (and by the topic channel's clock). A `FrameInput` from an earlier epoch was in flight when the world was replaced: it is answered with an empty output marked `stale` and otherwise ignored. This is what makes a non-blocking exchange safe across a load.
 
-Consistency: the server computes propellant consumption from the activity it reports, and the client applies thrust from that same activity, so mass and impulse agree. The lag delays a flameout by one frame; it does not create or destroy propellant.
+Consistency: the server computes propellant consumption from the activity it reports, and the client applies thrust from that same activity, so mass and impulse agree. The lag delays a flameout by one frame; it does not create or destroy propellant. For attitude actuators the same holds through `applied`: the impulse KSP applied is the impulse the server burned propellant for.
 
 ### 5.2 Events (client → server)
 
@@ -156,7 +165,7 @@ Each is answered by exactly one result, in order.
 
 Game: `NewGame`, `LoadGame(name)`, `Quicksave`, `Quickload`, `SaveAs(name)`, and `RequestScene(scene)`: the player asked to change scene, and the server grants it with `EnterScene` and `Reconcile`.
 
-Flight: `Launch(craft, site, crew)`, `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`.
+Flight: `Launch(craft, site, crew)`, `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`, `ToggleSas(vessel)`, `ToggleRcs(vessel)` (stock's SAS and RCS keys, patched into commands as the editor's undo keys are).
 
 - `Recover`: the vessel must be standing (landed, splashed, on its launch site) on the body the launch sites are on; it is removed, and the answer says what came back (parts, dry mass, each resource). What it is worth is open (§13 item 8). Anything else is refused. `Terminate` removes any vessel.
 
@@ -222,6 +231,7 @@ Resources are defined the same way (`[[resource]]`). The server reads every `*.t
 | That a part exists | KSP's report of what it loaded; before one, the `PART` configs the server read |
 | Attach nodes (id, position, orientation, size; per variant where a variant moves them) | KSP's report, from the compiled prefabs; before one, the extracted file |
 | A part's bounding box (per variant) | KSP's report, from the prefab's renderers |
+| Where a part's actuators are and which way they point (RCS nozzles, thrust transforms, the gimbal's pivot and axes, a command part's control direction; per variant where a variant moves them) | KSP's report (`ReportPartGeometry`), from the prefab's transforms; how strong they are is Nova's definition files |
 | A procedural part's dimensions, and everything derived from them: its attach nodes, its body, its mass | The server: the definition's `[shape]` and the part's configuration in the craft document |
 | Bodies, launch sites | KSP's report; before one, fixtures |
 

@@ -10,6 +10,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Electrical power | [`power.md`](power.md) | `POW-` |
 | Communications | [`comms.md`](comms.md) | `COMM-` |
 | Command: a probe's store of commands, authority | [`command.md`](command.md) | `CMD-` |
+| Control: SAS, RCS, the control point, sharing attitude work among gimbals, wheels and RCS | [`control.md`](control.md) | `CTL-` |
 | Crew: the roster, who flies, where they sit | [`crew.md`](crew.md) | `CREW-` |
 | Science: instruments, files, storage, the archive | [`science.md`](science.md) | `SCI-` |
 | Heat: the heat bus, radiators, RTG heat | [`thermal.md`](thermal.md) | `THERM-` |
