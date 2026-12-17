@@ -621,6 +621,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "ksp-cfg",
  "libc",
  "nova-proto",
  "nova-scripted-client",

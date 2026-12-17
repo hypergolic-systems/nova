@@ -45,6 +45,24 @@ namespace Nova.Client {
         case "separations": return new List<object>(separationLog.ToArray());
         case "attach_nodes": return HookAttachNodes(Text(args, "part", ""));
         case "reported_parts": return HookReportedParts();
+        case "part_meshes": return HookPartMeshes();
+        // What the mod would answer a SendMeshes asking for every mesh of
+        // a part's FIXED report, base64 (nothing is sent).
+        case "part_meshes_answer": {
+          string part = Text(args, "part", "");
+          List<P.PartMeshes> sent = PartMeshes.Reported(part) ?? throw new ArgumentException("no meshes reported for " + part);
+          var request = new P.SendMeshes();
+          foreach (P.PartMeshes state in sent)
+            for (int i = 0; i < state.Meshes.Count; i++) request.Wanteds.Add(new P.MeshWanted { Part = part, State = state.State, Mesh = (uint)i });
+          var answers = new List<object>();
+          foreach (P.PartMeshes answer in PartMeshes.Answer(request)) {
+            using (var buffer = new System.IO.MemoryStream()) {
+              ProtoBuf.Serializer.Serialize(buffer, answer);
+              answers.Add(Convert.ToBase64String(buffer.ToArray()));
+            }
+          }
+          return answers;
+        }
         case "prefabs": return HookPrefabs();
         case "switch_to": SwitchTo(Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture)); return true;
         // Stock's way of switching vessel (the [ and ] keys, the map view),
@@ -574,6 +592,33 @@ namespace Nova.Client {
         });
       }
       return parts;
+    }
+
+    // Each part's mesh assembly as it was first reported (before any
+    // SendMeshes answer): per part and state, the placements counted by
+    // how they are given, and the PartMeshes message itself, base64.
+    static object HookPartMeshes() {
+      var list = new List<object>();
+      foreach (var part in PartMeshes.Reports()) {
+        foreach (P.PartMeshes state in part.Value) {
+          int files = 0, triangles = 0;
+          foreach (P.MeshPlacement m in state.Meshes) {
+            if (m.Triangles != null) triangles++;
+            else files++;
+          }
+          using (var buffer = new System.IO.MemoryStream()) {
+            ProtoBuf.Serializer.Serialize(buffer, state);
+            list.Add(new Dictionary<string, object> {
+              ["name"] = state.Name,
+              ["state"] = state.State.ToString(),
+              ["files"] = files,
+              ["triangles"] = triangles,
+              ["proto"] = Convert.ToBase64String(buffer.ToArray()),
+            });
+          }
+        }
+      }
+      return list;
     }
 
     static Dictionary<string, object> Described(P.AttachNode node) => new Dictionary<string, object> {

@@ -216,8 +216,11 @@ namespace Nova.Client {
     // Resolve a deploy animation clip on `prefab` by name, falling back to
     // the model's first animation's first clip (mods that replace meshes
     // rename clips). Returns the clip duration in seconds (0 if none).
-    static double ResolveDeployClip(Part prefab, string animationName, out string clip) {
+    static double ResolveDeployClip(Part prefab, string animationName, out string clip) => ResolveDeployClip(prefab, animationName, out clip, out _);
+
+    static double ResolveDeployClip(Part prefab, string animationName, out string clip, out Animation animation) {
       clip = "";
+      animation = null;
       if (string.IsNullOrEmpty(animationName)) return 0.0;
       Animation[] animations = prefab.FindModelAnimators(animationName);
       Animation found = animations != null && animations.Length > 0 ? animations[0] : null;
@@ -238,6 +241,7 @@ namespace Nova.Client {
         clip = "";
         return 0.0;
       }
+      animation = found;
       return c.length;
     }
 
@@ -264,8 +268,13 @@ namespace Nova.Client {
     // answered with ReportPartGeometry once the parts are taken over.
     public static readonly List<P.PartGeometry> Geometry = new List<P.PartGeometry>();
 
+    // Each simulated part's mesh assembly, one list per part (PartMeshes),
+    // answered with ReportPartGeometry once the parts are taken over.
+    public static readonly List<List<P.PartMeshes>> Meshes = new List<List<P.PartMeshes>>();
+
     public static void TakeOver(IEnumerable<P.SimulatedPart> parts) {
       Geometry.Clear();
+      Meshes.Clear();
       var own = new List<string>();
       foreach (P.SimulatedPart simulated in parts) {
         AvailablePart info = PartLoader.getPartInfoByName(simulated.Name);
@@ -280,6 +289,9 @@ namespace Nova.Client {
         if (prefab.FindModuleImplementing<NovaPartModule>() != null) {
           if (!Simulated.Contains(info.name)) Simulated.Add(info.name);
           if (prefab.FindModuleImplementing<NovaShapeModule>() != null) own.Add(info.name);
+          // Its meshes as they were reported when it was taken over.
+          List<P.PartMeshes> before = PartMeshes.Reported(info.name);
+          if (before != null) Meshes.Add(before);
           continue;
         }
         // Measured before anything comes off: the model as it loaded.
@@ -315,6 +327,20 @@ namespace Nova.Client {
             if (name.Length == 0) continue;
             foreach (Transform t in prefab.FindModelTransforms(name)) t.gameObject.SetActive(false);
           }
+        }
+
+        // The mesh assembly (aero.md AERO-2), of the model as it now shows
+        // (the base variant's objects, no shrouds) and before the modules
+        // come off: a module may have built a mesh of its own.
+        try {
+          string deploy = simulated.Shape != null ? simulated.Shape.DeployAnimation : "";
+          ResolveDeployClip(prefab, deploy, out string shapeClip, out Animation animation);
+          if (!string.IsNullOrEmpty(deploy) && animation == null)
+            Log.Warn("the deploy animation " + deploy + " of " + info.name + " was not found; its shapes are its rest pose");
+          string variant = variants != null && prefab.baseVariant != null ? prefab.baseVariant.Name : "";
+          Meshes.Add(PartMeshes.Report(prefab, info.name, variant, !string.IsNullOrEmpty(deploy), animation, shapeClip));
+        } catch (Exception e) {
+          Log.Error("could not describe the meshes of " + info.name + ": " + e);
         }
 
         for (int i = prefab.Modules.Count - 1; i >= 0; i--) prefab.RemoveModule(prefab.Modules[i]);

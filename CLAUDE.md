@@ -181,7 +181,7 @@ The debug channel and `nova-dbg` (the agent's way into a running server, with or
 
 ```
 just dbg --data-dir <dir> status            # finds the server by <dir>/server.json (or NOVA_DATA_DIR); --addr/--token override
-just dbg ... inspect world|vessel N|group N|trajectory N|proximity|craft|clients|config [--raw]   # the server's state as {:#?} text, read-only
+just dbg ... inspect world|vessel N|group N|trajectory N|proximity|craft|clients|config|shapes [--raw]   # the server's state as {:#?} text, read-only (shapes: each part's shape per state, from KSP or its config)
 just dbg ... control '{"dev_place": {...}}' # any control-channel command as KSP would send it (JSON in the .proto's names; `-` reads stdin)
 just dbg ... op '<topic op JSON>'           # any UI operation, over the topic channel
 just dbg ... topic vessel_tanks 1 [--watch] # a topic as JSON

@@ -14,6 +14,7 @@
 
 use crate::scenario::{Ctx, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
+use nova_proto::control as cp;
 use nova_proto::save as pb;
 use nova_proto::topics as tp;
 use nova_scripted_client::topics::{sample, TopicProbe};
@@ -692,6 +693,9 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     }
     ctx.check(reported.len() == CRAFT.len() && checked_in.len() == reported.len(), format!("server/nova-server/fixtures/extracted/attach-nodes.toml holds exactly these {} parts, node for node", reported.len()))?;
 
+    ctx.step("the server's assembly from configs agrees with KSP's report for the slice's parts (AERO-2)");
+    check_mesh_assembly(ctx)?;
+
     ctx.step("it rests on the pad under KSP's physics");
     std::thread::sleep(Duration::from_secs(3));
     let later = nova(ctx, "vessels", json!({}))?;
@@ -1255,6 +1259,161 @@ fn reported_nodes(ctx: &mut Ctx, all: bool) -> Result<BTreeMap<String, NodeSet>>
     Ok(sets)
 }
 
+/// The mod's mesh reports (the `part_meshes` hook), by part and state
+/// (`ShapeStateFixed`, ...), decoded.
+fn reported_meshes(ctx: &mut Ctx) -> Result<BTreeMap<(String, String), cp::PartMeshes>> {
+    let reports = nova(ctx, "part_meshes", json!({}))?;
+    let mut out = BTreeMap::new();
+    for r in reports.as_array().into_iter().flatten() {
+        let bytes = base64(r["proto"].as_str().unwrap_or_default())?;
+        let pm = cp::PartMeshes::decode(bytes.as_slice()).context("a mesh report does not decode")?;
+        out.insert((r["name"].as_str().unwrap_or_default().to_string(), r["state"].as_str().unwrap_or_default().to_string()), pm);
+    }
+    Ok(out)
+}
+
+/// Standard base64, padded (C#'s `Convert.ToBase64String`).
+fn base64(text: &str) -> Result<Vec<u8>> {
+    let value = |c: u8| -> Result<u32> {
+        Ok(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => bail!("{:?} is not base64", c as char),
+        } as u32)
+    };
+    let bytes = text.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= value(c)? << (18 - 6 * i);
+        }
+        out.extend_from_slice(&n.to_be_bytes()[1..chunk.len()]);
+    }
+    Ok(out)
+}
+
+/// AERO-2: what KSP reports of each of the slice's parts' meshes (`FIXED`)
+/// is what the server assembles from the part's `PART` config with no
+/// KSP (`meshes::assemble_from_config` on the clone's GameData): the same
+/// placements by kind, file, object and component (a mesh KSP sends as
+/// triangles: the same triangles, to 1e-4 m), each placed by the same map
+/// (to 1e-5), and FAR's choice of either giving the same vertices (to
+/// 1e-4 m). Then the server's catalogue holds KSP's shape for each.
+fn check_mesh_assembly(ctx: &mut Ctx) -> Result<()> {
+    use nova_server::meshes::{self, MeshLibrary, MeshSource, Placement, Resolved};
+    let reports = reported_meshes(ctx)?;
+    let gamedata = ctx.ksp.ksp_dir.join("GameData");
+    let files = ksp_cfg::read_gamedata(&gamedata).context("reading the clone's GameData")?;
+    let mut library = MeshLibrary::new(Some(&gamedata));
+    let (mut worst_matrix, mut worst_triangles, mut worst_shape) = (0.0f64, 0.0f64, 0.0f64);
+    let vertex_gap = |a: &[[f64; 3]], b: &[[f64; 3]]| -> f64 {
+        if a.len() != b.len() {
+            return f64::INFINITY;
+        }
+        a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |i| (p[i] - q[i]).abs())).fold(0.0, f64::max)
+    };
+    for (part, _) in CRAFT {
+        let pm = reports.get(&(part.to_string(), "ShapeStateFixed".to_string())).ok_or_else(|| anyhow!("the mod reported no FIXED meshes for {part}"))?;
+        let (_, ksp) = meshes::from_proto(pm).map_err(|e| anyhow!("the mod's report of {part}'s meshes is not sound: {e}"))?;
+        let (file, node) = files
+            .iter()
+            .find_map(|f| f.parsed.root.nodes_named("PART").find(|n| n.get("name").is_some_and(|n| n.replace('_', ".") == *part)).map(|n| (f, n)))
+            .ok_or_else(|| anyhow!("no PART config for {part} in the clone's GameData"))?;
+        let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let dir_models = library.models_in(&dir);
+        let (config, warnings) = meshes::assemble_from_config(node, &dir, &dir_models, &mut library);
+        ctx.check(warnings.is_empty(), format!("{part}: the server assembles its config with no warning ({warnings:?})"))?;
+        let describe = |p: &Placement| match &p.source {
+            MeshSource::File { model, path, component } => format!("{:?} {model} {path:?} #{component} ({})", p.kind, p.object),
+            MeshSource::Triangles(t) => format!("{:?} triangles ×{} ({})", p.kind, t.triangles.len(), p.object),
+        };
+        // Pair each of KSP's placements with the config's.
+        let mut unpaired: Vec<&Placement> = config.iter().collect();
+        let (mut from_ksp, mut from_config): (Vec<Resolved>, Vec<Resolved>) = (Vec::new(), Vec::new());
+        for k in &ksp {
+            let at = unpaired.iter().position(|c| {
+                c.kind == k.kind
+                    && match (&k.source, &c.source) {
+                        (MeshSource::File { .. }, _) => k.source == c.source,
+                        // A mesh with no file in KSP: the config's mesh on the object of that name.
+                        (MeshSource::Triangles(_), _) => c.object == k.object,
+                    }
+            });
+            let Some(at) = at else {
+                bail!(
+                    "{part}: KSP reports {}, which the server's assembly does not have; the server has {:?}",
+                    describe(k),
+                    config.iter().map(describe).collect::<Vec<_>>()
+                );
+            };
+            let c = unpaired.remove(at);
+            let rk = library.resolve(k).map_err(|e| anyhow!("{part}: KSP's {}: {e}", describe(k)))?;
+            let rc = library.resolve(c).map_err(|e| anyhow!("{part}: the server's {}: {e}", describe(c)))?;
+            match &k.source {
+                MeshSource::File { .. } => {
+                    let gap = (0..3).flat_map(|r| (0..4).map(move |col| (r, col))).map(|(r, col)| (k.to_part.m[r][col] - c.to_part.m[r][col]).abs()).fold(0.0, f64::max);
+                    worst_matrix = worst_matrix.max(gap);
+                    if gap > 1e-5 {
+                        bail!("{part}: {} is placed by {:?} in KSP and {:?} by the server", describe(k), k.to_part.m, c.to_part.m);
+                    }
+                }
+                MeshSource::Triangles(_) => {
+                    let gap = vertex_gap(&rk.shape.vertices, &rc.shape.vertices);
+                    worst_triangles = worst_triangles.max(gap);
+                    if gap > 1e-4 {
+                        bail!("{part}: KSP's triangles of {} are not the file's as the server places them (worst {gap} m)", describe(k));
+                    }
+                }
+            }
+            from_ksp.push(rk);
+            from_config.push(rc);
+        }
+        if !unpaired.is_empty() {
+            bail!("{part}: the server's assembly has {:?}, which KSP does not report", unpaired.iter().map(|p| describe(p)).collect::<Vec<_>>());
+        }
+        // What the mod answers SendMeshes with: every mesh as triangles,
+        // the file's own as the server places them (a sphere or capsule
+        // collider, which KSP has no triangles for, empty).
+        let answer = nova(ctx, "part_meshes_answer", json!({"part": part}))?;
+        let answered: Vec<cp::PartMeshes> = answer.as_array().into_iter().flatten().map(|a| Ok(cp::PartMeshes::decode(base64(a.as_str().unwrap_or_default())?.as_slice())?)).collect::<Result<_>>()?;
+        let answered = answered.iter().find(|a| a.state == cp::ShapeState::Fixed as i32).ok_or_else(|| anyhow!("{part}: no answer for FIXED"))?;
+        let (_, given) = meshes::from_proto(answered).map_err(|e| anyhow!("{part}: the mod's answer is not sound: {e}"))?;
+        ctx.check(given.len() == ksp.len(), format!("{part}: the mod answers SendMeshes with the whole report again ({} placements)", given.len()))?;
+        for (g, k) in given.iter().zip(&ksp) {
+            let MeshSource::Triangles(t) = &g.source else { bail!("{part}: {} was answered as a file reference", describe(g)) };
+            if t.is_empty() && matches!(k.kind, meshes::MeshKind::SphereCollider | meshes::MeshKind::CapsuleCollider) {
+                continue;
+            }
+            let file = library.resolve(k).map_err(|e| anyhow!("{part}: {e}"))?;
+            let mine = meshes::resolve_given(g).map_err(|e| anyhow!("{part}: {e}"))?;
+            let gap = vertex_gap(&mine.shape.vertices, &file.shape.vertices);
+            worst_triangles = worst_triangles.max(gap);
+            if gap > 1e-4 || mine.shape.triangles != file.shape.triangles {
+                bail!("{part}: the mod's triangles for {} are not the file's as the server places them (worst {gap} m)", describe(k));
+            }
+        }
+
+        let a = meshes::choose(&from_ksp).map_err(|e| anyhow!("{part}: {e}"))?;
+        let b = meshes::choose(&from_config).map_err(|e| anyhow!("{part}: {e}"))?;
+        let gap = vertex_gap(&a.vertices, &b.vertices);
+        worst_shape = worst_shape.max(gap);
+        ctx.check(!a.is_empty() && gap <= 1e-4, format!("{part}: {} placements alike; FAR's choice gives {} triangles either way, vertices within {gap:.2e} m", ksp.len(), a.triangles.len()))?;
+    }
+    ctx.step(format!("  worst: matrix entry {worst_matrix:.2e}, triangles sent or answered {worst_triangles:.2e} m, chosen shape {worst_shape:.2e} m"));
+
+    let shapes = crate::nova_debug::inspect(ctx, "shapes", 0)?;
+    for (part, _) in CRAFT {
+        let line = shapes.split(&format!("{part} (")).nth(1).and_then(|rest| rest.lines().nth(1)).unwrap_or_default();
+        let triangles: usize = line.split(", ").find_map(|w| w.strip_suffix(" triangles")).and_then(|n| n.parse().ok()).unwrap_or(0);
+        ctx.check(line.trim_start().starts_with("Fixed: from KSP") && triangles > 0, format!("the server's catalogue holds KSP's shape for {part} ({})", line.trim()))?;
+    }
+    Ok(())
+}
+
 /// The extracted attach nodes checked in for servers that run with no KSP.
 fn checked_in_nodes() -> Result<BTreeMap<String, NodeSet>> {
     let file = nova_server::defs::SourceFile {
@@ -1399,6 +1558,35 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
     ctx.check(other.is_empty() && problems.len() == warnings.len(), "the server's log has those warnings and nothing else at WARN or ERROR")?;
     let about_own: Vec<&String> = problems.iter().filter(|p| own.iter().any(|part| p.contains(part.as_str()))).collect();
     ctx.check(about_own.is_empty(), format!("none of them is about a part of Nova's own ({about_own:?})"))?;
+
+    ctx.step("each stock part taken over has its meshes reported (AERO-2)");
+    let meshes = reported_meshes(ctx)?;
+    let unreported: Vec<&String> = stock.iter().filter(|p| !meshes.keys().any(|(name, _)| name == *p)).collect();
+    ctx.check(unreported.is_empty(), format!("the mod reported the mesh assembly of every one of the {} stock parts ({} part states; none for {unreported:?})", stock.len(), meshes.len()))?;
+    let unsound: Vec<String> = meshes
+        .iter()
+        .filter_map(|((name, state), pm)| nova_server::meshes::from_proto(pm).err().map(|e| format!("{name} {state}: {e}")))
+        .collect();
+    ctx.check(unsound.is_empty(), format!("every report is sound and within the limits ({unsound:?})"))?;
+    // A part that deploys: its two ends are not the same pose.
+    let mut deployable = 0;
+    let mut still = Vec::new();
+    for ((name, state), folded) in &meshes {
+        if state != "ShapeStateFolded" {
+            continue;
+        }
+        deployable += 1;
+        let Some(extended) = meshes.get(&(name.clone(), "ShapeStateExtended".to_string())) else {
+            still.push(format!("{name}: no EXTENDED"));
+            continue;
+        };
+        let differs = folded.meshes.len() != extended.meshes.len()
+            || folded.meshes.iter().zip(&extended.meshes).any(|(a, b)| a.to_part.iter().zip(&b.to_part).any(|(x, y)| (x - y).abs() > 1e-6) || a.triangles != b.triangles);
+        if !differs {
+            still.push(name.clone());
+        }
+    }
+    ctx.check(deployable > 0 && still.is_empty(), format!("each of the {deployable} parts that deploy is reported in two different poses ({still:?})"))?;
 
     ctx.step("the prefabs of the parts taken over, and of Nova's own");
     let prefabs = nova(ctx, "prefabs", json!({}))?;

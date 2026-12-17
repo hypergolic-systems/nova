@@ -42,7 +42,7 @@ struct Cli {
 enum Cmd {
     /// The announcement, the clock, the scene, KSP attached or not, the connections.
     Status,
-    /// A part of the server's state as text: world | vessel N | group N | trajectory N | proximity | craft | clients | config.
+    /// A part of the server's state as text: world | vessel N | group N | trajectory N | proximity | craft | clients | config | shapes.
     Inspect {
         root: String,
         id: Option<u32>,

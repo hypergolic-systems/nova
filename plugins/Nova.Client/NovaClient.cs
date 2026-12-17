@@ -293,6 +293,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.EditorShapes:
           OnEditorShapes(message.EditorShapes);
           break;
+        case P.ServerToClient.KindOneofCase.SendMeshes:
+          foreach (P.PartMeshes answer in PartMeshes.Answer(message.SendMeshes)) SendMeshes(new List<P.PartMeshes> { answer });
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;
@@ -448,6 +451,7 @@ namespace Nova.Client {
             if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the solar panels' geometry: " + r.Message);
           });
         }
+        foreach (List<P.PartMeshes> part in Install.Meshes) SendMeshes(part);
         // The editor lists craft files from these folders and logs an error
         // if they are missing. They stay empty: craft files are the
         // server's, and KSP's save path writes nothing.
@@ -463,6 +467,38 @@ namespace Nova.Client {
         GameSettings.DELTAV_APP_ENABLED = false;
         installAccepted = true;
       });
+    }
+
+    // A part's mesh assembly, one message for the part (each report stands
+    // alone, so a part the server refuses takes no other with it), or one a
+    // state where together they would be large; a state that alone would be
+    // more than MeshMessageBytes is not sent.
+    const long MeshMessageBytes = 8L << 20;
+
+    void SendMeshes(List<P.PartMeshes> states) {
+      var batches = new List<List<P.PartMeshes>>();
+      long total = 0;
+      foreach (P.PartMeshes state in states) total += PartMeshes.Size(state);
+      if (total <= MeshMessageBytes) {
+        batches.Add(states);
+      } else {
+        foreach (P.PartMeshes state in states) {
+          if (PartMeshes.Size(state) > MeshMessageBytes) {
+            Log.Error("the meshes of " + state.Name + " (" + state.State + ") are too large to send; the server keeps what it had");
+            continue;
+          }
+          batches.Add(new List<P.PartMeshes> { state });
+        }
+      }
+      foreach (List<P.PartMeshes> batch in batches) {
+        if (batch.Count == 0) continue;
+        var report = new P.ReportPartGeometry();
+        report.Meshes.AddRange(batch);
+        string part = batch[0].Name;
+        Send("report_part_geometry", new P.Command { ReportPartGeometry = report }, r => {
+          if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the meshes of " + part + ": " + r.Message);
+        });
+      }
     }
 
     // ---- Scenes -----------------------------------------------------------

@@ -4223,7 +4223,26 @@ impl Core {
                     self.sims.workers(),
                 )
             }
-            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, proximity, craft, clients, config")),
+            "shapes" => {
+                let mut text = String::new();
+                for p in self.catalog.parts() {
+                    text.push_str(&format!("{} ({:?})\n", p.name, p.title));
+                    if p.shapes.is_empty() {
+                        text.push_str("  no shape\n");
+                    }
+                    for (key, shape) in &p.shapes {
+                        let source = if self.catalog.shape_reported(&p.name, *key) { "KSP" } else { "config" };
+                        text.push_str(&format!(
+                            "  {key:?}: from {source}, {} triangles, {} vertices, bounds {:?}\n",
+                            shape.triangles.len(),
+                            shape.vertices.len(),
+                            shape.bounds()
+                        ));
+                    }
+                }
+                text
+            }
+            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, proximity, craft, clients, config, shapes")),
         })
     }
 

@@ -809,6 +809,12 @@ impl Catalog {
         shapes.get(&key).or_else(|| shapes.get(&ShapeKey::Fixed)).filter(|s| !s.is_empty())
     }
 
+    /// Whether the part's shape in this state is the one KSP reported
+    /// ([`Self::set_part_meshes`]), not the one its config assembles to.
+    pub fn shape_reported(&self, name: &str, key: ShapeKey) -> bool {
+        self.reported_shapes.get(name).is_some_and(|s| s.contains_key(&key))
+    }
+
     /// The simulated part with this KSP name.
     pub fn part(&self, name: &str) -> Option<&Arc<PartDef>> {
         self.parts.get(name)
