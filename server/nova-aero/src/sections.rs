@@ -60,7 +60,7 @@ const SUBSONIC_BASE_SHARE: f64 = 0.2;
 /// Nova takes the change over a slice of `L / BASE_CLAMP_SLICES` instead,
 /// FAR's typical slice count for stock craft, the same at any resolution
 /// (Decision 0).
-const BASE_CLAMP_SLICES: f64 = 100.0;
+pub(crate) const BASE_CLAMP_SLICES: f64 = 100.0;
 /// The subsonic pressure is held to Mach 1 and gone at this Mach, where the
 /// supersonic pressure carries the drag (FAR replaces its subsonic value by
 /// its sonic one).
@@ -132,12 +132,12 @@ struct Span {
     centroid: V3,
 }
 
-fn coords(grid: &Grid, cell: usize) -> [usize; 3] {
+pub(crate) fn coords(grid: &Grid, cell: usize) -> [usize; 3] {
     let [nx, ny, _] = grid.dims;
     [cell % nx, (cell / nx) % ny, cell / (nx * ny)]
 }
 
-fn centre(grid: &Grid, ijk: [usize; 3]) -> V3 {
+pub(crate) fn centre(grid: &Grid, ijk: [usize; 3]) -> V3 {
     let mut p = [0.0; 3];
     for a in 0..3 {
         p[a] = grid.origin[a] + (ijk[a] as f64 + 0.5) * grid.cell_m;
@@ -282,19 +282,19 @@ pub fn faired_area(area: &[f64]) -> Vec<f64> {
 /// it), the same volume. Each slice is cut into at least four samples, and
 /// enough that the smoothing's σ spans four, so that a face is smoothed to
 /// the same profile at any cell size.
-struct Axial {
+pub(crate) struct Axial {
     /// Samples per slice.
-    per_slice: usize,
+    pub(crate) per_slice: usize,
     /// The samples' spacing, the slice's over `per_slice`.
-    dx: f64,
+    pub(crate) dx: f64,
     /// Samples of padding ahead of the first slice.
-    pad: usize,
+    pub(crate) pad: usize,
     /// The body's length with its end faces placed inside their slices
     /// (not the whole of each end slice), for the smoothing's σ and the
     /// fineness.
     length: f64,
     /// The smoothed area, its A′ and A″, at every sample.
-    area: Vec<f64>,
+    pub(crate) area: Vec<f64>,
     d1: Vec<f64>,
     d2: Vec<f64>,
 }
@@ -302,12 +302,12 @@ struct Axial {
 impl Axial {
     /// The slice (along the flow, `0..n`) a sample counts to: samples
     /// outside the body count to its end slices.
-    fn slice(&self, e: usize, n: usize) -> usize {
+    pub(crate) fn slice(&self, e: usize, n: usize) -> usize {
         (e.saturating_sub(self.pad) / self.per_slice).min(n - 1)
     }
 }
 
-fn axial_area(s: &Sections, forward: bool) -> Axial {
+pub(crate) fn axial_area(s: &Sections, forward: bool) -> Axial {
     let along: Vec<f64> = if forward {
         s.faired.iter().map(|a| a.max(0.0)).collect()
     } else {
@@ -886,7 +886,7 @@ fn vacuum_pressure_coefficient(mach: f64, adiabatic_index: f64) -> f64 {
 
 /// The fineness ratio, length over equivalent diameter (study §3.6); 0 for
 /// a body with no area.
-fn fineness(s: &Sections) -> f64 {
+pub(crate) fn fineness(s: &Sections) -> f64 {
     fineness_of(s.length_m, s.max_area_m2)
 }
 
