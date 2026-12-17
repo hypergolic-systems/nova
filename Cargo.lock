@@ -653,6 +653,7 @@ dependencies = [
  "futures-util",
  "ksp-cfg",
  "log",
+ "nova-highs",
  "nova-proto",
  "nova-scripted-client",
  "nova-sim",

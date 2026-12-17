@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::world::PartId;
 
 pub mod actuators;
+pub mod allocate;
 pub mod mass;
 
 /// A part's pose relative to the vessel's root, in the root's axes.
@@ -27,7 +28,8 @@ impl Default for Pose {
 pub struct PartSetting {
     /// Radians about the gimbal's x and y.
     pub gimbal: [f64; 2],
-    /// N m, in the root's axes.
+    /// N m about the control axes (pitch, yaw, roll), as the wheel's
+    /// columns are (`actuators::Kind::Wheel`): not the root's axes.
     pub wheel: [f64; 3],
     /// 0..1 for each nozzle.
     pub rcs: Vec<f64>,
