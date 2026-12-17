@@ -166,7 +166,10 @@ fn share(fraction: f64, pos: f64, neg: f64) -> f64 {
 /// of the vessel's authority that way (already zero where CMD-5 drops it).
 /// `dt` is the frame's step; `delay` how many answers sent are still in
 /// flight (the newest `delay` of `attitude.sent`), over which the vessel's
-/// attitude is predicted before SAS acts on it.
+/// attitude is predicted before SAS acts on it, stepping with each answer
+/// `external`: every other torque the server computes on the vessel, root
+/// axes, as a function of its state (architecture §5.1: the aerodynamic
+/// moment, [`crate::aero::prediction_torque`]; `&|_| [0.0; 3]` for none).
 ///
 /// Its authority is stored in `attitude.authority` (zero when it is not
 /// controlled). It is worked out again only when the actuators it comes
@@ -184,6 +187,7 @@ pub fn control_vessel(
     ut: f64,
     dt: f64,
     delay: usize,
+    external: &dyn Fn(&sas::State) -> [f64; 3],
 ) -> Option<Allocation> {
     if !vessel.in_control(roster) || (input.is_none() && !vessel.attitude.sas) {
         vessel.attitude.authority = Authority::default();
@@ -221,7 +225,7 @@ pub fn control_vessel(
         sent.iter().skip(sent.len().saturating_sub(delay)).map(|(_, a)| (dt, allocation_torque(&acts, engine, a))).collect()
     };
     let now = sas::State { rotation: vessel.kinematics.rotation, angular_velocity: vessel.kinematics.angular_velocity };
-    let predicted = sas::predict(&now, &mass, &in_flight);
+    let predicted = sas::predict(&now, &mass, &in_flight, external);
 
     let input = clamp_input(input.copied().unwrap_or([0.0; 6]));
     let mut torque = if vessel.attitude.sas {

@@ -862,3 +862,120 @@ fn the_air_turns_with_its_body() {
         assert!((moving[i] + ground[i]).abs() < 1e-9, "{moving:?}");
     }
 }
+
+// ---- The aerodynamic moment in the attitude prediction (architecture §5.1, CTL-10)
+
+/// The `attitude` craft launched, SAS on, flown three frames with the
+/// player pitching and every answer three frames behind (so that the
+/// measured answer is far from those in flight), then one frame with the
+/// stick let go at `altitude_m` above the body's radius, 150 m/s through
+/// the air at 10° to its axis. Returns the session, the vessel, the
+/// vessel before that frame and after it, and that frame's step (as the
+/// core takes it: the difference of the two frames' UTs).
+fn held_in_air(name: &str, altitude_m: f64) -> (Session, u32, nova_server::world::Vessel, nova_server::world::Vessel, f64) {
+    let mut s = session(name, Catalog::builtin().clone());
+    let v = launch(&mut s, "attitude");
+    assert_ne!(v, 0, "launched");
+    s.ui(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
+    let body = s.core.world().vessels[&v].kinematics.body;
+    let b = s.core.bodies().bodies().iter().find(|b| b.id.0 == body).expect("the body").clone();
+    let r = b.radius + altitude_m;
+    let omega = nova_server::world::spin(&b);
+    // The root unturned: its stack axis (protocol +Z) is inertial +Z.
+    let (sin, cos) = 10f64.to_radians().sin_cos();
+    let through_air = [150.0 * sin, 0.0, 150.0 * cos];
+    let velocity = [through_air[0], through_air[1] + omega * r, through_air[2]];
+    let mut ut = 0.0;
+    let mut fly = |s: &mut Session, pitch: Option<f64>| {
+        ut += 0.02;
+        let seq = s.next as u64;
+        s.next += 1;
+        let epoch = s.core.epoch();
+        let kinematics = cp::Kinematics {
+            body,
+            position: Some(cp::Vec3d { x: r, y: 0.0, z: 0.0 }),
+            velocity: Some(cp::Vec3d { x: velocity[0], y: velocity[1], z: velocity[2] }),
+            rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+            angular_velocity: Some(cp::Vec3d::default()),
+            situation: cp::Situation::Flying as i32,
+        };
+        s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+            seq,
+            epoch,
+            ut,
+            warp_rate: 1.0,
+            separations_applied: u32::MAX,
+            applied: seq.saturating_sub(4),
+            vessels: vec![cp::VesselInput { vessel: v, kinematics: Some(kinematics), packed: false, poses: vec![] }],
+            controls: pitch.map(|p| cp::Controls { vessel: 0, throttle: 0.0, pitch: p, ..Default::default() }),
+            ..Default::default()
+        }));
+    };
+    for _ in 0..4 {
+        fly(&mut s, Some(1.0));
+    }
+    let (before, ut_before) = (s.core.world().vessels[&v].clone(), s.core.world().ut);
+    fly(&mut s, None);
+    let after = s.core.world().vessels[&v].clone();
+    let dt = s.core.world().ut - ut_before;
+    let k = &after.kinematics;
+    let moving = air_velocity(&b, k);
+    for i in 0..3 {
+        assert!((moving[i] - through_air[i]).abs() < 1e-6, "{moving:?}");
+    }
+    assert!(after.attitude.sas, "SAS on");
+    (s, v, before, after, dt)
+}
+
+/// The vessel as `control_attitude` met it this frame: `after`, with
+/// what attitude control keeps from frame to frame as it was `before`.
+fn as_met(before: &nova_server::world::Vessel, after: &nova_server::world::Vessel) -> nova_server::world::Vessel {
+    let mut copy = after.clone();
+    let (a, b) = (&mut copy.attitude, &before.attitude);
+    a.hold = b.hold;
+    a.integral = b.integral;
+    a.sent = b.sent.clone();
+    a.authority = b.authority;
+    a.authority_kept = b.authority_kept.clone();
+    a.controlled_from = b.controlled_from;
+    copy
+}
+
+/// The answer `attitude::control_vessel` gives the vessel as the core met
+/// it, three answers in flight, with `external` as the torque predicted.
+fn answer_with(s: &Session, before: &nova_server::world::Vessel, after: &nova_server::world::Vessel, dt: f64, external: &dyn Fn(&nova_server::attitude::sas::State) -> [f64; 3]) -> nova_server::attitude::Allocation {
+    let w = s.core.world();
+    let mut copy = as_met(before, after);
+    nova_server::attitude::control_vessel(&mut copy, &w.roster, w.kerbal_mass_kg, Some(&[0.0; 6]), w.ut, dt, 3, external)
+        .expect("a controlled vessel")
+}
+
+/// Architecture §5.1, CTL-10: the prediction across the answers in flight
+/// steps the aerodynamic moment of the model the core holds, in air; above
+/// the atmosphere it steps none.
+#[test]
+fn the_prediction_steps_the_aerodynamic_moment() {
+    let (s, v, before, after, dt) = held_in_air("prediction-in-air", 3000.0);
+    let answer = after.attitude.sent.back().expect("an answer").1.clone();
+    let (model, _) = s.core.aero_models().get(v).expect("a model");
+    let w = s.core.world();
+    let b = s.core.bodies().bodies().iter().find(|b| b.id.0 == after.kinematics.body).unwrap();
+    let p = after.kinematics.position;
+    let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - b.radius;
+    let air = nova_server::aero::air(b.atmosphere.as_ref(), altitude);
+    assert!(air.density_kg_m3 > 0.0, "in air");
+    let com = nova_server::attitude::mass::mass_props(&as_met(&before, &after), w.ut, w.kerbal_mass_kg).com;
+    let exhaust = after.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
+    let chutes = after.parts.iter().filter_map(|p| p.chute_share(w.ut).map(|l| (p.id, l.at(w.ut, 1.0)))).collect();
+    let aero = nova_server::aero::prediction_torque(model, air, air_velocity(b, &after.kinematics), com, exhaust, chutes);
+    let still = nova_server::attitude::sas::State { rotation: after.kinematics.rotation, angular_velocity: after.kinematics.angular_velocity };
+    let moment = aero(&still);
+    assert!(moment.iter().any(|m| m.abs() > 1.0), "the air turns the vessel: {moment:?}");
+
+    assert_eq!(answer, answer_with(&s, &before, &after, dt, &aero), "the core's answer steps the moment");
+    assert_ne!(answer, answer_with(&s, &before, &after, dt, &|_| [0.0; 3]), "and the moment changes it");
+
+    let (s, _, before, after, dt) = held_in_air("prediction-in-vacuum", 100_000.0);
+    let answer = after.attitude.sent.back().expect("an answer").1.clone();
+    assert_eq!(answer, answer_with(&s, &before, &after, dt, &|_| [0.0; 3]), "above the atmosphere no moment is predicted");
+}

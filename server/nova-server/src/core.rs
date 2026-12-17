@@ -481,6 +481,35 @@ fn reported_poses(v: &Vessel, poses: &[cp::PartPose]) -> BTreeMap<PartId, Pose> 
 /// Answers worked out for a structure the vessel no longer has are dropped
 /// (control.md CTL-22: nothing is booked for a part that left), and the
 /// loop's memory with them. Whether what is booked changed.
+/// The aerodynamic moment the attitude prediction steps for `v`
+/// ([`crate::aero::prediction_torque`]): of the model `models` holds for
+/// it, if that is of its parts, in the air at its altitude, with each
+/// engine's exhaust and each canopy's share at `ut`. `None` with no model
+/// or no air (above the atmosphere, or a body with none).
+fn aero_moment<'a>(
+    models: &'a crate::aero::AeroModels,
+    bodies: &nova_sim::Ephemeris,
+    v: &Vessel,
+    ut: f64,
+    kerbal_kg: f64,
+) -> Option<impl Fn(&attitude::sas::State) -> [f64; 3] + 'a> {
+    let (model, _) = models.get(v.id)?;
+    if !crate::aero::model_is_of(model, v) {
+        return None;
+    }
+    let body = trajectory::body(bodies, v.kinematics.body)?;
+    let p = v.kinematics.position;
+    let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius;
+    let air = crate::aero::air(body.atmosphere.as_ref(), altitude);
+    if air.density_kg_m3.is_nan() || air.density_kg_m3 <= 0.0 {
+        return None;
+    }
+    let com = attitude::mass::mass_props(v, ut, kerbal_kg).com;
+    let exhaust = v.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
+    let chutes = v.parts.iter().filter_map(|p| p.chute_share(ut).map(|l| (p.id, l.at(ut, 1.0)))).collect();
+    Some(crate::aero::prediction_torque(model, air, crate::aero::air_velocity(body, &v.kinematics), com, exhaust, chutes))
+}
+
 fn drop_stale_answers(v: &mut Vessel) -> bool {
     if v.attitude.revision == v.revision {
         return false;
@@ -2724,13 +2753,19 @@ impl Core {
     /// told to the UI.
     fn control_attitude(&mut self, seq: u64, unpacked: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64, delay: usize) {
         let World { vessels, roster, kerbal_mass_kg, active_vessel, ut, .. } = &mut self.world;
+        let (models, bodies) = (&self.aero, &self.bodies);
         let mut told = BTreeMap::new();
         for (id, v) in vessels.iter_mut() {
             drop_stale_answers(v);
             let before = v.attitude.authority;
             let allocation = if unpacked.contains(id) {
                 let input = (*id == *active_vessel).then_some(input);
-                attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay)
+                // The moment its model gives in the air where it is, which
+                // the prediction steps (architecture §5.1).
+                match aero_moment(models, bodies, v, *ut, *kerbal_mass_kg) {
+                    Some(moment) => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &moment),
+                    None => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &|_| [0.0; 3]),
+                }
             } else {
                 v.attitude.authority = Authority::default();
                 None

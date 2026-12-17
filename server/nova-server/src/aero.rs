@@ -60,6 +60,60 @@ pub fn air_velocity(body: &nova_sim::Body, k: &crate::world::Kinematics) -> [f64
     [k.velocity[0] + omega * p[1], k.velocity[1] - omega * p[0], k.velocity[2]]
 }
 
+/// Whether `model` is of `v`'s parts, in its order: a vessel whose model is
+/// of other parts (a break-up not yet rebuilt) is not flown on it here.
+pub fn model_is_of(model: &Model, v: &Vessel) -> bool {
+    model.parts.iter().map(|p| p.id).eq(v.parts.iter().map(|p| p.id))
+}
+
+/// A vector of the root's protocol axes in KSP's (the model's frame, its
+/// first part's rest axes, which are the root's: [`vessel_shape`]): a
+/// polar vector or a point is `(x, z, y)`; the swap is a reflection, so an
+/// axial one (an angular velocity, a moment) is `−(x, z, y)`. Each is its
+/// own inverse.
+fn polar_swap(v: [f64; 3]) -> [f64; 3] {
+    [v[0], v[2], v[1]]
+}
+
+fn axial_swap(v: [f64; 3]) -> [f64; 3] {
+    [-v[0], -v[2], -v[1]]
+}
+
+/// The aerodynamic moment about `com` the attitude prediction steps
+/// (architecture §5.1, D27; control.md CTL-10), N m in root protocol axes,
+/// as a function of the vessel's state: `air_velocity` is the vessel's
+/// velocity through the air and the state's angular velocity is
+/// inertial, both turned into the root's axes by the state's rotation;
+/// `com` is in root protocol axes ([`crate::attitude::mass::mass_props`]);
+/// `exhaust` and `chutes` by part id, as [`nova_aero::eval::evaluate`]
+/// takes them. Steady: a wing's stall hysteresis is KSP's to keep, and a
+/// prediction over a few steps does not need it. A moment that is not
+/// numbers is none. `model` must be of the vessel's parts
+/// ([`model_is_of`]).
+pub fn prediction_torque<'a>(
+    model: &'a Model,
+    air: Air,
+    air_velocity: [f64; 3],
+    com: [f64; 3],
+    exhaust: BTreeMap<u32, f64>,
+    chutes: BTreeMap<u32, f64>,
+) -> impl Fn(&crate::attitude::sas::State) -> [f64; 3] + 'a {
+    let com = polar_swap(com);
+    move |s| {
+        let back = crate::world::quat_conj(quat_unit(s.rotation));
+        let velocity = polar_swap(crate::world::quat_rotate(back, air_velocity));
+        let spin = axial_swap(crate::world::quat_rotate(back, s.angular_velocity));
+        let mut states = BTreeMap::new();
+        let (_, moment) = nova_aero::eval::evaluate(model, &air, velocity, spin, com, &exhaust, &chutes, &mut states, true);
+        let moment = axial_swap(moment);
+        if moment.iter().all(|m| m.is_finite()) {
+            moment
+        } else {
+            [0.0; 3]
+        }
+    }
+}
+
 fn keys_to_proto(c: &FloatCurve) -> Vec<cp::CurveKey> {
     c.keys
         .iter()
