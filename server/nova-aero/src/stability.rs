@@ -2,7 +2,8 @@
 //! plan Task 7): lift, drag and their ratio at a condition, the drag area
 //! against Mach, the centre of pressure and each stage's static margin as
 //! its centre of mass moves, the stall angle, the derivatives by central
-//! differences, and the linear longitudinal and lateral modes.
+//! differences, and the linear longitudinal and lateral modes about the
+//! trimmed flight.
 //!
 //! Every figure is the evaluator's ([`crate::eval::evaluate`]) on the
 //! vessel's model, steady (no stall history), so the editor's figures are
@@ -11,12 +12,21 @@
 //!
 //! The analysis axes are the textbook's body axes, from the model's main
 //! axis: `x` toward the nose ([`Model::axis`]), `z` down and `y` to the
-//! right (`y = z × x`). "Up" is the grid axis after the main axis (Y's is
-//! +Z, the evaluator's own convention: a panel with normal +Z lifts at
-//! positive α), so a craft along Y has `x = +Y`, `z = −Z`, `y = +X`. At
-//! angle of attack α and sideslip β the vessel moves through the air at
+//! right (`y = z × x`). Up is the root's −Z made square to the main axis,
+//! as KSP has a vessel's top: positive pitch input turns the nose toward
+//! the reference transform's −Z (`ModuleReactionWheel.cs` 289–291, 411: a
+//! torque of `rotation · −(pitch, roll, yaw)`, with `PITCH_UP` raising
+//! `pitch`, `FlightInputHandler.cs` 1529–1540, `GameSettings.cs` 1230), and
+//! a craft on its wheels has `−forward` as its up (`ModuleWheelSteering.cs`
+//! 725–742). Where the main axis is ±Z, up is the root's −X, the next axis,
+//! taken the same way. So a craft along Y has `x = +Y`, `z = +Z`, `y = −X`.
+//! At angle of attack α and sideslip β the vessel moves through the air at
 //! `V·(cos α cos β·x + sin β·y + sin α cos β·z)`; a positive pitching
 //! moment (about `y`) raises the nose.
+//!
+//! What is left to the editor's analysis (Tasks 13, 13a): the reference
+//! span's convention (twice the largest half-wing's semispan) against
+//! FAR's, and the centre of pressure, which is taken at α 0 only.
 
 use crate::curve::MACH_KNOTS;
 use crate::eval::{evaluate, Air};
@@ -61,12 +71,15 @@ pub struct Reference {
     pub span_m: f64,
 }
 
-/// The stability derivatives, per radian, at the condition about the first
-/// stage's starting centre of mass, on [`Reference`]: lift, drag and
-/// pitching moment against α; side force, rolling and yawing moment
-/// against β; and the damping against the non-dimensional rates `q̂ =
-/// qc/2V`, `p̂ = pb/2V`, `r̂ = rb/2V`. Central differences of ±1° in α and
-/// β and ±0.01 in each rate.
+/// The stability derivatives at the analysis's α ([`Analysis::trim_alpha_deg`])
+/// about the first stage's starting centre of mass, on [`Reference`]:
+/// lift, drag and pitching moment against α; side force, rolling and yawing
+/// moment against β (per radian); the body-axis normal force (`C_Z`, along
+/// `z`, down), pitching moment, side force, rolling and yawing moment
+/// against the non-dimensional rates `q̂ = qc/2V`, `p̂ = pb/2V`, `r̂ =
+/// rb/2V`; and lift, drag and pitching moment against Mach (per unit
+/// Mach). Central differences of ±1° in α and β, ±0.01 in each rate and
+/// ±0.05 in Mach.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Derivatives {
     pub cl_alpha: f64,
@@ -75,9 +88,17 @@ pub struct Derivatives {
     pub cy_beta: f64,
     pub croll_beta: f64,
     pub cn_beta: f64,
+    pub cz_q: f64,
     pub cm_q: f64,
+    pub cy_p: f64,
     pub croll_p: f64,
+    pub cn_p: f64,
+    pub cy_r: f64,
+    pub croll_r: f64,
     pub cn_r: f64,
+    pub cl_mach: f64,
+    pub cd_mach: f64,
+    pub cm_mach: f64,
 }
 
 /// A stage's static margin (AERO-14): distances from the nose along the
@@ -105,6 +126,7 @@ pub struct Mode {
 /// What [`analyse`] gives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Analysis {
+    /// Lift, drag and their ratio at the condition's α.
     pub lift_n: f64,
     pub drag_n: f64,
     /// 0 where there is no drag.
@@ -115,6 +137,12 @@ pub struct Analysis {
     pub area: Vec<(f64, f64)>,
     pub stall_angle_deg: Option<f64>,
     pub margins: Vec<StageMargin>,
+    /// Whether level flight was trimmed: an α within ±30° whose lift
+    /// carries the first stage's starting weight.
+    pub trimmed: bool,
+    /// The α the derivatives and modes are taken at: the trim's, or the
+    /// condition's where it was not trimmed.
+    pub trim_alpha_deg: f64,
     pub derivatives: Derivatives,
     pub modes: Vec<Mode>,
     pub reference: Reference,
@@ -125,6 +153,8 @@ pub struct Analysis {
 const ANGLE_STEP_RAD: f64 = std::f64::consts::PI / 180.0;
 /// The step of the central differences in each non-dimensional rate.
 const RATE_STEP: f64 = 0.01;
+/// The step of the central differences in Mach.
+const MACH_STEP: f64 = 0.05;
 /// The stall sweep: 0° to 90° by 0.5°.
 const STALL_STEP_DEG: f64 = 0.5;
 const STALL_STEPS: usize = 180;
@@ -132,8 +162,16 @@ const STALL_STEPS: usize = 180;
 /// are flat between the knots 0 and 0.3, so only the Reynolds number
 /// differs).
 const LEAST_MACH: f64 = 0.01;
-/// The eigenvalue solver's tolerance and iteration bound (Decision 17).
+/// The trim's search (FAR's): α within ±30°, by the secant method from
+/// 0° and 2°, to a lift coefficient within 1e-9 of the one needed.
+const TRIM_LIMIT_RAD: f64 = std::f64::consts::PI / 6.0;
+const TRIM_STEPS: usize = 50;
+const TRIM_TOLERANCE: f64 = 1e-9;
+/// The eigenvalue solver's iteration bound (Decision 17).
 const SCHUR_MAX_ITERATIONS: usize = 1000;
+/// An eigenvalue whose imaginary part is below this share of its size is
+/// real.
+const REAL_SHARE: f64 = 1e-9;
 
 /// The analysis body axes (module doc).
 #[derive(Clone, Copy)]
@@ -148,16 +186,14 @@ fn axes(model: &Model) -> Axes {
         a if norm(a) > 0.0 => a,
         _ => [0.0, 1.0, 0.0],
     };
-    // The grid axis the main axis is most along, and "up" the next one.
-    let mut k = 0;
-    for a in 1..3 {
-        if x[a].abs() > x[k].abs() {
-            k = a;
-        }
+    // Up: the root's −Z square to the main axis; −X where that is the
+    // main axis itself.
+    let square = |up: V3| sub(up, scale(x, dot(x, up)));
+    let mut up = square([0.0, 0.0, -1.0]);
+    if norm(up) < 1e-6 {
+        up = square([-1.0, 0.0, 0.0]);
     }
-    let mut up = [0.0; 3];
-    up[(k + 1) % 3] = 1.0;
-    let z = unit(scale(sub(up, scale(x, dot(x, up))), -1.0));
+    let z = unit(scale(up, -1.0));
     Axes {
         x,
         y: cross(z, x),
@@ -175,20 +211,50 @@ fn ratio(a: f64, b: f64) -> f64 {
     }
 }
 
+/// The mass points that are numbers.
+fn finite(masses: &[MassPoint]) -> impl Iterator<Item = &MassPoint> {
+    masses
+        .iter()
+        .filter(|m| m.mass_kg.is_finite() && m.position.iter().all(|x| x.is_finite()))
+}
+
 /// The centre of mass of `masses`; the vessel's origin for no mass.
 fn centre_of_mass(masses: &[MassPoint]) -> V3 {
     let (mut sum, mut total) = ([0.0; 3], 0.0);
-    for m in masses {
-        if m.mass_kg.is_finite() && m.position.iter().all(|x| x.is_finite()) {
-            sum = add(sum, scale(m.position, m.mass_kg));
-            total += m.mass_kg;
-        }
+    for m in finite(masses) {
+        sum = add(sum, scale(m.position, m.mass_kg));
+        total += m.mass_kg;
     }
     if total > 0.0 {
         scale(sum, 1.0 / total)
     } else {
         [0.0; 3]
     }
+}
+
+/// The vessel's cross-section (smoothed) at `s` from the nose, linear
+/// between the slices' middles and held at the end slices; 0 off the body.
+fn section_at(model: &Model, s: f64) -> f64 {
+    let area = &model.area;
+    let (Some(first), Some(last)) = (area.first(), area.last()) else {
+        return 0.0;
+    };
+    if !(s >= 0.0 && s <= model.reference_length_m) {
+        return 0.0;
+    }
+    if s <= first.0 {
+        return first.1;
+    }
+    if s >= last.0 {
+        return last.1;
+    }
+    for w in area.windows(2) {
+        let ((s0, a0), (s1, a1)) = (w[0], w[1]);
+        if s >= s0 && s <= s1 {
+            return a0 + (a1 - a0) * ratio(s - s0, s1 - s0);
+        }
+    }
+    0.0
 }
 
 /// The vessel flown at one speed about one centre of mass.
@@ -271,8 +337,8 @@ fn reference(model: &Model) -> Reference {
 }
 
 /// The analysis of `model` at `condition`, with `stages`' masses (first
-/// stage first; none gives no margins and no modes, and the vessel's
-/// origin as its centre of mass):
+/// stage first; none gives no margins, no trim and no modes, and the
+/// vessel's origin as its centre of mass):
 ///
 /// - lift, drag and L/D at the condition about the first stage's starting
 ///   centre of mass;
@@ -284,22 +350,25 @@ fn reference(model: &Model) -> Reference {
 ///   vessel with no normal-force slope has it at the nose and margins of 0;
 /// - the stall angle: the α of greatest lift on a sweep 0..90° by 0.5°
 ///   (`None` where the lift still rises at 90°, or there is none);
-/// - [`Derivatives`] at the condition's α;
-/// - the modes ([`modes`]).
+/// - the trim (FAR's): the α within ±30° at which the lift coefficient is
+///   `m·g/(q·S)`, by the secant method; where there is none, the
+///   condition's α, and [`Analysis::trimmed`] false;
+/// - [`Derivatives`] at that α;
+/// - the modes about level flight at that α ([`modes`]).
 pub fn analyse(model: &Model, stages: &[StageMasses], condition: &Condition) -> Analysis {
     let axes = axes(model);
     let reference = reference(model);
     let first = stages.first();
+    let start: &[MassPoint] = first.map_or(&[], |s| &s.start);
     let flight = Flight {
         model,
         air: condition.air,
         axes,
-        com: centre_of_mass(first.map_or(&[][..], |s| &s.start)),
+        com: centre_of_mass(start),
     };
     let a = condition.air.speed_of_sound_m_s;
     let speed = condition.mach * a;
     let dynamic = |v: f64| 0.5 * condition.air.density_kg_m3 * v * v;
-    let qbar = dynamic(speed);
     let alpha = condition.alpha_deg.to_radians();
 
     let (lift_n, drag_n) = flight.lift_drag(flight.load(speed, alpha, 0.0, [0.0; 3]), alpha);
@@ -368,26 +437,23 @@ pub fn analyse(model: &Model, stages: &[StageMasses], condition: &Condition) -> 
         })
         .collect();
 
-    let derivatives = derivatives(&flight, speed, alpha, qbar, &reference);
-    let modes = match first {
-        Some(s) => {
-            let (cl, cd) = (
-                ratio(lift_n, qbar * reference.area_m2),
-                ratio(drag_n, qbar * reference.area_m2),
-            );
-            modes(
-                &flight,
-                &s.start,
-                speed,
-                qbar,
-                cl,
-                cd,
-                &derivatives,
-                &reference,
-                condition.gravity_m_s2,
-            )
-        }
-        None => Vec::new(),
+    let mass: f64 = finite(start).map(|m| m.mass_kg).sum();
+    let at = Point {
+        flight: &flight,
+        mach: condition.mach,
+        sound: a,
+        density: condition.air.density_kg_m3,
+        reference,
+    };
+    let trim = at.trim(mass * condition.gravity_m_s2);
+    let trim_alpha = trim.unwrap_or(alpha);
+    let derivatives = at.derivatives(trim_alpha);
+    let modes = if first.is_some() {
+        let inertia = inertia(model, &flight, start);
+        let steady = at.steady(trim_alpha, mass, condition.gravity_m_s2, inertia);
+        modes(&steady, &derivatives)
+    } else {
+        Vec::new()
     };
 
     Analysis {
@@ -398,132 +464,300 @@ pub fn analyse(model: &Model, stages: &[StageMasses], condition: &Condition) -> 
         area: model.area.clone(),
         stall_angle_deg,
         margins,
+        trimmed: trim.is_some(),
+        trim_alpha_deg: trim_alpha.to_degrees(),
         derivatives,
         modes,
         reference,
     }
 }
 
-/// [`Derivatives`] at `alpha` (β 0), by central differences.
-fn derivatives(flight: &Flight, speed: f64, alpha: f64, qbar: f64, r: &Reference) -> Derivatives {
+/// The vessel's inertia about the centre of mass in the analysis axes,
+/// kg·m² (audit row 29): each mass point's parallel-axis terms, and its own
+/// as a uniform solid cylinder along the main axis of the radius of the
+/// vessel's section at its station, `r = √(A/π)` ([`section_at`]): `m r²/2`
+/// in roll, `m r²/4` in pitch and yaw (FAR adds each body's own). The
+/// product `I_xz` is the points'.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Inertia {
+    ix: f64,
+    iy: f64,
+    iz: f64,
+    ixz: f64,
+}
+
+fn inertia(model: &Model, flight: &Flight, masses: &[MassPoint]) -> Inertia {
     let Axes { x, y, z } = flight.axes;
-    let (qs, qsc, qsb) = (
-        qbar * r.area_m2,
-        qbar * r.area_m2 * r.chord_m,
-        qbar * r.area_m2 * r.span_m,
-    );
-    let h = ANGLE_STEP_RAD;
-    let longitudinal = |al: f64| {
-        let load = flight.load(speed, al, 0.0, [0.0; 3]);
-        let (l, d) = flight.lift_drag(load, al);
-        (ratio(l, qs), ratio(d, qs), ratio(dot(load.1, y), qsc))
-    };
-    let (hi, lo) = (longitudinal(alpha + h), longitudinal(alpha - h));
-    let lateral = |be: f64, rates: [f64; 3]| {
-        let (f, m) = flight.load(speed, alpha, be, rates);
+    let mut i = Inertia::default();
+    for p in finite(masses) {
+        let o = sub(p.position, flight.com);
+        let (dx, dy, dz) = (dot(o, x), dot(o, y), dot(o, z));
+        let r2 = section_at(model, model.nose_m - dot(p.position, x)) / std::f64::consts::PI;
+        let m = p.mass_kg;
+        i.ix += m * (dy * dy + dz * dz) + m * r2 / 2.0;
+        i.iy += m * (dx * dx + dz * dz) + m * r2 / 4.0;
+        i.iz += m * (dx * dx + dy * dy) + m * r2 / 4.0;
+        i.ixz += m * dx * dz;
+    }
+    i
+}
+
+/// The vessel at the condition's Mach and air, on its reference.
+struct Point<'a> {
+    flight: &'a Flight<'a>,
+    mach: f64,
+    sound: f64,
+    density: f64,
+    reference: Reference,
+}
+
+/// Lift, drag and pitching moment coefficients.
+type Longitudinal = (f64, f64, f64);
+
+impl Point<'_> {
+    fn qs(&self, speed: f64) -> f64 {
+        0.5 * self.density * speed * speed * self.reference.area_m2
+    }
+
+    /// `C_L`, `C_D`, `C_m` at `mach` and `alpha`, β 0, no rotation.
+    fn longitudinal(&self, mach: f64, alpha: f64) -> Longitudinal {
+        let speed = mach * self.sound;
+        let qs = self.qs(speed);
+        let load = self.flight.load(speed, alpha, 0.0, [0.0; 3]);
+        let (l, d) = self.flight.lift_drag(load, alpha);
+        let m = dot(load.1, self.flight.axes.y);
         (
-            ratio(dot(f, y), qs),
-            ratio(dot(m, x), qsb),
-            ratio(dot(m, z), qsb),
+            ratio(l, qs),
+            ratio(d, qs),
+            ratio(m, qs * self.reference.chord_m),
         )
-    };
-    let (bhi, blo) = (lateral(h, [0.0; 3]), lateral(-h, [0.0; 3]));
-    // A rate of `k` non-dimensional is `k·2V/l` rad/s.
-    let rate = |l: f64| ratio(RATE_STEP * 2.0 * speed, l);
-    let pitch = |k: f64| ratio(dot(flight.load(speed, alpha, 0.0, [0.0, k, 0.0]).1, y), qsc);
-    let roll = |k: f64| ratio(dot(flight.load(speed, alpha, 0.0, [k, 0.0, 0.0]).1, x), qsb);
-    let yaw = |k: f64| ratio(dot(flight.load(speed, alpha, 0.0, [0.0, 0.0, k]).1, z), qsb);
-    let (q, p) = (rate(r.chord_m), rate(r.span_m));
-    let d = 2.0 * RATE_STEP;
-    Derivatives {
-        cl_alpha: (hi.0 - lo.0) / (2.0 * h),
-        cd_alpha: (hi.1 - lo.1) / (2.0 * h),
-        cm_alpha: (hi.2 - lo.2) / (2.0 * h),
-        cy_beta: (bhi.0 - blo.0) / (2.0 * h),
-        croll_beta: (bhi.1 - blo.1) / (2.0 * h),
-        cn_beta: (bhi.2 - blo.2) / (2.0 * h),
-        cm_q: (pitch(q) - pitch(-q)) / d,
-        croll_p: (roll(p) - roll(-p)) / d,
-        cn_r: (yaw(p) - yaw(-p)) / d,
+    }
+
+    /// The α (rad) within ±30° whose lift carries `weight_n`; `None` where
+    /// the secant method finds none.
+    fn trim(&self, weight_n: f64) -> Option<f64> {
+        let need = ratio(weight_n, self.qs(self.mach * self.sound));
+        if !(weight_n > 0.0 && need > 0.0) {
+            return None;
+        }
+        let f = |a: f64| self.longitudinal(self.mach, a).0 - need;
+        let tolerance = TRIM_TOLERANCE * need.max(1.0);
+        let (mut a0, mut a1) = (0.0, 2f64.to_radians());
+        let (mut f0, mut f1) = (f(a0), f(a1));
+        for _ in 0..TRIM_STEPS {
+            if f1.abs() <= tolerance {
+                break;
+            }
+            let next = a1 - f1 * (a1 - a0) / (f1 - f0);
+            if !(next.is_finite() && next.abs() <= TRIM_LIMIT_RAD) {
+                return None;
+            }
+            (a0, f0, a1) = (a1, f1, next);
+            f1 = f(a1);
+        }
+        (f1.abs() <= tolerance && a1.abs() <= TRIM_LIMIT_RAD).then_some(a1)
+    }
+
+    /// [`Derivatives`] at `alpha` (β 0), by central differences.
+    fn derivatives(&self, alpha: f64) -> Derivatives {
+        let flight = self.flight;
+        let Axes { x, y, z } = flight.axes;
+        let r = &self.reference;
+        let speed = self.mach * self.sound;
+        let qs = self.qs(speed);
+        let (qsc, qsb) = (qs * r.chord_m, qs * r.span_m);
+        let h = ANGLE_STEP_RAD;
+        let (hi, lo) = (
+            self.longitudinal(self.mach, alpha + h),
+            self.longitudinal(self.mach, alpha - h),
+        );
+        let (mhi, mlo) = (
+            self.longitudinal(self.mach + MACH_STEP, alpha),
+            self.longitudinal((self.mach - MACH_STEP).max(0.0), alpha),
+        );
+        let dm = self.mach + MACH_STEP - (self.mach - MACH_STEP).max(0.0);
+        // Side force, rolling, yawing moment; and the normal force and
+        // pitching moment.
+        let coefficients = |be: f64, rates: [f64; 3]| {
+            let (f, m) = flight.load(speed, alpha, be, rates);
+            [
+                ratio(dot(f, y), qs),
+                ratio(dot(m, x), qsb),
+                ratio(dot(m, z), qsb),
+                ratio(dot(f, z), qs),
+                ratio(dot(m, y), qsc),
+            ]
+        };
+        let (bhi, blo) = (coefficients(h, [0.0; 3]), coefficients(-h, [0.0; 3]));
+        // A rate of `k` non-dimensional is `k·2V/l` rad/s.
+        let rate = |l: f64| ratio(RATE_STEP * 2.0 * speed, l);
+        let (q, pr) = (rate(r.chord_m), rate(r.span_m));
+        let d = 2.0 * RATE_STEP;
+        let per = |axis: usize, k: f64| {
+            let mut w = [0.0; 3];
+            w[axis] = k;
+            let (a, b) = (coefficients(0.0, w), {
+                w[axis] = -k;
+                coefficients(0.0, w)
+            });
+            let mut out = [0.0; 5];
+            for i in 0..5 {
+                out[i] = (a[i] - b[i]) / d;
+            }
+            out
+        };
+        let (p_, q_, r_) = (per(0, pr), per(1, q), per(2, pr));
+        Derivatives {
+            cl_alpha: (hi.0 - lo.0) / (2.0 * h),
+            cd_alpha: (hi.1 - lo.1) / (2.0 * h),
+            cm_alpha: (hi.2 - lo.2) / (2.0 * h),
+            cy_beta: (bhi[0] - blo[0]) / (2.0 * h),
+            croll_beta: (bhi[1] - blo[1]) / (2.0 * h),
+            cn_beta: (bhi[2] - blo[2]) / (2.0 * h),
+            cz_q: q_[3],
+            cm_q: q_[4],
+            cy_p: p_[0],
+            croll_p: p_[1],
+            cn_p: p_[2],
+            cy_r: r_[0],
+            croll_r: r_[1],
+            cn_r: r_[2],
+            cl_mach: ratio(mhi.0 - mlo.0, dm),
+            cd_mach: ratio(mhi.1 - mlo.1, dm),
+            cm_mach: ratio(mhi.2 - mlo.2, dm),
+        }
+    }
+
+    /// The steady flight the modes are about, at `alpha`.
+    fn steady(&self, alpha: f64, mass: f64, g: f64, inertia: Inertia) -> Steady {
+        let (cl, cd, _) = self.longitudinal(self.mach, alpha);
+        Steady {
+            speed: self.mach * self.sound,
+            mach: self.mach,
+            alpha,
+            qs: self.qs(self.mach * self.sound),
+            mass,
+            g,
+            inertia,
+            reference: self.reference,
+            cl,
+            cd,
+        }
     }
 }
 
-/// The linear modes about steady, level flight at `u0` (textbook small
-/// perturbations in body axes, θ₀ = 0), with point-mass inertia from
-/// `masses` about their centre (kg·m², the product `I_xz` included; audit
-/// row 29):
-///
-/// - longitudinal, state `[w, u, q, θ]`: `ẇ = Z_w w + Z_u u + u0 q`,
-///   `u̇ = X_w w + X_u u − g θ`, `q̇ = M_w w + M_q q`, `θ̇ = q`, with
-///   `X_u = −2C_D·QS/(m u0)`, `X_w = (C_L − C_Dα)·QS/(m u0)`, `Z_u =
-///   −2C_L·QS/(m u0)`, `Z_w = −(C_Lα + C_D)·QS/(m u0)`, `M_w =
-///   C_mα·QSc/(I_y u0)`, `M_q = C_mq·(c/2u0)·QSc/I_y` (the Mach
-///   derivatives, `Z_q` and `M_ẇ` left out);
-/// - lateral, state `[v, p, r, φ]`: `v̇ = Y_v v − u0 r + g φ`, `ṗ = L'·x`,
-///   `ṙ = N'·x`, `φ̇ = p`, with `Y_v = C_Yβ·QS/(m u0)`, `L_v =
-///   C_lβ·QSb/u0`, `L_p = C_lp·(b/2u0)·QSb`, `N_v = C_nβ·QSb/u0`, `N_r =
-///   C_nr·(b/2u0)·QSb` (the cross derivatives `L_r`, `N_p` and `Y_p`,
-///   `Y_r` left out), and `L' = (I_z L + I_xz N)/(I_x I_z − I_xz²)`, `N' =
-///   (I_xz L + I_x N)/(I_x I_z − I_xz²)`.
-///
-/// Each set's eigenvalues are named as [`name_longitudinal`] and
-/// [`name_lateral`] say; a set whose matrix is not finite (no mass, no
-/// speed, no inertia about an axis: point masses all on the main axis have
-/// none in roll) gives no modes.
-#[allow(clippy::too_many_arguments)]
-fn modes(
-    flight: &Flight,
-    masses: &[MassPoint],
-    u0: f64,
-    qbar: f64,
+/// Level flight at `alpha` (the flight path level, so θ₀ = α), what the
+/// linear modes are about.
+#[derive(Clone, Copy, Debug)]
+struct Steady {
+    speed: f64,
+    mach: f64,
+    alpha: f64,
+    qs: f64,
+    mass: f64,
+    g: f64,
+    inertia: Inertia,
+    reference: Reference,
     cl: f64,
     cd: f64,
-    d: &Derivatives,
-    r: &Reference,
-    g: f64,
-) -> Vec<Mode> {
-    let Axes { x, y, z } = flight.axes;
-    let (mut m, mut ix, mut iy, mut iz, mut ixz) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for p in masses {
-        if !(p.mass_kg.is_finite() && p.position.iter().all(|c| c.is_finite())) {
-            continue;
-        }
-        let o = sub(p.position, flight.com);
-        let (dx, dy, dz) = (dot(o, x), dot(o, y), dot(o, z));
-        m += p.mass_kg;
-        ix += p.mass_kg * (dy * dy + dz * dz);
-        iy += p.mass_kg * (dx * dx + dz * dz);
-        iz += p.mass_kg * (dx * dx + dy * dy);
-        ixz += p.mass_kg * dx * dz;
-    }
-    let (s, c, b) = (r.area_m2, r.chord_m, r.span_m);
-    let qs = qbar * s;
-    let k = qs / (m * u0);
-    let long = [
-        [-(d.cl_alpha + cd) * k, -2.0 * cl * k, u0, 0.0],
-        [(cl - d.cd_alpha) * k, -2.0 * cd * k, 0.0, -g],
+}
+
+/// The longitudinal matrix, state `[w, u, q, θ]`, in body axes about level
+/// flight at α (`U₀ = V cos α`, `W₀ = V sin α`, θ₀ = α):
+///
+/// - `ẇ = Z_w w + Z_u u + (U₀ + Z_q) q − g sin θ₀ θ`
+/// - `u̇ = X_w w + X_u u − W₀ q − g cos θ₀ θ`
+/// - `q̇ = M_w w + M_u u + M_q q`, `θ̇ = q`
+///
+/// The force and moment derivatives in `u` and `w` are the exact
+/// linearisation of `Q S C(M, α)` (Nelson's forms at α 0): the body-axis
+/// `C_X = C_L sin α − C_D cos α`, `C_Z = −C_L cos α − C_D sin α` and `C_m`
+/// change with the speed (`2C/V`, and `M·∂C/∂M / V`) by `cos α` per unit
+/// `u` and `−sin α/V` in α, and with α by `cos α/V` per unit `w`; the
+/// moment has no `2C_m/V`, being held trimmed by the controls (Nelson's
+/// `C_m0 = 0`). `Z_q =
+/// C_Zq·(c/2V)·QS/m`, `M_q = C_mq·(c/2V)·QSc/I_y`. Left out: `X_q` and
+/// `M_ẇ` (no derivatives for them), and the products of inertia other than
+/// `I_xz`.
+fn longitudinal_matrix(s: &Steady, d: &Derivatives) -> [[f64; 4]; 4] {
+    let (sa, ca) = s.alpha.sin_cos();
+    let v = s.speed;
+    let (u0, w0) = (v * ca, v * sa);
+    let c = s.reference.chord_m;
+    let cx = s.cl * sa - s.cd * ca;
+    let cz = -s.cl * ca - s.cd * sa;
+    let cx_a = d.cl_alpha * sa + s.cl * ca - d.cd_alpha * ca + s.cd * sa;
+    let cz_a = -d.cl_alpha * ca + s.cl * sa - d.cd_alpha * sa - s.cd * ca;
+    let cx_m = d.cl_mach * sa - d.cd_mach * ca;
+    let cz_m = -d.cl_mach * ca - d.cd_mach * sa;
+    // d/du and d/dw of a coefficient force `Q S C`, per unit mass or
+    // inertia `k`.
+    let du = |coef: f64, coef_m: f64, coef_a: f64, k: f64| {
+        k * ((2.0 * coef + s.mach * coef_m) / v * ca - coef_a * sa / v)
+    };
+    let dw = |coef_a: f64, k: f64| k * coef_a * ca / v;
+    let (km, ki) = (s.qs / s.mass, s.qs * c / s.inertia.iy);
+    let (sth, cth) = (sa, ca);
+    [
         [
-            d.cm_alpha * qs * c / (iy * u0),
-            0.0,
-            d.cm_q * c / (2.0 * u0) * qs * c / iy,
+            dw(cz_a, km),
+            du(cz, cz_m, cz_a, km),
+            u0 + d.cz_q * c / (2.0 * v) * km,
+            -s.g * sth,
+        ],
+        [dw(cx_a, km), du(cx, cx_m, cx_a, km), -w0, -s.g * cth],
+        [
+            dw(d.cm_alpha, ki),
+            // The pitching moment is trimmed by the controls (only the
+            // lift is trimmed here, as FAR does), so no `2C_m/V`: Nelson's
+            // `M_u` from `M·∂C_m/∂M`.
+            du(0.0, d.cm_mach, d.cm_alpha, ki),
+            d.cm_q * c / (2.0 * v) * ki,
             0.0,
         ],
         [0.0, 0.0, 1.0, 0.0],
-    ];
-    let den = ix * iz - ixz * ixz;
+    ]
+}
+
+/// The lateral matrix, state `[v, p, r, φ]`, in body axes about level
+/// flight at α (Nelson's, with the body-axis kinematic terms):
+///
+/// - `v̇ = Y_v v + (Y_p + W₀) p + (Y_r − U₀) r + g cos θ₀ φ`
+/// - `ṗ = L′_v v + L′_p p + L′_r r`, `ṙ = N′_v v + N′_p p + N′_r r`
+/// - `φ̇ = p + tan θ₀ r`
+///
+/// with `Y_v = C_Yβ·QS/(mV)`, `Y_p = C_Yp·(b/2V)·QS/m` (and `r`), `L_v =
+/// C_lβ·QSb/V`, `L_p = C_lp·(b/2V)·QSb` (and `r`, and `N` the same), and
+/// `L′ = (I_z L + I_xz N)/(I_x I_z − I_xz²)`, `N′ = (I_xz L + I_x N)/(I_x
+/// I_z − I_xz²)`.
+fn lateral_matrix(s: &Steady, d: &Derivatives) -> [[f64; 4]; 4] {
+    let (sa, ca) = s.alpha.sin_cos();
+    let v = s.speed;
+    let (u0, w0) = (v * ca, v * sa);
+    let b = s.reference.span_m;
+    let k = s.qs / s.mass;
+    let half = b / (2.0 * v);
+    let qsb = s.qs * b;
     let lm = [
-        d.croll_beta * qs * b / u0,
-        d.croll_p * b / (2.0 * u0) * qs * b,
-        0.0,
+        d.croll_beta * qsb / v,
+        d.croll_p * half * qsb,
+        d.croll_r * half * qsb,
     ];
     let nm = [
-        d.cn_beta * qs * b / u0,
-        0.0,
-        d.cn_r * b / (2.0 * u0) * qs * b,
+        d.cn_beta * qsb / v,
+        d.cn_p * half * qsb,
+        d.cn_r * half * qsb,
     ];
+    let Inertia { ix, iz, ixz, .. } = s.inertia;
+    let den = ix * iz - ixz * ixz;
     let primed = |a: f64, bb: f64, i: usize| (a * lm[i] + bb * nm[i]) / den;
-    let lat = [
-        [d.cy_beta * k, 0.0, -u0, g],
+    [
+        [
+            d.cy_beta * k / v,
+            d.cy_p * half * k + w0,
+            d.cy_r * half * k - u0,
+            s.g * ca,
+        ],
         [
             primed(iz, ixz, 0),
             primed(iz, ixz, 1),
@@ -536,45 +770,78 @@ fn modes(
             primed(ixz, ix, 2),
             0.0,
         ],
-        [0.0, 1.0, 0.0, 0.0],
-    ];
+        [0.0, 1.0, sa / ca, 0.0],
+    ]
+}
+
+/// The linear modes ([`longitudinal_matrix`], [`lateral_matrix`]), each
+/// set's eigenvalues named as [`name_longitudinal`] and [`name_lateral`]
+/// say. A set whose matrix is not finite (no mass, no speed, no inertia)
+/// gives no modes.
+fn modes(s: &Steady, d: &Derivatives) -> Vec<Mode> {
     let mut out = Vec::new();
-    if let Some(e) = eigenvalues(&long) {
+    if let Some(e) = eigenvalues(&longitudinal_matrix(s, d)) {
         out.extend(name_longitudinal(&e));
     }
-    if let Some(e) = eigenvalues(&lat) {
+    if let Some(e) = eigenvalues(&lateral_matrix(s, d)) {
         out.extend(name_lateral(&e));
     }
     out
 }
 
-/// The eigenvalues `(real, imaginary)` of a 4×4 matrix (rows), by
-/// `nalgebra`'s real Schur decomposition (Decision 17); `None` for a
-/// matrix with an entry that is not finite, a decomposition that does not
-/// converge, or eigenvalues that are not finite.
-fn eigenvalues(m: &[[f64; 4]; 4]) -> Option<Vec<(f64, f64)>> {
+/// An eigenvalue, `(real, imaginary)`.
+type Eigenvalue = (f64, f64);
+
+/// The eigenvalues of a 4×4 matrix (rows), by `nalgebra`'s real Schur
+/// decomposition (Decision 17), read off its quasi-triangular factor here:
+/// a 2×2 block's roots are a complex pair where its discriminant is below
+/// 0 and two reals otherwise (one that rounding left above 0 included),
+/// and an imaginary part below [`REAL_SHARE`] of the root's size is 0.
+/// `None` for a matrix with an entry that is not finite, a decomposition
+/// that does not converge, or roots that are not finite.
+fn eigenvalues(m: &[[f64; 4]; 4]) -> Option<Vec<Eigenvalue>> {
     if !m.iter().flatten().all(|x| x.is_finite()) {
         return None;
     }
     let matrix = nalgebra::Matrix4::from_fn(|i, j| m[i][j]);
-    let schur = nalgebra::Schur::try_new(matrix, f64::EPSILON, SCHUR_MAX_ITERATIONS)?;
-    let e: Vec<(f64, f64)> = schur
-        .complex_eigenvalues()
-        .iter()
-        .map(|c| (c.re, c.im))
-        .collect();
+    let (_, t) = nalgebra::Schur::try_new(matrix, f64::EPSILON, SCHUR_MAX_ITERATIONS)?.unpack();
+    let mut e = Vec::with_capacity(4);
+    let mut i = 0;
+    while i < 4 {
+        if i == 3 || t[(i + 1, i)] == 0.0 {
+            e.push((t[(i, i)], 0.0));
+            i += 1;
+            continue;
+        }
+        let (a, b, c, dd) = (t[(i, i)], t[(i, i + 1)], t[(i + 1, i)], t[(i + 1, i + 1)]);
+        let half_trace = (a + dd) * 0.5;
+        let half_diff = (a - dd) * 0.5;
+        let disc = b * c + half_diff * half_diff;
+        if disc >= 0.0 {
+            let root = disc.sqrt();
+            e.push((half_trace + root, 0.0));
+            e.push((half_trace - root, 0.0));
+        } else {
+            let im = (-disc).sqrt();
+            e.push((half_trace, im));
+            e.push((half_trace, -im));
+        }
+        i += 2;
+    }
+    for (re, im) in e.iter_mut() {
+        if im.abs() < REAL_SHARE * re.hypot(*im) {
+            *im = 0.0;
+        }
+    }
     e.iter()
         .all(|(re, im)| re.is_finite() && im.is_finite())
         .then_some(e)
 }
 
-/// An eigenvalue, `(real, imaginary)`.
-type Eigenvalue = (f64, f64);
-
 /// The complex pairs (one of each, positive imaginary part) by magnitude,
 /// greatest first, and the real eigenvalues the same.
 fn split(e: &[Eigenvalue]) -> (Vec<Eigenvalue>, Vec<Eigenvalue>) {
-    let by_size = |a: &(f64, f64), b: &(f64, f64)| {
+    let by_size = |a: &Eigenvalue, b: &Eigenvalue| {
         let (ma, mb) = (a.0.hypot(a.1), b.0.hypot(b.1));
         mb.total_cmp(&ma)
             .then(a.0.total_cmp(&b.0))
@@ -587,7 +854,7 @@ fn split(e: &[Eigenvalue]) -> (Vec<Eigenvalue>, Vec<Eigenvalue>) {
     (pairs, reals)
 }
 
-fn named(names: &[&'static str], values: &[(f64, f64)]) -> Vec<Mode> {
+fn named(names: &[&'static str], values: &[Eigenvalue]) -> Vec<Mode> {
     names
         .iter()
         .zip(values)
@@ -601,7 +868,7 @@ fn named(names: &[&'static str], values: &[(f64, f64)]) -> Vec<Mode> {
 
 /// Two complex pairs are the short period and the phugoid, the faster
 /// first; anything else is "longitudinal" (pairs, then reals).
-fn name_longitudinal(e: &[(f64, f64)]) -> Vec<Mode> {
+fn name_longitudinal(e: &[Eigenvalue]) -> Vec<Mode> {
     let (pairs, reals) = split(e);
     if pairs.len() == 2 {
         return named(&["short period", "phugoid"], &pairs);
@@ -612,13 +879,12 @@ fn name_longitudinal(e: &[(f64, f64)]) -> Vec<Mode> {
 
 /// One complex pair and two reals are the dutch roll, then the roll and
 /// the spiral (the reals, the greater first); anything else is "lateral".
-fn name_lateral(e: &[(f64, f64)]) -> Vec<Mode> {
+fn name_lateral(e: &[Eigenvalue]) -> Vec<Mode> {
     let (pairs, reals) = split(e);
+    let all: Vec<_> = pairs.iter().copied().chain(reals.iter().copied()).collect();
     if pairs.len() == 1 && reals.len() == 2 {
-        let all: Vec<_> = pairs.into_iter().chain(reals).collect();
         return named(&["dutch roll", "roll", "spiral"], &all);
     }
-    let all: Vec<_> = pairs.into_iter().chain(reals).collect();
     named(&["lateral"; 4], &all)
 }
 
@@ -627,7 +893,7 @@ mod tests {
     use super::*;
     use crate::build::{build, AeroPart, VesselShape, WingPlanform};
     use crate::frame::Pose;
-    use crate::geometry::test_shapes::{cylinder, plate};
+    use crate::geometry::test_shapes::{cylinder, mirrored_x, plate};
     use std::sync::Arc;
 
     /// The air at 1,000 m on Kerbin, roughly (the editor's default
@@ -856,6 +1122,19 @@ mod tests {
         assert_eq!(eigenvalues(&nan), None);
         nan[2][1] = f64::INFINITY;
         assert_eq!(eigenvalues(&nan), None);
+        // A double root (the discriminant 0, or rounded above it) gives
+        // two reals, never no roots.
+        let double = [
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, -2.0, 0.0, 0.0],
+            [0.0, 0.0, -3.0, 0.0],
+            [0.0, 0.0, 0.0, -4.0],
+        ];
+        let e = sorted(eigenvalues(&double).expect("roots"));
+        assert_eq!(e.len(), 4);
+        for (g, w) in e.iter().zip([-4.0, -3.0, -1.0, -1.0]) {
+            assert!((g.0 - w).abs() < 1e-6 && g.1.abs() < 1e-6, "{e:?}");
+        }
         // One pair and two reals are the lateral modes, the reals by size.
         let names: Vec<&str> = name_lateral(&eigenvalues(&rotation).unwrap())
             .iter()
@@ -864,14 +1143,17 @@ mod tests {
         assert_eq!(names, ["dutch roll", "roll", "spiral"]);
     }
 
-    /// The tail-finned cylinder's modes are damped. The model is the
-    /// textbook's (no `L_r`, `N_p`), and an axisymmetric vessel has no
-    /// rolling moment from sideslip, so its spiral mode is neutral (the
-    /// bank angle changes nothing): its eigenvalue is 0 to rounding, the
-    /// brief's "every mode's real part < 0" adapted to that (plan rules).
+    /// The tail-finned cylinder's modes are damped, but for the spiral.
+    /// Trimmed in level flight its fins lift, and a yaw rate rolls it
+    /// (`C_lr` > 0) while sideslip does not (`C_lβ` = 0 by symmetry), so
+    /// the textbook's spiral criterion `L_β N_r > L_r N_β` fails: the
+    /// spiral diverges, slowly. The brief's "every mode's real part < 0"
+    /// is adapted to that (plan rules): every other mode is damped and the
+    /// spiral is slower than a tenth of the roll mode.
     #[test]
     fn a_stable_rocket_has_damped_modes() {
         let a = analyse(&rocket(-2.5), &[stage(0.0, 0.0)], &condition(0.5, 5.0));
+        assert!(a.trimmed);
         let names: Vec<&str> = a.modes.iter().map(|m| m.name).collect();
         assert_eq!(
             names,
@@ -879,14 +1161,212 @@ mod tests {
             "{:?}",
             a.modes
         );
-        let scale = a.modes.iter().map(|m| m.real.abs()).fold(0.0, f64::max);
+        let roll = a.modes[3].real;
         for m in &a.modes {
             if m.name == "spiral" {
-                assert!(m.real.abs() <= 1e-9 * scale, "{m:?}");
+                assert!(m.real.abs() < 0.1 * roll.abs(), "{m:?}");
             } else {
                 assert!(m.real < 0.0, "{:?}", a.modes);
             }
         }
+    }
+
+    /// A rotation of `deg` about the unit `axis`.
+    fn turn(axis: V3, deg: f64, position: V3) -> Pose {
+        let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+        Pose {
+            position,
+            rotation: [axis[0] * s, axis[1] * s, axis[2] * s, c],
+        }
+    }
+
+    /// A panel part: a plate under its planform, turned so its normal is
+    /// the vessel's up (−Z): half a turn about Y; `mirrored` for the one
+    /// whose span then runs along −X.
+    fn panel(id: u32, span: f64, chord: f64, mirrored: bool, at: V3) -> AeroPart {
+        let shape = plate(span, chord, 0.05);
+        AeroPart {
+            id,
+            parent: 1,
+            pose: turn([0.0, 1.0, 0.0], 180.0, at),
+            shape: Some(Arc::new(if mirrored { mirrored_x(&shape) } else { shape })),
+            wing: Some(WingPlanform {
+                span_m: span,
+                root_chord_m: chord,
+                tip_chord_m: chord,
+                mirrored,
+                ..fin()
+            }),
+            canopy: None,
+        }
+    }
+
+    /// A glider along +Y: a fuselage 6 m long, wings of 5 m a side at
+    /// +0.5 m, a tailplane of 1.2 m a side and a fin of `fin_span` at
+    /// −2.6 m.
+    fn glider(fin_span: f64) -> Model {
+        let mut fin_part = panel(7, fin_span, 0.6, false, [0.0, -2.6, -0.3]);
+        // Span up (−Z), normal along −X: a quarter turn about Y.
+        fin_part.pose = turn([0.0, 1.0, 0.0], -90.0, [0.0, -2.6, -0.3]);
+        build(&VesselShape {
+            parts: vec![
+                AeroPart {
+                    id: 1,
+                    parent: 0,
+                    pose: Pose::IDENTITY,
+                    shape: Some(Arc::new(cylinder(0.3, 6.0, 24))),
+                    wing: None,
+                    canopy: None,
+                },
+                panel(2, 5.0, 1.0, false, [0.3, 0.5, 0.0]),
+                panel(3, 5.0, 1.0, true, [-0.3, 0.5, 0.0]),
+                panel(4, 1.2, 0.6, false, [0.3, -2.6, 0.0]),
+                panel(5, 1.2, 0.6, true, [-0.3, -2.6, 0.0]),
+                fin_part,
+            ],
+            controlled: false,
+        })
+    }
+
+    /// The glider's 1,200 kg: 300 kg in each wing at 2.5 m, 300 kg at each
+    /// end of the fuselage, the centre of mass 0.9 m ahead of its middle.
+    fn glider_masses() -> StageMasses {
+        let at = |m: f64, p: V3| MassPoint {
+            part: 1,
+            mass_kg: m,
+            position: p,
+        };
+        let points = vec![
+            at(300.0, [2.5, 0.9, 0.0]),
+            at(300.0, [-2.5, 0.9, 0.0]),
+            at(300.0, [0.0, 2.9, 0.0]),
+            at(300.0, [0.0, -1.1, 0.0]),
+        ];
+        StageMasses {
+            stage: 0,
+            start: points.clone(),
+            end: points,
+        }
+    }
+
+    /// Lanchester's phugoid (`ω = √2·g/u₀`, Nelson §4.4) is what the
+    /// linear longitudinal model gives a trimmed glider of little drag:
+    /// within 15 %.
+    #[test]
+    fn a_trimmed_glider_has_lanchester_s_phugoid() {
+        let c = condition(0.2, 0.0);
+        let a = analyse(&glider(1.0), &[glider_masses()], &c);
+        assert!(a.trimmed, "{a:?}");
+        assert!(a.trim_alpha_deg > 0.0 && a.trim_alpha_deg < 15.0);
+        let phugoid = a
+            .modes
+            .iter()
+            .find(|m| m.name == "phugoid")
+            .unwrap_or_else(|| panic!("{:?}", a.modes));
+        let omega = phugoid.real.hypot(phugoid.imag);
+        let lanchester = 2f64.sqrt() * c.gravity_m_s2 / (c.mach * AIR.speed_of_sound_m_s);
+        assert!(
+            (omega / lanchester - 1.0).abs() < 0.15,
+            "{omega} {lanchester}: {:?}",
+            a.modes
+        );
+    }
+
+    /// The spiral root rises with the rolling moment due to yaw rate (the
+    /// criterion `L_β N_r > L_r N_β`), all else held: the cross
+    /// derivatives are in the lateral matrix.
+    #[test]
+    fn the_spiral_root_rises_with_roll_due_to_yaw_rate() {
+        let model = glider(1.0);
+        let stages = [glider_masses()];
+        let c = condition(0.2, 0.0);
+        let a = analyse(&model, &stages, &c);
+        let flight = Flight {
+            model: &model,
+            air: AIR,
+            axes: axes(&model),
+            com: centre_of_mass(&stages[0].start),
+        };
+        let at = Point {
+            flight: &flight,
+            mach: c.mach,
+            sound: AIR.speed_of_sound_m_s,
+            density: AIR.density_kg_m3,
+            reference: a.reference,
+        };
+        let steady = at.steady(
+            a.trim_alpha_deg.to_radians(),
+            1200.0,
+            c.gravity_m_s2,
+            inertia(&model, &flight, &stages[0].start),
+        );
+        let spiral = |croll_r: f64| {
+            let d = Derivatives {
+                croll_r,
+                ..a.derivatives
+            };
+            let modes = name_lateral(&eigenvalues(&lateral_matrix(&steady, &d)).unwrap());
+            modes
+                .iter()
+                .find(|m| m.name == "spiral")
+                .expect("a spiral")
+                .real
+        };
+        let base = a.derivatives.croll_r;
+        assert!(base > 0.0, "{:?}", a.derivatives);
+        assert!(spiral(0.0) < spiral(base) && spiral(base) < spiral(2.0 * base));
+        assert_eq!(
+            spiral(base),
+            a.modes.iter().find(|m| m.name == "spiral").unwrap().real
+        );
+    }
+
+    /// Review ruling 1: each mass has its own inertia across the vessel's
+    /// section, so a stack whose masses are all on its axis has lateral
+    /// modes, and a craft of one mass has longitudinal ones.
+    #[test]
+    fn masses_on_the_axis_still_have_lateral_modes() {
+        let model = rocket(-2.5);
+        let on_axis = |ys: &[f64]| StageMasses {
+            stage: 0,
+            start: ys
+                .iter()
+                .map(|&y| MassPoint {
+                    part: 1,
+                    mass_kg: 400.0,
+                    position: [0.0, y, 0.0],
+                })
+                .collect(),
+            end: Vec::new(),
+        };
+        let stack = analyse(&model, &[on_axis(&[-2.0, 0.0, 2.0])], &condition(0.5, 5.0));
+        let names: Vec<&str> = stack.modes.iter().map(|m| m.name).collect();
+        assert!(
+            names.contains(&"dutch roll") && names.contains(&"roll"),
+            "{names:?}"
+        );
+        let one = analyse(&model, &[on_axis(&[0.0])], &condition(0.5, 5.0));
+        assert!(
+            one.modes.iter().any(|m| m.name == "short period"),
+            "{:?}",
+            one.modes
+        );
+    }
+
+    /// Review ruling 4 (KSP's top is the root's −Z): a wing whose normal is
+    /// the vessel's up, at a positive incidence, lifts at α 0.
+    #[test]
+    fn a_wing_at_positive_incidence_lifts_at_zero_alpha() {
+        let mut part = panel(1, 3.0, 1.0, false, [0.0; 3]);
+        part.parent = 0;
+        part.shape = None;
+        part.wing.as_mut().unwrap().incidence_deg = 3.0;
+        let model = build(&VesselShape {
+            parts: vec![part],
+            controlled: false,
+        });
+        let a = analyse(&model, &[], &condition(0.3, 0.0));
+        assert!(a.lift_n > 0.0, "{}", a.lift_n);
     }
 
     /// Review Focus 2: in a vacuum, at rest, and with no stages, the
