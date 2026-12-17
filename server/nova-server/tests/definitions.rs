@@ -1400,3 +1400,41 @@ fn the_install_answer_names_the_actuator_transforms() {
     assert_eq!(part("gimbalEngine").gimbal_transform, "thrustTransform");
     assert!(simulated.iter().filter(|p| p.name != "rcsBlock").all(|p| p.rcs_transform.is_empty()));
 }
+
+/// `attitude-stock`, the craft `nova-attitude` flies in KSP: on the shipped
+/// definitions and the extracted attach nodes, its RCS blocks and its
+/// hydrazine tank sit on the FL-T400's side as stock's editor puts a part
+/// on a surface: each part's surface node on the tank's surface and the
+/// part outside it, the blocks at right angles round the tank.
+#[test]
+fn attitude_stock_radial_parts_sit_on_the_tank() {
+    let c = Catalog::from_dirs(None, &[shipped_definitions(), extracted_definitions()]);
+    let craft = c.craft(nova_server::crafts::ATTITUDE_STOCK).expect("attitude-stock is offered on the shipped definitions");
+    let names: Vec<&str> = craft.parts.iter().map(|p| p.part.as_str()).collect();
+    assert_eq!(names[..3], ["probeCoreOcto.v2", "fuelTank", "liquidEngine2.v2"]);
+    let v = |p: &Option<nova_proto::save::Vec3>| p.as_ref().map(|v| [v.x as f64, v.y as f64, v.z as f64]).unwrap();
+    let tank_at = v(&craft.parts[1].placement.org_pos);
+    let tank_node = c.part("fuelTank").unwrap().surface_node.clone().unwrap();
+    let radius = tank_node.position[0].hypot(tank_node.position[2]);
+    let mut azimuths = Vec::new();
+    for p in &craft.parts[3..] {
+        assert_eq!(p.parent, Some(1), "{} is on the tank", p.part);
+        let node = c.part(&p.part).unwrap().surface_node.clone().unwrap();
+        let at = v(&p.placement.org_pos);
+        let q = p.placement.org_rot.as_ref().map(|q| cp::Quatd { x: q.x as f64, y: q.y as f64, z: q.z as f64, w: q.w as f64 }).unwrap();
+        let node_at = rotate(&q, node.position);
+        let on = [at[0] + node_at[0] - tank_at[0], at[1] + node_at[1] - tank_at[1], at[2] + node_at[2] - tank_at[2]];
+        assert!(close(on[0].hypot(on[2]), radius, 1e-5), "{}'s node is on the tank's surface: {on:?}", p.part);
+        let out = [at[0] - tank_at[0], at[2] - tank_at[2]];
+        assert!(out[0].hypot(out[1]) >= radius - 1e-5, "{} is outside the tank: {at:?}", p.part);
+        let a = p.placement.attachment.as_ref().unwrap();
+        assert_eq!((a.parent_node_index, a.child_node_index), (-1, -1));
+        azimuths.push(on[2].atan2(on[0]).to_degrees());
+    }
+    let blocks: Vec<f64> = craft.parts[3..].iter().zip(&azimuths).filter(|(p, _)| p.part == "RCSblock.01.small").map(|(_, a)| a.rem_euclid(360.0)).collect();
+    assert_eq!(blocks.len(), 4);
+    for (i, a) in blocks.iter().enumerate() {
+        assert!(close(*a, 90.0 * i as f64, 1e-3) || (i == 0 && close(*a, 360.0, 1e-3)), "the blocks are at right angles round the tank: {blocks:?}");
+    }
+}
+

@@ -67,6 +67,11 @@ pub const ALL: &[Scenario] = &[
         run: saves,
     },
     Scenario {
+        name: "nova-attitude",
+        about: "attitude control in KSP (specs/design/control.md): a stock craft in orbit turned by its wheel, then by wheel and RCS, translated by RCS alone, held by SAS switched through stock's action group, and steered by its engine's gimbal; the server's axes are stock's",
+        run: attitude,
+    },
+    Scenario {
         name: "nova-no-server",
         about: "(start KSP with NOVA_SERVER_BIN pointing nowhere, or NOVA_SERVER_ATTACH at an address nothing listens on, and --allow-log-errors) a server that cannot start or be reached is reported to the player, and the game stays stock",
         run: no_server,
@@ -481,21 +486,24 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     let mut simulated: Vec<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     simulated.sort();
     let own = own_parts(ctx)?;
-    let mut expected: Vec<String> = CRAFT.iter().map(|c| c.0.to_string()).chain(own.iter().cloned()).collect();
-    expected.sort();
-    ctx.check(!own.is_empty() && simulated == expected, format!("the server named the parts it simulates, the slice's and Nova's own, and stock modules were removed from exactly the slice's prefabs ({})", simulated.len()))?;
+    // What the install was given definitions for (`nova_parts` in the
+    // justfile, and Nova's own): the slice's parts and attitude-stock's
+    // among them.
+    let expected: Vec<String> = defined_parts(&definitions.join("Parts"))?.into_values().collect::<BTreeSet<_>>().into_iter().collect();
+    let crafts_defined = CRAFT.iter().map(|c| c.0).chain(ATTITUDE_CRAFT.iter().copied()).all(|p| expected.iter().any(|e| e == p));
+    ctx.check(!own.is_empty() && crafts_defined && simulated == expected, format!("the server named the parts it simulates, every part the install has a definition for (the slice's, attitude-stock's and Nova's own), and stock modules were removed from exactly those prefabs ({})", simulated.len()))?;
     let log = std::fs::read_to_string(s["server_log"].as_str().unwrap_or("")).unwrap_or_default();
     let read = log.lines().find(|l| l.contains("KSP reported")).map(str::to_string);
     ctx.step(format!("  server: {}", read.as_deref().unwrap_or("(no install line in the server log)")));
-    let count = format!(": {} simulated", CRAFT.len() + own.len());
-    ctx.check(read.is_some_and(|l| l.contains(&count) && l.contains("(0 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the slice's seven parts and Nova's own, which its definition files name, none a stand-in: they are Nova's design; KSP sent it names, attach nodes and bodies")?;
+    let count = format!(": {} simulated", expected.len());
+    ctx.check(read.is_some_and(|l| l.contains(&count) && l.contains("(0 stand-ins, 0 not in use)") && l.contains("bodies from KSP")), "the server simulates the parts its definition files name, none a stand-in: they are Nova's design; KSP sent it names, attach nodes and bodies")?;
     let started = log.lines().find(|l| l.contains("read the definitions in")).map(str::to_string);
     ctx.step(format!("  server: {}", started.as_deref().unwrap_or("(no start line in the server log)")));
     if attached.is_some() {
         let named = started.as_deref().is_some_and(|l| l.contains(&definitions.display().to_string()));
         ctx.check(named, format!("the server read Nova's own definition files ({})", definitions.display()))?;
     }
-    let read_at_start = format!("{} parts simulated (0 stand-ins), 10 resources, 0 crafts", CRAFT.len() + own.len());
+    let read_at_start = format!("{} parts simulated (0 stand-ins), 10 resources, 0 crafts", expected.len());
     ctx.check(started.is_some_and(|l| l.contains(&read_at_start)), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
 
     let info = ctx.call("info", json!({}))?;
@@ -690,7 +698,8 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
             bail!("the extracted attach nodes of {name} are stale: run `just extract-attach-nodes`. KSP has {set:?}; the file has {:?}", checked_in.get(name));
         }
     }
-    ctx.check(reported.len() == CRAFT.len() && checked_in.len() == reported.len(), format!("server/nova-server/fixtures/extracted/attach-nodes.toml holds exactly these {} parts, node for node", reported.len()))?;
+    let slice_reported = CRAFT.iter().all(|(name, _)| reported.contains_key(*name));
+    ctx.check(slice_reported && checked_in.len() == reported.len(), format!("server/nova-server/fixtures/extracted/attach-nodes.toml holds exactly the {} simulated parts KSP reported, the slice's among them, node for node", reported.len()))?;
 
     ctx.step("it rests on the pad under KSP's physics");
     std::thread::sleep(Duration::from_secs(3));
@@ -1303,8 +1312,10 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["install_problems"] == json!([]), "and it is not a problem")?;
     ctx.check(s["warnings"] == 1 && s["errors"] == 0, "the mod logged it as a warning, once, and no error")?;
     let simulated = s["simulated_parts"].as_array().map_or(0, Vec::len);
-    let own = own_parts(ctx)?.len();
-    ctx.check(simulated == CRAFT.len() + own && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the seven parts of the slice and Nova's own, which KSP does have, are simulated; the missing one is not")?;
+    // The install's own definitions (the parts `nova_parts` keeps, and
+    // Nova's), without the extra one.
+    let defined = defined_parts(&ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts"))?.into_values().collect::<BTreeSet<_>>().len();
+    ctx.check(simulated == defined && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the parts the install has definitions for, which KSP does have, are simulated; the missing one is not")?;
     let problems = server_log_problems(ctx, 0)?;
     for p in &problems {
         println!("    server log: {p}");
@@ -1649,5 +1660,389 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     let v = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
     ctx.check(f(&vessel(&v, id)?["applied_thrust"]) == BOOSTER_THRUST, "the reverted vessel launches under the server's thrust")?;
 
+    finish(ctx, log_from, warnings)
+}
+
+// ---- nova-attitude: wheels, RCS and gimbal (specs/design/control.md) -------
+
+/// The `attitude-stock` craft (server/nova-server/src/crafts.rs): OKTO,
+/// FL-T400, LV-T45, four RV-105 blocks and a Stratus-V, in that order.
+const ATTITUDE_CRAFT: &[&str] = &[
+    "probeCoreOcto.v2",
+    "fuelTank",
+    "liquidEngine2.v2",
+    "RCSblock.01.small",
+    "RCSblock.01.small",
+    "RCSblock.01.small",
+    "RCSblock.01.small",
+    "radialRCSTank",
+];
+/// The OKTO's wheel, N m about each axis (data/Parts/Stock/probeCoreOcto.v2.toml).
+const OKTO_WHEEL: f64 = 300.0;
+/// An RV-105 block's nozzle, N (data/Parts/Stock/RCSblock.01.small.toml).
+const RCS_NOZZLE: f64 = 100.0;
+/// The Stratus-V's hydrazine, litres (data/Parts/Stock/radialRCSTank.toml).
+const STRATUS_HYDRAZINE: f64 = 80.0;
+/// The LV-T45's gimbal range, degrees (data/Parts/Stock/liquidEngine2.v2.toml).
+const LVT45_GIMBAL_DEG: f64 = 3.0;
+
+/// The active vessel as KSP's physics has it, read through the C#
+/// evaluator: its control reference (stock's `ReferenceTransform`, which
+/// the client sets to the server's control point) and its motion in that
+/// reference's axes.
+struct Motion {
+    ut: f64,
+    /// The reference's rotation in the world, Unity's (x, y, z, w).
+    rotation: [f64; 4],
+    /// Rad/s in stock's sense of the input that would make it: positive
+    /// pitch, yaw and roll. Stock's own wheel and RCS push the angular
+    /// velocity `ReferenceTransform.rotation * -(pitch, roll, yaw)` in
+    /// Unity's axes (ModuleReactionWheel, ModuleRCS), so this is Unity's
+    /// angular velocity in the reference's axes as (-x, -z, -y).
+    turn: [f64; 3],
+    /// Acceleration other than gravity, m/s², along the reference's
+    /// protocol axes: +x right, +y ventral (KSP's "down"), +z forward,
+    /// which are Unity's +x, +z, +y.
+    push: [f64; 3],
+}
+
+fn motion(ctx: &mut Ctx) -> Result<Motion> {
+    let code = "var v = FlightGlobals.ActiveVessel; var r = v.ReferenceTransform.rotation; var q = Quaternion.Inverse(r); \
+        var w = q * v.rootPart.rb.angularVelocity; var a = q * (Vector3)(v.acceleration - v.graviticAcceleration); \
+        new double[] { Planetarium.GetUniversalTime(), r.x, r.y, r.z, r.w, w.x, w.y, w.z, a.x, a.y, a.z }";
+    let x = eval_numbers(ctx, code)?;
+    if x.len() != 11 {
+        bail!("the evaluator gave {x:?} for the vessel's motion");
+    }
+    Ok(Motion { ut: x[0], rotation: [x[1], x[2], x[3], x[4]], turn: [-x[5], -x[7], -x[6]], push: [x[8], x[10], x[9]] })
+}
+
+/// A C# expression evaluated in KSP (`nova op=eval`), as numbers.
+fn eval_numbers(ctx: &mut Ctx, code: &str) -> Result<Vec<f64>> {
+    let out = nova(ctx, "eval", json!({"code": code, "depth": 2}))?;
+    if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        bail!("the evaluation failed: {}", out["error"]);
+    }
+    let v: Value = serde_json::from_str(out["json"].as_str().unwrap_or("null"))?;
+    Ok(v.as_array().map(|a| a.iter().map(f).collect()).unwrap_or_default())
+}
+
+/// Degrees between two rotations.
+fn degrees_between(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let d = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0);
+    (2.0 * d.acos()).to_degrees()
+}
+
+fn norm3(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Wait for KSP's clock to reach `ut`.
+fn until_ut(ctx: &mut Ctx, ut: f64) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while f(&ctx.driver.status()?["ut"]) < ut {
+        ctx.ksp.check_alive()?;
+        if Instant::now() > deadline {
+            bail!("KSP's clock did not reach UT {ut}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// The player's input (Controls, as the wire carries it) held while the
+/// vessel is read twice, `secs` of game time apart, after a moment for the
+/// server's answer to reach KSP and stock's smoothed acceleration to
+/// follow. Returns a reading from before, the two readings and KSP's
+/// vessels between them.
+fn hold(ctx: &mut Ctx, input: Value, secs: f64) -> Result<(Motion, Motion, Value, Motion)> {
+    // Stock's acceleration is smoothed over many frames: let what came
+    // before pass out of it.
+    let t = f(&ctx.driver.status()?["ut"]);
+    until_ut(ctx, t + 1.0)?;
+    let before = motion(ctx)?;
+    nova(ctx, "input", input)?;
+    let t0 = f(&ctx.driver.status()?["ut"]);
+    until_ut(ctx, t0 + 0.3)?;
+    let a = motion(ctx)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    until_ut(ctx, a.ut + secs)?;
+    let b = motion(ctx)?;
+    nova(ctx, "input", json!({"clear": true}))?;
+    Ok((before, a, vessels, b))
+}
+
+/// Angular acceleration between two readings, rad/s², in stock's sense.
+fn angular_acceleration(a: &Motion, b: &Motion) -> [f64; 3] {
+    let dt = b.ut - a.ut;
+    let d = minus(b.turn, a.turn);
+    [d[0] / dt, d[1] / dt, d[2] / dt]
+}
+
+/// Switch SAS or RCS as the player does, through stock's action group
+/// (the client turns it into ToggleSas / ToggleRcs), and wait for the
+/// server to say so on VESSEL_CONTROL and KSP to mirror it.
+fn switch(ctx: &mut Ctx, id: u32, group: &str, on: bool) -> Result<tp::VesselControl> {
+    ctx.call("action_group", json!({"group": group, "on": on}))?;
+    let field = group.to_lowercase();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselControl, id)])?;
+    loop {
+        ui.sync()?;
+        let c = ui.control.get(&id).cloned().ok_or_else(|| anyhow!("no VESSEL_CONTROL for vessel {id}"))?;
+        let server = if group == "SAS" { c.sas } else { c.rcs };
+        let ksp = vessel(&nova(ctx, "vessels", json!({}))?, id)?[field.as_str()] == on;
+        if server == on && ksp {
+            return Ok(c);
+        }
+        if Instant::now() > deadline {
+            bail!("{group} did not go {} on the server and in KSP: {c:?}", if on { "on" } else { "off" });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// With SAS on, wait until the vessel has stopped turning.
+fn settle(ctx: &mut Ctx, what: &str) -> Result<Motion> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let m = motion(ctx)?;
+        if norm3(m.turn) < 0.002 {
+            return Ok(m);
+        }
+        if Instant::now() > deadline {
+            bail!("{what}: still turning at {:?} rad/s", m.turn);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Burn for `secs` of game time at the throttle set: the largest gimbal
+/// deflection the server sent (either axis, radians), the largest turn
+/// away from `from` (degrees), and the largest rate of turn (rad/s).
+fn burn_for(ctx: &mut Ctx, id: u32, engine: u32, from: [f64; 4], secs: f64) -> Result<(f64, f64, f64)> {
+    let lit = motion(ctx)?;
+    let (mut deflection, mut drift, mut turn): (f64, f64, f64) = (0.0, 0.0, 0.0);
+    loop {
+        let m = motion(ctx)?;
+        drift = drift.max(degrees_between(m.rotation, from));
+        turn = turn.max(norm3(m.turn));
+        let v = nova(ctx, "vessels", json!({}))?;
+        let v = vessel(&v, id)?;
+        if !(f(&v["applied_thrust"]) > 0.0) {
+            bail!("the LV-T45 stopped mid-burn: {v}");
+        }
+        let g = numbers(&part(v, engine)?["gimbal"]);
+        deflection = deflection.max(g.iter().fold(0.0, |a, x| a.max(x.abs())));
+        if m.ut >= lit.ut + secs {
+            return Ok((deflection, drift, turn));
+        }
+    }
+}
+
+fn part<'a>(v: &'a Value, id: u32) -> Result<&'a Value> {
+    v["parts"].as_array().and_then(|a| a.iter().find(|p| f(&p["id"]) as u32 == id)).ok_or_else(|| anyhow!("no part {id} in {v}"))
+}
+
+fn numbers(v: &Value) -> Vec<f64> {
+    v.as_array().map(|a| a.iter().map(f).collect()).unwrap_or_default()
+}
+
+fn attitude(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    // In orbit, where nothing but its own actuators turns it.
+    let placed = command_ok(
+        ctx,
+        "dev_place",
+        "dev_place",
+        json!({"craft": "attitude-stock", "name": "Attitude", "activate": true, "body": 1, "sma": 700_000.0, "epoch": 0.0}),
+    )?;
+    let id = f(&placed["vessel"]) as u32;
+    command_ok(ctx, "request_scene", "request_scene", json!({"scene": "FLIGHT"}))?;
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
+    let start = wait_vessels(ctx, "the vessel under physics with the server's mass", 60, |v| {
+        vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number())
+    })?;
+    let v = vessel(&start, id)?.clone();
+    let names: Vec<&str> = v["parts"].as_array().map(|a| a.iter().map(|p| p["name"].as_str().unwrap_or("")).collect()).unwrap_or_default();
+    ctx.check(names == ATTITUDE_CRAFT, format!("KSP flies the attitude-stock craft ({} parts)", names.len()))?;
+    let ids = part_ids(&v);
+    let (core, engine, blocks) = (ids[0], ids[2], ids[3..7].to_vec());
+    ctx.check(v["situation"] == "ORBITING" && v["control_point"] == core && v["reference_part"] == core, "in orbit, controlled from the probe core, which is KSP's reference part")?;
+
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselControl, id), (tp::TopicKind::VesselTanks, id)])?;
+    let c = ui.control.get(&id).cloned().ok_or_else(|| anyhow!("no VESSEL_CONTROL"))?;
+    let full = |v: &tp::Vec3d| [v.x, v.y, v.z];
+    ctx.check(c.in_control && !c.sas && !c.rcs && c.control_point == core, format!("VESSEL_CONTROL: in control, SAS and RCS off, controlled from the probe core (CTL-1, CTL-12): {c:?}"))?;
+    let wheel_only = c.torque_pos.as_ref().map(full).unwrap_or_default();
+    ctx.check(
+        wheel_only.iter().all(|t| (t - OKTO_WHEEL).abs() < 1e-6) && c.force_pos.as_ref().map(full).is_some_and(|f| f == [0.0; 3]),
+        format!("with RCS off its authority is its wheel's, {OKTO_WHEEL} N m on each axis, and it can push nothing (CTL-5, CTL-11): {wheel_only:?}"),
+    )?;
+    let ut = f(&ctx.driver.status()?["ut"]);
+    let full_tank = ui.amount(id, "Hydrazine", ut);
+    ctx.check((full_tank - STRATUS_HYDRAZINE).abs() < 1e-6, format!("the Stratus-V holds its {STRATUS_HYDRAZINE} L of hydrazine from the start ({full_tank} L)"))?;
+
+    ctx.step("the client hands stock's input to the server in the server's axes");
+    // Stock's own state for the keys (FlightInputHandler): S, pitch up, is
+    // pitch +1 (as are yaw right, roll right); translate right is X = -1,
+    // up Y = +1, forward Z = -1. The client's conversion, read straight off
+    // that state.
+    let code = "var s = FlightInputHandler.state; var keep = new FlightCtrlState(); keep.CopyFrom(s); \
+        s.pitch = 1f; s.yaw = 0.5f; s.roll = -0.25f; s.pitchTrim = 0f; s.yawTrim = 0f; s.rollTrim = 0f; s.X = -1f; s.Y = 1f; s.Z = -1f; \
+        var c = (Nova.Protocol.Control.Controls)typeof(Nova.Client.NovaClient).GetMethod(\"Controls\", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(Nova.Client.NovaClient.Instance, new object[] { FlightGlobals.ActiveVessel.persistentId }); \
+        s.CopyFrom(keep); new double[] { c.Pitch, c.Yaw, c.Roll, c.RcsTranslation.X, c.RcsTranslation.Y, c.RcsTranslation.Z }";
+    let sent = eval_numbers(ctx, code)?;
+    ctx.check(sent == [1.0, 0.5, -0.25, 1.0, -1.0, 1.0], format!("pitch, yaw and roll as stock has them; right, up and forward as protocol +x, -y and +z ({sent:?})"))?;
+
+    ctx.step("RCS off: full pitch turns the vessel on its wheel alone (CTL-6, CTL-11, CTL-18)");
+    let (before, a, during, b) = hold(ctx, json!({"pitch": 1.0}), 1.0)?;
+    let dv = vessel(&during, id)?;
+    let wheel = numbers(&part(dv, core)?["wheel_torque"]);
+    ctx.check((wheel[0] - OKTO_WHEEL).abs() < 1e-3 && wheel[1].abs() < 1e-3 && wheel[2].abs() < 1e-3, format!("the wheel gives all its pitch torque and nothing else: {wheel:?} N m"))?;
+    let silent = blocks.iter().all(|b| part(dv, *b).is_ok_and(|p| numbers(&p["rcs_throttles"]).iter().all(|t| *t == 0.0)));
+    ctx.check(silent, "every RCS nozzle is at zero")?;
+    let wheel_alpha = angular_acceleration(&a, &b);
+    ctx.metric("wheel_pitch_acceleration_rad_s2", format!("{:.4}", wheel_alpha[0]));
+    ctx.check(
+        wheel_alpha[0] > 0.01 && wheel_alpha[1].abs() < 0.05 * wheel_alpha[0] && wheel_alpha[2].abs() < 0.05 * wheel_alpha[0],
+        format!("it turns about pitch, the way stock turns a vessel for positive pitch ({wheel_alpha:?} rad/s²)"),
+    )?;
+    ctx.check(b.turn[0] - before.turn[0] > 0.05, format!("and is left turning ({:.4} rad/s)", b.turn[0]))?;
+    // Yaw and roll: each about its own axis, stock's way.
+    for (axis, name) in [(1, "yaw"), (2, "roll")] {
+        let (_, a, _, b) = hold(ctx, json!({name: 1.0}), 0.5)?;
+        let alpha = angular_acceleration(&a, &b);
+        let others = (0..3).filter(|i| *i != axis).map(|i| alpha[i].abs()).fold(0.0, f64::max);
+        ctx.check(alpha[axis] > 0.01 && others < 0.1 * alpha[axis], format!("positive {name} turns it about {name}, the way stock does ({alpha:?} rad/s²)"))?;
+    }
+    let ut = f(&ctx.driver.status()?["ut"]);
+    ui.sync()?;
+    let left = ui.amount(id, "Hydrazine", ut);
+    ctx.check(left == full_tank, format!("no hydrazine spent ({left} L)"))?;
+
+    ctx.step("SAS on through stock's action group: the server holds the vessel (CTL-7, CTL-9)");
+    let c = switch(ctx, id, "SAS", true)?;
+    ctx.check(c.sas && c.sas_mode == tp::SasMode::Hold as i32, "VESSEL_CONTROL says SAS is on, holding")?;
+    let still = settle(ctx, "SAS stopping the turn")?;
+    ctx.step(format!("  stopped by UT {:.2}", still.ut));
+
+    ctx.step("RCS on: full pitch asks for the wheel and the thrusters together (CTL-6, CTL-18)");
+    let c = switch(ctx, id, "RCS", true)?;
+    let with_rcs = c.torque_pos.as_ref().map(full).unwrap_or_default();
+    let force = c.force_pos.as_ref().map(full).unwrap_or_default();
+    let force_back = c.force_neg.as_ref().map(full).unwrap_or_default();
+    ctx.check(with_rcs[0] > OKTO_WHEEL && force.iter().chain(&force_back).all(|f| *f > 0.0), format!("RCS adds to its authority: torque {with_rcs:?} N m, force {force:?} N, {force_back:?} N the other way (CTL-5)"))?;
+    switch(ctx, id, "SAS", false)?;
+    let ut0 = f(&ctx.driver.status()?["ut"]);
+    let (_, a, during, b) = hold(ctx, json!({"pitch": 1.0}), 1.0)?;
+    let dv = vessel(&during, id)?;
+    let thrusts: Vec<f64> = blocks.iter().filter_map(|b| part(dv, *b).ok()).flat_map(|p| numbers(&p["rcs_thrust"])).collect();
+    ctx.check(thrusts.iter().any(|t| *t > 0.0) && thrusts.iter().all(|t| (0.0..=RCS_NOZZLE + 1e-6).contains(t)), format!("nozzles fire, none past its {RCS_NOZZLE} N: {thrusts:?}"))?;
+    let wheel = numbers(&part(dv, core)?["wheel_torque"]);
+    ctx.check((wheel[0] - OKTO_WHEEL).abs() < 1e-3, format!("the wheel still gives all its pitch ({wheel:?} N m)"))?;
+    let rcs_alpha = angular_acceleration(&a, &b);
+    let ratio = rcs_alpha[0] / wheel_alpha[0];
+    let expected = with_rcs[0] / OKTO_WHEEL;
+    ctx.metric("rcs_to_wheel_pitch_acceleration", format!("{ratio:.3}"));
+    ctx.check((ratio / expected - 1.0).abs() < 0.1, format!("it turns about pitch {ratio:.3} times as fast as on the wheel alone: as its authority grew ({expected:.3}), full input asks for all of it"))?;
+    let others = rcs_alpha[1].abs().max(rcs_alpha[2].abs());
+    ctx.check(others < 0.05 * rcs_alpha[0], format!("and about pitch only ({rcs_alpha:?} rad/s², CTL-16)"))?;
+    // A moment for the answer that lets go to be applied and booked.
+    until_ut(ctx, b.ut + 0.5)?;
+    let ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    let ut = f(&ctx.driver.status()?["ut"]);
+    let spent = full_tank - ui.amount(id, "Hydrazine", ut);
+    ctx.metric("hydrazine_for_one_second_of_pitch_l", format!("{spent:.4}"));
+    ctx.check(spent > 0.0, format!("VESSEL_TANKS: the Stratus-V's hydrazine fell by {spent:.4} L since UT {ut0:.2} (ENG-19)"))?;
+    ctx.check(ui.amount(id, "Hydrazine", ut + 10.0) == ui.amount(id, "Hydrazine", ut), "and stops falling when the nozzles stop")?;
+    switch(ctx, id, "SAS", true)?;
+    settle(ctx, "SAS stopping the turn")?;
+
+    ctx.step("translation: RCS pushes the vessel and turns it by nothing (CTL-16, CTL-19)");
+    switch(ctx, id, "SAS", false)?;
+    let mass = f(&vessel(&nova(ctx, "vessels", json!({}))?, id)?["server_mass"]);
+    // Right (+x), KSP's up (-y: the dorsal side), forward (+z).
+    for (axis, sign, input, name) in [(0, 1.0, json!({"x": 1.0}), "right"), (1, -1.0, json!({"y": -1.0}), "up (stock's translate-up key)"), (2, 1.0, json!({"z": 1.0}), "forward")] {
+        let (before, a, _, b) = hold(ctx, input, 1.0)?;
+        let wanted = if sign > 0.0 { force[axis] } else { -force_back[axis] } / mass;
+        // Less what stock reads at rest in orbit (a few mm/s²).
+        let push = minus(b.push, before.push);
+        let along = push[axis];
+        let across = (0..3).filter(|i| *i != axis).map(|i| push[i].abs()).fold(0.0, f64::max);
+        ctx.check(
+            (along / wanted - 1.0).abs() < 0.1 && across < 0.1 * wanted.abs(),
+            format!("{name}: KSP accelerates it {along:+.4} m/s² that way ({wanted:+.4}: the authority over the mass), {across:.4} across ({push:?}; {:?} at the start)", before.push),
+        )?;
+        let spin = norm3(b.turn);
+        ctx.check(spin < 0.02, format!("{name}: it does not turn ({spin:.4} rad/s; {:.4} at the start)", norm3(a.turn)))?;
+    }
+
+    ctx.step("a kick under SAS: let go, and it settles on the attitude it has then (CTL-9, CTL-10)");
+    switch(ctx, id, "SAS", true)?;
+    settle(ctx, "SAS stopping the drift")?;
+    nova(ctx, "input", json!({"pitch": 1.0}))?;
+    let t0 = f(&ctx.driver.status()?["ut"]);
+    until_ut(ctx, t0 + 0.5)?;
+    nova(ctx, "input", json!({"clear": true}))?;
+    let released = motion(ctx)?;
+    let mut worst: f64 = 0.0;
+    let mut peak: f64 = 0.0;
+    loop {
+        let m = motion(ctx)?;
+        let off = degrees_between(m.rotation, released.rotation);
+        peak = peak.max(off);
+        if m.ut >= released.ut + 2.0 {
+            worst = worst.max(off);
+        }
+        if m.ut >= released.ut + 4.0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ctx.metric("kick_rate_rad_s", format!("{:.4}", norm3(released.turn)));
+    ctx.metric("kick_peak_deg", format!("{peak:.3}"));
+    ctx.metric("kick_after_2s_worst_deg", format!("{worst:.3}"));
+    ctx.check(peak > 0.5, format!("the kick turned it ({:.4} rad/s at release, {peak:.3}° at most)", norm3(released.turn)))?;
+    ctx.check(worst < 0.5, format!("from 2 s after release it stays within 0.5° of the attitude it was let go at ({worst:.3}° at worst)"))?;
+    let end = settle(ctx, "SAS holding")?;
+    ctx.check(norm3(end.turn) < 0.002, "and is still")?;
+
+    ctx.step("the engine burns under SAS: its gimbal steers and the heading holds (CTL-15, ENG-17)");
+    let held = motion(ctx)?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_vessels(ctx, "thrust on the LV-T45", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    let (deflection, drift, _) = burn_for(ctx, id, engine, held.rotation, 3.0)?;
+    ctx.metric("gimbal_deflection_max_rad", format!("{deflection:.5}"));
+    ctx.metric("burn_heading_drift_deg", format!("{drift:.3}"));
+    ctx.check(deflection > 0.0 && deflection <= LVT45_GIMBAL_DEG.to_radians() + 1e-9, format!("the gimbal stands off centre, within its {LVT45_GIMBAL_DEG}° ({deflection:.5} rad at most)"))?;
+    ctx.check(drift < 0.5, format!("and the heading holds through 3 s at full thrust ({drift:.3}° at most)"))?;
+
+    // The craft's centre of mass is off the engine's thrust line (the
+    // Stratus-V hangs on one side), so the engine leans it, by more than
+    // the wheel can hold. With SAS off only the gimbal can cancel that
+    // (CTL-15), and only a deflection turned the right way does: one
+    // turned the wrong way would double the lean.
+    ctx.step("with SAS off the gimbal alone cancels the engine's lean: the gimbal's sign is the server's");
+    set_throttle(ctx, 0.0)?;
+    switch(ctx, id, "SAS", false)?;
+    let start = motion(ctx)?;
+    set_throttle(ctx, 1.0)?;
+    wait_vessels(ctx, "thrust on the LV-T45 again", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    let (deflection, _, turn) = burn_for(ctx, id, engine, start.rotation, 2.0)?;
+    set_throttle(ctx, 0.0)?;
+    ctx.metric("unheld_burn_turn_rad_s", format!("{turn:.4}"));
+    let end = motion(ctx)?;
+    ctx.check(deflection > 0.0 && turn < 0.02, format!("2 s at full thrust leave it turning at {turn:.4} rad/s at most (gimbal {deflection:.5} rad at most; {:.4} rad/s before, {:?} after)", norm3(start.turn), end.turn))?;
+    let ut = f(&ctx.driver.status()?["ut"]);
+    let ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    ctx.check(ui.amount(id, "Hydrazine", ut) <= full_tank - spent, "hydrazine never comes back")?;
     finish(ctx, log_from, warnings)
 }
