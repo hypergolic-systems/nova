@@ -858,7 +858,8 @@ fn a_bare_slender_body_is_unstable_in_pitch() {
     body.potential_backward_m2 = 0.0;
     body.crossflow_m2 = 0.0;
     for alpha in [1.0, 3.0, 5.0] {
-        // The air from below (−Z): the nose turning to +Z, about +X, turns
+        // The vessel moving toward −Z (its top, as KSP has it), the air
+        // meets it from that side: the nose turning to +Z, about +X, turns
         // it further from the flow.
         let v = velocity(170.0, alpha, 0.0);
         let (f, m) = vessel_forces(&model, v, [0.0; 3], [0.0; 3]);

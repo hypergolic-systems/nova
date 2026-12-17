@@ -160,12 +160,13 @@ const STALL_STEP_DEG: f64 = 0.5;
 const STALL_STEPS: usize = 180;
 /// The Mach knot 0 is evaluated at (no air moves at Mach 0; the curves
 /// are flat between the knots 0 and 0.3, so only the Reynolds number
-/// differs).
+/// differs), and the least Mach a Mach derivative is taken from.
 const LEAST_MACH: f64 = 0.01;
 /// The trim's search (FAR's): α within ±30°, by the secant method from
-/// 0° and 2°, to a lift coefficient within 1e-9 of the one needed.
+/// 0° and 2° held to a bracket once there is one, to a lift coefficient
+/// within 1e-9 of the one needed.
 const TRIM_LIMIT_RAD: f64 = std::f64::consts::PI / 6.0;
-const TRIM_STEPS: usize = 50;
+const TRIM_STEPS: usize = 100;
 const TRIM_TOLERANCE: f64 = 1e-9;
 /// The eigenvalue solver's iteration bound (Decision 17).
 const SCHUR_MAX_ITERATIONS: usize = 1000;
@@ -533,8 +534,11 @@ impl Point<'_> {
         )
     }
 
-    /// The α (rad) within ±30° whose lift carries `weight_n`; `None` where
-    /// the secant method finds none.
+    /// The α (rad) within ±30° whose lift carries `weight_n`: the secant
+    /// method from 0° and 2°, each step held to ±30°, and once two α have
+    /// been found on either side of the root, kept between them (a step
+    /// that leaves them is a bisection). `None` where no α within ±30° is
+    /// found in [`TRIM_STEPS`] steps.
     fn trim(&self, weight_n: f64) -> Option<f64> {
         let need = ratio(weight_n, self.qs(self.mach * self.sound));
         if !(weight_n > 0.0 && need > 0.0) {
@@ -544,18 +548,45 @@ impl Point<'_> {
         let tolerance = TRIM_TOLERANCE * need.max(1.0);
         let (mut a0, mut a1) = (0.0, 2f64.to_radians());
         let (mut f0, mut f1) = (f(a0), f(a1));
+        // The α at which the lift is short of the need and over it.
+        let mut bracket: (Option<f64>, Option<f64>) = (None, None);
+        let note = |a: f64, fa: f64, bracket: &mut (Option<f64>, Option<f64>)| {
+            if fa < 0.0 {
+                bracket.0 = Some(a);
+            } else if fa > 0.0 {
+                bracket.1 = Some(a);
+            }
+        };
+        note(a0, f0, &mut bracket);
+        note(a1, f1, &mut bracket);
         for _ in 0..TRIM_STEPS {
             if f1.abs() <= tolerance {
+                return Some(a1);
+            }
+            let secant = a1 - f1 * (a1 - a0) / (f1 - f0);
+            let next = match bracket {
+                (Some(lo), Some(hi)) => {
+                    let (l, h) = if lo < hi { (lo, hi) } else { (hi, lo) };
+                    if secant.is_finite() && secant > l && secant < h {
+                        secant
+                    } else {
+                        0.5 * (lo + hi)
+                    }
+                }
+                _ if secant.is_finite() => secant.clamp(-TRIM_LIMIT_RAD, TRIM_LIMIT_RAD),
+                _ => return None,
+            };
+            if next == a1 {
                 break;
             }
-            let next = a1 - f1 * (a1 - a0) / (f1 - f0);
-            if !(next.is_finite() && next.abs() <= TRIM_LIMIT_RAD) {
+            let fn_ = f(next);
+            if !fn_.is_finite() {
                 return None;
             }
-            (a0, f0, a1) = (a1, f1, next);
-            f1 = f(a1);
+            note(next, fn_, &mut bracket);
+            (a0, f0, a1, f1) = (a1, f1, next, fn_);
         }
-        (f1.abs() <= tolerance && a1.abs() <= TRIM_LIMIT_RAD).then_some(a1)
+        (f1.abs() <= tolerance).then_some(a1)
     }
 
     /// [`Derivatives`] at `alpha` (β 0), by central differences.
@@ -571,11 +602,17 @@ impl Point<'_> {
             self.longitudinal(self.mach, alpha + h),
             self.longitudinal(self.mach, alpha - h),
         );
-        let (mhi, mlo) = (
-            self.longitudinal(self.mach + MACH_STEP, alpha),
-            self.longitudinal((self.mach - MACH_STEP).max(0.0), alpha),
+        // Never below the least Mach the evaluator makes a force at: near
+        // Mach 0 the difference is one-sided toward the faster flow.
+        let (m_hi, m_lo) = (
+            self.mach + MACH_STEP,
+            (self.mach - MACH_STEP).max(LEAST_MACH),
         );
-        let dm = self.mach + MACH_STEP - (self.mach - MACH_STEP).max(0.0);
+        let (mhi, mlo) = (
+            self.longitudinal(m_hi, alpha),
+            self.longitudinal(m_lo, alpha),
+        );
+        let dm = m_hi - m_lo;
         // Side force, rolling, yawing moment; and the normal force and
         // pitching moment.
         let coefficients = |be: f64, rates: [f64; 3]| {
@@ -669,13 +706,13 @@ struct Steady {
 /// - `u̇ = X_w w + X_u u − W₀ q − g cos θ₀ θ`
 /// - `q̇ = M_w w + M_u u + M_q q`, `θ̇ = q`
 ///
-/// The force and moment derivatives in `u` and `w` are the exact
-/// linearisation of `Q S C(M, α)` (Nelson's forms at α 0): the body-axis
-/// `C_X = C_L sin α − C_D cos α`, `C_Z = −C_L cos α − C_D sin α` and `C_m`
-/// change with the speed (`2C/V`, and `M·∂C/∂M / V`) by `cos α` per unit
-/// `u` and `−sin α/V` in α, and with α by `cos α/V` per unit `w`; the
-/// moment has no `2C_m/V`, being held trimmed by the controls (Nelson's
-/// `C_m0 = 0`). `Z_q =
+/// The force derivatives in `u` and `w` linearise `Q S C(M, α)` (Nelson's
+/// forms at α 0) for the body-axis `C_X = C_L sin α − C_D cos α` and `C_Z
+/// = −C_L cos α − C_D sin α`: with the speed (`(2C + M·∂C/∂M)/V`) by
+/// `∂V/∂u = cos α` and `∂V/∂w = sin α`, and with α (`∂C/∂α`) by `∂α/∂u =
+/// −sin α/V` and `∂α/∂w = cos α/V`. The moment's are the same with `C_m`
+/// itself taken as 0, held trimmed by the controls (Nelson's `C_m0 = 0`;
+/// only the lift is trimmed here). `Z_q =
 /// C_Zq·(c/2V)·QS/m`, `M_q = C_mq·(c/2V)·QSc/I_y`. Left out: `X_q` and
 /// `M_ẇ` (no derivatives for them), and the products of inertia other than
 /// `I_xz`.
@@ -695,19 +732,26 @@ fn longitudinal_matrix(s: &Steady, d: &Derivatives) -> [[f64; 4]; 4] {
     let du = |coef: f64, coef_m: f64, coef_a: f64, k: f64| {
         k * ((2.0 * coef + s.mach * coef_m) / v * ca - coef_a * sa / v)
     };
-    let dw = |coef_a: f64, k: f64| k * coef_a * ca / v;
+    let dw = |coef: f64, coef_m: f64, coef_a: f64, k: f64| {
+        k * ((2.0 * coef + s.mach * coef_m) / v * sa + coef_a * ca / v)
+    };
     let (km, ki) = (s.qs / s.mass, s.qs * c / s.inertia.iy);
     let (sth, cth) = (sa, ca);
     [
         [
-            dw(cz_a, km),
+            dw(cz, cz_m, cz_a, km),
             du(cz, cz_m, cz_a, km),
             u0 + d.cz_q * c / (2.0 * v) * km,
             -s.g * sth,
         ],
-        [dw(cx_a, km), du(cx, cx_m, cx_a, km), -w0, -s.g * cth],
         [
-            dw(d.cm_alpha, ki),
+            dw(cx, cx_m, cx_a, km),
+            du(cx, cx_m, cx_a, km),
+            -w0,
+            -s.g * cth,
+        ],
+        [
+            dw(0.0, d.cm_mach, d.cm_alpha, ki),
             // The pitching moment is trimmed by the controls (only the
             // lift is trimmed here, as FAR does), so no `2C_m/V`: Nelson's
             // `M_u` from `M·∂C_m/∂M`.
@@ -1151,7 +1195,7 @@ mod tests {
     /// is adapted to that (plan rules): every other mode is damped and the
     /// spiral is slower than a tenth of the roll mode.
     #[test]
-    fn a_stable_rocket_has_damped_modes() {
+    fn a_finned_rocket_s_modes_are_damped_but_a_slow_spiral() {
         let a = analyse(&rocket(-2.5), &[stage(0.0, 0.0)], &condition(0.5, 5.0));
         assert!(a.trimmed);
         let names: Vec<&str> = a.modes.iter().map(|m| m.name).collect();
@@ -1367,6 +1411,77 @@ mod tests {
         });
         let a = analyse(&model, &[], &condition(0.3, 0.0));
         assert!(a.lift_n > 0.0, "{}", a.lift_n);
+    }
+
+    /// A cylinder 6 m long and 1.25 m across, alone.
+    fn bare_cylinder() -> Model {
+        build(&VesselShape {
+            parts: vec![AeroPart {
+                id: 1,
+                parent: 0,
+                pose: Pose::IDENTITY,
+                shape: Some(Arc::new(cylinder(0.625, 6.0, 32))),
+                wing: None,
+                canopy: None,
+            }],
+            controlled: false,
+        })
+    }
+
+    /// Near Mach 0 the Mach derivatives are taken where the evaluator
+    /// makes a force: at Mach 0.03 they are finite and small beside the
+    /// coefficients (a change of a whole Mach number changes each by less
+    /// than itself), not a coefficient over the step to Mach 0. At 2°: at
+    /// a greater α the crossflow's drag crisis (FAR's Reynolds curve, audit
+    /// row 12) makes the lift's change with speed this slow a real one.
+    #[test]
+    fn mach_derivatives_near_mach_0_are_small() {
+        let model = bare_cylinder();
+        let c = condition(0.03, 2.0);
+        let a = analyse(&model, &[], &c);
+        let qs =
+            0.5 * AIR.density_kg_m3 * (0.03 * AIR.speed_of_sound_m_s).powi(2) * a.reference.area_m2;
+        let (cl, cd) = (a.lift_n / qs, a.drag_n / qs);
+        let d = a.derivatives;
+        assert!(cl > 0.0 && cd > 0.0, "{cl} {cd}");
+        assert!(
+            d.cl_mach.is_finite() && d.cl_mach.abs() < cl,
+            "{} {cl}",
+            d.cl_mach
+        );
+        assert!(
+            d.cd_mach.is_finite() && d.cd_mach.abs() < cd,
+            "{} {cd}",
+            d.cd_mach
+        );
+        assert!(d.cm_mach.is_finite());
+    }
+
+    /// The trim finds an α the secant method steps past the bound from: a
+    /// wingless cylinder, whose lift is small near 0° and grows, at the
+    /// weight its lift carries at 20°.
+    #[test]
+    fn a_body_needing_twenty_degrees_trims() {
+        let model = bare_cylinder();
+        let c = condition(0.5, 0.0);
+        let at20 = analyse(&model, &[], &condition(0.5, 20.0)).lift_n;
+        let mass = at20 / c.gravity_m_s2;
+        let stage = StageMasses {
+            stage: 0,
+            start: vec![MassPoint {
+                part: 1,
+                mass_kg: mass,
+                position: [0.0; 3],
+            }],
+            end: Vec::new(),
+        };
+        let a = analyse(&model, &[stage], &c);
+        assert!(a.trimmed, "{a:?}");
+        assert!(
+            (a.trim_alpha_deg - 20.0).abs() < 1e-3,
+            "{}",
+            a.trim_alpha_deg
+        );
     }
 
     /// Review Focus 2: in a vacuum, at rest, and with no stages, the
