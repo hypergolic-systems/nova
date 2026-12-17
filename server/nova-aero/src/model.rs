@@ -167,6 +167,13 @@ pub struct Model {
     pub reference_length_m: f64,
     /// The main axis toward the nose, in the vessel's (the root's) axes.
     pub axis: V3,
+    /// The nose's coordinate along `axis` in the vessel's axes (the
+    /// solid's `+axis` end; 0 with no solid): [`Model::area`]'s distances
+    /// are measured back from it.
+    pub nose_m: f64,
+    /// Twice the largest half-wing's semispan (a whole wing tip to tip), 0
+    /// with no wings: the reference span (`crate::stability`).
+    pub span_m: f64,
     /// In the order of `VesselShape::parts`.
     pub parts: Vec<PartModel>,
     /// Each part's rest pose relative to the root, in the order of

@@ -60,6 +60,8 @@ struct Body {
     exposures: Vec<Exposure>,
     length_m: f64,
     axis: V3,
+    /// The nose's coordinate along `axis` (0 with no slices).
+    nose_m: f64,
     area: Vec<(f64, f64)>,
 }
 
@@ -90,6 +92,11 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32, axis: Option<usize
         exposures,
         length_m: s.length_m,
         axis,
+        nose_m: if s.area.is_empty() {
+            0.0
+        } else {
+            s.x0 + 0.5 * s.dx
+        },
         area,
     }
 }
@@ -275,13 +282,15 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
             shielded: shaped[i] && wetted_m2 <= 0.0,
         });
     }
-    let wings = wing_coeffs(vessel, body.axis, &body.exposures, &alone_wetted);
+    let (wings, span_m) = wing_coeffs(vessel, body.axis, &body.exposures, &alone_wetted);
     for (p, w) in parts.iter_mut().zip(wings) {
         p.wing = w;
     }
     Model {
         reference_length_m: body.length_m,
         axis: body.axis,
+        nose_m: body.nose_m,
+        span_m,
         parts,
         poses: vessel.parts.iter().map(|p| p.pose).collect(),
         area: body.area,

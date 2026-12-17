@@ -384,12 +384,15 @@ fn overlap(points: &[V3], dir: V3, lo: f64, hi: f64) -> f64 {
 /// (Decision 10): `clamp(exposed wetted / alone wetted, 0, 1)`, and 1 where
 /// the part has no wetted area alone to judge by (no shape: the wing keeps
 /// its lift, Review Focus 1).
+///
+/// Besides, the reference span (`crate::stability`): twice the largest
+/// half-wing's semispan (a whole wing's `b` tip to tip), 0 with no wings.
 pub fn wing_coeffs(
     vessel: &VesselShape,
     model_axis: V3,
     exposures: &[Exposure],
     alone_wetted: &[f64],
-) -> Vec<Option<WingCoeffs>> {
+) -> (Vec<Option<WingCoeffs>>, f64) {
     let parts = &vessel.parts;
     let panels: Vec<Option<Panel>> = parts
         .iter()
@@ -489,7 +492,12 @@ pub fn wing_coeffs(
         })
         .collect();
 
-    parts
+    let span_m = halves
+        .iter()
+        .map(|h| 2.0 * h.semispan_m)
+        .filter(|s| s.is_finite())
+        .fold(0.0, f64::max);
+    let coeffs = parts
         .iter()
         .enumerate()
         .map(|(i, _)| {
@@ -521,7 +529,8 @@ pub fn wing_coeffs(
                 ac_supersonic: p.ac_supersonic,
             })
         })
-        .collect()
+        .collect();
+    (coeffs, span_m)
 }
 
 #[cfg(test)]
@@ -585,6 +594,7 @@ mod tests {
             &vec![Exposure::default(); n],
             &vec![0.0; n],
         )
+        .0
     }
 
     /// One panel on a body: its coefficients.

@@ -421,6 +421,8 @@ fn finned() -> Model {
     Model {
         reference_length_m: 10.0,
         axis: [0.0, 1.0, 0.0],
+        nose_m: 5.0,
+        span_m: 0.0,
         parts,
         poses,
         area: Vec::new(),
@@ -791,6 +793,8 @@ fn a_canopy_off_the_axis_gives_its_moment_about_the_centre_of_mass() {
     let model = Model {
         reference_length_m: 3.0,
         axis: [0.0, 1.0, 0.0],
+        nose_m: 0.0,
+        span_m: 0.0,
         parts: vec![canopy_part()],
         poses: vec![pose],
         area: Vec::new(),

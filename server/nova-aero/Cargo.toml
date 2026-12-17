@@ -11,6 +11,8 @@ name = "nova_aero"
 path = "src/lib.rs"
 
 [dependencies]
+# The stability analysis's eigenvalues (plan Decision 17), in `stability` only.
+nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 parry3d-f64 = { version = "0.31", features = ["enhanced-determinism"] }
