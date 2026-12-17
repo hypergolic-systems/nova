@@ -7,7 +7,7 @@
 use crate::body::body_coeffs;
 use crate::curve::MachCurve;
 use crate::geometry::{PartShape, Pose, MAX_TRIANGLES_PER_VESSEL, V3};
-use crate::sections::sections;
+use crate::sections::{longest_axis, sections};
 use crate::voxel::{exposure, voxelise, Exposure, Grid, VoxelPart};
 use crate::wing::wing_coeffs;
 use std::collections::BTreeMap;
@@ -233,7 +233,9 @@ struct Body {
     area: Vec<(f64, f64)>,
 }
 
-fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
+/// The body as [`Body`] says, its main axis the grid axis `axis` gives, or
+/// the solid's longest extent with none.
+fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32, axis: Option<usize>) -> Body {
     let voxel_parts: Vec<VoxelPart> = parts
         .iter()
         .enumerate()
@@ -241,7 +243,8 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
         .collect();
     let grid = voxelise(&voxel_parts, budget);
     let exposures = exposure(&grid, parts.len());
-    let s = sections(&grid, &exposures);
+    let axis = axis.unwrap_or_else(|| longest_axis(&grid));
+    let s = sections(&grid, &exposures, axis);
     let coeffs = body_coeffs(&grid, &s, &exposures);
     let mut axis = [0.0; 3];
     axis[s.axis] = 1.0;
@@ -261,6 +264,46 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
     }
 }
 
+/// The vessel's main axis (FAR's, study §2.1.1, `VehicleAerodynamics.cs`
+/// 468–582): a vote of the shaped parts that are not wings, each giving
+/// its +Y in the vessel's axes, componentwise in magnitude, times the
+/// volume of its shape's bounding box; the grid axis with the most wins,
+/// ties to Y, then X, then Z. `None` (the solid's longest extent) where no
+/// part votes. A wider than long craft (a flying wing, a glider) so keeps
+/// its fuselage's axis.
+///
+/// FAR takes a surface-attached part's vote from its attach node's
+/// orientation; here every part votes by its own +Y, a radially attached
+/// part (a side tank, a pod on a pylon) included. A known departure, for
+/// the comparison with FAR (Task 13a).
+fn main_axis(vessel: &VesselShape, taken: &[Option<(&PartShape, Pose)>]) -> Option<usize> {
+    let mut votes = [0.0f64; 3];
+    for (part, t) in vessel.parts.iter().zip(taken) {
+        let Some((shape, pose)) = t else { continue };
+        if part.wing.is_some() {
+            continue;
+        }
+        let Some((lo, hi)) = shape.bounds() else {
+            continue;
+        };
+        let volume = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
+        let up = pose.rotate([0.0, 1.0, 0.0]);
+        for (v, u) in votes.iter_mut().zip(up) {
+            let w = u.abs() * volume;
+            if w.is_finite() {
+                *v += w;
+            }
+        }
+    }
+    let mut axis = 1;
+    for a in [0, 2] {
+        if votes[a] > votes[axis] {
+            axis = a;
+        }
+    }
+    (votes[axis] > 0.0).then_some(axis)
+}
+
 /// A part by itself (Decision 11): what [`alone`] gives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alone {
@@ -276,7 +319,7 @@ pub struct Alone {
 /// only, so a server may keep it for each part and shape state across
 /// rebuilds and hand it to [`build_with`].
 pub fn alone(shape: &PartShape) -> Alone {
-    let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS);
+    let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS, None);
     let wetted_m2 = body.exposures.first().map_or(0.0, |e| e.wetted_m2);
     let coeffs = body
         .coeffs
@@ -336,7 +379,7 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) 
     } else {
         BUDGET_DEBRIS
     };
-    let body = body_of(&taken, budget);
+    let body = body_of(&taken, budget, main_axis(vessel, &taken));
 
     let mut shaped: Vec<bool> = taken.iter().map(Option::is_some).collect();
     for &i in &body.grid.left_out {
@@ -710,7 +753,11 @@ mod tests {
             })
             .collect();
         let grid = voxelise(&voxel_parts, BUDGET_CONTROLLED);
-        let s = sections(&grid, &exposure(&grid, parts.len()));
+        let s = sections(
+            &grid,
+            &exposure(&grid, parts.len()),
+            crate::sections::longest_axis(&grid),
+        );
         let mut pulled = false;
         for forward in [true, false] {
             let (pressure, _) = pressure_curves(&grid, &s, forward);
@@ -959,6 +1006,77 @@ mod tests {
         ]));
         assert_eq!(unshaped.unshaped, vec![2]);
         assert_eq!(unshaped.parts[1].wing.as_ref().unwrap().exposure, 1.0);
+    }
+
+    /// A rotation of `deg` about +Z.
+    fn about_z(deg: f64, position: V3) -> Pose {
+        let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+        Pose {
+            position,
+            rotation: [0.0, 0.0, s, c],
+        }
+    }
+
+    /// A wing panel whose shape is `plate(span, chord, thickness)`.
+    fn panel_part(id: u32, span: f64, chord: f64, pose: Pose) -> AeroPart {
+        AeroPart {
+            wing: Some(WingPlanform {
+                span_m: span,
+                root_chord_m: chord,
+                tip_chord_m: chord,
+                sweep_deg: 0.0,
+                incidence_deg: 0.0,
+                root_offset_m: [0.0; 3],
+                mirrored: false,
+            }),
+            ..part(id, Some(plate(span, chord, 0.1)), pose)
+        }
+    }
+
+    /// Study §2.1.1 (FAR's vote of the parts that are not wings): a flying
+    /// wing, wider than it is long, keeps its fuselage's axis, and its
+    /// halves stay half-wings; a rocket is along Y; a fuselage turned along
+    /// X, under wings spanning ±Y beyond its length, is along X.
+    #[test]
+    fn the_main_axis_is_the_fuselage_s_not_the_longest_extent() {
+        let y = [0.0, 1.0, 0.0];
+        // A 2 m fuselage along Y with 4 m wings each side.
+        let flying_wing = build(&vessel(vec![
+            part(1, Some(cylinder(0.5, 2.0, 32)), at(0.0)),
+            panel_part(2, 4.0, 1.5, about_z(0.0, [-0.5, 0.0, 0.0])),
+            panel_part(3, 4.0, 1.5, about_y(180.0, [0.5, 0.0, 0.0])),
+        ]));
+        assert_eq!(flying_wing.axis, y);
+        for p in &flying_wing.parts[1..] {
+            let w = p.wing.as_ref().unwrap();
+            assert!(
+                (w.aspect_ratio - 2.0 * 16.0 / 6.0).abs() < 1e-12,
+                "AR {}",
+                w.aspect_ratio
+            );
+        }
+        // A rocket.
+        let rocket = build(&vessel(vec![
+            part(1, Some(frustum(0.625, 0.0, 2.0, 3.5, 32)), at(0.0)),
+            part(2, Some(cylinder(0.625, 4.0, 32)), at(0.0)),
+        ]));
+        assert_eq!(rocket.axis, y);
+        // A fuselage turned along X, 2 m, under 3 m wings spanning ±Y.
+        let turned = build(&vessel(vec![
+            part(1, Some(cylinder(0.5, 2.0, 32)), about_z(90.0, [0.0; 3])),
+            panel_part(2, 3.0, 1.0, about_z(90.0, [0.0, -0.5, 0.0])),
+            panel_part(3, 3.0, 1.0, about_z(-90.0, [0.0, 0.5, 0.0])),
+        ]));
+        assert_eq!(turned.axis, [1.0, 0.0, 0.0]);
+        // Both are sliced along the fuselage, not across the span (9 m and
+        // 7 m), which the longest extent would have chosen.
+        for m in [&flying_wing, &turned] {
+            assert!(
+                m.reference_length_m < 2.5,
+                "length {}",
+                m.reference_length_m
+            );
+        }
     }
 
     /// A 50-part vessel of 4 distinct shapes (`cargo test --release -p

@@ -145,9 +145,40 @@ pub(crate) fn centre(grid: &Grid, ijk: [usize; 3]) -> V3 {
     p
 }
 
-/// The main axis (the longest extent of the solid, ties to Y, then X, then
-/// Z) and the solid's layers along it; `None` with no solid.
-fn span(grid: &Grid) -> Option<Span> {
+/// The grid axis the solid is longest along (ties to Y, then X, then Z);
+/// Y with no solid. The main axis of a part by itself, and of a vessel
+/// whose parts give no other ([`crate::model`]).
+pub fn longest_axis(grid: &Grid) -> usize {
+    let mut lo = [usize::MAX; 3];
+    let mut hi = [0usize; 3];
+    let mut any = false;
+    for c in 0..grid.len() {
+        if grid.solid(c) <= 0.0 {
+            continue;
+        }
+        any = true;
+        let ijk = coords(grid, c);
+        for a in 0..3 {
+            lo[a] = lo[a].min(ijk[a]);
+            hi[a] = hi[a].max(ijk[a]);
+        }
+    }
+    if !any {
+        return 1;
+    }
+    let extent = |a: usize| hi[a] - lo[a];
+    let mut axis = 1;
+    for a in [0, 2] {
+        if extent(a) > extent(axis) {
+            axis = a;
+        }
+    }
+    axis
+}
+
+/// The solid's layers along grid axis `axis` (0 X, 1 Y, 2 Z); `None` with
+/// no solid.
+fn span(grid: &Grid, axis: usize) -> Option<Span> {
     let mut lo = [usize::MAX; 3];
     let mut hi = [0usize; 3];
     let mut mass = 0.0;
@@ -168,13 +199,6 @@ fn span(grid: &Grid) -> Option<Span> {
     }
     if mass <= 0.0 {
         return None;
-    }
-    let extent = |a: usize| hi[a] - lo[a];
-    let mut axis = 1;
-    for a in [0, 2] {
-        if extent(a) > extent(axis) {
-            axis = a;
-        }
     }
     Some(Span {
         axis,
@@ -391,14 +415,17 @@ fn far_smooth(area: &[f64], k: &[f64], dx: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>
     (smoothed, d1, d2)
 }
 
-/// The slices of `grid` across its main axis, nose first (the +axis end).
-/// `parts` are the parts' exposures, indexed as the grid's owners: a
-/// crossing or owner beyond them takes no share.
-pub fn sections(grid: &Grid, parts: &[Exposure]) -> Sections {
+/// The slices of `grid` across grid axis `axis` (0 X, 1 Y, 2 Z; the main
+/// axis is the caller's to choose, [`longest_axis`] for a part by itself),
+/// nose first (the +axis end). An axis beyond Z is taken as
+/// [`longest_axis`]. `parts` are the parts' exposures, indexed as the
+/// grid's owners: a crossing or owner beyond them takes no share.
+pub fn sections(grid: &Grid, parts: &[Exposure], axis: usize) -> Sections {
     let dx = grid.cell_m;
-    let Some(sp) = span(grid) else {
+    let axis = if axis < 3 { axis } else { longest_axis(grid) };
+    let Some(sp) = span(grid, axis) else {
         return Sections {
-            axis: 1,
+            axis,
             forward: true,
             dx,
             x0: 0.0,
@@ -602,7 +629,7 @@ pub fn wave_drag_m2(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> (f64
 /// where the cuts are normal); none with no slices.
 fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec<Vec<f64>> {
     let n = s.area.len();
-    let Some(sp) = span(grid).filter(|sp| sp.axis == s.axis && sp.hi - sp.lo + 1 == n) else {
+    let Some(sp) = span(grid, s.axis).filter(|sp| sp.hi - sp.lo + 1 == n) else {
         return Vec::new();
     };
     if n == 0 {
@@ -1183,7 +1210,7 @@ mod tests {
             })
             .collect();
         let grid = voxelise(&voxel_parts, budget);
-        let s = sections(&grid, &exposure(&grid, parts.len()));
+        let s = sections(&grid, &exposure(&grid, parts.len()), longest_axis(&grid));
         (grid, s)
     }
 
@@ -1574,7 +1601,7 @@ mod tests {
     #[test]
     fn an_empty_grid_has_no_sections() {
         let grid = voxelise(&[], VESSEL);
-        let s = sections(&grid, &[]);
+        let s = sections(&grid, &[], longest_axis(&grid));
         assert!(s.area.is_empty() && s.share.is_empty());
         assert_eq!(s.length_m, 0.0);
         assert_eq!(wave_drag_m2(&grid, &s, 1.5, true), (0.0, Vec::new()));

@@ -366,8 +366,7 @@ fn overlap(points: &[V3], dir: V3, lo: f64, hi: f64) -> f64 {
 /// mid-chord points along its span direction (so panels joined chordwise
 /// add area, not span), and its aspect ratio `2b²/S`, reflected across the
 /// body (Decision 9). A group whose ends lie on both sides of the vessel's
-/// centre (the point of `model_axis`, through the vessel's origin, nearest
-/// the group's centre, projected on the span line), each by more than
+/// centre (its origin, projected on the span line), each by more than
 /// [`WHOLE_WING_MARGIN`] of `b` and at least [`WHOLE_WING_MARGIN_M`], is a
 /// whole wing (two halves joined to each other across the centreline): `b`
 /// is tip to tip and its aspect ratio `b²/S`. Which way a panel's span
@@ -436,8 +435,9 @@ pub fn wing_coeffs(
         } else {
             longest
         };
-        // Where the vessel's centre is on the span line.
-        let centre = dot(scale(axis, dot(ac, axis)), span);
+        // The vessel's centre plane meets the span line at the vessel's
+        // origin's projection, 0, whichever way the line runs.
+        let centre = 0.0;
         let margin = (WHOLE_WING_MARGIN * b).max(WHOLE_WING_MARGIN_M);
         let whole = along.iter().any(|x| *x < centre - margin)
             && along.iter().any(|x| *x > centre + margin);
@@ -763,6 +763,20 @@ mod tests {
             let ar = c[1].as_ref().unwrap().aspect_ratio;
             assert!((ar - 2.0 * 4.0 * 4.0 / 4.0).abs() < 1e-12, "AR {ar}");
         }
+        // A half-wing spanning along the vessel's axis (a craft wider than
+        // long seen along its span) is still a half-wing: one side of the
+        // origin, whatever the axis.
+        let (sn, cs) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
+        let along_axis = Pose {
+            position: [0.0, -0.5, 0.0],
+            rotation: [0.0, 0.0, sn, cs],
+        };
+        let c = coeffs(vec![
+            body_part(1),
+            wing_part(2, 1, along_axis, planform(2.0, 1.0, 1.0, 0.0)),
+        ]);
+        let ar = c[1].as_ref().unwrap().aspect_ratio;
+        assert!((ar - 2.0 * 2.0 * 2.0 / 2.0).abs() < 1e-12, "AR {ar}");
         // Panels not joined to each other (both on the body) stay apart.
         let apart = vec![
             body_part(1),
