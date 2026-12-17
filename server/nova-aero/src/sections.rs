@@ -16,18 +16,14 @@ use crate::geometry::V3;
 use crate::voxel::{Exposure, Grid};
 use std::f64::consts::PI;
 
-/// The Gaussian smoothing's standard deviation for the sections' own
-/// smoothed area and derivatives, as a fraction of the length (study §2.2
-/// step 4, FAR's default; [`critical_mach`]'s roughness factor was calibrated
-/// on it).
+/// The Gaussian smoothing's standard deviation, as a fraction of the length
+/// (study §2.2 step 4, FAR's default), for the sections and for every cut
+/// wave drag is taken from. It is deliberate forgiveness, FAR's tuning: a
+/// craft is treated as if it were well faired, so the joints and steps
+/// between parts cost little while a blunt nose or a bare base still costs
+/// much. It takes about 12 % off a Sears–Haack body's drag against the
+/// closed form.
 const SIGMA_OF_LENGTH: f64 = 0.015;
-/// The wave drag's smoothing: one pass on the area of each cut, standard
-/// deviation `max(0.005 L, 2 dx)`, none on A″. FAR's 0.015 L with two passes
-/// on the area and one on A″ biases the drag low by about 12 % (a
-/// Sears–Haack body's, in units of L, whatever the voxels); this keeps the
-/// voxels' noise out of A″ at about 2.5 %.
-const WAVE_SIGMA_OF_LENGTH: f64 = 0.005;
-const WAVE_SIGMA_MIN_CELLS: f64 = 2.0;
 /// The kernel's half-width, in standard deviations.
 const KERNEL_SIGMAS: f64 = 3.0;
 /// The roll angles of the oblique cuts: θ = kπ/4.
@@ -209,9 +205,21 @@ fn kernel_for(length: f64, dx: f64) -> Vec<f64> {
     kernel(SIGMA_OF_LENGTH * length / dx)
 }
 
-/// The wave drag's kernel for a body of `length` cut at `dx`.
-fn wave_kernel(length: f64, dx: f64) -> Vec<f64> {
-    kernel((WAVE_SIGMA_OF_LENGTH * length / dx).max(WAVE_SIGMA_MIN_CELLS))
+/// FAR's smoothing of an area distribution (study §2.2 step 4): two passes
+/// of `k` on the area, central differences, one pass on A″, each holding the
+/// end values outside both ends. Returns the smoothed area, A′ and A″.
+fn far_smooth(area: &[f64], k: &[f64], dx: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    if area.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let ends = |v: &[f64]| (v[0], v[v.len() - 1]);
+    let (l0, r0) = ends(area);
+    let smoothed = smooth(&smooth(area, k, l0, r0), k, l0, r0);
+    let (l1, r1) = ends(&smoothed);
+    let (d1, d2) = differences(&smoothed, dx, l1, r1);
+    let (l2, r2) = ends(&d2);
+    let d2 = smooth(&d2, k, l2, r2);
+    (smoothed, d1, d2)
 }
 
 /// The slices of `grid` across its main axis, nose first (the +axis end).
@@ -337,16 +345,7 @@ pub fn sections(grid: &Grid, parts: &[Exposure]) -> Sections {
     }
 
     let length_m = n as f64 * dx;
-    // FAR's smoothing (study §2.2 step 4): σ = 0.015 L, two passes on the
-    // area, one on A″, each holding the end values outside both ends.
-    let k = kernel_for(length_m, dx);
-    let ends = |v: &[f64]| (v[0], v[v.len() - 1]);
-    let (l0, r0) = ends(&area);
-    let smoothed = smooth(&smooth(&area, &k, l0, r0), &k, l0, r0);
-    let (l1, r1) = ends(&smoothed);
-    let (d1, d2) = differences(&smoothed, dx, l1, r1);
-    let (l2, r2) = ends(&d2);
-    let d2 = smooth(&d2, &k, l2, r2);
+    let (smoothed, d1, d2) = far_smooth(&area, &kernel_for(length_m, dx), dx);
     let max_area_m2 = area.iter().cloned().fold(0.0, f64::max);
     Sections {
         axis,
@@ -407,10 +406,9 @@ fn principal(iuu: f64, iuv: f64, ivv: f64) -> (f64, (f64, f64)) {
 /// line), shared linearly between the two nearest bins; a bin's volume over
 /// `dx` is the projected area of that cut. The last slice is held behind the
 /// body (the wake), for as many slices again or until its oblique cuts are
-/// whole. Each roll angle's distribution is smoothed by one Gaussian pass of
-/// σ = max(0.005 L, 2 dx) and A″ not at all (lighter than [`sections`]'
-/// smoothing, which biases the drag low), and its drag is the discrete
-/// integral
+/// whole. Each roll angle's distribution is smoothed as [`sections`] smooths
+/// the area (FAR's forgiveness for joints, [`SIGMA_OF_LENGTH`]), and its drag
+/// is the discrete integral
 /// `D/q = −(dx²/2π) Σ_i Σ_j A″_i A″_j K(|i−j|)` with `K` the cell average of
 /// `ln|x − ξ|`. A cut ahead of the nose counts to slice 0, one behind the
 /// tail to the last. A Mach above [`MAX_WAVE_MACH`] is taken as it.
@@ -469,8 +467,9 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
         ));
     }
 
-    let k = wave_kernel(s.length_m, dx);
-    let pad = k.len() + 1;
+    let k = kernel_for(s.length_m, dx);
+    // Room ahead of the nose for three passes of the kernel.
+    let pad = 3 * k.len() + 1;
     let rolls = if beta == 0.0 { 1 } else { ROLLS };
     let mut out = Vec::with_capacity(rolls);
     for r in 0..rolls {
@@ -528,9 +527,7 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
             dist[(b - first) as usize] += cum;
         }
 
-        let right = *dist.last().unwrap_or(&0.0);
-        let smoothed = smooth(&dist, &k, 0.0, right);
-        let (_, d2) = differences(&smoothed, dx, 0.0, right);
+        let (_, _, d2) = far_smooth(&dist, &k, dx);
         let contributions = von_karman(&d2, dx);
         let mut per_slice = vec![0.0; n];
         for (e, c) in contributions.iter().enumerate() {
@@ -774,7 +771,8 @@ mod tests {
     }
 
     /// AERO-7: the Sears–Haack body, the least wave drag for its length and
-    /// volume, has its closed-form drag `D/q = 9π A_max² / (2 L²)`.
+    /// volume, has the drag of its distribution as smoothed for every craft,
+    /// near its closed form `D/q = 9π A_max² / (2 L²)`.
     #[test]
     fn a_sears_haack_body_has_its_closed_form_wave_drag() {
         let (l, r) = (10.0, 0.5);
@@ -793,14 +791,18 @@ mod tests {
             100.0 * (forward / want - 1.0),
             smoothed_sears_haack_drag(l, r, s.dx)
         );
-        assert!(close(forward, want, 0.05), "forward {forward}, want {want}");
-        // Diagnostic: the voxels against the exact distribution smoothed as
-        // the cuts are, which isolates the voxels' own error.
+        // The smoothing is deliberate forgiveness, FAR's tuning
+        // ([`SIGMA_OF_LENGTH`]), not error: it takes about 12 % off this
+        // body's drag. So the voxels are held to the exact distribution
+        // smoothed the same way, and the closed form only loosely (the
+        // integral itself is held to it in
+        // `the_discrete_integral_has_the_closed_form`).
         let reference = smoothed_sears_haack_drag(l, r, s.dx);
         assert!(
             close(forward, reference, 0.05),
             "forward {forward}, smoothed reference {reference}"
         );
+        assert!(close(forward, want, 0.15), "forward {forward}, want {want}");
         assert!(
             close(backward, forward, 0.02),
             "backward {backward}, forward {forward}"
@@ -817,16 +819,15 @@ mod tests {
     /// behind), smoothed as [`wave_drag_m2`] smooths a cut, and its drag.
     fn smoothed_sears_haack_drag(l: f64, r: f64, dx: f64) -> f64 {
         let n = (l / dx).round() as usize;
-        let k = wave_kernel(l, dx);
-        let pad = 2 * k.len() + 2;
+        let k = kernel_for(l, dx);
+        let pad = 3 * k.len() + 2;
         let mut a = vec![0.0; pad];
         a.extend((0..n).map(|i| {
             let xi = (i as f64 + 0.5) / n as f64;
             PI * r * r * (4.0 * xi * (1.0 - xi)).powf(1.5)
         }));
         a.extend(vec![0.0; pad]);
-        let a = smooth(&a, &k, 0.0, 0.0);
-        let (_, d2) = differences(&a, dx, 0.0, 0.0);
+        let (_, _, d2) = far_smooth(&a, &k, dx);
         von_karman(&d2, dx).iter().sum()
     }
 
@@ -871,6 +872,7 @@ mod tests {
         assert!(close(s_square.area[mid], s_round.area[mid], 0.002));
         let d = |g: &Grid, s: &Sections, m: f64| wave_drag_m2(g, s, m, true).0;
         let (r1, q1) = (d(&g_round, &s_round, 1.0), d(&g_square, &s_square, 1.0));
+        eprintln!("Mach 1: round {r1}, square {q1}");
         assert!(close(q1, r1, 0.01), "Mach 1: round {r1}, square {q1}");
         (g_round, s_round, g_square, s_square)
     }
@@ -899,6 +901,7 @@ mod tests {
             .collect();
         assert_eq!(rolls.len(), ROLLS);
         let mean = rolls.iter().sum::<f64>() / rolls.len() as f64;
+        eprintln!("rolls at Mach 1.2: {rolls:?}, mean {mean}");
         for (k, d) in rolls.iter().enumerate() {
             assert!(close(*d, mean, 0.01), "roll {k}: {d}, mean {mean}");
         }
