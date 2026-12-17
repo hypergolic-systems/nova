@@ -19,7 +19,7 @@ use nova_aero::geometry::{box_mesh, PartShape, V3, MAX_TRIANGLES_PER_PART};
 use nova_server::catalog::{Catalog, FIXTURE_MODELS};
 use nova_server::meshes::{
     assemble_from_config, choose, placement_from_proto, resolve_report, MeshKind, MeshLibrary, MeshSource, Placement, Resolved, ShapeKey,
-    MAX_CACHED_FAILURES,
+    MAX_CACHED_FAILURES, MAX_PLACEMENTS_PER_REPORT, MAX_TRIANGLES_PER_REPORT,
 };
 
 fn config(text: &str) -> ksp_cfg::Node {
@@ -508,6 +508,54 @@ fn resolve_report_turns_files_into_triangles() {
     assert_eq!(library.cached_failures(), 1);
 }
 
+/// A report of `parts` parts, each naming the fixture model `model` in all
+/// of its 256 placements.
+fn flood(model: &str, parts: usize) -> cp::ReportPartGeometry {
+    let placement = file_placement(&format!("NovaFixture/Models/{model}"), renderer_path(model));
+    let part = cp::PartMeshes {
+        name: "x".into(),
+        variant: String::new(),
+        state: cp::ShapeState::Fixed as i32,
+        meshes: vec![placement; nova_server::meshes::MAX_MESHES_PER_PART],
+    };
+    cp::ReportPartGeometry { parts: vec![], meshes: vec![part; parts] }
+}
+
+/// How many placements were resolved, checking that they come first and
+/// everything after them is still a file reference.
+fn resolved_prefix(report: &cp::ReportPartGeometry) -> usize {
+    let all: Vec<&cp::MeshPlacement> = report.meshes.iter().flat_map(|p| &p.meshes).collect();
+    let n = all.iter().take_while(|m| m.triangles.is_some()).count();
+    assert!(all[n..].iter().all(|m| m.triangles.is_none() && !m.model.is_empty()), "the rest stay references");
+    n
+}
+
+/// Review Focus 4: a peer cannot make the server's one thread place a
+/// mesh without end. Each placement's triangles are counted before they
+/// are placed, and resolving stops once the report's budget is spent; the
+/// rest stay references (the core asks KSP for them).
+#[test]
+fn a_report_resolves_no_more_than_its_triangle_budget() {
+    let model = fixture_model("boosterEngine");
+    let per = model.object(&renderer_path("boosterEngine")).unwrap().1.mesh.as_ref().unwrap().triangles.len();
+    let fits = MAX_TRIANGLES_PER_REPORT / per;
+    assert!(fits < MAX_PLACEMENTS_PER_REPORT, "the budget, not the placement cap, is what stops it");
+    let mut report = flood("boosterEngine", 64);
+    let started = std::time::Instant::now();
+    resolve_report(&mut MeshLibrary::new(None), &mut report);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+    assert_eq!(resolved_prefix(&report), fits);
+}
+
+/// Review Focus 4: at most `MAX_PLACEMENTS_PER_REPORT` file placements of
+/// a report are looked at, however small their meshes.
+#[test]
+fn a_report_looks_at_no_more_than_its_placement_cap() {
+    let mut report = flood("fixtureFin", MAX_PLACEMENTS_PER_REPORT / nova_server::meshes::MAX_MESHES_PER_PART + 8);
+    resolve_report(&mut MeshLibrary::new(None), &mut report);
+    assert_eq!(resolved_prefix(&report), MAX_PLACEMENTS_PER_REPORT);
+}
+
 /// The network layer resolves KSP's report before the core sees it: a
 /// real server asks with `SendMeshes` for the placement whose model it
 /// cannot read, and only for that one.
@@ -667,3 +715,4 @@ fn the_slice_parts_have_their_size() {
         assert!((lo[i] + 0.625).abs() <= 0.0125 && (hi[i] - 0.625).abs() <= 0.0125, "{lo:?}..{hi:?}");
     }
 }
+

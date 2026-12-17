@@ -500,6 +500,10 @@ pub struct Core {
     history: craft::History,
     /// The editor's previews of the open document (`refresh_preview`).
     preview: Option<crate::preview::Preview>,
+    /// The meshes asked of KSP with `SendMeshes` since its install report,
+    /// by part, state and placement: each is asked for once
+    /// (`op_report_part_geometry`).
+    asked_meshes: BTreeSet<(String, crate::meshes::ShapeKey, u32)>,
     /// What the open document was when it was last saved to a craft file
     /// or opened from one, and which file: what "unsaved" is measured
     /// against. `None`: nothing was saved or opened since the document
@@ -624,6 +628,7 @@ impl Core {
             in_game: false,
             history: craft::History::default(),
             preview: None,
+            asked_meshes: BTreeSet::new(),
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
@@ -3645,14 +3650,7 @@ impl Core {
                 // Every simulated part's meshes (Decision 2), at both ends
                 // of the animation that unfolds it where it has one.
                 shape: Some(cp::ShapeRequest {
-                    deploy_animation: p
-                        .solar
-                        .as_ref()
-                        .and_then(|s| s.deploy.as_ref())
-                        .or_else(|| p.antenna.as_ref().and_then(|a| a.deploy.as_ref()))
-                        .or_else(|| p.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
-                        .map(|d| d.animation.clone())
-                        .unwrap_or_default(),
+                    deploy_animation: crate::meshes::deploy_animation(p).unwrap_or_default().to_string(),
                 }),
             })
             .collect();
@@ -3674,6 +3672,7 @@ impl Core {
         self.bodies = nova_sim::Ephemeris::new(bodies);
         self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         self.install_failure = None;
+        self.asked_meshes.clear();
         // Snapshots to revert to were built on the old bodies.
         self.launch_snapshot = None;
         self.prelaunch_snapshot = None;
@@ -3683,86 +3682,123 @@ impl Core {
         }
     }
 
-    /// What KSP's models say of the solar panels the server named in its
-    /// answer to the install report: where each faces and how long it takes
-    /// to unfold. Parts of the world and of the editor's document take it
-    /// up at once.
+    /// What KSP's models say of the parts the server named in its answer
+    /// to the install report: where each solar panel faces and how long a
+    /// panel or antenna takes to unfold (`parts`), and each simulated
+    /// part's meshes per state (`meshes`; Decisions 2, 12, 19, 20). Parts of
+    /// the world and of the editor's document take the new definitions up at
+    /// once.
     ///
-    /// And each simulated part's meshes per state (Decisions 2, 19, 20),
-    /// which `net.rs` has resolved to triangles where it could read the
-    /// files: a part whose meshes are all triangles takes FAR's choice of
-    /// them as its shape in that state; one with a placement still a file
-    /// reference keeps its shape, and one `SendMeshes` asks KSP for every
-    /// such placement of the report. A `PartMeshes` that is not sound
-    /// refuses the whole command, naming the part by title, with nothing
-    /// taken.
+    /// The meshes reach the core resolved to triangles where `net.rs` could
+    /// read their files. A part whose meshes are all triangles takes FAR's
+    /// choice of them as its shape in that state. One with a placement still
+    /// a file reference keeps its shape, and one `SendMeshes` asks KSP for
+    /// every such placement of the report; a placement asked for once and
+    /// sent as a reference again, or answered with no triangles, is no mesh
+    /// (dropped, and logged), never asked for again. A part over the
+    /// triangle limit is left with no shape in that state, with a warning
+    /// naming its title, and the rest is taken. A report that is not sound
+    /// (a value that is not a number, an index out of range, a matrix that
+    /// is not one, a state the part does not have, a part and state twice)
+    /// is refused whole, naming the part by title, with nothing taken.
     fn op_report_part_geometry(&mut self, report: &cp::ReportPartGeometry) -> Outcome {
-        let mut shapes = 0;
-        let mut wanted = Vec::new();
-        if !report.meshes.is_empty() {
-            let mut next = self.catalog.clone();
-            let mut changed = BTreeSet::new();
-            for pm in &report.meshes {
-                // A part the server does not simulate has no shape to take.
-                let Some(title) = next.part(&pm.name).map(|d| d.title.clone()) else { continue };
-                let (key, placements) = match crate::meshes::from_proto(pm) {
-                    Ok(p) => p,
-                    Err(e) => return Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}")),
-                };
-                let files: Vec<u32> = (0u32..)
-                    .zip(&placements)
-                    .filter(|(_, p)| matches!(p.source, crate::meshes::MeshSource::File { .. }))
-                    .map(|(i, _)| i)
-                    .collect();
-                if !files.is_empty() {
-                    let state = crate::meshes::shape_state(key) as i32;
-                    wanted.extend(files.into_iter().map(|mesh| cp::MeshWanted { part: pm.name.clone(), state, mesh }));
-                    continue;
-                }
-                let resolved = match placements.iter().map(crate::meshes::resolve_given).collect::<Result<Vec<_>, _>>() {
-                    Ok(r) => r,
-                    Err(e) => return Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}")),
-                };
-                if let Err(e) = next.set_part_meshes(&pm.name, key, &resolved) {
-                    return Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {e}"));
-                }
-                changed.insert(pm.name.clone());
-                shapes += 1;
-            }
-            self.catalog = next;
-            // Parts hold their definition: give them the new one. A shape
-            // changes nothing the resources simulate.
-            let catalog = &self.catalog;
-            for v in self.world.vessels.values_mut() {
-                for p in v.parts.iter_mut().filter(|p| changed.contains(&p.name)) {
-                    p.def = catalog.part(&p.name).cloned();
-                }
-            }
-        }
-        let mut taken = 0;
+        use crate::meshes::{MeshSource, MeshesRefused, ShapeKey};
+        // Checked first: a refused command changes nothing.
         for g in &report.parts {
             let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if axis.iter().any(|x| !x.is_finite()) || !(g.deploy_seconds.is_finite() && g.deploy_seconds >= 0.0) {
                 return Outcome::new(cp::Status::InvalidArgument, format!("the geometry of {} is not a number", g.name));
             }
+        }
+        let mut shapes = 0;
+        let mut wanted = Vec::new();
+        if !report.meshes.is_empty() {
+            let mut next = self.catalog.clone();
+            let mut asked = self.asked_meshes.clone();
+            let mut changed = BTreeSet::new();
+            let mut seen = BTreeSet::new();
+            for pm in &report.meshes {
+                // A part the server does not simulate has no shape to take.
+                let Some(def) = next.part(&pm.name).cloned() else { continue };
+                let title = &def.title;
+                let refuse = |e: &str| Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}"));
+                let Some(key) = crate::meshes::shape_key(pm.state) else {
+                    return refuse(&format!("shape state {} is not one", pm.state));
+                };
+                let deployable = crate::meshes::deploy_animation(&def).is_some();
+                if deployable == (key == ShapeKey::Fixed) {
+                    return refuse(&format!("a {key:?} shape, which it does not have"));
+                }
+                if !seen.insert((pm.name.clone(), key)) {
+                    return refuse(&format!("its {key:?} shape twice in one report"));
+                }
+                let placements = match crate::meshes::from_proto(pm) {
+                    Ok((_, placements)) => placements,
+                    Err(MeshesRefused::Malformed(e)) => return refuse(&e),
+                    Err(MeshesRefused::OverLimit(e)) => {
+                        log::warn!(target: "install", "the meshes of {title}: {e}; it has no {key:?} shape");
+                        let _ = next.set_part_meshes(&pm.name, key, &[]);
+                        changed.insert(pm.name.clone());
+                        continue;
+                    }
+                };
+                let mut given = Vec::new();
+                let mut ask = Vec::new();
+                for (i, p) in (0u32..).zip(placements) {
+                    match &p.source {
+                        MeshSource::Triangles(shape) => {
+                            if shape.is_empty() {
+                                log::info!(target: "install", "KSP has no triangles for {title}'s mesh {:?} ({key:?})", p.object);
+                            }
+                            given.push(p);
+                        }
+                        MeshSource::File { model, .. } if asked.contains(&(pm.name.clone(), key, i)) => {
+                            log::warn!(target: "install", "KSP did not send {title}'s mesh {:?} of {model}.mu ({key:?}): left out", p.object);
+                        }
+                        MeshSource::File { .. } => ask.push(i),
+                    }
+                }
+                if !ask.is_empty() {
+                    let state = crate::meshes::shape_state(key) as i32;
+                    for mesh in ask {
+                        asked.insert((pm.name.clone(), key, mesh));
+                        wanted.push(cp::MeshWanted { part: pm.name.clone(), state, mesh });
+                    }
+                    continue;
+                }
+                let resolved = match given.iter().map(crate::meshes::resolve_given).collect::<Result<Vec<_>, _>>() {
+                    Ok(r) => r,
+                    Err(e) => return refuse(&e),
+                };
+                if let Err(e) = next.set_part_meshes(&pm.name, key, &resolved) {
+                    log::warn!(target: "install", "the meshes of {e}; it has no {key:?} shape");
+                    let _ = next.set_part_meshes(&pm.name, key, &[]);
+                }
+                changed.insert(pm.name.clone());
+                shapes += 1;
+            }
+            self.catalog = next;
+            self.asked_meshes = asked;
+            // A shape changes nothing the resources simulate.
+            self.redefine(&changed, false);
+        }
+        let mut taken = 0;
+        for g in &report.parts {
+            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if self.catalog.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
                 taken += 1;
             }
         }
-        // Parts hold their definition: give them the new one.
-        let catalog = &self.catalog;
-        for v in self.world.vessels.values_mut() {
-            for p in &mut v.parts {
-                if let Some(def) = catalog
-                    .part(&p.name)
-                    .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
-                {
-                    p.def = Some(def.clone());
-                    v.dirty = true;
-                }
-            }
+        if !report.parts.is_empty() {
+            let deployable: BTreeSet<String> = self
+                .catalog
+                .parts()
+                .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
+                .map(|d| d.name.clone())
+                .collect();
+            self.redefine(&deployable, true);
+            self.comms.invalidate();
         }
-        self.comms.invalidate();
         log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
         if !report.meshes.is_empty() {
             log::info!(
@@ -3776,6 +3812,35 @@ impl Core {
             self.send_control(cp::server_to_client::Kind::SendMeshes(cp::SendMeshes { wanted }));
         }
         Outcome::ok()
+    }
+
+    /// Give every part named in `names`, in the world and in the editor's
+    /// document, its definition as the catalogue now has it. `dirty`: the
+    /// vessels holding one rebuild their resource problem. The document's
+    /// previews are worked out again (AERO-15: the editor sees what flight
+    /// does).
+    fn redefine(&mut self, names: &BTreeSet<String>, dirty: bool) {
+        if names.is_empty() {
+            return;
+        }
+        let catalog = &self.catalog;
+        for v in self.world.vessels.values_mut() {
+            for p in v.parts.iter_mut().filter(|p| names.contains(&p.name)) {
+                p.def = catalog.part(&p.name).cloned();
+                v.dirty |= dirty;
+            }
+        }
+        let mut document = false;
+        if let Some(doc) = self.world.editor.as_mut() {
+            for p in doc.parts.iter_mut().filter(|p| names.contains(&p.name)) {
+                p.def = catalog.part(&p.name).cloned();
+                document = true;
+            }
+        }
+        if document {
+            self.preview = None;
+            self.pending.editor = true;
+        }
     }
 
     /// Fire the active vessel's next stage. Engines ignite; for each

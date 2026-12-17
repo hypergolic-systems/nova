@@ -19,9 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use nova_aero::geometry::{
-    box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3, MAX_TRIANGLES_PER_PART, MAX_TRIANGLES_PER_VESSEL,
-};
+use nova_aero::geometry::{box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3, MAX_TRIANGLES_PER_PART};
 use nova_proto::control as cp;
 
 /// The most placements one part may have in one state (Decision 19).
@@ -35,9 +33,14 @@ pub const MAX_MODEL_BYTES: u64 = 64 << 20;
 /// cap a failure is not remembered (it is read again if named again).
 pub const MAX_CACHED_FAILURES: usize = 1024;
 
-/// The most triangles [`resolve_report`] reads from files for one report;
-/// placements beyond it stay file references, which the core asks KSP for.
-pub const MAX_TRIANGLES_PER_REPORT: usize = MAX_TRIANGLES_PER_VESSEL;
+/// The most triangles [`resolve_report`] reads from files for one report
+/// (one message holds several copies of them for a moment); placements
+/// beyond it stay file references, which the core asks KSP for.
+pub const MAX_TRIANGLES_PER_REPORT: usize = 2_097_152;
+
+/// The most file placements [`resolve_report`] looks at in one report; the
+/// rest stay file references.
+pub const MAX_PLACEMENTS_PER_REPORT: usize = 16_384;
 
 /// The deepest object path a placement may give (`ksp_mu::MAX_DEPTH`).
 const MAX_PATH: usize = ksp_mu::MAX_DEPTH;
@@ -238,6 +241,22 @@ impl MeshLibrary {
         found
     }
 
+    /// How many triangles the placement has, read from the model without
+    /// placing them: what [`Self::resolve`] costs, before paying it.
+    pub fn triangle_count(&mut self, p: &Placement) -> Result<usize, String> {
+        match &p.source {
+            MeshSource::Triangles(shape) => Ok(shape.triangles.len()),
+            MeshSource::File { model: url, path, component } => {
+                let model = self.model(url)?;
+                let Some((_, object)) = model.object(path) else {
+                    return Err(format!("{url}.mu has no object at {path:?}"));
+                };
+                count_of(object, p.kind, *component as usize)
+                    .ok_or_else(|| format!("{url}.mu: object {:?} has no {:?} number {component}", object.name, p.kind))
+            }
+        }
+    }
+
     /// The placement's triangles in the part's axes, with Decision 19's
     /// checks (every vertex finite and within `MAX_COORD_M`, the placement's
     /// matrix sound, at most `MAX_TRIANGLES_PER_PART`); box, sphere and
@@ -311,6 +330,38 @@ fn mesh_kind(kind: i32) -> Option<MeshKind> {
     }
 }
 
+/// Why a report's meshes for a part were not taken.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MeshesRefused {
+    /// Not sound (a value that is not a number, an index out of range, a
+    /// matrix that is not one, too many placements, ...): KSP's whole
+    /// report is refused.
+    Malformed(String),
+    /// Sound, but a placement has more triangles than a part may have:
+    /// the part is left with no shape in that state, the rest is taken.
+    OverLimit(String),
+}
+
+impl std::fmt::Display for MeshesRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MeshesRefused::Malformed(e) | MeshesRefused::OverLimit(e) => f.write_str(e),
+        }
+    }
+}
+
+/// The animation a part's shape is reported at both ends of (a solar
+/// panel's, else an antenna's, else a radiator's), `None` for a part that
+/// does not change shape: it is reported `FIXED` only (Decision 12).
+pub fn deploy_animation(def: &crate::catalog::PartDef) -> Option<&str> {
+    def.solar
+        .as_ref()
+        .and_then(|s| s.deploy.as_ref())
+        .or_else(|| def.antenna.as_ref().and_then(|a| a.deploy.as_ref()))
+        .or_else(|| def.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
+        .map(|d| d.animation.as_str())
+}
+
 /// One placement of a report, checked (Decision 19): a known kind; either
 /// triangles (no model, no matrix; whole triples, at most
 /// `MAX_TRIANGLES_PER_PART`, every vertex finite within `MAX_COORD_M`, every
@@ -318,40 +369,46 @@ fn mesh_kind(kind: i32) -> Option<MeshKind> {
 /// `ksp_mu::MAX_DEPTH` deep, a matrix of 12 numbers that is
 /// [valid](Affine::is_valid)). The URL itself is not checked here: one that
 /// leaves GameData is never read ([`MeshLibrary::model`]) and so is asked
-/// of KSP. `Err` says what is wrong; the caller names the part.
-pub fn placement_from_proto(m: &cp::MeshPlacement) -> Result<Placement, String> {
+/// of KSP. `Err` says what is wrong; the caller names the part. Empty
+/// triangles are a mesh KSP has no triangles for: sound, and nothing.
+pub fn placement_from_proto(m: &cp::MeshPlacement) -> Result<Placement, MeshesRefused> {
+    use MeshesRefused::Malformed;
     let object = &m.object;
-    let kind = mesh_kind(m.kind).ok_or_else(|| format!("object {object:?}: mesh kind {} is not one", m.kind))?;
+    let kind = mesh_kind(m.kind).ok_or_else(|| Malformed(format!("object {object:?}: mesh kind {} is not one", m.kind)))?;
     let (source, to_part) = match &m.triangles {
         Some(t) => {
             if !m.model.is_empty() || !m.to_part.is_empty() {
-                return Err(format!("object {object:?}: triangles with a model or a matrix"));
+                return Err(Malformed(format!("object {object:?}: triangles with a model or a matrix")));
             }
             if t.vertices.len() % 3 != 0 || t.indices.len() % 3 != 0 {
-                return Err(format!("object {object:?}: vertices or indices that are not whole triples"));
+                return Err(Malformed(format!("object {object:?}: vertices or indices that are not whole triples")));
             }
             let triangles = t.indices.len() / 3;
             if triangles > MAX_TRIANGLES_PER_PART {
-                return Err(format!("object {object:?}: {triangles} triangles, more than the {MAX_TRIANGLES_PER_PART} a part may have"));
+                return Err(MeshesRefused::OverLimit(format!(
+                    "object {object:?}: {triangles} triangles, more than the {MAX_TRIANGLES_PER_PART} a part may have"
+                )));
             }
             let vertices = t.vertices.as_chunks::<3>().0.iter().map(|v| v.map(f64::from)).collect();
             let indices = t.indices.as_chunks::<3>().0.to_vec();
-            let shape = PartShape::new(vertices, indices).map_err(|e| format!("object {object:?}: {e}"))?;
+            let shape = PartShape::new(vertices, indices).map_err(|e| Malformed(format!("object {object:?}: {e}")))?;
             (MeshSource::Triangles(shape), Affine::IDENTITY)
         }
         None => {
             if m.model.is_empty() {
-                return Err(format!("object {object:?}: neither a model nor triangles"));
+                return Err(Malformed(format!("object {object:?}: neither a model nor triangles")));
             }
             if m.path.len() > MAX_PATH {
-                return Err(format!("object {object:?}: a path more than {MAX_PATH} deep"));
+                return Err(Malformed(format!("object {object:?}: a path more than {MAX_PATH} deep")));
             }
             let Ok(rows) = <[f64; 12]>::try_from(m.to_part.as_slice()) else {
-                return Err(format!("object {object:?}: a matrix of {} numbers, not 12", m.to_part.len()));
+                return Err(Malformed(format!("object {object:?}: a matrix of {} numbers, not 12", m.to_part.len())));
             };
             let to_part = Affine { m: std::array::from_fn(|r| std::array::from_fn(|c| rows[r * 4 + c])) };
             if !to_part.is_valid() {
-                return Err(format!("object {object:?}: a matrix that is not finite or whose determinant is outside [1e-9, 1e9]"));
+                return Err(Malformed(format!(
+                    "object {object:?}: a matrix that is not finite or whose determinant is outside [1e-9, 1e9]"
+                )));
             }
             (MeshSource::File { model: m.model.clone(), path: m.path.clone(), component: m.component }, to_part)
         }
@@ -361,15 +418,30 @@ pub fn placement_from_proto(m: &cp::MeshPlacement) -> Result<Placement, String> 
 
 /// KSP's report of a part's meshes in one state, checked (Decision 19: at
 /// most `MAX_MESHES_PER_PART` placements, each as [`placement_from_proto`]
-/// has it). `Err` says what is wrong without naming the part: the caller
-/// names it by its title.
-pub fn from_proto(p: &cp::PartMeshes) -> Result<(ShapeKey, Vec<Placement>), String> {
-    let key = shape_key(p.state).ok_or_else(|| format!("shape state {} is not one", p.state))?;
+/// has it). Malformed if any placement is, else over the limit if any
+/// placement is. `Err` says what is wrong without naming the part: the
+/// caller names it by its title.
+pub fn from_proto(p: &cp::PartMeshes) -> Result<(ShapeKey, Vec<Placement>), MeshesRefused> {
+    let key = shape_key(p.state).ok_or_else(|| MeshesRefused::Malformed(format!("shape state {} is not one", p.state)))?;
     if p.meshes.len() > MAX_MESHES_PER_PART {
-        return Err(format!("{} meshes, more than the {MAX_MESHES_PER_PART} a part may have", p.meshes.len()));
+        return Err(MeshesRefused::Malformed(format!(
+            "{} meshes, more than the {MAX_MESHES_PER_PART} a part may have",
+            p.meshes.len()
+        )));
     }
-    let placements = p.meshes.iter().map(placement_from_proto).collect::<Result<Vec<_>, _>>()?;
-    Ok((key, placements))
+    let mut placements = Vec::with_capacity(p.meshes.len());
+    let mut over = None;
+    for m in &p.meshes {
+        match placement_from_proto(m) {
+            Ok(placement) => placements.push(placement),
+            Err(e @ MeshesRefused::Malformed(_)) => return Err(e),
+            Err(e @ MeshesRefused::OverLimit(_)) => over = over.or(Some(e)),
+        }
+    }
+    match over {
+        Some(e) => Err(e),
+        None => Ok((key, placements)),
+    }
 }
 
 /// KSP's report with every file reference the library can read replaced by
@@ -378,13 +450,17 @@ pub fn from_proto(p: &cp::PartMeshes) -> Result<(ShapeKey, Vec<Placement>), Stri
 /// placement that is not sound, or names a file the library cannot read
 /// (missing, corrupt, outside GameData), stays as it was: the core refuses
 /// the first and asks KSP for the second. A part with more placements than
-/// a part may have is left alone (the core refuses it), and once
-/// [`MAX_TRIANGLES_PER_REPORT`] triangles have been read the rest stay
-/// references. Triangles go over the protocol as `float`, so they are what
-/// [`MeshLibrary::resolve`] gives rounded to `f32`.
+/// a part may have is left alone (the core refuses it). The work is
+/// bounded, since a peer chooses the report: at most
+/// [`MAX_PLACEMENTS_PER_REPORT`] file placements are looked at, and each
+/// one's triangles are counted before they are placed; once the next would
+/// take more than [`MAX_TRIANGLES_PER_REPORT`] in all, resolving stops and
+/// the rest stay references. Triangles go over the protocol as `float`, so
+/// they are what [`MeshLibrary::resolve`] gives rounded to `f32`.
 pub fn resolve_report(library: &mut MeshLibrary, report: &mut cp::ReportPartGeometry) {
     let mut budget = MAX_TRIANGLES_PER_REPORT;
-    for part in &mut report.meshes {
+    let mut examined = 0;
+    'parts: for part in &mut report.meshes {
         if part.meshes.len() > MAX_MESHES_PER_PART {
             continue;
         }
@@ -392,12 +468,21 @@ pub fn resolve_report(library: &mut MeshLibrary, report: &mut cp::ReportPartGeom
             if m.triangles.is_some() {
                 continue;
             }
+            if examined == MAX_PLACEMENTS_PER_REPORT {
+                break 'parts;
+            }
+            examined += 1;
             let Ok(placement) = placement_from_proto(m) else { continue };
-            let Ok(resolved) = library.resolve(&placement) else { continue };
-            let count = resolved.shape.triangles.len();
-            if count > budget {
+            let Ok(count) = library.triangle_count(&placement) else { continue };
+            if count > MAX_TRIANGLES_PER_PART {
+                // `resolve` refuses it: KSP is asked, and its answer is
+                // over the limit there.
                 continue;
             }
+            if count > budget {
+                break 'parts;
+            }
+            let Ok(resolved) = library.resolve(&placement) else { continue };
             budget -= count;
             m.triangles = Some(cp::MeshTriangles {
                 vertices: resolved.shape.vertices.iter().flat_map(|v| v.map(|c| c as f32)).collect(),
@@ -437,6 +522,19 @@ fn mesh_of(object: &ksp_mu::Object, kind: MeshKind, component: usize) -> Option<
                 C::Wheel => return None,
             })
         }
+    }
+}
+
+/// How many triangles [`mesh_of`] would give, without copying a mesh's.
+fn count_of(object: &ksp_mu::Object, kind: MeshKind, component: usize) -> Option<usize> {
+    match kind {
+        MeshKind::Renderer => (component == 0).then_some(object.mesh.as_ref()).flatten().map(|m| m.triangles.len()),
+        MeshKind::Skinned => (component == 0).then_some(object.skinned.as_ref()).flatten().map(|s| s.mesh.triangles.len()),
+        _ => match &object.colliders.iter().filter(|c| collider_kind(&c.shape) == Some(kind)).nth(component)?.shape {
+            ksp_mu::ColliderShape::Mesh(mesh) => Some(mesh.triangles.len()),
+            // A primitive's tessellation is small.
+            _ => mesh_of(object, kind, component).map(|s| s.triangles.len()),
+        },
     }
 }
 

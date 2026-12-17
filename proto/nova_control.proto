@@ -1142,10 +1142,16 @@ message SolarModel {
 message ReportPartGeometry {
   repeated PartGeometry parts = 1;
   // Each simulated part's mesh assembly, per state its ShapeRequest asks
-  // for. The server reads the model files itself (from its GameData) and
-  // asks with SendMeshes for the meshes it could not read; the client
-  // answers with a ReportPartGeometry holding the whole PartMeshes again,
-  // those placements carrying `triangles`.
+  // for: FIXED for a part with no deploy animation, FOLDED and EXTENDED for
+  // one with; another state is refused. A part and state named twice in
+  // one message is refused. The server reads the model files itself (from
+  // its GameData) and asks with SendMeshes for the meshes it could not
+  // read; the client answers with a ReportPartGeometry holding the whole
+  // PartMeshes again, those placements carrying `triangles` (empty
+  // MeshTriangles: KSP has no triangles for that mesh). Each mesh is asked
+  // for once: a placement asked for and then sent as a file reference
+  // again, or answered empty, is no mesh, and the part's shape in that
+  // state is made of the rest (none at all if nothing is left).
   repeated PartMeshes meshes = 2;
 }
 
@@ -1177,16 +1183,22 @@ enum MeshKind {
 // A part's meshes in one state: every active mesh and collider, renderers
 // and colliders alike (the server chooses which to use).
 //
-// Limits, per part and state (beyond one, the PartMeshes is refused and
-// the command answered STATUS_INVALID_ARGUMENT, nothing taken): at most
-// 256 placements; at most 262,144 triangles in a placement, and in the
-// meshes the server chooses; every vertex finite and within 1000 m of the
-// part's origin once placed; every index in range; every `to_part` 12
-// finite numbers with a determinant of magnitude in [1e-9, 1e9].
-// Triangles of zero area are dropped.
+// Limits, per part and state. A report that is not sound is refused whole
+// (STATUS_INVALID_ARGUMENT, naming the part, nothing taken): more than 256
+// placements; a vertex not finite or more than 1000 m from the part's
+// origin once placed; an index out of range; vertices or indices not in
+// whole triples; a `to_part` not 12 finite numbers with a determinant of
+// magnitude in [1e-9, 1e9]; a path more than 256 deep; a kind or state
+// that is not one. A part with more than 262,144 triangles in a placement,
+// or in the meshes the server chooses, is left with no shape in that state
+// (a warning in the server's log naming it) and the rest of the report is
+// taken. Triangles of zero area are dropped.
 message PartMeshes {
   string name = 1;             // AvailablePart.name
-  string variant = 2;          // the base variant's name; empty for none
+  // The base variant's name; empty for none. Informational (logs and
+  // messages): assemblies are always of the base variant, and the server
+  // does not check it.
+  string variant = 2;
   ShapeState state = 3;
   repeated MeshPlacement meshes = 4;
 }
