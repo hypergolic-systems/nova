@@ -135,14 +135,24 @@ revised.
 
 ### Which vessels are controlled (owner's decision)
 
-The active vessel is controlled whenever it has the player's input or SAS
-on. Any other vessel in the physics bubble is controlled while it has
-authority (CMD-5) and its SAS is on: then it runs SAS hold, the cancelling
-of its engines' own torque, and the allocator, exactly as the active
-vessel does. A vessel that is not controlled has its gimbals centred, its
-wheels idle and its RCS silent: a dropped solid booster tumbles, and debris
-does nothing. SAS state is saved per vessel, so a vessel left holding
-attitude keeps holding when the player switches away.
+Attitude control needs the vessel to be in control in POW-20's sense: some
+pod, cockpit or probe core has its avionics fully powered. This settles the
+attitude part of POW-20's open question (what being out of control takes
+away), for every vessel, the active one included.
+
+- The active vessel, in control, takes the player's input and runs SAS if
+  it is on.
+- Any other vessel in the physics bubble, in control and with SAS on, runs
+  SAS hold, the cancelling of its engines' own torque, and the allocator,
+  exactly as the active vessel does.
+- A vessel that is out of control, or not active with SAS off, has its
+  gimbals centred, its wheels idle and its RCS silent: a dropped solid
+  booster tumbles, and debris does nothing.
+- The command store is separate (CMD-5): an empty store drops the player's
+  input and nothing else; SAS still holds.
+
+SAS state is saved per vessel, so a vessel left holding attitude keeps
+holding when the player switches away, for as long as it stays powered.
 
 ### What KSP sends (every frame, `FrameInput`)
 
@@ -306,7 +316,8 @@ where a variant moves them, as for bounding boxes.
   engines' own torque, authority, engine roles as intent. `README.md`
   lists it.
 - `engines.md` ENG-17 and ENG-19 point at it; `command.md` CMD-4 and CMD-5
-  name SAS.
+  name SAS; `power.md` POW-20's open question loses its attitude part
+  (throttle and staging, and crewed pods, stay open).
 - `architecture.md`: D23 revised (SAS and allocation are the server's; KSP
   reports and integrates); new D27 (the principle above); §3 ownership
   (attitude control, actuator forces), §5.1 per-frame exchange (actuator
@@ -343,8 +354,9 @@ where a variant moves them, as for bounding boxes.
   times g0; wheel energy drawn equals torque-time at the rated power.
 - SAS spends no commands; the player's input does; with no authority the
   input is dropped and SAS holds.
-- A vessel other than the active one acts only while it has authority and
-  SAS on; otherwise its gimbals are centred and nothing fires.
+- A vessel out of control (POW-20) does nothing: gimbals centred, nothing
+  fires, the player's input ignored. A vessel other than the active one
+  acts only while in control and with SAS on.
 - Accounting is exact under any answer delay: the propellant and charge
   drawn over a step are those of the settings KSP reports it applied.
 - The same frames give the same bytes on any number of workers.
