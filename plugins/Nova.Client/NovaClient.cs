@@ -471,8 +471,9 @@ namespace Nova.Client {
 
     // A part's mesh assembly, one message for the part (each report stands
     // alone, so a part the server refuses takes no other with it), or one a
-    // state where together they would be large; a state that alone would be
-    // more than MeshMessageBytes is not sent.
+    // state where together they would be large. A state that alone would
+    // be more than MeshMessageBytes has its largest meshes sent as empty
+    // triangles until it fits: the server makes its shape of the rest.
     const long MeshMessageBytes = 8L << 20;
 
     void SendMeshes(List<P.PartMeshes> states) {
@@ -482,13 +483,7 @@ namespace Nova.Client {
       if (total <= MeshMessageBytes) {
         batches.Add(states);
       } else {
-        foreach (P.PartMeshes state in states) {
-          if (PartMeshes.Size(state) > MeshMessageBytes) {
-            Log.Error("the meshes of " + state.Name + " (" + state.State + ") are too large to send; the server keeps what it had");
-            continue;
-          }
-          batches.Add(new List<P.PartMeshes> { state });
-        }
+        foreach (P.PartMeshes state in states) batches.Add(new List<P.PartMeshes> { PartMeshes.Within(state, MeshMessageBytes) });
       }
       foreach (List<P.PartMeshes> batch in batches) {
         if (batch.Count == 0) continue;

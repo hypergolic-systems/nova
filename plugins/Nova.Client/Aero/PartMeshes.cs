@@ -50,18 +50,27 @@ namespace Nova.Client {
 
     static readonly Dictionary<string, Entry> reports = new Dictionary<string, Entry>();
 
+    // proto/nova_control.proto, PartMeshes: the most placements a part may
+    // have in one state.
+    const int MaxMeshesPerPart = 256;
+
     // Index KSP's model database, once per KSP session: every model is a
     // `GameObject` named by its URL, its objects in the file's order.
     public static void Index() {
       if (indexed) return;
-      indexed = true;
       int count = 0;
       foreach (GameObject model in GameDatabase.Instance.databaseModel) {
         if (model == null) continue;
-        if (!models.ContainsKey(model.name)) models[model.name] = model;
-        Walk(model.transform, model.name, new List<uint>());
-        count++;
+        try {
+          if (!models.ContainsKey(model.name)) models[model.name] = model;
+          Walk(model.transform, model.name, new List<uint>());
+          count++;
+        } catch (Exception e) {
+          // Its meshes are sent as triangles; the rest of the index stands.
+          Log.Error("could not index the meshes of model " + model.name + ": " + e);
+        }
       }
+      indexed = true;
       Log.Info("indexed the meshes of " + count + " model(s): " + renderers.Count + " renderer, " + skinned.Count + " skinned, " + meshColliders.Count + " collider mesh(es)");
     }
 
@@ -118,21 +127,29 @@ namespace Nova.Client {
 
     // Both ends of the deploy animation. Sampled on the prefab; if that
     // moves nothing (a prefab is inactive), on an active copy of its model,
-    // destroyed at once. The prefab is left as it was.
+    // destroyed at once. The prefab is left as it was: a clip also writes
+    // what is not a transform (objects on or off, components enabled,
+    // materials, blend shapes), so it is sampled at its start again, then
+    // every transform, object and component is put back as it was, even if
+    // describing it throws.
     static void Deployed(Part prefab, string name, string variant, Animation animation, AnimationClip clip, Entry entry) {
       Transform part = prefab.transform;
-      var rest = Snapshot(part);
-      clip.SampleAnimation(animation.gameObject, clip.length);
-      bool moved = Moved(part, rest);
-      if (moved) {
-        clip.SampleAnimation(animation.gameObject, 0f);
-        Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateFolded, entry);
+      Snapshot rest = Take(part);
+      bool moved;
+      try {
         clip.SampleAnimation(animation.gameObject, clip.length);
-        Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateExtended, entry);
-        Restore(rest);
-        return;
+        moved = rest.Moved();
+        if (moved) {
+          clip.SampleAnimation(animation.gameObject, 0f);
+          Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateFolded, entry);
+          clip.SampleAnimation(animation.gameObject, clip.length);
+          Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateExtended, entry);
+        }
+      } finally {
+        clip.SampleAnimation(animation.gameObject, 0f);
+        rest.Restore();
       }
-      Restore(rest);
+      if (moved) return;
       Transform model = part.Find("model");
       List<int> toAnimation = model != null ? PathTo(model, animation.transform) : null;
       if (toAnimation == null) {
@@ -141,16 +158,16 @@ namespace Nova.Client {
         Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateExtended, entry);
         return;
       }
-      // The copy's `model` stands where the prefab's does in the part.
+    // The copy's `model` stands where the prefab's does in the part.
       Matrix4x4 partFromModel = part.worldToLocalMatrix * model.localToWorldMatrix;
       GameObject copy = UnityEngine.Object.Instantiate(model.gameObject);
       try {
         copy.SetActive(true);
         Transform at = copy.transform;
         foreach (int i in toAnimation) at = at.GetChild(i);
-        var copyRest = Snapshot(copy.transform);
+        Snapshot copyRest = Take(copy.transform);
         clip.SampleAnimation(at.gameObject, clip.length);
-        if (!Moved(copy.transform, copyRest)) Log.Warn("the deploy animation " + clip.name + " of " + name + " moves nothing; both of its shapes are its rest pose");
+        if (!copyRest.Moved()) Log.Warn("the deploy animation " + clip.name + " of " + name + " moves nothing; both of its shapes are its rest pose");
         clip.SampleAnimation(at.gameObject, 0f);
         Describe(copy.transform, null, partFromModel, name, variant, P.ShapeState.ShapeStateFolded, entry);
         clip.SampleAnimation(at.gameObject, clip.length);
@@ -166,31 +183,50 @@ namespace Nova.Client {
       return t == root ? path : null;
     }
 
-    struct Pose {
-      public Transform T;
-      public Vector3 Position, Scale;
-      public Quaternion Rotation;
-    }
+    // Everything a clip may change under a part, as it was: each
+    // transform's pose, each object's own activity, each component's
+    // `enabled`.
+    sealed class Snapshot {
+      public readonly List<(Transform t, Vector3 position, Quaternion rotation, Vector3 scale, bool active)> Objects =
+        new List<(Transform, Vector3, Quaternion, Vector3, bool)>();
+      public readonly List<(Component c, bool enabled)> Components = new List<(Component, bool)>();
 
-    static List<Pose> Snapshot(Transform root) {
-      var poses = new List<Pose>();
-      foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
-        poses.Add(new Pose { T = t, Position = t.localPosition, Rotation = t.localRotation, Scale = t.localScale });
-      return poses;
-    }
-
-    static bool Moved(Transform root, List<Pose> poses) {
-      foreach (Pose p in poses)
-        if (p.T.localPosition != p.Position || p.T.localRotation != p.Rotation || p.T.localScale != p.Scale) return true;
-      return false;
-    }
-
-    static void Restore(List<Pose> poses) {
-      foreach (Pose p in poses) {
-        p.T.localPosition = p.Position;
-        p.T.localRotation = p.Rotation;
-        p.T.localScale = p.Scale;
+      public bool Moved() {
+        foreach (var o in Objects)
+          if (o.t.localPosition != o.position || o.t.localRotation != o.rotation || o.t.localScale != o.scale || o.t.gameObject.activeSelf != o.active) return true;
+        foreach (var c in Components)
+          if (Enabled(c.c) != c.enabled) return true;
+        return false;
       }
+
+      public void Restore() {
+        foreach (var c in Components) SetEnabled(c.c, c.enabled);
+        foreach (var o in Objects) {
+          o.t.localPosition = o.position;
+          o.t.localRotation = o.rotation;
+          o.t.localScale = o.scale;
+          if (o.t.gameObject.activeSelf != o.active) o.t.gameObject.SetActive(o.active);
+        }
+      }
+    }
+
+    static Snapshot Take(Transform root) {
+      var snapshot = new Snapshot();
+      foreach (Transform t in root.GetComponentsInChildren<Transform>(true)) {
+        snapshot.Objects.Add((t, t.localPosition, t.localRotation, t.localScale, t.gameObject.activeSelf));
+        foreach (Component c in t.GetComponents<Component>())
+          if (c is Behaviour || c is Renderer || c is Collider) snapshot.Components.Add((c, Enabled(c)));
+      }
+      return snapshot;
+    }
+
+    static bool Enabled(Component c) =>
+      c is Behaviour b ? b.enabled : c is Renderer r ? r.enabled : c is Collider k && k.enabled;
+
+    static void SetEnabled(Component c, bool enabled) {
+      if (c is Behaviour b) { if (b.enabled != enabled) b.enabled = enabled; }
+      else if (c is Renderer r) { if (r.enabled != enabled) r.enabled = enabled; }
+      else if (c is Collider k) { if (k.enabled != enabled) k.enabled = enabled; }
     }
 
     // Every active mesh under `root` in sibling order, depth first, each
@@ -280,6 +316,10 @@ namespace Nova.Client {
           }
         }
       }
+      // The server refuses the report (proto: PartMeshes' limits); said
+      // here too, so that KSP's log names the part.
+      if (report.Meshes.Count > MaxMeshesPerPart)
+        Log.Warn("the meshes of " + name + " (" + state + ") are " + report.Meshes.Count + " placements, more than the " + MaxMeshesPerPart + " the server takes");
       entry.States.Add(report);
       entry.Sources.Add(sources);
     }
@@ -447,13 +487,35 @@ namespace Nova.Client {
       return answers;
     }
 
+    // The report as it fits in `bytes`: its largest meshes given as
+    // triangles sent as empty ones (no mesh, to the server) until it fits,
+    // with a warning naming them. The report itself is not changed.
+    public static P.PartMeshes Within(P.PartMeshes report, long bytes) {
+      if (Size(report) <= bytes) return report;
+      var fitted = new P.PartMeshes { Name = report.Name, Variant = report.Variant, State = report.State };
+      fitted.Meshes.AddRange(report.Meshes);
+      var order = new List<int>();
+      for (int i = 0; i < fitted.Meshes.Count; i++) if (fitted.Meshes[i].Triangles != null) order.Add(i);
+      order.Sort((a, b) => Size(fitted.Meshes[b]).CompareTo(Size(fitted.Meshes[a])));
+      var dropped = new List<string>();
+      foreach (int i in order) {
+        if (Size(fitted) <= bytes) break;
+        P.MeshPlacement m = fitted.Meshes[i];
+        fitted.Meshes[i] = new P.MeshPlacement { Kind = m.Kind, Triangles = new P.MeshTriangles(), Layer = m.Layer, Trigger = m.Trigger, Object = m.Object };
+        dropped.Add(m.Object);
+      }
+      Log.Warn("the meshes of " + report.Name + " (" + report.State + ") are too large to send; sent without " + string.Join(", ", dropped.ToArray()));
+      return fitted;
+    }
+
+    static long Size(P.MeshPlacement m) =>
+      160 + m.Model.Length + m.Object.Length +
+      (m.Triangles != null ? 4L * (m.Triangles.Vertices?.Length ?? 0) + 5L * (m.Triangles.Indices?.Length ?? 0) : 0);
+
     // Roughly how many bytes a report takes on the wire.
     public static long Size(P.PartMeshes report) {
       long bytes = 64 + report.Name.Length;
-      foreach (P.MeshPlacement m in report.Meshes) {
-        bytes += 160 + m.Model.Length + m.Object.Length;
-        if (m.Triangles != null) bytes += 4L * (m.Triangles.Vertices?.Length ?? 0) + 5L * (m.Triangles.Indices?.Length ?? 0);
-      }
+      foreach (P.MeshPlacement m in report.Meshes) bytes += Size(m);
       return bytes;
     }
   }

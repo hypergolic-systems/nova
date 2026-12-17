@@ -1351,6 +1351,9 @@ fn check_mesh_assembly(ctx: &mut Ctx) -> Result<()> {
                 );
             };
             let c = unpaired.remove(at);
+            if k.layer != c.layer || k.trigger != c.trigger {
+                bail!("{part}: {} is on layer {} (trigger {}) in KSP and layer {} (trigger {}) in the server's assembly", describe(k), k.layer, k.trigger, c.layer, c.trigger);
+            }
             let rk = library.resolve(k).map_err(|e| anyhow!("{part}: KSP's {}: {e}", describe(k)))?;
             let rc = library.resolve(c).map_err(|e| anyhow!("{part}: the server's {}: {e}", describe(c)))?;
             match &k.source {
@@ -1401,7 +1404,7 @@ fn check_mesh_assembly(ctx: &mut Ctx) -> Result<()> {
         let b = meshes::choose(&from_config).map_err(|e| anyhow!("{part}: {e}"))?;
         let gap = vertex_gap(&a.vertices, &b.vertices);
         worst_shape = worst_shape.max(gap);
-        ctx.check(!a.is_empty() && gap <= 1e-4, format!("{part}: {} placements alike; FAR's choice gives {} triangles either way, vertices within {gap:.2e} m", ksp.len(), a.triangles.len()))?;
+        ctx.check(!a.is_empty() && gap <= 1e-4, format!("{part}: {} placements alike (layers and triggers too); FAR's choice gives {} triangles either way, vertices within {gap:.2e} m", ksp.len(), a.triangles.len()))?;
     }
     ctx.step(format!("  worst: matrix entry {worst_matrix:.2e}, triangles sent or answered {worst_triangles:.2e} m, chosen shape {worst_shape:.2e} m"));
 
