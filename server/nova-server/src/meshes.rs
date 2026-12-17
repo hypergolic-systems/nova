@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use nova_aero::geometry::{box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3};
+use nova_aero::geometry::{box_mesh, capsule_mesh, sphere_mesh, Affine, PartShape, Pose, V3, MAX_TRIANGLES_PER_PART};
 
 /// The most placements one part may have in one state (Decision 19).
 pub const MAX_MESHES_PER_PART: usize = 256;
@@ -156,19 +156,31 @@ impl MeshLibrary {
                 None => return Err(format!("{file}: no such model in the built-in fixture")),
             },
             Some(dir) => {
+                use std::io::Read;
                 let path = dir.join(&file);
-                let size = std::fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?.len();
-                if size > MAX_MODEL_BYTES {
-                    return Err(format!("{file}: {size} bytes, more than the {MAX_MODEL_BYTES} a model may have"));
+                let metadata = std::fs::metadata(&path).map_err(|e| format!("{file}: {e}"))?;
+                if !metadata.is_file() {
+                    return Err(format!("{file}: not a file"));
                 }
-                std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?
+                // Read no more than the limit allows, whatever the size said.
+                let mut bytes = Vec::new();
+                std::fs::File::open(&path)
+                    .and_then(|f| f.take(MAX_MODEL_BYTES + 1).read_to_end(&mut bytes))
+                    .map_err(|e| format!("{file}: {e}"))?;
+                if bytes.len() as u64 > MAX_MODEL_BYTES {
+                    return Err(format!("{file}: more than the {MAX_MODEL_BYTES} bytes a model may have"));
+                }
+                bytes
             }
         };
         ksp_mu::read(&bytes).map(Arc::new).map_err(|e| format!("{file}: {e}"))
     }
 
     /// The models directly in the directory `dir_url` (a GameData URL), as
-    /// URLs without `.mu`, in byte order of name. Nothing for a URL that
+    /// URLs without `.mu`, in byte order of name. Only a lower-case `.mu`
+    /// is a model, as KSP's `GameDatabase` matches extensions exactly
+    /// (`UrlDir.UrlFile` takes the extension as it is, `GameDatabase.cs`
+    /// line 955 compares it with the loader's `"mu"`). Nothing for a URL that
     /// is not inside GameData or a directory that cannot be read.
     pub fn models_in(&self, dir_url: &str) -> Vec<String> {
         if check_url(dir_url).is_err() {
@@ -191,7 +203,7 @@ impl MeshLibrary {
                     .filter_map(|e| {
                         let name = e.file_name().into_string().ok()?;
                         let (stem, ext) = name.rsplit_once('.')?;
-                        ext.eq_ignore_ascii_case("mu").then(|| format!("{dir_url}/{stem}"))
+                        (ext == "mu").then(|| format!("{dir_url}/{stem}"))
                     })
                     .collect()
             }
@@ -403,14 +415,21 @@ pub fn euler(degrees: V3) -> [f64; 4] {
     axis(1, degrees[1]).then(&axis(0, degrees[0])).then(&axis(2, degrees[2])).rotation
 }
 
-/// A config value as a vector, as `ConfigNode.ParseVector3`.
+/// A config value as a vector, as `ConfigNode.ParseVector3`
+/// (`ConfigNode.cs` lines 7673–7695): split on commas, spaces and tabs,
+/// empty entries dropped; anything but three entries is the zero vector,
+/// with a warning, as stock logs one. An entry that is not a number, where
+/// stock's `float.Parse` would throw and lose the part, is also zero here,
+/// with a warning.
 fn vector(node: &ksp_cfg::Node, key: &str, warnings: &mut Vec<String>, what: &str) -> Option<V3> {
     let text = node.get(key)?;
-    match ksp_cfg::numbers(text).as_deref() {
+    let entries: Vec<&str> = text.split([',', ' ', '\t']).filter(|e| !e.is_empty()).collect();
+    let numbers: Option<Vec<f64>> = entries.iter().map(|e| ksp_cfg::number(e)).collect();
+    match numbers.as_deref() {
         Some(&[x, y, z]) => Some([x, y, z]),
         _ => {
-            warnings.push(format!("{what}: `{key} = {text}` is not three numbers; it is not used"));
-            None
+            warnings.push(format!("{what}: `{key} = {text}` is not three numbers; it is taken as 0, 0, 0"));
+            Some([0.0; 3])
         }
     }
 }
@@ -500,10 +519,15 @@ pub fn assemble_from_config(
 
     // The base variant's objects on or off (`PartVariant.UpdateModel` from
     // `model`, each name the first object of that name, depth first).
+    // `ModulePartVariants.OnLoad` (lines 1355–1395): with a `baseVariant`
+    // the part's base variant is the one of that name, or the first where
+    // none has it (`GetVariantIndex`, lines 735–760, answers 0); with none,
+    // a variant made of the part itself goes in at index 0, with no
+    // objects to switch, so nothing is switched.
     for module in part.nodes_named("MODULE").filter(|m| m.get("name").map(str::trim) == Some("ModulePartVariants")) {
-        let base = module.get("baseVariant").map(str::trim);
+        let Some(base) = module.get("baseVariant").map(str::trim) else { continue };
         let variants: Vec<&ksp_cfg::Node> = module.nodes_named("VARIANT").collect();
-        let Some(chosen) = variants.iter().find(|v| v.get("name").map(str::trim) == base).or(variants.first()) else { continue };
+        let Some(chosen) = variants.iter().find(|v| v.get("name").map(str::trim) == Some(base)).or(variants.first()) else { continue };
         for objects in chosen.nodes_named("GAMEOBJECTS") {
             for (name, state) in &objects.values {
                 let active = match state.trim().to_ascii_lowercase().as_str() {
@@ -600,9 +624,11 @@ fn union_bounds<'a>(shapes: impl Iterator<Item = &'a PartShape>) -> Option<(V3, 
 /// capsule colliders that are not triggers. The colliders are used when
 /// they roughly cover the renderers: footprint `Rx·Rz < 1.6·Cx·Cz`, height
 /// `Ry < 1.2·Cy` and centres less than 0.3 m apart; else the renderers. A
-/// part with only one of the two uses that one. Meshes that would take the
-/// part past `MAX_TRIANGLES_PER_PART` are left out.
-pub fn choose(meshes: &[Resolved]) -> PartShape {
+/// part with only one of the two uses that one. `Err` for a part whose
+/// chosen meshes hold more than `MAX_TRIANGLES_PER_PART` triangles
+/// (Decision 19: refused, not cut down), saying how many; the caller names
+/// the part.
+pub fn choose(meshes: &[Resolved]) -> Result<PartShape, String> {
     let renderers: Vec<&Resolved> =
         meshes.iter().filter(|m| matches!(m.kind, MeshKind::Renderer | MeshKind::Skinned | MeshKind::MeshCollider) && m.layer != TRANSPARENT_FX_LAYER).collect();
     let colliders: Vec<&Resolved> = meshes.iter().filter(|m| m.kind.is_collider() && !m.trigger).collect();
@@ -619,12 +645,15 @@ pub fn choose(meshes: &[Resolved]) -> PartShape {
         }
     };
     let chosen = if use_colliders { colliders } else { renderers };
+    let triangles: usize = chosen.iter().map(|m| m.shape.triangles.len()).sum();
+    if triangles > MAX_TRIANGLES_PER_PART {
+        return Err(format!("its meshes have {triangles} triangles, more than the {MAX_TRIANGLES_PER_PART} a part may have"));
+    }
     let mut shape = PartShape::default();
     for m in chosen {
-        // A mesh that does not fit is left out; the rest stay.
-        let _ = shape.append(&m.shape, &Affine::IDENTITY);
+        shape.append(&m.shape, &Affine::IDENTITY).map_err(|e| e.to_string())?;
     }
-    shape
+    Ok(shape)
 }
 
 #[cfg(test)]

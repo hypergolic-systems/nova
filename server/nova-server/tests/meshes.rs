@@ -12,7 +12,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::{composing_catalog, shipped_definitions};
+use common::{composing_catalog, shipped_definitions, FIXTURE_BOUNDS};
 use nova_aero::geometry::test_shapes::cylinder;
 use nova_aero::geometry::{box_mesh, PartShape, V3, MAX_TRIANGLES_PER_PART};
 use nova_server::catalog::{Catalog, FIXTURE_MODELS};
@@ -199,18 +199,18 @@ fn the_base_variant_and_shrouds_are_applied() {
                 baseVariant = Bare
                 VARIANT
                 {
-                    name = Full
-                    GAMEOBJECTS
-                    {
-                        panel = true
-                    }
-                }
-                VARIANT
-                {
                     name = Bare
                     GAMEOBJECTS
                     {
                         panel = false
+                    }
+                }
+                VARIANT
+                {
+                    name = Full
+                    GAMEOBJECTS
+                    {
+                        panel = true
                     }
                 }
             }";
@@ -245,11 +245,40 @@ fn the_base_variant_and_shrouds_are_applied() {
     let (placements, _) = assemble_from_config(&part, "Test", &[], &mut library);
     assert_eq!(objects(&placements), vec![("radiator".to_string(), MeshKind::Renderer), ("radiator".to_string(), MeshKind::BoxCollider)]);
 
-    // No baseVariant that names one: the first variant, which has the
-    // panel on.
-    let part = config(&format!("PART\n{{\n name = v\n{models}\n{}\n}}", variants.replace("baseVariant = Bare", "baseVariant = Gold")));
-    let (placements, _) = assemble_from_config(&part, "Test", &[], &mut library);
-    assert_eq!(placements.iter().filter(|p| p.object == "panel").count(), 2);
+    let panels = |variants: &str, library: &mut MeshLibrary| {
+        let part = config(&format!("PART\n{{\n name = v\n{models}\n{variants}\n}}"));
+        let (placements, warnings) = assemble_from_config(&part, "Test", &[], library);
+        assert_eq!(warnings, Vec::<String>::new());
+        placements.iter().filter(|p| p.object == "panel").count()
+    };
+    // `baseVariant` names the second: its objects, the panel on.
+    assert_eq!(panels(&variants.replace("baseVariant = Bare", "baseVariant = Full"), &mut library), 2);
+    // `baseVariant` names none of them: the first, as `GetVariantIndex`
+    // answers 0 (ModulePartVariants.cs 735–760, 1375).
+    assert_eq!(panels(&variants.replace("baseVariant = Bare", "baseVariant = Gold"), &mut library), 1);
+    // No `baseVariant`: KSP's base variant is the part itself, inserted
+    // first with no objects to switch (ModulePartVariants.cs 1392–1394), so
+    // nothing is switched, though the first variant would turn the panel off.
+    assert_eq!(panels(&variants.replace("baseVariant = Bare", ""), &mut library), 2);
+}
+
+/// `ConfigNode.ParseVector3`: commas, spaces or tabs between the numbers;
+/// anything but three numbers is zero, with a warning.
+#[test]
+fn vectors_are_parsed_as_ksp_parses_them() {
+    let part = |position: &str| {
+        config(&format!("PART\n{{\n name = p\n MODEL\n {{\n  model = NovaFixture/Models/decoupler\n  position = {position}\n }}\n}}"))
+    };
+    let mut library = MeshLibrary::new(None);
+    let model = fixture_model("decoupler");
+    let first = model.objects[0].mesh.as_ref().unwrap().vertices[0].map(f64::from);
+    for (text, offset, warned) in [("1, 2, 3", [1.0, 2.0, 3.0], false), ("1 2\t3", [1.0, 2.0, 3.0], false), ("1,,2 ,3", [1.0, 2.0, 3.0], false), ("1, 2", [0.0; 3], true), ("1, x, 3", [0.0; 3], true)] {
+        let (placements, warnings) = assemble_from_config(&part(text), "Test", &[], &mut library);
+        assert_eq!(!warnings.is_empty(), warned, "{text:?}: {warnings:?}");
+        let r = library.resolve(&placements[0]).unwrap();
+        let expect = [first[0] * 1.25 + offset[0] * 1.25, first[1] * 1.25 + offset[1] * 1.25, first[2] * 1.25 + offset[2] * 1.25];
+        assert!(close3(r.shape.vertices[0], expect, 1e-6), "{text:?}: {:?} not {expect:?}", r.shape.vertices[0]);
+    }
 }
 
 /// A MODEL node naming a model there is none of: a warning naming the
@@ -276,22 +305,42 @@ fn resolved(kind: MeshKind, trigger: bool, shape: PartShape) -> Resolved {
 fn far_s_rule_chooses_colliders_that_cover_the_renderers_and_renderers_otherwise() {
     let renderer = resolved(MeshKind::Renderer, false, cylinder(0.625, 2.0, 24));
     let covering = resolved(MeshKind::BoxCollider, false, box_mesh([0.0; 3], [1.25, 2.0, 1.25]));
-    let chosen = choose(&[renderer.clone(), covering.clone()]);
+    let chosen = choose(&[renderer.clone(), covering.clone()]).unwrap();
     assert_eq!(chosen, covering.shape, "a box covering a cylinder: the colliders");
 
     let short = resolved(MeshKind::BoxCollider, false, box_mesh([0.0; 3], [1.25, 2.0 / 3.0, 1.25]));
-    assert_eq!(choose(&[renderer.clone(), short]), renderer.shape, "a collider a third of the height: the renderers");
+    assert_eq!(choose(&[renderer.clone(), short]).unwrap(), renderer.shape, "a collider a third of the height: the renderers");
 
     let off_centre = resolved(MeshKind::BoxCollider, false, box_mesh([0.0, 0.5, 0.0], [1.25, 2.0, 1.25]));
-    assert_eq!(choose(&[renderer.clone(), off_centre]), renderer.shape, "centres 0.5 m apart: the renderers");
+    assert_eq!(choose(&[renderer.clone(), off_centre]).unwrap(), renderer.shape, "centres 0.5 m apart: the renderers");
 
     let trigger = Resolved { trigger: true, ..covering.clone() };
-    assert_eq!(choose(&[renderer.clone(), trigger]), renderer.shape, "a trigger is not counted");
+    assert_eq!(choose(&[renderer.clone(), trigger]).unwrap(), renderer.shape, "a trigger is not counted");
 
     // Renderers on TransparentFX are not counted: the colliders alone.
     let fx = Resolved { layer: 1, ..renderer.clone() };
-    assert_eq!(choose(&[fx, covering.clone()]), covering.shape);
-    assert!(choose(&[]).is_empty());
+    assert_eq!(choose(&[fx, covering.clone()]).unwrap(), covering.shape);
+    assert!(choose(&[]).unwrap().is_empty());
+}
+
+/// Decision 19: a part whose chosen meshes exceed the triangle limit is
+/// refused, not cut down; the catalogue names it.
+#[test]
+fn a_part_over_the_triangle_limit_has_no_shape() {
+    // Two renderers that fit alone and not together.
+    let half = MAX_TRIANGLES_PER_PART / 2 + 1;
+    let many = |x: f64| {
+        let vertices: Vec<V3> = (0..half).flat_map(|i| [[x, i as f64 * 1e-3, 0.0], [x + 1.0, i as f64 * 1e-3, 0.0], [x, i as f64 * 1e-3, 1.0]]).collect();
+        let triangles = (0..half as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
+        resolved(MeshKind::Renderer, false, PartShape::new(vertices, triangles).unwrap())
+    };
+    let e = choose(&[many(0.0), many(2.0)]).expect_err("over the limit");
+    assert!(e.contains(&format!("{}", 2 * half)), "{e}");
+    let mut c = Catalog::builtin().clone();
+    let before = c.shape("decoupler", ShapeKey::Fixed).unwrap().clone();
+    let e = c.set_part_meshes("decoupler", ShapeKey::Fixed, &[many(0.0), many(2.0)]).expect_err("refused");
+    assert!(e.contains("TD-25 Decoupler"), "named by title: {e}");
+    assert_eq!(c.shape("decoupler", ShapeKey::Fixed), Some(&before), "nothing changed");
 }
 
 // ---- Hostile input (Review Focus 4) ---------------------------------------------
@@ -350,6 +399,16 @@ fn bad_placements_are_errors_not_panics() {
     let gamedata = scratch("corrupt");
     std::fs::write(gamedata.join("bad.mu"), &fixture_bytes("decoupler")[..100]).unwrap();
     assert!(MeshLibrary::new(Some(&gamedata)).model("bad").is_err());
+    // A directory named like a model is not one.
+    std::fs::create_dir_all(gamedata.join("dir.mu")).unwrap();
+    assert!(MeshLibrary::new(Some(&gamedata)).model("dir").unwrap_err().contains("not a file"));
+    // Only a lower-case `.mu` is a model, as KSP's GameDatabase has it.
+    std::fs::write(gamedata.join("upper.MU"), fixture_bytes("decoupler")).unwrap();
+    std::fs::write(gamedata.join("lower.mu"), fixture_bytes("decoupler")).unwrap();
+    std::fs::create_dir_all(gamedata.join("sub")).unwrap();
+    std::fs::rename(gamedata.join("upper.MU"), gamedata.join("sub/upper.MU")).unwrap();
+    std::fs::rename(gamedata.join("lower.mu"), gamedata.join("sub/lower.mu")).unwrap();
+    assert_eq!(MeshLibrary::new(Some(&gamedata)).models_in("sub"), vec!["sub/lower".to_string()]);
     let _ = std::fs::remove_dir_all(&gamedata);
 }
 
@@ -377,19 +436,28 @@ fn every_fixture_part_has_a_shape() {
         assert!(!shape.is_empty());
         assert!(Arc::ptr_eq(shape, c.shape(&part.name, ShapeKey::Extended).unwrap()), "no other state: the fixed one");
     }
+    // Every fixture part that has attach nodes anywhere: the built-in
+    // catalogue gives none (no KSP, nothing extracted for the fixture), and
+    // the tests' stand-in for KSP's report gives stack nodes to the five of
+    // `FIXTURE_BOUNDS` (`common::composing_catalog`). Its surface node is
+    // left out: it is made up at the part's origin, inside the part, where
+    // KSP's would be on its skin.
+    assert!(c.parts().all(|p| p.attach_nodes.is_empty() && p.surface_node.is_none()));
     let c = composing_catalog(1);
-    let mut checked = 0;
-    for part in c.parts().filter(|p| p.shape.is_none()) {
+    let mut with_nodes = Vec::new();
+    for part in c.parts().filter(|p| p.shape.is_none() && !p.attach_nodes.is_empty()) {
         let (lo, hi) = c.shape(&part.name, ShapeKey::Fixed).expect("a shape").bounds().unwrap();
         for node in &part.attach_nodes {
             let p = node.position;
             let inside = (0..3).all(|i| p[i] >= lo[i] - 0.01 && p[i] <= hi[i] + 0.01);
             let on_face = (0..3).any(|i| (p[i] - lo[i]).abs() <= 0.01 || (p[i] - hi[i]).abs() <= 0.01);
             assert!(inside && on_face, "{}'s node {} at {p:?} is not on its bounds {lo:?}..{hi:?}", part.name, node.id);
-            checked += 1;
         }
+        with_nodes.push(part.name.clone());
     }
-    assert_eq!(checked, 10, "the five parts' top and bottom nodes");
+    let mut expected: Vec<String> = FIXTURE_BOUNDS.iter().map(|(n, _, _)| n.to_string()).collect();
+    expected.sort();
+    assert_eq!(with_nodes, expected);
 }
 
 /// What KSP reports of a part's meshes replaces what its config
@@ -398,12 +466,12 @@ fn every_fixture_part_has_a_shape() {
 fn reported_meshes_replace_the_configs() {
     let mut c = Catalog::builtin().clone();
     let cube = resolved(MeshKind::Renderer, false, box_mesh([0.0; 3], [1.0; 3]));
-    assert!(!c.set_part_meshes("noSuchPart", ShapeKey::Fixed, std::slice::from_ref(&cube)));
+    assert!(!c.set_part_meshes("noSuchPart", ShapeKey::Fixed, std::slice::from_ref(&cube)).unwrap());
     let fixed = c.shape("decoupler", ShapeKey::Fixed).unwrap().clone();
-    assert!(c.set_part_meshes("decoupler", ShapeKey::Extended, std::slice::from_ref(&cube)));
+    assert!(c.set_part_meshes("decoupler", ShapeKey::Extended, std::slice::from_ref(&cube)).unwrap());
     assert_eq!(**c.shape("decoupler", ShapeKey::Extended).unwrap(), cube.shape);
     assert_eq!(c.shape("decoupler", ShapeKey::Folded).unwrap(), &fixed);
-    assert!(c.set_part_meshes("decoupler", ShapeKey::Fixed, &[]));
+    assert!(c.set_part_meshes("decoupler", ShapeKey::Fixed, &[]).unwrap());
     assert!(c.shape("decoupler", ShapeKey::Fixed).is_none(), "KSP has no mesh for it: no shape, not the config's");
 }
 

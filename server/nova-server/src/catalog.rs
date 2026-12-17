@@ -779,10 +779,12 @@ impl Catalog {
     /// Take what KSP reported of a part's meshes in one state, resolved to
     /// triangles: from here on the part's shape in that state is FAR's
     /// choice of them ([`crate::meshes::choose`]), not what its config
-    /// assembles to. `false` for a part that is not simulated.
-    pub fn set_part_meshes(&mut self, name: &str, key: ShapeKey, meshes: &[Resolved]) -> bool {
-        let Some(part) = self.parts.get(name) else { return false };
-        let shape = Arc::new(crate::meshes::choose(meshes));
+    /// assembles to. `Ok(false)` for a part that is not simulated; `Err`
+    /// (nothing changed) for meshes over Decision 19's limit, naming the
+    /// part by title.
+    pub fn set_part_meshes(&mut self, name: &str, key: ShapeKey, meshes: &[Resolved]) -> Result<bool, String> {
+        let Some(part) = self.parts.get(name) else { return Ok(false) };
+        let shape = Arc::new(crate::meshes::choose(meshes).map_err(|e| format!("{}: {e}", part.title))?);
         self.reported_shapes.entry(name.to_string()).or_default().insert(key, shape.clone());
         let mut part = PartDef::clone(part);
         if key == ShapeKey::Fixed {
@@ -796,7 +798,7 @@ impl Catalog {
             part.shapes.insert(key, shape);
         }
         self.parts.insert(name.to_string(), Arc::new(part));
-        true
+        Ok(true)
     }
 
     /// A part's shape in a state: that state's, else its `Fixed` one.
@@ -1163,7 +1165,10 @@ fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut
                 Err(e) => reasons.push(format!("part {:?}: a mesh is left out: {e}", def.name)),
             }
         }
-        let shape = crate::meshes::choose(&resolved);
+        let shape = crate::meshes::choose(&resolved).unwrap_or_else(|e| {
+            reasons.push(format!("part {:?}: {e}", def.name));
+            PartShape::default()
+        });
         // One warning for a part with no shape, saying why; else one for
         // each thing left out of it.
         let warnings = if shape.is_empty() {
