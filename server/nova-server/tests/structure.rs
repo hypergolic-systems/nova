@@ -530,13 +530,13 @@ fn a_destroyed_root_is_refused_unless_the_client_says_where_every_survivor_went(
     let r = &frame_output(&out).event_results[0];
     assert_eq!(r.status, cp::Status::InvalidArgument as i32);
     assert!(r.message.contains(&format!("part {} still has part {} attached", parts[0], parts[1])), "{}", r.message);
-    assert_eq!(without_frame_state(&rig.world().vessels), without_frame_state(&before.vessels), "the world is unchanged");
+    assert_eq!(frame_state_aside(&rig.world().vessels), frame_state_aside(&before.vessels), "the world is unchanged");
     assert_eq!(rig.world().active_vessel, v);
 
     // A split that tries to take the root's side away is refused too.
     let out = rig.frame(&[], vec![cp::event::Kind::VesselSplit(cp::VesselSplit { vessel: v, new_vessels: vec![cp::PartSet { parts: vec![parts[0]], kinematics: None }] })]);
     assert_eq!(frame_output(&out).event_results[0].status, cp::Status::InvalidArgument as i32);
-    assert_eq!(without_frame_state(&rig.world().vessels), without_frame_state(&before.vessels));
+    assert_eq!(frame_state_aside(&rig.world().vessels), frame_state_aside(&before.vessels));
 
     // Said in full, as KSP does it: every part on the root becomes the root
     // of a vessel of its own, and then the root is gone, alone.
@@ -1031,17 +1031,8 @@ fn physics_breakage_is_reported_by_the_client_and_applied_as_told() {
     no_complaints(&server);
 }
 
-/// The vessels without what attitude control works out frame by frame
-/// (`Attitude`'s fields that are not saved): the world as the save and the
-/// simulation see it.
-fn without_frame_state(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
-    vessels
-        .iter()
-        .map(|(id, v)| {
-            let mut v = v.clone();
-            let a = &v.attitude;
-            v.attitude = nova_server::world::Attitude { sas: a.sas, sas_mode: a.sas_mode, rcs: a.rcs, control_point: a.control_point, hold: a.hold, ..Default::default() };
-            (*id, v)
-        })
-        .collect()
+/// The vessels with what attitude control works out frame by frame set
+/// aside ([`nova_server::world::Vessel::without_frame_state`]).
+fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
+    vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
 }

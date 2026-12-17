@@ -770,3 +770,29 @@ fn packed_vessel_gets_nothing() {
     assert!(att.sent.iter().all(|(_, a)| a.parts.is_empty()));
     assert!(all_idle(&rig, v));
 }
+
+#[test]
+fn a_turn_of_the_control_axes_resends_the_wheel_torque() {
+    // CTL-12, CTL-21: the same pitch asked about control axes that have
+    // turned is a different torque in the root's axes, and KSP is told it.
+    let (mut rig, v) = Rig::launched("axes-turn", "ctl-rcs");
+    let core = rig.part_named(v, "wheelCore")[0];
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let before = rig.wheel(core);
+    assert!(before[0] > 0.0 && before[1].abs() < 1e-9, "{before:?}");
+    let setting = |rig: &Rig| rig.core.world().vessels[&v].attitude.sent.back().unwrap().1.parts[&core].wheel;
+    let asked = setting(&rig);
+    // The control point (the probe core) reported turned a quarter about
+    // the root's z: its pitch axis is now the root's y.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut turned = unpacked(v, [0.0; 3]);
+    turned.poses = vec![cp::PartPose {
+        part: core,
+        position: Some(cp::Vec3d::default()),
+        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: h, w: h }),
+    }];
+    rig.fly(0.74, vec![turned], Some(input([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert_eq!(setting(&rig), asked, "the same torque about the control axes");
+    let after = rig.wheel(core);
+    assert!(after[0].abs() < 1e-6 * before[0] && (after[1] - before[0]).abs() < 1e-6 * before[0], "resent about the root's y: {after:?}");
+}

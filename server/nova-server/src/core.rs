@@ -335,11 +335,8 @@ fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kine
 /// to turn a wheel's torque into the root's axes).
 fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSetting>, axes: &[[f64; 3]; 3]) -> cp::PartOutput {
     let mass = p.mass(ut, kerbal_kg);
-    let (gimbal, rcs_throttles, wheel_torque) = match setting {
-        Some(s) => {
-            let w = (0..3).fold([0.0; 3], |sum, i| [sum[0] + s.wheel[i] * axes[i][0], sum[1] + s.wheel[i] * axes[i][1], sum[2] + s.wheel[i] * axes[i][2]]);
-            (cp::Vec3d { x: s.gimbal[0], y: s.gimbal[1], z: 0.0 }, s.rcs.clone(), cp::Vec3d { x: w[0], y: w[1], z: w[2] })
-        }
+    let (gimbal, rcs_throttles, wheel_torque) = match setting.map(|s| on_the_wire(s, axes)) {
+        Some(s) => (cp::Vec3d { x: s.gimbal[0], y: s.gimbal[1], z: 0.0 }, s.rcs, cp::Vec3d { x: s.wheel[0], y: s.wheel[1], z: s.wheel[2] }),
         None => (cp::Vec3d::default(), Vec::new(), cp::Vec3d::default()),
     };
     cp::PartOutput {
@@ -352,6 +349,13 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
         wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
     }
+}
+
+/// A setting as KSP is sent it: the wheel's torque turned from the control
+/// axes (`axes`, rows pitch, yaw, roll in root axes) into the root's axes.
+fn on_the_wire(s: &PartSetting, axes: &[[f64; 3]; 3]) -> PartSetting {
+    let wheel = (0..3).fold([0.0; 3], |sum, i| [sum[0] + s.wheel[i] * axes[i][0], sum[1] + s.wheel[i] * axes[i][1], sum[2] + s.wheel[i] * axes[i][2]]);
+    PartSetting { gimbal: s.gimbal, wheel, rcs: s.rcs.clone() }
 }
 
 /// Every part's output for `v` (or those `only` names), with the settings
@@ -481,7 +485,9 @@ const FIGURES_REFRESH: f64 = 1.0;
 /// The most answers counted as in flight when predicting a vessel's
 /// attitude (control.md CTL-10).
 const MAX_IN_FLIGHT: u64 = 8;
-/// The most answers a vessel keeps while KSP has applied none of them.
+/// The most answers a vessel keeps while KSP has applied none of them. Past
+/// that the oldest go, even the one KSP last applied: `applied` then keeps
+/// its value until KSP reports one still kept.
 const MAX_SENT: usize = 16;
 
 /// The network topic stored commands travel on (command.md CMD-2).
@@ -577,8 +583,9 @@ pub struct Core {
     /// The UT of the last frame attitude control acted on: its step is the
     /// time from there (control.md). `None` until a frame of this timeline.
     last_frame_ut: Option<f64>,
-    /// What each part was last told to do by attitude control, where that
-    /// was not idle: what a new answer is compared with.
+    /// What each part was last told to do by attitude control, as it was
+    /// sent ([`on_the_wire`]), where that was not idle: what a new answer is
+    /// compared with.
     told: BTreeMap<PartId, PartSetting>,
 
     /// Encoded worlds to rewind to. Held in memory for this session only.
@@ -2281,8 +2288,10 @@ impl Core {
         self.hold_separated();
 
         // The step attitude control acts over: from the last frame's UT.
+        // A frame with no vessel under physics ends the run of steps: the
+        // next one starts afresh, not from the last flight's UT.
         let dt = self.last_frame_ut.map_or(0.0, |last| (self.world.ut - last).max(0.0));
-        self.last_frame_ut = Some(self.world.ut);
+        self.last_frame_ut = (!unpacked.is_empty()).then_some(self.world.ut);
         // The player's attitude input, for the vessel flown (CTL-6).
         let mut player_input = [0.0; 6];
         if let Some(controls) = &frame.controls {
@@ -2470,14 +2479,17 @@ impl Core {
             if authority_moved(&before, &v.attitude.authority) {
                 self.pending.control.insert(*id);
             }
-            // Against what KSP was last told, wherever the part was then.
+            // Against what KSP was last told, wherever the part was then, as
+            // it was told it: a wheel's torque in the root's axes, so a turn
+            // of the control axes resends it.
+            let axes = attitude::actuators::control_axes(v, roster);
             for p in &v.parts {
-                let setting = allocation.parts.get(&p.id);
-                if !attitude::same_setting(setting, self.told.get(&p.id)) {
+                let setting = allocation.parts.get(&p.id).map(|s| on_the_wire(s, &axes));
+                if !attitude::same_setting(setting.as_ref(), self.told.get(&p.id)) {
                     self.out_parts.entry(*id).or_default().insert(p.id);
                 }
                 if let Some(s) = setting.filter(|s| !s.is_idle()) {
-                    told.insert(p.id, s.clone());
+                    told.insert(p.id, s);
                 }
             }
             v.attitude.sent.push_back((seq, allocation));

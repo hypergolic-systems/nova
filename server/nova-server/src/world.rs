@@ -576,6 +576,29 @@ pub struct Attitude {
     pub controlled_from: Option<PartId>,
 }
 
+impl Attitude {
+    /// What is saved of it (the player's settings); what attitude control
+    /// works out frame by frame is left at its default. Every field is
+    /// named here, so a new one has to be put on one side or the other.
+    pub fn saved(&self) -> Attitude {
+        let Attitude {
+            sas,
+            sas_mode,
+            rcs,
+            control_point,
+            hold,
+            poses: _,
+            sent: _,
+            applied: _,
+            authority: _,
+            integral: _,
+            revision: _,
+            controlled_from: _,
+        } = self;
+        Attitude { sas: *sas, sas_mode: *sas_mode, rcs: *rcs, control_point: *control_point, hold: *hold, ..Default::default() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vessel {
     pub id: VesselId,
@@ -667,6 +690,12 @@ pub fn part_can_control(def: &PartDef, crew: &[Option<String>], roster: &[Kerbal
 }
 
 impl Vessel {
+    /// The vessel without what attitude control works out frame by frame
+    /// ([`Attitude::saved`]): as the save and the simulation see it.
+    pub fn without_frame_state(&self) -> Vessel {
+        Vessel { attitude: self.attitude.saved(), ..self.clone() }
+    }
+
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|p| p.id == id)
     }
