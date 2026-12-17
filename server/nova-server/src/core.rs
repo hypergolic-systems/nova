@@ -1181,6 +1181,12 @@ impl Core {
         }
     }
 
+    /// Every body's air to the control client (`SetAtmospheres`).
+    fn send_atmospheres(&mut self) {
+        let air = crate::aero::atmospheres_to_proto(&self.bodies);
+        self.send_control(cp::server_to_client::Kind::SetAtmospheres(air));
+    }
+
     fn send_control(&mut self, kind: cp::server_to_client::Kind) {
         if let Some(conn) = self.control {
             self.out.control.push((conn, s2c(kind)));
@@ -1961,6 +1967,8 @@ impl Core {
             log_path: self.cfg.log_path.clone(),
             dev_commands: self.cfg.dev || self.cfg.dev_commands,
         }));
+        // The air, once per connection (AERO-2, D28): KSP evaluates it.
+        self.send_atmospheres();
         self.send_desired_world(true);
     }
 
@@ -2693,7 +2701,17 @@ impl Core {
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
-            Op::ReportInstall(r) => self.op_report_install(r),
+            Op::ReportInstall(r) => {
+                let outcome = self.op_report_install(r);
+                // The bodies are KSP's now, keyed by its indices: the air
+                // again, after the InstallCheck it follows.
+                if outcome.status == cp::Status::Ok {
+                    self.reply(origin, outcome);
+                    self.send_atmospheres();
+                    return;
+                }
+                outcome
+            }
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
             Op::StructureChanged(s) => self.op_structure_changed(&s),

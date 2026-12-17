@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 20;
+  PROTOCOL_VERSION_CURRENT = 21;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +125,7 @@ message ServerToClient {
     DevScreenshot dev_screenshot = 22;
     EditorShapes editor_shapes = 23;
     SendMeshes send_meshes = 24;
+    SetAtmospheres set_atmospheres = 25;
   }
 }
 
@@ -1238,6 +1239,30 @@ message MeshWanted {
   ShapeState state = 2;
   uint32 mesh = 3;             // index into that PartMeshes' meshes
 }
+
+// Directive: the air of every body that has any, as the server has it
+// (Nova's data, data/Bodies). Sent after Welcome, and again after the
+// InstallCheck of every accepted ReportInstall (the table it is keyed by
+// has changed). The client keeps the latest and evaluates it as
+// nova_sim::atmosphere does (server/nova-sim/src/atmosphere.rs is the
+// normative definition): density p·M/(R·T), speed of sound √(γRT/M),
+// R = 8.31446261815324, no air at or above depth_m. A body not listed has
+// no air.
+message SetAtmospheres { repeated BodyAtmosphere bodies = 1; }
+
+message BodyAtmosphere {
+  uint32 body = 1;                       // BodyDef.index (the fixture's id before a report)
+  double depth_m = 2;
+  repeated CurveKey pressure_pa = 3;
+  repeated CurveKey temperature_k = 4;
+  double molar_mass_kg_per_mol = 5;
+  double adiabatic_index = 6;
+}
+
+// A key of a curve against altitude, as KSP's FloatCurve keys: between two
+// keys the cubic Hermite with the left key's out-tangent and the right
+// key's in-tangent (per metre of altitude).
+message CurveKey { double altitude_m = 1; double value = 2; double in_tangent = 3; double out_tangent = 4; }
 
 message PartGeometry {
   string name = 1;

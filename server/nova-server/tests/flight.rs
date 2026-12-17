@@ -520,3 +520,15 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     let log = server.process.log_text();
     assert!(!log.contains("\"level\":\"ERROR\"") && !log.contains("\"level\":\"WARN\""), "{log}");
 }
+
+/// AERO-2 (D28): the scripted client keeps the air the server sends it, as
+/// KSP does: the fixture's Kerbin, by the fixture's id, before any report.
+#[test]
+fn the_scripted_client_keeps_the_server_s_air() {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    assert_eq!(c.atmosphere_directives, 1, "one SetAtmospheres after Welcome");
+    assert_eq!(c.atmospheres.keys().copied().collect::<Vec<_>>(), vec![nova_sim::fixtures::ids::KERBIN.0]);
+    assert_eq!(c.atmospheres.get(&nova_sim::fixtures::ids::KERBIN.0), Some(&nova_sim::fixtures::kerbin_atmosphere()));
+}

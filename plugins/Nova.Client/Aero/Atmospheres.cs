@@ -1,0 +1,45 @@
+using System.Collections.Generic;
+using P = Nova.Protocol.Control;
+
+namespace Nova.Client.Aero {
+
+  // Every body's air, as the server last sent it (SetAtmospheres; aero.md
+  // AERO-2, architecture D28), by FlightGlobals.Bodies index: the index
+  // each BodyDef was reported with. KSP's own air (staticPressurekPa,
+  // atmDensity, GetDensity) is never read for anything Nova computes. A
+  // body with no table, or no SetAtmospheres yet, has no air.
+  static class Atmospheres {
+    static Dictionary<uint, Atmosphere> bodies = new Dictionary<uint, Atmosphere>();
+
+    // The latest replaces the last whole.
+    public static void Set(P.SetAtmospheres m) {
+      var next = new Dictionary<uint, Atmosphere>();
+      foreach (P.BodyAtmosphere b in m.Bodies) {
+        next[b.Body] = new Atmosphere {
+          DepthM = b.DepthM,
+          PressurePa = Keys(b.PressurePas),
+          TemperatureK = Keys(b.TemperatureKs),
+          MolarMassKgPerMol = b.MolarMassKgPerMol,
+          AdiabaticIndex = b.AdiabaticIndex,
+        };
+      }
+      bodies = next;
+      Log.Info("the server's air: " + next.Count + " bodies");
+    }
+
+    static CurveKey[] Keys(List<P.CurveKey> keys) {
+      var out_ = new CurveKey[keys.Count];
+      for (int i = 0; i < keys.Count; i++)
+        out_[i] = new CurveKey(keys[i].AltitudeM, keys[i].Value, keys[i].InTangent, keys[i].OutTangent);
+      return out_;
+    }
+
+    // The air at an altitude above `body`'s radius.
+    public static Air At(CelestialBody body, double altitudeM) {
+      if (body == null) return Air.None;
+      int index = FlightGlobals.Bodies.IndexOf(body);
+      if (index < 0 || !bodies.TryGetValue((uint)index, out Atmosphere a)) return Air.None;
+      return a.At(altitudeM);
+    }
+  }
+}

@@ -137,6 +137,12 @@ pub struct ScriptedClient {
     /// server could not read from their files. The scripted client has
     /// none of its own to send.
     pub send_meshes: Vec<cp::SendMeshes>,
+    /// Each body's air, by body index, from the latest SetAtmospheres: a
+    /// table the server's reader would refuse is left out
+    /// (`aero::atmosphere_from_proto`). Not used for forces yet.
+    pub atmospheres: BTreeMap<u32, nova_sim::Atmosphere>,
+    /// How many SetAtmospheres directives have been received.
+    pub atmosphere_directives: u32,
     pub throttle: f64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
@@ -227,6 +233,8 @@ impl ScriptedClient {
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
             send_meshes: Vec::new(),
+            atmospheres: BTreeMap::new(),
+            atmosphere_directives: 0,
             throttle: 0.0,
             warp_rate: 1.0,
             warp: 1,
@@ -367,6 +375,15 @@ impl ScriptedClient {
             Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::EditorShapes(s)) => self.editor_shapes.push(s),
             Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
+            Some(Kind::SetAtmospheres(a)) => {
+                // The latest replaces the last whole.
+                self.atmospheres = a
+                    .bodies
+                    .iter()
+                    .filter_map(|b| nova_server::aero::atmosphere_from_proto(b).map(|air| (b.body, air)))
+                    .collect();
+                self.atmosphere_directives += 1;
+            }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

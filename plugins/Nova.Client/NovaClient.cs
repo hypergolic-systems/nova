@@ -296,6 +296,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.SendMeshes:
           foreach (P.PartMeshes answer in PartMeshes.Answer(message.SendMeshes)) SendMeshes(new List<P.PartMeshes> { answer });
           break;
+        case P.ServerToClient.KindOneofCase.SetAtmospheres:
+          Aero.Atmospheres.Set(message.SetAtmospheres);
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;
