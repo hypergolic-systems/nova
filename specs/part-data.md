@@ -85,7 +85,7 @@ What stock's resources are to Nova:
 | IntakeAir | Nothing: the jets have no design. |
 | Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (decision 7); heat shields have no design (§11, question 16). |
 
-**Resources stock lacks.** **Heat** is a resource of Nova's, carried by the RTG, radiator and ion-engine definitions; stock's own part-temperature model stays in KSP. **Life support** (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design yet; a crewed pod is supported without it (decision 8).
+**Resources stock lacks.** **Heat** is a resource of Nova's, carried by the RTG, radiator and ion-engine definitions. Part temperatures and re-entry heating are the server's too (architecture D27), from the limits KSP reports. **Life support** (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design yet; a crewed pod is supported without it (decision 8).
 
 ## 5. Tanks
 
@@ -246,7 +246,7 @@ The verdicts, checked against the decompiled source (counts of `[KSPEvent]`, `[K
 |---|---:|---:|---:|---:|---:|---|
 | `ModuleLiftingSurface` | 0 | 0 | 0 | 0 | 0 | **Strip.** Lift is the server's (architecture D27): wings, fins, Mk2 bodies, heat shields and pods get theirs from the server's aerodynamics. |
 | `ModuleAnimateHeat` | 0 | 0 | 0 | 0 | 0 | **Keep.** Reads `Part.temperature`, which the client sets from the server's heating (architecture D27). |
-| `ModuleConductionMultiplier` | 0 | 0 | 0 | 0 | 0 | **Keep.** A constant in stock's conduction. |
+| `ModuleConductionMultiplier` | 0 | 0 | 0 | 0 | 0 | **Keep**, as data: a conduction constant KSP reports for the server's heating (architecture D27). |
 | `FXModuleLookAtConstraint`, `FXModuleConstrainPosition` | 0 | 0 | 0 | 0 | 0 | **Keep.** Model rigging: without them leg pistons and gimbal actuators detach visually. |
 | `ModuleMirrorPlacement` | 0 | 0 | 0 | 0 | 0 | **Keep.** Editor only. |
 | `ModuleDragModifier` | 0 | 0 | 0 | 0 | 0 | **Keep**, as data: it modifies the drag cubes the server's aerodynamics reads. |
@@ -291,7 +291,7 @@ The ones that must not be kept: `ModuleControlSurface` has 14 actions, 6 PAW fie
 
 Each of these is a question of scope or of where a boundary falls, not of technique:
 
-- **`ModuleAblator` (heat shields).** Stock computes ablation from skin temperature, which is KSP's part-thermal physics, and subtracts Ablator, which is a resource. Either the client reports consumption (a store the server owns and physics drains, like a part destroyed by physics), or re-entry heating moves to the server (it cannot: it needs the airflow), or Ablator stops being a resource and becomes KSP-side part state that the server only saves. §11, question 16.
+- **`ModuleAblator` (heat shields).** Stock computes ablation from skin temperature and subtracts Ablator, which is a resource. Skin temperature, re-entry heating and the airflow behind them are the server's (architecture D27), so ablation is the server's as well: Ablator is a store the server owns and its heating drains. The module is not kept. §11, question 16.
 - **ISRU** (drills, converters, scanners): deferred (decision 7). As stock models it: Ore everywhere, a drill, one converter with four recipes, scanners that gate a map overlay, core heat that sets efficiency. Converters are ordinary processes. Everything else (a resource map per body, scanning, asteroid mining) is a game-design question.
 - **Inventories and EVA construction** (`ModuleInventoryPart`, `ModuleCargoPart`, ground parts): deferred (decision 7). Stock 1.11+ lets a kerbal carry parts and build with them. In Nova terms stored parts are mass in a container and construction is a structure change made in flight by the client. Deployed science (Breaking Ground) depends on it.
 - **Deployed science**, **asteroids and comets** (the Sentinel, and the asteroid and comet body parts), **fireworks**, **`FlagSite`** (planted flags are vessels in stock): scope; asteroids, fireworks and flags are deferred (decision 7).
@@ -417,7 +417,7 @@ power_w = 40
 min_pressure_atm = 0.04
 deploy_altitude_m = 1000
 semi_deployed_drag = 1
-deployed_drag = 500               # or leave drag to the stock drag cubes (§11)
+deployed_drag = 500               # or take drag from the part's drag cubes, as KSP reports them (§11)
 
 [[variant]]                       # NEW. Only variants that change simulation facts. (12 change mass, 7 cost)
 name = "Bare"
@@ -431,7 +431,8 @@ cost = -50
 - **Drag cubes** stay out of the format: they are KSP's, reported for the server's aerodynamics (architecture D27). A fresh install started with `-nographics` cannot render cubes for parts that do not give one in their config, and computes wrong drag without the cache in `PartDatabase.cfg` written by an earlier run with graphics.
 - **`physicsless`.** Parts with `PhysicsSignificance = 1` get no rigid body from KSP, which adds their mass to the parent. The server states each part's mass through `IPartMassModifier`; if stock does not move a physicsless part's Nova-stated mass to its parent correctly, the server needs the flag to fold the mass in itself (§11, question 21).
 - **Crossfeed, `fuelCrossFeed`**: replaced by staging-derived reach (D8).
-- **Temperature limits** (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces: KSP physics; they stay in the `PART` config.
+- **Temperature limits** (`maxTemp`, `skinMaxTemp`) stay in the `PART` config: KSP reports them and the server's heating reads them (architecture D27).
+- **Crash tolerance, breaking forces**: KSP physics (contact and joints); they stay in the `PART` config.
 
 ## 10. Decisions
 
@@ -459,7 +460,7 @@ Decided by the owner, 2026-12-10:
 | 13 | **What the old data left half-done**: stock propellant left on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. The findings are listed in the census (`tools/stock-census/README.md`, "Left half-done"). | Design decisions, one file each. |
 | 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (§7). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
-| 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
+| 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Neither: a server store drained by the server's own re-entry heating (architecture D27). |
 | 17 | **Parachute drag**: stock's drag cubes, or Nova's own? Decision 5 says the module is not kept driven. | Stock's drag cubes as data; deployment state and timing on the server. |
 | 18 | **Career data** (`TechRequired`, `entryCost`, `cost`). Server definitions, or reported by KSP? | Reported by KSP (§2) until Nova has its own tech tree. |
 | 19 | **ReStock Plus definitions on an install without it**: each is a "part not loaded" warning. | Downgrade "part not loaded" from a warning for definitions under a directory named for a mod that is not installed, or ship them apart. |
