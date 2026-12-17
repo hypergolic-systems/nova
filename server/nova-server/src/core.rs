@@ -21,8 +21,9 @@ use crate::resources::{self, Sims};
 use crate::save;
 use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
+use crate::attitude::{self, Allocation, Authority, PartSetting, Pose};
 use crate::world::{
-    self, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, VesselId, VesselKind, World,
+    self, Kerbal, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, Vessel, VesselId, VesselKind, World,
     WorldError,
 };
 use crate::catalog::{self, Catalog};
@@ -329,17 +330,79 @@ fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kine
 }
 
 /// What the client applies to a part: its mass ramp anchored at `ut`, its
-/// crew's included (`kerbal_kg` each), and its thrust.
-fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64) -> cp::PartOutput {
+/// crew's included (`kerbal_kg` each), its thrust, and what attitude
+/// control last asked of it (`setting`; `axes` the vessel's control axes,
+/// to turn a wheel's torque into the root's axes).
+fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSetting>, axes: &[[f64; 3]; 3]) -> cp::PartOutput {
     let mass = p.mass(ut, kerbal_kg);
+    let (gimbal, rcs_throttles, wheel_torque) = match setting {
+        Some(s) => {
+            let w = (0..3).fold([0.0; 3], |sum, i| [sum[0] + s.wheel[i] * axes[i][0], sum[1] + s.wheel[i] * axes[i][1], sum[2] + s.wheel[i] * axes[i][2]]);
+            (cp::Vec3d { x: s.gimbal[0], y: s.gimbal[1], z: 0.0 }, s.rcs.clone(), cp::Vec3d { x: w[0], y: w[1], z: w[2] })
+        }
+        None => (cp::Vec3d::default(), Vec::new(), cp::Vec3d::default()),
+    };
     cp::PartOutput {
         part: p.id,
         mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
         thrust_fraction: p.thrust_fraction,
         thrust: p.thrust(),
+        gimbal: Some(gimbal),
+        rcs_throttles,
+        wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
-        ..Default::default()
     }
+}
+
+/// Every part's output for `v` (or those `only` names), with the settings
+/// of the newest answer attitude control sent.
+fn vessel_part_outputs(v: &Vessel, roster: &[Kerbal], ut: f64, kerbal_kg: f64, only: Option<&BTreeSet<PartId>>) -> Vec<cp::PartOutput> {
+    let newest = v.attitude.sent.back().map(|(_, a)| a);
+    let axes = attitude::actuators::control_axes(v, roster);
+    v.parts
+        .iter()
+        .filter(|p| only.is_none_or(|o| o.contains(&p.id)))
+        .map(|p| part_output(p, ut, kerbal_kg, newest.and_then(|a| a.parts.get(&p.id)), &axes))
+        .collect()
+}
+
+/// Whether authority moved by more than 2 % on any axis either way: what
+/// VESSEL_CONTROL is resent for.
+fn authority_moved(a: &Authority, b: &Authority) -> bool {
+    let pairs = [(a.torque_pos, b.torque_pos), (a.torque_neg, b.torque_neg), (a.force_pos, b.force_pos), (a.force_neg, b.force_neg)];
+    pairs.iter().any(|(x, y)| (0..3).any(|i| (x[i] - y[i]).abs() > 0.02 * x[i].abs().max(y[i].abs())))
+}
+
+/// The poses KSP reported for `v`'s parts, kept where they are numbers and
+/// name a part it has (CTL-21); the rotation made unit.
+fn reported_poses(v: &Vessel, poses: &[cp::PartPose]) -> BTreeMap<PartId, Pose> {
+    let mut out = BTreeMap::new();
+    for p in poses {
+        let (Some(at), Some(q)) = (&p.position, &p.rotation) else { continue };
+        let position = [at.x, at.y, at.z];
+        let rotation = [q.x, q.y, q.z, q.w];
+        let n = rotation.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if v.part(p.part).is_none() || !position.iter().chain(&rotation).all(|x| x.is_finite()) || !(n > 1e-9 && n.is_finite()) {
+            continue;
+        }
+        out.insert(p.part, Pose { position, rotation: rotation.map(|x| x / n) });
+    }
+    out
+}
+
+/// Answers worked out for a structure the vessel no longer has are dropped
+/// (control.md CTL-22: nothing is booked for a part that left), and the
+/// loop's memory with them. Whether what is booked changed.
+fn drop_stale_answers(v: &mut Vessel) -> bool {
+    if v.attitude.revision == v.revision {
+        return false;
+    }
+    let a = &mut v.attitude;
+    a.revision = v.revision;
+    a.sent.clear();
+    a.poses.clear();
+    a.integral = [0.0; 3];
+    std::mem::take(&mut a.applied) != Allocation::default()
 }
 
 fn orbit_to_proto(o: &Orbit) -> cp::Orbit {
@@ -415,6 +478,12 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 /// How often, in seconds of server time, a burning stage's figures are
 /// worked out again (topic-protocol §5.7).
 const FIGURES_REFRESH: f64 = 1.0;
+/// The most answers counted as in flight when predicting a vessel's
+/// attitude (control.md CTL-10).
+const MAX_IN_FLIGHT: u64 = 8;
+/// The most answers a vessel keeps while KSP has applied none of them.
+const MAX_SENT: usize = 16;
+
 /// The network topic stored commands travel on (command.md CMD-2).
 pub(crate) const COMMAND_TOPIC: &str = "StoredCommands";
 
@@ -505,6 +574,12 @@ pub struct Core {
     /// What each vessel's `VesselOutput.control` last said, so that it is
     /// sent when it changes.
     out_control: BTreeMap<VesselId, cp::VesselControlState>,
+    /// The UT of the last frame attitude control acted on: its step is the
+    /// time from there (control.md). `None` until a frame of this timeline.
+    last_frame_ut: Option<f64>,
+    /// What each part was last told to do by attitude control, where that
+    /// was not idle: what a new answer is compared with.
+    told: BTreeMap<PartId, PartSetting>,
 
     /// Encoded worlds to rewind to. Held in memory for this session only.
     launch_snapshot: Option<Vec<u8>>,
@@ -647,6 +722,8 @@ impl Core {
             out_full: BTreeSet::new(),
             out_parts: BTreeMap::new(),
             out_control: BTreeMap::new(),
+            last_frame_ut: None,
+            told: BTreeMap::new(),
             launch_snapshot: None,
             prelaunch_snapshot: None,
             prelaunch_history: craft::History::default(),
@@ -1412,7 +1489,7 @@ impl Core {
                     kinematics: Some(kinematics_to_proto(&v.kinematics)),
                     orbit: v.orbit.as_ref().map(orbit_to_proto),
                     throttle: v.throttle,
-                    outputs: v.parts.iter().map(|p| part_output(p, ut, self.world.kerbal_mass_kg)).collect(),
+                    outputs: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, None),
                     kind: kind_to_proto(v.kind) as i32,
                 });
                 self.out_full.insert(v.id);
@@ -1452,6 +1529,13 @@ impl Core {
         self.out_full.clear();
         self.out_parts.clear();
         self.out_control.clear();
+        // Answers of the timeline that is gone are never booked.
+        self.last_frame_ut = None;
+        self.told.clear();
+        for v in self.world.vessels.values_mut() {
+            v.attitude.sent.clear();
+            v.attitude.applied = Allocation::default();
+        }
         // Directives of the timeline that is gone; the client drops them too.
         self.pending_separations.clear();
         self.split_from.clear();
@@ -2133,6 +2217,17 @@ impl Core {
             return;
         }
 
+        // Which vessels physics holds this frame: reported, unpacked, and not
+        // on the server's rails (CTL-4). Only they are controlled.
+        let unpacked: BTreeSet<VesselId> = frame
+            .vessels
+            .iter()
+            .filter(|vi| !vi.packed && self.bubble.contains(&vi.vessel))
+            .filter(|vi| self.world.vessels.get(&vi.vessel).is_some_and(|v| !v.on_rails()))
+            .map(|vi| vi.vessel)
+            .collect();
+        self.book_applied(&frame, &unpacked);
+
         // KSP is the time master: advance the world to the frame's UT.
         let from = self.world.ut;
         if frame.ut.is_finite() && frame.ut >= from && frame.ut <= MAX_UT {
@@ -2185,8 +2280,20 @@ impl Core {
         self.pending_separations.retain(|p| p.id > frame.separations_applied);
         self.hold_separated();
 
+        // The step attitude control acts over: from the last frame's UT.
+        let dt = self.last_frame_ut.map_or(0.0, |last| (self.world.ut - last).max(0.0));
+        self.last_frame_ut = Some(self.world.ut);
+        // The player's attitude input, for the vessel flown (CTL-6).
+        let mut player_input = [0.0; 6];
         if let Some(controls) = &frame.controls {
             let target = if controls.vessel != 0 { controls.vessel } else { self.world.active_vessel };
+            // Only the flown vessel takes input, and only while physics
+            // holds it: on rails it acts on nothing (CTL-4) and costs nothing.
+            if target == self.world.active_vessel && unpacked.contains(&target) {
+                let t = controls.rcs_translation.clone().unwrap_or_default();
+                player_input = attitude::clamp_input([controls.pitch, controls.yaw, controls.roll, t.x, t.y, t.z]);
+                self.spend_on_input(target, &mut player_input, dt);
+            }
             if let Some(v) = self.world.vessels.get_mut(&target) {
                 if controls.throttle.is_finite() {
                     let throttle = controls.throttle.clamp(0.0, 1.0);
@@ -2227,10 +2334,15 @@ impl Core {
         self.watch_physics();
         self.solve_dirty();
 
+        // Attitude control: an answer for every vessel physics holds.
+        let delay = if frame.applied < frame.seq { (frame.seq - 1 - frame.applied).min(MAX_IN_FLIGHT) as usize } else { 0 };
+        self.control_attitude(frame.seq, &unpacked, &player_input, dt, delay);
+
         // What changed for the client since the last FrameOutput.
         let ut = self.world.ut;
         let full = std::mem::take(&mut self.out_full);
         let parts = std::mem::take(&mut self.out_parts);
+        let nothing = BTreeSet::new();
         let mut vessels = Vec::new();
         for v in self.world.vessels.values() {
             let is_full = full.contains(&v.id);
@@ -2253,12 +2365,7 @@ impl Core {
                 vessel: v.id,
                 full: is_full,
                 control,
-                parts: v
-                    .parts
-                    .iter()
-                    .filter(|p| is_full || changed.is_some_and(|c| c.contains(&p.id)))
-                    .map(|p| part_output(p, ut, self.world.kerbal_mass_kg))
-                    .collect(),
+                parts: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, if is_full { None } else { Some(changed.unwrap_or(&nothing)) }),
             });
         }
         self.out.control.push((
@@ -2275,6 +2382,110 @@ impl Core {
         // After the answer: a scene change the frame's events caused.
         self.finish_flight();
         self.send_warp_limit();
+    }
+
+    /// Before the world advances over the step a frame ends: each vessel's
+    /// reported poses, and the answer KSP applied in that step, which the
+    /// step is booked from (control.md CTL-22). A vessel physics does not
+    /// hold, one whose structure changed, or one on a new timeline books
+    /// nothing; an `applied` KSP cannot have applied (this frame's or later)
+    /// is ignored.
+    fn book_applied(&mut self, frame: &cp::FrameInput, unpacked: &BTreeSet<VesselId>) {
+        let reports: BTreeMap<VesselId, &cp::VesselInput> = frame.vessels.iter().map(|vi| (vi.vessel, vi)).collect();
+        let mut changed = false;
+        for (id, v) in self.world.vessels.iter_mut() {
+            let mut moved = drop_stale_answers(v);
+            if unpacked.contains(id) {
+                v.attitude.poses = reported_poses(v, reports.get(id).map_or(&[][..], |vi| &vi.poses));
+                if frame.applied < frame.seq {
+                    if let Some(i) = v.attitude.sent.iter().rposition(|(seq, _)| *seq <= frame.applied) {
+                        let applied = v.attitude.sent[i].1.clone();
+                        v.attitude.sent.drain(..i);
+                        if applied != v.attitude.applied {
+                            v.attitude.applied = applied;
+                            moved = true;
+                        }
+                    }
+                }
+            } else {
+                v.attitude.poses.clear();
+                v.attitude.sent.clear();
+                moved |= std::mem::take(&mut v.attitude.applied) != Allocation::default();
+            }
+            if moved {
+                v.dirty = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.solve_dirty();
+        }
+    }
+
+    /// The player's attitude input spends stored commands (command.md
+    /// CMD-4): the input cost times its largest axis for each second held,
+    /// only while authority comes from the store, and only for input that
+    /// acts (CTL-1). Without authority it is dropped (CMD-5).
+    fn spend_on_input(&mut self, vessel: VesselId, input: &mut [f64; 6], dt: f64) {
+        let ut = self.world.ut;
+        let roster = &self.world.roster;
+        let Some(v) = self.world.vessels.get_mut(&vessel) else { return };
+        if !v.authority(roster, ut) {
+            *input = [0.0; 6];
+            return;
+        }
+        let magnitude = input.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if magnitude == 0.0 || !v.in_control(roster) || v.authority_source(roster, ut) != world::AuthoritySource::Store {
+            return;
+        }
+        if let Some(p) = v.primary_probe_mut() {
+            let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * magnitude * dt;
+            if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
+                l.spend(ut, cost);
+                self.pending.comms.insert(vessel);
+            }
+        }
+    }
+
+    /// Work out and send an answer for every vessel (control.md CTL-1 to
+    /// CTL-4): the flown vessel in control takes the player's `input` and
+    /// SAS; any other vessel physics holds, in control with SAS on, SAS; the
+    /// rest are idle. Each answer joins the vessel's answers in flight, the
+    /// parts whose settings changed are sent, and a change of authority is
+    /// told to the UI.
+    fn control_attitude(&mut self, seq: u64, unpacked: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64, delay: usize) {
+        let World { vessels, roster, kerbal_mass_kg, active_vessel, ut, .. } = &mut self.world;
+        let mut told = BTreeMap::new();
+        for (id, v) in vessels.iter_mut() {
+            drop_stale_answers(v);
+            let before = v.attitude.authority;
+            let allocation = if unpacked.contains(id) {
+                let input = (*id == *active_vessel).then_some(input);
+                attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay)
+            } else {
+                v.attitude.authority = Authority::default();
+                None
+            }
+            .unwrap_or_default();
+            if authority_moved(&before, &v.attitude.authority) {
+                self.pending.control.insert(*id);
+            }
+            // Against what KSP was last told, wherever the part was then.
+            for p in &v.parts {
+                let setting = allocation.parts.get(&p.id);
+                if !attitude::same_setting(setting, self.told.get(&p.id)) {
+                    self.out_parts.entry(*id).or_default().insert(p.id);
+                }
+                if let Some(s) = setting.filter(|s| !s.is_idle()) {
+                    told.insert(p.id, s.clone());
+                }
+            }
+            v.attitude.sent.push_back((seq, allocation));
+            while v.attitude.sent.len() > MAX_SENT {
+                v.attitude.sent.pop_front();
+            }
+        }
+        self.told = told;
     }
 
     /// Advance the resource simulations to `ut` and move the clock there.

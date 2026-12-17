@@ -569,6 +569,11 @@ pub struct Attitude {
     pub applied: Allocation,
     pub authority: Authority,
     pub integral: [f64; 3],
+    /// The vessel's `revision` the answers above were worked out for: a
+    /// change of structure drops them.
+    pub revision: u64,
+    /// The control point `integral` was gathered about.
+    pub controlled_from: Option<PartId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

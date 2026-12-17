@@ -837,6 +837,7 @@ impl ScriptedClient {
                     kinematics: Some(v.kinematics(&body)),
                     static_pressure_kpa: 0.0,
                     packed: v.packed,
+                    ..Default::default()
                 })
                 .collect(),
             controls: Some(cp::Controls { vessel: self.active_vessel, throttle: self.throttle, ..Default::default() }),
@@ -844,6 +845,9 @@ impl ScriptedClient {
             snapshots,
             separations_applied: self.separations_applied,
             separation_notes: std::mem::take(&mut self.separation_notes),
+            // Lockstep: the answer to the previous frame arrived before this
+            // one was sent.
+            applied: seq - 1,
         };
         self.conn.send(client_to_server::Kind::Frame(frame))?;
         self.frames += 1;

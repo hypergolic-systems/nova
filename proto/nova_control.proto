@@ -359,6 +359,13 @@ message FrameInput {
   // client, because physics had got there first. For the server's log; the
   // state of the pieces arrives as events.
   repeated SeparationNote separation_notes = 11;
+  // The `seq` of the FrameOutput whose attitude settings (PartOutput gimbal,
+  // rcs_throttles, wheel_torque) KSP applied during the physics step this
+  // frame ends; 0 if none yet. The server books the step's RCS propellant
+  // and wheel energy from that answer, and counts the answers after it as
+  // still in flight when it predicts the vessel's attitude
+  // (specs/design/control.md CTL-10, CTL-22).
+  uint64 applied = 12;
 }
 
 message SeparationNote {
@@ -373,16 +380,30 @@ message VesselInput {
   // On rails (packed). The kinematics of a packed vessel are informational;
   // the server's orbit is authoritative.
   bool packed = 4;
+  // The flexed pose, now, of every part that carries an actuator (engine,
+  // RCS, reaction wheel) and of the control point (CTL-21): position and
+  // rotation in the root part's axes, protocol convention. A part not
+  // listed is taken at its rest pose.
+  repeated PartPose poses = 5;
+}
+
+message PartPose {
+  uint32 part = 1;
+  Vec3d position = 2;
+  Quatd rotation = 3;
 }
 
 message Controls {
   uint32 vessel = 1;
   double throttle = 2;  // 0..1
-  // Attitude demand, each -1..1.
+  // Attitude demand, each -1..1, in the control point's axes (CTL-6): each
+  // a fraction of the vessel's attitude authority on that axis, that way.
   double pitch = 3;
   double yaw = 4;
   double roll = 5;
-  Vec3d rcs_translation = 6;  // each -1..1
+  // Each -1..1: x along the control point's right, y its up, z its forward
+  // (the rows of the server's control axes, in that order).
+  Vec3d rcs_translation = 6;
 }
 
 message FrameOutput {
@@ -428,9 +449,15 @@ message PartOutput {
   // exactly this, so impulse and mass agree.
   double thrust_fraction = 3;
   double thrust = 4;
-  // Not computed yet (attitude allocation, architecture §5.1): always zero.
+  // Attitude control's settings (specs/design/control.md §4), applied as
+  // they are. The gimbal's deflection, radians, about the gimbal transform's
+  // own x (`x`) and y (`y`) axes as ReportPartGeometry gave them; `z` is 0.
   Vec3d gimbal = 5;
+  // RCS: one throttle per nozzle, 0..1, in the order ReportPartGeometry
+  // reported them; empty for an idle part.
   repeated double rcs_throttles = 6;
+  // A reaction wheel's torque, N m, in the root part's axes (protocol
+  // convention), to apply to the part's rigid body.
   Vec3d wheel_torque = 7;
   // Panels that unfold: how far, 0 folded to 1 extended, as a ramp in UT
   // (clamp to 0..1). The client poses the part's deploy animation at this

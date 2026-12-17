@@ -242,7 +242,7 @@ fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() 
     let r = &frame_output(&out).event_results[0];
     assert_eq!(r.status, cp::Status::InvalidArgument as i32);
     assert!(r.message.contains("still has part") && r.vessels.is_empty(), "{}", r.message);
-    assert_eq!(c.world().vessels, before.vessels, "refused whole");
+    assert_eq!(without_frame_state(&c.world().vessels), without_frame_state(&before.vessels), "refused whole");
     assert!(topic_events(&out).iter().all(|e| !matches!(&e.kind, Some(Ev::Data(_)))), "and nothing is published");
 
     // The client says where each piece went, then that the part is gone.
@@ -476,4 +476,19 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
     assert!(c3.world().vessels.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The vessels without what attitude control works out frame by frame
+/// (`Attitude`'s fields that are not saved): the world as the save and the
+/// simulation see it.
+fn without_frame_state(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
+    vessels
+        .iter()
+        .map(|(id, v)| {
+            let mut v = v.clone();
+            let a = &v.attitude;
+            v.attitude = nova_server::world::Attitude { sas: a.sas, sas_mode: a.sas_mode, rcs: a.rcs, control_point: a.control_point, hold: a.hold, ..Default::default() };
+            (*id, v)
+        })
+        .collect()
 }

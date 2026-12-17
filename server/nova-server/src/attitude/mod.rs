@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::world::PartId;
+use crate::world::{Kerbal, PartId, Vessel};
 
 pub mod actuators;
 pub mod allocate;
@@ -50,4 +50,134 @@ pub struct Authority {
     pub torque_neg: [f64; 3],
     pub force_pos: [f64; 3],
     pub force_neg: [f64; 3],
+}
+
+impl PartSetting {
+    /// Gimbal centred, wheel at rest, every nozzle shut.
+    pub fn is_idle(&self) -> bool {
+        self.gimbal.iter().chain(&self.wheel).chain(&self.rcs).all(|x| *x == 0.0)
+    }
+}
+
+/// Whether two parts' settings ask the same of KSP; no setting is idle.
+pub fn same_setting(a: Option<&PartSetting>, b: Option<&PartSetting>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) if a == b => true,
+        _ => a.is_none_or(PartSetting::is_idle) && b.is_none_or(PartSetting::is_idle),
+    }
+}
+
+/// The value `alloc` gives a column; 0 for a part or nozzle it does not set.
+fn column_value(alloc: &Allocation, column: &actuators::Column) -> f64 {
+    let Some(s) = alloc.parts.get(&column.part) else { return 0.0 };
+    let v = match column.kind {
+        actuators::Kind::Gimbal { axis } => s.gimbal.get(axis).copied(),
+        actuators::Kind::Wheel { axis } => s.wheel.get(axis).copied(),
+        actuators::Kind::Nozzle { index } => s.rcs.get(index).copied(),
+    };
+    v.filter(|x| x.is_finite()).unwrap_or(0.0)
+}
+
+/// The whole torque `alloc` gives the vessel `acts` is of, root axes: every
+/// column's torque at its setting, plus the engines' own (CTL-15).
+pub fn allocation_torque(acts: &actuators::Actuators, engine_torque: [f64; 3], alloc: &Allocation) -> [f64; 3] {
+    acts.columns.iter().fold(engine_torque, |sum, c| {
+        let v = column_value(alloc, c);
+        [sum[0] + c.torque[0] * v, sum[1] + c.torque[1] * v, sum[2] + c.torque[2] * v]
+    })
+}
+
+/// The RCS force `alloc` gives, root axes (CTL-19: only nozzles give force).
+pub fn allocation_force(acts: &actuators::Actuators, alloc: &Allocation) -> [f64; 3] {
+    acts.columns.iter().fold([0.0; 3], |sum, c| {
+        let v = column_value(alloc, c);
+        [sum[0] + c.force[0] * v, sum[1] + c.force[1] * v, sum[2] + c.force[2] * v]
+    })
+}
+
+/// The player's input, sanitised: each axis a number in -1..1, anything
+/// else 0. Order: pitch, yaw, roll, then translation right, up, forward.
+pub fn clamp_input(input: [f64; 6]) -> [f64; 6] {
+    input.map(|x| if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 })
+}
+
+/// A fraction of the authority on one axis, the way it points (CTL-6).
+fn share(fraction: f64, pos: f64, neg: f64) -> f64 {
+    if fraction >= 0.0 {
+        fraction * pos
+    } else {
+        fraction * neg
+    }
+}
+
+/// Attitude control for one vessel this frame (control.md CTL-1 to CTL-6,
+/// CTL-9, CTL-10, CTL-14 to CTL-21).
+///
+/// `input` is the player's for the vessel being flown (`None` for any
+/// other), `[pitch, yaw, roll, right, up, forward]` each -1..1 as a fraction
+/// of the vessel's authority that way (already zero where CMD-5 drops it).
+/// `dt` is the frame's step; `delay` how many answers sent are still in
+/// flight (the newest `delay` of `attitude.sent`), over which the vessel's
+/// attitude is predicted before SAS acts on it.
+///
+/// Its authority is stored in `attitude.authority` (zero when it is not
+/// controlled). `None`: the vessel is not controlled (out of control, or not
+/// flown with SAS off), and every actuator is to be idle. With no time
+/// passed (`dt` 0) the newest answer stands.
+#[allow(clippy::too_many_arguments)]
+pub fn control_vessel(
+    vessel: &mut Vessel,
+    roster: &[Kerbal],
+    kerbal_kg: f64,
+    input: Option<&[f64; 6]>,
+    ut: f64,
+    dt: f64,
+    delay: usize,
+) -> Option<Allocation> {
+    if !vessel.in_control(roster) || (input.is_none() && !vessel.attitude.sas) {
+        vessel.attitude.authority = Authority::default();
+        return None;
+    }
+    // A new control point turns the control axes: the loop's memory is of
+    // the old ones.
+    let from = vessel.control_point(roster);
+    if from != vessel.attitude.controlled_from {
+        vessel.attitude.controlled_from = from;
+        vessel.attitude.integral = [0.0; 3];
+    }
+    let mass = mass::mass_props(vessel, ut, kerbal_kg);
+    let acts = actuators::actuators(vessel, ut, &mass, roster);
+    let engine = actuators::engine_torque(vessel, &mass);
+    let axes = actuators::control_axes(vessel, roster);
+    let authority = allocate::authority(&acts, engine, &axes);
+    vessel.attitude.authority = authority;
+    if !(dt.is_finite() && dt > 0.0) {
+        return Some(vessel.attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default());
+    }
+
+    // Where the vessel will be when this answer reaches it.
+    let in_flight: Vec<(f64, [f64; 3])> = {
+        let sent = &vessel.attitude.sent;
+        sent.iter().skip(sent.len().saturating_sub(delay)).map(|(_, a)| (dt, allocation_torque(&acts, engine, a))).collect()
+    };
+    let now = sas::State { rotation: vessel.kinematics.rotation, angular_velocity: vessel.kinematics.angular_velocity };
+    let predicted = sas::predict(&now, &mass, &in_flight);
+
+    let input = clamp_input(input.copied().unwrap_or([0.0; 6]));
+    let mut torque = if vessel.attitude.sas {
+        let a = &mut vessel.attitude;
+        sas::sas_torque(&mut a.hold, &mut a.integral, &predicted, &input, &mass, &authority, &axes, dt)
+    } else {
+        [0.0; 3]
+    };
+    let mut force = [0.0; 3];
+    for (i, axis) in axes.iter().enumerate() {
+        let t = share(input[i], authority.torque_pos[i], authority.torque_neg[i]);
+        let f = share(input[3 + i], authority.force_pos[i], authority.force_neg[i]);
+        for k in 0..3 {
+            torque[k] += t * axis[k];
+            force[k] += f * axis[k];
+        }
+    }
+    Some(allocate::allocate(&acts, engine, &allocate::Demand { torque, force }))
 }

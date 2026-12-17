@@ -27,6 +27,8 @@ struct Rig {
     control: BTreeMap<u32, tp::VesselControl>,
     results: Vec<tp::CommandResult>,
     last_frame: Option<cp::FrameOutput>,
+    /// What KSP holds of each part's output: the last PartOutput sent.
+    outputs: BTreeMap<u32, cp::PartOutput>,
 }
 
 fn data_dir(name: &str) -> PathBuf {
@@ -61,6 +63,51 @@ fn catalog() -> nova_server::catalog::Catalog {
         root_height: 0.0,
         parts: vec![craft_part("ctlPlain", None), craft_part("ctlCore", Some(0))],
     });
+    // Parts placed where KSP's editor would put them: `at` is Unity's
+    // org_pos (Y up the stack), the rotation the identity.
+    let placed = |p: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3]| CraftPart {
+        stage,
+        placement: nova_server::catalog::Placement {
+            org_pos: Some(nova_proto::save::Vec3 { x: at[0], y: at[1], z: at[2] }),
+            org_rot: Some(nova_proto::save::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+            ..Default::default()
+        },
+        ..craft_part(p, parent)
+    };
+    let craft = |name: &str, parts: Vec<CraftPart>| CraftDef { name: name.into(), title: name.into(), root_height: 0.0, parts };
+    // A wheel probe with a monopropellant tank and four RCS blocks around it.
+    c.insert_craft_for_test(craft(
+        "ctl-rcs",
+        vec![
+            placed("wheelCore", None, None, [0.0, 0.0, 0.0]),
+            placed("monoTank", Some(0), None, [0.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [1.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [-1.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [0.0, -1.0, 1.0]),
+            placed("rcsBlock", Some(1), None, [0.0, -1.0, -1.0]),
+        ],
+    ));
+    // The same with a gimballed engine mounted off the stack's axis.
+    c.insert_craft_for_test(craft(
+        "ctl-engine",
+        vec![
+            placed("wheelCore", None, None, [0.0, 0.0, 0.0]),
+            placed("cryoTank", Some(0), None, [0.0, -1.5, 0.0]),
+            placed("gimbalEngine", Some(1), Some(0), [0.1, -3.0, 0.0]),
+            placed("monoTank", Some(1), None, [0.0, -1.5, -1.25]),
+            placed("rcsBlock", Some(1), None, [1.25, -1.5, 0.0]),
+            placed("rcsBlock", Some(1), None, [-1.25, -1.5, 0.0]),
+        ],
+    ));
+    // Two wheel probes joined by a decoupler: staging makes two vessels.
+    c.insert_craft_for_test(craft(
+        "ctl-pair",
+        vec![
+            placed("wheelCore", None, None, [0.0, 0.0, 0.0]),
+            placed("decoupler", Some(0), Some(0), [0.0, -0.7, 0.0]),
+            placed("wheelCore", Some(1), None, [0.0, -1.4, 0.0]),
+        ],
+    ));
     c
 }
 
@@ -85,6 +132,7 @@ impl Rig {
             control: BTreeMap::new(),
             results: Vec::new(),
             last_frame: None,
+            outputs: BTreeMap::new(),
         };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
@@ -112,8 +160,19 @@ impl Rig {
             }
         }
         for (_, message) in &out.control {
-            if let Some(cp::server_to_client::Kind::Frame(f)) = &message.kind {
-                self.last_frame = Some(f.clone());
+            match &message.kind {
+                Some(cp::server_to_client::Kind::Frame(f)) => {
+                    for p in f.vessels.iter().flat_map(|v| &v.parts) {
+                        self.outputs.insert(p.part, p.clone());
+                    }
+                    self.last_frame = Some(f.clone());
+                }
+                Some(cp::server_to_client::Kind::Reconcile(r)) => {
+                    for p in r.vessels.iter().flat_map(|v| &v.outputs) {
+                        self.outputs.insert(p.part, p.clone());
+                    }
+                }
+                _ => {}
             }
         }
         out
@@ -308,4 +367,406 @@ fn set_sas_unknown_vessel_refused() {
     assert_eq!(r.status, tp::CommandStatus::UnknownTarget as i32);
     let r = rig.try_command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: 999 }));
     assert_eq!(r.status, cp::Status::UnknownTarget as i32);
+}
+
+// ---- Attitude control in the frame exchange (control.md CTL-1 to CTL-6,
+// CTL-9 to CTL-11, CTL-15, CTL-21, CTL-22; command.md CMD-4, CMD-5) ----
+
+/// Kinematics of a vessel in flight: unturned, spinning at `spin` (rad/s,
+/// inertial), `offset` metres along x from the first vessel.
+fn kin(spin: [f64; 3], offset: f64) -> cp::Kinematics {
+    cp::Kinematics {
+        body: 1,
+        position: Some(cp::Vec3d { x: 700_000.0 + offset, y: 0.0, z: 0.0 }),
+        velocity: Some(cp::Vec3d { x: 0.0, y: 2200.0, z: 0.0 }),
+        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+        angular_velocity: Some(cp::Vec3d { x: spin[0], y: spin[1], z: spin[2] }),
+        situation: cp::Situation::Orbiting as i32,
+    }
+}
+
+fn unpacked(vessel: u32, spin: [f64; 3]) -> cp::VesselInput {
+    cp::VesselInput { vessel, kinematics: Some(kin(spin, 0.0)), ..Default::default() }
+}
+
+/// The player's input for the active vessel: `[pitch, yaw, roll, x, y, z]`.
+fn input(axes: [f64; 6], throttle: f64) -> cp::Controls {
+    cp::Controls {
+        vessel: 0,
+        throttle,
+        pitch: axes[0],
+        yaw: axes[1],
+        roll: axes[2],
+        rcs_translation: Some(cp::Vec3d { x: axes[3], y: axes[4], z: axes[5] }),
+    }
+}
+
+/// What a nozzle of each RCS block reports: one at its centre each way
+/// along each of its axes.
+fn geometry() -> cp::ReportPartGeometry {
+    let v = |x: f64, y: f64, z: f64| Some(cp::Vec3d { x, y, z });
+    let nozzle = |d: [f64; 3]| cp::Nozzle { position: v(0.0, 0.0, 0.0), direction: v(d[0], d[1], d[2]) };
+    let six = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    cp::ReportPartGeometry {
+        parts: vec![
+            cp::PartGeometry { name: "rcsBlock".into(), rcs_nozzles: six.iter().map(|d| nozzle(*d)).collect(), ..Default::default() },
+            cp::PartGeometry {
+                name: "gimbalEngine".into(),
+                thrusts: vec![cp::Nozzle { position: v(0.0, 0.0, -1.0), direction: v(0.0, 0.0, -1.0) }],
+                has_gimbal: true,
+                gimbal_pivot: v(0.0, 0.0, -0.5),
+                gimbal_x: v(1.0, 0.0, 0.0),
+                gimbal_y: v(0.0, 1.0, 0.0),
+                ..Default::default()
+            },
+        ],
+    }
+}
+
+impl Rig {
+    /// `craft` launched, KSP's measure of the actuators given, and one
+    /// frame in flight, still.
+    fn launched(name: &str, craft: &str) -> (Rig, u32) {
+        let mut rig = Rig::new(name);
+        rig.command(cp::command::Op::ReportPartGeometry(geometry()));
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
+        rig.subscribe(CONTROL, TopicKind::VesselControl, v);
+        rig.fly(0.7, vec![unpacked(v, [0.0; 3])], None);
+        (rig, v)
+    }
+
+    /// A frame as KSP sends it from a local server: every answer sent has
+    /// been applied.
+    fn fly(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: Option<cp::Controls>) {
+        let applied = self.seq;
+        self.fly_applied(ut, vessels, controls, applied);
+    }
+
+    fn fly_applied(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: Option<cp::Controls>, applied: u64) {
+        self.seq += 1;
+        self.ut = ut;
+        self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+            seq: self.seq,
+            epoch: self.core.epoch(),
+            ut,
+            warp_rate: 1.0,
+            vessels,
+            controls,
+            separations_applied: u32::MAX,
+            applied,
+            ..Default::default()
+        }));
+        assert!(!self.last_frame.as_ref().expect("a FrameOutput").stale);
+    }
+
+    fn part_named(&self, v: u32, name: &str) -> Vec<u32> {
+        self.core.world().vessels[&v].parts.iter().filter(|p| p.name == name).map(|p| p.id).collect()
+    }
+
+    fn output(&self, part: u32) -> cp::PartOutput {
+        self.outputs.get(&part).cloned().unwrap_or_default()
+    }
+
+    fn wheel(&self, part: u32) -> [f64; 3] {
+        let w = self.output(part).wheel_torque.unwrap_or_default();
+        [w.x, w.y, w.z]
+    }
+
+    fn nozzles(&self, v: u32) -> Vec<f64> {
+        self.part_named(v, "rcsBlock").into_iter().flat_map(|p| self.output(p).rcs_throttles).collect()
+    }
+
+    /// The whole torque and RCS force the newest answer for `v` gives,
+    /// from the actuator model (root axes).
+    fn effect(&self, v: u32) -> ([f64; 3], [f64; 3]) {
+        use nova_server::attitude::{actuators, mass};
+        let w = self.core.world();
+        let vessel = &w.vessels[&v];
+        let m = mass::mass_props(vessel, w.ut, w.kerbal_mass_kg);
+        let acts = actuators::actuators(vessel, w.ut, &m, &w.roster);
+        let alloc = vessel.attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default();
+        let engine = actuators::engine_torque(vessel, &m);
+        (nova_server::attitude::allocation_torque(&acts, engine, &alloc), nova_server::attitude::allocation_force(&acts, &alloc))
+    }
+
+    fn store(&self, v: u32) -> f64 {
+        let w = self.core.world();
+        w.vessels[&v].primary_probe().and_then(|p| p.commands).map_or(0.0, |l| l.at(w.ut))
+    }
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// Every attitude setting KSP holds for `v`'s parts is zero.
+fn all_idle(rig: &Rig, v: u32) -> bool {
+    rig.core.world().vessels[&v].parts.iter().all(|p| {
+        let o = rig.output(p.id);
+        let g = o.gimbal.unwrap_or_default();
+        let w = o.wheel_torque.unwrap_or_default();
+        g.x == 0.0 && g.y == 0.0 && w.x == 0.0 && w.y == 0.0 && w.z == 0.0 && o.rcs_throttles.iter().all(|t| *t == 0.0)
+    })
+}
+
+#[test]
+fn ctl_input_pitch_uses_wheel_first() {
+    // CTL-6, CTL-18: half pitch is within the wheel's torque: no RCS.
+    let (mut rig, v) = Rig::launched("pitch-wheel", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let core = rig.part_named(v, "wheelCore")[0];
+    let wheel = rig.wheel(core);
+    assert!(wheel[0] > 0.0, "the wheel pitches the vessel up (about +x): {wheel:?}");
+    assert!(rig.nozzles(v).iter().all(|t| *t == 0.0), "{:?}", rig.nozzles(v));
+    // Half of the authority on that axis (CTL-6).
+    let authority = rig.core.world().vessels[&v].attitude.authority;
+    let (torque, _) = rig.effect(v);
+    assert!((torque[0] - 0.5 * authority.torque_pos[0]).abs() < 1e-6 * authority.torque_pos[0], "{torque:?} {authority:?}");
+    // The UI is told the vessel's authority (CTL-24).
+    let shown = rig.control[&v].torque_pos.unwrap();
+    assert!((shown.x - authority.torque_pos[0]).abs() <= 0.02 * authority.torque_pos[0]);
+}
+
+#[test]
+fn ctl_input_beyond_wheel_fires_rcs() {
+    // CTL-18: full pitch is more than the wheel gives: RCS fires for the rest.
+    let (mut rig, v) = Rig::launched("pitch-rcs", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let authority = rig.core.world().vessels[&v].attitude.authority;
+    let wheel_rated = 5000.0; // wheelCore.toml
+    assert!(authority.torque_pos[0] > wheel_rated);
+    assert!(rig.nozzles(v).iter().any(|t| *t > 0.0), "{:?}", rig.nozzles(v));
+    assert!(rig.nozzles(v).iter().all(|t| (0.0..=1.0).contains(t)));
+    // RCS off (CTL-11): the wheel alone, at its rating.
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: false }));
+    rig.fly(0.74, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert!(rig.nozzles(v).iter().all(|t| *t == 0.0));
+    let core = rig.part_named(v, "wheelCore")[0];
+    assert!((rig.wheel(core)[0] - wheel_rated).abs() < 1e-6 * wheel_rated, "{:?}", rig.wheel(core));
+}
+
+#[test]
+fn ctl_translation_fires_rcs_without_torque() {
+    // CTL-6, CTL-16: a translation pushes the vessel and turns it by nothing.
+    let (mut rig, v) = Rig::launched("translate", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    for (i, axis) in [3, 4, 5].into_iter().enumerate() {
+        let mut axes = [0.0; 6];
+        axes[axis] = 0.5;
+        rig.fly(0.72 + 0.02 * i as f64, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
+        assert!(rig.nozzles(v).iter().any(|t| *t > 0.0));
+        let (torque, force) = rig.effect(v);
+        let authority = rig.core.world().vessels[&v].attitude.authority;
+        let row = axis - 3;
+        assert!(authority.force_pos[row] > 0.0);
+        assert!((force[row] - 0.5 * authority.force_pos[row]).abs() < 1e-6 * authority.force_pos[row], "{axis}: {force:?}");
+        assert!(norm(torque) < 1e-6 * authority.force_pos[row], "{axis}: {torque:?}");
+    }
+}
+
+#[test]
+fn eng_17_gimbal_cancels_offset_engine() {
+    // ENG-17, CTL-15: an engine off the centre of mass burns; with no input
+    // and SAS off the gimbal stands off centre and RCS stays silent.
+    let (mut rig, v) = Rig::launched("offset", "ctl-engine");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([0.0; 6], 1.0)));
+    rig.fly(0.74, vec![unpacked(v, [0.0; 3])], Some(input([0.0; 6], 1.0)));
+    let engine = rig.part_named(v, "gimbalEngine")[0];
+    assert!(rig.core.world().vessels[&v].part(engine).unwrap().thrust() > 0.0);
+    let g = rig.output(engine).gimbal.unwrap_or_default();
+    assert!(g.x != 0.0 || g.y != 0.0, "{g:?}");
+    assert!(g.x.abs() <= 5f64.to_radians() + 1e-12 && g.y.abs() <= 5f64.to_radians() + 1e-12);
+    assert!(rig.nozzles(v).iter().all(|t| *t == 0.0), "{:?}", rig.nozzles(v));
+}
+
+#[test]
+fn cmd_4_input_spends_commands_sas_does_not() {
+    // CMD-4: attitude input spends the input cost times its largest axis
+    // for each second held; SAS holding spends nothing.
+    let run = |name: &str, sas: bool, axes: [f64; 6]| {
+        let (mut rig, v) = Rig::launched(name, "ctl-rcs");
+        if sas {
+            rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
+        }
+        let before = rig.store(v);
+        let spin = if sas { [0.05, 0.0, 0.0] } else { [0.0; 3] };
+        for i in 1..=10 {
+            rig.fly(0.7 + 0.1 * i as f64, vec![unpacked(v, spin)], Some(input(axes, 0.0)));
+        }
+        before - rig.store(v)
+    };
+    let idle = run("cost-idle", false, [0.0; 6]);
+    let held = run("cost-input", false, [0.5, 0.0, 0.0, 0.0, -0.25, 0.0]);
+    let sas = run("cost-sas", true, [0.0; 6]);
+    let cost = 50.0; // wheelCore.toml, input_cost_bytes_per_s
+    assert!((held - idle - cost * 0.5 * 1.0).abs() < 1e-6, "{held} {idle}");
+    assert!((sas - idle).abs() < 1e-9, "{sas} {idle}");
+}
+
+#[test]
+fn cmd_5_no_authority_drops_input_sas_holds() {
+    // CMD-5: with its store empty the player's input is dropped and costs
+    // nothing, and SAS still holds.
+    let (mut rig, v) = Rig::launched("no-authority", "ctl-rcs");
+    // Full pitch for longer than the store lasts (2000 bytes at 50 a second).
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    rig.fly(60.0, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert_eq!(rig.store(v), 0.0);
+    assert!(!rig.core.world().vessels[&v].authority(&rig.core.world().roster, rig.ut));
+    rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
+    // Pitching up, with full pitch-up input: SAS brakes the turn.
+    rig.fly(60.02, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let core = rig.part_named(v, "wheelCore")[0];
+    assert!(rig.wheel(core)[0] < 0.0, "{:?}", rig.wheel(core));
+    assert!(rig.core.world().vessels[&v].attitude.hold.is_some(), "the input is not taken as the player turning");
+}
+
+#[test]
+fn pow_20_out_of_control_does_nothing() {
+    // POW-20, CTL-1: with its battery flat the probe is out of control:
+    // no input, no SAS, every actuator idle.
+    let (mut rig, v) = Rig::launched("flat", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert!(!all_idle(&rig, v));
+    rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
+    // 200 kJ at 30 W: flat in under two hours.
+    rig.fly(10_000.0, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    rig.fly(10_000.02, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert!(!rig.core.world().vessels[&v].in_control(&rig.core.world().roster));
+    assert!(all_idle(&rig, v));
+    assert_eq!(rig.core.world().vessels[&v].attitude.authority, Default::default());
+}
+
+#[test]
+fn background_vessel_acts_only_with_sas() {
+    // CTL-2, CTL-3: a vessel the player does not fly, in physics range and
+    // in control, holds its attitude with SAS on and does nothing with it off.
+    let (mut rig, a) = Rig::launched("background", "ctl-pair");
+    assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let b = *rig.core.world().vessels.keys().find(|id| **id != a).expect("the piece");
+    assert_eq!(rig.core.world().active_vessel, a);
+    let both = |spin: [f64; 3]| vec![unpacked(a, [0.0; 3]), cp::VesselInput { vessel: b, kinematics: Some(kin(spin, 5.0)), ..Default::default() }];
+    rig.fly(0.72, both([0.1, 0.0, 0.0]), Some(input([0.0; 6], 0.0)));
+    rig.fly(0.74, both([0.1, 0.0, 0.0]), Some(input([0.0; 6], 0.0)));
+    assert!(all_idle(&rig, b), "SAS off: idle");
+    rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: b, on: true }));
+    rig.fly(0.76, both([0.1, 0.0, 0.0]), Some(input([0.0; 6], 0.0)));
+    let core_b = rig.part_named(b, "wheelCore")[0];
+    assert!(rig.wheel(core_b)[0] < 0.0, "SAS brakes its spin: {:?}", rig.wheel(core_b));
+    // The player's input is the active vessel's only.
+    rig.fly(0.78, both([0.0; 3]), Some(input([0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 0.0)));
+    let core_a = rig.part_named(a, "wheelCore")[0];
+    assert!(rig.wheel(core_a)[2] > 0.0);
+    assert!(rig.wheel(core_b)[2].abs() < 1e-9, "{:?}", rig.wheel(core_b));
+}
+
+#[test]
+fn no_actuators_no_nan() {
+    // CTL-5: a vessel with nothing to act with has no authority, and input
+    // and SAS ask for nothing.
+    let (mut rig, v) = Rig::launched("bare", "probe");
+    rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
+    rig.fly(0.72, vec![unpacked(v, [0.3, -0.2, 0.1])], Some(input([1.0, -1.0, 1.0, 1.0, -1.0, 1.0], 0.0)));
+    rig.fly(0.74, vec![unpacked(v, [0.3, -0.2, 0.1])], Some(input([0.0; 6], 0.0)));
+    let att = &rig.core.world().vessels[&v].attitude;
+    assert_eq!(att.authority, Default::default());
+    assert!(att.sent.iter().all(|(_, a)| a.parts.is_empty()));
+    assert!(all_idle(&rig, v));
+    let shown = rig.control[&v];
+    for a in [shown.torque_pos, shown.torque_neg, shown.force_pos, shown.force_neg] {
+        let a = a.unwrap_or_default();
+        assert!(a.x == 0.0 && a.y == 0.0 && a.z == 0.0);
+    }
+}
+
+#[test]
+fn hostile_controls_and_poses_ignored() {
+    // Nothing KSP sends may make the server panic or book what was not sent.
+    let (mut rig, v) = Rig::launched("hostile", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    let core = rig.part_named(v, "wheelCore")[0];
+    let pose = |part: u32, p: f64, q: f64| cp::PartPose {
+        part,
+        position: Some(cp::Vec3d { x: p, y: 0.0, z: 0.0 }),
+        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: q }),
+    };
+    let mut vi = unpacked(v, [f64::NAN, 0.0, f64::INFINITY]);
+    vi.poses = vec![pose(core, f64::NAN, 1.0), pose(core, 0.0, f64::INFINITY), pose(9999, 0.0, 1.0), pose(core, 0.0, 0.0)];
+    let wild = input([f64::NAN, f64::INFINITY, -1e300, f64::NEG_INFINITY, 7.0, f64::NAN], f64::NAN);
+    rig.fly_applied(0.72, vec![vi.clone()], Some(wild.clone()), u64::MAX);
+    rig.fly_applied(0.74, vec![vi], Some(wild), u64::MAX);
+    let att = rig.core.world().vessels[&v].attitude.clone();
+    assert!(att.poses.is_empty(), "{:?}", att.poses);
+    assert_eq!(att.applied, Default::default(), "an answer from the future is not booked");
+    for (_, a) in &att.sent {
+        for s in a.parts.values() {
+            assert!(s.gimbal.iter().chain(&s.wheel).chain(&s.rcs).all(|x| x.is_finite()));
+        }
+    }
+    // Clamped to -1..1: 7 is full up translation, -1e300 full roll down.
+    let authority = att.authority;
+    let (torque, force) = rig.effect(v);
+    assert!(torque.iter().chain(&force).all(|x| x.is_finite()));
+    assert!(force[1] <= authority.force_pos[1] * (1.0 + 1e-9));
+    for t in rig.nozzles(v) {
+        assert!((0.0..=1.0).contains(&t));
+    }
+
+    // From before a quickload: no answer of the new timeline has that seq.
+    rig.fly(0.76, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let old = rig.seq;
+    rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 100, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+    rig.frame_with(0.78, vec![unpacked(v, [0.0; 3])], vec![cp::Snapshot { id: 1, vessels: vec![] }]);
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert!(rig.core.world().vessels[&v].attitude.sent.is_empty());
+    rig.fly_applied(0.80, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), old);
+    assert_eq!(rig.core.world().vessels[&v].attitude.applied, Default::default());
+}
+
+#[test]
+fn separation_clears_in_flight() {
+    // Answers in flight when the vessel's structure changes are dropped:
+    // nothing is booked for a part that left on either vessel.
+    let (mut rig, a) = Rig::launched("separation", "ctl-pair");
+    let lower = rig.part_named(a, "wheelCore")[1];
+    // Two answers in flight, none applied.
+    rig.fly_applied(0.72, vec![unpacked(a, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), 0);
+    rig.fly_applied(0.74, vec![unpacked(a, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), 0);
+    assert!(rig.core.world().vessels[&a].attitude.sent.iter().any(|(_, al)| al.parts.contains_key(&lower)));
+    let in_flight = rig.seq;
+    assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let b = *rig.core.world().vessels.keys().find(|id| **id != a).expect("the piece");
+    // KSP says it applied the last answer from before the separation.
+    rig.fly_applied(0.76, vec![unpacked(a, [0.0; 3]), unpacked(b, [0.0; 3])], None, in_flight);
+    let w = rig.core.world();
+    for id in [a, b] {
+        let att = &w.vessels[&id].attitude;
+        let ids = w.vessels[&id].part_ids();
+        assert!(att.applied.parts.keys().all(|p| ids.contains(p)), "{id}: {:?}", att.applied);
+        assert!(att.sent.iter().all(|(seq, al)| *seq > in_flight && al.parts.keys().all(|p| ids.contains(p))), "{id}");
+    }
+    assert_eq!(w.vessels[&a].attitude.applied, Default::default());
+}
+
+#[test]
+fn packed_vessel_gets_nothing() {
+    // CTL-4: on rails nothing acts and nothing is booked.
+    let (mut rig, v) = Rig::launched("packed", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
+    rig.fly(0.72, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    rig.fly(0.74, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert_ne!(rig.core.world().vessels[&v].attitude.applied, Default::default());
+    let mut packed = unpacked(v, [0.1, 0.0, 0.0]);
+    packed.packed = true;
+    rig.fly(0.76, vec![packed], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let att = &rig.core.world().vessels[&v].attitude;
+    assert_eq!(att.applied, Default::default(), "booked as nothing from the step it packs");
+    assert!(att.sent.iter().all(|(_, a)| a.parts.is_empty()));
+    assert!(all_idle(&rig, v));
 }

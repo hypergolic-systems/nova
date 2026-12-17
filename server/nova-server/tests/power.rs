@@ -557,7 +557,10 @@ fn a_quickload_mid_cycle_puts_the_ui_and_the_simulation_back_exactly() {
     assert!(rig.device(PowerDeviceKind::FuelCell).on);
     let mut expect = saved_world.clone();
     expect.vessels.get_mut(&v).unwrap().revision = 1;
-    assert_eq!(rig.core.world(), &expect);
+    expect.vessels = without_frame_state(&expect.vessels);
+    let mut world = rig.core.world().clone();
+    world.vessels = without_frame_state(&world.vessels);
+    assert_eq!(world, expect);
 
     // And from there it replays identically: same values at the same UTs,
     // and the same world at the end.
@@ -566,7 +569,10 @@ fn a_quickload_mid_cycle_puts_the_ui_and_the_simulation_back_exactly() {
     assert_eq!(first, second);
     let mut expect = first_world;
     expect.vessels.get_mut(&v).unwrap().revision = 1;
-    assert_eq!(rig.core.world(), &expect);
+    expect.vessels = without_frame_state(&expect.vessels);
+    let mut world = rig.core.world().clone();
+    world.vessels = without_frame_state(&world.vessels);
+    assert_eq!(world, expect);
 }
 
 /// The definitions Nova ships, every part taken on trust (no KSP).
@@ -787,4 +793,19 @@ fn ctl_1_a_crewed_pod_needs_a_pilot_at_its_flight_controls_and_a_vessel_with_no_
     rig.frame(0.7);
     assert!(rig.core.world().vessels[&v].parts[0].devices.load >= 1.0 - 1e-9);
     assert!(!rig.in_control(v), "powered avionics on a part that cannot command: never in control");
+}
+
+/// The vessels without what attitude control works out frame by frame
+/// (`Attitude`'s fields that are not saved): the world as the save and the
+/// simulation see it.
+fn without_frame_state(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
+    vessels
+        .iter()
+        .map(|(id, v)| {
+            let mut v = v.clone();
+            let a = &v.attitude;
+            v.attitude = nova_server::world::Attitude { sas: a.sas, sas_mode: a.sas_mode, rcs: a.rcs, control_point: a.control_point, hold: a.hold, ..Default::default() };
+            (*id, v)
+        })
+        .collect()
 }

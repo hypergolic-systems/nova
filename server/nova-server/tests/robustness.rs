@@ -178,8 +178,13 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
             kinematics: Some(cp::Kinematics { position: nan, ..Default::default() }),
             static_pressure_kpa: f64::NAN,
             packed: false,
+            poses: vec![
+                cp::PartPose { part: 1, position: nan, rotation: None },
+                cp::PartPose { part: 999, position: Some(cp::Vec3d::default()), rotation: Some(cp::Quatd::default()) },
+            ],
         },
     ];
+    input.applied = u64::MAX;
     input.controls = Some(cp::Controls { vessel: v, throttle: f64::NAN, ..Default::default() });
     input.snapshots = vec![cp::Snapshot { id: 424242, vessels: vec![cp::VesselSnapshot { vessel: 9, ..Default::default() }] }];
     conn.send(cp::client_to_server::Kind::Frame(input)).unwrap();
