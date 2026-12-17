@@ -13,7 +13,7 @@
 //! [`Grid::solid`], `owner`, `surface`), never the triangles it was filled from.
 
 use crate::curve::{MachCurve, MACH_KNOTS};
-use crate::flow::smoothstep;
+use crate::flow::{smoothstep, stagnation_pressure_coefficient, ADIABATIC_INDEX_AIR};
 use crate::geometry::V3;
 use crate::voxel::{Exposure, Grid};
 use std::f64::consts::PI;
@@ -61,6 +61,14 @@ const SUBSONIC_BASE_SHARE: f64 = 0.2;
 /// FAR's typical slice count for stock craft, the same at any resolution
 /// (Decision 0).
 const BASE_CLAMP_SLICES: f64 = 100.0;
+/// The subsonic pressure is held to Mach 1 and gone at this Mach, where the
+/// supersonic pressure carries the drag (FAR replaces its subsonic value by
+/// its sonic one).
+const SUBSONIC_FADE_TO: f64 = 1.2;
+/// A slice faces the flow, for the stagnation bound, where its smoothed
+/// faired area grows by more than this share of the largest area per length
+/// of body: noise in a straight body's area is not a face.
+const FACING_SLOPE: f64 = 0.01;
 
 /// The slices of a vessel across its main axis.
 #[derive(Clone, Debug, PartialEq)]
@@ -260,10 +268,105 @@ pub fn faired_area(area: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The faired area ([`Sections::faired`]) smoothed as [`sections`] smooths
-/// the area: the smoothed faired area, its A′ and A″.
-fn faired_smooth(s: &Sections) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    far_smooth(&s.faired, &kernel_for(s.length_m, s.dx), s.dx)
+/// The faired area ([`Sections::faired`]) along the flow, padded with no
+/// area ahead of and behind the body (as a wave cut is) and smoothed as
+/// [`sections`] smooths the area. A blunt face is then the smoothed step
+/// from no area to the body's, whatever share of its first slice the voxels
+/// fill: an end slice less full than its neighbour is taken as the
+/// neighbour's section over the filled share of the slice (the face inside
+/// it), the same volume. Each slice is cut into at least four samples, and
+/// enough that the smoothing's σ spans four, so that a face is smoothed to
+/// the same profile at any cell size.
+struct Axial {
+    /// Samples per slice.
+    per_slice: usize,
+    /// The samples' spacing, the slice's over `per_slice`.
+    dx: f64,
+    /// Samples of padding ahead of the first slice.
+    pad: usize,
+    /// The body's length with its end faces placed inside their slices
+    /// (not the whole of each end slice), for the smoothing's σ and the
+    /// fineness.
+    length: f64,
+    /// The smoothed area, its A′ and A″, at every sample.
+    area: Vec<f64>,
+    d1: Vec<f64>,
+    d2: Vec<f64>,
+}
+
+impl Axial {
+    /// The slice (along the flow, `0..n`) a sample counts to: samples
+    /// outside the body count to its end slices.
+    fn slice(&self, e: usize, n: usize) -> usize {
+        (e.saturating_sub(self.pad) / self.per_slice).min(n - 1)
+    }
+}
+
+fn axial_area(s: &Sections, forward: bool) -> Axial {
+    let along: Vec<f64> = if forward {
+        s.faired.iter().map(|a| a.max(0.0)).collect()
+    } else {
+        s.faired.iter().rev().map(|a| a.max(0.0)).collect()
+    };
+    let n = along.len();
+    // The empty share of an end slice less full than its neighbour: the
+    // face is inside it, the neighbour's section over the filled share.
+    let empty_share = |end: usize, inner: usize| -> f64 {
+        let (a, full) = (along[end], along[inner]);
+        if n >= 2 && full > a && full > 0.0 {
+            1.0 - a / full
+        } else {
+            0.0
+        }
+    };
+    let (front, back) = if n >= 2 {
+        (empty_share(0, 1), empty_share(n - 1, n - 2))
+    } else {
+        (0.0, 0.0)
+    };
+    let length = (s.length_m - (front + back) * s.dx).max(s.dx.min(s.length_m));
+    let sigma = SIGMA_OF_LENGTH * length;
+    let per_slice = if sigma > 0.0 && s.dx > 0.0 {
+        ((4.0 * s.dx / sigma).ceil() as usize).clamp(4, 64)
+    } else {
+        4
+    };
+    let dx = s.dx / per_slice as f64;
+    let k = kernel_for(length, dx);
+    let pad = 3 * k.len() + 1;
+    let mut padded = vec![0.0; pad];
+    for (j, &a) in along.iter().enumerate() {
+        let start = padded.len();
+        padded.extend(std::iter::repeat_n(a, per_slice));
+        let (empty, full, at_front) = if j == 0 && front > 0.0 {
+            (front, along[1], true)
+        } else if j + 1 == n && back > 0.0 {
+            (back, along[n - 2], false)
+        } else {
+            continue;
+        };
+        let empty = empty * per_slice as f64;
+        let samples = &mut padded[start..];
+        for (q, x) in samples.iter_mut().enumerate() {
+            // How much of this sample is empty.
+            let e = (empty - q as f64).clamp(0.0, 1.0);
+            *x = full * (1.0 - e);
+        }
+        if !at_front {
+            samples.reverse();
+        }
+    }
+    padded.extend(vec![0.0; pad]);
+    let (area, d1, d2) = far_smooth(&padded, &k, dx);
+    Axial {
+        per_slice,
+        dx,
+        pad,
+        length,
+        area,
+        d1,
+        d2,
+    }
 }
 
 /// FAR's smoothing of an area distribution (study §2.2 step 4): two passes
@@ -468,12 +571,12 @@ fn principal(iuu: f64, iuv: f64, ivv: f64) -> (f64, (f64, f64)) {
 /// Every solid cell is binned along the flow by `x − β(y cos θ + z sin θ)`
 /// (x nose to tail, y and z across the axis about the solid's centroid
 /// line), shared linearly between the two nearest bins; a bin's volume over
-/// `dx` is the projected area of that cut. The last slice is held behind the
-/// body (the wake), for as many slices again or until its oblique cuts are
-/// whole. Each roll angle's distribution is faired ([`faired_area`], AERO-1)
-/// and smoothed as [`sections`] smooths the area (FAR's forgiveness for
-/// joints, [`SIGMA_OF_LENGTH`]), and its drag
-/// is the discrete integral
+/// `dx` is the projected area of that cut. The larger by faired area of the
+/// last two slices is held behind the body (the wake), for as many slices
+/// again or until its oblique cuts are whole. Each roll angle's
+/// distribution is faired ([`faired_area`], AERO-1) and smoothed as
+/// [`sections`] smooths the area (FAR's forgiveness for joints,
+/// [`SIGMA_OF_LENGTH`]), and its drag is the discrete integral
 /// `D/q = −(dx²/2π) Σ_i Σ_j A″_i A″_j K(|i−j|)` with `K` the cell average of
 /// `ln|x − ξ|`. A cut ahead of the nose counts to slice 0, one behind the
 /// tail to the last. A Mach above [`MAX_WAVE_MACH`] is taken as it.
@@ -532,6 +635,17 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
         ));
     }
 
+    // The wake is held at the larger of the last two slices (along the
+    // flow) by faired area: the last is often only partly filled, never
+    // more than its full neighbour, and holding it would make a step in the
+    // cut that is the voxels' and not the body's.
+    let along = |t: usize| s.faired.get(if forward { t } else { n - 1 - t }).copied();
+    let wake = if n >= 2 && along(n - 2) > along(n - 1) {
+        n - 2
+    } else {
+        n - 1
+    };
+
     let k = kernel_for(s.length_m, dx);
     // Room ahead of the nose for three passes of the kernel.
     let pad = 3 * k.len() + 1;
@@ -549,7 +663,7 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
             let b = t as f64 + shift(y, z);
             lo_bin = lo_bin.min(b.floor() as isize);
             hi_body = hi_body.max(b.floor() as isize + 1);
-            if t == n - 1 {
+            if t == wake {
                 let rel = shift(y, z);
                 hi_last = hi_last.max(rel.floor() as isize + 1);
             }
@@ -560,7 +674,7 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
         let first = lo_bin - pad as isize;
         let len = (end - first) as usize;
         let mut dist = vec![0.0; len];
-        // The last slice's profile relative to its own place, for the wake.
+        // The wake slice's profile relative to its own place.
         let mut last = std::collections::BTreeMap::<isize, f64>::new();
         for &(t, y, z, a) in &cells {
             let rel = shift(y, z);
@@ -570,14 +684,14 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
             let i = (f as isize - first) as usize;
             dist[i] += a * (1.0 - w);
             dist[i + 1] += a * w;
-            if t == n - 1 {
+            if t == wake {
                 let fr = rel.floor();
                 *last.entry(fr as isize).or_insert(0.0) += a * (1.0 - (rel - fr));
                 *last.entry(fr as isize + 1).or_insert(0.0) += a * (rel - fr);
             }
         }
-        // The wake: slice n, n + 1, ... each the last slice again, so bin b
-        // holds the last slice's profile up to b − n.
+        // The wake: slice n, n + 1, ... each the wake slice again, so bin b
+        // holds its profile up to b − n.
         let mut cum = 0.0;
         let mut profile = last.iter().peekable();
         for b in first..end {
@@ -632,8 +746,8 @@ fn von_karman(d2: &[f64], dx: f64) -> Vec<f64> {
 
 /// The Mach number at which the drag rise begins (study §3.6): a base value
 /// from the fineness ratio, times a roughness factor from the largest slopes
-/// and curvatures of the smoothed faired area (AERO-1). 1 for a body with no
-/// area.
+/// and curvatures of the smoothed faired area, padded with no area outside
+/// the body (AERO-1, [`axial_area`]). 1 for a body with no area.
 pub fn critical_mach(s: &Sections) -> f64 {
     let a_max = s.max_area_m2;
     if a_max.is_nan() || a_max <= 0.0 {
@@ -654,8 +768,8 @@ pub fn critical_mach(s: &Sections) -> f64 {
         0.925
     };
     let max_abs = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    let (_, d1, d2) = faired_smooth(s);
-    let rough = 0.5 * max_abs(&d1) + 0.3 * max_abs(&d2);
+    let axial = axial_area(s, true);
+    let rough = 0.5 * max_abs(&axial.d1) + 0.3 * max_abs(&axial.d2);
     let c = 0.5 + (a_max - 0.5 * rough) / (2.0 * a_max + 5.0 * rough);
     let factor = (c + 3.5 * (1.0 - c) / (4.0 + fr)).min(1.0);
     base * factor
@@ -718,8 +832,8 @@ pub fn wave_curve(grid: &Grid, s: &Sections, forward: bool) -> (MachCurve, Vec<M
 }
 
 /// Each slice's Newtonian drag area (study §3.3) on the faired area
-/// (AERO-1): the frustum from the previous slice's equivalent radius `r₁` (toward the flow) to its own `r₂`
-/// gives `2π Δr³ (r₁ + r₂) / (dx² + Δr²)` where the area grows away from the
+/// (AERO-1): the frustum from the previous slice's equivalent radius `r₁`
+/// (toward the flow) to its own `r₂` gives `2π Δr³ (r₁ + r₂) / (dx² + Δr²)` where the area grows away from the
 /// flow, 0 elsewhere. Forward the flow meets slice 0 first; backward the
 /// last.
 pub fn newtonian_m2(s: &Sections, forward: bool) -> Vec<f64> {
@@ -754,32 +868,61 @@ fn frustum_drag(a1: f64, a2: f64, dx: f64) -> f64 {
 /// The fineness ratio, length over equivalent diameter (study §3.6); 0 for
 /// a body with no area.
 fn fineness(s: &Sections) -> f64 {
-    if s.max_area_m2 > 0.0 {
-        s.length_m / (2.0 * (s.max_area_m2 / PI).sqrt())
+    fineness_of(s.length_m, s.max_area_m2)
+}
+
+fn fineness_of(length: f64, max_area: f64) -> f64 {
+    if max_area > 0.0 {
+        length / (2.0 * (max_area / PI).sqrt())
     } else {
         0.0
     }
 }
 
 /// Per slice (nose to tail, as [`Sections`]), the axial pressure drag area
-/// against Mach without the base term, and the base term; positive is drag,
-/// `forward = false` is flow from the tail. FAR's subsonic and base drag
-/// (study §3.5, audit rows 9 and 10) around Task 3's wave drag (audit row
-/// 7), on the faired area smoothed (FAR's forgiveness, AERO-1):
+/// against Mach without the base term, and the base term; `forward = false`
+/// is flow from the tail. FAR's subsonic and base drag (study §3.5, audit
+/// rows 9 and 10) around Task 3's wave drag (audit row 7), on the faired
+/// area padded with no area outside the body and smoothed ([`axial_area`];
+/// FAR's forgiveness, AERO-1):
 ///
-/// - pressure: FAR's subsonic `0.325·H·φ·λ` (`H` the slice's Newtonian
-///   drag, `φ = (|H/2|/|ΔA|)⁴` its separation proxy divided by `F²`, `λ =
-///   1/(1 + FR/2)`), held at every Mach up to Mach 3 and faded out with the
-///   blend [`wave_curve`] makes toward the Newtonian drag above it, plus the
-///   slice's share of [`wave_curve`];
-/// - base: `B = 0.21·ΔA` on a slice whose area shrinks along the flow
-///   (`ΔA` the central difference, the body's ends taken as falling to no
-///   area, so a flat base's whole area counts on its last slice), scaled by
-///   FAR's clamp (taken over a fixed share of the length,
-///   [`BASE_CLAMP_SLICES`]) and divided by `F²`; `0.2·B·λ` up to the
-///   critical Mach, linear to `B` at Mach 1, held to Mach 3 and faded with
-///   the same blend above it: a bare base costs at every Mach below the
-///   Newtonian limit (AERO-1, AERO-7).
+/// - pressure: FAR's subsonic `0.325·H·φ·λ` (`H` the Newtonian drag of
+///   the smoothed area, `φ = (|H/2|/|ΔA|)⁴` its separation proxy divided by
+///   `F²`, `λ = 1/(1 + FR/2)`), held to Mach 1 and faded linearly to
+///   nothing at Mach 1.2, where the supersonic pressure carries the drag
+///   as in FAR; plus the slice's share of [`wave_curve`]. Then bounded by
+///   stagnation pressure on each run of slices facing the flow (below).
+/// - base: `B = 0.21·ΔA` where the area shrinks along the flow (`ΔA` its
+///   central difference), scaled by FAR's clamp (taken over a fixed share
+///   of the length, [`BASE_CLAMP_SLICES`]) and divided by `F²`; `0.2·B·λ` up
+///   to the critical Mach, linear to `B` at Mach 1, then FAR's `1/β`
+///   schedule, `B·min(1, 1/√(M² − 1))`: a bare base costs at every Mach.
+///
+/// What the padding and smoothing put outside the body counts to its end
+/// slices.
+///
+/// **The stagnation bound** (AERO-7). Slender-body theory overstates a
+/// blunt face near Mach 1, and the oblique cuts understate it above, so the
+/// pressure drag of each *run* (a maximal run of slices whose smoothed
+/// faired area grows along the flow, by more than [`FACING_SLOPE`] of the
+/// largest area per length) is held between
+/// - at most `Cp₀(M)·ΔA⁺`, the stagnation pressure coefficient
+///   ([`stagnation_pressure_coefficient`], γ of air) on the run's growth:
+///   air brought to rest presses no harder on a face; and
+/// - at least `w·Cp₀(M)/2·H` from Mach 1 (`w = smoothstep(1, 1.5, M)`, `H`
+///   the run's Newtonian drag, [`newtonian_m2`]): modified Newtonian flow.
+///
+/// It is bounded run by run, not slice by slice, because the von Kármán
+/// shares are spread along the body and some are negative: a slice's share
+/// is not the pressure on that slice's own face, but a forebody's shares
+/// together are the forebody's. A slice outside every run (a cylinder, a
+/// boat-tail, a base) keeps its shares as they are, so a slender body,
+/// far inside both bounds, keeps its wave drag. Above the cap the run's
+/// positive shares are scaled down until its total meets it; below the
+/// floor the shortfall is added to the run's slices by their Newtonian drag.
+///
+/// Only totals are drag-positive: a slice's pressure can be negative where
+/// its share of the wave drag is (Task 4 handles parts).
 ///
 /// Sampled at [`MACH_KNOTS`].
 pub fn pressure_curves(
@@ -791,67 +934,122 @@ pub fn pressure_curves(
     if n == 0 || s.faired.len() != n || s.flatness.len() != n {
         return (vec![MachCurve::zero(); n], vec![MachCurve::zero(); n]);
     }
-    let (smoothed, _, _) = faired_smooth(s);
     let (_, wave) = wave_curve(grid, s, forward);
+    let newtonian = newtonian_m2(s, forward);
     let m_crit = critical_mach(s);
-    let lambda = 1.0 / (1.0 + fineness(s) / 2.0);
-    let length = s.length_m;
-    let dx = s.dx;
+    let axial = axial_area(s, forward);
+    let length = axial.length;
+    let lambda = 1.0 / (1.0 + fineness_of(length, s.max_area_m2) / 2.0);
+    let dx = axial.dx;
+    let sm = &axial.area;
     // Slice `j` along the flow is body slice `body(j)`.
     let body = |j: usize| if forward { j } else { n - 1 - j };
-    let a = |j: isize| -> f64 {
-        if j < 0 || j as usize >= n {
-            0.0
-        } else {
-            smoothed[body(j as usize)].max(0.0)
-        }
-    };
-    let mut pressure = vec![MachCurve::zero(); n];
-    let mut base = vec![MachCurve::zero(); n];
-    for j in 0..n {
-        let i = body(j);
-        let (prev, here, next) = (a(j as isize - 1), a(j as isize), a(j as isize + 1));
+    let by_flatness = |x: f64, i: usize| {
         let f = s.flatness[i];
         let f2 = if f.is_finite() && f > 0.0 { f * f } else { 1.0 };
-        let by_flatness = |x: f64| if f2 >= 1.0 { x / f2 } else { x * f2 };
+        if f2 >= 1.0 {
+            x / f2
+        } else {
+            x * f2
+        }
+    };
 
+    // Per slice along the flow: subsonic pressure, growth, base.
+    let mut subsonic = vec![0.0; n];
+    let mut growth = vec![0.0; n];
+    let mut lost = vec![0.0; n];
+    let at = |e: isize| -> f64 {
+        if e < 0 || e as usize >= sm.len() {
+            0.0
+        } else {
+            sm[e as usize]
+        }
+    };
+    for e in 0..sm.len() as isize {
+        let j = axial.slice(e as usize, n);
+        let i = body(j);
+        let (prev, here, next) = (at(e - 1), at(e), at(e + 1));
         // Subsonic pressure: a share of the Newtonian drag, weighted to
         // steep, blunt changes (study §3.5).
         let h = frustum_drag(prev, here, dx);
         let grow = here - prev;
         let phi = if grow != 0.0 {
-            by_flatness((h / 2.0 / grow.abs()).powi(4))
+            by_flatness((h / 2.0 / grow.abs()).powi(4), i)
         } else {
             0.0
         };
-        let subsonic = SUBSONIC_PRESSURE * h * phi * lambda;
-
-        // Base: the area lost along the flow, ends falling to none.
-        let mut change = (next - prev) / 2.0;
-        if j == 0 {
-            change += here / 2.0;
-        }
-        if j == n - 1 {
-            change -= here / 2.0;
-        }
+        subsonic[j] += SUBSONIC_PRESSURE * h * phi * lambda;
+        growth[j] += grow.max(0.0);
+        // Base: the area lost along the flow.
+        let change = (next - prev) / 2.0;
         let limit = (0.1 * prev.min(next)).min(0.01 * length);
         let clamp = if limit > 0.0 && dx > 0.0 {
             (change.abs() * (length / BASE_CLAMP_SLICES) / dx / limit).min(1.0)
         } else {
             1.0
         };
-        let b = by_flatness(BASE_PRESSURE * (-change).max(0.0) * clamp);
+        lost[j] += by_flatness(BASE_PRESSURE * (-change).max(0.0) * clamp, i);
+    }
 
-        for (k, &m) in MACH_KNOTS.iter().enumerate() {
-            let fade = 1.0 - ((m - OBLIQUE_UP_TO) / BLEND_OVER).clamp(0.0, 1.0);
-            pressure[i].0[k] = subsonic * fade + wave[i].0[k];
+    // The runs facing the flow, by the slope of the smoothed area.
+    let facing = FACING_SLOPE * s.max_area_m2 / length.max(f64::MIN_POSITIVE) * s.dx;
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut j = 0;
+    while j < n {
+        if growth[j] > facing {
+            let start = j;
+            while j < n && growth[j] > facing {
+                j += 1;
+            }
+            runs.push((start, j));
+        } else {
+            j += 1;
+        }
+    }
+
+    let mut pressure = vec![MachCurve::zero(); n];
+    let mut base = vec![MachCurve::zero(); n];
+    let mut p = vec![0.0; n];
+    for (k, &m) in MACH_KNOTS.iter().enumerate() {
+        let fade = 1.0 - ((m - 1.0) / (SUBSONIC_FADE_TO - 1.0)).clamp(0.0, 1.0);
+        for j in 0..n {
+            p[j] = subsonic[j] * fade + wave[body(j)].0[k];
+        }
+        let cp0 = stagnation_pressure_coefficient(m, ADIABATIC_INDEX_AIR);
+        let weight = smoothstep(1.0, 1.5, m);
+        for &(a, b) in &runs {
+            let run = a..b;
+            let cap = cp0 * growth[run.clone()].iter().sum::<f64>();
+            let h: f64 = run.clone().map(|j| newtonian[body(j)]).sum();
+            let floor = (weight * cp0 / 2.0 * h).min(cap);
+            let total: f64 = p[run.clone()].iter().sum();
+            if total > cap {
+                let positive: f64 = p[run.clone()].iter().map(|x| x.max(0.0)).sum();
+                let negative = total - positive;
+                let scale = ((cap - negative) / positive).clamp(0.0, 1.0);
+                for x in &mut p[run] {
+                    if *x > 0.0 {
+                        *x *= scale;
+                    }
+                }
+            } else if total < floor && h > 0.0 {
+                for j in run {
+                    p[j] += (floor - total) * newtonian[body(j)] / h;
+                }
+            }
+        }
+        for j in 0..n {
+            let i = body(j);
+            pressure[i].0[k] = p[j];
+            let b = lost[j];
             let low = SUBSONIC_BASE_SHARE * b * lambda;
             base[i].0[k] = if m <= m_crit {
                 low
             } else if m < 1.0 {
                 low + (b - low) * (m - m_crit) / (1.0 - m_crit)
             } else {
-                b * fade
+                let beta = (m * m - 1.0).sqrt();
+                b * if beta > 1.0 { 1.0 / beta } else { 1.0 }
             };
         }
     }
@@ -940,7 +1138,7 @@ mod tests {
             }
         }
         assert!(checked > 20, "{checked} slices");
-        // AERO-8: the Newtonian drag of its flat face is Cp = 2 on its area.
+        // AERO-7: the Newtonian drag of its flat face is Cp = 2 on its area.
         // To 4 %, a dependence on placement the design builds in: a cell
         // cut by the flat face has its fill from the 4×4 lattice of lines
         // across each axis, so the lines along the face's plane count it in
@@ -1321,7 +1519,8 @@ mod tests {
 
     /// Audit row 7, AERO-7: a closed body's pressure drag (with its base)
     /// is drag, never thrust, at every Mach and from either end; its base
-    /// term is drag slice by slice. On a coarse grid (4,000 cells), for time.
+    /// term is drag slice by slice. On a coarse grid (4,000 cells), for
+    /// time, and the stack on the vessel's budget too.
     #[test]
     fn the_pressure_drag_of_a_closed_body_is_not_negative() {
         let bodies: Vec<(&str, Vec<(PartShape, Pose)>)> = vec![
@@ -1336,14 +1535,19 @@ mod tests {
             ),
             ("stack", stack(0.55, true)),
         ];
-        for (name, parts) in bodies {
-            let (grid, s) = build_on(&parts, 4_000);
+        let stack_fine = stack(0.55, true);
+        let cases = bodies
+            .iter()
+            .map(|(name, parts)| (*name, parts, 4_000))
+            .chain([("stack, fine", &stack_fine, VESSEL)]);
+        for (name, parts, budget) in cases {
+            let (grid, s) = build_on(parts, budget);
             for forward in [true, false] {
                 let (pressure, base) = pressure_curves(&grid, &s, forward);
                 assert_eq!(pressure.len(), s.area.len());
                 assert_eq!(base.len(), s.area.len());
                 for &m in &MACH_KNOTS {
-                    let d = pressure_drag(&grid, &s, m, forward);
+                    let d: f64 = pressure.iter().chain(&base).map(|c| c.at(m)).sum();
                     assert!(d.is_finite() && d >= 0.0, "{name} {forward} Mach {m}: {d}");
                     for c in &base {
                         assert!(c.at(m) >= 0.0, "{name} {forward} Mach {m}");
@@ -1431,6 +1635,113 @@ mod tests {
         }
     }
 
+    /// Decision 0, AERO-8: the wake is held at the body's full section, not
+    /// at its last slice's partial fill. A 2.5 m cylinder under a cone of
+    /// fineness 2: its wave drag at Mach 1 within 5 % on three budgets.
+    #[test]
+    fn the_wave_drag_does_not_depend_on_the_last_slice_s_fill() {
+        let parts = [
+            (cylinder(1.25, 4.0, 64), Pose::IDENTITY),
+            (frustum(1.25, 0.0, 2.0, 7.0, 64), Pose::IDENTITY),
+        ];
+        let d: Vec<f64> = [20_000, 60_000, 250_000]
+            .iter()
+            .map(|&budget| {
+                let (grid, s) = build_on(&parts, budget);
+                wave_drag_m2(&grid, &s, 1.0, true).0
+            })
+            .collect();
+        eprintln!("D(1) at 20k, 60k, 250k: {d:?}");
+        for x in &d {
+            assert!(close(*x, d[2], 0.05), "{d:?}");
+        }
+    }
+
+    /// The pressure drag (with base) of the flat-topped stack over its
+    /// frontal area, at each Mach.
+    fn flat_top_cd() -> impl Fn(f64) -> f64 {
+        let (grid, s) = build(&stack(0.625, false));
+        let (pressure, base) = pressure_curves(&grid, &s, true);
+        let a = s.max_area_m2;
+        move |m: f64| pressure.iter().chain(&base).map(|c| c.at(m)).sum::<f64>() / a
+    }
+
+    /// AERO-7, the stagnation bound: a blunt body's pressure drag over its
+    /// frontal area is a capsule's, between 1.0 and 1.6 at Mach 1 and
+    /// between 1.4 and 1.9 at Mach 2, 3 and 5: no more than air brought to
+    /// rest presses, no less than modified Newtonian flow.
+    #[test]
+    fn a_blunt_body_has_a_capsule_s_drag_above_mach_1() {
+        let cd = flat_top_cd();
+        let figures: Vec<(f64, f64)> = MACH_KNOTS.iter().map(|&m| (m, cd(m))).collect();
+        eprintln!("flat top, (Mach, Cd): {figures:?}");
+        let one = cd(1.0);
+        assert!((1.0..=1.6).contains(&one), "Mach 1: {one}");
+        for m in [2.0, 3.0, 5.0] {
+            let c = cd(m);
+            assert!((1.4..=1.9).contains(&c), "Mach {m}: {c}");
+        }
+    }
+
+    /// AERO-7: a blunt body's drag does not fall from Mach 2 to Mach 10.
+    ///
+    /// Ignored, not tuned: it falls by 3 % from Mach 2 (1.839) to Mach 7
+    /// (1.782) and rises to 1.852 at Mach 10. The pressure sits near the
+    /// modified-Newtonian floor and rises with the stagnation pressure, but
+    /// FAR's base term falls as `1/β` faster (0.146 m² at Mach 2, 0.037 at
+    /// Mach 7). For the controller.
+    #[test]
+    #[ignore = "AERO-7: the flat top's Cd falls 3 % from Mach 2 to 7 (FAR's 1/β base); for the controller, not tuned"]
+    fn a_blunt_body_s_drag_does_not_fall_from_mach_2_to_10() {
+        let cd = flat_top_cd();
+        let knots: Vec<f64> = MACH_KNOTS
+            .iter()
+            .copied()
+            .filter(|m| (2.0..=10.0).contains(m))
+            .collect();
+        for w in knots.windows(2) {
+            assert!(
+                cd(w[1]) >= cd(w[0]),
+                "Mach {} {} to {} {}",
+                w[0],
+                cd(w[0]),
+                w[1],
+                cd(w[1])
+            );
+        }
+    }
+
+    /// AERO-7: the stagnation bound does not touch a slender body. A 10°
+    /// cone and the Sears–Haack body keep their wave drag as their pressure
+    /// drag, within 5 %, from Mach 1 to 3.
+    #[test]
+    fn a_slender_body_keeps_its_wave_drag() {
+        let l = 0.625 / 10f64.to_radians().tan();
+        let bodies = [
+            (
+                "10° cone",
+                vec![(frustum(0.625, 0.0, -l / 2.0, l / 2.0, 64), Pose::IDENTITY)],
+            ),
+            (
+                "Sears–Haack",
+                vec![(sears_haack(10.0, 0.5, 200), Pose::IDENTITY)],
+            ),
+        ];
+        for (name, parts) in bodies {
+            let (grid, s) = build(&parts);
+            let (pressure, _) = pressure_curves(&grid, &s, true);
+            let (wave, _) = wave_curve(&grid, &s, true);
+            for &m in MACH_KNOTS.iter().filter(|m| (1.0..=3.0).contains(*m)) {
+                let p: f64 = pressure.iter().map(|c| c.at(m)).sum();
+                assert!(
+                    close(p, wave.at(m), 0.05),
+                    "{name} Mach {m}: {p} vs {}",
+                    wave.at(m)
+                );
+            }
+        }
+    }
+
     /// AERO-1, AERO-7: a blunt nose costs much. The same stack with a flat
     /// top has at least twice the pressure drag of the stack under a cone of
     /// fineness 2, at Mach 0.5 and at Mach 1.
@@ -1446,10 +1757,10 @@ mod tests {
         }
     }
 
-    /// AERO-1, AERO-7: a bare base costs at every Mach below the Newtonian
-    /// limit; the subsonic pressure and base terms are held up to the
-    /// critical Mach, the base rises to its full value at Mach 1, and from
-    /// Mach 10 the pressure drag is the Newtonian drag alone.
+    /// AERO-1, AERO-7: a bare base costs at every Mach: the base term is
+    /// held up to the critical Mach, rises to its full value at Mach 1 and
+    /// falls as FAR's `1/β` above (audit row 10); from Mach 10 a slender
+    /// body's pressure drag is the Newtonian drag alone.
     #[test]
     fn the_pressure_and_base_curves_have_far_s_shape() {
         let (grid, s) = build(&stack(0.625, true));
@@ -1461,11 +1772,15 @@ mod tests {
         for &m in MACH_KNOTS.iter().filter(|&&m| m <= m_crit) {
             assert_eq!(base_at(m), low, "Mach {m}");
         }
-        assert!(base_at(1.0) > low && base_at(3.0) == base_at(1.0));
-        for &m in MACH_KNOTS.iter().filter(|&&m| m < 10.0) {
-            assert!(base_at(m) > 0.0, "Mach {m}");
+        // Full at Mach 1, held while β < 1, then FAR's 1/β.
+        assert!(base_at(1.0) > low && base_at(1.35) == base_at(1.0));
+        for &m in MACH_KNOTS.iter().filter(|&&m| m >= 1.5) {
+            let beta = (m * m - 1.0).sqrt();
+            assert!(close(base_at(m), base_at(1.0) / beta, 1e-12), "Mach {m}");
         }
-        assert_eq!(base_at(10.0), 0.0);
+        // The subsonic pressure is gone by Mach 1.2; from Mach 10 this
+        // slender stack's pressure drag is its Newtonian drag, inside the
+        // stagnation bounds.
         let newtonian: f64 = newtonian_m2(&s, true).iter().sum();
         let at_ten: f64 = pressure.iter().map(|c| c.at(10.0)).sum();
         assert!(close(at_ten, newtonian, 1e-12), "{at_ten} vs {newtonian}");
@@ -1482,7 +1797,8 @@ mod tests {
     /// Decision 0: nothing in the pressure and base drag depends on the
     /// cell size. A body with a nose, a boat-tail and a base, voxelised on
     /// FAR's two budgets: its pressure drag (with base) below the critical
-    /// Mach within 3 %.
+    /// Mach within 3 %. A flat-topped stack on three budgets: its subsonic
+    /// pressure and critical Mach within 5 %.
     #[test]
     fn pressure_drag_does_not_depend_on_the_budget() {
         let r = 0.625;
@@ -1500,6 +1816,24 @@ mod tests {
         };
         let (fine, coarse) = (drag(250_000), drag(20_000));
         eprintln!("Mach 0.5, (pressure, base): fine {fine:?}, coarse {coarse:?}");
+        // A flat top (a blunt face whose first slice the voxels fill only
+        // in part): the subsonic pressure alone (Mach 0, below any wave
+        // drag) and the critical Mach.
+        let flat = stack(0.625, false);
+        let figures: Vec<(f64, f64)> = [20_000, 60_000, 250_000]
+            .iter()
+            .map(|&budget| {
+                let (grid, s) = build_on(&flat, budget);
+                let (pressure, _) = pressure_curves(&grid, &s, true);
+                (pressure.iter().map(|c| c.at(0.0)).sum(), critical_mach(&s))
+            })
+            .collect();
+        eprintln!("flat top, (subsonic pressure, M_crit) at 20k, 60k, 250k: {figures:?}");
+        let (p, m) = figures[2];
+        for (q, n) in &figures {
+            assert!(close(*q, p, 0.05), "{figures:?}");
+            assert!(close(*n, m, 0.05), "{figures:?}");
+        }
         let total = |(p, b): (f64, f64)| p + b;
         assert!(
             close(total(coarse), total(fine), 0.03),

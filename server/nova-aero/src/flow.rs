@@ -77,6 +77,35 @@ pub fn reference_temperature_k(temperature_k: f64, mach: f64, adiabatic_index: f
     temperature_k * (1.0 + 0.58 * RECOVERY_FACTOR * (adiabatic_index - 1.0) / 2.0 * m2 + 0.032 * m2)
 }
 
+/// The air's ratio of specific heats, for what is built before a flight
+/// knows its air (the stagnation pressure's bound, [`crate::sections`]).
+pub const ADIABATIC_INDEX_AIR: f64 = 1.4;
+
+/// The stagnation pressure coefficient `(p₀ − p)/q` at `mach`: isentropic
+/// below Mach 1, `((1 + (γ−1)/2·M²)^(γ/(γ−1)) − 1)/(γ/2·M²)`, and behind a
+/// normal shock above it (Rayleigh's pitot formula), the two meeting at
+/// Mach 1. 1 at Mach 0, about 1.28 at Mach 1, 1.66 at Mach 2, rising to
+/// `((γ+1)²/4γ)^(γ/(γ−1))·4/(γ+1)` (1.839 for γ = 1.4) hypersonic. The most
+/// pressure air brought to rest can put on a face (AERO-7).
+pub fn stagnation_pressure_coefficient(mach: f64, adiabatic_index: f64) -> f64 {
+    let g = adiabatic_index;
+    let e = g / (g - 1.0);
+    let m = if mach.is_finite() { mach.abs() } else { 1e6 };
+    if m < 1e-4 {
+        return 1.0;
+    }
+    let m2 = m * m;
+    let q = g / 2.0 * m2;
+    if m <= 1.0 {
+        ((1.0 + (g - 1.0) / 2.0 * m2).powf(e) - 1.0) / q
+    } else {
+        let pitot = ((g + 1.0).powi(2) * m2 / (4.0 * g * m2 - 2.0 * (g - 1.0))).powf(e)
+            * (1.0 - g + 2.0 * g * m2)
+            / (g + 1.0);
+        (pitot - 1.0) / q
+    }
+}
+
 /// The cubic smooth step: 0 at and below `x0`, 1 at and above `x1`, with zero
 /// slope at both ends. With `x1 ≤ x0` it is a step at `x0`.
 pub fn smoothstep(x0: f64, x1: f64, x: f64) -> f64 {
@@ -154,6 +183,29 @@ mod tests {
         assert!(
             reference_temperature_k(250.0, 5.0, 1.4) > reference_temperature_k(250.0, 2.0, 1.4)
         );
+    }
+
+    /// AERO-7: the stagnation pressure coefficient: 1 at rest, isentropic
+    /// to Mach 1, the pitot pressure behind a normal shock above it,
+    /// continuous at Mach 1, rising to its hypersonic limit.
+    #[test]
+    fn the_stagnation_pressure_coefficient_is_the_pitot_pressure() {
+        let cp = |m: f64| stagnation_pressure_coefficient(m, 1.4);
+        assert_eq!(cp(0.0), 1.0);
+        assert!(rel(cp(1e-3), 1.0) < 1e-6);
+        let at_one = (1.2f64.powf(3.5) - 1.0) / 0.7;
+        assert!(rel(cp(1.0), at_one) < 1e-15);
+        assert!(rel(cp(1.0 + 1e-9), at_one) < 1e-6);
+        // Mach 2: p₀₂/p₁ = (5.76·4/21.6)^3.5 · 10.8/2.4.
+        let pitot = (5.76f64 * 4.0 / 21.6).powf(3.5) * 10.8 / 2.4;
+        assert!(rel(cp(2.0), (pitot - 1.0) / 2.8) < 1e-12);
+        let limit = (2.4f64 * 2.4 / 5.6).powf(3.5) * 4.0 / 2.4;
+        assert!(rel(cp(1e4), limit) < 1e-6);
+        let knots = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 25.0];
+        for w in knots.windows(2) {
+            assert!(cp(w[1]) > cp(w[0]), "Mach {} to {}", w[0], w[1]);
+        }
+        assert!(cp(f64::NAN).is_finite() && cp(f64::INFINITY).is_finite());
     }
 
     #[test]
