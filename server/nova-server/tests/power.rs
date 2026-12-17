@@ -690,3 +690,101 @@ fn panels_unfold_and_fold_on_the_uis_command_and_a_test_load_switches_pow12_pow2
     rig.ui_command(tp::command::Op::SetTestLoad(tp::SetTestLoad { part: okto, on: false }));
     assert!(!load(&rig).on);
 }
+
+/// The fixture catalogue with a command pod whose avionics draw 30 W from
+/// its own 18 kJ battery (one Flight Controls seat), and a part with the
+/// same avionics and no command at all.
+fn control_catalog() -> nova_server::catalog::Catalog {
+    use nova_server::catalog::{Console, CraftDef, CraftPart, PartDef, SeatDef};
+    let mut c = nova_server::catalog::Catalog::builtin().clone();
+    let part = |name: &str, command: bool, seats: Vec<SeatDef>| PartDef {
+        name: name.into(),
+        title: name.into(),
+        dry_mass: 100.0,
+        command,
+        seats,
+        load_watts: 30.0,
+        battery: Some(18_000.0),
+        ..Default::default()
+    };
+    c.insert_part_for_test(std::sync::Arc::new(part("avPod", true, vec![SeatDef { console: Some(Console::Flight), ..Default::default() }])));
+    c.insert_part_for_test(std::sync::Arc::new(part("avPlain", false, vec![])));
+    for (craft, p) in [("av-pod", "avPod"), ("av-plain", "avPlain")] {
+        c.insert_craft_for_test(CraftDef {
+            name: craft.into(),
+            title: craft.into(),
+            root_height: 0.0,
+            parts: vec![CraftPart {
+                part: p.into(),
+                parent: None,
+                stage: None,
+                feeds: vec![],
+                placement: Default::default(),
+                tanks: None,
+                antenna_relay: false,
+                shape: Default::default(),
+                seat_titles: Vec::new(),
+                source: (0, 0),
+            }],
+        });
+    }
+    c
+}
+
+impl Rig {
+    /// The vessel's battery charge, from the world.
+    fn charge_of(&self, vessel: u32) -> f64 {
+        let ut = self.ut;
+        self.core.world().vessels[&vessel].parts.iter().filter_map(|p| Some(p.battery.as_ref()?.level.at(ut, p.def()?.battery?))).sum()
+    }
+
+    /// Whether the vessel is in control (CTL-1), from the world itself.
+    fn in_control(&self, vessel: u32) -> bool {
+        let world = self.core.world();
+        world.vessels[&vessel].in_control(&world.roster)
+    }
+}
+
+#[test]
+fn ctl_1_pow_20_a_vessel_is_in_control_while_a_command_part_has_its_avionics_powered() {
+    // A probe core alone: 18 kJ at 30 W, flat at UT 600.
+    let mut rig = Rig::new("in-control-core");
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "probe".into(), ..Default::default() }));
+    rig.frame(0.7);
+    assert!(rig.in_control(v), "powered at launch");
+    rig.run(590.0, 0.7);
+    assert!(rig.in_control(v), "still powered with charge left");
+    rig.run(610.0, 0.7);
+    assert_eq!(rig.charge_of(v), 0.0);
+    assert!(!rig.in_control(v), "the battery is flat: out of control (POW-20)");
+}
+
+#[test]
+fn ctl_1_a_crewed_pod_needs_a_pilot_at_its_flight_controls_and_a_vessel_with_no_command_part_is_never_in_control() {
+    use nova_server::world::Trait;
+    let mut rig = Rig::with("in-control-pod", Some(control_catalog()));
+    let roster = rig.core.world().roster.clone();
+    let pilot = roster.iter().find(|k| k.r#trait == Trait::Pilot).expect("a pilot").name.clone();
+    let other = roster.iter().find(|k| k.r#trait != Trait::Pilot).expect("someone who is not one").name.clone();
+    let launch = |rig: &mut Rig, craft: &str, kerbal: Option<&str>| {
+        let crew = kerbal.map(|k| cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: k.into() }).into_iter().collect();
+        rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), site: String::new(), crew }))
+    };
+
+    let v = launch(&mut rig, "av-pod", Some(&pilot));
+    rig.frame(0.7);
+    assert!(rig.in_control(v), "a pilot at Flight Controls, powered");
+
+    let mut rig = Rig::with("in-control-pod-2", Some(control_catalog()));
+    let v = launch(&mut rig, "av-pod", Some(&other));
+    rig.frame(0.7);
+    let part = &rig.core.world().vessels[&v].parts[0];
+    assert!(part.devices.load >= 1.0 - 1e-9, "its avionics are fully powered");
+    assert!(!rig.in_control(v), "powered, but nobody who can fly sits at its Flight Controls (CMD-10)");
+
+    let mut rig = Rig::with("in-control-plain", Some(control_catalog()));
+    let v = launch(&mut rig, "av-plain", None);
+    rig.frame(0.7);
+    assert!(rig.core.world().vessels[&v].parts[0].devices.load >= 1.0 - 1e-9);
+    assert!(!rig.in_control(v), "powered avionics on a part that cannot command: never in control");
+}

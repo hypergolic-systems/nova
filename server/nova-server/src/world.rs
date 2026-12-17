@@ -616,7 +616,14 @@ pub fn has_command_hardware(def: &PartDef) -> bool {
 /// [`Vessel::controllable`] and the Launch dialog's warning
 /// ([`crate::crew::authority_warning`]).
 pub fn controllable<'a>(mut parts: impl Iterator<Item = (&'a PartDef, &'a [Option<String>])>, roster: &[Kerbal]) -> bool {
-    parts.any(|(def, crew)| pilot_at(def, crew, roster, catalog::Console::Flight) || is_core(def))
+    parts.any(|(def, crew)| part_can_control(def, crew, roster))
+}
+
+/// Whether this one part could control the vessel (CMD-10): a kerbal who
+/// can fly at its Flight Controls, or a core. The per-part rule behind
+/// [`controllable`] and [`Vessel::in_control`].
+pub fn part_can_control(def: &PartDef, crew: &[Option<String>], roster: &[Kerbal]) -> bool {
+    pilot_at(def, crew, roster, catalog::Console::Flight) || is_core(def)
 }
 
 impl Vessel {
@@ -705,6 +712,16 @@ impl Vessel {
     /// cannot be controlled.
     pub fn controllable(&self, roster: &[Kerbal]) -> bool {
         controllable(self.crewed_parts(), roster)
+    }
+
+    /// Whether the vessel is in control (CTL-1, POW-20): some part it can
+    /// be controlled from (CMD-10) has its avionics fully powered. A part
+    /// with no avionics load is always powered. A vessel with no such part
+    /// is never in control.
+    pub fn in_control(&self, roster: &[Kerbal]) -> bool {
+        self.parts.iter().any(|p| {
+            p.def().is_some_and(|def| part_can_control(def, &p.crew, roster) && (def.load_watts == 0.0 || p.devices.load >= 1.0 - 1e-9))
+        })
     }
 
     pub fn root(&self) -> PartId {
