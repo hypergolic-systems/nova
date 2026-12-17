@@ -392,7 +392,9 @@ pub struct PartDef {
     pub parachute: Option<ParachuteDef>,
     /// The part's shape for the air, in its own axes, by state ([`crate::meshes`]):
     /// what KSP reported of its meshes, else what its `PART` config
-    /// assembles to. Empty: the part has no shape. A procedural part's
+    /// assembles to. An empty entry: KSP's report left the part with no
+    /// shape in that state, which no other state stands in for
+    /// ([`Catalog::shape`]). A procedural part's
     /// shape is its dimensions' ([`crate::shape::aero_mesh`]), never this.
     pub shapes: BTreeMap<ShapeKey, Arc<PartShape>>,
 }
@@ -792,20 +794,19 @@ impl Catalog {
             part.shapes.remove(&ShapeKey::Fixed);
             self.config_shapes.remove(name);
         }
-        if shape.is_empty() {
-            part.shapes.remove(&key);
-        } else {
-            part.shapes.insert(key, shape);
-        }
+        // Kept when empty: no shape in that state, not the `Fixed` one.
+        part.shapes.insert(key, shape);
         self.parts.insert(name.to_string(), Arc::new(part));
         Ok(true)
     }
 
-    /// A part's shape in a state: that state's, else its `Fixed` one.
-    /// `None`: the part is not simulated or has no shape.
+    /// A part's shape in a state: that state's, else (no report for that
+    /// state) its `Fixed` one. `None`: the part is not simulated, or has no
+    /// shape in that state (KSP's report left it empty, or there is no
+    /// `Fixed` shape to stand in).
     pub fn shape(&self, name: &str, key: ShapeKey) -> Option<&Arc<PartShape>> {
         let shapes = &self.parts.get(name)?.shapes;
-        shapes.get(&key).or_else(|| shapes.get(&ShapeKey::Fixed))
+        shapes.get(&key).or_else(|| shapes.get(&ShapeKey::Fixed)).filter(|s| !s.is_empty())
     }
 
     /// The simulated part with this KSP name.
@@ -1042,7 +1043,13 @@ impl Catalog {
                     }
                 }
             }
-            part.shapes.retain(|_, s| !s.is_empty());
+            // An empty config assembly is no shape; an empty reported one
+            // stays, so that the state does not fall back to `Fixed`.
+            if part.shapes.get(&ShapeKey::Fixed).is_some_and(|s| s.is_empty())
+                && !self.reported_shapes.get(&def.name).is_some_and(|r| r.contains_key(&ShapeKey::Fixed))
+            {
+                part.shapes.remove(&ShapeKey::Fixed);
+            }
             self.parts.insert(part.name.clone(), Arc::new(part));
         }
         // What is wrong with the shapes of the parts in use, after what is

@@ -639,6 +639,11 @@ fn reported_meshes_replace_the_configs() {
     assert!(c.set_part_meshes("decoupler", ShapeKey::Extended, std::slice::from_ref(&cube)).unwrap());
     assert_eq!(**c.shape("decoupler", ShapeKey::Extended).unwrap(), cube.shape);
     assert_eq!(c.shape("decoupler", ShapeKey::Folded).unwrap(), &fixed);
+    // A state KSP's report left empty has no shape, not the `Fixed` one; a
+    // state never reported still falls back to it.
+    assert!(c.set_part_meshes("decoupler", ShapeKey::Extended, &[]).unwrap());
+    assert!(c.shape("decoupler", ShapeKey::Extended).is_none());
+    assert_eq!(c.shape("decoupler", ShapeKey::Folded).unwrap(), &fixed);
     assert!(c.set_part_meshes("decoupler", ShapeKey::Fixed, &[]).unwrap());
     assert!(c.shape("decoupler", ShapeKey::Fixed).is_none(), "KSP has no mesh for it: no shape, not the config's");
 }

@@ -768,6 +768,43 @@ fn a_part_over_the_triangle_limit_is_left_unshaped_and_the_rest_is_taken() {
     assert!(c.catalog().shape("boosterTank", key).is_none(), "one placement over the limit: no shape");
     assert!(c.catalog().shape("boosterEngine", key).is_none(), "the chosen meshes over the limit: no shape");
     assert_eq!(**c.catalog().shape("decoupler", key).unwrap(), shape_of(&cube), "the rest is taken");
+
+    // A deployable part (the shipped large solar panel) over the limit when
+    // extended has no shape extended: not its config's `Fixed` assembly.
+    let catalog = nova_server::catalog::Catalog::from_dirs(None, &[common::shipped_definitions()]);
+    let mut c = connected(Core::with_catalog(
+        Config {
+            data_dir: data_dir("meshes-over-deployable"),
+            dev: false,
+            dev_commands: false,
+            token: "t".into(),
+            build: "b".into(),
+            instance: "i".into(),
+            topics_url: "ws://x/topics".into(),
+            log_path: String::new(),
+        },
+        catalog,
+    ));
+    let parts = vec![cp::LoadedPart { name: "largeSolarPanel".into(), ..Default::default() }];
+    let out = c.handle(1.0, command(4, cp::command::Op::ReportInstall(install_report(parts))));
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    use nova_server::meshes::ShapeKey::{Extended, Fixed, Folded};
+    let state = |s: cp::ShapeState, meshes| cp::PartMeshes { state: s as i32, ..part_meshes("largeSolarPanel", meshes) };
+    let out = report_meshes(
+        &mut c,
+        5,
+        vec![
+            state(cp::ShapeState::Folded, vec![given(cube.clone())]),
+            state(cp::ShapeState::Extended, vec![given(many(MAX_TRIANGLES_PER_PART + 1))]),
+        ],
+    );
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    let catalog = c.catalog();
+    assert_eq!(**catalog.shape("largeSolarPanel", Folded).unwrap(), shape_of(&cube));
+    assert!(catalog.shape("largeSolarPanel", Extended).is_none(), "no shape extended, not a stand-in");
+    // A state never reported still falls back to `Fixed` (none here: no
+    // config was read, so there is none).
+    assert_eq!(catalog.shape("largeSolarPanel", Fixed), None);
 }
 
 /// Decision 20: each mesh is asked for once. A placement asked for and

@@ -3818,7 +3818,10 @@ impl Core {
     /// document, its definition as the catalogue now has it. `dirty`: the
     /// vessels holding one rebuild their resource problem. The document's
     /// previews are worked out again (AERO-15: the editor sees what flight
-    /// does).
+    /// does). The snapshots a revert goes back to (`launch_snapshot`,
+    /// `prelaunch_snapshot`) need nothing: they are saves, which name parts
+    /// and take their definitions from the catalogue as it is when they are
+    /// restored (`save::decode_with`).
     fn redefine(&mut self, names: &BTreeSet<String>, dirty: bool) {
         if names.is_empty() {
             return;
