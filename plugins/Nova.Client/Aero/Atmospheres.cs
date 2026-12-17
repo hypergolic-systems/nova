@@ -21,6 +21,14 @@ namespace Nova.Client.Aero {
     // follows its InstallCheck is keyed by the indices reported.
     public static void InstallAccepted() => installAccepted = true;
 
+    // A new connection (Welcome): the table that follows is keyed by the
+    // server's fixture bodies again until this connection's install report
+    // is accepted.
+    public static void Connected() {
+      installAccepted = false;
+      Ready = false;
+    }
+
     // The latest replaces the last whole. The first comes just after
     // Welcome, keyed by the ids of the server's fixture bodies, which are
     // not KSP's indices; it is right only once the server has accepted

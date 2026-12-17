@@ -551,18 +551,20 @@ namespace Nova.Client {
       static bool Prefix(Part part) => Model(part) == null;
     }
 
-    // The faces of the part exposed toward where the air comes from: stock's
-    // dragVectorDirLocal, the upstream direction in the part's axes, as of
-    // the last physics step (this runs before it is updated). The model's
-    // faces are +x, -x, +y, -y, +z, -z of the part's own axes. At most the
-    // wetted area.
+    // The faces of the part exposed toward where the air comes from. Stock's
+    // dragVectorDirLocal is -InverseTransformDirection(dragVectorDir), the
+    // direction the air goes past the part (downstream), in the part's axes,
+    // as of the last physics step (this runs before it is updated): the
+    // windward faces are those facing the other way, along the part's
+    // motion. The model's faces are +x, -x, +y, -y, +z, -z of the part's
+    // own axes. At most the wetted area.
     [HarmonyPatch(typeof(FlightIntegrator), "CalculateAreaExposed")]
     static class CalculateAreaExposed {
       static void Postfix(Part part, ref double __result) {
         Aero.Models.Held held = Model(part);
         if (held == null) return;
         double[] faces = held.Model.ExposedFacesM2;
-        UnityEngine.Vector3 u = part.dragVectorDirLocal;
+        UnityEngine.Vector3 u = -part.dragVectorDirLocal;
         double area = 0.0;
         for (int axis = 0; axis < 3; axis++) {
           double c = u[axis];

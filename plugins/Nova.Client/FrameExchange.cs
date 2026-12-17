@@ -655,10 +655,9 @@ namespace Nova.Client {
         Update(original, identity);
         exists = true;
       }
-      if (!exists) {
-        live.Remove(original.Id);
-        Aero.Models.Drop(original.Id);
-      }
+      // The vessel's models stay: its surviving pieces fly on their
+      // `alone` coefficients (aero plan Decision 11) until theirs come.
+      if (!exists) live.Remove(original.Id);
     }
 
     static void Update(LiveVessel lv, P.VesselIdentity identity) {

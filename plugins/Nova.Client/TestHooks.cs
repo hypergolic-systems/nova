@@ -355,8 +355,6 @@ namespace Nova.Client {
       Number(args, "argp", 0) * 180.0 / Math.PI, Number(args, "mna", 0), Number(args, "epoch", 0),
       FlightGlobals.Bodies[(int)Number(args, "body", FlightGlobals.GetHomeBodyIndex())]);
 
-    // Every vessel KSP holds, whatever the server knows of it: the scene's
-    // vessels must be exactly the server's.
     // The aerodynamics of a vessel's parts in the last physics step (the
     // active vessel, or `vessel` by the server's id): per simulated part,
     // the model it flew on (vessel, serial) and whether alone, the altitude
@@ -436,6 +434,8 @@ namespace Nova.Client {
       };
     }
 
+    // Every vessel KSP holds, whatever the server knows of it: the scene's
+    // vessels must be exactly the server's.
     object HookKspVessels() {
       var list = new List<object>();
       double ut = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0;

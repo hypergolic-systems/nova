@@ -29,6 +29,9 @@ namespace Nova.Client.Aero {
 
     static readonly Dictionary<uint, Held> parts = new Dictionary<uint, Held>();
     static readonly Dictionary<uint, VesselModel> vessels = new Dictionary<uint, VesselModel>();
+    // Models refused, by (vessel, serial): the server resends a vessel's
+    // model with every Reconcile that holds it, and a refusal is logged once.
+    static readonly HashSet<KeyValuePair<uint, ulong>> refused = new HashSet<KeyValuePair<uint, ulong>>();
 
     // The model `part` flies on; null for a part no model holds.
     public static Held Of(uint part) => parts.TryGetValue(part, out Held h) ? h : null;
@@ -44,7 +47,10 @@ namespace Nova.Client.Aero {
     public static void Adopt(P.AeroModel model, uint epoch) {
       if (model == null) return;
       if (vessels.TryGetValue(model.Vessel, out VesselModel held) && held.Model.Serial >= model.Serial) return;
+      var key = new KeyValuePair<uint, ulong>(model.Vessel, model.Serial);
+      if (refused.Contains(key)) return;
       if (!Vec3d.Finite(model.ReferenceLengthM)) {
+        refused.Add(key);
         Log.Error("the aerodynamic model " + model.Serial + " of vessel " + model.Vessel + " has a reference length that is not a number; it is not flown");
         return;
       }
@@ -53,6 +59,7 @@ namespace Nova.Client.Aero {
         string why = RestPose(p);
         PartModel m = why == null ? AeroProto.FromProto(p) : null;
         if (m == null) {
+          refused.Add(key);
           Log.Error("the aerodynamic model " + model.Serial + " of vessel " + model.Vessel + " is not flown: part " +
             (p != null ? p.Part.ToString() : "?") + " " + (why ?? "has coefficients that cannot be read"));
           return;

@@ -240,6 +240,7 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Welcome:
           welcome = message.Welcome;
           State = Link.Up;
+          Aero.Atmospheres.Connected();
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
           UiHandoff.Publish(welcome);
