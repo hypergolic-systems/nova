@@ -36,7 +36,8 @@ evaluation each physics frame), drawn across Nova's process boundary:
 
 - The server never steps aerodynamics per frame: it builds a model when the
   shape changes and sends it. KSP never works out aerodynamics: it evaluates
-  what it was sent, in its own atmosphere, and applies it.
+  what it was sent, in the server's air (each body's atmosphere is the
+  server's, architecture D28), and applies it.
 - The model is deterministic: the same parts, poses and definitions give the
   same model, on any number of worker threads.
 - The same evaluator, in Rust, serves the editor's analysis and the scripted
@@ -208,9 +209,15 @@ from the study's statement of FAR's arithmetic:
   sends that mesh's triangles. With no KSP the server assembles each part
   from its `PART` config (`MODEL` nodes, `rescaleFactor`, the base variant)
   and reads the same files.
-- **`BodyDef`** gains the atmosphere: pressure and temperature against
-  altitude (KSP's curves, sampled), the gas's molar mass and ratio of
-  specific heats.
+- **The air is the server's** (owner, 2026-12-16; architecture D28).
+  `BodyDef` carries no atmosphere: each body's (pressure and temperature
+  against altitude as curve keys with tangents, its depth, the gas's molar
+  mass and ratio of specific heats) is Nova's data, a file per body,
+  stock's transcribed from the game. The server sends the tables to the
+  client once, when it connects and when the body table changes
+  (`SetAtmospheres`), and the client evaluates them at each part's altitude
+  with the server's arithmetic, so a frame's forces need no answer from
+  the server.
 - **`AeroModel`**, per vessel: for each part, its coefficient tables, its
   reference point and area, its standalone coefficients (as if alone in the
   flow) and its strength; for each control surface, its deflection
@@ -235,10 +242,13 @@ from the study's statement of FAR's arithmetic:
   `radiativeArea`, the convection area in `FlightIntegrator`). Until heating
   is decided (AERO-18), the client writes those areas from the server's
   model (each part's wetted and exposed area) so that stock's heating sees
-  the same shape as Nova's drag.
+  the same shape as Nova's drag. Stock's heating keeps reading KSP's own
+  atmosphere (the same curves, with stock's day and latitude temperature
+  offsets) until AERO-18 is decided.
 - Each physics frame, for each simulated part: the velocity of the part
   relative to the air (KSP's surface velocity at the part), the density,
-  speed of sound and viscosity of the air there (KSP's atmosphere), so Mach,
+  speed of sound and viscosity of the air there (the server's atmosphere at
+  the part's altitude, never KSP's), so Mach,
   Reynolds, α and β in the part's frame; evaluate its tables; apply the
   force at its point. The cost is a table look-up per part, as FAR's is.
 - A control surface's transform is rotated to the deflection it is sent,
@@ -294,7 +304,7 @@ from the study's statement of FAR's arithmetic:
 
 | Phase | Delivers | Flight changes |
 |---|---|---|
-| 1 | Part meshes: KSP's assembly reported, its `.mu` files read by the server; the atmosphere in `BodyDef`; vessel voxelisation and area distribution; drag and body lift; the editor's analysis (drag against Mach, area distribution, centre of pressure, static margin). Stock's aerodynamics still flies. | none |
+| 1 | Part meshes: KSP's assembly reported, its `.mu` files read by the server; each body's atmosphere in Nova's data; vessel voxelisation and area distribution; drag and body lift; the editor's analysis (drag against Mach, area distribution, centre of pressure, static margin). Stock's aerodynamics still flies. | none |
 | 2 | Wings from `[wing]` definitions (lift slope, stall, induced drag, interaction); the model sent to KSP and evaluated there, stock's drag and lift off; the scripted client on the same model; parachutes from `[parachute]`. | yes |
 | 3 | Control surfaces through the server's attitude allocation; flaps and spoilers as server settings; aerodynamic loads breaking parts; AERO-20's flight figures. | yes |
 | Later | Heating from the same flow (AERO-18), if decided. | |
