@@ -160,3 +160,12 @@ VESSEL_CREW's `CrewPart` gains a seat list: per seat its title (or Passenger), c
 - Harness coverage: a craft whose seat titles are set in the editor, launched through the Crew tab with chosen kerbals, the seated kerbals checked in KSP; an empty pod with no authority; a probe refilled from a crewed vessel's Remote Console with home out of reach; a crewed vessel with a core whose store refills from its own console with no link.
 - Rule ids and wording in the specs.
 - An earlier crew attempt (2026-12-15) is set aside on branch `crew-wip-2026-12-15`; the work starts fresh on `crew` from `main`. Pieces of it (proto comments, a `crewPod` fixture part) may be reused where they fit this design.
+
+## Addendum: crew mass (agreed 2026-12-16)
+
+Kerbals have mass (issue #173). One source: Nova's data.
+
+- A kerbal's mass is a definition value in Nova's files: `data/Crew/kerbal.toml`, `mass_kg = 45` (stock's figure for a kerbal in a suit), read strictly by `defs.rs` like every other file. Equipment (EVA kit, jetpacks, parachutes) is its own design later and adds nothing now.
+- The server counts it: each seated kerbal adds that mass to their part (`world::Part::mass`), so the vessel's mass, staging figures, delta-v and what KSP is sent include crew.
+- Previews count the planned crew: the editor's figures put a kerbal in every titled seat (what the pre-fill would seat), replacing the single stand-in pilot; the Launch dialog's figures count the crew picked.
+- KSP adds nothing of its own: the client sets stock's `PhysicsGlobals.KerbalCrewMass` to zero and its kerbal mirrors carry no inventory, so KSP's mass is the server's.
