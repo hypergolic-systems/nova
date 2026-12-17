@@ -142,6 +142,34 @@ namespace Nova.Client {
   //         revert to the editor straight after staging). The setting that
   //         is meant to switch it off (DELTAV_CALCULATIONS_ENABLED, which
   //         the client clears) only keeps it from being switched on again.
+  //    27-28. ProtoCrewMember.InventoryMass / ResourceMass: what stock adds
+  //         to a crewed part's mass for each kerbal's EVA inventory (the
+  //         jetpack and parachute in it, about 49 kg) and the EVA part's
+  //         resources, every physics frame (Part.FixedUpdate). A seated
+  //         kerbal's mass is the server's (world::Part::mass, 45 kg each
+  //         from data/Crew), already in the mass KSP is sent, so both are
+  //         0. Stock's third term, PhysicsGlobals.KerbalCrewMass, is a
+  //         setting: the client sets it to 0 when the server accepts the
+  //         install (NovaClient), and patch 29 keeps it there. Emptying
+  //         each kerbal's inventory instead would mean managing stock's
+  //         KerbalInventoryScenario, which fills a new kerbal's; a prefix
+  //         is lighter, and also keeps the inventory module from being
+  //         made for every seated kerbal.
+  //    29.  PhysicsGlobals.LoadDatabase, a postfix: Physics.cfg read again
+  //         (the debug toolbar's reload) would put stock's crew mass back.
+  //
+  // H. Attitude control is the server's (specs/design/control.md).
+  //    30-31. ActionGroupList.ToggleGroup / SetGroup, for the SAS and RCS
+  //         groups of a vessel the server knows, in flight: the one funnel
+  //         under stock's T and R keys, the F key's hold, and the lamps'
+  //         buttons. They become the ToggleSas and ToggleRcs commands (SetGroup
+  //         only when it would change the group) and the group stays as it
+  //         is; the server's answer comes back in VesselOutput.control, which
+  //         the client writes straight into the group states
+  //         (FrameExchange.MirrorControl), not through these.
+  //    32.  VesselAutopilot.Update: stock's SAS switches itself on from the
+  //         SAS group and then flies the vessel through fly-by-wire. It
+  //         never acts: SAS is the server's, and so is every actuator.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -422,6 +450,69 @@ namespace Nova.Client {
 
     [HarmonyPatch(typeof(VesselDeltaV), "CheckDirtyAndRun")]
     static class DeltaVCalculations {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(ProtoCrewMember), nameof(ProtoCrewMember.InventoryMass))]
+    static class CrewInventoryMass {
+      static bool Prefix(ref float __result) {
+        if (!InCharge) return true;
+        __result = 0f;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(ProtoCrewMember), nameof(ProtoCrewMember.ResourceMass))]
+    static class CrewResourceMass {
+      static bool Prefix(ref float __result) {
+        if (!InCharge) return true;
+        __result = 0f;
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(PhysicsGlobals), nameof(PhysicsGlobals.LoadDatabase), new Type[0])]
+    static class PhysicsReloaded {
+      static void Postfix() {
+        if (InCharge) PhysicsGlobals.KerbalCrewMass = 0f;
+      }
+    }
+
+    // H. Attitude control is the server's.
+    static bool IsSwitch(KSPActionGroup group) => group == KSPActionGroup.SAS || group == KSPActionGroup.RCS;
+
+    // The player flipped SAS or RCS on `list`'s vessel: the server is asked.
+    static void AskToggle(ActionGroupList list, KSPActionGroup group) {
+      NovaClient nova = NovaClient.Instance;
+      uint id = list.v != null ? nova.ServerIdOf(list.v) : 0;
+      if (id == 0) {
+        Log.Info(group + " switched on a vessel the server does not know; ignored");
+        return;
+      }
+      if (group == KSPActionGroup.SAS) nova.ToggleSas(id);
+      else nova.ToggleRcs(id);
+    }
+
+    [HarmonyPatch(typeof(ActionGroupList), nameof(ActionGroupList.ToggleGroup))]
+    static class ToggleGroup {
+      static bool Prefix(ActionGroupList __instance, KSPActionGroup group) {
+        if (!InCharge || !HighLogic.LoadedSceneIsFlight || !IsSwitch(group)) return true;
+        AskToggle(__instance, group);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(ActionGroupList), nameof(ActionGroupList.SetGroup))]
+    static class SetGroup {
+      static bool Prefix(ActionGroupList __instance, KSPActionGroup group, bool active) {
+        if (!InCharge || !HighLogic.LoadedSceneIsFlight || !IsSwitch(group)) return true;
+        if (__instance[group] != active) AskToggle(__instance, group);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(VesselAutopilot), nameof(VesselAutopilot.Update))]
+    static class StockSas {
       static bool Prefix() => !InCharge;
     }
 

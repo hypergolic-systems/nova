@@ -173,7 +173,7 @@ fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent
     c.handle(2.0, subscribe(4, TopicKind::VesselStructure, b));
     c.handle(2.0, subscribe(5, TopicKind::VesselTanks, b));
     c.handle(2.0, subscribe(6, TopicKind::VesselTanks, a));
-    let mass_before: f64 = c.world().vessels.values().map(|x| x.mass(1.0)).sum();
+    let mass_before: f64 = c.world().vessels.values().map(|x| x.mass(1.0, 0.0)).sum();
 
     let out = c.handle(
         2.1,
@@ -191,7 +191,7 @@ fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent
     assert_eq!(world.vessels.len(), 1);
     assert_eq!(world.active_vessel, a, "the active vessel was absorbed: its successor is active");
     assert_eq!(world.vessels[&a].part(port_b).unwrap().parent, port_a);
-    assert!((world.vessels[&a].mass(1.0) - mass_before).abs() < 1e-9, "docking conserves mass");
+    assert!((world.vessels[&a].mass(1.0, 0.0) - mass_before).abs() < 1e-9, "docking conserves mass");
 
     // One message; §7's row for "Vessels docked".
     assert_eq!(out.topics.len(), 1);
@@ -244,7 +244,7 @@ fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() 
     let r = &frame_output(&out).event_results[0];
     assert_eq!(r.status, cp::Status::InvalidArgument as i32);
     assert!(r.message.contains("still has part") && r.vessels.is_empty(), "{}", r.message);
-    assert_eq!(c.world().vessels, before.vessels, "refused whole");
+    assert_eq!(frame_state_aside(&c.world().vessels), frame_state_aside(&before.vessels), "refused whole");
     assert!(topic_events(&out).iter().all(|e| !matches!(&e.kind, Some(Ev::Data(_)))), "and nothing is published");
 
     // The client says where each piece went, then that the part is gone.
@@ -901,7 +901,7 @@ fn a_mesh_report_reaches_the_open_document() {
     assert!(std::sync::Arc::ptr_eq(&def(&c), c.catalog().part("boosterTank").unwrap()));
 }
 
-// ---- The air (aero plan Task 11; Decision 21, D28) ------------------------------
+// ---- The air (aero plan Task 11; Decision 21, D29) ------------------------------
 
 /// The depths the bodies topic gives, by body name.
 fn atmosphere_depths(out: &Output) -> Vec<(String, f64)> {
@@ -949,7 +949,7 @@ fn set_atmospheres(out: &Output) -> Vec<&cp::SetAtmospheres> {
         .collect()
 }
 
-/// AERO-2 (D28: the air is the server's): KSP is sent every body's air
+/// AERO-2 (D29: the air is the server's): KSP is sent every body's air
 /// once it is welcomed, keyed by the bodies the server holds (the
 /// fixture's before a report), and again after the InstallCheck of every
 /// accepted install report, keyed by KSP's indices. A refused report
@@ -1074,4 +1074,10 @@ fn atmospheres_round_trip_through_the_protocol() {
         spoil(&mut b);
         assert_eq!(atmosphere_from_proto(&b), None, "{what}");
     }
+}
+
+/// The vessels with what attitude control works out frame by frame set
+/// aside ([`nova_server::world::Vessel::without_frame_state`]).
+fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
+    vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
 }

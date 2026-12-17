@@ -520,11 +520,11 @@ laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui
 laptop-server gamedata="game-laptop/GameData":
     tools/laptop-server.sh "$1"
 
-# The stock parts of the slice craft: what a pruned test install keeps, and
-# so the only parts it is given definitions for. Nova defines many more
-# (data/Parts); a definition for a part KSP did not load is a warning, and
-# the scenarios check that there are none.
-nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liquidEngine3.v2,liquidEngine2.v2,Decoupler.1"
+# The stock parts of the slice and attitude-stock crafts: what a pruned
+# test install keeps, and so the only parts it is given definitions for.
+# Nova defines many more (data/Parts); a definition for a part KSP did not
+# load is a warning, and the scenarios check that there are none.
+nova_parts := "probeCoreOcto.v2,batteryBankMini,fuelTankSmallFlat,fuelTank,liquidEngine3.v2,liquidEngine2.v2,Decoupler.1,RCSblock.01.small,radialRCSTank"
 # The test install for the client: a clone of the base install with those
 # parts only, plus Nova.Client. The base install is not touched.
 harness_nova_dir := env_var_or_default('KSP_HARNESS_NOVA_DIR', justfile_directory() / 'target/ksp-nova')
@@ -552,7 +552,7 @@ harness-nova-install: test-driver-install harness-build
 # KSP-in-the-loop scenarios for Nova.Client (tools/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
 #   just harness-nova nova-connect        one scenario
-harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves nova-debug": harness-nova-install
+harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves nova-debug nova-attitude": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
@@ -596,7 +596,7 @@ harness-nova-editor-install: test-driver-install harness-build
 # NOVA_UI=1: the client behaves as if Nova's UI (Nova.Client.Dragonglass)
 # were installed, hiding stock's editor toolbar, parts list and flight staging stack,
 # which the clone (no Dragonglass) would otherwise keep.
-harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-browser nova-editor-files nova-editor-history nova-editor-loadout nova-editor-power nova-editor-preview nova-editor-payload": harness-nova-editor-install
+harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-browser nova-editor-files nova-editor-history nova-editor-loadout nova-editor-power nova-editor-preview nova-editor-payload nova-editor-crew": harness-nova-editor-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
         --ksp-env NOVA_DEV_COMMANDS=1 --ksp-env NOVA_UI=1 run {{scenarios}}
 

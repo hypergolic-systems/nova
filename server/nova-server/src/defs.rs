@@ -146,8 +146,27 @@
 //! [`UNUSED_ATTRIBUTES`] list them; when the server learns one, it leaves
 //! the list and nothing else about the files changes.
 //!
+//! A seat's engineering console (`console = "engineering"`) is read and
+//! kept in [`PartDef::seats`] like the other consoles; it has no effect yet
+//! (crew.md CREW-12).
+//!
 //! ```toml
-//! crew_capacity = 3          # unused: seats
+//! # Seats, any number, in the order of their tables (a seat is addressed
+//! # by its index). `console` is optional: "flight", "engineering" or
+//! # "remote"; absent, a plain seat.
+//! [[seat]]                   # Flight Controls (CREW-10)
+//! console = "flight"
+//!
+//! [[seat]]                   # an Engineering Console (CREW-12)
+//! console = "engineering"
+//!
+//! [[seat]]                   # a plain seat
+//!
+//! [[seat]]                   # a Remote Console (CREW-11, CMD-9)
+//! console = "remote"
+//! remote_command_bytes_per_s = 200   # what a pilot here generates;
+//!                            # required for a remote console, refused
+//!                            # on any other seat
 //!
 //! [tank_volume]              # unused, but checked against the [[tank]]s:
 //! volume_l = 2000            # what the part holds, however it is divided.
@@ -187,7 +206,7 @@
 //!
 //! [engine]
 //! class = "booster"          # unused: booster, sustainer or vacuum
-//! [engine.gimbal]            # unused
+//! [engine.gimbal]            # control.md: the nozzle swings
 //! range_deg = 3
 //! transform = "Gimbal"       # optional
 //!
@@ -220,7 +239,8 @@
 //! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
 //! deploy_animation = "Deploy"    # optional: it unfolds
 //!
-//! [probe]                    # a store of commands (command.md); sas_level unused
+//! [probe]                    # a store of commands (command.md); sas_level unused;
+//!                            # only on a probe core: `command = true`, no seats (CMD-1)
 //! sas_level = 2
 //! command_capacity_bytes = 2000
 //! command_decay_bytes_per_s = 0.1667
@@ -233,18 +253,22 @@
 //! [thermometer]              # the atmospheric profile (science.md); draws while on
 //! power_w = 10
 //!
-//! # Inert components, each one table:
-//!
-//! [reaction_wheel]
+//! [reaction_wheel]           # control.md
 //! pitch_torque_nm = 5000
 //! yaw_torque_nm = 5000
 //! roll_torque_nm = 5000
 //! power_w = 250              # with one axis at full torque
 //!
-//! [rcs]
+//! [rcs]                      # control.md
 //! thrust_n = 1000            # per nozzle, vacuum
 //! isp_s = 230
 //! thruster_transform = "RCSthruster"
+//! [[rcs.propellant]]
+//! resource = "Hydrazine"
+//! ratio = 1
+//!
+//! # Inert components, each one table:
+//!
 //! [[rcs.propellant]]
 //! resource = "Hydrazine"
 //! ratio = 1
@@ -304,6 +328,22 @@
 //!                            # has density. False for a solid propellant,
 //!                            # which only a tank built for it (`holds`) holds.
 //! ```
+//!
+//! # A kerbal: `[kerbal]`
+//!
+//! What every kerbal is, in one file for all the definitions
+//! (`Crew/kerbal.toml`; specs/design/crew.md CREW-16):
+//!
+//! ```toml
+//! [kerbal]
+//! mass_kg = 45               # a kerbal in a suit; each seated kerbal adds
+//!                            # it to their part
+//! ```
+//!
+//! What a kerbal carries (EVA kit, jetpack, parachute) is not here: it
+//! adds nothing. A second file with `[kerbal]` is a problem; with none,
+//! kerbals weigh nothing and the catalogue warns
+//! ([`crate::catalog::Catalog::warnings`]).
 //!
 //! # Groups: `[[category]]`
 //!
@@ -406,7 +446,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, TankDef, TankVolumeDef,
+    AttachNode, Console, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
@@ -414,8 +454,6 @@ use crate::shape::ShapeDef;
 /// Components a definition can declare that the server does not simulate
 /// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
 pub const INERT_COMPONENTS: &[&str] = &[
-    "reaction_wheel",
-    "rcs",
     "ion_engine",
     "docking_port",
     "mystery_goo",
@@ -426,10 +464,8 @@ pub const INERT_COMPONENTS: &[&str] = &[
 /// Attributes that are read and checked but that nothing acts on yet
 /// ([`PartDef::unused`]).
 pub const UNUSED_ATTRIBUTES: &[&str] = &[
-    "crew_capacity",
     "tank_volume",
     "engine.class",
-    "engine.gimbal",
     "decoupler.crossfeed",
     "wing.thickness_ratio",
     "wing.max_load_pa",
@@ -492,6 +528,8 @@ pub struct Definitions {
     pub groups: Vec<GroupNode>,
     /// Sound body files, one per body.
     pub bodies: Vec<BodyDef>,
+    /// What a kerbal weighs, kg: `None` when no file says.
+    pub kerbal_mass_kg: Option<f64>,
     /// What is wrong, each naming its file and place. See the module
     /// documentation.
     pub problems: Vec<String>,
@@ -519,7 +557,8 @@ struct PartDoc {
     group: Spanned<String>,
     #[serde(default)]
     command: bool,
-    crew_capacity: Option<Spanned<i64>>,
+    #[serde(default)]
+    seat: Vec<Spanned<SeatDoc>>,
     tank_volume: Option<Spanned<TankVolumeDoc>>,
     #[serde(default)]
     tank: Vec<TankDoc>,
@@ -721,7 +760,6 @@ enum EngineClass {
 #[serde(deny_unknown_fields)]
 struct GimbalDoc {
     range_deg: Spanned<f64>,
-    #[allow(dead_code)]
     transform: Option<String>,
 }
 
@@ -805,6 +843,14 @@ struct RtgDoc {
     atm_rejection_w: f64,
 }
 
+/// A seat of a crewed part.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeatDoc {
+    console: Option<Spanned<String>>,
+    remote_command_bytes_per_s: Option<Spanned<f64>>,
+}
+
 /// An uncrewed core: SAS, and control inputs paid for from a ledger of
 /// stored commands that a link refills.
 #[derive(Deserialize)]
@@ -821,7 +867,6 @@ struct ProbeDoc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct ReactionWheelDoc {
     pitch_torque_nm: f64,
     yaw_torque_nm: f64,
@@ -832,11 +877,10 @@ struct ReactionWheelDoc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct RcsDoc {
     /// Per nozzle, vacuum.
-    thrust_n: f64,
-    isp_s: f64,
+    thrust_n: Spanned<f64>,
+    isp_s: Spanned<f64>,
     thruster_transform: Option<String>,
     #[serde(default)]
     propellant: Vec<PropellantDoc>,
@@ -990,6 +1034,13 @@ struct BodyDoc {
     atmosphere: Option<AtmosphereDoc>,
 }
 
+/// The file that says what a kerbal is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrewDoc {
+    kerbal: KerbalDoc,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AtmosphereDoc {
@@ -1020,6 +1071,12 @@ struct TemperatureKeyDoc {
 
 /// One key of a curve as written: altitude, value, in- and out-tangent.
 type CurveKeyDoc<'a> = [&'a Spanned<f64>; 4];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KerbalDoc {
+    mass_kg: Spanned<f64>,
+}
 
 /// A file of resources and extracted attach nodes.
 #[derive(Deserialize)]
@@ -1221,12 +1278,11 @@ fn part(
     };
     // What the server will show until KSP's config gives a title.
     def.title = def.name.clone();
-    if let Some(crew) = &doc.crew_capacity {
-        let seats = *crew.get_ref();
-        if !(0..=1000).contains(&seats) {
-            return Err(place.problem(crew.span(), format!("`crew_capacity = {seats}` is not a number of seats")));
+    for (i, seat) in doc.seat.iter().enumerate() {
+        if i == MAX_SEATS {
+            return Err(place.problem(seat.span(), format!("a part has at most {MAX_SEATS} seats")));
         }
-        def.crew_capacity = seats as u32;
+        def.seats.push(seat_def(place, seat)?);
     }
     for tank in &doc.tank {
         def.tanks.push(TankDef::full(
@@ -1324,16 +1380,22 @@ fn part(
         let span = engine.span();
         let engine = engine.get_ref();
         let propellants = propellants(&engine.propellant, span, "engine")?;
-        if let Some(gimbal) = &engine.gimbal {
-            place.finite_at_least(&gimbal.range_deg, 0.0, "range_deg")?;
-        }
+        let thrust_transform = engine.thrust_transform.clone().unwrap_or_else(|| "thrustTransform".to_string());
+        let gimbal = match &engine.gimbal {
+            Some(gimbal) => Some(GimbalDef {
+                range_deg: place.finite_at_least(&gimbal.range_deg, 0.0, "range_deg")?,
+                transform: gimbal.transform.clone().unwrap_or_else(|| thrust_transform.clone()),
+            }),
+            None => None,
+        };
         def.engine = Some(EngineDef {
             max_thrust: place.positive(&engine.thrust_n, "thrust_n")?,
             isp: place.positive(&engine.isp_s, "isp_s")?,
             propellants,
             solid: engine.chemistry.as_deref() == Some(crate::catalog::SOLID_CHEMISTRY),
             chemistry: engine.chemistry.clone().unwrap_or_default(),
-            thrust_transform: engine.thrust_transform.clone().unwrap_or_else(|| "thrustTransform".to_string()),
+            thrust_transform,
+            gimbal,
         });
     }
     if let Some(cell) = &doc.fuel_cell {
@@ -1436,6 +1498,11 @@ fn part(
         if !(p.command_capacity_bytes > 0.0) {
             return Err(place.problem(probe.span(), "`probe.command_capacity_bytes` is a number above zero"));
         }
+        // A store is a probe core's (command.md CMD-1, CMD-5): on any other
+        // part it would give authority to a vessel nobody can control.
+        if !crate::world::is_core(&def) {
+            return Err(place.problem(probe.span(), "a [probe] store is for a probe core: a part with `command = true` and no seats"));
+        }
         def.probe = Some(crate::catalog::ProbeDef {
             capacity_bytes: p.command_capacity_bytes,
             decay_bytes_per_s: p.command_decay_bytes_per_s,
@@ -1472,7 +1539,19 @@ fn part(
         });
     }
     if let Some(rcs) = &doc.rcs {
-        propellants(&rcs.get_ref().propellant, rcs.span(), "RCS")?;
+        let _ = declared("rcs", rcs.span())?;
+        let r = rcs.get_ref();
+        def.rcs = Some(RcsDef {
+            thrust_n: place.positive(&r.thrust_n, "thrust_n")?,
+            isp_s: place.positive(&r.isp_s, "isp_s")?,
+            propellants: propellants(&r.propellant, rcs.span(), "RCS")?,
+            thruster_transform: r.thruster_transform.clone().unwrap_or_else(|| "RCSthruster".to_string()),
+        });
+    }
+    if let Some(wheel) = &doc.reaction_wheel {
+        let _ = declared("reaction_wheel", wheel.span())?;
+        let w = wheel.get_ref();
+        def.wheel = Some(WheelDef { torque_nm: [w.pitch_torque_nm, w.yaw_torque_nm, w.roll_torque_nm], power_w: w.power_w });
     }
     if let Some(engine) = &doc.ion_engine {
         propellants(&engine.get_ref().propellant, engine.span(), "ion engine")?;
@@ -1505,9 +1584,7 @@ fn part(
             deploy,
         });
     }
-    let spans: [(&str, Option<Range<usize>>); 7] = [
-        ("reaction_wheel", doc.reaction_wheel.as_ref().map(Spanned::span)),
-        ("rcs", doc.rcs.as_ref().map(Spanned::span)),
+    let spans: [(&str, Option<Range<usize>>); 5] = [
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
         ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
@@ -1586,6 +1663,35 @@ fn parachute_def(place: &Place, doc: &ParachuteDoc) -> Result<crate::catalog::Pa
         full_animation: name(&doc.full_animation, "full_animation")?,
         canopy_transform: name(&doc.canopy_transform, "canopy_transform")?,
     })
+}
+
+/// The most seats a part may have.
+const MAX_SEATS: usize = 1000;
+
+/// A `[[seat]]`, checked: a known console, and a rate on a remote console's
+/// seat and on no other.
+fn seat_def(place: &Place, doc: &Spanned<SeatDoc>) -> Result<SeatDef, String> {
+    let seat = doc.get_ref();
+    let console = match &seat.console {
+        None => None,
+        Some(name) => Some(match name.get_ref().as_str() {
+            "flight" => Console::Flight,
+            "engineering" => Console::Engineering,
+            "remote" => Console::Remote,
+            other => return Err(place.problem(name.span(), format!("`console = {other:?}` is not flight, engineering or remote"))),
+        }),
+    };
+    let rate = match (console, &seat.remote_command_bytes_per_s) {
+        (Some(Console::Remote), Some(rate)) => place.positive(rate, "remote_command_bytes_per_s")?,
+        (Some(Console::Remote), None) => {
+            return Err(place.problem(doc.span(), "a seat with a remote console gives its `remote_command_bytes_per_s`"));
+        }
+        (_, Some(rate)) => {
+            return Err(place.problem(rate.span(), "`remote_command_bytes_per_s` is for a seat with a remote console"));
+        }
+        (_, None) => 0.0,
+    };
+    Ok(SeatDef { console, remote_command_bytes_per_s: rate })
 }
 
 /// A `[shape]`, checked: the kind's dimensions and no other, each a sound
@@ -1784,10 +1890,11 @@ fn is_body(text: &str) -> bool {
 }
 
 /// Which of the two shapes a file has: one with `[[resource]]`,
-/// `[[attach_nodes]]` or `[[category]]` at the top is data, anything else
-/// is a part.
+/// `[[attach_nodes]]`, `[[category]]` or `[kerbal]` at the top is data,
+/// anything else is a part.
 fn is_data(text: &str) -> bool {
-    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes") || t.contains_key("category"))
+    toml::from_str::<toml::Table>(text)
+        .is_ok_and(|t| t.contains_key("resource") || t.contains_key("attach_nodes") || t.contains_key("category") || t.contains_key("kerbal"))
 }
 
 /// What a path of group keys leads to.
@@ -1866,6 +1973,7 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     // all), has a problem already: parts are not checked against a tree
     // that is not there, and its absence is not said again.
     let mut groups_unread = false;
+    let mut crew_file: Option<&str> = None;
 
     let mut body_files: BTreeMap<String, String> = BTreeMap::new();
 
@@ -1920,6 +2028,27 @@ pub fn read(files: &[SourceFile]) -> Definitions {
                     out.problems.push(why);
                     groups_unread = true;
                 }
+            }
+            continue;
+        }
+        if toml::from_str::<toml::Table>(&file.text).is_ok_and(|t| t.contains_key("kerbal")) {
+            let doc: CrewDoc = match toml::from_str(&file.text) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    out.problems.push(place.toml(&e));
+                    continue;
+                }
+            };
+            if let Some(first) = crew_file {
+                out.problems.push(place.problem(doc.kerbal.mass_kg.span(), format!("a kerbal's mass is already given in {first}")));
+                continue;
+            }
+            match place.finite_at_least(&doc.kerbal.mass_kg, 0.0, "mass_kg") {
+                Ok(kg) => {
+                    crew_file = Some(&file.path);
+                    out.kerbal_mass_kg = Some(kg);
+                }
+                Err(why) => out.problems.push(why),
             }
             continue;
         }
@@ -2231,7 +2360,11 @@ mod tests {
 
     /// One of every component the server does not simulate, as a part
     /// might carry them.
-    const DECLARED: &str = r#"crew_capacity = 2
+    const DECLARED: &str = r#"[[seat]]
+console = "flight"
+[[seat]]
+console = "remote"
+remote_command_bytes_per_s = 200
 [load]
 power_w = 5
 test_power_w = 1000
@@ -2276,12 +2409,6 @@ tracking = true
 sun_transform = "suncatcher"
 deploy_animation = "solarpanels"
 retractable = false
-[probe]
-sas_level = 2
-command_capacity_bytes = 2000
-command_decay_bytes_per_s = 0.1667
-command_receive_bytes_per_s = 100
-input_cost_bytes_per_s = 50
 [reaction_wheel]
 pitch_torque_nm = 5000
 yaw_torque_nm = 5000
@@ -2369,6 +2496,27 @@ max_deploy_q_pa = 5000
 max_force_n = 200000"#;
 
     #[test]
+    fn the_fixture_attitude_parts_are_defined_and_an_rcs_nozzle_burns_by_volume() {
+        let c = crate::catalog::Catalog::builtin();
+        let rcs = c.part("rcsBlock").and_then(|p| p.rcs.as_ref()).expect("rcsBlock has RCS");
+        assert_eq!((rcs.thrust_n, rcs.isp_s, rcs.thruster_transform.as_str()), (1000.0, 230.0, "RCSthruster"));
+        // One propellant of density 1 kg/L: litres a second are kg a second.
+        let flows = rcs.max_volume_flows();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].0, "Hydrazine");
+        assert!((flows[0].1 - 1000.0 / (230.0 * crate::catalog::G0)).abs() < 1e-12);
+        let core = c.part("wheelCore").unwrap();
+        assert!(core.command && core.seats.is_empty() && core.probe.is_some());
+        assert_eq!(core.wheel.as_ref().map(|w| (w.torque_nm, w.power_w)), Some(([5000.0; 3], 250.0)));
+        let g = c.part("gimbalEngine").and_then(|p| p.engine.as_ref()).and_then(|e| e.gimbal.as_ref()).unwrap();
+        assert_eq!((g.range_deg, g.transform.as_str()), (5.0, "thrustTransform"));
+        assert!(c.part("vacEngine").and_then(|p| p.engine.as_ref()).unwrap().gimbal.is_none());
+        // An RCS block needs a thrust and an Isp to divide by.
+        let d = part_with("[rcs]\nthrust_n = 0\nisp_s = 230\n[[rcs.propellant]]\nresource = \"Fuel\"\nratio = 1");
+        assert_eq!(d.problems.len(), 1, "{:?}", d.problems);
+    }
+
+    #[test]
     fn what_is_declared_and_not_simulated_is_read_strictly_kept_as_written_and_leaves_the_part_usable() {
         let d = part_with(DECLARED);
         assert_eq!(d.problems, Vec::<String>::new());
@@ -2378,8 +2526,13 @@ max_force_n = 200000"#;
         let mut inert: Vec<&str> = INERT_COMPONENTS.to_vec();
         inert.sort_unstable();
         assert_eq!(p.inert.keys().map(String::as_str).collect::<Vec<_>>(), inert);
-        assert_eq!(p.inert["reaction_wheel"]["power_w"].as_integer(), Some(250));
-        assert_eq!(p.inert["rcs"]["propellant"][0]["resource"].as_str(), Some("Fuel"));
+        let w = p.wheel.as_ref().expect("a reaction wheel");
+        assert_eq!((w.torque_nm, w.power_w), ([5000.0; 3], 250.0));
+        let r = p.rcs.as_ref().expect("RCS");
+        assert_eq!((r.thrust_n, r.isp_s, r.thruster_transform.as_str()), (1000.0, 230.0, "RCSthruster"));
+        assert_eq!(r.propellants.iter().map(|x| x.resource.as_str()).collect::<Vec<_>>(), vec!["Fuel"]);
+        let g = p.engine.as_ref().and_then(|e| e.gimbal.as_ref()).expect("a gimbal");
+        assert_eq!((g.range_deg, g.transform.as_str()), (3.0, "Gimbal"));
         // A radiator and an RTG's heat are simulated (thermal.md).
         let r = p.radiator.as_ref().expect("a radiator");
         assert_eq!((r.vacuum_w, r.atm_w, r.pump_w_per_w, r.deploy.as_ref().map(|d| d.animation.as_str())), (5000.0, 7000.0, 2.5e-6, Some("Deploy")));
@@ -2388,11 +2541,10 @@ max_force_n = 200000"#;
         let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| a != "tank_volume").collect();
         unused.sort_unstable();
         assert_eq!(p.unused.keys().cloned().collect::<Vec<_>>(), unused);
-        assert_eq!(p.unused["engine.gimbal"]["range_deg"].as_integer(), Some(3));
         assert_eq!(p.unused["decoupler.crossfeed"][0]["direction"].as_str(), Some("up"));
         // What the server does simulate of the part is as if the rest were
         // not there: power (power.md POW-4, POW-12, POW-13, POW-16, POW-21, POW-23).
-        assert_eq!((p.crew_capacity, p.battery, p.load_watts, p.generator_watts), (2, Some(100.0), 5.0, 125.0));
+        assert_eq!((p.seats.len(), p.battery, p.load_watts, p.generator_watts), (2, Some(100.0), 5.0, 125.0));
         assert_eq!((p.battery_max_rate, p.test_load_watts, p.light_watts), (Some(10.0), 1000.0, 50.0));
         assert_eq!(p.rtg_half_life, Some(32032.0 * SECONDS_PER_DAY));
         let solar = p.solar.as_ref().unwrap();
@@ -2407,12 +2559,57 @@ max_force_n = 200000"#;
         assert_eq!((solar.watts, solar.tracking, solar.sun_transform.as_str(), solar.deploy.is_none(), p.inert.is_empty(), p.unused.is_empty()), (60.0, false, "suncatcher", true, true, true));
     }
 
+    /// CMD-1: a store of commands is a probe core's: a part with
+    /// `command = true` and no seats has one; any other part with a
+    /// `[probe]` table is refused, naming file, line and column.
+    #[test]
+    fn a_probe_store_is_only_on_a_probe_core() {
+        const PROBE: &str = "[probe]\nsas_level = 2\ncommand_capacity_bytes = 2000\ncommand_decay_bytes_per_s = 0.1667\ncommand_receive_bytes_per_s = 100\ninput_cost_bytes_per_s = 50";
+        let core = part_with(&format!("command = true\n{PROBE}"));
+        assert_eq!(core.problems, Vec::<String>::new());
+        assert_eq!(core.parts[0].probe.as_ref().map(|p| p.capacity_bytes), Some(2000.0));
+        for (what, body) in [
+            ("not a command part", PROBE.to_string()),
+            ("a crewed command part", format!("command = true\n[[seat]]\nconsole = \"flight\"\n{PROBE}")),
+        ] {
+            let d = part_with(&body);
+            assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+            assert!(d.problems[0].starts_with("Parts/p.toml:") && d.problems[0].contains("a [probe] store is for a probe core"), "{what}: {}", d.problems[0]);
+            assert!(d.parts.is_empty(), "{what}");
+        }
+    }
+
+    /// Seats are the part's in the order of their tables, each with its
+    /// console or none (CREW-8).
+    #[test]
+    fn seats_are_read_in_order_with_their_consoles() {
+        let d = part_with("[[seat]]\nconsole = \"flight\"\n[[seat]]\n[[seat]]\nconsole = \"remote\"\nremote_command_bytes_per_s = 200\n[[seat]]\nconsole = \"engineering\"");
+        assert_eq!(d.problems, Vec::<String>::new());
+        let seats = &d.parts[0].seats;
+        assert_eq!(
+            seats,
+            &vec![
+                SeatDef { console: Some(Console::Flight), remote_command_bytes_per_s: 0.0 },
+                SeatDef { console: None, remote_command_bytes_per_s: 0.0 },
+                SeatDef { console: Some(Console::Remote), remote_command_bytes_per_s: 200.0 },
+                SeatDef { console: Some(Console::Engineering), remote_command_bytes_per_s: 0.0 },
+            ]
+        );
+        assert_eq!(seats.iter().map(|s| s.console.map(Console::key)).collect::<Vec<_>>(), [Some("flight"), None, Some("remote"), Some("engineering")]);
+        assert_eq!([Console::Flight, Console::Engineering, Console::Remote].map(Console::default_title), ["Pilot", "Engineer", "Pilot"]);
+        // A part with no seat tables has no seats; one has at most a thousand.
+        assert!(part_with("").parts[0].seats.is_empty());
+        assert_eq!(part_with(&"[[seat]]\n".repeat(1000)).parts[0].seats.len(), 1000);
+        let d = part_with(&"[[seat]]\n".repeat(1001));
+        assert!(d.parts.is_empty() && d.problems.len() == 1 && d.problems[0].contains("at most 1000 seats"), "{:?}", d.problems);
+    }
+
     #[test]
     fn a_wrong_declared_component_is_a_problem_like_any_other() {
         // Each case changes one line of the part above.
         let wrong: &[(&str, &str, &str, &str)] = &[
             ("an unknown key in an inert component", "gain = 1", "gain = 1\ncolour = 2", "unknown field `colour`"),
-            ("a missing key", "sas_level = 2\n", "", "missing field `sas_level`"),
+            ("a missing key", "pitch_torque_nm = 5000\n", "", "missing field `pitch_torque_nm`"),
             ("a negative torque", "yaw_torque_nm = 5000", "yaw_torque_nm = -1", "`reaction_wheel.yaw_torque_nm = -1` is not a number of at least 0"),
             ("a number that is not one", "deploy_s = 2", "deploy_s = nan", "`landing_leg.deploy_s = NaN` is not a number of at least 0"),
             ("text for a number", "gain = 1", "gain = \"high\"", "invalid type: string \"high\""),
@@ -2424,9 +2621,16 @@ max_force_n = 200000"#;
             ("crossfeed of what nobody defines", "[[decoupler.crossfeed]]\nresource = \"Fuel\"", "[[decoupler.crossfeed]]\nresource = \"Unobtainium\"", "resource \"Unobtainium\" is not defined"),
             ("a negative gimbal", "range_deg = 3", "range_deg = -3", "`range_deg = -3`"),
             ("a battery that charges at nothing", "max_rate_w = 10", "max_rate_w = 0", "`max_rate_w = 0` is not a number above zero"),
-            ("seats that are not a count", "crew_capacity = 2", "crew_capacity = -1", "`crew_capacity = -1` is not a number of seats"),
+            ("seats counted the old way", "[[seat]]\nconsole = \"flight\"", "crew_capacity = 2\n[[seat]]\nconsole = \"flight\"", "unknown field `crew_capacity`"),
+            ("a remote seat with no rate", "remote_command_bytes_per_s = 200\n", "", "a seat with a remote console gives its `remote_command_bytes_per_s`"),
+            ("a remote seat that sends nothing", "remote_command_bytes_per_s = 200", "remote_command_bytes_per_s = 0", "`remote_command_bytes_per_s = 0` is not a number above zero"),
+            ("a rate on a flight seat", "console = \"flight\"", "console = \"flight\"\nremote_command_bytes_per_s = 5", "`remote_command_bytes_per_s` is for a seat with a remote console"),
+            ("a rate on a plain seat", "console = \"flight\"", "remote_command_bytes_per_s = 5", "`remote_command_bytes_per_s` is for a seat with a remote console"),
+            ("an unknown console", "console = \"flight\"", "console = \"helm\"", "`console = \"helm\"` is not flight, engineering or remote"),
+            ("an unknown key in a seat", "console = \"flight\"", "console = \"flight\"\ncolour = 2", "unknown field `colour`"),
             ("a fixed panel that retracts", "deploy_animation = \"solarpanels\"\nretractable = false", "retractable = false", "`retractable` is for a panel with a `deploy_animation`"),
-            ("a generator beside an RTG", "[probe]", "[generator]\npower_w = 1\n[probe]", "a part has a [generator] or an [rtg], not both"),
+            ("a generator beside an RTG", "[reaction_wheel]", "[generator]\npower_w = 1\n[reaction_wheel]", "a part has a [generator] or an [rtg], not both"),
+            ("a store on a crewed part", "[reaction_wheel]", "[probe]\nsas_level = 2\ncommand_capacity_bytes = 2000\ncommand_decay_bytes_per_s = 0\ncommand_receive_bytes_per_s = 100\ninput_cost_bytes_per_s = 50\n[reaction_wheel]", "a [probe] store is for a probe core"),
             ("an RTG with a negative half-life", "half_life_days = 32032", "half_life_days = -1", "`rtg.half_life_days = -1`"),
         ];
         for (what, from, to, words) in wrong {
@@ -2501,6 +2705,31 @@ max_force_n = 200000"#;
         assert!(d.resources.is_empty());
         let d = read(&files(&[("r.toml", "[[resource]]\ndensity_kg_per_l = 1\n")]));
         assert!(d.problems[0].contains("missing field `name`"), "{}", d.problems[0]);
+    }
+
+    #[test]
+    fn a_kerbals_mass_is_read_strictly() {
+        // CREW-16: `[kerbal] mass_kg`, once, finite and not negative.
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = 45\n")]));
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.kerbal_mass_kg, Some(45.0));
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = -1\n")]));
+        assert_eq!(d.problems, vec!["Crew/kerbal.toml:2:11: `mass_kg = -1` is not a number of at least 0".to_string()]);
+        assert_eq!(d.kerbal_mass_kg, None);
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = nan\n")]));
+        assert_eq!(d.problems.len(), 1, "{:?}", d.problems);
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\nmass_kg = 45\nsuit_kg = 3\n")]));
+        assert_eq!(d.problems.len(), 1);
+        assert!(d.problems[0].starts_with("Crew/kerbal.toml:3:1: unknown field `suit_kg`"), "{}", d.problems[0]);
+        let d = read(&files(&[("Crew/kerbal.toml", "[kerbal]\n")]));
+        assert!(d.problems[0].contains("missing field `mass_kg`"), "{}", d.problems[0]);
+        // Said twice is a problem, naming where it was said first.
+        let d = read(&files(&[("a.toml", "[kerbal]\nmass_kg = 45\n"), ("b.toml", "[kerbal]\nmass_kg = 50\n")]));
+        assert_eq!(d.problems, vec!["b.toml:2:11: a kerbal's mass is already given in a.toml".to_string()]);
+        assert_eq!(d.kerbal_mass_kg, Some(45.0));
+        // Not said at all: not a problem (the catalogue warns).
+        let d = read(&files(&[("r.toml", RESOURCES)]));
+        assert_eq!((d.problems.len(), d.kerbal_mass_kg), (0, None));
     }
 
     const NODES: &str = r#"[[attach_nodes]]

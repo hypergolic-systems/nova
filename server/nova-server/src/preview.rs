@@ -14,6 +14,9 @@
 //! The assumptions are the old editor's (`Nova.Core/Resources/
 //! DeltaVSimulation.cs`, `Nova/Telemetry/NovaStageTopic.cs`):
 //! - every stage fires in order, its engines at full throttle;
+//! - the craft is flown: its engines follow that throttle whether or not
+//!   it would have authority (STAGE-29); the crew aboard, planned or
+//!   actual, counts for its mass only (CREW-16);
 //! - a stage burns until the tanks the next stage with a decoupler drops
 //!   have stopped feeding anything (or, with no such stage, until nothing
 //!   gives thrust): the moment a player would stage;
@@ -44,7 +47,7 @@ use nova_aero::stability::StageMasses;
 use crate::catalog::{Catalog, CraftDef, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
-use crate::world::{Kinematics, PartId, Situation, VesselId, World};
+use crate::world::{Fate, Kerbal, Kinematics, PartId, Situation, Trait, VesselId, World};
 
 /// Standard gravity, m/s²: what the editor's thrust-to-weight ratio is
 /// against (STAGE-29).
@@ -185,7 +188,7 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
         devices.push((RatedKind::Light, -def.light_watts));
     }
     let inert = |table: &str, key: &str| def.inert.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)));
-    if let Some(w) = inert("reaction_wheel", "power_w").filter(|w| *w > 0.0) {
+    if let Some(w) = def.wheel.as_ref().map(|w| w.power_w).filter(|w| *w > 0.0) {
         devices.push((RatedKind::ReactionWheel, -w));
     }
     if let Some(w) = inert("ion_engine", "rated_power_w").filter(|w| *w > 0.0) {
@@ -230,7 +233,7 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
 pub fn stage_masses(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StageMasses>, String> {
     let mut out: Vec<StageMasses> = Vec::new();
     burn_watched(doc, catalog, |world, v, stage, end| {
-        let points = world.vessels.get(&v).map_or_else(Vec::new, |x| crate::aero::mass_points(x, world.ut));
+        let points = world.vessels.get(&v).map_or_else(Vec::new, |x| crate::aero::mass_points(x, world.ut, world.kerbal_mass_kg));
         if end {
             if let Some(last) = out.last_mut() {
                 last.end = points;
@@ -240,8 +243,9 @@ pub fn stage_masses(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StageMasses
         }
     })?;
     if out.is_empty() {
-        let (world, v) = scratch_launch(catalog, &doc.to_craft(catalog)?)?;
-        let points = world.vessels.get(&v).map_or_else(Vec::new, |x| crate::aero::mass_points(x, world.ut));
+        let craft = doc.to_craft(catalog)?;
+        let (world, v) = scratch_launch(catalog, &craft, &planned_crew(catalog, &craft))?;
+        let points = world.vessels.get(&v).map_or_else(Vec::new, |x| crate::aero::mass_points(x, world.ut, world.kerbal_mass_kg));
         out.push(StageMasses { stage: 0, start: points.clone(), end: points });
     }
     Ok(out)
@@ -257,7 +261,7 @@ fn burn_watched(doc: &CraftDoc, catalog: &Catalog, mut at: impl FnMut(&World, Ve
     let fired: Vec<StageId> = doc.stages.iter().filter(|s| s.parts.iter().any(|p| in_craft.contains(p))).map(|s| s.id).collect();
     let mut out: BTreeMap<StageId, StagePreview> = doc.stages.iter().map(|s| (s.id, StagePreview { stage: s.id, ..Default::default() })).collect();
 
-    let (mut world, v) = scratch_launch(catalog, &craft)?;
+    let (mut world, v) = scratch_launch(catalog, &craft, &planned_crew(catalog, &craft))?;
     world.vessels.get_mut(&v).ok_or("no vessel")?.throttle = 1.0;
     let bodies = nova_sim::Ephemeris::new(Vec::new());
     let mut sims = Sims::with_workers(1);
@@ -275,21 +279,42 @@ fn burn_watched(doc: &CraftDoc, catalog: &Catalog, mut at: impl FnMut(&World, Ve
     Ok(doc.stages.iter().filter_map(|s| out.remove(&s.id)).collect())
 }
 
-/// The craft launched into a world of its own, nowhere: what a preview
-/// burns.
-fn scratch_launch(catalog: &Catalog, craft: &CraftDef) -> Result<(World, VesselId), String> {
+/// The planned crew (CREW-16): a kerbal in every titled seat, as the
+/// pre-fill would seat them ((part index in the craft, seat)).
+fn planned_crew(catalog: &Catalog, craft: &CraftDef) -> Vec<(usize, u32)> {
+    crate::crew::seat_rows(catalog, craft, &[]).iter().filter(|r| !r.title.is_empty()).map(|r| (r.index, r.seat)).collect()
+}
+
+/// The craft launched into a world of its own, nowhere, with a kerbal in
+/// each of `crew`'s seats ((part index in the craft, seat)): what a
+/// preview burns.
+///
+/// The kerbals are stand-ins, there for their mass (CREW-16): who they are
+/// changes nothing. The vessel is burnt as flown whoever is aboard
+/// (STAGE-29: authority never enters the figures).
+fn scratch_launch(catalog: &Catalog, craft: &CraftDef, crew: &[(usize, u32)]) -> Result<(World, VesselId), String> {
     let mut world = World::new("preview");
+    world.kerbal_mass_kg = catalog.kerbal_mass_kg();
     let v = world.launch_craft(catalog, craft, nowhere()).map_err(|e| e.to_string())?;
+    world.vessels.get_mut(&v).ok_or("no vessel")?.assume_flown = true;
+    let mut seated = Vec::new();
+    for (i, (part, seat)) in crew.iter().enumerate() {
+        let name = format!("Preview Crew {}", i + 1);
+        world.roster.push(Kerbal { name: name.clone(), r#trait: Trait::Tourist, gender: 0, veteran: false, fate: Fate::Alive });
+        seated.push((*part, *seat, name));
+    }
+    world.seat_crew(v, &seated).map_err(|e| e.to_string())?;
     Ok((world, v))
 }
 
 /// What a craft that is not the editor's document gives (the Launch
-/// dialog's composed vehicle): each stage's figures, in firing order, as
-/// [`vessel_stages`] gives them for the vessel it launches as, and its mass
-/// at launch, kg.
-pub fn craft_stages(catalog: &Catalog, craft: &CraftDef) -> Result<(Vec<StagePreview>, f64), String> {
-    let (world, v) = scratch_launch(catalog, craft)?;
-    let mass = world.vessels.get(&v).map_or(0.0, |x| x.mass(world.ut));
+/// dialog's composed vehicle) with a kerbal in each of `crew`'s seats
+/// ((part index in the craft, seat)): each stage's figures, in firing
+/// order, as [`vessel_stages`] gives them for the vessel it launches as,
+/// and its mass at launch, kg.
+pub fn craft_stages(catalog: &Catalog, craft: &CraftDef, crew: &[(usize, u32)]) -> Result<(Vec<StagePreview>, f64), String> {
+    let (world, v) = scratch_launch(catalog, craft, crew)?;
+    let mass = world.vessel_mass(v);
     let figures = vessel_stages(&world, v);
     match figures.problem {
         Some(why) => Err(why),
@@ -374,6 +399,10 @@ pub fn vessel_stages(world: &World, vessel: VesselId) -> VesselFigures {
 
 fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePreview, Vec<StagePreview>), String> {
     let mut scratch = World::new("preview");
+    // Whoever is aboard weighs what they weigh (CREW-16); the vessel is
+    // burnt as flown, with authority or without (STAGE-29).
+    scratch.roster = world.roster.clone();
+    scratch.kerbal_mass_kg = world.kerbal_mass_kg;
     scratch.ut = world.ut;
     scratch.next_vessel_id = world.next_vessel_id;
     scratch.next_part_id = world.next_part_id;
@@ -387,6 +416,7 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     v.dirty = true;
     v.sunlit = true;
     v.fault = None;
+    v.assume_flown = true;
     let id = v.id;
     let order: Vec<StageId> = v.stages.iter().map(|s| s.id).collect();
     scratch.vessels.insert(id, v);
@@ -415,7 +445,7 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
 /// Burn the vessel's current stage until the next stage that drops tanks
 /// would be fired, or nothing gives thrust.
 fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: VesselId, p: &mut StagePreview) -> Result<(), String> {
-    let mass = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.mass(w.ut));
+    let mass = |w: &World| w.vessel_mass(v);
     let thrust = |w: &World| w.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.thrust()).sum::<f64>());
     p.start_mass = mass(world);
     // The tanks whose emptying ends the stage: those the next firing that
@@ -445,7 +475,7 @@ fn burn_stage(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, 
             first = false;
         }
         let m0 = mass(world);
-        let rate = -world.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.mass(world.ut).rate).sum::<f64>());
+        let rate = -world.vessels.get(&v).map_or(0.0, |x| x.parts.iter().map(|q| q.mass(world.ut, world.kerbal_mass_kg).rate).sum::<f64>());
         let next = sims.next_event(v).filter(|t| t.is_finite() && *t > world.ut).unwrap_or(started + MAX_BURN).min(started + MAX_BURN);
         let ut = world.ut;
         sims.advance(world, bodies, next);

@@ -198,6 +198,21 @@ def models() -> dict[str, MuModel]:
             ),
         ),
         "fixtureChute": revolved("fixtureChute", cylinder(0.3125, 0.15)),
+        # The attitude and crew fixtures.
+        "crewPod": revolved("crewPod", [(0.625, -0.5), (0.35, 0.5)]),
+        "gimbalEngine": revolved(
+            "gimbalEngine", [(0.3125, -0.4), (0.15, 0.0), (0.3125, 0.15), (0.3125, 0.4)]
+        ),
+        "wheelCore": revolved("wheelCore", cylinder(0.3125, 0.2)),
+        "rcsBlock": MuModel(
+            name="rcsBlock",
+            root=MuObject(
+                name="rcsBlock",
+                mesh=box((0.0, 0.0, 0.0), (0.2, 0.2, 0.2)),
+                renderer=MuRenderer(),
+                colliders=[MuBoxCollider(size=(0.2, 0.2, 0.2), center=(0.0, 0.0, 0.0))],
+            ),
+        ),
     }
 
 

@@ -1,4 +1,4 @@
-//! The cases KSP's evaluation of the air is checked against (AERO-2, D28):
+//! The cases KSP's evaluation of the air is checked against (AERO-2, D29):
 //! `tests/atmosphere-cases.txt` is what `nova_sim::Atmosphere` gives now,
 //! for every shipped body, the fixture's Kerbin and tables a reader would
 //! refuse, at every key, between keys and at the edges. `just aero-cases`

@@ -2,7 +2,7 @@ using System;
 
 namespace Nova.Client.Aero {
 
-  // The air, as the server has it (aero.md AERO-2; architecture D28): a
+  // The air, as the server has it (aero.md AERO-2; architecture D29): a
   // line-by-line port of nova_sim::atmosphere (server/nova-sim/src/
   // atmosphere.rs, the normative definition), checked against the cases
   // the Rust writes (server/nova-server/tests/atmosphere-cases.txt,

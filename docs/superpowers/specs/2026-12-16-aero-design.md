@@ -7,7 +7,7 @@ Aerospace Research (FAR): drag from the whole vessel's shape with the
 transonic drag rise and the area rule, body lift, wings with real planforms,
 stall and interaction, control surfaces, flaps and spoilers, stability
 analysis in the editor, and parts broken by aerodynamic load. The rules are
-`specs/design/aero.md` (AERO-); the ownership is `specs/architecture.md` D27
+`specs/design/aero.md` (AERO-); the ownership is `specs/architecture.md` D28
 and §5.8.
 
 The payoff is the "deep engineering" play style of `specs/game-design.md`
@@ -37,7 +37,7 @@ evaluation each physics frame), drawn across Nova's process boundary:
 - The server never steps aerodynamics per frame: it builds a model when the
   shape changes and sends it. KSP never works out aerodynamics: it evaluates
   what it was sent, in the server's air (each body's atmosphere is the
-  server's, architecture D28), and applies it.
+  server's, architecture D29), and applies it.
 - The model is deterministic: the same parts, poses and definitions give the
   same model, on any number of worker threads.
 - The same evaluator, in Rust, serves the editor's analysis and the scripted
@@ -209,7 +209,7 @@ from the study's statement of FAR's arithmetic:
   sends that mesh's triangles. With no KSP the server assembles each part
   from its `PART` config (`MODEL` nodes, `rescaleFactor`, the base variant)
   and reads the same files.
-- **The air is the server's** (owner, 2026-12-16; architecture D28).
+- **The air is the server's** (owner, 2026-12-16; architecture D29).
   `BodyDef` carries no atmosphere: each body's (pressure and temperature
   against altitude as curve keys with tangents, its depth, the gas's molar
   mass and ratio of specific heats) is Nova's data, a file per body,

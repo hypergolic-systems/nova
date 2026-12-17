@@ -4,49 +4,66 @@
     trait: string;
     veteran: boolean;
   }
+  /** A part's kerbals, with no seats known (the old mod's topics). */
   export interface CrewGroup {
     key: string;
     partTitle: string;
     kerbals: CrewKerbal[];
-    /** The part's seats, when known: the count reads "2/3". */
-    seats?: number;
   }
 
 </script>
 
 <script lang="ts">
   // The Crew section's list (specs/ui-design.md §5): one Subheading per
-  // crewed part, the kerbals aboard each with a trait pill (P / E / S / T),
-  // name, a star for a veteran, and the trait. Presentational: drawn from
-  // the server's VESSEL_CREW (CrewViewServer) and the old mod's topics
-  // (CrewView).
+  // crewed part. With seats known (the server's VESSEL_CREW,
+  // CrewViewServer; CREW-7) a row per seat: its console's
+  // mark and title, then who sits there with a trait pill (P / E / S / T),
+  // a star for a veteran; an empty seat drawn dim. Without (the old mod's
+  // topics, CrewView) a row per kerbal aboard, with the trait spelt out.
+  // Presentational.
 
   import Subheading from '../common/Subheading.svelte';
+  import { consoleLabel, consoleMark, traitGlyph, type SeatGroup } from './seats';
 
   interface Props {
-    groups: CrewGroup[];
+    groups?: CrewGroup[];
+    seatGroups?: SeatGroup[];
   }
-  let { groups }: Props = $props();
+  let { groups = [], seatGroups = [] }: Props = $props();
 
-  function traitGlyph(t: string): string {
-    switch (t) {
-      case 'Pilot':     return 'P';
-      case 'Engineer':  return 'E';
-      case 'Scientist': return 'S';
-      case 'Tourist':   return 'T';
-      default:          return '?';
-    }
-  }
   function traitClass(t: string): string {
     return 'crw__trait--' + t.toLowerCase();
   }
 </script>
 
 <section class="crw">
+  {#each seatGroups as group (group.key)}
+    <Subheading title={group.partTitle}>
+      {#snippet summary()}
+        <span class="crw__count">{group.seats.filter((s) => s.kerbal).length}/{group.seats.length}</span>
+      {/snippet}
+      <ul class="crw__rows">
+        {#each group.seats as s, i (i)}
+          <li class="crw__row" class:crw__row--empty={!s.kerbal}>
+            <span class="crw__console" class:crw__console--none={!s.console} title={consoleLabel(s.console)}>{consoleMark(s.console)}</span>
+            <span class="crw__seat-title">{s.title}</span>
+            {#if s.kerbal}
+              <span class="crw__trait {traitClass(s.kerbal.trait)}" title={s.kerbal.trait}>{traitGlyph(s.kerbal.trait)}</span>
+              <span class="crw__name">
+                {s.kerbal.name}{#if s.kerbal.veteran}<em class="crw__veteran" title="Veteran">★</em>{/if}
+              </span>
+            {:else}
+              <span class="crw__name crw__name--empty">— empty —</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </Subheading>
+  {/each}
   {#each groups as group (group.key)}
     <Subheading title={group.partTitle}>
       {#snippet summary()}
-        <span class="crw__count">{group.kerbals.length}{#if group.seats !== undefined}/{group.seats}{/if}</span>
+        <span class="crw__count">{group.kerbals.length}</span>
       {/snippet}
       <ul class="crw__rows">
         {#each group.kerbals as k (k.name)}
@@ -151,6 +168,36 @@
     color: #5bc0d8; /* aqua — instrument-panel cyan */
   }
   .crw__trait--tourist {
+    color: var(--fg-mute);
+  }
+
+  /* A seat row: console mark | title | trait pill | name. */
+  .crw__console {
+    flex: 0 0 12px;
+    text-align: center;
+    color: var(--accent);
+    font-size: 10px;
+  }
+  .crw__console--none {
+    color: var(--fg-mute);
+  }
+  .crw__seat-title {
+    flex: 0 0 72px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-display);
+    font-size: 9px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--fg-dim);
+  }
+  .crw__row--empty .crw__seat-title,
+  .crw__row--empty .crw__console {
+    opacity: 0.55;
+  }
+  .crw__name--empty {
     color: var(--fg-mute);
   }
 

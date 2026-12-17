@@ -1,0 +1,20 @@
+# LV-H Gimbal Vacuum Engine (fixture). The format: server/nova-server/src/defs.rs.
+part = "gimbalEngine"
+group = "propulsion.vacuum"
+dry_mass_kg = 250
+
+[engine]
+thrust_n = 30000
+isp_s = 420                # vacuum
+thrust_transform = "thrustTransform"
+
+[[engine.propellant]]
+resource = "Liquid Hydrogen"
+ratio = 60                 # by volume
+
+[[engine.propellant]]
+resource = "Liquid Oxygen"
+ratio = 21
+
+[engine.gimbal]
+range_deg = 5

@@ -4,8 +4,12 @@
 //! handshake, one `FrameInput` per physics frame, events, commands, and the
 //! directives (`Reconcile`, `SnapshotRequest`, `Decouple`, …). In place of
 //! Unity it has [`physics`]: each vessel is a point mass under one body's
-//! gravity plus the thrust the server reports. No collision, no
-//! aerodynamics, no attitude dynamics.
+//! gravity plus the thrust the server reports, and a rigid body that turns
+//! under the torques of the actuator settings the server sends (wheels,
+//! RCS nozzles, gimballed thrust), applied `answer_delay` steps after they
+//! arrive. It reports the fixture parts' actuator geometry from a table
+//! (`ScriptedClient::report_geometry`) and sends the player's attitude
+//! input (`ScriptedClient::input`). No collision, no aerodynamics.
 //!
 //! - [`server`]: start a real `nova-server` process and read its
 //!   announcement.

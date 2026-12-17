@@ -352,6 +352,12 @@ namespace Nova.Client {
 
     public void Stage() => Send("stage", new P.Command { Stage = new P.Stage() });
 
+    // The player's SAS and RCS switches (specs/design/control.md CTL-7,
+    // CTL-11): the server's. KSP's lamps change when the server's answer
+    // says the switch changed (VesselOutput.control, MirrorControl).
+    public void ToggleSas(uint vessel) => Send("toggle_sas", new P.Command { ToggleSas = new P.ToggleSas { Vessel = vessel } });
+    public void ToggleRcs(uint vessel) => Send("toggle_rcs", new P.Command { ToggleRcs = new P.ToggleRcs { Vessel = vessel } });
+
     public void Quicksave() =>
       Send("quicksave", new P.Command { Quicksave = new P.Quicksave() },
         r => Tell(r.Status == P.Status.StatusOk ? "Quicksaved" : "Quicksave failed: " + r.Message));
@@ -451,7 +457,7 @@ namespace Nova.Client {
           var geometry = new P.ReportPartGeometry();
           geometry.Parts.AddRange(Install.Geometry);
           Send("report_part_geometry", new P.Command { ReportPartGeometry = geometry }, r => {
-            if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the solar panels' geometry: " + r.Message);
+            if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the parts' geometry: " + r.Message);
           });
         }
         foreach (List<P.PartMeshes> part in Install.Meshes) SendMeshes(part);
@@ -468,6 +474,11 @@ namespace Nova.Client {
         // session (the setting is stock's own; nothing here saves it).
         GameSettings.DELTAV_CALCULATIONS_ENABLED = false;
         GameSettings.DELTAV_APP_ENABLED = false;
+        // A seated kerbal's mass is the server's (45 kg, in the part mass
+        // KSP is sent); stock would add its own 45 kg per kerbal in
+        // Part.FixedUpdate. Off for this session, like the delta-v
+        // settings; the inventory and EVA resource terms are Patches 27-29.
+        PhysicsGlobals.KerbalCrewMass = 0f;
         installAccepted = true;
       });
     }
@@ -757,6 +768,8 @@ namespace Nova.Client {
     void FixedEarly() {
       long start = Stopwatch.GetTimestamp();
       Drain();
+      // What the part modules apply in this step is the newest output now.
+      appliedSeq = lastOutputSeq;
       earlyUt = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : double.NaN;
       if (HighLogic.LoadedSceneIsFlight) {
         // In the order the server sent them: directives up to the one the
@@ -765,6 +778,7 @@ namespace Nova.Client {
         Converge(true);
         RunSeparations();
         FollowActive();
+        MirrorControl();
       }
       earlyCost = Stopwatch.GetTimestamp() - start;
     }

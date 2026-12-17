@@ -184,6 +184,12 @@ export class MockSession {
         : out.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
         : CommandStatus.INVALID_ARGUMENT;
       message = out.status === 'ok' ? '' : out.message;
+    } else if (cmd.op.case === 'setSas' || cmd.op.case === 'setRcs') {
+      // The flight HUD's SAS and RCS lamps (CTL-11).
+      const op = cmd.op;
+      const err = this.world.setControl(op.value.vessel, op.case === 'setSas' ? 'sas' : 'rcs', op.value.on);
+      status = err === undefined ? CommandStatus.OK : CommandStatus.UNKNOWN_TARGET;
+      message = err ?? '';
     } else if (cmd.op.case === 'setTankCooling') {
       const { part, tank, stage } = cmd.op.value;
       const err = this.world.setTankCooling(part, tank, stage);
@@ -219,7 +225,8 @@ export class MockSession {
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
-      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds' || cmd.op.case === 'setPartShape'
+      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds' || cmd.op.case === 'setPartShape' ||
+      cmd.op.case === 'setSeatTitle'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -240,6 +247,7 @@ export class MockSession {
             : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks, op.value.automatic)
             : op.case === 'setTankFeeds' ? craft.setTankFeeds(op.value.parts, op.value.stages)
             : op.case === 'setPartShape' ? craft.setPartShape(op.value.part, op.value.dims)
+            : op.case === 'setSeatTitle' ? craft.setSeatTitle(op.value.part, op.value.seat, op.value.title)
             : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
@@ -294,8 +302,12 @@ export class MockSession {
     else if (cmd.op.case === 'setLaunchDraft' || cmd.op.case === 'launchMission') {
       // The Launch dialog (LAUNCH_SETUP). The mock has no scenes: a mission
       // may be launched from anywhere, and nothing flies.
-      const draft = cmd.op.value.draft ?? { launcher: '', payloads: [], name: '' };
-      const plain = { launcher: draft.launcher, payloads: [...draft.payloads], name: draft.name };
+      const draft = cmd.op.value.draft ?? { launcher: '', payloads: [], name: '', crew: [], setCrew: false };
+      const plain = {
+        launcher: draft.launcher, payloads: [...draft.payloads], name: draft.name,
+        crew: draft.crew.map((p) => ({ slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal })),
+        setCrew: draft.setCrew,
+      };
       const why = cmd.op.case === 'setLaunchDraft' ? this.world.setLaunchDraft(plain) : this.world.launchMission(plain);
       status = !why ? CommandStatus.OK : cmd.op.case === 'setLaunchDraft' ? CommandStatus.INVALID_ARGUMENT : CommandStatus.REFUSED;
       message = why ?? '';
@@ -364,7 +376,8 @@ export class MockSession {
         // subscriptions that were waiting on it or were watching it.
         if (
           topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS ||
-          topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING
+          topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING ||
+          topic.kind === TopicKind.VESSEL_CONTROL
         ) {
           if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
           if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
@@ -395,6 +408,10 @@ export class MockSession {
           : undefined;
       case 'staging':
         return topic.kind === TopicKind.VESSEL_STAGING && topic.id === change.vessel
+          ? this.snapshot(sub, topic)
+          : undefined;
+      case 'control':
+        return topic.kind === TopicKind.VESSEL_CONTROL && topic.id === change.vessel
           ? this.snapshot(sub, topic)
           : undefined;
       case 'tanks': {
@@ -468,6 +485,15 @@ export class MockSession {
       case TopicKind.VESSEL_STAGING: {
         const vessel = w.vessels.get(topic.id);
         return vessel ? data(sub, false, { case: 'staging', value: vessel.staging.payload(vessel.id) }) : absent(sub);
+      }
+      case TopicKind.VESSEL_CONTROL: {
+        const c = w.controlOf(topic.id);
+        return c
+          ? data(sub, false, {
+              case: 'control',
+              value: { vessel: topic.id, sas: c.sas, rcs: c.rcs, inControl: true, controlPoint: 0 },
+            })
+          : absent(sub);
       }
       case TopicKind.VESSEL_POWER: {
         const power = w.powerPayload(topic.id);

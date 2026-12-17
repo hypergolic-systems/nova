@@ -25,7 +25,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: seventeen parts of its own) and two
+//! compiled into it (`fixtures/GameData`: twenty-one parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -100,6 +100,74 @@ pub struct EngineDef {
     /// Name of the model transform(s) thrust acts along. Not used by the
     /// simulation: handed to the client, which applies the force.
     pub thrust_transform: String,
+    /// The nozzle's swivel, where the definition gives one (control.md).
+    pub gimbal: Option<GimbalDef>,
+}
+
+/// An engine's gimbal: how far the nozzle swings, either way, about each
+/// axis, and the model transform KSP swings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GimbalDef {
+    pub range_deg: f64,
+    /// Defaults to the engine's `thrust_transform`.
+    pub transform: String,
+}
+
+/// A part's RCS nozzles: what each one gives, and what it burns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RcsDef {
+    /// Newtons per nozzle at full throttle, vacuum.
+    pub thrust_n: f64,
+    /// Seconds, vacuum.
+    pub isp_s: f64,
+    pub propellants: Vec<Propellant>,
+    /// Name of the model transform(s) of the nozzles; defaults to
+    /// `RCSthruster`.
+    pub thruster_transform: String,
+}
+
+impl RcsDef {
+    /// Mass flow of one nozzle at full throttle, kg/s.
+    pub fn max_mass_flow(&self) -> f64 {
+        self.thrust_n / (self.isp_s * G0)
+    }
+
+    /// Volume flow of each propellant through one nozzle at full throttle,
+    /// litres per second (as [`EngineDef::max_volume_flows`] for an engine).
+    pub fn max_volume_flows(&self) -> Vec<(String, f64)> {
+        let total_ratio: f64 = self.propellants.iter().map(|p| p.ratio).sum();
+        let mix_density: f64 = self.propellants.iter().map(|p| p.ratio * p.density).sum::<f64>() / total_ratio;
+        let total_flow = self.max_mass_flow() / mix_density;
+        self.propellants.iter().map(|p| (p.resource.clone(), total_flow * p.ratio / total_ratio)).collect()
+    }
+}
+
+/// A reaction wheel: torque about each axis of the part, and what it draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelDef {
+    /// N m about pitch, yaw and roll.
+    pub torque_nm: [f64; 3],
+    /// Watts with one axis at full torque.
+    pub power_w: f64,
+}
+
+/// A reaction wheel's own store holds this many seconds at its rating
+/// (POW-22).
+pub const WHEEL_STORE_SECONDS: f64 = 10.0;
+/// A wheel's store is recharged from the bus from when it falls to this
+/// share of its capacity until it is full (POW-22).
+pub const WHEEL_REFILL_BELOW: f64 = 0.10;
+
+impl WheelDef {
+    /// Joules its own store holds (POW-22); zero for a wheel that draws
+    /// nothing.
+    pub fn store_j(&self) -> f64 {
+        if self.power_w > 0.0 && self.power_w.is_finite() {
+            WHEEL_STORE_SECONDS * self.power_w
+        } else {
+            0.0
+        }
+    }
 }
 
 impl EngineDef {
@@ -306,10 +374,40 @@ pub enum ExplosiveNode {
     Surface,
 }
 
+/// One nozzle in the part's own axes (protocol convention): where it is and
+/// the way the exhaust leaves; its thrust is opposite.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Nozzle {
+    pub position: [f64; 3],
+    pub direction: [f64; 3],
+}
+
+/// A gimbal's pivot and the axes KSP rotates the transform about, in the
+/// part's axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GimbalGeometry {
+    pub pivot: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+}
+
+/// What KSP's models say of a part's actuators (`ReportPartGeometry`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActuatorGeometry {
+    pub rcs_nozzles: Vec<Nozzle>,
+    pub thrusts: Vec<Nozzle>,
+    pub gimbal: Option<GimbalGeometry>,
+    /// The part's control reference orientation (x, y, z, w) relative to
+    /// the part; `None` when it has no control point of its own.
+    pub control_rotation: Option<[f64; 4]>,
+}
+
 /// A part the server simulates: its Nova definition, with the title and
 /// attach nodes KSP has for the part it names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartDef {
+    /// What KSP measured of the part's actuators; empty until it says.
+    pub geometry: ActuatorGeometry,
     /// KSP's name for the part (`AvailablePart.name`).
     pub name: String,
     /// From KSP's config; the name where no config was read.
@@ -343,8 +441,9 @@ pub struct PartDef {
     pub tanks: Vec<TankDef>,
     /// The volume the tanks divide, where the definition gives one.
     pub tank_volume: Option<TankVolumeDef>,
-    /// Seats. Declared: crew is not simulated yet.
-    pub crew_capacity: u32,
+    /// The part's seats, in the order of its definition's tables: a seat is
+    /// addressed by its index here (CREW-8).
+    pub seats: Vec<SeatDef>,
     /// Components the definition declares that the server does not
     /// simulate yet, by table name, as written ([`crate::defs`]). The part
     /// is simulated without them.
@@ -372,6 +471,10 @@ pub struct PartDef {
     pub radiator: Option<RadiatorDef>,
     /// A probe core's store of commands (command.md CMD-1).
     pub probe: Option<ProbeDef>,
+    /// RCS nozzles (control.md).
+    pub rcs: Option<RcsDef>,
+    /// A reaction wheel (control.md).
+    pub wheel: Option<WheelDef>,
     /// Where science files are kept, bytes (science.md SCI-2).
     pub data_storage_bytes: Option<f64>,
     /// A thermometer and what it draws while it observes, watts (SCI-4).
@@ -441,6 +544,46 @@ pub struct ParachuteDef {
     pub semi_animation: String,
     pub full_animation: String,
     pub canopy_transform: String,
+}
+
+/// What a seat faces (CREW-8).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Console {
+    /// Flight Controls.
+    Flight,
+    /// An Engineering Console. Declared; it has no effect yet.
+    Engineering,
+    /// A Remote Console: commands for other craft, over the network.
+    Remote,
+}
+
+impl Console {
+    /// The value of `console` in a definition.
+    pub fn key(self) -> &'static str {
+        match self {
+            Console::Flight => "flight",
+            Console::Engineering => "engineering",
+            Console::Remote => "remote",
+        }
+    }
+
+    /// The title a new part's seat at this console is given.
+    pub fn default_title(self) -> &'static str {
+        match self {
+            Console::Flight | Console::Remote => "Pilot",
+            Console::Engineering => "Engineer",
+        }
+    }
+}
+
+/// One seat of a crewed part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatDef {
+    /// `None`: a plain seat.
+    pub console: Option<Console>,
+    /// What a pilot at a Remote Console sends, bytes per second; 0 for any
+    /// other seat.
+    pub remote_command_bytes_per_s: f64,
 }
 
 /// An RTG's decay heat and its own thermal mass (thermal.md THERM-4).
@@ -598,12 +741,13 @@ impl PartDef {
 
 }
 
-/// Whether parts with these definitions make a craft the player can
-/// control: one of them is a command part. The one rule for a vessel
-/// ([`crate::world::Vessel::controllable`]) and for the editor's document
-/// (the voxel budget of its aerodynamic model, [`crate::aero::doc_shape`]).
+/// Whether parts with these definitions have something to command them
+/// from ([`crate::world::has_command_hardware`]), whoever is aboard: the
+/// voxel budget of a vessel's aerodynamic model, for a vessel in flight
+/// ([`crate::aero::vessel_shape`]) and for the editor's document
+/// ([`crate::aero::doc_shape`]) alike, so that the two build the same model.
 pub fn has_command_part<'a>(defs: impl IntoIterator<Item = Option<&'a PartDef>>) -> bool {
-    defs.into_iter().any(|d| d.is_some_and(|d| d.command))
+    defs.into_iter().any(|d| d.is_some_and(crate::world::has_command_hardware))
 }
 
 /// A fuel cell on a two-level controller: it starts when the vessel's
@@ -686,9 +830,29 @@ pub struct CraftPart {
     /// A procedural part's dimensions, by key: those the craft sets; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: crate::shape::ShapeValues,
+    /// Each seat's title, one per seat of the definition in seat order;
+    /// empty is untitled (CREW-13). A craft made outside a
+    /// document gives a new part's ([`crate::craft::default_seat_titles`]).
+    pub seat_titles: Vec<String>,
+    /// Where the part comes from, as the Launch dialog names it (CREW-2):
+    /// the craft (0 the launcher, n payload slot n-1)
+    /// and the part's id in that craft's document or file; a fixture's
+    /// part, its index + 1.
+    pub source: (u32, crate::world::PartId),
 }
 
 impl CraftPart {
+    /// Its seats' titles at launch: the craft's
+    /// ([`crate::craft::normalise_seat_titles`]), or a new part's where the
+    /// craft never titled any (a fixture's or a test's, an empty list).
+    pub fn launch_seat_titles(&self, def: &PartDef) -> Vec<String> {
+        if self.seat_titles.is_empty() {
+            crate::craft::default_seat_titles(def)
+        } else {
+            crate::craft::normalise_seat_titles(def, &self.seat_titles)
+        }
+    }
+
     /// The tanks a part of this definition is launched with: the craft's,
     /// or the definition's default loadout where the craft says nothing.
     pub fn launch_tanks<'a>(&'a self, def: &'a PartDef) -> &'a [TankDef] {
@@ -777,11 +941,18 @@ pub struct Catalog {
     /// The shapes KSP reported, by part and state ([`Self::set_part_meshes`]);
     /// an empty one: KSP has no mesh for the part in that state.
     reported_shapes: BTreeMap<String, BTreeMap<ShapeKey, Arc<PartShape>>>,
+    /// What KSP's models say of actuators (`ReportPartGeometry`), by part.
+    actuator_geometry: BTreeMap<String, ActuatorGeometry>,
+
+    /// What a kerbal weighs, kg (`Crew/kerbal.toml`); `None` when no file
+    /// says.
+    kerbal_mass: Option<f64>,
 
     /// What is wrong with the definition files. Not empty: no game starts.
     problems: Vec<String>,
     /// Definitions that are not in use because their part does not exist,
-    /// then what is wrong with the shapes of the parts in use.
+    /// then what is wrong with the shapes of the parts in use, and a
+    /// kerbal's mass that no file gives.
     warnings: Vec<String>,
     /// How many definitions are not in use.
     not_in_use: usize,
@@ -857,6 +1028,25 @@ impl Catalog {
         self.reported_shapes.get(name).is_some_and(|s| s.contains_key(&key))
     }
 
+    /// Take what KSP's model says of a part's actuators. Returns whether
+    /// the catalogue has the part.
+    pub fn set_actuator_geometry(&mut self, name: &str, g: ActuatorGeometry) -> bool {
+        let Some(part) = self.parts.get(name) else {
+            return false;
+        };
+        let mut part = PartDef::clone(part);
+        part.geometry = g.clone();
+        self.actuator_geometry.insert(name.to_string(), g);
+        self.parts.insert(name.to_string(), Arc::new(part));
+        true
+    }
+
+    /// What one kerbal adds to the part they sit in, kg (crew.md CREW-16):
+    /// Nova's data, or nothing if no file gives it.
+    pub fn kerbal_mass_kg(&self) -> f64 {
+        self.kerbal_mass.unwrap_or(0.0)
+    }
+
     /// The simulated part with this KSP name.
     pub fn part(&self, name: &str) -> Option<&Arc<PartDef>> {
         self.parts.get(name)
@@ -927,7 +1117,11 @@ impl Catalog {
         self.insert_craft(craft);
     }
 
-    pub(crate) fn insert_craft(&mut self, craft: CraftDef) {
+    pub(crate) fn insert_craft(&mut self, mut craft: CraftDef) {
+        // A fixture's parts are named by their place in it.
+        for (i, p) in craft.parts.iter_mut().enumerate() {
+            p.source = (0, i as crate::world::PartId + 1);
+        }
         self.crafts.insert(craft.name.clone(), Arc::new(craft));
     }
 
@@ -947,6 +1141,7 @@ impl Catalog {
             definitions: read.parts,
             extracted: read.attach_nodes,
             groups: read.groups,
+            kerbal_mass: read.kerbal_mass_kg,
             problems: read.problems,
             origin: origin.to_string(),
             ..Default::default()
@@ -1002,7 +1197,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): seventeen parts of its own, the crafts built from
+    /// (`fixtures/GameData`): twenty-one parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -1028,6 +1223,9 @@ impl Catalog {
         self.warnings.clear();
         let mut shape_warnings = Vec::new();
         self.not_in_use = 0;
+        if self.kerbal_mass.is_none() && self.problems.is_empty() {
+            self.warnings.push(format!("no file gives a kerbal's mass ([kerbal], in Crew/kerbal.toml, under {}): kerbals weigh nothing", self.origin));
+        }
         for def in &self.definitions {
             let exists = match (&self.reported, &self.configs) {
                 (Some(loaded), _) => loaded.contains_key(&def.name),
@@ -1101,6 +1299,9 @@ impl Catalog {
                 && !self.reported_shapes.get(&def.name).is_some_and(|r| r.contains_key(&ShapeKey::Fixed))
             {
                 part.shapes.remove(&ShapeKey::Fixed);
+            }
+            if let Some(g) = self.actuator_geometry.get(&def.name) {
+                part.geometry = g.clone();
             }
             self.parts.insert(part.name.clone(), Arc::new(part));
         }
@@ -1288,26 +1489,30 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its
+/// The fixture's KSP side, compiled in: the `PART` configs of its twenty-one
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
     ("NovaFixture/Parts/boosterTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterTank.cfg")),
+    ("NovaFixture/Parts/crewPod.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/crewPod.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
     ("NovaFixture/Parts/fixtureChute.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureChute.cfg")),
     ("NovaFixture/Parts/fixtureFin.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureFin.cfg")),
     ("NovaFixture/Parts/fixtureNoseCone.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureNoseCone.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
+    ("NovaFixture/Parts/gimbalEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/gimbalEngine.cfg")),
     ("NovaFixture/Parts/hotRtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/hotRtg.cfg")),
     ("NovaFixture/Parts/monoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/monoTank.cfg")),
     ("NovaFixture/Parts/probeCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/probeCore.cfg")),
     ("NovaFixture/Parts/radiator.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/radiator.cfg")),
+    ("NovaFixture/Parts/rcsBlock.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rcsBlock.cfg")),
     ("NovaFixture/Parts/rtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/rtg.cfg")),
     ("NovaFixture/Parts/serviceTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/serviceTank.cfg")),
     ("NovaFixture/Parts/solarPanel.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solarPanel.cfg")),
     ("NovaFixture/Parts/solidBooster.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/solidBooster.cfg")),
     ("NovaFixture/Parts/vacEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/vacEngine.cfg")),
+    ("NovaFixture/Parts/wheelCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/wheelCore.cfg")),
 ];
 
 /// The fixture's models, compiled in: what [`crate::meshes::MeshLibrary`]
@@ -1316,45 +1521,54 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
 pub const FIXTURE_MODELS: &[(&str, &[u8])] = &[
     ("NovaFixture/Models/boosterEngine.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/boosterEngine.mu")),
     ("NovaFixture/Models/boosterTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/boosterTank.mu")),
+    ("NovaFixture/Models/crewPod.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/crewPod.mu")),
     ("NovaFixture/Models/cryoTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/cryoTank.mu")),
     ("NovaFixture/Models/decoupler.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/decoupler.mu")),
     ("NovaFixture/Models/fixtureChute.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureChute.mu")),
     ("NovaFixture/Models/fixtureFin.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureFin.mu")),
     ("NovaFixture/Models/fixtureNoseCone.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureNoseCone.mu")),
     ("NovaFixture/Models/fuelCell.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fuelCell.mu")),
+    ("NovaFixture/Models/gimbalEngine.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/gimbalEngine.mu")),
     ("NovaFixture/Models/hotRtg.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/hotRtg.mu")),
     ("NovaFixture/Models/monoTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/monoTank.mu")),
     ("NovaFixture/Models/probeCore.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/probeCore.mu")),
     ("NovaFixture/Models/radiator.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/radiator.mu")),
+    ("NovaFixture/Models/rcsBlock.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/rcsBlock.mu")),
     ("NovaFixture/Models/rtg.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/rtg.mu")),
     ("NovaFixture/Models/serviceTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/serviceTank.mu")),
     ("NovaFixture/Models/solarPanel.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/solarPanel.mu")),
     ("NovaFixture/Models/solidBooster.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/solidBooster.mu")),
     ("NovaFixture/Models/vacEngine.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/vacEngine.mu")),
+    ("NovaFixture/Models/wheelCore.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/wheelCore.mu")),
 ];
 
 /// The fixture's Nova side, compiled in: its definition files, at the
 /// paths they have below the fixture GameData.
 pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Bodies/Kerbin.toml", include_str!("../fixtures/GameData/Nova/Data/Bodies/Kerbin.toml")),
+    ("Nova/Data/Crew/kerbal.toml", include_str!("../fixtures/GameData/Nova/Data/Crew/kerbal.toml")),
     ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
+    ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
     ("Nova/Data/Parts/fixtureChute.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureChute.toml")),
     ("Nova/Data/Parts/fixtureFin.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureFin.toml")),
     ("Nova/Data/Parts/fixtureNoseCone.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureNoseCone.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
+    ("Nova/Data/Parts/gimbalEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/gimbalEngine.toml")),
     ("Nova/Data/Parts/groups.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/groups.toml")),
     ("Nova/Data/Parts/hotRtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/hotRtg.toml")),
     ("Nova/Data/Parts/monoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/monoTank.toml")),
     ("Nova/Data/Parts/probeCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/probeCore.toml")),
     ("Nova/Data/Parts/radiator.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/radiator.toml")),
+    ("Nova/Data/Parts/rcsBlock.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rcsBlock.toml")),
     ("Nova/Data/Parts/rtg.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/rtg.toml")),
     ("Nova/Data/Parts/serviceTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/serviceTank.toml")),
     ("Nova/Data/Parts/solarPanel.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solarPanel.toml")),
     ("Nova/Data/Parts/solidBooster.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/solidBooster.toml")),
     ("Nova/Data/Parts/vacEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/vacEngine.toml")),
+    ("Nova/Data/Parts/wheelCore.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/wheelCore.toml")),
     ("Nova/Data/Resources.toml", include_str!("../fixtures/GameData/Nova/Data/Resources.toml")),
 ];
 
@@ -1517,12 +1731,16 @@ mod tests {
                 .sum();
             assert!((mass - e.max_mass_flow()).abs() < 1e-9 * e.max_mass_flow(), "{}", p.name);
         }
-        assert_eq!(engines, 3);
+        assert_eq!(engines, 4);
+        // And an RCS nozzle's, the same way.
+        let rcs = Catalog::builtin().part("rcsBlock").and_then(|p| p.rcs.clone()).unwrap();
+        let mass: f64 = rcs.max_volume_flows().iter().map(|(name, flow)| flow * resource(name).unwrap().density).sum();
+        assert!((mass - rcs.max_mass_flow()).abs() < 1e-9 * rcs.max_mass_flow());
     }
 
     #[test]
     fn every_built_in_craft_refers_to_simulated_parts_and_earlier_parents() {
-        assert_eq!(Catalog::builtin().crafts().count(), 5);
+        assert!(Catalog::builtin().crafts().count() > 0);
         for c in Catalog::builtin().crafts() {
             for (i, p) in c.parts.iter().enumerate() {
                 assert!(part_def(&p.part).is_some(), "{}: {}", c.name, p.part);

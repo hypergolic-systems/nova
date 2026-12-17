@@ -70,13 +70,37 @@ pub fn shipped_definitions() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
+/// How many definition files there are in `data/Parts/<origin>` (`Stock`,
+/// `Restock`, `Nova`; empty for all three): tests derive the number of
+/// parts from the files, never state it.
+pub fn shipped_part_files(origin: &str) -> usize {
+    let origins: Vec<&str> = if origin.is_empty() { vec!["Stock", "Restock", "Nova"] } else { vec![origin] };
+    origins
+        .iter()
+        .map(|o| {
+            std::fs::read_dir(shipped_definitions().join("Parts").join(o))
+                .map(|rd| rd.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "toml")).count())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+/// How many parts the fixture compiled into the server defines: its files
+/// under `Nova/Data/Parts/` (`FIXTURE_DEFINITIONS`), but the groups.
+pub fn fixture_part_files() -> usize {
+    nova_server::catalog::FIXTURE_DEFINITIONS
+        .iter()
+        .filter(|(path, _)| path.starts_with("Nova/Data/Parts/") && !path.ends_with("/groups.toml"))
+        .count()
+}
+
 /// The seven parts of the slice craft, which are all the stock-shaped
 /// install has.
 pub const SLICE_PARTS: [&str; 7] =
     ["probeCoreOcto.v2", "batteryBankMini", "fuelTankSmallFlat", "liquidEngine3.v2", "Decoupler.1", "fuelTank", "liquidEngine2.v2"];
 
 /// The shipped definitions of the slice craft's parts, the shipped
-/// resources and groups: what an install pruned to those seven parts is
+/// resources, groups and crew: what an install pruned to those seven parts is
 /// given. The
 /// files are the shipped ones themselves, linked into a scratch directory
 /// laid out as `data/` is.
@@ -88,6 +112,7 @@ pub fn slice_definitions() -> PathBuf {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Parts/Stock")).unwrap();
         std::os::unix::fs::symlink(shipped.join("Resources"), dir.join("Resources")).unwrap();
+        std::os::unix::fs::symlink(shipped.join("Crew"), dir.join("Crew")).unwrap();
         std::os::unix::fs::symlink(shipped.join("Parts/groups.toml"), dir.join("Parts/groups.toml")).unwrap();
         for part in SLICE_PARTS {
             let file = format!("Parts/Stock/{part}.toml");
@@ -261,7 +286,8 @@ pub fn payload_catalog() -> nova_server::catalog::Catalog {
 /// a bounding box ([`FIXTURE_BOUNDS`]; the fixture's configs carry no
 /// nodes): a `top` and a `bottom` node half the part's height above and
 /// below its origin, every one of size 1 (1.25 m) but the decoupler's, of
-/// `decoupler_size`, and its bounding box. What composition needs.
+/// `decoupler_size`, and its bounding box; the same for the crew pod. What
+/// composition needs.
 pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
     use nova_proto::control as cp;
     use nova_server::catalog::{AttachNode, NodeKind};
@@ -273,8 +299,10 @@ pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
         orientation: [0.0, dir, 0.0],
         size,
     };
+    // The crew pod too, so that crewed craft compose.
     let mut loaded: Vec<cp::LoadedPart> = FIXTURE_BOUNDS
         .iter()
+        .chain(&[("crewPod", 0.5, 1.25)])
         .map(|(name, h, d)| {
             let size = if *name == "decoupler" { decoupler_size } else { 1 };
             cp::LoadedPart {

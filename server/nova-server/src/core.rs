@@ -21,12 +21,14 @@ use crate::resources::{self, Sims};
 use crate::save;
 use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
+use crate::attitude::{self, Allocation, Authority, PartSetting, Pose};
 use crate::world::{
-    self, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, VesselId, VesselKind, World,
+    self, Kerbal, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, Vessel, VesselId, VesselKind, World,
     WorldError,
 };
 use crate::catalog::{self, Catalog};
 use crate::compose;
+use crate::crew;
 use crate::preview;
 use crate::craft::{self, CraftDoc};
 use crate::orbit;
@@ -227,6 +229,23 @@ struct Mission {
     /// The craft that would go up, under the mission's name; or the first
     /// reason it cannot, as the player reads it.
     craft: Result<catalog::CraftDef, String>,
+    /// The seats of that craft ([`crew::seat_rows`]); empty while it
+    /// cannot go up.
+    seats: Vec<crew::SeatRow>,
+    /// Who sits in each seat (the draft's picks, or the pre-fill), or why
+    /// the picks cannot go up.
+    crew: Result<Vec<Option<String>>, String>,
+}
+
+/// A draft's picks of seats.
+fn draft_picks(draft: &tp::LaunchDraft) -> Vec<crew::SeatPick> {
+    draft.crew.iter().map(crew::SeatPick::from).collect()
+}
+
+/// The seats taken, as [`World::seat_crew`] takes them: (part index, seat,
+/// name).
+fn crew_places(rows: &[crew::SeatRow], seated: &[Option<String>]) -> Vec<(usize, u32, String)> {
+    rows.iter().zip(seated).filter_map(|(r, name)| name.clone().map(|n| (r.index, r.seat, n))).collect()
 }
 
 struct PendingSeparation {
@@ -366,18 +385,97 @@ fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kine
     })
 }
 
-/// What the client applies to a part: its mass ramp anchored at `ut`, and
-/// its thrust.
-fn part_output(p: &world::Part, ut: f64) -> cp::PartOutput {
-    let mass = p.mass(ut);
+/// What the client applies to a part: its mass ramp anchored at `ut`, its
+/// crew's included (`kerbal_kg` each), its thrust, and what attitude
+/// control last asked of it (`setting`; `axes` the vessel's control axes,
+/// to turn a wheel's torque into the root's axes).
+fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSetting>, axes: &[[f64; 3]; 3]) -> cp::PartOutput {
+    let mass = p.mass(ut, kerbal_kg);
+    let (gimbal, rcs_throttles, wheel_torque) = match setting.map(|s| on_the_wire(s, axes)) {
+        Some(s) => (cp::Vec3d { x: s.gimbal[0], y: s.gimbal[1], z: 0.0 }, s.rcs, cp::Vec3d { x: s.wheel[0], y: s.wheel[1], z: s.wheel[2] }),
+        None => (cp::Vec3d::default(), Vec::new(), cp::Vec3d::default()),
+    };
+    // Newtons per nozzle, as an engine's thrust is sent: KSP never reads
+    // Nova's numbers.
+    let per_nozzle = p.def().and_then(|d| d.rcs.as_ref()).map_or(0.0, |r| r.thrust_n);
+    let rcs_thrust = rcs_throttles.iter().map(|t| t * per_nozzle).collect();
     cp::PartOutput {
         part: p.id,
         mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
         thrust_fraction: p.thrust_fraction,
         thrust: p.thrust(),
+        gimbal: Some(gimbal),
+        rcs_throttles,
+        rcs_thrust,
+        wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
-        ..Default::default()
     }
+}
+
+/// A setting as KSP is sent it: the wheel's torque turned from the control
+/// axes (`axes`, rows pitch, yaw, roll in root axes) into the root's axes.
+fn on_the_wire(s: &PartSetting, axes: &[[f64; 3]; 3]) -> PartSetting {
+    let wheel = (0..3).fold([0.0; 3], |sum, i| [sum[0] + s.wheel[i] * axes[i][0], sum[1] + s.wheel[i] * axes[i][1], sum[2] + s.wheel[i] * axes[i][2]]);
+    PartSetting { gimbal: s.gimbal, wheel, rcs: s.rcs.clone() }
+}
+
+/// A setting as sent back in the form the allocator works in: the wheel's
+/// torque about the control axes (`axes` orthonormal rows), the inverse of
+/// [`on_the_wire`].
+fn off_the_wire(s: &PartSetting, axes: &[[f64; 3]; 3]) -> PartSetting {
+    let wheel = axes.map(|a| a[0] * s.wheel[0] + a[1] * s.wheel[1] + a[2] * s.wheel[2]);
+    PartSetting { gimbal: s.gimbal, wheel, rcs: s.rcs.clone() }
+}
+
+/// Every part's output for `v` (or those `only` names), with the settings
+/// of the newest answer attitude control sent.
+fn vessel_part_outputs(v: &Vessel, roster: &[Kerbal], ut: f64, kerbal_kg: f64, only: Option<&BTreeSet<PartId>>) -> Vec<cp::PartOutput> {
+    let newest = v.attitude.sent.back().map(|(_, a)| a);
+    let axes = attitude::actuators::control_axes(v, roster);
+    v.parts
+        .iter()
+        .filter(|p| only.is_none_or(|o| o.contains(&p.id)))
+        .map(|p| part_output(p, ut, kerbal_kg, newest.and_then(|a| a.parts.get(&p.id)), &axes))
+        .collect()
+}
+
+/// Whether authority moved by more than 2 % on any axis either way: what
+/// VESSEL_CONTROL is resent for.
+fn authority_moved(a: &Authority, b: &Authority) -> bool {
+    let pairs = [(a.torque_pos, b.torque_pos), (a.torque_neg, b.torque_neg), (a.force_pos, b.force_pos), (a.force_neg, b.force_neg)];
+    pairs.iter().any(|(x, y)| (0..3).any(|i| (x[i] - y[i]).abs() > 0.02 * x[i].abs().max(y[i].abs())))
+}
+
+/// The poses KSP reported for `v`'s parts, kept where they are numbers and
+/// name a part it has (CTL-21); the rotation made unit.
+fn reported_poses(v: &Vessel, poses: &[cp::PartPose]) -> BTreeMap<PartId, Pose> {
+    let mut out = BTreeMap::new();
+    for p in poses {
+        let (Some(at), Some(q)) = (&p.position, &p.rotation) else { continue };
+        let position = [at.x, at.y, at.z];
+        let rotation = [q.x, q.y, q.z, q.w];
+        let n = rotation.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if v.part(p.part).is_none() || !position.iter().chain(&rotation).all(|x| x.is_finite()) || !(n > 1e-9 && n.is_finite()) {
+            continue;
+        }
+        out.insert(p.part, Pose { position, rotation: rotation.map(|x| x / n) });
+    }
+    out
+}
+
+/// Answers worked out for a structure the vessel no longer has are dropped
+/// (control.md CTL-22: nothing is booked for a part that left), and the
+/// loop's memory with them. Whether what is booked changed.
+fn drop_stale_answers(v: &mut Vessel) -> bool {
+    if v.attitude.revision == v.revision {
+        return false;
+    }
+    let a = &mut v.attitude;
+    a.revision = v.revision;
+    a.sent.clear();
+    a.poses.clear();
+    a.integral = [0.0; 3];
+    std::mem::take(&mut a.applied) != Allocation::default()
 }
 
 fn orbit_to_proto(o: &Orbit) -> cp::Orbit {
@@ -453,8 +551,16 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 /// How often, in seconds of server time, a burning stage's figures are
 /// worked out again (topic-protocol §5.7).
 const FIGURES_REFRESH: f64 = 1.0;
+/// The most answers counted as in flight when predicting a vessel's
+/// attitude (control.md CTL-10).
+const MAX_IN_FLIGHT: u64 = 8;
+/// The most answers a vessel keeps while KSP has applied none of them. Past
+/// that the oldest go, even the one KSP last applied: `applied` then keeps
+/// its value until KSP reports one still kept.
+const MAX_SENT: usize = 16;
+
 /// The network topic stored commands travel on (command.md CMD-2).
-const COMMAND_TOPIC: &str = "StoredCommands";
+pub(crate) const COMMAND_TOPIC: &str = "StoredCommands";
 
 pub struct Core {
     cfg: Config,
@@ -476,6 +582,10 @@ pub struct Core {
     /// broadcast, and a vessel's receive job for its store.
     command_broadcast: Option<crate::comms::JobId>,
     command_jobs: BTreeMap<VesselId, crate::comms::JobId>,
+    /// Each vessel's broadcast of what its Remote Consoles generate beyond
+    /// what its own store takes on board (CMD-9): the job,
+    /// its target rate and the rate last delivered, bits a second.
+    remote_broadcasts: BTreeMap<VesselId, (crate::comms::JobId, f64, f64)>,
     /// The file each vessel is sending home, as its packet (science.md SCI-7).
     science_packets: BTreeMap<VesselId, (crate::comms::JobId, String)>,
     /// Timeline epoch: changes whenever the world is replaced.
@@ -536,6 +646,16 @@ pub struct Core {
     /// whose output changed since the last FrameOutput.
     out_full: BTreeSet<VesselId>,
     out_parts: BTreeMap<VesselId, BTreeSet<PartId>>,
+    /// What each vessel's `VesselOutput.control` last said, so that it is
+    /// sent when it changes.
+    out_control: BTreeMap<VesselId, cp::VesselControlState>,
+    /// The UT of the last frame attitude control acted on: its step is the
+    /// time from there (control.md). `None` until a frame of this timeline.
+    last_frame_ut: Option<f64>,
+    /// What each part was last told to do by attitude control, as it was
+    /// sent ([`on_the_wire`]), where that was not idle: what a new answer is
+    /// compared with.
+    told: BTreeMap<PartId, PartSetting>,
 
     /// Encoded worlds to rewind to. Held in memory for this session only.
     launch_snapshot: Option<Vec<u8>>,
@@ -606,8 +726,11 @@ pub struct Core {
     /// mission is launched.
     launch_draft: Option<tp::LaunchDraft>,
     /// What LAUNCH_SETUP serves: [`Core::launch_setup`] of the draft, as of
-    /// the last change of the draft or of the craft files.
+    /// the last change of the draft, of the craft files or of the roster.
     launch_setup: Option<tp::LaunchSetup>,
+    /// The roster as `launch_setup` was worked out with it
+    /// ([`Core::roster_state`]).
+    launch_roster: Vec<(String, bool, bool)>,
     /// The payloads last launched from each launcher in this session, slot
     /// by slot: by its craft file's name, or the document's name for the
     /// editor's document. Not saved.
@@ -652,6 +775,7 @@ impl Core {
         // a game is started or loaded.
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
+        world.kerbal_mass_kg = catalog.kerbal_mass_kg();
         // The fixture's bodies until KSP reports its own, with Nova's air; a
         // body file naming none of them is simply unused until then.
         let mut bodies = nova_sim::fixtures::kerbol_bodies();
@@ -668,6 +792,7 @@ impl Core {
             comms,
             command_broadcast: None,
             command_jobs: BTreeMap::new(),
+            remote_broadcasts: BTreeMap::new(),
             science_packets: BTreeMap::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
@@ -693,6 +818,9 @@ impl Core {
             topic_results: Vec::new(),
             out_full: BTreeSet::new(),
             out_parts: BTreeMap::new(),
+            out_control: BTreeMap::new(),
+            last_frame_ut: None,
+            told: BTreeMap::new(),
             launch_snapshot: None,
             prelaunch_snapshot: None,
             prelaunch_history: craft::History::default(),
@@ -717,6 +845,7 @@ impl Core {
             editor_shapes: BTreeMap::new(),
             launch_draft: None,
             launch_setup: None,
+            launch_roster: Vec::new(),
             last_payloads: BTreeMap::new(),
             aero: crate::aero::AeroModels::default(),
             aero_condition: crate::aero::default_condition(),
@@ -1027,46 +1156,125 @@ impl Core {
     }
 
     /// The network's jobs for stored commands, in line with the vessels
-    /// that have a store (CMD-2): one broadcast from home, and a receive
-    /// job per vessel up to its primary core's ceiling.
+    /// that have a store or a manned Remote Console (CMD-2, crew seats
+    /// design §5): one broadcast from home; per vessel, what its consoles
+    /// put into its own store on board (`Ledger::onboard`, never through
+    /// the network), a broadcast of the rest of their budget, and a receive
+    /// job for what its core's ceiling leaves, unless it broadcasts.
     fn sync_command_jobs(&mut self) {
         use crate::comms::{CommsJob, EndpointId};
-        let Some(home) = self.comms.home() else { return };
-        if self.command_broadcast.is_none_or(|id| self.comms.job(id).is_none()) {
-            self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
-        }
-        let wanted: BTreeMap<VesselId, f64> = self
-            .world
-            .vessels
-            .values()
-            .filter_map(|v| {
-                let rate = v.primary_probe()?.def()?.probe.as_ref()?.receive_bytes_per_s;
-                (rate > 0.0).then_some((v.id, rate * 8.0))
-            })
-            .collect();
-        let stale: Vec<VesselId> = self.command_jobs.keys().copied().filter(|v| !wanted.contains_key(v)).collect();
-        for v in stale {
-            if let Some(id) = self.command_jobs.remove(&v) {
-                self.comms.cancel(id);
+        // Home's broadcast needs home; the receive jobs, what a console puts
+        // in its own store, and its broadcast, do not.
+        if let Some(home) = self.comms.home() {
+            if self.command_broadcast.is_none_or(|id| !self.job_active(id)) {
+                self.command_broadcast = Some(self.comms.submit(CommsJob::broadcast(home, COMMAND_TOPIC, 1e12)));
             }
         }
-        for (v, bps) in wanted {
-            if self.command_jobs.get(&v).is_none_or(|id| self.comms.job(*id).is_none()) {
-                let id = self.comms.submit(CommsJob::receive(EndpointId::Vessel(v), COMMAND_TOPIC, bps));
+        let ut = self.world.ut;
+        // Per vessel: (receive cap, broadcast target), bits a second.
+        let mut wanted: BTreeMap<VesselId, (f64, f64)> = BTreeMap::new();
+        for v in self.world.vessels.values_mut() {
+            let budget = v.remote_budget(&self.world.roster);
+            let ceiling = v.primary_probe().and_then(|p| p.def()).and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.receive_bytes_per_s.max(0.0));
+            let mut onboard = 0.0;
+            let mut changed = false;
+            if let Some(l) = v.primary_probe_mut().and_then(|p| p.commands.as_mut()) {
+                // A store that has reached full or empty stays there: never
+                // on past a bound, which would also leave that bound behind
+                // the clock (`next_console_bound`).
+                changed = l.settle(ut);
+                // Below capacity it takes up to its ceiling; full, only what
+                // keeps it full against its decay, so that it does not fall
+                // back below at once.
+                let take = if l.at(ut) < l.capacity { ceiling } else { ceiling.min(l.decay) };
+                onboard = budget.min(take).max(0.0);
+                if (l.onboard - onboard).abs() > 1e-9 {
+                    l.onboard = onboard;
+                    l.rebase(ut);
+                    changed = true;
+                }
+            }
+            if changed {
+                v.dirty = true;
+                self.pending.comms.insert(v.id);
+                self.pending.propulsion.insert(v.id);
+            }
+            let broadcast = (budget - onboard).max(0.0) * 8.0;
+            // Without home there is no home broadcast, but another
+            // vessel's console may still be heard (CMD-9).
+            let receive = if broadcast > 0.0 { 0.0 } else { (ceiling - onboard).max(0.0) * 8.0 };
+            if broadcast > 0.0 || receive > 0.0 {
+                wanted.insert(v.id, (receive, broadcast));
+            }
+        }
+        // Receive jobs: one per vessel, its cap changed in place; a job no
+        // longer wanted leaves the network.
+        let receives: Vec<(VesselId, crate::comms::JobId)> = self.command_jobs.iter().map(|(v, id)| (*v, *id)).collect();
+        for (v, id) in receives {
+            let cap = wanted.get(&v).map_or(0.0, |w| w.0);
+            if !(cap > 0.0 && self.comms.set_rate(id, cap)) {
+                self.comms.cancel(id);
+                self.command_jobs.remove(&v);
+            }
+        }
+        // Broadcasts from consoles: the same, their target changed in place.
+        let broadcasts: Vec<(VesselId, crate::comms::JobId, f64)> = self.remote_broadcasts.iter().map(|(v, b)| (*v, b.0, b.1)).collect();
+        for (v, id, target) in broadcasts {
+            let want = wanted.get(&v).map_or(0.0, |w| w.1);
+            if want > 0.0 && self.comms.set_rate(id, want) {
+                if (want - target).abs() > 1e-9 {
+                    if let Some(b) = self.remote_broadcasts.get_mut(&v) {
+                        b.1 = want;
+                    }
+                    self.pending.comms.insert(v);
+                }
+            } else {
+                self.comms.cancel(id);
+                self.remote_broadcasts.remove(&v);
+                self.pending.comms.insert(v);
+            }
+        }
+        for (v, (receive, broadcast)) in wanted {
+            if receive > 0.0 && !self.command_jobs.contains_key(&v) {
+                let id = self.comms.submit(CommsJob::receive(EndpointId::Vessel(v), COMMAND_TOPIC, receive));
                 self.command_jobs.insert(v, id);
+            }
+            if broadcast > 0.0 && !self.remote_broadcasts.contains_key(&v) {
+                let id = self.comms.submit(CommsJob::broadcast(EndpointId::Vessel(v), COMMAND_TOPIC, broadcast));
+                self.remote_broadcasts.insert(v, (id, broadcast, 0.0));
+                self.pending.comms.insert(v);
             }
         }
     }
 
-    /// What the network delivers to each store, as its refill (CMD-2).
+    /// When a store a Remote Console fills on board next reaches full,
+    /// after the world's UT (one at or before it is settled by
+    /// `sync_command_jobs`, and would end an advance's landing early): its
+    /// share then moves to the broadcast (CMD-9), so an
+    /// advance lands there like on a network event.
+    fn next_console_bound(&self) -> f64 {
+        self.world
+            .vessels
+            .values()
+            .filter_map(|v| v.primary_probe()?.commands)
+            .filter(|l| l.onboard > 0.0 && l.level.rate > 0.0)
+            .filter_map(|l| l.bound())
+            .filter(|t| *t > self.world.ut)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn job_active(&self, id: crate::comms::JobId) -> bool {
+        self.comms.job(id).is_some_and(|j| j.status() == crate::comms::JobStatus::Active)
+    }
+
+    /// What the network delivers to each store, as its refill (CMD-2): its
+    /// receive job's rate, or nothing without one. A change in what a
+    /// console's broadcast delivers is news for its vessel too.
     fn apply_command_refill(&mut self) {
         let ut = self.world.ut;
-        let jobs: Vec<(VesselId, f64)> = self
-            .command_jobs
-            .iter()
-            .map(|(v, id)| (*v, self.comms.job(*id).map_or(0.0, |j| j.allocated_rate_bps()) / 8.0))
-            .collect();
-        for (vid, refill) in jobs {
+        let ids: Vec<VesselId> = self.world.vessels.keys().copied().collect();
+        for vid in ids {
+            let refill = self.command_jobs.get(&vid).and_then(|id| self.comms.job(*id)).map_or(0.0, |j| j.allocated_rate_bps()) / 8.0;
             let Some(v) = self.world.vessels.get_mut(&vid) else { continue };
             let Some(l) = v.primary_probe_mut().and_then(|p| p.commands.as_mut()) else { continue };
             if (l.refill - refill).abs() > 1e-9 {
@@ -1075,6 +1283,13 @@ impl Core {
                 v.dirty = true;
                 self.pending.comms.insert(vid);
                 self.pending.propulsion.insert(vid);
+            }
+        }
+        for (vid, (id, _, last)) in self.remote_broadcasts.iter_mut() {
+            let rate = self.comms.job(*id).map_or(0.0, |j| j.allocated_rate_bps());
+            if (*last - rate).abs() > 1e-9 {
+                *last = rate;
+                self.pending.comms.insert(*vid);
             }
         }
     }
@@ -1107,6 +1322,7 @@ impl Core {
                         | K::VesselPropulsion
                         | K::VesselThermal
                         | K::VesselCrew
+                        | K::VesselControl
                         | K::VesselScience
                 )
             })
@@ -1154,7 +1370,7 @@ impl Core {
     }
 
     /// Set the condition the editor's analysis is at (topic-protocol.md
-    /// §5.13).
+    /// §5.14).
     fn op_set_aero_condition(&mut self, c: &tp::SetAeroCondition) -> Outcome {
         let Some(condition) = c.condition else {
             return Outcome::new(cp::Status::InvalidArgument, "the command gives no condition");
@@ -1198,7 +1414,7 @@ impl Core {
     /// Whether an engine on the vessel is giving thrust.
     fn burning(&self, vessel: VesselId) -> bool {
         self.world.vessels.get(&vessel).is_some_and(|v| {
-            v.parts.iter().any(|p| world::engine_state(v, p, self.world.ut) == world::EngineState::Burning)
+            v.parts.iter().any(|p| world::engine_state(v, p, &self.world.roster, self.world.ut) == world::EngineState::Burning)
         })
     }
 
@@ -1241,10 +1457,14 @@ impl Core {
             self.refresh_preview();
             // The dialog over the editor shows the document as it is now.
             if self.launch_draft.as_ref().is_some_and(|d| d.launcher.is_empty()) {
-                self.launch_setup = Some(self.launch_setup());
-                pending.launch_setup = true;
+                self.refresh_launch_setup();
             }
         }
+        // A kerbal launched, lost or recovered: who can be picked changed.
+        if self.launch_draft.is_some() && self.launch_roster != self.roster_state() {
+            self.refresh_launch_setup();
+        }
+        pending.launch_setup |= std::mem::take(&mut self.pending.launch_setup);
         let owed = topics::staging_owed(self.topic_conns.values(), &pending);
         for v in &owed {
             let burning = self.burning(*v);
@@ -1440,7 +1660,7 @@ impl Core {
                     kinematics: Some(kinematics_to_proto(&v.kinematics)),
                     orbit: v.orbit.as_ref().map(orbit_to_proto),
                     throttle: v.throttle,
-                    outputs: v.parts.iter().map(|p| part_output(p, ut)).collect(),
+                    outputs: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, None),
                     kind: kind_to_proto(v.kind) as i32,
                 });
                 self.out_full.insert(v.id);
@@ -1465,6 +1685,7 @@ impl Core {
     /// revert, new game.
     fn replace_world(&mut self, world: World) {
         self.world = world;
+        self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
         self.in_game = true;
         self.history.clear();
         self.set_saved(None);
@@ -1472,10 +1693,22 @@ impl Core {
         self.aero.clear();
         self.aero_pending.clear();
         self.comms.reset(&self.catalog, &self.bodies);
+        // The network's jobs went with it.
+        self.command_broadcast = None;
+        self.command_jobs.clear();
+        self.remote_broadcasts.clear();
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
         self.out_parts.clear();
+        self.out_control.clear();
+        // Answers of the timeline that is gone are never booked.
+        self.last_frame_ut = None;
+        self.told.clear();
+        for v in self.world.vessels.values_mut() {
+            v.attitude.sent.clear();
+            v.attitude.applied = Allocation::default();
+        }
         // Directives of the timeline that is gone; the client drops them too.
         self.pending_separations.clear();
         self.split_from.clear();
@@ -1786,7 +2019,7 @@ impl Core {
                     target: "control",
                     "active vessel {ended} {how}; vessel {chosen} ({}) is active now: {what}, {:.0} kg",
                     v.name,
-                    v.mass(ut)
+                    v.mass(ut, self.world.kerbal_mass_kg)
                 );
                 if self.world.scene == Scene::Flight {
                     self.notice(format!("Now flying {}.", v.name));
@@ -1878,7 +2111,7 @@ impl Core {
         if let Some(v) = self.world.vessels.get(&vessel) {
             log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
             // Its kerbals are lost with it (CREW-5).
-            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.clone()).collect();
+            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
             self.world.crew_die(&aboard);
         }
         let outcome = self.remove_vessel(vessel, "was terminated");
@@ -1972,6 +2205,7 @@ impl Core {
         self.comms.forget_vessel(vessel);
         self.out_full.remove(&vessel);
         self.out_parts.remove(&vessel);
+        self.out_control.remove(&vessel);
         self.bubble.remove(&vessel);
         self.osculating.remove(&vessel);
     }
@@ -2105,7 +2339,7 @@ impl Core {
             log_path: self.cfg.log_path.clone(),
             dev_commands: self.cfg.dev || self.cfg.dev_commands,
         }));
-        // The air, once per connection (AERO-2, D28): KSP evaluates it.
+        // The air, once per connection (AERO-2, D29): KSP evaluates it.
         self.send_atmospheres();
         self.send_desired_world(true);
     }
@@ -2158,6 +2392,17 @@ impl Core {
             return;
         }
 
+        // Which vessels physics holds this frame: reported, unpacked, and not
+        // on the server's rails (CTL-4). Only they are controlled.
+        let unpacked: BTreeSet<VesselId> = frame
+            .vessels
+            .iter()
+            .filter(|vi| !vi.packed && self.bubble.contains(&vi.vessel))
+            .filter(|vi| self.world.vessels.get(&vi.vessel).is_some_and(|v| !v.on_rails()))
+            .map(|vi| vi.vessel)
+            .collect();
+        self.book_applied(&frame, &unpacked);
+
         // KSP is the time master: advance the world to the frame's UT.
         let from = self.world.ut;
         if frame.ut.is_finite() && frame.ut >= from && frame.ut <= MAX_UT {
@@ -2207,18 +2452,34 @@ impl Core {
         self.pending_separations.retain(|p| p.id > frame.separations_applied);
         self.hold_separated();
 
+        // The step attitude control acts over: from the last frame's UT.
+        // A frame with no vessel under physics ends the run of steps: the
+        // next one starts afresh, not from the last flight's UT.
+        let dt = self.last_frame_ut.map_or(0.0, |last| (self.world.ut - last).max(0.0));
+        self.last_frame_ut = (!unpacked.is_empty()).then_some(self.world.ut);
+        // The player's attitude input, for the vessel flown (CTL-6).
+        let mut player_input = [0.0; 6];
         if let Some(controls) = &frame.controls {
             let target = if controls.vessel != 0 { controls.vessel } else { self.world.active_vessel };
+            // Only the flown vessel takes input, and only while physics
+            // holds it: on rails it acts on nothing (CTL-4) and costs nothing.
+            if target == self.world.active_vessel && unpacked.contains(&target) {
+                let t = controls.rcs_translation.clone().unwrap_or_default();
+                player_input = attitude::clamp_input([controls.pitch, controls.yaw, controls.roll, t.x, t.y, t.z]);
+                self.spend_on_input(target, &mut player_input, dt);
+            }
             if let Some(v) = self.world.vessels.get_mut(&target) {
                 if controls.throttle.is_finite() {
                     let throttle = controls.throttle.clamp(0.0, 1.0);
                     if throttle != v.throttle {
                         // A change of throttle costs stored commands (CMD-4);
                         // with too few the store empties and the vessel
-                        // cannot throttle (CMD-5).
+                        // cannot throttle (CMD-5). A pilot at Flight
+                        // Controls spends nothing (CMD-4).
                         let ut = self.world.ut;
                         let delta = (throttle - v.throttle).abs();
-                        if let Some(p) = v.primary_probe_mut() {
+                        let from_store = v.authority_source(&self.world.roster, ut) == world::AuthoritySource::Store;
+                        if let Some(p) = v.primary_probe_mut().filter(|_| from_store) {
                             let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * delta;
                             if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
                                 l.spend(ut, cost);
@@ -2248,26 +2509,38 @@ impl Core {
         self.solve_dirty();
         self.build_aero();
 
+        // Attitude control: an answer for every vessel physics holds.
+        let delay = if frame.applied < frame.seq { (frame.seq - 1 - frame.applied).min(MAX_IN_FLIGHT) as usize } else { 0 };
+        self.control_attitude(frame.seq, &unpacked, &player_input, dt, delay);
+
         // What changed for the client since the last FrameOutput.
         let ut = self.world.ut;
         let full = std::mem::take(&mut self.out_full);
         let parts = std::mem::take(&mut self.out_parts);
+        let nothing = BTreeSet::new();
         let mut vessels = Vec::new();
         for v in self.world.vessels.values() {
             let is_full = full.contains(&v.id);
             let changed = parts.get(&v.id);
-            if !is_full && changed.is_none() {
+            let state = cp::VesselControlState {
+                sas: v.attitude.sas,
+                rcs: v.attitude.rcs,
+                control_point: v.control_point(&self.world.roster).unwrap_or(0),
+            };
+            let control_changed = self.out_control.get(&v.id) != Some(&state);
+            if !is_full && changed.is_none() && !control_changed {
                 continue;
+            }
+            // Only for vessels KSP has; the rest are sent when they appear.
+            let control = (is_full || control_changed).then(|| state.clone());
+            if let Some(s) = &control {
+                self.out_control.insert(v.id, s.clone());
             }
             vessels.push(cp::VesselOutput {
                 vessel: v.id,
                 full: is_full,
-                parts: v
-                    .parts
-                    .iter()
-                    .filter(|p| is_full || changed.is_some_and(|c| c.contains(&p.id)))
-                    .map(|p| part_output(p, ut))
-                    .collect(),
+                control,
+                parts: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, if is_full { None } else { Some(changed.unwrap_or(&nothing)) }),
             });
         }
         self.out.control.push((
@@ -2301,6 +2574,132 @@ impl Core {
         self.aero_pending.extend(built);
     }
 
+    /// Before the world advances over the step a frame ends: each vessel's
+    /// reported poses, and the answer KSP applied in that step, which the
+    /// step is booked from (control.md CTL-22). A vessel physics does not
+    /// hold, one whose structure changed, or one on a new timeline books
+    /// nothing; an `applied` KSP cannot have applied (this frame's or later)
+    /// is ignored.
+    fn book_applied(&mut self, frame: &cp::FrameInput, unpacked: &BTreeSet<VesselId>) {
+        let reports: BTreeMap<VesselId, &cp::VesselInput> = frame.vessels.iter().map(|vi| (vi.vessel, vi)).collect();
+        let mut changed = false;
+        for (id, v) in self.world.vessels.iter_mut() {
+            let mut moved = drop_stale_answers(v);
+            if unpacked.contains(id) {
+                v.attitude.poses = reported_poses(v, reports.get(id).map_or(&[][..], |vi| &vi.poses));
+                if frame.applied < frame.seq {
+                    if let Some(i) = v.attitude.sent.iter().rposition(|(seq, _)| *seq <= frame.applied) {
+                        let applied = v.attitude.sent[i].1.clone();
+                        v.attitude.sent.drain(..i);
+                        if applied != v.attitude.applied {
+                            v.attitude.applied = applied;
+                            moved = true;
+                        }
+                    }
+                }
+            } else {
+                v.attitude.poses.clear();
+                v.attitude.sent.clear();
+                moved |= std::mem::take(&mut v.attitude.applied) != Allocation::default();
+            }
+            if moved {
+                v.dirty = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.solve_dirty();
+        }
+    }
+
+    /// The player's attitude input spends stored commands (command.md
+    /// CMD-4): the input cost times its largest axis for each second held,
+    /// only while authority comes from the store, and only for input that
+    /// acts (CTL-1). Without authority it is dropped (CMD-5).
+    fn spend_on_input(&mut self, vessel: VesselId, input: &mut [f64; 6], dt: f64) {
+        let ut = self.world.ut;
+        let roster = &self.world.roster;
+        let Some(v) = self.world.vessels.get_mut(&vessel) else { return };
+        if !v.authority(roster, ut) {
+            *input = [0.0; 6];
+            return;
+        }
+        let magnitude = input.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if magnitude == 0.0 || !v.in_control(roster) || v.authority_source(roster, ut) != world::AuthoritySource::Store {
+            return;
+        }
+        if let Some(p) = v.primary_probe_mut() {
+            let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * magnitude * dt;
+            if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
+                l.spend(ut, cost);
+                self.pending.comms.insert(vessel);
+            }
+        }
+    }
+
+    /// Work out and send an answer for every vessel (control.md CTL-1 to
+    /// CTL-4): the flown vessel in control takes the player's `input` and
+    /// SAS; any other vessel physics holds, in control with SAS on, SAS; the
+    /// rest are idle. Each answer joins the vessel's answers in flight, the
+    /// parts whose settings changed are sent, and a change of authority is
+    /// told to the UI.
+    fn control_attitude(&mut self, seq: u64, unpacked: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64, delay: usize) {
+        let World { vessels, roster, kerbal_mass_kg, active_vessel, ut, .. } = &mut self.world;
+        let mut told = BTreeMap::new();
+        for (id, v) in vessels.iter_mut() {
+            drop_stale_answers(v);
+            let before = v.attitude.authority;
+            let allocation = if unpacked.contains(id) {
+                let input = (*id == *active_vessel).then_some(input);
+                attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay)
+            } else {
+                v.attitude.authority = Authority::default();
+                None
+            }
+            .unwrap_or_default();
+            if authority_moved(&before, &v.attitude.authority) {
+                self.pending.control.insert(*id);
+            }
+            // Against what KSP was last told, wherever the part was then, as
+            // it was told it: a wheel's torque in the root's axes, so a turn
+            // of the control axes resends it. A setting within the deadbands
+            // of that is not told again (`attitude::to_tell`), and the answer
+            // kept is what KSP holds: booking (CTL-22), prediction and the
+            // gimbals' linearisation all go by what KSP applies.
+            let axes = attitude::actuators::control_axes(v, roster);
+            let mut kept = Allocation::default();
+            for p in &v.parts {
+                let new = allocation.parts.get(&p.id).map(|s| on_the_wire(s, &axes));
+                let last = self.told.get(&p.id);
+                let rated = p.def().and_then(|d| d.wheel.as_ref()).map_or([0.0; 3], |w| w.torque_nm);
+                let tell = attitude::to_tell(new.as_ref(), last, rated);
+                if !attitude::same_setting(tell.as_ref(), last) {
+                    self.out_parts.entry(*id).or_default().insert(p.id);
+                }
+                if let Some(s) = tell {
+                    // The allocator's own setting where it is what is told;
+                    // what was told, about today's axes, where that stands.
+                    match allocation.parts.get(&p.id).filter(|_| new.as_ref() == Some(&s)) {
+                        Some(own) => {
+                            kept.parts.insert(p.id, own.clone());
+                        }
+                        None => {
+                            kept.parts.insert(p.id, off_the_wire(&s, &axes));
+                        }
+                    }
+                    if !s.is_idle() {
+                        told.insert(p.id, s);
+                    }
+                }
+            }
+            v.attitude.sent.push_back((seq, kept));
+            while v.attitude.sent.len() > MAX_SENT {
+                v.attitude.sent.pop_front();
+            }
+        }
+        self.told = told;
+    }
+
     /// Advance the resource simulations to `ut` and move the clock there.
     /// The groups of materialised and watched vessels every frame; the rest
     /// every frame too at ordinary rates, and at high warp once a second of
@@ -2314,7 +2713,7 @@ impl Core {
         let has_active_jobs = self.comms.jobs().iter().any(|j| j.status() == crate::comms::JobStatus::Active);
         if has_active_jobs {
             for _ in 0..256 {
-                let next = self.comms.next_event_ut();
+                let next = self.comms.next_event_ut().min(self.next_console_bound());
                 if !(next < ut && next > self.world.ut) {
                     break;
                 }
@@ -2855,6 +3254,14 @@ impl Core {
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
+            Op::ToggleSas(t) => match self.control_target(t.vessel).map(|v| v.attitude.sas) {
+                Some(on) => self.op_set_sas(self.control_target_id(t.vessel), !on),
+                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
+            },
+            Op::ToggleRcs(t) => match self.control_target(t.vessel).map(|v| v.attitude.rcs) {
+                Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
+                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
+            },
             Op::ReportInstall(r) => {
                 let outcome = self.op_report_install(r);
                 // The bodies are KSP's now, keyed by its indices: the air
@@ -3389,8 +3796,8 @@ impl Core {
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
             return Outcome::new(cp::Status::UnknownTarget, "that vessel no longer exists");
         };
-        if !v.controllable() {
-            return Outcome::new(cp::Status::Refused, format!("{} has no command part: its staging cannot be changed", v.name));
+        if !v.controllable(&self.world.roster) {
+            return Outcome::new(cp::Status::Refused, format!("{} has no core and no pilot at its controls: its staging cannot be changed", v.name));
         }
         let name = v.name.clone();
         let parts = v.parts.clone();
@@ -3441,13 +3848,32 @@ impl Core {
                 None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", launch.craft)),
             }
         };
-        self.launch_def(craft, &launch.site, &launch.crew)
+        // Its crew (CREW-2, CREW-14): the seats named, or the
+        // server's pre-fill.
+        let rows = crew::seat_rows(&self.catalog, &craft, &[]);
+        let picks: Vec<crew::SeatPick> = launch.crew.iter().map(crew::SeatPick::from).collect();
+        let seated = match self.choose_crew(&rows, (!picks.is_empty()).then_some(picks.as_slice())) {
+            Ok(seated) => seated,
+            Err(why) => return Outcome::new(cp::Status::Refused, why),
+        };
+        self.launch_def(craft, &launch.site, &crew_places(&rows, &seated))
     }
 
-    /// Launch `craft` at `site` with `crew` (or the kerbals available) and
-    /// go to flight: the one way a vessel is launched, for `Launch` and
+    /// Who sits in each of `rows`: the picks checked, or with none the
+    /// server's pre-fill.
+    fn choose_crew(&self, rows: &[crew::SeatRow], picks: Option<&[crew::SeatPick]>) -> Result<Vec<Option<String>>, String> {
+        let available = self.world.available_crew();
+        match picks {
+            None => Ok(crew::prefill(rows, &available)),
+            Some(picks) => crew::resolve(rows, picks, &available, &self.world.roster),
+        }
+    }
+
+    /// Launch `craft` at `site` with `crew` seated ((part index, seat,
+    /// name), checked by [`crew::resolve`] or chosen by [`crew::prefill`])
+    /// and go to flight: the one way a vessel is launched, for `Launch` and
     /// `LaunchMission`. Nothing changes unless it is launched.
-    fn launch_def(&mut self, craft: catalog::CraftDef, site: &str, crew: &[String]) -> Outcome {
+    fn launch_def(&mut self, craft: catalog::CraftDef, site: &str, crew: &[(usize, u32, String)]) -> Outcome {
         let kinematics = self.catalog.site(site).and_then(|site| world::launch_site(&self.bodies, site, craft.root_height, self.world.ut));
         let Some(mut kinematics) = kinematics else {
             return Outcome::new(cp::Status::Unavailable, "the catalogue has no launch site");
@@ -3462,7 +3888,6 @@ impl Core {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
-        // Its crew (CREW-2): the kerbals named, or those available.
         if let Err(e) = self.world.seat_crew(id, crew) {
             let _ = self.world.remove_vessel(id);
             return e.into();
@@ -3525,6 +3950,8 @@ impl Core {
             slots: Vec::new(),
             default_name: String::new(),
             craft: Err(String::new()),
+            seats: Vec::new(),
+            crew: Ok(Vec::new()),
         };
         let launcher = if draft.launcher.is_empty() {
             match self.world.editor.as_ref() {
@@ -3614,6 +4041,12 @@ impl Core {
                 m.craft = Err(format!("{} carries a {part}", m.launcher_title));
             }
         }
+        // Its crew, seat by seat (CREW-14, CREW-15).
+        if let Ok(craft) = &m.craft {
+            let payload_titles: Vec<String> = payloads.iter().map(|p| p.title.clone()).collect();
+            m.seats = crew::seat_rows(&self.catalog, craft, &payload_titles);
+            m.crew = self.choose_crew(&m.seats, draft.set_crew.then_some(draft_picks(draft).as_slice()));
+        }
         m
     }
 
@@ -3623,11 +4056,18 @@ impl Core {
     fn launch_setup(&self) -> tp::LaunchSetup {
         let draft = self.launch_draft.clone().unwrap_or_default();
         let m = self.mission(&draft);
-        // The editor's preview rule, on the craft as composed: it follows
-        // the root's piece at each separation, which piece "the vessel" is
-        // being a design question (issue #167).
+        // Who sits where: as chosen, or as picked where the picks are
+        // refused (the refusal is the problem).
+        let shown = match &m.crew {
+            Ok(seated) => seated.clone(),
+            Err(_) => crew::placed(&m.seats, &draft_picks(&draft)),
+        };
+        // The editor's preview rule, on the craft as composed and crewed as
+        // shown (CREW-16): it follows the root's piece at each separation,
+        // which piece "the vessel" is being a design question (issue #167).
+        let aboard: Vec<(usize, u32)> = crew_places(&m.seats, &shown).into_iter().map(|(part, seat, _)| (part, seat)).collect();
         let (stages, mass, problem) = match &m.craft {
-            Ok(craft) => match preview::craft_stages(&self.catalog, craft) {
+            Ok(craft) => match preview::craft_stages(&self.catalog, craft, &aboard) {
                 Ok((stages, mass)) => (stages, mass, String::new()),
                 // No figures; it can still be launched.
                 Err(why) => {
@@ -3637,6 +4077,42 @@ impl Core {
             },
             Err(why) => (Vec::new(), 0.0, why.clone()),
         };
+        let problem = match &m.crew {
+            Err(why) if problem.is_empty() => why.clone(),
+            _ => problem,
+        };
+        let roster = &self.world.roster;
+        let kerbal = |name: &Option<String>| name.as_ref().and_then(|n| roster.iter().find(|k| &k.name == n));
+        let vehicle = m.craft.as_ref().ok().and_then(|craft| crew::authority_warning(&self.catalog, craft, &shown, &m.seats, roster));
+        let seats: Vec<tp::LaunchSeat> = m
+            .seats
+            .iter()
+            .zip(&shown)
+            .enumerate()
+            .map(|(i, (row, name))| {
+                let mut warnings = crew::warnings(row, kerbal(name));
+                if i == 0 {
+                    warnings.extend(vehicle.clone());
+                }
+                tp::LaunchSeat {
+                    slot: row.source.0,
+                    part: row.source.1,
+                    seat: row.seat,
+                    part_title: row.part_title.clone(),
+                    payload: row.payload.clone(),
+                    title: row.title.clone(),
+                    console: row.console.map_or("", |c| c.key()).to_string(),
+                    kerbal: name.clone().unwrap_or_default(),
+                    warnings,
+                }
+            })
+            .collect();
+        let available = self
+            .world
+            .available_crew()
+            .iter()
+            .map(|k| tp::RosterKerbal { name: k.name.clone(), r#trait: k.r#trait.name().to_string(), veteran: k.veteran })
+            .collect();
         tp::LaunchSetup {
             draft: Some(draft),
             launcher_title: m.launcher_title,
@@ -3650,6 +4126,8 @@ impl Core {
             mass,
             launchable: problem.is_empty(),
             problem,
+            seats,
+            available,
         }
     }
 
@@ -3657,8 +4135,16 @@ impl Core {
     fn refresh_launch_setup(&mut self) {
         if self.launch_draft.is_some() {
             self.launch_setup = Some(self.launch_setup());
+            self.launch_roster = self.roster_state();
             self.pending.launch_setup = true;
         }
+    }
+
+    /// What the Launch dialog depends on of the roster: each kerbal's
+    /// name, whether alive, whether available.
+    fn roster_state(&self) -> Vec<(String, bool, bool)> {
+        let available: BTreeSet<&str> = self.world.available_crew().iter().map(|k| k.name.as_str()).collect();
+        self.world.roster.iter().map(|k| (k.name.clone(), k.fate == world::Fate::Alive, available.contains(k.name.as_str()))).collect()
     }
 
     fn op_set_launch_draft(&mut self, mut draft: tp::LaunchDraft) -> Outcome {
@@ -3680,9 +4166,44 @@ impl Core {
                 }
             }
         }
+        self.keep_crew(&mut draft);
         self.launch_draft = Some(draft);
         self.refresh_launch_setup();
         Outcome::ok()
+    }
+
+    /// The player's picks carried into a new draft (CREW-14).
+    /// Another launcher: the pre-fill again. Otherwise each pick of a seat
+    /// the vehicle still has is kept; the seats of a payload that changed
+    /// are pre-filled from the kerbals no pick has taken.
+    fn keep_crew(&self, draft: &mut tp::LaunchDraft) {
+        let Some(old) = self.launch_draft.as_ref() else { return };
+        if old.launcher != draft.launcher {
+            draft.crew.clear();
+            draft.set_crew = false;
+            return;
+        }
+        if !draft.set_crew {
+            return;
+        }
+        let changed: BTreeSet<u32> =
+            (0..old.payloads.len().max(draft.payloads.len())).filter(|&i| old.payloads.get(i) != draft.payloads.get(i)).map(|i| i as u32 + 1).collect();
+        draft.crew.retain(|p| !changed.contains(&p.slot));
+        let probe = tp::LaunchDraft { set_crew: false, crew: Vec::new(), ..draft.clone() };
+        let m = self.mission(&probe);
+        draft.crew.retain(|p| m.seats.iter().any(|r| r.source == (p.slot, p.part) && r.seat == p.seat));
+        if changed.is_empty() {
+            return;
+        }
+        let taken: BTreeSet<&str> = draft.crew.iter().map(|p| p.kerbal.as_str()).collect();
+        let available: Vec<&world::Kerbal> = self.world.available_crew().into_iter().filter(|k| !taken.contains(k.name.as_str())).collect();
+        let rows: Vec<crew::SeatRow> = m.seats.into_iter().filter(|r| changed.contains(&r.source.0)).collect();
+        let filled = crew::prefill(&rows, &available);
+        for (row, name) in rows.iter().zip(filled) {
+            if let Some(kerbal) = name {
+                draft.crew.push(tp::SeatPick { slot: row.source.0, part: row.source.1, seat: row.seat, kerbal });
+            }
+        }
     }
 
     /// The dialog closed: nothing is being set up, and LAUNCH_SETUP goes
@@ -3707,6 +4228,10 @@ impl Core {
             Ok(craft) => craft,
             Err(why) => return Outcome::new(cp::Status::Refused, why),
         };
+        let crew = match &mission.crew {
+            Ok(seated) => crew_places(&mission.seats, seated),
+            Err(why) => return Outcome::new(cp::Status::Refused, why.clone()),
+        };
         let key = self.launcher_key(&draft.launcher);
         let kept = (self.world.editor.clone(), self.history.clone(), self.saved.clone(), self.world.next_part_id);
         // From the space centre the launcher's file becomes the editor's
@@ -3730,7 +4255,7 @@ impl Core {
                 Err(why) => return Outcome::new(cp::Status::Refused, format!("The craft file {} cannot be read: {why}", draft.launcher)),
             }
         }
-        let outcome = self.launch_def(craft, "LaunchPad", &[]);
+        let outcome = self.launch_def(craft, "LaunchPad", &crew);
         if outcome.status != cp::Status::Ok {
             let (editor, history, saved, next) = kept;
             self.world.editor = editor;
@@ -3814,6 +4339,8 @@ impl Core {
                     tracking: s.tracking,
                     deploy_animation: s.deploy.as_ref().map(|d| d.animation.clone()).unwrap_or_default(),
                 }),
+                rcs_transform: p.rcs.as_ref().map(|r| r.thruster_transform.clone()).unwrap_or_default(),
+                gimbal_transform: p.engine.as_ref().and_then(|e| e.gimbal.as_ref()).map(|g| g.transform.clone()).unwrap_or_default(),
                 antenna_deploy_animation: p
                     .antenna
                     .as_ref()
@@ -3959,20 +4486,32 @@ impl Core {
             self.redefine(&changed, false);
         }
         let mut taken = 0;
+        let mut actuated = BTreeSet::new();
         for g in &report.parts {
+            match actuator_geometry(g) {
+                Some(a) => {
+                    if self.catalog.set_actuator_geometry(&g.name, a) {
+                        actuated.insert(g.name.clone());
+                    }
+                }
+                None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
+            }
             let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if self.catalog.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
                 taken += 1;
             }
         }
         if !report.parts.is_empty() {
-            let deployable: BTreeSet<String> = self
+            // Parts hold their definition: the deployable ones and those
+            // whose actuators KSP described take the new one.
+            let mut redefined: BTreeSet<String> = self
                 .catalog
                 .parts()
                 .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
                 .map(|d| d.name.clone())
                 .collect();
-            self.redefine(&deployable, true);
+            redefined.append(&mut actuated);
+            self.redefine(&redefined, true);
             self.comms.invalidate();
         }
         log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
@@ -4572,11 +5111,14 @@ impl Core {
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
+            Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
+            Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
             Op::SetExperimentEnabled(c) => self.op_set_experiment_enabled(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
             Op::SetAntennaRelay(c) => self.op_set_antenna_relay(&c),
             Op::SetPartShape(c) => self.op_document(|doc, _| doc.set_part_shape(c.part, &c.dims)),
+            Op::SetSeatTitle(c) => self.op_document(|doc, _| doc.set_seat_title(c.part, c.seat, &c.title)),
             Op::Quicksave(_) => return self.op_save(QUICKSAVE, origin),
             Op::Quickload(_) => self.op_load(QUICKSAVE),
             Op::LoadGame(_) if self.refusal().is_some() => {
@@ -4723,6 +5265,45 @@ impl Core {
         Outcome::ok()
     }
 
+    /// The vessel a switch is for: `vessel`, or the active one for 0.
+    fn control_target_id(&self, vessel: VesselId) -> VesselId {
+        if vessel == 0 { self.world.active_vessel } else { vessel }
+    }
+
+    fn control_target(&self, vessel: VesselId) -> Option<&world::Vessel> {
+        self.world.vessels.get(&self.control_target_id(vessel))
+    }
+
+    /// Switch SAS on or off (control.md CTL-7). On, it holds the attitude
+    /// the vessel has now (CTL-9).
+    fn op_set_sas(&mut self, vessel: VesselId, on: bool) -> Outcome {
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        if v.attitude.sas == on {
+            return Outcome::ok();
+        }
+        v.attitude.sas = on;
+        v.attitude.hold = on.then_some(v.kinematics.rotation);
+        v.attitude.integral = [0.0; 3];
+        v.dirty = true;
+        self.pending.control.insert(vessel);
+        Outcome::ok()
+    }
+
+    /// Switch RCS on or off (control.md CTL-11).
+    fn op_set_rcs(&mut self, vessel: VesselId, on: bool) -> Outcome {
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        if v.attitude.rcs != on {
+            v.attitude.rcs = on;
+            v.dirty = true;
+            self.pending.control.insert(vessel);
+        }
+        Outcome::ok()
+    }
+
     /// Extend or retract folding radiators (thermal.md THERM-3).
     fn op_set_radiator_deployed(&mut self, c: &tp::SetRadiatorDeployed) -> Outcome {
         if c.parts.is_empty() {
@@ -4769,7 +5350,7 @@ impl Core {
         let Some(v) = self.world.vessels.get_mut(&vid) else {
             return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
         };
-        let controllable = v.controllable();
+        let controllable = v.controllable(&self.world.roster);
         let name = v.name.clone();
         let Some(p) = v.part_mut(c.part) else {
             return Outcome::new(cp::Status::UnknownTarget, format!("no part {}", c.part));
@@ -4784,7 +5365,7 @@ impl Core {
             return Outcome::new(cp::Status::Refused, format!("{} has not been staged", p.title()));
         }
         if !controllable {
-            return Outcome::new(cp::Status::Refused, format!("{name} has no command part: its engines cannot be commanded"));
+            return Outcome::new(cp::Status::Refused, format!("{name} has no core and no pilot at its controls: its engines cannot be commanded"));
         }
         if p.shut_down == !c.running {
             return Outcome::ok();
@@ -4964,4 +5545,25 @@ impl Core {
         }
         Outcome::ok()
     }
+}
+
+/// The actuator geometry of one part's report; `None` when a number in it
+/// is not finite (the report's actuators are then ignored for that part).
+fn actuator_geometry(g: &cp::PartGeometry) -> Option<crate::catalog::ActuatorGeometry> {
+    use crate::catalog::{ActuatorGeometry, GimbalGeometry, Nozzle};
+    let v = |v: &cp::Vec3d| [v.x, v.y, v.z];
+    let nozzle = |n: &cp::Nozzle| Nozzle { position: n.position.as_ref().map_or([0.0; 3], v), direction: n.direction.as_ref().map_or([0.0; 3], v) };
+    let finite = |n: &Nozzle| n.position.iter().chain(&n.direction).all(|x| x.is_finite());
+    let rcs_nozzles: Vec<Nozzle> = g.rcs_nozzles.iter().map(nozzle).collect();
+    let thrusts: Vec<Nozzle> = g.thrusts.iter().map(nozzle).collect();
+    let gimbal = g.has_gimbal.then(|| GimbalGeometry {
+        pivot: g.gimbal_pivot.as_ref().map_or([0.0; 3], v),
+        x: g.gimbal_x.as_ref().map_or([0.0; 3], v),
+        y: g.gimbal_y.as_ref().map_or([0.0; 3], v),
+    });
+    let control_rotation = g.has_control.then(|| g.control_rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]));
+    let ok = rcs_nozzles.iter().chain(&thrusts).all(finite)
+        && gimbal.iter().all(|b| b.pivot.iter().chain(&b.x).chain(&b.y).all(|x| x.is_finite()))
+        && control_rotation.iter().all(|q| q.iter().all(|x| x.is_finite()));
+    ok.then_some(ActuatorGeometry { rcs_nozzles, thrusts, gimbal, control_rotation })
 }

@@ -172,7 +172,7 @@ describe('LAUNCH', () => {
     expect(button('Launch').disabled).toBe(false);
     button('Launch').click();
     await until('the dialog', () => dialog() !== null && s.host.world.launchDraft !== undefined);
-    expect(s.host.world.launchDraft).toEqual({ launcher: '', payloads: [], name: '' });
+    expect(s.host.world.launchDraft).toEqual({ launcher: '', payloads: [], name: '', crew: [], setCrew: false });
     expect(clean(dialog()!.textContent)).toContain('has no Payload part: it is launched as it is.');
     expect(s.host.world.editorActions).toEqual([]);
   });

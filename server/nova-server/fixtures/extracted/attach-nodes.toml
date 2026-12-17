@@ -12,6 +12,11 @@ nodes = [
 ]
 
 [[attach_nodes]]
+part = "RCSblock.01.small"
+nodes = []
+surface = { position = [0.0, 0.0, 0.0], orientation = [0.625, 0.0, 0.0], size = 1 }
+
+[[attach_nodes]]
 part = "batteryBankMini"
 nodes = [
   { id = "top", kind = "stack", position = [0.0, 0.1, 0.0], orientation = [0.0, 1.0, 0.0], size = 0 },
@@ -75,3 +80,8 @@ nodes = [
   { id = "bottom", kind = "stack", position = [0.0, -0.1870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },
   { id = "top", kind = "stack", position = [0.0, 0.1870818, 0.0], orientation = [0.0, 1.0, 0.0], size = 0 },
 ]
+
+[[attach_nodes]]
+part = "radialRCSTank"
+nodes = []
+surface = { position = [0.0, 0.0, 0.22], orientation = [0.0, 0.0, -1.0], size = 1 }

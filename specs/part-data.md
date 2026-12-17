@@ -26,6 +26,7 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 |---|---|
 | A part's Nova design (mass, tanks, engines, every component) | Its definition in `data/Parts`. A mass or contents patch by another mod does not reach a Nova part, by design. Where a mod changes what a stock part *is* (the Oscar-B under ReStock Plus, patched to 18 units and 11.25 kg to fit its smaller model), the definition is a design decision to make for that install. |
 | Resources (density, boil-off, boiling point, latent heat) | `data/Resources/Nova.toml` (§4). |
+| A kerbal's mass | `data/Crew/kerbal.toml` (`[kerbal] mass_kg`, `design/crew.md` CREW-16): 45 kg, stock's figure for a kerbal in a suit. Stock's own crew and inventory mass add nothing. |
 | The definition format | The head of `server/nova-server/src/defs.rs`, which documents every key. |
 | That a part exists, and under which name | **KSP's report** (`ReportInstall`, `LoadedPart.name`): the post-patch truth. A definition is matched to `AvailablePart.name`, so a cloned or renamed part is defined under the name it ends up with, and a deleted one is a warning. The raw `PART` files are only the offline answer, before KSP connects. |
 | A part's title | **KSP's report** (`AvailablePart.title`, already localised and patched). The files (`title`, through the localisation dictionary) only offline. |
@@ -33,8 +34,9 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 | A part's bounding box, per variant | KSP's report (`LoadedPart.bounds`), from the prefab's renderers; for the payload envelope check (`design/payloads.md` PAY-17). |
 | Transform names the client acts on (`engine.thrust_transform`, `engine.gimbal.transform`, `rcs.thruster_transform`, the solar and deploy names) | **KSP's report**: the client reads them from the prefab's stock modules *before* it strips them, and they override the definition's. The definition's value is the fallback for a part with no such stock module. ReStock renames these on stock engines in memory; the old design copied them at load for the same reason. |
 | Whether a part is offered to the player (`category`, `TechHidden`), and career data | KSP's report, not the files, when the server needs them (an editor part list, a tech tree). ReStock Plus hides some of its parts only in memory. Career data: §11, question 18. |
-| Temperature limits (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces | KSP physics: they stay in the `PART` config and in KSP. |
-| A part's outer shape, per variant and per state where it changes shape | **KSP's model files** (`.mu`), read by the server; which meshes make the part and where they sit, **KSP's report** (`ReportPartGeometry`); offline, the `PART` config's `MODEL` nodes. The server builds a vessel's aerodynamics from it (`architecture.md` §5.8). Stock's drag cubes are not used. |
+| Crash tolerance, breaking forces | KSP physics (contact and joints): they stay in the `PART` config and in KSP. |
+| Temperature limits (`maxTemp`, `skinMaxTemp`) | KSP's report, from the compiled prefabs: the limits the server's heating works from (architecture D27). |
+| A part's outer shape, per variant and per state where it changes shape | **KSP's model files** (`.mu`), read by the server; which meshes make the part and where they sit, **KSP's report** (`ReportPartGeometry`); offline, the `PART` config's `MODEL` nodes. The server builds a vessel's aerodynamics from it (`architecture.md` D28, §5.8). Stock's drag cubes are not used. |
 | Aerodynamic figures: a wing's planform, a canopy's area and drag coefficient, a part's aerodynamic strength | Nova's definition files (`[wing]`, `[parachute]`, `[aero]`; §9.1). Never stock's `ModuleLiftingSurface` or `ModuleControlSurface` values. |
 
 **The rule: for anything about a part that KSP knows, KSP's report at `ReportInstall` is the truth, because it is taken from the compiled prefabs after every patch; the raw files are the offline fallback for when no KSP is connected, exactly as extracted attach nodes are.** The server reads raw `.cfg` files (through `ksp-cfg`) only for what it needs before KSP speaks. Dry mass, resources and modules are never read from them: they are Nova's (D20).
@@ -85,7 +87,7 @@ What stock's resources are to Nova:
 | IntakeAir | Nothing: the jets have no design. |
 | Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (decision 7); heat shields have no design (§11, question 16). |
 
-**Resources stock lacks.** **Heat** is a resource of Nova's, carried by the RTG, radiator and ion-engine definitions; stock's own part-temperature model stays in KSP. **Life support** (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design yet; a crewed pod is supported without it (decision 8).
+**Resources stock lacks.** **Heat** is a resource of Nova's, carried by the RTG, radiator and ion-engine definitions. Part temperatures and re-entry heating are the server's too (architecture D27), from the limits KSP reports. **Life support** (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design yet; a crewed pod is supported without it (decision 8).
 
 ## 5. Tanks
 
@@ -206,11 +208,11 @@ What the Nova module does in KSP, and what crosses the protocol. "Server → cli
 
 | Area | The Nova module does | Server → client | Client → server |
 |---|---|---|---|
-| `gimbal` | Rotates the gimbal transforms (names from the part's definition, overridden by KSP's report) before applying thrust | `PartOutput.gimbal` | Controls |
+| `gimbal` | Rotates the gimbal transforms (names from the part's definition, overridden by KSP's report) to the server's deflection before applying thrust; computes nothing | `PartOutput.gimbal` | the gimbal's pivot and axes (`ReportPartGeometry`); the part's flexed pose and which answer was applied (`FrameInput`) |
 | `engine-fx` | Drives the part's `EFFECTS` (`running`, `engage`, `flameout`, …) from thrust fraction and transitions *of state it is shown*, never of events; implements `IEngineStatus` and `IThrustProvider` so that kept `FXModuleAnimateThrottle` and `ModuleSurfaceFX` work unchanged (§8.3) | thrust fraction; ignited/flamed-out flags | – |
-| `rcs` | Applies force at each thruster transform; per-nozzle effect power | `PartOutput.rcs_throttles` | `Controls.rcs_translation`; RCS on/off |
-| `reaction-wheel` | `part.AddTorque` | `PartOutput.wheel_torque` | Controls |
-| `sas` | Reports the SAS level stock's autopilot asks the vessel for (stock sums `ModuleSAS.SASServiceLevel` through `PartValues`); stock's autopilot computes the demand | SAS level per command part (static: `SimulatedPart`) | SAS mode, for saves (arch §8) |
+| `rcs` | Applies each nozzle's force at its thruster transform, at the server's throttle; per-nozzle effect power; computes nothing | `PartOutput.rcs_throttles`; the vessel's RCS switch, for its lamp | each nozzle's position and direction (`ReportPartGeometry`); the part's flexed pose and which answer was applied (`FrameInput`); stock's RCS key as a command (`ToggleRcs`) |
+| `reaction-wheel` | `part.AddTorque` of the server's torque | `PartOutput.wheel_torque` | the part's flexed pose and which answer was applied (`FrameInput`) |
+| `sas` | Nothing: SAS, its mode and the demand are the server's (arch D23, `design/control.md`), and stock's autopilot is switched off. KSP shows the SAS lamp and controls from the server's control point | the vessel's SAS switch, its mode and its control point | the player's raw stick and translation (`Controls`); stock's SAS key as a command (`ToggleSas`); the control point's reference direction (`ReportPartGeometry`) |
 | `jettison` | Shows the shroud while the server says the node below is occupied and the shroud not yet shed; on shedding, spawns the mesh as a physics object (cosmetic debris, never a vessel) | shroud state per part | – |
 | `decoupler-radial`, `decoupler-omni` | Separates as a stack decoupler does, with a direction and one or two joints | `Separate`; the impulse direction | – |
 | `engine-plate` | Applies the node set the craft chose; scales the shroud | variant / node set in the vessel definition | attach nodes per set in `ReportInstall` |
@@ -218,7 +220,7 @@ What the Nova module does in KSP, and what crosses the protocol. "Server → cli
 | `parachute` | Runs deployment and animation; decides *when* (pressure, altitude, speed: KSP physics); its drag is the canopy's in the server's aerodynamic model (`design/aero.md` AERO-16) | armed / cut, min pressure and deploy altitude settings | events: semi-deployed, deployed, cut, destroyed |
 | `deploy` | Samples the animation at the server's fraction | a `Ramp` per deployable (position, rate, bounds) | breakage (`PartDestroyed` or a "deployable broken" event) |
 | `solar-deploy` | As `deploy`, plus aims the pivot at the sun (pure rendering) | deploy ramp | sun exposure fraction where part shadowing matters |
-| `control-surface` | Rotates the surface's transform to the deflection it is sent; its forces are the server's aerodynamic model's (`architecture.md` §5.8) | deflection per surface; flap and spoiler settings, authority | – |
+| `control-surface` | Poses the surface at the server's deflection and deploy state; its forces are the server's aerodynamic model's (`architecture.md` D27, D28, §5.8) | deflection per surface; flap and spoiler settings, deploy state, authority | – |
 | `legs`, `wheels` | Leaves the wheel collider and suspension to kept stock modules; sets deployed state, brake, steer, motor torque limit | deploy ramp; motor enable and power limit; brake | broken/repaired; motor power actually used, each frame while driving |
 | `docking` | Acquire forces, latch joint; undock impulse | `Separate` for undock; port state (ready, disabled, acquiring) | `VesselsDocked` |
 | `grapple` | Creates the attach node at the contact point | as docking, plus pivot lock | `VesselsDocked` with a surface point instead of a port |
@@ -244,9 +246,9 @@ The verdicts, checked against the decompiled source (counts of `[KSPEvent]`, `[K
 
 | Module | Events | Actions | PAW fields | Persistent | Resource calls | Verdict |
 |---|---:|---:|---:|---:|---:|---|
-| `ModuleLiftingSurface` | 0 | 0 | 0 | 0 | 0 | **Strip.** Lift, body lift included, is the server's aerodynamic model's (`architecture.md` §5.8). |
-| `ModuleAnimateHeat` | 0 | 0 | 0 | 0 | 0 | **Keep.** Reads `Part.temperature`, which stays KSP's. |
-| `ModuleConductionMultiplier` | 0 | 0 | 0 | 0 | 0 | **Keep.** A constant in stock's conduction. |
+| `ModuleLiftingSurface` | 0 | 0 | 0 | 0 | 0 | **Strip.** Lift, body lift included, is the server's aerodynamic model's (`architecture.md` D27, D28, §5.8). |
+| `ModuleAnimateHeat` | 0 | 0 | 0 | 0 | 0 | **Keep.** Reads `Part.temperature`, which the client sets from the server's heating (architecture D27). |
+| `ModuleConductionMultiplier` | 0 | 0 | 0 | 0 | 0 | **Keep**, as data: a conduction constant KSP reports for the server's heating (architecture D27). |
 | `FXModuleLookAtConstraint`, `FXModuleConstrainPosition` | 0 | 0 | 0 | 0 | 0 | **Keep.** Model rigging: without them leg pistons and gimbal actuators detach visually. |
 | `ModuleMirrorPlacement` | 0 | 0 | 0 | 0 | 0 | **Keep.** Editor only. |
 | `ModuleDragModifier` | 0 | 0 | 0 | 0 | 0 | **Strip.** It modifies drag cubes, which are not used. |
@@ -291,7 +293,7 @@ The ones that must not be kept: `ModuleControlSurface` has 14 actions, 6 PAW fie
 
 Each of these is a question of scope or of where a boundary falls, not of technique:
 
-- **`ModuleAblator` (heat shields).** Stock computes ablation from skin temperature, which is KSP's part-thermal physics, and subtracts Ablator, which is a resource. Either the client reports consumption (a store the server owns and physics drains, like a part destroyed by physics), or re-entry heating moves to the server (it cannot: it needs the airflow), or Ablator stops being a resource and becomes KSP-side part state that the server only saves. §11, question 16.
+- **`ModuleAblator` (heat shields).** Stock computes ablation from skin temperature and subtracts Ablator, which is a resource. Skin temperature, re-entry heating and the airflow behind them are the server's (architecture D27), so ablation is the server's as well: Ablator is a store the server owns and its heating drains. The module is not kept. §11, question 16.
 - **ISRU** (drills, converters, scanners): deferred (decision 7). As stock models it: Ore everywhere, a drill, one converter with four recipes, scanners that gate a map overlay, core heat that sets efficiency. Converters are ordinary processes. Everything else (a resource map per body, scanning, asteroid mining) is a game-design question.
 - **Inventories and EVA construction** (`ModuleInventoryPart`, `ModuleCargoPart`, ground parts): deferred (decision 7). Stock 1.11+ lets a kerbal carry parts and build with them. In Nova terms stored parts are mass in a container and construction is a structure change made in flight by the client. Deployed science (Breaking Ground) depends on it.
 - **Deployed science**, **asteroids and comets** (the Sentinel, and the asteroid and comet body parts), **fireworks**, **`FlagSite`** (planted flags are vessels in stock): scope; asteroids, fireworks and flags are deferred (decision 7).
@@ -307,10 +309,12 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | Key | For |
 |---|---|
 | `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank volume the craft divides (§5), checked against the `[[tank]]`s and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty (`design/tanks.md` TANK-29). |
+| `[kerbal]`: `mass_kg` | What one seated kerbal adds to their part (`data/Crew/kerbal.toml`, one file). |
 | `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. |
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
-| `[rcs]`, `[reaction_wheel]`, `[probe]`, `crew_capacity` | Attitude hardware, the probe's stored-command ledger and SAS level, seats. |
+| `[rcs]`, `[reaction_wheel]`, `[probe]` | Attitude hardware, the probe's stored-command ledger and SAS level. |
+| `[[seat]]`: `console`, `remote_command_bytes_per_s` | A crewed part's seats, in order (a seat is addressed by its index). `console` is what the seat faces: `flight` (Flight Controls), `engineering` (an Engineering Console, `design/crew.md` CREW-12) or `remote` (a Remote Console, which must give the `remote_command_bytes_per_s` a pilot there generates, `design/command.md` CMD-9; no other seat may); absent, a plain seat. A part without `[[seat]]` tables has no seats. |
 | `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's test load, a debugging aid and not a player feature. |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
@@ -326,12 +330,11 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 
 ### 9.2 Proposed additions
 
-Proposed, not decided. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are of stock's configs. Where §9.1 already has a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `crew_capacity`, `explosive_node`, the solar attributes), the §9.1 form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' attributes, variants, career data.
+Proposed, not decided. One file is shown with every proposal at once; the numbers in the new tables are illustrative, the counts in the comments are of stock's configs. Where §9.1 already has a table under another name (`[engine.gimbal]`, `[rcs]`, `[reaction_wheel]`, `[[seat]]`, `explosive_node`, the solar attributes), the §9.1 form is the one in force and what remains proposed is the rest: per-engine tables and modes, pressure and velocity curves, throttle limits, alternators, tanks that start part-full or are private to their part, intakes, the command table, deployables as things of their own, lights' attributes, variants, career data.
 
 ```toml
 part = "liquidEngine2.v2"
 dry_mass_kg = 1500
-crew_capacity = 0                 # NEW. Seats. (21 parts)
 physicsless = false               # NEW? See below.
 
 # NEW: career data, or leave it in KSP's config (owner, §11).
@@ -427,7 +430,8 @@ cost = -50
 - **Drag cubes and a part's shape.** Drag cubes are stock's and are not used. A part's shape is KSP's model, read from its files as KSP assembles it (`architecture.md` §5.8), never written down.
 - **`physicsless`.** Parts with `PhysicsSignificance = 1` get no rigid body from KSP, which adds their mass to the parent. The server states each part's mass through `IPartMassModifier`; if stock does not move a physicsless part's Nova-stated mass to its parent correctly, the server needs the flag to fold the mass in itself (§11, question 21).
 - **Crossfeed, `fuelCrossFeed`**: replaced by staging-derived reach (D8).
-- **Temperature limits** (`maxTemp`, `skinMaxTemp`), crash tolerance, breaking forces: KSP physics; they stay in the `PART` config.
+- **Temperature limits** (`maxTemp`, `skinMaxTemp`) stay in the `PART` config: KSP reports them and the server's heating reads them (architecture D27).
+- **Crash tolerance, breaking forces**: KSP physics (contact and joints); they stay in the `PART` config.
 
 ## 10. Decisions
 
@@ -455,7 +459,7 @@ Decided by the owner, 2026-12-10:
 | 13 | **What the old data left half-done**: stock propellant left on pods and probes, the OKTO2's missing antenna and battery, default tank contents that only kerolox can burn. The findings are listed in the census (`tools/stock-census/README.md`, "Left half-done"). | Design decisions, one file each. |
 | 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (§7). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
-| 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
+| 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Neither: a server store drained by the server's own re-entry heating (architecture D27). |
 | 17 | **Parachute drag**: *answered* by `design/aero.md` AERO-16: the canopy's area and drag coefficient in the definition, in the server's aerodynamic model; deployment state and timing on the server. | – |
 | 18 | **Career data** (`TechRequired`, `entryCost`, `cost`). Server definitions, or reported by KSP? | Reported by KSP (§2) until Nova has its own tech tree. |
 | 19 | **ReStock Plus definitions on an install without it**: each is a "part not loaded" warning. | Downgrade "part not loaded" from a warning for definitions under a directory named for a mod that is not installed, or ship them apart. |

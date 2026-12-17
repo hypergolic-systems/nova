@@ -22,6 +22,7 @@ ksp-cfg = { path = "../ksp-cfg" }
 ksp-mu = { path = "../ksp-mu" }
 log.workspace = true
 nova-aero = { path = "../nova-aero" }
+nova-highs = { path = "../nova-highs" }
 nova-proto = { path = "../nova-proto" }
 nova-sim = { path = "../nova-sim" }
 nova-solver = { path = "../nova-solver" }
@@ -41,4 +42,8 @@ tungstenite.workspace = true
 
 [[bench]]
 name = "threads"
+harness = false
+
+[[bench]]
+name = "attitude"
 harness = false

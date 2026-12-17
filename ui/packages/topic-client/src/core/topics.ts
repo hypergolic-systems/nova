@@ -24,6 +24,7 @@ import {
   type VesselThermal,
   type VesselCrew,
   type VesselScience,
+  type VesselControl,
   type VesselOrbit,
   type VesselStaging,
   type VesselStructure,
@@ -143,6 +144,10 @@ export const VesselCrewTopic: TopicDef<VesselCrew, 'crew'> =
 /** A vessel's instruments, stored files and transmission home (specs/design/science.md SCI-9). Never a delta. */
 export const VesselScienceTopic: TopicDef<VesselScience, 'science'> =
   plain(TopicKind.VESSEL_SCIENCE, 'vessel', 'science');
+
+/** How a vessel is flown: SAS, RCS, control point, authority (specs/design/control.md). Never a delta. */
+export const VesselControlTopic: TopicDef<VesselControl, 'control'> =
+  plain(TopicKind.VESSEL_CONTROL, 'vessel', 'control');
 
 /** The celestial bodies, as KSP reported them. Never a delta. */
 export const BodiesTopic: TopicDef<BodyList, 'bodies'> =

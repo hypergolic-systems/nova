@@ -23,6 +23,13 @@
 //!
 //! These four have no rest poses: nothing draws them.
 //!
+//! `attitude`: everything attitude control acts with
+//! (specs/design/control.md). A wheel probe core over a hydrazine tank
+//! with four RCS blocks around it at right angles, a cryogenic tank below,
+//! and a gimballed engine mounted a tenth of a metre off the stack's axis,
+//! so that its thrust misses the centre of mass. Firing order: the engine.
+//! Its parts are at explicit rest poses ([`placed`]).
+//!
 //! On stock parts (Nova's definitions for them, `data/Parts/Stock`):
 //!
 //! `slice`: the vertical slice's craft, a single stack. OKTO probe core,
@@ -34,6 +41,15 @@
 //! their attach nodes, as the editor would stack them: the nodes KSP
 //! reported, or, with no KSP, the ones extracted from it earlier. Without
 //! either the craft is not offered.
+//!
+//! `attitude-stock`: everything attitude control acts with, on stock parts,
+//! for flying it in KSP. OKTO probe core (its wheel), FL-T400 tank, LV-T45
+//! (its gimbal), four RV-105 blocks around the tank's upper end at right
+//! angles, and a Stratus-V hydrazine tank on the tank's side, between two
+//! of them, so that the centre of mass is off the engine's thrust line.
+//! Firing order: the engine. The stack is placed by attach nodes as
+//! `slice` is; the radial parts as stock's editor puts a part on a
+//! surface ([`on_surface`]).
 
 use nova_proto::save as pb;
 
@@ -41,6 +57,7 @@ use crate::catalog::{Catalog, CraftDef, CraftPart, Placement, TankDef, TIER_MLI}
 use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
+pub const ATTITUDE_STOCK: &str = "attitude-stock";
 
 /// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
 /// the LV-909's 4:5 by volume, in round numbers.
@@ -87,7 +104,20 @@ fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default() }
+    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
+}
+
+/// A part at rest pose `at`: stock's `orgPos` (KSP part axes, Y up the
+/// stack) relative to the root, unturned.
+fn placed(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3]) -> CraftPart {
+    CraftPart {
+        placement: Placement {
+            org_pos: Some(pb::Vec3 { x: at[0], y: at[1], z: at[2] }),
+            org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+            attachment: None,
+        },
+        ..part(name, parent, stage)
+    }
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -130,11 +160,64 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
             tanks: None,
             antenna_relay: false,
             shape: Default::default(),
+            seat_titles: crate::craft::default_seat_titles(def), source: (0, 0),
         });
         previous = Some(def);
     }
     craft.root_height = root_height_from_nodes(catalog, &craft.parts);
     Some(craft)
+}
+
+/// A part put on the side of `parent` (a cylinder about its stack axis)
+/// as stock's editor attaches one by its surface node: facing out at
+/// `azimuth` radians from the parent's +X toward its +Z, `height` metres
+/// up the parent's axis from its origin. The parent's radius is where its
+/// own surface node is (KSP's report). Stock turns the part by
+/// `LookRotation(normal, up) * LookRotation(srfAttach.orientation, up)` and
+/// puts its node on the surface (EditorLogic, surface attachment). `None`
+/// if either part has no surface node, or the child's faces out of the
+/// horizontal plane (a turn about the stack axis is all this does).
+pub fn on_surface(catalog: &Catalog, craft: &CraftDef, parent: usize, name: &str, azimuth: f64, height: f64, stage: Option<usize>) -> Option<CraftPart> {
+    let base = craft.parts.get(parent)?;
+    let radius = {
+        let n = catalog.part(&base.part)?.surface_node.as_ref()?;
+        (n.position[0].powi(2) + n.position[2].powi(2)).sqrt()
+    };
+    let def = catalog.part(name)?;
+    let node = def.surface_node.as_ref()?;
+    let o = node.orientation;
+    if o[1].abs() > 1e-6 {
+        return None;
+    }
+    // Unity's LookRotation(f, up) with f level is a turn about +Y taking
+    // +Z to f: by atan2(f.x, f.z).
+    let normal = [azimuth.cos(), 0.0, azimuth.sin()];
+    let turn = normal[0].atan2(normal[2]) + o[0].atan2(o[2]);
+    let q = [0.0, (turn / 2.0).sin(), 0.0, (turn / 2.0).cos()];
+    let node_at = rotate(q, node.position);
+    // As the editor reports it (Editor.cs): the node's orientation, turned
+    // with the part, reversed.
+    let facing = rotate(q, o);
+    let length = (facing[0] * facing[0] + facing[2] * facing[2]).sqrt();
+    let reported_normal = [-facing[0] / length, 0.0, -facing[2] / length];
+    let at = base.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+    let position = [at[0] + radius * normal[0] - node_at[0], at[1] + height - node_at[1], at[2] + radius * normal[2] - node_at[2]];
+    let v3 = |v: [f64; 3]| pb::Vec3 { x: v[0] as f32, y: v[1] as f32, z: v[2] as f32 };
+    Some(CraftPart {
+        placement: Placement {
+            org_pos: Some(v3(position)),
+            org_rot: Some(pb::Quat { x: q[0] as f32, y: q[1] as f32, z: q[2] as f32, w: q[3] as f32 }),
+            attachment: Some(pb::Attachment {
+                parent_node_index: -1,
+                child_node_index: -1,
+                // In the parent's axes.
+                srf_attach_pos: Some(v3([position[0] - at[0], position[1] - at[1], position[2] - at[2]])),
+                srf_attach_normal: Some(v3(reported_normal)),
+            }),
+        },
+        seat_titles: crate::craft::default_seat_titles(def),
+        ..part(&def.name, Some(parent), stage)
+    })
 }
 
 /// Add every known craft the catalogue has the parts for.
@@ -195,9 +278,29 @@ pub fn add_known(catalog: &mut Catalog) {
             ],
         ),
     ];
-    for (name, title, parts) in fixtures {
+    let attitude = (
+        "attitude",
+        "Nova Attitude",
+        vec![
+            placed("wheelCore", None, None, [0.0, 0.0, 0.0]),
+            placed("monoTank", Some(0), None, [0.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [1.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [0.0, -1.0, 1.0]),
+            placed("rcsBlock", Some(1), None, [-1.0, -1.0, 0.0]),
+            placed("rcsBlock", Some(1), None, [0.0, -1.0, -1.0]),
+            placed("cryoTank", Some(1), None, [0.0, -2.5, 0.0]),
+            placed("gimbalEngine", Some(6), Some(0), [0.1, -4.0, 0.0]),
+        ],
+    );
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
-            catalog.insert_craft(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height: 0.0 });
+            // Each part is new: its seats are titled from their consoles.
+            for p in &mut parts {
+                p.seat_titles = catalog.part(&p.part).map(|d| crate::craft::default_seat_titles(d)).unwrap_or_default();
+            }
+            // Only a craft with rest poses has a shape to stand on.
+            let root_height = if parts.iter().any(|p| p.placement.org_pos.is_some()) { root_height_from_nodes(catalog, &parts) } else { 0.0 };
+            catalog.insert_craft(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height });
         }
     }
     let slice = stack(
@@ -219,4 +322,24 @@ pub fn add_known(catalog: &mut Catalog) {
         slice.parts[2].tanks = Some(slice_upper_tanks());
         catalog.insert_craft(slice);
     }
+    if let Some(craft) = attitude_stock(catalog) {
+        catalog.insert_craft(craft);
+    }
+}
+
+fn attitude_stock(catalog: &Catalog) -> Option<CraftDef> {
+    let mut craft = stack(catalog, ATTITUDE_STOCK, "Nova Attitude (stock parts)", &[("probeCoreOcto.v2", None), ("fuelTank", None), ("liquidEngine2.v2", Some(0))])?;
+    const TANK: usize = 1;
+    // The blocks near the tank's top, a lever's length above the centre of
+    // mass; the hydrazine tank at mid-height, between the first two.
+    let top = catalog.part("fuelTank")?.node("top")?.1.position[1];
+    let quarter = std::f64::consts::FRAC_PI_2;
+    for i in 0..4 {
+        let block = on_surface(catalog, &craft, TANK, "RCSblock.01.small", quarter * i as f64, top - 0.3, None)?;
+        craft.parts.push(block);
+    }
+    let tank = on_surface(catalog, &craft, TANK, "radialRCSTank", quarter / 2.0, 0.0, None)?;
+    craft.parts.push(tank);
+    craft.root_height = root_height_from_nodes(catalog, &craft.parts);
+    Some(craft)
 }

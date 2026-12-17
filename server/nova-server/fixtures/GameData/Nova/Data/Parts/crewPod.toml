@@ -1,0 +1,14 @@
+# Fixture Crew Pod (fixture). The format: server/nova-server/src/defs.rs.
+# A pod with Flight Controls and a Remote Console, so that the seat rules
+# are built and tested on a part of the server's own.
+part = "crewPod"
+group = "avionics.probe-cores"
+dry_mass_kg = 1000
+command = true
+
+[[seat]]
+console = "flight"
+
+[[seat]]
+console = "remote"
+remote_command_bytes_per_s = 200

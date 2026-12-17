@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 21;
+  PROTOCOL_VERSION_CURRENT = 22;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +361,13 @@ message FrameInput {
   // client, because physics had got there first. For the server's log; the
   // state of the pieces arrives as events.
   repeated SeparationNote separation_notes = 11;
+  // The `seq` of the FrameOutput whose attitude settings (PartOutput gimbal,
+  // rcs_throttles, wheel_torque) KSP applied during the physics step this
+  // frame ends; 0 if none yet. The server books the step's RCS propellant
+  // and wheel energy from that answer, and counts the answers after it as
+  // still in flight when it predicts the vessel's attitude
+  // (specs/design/control.md CTL-10, CTL-22).
+  uint64 applied = 12;
 }
 
 message SeparationNote {
@@ -374,16 +381,32 @@ message VesselInput {
   // On rails (packed). The kinematics of a packed vessel are informational;
   // the server's orbit is authoritative.
   bool packed = 4;
+  // The flexed pose, now, of every part that carries an actuator (engine,
+  // RCS, reaction wheel) and of the control point (CTL-21): position and
+  // rotation in the root part's axes, protocol convention. A part not
+  // listed is taken at its rest pose.
+  repeated PartPose poses = 5;
+}
+
+message PartPose {
+  uint32 part = 1;
+  Vec3d position = 2;
+  Quatd rotation = 3;
 }
 
 message Controls {
   uint32 vessel = 1;
   double throttle = 2;  // 0..1
-  // Attitude demand, each -1..1.
+  // Attitude demand, each -1..1, in the control point's axes (CTL-6): each
+  // a fraction of the vessel's attitude authority on that axis, that way.
   double pitch = 3;
   double yaw = 4;
   double roll = 5;
-  Vec3d rcs_translation = 6;  // each -1..1
+  // Each -1..1, along the control reference's protocol axes (the rows of
+  // the server's control axes, in that order): x along +x (right), y along
+  // +y (the reference's ventral side: KSP's "down" translation is +y, its
+  // "up" -y), z along +z (forward).
+  Vec3d rcs_translation = 6;
 }
 
 message FrameOutput {
@@ -407,6 +430,16 @@ message VesselOutput {
   // for the vessel is replaced. false: merge by part id.
   bool full = 2;
   repeated PartOutput parts = 3;
+  // The vessel's SAS and RCS switches and control point: sent when one
+  // changes, and with `full`. KSP mirrors the lamps and takes the control
+  // point's transform as its reference.
+  VesselControlState control = 4;
+}
+
+message VesselControlState {
+  bool sas = 1;
+  bool rcs = 2;
+  uint32 control_point = 3;  // part id; 0: none
 }
 
 message PartOutput {
@@ -419,14 +452,26 @@ message PartOutput {
   // exactly this, so impulse and mass agree.
   double thrust_fraction = 3;
   double thrust = 4;
-  // Not computed yet (attitude allocation, architecture §5.1): always zero.
+  // Attitude control's settings (specs/design/control.md §4), applied as
+  // they are. The gimbal's deflection, radians, about the gimbal transform's
+  // own x (`x`) and y (`y`) axes as ReportPartGeometry gave them; `z` is 0.
   Vec3d gimbal = 5;
+  // RCS: one throttle per nozzle, 0..1, in the order ReportPartGeometry
+  // reported them; empty for an idle part. For effects: the force to apply
+  // is `rcs_thrust`.
   repeated double rcs_throttles = 6;
+  // A reaction wheel's torque, N m, in the root part's axes (protocol
+  // convention), to apply to the part's rigid body.
   Vec3d wheel_torque = 7;
   // Panels that unfold: how far, 0 folded to 1 extended, as a ramp in UT
   // (clamp to 0..1). The client poses the part's deploy animation at this
   // fraction of its length; in the editor it shows such a panel extended.
   Ramp deploy = 8;
+  // RCS: each nozzle's thrust, newtons, in the order of `rcs_throttles`
+  // (its throttle times the part's thrust per nozzle). The client applies
+  // this, opposite the nozzle's exhaust, as it applies `thrust` for an
+  // engine; the server burns propellant for exactly this.
+  repeated double rcs_thrust = 9;
 }
 
 // ---------------------------------------------------------------------------
@@ -605,6 +650,9 @@ message Command {
     Terminate terminate = 24;
     SwitchTo switch_to = 25;
     Stage stage = 26;
+    // KSP's SAS and RCS keys; vessel 0 is the active one.
+    ToggleSas toggle_sas = 27;
+    ToggleRcs toggle_rcs = 28;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -619,6 +667,13 @@ message Command {
     SaveCraft save_craft = 45;
     ListCrafts list_crafts = 46;
   }
+}
+
+message ToggleSas {
+  uint32 vessel = 1;
+}
+message ToggleRcs {
+  uint32 vessel = 1;
 }
 
 message NewGame {
@@ -643,7 +698,17 @@ message Launch {
   // tests and development.
   string craft = 1;
   string site = 2;   // "LaunchPad" or "Runway"
-  repeated string crew = 3;
+  // Who sits where (CREW-2, CREW-14); empty: the server's pre-fill.
+  repeated LaunchSeatPick crew = 3;
+}
+// A kerbal in one seat, as nova_topics.proto's SeatPick: `slot` 0 (a craft
+// launched here has no payloads), `part` the part's id in the editor's
+// document, or its index + 1 in a fixture craft, `seat` its seat index.
+message LaunchSeatPick {
+  uint32 slot = 1;
+  uint32 part = 2;
+  uint32 seat = 3;
+  string kerbal = 4;
 }
 message RevertToLaunch {}
 message RevertToEditor {}
@@ -1117,9 +1182,14 @@ message SimulatedPart {
   // Deployable antennas: the animation that unfolds it, measured and
   // reported in ReportPartGeometry alongside solar panels.
   string antenna_deploy_animation = 5;
+  // RCS parts: the model transform of the nozzles (RcsDef.thruster_transform);
+  // empty when the part has none.
+  string rcs_transform = 6;
+  // Engines with a gimbal: the model transform KSP swings (empty when none).
+  string gimbal_transform = 7;
   // Every simulated part has one: report its mesh assembly
   // (ReportPartGeometry.meshes).
-  ShapeRequest shape = 6;
+  ShapeRequest shape = 8;
 }
 
 message SolarModel {
@@ -1273,6 +1343,26 @@ message PartGeometry {
   // How long the deploy animation takes at its own speed, seconds; zero
   // if the model has no animation (the panel then unfolds at once).
   double deploy_seconds = 3;
+  // Actuators (part axes, protocol convention).
+  repeated Nozzle rcs_nozzles = 4;  // one per RCS thruster transform
+  repeated Nozzle thrusts = 5;      // one per engine thrust transform
+  // The gimbal transform's pivot and its own x and y axes (the axes KSP
+  // rotates it about), when has_gimbal.
+  Vec3d gimbal_pivot = 6;
+  Vec3d gimbal_x = 7;
+  Vec3d gimbal_y = 8;
+  // The part's control reference orientation relative to the part: identity
+  // when the part has no control point of its own (has_control false).
+  Quatd control_rotation = 9;
+  bool has_gimbal = 10;
+  bool has_control = 11;
+}
+
+// A nozzle: where it is and the way the exhaust leaves (thrust is opposite),
+// in the part's axes.
+message Nozzle {
+  Vec3d position = 1;
+  Vec3d direction = 2;
 }
 
 message BodyDef {

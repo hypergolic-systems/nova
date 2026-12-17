@@ -113,6 +113,9 @@ pub struct Pending {
     pub thermal: BTreeSet<VesselId>,
     /// Vessels whose instruments, files or transmission changed (science.md).
     pub science: BTreeSet<VesselId>,
+    /// Vessels whose SAS or RCS switch, or whose authority, changed
+    /// (control.md).
+    pub control: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -150,6 +153,7 @@ impl Pending {
             && self.figures.is_empty()
             && self.thermal.is_empty()
             && self.science.is_empty()
+            && self.control.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -607,9 +611,37 @@ fn deploy_proto(d: crate::world::Deploy, retractable: bool) -> pb::Deploy {
     pb::Deploy { state: state as i32, position: Some(ramp(&d.position, 1.0)), retractable }
 }
 
-fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
+/// How a vessel is flown (control.md): the switches, the control point,
+/// whether it is in control and its authority.
+pub fn control_payload(v: &Vessel, roster: &[crate::world::Kerbal]) -> Payload {
+    let vec = |a: [f64; 3]| Some(pb::Vec3d { x: a[0], y: a[1], z: a[2] });
+    let a = &v.attitude.authority;
+    Payload::Control(pb::VesselControl {
+        vessel: v.id,
+        sas: v.attitude.sas,
+        sas_mode: pb::SasMode::Hold as i32,
+        rcs: v.attitude.rcs,
+        control_point: v.control_point(roster).unwrap_or(0),
+        in_control: v.in_control(roster),
+        torque_pos: vec(a.torque_pos),
+        torque_neg: vec(a.torque_neg),
+        force_pos: vec(a.force_pos),
+        force_neg: vec(a.force_neg),
+    })
+}
+
+fn comms_payload(v: &Vessel, roster: &[crate::world::Kerbal], net: &crate::comms::CommsNetwork, ut: f64) -> Payload {
     let s = net.summary(v.id);
     let primary = v.primary_probe().map(|p| p.id);
+    // Its consoles' broadcast (COMM-19): target and delivered.
+    let remote = net.jobs().iter().find_map(|j| match j {
+        crate::comms::CommsJob::Broadcast { source, topic, target_rate_bps, allocated_rate_bps, status: crate::comms::JobStatus::Active, .. }
+            if *source == crate::comms::EndpointId::Vessel(v.id) && topic == crate::core::COMMAND_TOPIC =>
+        {
+            Some((*target_rate_bps, *allocated_rate_bps))
+        }
+        _ => None,
+    });
     let antennas = v
         .parts
         .iter()
@@ -660,12 +692,17 @@ fn comms_payload(v: &Vessel, net: &crate::comms::CommsNetwork, ut: f64) -> Paylo
                 primary: primary == Some(p.id),
             })
             .collect(),
-        authority: v.authority(ut),
+        authority: v.authority(roster, ut),
+        authority_source: v.authority_source(roster, ut).key().to_string(),
+        remote_budget: v.remote_budget(roster),
+        remote_onboard: v.primary_probe().and_then(|p| p.commands).map_or(0.0, |l| l.onboard),
+        remote_broadcast_offered: remote.map_or(0.0, |j| j.0 / 8.0),
+        remote_broadcast_delivered: remote.map_or(0.0, |j| j.1 / 8.0),
     })
 }
 
 /// A vessel's engines and what each is doing (ENG-20).
-fn propulsion_payload(v: &Vessel, ut: f64) -> Payload {
+fn propulsion_payload(v: &Vessel, roster: &[crate::world::Kerbal], ut: f64) -> Payload {
     use crate::world::EngineState as S;
     Payload::Propulsion(pb::VesselPropulsion {
         vessel: v.id,
@@ -675,7 +712,7 @@ fn propulsion_payload(v: &Vessel, ut: f64) -> Payload {
             .filter_map(|p| p.def().and_then(|d| d.engine.as_ref()).map(|e| (p, e)))
             .map(|(p, e)| pb::EngineStatus {
                 part: p.id,
-                state: match crate::world::engine_state(v, p, ut) {
+                state: match crate::world::engine_state(v, p, roster, ut) {
                     S::Off => pb::EngineState::Off,
                     S::Idle => pb::EngineState::Idle,
                     S::Burning => pb::EngineState::Burning,
@@ -749,23 +786,28 @@ fn crew_payload(world: &crate::world::World, v: &Vessel) -> Payload {
         parts: v
             .parts
             .iter()
-            .filter(|p| p.def().is_some_and(|d| d.crew_capacity > 0) || !p.crew.is_empty())
-            .map(|p| pb::CrewPart {
-                part: p.id,
-                seats: p.def().map_or(0, |d| d.crew_capacity),
-                kerbals: p
-                    .crew
-                    .iter()
-                    .map(|name| {
-                        let k = world.roster.iter().find(|k| &k.name == name);
-                        pb::CrewMember {
-                            name: name.clone(),
-                            r#trait: k.map_or("", |k| k.r#trait.name()).to_string(),
-                            veteran: k.is_some_and(|k| k.veteran),
-                            gender: k.map_or(0, |k| k.gender),
-                        }
-                    })
-                    .collect(),
+            .filter(|p| p.def().is_some_and(|d| !d.seats.is_empty()) || p.crew.iter().any(Option::is_some))
+            .map(|p| {
+                let defs = p.def().map_or(&[][..], |d| &d.seats[..]);
+                let member = |name: &String| {
+                    let k = world.roster.iter().find(|k| &k.name == name);
+                    pb::CrewMember {
+                        name: name.clone(),
+                        r#trait: k.map_or("", |k| k.r#trait.name()).to_string(),
+                        veteran: k.is_some_and(|k| k.veteran),
+                        gender: k.map_or(0, |k| k.gender),
+                    }
+                };
+                pb::CrewPart {
+                    part: p.id,
+                    seats: (0..defs.len().max(p.crew.len()))
+                        .map(|i| pb::CrewSeat {
+                            title: p.seat_titles.get(i).cloned().unwrap_or_default(),
+                            console: defs.get(i).and_then(|s| s.console).map_or("", |c| c.key()).to_string(),
+                            kerbal: p.crew.get(i).and_then(Option::as_ref).map(member),
+                        })
+                        .collect(),
+                }
             })
             .collect(),
     })
@@ -864,11 +906,15 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselComms => match world.vessels.get(&id) {
-            Some(v) => data(sub, false, comms_payload(v, view.comms, world.ut)),
+            Some(v) => data(sub, false, comms_payload(v, &world.roster, view.comms, world.ut)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselControl => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, control_payload(v, &world.roster)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselPropulsion => match world.vessels.get(&id) {
-            Some(v) => data(sub, false, propulsion_payload(v, world.ut)),
+            Some(v) => data(sub, false, propulsion_payload(v, &world.roster, world.ut)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::VesselScience => match world.vessels.get(&id) {
@@ -1071,6 +1117,7 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     has_antenna: def.is_some_and(|d| d.antenna.is_some()),
                     antenna_relay: p.config.antenna_relay,
                     shape: p.config.shape.clone(),
+                    seat_titles: p.config.seat_titles.clone(),
                 }
             })
             .collect(),
@@ -1138,12 +1185,7 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
             class: def.unused.get("engine.class").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             max_thrust: e.max_thrust,
             isp: e.isp,
-            gimbal_range: def
-                .unused
-                .get("engine.gimbal")
-                .and_then(|g| g.get("range_deg"))
-                .and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)))
-                .unwrap_or(0.0),
+            gimbal_range: e.gimbal.as_ref().map(|g| g.range_deg).unwrap_or(0.0),
             propellants: engine_propellants(e),
             solid_motor: e.solid,
         }),
@@ -1162,6 +1204,11 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
             kind: s.kind.name().to_string(),
             dims: s.dims.iter().map(|(key, r)| pb::ShapeDim { key: key.clone(), min: r.min, max: r.max, default_value: r.default }).collect(),
         }),
+        seats: def
+            .seats
+            .iter()
+            .map(|s| pb::SeatInfo { console: s.console.map_or("", |c| c.key()).to_string(), remote_command_bytes_per_s: s.remote_command_bytes_per_s })
+            .collect(),
     }
 }
 
@@ -1237,6 +1284,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselPropulsion
             | TopicKind::VesselThermal
             | TopicKind::VesselCrew
+            | TopicKind::VesselControl
             | TopicKind::VesselScience => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
@@ -1253,6 +1301,12 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     }
                 } else if kind == TopicKind::VesselScience {
                     if pending.structure.contains(&id) || pending.science.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselControl {
+                    // Control follows its parts (the control point, whether a
+                    // part can still control) and their power (CTL-1).
+                    if pending.structure.contains(&id) || pending.control.contains(&id) || pending.power.contains_key(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselCrew {

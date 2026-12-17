@@ -1,5 +1,5 @@
 //! The air and the aerodynamic models as the server hands them out
-//! (specs/design/aero.md; `specs/architecture.md` D28).
+//! (specs/design/aero.md; `specs/architecture.md` D29).
 //!
 //! Each body's atmosphere is Nova's (`data/Bodies`, [`crate::defs`]); the
 //! server sends every table to KSP once ([`atmospheres_to_proto`], the
@@ -221,7 +221,7 @@ fn vessel_parts(v: &Vessel) -> (VesselShape, Vec<Option<AloneKey>>) {
         })
         .collect();
     let (parts, keys) = taken.into_iter().map(|t| (t.part, t.alone)).unzip();
-    (VesselShape { parts, controlled: v.controllable() }, keys)
+    (VesselShape { parts, controlled: crate::catalog::has_command_part(v.parts.iter().map(|p| p.def())) }, keys)
 }
 
 /// A vessel as the build sees it: each part at its rest pose relative to
@@ -401,7 +401,7 @@ impl AeroModels {
 }
 
 // ---------------------------------------------------------------------------
-// The editor's analysis (AERO-19; specs/topic-protocol.md §5.13).
+// The editor's analysis (AERO-19; specs/topic-protocol.md §5.14).
 // ---------------------------------------------------------------------------
 
 /// The condition the editor's analysis is at until a UI sets another
@@ -439,17 +439,18 @@ pub fn check_condition(c: &tp::AeroCondition, body: Option<(&str, Option<&Atmosp
 
 /// Each part's mass at its rest position, in the frame of the vessel's
 /// first part: the frame [`vessel_shape`] and [`doc_shape`] build in.
-pub fn mass_points(v: &Vessel, ut: f64) -> Vec<MassPoint> {
+/// `kerbal_kg` for each kerbal aboard ([`crate::world::Part::mass`]).
+pub fn mass_points(v: &Vessel, ut: f64, kerbal_kg: f64) -> Vec<MassPoint> {
     let origin = v.parts.first().map_or(Pose::IDENTITY, |p| rest_pose(&p.placement)).inverse();
     v.parts
         .iter()
-        .map(|p| MassPoint { part: p.id, mass_kg: p.mass(ut).value, position: origin.then(&rest_pose(&p.placement)).position })
+        .map(|p| MassPoint { part: p.id, mass_kg: p.mass(ut, kerbal_kg).value, position: origin.then(&rest_pose(&p.placement)).position })
         .collect()
 }
 
 /// The editor's aerodynamic analysis of `doc` at `condition` (AERO-19),
 /// in the air of `site_body` (the launch site's): the air is the server's
-/// own ([`air`], Nova's data, D28), the model the one the launched vessel
+/// own ([`air`], Nova's data, D29), the model the one the launched vessel
 /// flies on ([`doc_shape`], AERO-15), the masses each stage's from the
 /// preview's burn ([`crate::preview::stage_masses`]), gravity the body's
 /// at that altitude. A craft with no part with a shape, a site on a body

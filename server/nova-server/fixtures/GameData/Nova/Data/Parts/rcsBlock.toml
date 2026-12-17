@@ -1,0 +1,13 @@
+# RV-105 RCS Block (fixture). The format: server/nova-server/src/defs.rs.
+part = "rcsBlock"
+group = "propulsion.vacuum"
+dry_mass_kg = 50
+
+[rcs]
+thrust_n = 1000            # per nozzle, vacuum
+isp_s = 230
+thruster_transform = "RCSthruster"
+
+[[rcs.propellant]]
+resource = "Hydrazine"
+ratio = 1

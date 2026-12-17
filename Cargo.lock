@@ -814,6 +814,7 @@ dependencies = [
  "ksp-mu",
  "log",
  "nova-aero",
+ "nova-highs",
  "nova-proto",
  "nova-scripted-client",
  "nova-sim",

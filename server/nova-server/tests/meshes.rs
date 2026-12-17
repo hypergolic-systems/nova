@@ -607,7 +607,7 @@ fn every_fixture_part_has_a_shape() {
     // Every fixture part that has attach nodes anywhere: the built-in
     // catalogue gives none (no KSP, nothing extracted for the fixture), and
     // the tests' stand-in for KSP's report gives stack nodes to the five of
-    // `FIXTURE_BOUNDS` (`common::composing_catalog`). Its surface node is
+    // `FIXTURE_BOUNDS` and the crew pod (`common::composing_catalog`). Its surface node is
     // left out: it is made up at the part's origin, inside the part, where
     // KSP's would be on its skin.
     assert!(c.parts().all(|p| p.attach_nodes.is_empty() && p.surface_node.is_none()));
@@ -623,7 +623,8 @@ fn every_fixture_part_has_a_shape() {
         }
         with_nodes.push(part.name.clone());
     }
-    let mut expected: Vec<String> = FIXTURE_BOUNDS.iter().map(|(n, _, _)| n.to_string()).collect();
+    // `composing_catalog` gives the crew pod nodes too.
+    let mut expected: Vec<String> = FIXTURE_BOUNDS.iter().map(|(n, _, _)| n.to_string()).chain(["crewPod".to_string()]).collect();
     expected.sort();
     assert_eq!(with_nodes, expected);
 }

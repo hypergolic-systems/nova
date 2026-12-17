@@ -23,10 +23,9 @@ Systems with no behaviour spec in [`design/`](design/README.md) yet, in the orde
 
 ### Command and control
 
-Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude. ENG-12, ENG-17 and ENG-19 depend on it.
+Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude: [`design/command.md`](design/command.md) and [`design/control.md`](design/control.md). ENG-12, ENG-17 and ENG-19 depend on them.
 
-- Settled: the client owns SAS and attitude control; the server owns the mode, the targets and the resource accounting.
-- Open: does that split stand, or does more of attitude control move to the server?
+- Settled: SAS, its modes and the sharing of attitude work among gimbals, reaction wheels and RCS are the server's; KSP reports input, kinematics and actuator poses, applies the settings it is sent, and integrates (`architecture.md` D23). The server computes every force a part makes or feels; KSP adds the contact forces (D27).
 
 ### Thermal
 
@@ -37,7 +36,7 @@ Radiators, the heat bus, RTG and ion-engine heat: [`design/thermal.md`](design/t
 Mostly settled in [`architecture.md`](architecture.md); a spec states it in the player's terms. Started in [`design/vessels.md`](design/vessels.md), which so far holds only break-up and what the player flies next (VES-1).
 - Settled: the tracking station is stock's; Nova's UI never tracks moving 3D positions. A layer over it (hover cards) is a design issue.
 - Settled: a background vessel's resources may lag the clock only while no UI is subscribed to them and nothing else is changing them, and an event that should stop time warp is never passed.
-- Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or model drag? (`architecture.md` §13 item 4, `design/aero.md` AERO-5.) Drag on rails would come from the server's aerodynamic model, but an unstable craft that would break up under physics would then aerobrake whole on rails; it is not a requirement.
+- Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or apply the server's aerodynamics (D27, D28) to it on rails? (`architecture.md` §13 item 4, `design/aero.md` AERO-5.) Drag on rails would come from the server's aerodynamic model, but an unstable craft that would break up under physics would then aerobrake whole on rails; it is not a requirement.
 - Open: which vessels are materialised: by distance from the active vessel, 2.3 km in and 2.5 km out? (`architecture.md` D22.)
 - Open: which events are critical enough to stop warp? (`architecture.md` §13 item 10.)
 - Open: background simulation on the workers, run ahead of the clock to a proven horizon? (`architecture.md` §13 item 10.)

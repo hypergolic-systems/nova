@@ -35,6 +35,7 @@ export {
   VesselThermalTopic,
   VesselCrewTopic,
   VesselScienceTopic,
+  VesselControlTopic,
   EditorCraftTopic,
   CatalogTopic,
   CraftFilesTopic,

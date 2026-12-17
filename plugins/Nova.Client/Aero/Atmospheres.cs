@@ -4,7 +4,7 @@ using P = Nova.Protocol.Control;
 namespace Nova.Client.Aero {
 
   // Every body's air, as the server last sent it (SetAtmospheres; aero.md
-  // AERO-2, architecture D28), by FlightGlobals.Bodies index: the index
+  // AERO-2, architecture D29), by FlightGlobals.Bodies index: the index
   // each BodyDef was reported with. KSP's own air (staticPressurekPa,
   // atmDensity, GetDensity) is never read for anything Nova computes. A
   // body with no table, or no SetAtmospheres yet, has no air.

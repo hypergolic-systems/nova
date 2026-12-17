@@ -521,7 +521,7 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     assert!(!log.contains("\"level\":\"ERROR\"") && !log.contains("\"level\":\"WARN\""), "{log}");
 }
 
-/// AERO-2 (D28): the scripted client keeps the air the server sends it, as
+/// AERO-2 (D29): the scripted client keeps the air the server sends it, as
 /// KSP does: the fixture's Kerbin, by the fixture's id, before any report.
 #[test]
 fn the_scripted_client_keeps_the_server_s_air() {

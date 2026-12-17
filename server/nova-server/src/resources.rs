@@ -101,6 +101,13 @@
 //!   no battery. It draws from its manifold, a store of its own, which a
 //!   load refills from the tanks of its stage when the manifold falls to a
 //!   tenth, until it is full (POW-16).
+//! - An RCS part is an engine-class load on the propellant nodes of its
+//!   stage, as an engine is (ENG-19); its demand is the mean of the
+//!   nozzle throttles of the answer KSP applied (CTL-22).
+//! - A reaction wheel draws from a store of its own, for the torque of the
+//!   answer KSP applied, its rating for each axis at full torque; a load in
+//!   the third class recharges the store from the bus at its rating from
+//!   when it falls to a tenth until it is full (POW-22).
 //! - A battery's low-charge alarm is a pair of watches; its charge gauge,
 //!   and the gauge of the batteries together, are told by watches at the
 //!   gauge's thresholds (POW-7, POW-8).
@@ -132,7 +139,7 @@ use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Stor
 use crate::catalog::{self, ELECTRIC_CHARGE};
 use crate::pool::Pool;
 use crate::trajectory;
-use crate::world::{Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
+use crate::world::{Kerbal, Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
 
 /// A boil-off rate below this, litres per second, is solver noise.
 const RATE_EPS: f64 = 1e-9;
@@ -243,6 +250,8 @@ enum StoreKey {
     RtgHeat(PartId),
     /// Where an RTG's heat goes once it is at its limit (THERM-4).
     HeatVent(PartId),
+    /// A reaction wheel's own store of energy (POW-22).
+    Wheel(PartId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -273,6 +282,13 @@ enum ProcessKey {
     /// What an RTG sheds by itself, and what it passes to the bus (THERM-4).
     RtgPassive(PartId),
     RtgOutlet(PartId),
+    /// An RCS part's nozzles burning what KSP applied (ENG-19, CTL-22).
+    Rcs(PartId),
+    /// A reaction wheel drawing from its store for the torque KSP applied
+    /// (POW-22, CTL-22).
+    Wheel(PartId),
+    /// Recharging a wheel's store from the bus (POW-22).
+    WheelRefill(PartId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -285,6 +301,9 @@ enum WatchKey {
     AntennaRecover { batteries: Vec<PartId> },
     RefillStart(PartId),
     RefillStop(PartId),
+    /// A wheel's store falling to a tenth, and reaching full (POW-22).
+    WheelRefillStart(PartId),
+    WheelRefillStop(PartId),
     LowRaise(PartId),
     LowClear(PartId),
     /// A gauge threshold (POW-8), crossed either way, on one battery or
@@ -349,7 +368,7 @@ impl Fluids {
 
 impl Layout {
     /// The vessel's problem with store levels as the mirror has them at `ut`.
-    fn build(vessel: &Vessel, ut: f64) -> Layout {
+    fn build(vessel: &Vessel, roster: &[Kerbal], ut: f64) -> Layout {
         let stage_of = vessel.discard_stages();
         let present: BTreeSet<i32> = stage_of.values().copied().collect();
         let events = vessel.stages.len();
@@ -560,7 +579,7 @@ impl Layout {
                 processes.push((ProcessKey::FuelCell(part.id), cell.watts));
             }
             if let Some(engine) = &def.engine {
-                let demand = crate::world::engine_demand(vessel, part, ut);
+                let demand = crate::world::engine_demand(vessel, part, roster, ut);
                 let mut p = Process::load(CLASS_ENGINE).named("engine").demand(demand);
                 for (name, flow) in engine.max_volume_flows() {
                     p = p.input(fluids.stage(&mut b, stage, name), flow);
@@ -568,11 +587,75 @@ impl Layout {
                 b.process(p);
                 processes.push((ProcessKey::Engine(part.id), 1.0));
             }
+            if let Some(rcs) = &def.rcs {
+                // Its nozzles together, from its stage's tanks (ENG-19).
+                let nozzles = def.geometry.rcs_nozzles.len() as f64;
+                if nozzles > 0.0 && rcs.thrust_n > 0.0 && rcs.isp_s > 0.0 && !rcs.propellants.is_empty() {
+                    let mut p = Process::load(CLASS_ENGINE).named("rcs").demand(rcs_demand(vessel, part));
+                    for (name, flow) in rcs.max_volume_flows() {
+                        p = p.input(fluids.stage(&mut b, stage, &name), flow * nozzles);
+                    }
+                    b.process(p);
+                    processes.push((ProcessKey::Rcs(part.id), 1.0));
+                }
+            }
+            if let (Some(wheel), Some(state)) = (&def.wheel, &part.wheel) {
+                // Its own store, which it runs from, and its recharge from
+                // the bus (POW-22). The draw is in the recharge's class, so
+                // that a wheel whose store is empty takes from the bus no
+                // sooner than its recharge would.
+                let charge = b.resource(&format!("wheel charge {}", part.id));
+                let node = b.node_named(charge, &format!("wheel {}", part.id));
+                b.store(node, Store::new(state.level.at(ut, state.capacity), state.capacity).named(&format!("wheel {}", part.id)));
+                stores.push(StoreKey::Wheel(part.id));
+                b.process(
+                    Process::load(CLASS_LOW)
+                        .named("wheel recharge")
+                        .demand(if state.refilling { 1.0 } else { 0.0 })
+                        .input(bus, wheel.power_w)
+                        .output(node, wheel.power_w),
+                );
+                processes.push((ProcessKey::WheelRefill(part.id), wheel.power_w));
+                b.process(Process::load(CLASS_LOW).named("wheel").demand(wheel_demand(vessel, part)).input(node, wheel.power_w));
+                processes.push((ProcessKey::Wheel(part.id), wheel.power_w));
+            }
         }
         // The builder is not `build()`: an invalid problem is reported by the
         // simulation, not by a panic.
         Layout { problem: b.problem().clone(), stores, processes, part_index }
     }
+}
+
+/// What an RCS part's nozzles ask of its tanks (ENG-19, CTL-22): the mean
+/// of the throttles KSP applied, each 0 to 1, over the nozzles KSP
+/// measured.
+fn rcs_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    let nozzles = part.def().map_or(0, |d| d.geometry.rcs_nozzles.len());
+    let Some(setting) = vessel.attitude.applied.parts.get(&part.id) else { return 0.0 };
+    if nozzles == 0 {
+        return 0.0;
+    }
+    let sum: f64 = setting.rcs.iter().take(nozzles).map(|t| if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }).sum();
+    sum / nozzles as f64
+}
+
+/// What a reaction wheel asks of its store, in units of its rating
+/// (POW-22, CTL-22): its rating for each axis at full torque, for the
+/// torque KSP applied about each control axis; up to 3.
+fn wheel_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    let Some(wheel) = part.def().and_then(|d| d.wheel.as_ref()) else { return 0.0 };
+    let Some(setting) = vessel.attitude.applied.parts.get(&part.id) else { return 0.0 };
+    (0..3)
+        .map(|axis| {
+            let rated = wheel.torque_nm[axis];
+            let torque = setting.wheel[axis].abs();
+            if rated > 0.0 && rated.is_finite() && torque.is_finite() {
+                (torque / rated).min(1.0)
+            } else {
+                0.0
+            }
+        })
+        .sum()
 }
 
 /// What a generator is asked for at `ut`: all of it, or what an RTG's
@@ -956,12 +1039,13 @@ struct GroupSim {
 impl GroupSim {
     fn start(
         vessel: &Vessel,
+        roster: &[Kerbal],
         ut: f64,
         bodies: &Ephemeris,
         options: Options,
         touched: &mut Touched,
     ) -> Result<GroupSim, SimError> {
-        let layout = Layout::build(vessel, ut);
+        let layout = Layout::build(vessel, roster, ut);
         let mut sim = Sim::with_options(&layout.problem, ut, options)?;
         let sun = sim.add_condition(1.0);
         let mut vs = GroupSim {
@@ -977,7 +1061,7 @@ impl GroupSim {
             sun_until: f64::INFINITY,
             sun_set_up: false,
         };
-        vs.settle(vessel, bodies, touched)?;
+        vs.settle(vessel, roster, bodies, touched)?;
         // Stores that were already on their way (a load, a split) carry on
         // from the segments the mirror holds.
         vs.adopt_mirror(vessel);
@@ -987,8 +1071,8 @@ impl GroupSim {
 
     /// The vessel's part set or tree changed: rebuild the problem, carrying
     /// over everything that survives.
-    fn restructure(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
-        let layout = Layout::build(vessel, self.sim.time());
+    fn restructure(&mut self, vessel: &Vessel, roster: &[Kerbal], bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+        let layout = Layout::build(vessel, roster, self.sim.time());
         let new_store: BTreeMap<StoreKey, usize> = layout.stores.iter().enumerate().map(|(i, k)| (*k, i)).collect();
         let new_process: BTreeMap<ProcessKey, usize> =
             layout.processes.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
@@ -1000,7 +1084,7 @@ impl GroupSim {
         self.sim.rebuild(&layout.problem, &remap)?;
         self.layout = layout;
         self.revision = Some(vessel.revision);
-        self.settle(vessel, bodies, touched)?;
+        self.settle(vessel, roster, bodies, touched)?;
         // A rebuild re-anchors every store. Those the change did not affect
         // go back on the segments they had, which the mirror holds; so do
         // the stores of a vessel that has just docked.
@@ -1018,6 +1102,7 @@ impl GroupSim {
                 StoreKey::Battery(part) => vessel.part(part).and_then(|p| p.battery.as_ref()).map(|b| b.level),
                 StoreKey::Manifold(part) => vessel.part(part).and_then(|p| p.manifold.as_ref()).map(|m| m.level),
                 StoreKey::RtgHeat(part) => vessel.part(part).and_then(|p| p.rtg_heat),
+                StoreKey::Wheel(part) => vessel.part(part).and_then(|p| p.wheel.as_ref()).map(|w| w.level),
                 StoreKey::Vent(..) | StoreKey::HeatVent(_) => None,
             };
             if let Some(level) = level {
@@ -1028,14 +1113,14 @@ impl GroupSim {
 
     /// Everything that is derived from the vessel and registered with the
     /// simulation: bindings, watches, the sunlight schedule, demands.
-    fn settle(&mut self, vessel: &Vessel, bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
+    fn settle(&mut self, vessel: &Vessel, roster: &[Kerbal], bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
         for (i, (key, _)) in self.layout.processes.iter().enumerate() {
             if matches!(key, ProcessKey::Solar(_)) {
                 touched.note(&self.sim.bind(ProcessId(i), self.sun)?);
             }
         }
         self.sync_sun(vessel, bodies, touched)?;
-        self.sync_demands(vessel, touched)?;
+        self.sync_demands(vessel, roster, touched)?;
         self.sync_watches(vessel, touched)
     }
 
@@ -1115,6 +1200,19 @@ impl GroupSim {
             );
             wanted.insert(WatchKey::RefillStop(cell), one(manifold, cap, Direction::Rising, vec![Action::SetDemand(refill, 0.0)]));
         }
+        for (key, _) in &self.layout.processes {
+            let ProcessKey::WheelRefill(wheel) = *key else { continue };
+            let (Some(store), Some(refill)) = (store_of.get(&StoreKey::Wheel(wheel)), process_of.get(&ProcessKey::WheelRefill(wheel))) else {
+                continue;
+            };
+            let cap = vessel.part(wheel).and_then(|p| p.wheel.as_ref()).map_or(0.0, |w| w.capacity);
+            let (store, refill) = (StoreId(*store), ProcessId(*refill));
+            wanted.insert(
+                WatchKey::WheelRefillStart(wheel),
+                one(store, catalog::WHEEL_REFILL_BELOW * cap, Direction::Falling, vec![Action::SetDemand(refill, 1.0)]),
+            );
+            wanted.insert(WatchKey::WheelRefillStop(wheel), one(store, cap, Direction::Rising, vec![Action::SetDemand(refill, 0.0)]));
+        }
         let stale: Vec<WatchKey> = self.watches.keys().filter(|k| !wanted.contains_key(k)).cloned().collect();
         for key in stale {
             if let Some(id) = self.watches.remove(&key) {
@@ -1132,7 +1230,7 @@ impl GroupSim {
             }
             let level: f64 = w.stores.iter().map(|s| self.sim.level(*s)).sum();
             match &key {
-                WatchKey::CellStart { .. } | WatchKey::RefillStart(_) if level < w.level => {
+                WatchKey::CellStart { .. } | WatchKey::RefillStart(_) | WatchKey::WheelRefillStart(_) if level < w.level => {
                     settle.extend(w.actions.iter().filter_map(|a| match a {
                         Action::SetDemand(p, d) => Some((*p, *d)),
                         _ => None,
@@ -1211,13 +1309,13 @@ impl GroupSim {
 
     /// Bring the demands the player and the world set in line with the
     /// vessel. Fuel cells are left alone: their controller owns them.
-    fn sync_demands(&mut self, vessel: &Vessel, touched: &mut Touched) -> Result<(), SimError> {
+    fn sync_demands(&mut self, vessel: &Vessel, roster: &[Kerbal], touched: &mut Touched) -> Result<(), SimError> {
         let now = self.sim.time();
         let batteries = self.layout.stores.iter().any(|k| matches!(k, StoreKey::Battery(_)));
         let fraction = crate::world::solar_fraction(vessel);
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
-                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p, now)),
+                ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p, roster, now)),
                 ProcessKey::Generator(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
                 ProcessKey::Solar(part) => match vessel.part(part) {
                     Some(p) if p.deploy.as_ref().is_none_or(|d| d.generating()) => fraction,
@@ -1248,7 +1346,9 @@ impl GroupSim {
                 // otherwise its controller owns it, and the manifold's
                 // refill is its watches'.
                 ProcessKey::FuelCell(_) if !batteries => 1.0,
-                ProcessKey::FuelCell(_) | ProcessKey::Refill(_) => continue,
+                ProcessKey::FuelCell(_) | ProcessKey::Refill(_) | ProcessKey::WheelRefill(_) => continue,
+                ProcessKey::Rcs(part) => vessel.part(part).map_or(0.0, |p| rcs_demand(vessel, p)),
+                ProcessKey::Wheel(part) => vessel.part(part).map_or(0.0, |p| wheel_demand(vessel, p)),
                 ProcessKey::Cooler(part, ti, stage) => {
                     let set = vessel.part(part).and_then(|p| p.tanks.get(ti)).map_or(0, |t| t.cooling_stage);
                     if stage <= set {
@@ -1344,6 +1444,13 @@ impl GroupSim {
                         changes.thermal.insert(part);
                     }
                 }
+                StoreKey::Wheel(part) => {
+                    let Some(w) = self.part_mut(vessel, part).and_then(|p| p.wheel.as_mut()) else { continue };
+                    if w.level != level {
+                        w.level = level;
+                        changes.power.insert(part);
+                    }
+                }
                 StoreKey::Vent(..) | StoreKey::HeatVent(_) => {}
             }
         }
@@ -1383,6 +1490,39 @@ impl GroupSim {
                     if p.thrust_fraction != fraction {
                         p.thrust_fraction = fraction;
                         changes.output.insert(part);
+                    }
+                }
+                ProcessKey::Rcs(part) | ProcessKey::Wheel(part) => {
+                    // What the nozzles burn, as the mean throttle the tanks
+                    // give them; what the wheel draws, in its ratings.
+                    let given = snap(activity);
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    let mut devices = p.devices;
+                    if matches!(key, ProcessKey::Rcs(_)) {
+                        devices.rcs = given;
+                    } else {
+                        devices.wheel = given;
+                    }
+                    if p.devices != devices {
+                        p.devices = devices;
+                        // A wheel is an electrical load; what RCS burns is
+                        // seen in its tanks.
+                        if matches!(key, ProcessKey::Wheel(_)) {
+                            changes.power.insert(part);
+                        }
+                    }
+                }
+                ProcessKey::WheelRefill(part) => {
+                    let running = self.sim.setpoint(id) > 0.0;
+                    let given = snap(activity);
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    if let Some(w) = p.wheel.as_mut().filter(|w| w.refilling != running) {
+                        w.refilling = running;
+                        changes.power.insert(part);
+                    }
+                    if p.devices.wheel_refill != given {
+                        p.devices.wheel_refill = given;
+                        changes.power.insert(part);
                     }
                 }
                 ProcessKey::Boiloff(part, ti) | ProcessKey::Leak(part, ti, _) | ProcessKey::Cooler(part, ti, _) => {
@@ -1547,6 +1687,9 @@ fn freeze(vessel: &mut Vessel, ut: f64, reason: String, changes: &mut Changes) {
         if let Some(b) = &mut part.battery {
             b.level = Level::constant(ut, b.level.at(ut, b.capacity));
         }
+        if let Some(w) = &mut part.wheel {
+            w.level = Level::constant(ut, w.level.at(ut, w.capacity));
+        }
         part.thrust_fraction = 0.0;
         part.devices = Default::default();
         changes.tanks.insert(part.id);
@@ -1706,7 +1849,7 @@ impl GroupSim {
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
     /// but the group's own simulation and vessel: this is what a worker
     /// thread runs.
-    fn advance(&mut self, vessel: &mut Vessel, bodies: &Ephemeris, ut: f64) -> Outcome {
+    fn advance(&mut self, vessel: &mut Vessel, roster: &[Kerbal], bodies: &Ephemeris, ut: f64) -> Outcome {
         let mut touched = Touched::default();
         let mut out = Outcome { vessel: vessel.id, changes: Changes::default(), failure: None, out_of_budget: None };
         let antenna_procs: Vec<usize> = self
@@ -1771,7 +1914,7 @@ impl GroupSim {
                     out.changes.power.extend(settled.iter().copied());
                     out.changes.output.extend(settled);
                     self.sync_sun(vessel, bodies, &mut touched)
-                        .and_then(|()| self.sync_demands(vessel, &mut touched))
+                        .and_then(|()| self.sync_demands(vessel, roster, &mut touched))
                         .and_then(|()| self.reconcile_antennas(vessel, &mut touched, &mut out.changes))
                         .map(|()| true)
                 }
@@ -1969,6 +2112,7 @@ impl Sims {
             .filter_map(|v| self.group_of(v.id))
             .collect();
         let mut out = self.advance_groups(world, bodies, &behind, ut);
+        let roster = &world.roster;
         for vessel in world.vessels.values_mut() {
             let mut changes = Changes::default();
             let mut touched = Touched::default();
@@ -1976,16 +2120,16 @@ impl Sims {
             let group = self.group_of.get(&vessel.id).copied();
             let result = match group.and_then(|g| self.groups.get_mut(&g)) {
                 None if self.failed.get(&vessel.id) == Some(&vessel.revision) => continue,
-                None => GroupSim::start(vessel, ut, bodies, self.options, &mut touched).map(|vs| {
+                None => GroupSim::start(vessel, roster, ut, bodies, self.options, &mut touched).map(|vs| {
                     self.found(vessel.id, vs);
                     self.failed.remove(&vessel.id);
                     if vessel.fault.take().is_some() {
                         changes.summary = true;
                     }
                 }),
-                Some(vs) if vs.revision != Some(vessel.revision) => vs.restructure(vessel, bodies, &mut touched),
+                Some(vs) if vs.revision != Some(vessel.revision) => vs.restructure(vessel, roster, bodies, &mut touched),
                 Some(vs) if dirty => {
-                    vs.sync_sun(vessel, bodies, &mut touched).and_then(|()| vs.sync_demands(vessel, &mut touched))
+                    vs.sync_sun(vessel, bodies, &mut touched).and_then(|()| vs.sync_demands(vessel, roster, &mut touched))
                 }
                 Some(_) => continue,
             };
@@ -2087,7 +2231,8 @@ impl Sims {
         // least two and enough work between them to be worth the hand-over;
         // the rest only have their clocks moved, here. Which thread runs a
         // task makes no difference to what it computes.
-        let run = |t: &mut Task| t.group.advance(t.vessel, bodies, ut);
+        let roster = &world.roster;
+        let run = |t: &mut Task| t.group.advance(t.vessel, roster, bodies, ut);
         let loads: Vec<f64> = if self.pool.fans_out(tasks.len()) {
             tasks.iter().map(|t| t.group.load_before(ut)).collect()
         } else {
@@ -2577,7 +2722,7 @@ mod tests {
 
         // Propellant mass leaves the booster tank at exactly thrust / (Isp g0).
         let tank = part(&w, v, "boosterTank");
-        assert!((tank.mass(0.0).rate + def.max_mass_flow()).abs() < 1e-9);
+        assert!((tank.mass(0.0, 0.0).rate + def.max_mass_flow()).abs() < 1e-9);
         // The upper stage shares "Liquid Oxygen" by name but not by reach.
         assert_eq!(part(&w, v, "cryoTank").tanks[1].level.rate, 0.0);
         // Exactly the tank and the engine are reported changed.
@@ -2740,6 +2885,7 @@ mod tests {
                         tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef::full("Liquid Hydrogen".to_string(), 2000.0, tier)]),
                         antenna_relay: false,
                         shape: Default::default(),
+                        seat_titles: Vec::new(), source: (0, 0),
                     })
                     .collect(),
             };
@@ -2813,10 +2959,10 @@ mod tests {
         let (mut w, mut sims, v) = running("two-stage");
         ignite(&mut w, v, "boosterEngine", 1.0);
         sims.sync(&mut w, &bodies());
-        let full = part(&w, v, "boosterTank").mass(0.0).rate;
+        let full = part(&w, v, "boosterTank").mass(0.0, 0.0).rate;
         ignite(&mut w, v, "boosterEngine", 0.25);
         sims.sync(&mut w, &bodies());
-        let quarter = part(&w, v, "boosterTank").mass(0.0).rate;
+        let quarter = part(&w, v, "boosterTank").mass(0.0, 0.0).rate;
         assert!((quarter - 0.25 * full).abs() < 1e-9);
         assert_eq!(part(&w, v, "boosterEngine").thrust_fraction, 0.25);
     }
@@ -2838,7 +2984,7 @@ mod tests {
 
         // Drain rank is the staging order, as `drain_rank_from_staging`
         // gives it: the decoupler's stage is the second of three events.
-        let layout = Layout::build(vessel, 0.0);
+        let layout = Layout::build(vessel, &w.roster, 0.0);
         for (i, key) in layout.stores.iter().enumerate() {
             let StoreKey::Tank(p, _) = key else { continue };
             let expect = if *p == part(&w, v, "boosterTank").id {
@@ -2954,7 +3100,7 @@ mod tests {
         sims.sync(&mut w, &bodies());
         sims.advance(&mut w, &bodies(), 10.0);
         let before = w.vessels[&v].clone();
-        let mass_before: f64 = w.vessels[&v].mass(10.0);
+        let mass_before: f64 = w.vessels[&v].mass(10.0, 0.0);
 
         // The RTG is knocked off. Tanks and engine are unaffected: their
         // segments are the same to the bit and nothing is reported for them.
@@ -2973,7 +3119,7 @@ mod tests {
         let b = core.battery.as_ref().unwrap();
         assert_eq!((b.level.ut, b.level.value), (10.0, 18_000.0));
         assert!((b.level.rate + 30.0 + cooler_watts()).abs() < 1e-9, "the avionics and the cooler: {}", b.level.rate);
-        assert!((w.vessels[&v].mass(10.0) - (mass_before - 80.0)).abs() < 1e-9);
+        assert!((w.vessels[&v].mass(10.0, 0.0) - (mass_before - 80.0)).abs() < 1e-9);
 
         // Staging: the booster leaves, still burning. Each half has its own
         // simulation; the booster's tank carries on along its segment.
@@ -3349,6 +3495,7 @@ mod tests {
                     tanks: None,
                     antenna_relay: false,
                     shape: Default::default(),
+                    seat_titles: Vec::new(), source: (0, 0),
                 })
                 .collect(),
         }
