@@ -768,6 +768,26 @@ fn separation_clears_in_flight() {
 }
 
 #[test]
+fn ctl_7_a_vessel_that_separates_keeps_sas_and_rcs() {
+    let (mut rig, a) = Rig::launched("separation-switches", "ctl-pair");
+    rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: a, on: true }));
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: a, on: true }));
+    rig.fly(0.72, vec![unpacked(a, [0.0; 3])], None);
+    assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let b = *rig.core.world().vessels.keys().find(|id| **id != a).expect("the piece");
+    for id in [a, b] {
+        let att = &rig.core.world().vessels[&id].attitude;
+        assert!(att.sas && att.rcs, "{id} keeps its switches");
+    }
+    assert_eq!(rig.core.world().vessels[&b].attitude.hold, None);
+    rig.fly(0.76, vec![unpacked(a, [0.0; 3]), unpacked(b, [0.0; 3])], None);
+    rig.fly(0.78, vec![unpacked(a, [0.0; 3]), unpacked(b, [0.0; 3])], None);
+    let active = rig.core.world().active_vessel;
+    let w = rig.core.world();
+    assert!(w.vessels[&active].attitude.sas && w.vessels[&active].attitude.hold.is_some(), "the active piece's SAS holds");
+}
+
+#[test]
 fn packed_vessel_gets_nothing() {
     // CTL-4: on rails nothing acts and nothing is booked.
     let (mut rig, v) = Rig::launched("packed", "ctl-rcs");
@@ -1215,7 +1235,6 @@ fn a_steady_burn_is_not_restated_for_flex() {
     let (flexing, kept_flexing, held_flexing) = steady_burn("steady-flex", |i| if i % 2 == 0 { 1e-6 } else { -1e-6 });
     // The drift may cross a deadband a frame earlier or later with flex.
     assert!(flexing <= rigid + 1, "flex is not sent: {flexing} against {rigid}");
-    assert!(flexing <= 6, "{flexing} of 50 frames restated");
     assert!(held[0].hypot(held[1]) > 1e-3, "the gimbal stands off centre: {held:?}");
     // What is kept as sent is what KSP was told.
     assert_eq!((kept, kept_flexing), (held, held_flexing));

@@ -4926,7 +4926,7 @@ impl Core {
     /// the vessel has now (CTL-9).
     fn op_set_sas(&mut self, vessel: VesselId, on: bool) -> Outcome {
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
-            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
         };
         if v.attitude.sas == on {
             return Outcome::ok();
@@ -4942,7 +4942,7 @@ impl Core {
     /// Switch RCS on or off (control.md CTL-11).
     fn op_set_rcs(&mut self, vessel: VesselId, on: bool) -> Outcome {
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
-            return Outcome::new(cp::Status::UnknownTarget, format!("no vessel {vessel}"));
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
         };
         if v.attitude.rcs != on {
             v.attitude.rcs = on;

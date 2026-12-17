@@ -24,7 +24,7 @@ This spec names no part. Each actuator's figures (a gimbal's range, a wheel's to
 
 ## 3. SAS, RCS and the control point
 
-**CTL-7.** SAS is switched on and off by the player, vessel by vessel, and is saved with the vessel. A vessel left with SAS on keeps holding its attitude while the player flies another, for as long as it stays in control and under physics (CTL-3).
+**CTL-7.** SAS is switched on and off by the player, vessel by vessel, and is saved with the vessel. A vessel left with SAS on keeps holding its attitude while the player flies another, for as long as it stays in control and under physics (CTL-3). A vessel that separates from another keeps its SAS and RCS switches.
 
 **CTL-8.** SAS has a mode. In *hold* it holds an attitude (CTL-9). In the others it points the vessel's forward axis along a direction worked out from the vessel's own trajectory and target, kept up to date as they change: prograde, retrograde, normal, anti-normal, radial out, radial in, toward the target, away from the target, and along the next manoeuvre.
 

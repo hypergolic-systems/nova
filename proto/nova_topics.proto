@@ -1620,21 +1620,22 @@ message SetExperimentEnabled {
   bool enabled = 3;
 }
 
-// Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
-// vessels in flight. Each named part must be a folding radiator
-// (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
 // Switch SAS on or off (CTL-7). On, it holds the attitude the vessel has.
+// UNKNOWN_TARGET: no such vessel.
 message SetSas {
   uint32 vessel = 1;
   bool on = 2;
 }
 
-// Switch RCS on or off (CTL-11).
+// Switch RCS on or off (CTL-11). UNKNOWN_TARGET: no such vessel.
 message SetRcs {
   uint32 vessel = 1;
   bool on = 2;
 }
 
+// Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
+// vessels in flight. Each named part must be a folding radiator
+// (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
 message SetRadiatorDeployed {
   repeated uint32 parts = 1;
   bool extended = 2;

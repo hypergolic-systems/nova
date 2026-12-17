@@ -454,7 +454,7 @@ VesselControl {
   control_point            // part id (CTL-12)
   in_control               // CTL-1 (POW-20)
   torque_pos, torque_neg   // N·m about pitch, yaw, roll, each way; all >= 0 (CTL-5)
-  force_pos, force_neg     // N along right, up, forward, each way; all >= 0; zero with RCS off
+  force_pos, force_neg     // N along right, ventral (KSP's "down"), forward, each way; all >= 0; zero with RCS off
 }
 ```
 

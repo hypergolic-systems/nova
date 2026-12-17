@@ -1648,7 +1648,14 @@ impl World {
                 sunlit: v.sunlit,
                 fault: None,
                 assume_flown: v.assume_flown,
-                attitude: Default::default(),
+                // A vessel that separates keeps the switches (CTL-7); SAS
+                // holds what the piece has at its first controlled frame.
+                attitude: Attitude {
+                    sas: v.attitude.sas,
+                    sas_mode: v.attitude.sas_mode,
+                    rcs: v.attitude.rcs,
+                    ..Default::default()
+                },
             };
             new.normalise_keeping(false);
             new.kind = new.classify(&self.roster);
