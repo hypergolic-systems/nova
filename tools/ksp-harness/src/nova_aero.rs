@@ -14,8 +14,8 @@
 //! clone (`aero::air`).
 
 use crate::nova::{
-    base64, command_ok, degrees_between, eval_numbers, f, finish, motion, new_game, nova, numbers, part, ready, server_log_lines, set_throttle, switch, to_pad,
-    until_ut, vec3, vessel, wait_vessels, Motion,
+    base64, norm3, command_ok, degrees_between, eval_numbers, f, finish, motion, new_game, nova, numbers, part, ready, server_log_lines, set_throttle, switch, to_pad,
+    until_ut, vessel, wait_vessels, Motion,
 };
 use crate::nova_fleet::{enter, ephemeris_of};
 use crate::scenario::{Ctx, Scenario};
@@ -27,7 +27,7 @@ use nova_server::{aero, orbit, trajectory};
 use nova_sim::Atmosphere;
 use prost::Message as _;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
@@ -98,29 +98,61 @@ fn hook_models(aero_hook: &Value) -> Result<BTreeMap<u32, Model>> {
     Ok(out)
 }
 
-fn air_of(v: &Value) -> Air {
-    Air {
-        density_kg_m3: f(&v["density"]),
-        speed_of_sound_m_s: f(&v["speed_of_sound"]),
-        temperature_k: f(&v["temperature"]),
-        adiabatic_index: f(&v["adiabatic_index"]),
+/// A number that must be there and be finite: a missing field or a NaN
+/// read as NaN would pass every comparison folded with `f64::max`.
+fn finite(v: &Value, what: &str) -> Result<f64> {
+    let x = f(v);
+    if !x.is_finite() {
+        bail!("{what} is not a finite number: {v}");
+    }
+    Ok(x)
+}
+
+fn finite3(v: &Value, what: &str) -> Result<[f64; 3]> {
+    Ok([finite(&v[0], what)?, finite(&v[1], what)?, finite(&v[2], what)?])
+}
+
+fn finite_all(xs: &[f64], what: &str) -> Result<()> {
+    if xs.iter().all(|x| x.is_finite()) {
+        Ok(())
+    } else {
+        bail!("{what} is not finite: {xs:?}")
     }
 }
 
-fn flow_of(entry: &Value) -> PartFlow {
+/// The larger of two, NaN if either is: a worst case that cannot hide one.
+fn worst(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+fn air_of(v: &Value, what: &str) -> Result<Air> {
+    Ok(Air {
+        density_kg_m3: finite(&v["density"], &format!("{what}: the density"))?,
+        speed_of_sound_m_s: finite(&v["speed_of_sound"], &format!("{what}: the speed of sound"))?,
+        temperature_k: finite(&v["temperature"], &format!("{what}: the temperature"))?,
+        adiabatic_index: finite(&v["adiabatic_index"], &format!("{what}: the adiabatic index"))?,
+    })
+}
+
+fn flow_of(entry: &Value) -> Result<PartFlow> {
     let flow = &entry["flow"];
-    PartFlow {
-        velocity: vec3(&flow["velocity"]),
-        angular_velocity: vec3(&flow["angular_velocity"]),
-        exhaust: f(&flow["exhaust"]),
-        chute: f(&flow["chute"]),
+    let what = format!("part {}'s flow", entry["id"]);
+    Ok(PartFlow {
+        velocity: finite3(&flow["velocity"], &what)?,
+        angular_velocity: finite3(&flow["angular_velocity"], &what)?,
+        exhaust: finite(&flow["exhaust"], &what)?,
+        chute: finite(&flow["chute"], &what)?,
         alone: entry["alone"] == true,
-    }
+    })
 }
 
-/// The Rust evaluator on a hook entry's model, air and `flow`. A wing's
+/// The Rust evaluator on a hook entry's model in `air` and `flow`. A wing's
 /// stall is not reported; the parts flown here have no wing.
-fn rust_forces(models: &BTreeMap<u32, Model>, entry: &Value, flow: &PartFlow) -> Result<Vec<AppliedForce>> {
+fn rust_forces(models: &BTreeMap<u32, Model>, entry: &Value, air: &Air, flow: &PartFlow) -> Result<Vec<AppliedForce>> {
     let id = f(&entry["id"]) as u32;
     let model = models.get(&(f(&entry["model_vessel"]) as u32)).ok_or_else(|| anyhow!("part {id}: no model of vessel {}", entry["model_vessel"]))?;
     let p = model.parts.iter().find(|p| p.id == id).ok_or_else(|| anyhow!("part {id} is not in its vessel's model"))?;
@@ -128,11 +160,11 @@ fn rust_forces(models: &BTreeMap<u32, Model>, entry: &Value, flow: &PartFlow) ->
         bail!("part {id} has a wing: its stall is not reported, and these scenarios fly none");
     }
     let length = if flow.alone { p.alone.reference_length_m } else { model.reference_length_m };
-    Ok(evaluate_part(p, &air_of(&entry["air"]), flow, length, &mut WingState::default(), false))
-}
-
-fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    let forces = evaluate_part(p, air, flow, length, &mut WingState::default(), false);
+    for a in &forces {
+        finite_all(&[a.point, a.force].concat(), &format!("part {id}: the Rust evaluator's force"))?;
+    }
+    Ok(forces)
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -176,6 +208,7 @@ fn aero_and_motion(ctx: &mut Ctx) -> Result<(Value, Motion)> {
     if x.len() != 8 || !v[1].is_object() {
         bail!("the evaluator gave {v} for the vessel's motion and aerodynamics");
     }
+    finite_all(&x, "the vessel's motion")?;
     Ok((v[1].clone(), Motion { ut: x[0], rotation: [x[1], x[2], x[3], x[4]], turn: [0.0; 3], push: [x[5], x[7], x[6]] }))
 }
 
@@ -216,12 +249,15 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     // itself, and SAS holds it (CTL-10, the aerodynamic moment foreseen).
     switch(ctx, id, "SAS", true)?;
     let held = motion(ctx)?;
+    // `degrees_between` reads a NaN rotation as no turn at all.
+    finite_all(&held.rotation, "the attitude SAS took hold of")?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
     let mut off: f64 = 0.0;
     let track = |ctx: &mut Ctx, off: &mut f64| -> Result<()> {
         let m = motion(ctx)?;
-        *off = off.max(degrees_between(m.rotation, held.rotation));
+        finite_all(&m.rotation, "the vessel's attitude")?;
+        *off = worst(*off, degrees_between(m.rotation, held.rotation));
         Ok(())
     };
     wait_until(ctx, &format!("{COAST_SPEED} m/s"), 120, |ctx| {
@@ -240,12 +276,23 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     for i in 0..5 {
         until_ut(ctx, start + i as f64)?;
         let (hook, m) = aero_and_motion(ctx)?;
-        off = off.max(degrees_between(m.rotation, held.rotation));
-        let mass = f(&vessel(&nova(ctx, "vessels", json!({}))?, id)?["server_mass"]);
+        off = worst(off, degrees_between(m.rotation, held.rotation));
+        let vessels = nova(ctx, "vessels", json!({}))?;
+        let sv = vessel(&vessels, id)?;
+        let mass = finite(&sv["server_mass"], "the server's mass of the slice")?;
         ctx.check(hook["vessel"] == id && hook["atmospheres_ready"] == true, format!("sample {i}: the hook reads the slice, and KSP holds the server's atmospheres"))?;
         let models = hook_models(&hook)?;
         let mut world = [0.0; 3];
         let entries = hook["parts"].as_array().cloned().unwrap_or_default();
+        // Every part of the vessel is in the hook: none is left out of (a)
+        // or (b) for want of Nova's module.
+        let ids = |list: &Value| -> BTreeSet<u64> { list.as_array().into_iter().flatten().filter_map(|p| p["id"].as_u64()).collect() };
+        let (hooked, held_parts) = (ids(&hook["parts"]), ids(&sv["parts"]));
+        if i == 0 {
+            ctx.check(!held_parts.is_empty() && hooked == held_parts, format!("the hook reports every part of the vessel ({hooked:?}; the vessel's {held_parts:?})"))?;
+        } else if hooked != held_parts {
+            bail!("sample {i}: the hook reports parts {hooked:?}, the vessel has {held_parts:?}");
+        }
         for e in &entries {
             let pid = f(&e["id"]) as u32;
             if e["evaluated"] != true {
@@ -253,31 +300,37 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
             }
             parts_seen += 1;
             // (a) the C# evaluator in situ.
-            let ours = rust_forces(&models, e, &flow_of(e))?;
+            let what = format!("sample {i}: part {pid}");
+            let ksp_air = air_of(&e["air"], &what)?;
+            let ours = rust_forces(&models, e, &ksp_air, &flow_of(e)?)?;
             let theirs = e["forces"].as_array().cloned().unwrap_or_default();
             if ours.len() != theirs.len() {
                 bail!("sample {i}: part {pid}: KSP applied {} forces, Rust makes {}", theirs.len(), ours.len());
             }
-            let scale = ours.iter().map(|a| norm(a.force)).fold(0.0, f64::max).max(1e-9);
+            let scale = ours.iter().map(|a| norm3(a.force)).fold(0.0, f64::max).max(1e-9);
             for (a, b) in ours.iter().zip(&theirs) {
-                let df = norm([a.force[0] - f(&b["force"][0]), a.force[1] - f(&b["force"][1]), a.force[2] - f(&b["force"][2])]) / scale;
-                let point = vec3(&b["point"]);
-                let dp = norm([a.point[0] - point[0], a.point[1] - point[1], a.point[2] - point[2]]) / norm(a.point).max(1.0);
-                worst_force = worst_force.max(df).max(dp);
+                let force = finite3(&b["force"], &format!("{what}: KSP's force"))?;
+                let point = finite3(&b["point"], &format!("{what}: KSP's point"))?;
+                let df = norm3([a.force[0] - force[0], a.force[1] - force[1], a.force[2] - force[2]]) / scale;
+                let dp = norm3([a.point[0] - point[0], a.point[1] - point[1], a.point[2] - point[2]]) / norm3(a.point).max(1.0);
+                worst_force = worst(worst_force, worst(df, dp));
             }
             // (c) the C# atmosphere in situ.
-            let rust_air = aero::air(Some(&kerbin), f(&e["altitude"]));
-            let ksp_air = air_of(&e["air"]);
+            let rust_air = aero::air(Some(&kerbin), finite(&e["altitude"], &format!("{what}: the altitude"))?);
             for (a, b) in [
                 (rust_air.density_kg_m3, ksp_air.density_kg_m3),
                 (rust_air.speed_of_sound_m_s, ksp_air.speed_of_sound_m_s),
                 (rust_air.temperature_k, ksp_air.temperature_k),
                 (rust_air.adiabatic_index, ksp_air.adiabatic_index),
             ] {
-                worst_air = worst_air.max(relative(a, b));
+                worst_air = worst(worst_air, relative(a, b));
             }
-            for w in e["world_forces"].as_array().into_iter().flatten() {
-                let force = vec3(&w["force"]);
+            let applied = e["world_forces"].as_array().cloned().unwrap_or_default();
+            if applied.len() != theirs.len() {
+                bail!("{what}: {} forces in the part's axes, {} in the world", theirs.len(), applied.len());
+            }
+            for w in &applied {
+                let force = finite3(&w["force"], &format!("{what}: KSP's force in the world"))?;
                 for k in 0..3 {
                     world[k] += force[k] * 1000.0;
                 }
@@ -287,9 +340,9 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
         // the acceleration: Unity's (x, z, y).
         let local = unrotate(m.rotation, world);
         let expected = [local[0] / mass, local[2] / mass, local[1] / mass];
-        let miss = norm([m.push[0] - expected[0], m.push[1] - expected[1], m.push[2] - expected[2]]) / norm(expected);
+        let miss = norm3([m.push[0] - expected[0], m.push[1] - expected[1], m.push[2] - expected[2]]) / norm3(expected);
         ctx.step(format!("  sample {i}: KSP {:?} m/s², the forces over {mass:.1} kg {:?} m/s² ({:.2} %)", m.push.map(|x| (x * 1000.0).round() / 1000.0), expected.map(|x| (x * 1000.0).round() / 1000.0), 100.0 * miss));
-        worst_accel = worst_accel.max(miss);
+        worst_accel = worst(worst_accel, miss);
     }
     ctx.metric("aero_force_ksp_vs_rust_relative", format!("{worst_force:.3e}"));
     ctx.metric("aero_air_ksp_vs_rust_relative", format!("{worst_air:.3e}"));
@@ -364,22 +417,23 @@ fn canopy_shown(ctx: &mut Ctx, chute: u32) -> Result<bool> {
 
 /// The speed at which the model's drag on the vessel equals `weight`, N:
 /// every part's flow from the hook turned to `speed` along its own
-/// direction, without its spin, in the air KSP used there.
-fn terminal_speed(models: &BTreeMap<u32, Model>, hook: &Value, weight: f64) -> Result<f64> {
+/// direction, without its spin, in Nova's air at the part's altitude.
+fn terminal_speed(models: &BTreeMap<u32, Model>, hook: &Value, atmosphere: &Atmosphere, weight: f64) -> Result<f64> {
     let entries: Vec<Value> = hook["parts"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| e["evaluated"] == true).collect();
     let drag_at = |speed: f64| -> Result<f64> {
         let mut total = 0.0;
         for e in &entries {
-            let mut flow = flow_of(e);
+            let mut flow = flow_of(e)?;
             let v = flow.velocity;
-            let n = norm(v);
-            if n.is_nan() || n <= 0.0 {
+            let n = norm3(v);
+            if n == 0.0 {
                 continue;
             }
+            let air = aero::air(Some(atmosphere), finite(&e["altitude"], &format!("part {}'s altitude", e["id"]))?);
             let along = [v[0] / n, v[1] / n, v[2] / n];
             flow.velocity = along.map(|x| x * speed);
             flow.angular_velocity = [0.0; 3];
-            for a in rust_forces(models, e, &flow)? {
+            for a in rust_forces(models, e, &air, &flow)? {
                 total -= dot(a.force, along);
             }
         }
@@ -456,7 +510,8 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     ctx.check(hidden == 0, format!("the canopy is shown in KSP from SEMI on ({hidden} readings without it)"))?;
 
     ctx.step(format!("at {TERMINAL_CHECK_ALTITUDE} m: the descent speed is where the model's drag equals the weight"));
-    let mass = f(&vessel(&nova(ctx, "vessels", json!({}))?, id)?["server_mass"]);
+    let mass = finite(&vessel(&nova(ctx, "vessels", json!({}))?, id)?["server_mass"], "the server's mass of the drop")?;
+    finite_all(&[speed, vertical, altitude], "the descent")?;
     let bodies = nova(ctx, "bodies", json!({"uts": []}))?;
     let eph = ephemeris_of(&bodies)?;
     let body = trajectory::body(&eph, KERBIN).ok_or_else(|| anyhow!("no Kerbin"))?;
@@ -466,7 +521,8 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     let g = body.mu / (r * r) - nova_server::world::spin(body).powi(2) * r;
     let models = hook_models(&hook)?;
     let air_here = aero::air(Some(&kerbin), altitude);
-    let terminal = terminal_speed(&models, &hook, mass * g)?;
+    let terminal = terminal_speed(&models, &hook, &kerbin, mass * g)?;
+    finite_all(&[g, terminal], "the weight and the terminal speed")?;
     ctx.metric("chute_descent_m_s", format!("{speed:.3}"));
     ctx.metric("chute_terminal_m_s", format!("{terminal:.3}"));
     ctx.check(

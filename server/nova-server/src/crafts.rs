@@ -390,6 +390,17 @@ pub fn add_known(catalog: &mut Catalog) {
 /// The `drop` craft: stacked chute first, then rooted at the probe core,
 /// as the editor roots a craft at its first command part. The chute hangs
 /// on the core's top node by its bottom node.
+///
+/// Rooted at the core for a reason beyond habit. With the chute as root, a
+/// chute that breaks off (AERO-17) keeps the vessel's id in KSP (the root's
+/// children are decoupled) and the probe becomes the new vessel; the server
+/// then goes on flying the lone chute, which cannot be controlled: it
+/// chooses another vessel only when the active one ends (removed or
+/// destroyed, `Core::choose_active_after`), never when a split leaves it
+/// uncontrollable, though VES-1 says wreckage is never flown. That is a
+/// defect of the active-vessel rule, not of the parachute; the harness's
+/// `nova-aero-chute` checks AERO-17, so it flies the craft that leaves the
+/// rule out of it.
 fn drop(catalog: &Catalog) -> Option<CraftDef> {
     let stacked = stack(catalog, DROP, "Nova Drop", &[("parachuteSingle", Some(0)), ("probeCoreOcto.v2", None)])?;
     let [chute, core] = <[CraftPart; 2]>::try_from(stacked.parts).ok()?;
