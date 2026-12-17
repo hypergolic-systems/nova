@@ -14,6 +14,9 @@
 //! The assumptions are the old editor's (`Nova.Core/Resources/
 //! DeltaVSimulation.cs`, `Nova/Telemetry/NovaStageTopic.cs`):
 //! - every stage fires in order, its engines at full throttle;
+//! - the craft is flown: its engines follow that throttle whether or not
+//!   it would have authority (STAGE-29); the crew aboard, planned or
+//!   actual, counts for its mass only (CREW-16);
 //! - a stage burns until the tanks the next stage with a decoupler drops
 //!   have stopped feeding anything (or, with no such stage, until nothing
 //!   gives thrust): the moment a player would stage;
@@ -244,19 +247,18 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
 /// each of `crew`'s seats ((part index in the craft, seat)): what a
 /// preview burns.
 ///
-/// Each kerbal weighs what a kerbal weighs (CREW-16), so the figures count
-/// the crew. They are stand-ins, every one a pilot: the burn assumes the
-/// craft is flown (STAGE-29), so a crewed command pod's engines answer
-/// the throttle wherever a kerbal sits at its Flight Controls. Who flies
-/// it is chosen at launch, after the figures.
+/// The kerbals are stand-ins, there for their mass (CREW-16): who they are
+/// changes nothing. The vessel is burnt as flown whoever is aboard
+/// (STAGE-29: authority never enters the figures).
 fn scratch_launch(catalog: &Catalog, craft: &CraftDef, crew: &[(usize, u32)]) -> Result<(World, VesselId), String> {
     let mut world = World::new("preview");
     world.kerbal_mass_kg = catalog.kerbal_mass_kg();
     let v = world.launch_craft(catalog, craft, nowhere()).map_err(|e| e.to_string())?;
+    world.vessels.get_mut(&v).ok_or("no vessel")?.assume_flown = true;
     let mut seated = Vec::new();
     for (i, (part, seat)) in crew.iter().enumerate() {
         let name = format!("Preview Crew {}", i + 1);
-        world.roster.push(Kerbal { name: name.clone(), r#trait: Trait::Pilot, gender: 0, veteran: false, fate: Fate::Alive });
+        world.roster.push(Kerbal { name: name.clone(), r#trait: Trait::Tourist, gender: 0, veteran: false, fate: Fate::Alive });
         seated.push((*part, *seat, name));
     }
     world.seat_crew(v, &seated).map_err(|e| e.to_string())?;
@@ -356,8 +358,8 @@ pub fn vessel_stages(world: &World, vessel: VesselId) -> VesselFigures {
 
 fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePreview, Vec<StagePreview>), String> {
     let mut scratch = World::new("preview");
-    // Whoever is aboard flies it as they would (STAGE-29), and weighs what
-    // they weigh (CREW-16).
+    // Whoever is aboard weighs what they weigh (CREW-16); the vessel is
+    // burnt as flown, with authority or without (STAGE-29).
     scratch.roster = world.roster.clone();
     scratch.kerbal_mass_kg = world.kerbal_mass_kg;
     scratch.ut = world.ut;
@@ -373,6 +375,7 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     v.dirty = true;
     v.sunlit = true;
     v.fault = None;
+    v.assume_flown = true;
     let id = v.id;
     let order: Vec<StageId> = v.stages.iter().map(|s| s.id).collect();
     scratch.vessels.insert(id, v);

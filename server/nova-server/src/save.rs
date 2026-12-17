@@ -698,6 +698,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         dirty: true,
         sunlit: true,
         fault: None,
+        assume_flown: false,
     };
     let saved_kind = kind_from_i32(state.vessel_type);
     if let Some(kind) = saved_kind {

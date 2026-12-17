@@ -579,6 +579,12 @@ pub struct Vessel {
     /// Why the resource simulation of this vessel has stopped, if it has
     /// (solver-spec §6.6). Nothing flows on a vessel in this state.
     pub fault: Option<String>,
+    /// Burn it as flown: its liquid engines follow the throttle whether or
+    /// not it has authority ([`engine_demand`]). Set only on the copy a
+    /// preview burns (STAGE-29: authority never enters the figures); every
+    /// vessel of a game has it false. Never saved; a piece keeps its
+    /// parent's.
+    pub assume_flown: bool,
 }
 
 /// Whether a kerbal who can fly sits in one of this part's seats at
@@ -1045,10 +1051,12 @@ pub fn engine_demand(vessel: &Vessel, part: &Part, roster: &[Kerbal], ut: f64) -
     }
     match part.def().and_then(|d| d.engine.as_ref()) {
         Some(e) if e.solid => 1.0,
-        // A vessel with no authority cannot throttle (ENG-12, CMD-5).
-        // Wreckage and a dropped stage have nothing to command them from:
-        // their engines stay ignited at the throttle they had (ENG-9).
-        Some(_) if vessel.has_command_hardware() && !vessel.authority(roster, ut) => 0.0,
+        // A vessel with no authority cannot throttle (ENG-12, CMD-5),
+        // except in a preview's burn, which is of the craft as flown
+        // (STAGE-29). Wreckage and a dropped stage have nothing to command
+        // them from: their engines stay ignited at the throttle they had
+        // (ENG-9).
+        Some(_) if !vessel.assume_flown && vessel.has_command_hardware() && !vessel.authority(roster, ut) => 0.0,
         Some(_) => vessel.throttle.clamp(0.0, 1.0),
         None => 0.0,
     }
@@ -1390,6 +1398,7 @@ impl World {
                 sunlit: true,
                 bus_gauge: Gauge::Nominal,
                 fault: None,
+                assume_flown: false,
             },
         );
         if let Some(v) = self.vessels.get_mut(&id) {
@@ -1487,6 +1496,7 @@ impl World {
                 dirty: true,
                 sunlit: v.sunlit,
                 fault: None,
+                assume_flown: v.assume_flown,
             };
             new.normalise_keeping(false);
             new.kind = new.classify(&self.roster);

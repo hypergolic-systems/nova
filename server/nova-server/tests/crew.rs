@@ -435,25 +435,25 @@ fn a_save_that_seats_a_kerbal_beyond_the_parts_seats_is_refused() {
 }
 
 #[test]
-fn a_crewed_pods_preview_assumes_a_pilot_and_its_flight_figures_who_is_aboard() {
-    // STAGE-29: the editor's figures are what the craft does when
-    // flown; who flies it is chosen at launch.
+fn a_crewed_pods_figures_burn_it_as_flown_whoever_is_aboard() {
+    // STAGE-29: the figures burn the craft as flown; authority never
+    // enters them. A pod with a scientist at Flight Controls and no core
+    // has no authority (CMD-5), and its figures are a pilot's.
     let cat = catalog();
     let craft = cat.craft("pod-rocket").unwrap().clone();
     let (stages, _) = nova_server::preview::craft_stages(&cat, &craft, &[(0, 0)]).unwrap();
     assert!(stages[0].delta_v > 0.0, "{stages:?}");
 
-    // In flight, the figures are the vessel's as it is: with a scientist at
-    // Flight Controls and no core its engine takes no throttle.
     let mut rig = Rig::new("preview");
     let r = rig.launch("pod-rocket", &["Bob Kerman"]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
-    let figures = nova_server::preview::vessel_stages(rig.core.world(), r.vessel);
-    assert_eq!(figures.stages[0].delta_v, 0.0);
+    assert_eq!(rig.core.world().vessels[&r.vessel].authority_source(&rig.core.world().roster, rig.core.world().ut), AuthoritySource::None);
+    let unflown = nova_server::preview::vessel_stages(rig.core.world(), r.vessel);
     let mut rig = Rig::new("preview-pilot");
     let r = rig.launch("pod-rocket", &["Jebediah Kerman"]);
-    let figures = nova_server::preview::vessel_stages(rig.core.world(), r.vessel);
-    assert!(figures.stages[0].delta_v > 0.0);
+    let flown = nova_server::preview::vessel_stages(rig.core.world(), r.vessel);
+    assert!(flown.stages[0].delta_v > 0.0);
+    assert_eq!(unflown.stages, flown.stages, "who is aboard does not change the figures");
 }
 
 // ---- Choosing the crew at launch (CREW-2, CREW-14, CREW-15) -----------------------
@@ -815,4 +815,81 @@ fn the_launch_dialogs_figures_count_the_crew_picked() {
     assert!((prefill.mass - none.mass - 2.0 * kerbal_kg()).abs() < 1e-6, "{} {}", prefill.mass, none.mass);
     let first = |l: &tp::LaunchSetup| l.stages.iter().find_map(|st| st.preview.as_ref().filter(|p| p.start_mass > 0.0).map(|p| p.start_mass)).unwrap();
     assert!((first(&one) - first(&none) - kerbal_kg()).abs() < 1e-6);
+}
+
+/// The first stage that burns, from an EDITOR_CRAFT or LAUNCH_SETUP's stages.
+fn burning(stages: &[tp::CraftStage]) -> tp::StagePreview {
+    stages.iter().find_map(|st| st.preview.clone().filter(|p| p.start_mass > 0.0)).expect("a stage with figures")
+}
+
+#[test]
+fn stage_29_an_untitled_flight_seat_previews_the_craft_as_flown() {
+    // STAGE-29: authority never enters the editor's figures. With the
+    // pod's Flight Controls seat untitled nobody planned can fly it, and
+    // its figures are the flown craft's less one kerbal's mass (CREW-16).
+    let (mut s, ids) = dialog("flown-editor", &[("pod", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    common::session::subscribe_craft(&mut s);
+    let titled = burning(&common::session::last_craft(&s).stages);
+    seat_title(&mut s, ids[0], 0, "");
+    let untitled = burning(&common::session::last_craft(&s).stages);
+    assert!(titled.delta_v > 0.0, "{titled:?}");
+    assert!((titled.start_mass - untitled.start_mass - kerbal_kg()).abs() < 1e-6, "{titled:?} {untitled:?}");
+    assert!((titled.end_mass - untitled.end_mass - kerbal_kg()).abs() < 1e-6, "{titled:?} {untitled:?}");
+    // The same burn on 45 kg less: the same exhaust velocity, more delta-v.
+    let exhaust = titled.delta_v / (titled.start_mass / titled.end_mass).ln();
+    let expected = exhaust * (untitled.start_mass / untitled.end_mass).ln();
+    assert!(untitled.delta_v > titled.delta_v);
+    assert!((untitled.delta_v - expected).abs() < 1e-3 * expected, "{} against {expected}", untitled.delta_v);
+    assert_eq!(untitled.thrust, titled.thrust);
+}
+
+#[test]
+fn stage_29_the_launch_dialogs_figures_with_nobody_at_the_controls() {
+    // STAGE-29: the Launch dialog's figures burn the vehicle as flown,
+    // with the crew chosen: none here, so no authority, and still thrust.
+    let (mut s, _) = dialog("flown-dialog", &[("pod", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    let empty = set_draft(&mut s, Some(&[]));
+    let first = burning(&empty.stages);
+    assert!(first.delta_v > 0.0 && first.twr > 0.0, "{first:?}");
+}
+
+#[test]
+fn stage_29_a_vessel_with_no_authority_has_figures_and_its_engine_no_throttle() {
+    // STAGE-29: VESSEL_STAGING burns the vessel as flown. CMD-5, ENG-12:
+    // in flight the empty pod's engine still takes no throttle.
+    let (mut s, _) = dialog("flown-flight", &[("pod", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    let r = launch_mission(&mut s, Some(&[]));
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let v = s.core.world().active_vessel;
+    assert_eq!(s.core.world().vessels[&v].crew_count(), 0);
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 90, topic: Some(tp::TopicRef { kind: TopicKind::VesselStaging as i32, id: v }) }));
+    let staging = s
+        .outs
+        .iter()
+        .rev()
+        .flat_map(|o| o.topics.iter().rev())
+        .flat_map(|(_, m)| m.events.iter().rev())
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(Payload::Staging(st)) if st.vessel == v => Some(st.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a VESSEL_STAGING frame");
+    let first = burning(&staging.stages);
+    assert!(first.delta_v > 0.0, "{staging:?}");
+
+    assert_eq!(s.command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
+    let ut = s.core.world().ut;
+    let epoch = s.core.epoch();
+    s.next += 1;
+    let frame = cp::FrameInput { seq: s.next as u64, epoch, ut: ut + 0.02, warp_rate: 1.0, controls: Some(cp::Controls { vessel: 0, throttle: 1.0, ..Default::default() }), ..Default::default() };
+    s.control(cp::client_to_server::Kind::Frame(frame));
+    let w = s.core.world();
+    let vessel = &w.vessels[&v];
+    assert_eq!(vessel.throttle, 1.0, "KSP's throttle is open");
+    let engine = vessel.parts.iter().find(|p| p.def().is_some_and(|d| d.engine.is_some())).unwrap();
+    assert!(engine.ignited);
+    assert_eq!(nova_server::world::engine_demand(vessel, engine, &w.roster, w.ut), 0.0);
 }

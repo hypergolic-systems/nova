@@ -131,7 +131,7 @@ A crewed command part gives no authority by itself: an empty Mk1 pod cannot be f
 
 **Controllable** (`Vessel::controllable`, behind `world::choose_active`, the wreck rule and the vessel's kind) follows: a vessel is controllable when it could have authority: a kerbal who can fly at Flight Controls, or a command part with no seats (a core, with a store or without). An empty crewed pod is not controllable (agreed 2026-12-16), so after a break-up the server never hands the player a pod nobody can fly, and an uncrewed piece holding only an empty pod is debris; flights end to the tracking station somewhat more often. `choose_active`'s tests and the kinds in `tests/structure.rs` change with it. While a pilot at Flight Controls gives authority, the player's inputs spend no store (CMD-4 applies only when authority comes from a store). The pilot needs nothing else for now (no power or comms condition). *(My call; a pilot losing control with no power is a later question.)*
 
-The editor's and the Launch dialog's figures (each stage's delta-v and thrust-to-weight, STAGE-29) assume the craft is flown: who is aboard, and whether it would have authority, does not change them.
+Every delta-v figure (each stage's delta-v and thrust-to-weight, STAGE-29: the editor's, the Launch dialog's, and a vessel's in flight on VESSEL_STAGING) burns the craft as flown: who is aboard, and whether it has or would have authority, does not change them; the crew counts for its mass only (planned before launch, actual in flight). Authority stays a rule of flight alone (CMD-5, ENG-12).
 
 ### 5. Remote Console (comms.md, command.md)
 
@@ -167,5 +167,5 @@ Kerbals have mass (issue #173). One source: Nova's data.
 
 - A kerbal's mass is a definition value in Nova's files: `data/Crew/kerbal.toml`, `mass_kg = 45` (stock's figure for a kerbal in a suit), read strictly by `defs.rs` like every other file. Equipment (EVA kit, jetpacks, parachutes) is its own design later and adds nothing now.
 - The server counts it: each seated kerbal adds that mass to their part (`world::Part::mass`), so the vessel's mass, staging figures, delta-v and what KSP is sent include crew.
-- Previews count the planned crew: the editor's figures put a kerbal in every titled seat (what the pre-fill would seat), replacing the single stand-in pilot; the Launch dialog's figures count the crew picked.
+- Previews count the planned crew, for mass only: the editor's figures put a kerbal in every titled seat (what the pre-fill would seat), replacing the single stand-in pilot; the Launch dialog's figures count the crew picked; a vessel in flight counts the crew aboard. Authority never enters any of them (agreed 2026-12-16): the burn is of the craft as flown, so an untitled or empty Flight Controls seat changes the figures only by a kerbal's mass.
 - KSP adds nothing of its own: the client sets stock's `PhysicsGlobals.KerbalCrewMass` to zero and its kerbal mirrors carry no inventory, so KSP's mass is the server's.
