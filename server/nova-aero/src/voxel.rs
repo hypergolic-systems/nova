@@ -152,7 +152,7 @@ fn neighbour(dims: [usize; 3], cell: usize, face: usize) -> Option<usize> {
 }
 
 /// Where the grid's cells are.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Frame {
     origin: V3,
     cell: f64,
@@ -327,118 +327,41 @@ fn voxelise_counted(parts: &[VoxelPart], budget: u32) -> (Grid, u64) {
             left_out.push(p.index as u32);
         }
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in &candidates {
-        for t in p.triangles {
-            for &i in t {
-                let v = p.vertices[i as usize];
-                for a in 0..3 {
-                    lo[a] = lo[a].min(v[a]);
-                    hi[a] = hi[a].max(v[a]);
-                }
-            }
-        }
-    }
     if candidates.is_empty() {
-        let grid = Grid {
-            cell_m: 1.0,
-            origin: [0.0; 3],
-            dims: [1, 1, 1],
-            fill: vec![0.0],
-            owner: vec![u32::MAX],
-            exterior: vec![true],
-            surface: Vec::new(),
-            left_out,
-        };
-        return (grid, 0);
+        return (empty_grid(left_out), 0);
     }
 
-    let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    let budget = budget.max(27) as f64;
-    let dims_for = |cell: f64| -> [usize; 3] {
-        let mut d = [0usize; 3];
-        for a in 0..3 {
-            d[a] = ((extent[a] / cell).ceil() as usize).max(1) + 2;
+    // 2. The shell, part by part within the work budget, on a grid sized
+    // from every part; then, if a part was left out, again on a grid sized
+    // from the parts kept, so that a part left out does not size the
+    // vessel's cells (a part left out on the second pass still has).
+    let mut frame = size(&candidates, budget);
+    let mut pass = shell_pass(&frame, candidates);
+    let mut dropped = std::mem::take(&mut pass.left_out);
+    if !dropped.is_empty() && !pass.placed.is_empty() {
+        let second = size(&pass.placed, budget);
+        if second != frame {
+            frame = second;
+            pass = shell_pass(&frame, pass.placed);
+            dropped.append(&mut pass.left_out);
         }
-        d
-    };
-    let count = |d: [usize; 3]| d[0] as f64 * d[1] as f64 * d[2] as f64;
-    let longest = extent[0].max(extent[1]).max(extent[2]);
-    let mut cell = (extent[0] * extent[1] * extent[2] / budget).cbrt();
-    if !(cell > 0.0 && cell.is_finite()) {
-        cell = longest / budget.cbrt();
     }
-    if !(cell > 0.0 && cell.is_finite()) {
-        cell = 1e-3;
+    left_out.append(&mut dropped);
+    let ShellPass {
+        placed,
+        shell,
+        mut owner,
+        work,
+        ..
+    } = pass;
+    if placed.is_empty() {
+        left_out.sort_by_key(|&i| parts.iter().position(|p| p.index as u32 == i));
+        return (empty_grid(left_out), work);
     }
-    while count(dims_for(cell)) > budget {
-        cell *= 1.01;
-    }
-    let dims = dims_for(cell);
-    let mut origin = [0.0; 3];
-    for a in 0..3 {
-        origin[a] = (lo[a] + hi[a]) / 2.0 - dims[a] as f64 * cell / 2.0;
-    }
-    let frame = Frame {
-        origin,
-        cell,
-        dims,
-        stride: [1, dims[0], dims[0] * dims[1]],
-    };
+    let Frame {
+        origin, cell, dims, ..
+    } = frame;
     let total = dims[0] * dims[1] * dims[2];
-
-    // 2. The shell, and each shell cell's owner (the part with the most
-    // area in it, ties to the lower index), part by part within the work
-    // budget.
-    let limit = WORK_PER_CELL * total as u64;
-    let mut work = 0u64;
-    let mut shell = vec![false; total];
-    let mut owner = vec![u32::MAX; total];
-    let mut best = vec![0.0f64; total];
-    let mut sum = vec![0.0f64; total];
-    let mut touched: Vec<usize> = Vec::new();
-    let mut placed: Vec<Placed> = Vec::new();
-    for p in candidates {
-        let before = work;
-        let mut fits = true;
-        for t in 0..p.triangles.len() {
-            let tri = p.corners(t);
-            work += frame.lines_across(&tri);
-            clip(&frame, &tri, &mut |c, area, _| {
-                work += 1;
-                if sum[c] == 0.0 {
-                    touched.push(c);
-                }
-                sum[c] += area;
-            });
-            if work > limit {
-                fits = false;
-                break;
-            }
-        }
-        if !fits {
-            work = before;
-            for &c in &touched {
-                sum[c] = 0.0;
-            }
-            touched.clear();
-            left_out.push(p.index);
-            continue;
-        }
-        for &c in &touched {
-            let a = sum[c];
-            sum[c] = 0.0;
-            shell[c] = true;
-            if owner[c] == u32::MAX || a > best[c] || (a == best[c] && p.index < owner[c]) {
-                best[c] = a;
-                owner[c] = p.index;
-            }
-        }
-        touched.clear();
-        placed.push(p);
-    }
-    drop((best, sum));
 
     // 3. The exterior: a flood from the padding over cells that are not shell.
     let exterior = flood_exterior(dims, &shell);
@@ -482,6 +405,155 @@ fn voxelise_counted(parts: &[VoxelPart], budget: u32) -> (Grid, u64) {
         left_out,
     };
     (grid, work)
+}
+
+/// The grid of one exterior cell, for a vessel with nothing to voxelise.
+fn empty_grid(left_out: Vec<u32>) -> Grid {
+    Grid {
+        cell_m: 1.0,
+        origin: [0.0; 3],
+        dims: [1, 1, 1],
+        fill: vec![0.0],
+        owner: vec![u32::MAX],
+        exterior: vec![true],
+        surface: Vec::new(),
+        left_out,
+    }
+}
+
+/// The grid for `parts` (not empty) on a budget of `budget` cells: the
+/// cell edge from `cbrt(bounding-box volume / budget)` (for a flat shape,
+/// the longest extent over `cbrt(budget)`), grown by 1 % until the padded
+/// grid fits; centred on the bounds of the triangles' vertices.
+fn size(parts: &[Placed], budget: u32) -> Frame {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in parts {
+        for t in p.triangles {
+            for &i in t {
+                let v = p.vertices[i as usize];
+                for a in 0..3 {
+                    lo[a] = lo[a].min(v[a]);
+                    hi[a] = hi[a].max(v[a]);
+                }
+            }
+        }
+    }
+    let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let budget = budget.max(27) as f64;
+    let dims_for = |cell: f64| -> [usize; 3] {
+        let mut d = [0usize; 3];
+        for a in 0..3 {
+            d[a] = ((extent[a] / cell).ceil() as usize).max(1) + 2;
+        }
+        d
+    };
+    let count = |d: [usize; 3]| d[0] as f64 * d[1] as f64 * d[2] as f64;
+    let longest = extent[0].max(extent[1]).max(extent[2]);
+    let mut cell = (extent[0] * extent[1] * extent[2] / budget).cbrt();
+    if !(cell > 0.0 && cell.is_finite()) {
+        cell = longest / budget.cbrt();
+    }
+    if !(cell > 0.0 && cell.is_finite()) {
+        cell = 1e-3;
+    }
+    while count(dims_for(cell)) > budget {
+        cell *= 1.01;
+    }
+    let dims = dims_for(cell);
+    let mut origin = [0.0; 3];
+    for a in 0..3 {
+        origin[a] = (lo[a] + hi[a]) / 2.0 - dims[a] as f64 * cell / 2.0;
+    }
+    Frame {
+        origin,
+        cell,
+        dims,
+        stride: [1, dims[0], dims[0] * dims[1]],
+    }
+}
+
+/// The shell of the parts that fit the work budget.
+struct ShellPass<'a> {
+    placed: Vec<Placed<'a>>,
+    /// The indices of the parts that did not fit, in order.
+    left_out: Vec<u32>,
+    shell: Vec<bool>,
+    /// Each shell cell's owner.
+    owner: Vec<u32>,
+    /// The work of the parts kept.
+    work: u64,
+}
+
+/// Clips `parts`, in order, into `frame`'s cells: the shell, and each
+/// shell cell's owner (the part with the most area in it, ties to the lower
+/// index). A part whose triangles would take the work past
+/// `WORK_PER_CELL × cells` is given back and left out; once the work tried,
+/// given back or not, passes twice that, every part after it is left out
+/// untried, so the pass ends in bounded time however many parts are sent.
+fn shell_pass<'a>(frame: &Frame, parts: Vec<Placed<'a>>) -> ShellPass<'a> {
+    let total = frame.dims[0] * frame.dims[1] * frame.dims[2];
+    let limit = WORK_PER_CELL * total as u64;
+    let (mut work, mut tried) = (0u64, 0u64);
+    let mut shell = vec![false; total];
+    let mut owner = vec![u32::MAX; total];
+    let mut best = vec![0.0f64; total];
+    let mut sum = vec![0.0f64; total];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut left_out = Vec::new();
+    for p in parts {
+        if tried > 2 * limit {
+            left_out.push(p.index);
+            continue;
+        }
+        let before = work;
+        let mut fits = true;
+        for t in 0..p.triangles.len() {
+            let tri = p.corners(t);
+            let mut w = frame.lines_across(&tri);
+            clip(frame, &tri, &mut |c, area, _| {
+                w += 1;
+                if sum[c] == 0.0 {
+                    touched.push(c);
+                }
+                sum[c] += area;
+            });
+            work += w;
+            tried += w;
+            if work > limit {
+                fits = false;
+                break;
+            }
+        }
+        if !fits {
+            work = before;
+            for &c in &touched {
+                sum[c] = 0.0;
+            }
+            touched.clear();
+            left_out.push(p.index);
+            continue;
+        }
+        for &c in &touched {
+            let a = sum[c];
+            sum[c] = 0.0;
+            shell[c] = true;
+            if owner[c] == u32::MAX || a > best[c] || (a == best[c] && p.index < owner[c]) {
+                best[c] = a;
+                owner[c] = p.index;
+            }
+        }
+        touched.clear();
+        placed.push(p);
+    }
+    ShellPass {
+        placed,
+        left_out,
+        shell,
+        owner,
+        work,
+    }
 }
 
 /// Clips `triangle` exactly into the cells it crosses, along x, then y,
@@ -892,14 +964,18 @@ impl Lines {
     /// exposed pieces, keyed by (place, triangle, piece) for the surface's
     /// order.
     ///
-    /// A piece is judged on the lattice lines through its cell nearest to
-    /// its centroid (all of them on a tie, so the choice does not depend on
-    /// which way the lattice is counted) among those its triangle crosses
-    /// within the cell; if it crosses none, on the nearest, where the
-    /// surface it is part of crosses it (the nearest crossing in the run
-    /// facing the same way). On each side, it is exposed when on any of
-    /// those lines no other crossing lies between it and the end of its run
-    /// of shell cells, and the cell past that end is exterior.
+    /// A piece is judged on the lattice lines nearest its centroid (all of
+    /// them on a tie, so the choice does not depend on which way the lattice
+    /// is counted): those through its cell its triangle crosses within the
+    /// cell; if none, those through the cells around it its triangle crosses
+    /// (the face beside it); if none, the lines through its cell, where the
+    /// surface it is part of crosses them (the nearest crossing facing the
+    /// same way within [`SAME_SURFACE`] of its plane). On each side, it is
+    /// exposed when on any of those lines no other crossing lies between it
+    /// and the end of its run of shell cells, and the cell past that end is
+    /// exterior. A crossing facing the same way within [`SAME_SURFACE`] of
+    /// it is the same surface (another part's laid on it): it does not
+    /// block, and only the lowest (part, place, triangle) of them counts.
     fn surface(
         &self,
         frame: &Frame,
@@ -929,74 +1005,142 @@ impl Lines {
                         poly.iter().map(|q| q[u]).sum::<f64>() / n,
                         poly.iter().map(|q| q[v]).sum::<f64>() / n,
                     ];
-                    // The lines through the cell its triangle crosses within
-                    // it, else all sixteen: (distance² from the centroid,
-                    // line, where the triangle crosses it).
+                    // The lines to judge it on, as (distance² from the
+                    // centroid, line, where on it, the cell whose run it is
+                    // judged in, whether the triangle itself crosses there):
+                    // those through its cell its triangle crosses within the
+                    // cell; else those through the cells around it its
+                    // triangle crosses (the rest of the same face: a piece
+                    // too small for a line of its own is judged as the face
+                    // beside it is); else all sixteen through its cell, where
+                    // the triangle's plane meets them.
                     let kf = k as f64;
                     let in_cell = |s: f64| s >= kf - RUN_SLACK && s <= kf + 1.0 + RUN_SLACK;
-                    let mut crossed: Vec<(f64, usize, f64)> = Vec::new();
-                    let mut all: Vec<(f64, usize, f64)> = Vec::new();
-                    for sv in 0..LATTICE {
-                        for su in 0..LATTICE {
-                            let (lu, lv) = (iu * LATTICE + su, iv * LATTICE + sv);
-                            let x = [frame.line(u, lu), frame.line(v, lv)];
-                            let d = (x[0] - centre[0]).powi(2) + (x[1] - centre[1]).powi(2);
-                            let line = lu + self.lu_count * lv;
-                            match crossing(&tri, [u, v, w], x) {
-                                Some(along) if in_cell((along - frame.origin[w]) / frame.cell) => {
-                                    crossed.push((d, line, (along - frame.origin[w]) / frame.cell));
-                                }
-                                _ => {
-                                    // Where the triangle's plane meets the line.
-                                    let a = tri[0];
-                                    let along = a[w]
-                                        - (normal[u] * (x[0] - a[u]) + normal[v] * (x[1] - a[v]))
-                                            / normal[w];
-                                    all.push((d, line, (along - frame.origin[w]) / frame.cell));
+                    let to_s = |along: f64| (along - frame.origin[w]) / frame.cell;
+                    let mut crossed: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
+                    let mut beside: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
+                    let mut all: Vec<(f64, usize, f64, usize, bool)> = Vec::new();
+                    let (nu_, nv_) = (frame.dims[u], frame.dims[v]);
+                    // The lines across the triangle's bounds: no other can
+                    // cross it.
+                    let span = |a: usize| {
+                        let lo = tri[0][a].min(tri[1][a]).min(tri[2][a]);
+                        let hi = tri[0][a].max(tri[1][a]).max(tri[2][a]);
+                        frame.lines(a, lo, hi).unwrap_or((1, 0))
+                    };
+                    let (su_range, sv_range) = (span(u), span(v));
+                    let may_cross = |lu: usize, lv: usize| {
+                        (su_range.0..=su_range.1).contains(&lu)
+                            && (sv_range.0..=sv_range.1).contains(&lv)
+                    };
+                    for dv in -1i64..=1 {
+                        for du in -1i64..=1 {
+                            let (ju, jv) = (iu as i64 + du, iv as i64 + dv);
+                            if ju < 0 || jv < 0 || ju >= nu_ as i64 || jv >= nv_ as i64 {
+                                continue;
+                            }
+                            let (ju, jv) = (ju as usize, jv as usize);
+                            let here = ju == iu && jv == iv;
+                            if !here && (!crossed.is_empty() || !self.live[ju + nu * jv]) {
+                                continue;
+                            }
+                            for sv in 0..LATTICE {
+                                for su in 0..LATTICE {
+                                    let (lu, lv) = (ju * LATTICE + su, jv * LATTICE + sv);
+                                    let x = [frame.line(u, lu), frame.line(v, lv)];
+                                    let d = (x[0] - centre[0]).powi(2) + (x[1] - centre[1]).powi(2);
+                                    let line = lu + self.lu_count * lv;
+                                    let hit = if may_cross(lu, lv) {
+                                        crossing(&tri, [u, v, w], x).map(to_s)
+                                    } else {
+                                        None
+                                    };
+                                    match hit {
+                                        Some(s) if here && in_cell(s) => {
+                                            crossed.push((d, line, s, c, true));
+                                        }
+                                        Some(s) if !here => {
+                                            let kk = (s.floor().max(1.0) as usize).min(nw - 2);
+                                            let cc = ju * frame.stride[u]
+                                                + jv * frame.stride[v]
+                                                + kk * sw;
+                                            if self.runs[cc] != [0, 0] {
+                                                beside.push((d, line, s, cc, true));
+                                            }
+                                        }
+                                        _ if here => {
+                                            let a = tri[0];
+                                            let along = a[w]
+                                                - (normal[u] * (x[0] - a[u])
+                                                    + normal[v] * (x[1] - a[v]))
+                                                    / normal[w];
+                                            all.push((d, line, to_s(along), c, false));
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
                     }
-                    let candidates = if crossed.is_empty() { &all } else { &crossed };
+                    let candidates = if !crossed.is_empty() {
+                        &crossed
+                    } else if !beside.is_empty() {
+                        &beside
+                    } else {
+                        &all
+                    };
                     // The nearest lines, all of them on a tie (so the choice
                     // does not depend on which way the lattice is counted).
                     let nearest = candidates.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
                     let tie = nearest + 1e-9 * frame.cell * frame.cell;
-                    let [k0, k1] = self.runs[c].map(|x| x as usize);
-                    let (lo, hi) = (k0 as f64 - RUN_SLACK, k1 as f64 + RUN_SLACK);
-                    let base = c - k * sw;
-                    let air_up = k1 < nw && exterior[base + k1 * sw];
-                    let air_down = k0 > 0 && exterior[base + (k0 - 1) * sw];
+                    let facing = normal[w] > 0.0;
                     let (mut up, mut down) = (false, false);
-                    for &(_, line, s0) in candidates.iter().filter(|c| c.0 <= tie) {
+                    for &(_, line, s0, cc, own_hit) in candidates.iter().filter(|c| c.0 <= tie) {
+                        let [k0, k1] = self.runs[cc].map(|x| x as usize);
+                        let (lo, hi) = (k0 as f64 - RUN_SLACK, k1 as f64 + RUN_SLACK);
+                        let kc = self.coords(frame, cc)[2];
+                        let base = cc - kc * sw;
+                        let air_up = k1 < nw && exterior[base + k1 * sw];
+                        let air_down = k0 > 0 && exterior[base + (k0 - 1) * sw];
                         let hits = self.line_hits(line);
-                        // The crossing that stands for the piece: its own,
-                        // or (on a line it does not cross) the nearest facing
-                        // the same way within [`SAME_SURFACE`] of its plane,
-                        // the surface it is part of.
-                        let mut own = (slot as u32, t as u32);
+                        // The crossing that stands for the piece: its
+                        // triangle's own, or (on a line it does not cross)
+                        // the nearest facing the same way within
+                        // [`SAME_SURFACE`] of its plane, the surface it is
+                        // part of.
+                        let mut own = (p.index, slot as u32, t as u32);
                         let mut s = s0;
-                        if crossed.is_empty() {
-                            let facing = normal[w] > 0.0;
+                        if !own_hit {
                             if let Some(h) = hits
                                 .iter()
                                 .filter(|h| h.up == facing && (h.s - s0).abs() <= SAME_SURFACE)
                                 .min_by(|a, b| (a.s - s0).abs().total_cmp(&(b.s - s0).abs()))
                             {
-                                own = (h.slot, h.triangle);
+                                own = (h.part, h.slot, h.triangle);
                                 s = h.s;
                             }
                         }
+                        // A crossing facing the same way within
+                        // [`SAME_SURFACE`] is the same surface, another
+                        // part's laid on it (overlapping parts, coplanar
+                        // panels): it does not block, and of all of them
+                        // only the lowest (part, place, triangle) counts.
                         let (mut blocked_up, mut blocked_down) = (false, false);
+                        let mut counts = true;
                         for h in hits {
-                            if (h.slot, h.triangle) == own || h.s < lo || h.s > hi {
+                            let key = (h.part, h.slot, h.triangle);
+                            if key == own || h.s < lo || h.s > hi {
+                                continue;
+                            }
+                            if h.up == facing && (h.s - s).abs() <= SAME_SURFACE {
+                                counts &= own < key;
                                 continue;
                             }
                             blocked_up |= h.s >= s;
                             blocked_down |= h.s <= s;
                         }
-                        up |= air_up && !blocked_up;
-                        down |= air_down && !blocked_down;
+                        up |= counts && air_up && !blocked_up;
+                        down |= counts && air_down && !blocked_down;
                     }
                     if !(up || down) {
                         return;
@@ -1689,18 +1833,7 @@ mod tests {
     /// bounded memory, and the rest of the vessel is voxelised as alone.
     #[test]
     fn a_part_past_the_work_budget_is_left_out() {
-        let mut rng = 0x2545_f491_4f6c_dd1du64;
-        let mut next = || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            (rng >> 11) as f64 / (1u64 << 53) as f64 * 20.0 - 10.0
-        };
-        let vertices: Vec<V3> = (0..3 * 20_000).map(|_| [next(), next(), next()]).collect();
-        let triangles = (0..20_000u32)
-            .map(|t| [3 * t, 3 * t + 1, 3 * t + 2])
-            .collect();
-        let soup = PartShape::new(vertices, triangles).unwrap();
+        let soup = soup(20_000, 10.0, 0x2545_f491_4f6c_dd1d);
         let ball = sphere(1.0);
         let start = std::time::Instant::now();
         let (grid, work) = voxelise_counted(
@@ -1716,6 +1849,121 @@ mod tests {
         let a = wetted(&grid, 2);
         assert!(close(a, ball.area_m2(), 0.02), "wetted {a}");
         assert_eq!(exposure(&grid, 2)[1], Exposure::default());
+    }
+
+    /// A part of `n` random triangles with vertices in `[-half, half]³`,
+    /// each spanning much of it.
+    fn soup(n: u32, half: f64, seed: u64) -> PartShape {
+        let mut rng = seed;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            ((rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0) * half
+        };
+        let vertices: Vec<V3> = (0..3 * n).map(|_| [next(), next(), next()]).collect();
+        let triangles = (0..n).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+        PartShape::new(vertices, triangles).unwrap()
+    }
+
+    /// Decision 19: the work tried, given back or not, is bounded too: after
+    /// twice the budget every later part is left out untried, so many parts
+    /// over the budget end quickly; the parts before them are kept.
+    #[test]
+    fn many_parts_past_the_work_budget_end_quickly() {
+        let ball = sphere(1.0);
+        let soups: Vec<PartShape> = (0..64).map(|i| soup(4_000, 10.0, 0x9e37 + i)).collect();
+        let mut parts = vec![at(0, &ball, Pose::IDENTITY)];
+        parts.extend(
+            soups
+                .iter()
+                .enumerate()
+                .map(|(i, s)| at(i + 1, s, Pose::IDENTITY)),
+        );
+        let start = std::time::Instant::now();
+        let grid = voxelise(&parts, VESSEL);
+        let took = start.elapsed();
+        eprintln!("64 parts of 4,000 grid-spanning triangles: {took:?}");
+        assert_eq!(grid.left_out, (1..=64).collect::<Vec<u32>>());
+        assert!(took.as_secs_f64() < 10.0, "{took:?}");
+        assert!(close(wetted(&grid, 65), ball.area_m2(), 0.02));
+    }
+
+    /// Decision 19: a part left out does not size the vessel's grid: a
+    /// vessel with one left out far away is voxelised as without it.
+    #[test]
+    fn a_far_part_left_out_does_not_size_the_grid() {
+        let ball = sphere(1.0);
+        let far = soup(20_000, 1000.0, 77);
+        let with = voxelise(
+            &[at(0, &ball, Pose::IDENTITY), at(1, &far, Pose::IDENTITY)],
+            VESSEL,
+        );
+        let without = voxelise(&[at(0, &ball, Pose::IDENTITY)], VESSEL);
+        assert_eq!(with.left_out, vec![1]);
+        assert_eq!(
+            Grid {
+                left_out: Vec::new(),
+                ..with
+            },
+            without
+        );
+    }
+
+    /// AERO-2: where two parts' surfaces coincide (same-diameter parts
+    /// overlapping along their axis, a part inside another of its radius,
+    /// coplanar panels overlapping), the surface counts once: the vessel
+    /// has its union's area.
+    #[test]
+    fn coincident_surfaces_count_once() {
+        // A 64-gon of radius 1: its perimeter and area.
+        let (perimeter, disc) = (128.0 * (PI / 64.0).sin(), 32.0 * (PI / 32.0).sin());
+        let body = cylinder(1.0, 2.5, 64);
+        let along = |y: f64| Pose {
+            position: [0.0, y, 0.0],
+            ..Pose::IDENTITY
+        };
+        for overlap in [0.1, 0.5, 1.0] {
+            let d = (2.5 - overlap) / 2.0;
+            let grid = voxelise(&[at(0, &body, along(-d)), at(1, &body, along(d))], VESSEL);
+            let want = perimeter * (5.0 - overlap) + 2.0 * disc;
+            let a = wetted(&grid, 2);
+            assert!(
+                close(a, want, 0.01),
+                "overlap {overlap}: wetted {a}, union {want}"
+            );
+        }
+
+        let outer = cylinder(1.0, 4.0, 64);
+        let inner = cylinder(1.0, 2.0, 64);
+        let grid = voxelise(
+            &[at(0, &outer, Pose::IDENTITY), at(1, &inner, Pose::IDENTITY)],
+            VESSEL,
+        );
+        let want = perimeter * 4.0 + 2.0 * disc;
+        let a = wetted(&grid, 2);
+        assert!(
+            close(a, want, 0.01),
+            "inner of the same radius: wetted {a}, union {want}"
+        );
+
+        let panel = plate(4.0, 1.0, 0.05);
+        let aside = Pose {
+            position: [-2.0, 0.0, 0.0],
+            ..Pose::IDENTITY
+        };
+        for budget in [VESSEL, ALONE] {
+            let grid = voxelise(
+                &[at(0, &panel, Pose::IDENTITY), at(1, &panel, aside)],
+                budget,
+            );
+            let want = 2.0 * (6.0 * 1.0 + 6.0 * 0.05 + 1.0 * 0.05);
+            let a = wetted(&grid, 2);
+            assert!(
+                close(a, want, 0.01),
+                "budget {budget}: panels {a}, union {want}"
+            );
+        }
     }
 
     /// Decision 19: the work budget leaves a wide margin over realistic
