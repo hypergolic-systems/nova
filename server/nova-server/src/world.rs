@@ -180,6 +180,16 @@ pub struct Manifold {
     pub refilling: bool,
 }
 
+/// A reaction wheel's own store of energy (power.md POW-22): joules,
+/// launched full, recharged from the bus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelState {
+    pub capacity: f64,
+    pub level: Level,
+    /// Being recharged: from when it fell to a tenth until it is full.
+    pub refilling: bool,
+}
+
 /// How far a panel that unfolds is unfolded (power.md POW-12): 0 folded,
 /// 1 extended, moving at `±1 / seconds` while it unfolds or folds.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -265,6 +275,11 @@ pub struct Devices {
     pub rtg_outlet: f64,
     /// A thermometer observing (SCI-4).
     pub thermometer: f64,
+    /// RCS: the mean throttle of its nozzles that the tanks give (ENG-19).
+    pub rcs: f64,
+    /// A reaction wheel: what it draws, in its ratings (one axis at full
+    /// torque is 1; POW-22). With its store empty, what the bus keeps up.
+    pub wheel: f64,
 }
 
 /// A probe core's store of commands, bytes (command.md CMD-1 to CMD-4):
@@ -374,6 +389,8 @@ pub struct Part {
     pub fuel_cell_running: bool,
     /// Fuel cells: their own store of reactants.
     pub manifold: Option<Manifold>,
+    /// Reaction wheels that draw power: their own store (POW-22).
+    pub wheel: Option<WheelState>,
     /// RTGs: the UT their decay counts from, the first moment they flew.
     pub rtg_since: Option<f64>,
     /// RTGs: the heat their own mass holds, joules (THERM-4); its
@@ -1456,6 +1473,12 @@ impl World {
                 manifold: pd.fuel_cell.as_ref().and_then(|c| c.manifold).map(|m| Manifold {
                     capacity: m.capacity,
                     level: Level::constant(ut, m.capacity),
+                    refilling: false,
+                }),
+                // Full at launch (POW-22).
+                wheel: pd.wheel.as_ref().map(|w| w.store_j()).filter(|c| *c > 0.0).map(|capacity| WheelState {
+                    capacity,
+                    level: Level::constant(ut, capacity),
                     refilling: false,
                 }),
                 // Its age counts from its first moment in flight.

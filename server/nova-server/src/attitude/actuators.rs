@@ -139,6 +139,25 @@ pub fn engine_torque(vessel: &Vessel, mass: &MassProps) -> [f64; 3] {
     torque
 }
 
+/// The share of its rated torque a reaction wheel gives at `ut` (POW-22):
+/// all of it while its store holds charge (or it has no store), else what
+/// the bus keeps up with: what it draws with its store empty, in its
+/// ratings. Asking less than the bus gives fills the store again, and then
+/// it has all of it.
+fn wheel_supply(part: &Part, ut: f64) -> f64 {
+    match &part.wheel {
+        Some(w) if !(w.level.at(ut, w.capacity) > 0.0) => {
+            let share = part.devices.wheel;
+            if share.is_finite() {
+                share.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        _ => 1.0,
+    }
+}
+
 /// Every actuator of `vessel` able to act at `ut`, as columns about
 /// `mass.com` (CTL-20).
 ///
@@ -149,7 +168,8 @@ pub fn engine_torque(vessel: &Vessel, mass: &MassProps) -> [f64; 3] {
 ///   deflection is a right-hand turn about the reported axis). It gives no
 ///   force (CTL-19).
 /// - A reaction wheel: three columns, N m about the control axes
-///   ([`control_axes`]), within its rated torque on each.
+///   ([`control_axes`]), within its rated torque on each, less when its
+///   store is empty and the bus cannot keep up (POW-22, [`wheel_supply`]).
 /// - An RCS nozzle: one column, 0..1, its thrust opposite its exhaust at
 ///   where it is, while RCS is on (CTL-11) and propellant reaches it
 ///   (ENG-19, [`rcs_has_propellant`]).
@@ -180,8 +200,9 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
         }
 
         if let Some(wheel) = &def.wheel {
+            let supply = wheel_supply(part, ut);
             for (axis, torque) in axes.iter().enumerate() {
-                let rated = wheel.torque_nm[axis];
+                let rated = wheel.torque_nm[axis] * supply;
                 if rated > 0.0 && rated.is_finite() {
                     columns.push(Column { part: part.id, kind: Kind::Wheel { axis }, torque: *torque, force: [0.0; 3], lo: -rated, hi: rated, tier: TIER_WHEEL });
                 }

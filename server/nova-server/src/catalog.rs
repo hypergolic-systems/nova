@@ -146,6 +146,25 @@ pub struct WheelDef {
     pub power_w: f64,
 }
 
+/// A reaction wheel's own store holds this many seconds at its rating
+/// (POW-22).
+pub const WHEEL_STORE_SECONDS: f64 = 10.0;
+/// A wheel's store is recharged from the bus from when it falls to this
+/// share of its capacity until it is full (POW-22).
+pub const WHEEL_REFILL_BELOW: f64 = 0.10;
+
+impl WheelDef {
+    /// Joules its own store holds (POW-22); zero for a wheel that draws
+    /// nothing.
+    pub fn store_j(&self) -> f64 {
+        if self.power_w > 0.0 && self.power_w.is_finite() {
+            WHEEL_STORE_SECONDS * self.power_w
+        } else {
+            0.0
+        }
+    }
+}
+
 impl EngineDef {
     /// Mass flow at full throttle, kg/s.
     pub fn max_mass_flow(&self) -> f64 {

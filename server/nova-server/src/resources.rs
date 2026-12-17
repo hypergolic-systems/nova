@@ -101,6 +101,13 @@
 //!   no battery. It draws from its manifold, a store of its own, which a
 //!   load refills from the tanks of its stage when the manifold falls to a
 //!   tenth, until it is full (POW-16).
+//! - An RCS part is an engine-class load on the propellant nodes of its
+//!   stage, as an engine is (ENG-19); its demand is the mean of the
+//!   nozzle throttles of the answer KSP applied (CTL-22).
+//! - A reaction wheel draws from a store of its own, for the torque of the
+//!   answer KSP applied, its rating for each axis at full torque; a load in
+//!   the third class recharges the store from the bus at its rating from
+//!   when it falls to a tenth until it is full (POW-22).
 //! - A battery's low-charge alarm is a pair of watches; its charge gauge,
 //!   and the gauge of the batteries together, are told by watches at the
 //!   gauge's thresholds (POW-7, POW-8).
@@ -243,6 +250,8 @@ enum StoreKey {
     RtgHeat(PartId),
     /// Where an RTG's heat goes once it is at its limit (THERM-4).
     HeatVent(PartId),
+    /// A reaction wheel's own store of energy (POW-22).
+    Wheel(PartId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -273,6 +282,13 @@ enum ProcessKey {
     /// What an RTG sheds by itself, and what it passes to the bus (THERM-4).
     RtgPassive(PartId),
     RtgOutlet(PartId),
+    /// An RCS part's nozzles burning what KSP applied (ENG-19, CTL-22).
+    Rcs(PartId),
+    /// A reaction wheel drawing from its store for the torque KSP applied
+    /// (POW-22, CTL-22).
+    Wheel(PartId),
+    /// Recharging a wheel's store from the bus (POW-22).
+    WheelRefill(PartId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -285,6 +301,9 @@ enum WatchKey {
     AntennaRecover { batteries: Vec<PartId> },
     RefillStart(PartId),
     RefillStop(PartId),
+    /// A wheel's store falling to a tenth, and reaching full (POW-22).
+    WheelRefillStart(PartId),
+    WheelRefillStop(PartId),
     LowRaise(PartId),
     LowClear(PartId),
     /// A gauge threshold (POW-8), crossed either way, on one battery or
@@ -568,11 +587,75 @@ impl Layout {
                 b.process(p);
                 processes.push((ProcessKey::Engine(part.id), 1.0));
             }
+            if let Some(rcs) = &def.rcs {
+                // Its nozzles together, from its stage's tanks (ENG-19).
+                let nozzles = def.geometry.rcs_nozzles.len() as f64;
+                if nozzles > 0.0 && rcs.thrust_n > 0.0 && rcs.isp_s > 0.0 && !rcs.propellants.is_empty() {
+                    let mut p = Process::load(CLASS_ENGINE).named("rcs").demand(rcs_demand(vessel, part));
+                    for (name, flow) in rcs.max_volume_flows() {
+                        p = p.input(fluids.stage(&mut b, stage, &name), flow * nozzles);
+                    }
+                    b.process(p);
+                    processes.push((ProcessKey::Rcs(part.id), 1.0));
+                }
+            }
+            if let (Some(wheel), Some(state)) = (&def.wheel, &part.wheel) {
+                // Its own store, which it runs from, and its recharge from
+                // the bus (POW-22). The draw is in the recharge's class, so
+                // that a wheel whose store is empty takes from the bus no
+                // sooner than its recharge would.
+                let charge = b.resource(&format!("wheel charge {}", part.id));
+                let node = b.node_named(charge, &format!("wheel {}", part.id));
+                b.store(node, Store::new(state.level.at(ut, state.capacity), state.capacity).named(&format!("wheel {}", part.id)));
+                stores.push(StoreKey::Wheel(part.id));
+                b.process(
+                    Process::load(CLASS_LOW)
+                        .named("wheel recharge")
+                        .demand(if state.refilling { 1.0 } else { 0.0 })
+                        .input(bus, wheel.power_w)
+                        .output(node, wheel.power_w),
+                );
+                processes.push((ProcessKey::WheelRefill(part.id), wheel.power_w));
+                b.process(Process::load(CLASS_LOW).named("wheel").demand(wheel_demand(vessel, part)).input(node, wheel.power_w));
+                processes.push((ProcessKey::Wheel(part.id), wheel.power_w));
+            }
         }
         // The builder is not `build()`: an invalid problem is reported by the
         // simulation, not by a panic.
         Layout { problem: b.problem().clone(), stores, processes, part_index }
     }
+}
+
+/// What an RCS part's nozzles ask of its tanks (ENG-19, CTL-22): the mean
+/// of the throttles KSP applied, each 0 to 1, over the nozzles KSP
+/// measured.
+fn rcs_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    let nozzles = part.def().map_or(0, |d| d.geometry.rcs_nozzles.len());
+    let Some(setting) = vessel.attitude.applied.parts.get(&part.id) else { return 0.0 };
+    if nozzles == 0 {
+        return 0.0;
+    }
+    let sum: f64 = setting.rcs.iter().take(nozzles).map(|t| if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }).sum();
+    sum / nozzles as f64
+}
+
+/// What a reaction wheel asks of its store, in units of its rating
+/// (POW-22, CTL-22): its rating for each axis at full torque, for the
+/// torque KSP applied about each control axis; up to 3.
+fn wheel_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    let Some(wheel) = part.def().and_then(|d| d.wheel.as_ref()) else { return 0.0 };
+    let Some(setting) = vessel.attitude.applied.parts.get(&part.id) else { return 0.0 };
+    (0..3)
+        .map(|axis| {
+            let rated = wheel.torque_nm[axis];
+            let torque = setting.wheel[axis].abs();
+            if rated > 0.0 && rated.is_finite() && torque.is_finite() {
+                (torque / rated).min(1.0)
+            } else {
+                0.0
+            }
+        })
+        .sum()
 }
 
 /// What a generator is asked for at `ut`: all of it, or what an RTG's
@@ -1019,6 +1102,7 @@ impl GroupSim {
                 StoreKey::Battery(part) => vessel.part(part).and_then(|p| p.battery.as_ref()).map(|b| b.level),
                 StoreKey::Manifold(part) => vessel.part(part).and_then(|p| p.manifold.as_ref()).map(|m| m.level),
                 StoreKey::RtgHeat(part) => vessel.part(part).and_then(|p| p.rtg_heat),
+                StoreKey::Wheel(part) => vessel.part(part).and_then(|p| p.wheel.as_ref()).map(|w| w.level),
                 StoreKey::Vent(..) | StoreKey::HeatVent(_) => None,
             };
             if let Some(level) = level {
@@ -1116,6 +1200,19 @@ impl GroupSim {
             );
             wanted.insert(WatchKey::RefillStop(cell), one(manifold, cap, Direction::Rising, vec![Action::SetDemand(refill, 0.0)]));
         }
+        for (key, _) in &self.layout.processes {
+            let ProcessKey::WheelRefill(wheel) = *key else { continue };
+            let (Some(store), Some(refill)) = (store_of.get(&StoreKey::Wheel(wheel)), process_of.get(&ProcessKey::WheelRefill(wheel))) else {
+                continue;
+            };
+            let cap = vessel.part(wheel).and_then(|p| p.wheel.as_ref()).map_or(0.0, |w| w.capacity);
+            let (store, refill) = (StoreId(*store), ProcessId(*refill));
+            wanted.insert(
+                WatchKey::WheelRefillStart(wheel),
+                one(store, catalog::WHEEL_REFILL_BELOW * cap, Direction::Falling, vec![Action::SetDemand(refill, 1.0)]),
+            );
+            wanted.insert(WatchKey::WheelRefillStop(wheel), one(store, cap, Direction::Rising, vec![Action::SetDemand(refill, 0.0)]));
+        }
         let stale: Vec<WatchKey> = self.watches.keys().filter(|k| !wanted.contains_key(k)).cloned().collect();
         for key in stale {
             if let Some(id) = self.watches.remove(&key) {
@@ -1133,7 +1230,7 @@ impl GroupSim {
             }
             let level: f64 = w.stores.iter().map(|s| self.sim.level(*s)).sum();
             match &key {
-                WatchKey::CellStart { .. } | WatchKey::RefillStart(_) if level < w.level => {
+                WatchKey::CellStart { .. } | WatchKey::RefillStart(_) | WatchKey::WheelRefillStart(_) if level < w.level => {
                     settle.extend(w.actions.iter().filter_map(|a| match a {
                         Action::SetDemand(p, d) => Some((*p, *d)),
                         _ => None,
@@ -1249,7 +1346,9 @@ impl GroupSim {
                 // otherwise its controller owns it, and the manifold's
                 // refill is its watches'.
                 ProcessKey::FuelCell(_) if !batteries => 1.0,
-                ProcessKey::FuelCell(_) | ProcessKey::Refill(_) => continue,
+                ProcessKey::FuelCell(_) | ProcessKey::Refill(_) | ProcessKey::WheelRefill(_) => continue,
+                ProcessKey::Rcs(part) => vessel.part(part).map_or(0.0, |p| rcs_demand(vessel, p)),
+                ProcessKey::Wheel(part) => vessel.part(part).map_or(0.0, |p| wheel_demand(vessel, p)),
                 ProcessKey::Cooler(part, ti, stage) => {
                     let set = vessel.part(part).and_then(|p| p.tanks.get(ti)).map_or(0, |t| t.cooling_stage);
                     if stage <= set {
@@ -1345,6 +1444,13 @@ impl GroupSim {
                         changes.thermal.insert(part);
                     }
                 }
+                StoreKey::Wheel(part) => {
+                    let Some(w) = self.part_mut(vessel, part).and_then(|p| p.wheel.as_mut()) else { continue };
+                    if w.level != level {
+                        w.level = level;
+                        changes.power.insert(part);
+                    }
+                }
                 StoreKey::Vent(..) | StoreKey::HeatVent(_) => {}
             }
         }
@@ -1384,6 +1490,34 @@ impl GroupSim {
                     if p.thrust_fraction != fraction {
                         p.thrust_fraction = fraction;
                         changes.output.insert(part);
+                    }
+                }
+                ProcessKey::Rcs(part) | ProcessKey::Wheel(part) => {
+                    // What the nozzles burn, as the mean throttle the tanks
+                    // give them; what the wheel draws, in its ratings.
+                    let given = snap(activity);
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    let mut devices = p.devices;
+                    if matches!(key, ProcessKey::Rcs(_)) {
+                        devices.rcs = given;
+                    } else {
+                        devices.wheel = given;
+                    }
+                    if p.devices != devices {
+                        p.devices = devices;
+                        // A wheel is an electrical load; what RCS burns is
+                        // seen in its tanks.
+                        if matches!(key, ProcessKey::Wheel(_)) {
+                            changes.power.insert(part);
+                        }
+                    }
+                }
+                ProcessKey::WheelRefill(part) => {
+                    let running = self.sim.setpoint(id) > 0.0;
+                    let Some(p) = self.part_mut(vessel, part) else { continue };
+                    if let Some(w) = p.wheel.as_mut().filter(|w| w.refilling != running) {
+                        w.refilling = running;
+                        changes.power.insert(part);
                     }
                 }
                 ProcessKey::Boiloff(part, ti) | ProcessKey::Leak(part, ti, _) | ProcessKey::Cooler(part, ti, _) => {
@@ -1547,6 +1681,9 @@ fn freeze(vessel: &mut Vessel, ut: f64, reason: String, changes: &mut Changes) {
         }
         if let Some(b) = &mut part.battery {
             b.level = Level::constant(ut, b.level.at(ut, b.capacity));
+        }
+        if let Some(w) = &mut part.wheel {
+            w.level = Level::constant(ut, w.level.at(ut, w.capacity));
         }
         part.thrust_fraction = 0.0;
         part.devices = Default::default();

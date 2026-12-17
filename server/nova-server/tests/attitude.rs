@@ -796,3 +796,310 @@ fn a_turn_of_the_control_axes_resends_the_wheel_torque() {
     let after = rig.wheel(core);
     assert!(after[0].abs() < 1e-6 * before[0] && (after[1] - before[0]).abs() < 1e-6 * before[0], "resent about the root's y: {after:?}");
 }
+
+// ---- Accounting (control.md CTL-22; engines.md ENG-19; power.md POW-22) ----
+
+const G0: f64 = 9.80665;
+/// rcsBlock.toml.
+const RCS_THRUST: f64 = 1000.0;
+const RCS_ISP: f64 = 230.0;
+/// wheelCore.toml.
+const WHEEL_TORQUE: f64 = 5000.0;
+const WHEEL_POWER: f64 = 250.0;
+const AVIONICS: f64 = 30.0;
+
+impl Rig {
+    /// Hydrazine on board, kg.
+    fn hydrazine(&self, v: u32) -> f64 {
+        let w = self.core.world();
+        let density = self.core.catalog().resource("Hydrazine").unwrap().density;
+        w.vessels[&v].parts.iter().flat_map(|p| &p.tanks).filter(|t| t.resource == "Hydrazine").map(|t| t.level.at(w.ut, t.capacity)).sum::<f64>()
+            * density
+    }
+
+    fn battery(&self, v: u32) -> f64 {
+        let w = self.core.world();
+        w.vessels[&v].parts.iter().filter_map(|p| p.battery.as_ref()).map(|b| b.level.at(w.ut, b.capacity)).sum()
+    }
+
+    fn wheel_store(&self, v: u32) -> nova_server::world::WheelState {
+        let core = self.part_named(v, "wheelCore")[0];
+        self.core.world().vessels[&v].part(core).unwrap().wheel.clone().expect("a wheel store")
+    }
+
+    /// Every answer for `v` sent so far, by sequence.
+    fn record_sent(&self, v: u32, into: &mut BTreeMap<u64, nova_server::attitude::Allocation>) {
+        for (seq, a) in &self.core.world().vessels[&v].attitude.sent {
+            into.insert(*seq, a.clone());
+        }
+    }
+}
+
+/// The answer KSP applied when it says it applied `applied`: the newest
+/// sent at or before it, or what was booked before if there is none.
+fn answer_at(sent: &BTreeMap<u64, nova_server::attitude::Allocation>, applied: u64, before: &nova_server::attitude::Allocation) -> nova_server::attitude::Allocation {
+    sent.range(..=applied).next_back().map(|(_, a)| a.clone()).unwrap_or_else(|| before.clone())
+}
+
+/// Newton seconds the nozzles of `a` give over `dt`.
+fn impulse(a: &nova_server::attitude::Allocation, dt: f64) -> f64 {
+    a.parts.values().flat_map(|s| &s.rcs).map(|t| t * RCS_THRUST * dt).sum()
+}
+
+/// A varying translation, frame by frame.
+fn pattern(i: usize) -> [f64; 6] {
+    let mut axes = [0.0; 6];
+    axes[3 + i % 3] = if i % 2 == 0 { 0.3 + 0.07 * (i % 5) as f64 } else { -0.45 };
+    axes
+}
+
+/// Fly `ctl-rcs` with RCS on for ten seconds on [`pattern`], KSP saying
+/// it applied the answer `lag(i)` frames older than the newest it has.
+/// Returns (hydrazine burned, kg; impulse of what was applied, N s).
+fn burn(name: &str, lag: impl Fn(usize) -> u64) -> (f64, f64) {
+    let (mut rig, v) = Rig::launched(name, "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    let mut sent = BTreeMap::new();
+    rig.record_sent(v, &mut sent);
+    let mut booked = rig.core.world().vessels[&v].attitude.applied.clone();
+    let before = rig.hydrazine(v);
+    let mut total = 0.0;
+    let mut ut = rig.ut;
+    for i in 0..100 {
+        let next = 0.8 + 0.1 * i as f64;
+        let applied = rig.seq.saturating_sub(lag(i));
+        rig.fly_applied(next, vec![unpacked(v, [0.0; 3])], Some(input(pattern(i), 0.0)), applied);
+        booked = answer_at(&sent, applied, &booked);
+        assert_eq!(rig.core.world().vessels[&v].attitude.applied, booked, "frame {i}");
+        total += impulse(&booked, next - ut);
+        ut = next;
+        rig.record_sent(v, &mut sent);
+    }
+    assert!(total > 0.0);
+    (before - rig.hydrazine(v), total)
+}
+
+#[test]
+fn eng_19_rcs_propellant_matches_impulse() {
+    // ENG-19, CTL-22: every answer applied the frame after it was sent.
+    let (burned, impulse) = burn("rcs-impulse", |_| 0);
+    let expected = impulse / (RCS_ISP * G0);
+    assert!((burned - expected).abs() <= 1e-6 * expected, "{burned} kg burned, {expected} kg for the impulse");
+}
+
+#[test]
+fn booking_is_exact_under_delay() {
+    // CTL-22: answers applied one to three frames late, the delay varying.
+    let (burned, impulse) = burn("rcs-delay", |i| [2, 0, 1, 2, 2, 1][i % 6]);
+    let expected = impulse / (RCS_ISP * G0);
+    assert!((burned - expected).abs() <= 1e-6 * expected, "{burned} kg burned, {expected} kg for the impulse");
+}
+
+#[test]
+fn rcs_runs_dry_in_step() {
+    // ENG-19: a step longer than the tank lasts burns what it holds and no
+    // more; the next answer fires no nozzle.
+    let (mut rig, v) = Rig::launched("rcs-dry", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    let full_x = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    rig.fly(0.8, vec![unpacked(v, [0.0; 3])], Some(input(full_x, 0.0)));
+    assert!(rig.nozzles(v).iter().any(|t| *t > 0.0));
+    let held = rig.hydrazine(v);
+    let rate: f64 = impulse(&rig.core.world().vessels[&v].attitude.sent.back().unwrap().1, 1.0) / (RCS_ISP * G0);
+    assert!(held / rate < 1000.0, "the tank lasts {} s", held / rate);
+    rig.fly(1000.8, vec![unpacked(v, [0.0; 3])], Some(input(full_x, 0.0)));
+    let w = rig.core.world();
+    for t in w.vessels[&v].parts.iter().flat_map(|p| &p.tanks) {
+        assert!(t.level.at(w.ut, t.capacity) >= 0.0 && t.level.value >= 0.0, "{t:?}");
+        assert_eq!(t.level.rate, 0.0, "nothing drains an empty tank: {t:?}");
+    }
+    assert!(rig.hydrazine(v) < 1e-9, "{}", rig.hydrazine(v));
+    assert!(rig.nozzles(v).iter().all(|t| *t == 0.0), "{:?}", rig.nozzles(v));
+    let authority = w.vessels[&v].attitude.authority;
+    assert_eq!(authority.force_pos, [0.0; 3]);
+    let rcs = w.vessels[&v].parts.iter().filter(|p| p.name == "rcsBlock").map(|p| p.devices.rcs).collect::<Vec<_>>();
+    assert!(rcs.iter().all(|d| *d == 0.0), "{rcs:?}");
+}
+
+#[test]
+fn on_rails_stops_draw() {
+    // CTL-4: a packed vessel's thrusters and wheel draw nothing.
+    let (mut rig, v) = Rig::launched("rails-draw", "ctl-rcs");
+    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
+    let axes = [1.0, 0.0, 0.0, 0.5, 0.0, 0.0];
+    rig.fly(0.8, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
+    rig.fly(0.9, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
+    let store = rig.wheel_store(v);
+    assert!(store.level.rate < 0.0, "the wheel draws while flown: {store:?}");
+    let mut packed = unpacked(v, [0.0; 3]);
+    packed.packed = true;
+    rig.fly(1.0, vec![packed.clone()], Some(input(axes, 0.0)));
+    let fuel = rig.hydrazine(v);
+    let charge = rig.wheel_store(v).level.at(rig.ut, f64::INFINITY);
+    rig.fly(100.0, vec![packed], Some(input(axes, 0.0)));
+    assert_eq!(rig.hydrazine(v), fuel);
+    assert_eq!(rig.wheel_store(v).level.at(rig.ut, f64::INFINITY), charge);
+    assert_eq!(rig.wheel_store(v).level.rate, 0.0);
+}
+
+#[test]
+fn pow_22_wheel_store_drains_and_refills() {
+    // POW-22: full pitch on the wheel alone draws its rating from its own
+    // store; at a tenth the bus recharges it at the rating; let go, it
+    // fills and stops. What the battery gives is the avionics and the
+    // recharge, and the recharge is what the wheel took less what the
+    // store lost.
+    let (mut rig, v) = Rig::launched("wheel-store", "ctl-rcs");
+    let capacity = WHEEL_POWER * 10.0;
+    assert_eq!(rig.wheel_store(v).capacity, capacity);
+    assert_eq!(rig.wheel_store(v).level.at(rig.ut, capacity), capacity, "launched full");
+    let start = (rig.ut, rig.battery(v));
+    let mut drawn = 0.0;
+    let mut ut = rig.ut;
+    let mut step = |rig: &mut Rig, next: f64, pitch: f64| {
+        rig.fly(next, vec![unpacked(v, [0.0; 3])], Some(input([pitch, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+        let a = &rig.core.world().vessels[&v].attitude.applied;
+        let share: f64 = a.parts.values().map(|s| s.wheel.iter().map(|t| t.abs() / WHEEL_TORQUE).sum::<f64>()).sum();
+        drawn += share * WHEEL_POWER * (next - ut);
+        ut = next;
+    };
+    let mut fell = None;
+    for i in 1..=150 {
+        step(&mut rig, 0.7 + 0.1 * i as f64, 1.0);
+        let s = rig.wheel_store(v);
+        if fell.is_none() && s.refilling {
+            fell = Some((rig.ut, s.level.at(rig.ut, capacity)));
+        }
+    }
+    let (when, level) = fell.expect("the store fell to a tenth and is recharged");
+    // Nine seconds at the rating take it from full to a tenth: drawn from
+    // 0.8 (the first answer that pitches is applied over the step after
+    // it), seen at the end of the step in which it happens.
+    assert!(when >= 0.8 + 9.0 - 1e-9 && when <= 0.8 + 9.0 + 0.1 + 1e-9, "{when}");
+    assert!((level - 0.1 * capacity).abs() <= 1e-6 * capacity, "{level}");
+    // Recharged at the rating while the wheel draws it: it stays there.
+    let s = rig.wheel_store(v);
+    assert!(s.refilling && (s.level.at(rig.ut, capacity) - 0.1 * capacity).abs() <= 1e-6 * capacity, "{s:?}");
+    for i in 1..=120 {
+        step(&mut rig, 15.7 + 0.1 * i as f64, 0.0);
+    }
+    let s = rig.wheel_store(v);
+    assert!(!s.refilling && (s.level.at(rig.ut, capacity) - capacity).abs() <= 1e-6 * capacity, "full again: {s:?}");
+    let recharge = drawn - (capacity - s.level.at(rig.ut, capacity));
+    let given = start.1 - rig.battery(v);
+    let expected = AVIONICS * (rig.ut - start.0) + recharge;
+    assert!(recharge > 0.0);
+    assert!((given - expected).abs() <= 1e-6 * expected, "{given} J from the battery, {expected} J expected");
+}
+
+fn short_catalog() -> nova_server::catalog::Catalog {
+    use nova_server::catalog::{CraftDef, CraftPart, PartDef, WheelDef};
+    let mut c = catalog();
+    c.insert_part_for_test(std::sync::Arc::new(PartDef {
+        name: "ctlWheelGen".into(),
+        title: "ctlWheelGen".into(),
+        dry_mass: 100.0,
+        command: true,
+        load_watts: AVIONICS,
+        generator_watts: AVIONICS + 100.0,
+        wheel: Some(WheelDef { torque_nm: [1000.0; 3], power_w: WHEEL_POWER }),
+        ..Default::default()
+    }));
+    c.insert_craft_for_test(CraftDef {
+        name: "ctl-short".into(),
+        title: "ctl-short".into(),
+        root_height: 0.0,
+        parts: vec![CraftPart {
+            part: "ctlWheelGen".into(),
+            parent: None,
+            stage: None,
+            feeds: vec![],
+            placement: Default::default(),
+            tanks: None,
+            antenna_relay: false,
+            shape: Default::default(),
+            seat_titles: Vec::new(),
+            source: (0, 0),
+        }],
+    });
+    c
+}
+
+#[test]
+fn pow_22_wheel_store_empty_bus_short_limits_torque() {
+    // POW-22, CTL-20: no battery, and a generator that leaves 100 W of the
+    // wheel's 250: once its store is empty the wheel gives the share of its
+    // torque that the bus can keep up, and no more.
+    let config = Config {
+        data_dir: data_dir("wheel-short"),
+        dev: true,
+        dev_commands: true,
+        token: String::new(),
+        build: "b".into(),
+        instance: "i".into(),
+        topics_url: String::new(),
+        log_path: String::new(),
+    };
+    let mut rig = Rig {
+        core: Core::with_catalog(config, short_catalog()),
+        now: 0.0,
+        seq: 0,
+        ut: 0.0,
+        next_command: 1,
+        control: BTreeMap::new(),
+        results: Vec::new(),
+        last_frame: None,
+        outputs: BTreeMap::new(),
+    };
+    rig.feed(Input::ControlOpened(KSP));
+    rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
+    rig.feed(Input::TopicOpened(UI));
+    rig.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, ..Default::default() }));
+    rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "ctl-short".into(), ..Default::default() }));
+    rig.fly(0.7, vec![unpacked(v, [0.0; 3])], None);
+    let part = rig.part_named(v, "ctlWheelGen")[0];
+    let pitch = Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0));
+    rig.fly(0.8, vec![unpacked(v, [0.0; 3])], pitch.clone());
+    assert!((rig.wheel(part)[0] - 1000.0).abs() < 1e-3, "full from the store: {:?}", rig.wheel(part));
+    // 2250 J at 250 W, then 250 J at 150 W: empty after about 10.7 s.
+    for i in 1..=200 {
+        rig.fly(0.8 + 0.1 * i as f64, vec![unpacked(v, [0.0; 3])], pitch.clone());
+    }
+    let w = rig.core.world();
+    let p = w.vessels[&v].part(part).unwrap();
+    let store = p.wheel.clone().unwrap();
+    assert_eq!(store.level.at(w.ut, store.capacity), 0.0, "{store:?}");
+    let share = 100.0 / WHEEL_POWER;
+    assert!((p.devices.wheel - share).abs() < 1e-9, "{:?}", p.devices);
+    assert!(w.vessels[&v].in_control(&w.roster));
+    let authority = w.vessels[&v].attitude.authority;
+    assert!((authority.torque_pos[0] - share * 1000.0).abs() < 1e-6, "{authority:?}");
+    assert!((rig.wheel(part)[0] - share * 1000.0).abs() < 1e-3, "{:?}", rig.wheel(part));
+}
+
+#[test]
+fn pow_22_wheel_store_saved() {
+    // POW-22: the store's level and whether it is being recharged survive
+    // a save.
+    let (mut rig, v) = Rig::launched("wheel-saved", "ctl-rcs");
+    for i in 1..=100 {
+        rig.fly(0.7 + 0.1 * i as f64, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    }
+    let saved = rig.wheel_store(v);
+    assert!(saved.refilling && saved.level.at(rig.ut, saved.capacity) < saved.capacity);
+    rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 100, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+    let at = rig.ut + 0.1;
+    rig.frame_with(at, vec![unpacked(v, [0.0; 3])], vec![cp::Snapshot { id: 1, vessels: vec![] }]);
+    let saved = rig.wheel_store(v);
+    // Change it, then load: the save's comes back.
+    for i in 1..=50 {
+        rig.fly(at + 0.1 * i as f64, vec![unpacked(v, [0.0; 3])], None);
+    }
+    assert_ne!(rig.wheel_store(v).level.at(rig.ut, saved.capacity), saved.level.at(at, saved.capacity));
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    let loaded = rig.wheel_store(v);
+    let ut = rig.core.world().ut;
+    assert!((loaded.level.at(ut, loaded.capacity) - saved.level.at(ut, saved.capacity)).abs() < 1e-9, "{loaded:?} {saved:?}");
+    assert_eq!(loaded.refilling, saved.refilling);
+}

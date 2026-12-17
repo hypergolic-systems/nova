@@ -241,6 +241,10 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                         segment: segment(&m.level),
                     }),
                 }),
+                reaction_wheel: p.wheel.as_ref().map(|w| pb::ReactionWheelState {
+                    refill_active: w.refilling,
+                    buffer: Some(pb::AccumulatorState { contents: w.level.at(ut, w.capacity), segment: segment(&w.level) }),
+                }),
                 rtg: p.rtg_since.map(|since| pb::RtgState {
                     reference_ut: since,
                     heat: p.rtg_heat.as_ref().map(|h| pb::AccumulatorState { contents: h.at(ut, f64::INFINITY), segment: segment(h) }),
@@ -512,6 +516,20 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             }
             None => None,
         };
+        // A wheel's own store (POW-22).
+        let wheel = match def.as_deref().and_then(|d| d.wheel.as_ref()).map(|w| w.store_j()).filter(|c| *c > 0.0) {
+            Some(capacity) => {
+                let saved = st.and_then(|s| s.reaction_wheel.as_ref());
+                let buffer = saved.and_then(|w| w.buffer.as_ref());
+                let value = finite(buffer.map_or(capacity, |b| b.contents), "wheel store level")?.clamp(0.0, capacity);
+                Some(crate::world::WheelState {
+                    capacity,
+                    level: level_from(buffer.and_then(|b| b.segment.as_ref()), value, capacity, ut),
+                    refilling: saved.is_some_and(|w| w.refill_active),
+                })
+            }
+            None => None,
+        };
         let rtg_since = match def.as_deref().and_then(|d| d.rtg_half_life) {
             Some(_) => Some(finite(st.and_then(|s| s.rtg.as_ref()).map_or(ut, |r| r.reference_ut), "RTG reference")?),
             None => None,
@@ -595,6 +613,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             fired: st.is_some_and(|s| s.activated),
             fuel_cell_running: cell.is_some_and(|f| f.is_active),
             manifold,
+            wheel,
             rtg_heat,
             commands,
             crew: vec![None; seats],
