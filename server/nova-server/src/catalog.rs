@@ -23,7 +23,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: fourteen parts of its own) and two
+//! compiled into it (`fixtures/GameData`: fifteen parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -338,8 +338,9 @@ pub struct PartDef {
     pub tanks: Vec<TankDef>,
     /// The volume the tanks divide, where the definition gives one.
     pub tank_volume: Option<TankVolumeDef>,
-    /// Seats. Declared: crew is not simulated yet.
-    pub crew_capacity: u32,
+    /// The part's seats, in the order of its definition's tables: a seat is
+    /// addressed by its index here (CREW-8).
+    pub seats: Vec<SeatDef>,
     /// Components the definition declares that the server does not
     /// simulate yet, by table name, as written ([`crate::defs`]). The part
     /// is simulated without them.
@@ -382,6 +383,46 @@ pub struct PartDef {
     /// A procedural part: the dimensions the player sets, their ranges and
     /// defaults ([`crate::shape`]). Its attach nodes are the shape's.
     pub shape: Option<crate::shape::ShapeDef>,
+}
+
+/// What a seat faces (CREW-8).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Console {
+    /// Flight Controls.
+    Flight,
+    /// An Engineering Console. Declared; it has no effect yet.
+    Engineering,
+    /// A Remote Console: commands for other craft, over the network.
+    Remote,
+}
+
+impl Console {
+    /// The value of `console` in a definition.
+    pub fn key(self) -> &'static str {
+        match self {
+            Console::Flight => "flight",
+            Console::Engineering => "engineering",
+            Console::Remote => "remote",
+        }
+    }
+
+    /// The title a new part's seat at this console is given.
+    pub fn default_title(self) -> &'static str {
+        match self {
+            Console::Flight | Console::Remote => "Pilot",
+            Console::Engineering => "Engineer",
+        }
+    }
+}
+
+/// One seat of a crewed part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatDef {
+    /// `None`: a plain seat.
+    pub console: Option<Console>,
+    /// What a pilot at a Remote Console sends, bytes per second; 0 for any
+    /// other seat.
+    pub remote_command_bytes_per_s: f64,
 }
 
 /// An RTG's decay heat and its own thermal mass (thermal.md THERM-4).
@@ -594,9 +635,29 @@ pub struct CraftPart {
     /// A procedural part's dimensions, by key: those the craft sets; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: crate::shape::ShapeValues,
+    /// Each seat's title, one per seat of the definition in seat order;
+    /// empty is untitled (CREW-13). A craft made outside a
+    /// document gives a new part's ([`crate::craft::default_seat_titles`]).
+    pub seat_titles: Vec<String>,
+    /// Where the part comes from, as the Launch dialog names it (CREW-2):
+    /// the craft (0 the launcher, n payload slot n-1)
+    /// and the part's id in that craft's document or file; a fixture's
+    /// part, its index + 1.
+    pub source: (u32, crate::world::PartId),
 }
 
 impl CraftPart {
+    /// Its seats' titles at launch: the craft's
+    /// ([`crate::craft::normalise_seat_titles`]), or a new part's where the
+    /// craft never titled any (a fixture's or a test's, an empty list).
+    pub fn launch_seat_titles(&self, def: &PartDef) -> Vec<String> {
+        if self.seat_titles.is_empty() {
+            crate::craft::default_seat_titles(def)
+        } else {
+            crate::craft::normalise_seat_titles(def, &self.seat_titles)
+        }
+    }
+
     /// The tanks a part of this definition is launched with: the craft's,
     /// or the definition's default loadout where the craft says nothing.
     pub fn launch_tanks<'a>(&'a self, def: &'a PartDef) -> &'a [TankDef] {
@@ -676,9 +737,14 @@ pub struct Catalog {
     /// how long the deploy animation takes (`ReportPartGeometry`).
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
 
+    /// What a kerbal weighs, kg (`Crew/kerbal.toml`); `None` when no file
+    /// says.
+    kerbal_mass: Option<f64>,
+
     /// What is wrong with the definition files. Not empty: no game starts.
     problems: Vec<String>,
-    /// Definitions that are not in use because their part does not exist.
+    /// Definitions that are not in use because their part does not exist,
+    /// and a kerbal's mass that no file gives.
     warnings: Vec<String>,
     /// Where it was read from, for messages.
     origin: String,
@@ -709,6 +775,12 @@ impl Catalog {
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
         self.parts.insert(name.to_string(), Arc::new(part));
         true
+    }
+
+    /// What one kerbal adds to the part they sit in, kg (crew.md CREW-16):
+    /// Nova's data, or nothing if no file gives it.
+    pub fn kerbal_mass_kg(&self) -> f64 {
+        self.kerbal_mass.unwrap_or(0.0)
     }
 
     /// The simulated part with this KSP name.
@@ -775,7 +847,11 @@ impl Catalog {
         self.insert_craft(craft);
     }
 
-    pub(crate) fn insert_craft(&mut self, craft: CraftDef) {
+    pub(crate) fn insert_craft(&mut self, mut craft: CraftDef) {
+        // A fixture's parts are named by their place in it.
+        for (i, p) in craft.parts.iter_mut().enumerate() {
+            p.source = (0, i as crate::world::PartId + 1);
+        }
         self.crafts.insert(craft.name.clone(), Arc::new(craft));
     }
 
@@ -789,6 +865,7 @@ impl Catalog {
             definitions: read.parts,
             extracted: read.attach_nodes,
             groups: read.groups,
+            kerbal_mass: read.kerbal_mass_kg,
             problems: read.problems,
             origin: origin.to_string(),
             ..Default::default()
@@ -834,7 +911,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): fourteen parts of its own, the crafts built from
+    /// (`fixtures/GameData`): fifteen parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -858,6 +935,9 @@ impl Catalog {
     fn rebuild(&mut self) {
         self.parts.clear();
         self.warnings.clear();
+        if self.kerbal_mass.is_none() && self.problems.is_empty() {
+            self.warnings.push(format!("no file gives a kerbal's mass ([kerbal], in Crew/kerbal.toml, under {}): kerbals weigh nothing", self.origin));
+        }
         for def in &self.definitions {
             let exists = match (&self.reported, &self.configs) {
                 (Some(loaded), _) => loaded.contains_key(&def.name),
@@ -1050,11 +1130,12 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its twelve
+/// The fixture's KSP side, compiled in: the `PART` configs of its fifteen
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
     ("NovaFixture/Parts/boosterTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterTank.cfg")),
+    ("NovaFixture/Parts/crewPod.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/crewPod.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
@@ -1072,8 +1153,10 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
 /// The fixture's Nova side, compiled in: its definition files, at the
 /// paths they have below the fixture GameData.
 pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
+    ("Nova/Data/Crew/kerbal.toml", include_str!("../fixtures/GameData/Nova/Data/Crew/kerbal.toml")),
     ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
+    ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),

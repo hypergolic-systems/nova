@@ -1576,7 +1576,7 @@ fn a_craft_is_launched_with_its_starting_amounts_and_its_engine_burns_exactly_th
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
     let ut0 = s.core.world().ut;
     let vessel = &s.core.world().vessels[&v];
-    assert!((vessel.mass(ut0) - (dry + propellant)).abs() < 1e-6, "launched at {} kg, not {} kg", vessel.mass(ut0), dry + propellant);
+    assert!((vessel.mass(ut0, s.core.world().kerbal_mass_kg) - (dry + propellant)).abs() < 1e-6, "launched at {} kg, not {} kg", vessel.mass(ut0, s.core.world().kerbal_mass_kg), dry + propellant);
     for (tank, want) in vessel.parts[1].tanks.iter().zip(&part_full) {
         assert_eq!((tank.resource.as_str(), tank.capacity, tank.level.at(ut0, tank.capacity)), (want.resource.as_str(), want.capacity, want.amount));
     }
@@ -1591,12 +1591,12 @@ fn a_craft_is_launched_with_its_starting_amounts_and_its_engine_burns_exactly_th
     frame_at(&mut s, 2, burnout - 0.1, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert!(vessel.parts[2].thrust() > 0.0, "still burning a tenth of a second before the predicted burn-out");
-    assert!((vessel.mass(burnout - 0.1) - (dry + 0.1 * flow)).abs() < 0.05, "a tenth of a second of propellant is left");
+    assert!((vessel.mass(burnout - 0.1, s.core.world().kerbal_mass_kg) - (dry + 0.1 * flow)).abs() < 0.05, "a tenth of a second of propellant is left");
     frame_at(&mut s, 3, burnout + 0.1, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert_eq!(vessel.parts[2].thrust(), 0.0, "burnt out a tenth of a second after it");
     assert!(vessel.parts[1].tanks.iter().all(|t| t.level.at(burnout + 0.1, t.capacity) < 1e-6), "nothing is left");
-    assert!((vessel.mass(burnout + 0.1) - dry).abs() < 1e-3, "what burned is what it started with");
+    assert!((vessel.mass(burnout + 0.1, s.core.world().kerbal_mass_kg) - dry).abs() < 1e-3, "what burned is what it started with");
 }
 
 #[test]
@@ -2190,13 +2190,13 @@ fn stage29_a_staged_craft_gives_per_stage_what_a_burn_of_it_in_flight_gives() {
         while ut < start + p.burn_time + 1.0 {
             let w = s.core.world();
             let vessel = &w.vessels[&v];
-            let (f, m0, rate) = (vessel.parts.iter().map(|q| q.thrust()).sum::<f64>(), vessel.mass(ut), -vessel.parts.iter().map(|q| q.mass(ut).rate).sum::<f64>());
+            let (f, m0, rate) = (vessel.parts.iter().map(|q| q.thrust()).sum::<f64>(), vessel.mass(ut, w.kerbal_mass_kg), -vessel.parts.iter().map(|q| q.mass(ut, w.kerbal_mass_kg).rate).sum::<f64>());
             let next = (ut + dt).min(start + p.burn_time);
             let step = if next > ut { next - ut } else { dt };
             let next = ut + step;
             seq += 1;
             frame_at(&mut s, seq, next, 1.0);
-            let m1 = s.core.world().vessels[&v].mass(next);
+            let m1 = s.core.world().vessels[&v].mass(next, s.core.world().kerbal_mass_kg);
             if f > 0.0 {
                 dv += if rate > 0.0 && m0 > m1 { f / rate * (m0 / m1).ln() } else { f / m0 * step };
             }
@@ -2468,4 +2468,152 @@ fn an_editor_action_that_is_not_one_or_comes_outside_the_editor_is_refused_and_n
         assert_eq!(result.message, "the game is not in the editor");
     }
     assert_eq!(told(&mut c, 0), vec![]);
+}
+
+// ---- Seat titles (CREW-13) ----------------------------------
+
+/// A Mk1-3 command pod on its own in the editor, on the shipped
+/// definitions: seats at Flight Controls, an Engineering Console and a
+/// plain seat.
+fn a_pod_in_the_editor(name: &str) -> (Session, u32) {
+    let mut s = Session::new(name, common::shipped_catalog());
+    let ids = build(&mut s, "Pod", &[("mk1-3pod", None)]);
+    subscribe_craft(&mut s);
+    (s, ids[0])
+}
+
+fn seat_titles(s: &Session, part: u32) -> Vec<String> {
+    last_craft(s).parts.iter().find(|p| p.id == part).expect("the pod").seat_titles.clone()
+}
+
+fn title(part: u32, seat: u32, title: &str) -> Op {
+    Op::SetSeatTitle(tp::SetSeatTitle { part, seat, title: title.into() })
+}
+
+#[test]
+fn a_new_pods_seats_are_titled_from_their_consoles() {
+    let (s, pod) = a_pod_in_the_editor("seat-defaults");
+    assert_eq!(seat_titles(&s, pod), vec!["Pilot", "Engineer", ""], "CREW-13: Flight Controls Pilot, Engineering Console Engineer, a plain seat untitled");
+    assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", ""]);
+}
+
+#[test]
+fn set_seat_title_is_undoable_and_saved() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-history");
+    s.ui(title(pod, 2, "  Commander "));
+    assert_eq!(seat_titles(&s, pod), vec!["Pilot", "Engineer", "Commander"], "trimmed");
+    assert_eq!(last_craft(&s).undo_steps, 2, "one step of history");
+    assert_eq!(s.status(cp::command::Op::Undo(cp::Undo {})), cp::Status::Ok);
+    assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", ""]);
+    assert_eq!(s.status(cp::command::Op::Redo(cp::Redo {})), cp::Status::Ok);
+    assert_eq!(s.doc().part(pod).unwrap().config.seat_titles, vec!["Pilot", "Engineer", "Commander"]);
+    // Saved, a new craft, opened again: the title is the file's.
+    assert_eq!(s.status(cp::command::Op::SaveCraft(cp::SaveCraft { name: "Titled".into() })), cp::Status::Ok);
+    assert_eq!(s.status(cp::command::Op::NewCraft(cp::NewCraft {})), cp::Status::Ok);
+    assert!(s.doc().parts.is_empty());
+    assert_eq!(s.status(cp::command::Op::OpenCraft(cp::OpenCraft { name: "Titled".into() })), cp::Status::Ok);
+    let doc = s.doc();
+    assert_eq!(doc.parts.len(), 1);
+    assert_eq!(doc.parts[0].config.seat_titles, vec!["Pilot", "Engineer", "Commander"]);
+    assert_eq!(last_craft(&s).parts[0].seat_titles, vec!["Pilot", "Engineer", "Commander"]);
+}
+
+#[test]
+fn passenger_clears_the_title() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-passenger");
+    s.ui(title(pod, 0, "pAsSeNgEr"));
+    assert_eq!(seat_titles(&s, pod), vec!["", "Engineer", ""], "Passenger, in any case, is untitled");
+    s.ui(title(pod, 1, "   "));
+    assert_eq!(seat_titles(&s, pod), vec!["", "", ""], "so is a blank title");
+    // At most 64 characters.
+    s.ui(title(pod, 2, &"x".repeat(64)));
+    let long = s.ui_result(title(pod, 2, &"x".repeat(65)));
+    assert_eq!(long.status, tp::CommandStatus::InvalidArgument as i32);
+    assert_eq!(seat_titles(&s, pod)[2], "x".repeat(64), "a refused title changes nothing");
+}
+
+#[test]
+fn seat_title_out_of_range_is_invalid_argument() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-range");
+    let before = s.doc();
+    let out = s.ui_result(title(pod, 3, "Pilot"));
+    assert_eq!(out.status, tp::CommandStatus::InvalidArgument as i32, "{}", out.message);
+    let unknown = s.ui_result(title(pod + 100, 0, "Pilot"));
+    assert_eq!(unknown.status, tp::CommandStatus::UnknownTarget as i32);
+    assert_eq!(s.doc(), before, "nothing changed");
+    // A part with no seats is refused, named by its title.
+    let mut s = Session::new("seat-none", Catalog::builtin().clone());
+    let ids = build(&mut s, "Probe", &[("probeCore", None)]);
+    let refused = s.ui_result(title(ids[0], 0, "Pilot"));
+    assert_eq!(refused.status, tp::CommandStatus::Refused as i32);
+    no_ids(&refused.message);
+}
+
+#[test]
+fn titles_go_to_flight() {
+    let (mut s, pod) = a_pod_in_the_editor("seat-flight");
+    s.ui(title(pod, 2, "Scientist"));
+    let titles = s.doc().part(pod).unwrap().config.seat_titles.clone();
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    assert_eq!(s.core.world().vessels[&v].parts[0].seat_titles, titles, "the launched part keeps its titles");
+    // And in the saved world, read back.
+    let catalog = s.core.catalog().clone();
+    let saved = nova_server::save::to_proto(s.core.world());
+    let loaded = nova_server::save::from_proto_with(&catalog, &saved).unwrap();
+    assert_eq!(loaded.vessels[&v].parts[0].seat_titles, titles, "saved and loaded");
+}
+
+/// CREW-13: a craft file that titles fewer seats than its part has keeps
+/// the titles it has, the rest untitled, and a title no player could have
+/// set is untitled; the editor's document, what EDITOR_CRAFT shows and the
+/// launched vessel agree.
+#[test]
+fn a_craft_file_with_fewer_titles_than_seats_keeps_its_titles() {
+    use prost::Message;
+    let name = "seat-short";
+    let (mut s, pod) = a_pod_in_the_editor(name);
+    s.ui(title(pod, 1, "Commander"));
+    assert_eq!(s.status(cp::command::Op::SaveCraft(cp::SaveCraft { name: "Short".into() })), cp::Status::Ok);
+    // The file, rewritten with one title for three seats, the first not a
+    // title anyone could set.
+    let dir = std::env::temp_dir().join(format!("nova-editor-test-{}-{name}", std::process::id())).join("crafts");
+    let path = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "nvc")).expect("the craft file");
+    let mut file = nova_proto::save::CraftFile::decode(std::fs::read(&path).unwrap().as_slice()).unwrap();
+    let doc = file.document.as_mut().unwrap();
+    doc.parts[0].configuration.as_mut().unwrap().seat_titles = vec!["Cap\u{7}tain".into(), "Commander".into()];
+    std::fs::write(&path, file.encode_to_vec()).unwrap();
+    assert_eq!(s.status(cp::command::Op::NewCraft(cp::NewCraft {})), cp::Status::Ok);
+    assert_eq!(s.status(cp::command::Op::OpenCraft(cp::OpenCraft { name: "Short".into() })), cp::Status::Ok);
+
+    let expected = vec!["".to_string(), "Commander".to_string(), "".to_string()];
+    let doc = s.doc();
+    assert_eq!(doc.parts[0].config.seat_titles, expected, "one per seat, the titles that fit kept");
+    assert_eq!(last_craft(&s).parts[0].seat_titles, expected, "EDITOR_CRAFT shows the document's");
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    assert_eq!(s.core.world().vessels[&v].parts[0].seat_titles, expected, "and the launch agrees");
+}
+
+/// CREW-13: seat titles are the part's configuration: a crewed part
+/// detached and attached again keeps them.
+#[test]
+fn detach_and_reattach_keeps_seat_titles() {
+    let (mut s, mut e) = common::session::editing_with("seat-detach", common::shipped_catalog());
+    subscribe_craft(&mut s);
+    let tank = e.pick("fuelTank");
+    s.report(&mut e);
+    let pod = e.add("mk1-3pod", tank);
+    s.report(&mut e);
+    let id = e.id(pod);
+    s.ui(title(id, 2, "Scientist"));
+    let titled = s.doc().part(id).unwrap().config.seat_titles.clone();
+    assert_eq!(titled, vec!["Pilot", "Engineer", "Scientist"]);
+    e.detach(pod).unwrap();
+    s.report(&mut e);
+    assert!(s.doc().part(id).unwrap().loose);
+    assert_eq!(s.doc().part(id).unwrap().config.seat_titles, titled, "held, it keeps them");
+    e.attach(pod, tank).unwrap();
+    s.report(&mut e);
+    assert_eq!(e.id(pod), id, "the same part");
+    assert_eq!(s.doc().part(id).unwrap().config.seat_titles, titled, "attached again, it keeps them");
+    assert_eq!(seat_titles(&s, id), titled);
 }

@@ -47,7 +47,7 @@ fn held(lit: bool) -> Kinematics {
 }
 
 fn part(name: &str, parent: Option<usize>) -> CraftPart {
-    CraftPart { part: name.into(), parent, stage: None, feeds: vec![], placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default() }
+    CraftPart { part: name.into(), parent, stage: None, feeds: vec![], placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
 }
 
 /// A tank of liquid hydrogen and oxygen for a fuel cell, `fill` of full.

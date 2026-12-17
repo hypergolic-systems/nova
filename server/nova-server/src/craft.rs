@@ -86,6 +86,47 @@ pub struct PartConfig {
     /// A procedural part's dimensions, by key: those the player set; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: ShapeValues,
+    /// Each seat's title, one per seat of the definition in seat order;
+    /// empty is untitled, shown as Passenger (CREW-13). A new
+    /// part's are [`default_seat_titles`].
+    pub seat_titles: Vec<String>,
+}
+
+impl PartConfig {
+    /// The configuration a part has when the document first holds it.
+    pub fn new_part(def: Option<&PartDef>) -> PartConfig {
+        PartConfig { seat_titles: def.map(default_seat_titles).unwrap_or_default(), ..PartConfig::default() }
+    }
+}
+
+/// The longest seat title, in characters.
+pub const MAX_SEAT_TITLE: usize = 64;
+
+/// What a new part's seats are titled: from their consoles (Flight
+/// Controls and a Remote Console Pilot, an Engineering Console Engineer),
+/// a plain seat untitled (CREW-13).
+pub fn default_seat_titles(def: &PartDef) -> Vec<String> {
+    def.seats.iter().map(|seat| seat.console.map_or("", |c| c.default_title()).to_string()).collect()
+}
+
+/// One seat's title as the document keeps it, or `None` where it is not a
+/// title a player could have set ([`CraftDoc::set_seat_title`]): trimmed;
+/// "Passenger" (any case) or nothing is untitled (CREW-13).
+fn seat_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.chars().count() > MAX_SEAT_TITLE || title.chars().any(char::is_control) {
+        return None;
+    }
+    Some(if title.eq_ignore_ascii_case("passenger") { String::new() } else { title.to_string() })
+}
+
+/// A part's seat titles as stated somewhere (a craft file, a save, a craft
+/// built outside a document), one per seat of `def`: the titles that fit
+/// kept in seat order, seats past them untitled, a title no player could
+/// have set untitled (CREW-13). The one rule for every place titles are
+/// read.
+pub fn normalise_seat_titles(def: &PartDef, titles: &[String]) -> Vec<String> {
+    (0..def.seats.len()).map(|i| titles.get(i).and_then(|t| seat_title(t)).unwrap_or_default()).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -539,7 +580,7 @@ impl CraftDoc {
                         symmetry,
                         mirror: p.mirror,
                         staging_decided: false,
-                        config: source.map(|source| source.config.clone()).unwrap_or_default(),
+                        config: source.map_or_else(|| PartConfig::new_part(catalog.part(&p.name).map(|d| &**d)), |source| source.config.clone()),
                         editor: p.editor.clone(),
                     }
                 }
@@ -1165,6 +1206,35 @@ impl CraftDoc {
         Ok(())
     }
 
+    /// Title seat `seat` of `part`. Trimmed; "Passenger" (any case) or
+    /// nothing leaves it untitled (CREW-13).
+    pub fn set_seat_title(&mut self, part: PartId, seat: u32, title: &str) -> Result<(), DocError> {
+        let p = self.part(part).ok_or(DocError::UnknownPart(part))?;
+        let def = p.def.as_deref().ok_or_else(|| DocError::Refused(format!("{} has no Nova definition", p.title)))?;
+        if def.seats.is_empty() {
+            return Err(DocError::Refused(format!("{} has no seats", p.title)));
+        }
+        let seats = def.seats.len();
+        let index = usize::try_from(seat).ok().filter(|s| *s < seats).ok_or_else(|| DocError::Invalid(format!("{} has no such seat", p.title)))?;
+        let Some(title) = seat_title(title) else {
+            let title = title.trim();
+            return Err(DocError::Invalid(if title.chars().any(char::is_control) {
+                "a seat's title cannot hold control characters".to_string()
+            } else {
+                format!("a seat's title can be {MAX_SEAT_TITLE} characters long")
+            }));
+        };
+        let mut titles = normalise_seat_titles(def, &p.config.seat_titles);
+        titles[index] = title;
+        if let Some(p) = self.part_mut(part) {
+            if p.config.seat_titles != titles {
+                p.config.seat_titles = titles;
+                self.revision += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// The definitions of `parts`, which must each be a part of the
     /// document with a tank, named once.
     fn tank_parts(&self, parts: &[PartId]) -> Result<Vec<Arc<PartDef>>, DocError> {
@@ -1273,6 +1343,8 @@ impl CraftDoc {
                 tanks: if p.uninitialised() { Some(Vec::new()) } else { p.config.tanks.clone() },
                 antenna_relay: p.config.antenna_relay,
                 shape: p.config.shape.clone(),
+                seat_titles: p.config.seat_titles.clone(),
+                source: (0, p.id),
             })
             .collect();
         let title = if self.name.trim().is_empty() { "Untitled Craft".to_string() } else { self.name.clone() };
@@ -1373,6 +1445,7 @@ impl CraftDoc {
                         loaded_for: p.config.loaded_for,
                         antenna_relay: p.config.antenna_relay,
                         shape: p.config.shape.clone(),
+                        seat_titles: p.config.seat_titles.clone(),
                     }),
                 })
                 .collect(),
@@ -1420,6 +1493,12 @@ impl CraftDoc {
                             loaded_for: c.loaded_for,
                             antenna_relay: c.antenna_relay,
                             shape: c.shape.clone(),
+                            // Normalised against the definition; a part the
+                            // catalogue does not know keeps what it has.
+                            seat_titles: match catalog.part(&p.part_name) {
+                                Some(def) => normalise_seat_titles(def, &c.seat_titles),
+                                None => c.seat_titles.clone(),
+                            },
                         },
                     }
                 })

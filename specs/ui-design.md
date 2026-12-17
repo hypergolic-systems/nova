@@ -80,8 +80,8 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 
 | Section | What it shows |
 |---|---|
-| System | Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its deploy state and EXT / RET, its RELAY switch, and its power or tripped state (COMM-16, COMM-17). |
-| Crew | One group per crewed part, by title, with the number aboard; a row per kerbal with a trait letter (P, E, S, T) and name. |
+| System | Authority: where it comes from (a pilot, the store, a core without limit) or that there is none. Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. With a manned Remote Console: what it generates, what goes into the vessel's own store, and the broadcast offered and delivered (CMD-8). Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its deploy state and EXT / RET, its RELAY switch, and its power or tripped state (COMM-16, COMM-17). |
+| Crew | One group per crewed part, by title, with how many of its seats are filled ("2/3"); a row per seat in seat order: its console's mark (◉ Flight Controls, ⚙ Engineering Console, ⇄ Remote Console, · none), its title (Passenger when untitled), and the kerbal with a trait letter (P, E, S, T) and ★ for a veteran, or "— empty —" dimmed (CREW-7). |
 | Power | §5.2. |
 | Thermal | Heat producers (RTGs, ion engines) with temperature against limit and rate; radiators with what they reject and EXT / RET where they deploy; cryocoolers with their stage and heat. |
 | Propulsion | Engines with a state badge (BURN, IDLE, FLAME, OFF), thrust, and STOP or START to shut a staged engine down and start it again (ENG-11, ENG-20); nuclear engines as cards with the reactor's state, temperature and throttle; ion drives as cards with their heat, power and xenon, and a trip with RESET. |
@@ -312,6 +312,18 @@ Mass              [ 2000   ] kg     10–200000
 
 **ENG-26.** An engine's class (booster, sustainer, vacuum, ionic) names it in its information.
 
+**EDIT-69.** On a part with seats the menu offers "Seats…", which opens its seats beside the click (`components/editor/SeatsPopup`), until closed:
+
+```
+◇ Mk1-3 Command Pod                          ×
+◉ Flight controls          [ Pilot        ▾ ]
+⚙ Engineering console      [ Engineer     ▾ ]
+· No console               [ Passenger    ▾ ]
+```
+
+- One row per seat of the part's definition (`CATALOG`), in seat order: its console's mark and name, and its title as the craft holds it in a box that offers Pilot, Engineer, Scientist and Passenger and takes any text.
+- A title is sent when it is committed (Enter, or leaving the field): one step of history. Passenger is sent as no title. The server's refusal is shown under the rows in its words.
+
 ### 7.7 The parts browser
 
 `components/editor/parts/` (`PartsBrowser`, `PartTile`, `PartCard`): a column at the left edge under the toolbar, where KSP's parts list is in stock, drawn from `CATALOG` alone. The categories, their sections and subsections, their order and which part is in which are the catalogue's (`groups`, `PartInfo.group`); the browser gives no group a meaning of its own.
@@ -348,7 +360,7 @@ Mass              [ 2000   ] kg     10–200000
 └───────────────────────────────────────────────────┘
 ```
 
-**PAY-18.** Three tabs. VEHICLE: from the space centre, a list of the save's craft files to choose the vehicle from, each with its mass and how many payloads it takes ("2 payloads") or that it is a payload craft; from the editor, the craft in the editor, not changeable. PAYLOADS: one row per slot. CREW: who sits in each seat, chosen from the roster (EDIT-34, CREW-2). The dialog opens on VEHICLE from the space centre and on PAYLOADS from the editor.
+**PAY-18.** Three tabs. VEHICLE: from the space centre, a list of the save's craft files to choose the vehicle from, each with its mass and how many payloads it takes ("2 payloads") or that it is a payload craft; from the editor, the craft in the editor, not changeable. PAYLOADS: one row per slot. CREW: who sits in each seat, chosen from the roster (EDIT-34, CREW-2; below). The dialog opens on VEHICLE from the space centre and on PAYLOADS from the editor.
 
 **PAY-19.** A slot's row is labelled by its number and its contract: "top" or "side" (on a stack node or a surface), diameter, length and mass ("Payload 1 (top, Ø 2.5 m × 6.0 m, ≤ 4.2 t)"). Its list offers the save's payload crafts, each with its mass. With no Payload part the tab says the vehicle is launched as it is; with no payload craft saved it says what a payload craft is.
 
@@ -359,6 +371,10 @@ Mass              [ 2000   ] kg     10–200000
 **PAY-15.** MISSION, under the tabs, is the launched vessel's name: empty, it shows the default (the server's) and that is the name.
 
 **PAY-21.** Opened for a launcher, the slots already hold what last went up in them from it.
+
+**CREW-14.** CREW lists every seat of the composed vehicle, titled seats first and then the Passengers, each in part order and seat order, under its part's title (a payload's parts as "*payload* · *part*"). Because titled seats come first, a part with titled and untitled seats is headed twice: once among the titled seats and again among the Passengers. A row is the seat's title, its console's mark and name, and a list of "— empty —" and the available kerbals no other seat holds, each with a trait letter ("Bill Kerman · E"). It opens with the server's suggestion; choosing a kerbal sends the crew of every seat, and from then on the choices are the player's. A vehicle with no seats says it goes up uncrewed.
+
+**CREW-15.** Under a seat, one amber line for each warning (the vehicle's own under the first seat): "Bob Kerman is a Scientist, not a Pilot", "Bob Kerman cannot fly: this seat is the flight controls", "Kerbal X has no pilot at its flight controls and no probe core: it cannot be flown". None of them dims LAUNCH; a refusal (CREW-2) does, with its reason beside it.
 
 - LAUNCH is lit when the server would launch the mission; otherwise the reason is beside it in the server's words ("Payload 2 has no craft", PAY-13). The dialog closes when the server has launched it, and shows the refusal in its place otherwise.
 - With no connection to nova-server it says so and LAUNCH stays dim.

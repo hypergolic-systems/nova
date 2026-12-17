@@ -1,0 +1,3 @@
+# A kerbal (specs/design/crew.md CREW-16). The format: server/nova-server/src/defs.rs.
+[kerbal]
+mass_kg = 45

@@ -10,8 +10,10 @@
 part = "cupola"
 group = "crew.living"
 dry_mass_kg = 940          # stock's mass: the patch leaves it alone
-command = true
-crew_capacity = 1
+
+# Not a command part: it is for observation, science and the crew's
+# wellbeing, hardware that is a later design. For now, one plain seat.
+[[seat]]
 
 [load]
 power_w = 100              # avionics, always on
@@ -27,8 +29,8 @@ yaw_torque_nm = 9000
 roll_torque_nm = 9000
 power_w = 450              # with one axis at full torque
 
-# _finalize/internal-antennas.cfg: every command part with no antenna of
-# its own has this one built in.
+# _finalize/internal-antennas.cfg gave every command part with no antenna of
+# its own this one, built in; the cupola keeps it.
 [antenna]
 tx_power_w = 5
 gain = 1

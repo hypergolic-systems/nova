@@ -8,7 +8,7 @@ This spec names no part. Each actuator's figures (a gimbal's range, a wheel's to
 
 ## 1. Which vessels are controlled
 
-**CTL-1.** A vessel is *in control* while some pod, cockpit or probe core on it has its avionics fully powered (POW-20). A vessel out of control has no attitude control at all: SAS does not hold, the player's input is ignored, its gimbals are centred, its wheels are idle and its RCS thrusters do not fire. A dropped stage with no command part tumbles as physics leaves it.
+**CTL-1.** A vessel is *in control* while it can be controlled (CMD-10) from a part whose avionics are fully powered (POW-20): a pod or cockpit with a kerbal who can fly at its Flight Controls, or a probe core. Being in control is not the same as having authority to command (CMD-5): a vessel in control whose store is empty still holds its attitude with SAS, and only the player's input is dropped. A vessel out of control has no attitude control at all: SAS does not hold, the player's input is ignored, its gimbals are centred, its wheels are idle and its RCS thrusters do not fire. A dropped stage with no command part tumbles as physics leaves it.
 
 **CTL-2.** The vessel the player flies, while in control, takes the player's input (CTL-6) and holds its attitude while SAS is on (CTL-9). Whether SAS is on or off, its gimbals and wheels cancel its engines' own torque (CTL-15).
 

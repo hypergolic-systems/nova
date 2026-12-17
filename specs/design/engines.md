@@ -29,7 +29,7 @@ Open: is atmospheric performance later made more realistic than the Isp curve al
 
 **ENG-11.** In flight the player can shut down an ignited engine and start it again, engine by engine, without touching the staging. There is no limit on restarts and nothing is consumed by one. A shut-down engine ignores the throttle.
 
-**ENG-12.** A probe that has lost its authority to command (its store of commands from the ground has run out) cannot throttle: its engines take a throttle of zero whatever the player sets.
+**ENG-12.** A vessel without authority (CMD-5: no pilot at its flight controls, and no commands in its store) cannot throttle: its liquid engines take a throttle of zero whatever the player sets.
 
 ## 4. Solid motors
 

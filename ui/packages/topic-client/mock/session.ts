@@ -219,7 +219,8 @@ export class MockSession {
     } else if (
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
-      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds' || cmd.op.case === 'setPartShape'
+      cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds' || cmd.op.case === 'setPartShape' ||
+      cmd.op.case === 'setSeatTitle'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -240,6 +241,7 @@ export class MockSession {
             : op.case === 'setTankLoadout' ? craft.setTankLoadout(op.value.parts, op.value.tanks, op.value.automatic)
             : op.case === 'setTankFeeds' ? craft.setTankFeeds(op.value.parts, op.value.stages)
             : op.case === 'setPartShape' ? craft.setPartShape(op.value.part, op.value.dims)
+            : op.case === 'setSeatTitle' ? craft.setSeatTitle(op.value.part, op.value.seat, op.value.title)
             : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)
@@ -294,8 +296,12 @@ export class MockSession {
     else if (cmd.op.case === 'setLaunchDraft' || cmd.op.case === 'launchMission') {
       // The Launch dialog (LAUNCH_SETUP). The mock has no scenes: a mission
       // may be launched from anywhere, and nothing flies.
-      const draft = cmd.op.value.draft ?? { launcher: '', payloads: [], name: '' };
-      const plain = { launcher: draft.launcher, payloads: [...draft.payloads], name: draft.name };
+      const draft = cmd.op.value.draft ?? { launcher: '', payloads: [], name: '', crew: [], setCrew: false };
+      const plain = {
+        launcher: draft.launcher, payloads: [...draft.payloads], name: draft.name,
+        crew: draft.crew.map((p) => ({ slot: p.slot, part: p.part, seat: p.seat, kerbal: p.kerbal })),
+        setCrew: draft.setCrew,
+      };
       const why = cmd.op.case === 'setLaunchDraft' ? this.world.setLaunchDraft(plain) : this.world.launchMission(plain);
       status = !why ? CommandStatus.OK : cmd.op.case === 'setLaunchDraft' ? CommandStatus.INVALID_ARGUMENT : CommandStatus.REFUSED;
       message = why ?? '';

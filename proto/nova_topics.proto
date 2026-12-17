@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 26;
+  PROTOCOL_VERSION_CURRENT = 30;
 }
 
 // ---------------------------------------------------------------------------
@@ -676,9 +676,21 @@ message VesselComms {
   repeated AntennaStatus antennas = 13;
   // Each probe core's store of commands (specs/design/command.md CMD-8).
   repeated CommandStore stores = 14;
-  // Whether the vessel can be commanded now: it has no store, or its
-  // primary core's is not empty (CMD-5).
+  // Whether the vessel can be commanded now: whether `authority_source`
+  // names a source (CMD-5).
   bool authority = 15;
+  // Where that authority comes from (CMD-5): "pilot" (a
+  // kerbal who can fly, at Flight Controls), "store" (the primary core's
+  // store of commands), "unlimited" (a core with no store), or "" for none.
+  string authority_source = 16;
+  // Its Remote Consoles (CMD-9), bytes a second: what the
+  // pilots at them generate; what its own primary store takes of that on
+  // board, off the network; and the broadcast of the rest on the stored
+  // commands' topic, as offered and as the network delivers it.
+  double remote_budget = 17;
+  double remote_onboard = 18;
+  double remote_broadcast_offered = 19;
+  double remote_broadcast_delivered = 20;
 }
 
 message CommandStore {
@@ -879,6 +891,10 @@ message CraftPart {
   // (SetPartShape), by key; the rest are its definition's defaults. Empty
   // for any other part, and for one left at its defaults.
   map<string, double> shape = 29;
+  // Each seat's title (SetSeatTitle), one per seat of PartInfo.seats in
+  // seat order; empty is untitled, shown as "Passenger". Empty for a part
+  // with no seats.
+  repeated string seat_titles = 30;
 }
 
 message EnginePropellant {
@@ -966,6 +982,14 @@ message LaunchSetup {
   // as it is). The slots' checks never make it false.
   bool launchable = 7;
   string problem = 8;
+  // One row per seat of the composed vehicle (CREW-14):
+  // titled seats first, then untitled ones, each in the composed craft's
+  // part order and seat order, with who sits there (the player's picks, or
+  // the server's pre-fill while LaunchDraft.set_crew is false). Empty while
+  // the vehicle cannot be composed.
+  repeated LaunchSeat seats = 9;
+  // The kerbals who can be picked: alive and in no vessel, in roster order.
+  repeated RosterKerbal available = 10;
 }
 
 // What a mission is launched from. `launcher` names a craft file; empty is
@@ -976,6 +1000,49 @@ message LaunchDraft {
   string launcher = 1;
   repeated string payloads = 2;
   string name = 3;
+  // Who sits where, when `set_crew`: exactly these (none is an uncrewed
+  // launch). A pick naming a seat the vehicle does not have is dropped.
+  repeated SeatPick crew = 4;
+  // Whether the player has chosen the crew; false: the server's pre-fill,
+  // and `crew` is not read. When a SetLaunchDraft changes a slot's payload
+  // (from the draft the server holds), the picks for that slot are dropped,
+  // even those sent with it, and its seats are pre-filled again from the
+  // kerbals the other picks leave; the other slots' picks are kept where
+  // their seats still exist. LaunchSetup.draft shows the result. Another
+  // launcher clears `crew` and `set_crew`.
+  bool set_crew = 5;
+}
+
+// A kerbal in one seat. `slot` 0 is the launcher, n is payload slot n-1;
+// `part` is the part's id in that craft's document or file, as
+// LaunchSeat.part gives it; `seat` its seat index.
+message SeatPick {
+  uint32 slot = 1;
+  uint32 part = 2;
+  uint32 seat = 3;
+  string kerbal = 4;
+}
+
+// One seat of the vehicle being launched.
+message LaunchSeat {
+  uint32 slot = 1;         // as SeatPick.slot
+  uint32 part = 2;         // as SeatPick.part
+  uint32 seat = 3;
+  string part_title = 4;
+  string payload = 5;      // the payload craft's title; empty for the launcher's
+  string title = 6;        // the seat's title; empty is untitled (Passenger)
+  string console = 7;      // "flight", "engineering", "remote"; empty for none
+  string kerbal = 8;       // who sits there; empty for nobody
+  // What is odd about it, never refusing; the first row also carries the
+  // vehicle's own ("... cannot be flown").
+  repeated string warnings = 9;
+}
+
+// A kerbal of the roster, as a picker lists them.
+message RosterKerbal {
+  string name = 1;
+  string trait = 2;        // "Pilot", "Engineer", "Scientist", "Tourist"
+  bool veteran = 3;
 }
 
 // A Payload part of the launcher, its contract, and the checks of the
@@ -1045,6 +1112,16 @@ message PartInfo {
   // A procedural part: its kind and the range of each dimension the player
   // sets (SetPartShape). Absent for any other part.
   ShapeInfo shape = 12;
+  // Its seats, in seat order; empty for a part with no seats.
+  repeated SeatInfo seats = 13;
+}
+
+// One seat of a crewed part.
+message SeatInfo {
+  // "flight", "engineering" or "remote"; empty for a plain seat.
+  string console = 1;
+  // What a pilot at a Remote Console sends, bytes per second; 0 otherwise.
+  double remote_command_bytes_per_s = 2;
 }
 
 // A procedural part's shape, as its definition declares it
@@ -1195,6 +1272,7 @@ message Command {
     // The Launch dialog: the launch being set up, and launching it.
     SetLaunchDraft set_launch_draft = 68;
     LaunchMission launch_mission = 69;
+    SetSeatTitle set_seat_title = 70;
   }
 }
 
@@ -1226,8 +1304,9 @@ message SetLaunchDraft {
 }
 
 // Launch a mission: the launcher with a payload craft in each of its slots,
-// composed into one vessel, on the launch pad, its crew chosen
-// automatically. From the space centre or the editor (UNAVAILABLE
+// composed into one vessel, on the launch pad, its crew as the draft says
+// (LaunchDraft.set_crew). A pick of a kerbal who is dead, flying, unknown
+// or in two seats refuses it. From the space centre or the editor (UNAVAILABLE
 // elsewhere). REFUSED, with LaunchSetup.problem, and nothing changed, while
 // it cannot be launched. From the space centre a launcher file becomes the
 // editor's document, as OpenCraft would open it, so that RevertToEditor
@@ -1586,6 +1665,18 @@ message SetPartShape {
   map<string, double> dims = 2;
 }
 
+// Title one seat of a part of the editor's open craft document (one step
+// of history; CraftPart.seat_titles). The title is trimmed; "Passenger"
+// (any case) or empty leaves the seat untitled; at most 64 characters, or
+// INVALID_ARGUMENT. UNKNOWN_TARGET for a part the document does not hold;
+// INVALID_ARGUMENT for a seat the part does not have; REFUSED for a part
+// with no seats.
+message SetSeatTitle {
+  uint32 part = 1;
+  uint32 seat = 2;  // index into PartInfo.seats
+  string title = 3;
+}
+
 // Switch a command part's test load (POW-21), in flight.
 message SetTestLoad {
   uint32 part = 1;
@@ -1697,8 +1788,14 @@ message VesselCrew {
 
 message CrewPart {
   uint32 part = 1;
-  uint32 seats = 2;
-  repeated CrewMember kerbals = 3;  // in seat order
+  // One per seat of the part, in seat order, empty seats included.
+  repeated CrewSeat seats = 4;
+}
+
+message CrewSeat {
+  string title = 1;        // the seat's title; "" untitled (shown as Passenger)
+  string console = 2;      // "flight", "engineering", "remote"; "" a plain seat
+  CrewMember kerbal = 3;   // absent for an empty seat
 }
 
 message CrewMember {

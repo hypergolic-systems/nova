@@ -63,7 +63,25 @@ impl Rig {
         let catalog = if craft == "slice" {
             stock_catalog()
         } else {
-            Catalog::builtin().clone()
+            let mut c = Catalog::builtin().clone();
+            // The fixture's crewed command pod alone.
+            c.insert_craft_for_test(nova_server::catalog::CraftDef {
+                name: "lone-pod".into(),
+                title: "Lone Pod".into(),
+                root_height: 0.0,
+                parts: vec![nova_server::catalog::CraftPart {
+                    part: "crewPod".into(),
+                    parent: None,
+                    stage: None,
+                    feeds: vec![],
+                    placement: Default::default(),
+                    tanks: None,
+                    antenna_relay: false,
+                    shape: Default::default(),
+                    seat_titles: Vec::new(), source: (0, 0),
+                }],
+            });
+            c
         };
         let core = Core::with_catalog(
             Config {
@@ -245,7 +263,7 @@ fn staging_a_decoupler_splits_the_servers_world_at_once_and_the_directive_carrie
     assert_eq!(rig.vessel(v).stages.iter().map(|s| s.parts.clone()).collect::<Vec<_>>(), vec![vec![parts[3]]], "the upper engine is next");
     assert!(rig.vessel(new).stages.is_empty());
     // Mass and parts are conserved by the server's own split.
-    let mass = |w: &World| w.vessels.values().map(|x| x.mass(w.ut)).sum::<f64>();
+    let mass = |w: &World| w.vessels.keys().map(|id| w.vessel_mass(*id)).sum::<f64>();
     assert!((mass(rig.world()) - mass(&world_before)).abs() < 1e-9);
 
     // The next frame output restates both vessels in full.
@@ -686,8 +704,9 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     );
     let split = frame_output(&out).event_results[0].clone();
     let (small, large) = (split.vessels[1].vessel, split.vessels[2].vessel);
-    assert!(rig.vessel(large).mass(rig.world().ut) > rig.vessel(probe).mass(rig.world().ut));
-    assert!(!rig.vessel(large).controllable() && !rig.vessel(small).controllable() && rig.vessel(probe).controllable());
+    assert!(rig.world().vessel_mass(large) > rig.world().vessel_mass(probe));
+    let roster = &rig.world().roster;
+    assert!(!rig.vessel(large).controllable(roster) && !rig.vessel(small).controllable(roster) && rig.vessel(probe).controllable(roster));
     assert_eq!(rig.world().active_vessel, probe);
     assert_eq!(active_directives(&out), vec![probe], "one directive, after the results");
     assert!(reconciles(&out).is_empty());
@@ -705,6 +724,47 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     assert_eq!(reconcile.ghosts.iter().map(|g| g.vessel).collect::<Vec<_>>(), vec![small, large]);
     assert!(active_directives(&out).is_empty());
     assert!(notices(&out).pop().unwrap().contains("was terminated"));
+}
+
+#[test]
+fn choose_active_skips_an_empty_pod() {
+    // CMD-10: a crewed pod nobody can fly is not controllable, so the
+    // server never hands it to the player after a break-up.
+    let mut rig = Rig::new("empty-pod", "two-stage");
+    let (a, parts) = (rig.vessel, rig.parts.clone());
+    // Every kerbal is lost, so the next pod flies empty.
+    for crew in [["Jebediah Kerman", "Bob Kerman"], ["Valentina Kerman", "Bill Kerman"]] {
+        let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), crew: crew.iter().enumerate().map(|(seat, s)| cp::LaunchSeatPick { slot: 0, part: 1, seat: seat as u32, kerbal: s.to_string() }).collect(), ..Default::default() }));
+        let pod = result(&out).vessel;
+        assert!(rig.vessel(pod).controllable(&rig.world().roster), "a pilot at Flight Controls");
+        assert_eq!(result(&rig.command(cp::command::Op::Terminate(cp::Terminate { vessel: pod }))).status, cp::Status::Ok as i32);
+    }
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), ..Default::default() }));
+    let pod = result(&out).vessel;
+    let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "probe".into(), ..Default::default() }));
+    let probe = result(&out).vessel;
+    assert!(pod < probe, "the pod is the lower id: equally near, it would be chosen first if it could be");
+    assert_eq!(rig.vessel(pod).crew_count(), 0);
+    assert!(!rig.vessel(pod).controllable(&rig.world().roster));
+    assert_eq!(rig.vessel(pod).kind, nova_server::world::VesselKind::Debris, "an empty pod is debris");
+    rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: a }));
+    assert_eq!(rig.world().active_vessel, a);
+
+    // The active vessel's root is destroyed: neither piece can be
+    // controlled. The empty pod stands as near as the probe; the probe is flown.
+    let out = rig.frame(
+        &[],
+        vec![
+            cp::event::Kind::VesselSplit(cp::VesselSplit {
+                vessel: a,
+                new_vessels: vec![cp::PartSet { parts: vec![parts[1]], kinematics: None }, cp::PartSet { parts: parts[2..].to_vec(), kinematics: None }],
+            }),
+            cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: a, part: parts[0] }),
+        ],
+    );
+    assert!(frame_output(&out).event_results.iter().all(|r| r.status == cp::Status::Ok as i32));
+    assert_eq!(rig.world().active_vessel, probe);
+    assert_eq!(active_directives(&out), vec![probe]);
 }
 
 #[test]
@@ -747,7 +807,7 @@ fn the_choice_of_active_vessel_is_the_servers_on_every_timeline() {
     // not the booster separated long ago, which is no piece of it and is
     // heavier than either. No wreckage is flown: the flight ends.
     let upper = results[0].vessels[2].vessel;
-    assert!(rig.vessel(booster).mass(rig.world().ut) > rig.vessel(upper).mass(rig.world().ut));
+    assert!(rig.world().vessel_mass(booster) > rig.world().vessel_mass(upper));
     assert_eq!(rig.world().active_vessel, 0);
     assert_eq!(rig.world().scene, nova_server::world::Scene::TrackingStation);
     assert!(active_directives(&out).is_empty());

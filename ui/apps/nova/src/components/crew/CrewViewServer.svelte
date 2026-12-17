@@ -1,11 +1,13 @@
 <script lang="ts">
   // NEW DATA PATH. The flight Crew section from nova-server's VESSEL_CREW
-  // (specs/design/crew.md CREW-7), titled from VESSEL_STRUCTURE: every part
-  // with kerbals aboard, its kerbals in seat order.
+  // (specs/design/crew.md CREW-7), titled from
+  // VESSEL_STRUCTURE: every part with seats, a row per seat, empty seats
+  // included.
 
   import { SessionTopic, VesselCrewTopic, VesselStructureTopic } from '@nova/topic-client/core';
   import { useTopic } from '@nova/topic-client/svelte';
-  import CrewList, { type CrewGroup } from './CrewList.svelte';
+  import CrewList from './CrewList.svelte';
+  import { seatGroups, type SeatGroup } from './seats';
 
   interface Props {
     hasContent?: boolean;
@@ -17,19 +19,12 @@
   const structure = useTopic(VesselStructureTopic, () => vesselId);
   const crew = useTopic(VesselCrewTopic, () => vesselId);
 
-  const groups = $derived.by((): CrewGroup[] => {
+  const groups = $derived.by((): SeatGroup[] => {
     const c = crew.data;
     if (!c || c.vessel !== vesselId) return [];
     const titles = new Map<number, string>();
     if (structure.data?.vessel === c.vessel) for (const p of structure.data.parts) titles.set(p.id, p.title || p.name);
-    return c.parts
-      .filter((p) => p.kerbals.length > 0)
-      .map((p) => ({
-        key: String(p.part),
-        partTitle: titles.get(p.part) ?? 'Crew cabin',
-        seats: p.seats,
-        kerbals: p.kerbals.map((k) => ({ name: k.name, trait: k.trait || 'Tourist', veteran: k.veteran })),
-      }));
+    return seatGroups(c.parts, titles);
   });
 
   $effect(() => {
@@ -37,4 +32,4 @@
   });
 </script>
 
-<CrewList {groups} />
+<CrewList seatGroups={groups} />

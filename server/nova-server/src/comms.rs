@@ -234,14 +234,6 @@ impl CommsJob {
         }
     }
 
-    fn set_status(&mut self, new_status: JobStatus) {
-        match self {
-            CommsJob::Packet { status, .. } | CommsJob::Broadcast { status, .. } | CommsJob::Receive { status, .. } => {
-                *status = new_status
-            }
-        }
-    }
-
     fn reset_rate(&mut self) {
         match self {
             CommsJob::Packet { allocated_rate_bps, .. }
@@ -456,16 +448,41 @@ impl CommsNetwork {
         id
     }
 
+    /// Cancel an active job. It leaves the network at once: nothing reads a
+    /// cancelled job, and a job that churns (a console's store flipping
+    /// between filling and full) would otherwise pile up for the life of a
+    /// timeline. Ids are never reused, so `job(id)` is then `None`.
     pub fn cancel(&mut self, id: JobId) -> bool {
+        let Some(i) = self.jobs.iter().position(|j| j.id() == id) else {
+            return false;
+        };
+        if self.jobs[i].status() != JobStatus::Active {
+            return false;
+        }
+        self.jobs.remove(i);
+        self.dirty = true;
+        true
+    }
+
+    /// Change an active broadcast's target rate or an active receive job's
+    /// cap in place, for a re-solve; packets have no rate to set. Whether
+    /// the job was there to change.
+    pub fn set_rate(&mut self, id: JobId, rate_bps: f64) -> bool {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id() == id) else {
             return false;
         };
         if job.status() != JobStatus::Active {
             return false;
         }
-        job.set_status(JobStatus::Cancelled);
-        job.reset_rate();
-        self.dirty = true;
+        let slot = match job {
+            CommsJob::Broadcast { target_rate_bps, .. } => target_rate_bps,
+            CommsJob::Receive { max_rate_bps, .. } => max_rate_bps,
+            CommsJob::Packet { .. } => return false,
+        };
+        if *slot != rate_bps {
+            *slot = rate_bps;
+            self.dirty = true;
+        }
         true
     }
 

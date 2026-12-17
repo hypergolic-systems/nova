@@ -17,7 +17,9 @@
   //      information" today, which opens the part's card from the
   //      server's catalogue (EDIT-36, ENG-22), and "Shape…" on a
   //      procedural part (the Payload, the Payload Adapter), which opens
-  //      its dimensions (ShapePopup, SetPartShape). The old menu's other
+  //      its dimensions (ShapePopup, SetPartShape), and "Seats…" on a part
+  //      with seats, which opens their consoles and titles (SeatsPopup,
+  //      SetSeatTitle; EDIT-69). The old menu's other
   //      item, a decoupler's "Full Separation" (STAGE-12), needs
   //      decoupler options on the craft document, which the server does
   //      not have: it is not offered.
@@ -44,6 +46,7 @@
   import { decodeEditorState, type EditorStateWire, type EditorToolState } from './components/editor/editor-state';
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
+  import SeatsPopup from './components/editor/SeatsPopup.svelte';
   import ShapePopup from './components/editor/ShapePopup.svelte';
   import PartsBrowser from './components/editor/parts/PartsBrowser.svelte';
   import type { DocPart } from './staging/model';
@@ -107,6 +110,17 @@
     (window as unknown as { __novaShape: (id: number) => void }).__novaShape = (id) => (shaping = { id, x: 320, y: 140 });
   }
 
+  // The crewed part whose seats are open (its id) and where.
+  let seating = $state<{ id: number; x: number; y: number } | null>(null);
+  const seatPart = $derived(seating ? craft.doc?.parts.find((p) => p.id === seating!.id) : undefined);
+  const seatDef = $derived(seatPart ? craft.loadout.catalog?.parts?.get(seatPart.name) : undefined);
+
+  // Dev only: open a part's seats by its id, as the part menu does.
+  // __novaSeats(1)
+  if (import.meta.env.DEV) {
+    (window as unknown as { __novaSeats: (id: number) => void }).__novaSeats = (id) => (seating = { id, x: 320, y: 140 });
+  }
+
   // ----- Item factory --------------------------------------------
 
   /** One-shot actions on a part, from the document and the catalogue. */
@@ -117,6 +131,9 @@
     }
     if (craft.loadout.catalog?.parts?.get(part.name)?.shape) {
       items.push({ label: 'Shape…', onSelect: () => (shaping = { id: part.id, x, y }) });
+    }
+    if ((craft.loadout.catalog?.parts?.get(part.name)?.seats.length ?? 0) > 0) {
+      items.push({ label: 'Seats…', onSelect: () => (seating = { id: part.id, x, y }) });
     }
     return items;
   }
@@ -159,6 +176,10 @@
 
 {#if shaping && shapePart && shapeDef?.shape}
   <ShapePopup part={shapePart} def={shapeDef} x={shaping.x} y={shaping.y} onclose={() => (shaping = null)} />
+{/if}
+
+{#if seating && seatPart && seatDef && seatDef.seats.length > 0}
+  <SeatsPopup part={seatPart} def={seatDef} x={seating.x} y={seating.y} onclose={() => (seating = null)} />
 {/if}
 
 {#if menu}

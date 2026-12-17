@@ -101,6 +101,7 @@ fn part(name: &str, parent: Option<usize>, p: [f64; 3], q: Quat, attachment: Opt
         tanks: None,
         antenna_relay: false,
         shape: Default::default(),
+        seat_titles: Vec::new(), source: (0, 0),
     }
 }
 
@@ -418,7 +419,7 @@ fn launched_mass(c: &Catalog, payload: &CraftDef) -> f64 {
         situation: Situation::Orbiting,
     };
     let v = world.launch_craft(c, &solo, kin).unwrap();
-    world.vessels[&v].mass(world.ut)
+    world.vessel_mass(v)
 }
 
 #[test]
