@@ -381,6 +381,71 @@ fn a_frame_claiming_an_impossible_time_is_answered_and_not_followed() {
     assert_eq!(frame_output(&out).simulated_through_ut, 6.0);
 }
 
+/// Every Clock frame the UI was sent in `out`.
+fn clocks(out: &Output) -> Vec<tp::Clock> {
+    topic_events(out)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::Clock(k)) => Some(*k),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A single long gap between two frames is a hitch (KSP stopped, or the
+/// server was busy answering the frame before, as an aerodynamic build
+/// keeps it), not a rate: the clock's rate stays the rate UT moves at
+/// either side of it (specs/topic-protocol.md §5, "the rate actually
+/// observed").
+#[test]
+fn a_hitch_between_two_frames_does_not_set_the_clock_s_rate() {
+    let (mut c, _, _) = session("hitch", &["two-stage"]);
+    let epoch = c.epoch();
+    let warp = 20.0;
+    let mut now = 1.0;
+    c.handle(now, subscribe(1, TopicKind::Clock, 0));
+    let mut sent = Vec::new();
+    let mut seq = 0;
+    let mut ut = 0.0;
+    let mut fly = |c: &mut Core, now: f64, ut: f64, sent: &mut Vec<tp::Clock>| {
+        seq += 1;
+        let input = cp::FrameInput { seq, epoch, ut, warp_rate: warp, ..Default::default() };
+        sent.extend(clocks(&c.handle(now, control(cp::client_to_server::Kind::Frame(input)))));
+    };
+    // A second of frames at 20x, then one that comes 1.4 s late with one
+    // physics step of UT, then a second more at 20x.
+    for _ in 0..1000 {
+        fly(&mut c, now, ut, &mut sent);
+        now += 0.001;
+        ut += 0.02;
+    }
+    now += 1.4;
+    fly(&mut c, now, ut, &mut sent);
+    for _ in 0..1000 {
+        now += 0.001;
+        ut += 0.02;
+        fly(&mut c, now, ut, &mut sent);
+    }
+    assert!(!sent.is_empty(), "the clock was sent");
+    for k in &sent {
+        assert!(!k.paused && k.rate == warp, "the rate UT moves at, not the hitch's: {k:?}");
+    }
+
+    // A pace of long gaps is not a hitch: KSP keeping one physics step
+    // every 0.6 s is a rate, and it is the one reported.
+    sent.clear();
+    for _ in 0..5 {
+        now += 0.6;
+        ut += 0.02;
+        fly(&mut c, now, ut, &mut sent);
+    }
+    let last = sent.last().expect("the clock was corrected");
+    assert!((last.rate - 0.02 / 0.6).abs() < 1e-9, "the pace KSP keeps: {last:?}");
+}
+
 #[test]
 fn an_editor_action_with_no_ksp_to_carry_it_out_is_unavailable() {
     let (mut c, _, _) = session("editor-action-no-ksp", &[]);

@@ -37,6 +37,10 @@ use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 /// Clock drift, in seconds of real time, tolerated before a correction is
 /// sent (specs/topic-protocol.md §12, question 2).
 const CLOCK_TOLERANCE: f64 = 0.02;
+/// The least real time, in seconds, a rate is measured over. A gap this
+/// long between two frames that follows a shorter one is a hitch (one
+/// stop), not a rate; a run of them is the pace KSP keeps.
+const CLOCK_MEASURE: f64 = 0.5;
 
 pub const QUICKSAVE: &str = "quicksave";
 /// The single persistent save (`<data_dir>/saves/persistent.nvs`), auto-saved
@@ -264,6 +268,9 @@ struct Clock {
     /// The rate the client last said it was attempting.
     nominal: f64,
     paused: bool,
+    /// Server time of the last frame observed, and the gap before it.
+    frame_time: f64,
+    frame_gap: f64,
 }
 
 /// The result of an operation, in the control channel's vocabulary.
@@ -795,7 +802,7 @@ impl Core {
             remote_broadcasts: BTreeMap::new(),
             science_packets: BTreeMap::new(),
             epoch: 1,
-            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
+            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true, frame_time: 0.0, frame_gap: 0.0 },
             awaiting_frame: false,
             now: 0.0,
             control_unwelcomed: BTreeSet::new(),
@@ -2349,6 +2356,10 @@ impl Core {
         let c = &mut self.clock;
         let mut changed = self.awaiting_frame || c.paused != paused || c.nominal != nominal;
         self.awaiting_frame = false;
+        let gap = self.now - c.frame_time;
+        let hitch = gap >= CLOCK_MEASURE && c.frame_gap < CLOCK_MEASURE;
+        c.frame_time = self.now;
+        c.frame_gap = gap;
         if c.nominal != nominal {
             c.nominal = nominal;
             c.rate = nominal;
@@ -2360,7 +2371,11 @@ impl Core {
                 changed = true;
                 // KSP does not hold its nominal rate under load: report the
                 // rate actually observed, once there is enough to measure.
-                if !paused && elapsed >= 0.5 {
+                // Not across a hitch: one long gap after frames that came in
+                // time (KSP stopped, or this server was busy answering the
+                // frame before, as an aerodynamic build keeps it) says
+                // nothing of the rate UT moves at either side of it.
+                if !paused && elapsed >= CLOCK_MEASURE && !hitch {
                     let observed = (ut - c.ut) / elapsed;
                     if observed.is_finite() && observed > 0.0 {
                         c.rate = observed;
