@@ -478,9 +478,6 @@ fn reported_poses(v: &Vessel, poses: &[cp::PartPose]) -> BTreeMap<PartId, Pose> 
     out
 }
 
-/// Answers worked out for a structure the vessel no longer has are dropped
-/// (control.md CTL-22: nothing is booked for a part that left), and the
-/// loop's memory with them. Whether what is booked changed.
 /// The aerodynamic moment the attitude prediction steps for `v`
 /// ([`crate::aero::prediction_torque`]): of the model `models` holds for
 /// it, if that is of its parts, in the air at its altitude, with each
@@ -510,6 +507,9 @@ fn aero_moment<'a>(
     Some(crate::aero::prediction_torque(model, air, crate::aero::air_velocity(body, &v.kinematics), com, exhaust, chutes))
 }
 
+/// Answers worked out for a structure the vessel no longer has are dropped
+/// (control.md CTL-22: nothing is booked for a part that left), and the
+/// loop's memory with them. Whether what is booked changed.
 fn drop_stale_answers(v: &mut Vessel) -> bool {
     if v.attitude.revision == v.revision {
         return false;

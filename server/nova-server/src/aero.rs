@@ -1010,6 +1010,68 @@ mod tests {
         assert_eq!(build_input(&x), build_input(&z));
     }
 
+    /// Four tail fins at 90° about the stack axis, 4 m behind the origin
+    /// (KSP axes: the stack is +Y), as `nova_aero`'s own finned cases are.
+    fn tail_fins() -> Model {
+        let (mut parts, mut poses) = (Vec::new(), Vec::new());
+        for k in 0..4u32 {
+            let theta = k as f64 * std::f64::consts::FRAC_PI_2;
+            let rotation = [0.0, (theta / 2.0).sin(), 0.0, (theta / 2.0).cos()];
+            let mut fin = nova_aero::cases::fin();
+            fin.id = 10 + k;
+            parts.push(fin);
+            poses.push(Pose { position: Pose { position: [0.0; 3], rotation }.rotate([-0.6, -4.0, 0.0]), rotation });
+        }
+        Model { reference_length_m: 5.0, axis: [0.0, 1.0, 0.0], nose_m: 1.0, span_m: 0.0, parts, poses, area: Vec::new(), unshaped: Vec::new() }
+    }
+
+    fn turn(axis: [f64; 3], angle: f64) -> [f64; 4] {
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        let s = (angle / 2.0).sin() / n;
+        [axis[0] * s, axis[1] * s, axis[2] * s, (angle / 2.0).cos()]
+    }
+
+    /// Architecture §5.1, AERO-2, AERO-14: the moment the prediction steps
+    /// is the evaluator's in KSP's axes, read back into the root's protocol
+    /// axes, whatever the vessel's attitude; and a craft with fins behind
+    /// its centre of mass, its nose 5° off the flow, is turned back into it.
+    #[test]
+    fn the_prediction_s_moment_is_the_evaluator_s_and_turns_a_finned_nose_into_the_flow() {
+        let model = tail_fins();
+        let air = air(Some(&nova_sim::fixtures::kerbin_atmosphere()), 0.0);
+        let rotation = turn([1.0, 2.0, 3.0], 0.7);
+        let (sin, cos) = 5f64.to_radians().sin_cos();
+        // In the root's protocol axes (stack +Z): 150 m/s at 5° toward +X,
+        // a pitch rate of 0.1 rad/s about +X, the centre of mass 0.3 m up
+        // the stack. In inertial axes for the state and the velocity.
+        let through_air = crate::world::quat_rotate(rotation, [150.0 * sin, 0.0, 150.0 * cos]);
+        let spin = crate::world::quat_rotate(rotation, [0.1, 0.0, 0.0]);
+        let com = [0.0, 0.0, 0.3];
+        let moment = prediction_torque(&model, air, through_air, com, BTreeMap::new(), BTreeMap::new());
+        let state = crate::attitude::sas::State { rotation, angular_velocity: spin };
+
+        // The same in KSP's axes (stack +Y, left-handed), stated directly:
+        // the velocity is (150 sin, 150 cos, 0); the pitch rate that swings
+        // the nose toward protocol −Y, KSP's −Z, is −0.1 about KSP's X;
+        // the centre of mass is (0, 0.3, 0). The moment comes back about
+        // protocol X, Y, Z as minus KSP's X, Z, Y.
+        let mut states = BTreeMap::new();
+        let (_, m) = nova_aero::eval::evaluate(&model, &air, [150.0 * sin, 150.0 * cos, 0.0], [-0.1, 0.0, 0.0], [0.0, 0.3, 0.0], &BTreeMap::new(), &BTreeMap::new(), &mut states, true);
+        let expected = [-m[0], -m[2], -m[1]];
+        let got = moment(&state);
+        for k in 0..3 {
+            assert!((got[k] - expected[k]).abs() <= 1e-9 * (1.0 + expected[k].abs()), "{got:?} vs {expected:?}");
+        }
+
+        // With no spin: the nose (+Z) is 5° off the flow toward −X, and the
+        // fins turn it toward +X, about the root's +Y, and about nothing
+        // else.
+        let still = crate::attitude::sas::State { rotation, angular_velocity: [0.0; 3] };
+        let back = moment(&still);
+        assert!(back[1] > 1.0, "turned back into the flow: {back:?}");
+        assert!(back[0].abs() < 1e-6 * back[1] && back[2].abs() < 1e-6 * back[1], "only about +Y: {back:?}");
+    }
+
     /// AERO-2, Decision 5: no atmosphere is no air at all; one gives its
     /// own figures, zero above its top.
     #[test]
