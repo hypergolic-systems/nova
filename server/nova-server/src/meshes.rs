@@ -712,11 +712,15 @@ fn vector(node: &ksp_cfg::Node, key: &str, warnings: &mut Vec<String>, what: &st
 /// Mirrors `PartLoader.ParsePart` (`rescaleFactor`, default 1.25, lines
 /// 1768–1783), `PartLoader.CompileModel` (lines 5826–6232) and
 /// `Install.TakeOver` (the base variant's objects, engine shrouds off).
+/// `canopy`, a parachute's `canopy_transform`, names objects left out with
+/// everything under them: the canopy is a term of the model, not a shape
+/// (aero Decision 14), as KSP hides it on the prefab.
 pub fn assemble_from_config(
     part: &ksp_cfg::Node,
     config_dir_url: &str,
     dir_models: &[String],
     library: &mut MeshLibrary,
+    canopy: Option<&str>,
 ) -> (Vec<Placement>, Vec<String>) {
     let what = format!("part {:?}", part.get("name").unwrap_or_default());
     let mut warnings = Vec::new();
@@ -821,6 +825,15 @@ pub fn assemble_from_config(
                 if tree.nodes[at].name == name {
                     tree.nodes[at].active = false;
                 }
+            }
+        }
+    }
+
+    // A parachute's canopy off, every object of its name.
+    if let Some(name) = canopy.filter(|n| !n.is_empty()) {
+        for at in tree.walk(MODEL) {
+            if tree.nodes[at].name == name {
+                tree.nodes[at].active = false;
             }
         }
     }

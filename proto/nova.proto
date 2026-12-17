@@ -358,6 +358,22 @@ message PartState {
   // nova-server: each seat's title, as the craft gave it
   // (PartConfiguration.seat_titles).
   repeated string     seat_titles     = 22;
+  // nova-server: a parachute's deployment (aero.md AERO-16).
+  ParachuteState      parachute       = 23;
+}
+
+// nova-server: where a parachute is in its deployment.
+enum ChuteStage {
+  CHUTE_STAGE_UNSPECIFIED = 0;
+  CHUTE_STAGE_STOWED = 1;
+  CHUTE_STAGE_ARMED = 2;
+  CHUTE_STAGE_SEMI = 3;
+  CHUTE_STAGE_FULL = 4;
+}
+
+message ParachuteState {
+  ChuteStage stage = 1;
+  double since = 2;  // UT full deployment began (CHUTE_STAGE_FULL)
 }
 
 message TankVolumeState {

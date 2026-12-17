@@ -23,6 +23,10 @@
 //!
 //! These four have no rest poses: nothing draws them.
 //!
+//! `chute-probe`: a probe core with a parachute on top, the chute in the
+//! only stage (aero.md AERO-16). Its parts are at the rest poses their
+//! fixture models give them ([`placed`]).
+//!
 //! `attitude`: everything attitude control acts with
 //! (specs/design/control.md). A wheel probe core over a hydrazine tank
 //! with four RCS blocks around it at right angles, a cryogenic tank below,
@@ -292,7 +296,17 @@ pub fn add_known(catalog: &mut Catalog) {
             placed("gimbalEngine", Some(6), Some(0), [0.1, -4.0, 0.0]),
         ],
     );
-    for (name, title, mut parts) in fixtures.into_iter().chain([attitude]) {
+    let chute_probe = (
+        "chute-probe",
+        "Nova Lander",
+        vec![
+            // The fixture models' half-heights: the core's 0.2 m, the
+            // pack's 0.15 m (fixtures/make_models.py).
+            placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+            placed("fixtureChute", Some(0), Some(0), [0.0, 0.35, 0.0]),
+        ],
+    );
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             // Each part is new: its seats are titled from their consoles.
             for p in &mut parts {

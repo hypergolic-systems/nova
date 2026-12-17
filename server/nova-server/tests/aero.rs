@@ -13,7 +13,8 @@ use nova_aero::model::Model;
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_scripted_client::editor::Editor;
-use nova_server::aero::{aero_key, doc_shape, model_from_proto, model_to_proto, vessel_shape, REBUILD_INTERVAL_S};
+use nova_server::aero::{aero_key, air_velocity, doc_shape, model_from_proto, model_to_proto, vessel_shape, REBUILD_INTERVAL_S};
+use nova_server::world::ChuteState;
 use nova_server::catalog::{Catalog, DeployDef, PartDef};
 use nova_server::core::{Config, Core, Input};
 use nova_server::meshes::ShapeKey;
@@ -357,7 +358,7 @@ fn models_round_trip_through_the_protocol() {
     refused("no body", &|p| p.parts[0].body = None);
     refused("no alone", &|p| p.parts[0].alone = None);
     refused("a canopy with a NaN area", &|p| {
-        p.parts[0].canopy = Some(cp::Canopy { area_m2: f64::NAN, drag_coefficient: 1.0, point: Some(cp::Vec3d::default()) })
+        p.parts[0].canopy = Some(cp::Canopy { area_m2: f64::NAN, drag_coefficient: 1.0, point: Some(cp::Vec3d::default()), max_deploy_q_pa: 0.0 })
     });
     // No exposed faces at all reads as none exposed.
     let mut none = good.clone();
@@ -613,5 +614,251 @@ fn build_timings() {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join(format!("{name}.txt")), format!("{serial:#?}")).unwrap();
         }
+    }
+}
+
+// ---- Parachutes (AERO-16, AERO-17) ---------------------------------------------
+
+/// The `chute-probe` fixture launched: the vessel, its chute's part id,
+/// and the body it stands on.
+fn chute_probe(name: &str, catalog: Catalog) -> (Session, u32, u32, u32) {
+    let mut s = session(name, catalog);
+    let v = launch(&mut s, "chute-probe");
+    assert_ne!(v, 0, "launched");
+    let vessel = &s.core.world().vessels[&v];
+    let chute = vessel.parts.iter().find(|p| p.name == "fixtureChute").expect("the chute").id;
+    let body = vessel.kinematics.body;
+    (s, v, chute, body)
+}
+
+/// The body's radius and its atmosphere's pressure at an altitude, atm.
+fn kerbin(s: &Session, body: u32) -> (f64, nova_sim::Atmosphere) {
+    let b = s.core.bodies().bodies().iter().find(|b| b.id.0 == body).expect("the body");
+    (b.radius, b.atmosphere.clone().expect("an atmosphere"))
+}
+
+/// A physics frame at `ut` with the vessel under physics `altitude_m`
+/// above the body's radius, falling at 50 m/s.
+fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
+    let (radius, _) = kerbin(s, body);
+    let seq = s.next as u64;
+    s.next += 1;
+    let epoch = s.core.epoch();
+    let r = radius + altitude_m;
+    let kinematics = cp::Kinematics {
+        body,
+        position: Some(cp::Vec3d { x: r, y: 0.0, z: 0.0 }),
+        velocity: Some(cp::Vec3d { x: -50.0, y: 0.0, z: 0.0 }),
+        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+        angular_velocity: Some(cp::Vec3d::default()),
+        situation: cp::Situation::Flying as i32,
+    };
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+        seq,
+        epoch,
+        ut,
+        warp_rate: 1.0,
+        separations_applied: u32::MAX,
+        vessels: vec![cp::VesselInput { vessel: v, kinematics: Some(kinematics), packed: false, poses: vec![] }],
+        ..Default::default()
+    }));
+}
+
+fn chute_state(s: &Session, v: u32, chute: u32) -> Option<ChuteState> {
+    s.core.world().vessels[&v].part(chute).and_then(|p| p.chute)
+}
+
+/// Every output sent for `part`, in order, from frames and reconciles.
+fn part_outputs(s: &Session, part: u32) -> Vec<cp::PartOutput> {
+    sent(s)
+        .into_iter()
+        .flat_map(|k| match k {
+            cp::server_to_client::Kind::Frame(f) => f.vessels.into_iter().flat_map(|v| v.parts).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .filter(|p| p.part == part)
+        .collect()
+}
+
+/// AERO-16: a chute whose stage has fired is armed; in air at its
+/// `min_pressure_atm` or more it semi-deploys, and at or below its
+/// `deploy_altitude_m` it deploys fully.
+#[test]
+fn a_staged_chute_semi_deploys_in_dense_air_and_opens_fully_below_its_altitude() {
+    let (mut s, v, chute, body) = chute_probe("chute-deploys", Catalog::builtin().clone());
+    let def = s.core.catalog().part("fixtureChute").unwrap().parachute.clone().unwrap();
+    let (_, air) = kerbin(&s, body);
+    // Altitudes either side of the design's thresholds.
+    let thin = 40_000.0;
+    let dense = def.deploy_altitude_m * 5.0;
+    let low = def.deploy_altitude_m * 0.9;
+    assert!(air.pressure_atm(thin) < def.min_pressure_atm && air.pressure_atm(dense) >= def.min_pressure_atm);
+
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Stowed), "launched stowed");
+    fly(&mut s, v, body, 0.0, thin);
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Armed), "its stage fired");
+    fly(&mut s, v, body, 0.02, thin);
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Armed), "air too thin");
+    fly(&mut s, v, body, 0.04, dense);
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Semi), "dense enough");
+    fly(&mut s, v, body, 0.06, dense);
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Semi), "above its altitude");
+    fly(&mut s, v, body, 0.08, low);
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Full { since: 0.08 }), "below its altitude");
+    fly(&mut s, v, body, 0.10, dense);
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Full { since: 0.08 }), "it stays open");
+    // What KSP is told, as it changed.
+    let states: Vec<i32> = part_outputs(&s, chute).iter().map(|o| o.chute_state).collect();
+    let mut changes = states.clone();
+    changes.dedup();
+    let expected = [cp::ChuteState::Stowed, cp::ChuteState::Armed, cp::ChuteState::Semi, cp::ChuteState::Full].map(|c| c as i32);
+    assert!(changes.ends_with(&expected[1..]), "{changes:?}");
+}
+
+/// AERO-16: a chute is armed only by its stage firing; in dense air below
+/// its altitude an unstaged chute stays stowed.
+#[test]
+fn an_unstaged_chute_never_opens() {
+    let (mut s, v, chute, body) = chute_probe("chute-unstaged", Catalog::builtin().clone());
+    let def = s.core.catalog().part("fixtureChute").unwrap().parachute.clone().unwrap();
+    let mut ut = 0.0;
+    for altitude in [def.deploy_altitude_m * 5.0, def.deploy_altitude_m * 0.5, 10.0] {
+        fly(&mut s, v, body, ut, altitude);
+        ut += 0.02;
+    }
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Stowed));
+    assert!(part_outputs(&s, chute).iter().all(|o| o.chute.as_ref().is_some_and(|r| r.value == 0.0 && r.rate == 0.0)));
+}
+
+/// AERO-16: the drag share sent is a ramp: 0 stowed and armed, the
+/// semi-deployed fraction semi-deployed, then from it at `since` to 1 at
+/// `since + deploy_s`; sent when it changes, not every frame.
+#[test]
+fn chute_drag_share_ramps_from_semi_to_full_over_deploy_s() {
+    let (mut s, v, chute, body) = chute_probe("chute-ramp", Catalog::builtin().clone());
+    let def = s.core.catalog().part("fixtureChute").unwrap().parachute.clone().unwrap();
+    let at = |r: &cp::Ramp, ut: f64| (r.value + r.rate * (ut - r.ut)).clamp(0.0, 1.0);
+    let mut ut = 0.0;
+    fly(&mut s, v, body, ut, 40_000.0);
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    let before = part_outputs(&s, chute).len();
+    for _ in 0..10 {
+        ut += 0.02;
+        fly(&mut s, v, body, ut, def.deploy_altitude_m * 5.0);
+    }
+    let semi: Vec<cp::PartOutput> = part_outputs(&s, chute)[before..].to_vec();
+    let last = semi.last().expect("the change is sent");
+    assert_eq!(last.chute_state, cp::ChuteState::Semi as i32);
+    let r = last.chute.unwrap();
+    assert_eq!((at(&r, ut), at(&r, ut + 100.0)), (def.semi_deployed_fraction, def.semi_deployed_fraction));
+    assert!(semi.len() <= 2, "sent once per change, not per frame: {} outputs", semi.len());
+
+    let before = part_outputs(&s, chute).len();
+    ut += 0.02;
+    let since = ut;
+    fly(&mut s, v, body, ut, def.deploy_altitude_m * 0.5);
+    for _ in 0..10 {
+        ut += 0.02;
+        fly(&mut s, v, body, ut, def.deploy_altitude_m * 0.5);
+    }
+    let full: Vec<cp::PartOutput> = part_outputs(&s, chute)[before..].to_vec();
+    assert_eq!(full.len(), 1, "sent once, as it began");
+    assert_eq!(full[0].chute_state, cp::ChuteState::Full as i32);
+    let r = full[0].chute.unwrap();
+    assert!((at(&r, since) - def.semi_deployed_fraction).abs() < 1e-12);
+    assert!((at(&r, since + def.deploy_s / 2.0) - (1.0 + def.semi_deployed_fraction) / 2.0).abs() < 1e-12);
+    assert!((at(&r, since + def.deploy_s) - 1.0).abs() < 1e-12);
+    assert_eq!(at(&r, since + 10.0 * def.deploy_s), 1.0);
+}
+
+/// The chute's state is the vessel's, saved with it: a quickload gives it
+/// back, `since` and all.
+#[test]
+fn the_chute_state_survives_a_save_and_load() {
+    let (mut s, v, chute, body) = chute_probe("chute-save", Catalog::builtin().clone());
+    fly(&mut s, v, body, 0.0, 40_000.0);
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    fly(&mut s, v, body, 0.02, 500.0);
+    let open = chute_state(&s, v, chute);
+    assert_eq!(open, Some(ChuteState::Full { since: 0.02 }));
+
+    let id = s.next;
+    s.next += 1;
+    let out = s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+    let snapshot = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
+            _ => None,
+        })
+        .expect("a snapshot asked for");
+    let seq = s.next as u64;
+    s.next += 1;
+    let epoch = s.core.epoch();
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+        seq,
+        epoch,
+        ut: 0.04,
+        warp_rate: 1.0,
+        separations_applied: u32::MAX,
+        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
+        ..Default::default()
+    }));
+    // Stowed again in the world, then the save loaded.
+    s.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
+    let launched = s.core.world().vessels.values().flat_map(|v| &v.parts).find(|p| p.name == "fixtureChute").and_then(|p| p.chute);
+    assert_eq!(launched, Some(ChuteState::Stowed), "a revert to launch stows it");
+    s.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert_eq!(chute_state(&s, v, chute), open, "the save's");
+}
+
+/// AERO-17: a canopy's strength travels in the model it is flown with
+/// (`Canopy.max_deploy_q_pa`, the definition's); 0 for a definition that
+/// gives none.
+#[test]
+fn the_canopy_s_strength_travels_in_the_model() {
+    let canopy = |catalog: Catalog| {
+        let (mut s, v, chute, body) = chute_probe("chute-strength", catalog);
+        fly(&mut s, v, body, 0.0, 40_000.0);
+        let r = reconciles(&s).into_iter().rev().find_map(|r| r.vessels.into_iter().find(|d| d.vessel == v)).expect("the launch's Reconcile");
+        let model = r.aero.expect("a model");
+        model.parts.into_iter().find(|p| p.part == chute).and_then(|p| p.canopy).expect("the chute's canopy")
+    };
+    let builtin = Catalog::builtin().clone();
+    let strength = builtin.part("fixtureChute").unwrap().parachute.as_ref().unwrap().max_deploy_q_pa.expect("the fixture's");
+    assert_eq!(canopy(builtin).max_deploy_q_pa, strength);
+
+    let mut catalog = Catalog::builtin().clone();
+    let mut chute = PartDef::clone(catalog.part("fixtureChute").unwrap());
+    chute.parachute.as_mut().unwrap().max_deploy_q_pa = None;
+    catalog.insert_part_for_test(Arc::new(chute));
+    assert_eq!(canopy(catalog).max_deploy_q_pa, 0.0);
+}
+
+/// AERO-2: the air turns with its body and there is no wind: a vessel at
+/// rest on the ground has no airspeed, and one at rest in the inertial
+/// frame meets the air at the ground's speed there.
+#[test]
+fn the_air_turns_with_its_body() {
+    let s = session("air-velocity", Catalog::builtin().clone());
+    let b = s.core.bodies().bodies().iter().find(|b| nova_server::world::spin(b) != 0.0).expect("a body that turns").clone();
+    let omega = nova_server::world::spin(&b);
+    let p = [b.radius * 0.6, b.radius * 0.8, 1000.0];
+    let ground = [-omega * p[1], omega * p[0], 0.0];
+    let k = |velocity: [f64; 3]| nova_server::world::Kinematics {
+        body: b.id.0,
+        position: p,
+        velocity,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        angular_velocity: [0.0; 3],
+        situation: nova_server::world::Situation::Flying,
+    };
+    let still = air_velocity(&b, &k(ground));
+    assert!(still.iter().all(|c| c.abs() < 1e-9), "{still:?}");
+    let moving = air_velocity(&b, &k([0.0; 3]));
+    for i in 0..3 {
+        assert!((moving[i] + ground[i]).abs() < 1e-9, "{moving:?}");
     }
 }

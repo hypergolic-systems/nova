@@ -51,6 +51,15 @@ pub fn air(atmosphere: Option<&Atmosphere>, altitude_m: f64) -> Air {
     }
 }
 
+/// A vessel's velocity through its body's air, in the body's inertial
+/// frame: the air turns with the body about +Z ([`crate::world::spin`])
+/// and there is no wind (AERO-2), so it is `velocity − ω × position`.
+pub fn air_velocity(body: &nova_sim::Body, k: &crate::world::Kinematics) -> [f64; 3] {
+    let omega = crate::world::spin(body);
+    let p = k.position;
+    [k.velocity[0] + omega * p[1], k.velocity[1] - omega * p[0], k.velocity[2]]
+}
+
 fn keys_to_proto(c: &FloatCurve) -> Vec<cp::CurveKey> {
     c.keys
         .iter()
@@ -197,6 +206,13 @@ pub fn model_to_proto(v: &Vessel, serial: u64, model: &Model) -> cp::AeroModel {
                         area_m2: c.area_m2,
                         drag_coefficient: c.drag_coefficient,
                         point: v3_to_proto(c.point),
+                        // Its strength, which the client checks (AERO-17).
+                        max_deploy_q_pa: v
+                            .part(p.id)
+                            .and_then(|part| part.def())
+                            .and_then(|d| d.parachute.as_ref())
+                            .and_then(|c| c.max_deploy_q_pa)
+                            .unwrap_or(0.0),
                     }),
                     exposed_faces_m2: p.exposed_faces_m2.to_vec(),
                     wetted_m2: p.wetted_m2,

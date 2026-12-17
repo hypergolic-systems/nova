@@ -275,6 +275,15 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     .then_some(pb::EngineState { active: p.ignited, shut_down: p.shut_down }),
                 activated: p.fired,
                 seat_titles: p.seat_titles.clone(),
+                parachute: p.chute.map(|c| {
+                    let (stage, since) = match c {
+                        crate::world::ChuteState::Stowed => (pb::ChuteStage::Stowed, 0.0),
+                        crate::world::ChuteState::Armed => (pb::ChuteStage::Armed, 0.0),
+                        crate::world::ChuteState::Semi => (pb::ChuteStage::Semi, 0.0),
+                        crate::world::ChuteState::Full { since } => (pb::ChuteStage::Full, since),
+                    };
+                    pb::ParachuteState { stage: stage as i32, since }
+                }),
                 ..Default::default()
             })
             .collect(),
@@ -595,6 +604,20 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             }
             None => None,
         };
+        // A parachute's deployment (AERO-16); one saved with no state is
+        // stowed.
+        let chute = match def.as_deref().and_then(|d| d.parachute.as_ref()) {
+            Some(_) => Some(match st.and_then(|s| s.parachute.as_ref()) {
+                None => crate::world::ChuteState::Stowed,
+                Some(c) => match pb::ChuteStage::try_from(c.stage) {
+                    Ok(pb::ChuteStage::Armed) => crate::world::ChuteState::Armed,
+                    Ok(pb::ChuteStage::Semi) => crate::world::ChuteState::Semi,
+                    Ok(pb::ChuteStage::Full) => crate::world::ChuteState::Full { since: finite(c.since, "parachute")? },
+                    _ => crate::world::ChuteState::Stowed,
+                },
+            }),
+            None => None,
+        };
         let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
         let saved_ant = st.and_then(|s| s.antenna.as_ref());
         parts.push(Part {
@@ -625,6 +648,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             rtg_since,
             deploy,
             antenna_deploy,
+            chute,
             antenna_relay: has_antenna && saved_ant.is_some_and(|a| a.relay_mode),
             antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
             antenna_originating: false,

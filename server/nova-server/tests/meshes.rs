@@ -90,7 +90,7 @@ fn a_model_node_places_its_model() {
         }",
     );
     let mut library = MeshLibrary::new(None);
-    let (placements, warnings) = assemble_from_config(&part, "Test/Parts", &[], &mut library);
+    let (placements, warnings) = assemble_from_config(&part, "Test/Parts", &[], &mut library, None);
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(
         objects(&placements),
@@ -157,7 +157,7 @@ fn the_model_in_the_directory_is_used_without_model_nodes() {
     let mut library = MeshLibrary::new(Some(&gamedata));
     let models = library.models_in("Maker/Parts/thing");
     assert_eq!(models, vec!["Maker/Parts/thing/thing".to_string()]);
-    let (placements, warnings) = assemble_from_config(&part, "Maker/Parts/thing", &models, &mut library);
+    let (placements, warnings) = assemble_from_config(&part, "Maker/Parts/thing", &models, &mut library, None);
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(objects(&placements), vec![("probeCore".to_string(), MeshKind::Renderer), ("probeCore".to_string(), MeshKind::MeshCollider)]);
     let resolved = resolve_all(&mut library, &placements);
@@ -170,13 +170,13 @@ fn the_model_in_the_directory_is_used_without_model_nodes() {
     std::fs::write(dir.join("another.mu"), fixture_bytes("decoupler")).unwrap();
     let models = library.models_in("Maker/Parts/thing");
     assert_eq!(models, vec!["Maker/Parts/thing/another".to_string(), "Maker/Parts/thing/thing".to_string()]);
-    let (placements, warnings) = assemble_from_config(&part, "Maker/Parts/thing", &models, &mut library);
+    let (placements, warnings) = assemble_from_config(&part, "Maker/Parts/thing", &models, &mut library, None);
     assert_eq!(placements[0].source, MeshSource::File { model: "Maker/Parts/thing/another".into(), path: vec![], component: 0 });
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("\"thing\"") && warnings[0].contains("2 models"), "{}", warnings[0]);
 
     // None at all: a warning, and no meshes.
-    let (placements, warnings) = assemble_from_config(&part, "Maker/Parts/empty", &[], &mut library);
+    let (placements, warnings) = assemble_from_config(&part, "Maker/Parts/empty", &[], &mut library, None);
     assert!(placements.is_empty() && warnings.len() == 1, "{warnings:?}");
     let _ = std::fs::remove_dir_all(&gamedata);
 }
@@ -229,7 +229,7 @@ fn the_base_variant_and_shrouds_are_applied() {
     // The variant alone: the first `panel` (the radiator's) is off, the
     // solar panel's stays.
     let part = config(&format!("PART\n{{\n name = v\n{models}\n{variants}\n}}"));
-    let (placements, warnings) = assemble_from_config(&part, "Test", &[], &mut library);
+    let (placements, warnings) = assemble_from_config(&part, "Test", &[], &mut library, None);
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(
         objects(&placements),
@@ -246,12 +246,12 @@ fn the_base_variant_and_shrouds_are_applied() {
 
     // With the shroud off too: the whole solar panel model is gone.
     let part = config(&format!("PART\n{{\n name = v\n{models}\n{variants}\n{jettison}\n}}"));
-    let (placements, _) = assemble_from_config(&part, "Test", &[], &mut library);
+    let (placements, _) = assemble_from_config(&part, "Test", &[], &mut library, None);
     assert_eq!(objects(&placements), vec![("radiator".to_string(), MeshKind::Renderer), ("radiator".to_string(), MeshKind::BoxCollider)]);
 
     let panels = |variants: &str, library: &mut MeshLibrary| {
         let part = config(&format!("PART\n{{\n name = v\n{models}\n{variants}\n}}"));
-        let (placements, warnings) = assemble_from_config(&part, "Test", &[], library);
+        let (placements, warnings) = assemble_from_config(&part, "Test", &[], library, None);
         assert_eq!(warnings, Vec::<String>::new());
         placements.iter().filter(|p| p.object == "panel").count()
     };
@@ -277,7 +277,7 @@ fn vectors_are_parsed_as_ksp_parses_them() {
     let model = fixture_model("decoupler");
     let first = model.objects[0].mesh.as_ref().unwrap().vertices[0].map(f64::from);
     for (text, offset, warned) in [("1, 2, 3", [1.0, 2.0, 3.0], false), ("1 2\t3", [1.0, 2.0, 3.0], false), ("1,,2 ,3", [1.0, 2.0, 3.0], false), ("1, 2", [0.0; 3], true), ("1, x, 3", [0.0; 3], true)] {
-        let (placements, warnings) = assemble_from_config(&part(text), "Test", &[], &mut library);
+        let (placements, warnings) = assemble_from_config(&part(text), "Test", &[], &mut library, None);
         assert_eq!(!warnings.is_empty(), warned, "{text:?}: {warnings:?}");
         let r = library.resolve(&placements[0]).unwrap();
         let expect = [first[0] * 1.25 + offset[0] * 1.25, first[1] * 1.25 + offset[1] * 1.25, first[2] * 1.25 + offset[2] * 1.25];
@@ -290,7 +290,7 @@ fn vectors_are_parsed_as_ksp_parses_them() {
 #[test]
 fn a_model_that_cannot_be_read_is_left_out_with_a_warning() {
     let part = config("PART\n{\n name = broken\n MODEL\n {\n  model = Nowhere/nothing\n }\n MODEL\n {\n  model = NovaFixture/Models/decoupler\n }\n}");
-    let (placements, warnings) = assemble_from_config(&part, "Test", &[], &mut MeshLibrary::new(None));
+    let (placements, warnings) = assemble_from_config(&part, "Test", &[], &mut MeshLibrary::new(None), None);
     assert_eq!(placements.len(), 2);
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("\"broken\"") && warnings[0].contains("Nowhere/nothing"), "{}", warnings[0]);
@@ -708,7 +708,7 @@ fn the_slice_parts_have_their_size() {
     let text = std::fs::read_to_string(gamedata.join(dir).join("fuelTankT400.cfg")).unwrap();
     let part = ksp_cfg::parse(&text).root.node("PART").unwrap().clone();
     let mut library = MeshLibrary::new(Some(&gamedata));
-    let (placements, warnings) = assemble_from_config(&part, dir, &library.models_in(dir), &mut library);
+    let (placements, warnings) = assemble_from_config(&part, dir, &library.models_in(dir), &mut library, None);
     assert_eq!(warnings, Vec::<String>::new());
     let renderers: Vec<Resolved> =
         resolve_all(&mut library, &placements).into_iter().filter(|r| r.kind == MeshKind::Renderer).collect();
@@ -722,3 +722,41 @@ fn the_slice_parts_have_their_size() {
     }
 }
 
+
+/// Decision 14: a parachute's canopy is a term of the model, not a shape.
+/// The fixture chute's model has a `canopy` object, a disc of the canopy's
+/// area above the pack, which its definition names (`canopy_transform`);
+/// the config's assembly leaves it out, and the part's shape is the pack.
+#[test]
+fn a_parachute_s_canopy_is_not_its_shape() {
+    let part = config(
+        "PART
+        {
+            name = fixtureChute
+            rescaleFactor = 1
+            MODEL
+            {
+                model = NovaFixture/Models/fixtureChute
+            }
+        }",
+    );
+    let mut library = MeshLibrary::new(None);
+    let (all, warnings) = assemble_from_config(&part, "Test", &[], &mut library, None);
+    assert_eq!(warnings, Vec::<String>::new());
+    assert!(all.iter().any(|p| p.object == "canopy"), "the model has a canopy: {:?}", objects(&all));
+    let (placements, warnings) = assemble_from_config(&part, "Test", &[], &mut library, Some("canopy"));
+    assert_eq!(warnings, Vec::<String>::new());
+    assert!(!placements.is_empty());
+    assert!(placements.iter().all(|p| p.object != "canopy"), "no mesh of the canopy: {:?}", objects(&placements));
+
+    // What the catalogue holds as the part's shape is the pack: inside the
+    // canopy's radius by far.
+    let c = Catalog::builtin();
+    let chute = c.part("fixtureChute").unwrap();
+    assert_eq!(chute.parachute.as_ref().unwrap().canopy_transform, "canopy");
+    let canopy_radius = (chute.parachute.as_ref().unwrap().canopy_area_m2 / std::f64::consts::PI).sqrt();
+    let (lo, hi) = c.shape("fixtureChute", ShapeKey::Fixed).expect("the pack's shape").bounds().unwrap();
+    for i in 0..3 {
+        assert!(lo[i] > -canopy_radius / 2.0 && hi[i] < canopy_radius / 2.0, "{lo:?}..{hi:?} holds no canopy");
+    }
+}

@@ -162,6 +162,31 @@ def cylinder(r: float, half: float) -> list[tuple[float, float]]:
     return [(r, -half), (r, half)]
 
 
+# The fixture chute's canopy: a disc of its definition's `canopy_area_m2`
+# (Nova/Data/Parts/fixtureChute.toml), this far above the pack's middle.
+CANOPY_AREA_M2 = 50.0
+CANOPY_HEIGHT = 3.0
+
+
+def parachute(name: str, pack: list[tuple[float, float]]) -> MuModel:
+    """A pack of revolution with its mesh collider, and a child object
+    `canopy` above it: a thin disc of the canopy's area with a renderer and
+    no collider, as a stock chute's canopy is a mesh of its model. The
+    definition names it (`canopy_transform`), and the server leaves it out
+    of the part's shape."""
+    model = revolved(name, pack)
+    radius = math.sqrt(CANOPY_AREA_M2 / math.pi)
+    model.root.children.append(
+        MuObject(
+            name="canopy",
+            position=(0.0, CANOPY_HEIGHT, 0.0),
+            mesh=revolve(cylinder(radius, 0.02), SEGMENTS),
+            renderer=MuRenderer(),
+        )
+    )
+    return model
+
+
 def models() -> dict[str, MuModel]:
     fin_mesh = fin(span=1.0, root=1.0, tip=0.5, sweep_deg=30.0, thickness=0.06)
     return {
@@ -197,7 +222,7 @@ def models() -> dict[str, MuModel]:
                 colliders=[MuMeshCollider(mesh=fin_mesh)],
             ),
         ),
-        "fixtureChute": revolved("fixtureChute", cylinder(0.3125, 0.15)),
+        "fixtureChute": parachute("fixtureChute", cylinder(0.3125, 0.15)),
         # The attitude and crew fixtures.
         "crewPod": revolved("crewPod", [(0.625, -0.5), (0.35, 0.5)]),
         "gimbalEngine": revolved(

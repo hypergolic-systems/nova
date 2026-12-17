@@ -112,7 +112,7 @@
 //! drag_coefficient = 0.8
 //! semi_deployed_fraction = 0.02
 //! deploy_s = 2                # semi to full
-//! max_deploy_q_pa = 5000      # unused until it tears (Task 15)
+//! max_deploy_q_pa = 5000      # optional: out above this, it breaks off (AERO-17)
 //! semi_animation = "semiDeploySmall"     # optional, drawing only
 //! full_animation = "fullyDeploySmall"    # optional, drawing only
 //! canopy_transform = "canopy"            # optional, drawing only
@@ -470,7 +470,6 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "wing.thickness_ratio",
     "wing.max_load_pa",
     "wing.control",
-    "parachute.max_deploy_q_pa",
     "aero.max_force_n",
 ];
 

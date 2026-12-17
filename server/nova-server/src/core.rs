@@ -416,6 +416,14 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
         rcs_thrust,
         wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
+        chute: p.chute_share(ut).map(|l| cp::Ramp { ut: l.ut, value: l.value, rate: l.rate }),
+        chute_state: match p.chute {
+            None => cp::ChuteState::Unspecified,
+            Some(world::ChuteState::Stowed) => cp::ChuteState::Stowed,
+            Some(world::ChuteState::Armed) => cp::ChuteState::Armed,
+            Some(world::ChuteState::Semi) => cp::ChuteState::Semi,
+            Some(world::ChuteState::Full { .. }) => cp::ChuteState::Full,
+        } as i32,
     }
 }
 
@@ -1104,6 +1112,40 @@ impl Core {
             let name = body.name.clone();
             if crate::science::observe(v, &name, altitude, ut) {
                 self.pending.science.insert(id);
+            }
+        }
+    }
+
+    /// Each armed or semi-deployed parachute on a vessel physics holds
+    /// (AERO-5) meets the air where the vessel is now (AERO-16): armed, it
+    /// semi-deploys in air at its `min_pressure_atm` or more; semi-deployed,
+    /// it deploys fully at or below its `deploy_altitude_m` above the
+    /// body's radius (the server has no terrain). A change is sent.
+    fn update_chutes(&mut self, unpacked: &BTreeSet<VesselId>) {
+        let ut = self.world.ut;
+        for id in unpacked {
+            let Some(v) = self.world.vessels.get_mut(id) else { continue };
+            if !v.parts.iter().any(|p| matches!(p.chute, Some(world::ChuteState::Armed | world::ChuteState::Semi))) {
+                continue;
+            }
+            let Some(body) = trajectory::body(&self.bodies, v.kinematics.body) else { continue };
+            let p = v.kinematics.position;
+            let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius;
+            // No air, or no altitude: nothing opens.
+            let pressure_atm = body.atmosphere.as_ref().map_or(0.0, |a| a.pressure_atm(altitude));
+            for part in &mut v.parts {
+                let Some(def) = part.def.as_deref().and_then(|d| d.parachute.as_ref()) else { continue };
+                let mut state = part.chute;
+                if state == Some(world::ChuteState::Armed) && pressure_atm >= def.min_pressure_atm {
+                    state = Some(world::ChuteState::Semi);
+                }
+                if state == Some(world::ChuteState::Semi) && altitude <= def.deploy_altitude_m {
+                    state = Some(world::ChuteState::Full { since: ut });
+                }
+                if state != part.chute {
+                    part.chute = state;
+                    self.out_parts.entry(*id).or_default().insert(part.id);
+                }
             }
         }
     }
@@ -2533,6 +2575,7 @@ impl Core {
         // for the new vessel either.
         self.hold_separated();
         self.observe_science();
+        self.update_chutes(&unpacked);
 
         self.proximity();
         self.watch_physics();
@@ -4388,6 +4431,11 @@ impl Core {
                 shape: Some(cp::ShapeRequest {
                     deploy_animation: crate::meshes::deploy_animation(p).unwrap_or_default().to_string(),
                 }),
+                parachute: p.parachute.as_ref().map(|c| cp::ParachuteDrawing {
+                    semi_animation: c.semi_animation.clone(),
+                    full_animation: c.full_animation.clone(),
+                    canopy_transform: c.canopy_transform.clone(),
+                }),
             })
             .collect();
         // The air is Nova's, by body name.
@@ -4618,9 +4666,15 @@ impl Core {
         let stage = v.stages.remove(0);
         self.pending.staging.insert(id);
         let mut decouplers = Vec::new();
+        let mut armed = Vec::new();
         for part_id in stage.parts {
             let Some(part) = v.part_mut(part_id) else { continue };
             part.fired = true;
+            // A parachute is armed by its stage (AERO-16).
+            if part.chute == Some(world::ChuteState::Stowed) {
+                part.chute = Some(world::ChuteState::Armed);
+                armed.push(part_id);
+            }
             if part.is_decoupler() {
                 decouplers.push(part_id);
             }
@@ -4628,6 +4682,9 @@ impl Core {
                 part.ignited = true;
                 v.dirty = true;
             }
+        }
+        if !armed.is_empty() {
+            self.out_parts.entry(id).or_default().extend(armed);
         }
         // Each releases at its explosive node (STAGE-10): the joint there
         // may be a child's, and then the decoupler stays. Worked out

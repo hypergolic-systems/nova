@@ -11,3 +11,4 @@ drag_coefficient = 0.8
 semi_deployed_fraction = 0.02
 deploy_s = 2                # semi to full
 max_deploy_q_pa = 5000
+canopy_transform = "canopy"

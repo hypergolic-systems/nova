@@ -1442,14 +1442,14 @@ fn wing_parachute_and_aero_tables_read_strictly() {
 
 /// What the aerodynamics does not act on yet is read, checked and kept as
 /// written: the section's thickness (FAR's fixed 4.8 %), a wing's and a
-/// part's strength (AERO-17), control surfaces (AERO-13) and a canopy's
-/// tearing load.
+/// part's strength (AERO-17) and control surfaces (AERO-13). A canopy's
+/// strength is used: it travels in the model (AERO-17).
 #[test]
 fn unused_aero_attributes_are_kept() {
     let d = read_aero_part(AERO_EXAMPLE);
     assert_eq!(d.problems, Vec::<String>::new());
     let p = &d.parts[0];
-    let paths = ["aero.max_force_n", "parachute.max_deploy_q_pa", "wing.control", "wing.max_load_pa", "wing.thickness_ratio"];
+    let paths = ["aero.max_force_n", "wing.control", "wing.max_load_pa", "wing.thickness_ratio"];
     for path in paths {
         assert!(defs::UNUSED_ATTRIBUTES.contains(&path), "{path} is listed as unused");
     }
@@ -1458,7 +1458,8 @@ fn unused_aero_attributes_are_kept() {
     assert_eq!(p.unused["wing.max_load_pa"].as_integer(), Some(20_000));
     assert_eq!(p.unused["wing.control"]["chord_fraction"].as_float(), Some(0.3));
     assert_eq!(p.unused["wing.control"]["spoiler"].as_bool(), Some(false));
-    assert_eq!(p.unused["parachute.max_deploy_q_pa"].as_integer(), Some(5000));
+    assert!(!defs::UNUSED_ATTRIBUTES.contains(&"parachute.max_deploy_q_pa"), "a canopy's strength is used");
+    assert_eq!(p.parachute.as_ref().and_then(|c| c.max_deploy_q_pa), Some(5000.0));
     assert_eq!(p.unused["aero.max_force_n"].as_integer(), Some(200_000));
     assert!(p.inert.is_empty(), "the wing and the parachute are simulated, not inert");
 }
@@ -1487,7 +1488,7 @@ fn the_fixture_catalogue_has_the_aero_fixture_parts() {
         (p.min_pressure_atm, p.deploy_altitude_m, p.canopy_area_m2, p.drag_coefficient, p.semi_deployed_fraction, p.deploy_s, p.max_deploy_q_pa),
         (0.04, 1000.0, 50.0, 0.8, 0.02, 2.0, Some(5000.0))
     );
-    assert_eq!((p.semi_animation.as_str(), p.full_animation.as_str(), p.canopy_transform.as_str()), ("", "", ""));
+    assert_eq!((p.semi_animation.as_str(), p.full_animation.as_str(), p.canopy_transform.as_str()), ("", "", "canopy"), "its canopy is the model's `canopy` object");
 }
 
 // ---- Bodies: each body's air in Nova's data (aero plan Task 11, D29) ------------

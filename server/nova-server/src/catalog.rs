@@ -536,11 +536,12 @@ pub struct ParachuteDef {
     pub semi_deployed_fraction: f64,
     /// Seconds from semi-deployed to full.
     pub deploy_s: f64,
-    /// Deployed above this dynamic pressure, pascals, it tears (AERO-17).
-    /// Also kept as written in [`PartDef::unused`] until it is acted on.
+    /// Out (semi or fully deployed) above this dynamic pressure, pascals,
+    /// it breaks off (AERO-17); `None` for no limit.
     pub max_deploy_q_pa: Option<f64>,
     /// Animations and the transform KSP poses to draw the canopy; empty
-    /// where the definition names none. Drawing only.
+    /// where the definition names none. The canopy's object is also left
+    /// out of the part's shape (aero Decision 14).
     pub semi_animation: String,
     pub full_animation: String,
     pub canopy_transform: String,
@@ -1417,7 +1418,7 @@ fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut
         let Some((file, node)) = nodes.get(&def.name) else { continue };
         let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
         let dir_models = library.models_in(dir);
-        let (placements, mut reasons) = crate::meshes::assemble_from_config(node, dir, &dir_models, library);
+        let (placements, mut reasons) = crate::meshes::assemble_from_config(node, dir, &dir_models, library, def.parachute.as_ref().map(|c| c.canopy_transform.as_str()));
         let mut resolved = Vec::new();
         for p in &placements {
             match library.resolve(p) {
