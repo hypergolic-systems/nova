@@ -1,7 +1,8 @@
 //! The allocator (specs/design/control.md CTL-14 to CTL-20) and attitude
 //! authority (CTL-5): one small linear program over the vessel's actuator
-//! columns ([`Actuators`]), solved on HiGHS in stages, each fixing what the
-//! one before it decided.
+//! columns ([`Actuators`]), solved in stages on [`lp`](super::lp), each
+//! fixing what the one before it decided and starting from the vertex it
+//! ended on.
 //!
 //! 0. *Cancel* (CTL-15): with gimbals and wheels only, the engines' own
 //!    torque is brought as near zero as it can be (least sum of absolute
@@ -24,15 +25,15 @@
 //! none across it and the torque held at `e0`.
 //!
 //! Every solve that fails gives the zero allocation (every actuator idle)
-//! or zero authority, with a log line; numbers HiGHS cannot take (not
-//! finite, or beyond [`LIMIT`]) are refused the same way before a model is
-//! built. The same inputs give the same model in the same order, and a
-//! one-thread HiGHS solves it the same way every time.
+//! or zero authority, with a log line; numbers out of range (not finite,
+//! or beyond [`LIMIT`]) are refused the same way before a model is built.
+//! The same inputs give the same model in the same order, and the solver
+//! is plain arithmetic in a fixed order, so the same answer to the bit.
 
-use nova_highs::{ColIdx, Highs, RowIdx, Sense, INFINITY};
-
-use super::actuators::{Actuators, Kind, TIER_GIMBAL, TIER_RCS, TIER_WHEEL};
+use super::actuators::{Actuators, Column, Kind, TIER_GIMBAL, TIER_RCS, TIER_WHEEL};
+use super::lp::{Basis, Lp, INF};
 use super::{Allocation, Authority, PartSetting};
+use crate::world::PartId;
 
 /// What is asked of the vessel as a whole: N m about the centre of mass and
 /// N, root axes.
@@ -42,14 +43,9 @@ pub struct Demand {
     pub force: [f64; 3],
 }
 
-/// The largest magnitude of any number given to HiGHS; anything larger (or
-/// not finite) is refused before a model is built. HiGHS itself refuses
-/// matrix values from 1e15 and takes bounds from 1e20 as infinite.
+/// The largest magnitude of any number in a problem; anything larger (or
+/// not finite) is refused before a model is built.
 const LIMIT: f64 = 1e12;
-
-/// Coefficients at or below this are left out of a row: HiGHS drops them
-/// with a warning, which `add_row` would take for a failure.
-const TINY: f64 = 1e-9;
 
 /// How far below the share it found a stage may leave the next: the
 /// solver's own tolerance, so a later stage is never infeasible by
@@ -62,6 +58,15 @@ const RCS_COST: f64 = 1e3;
 /// Per radian of gimbal deflection: centres gimbals nothing asks for.
 const GIMBAL_CENTRING: f64 = 1e-6;
 
+/// Stage 3's price of a column's setting, per unit of its size (CTL-18).
+fn price(c: &Column) -> f64 {
+    match c.tier {
+        TIER_GIMBAL => GIMBAL_CENTRING,
+        TIER_WHEEL => WHEEL_COST * norm(c.torque),
+        _ => RCS_COST * (norm(c.torque) + norm(c.force)),
+    }
+}
+
 fn norm(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
@@ -70,109 +75,109 @@ fn sane(v: f64) -> bool {
     v.is_finite() && v.abs() <= LIMIT
 }
 
-/// Whether every number of the problem is one HiGHS can take.
+/// Whether every number of the problem is in range.
 fn sane_problem(acts: &Actuators, vectors: &[[f64; 3]]) -> bool {
-    acts.columns.iter().all(|c| c.torque.iter().chain(&c.force).chain([&c.lo, &c.hi]).all(|&v| sane(v)) && c.lo <= c.hi)
+    acts.columns.iter().all(|c| c.torque.iter().chain(&c.force).chain([&c.lo, &c.hi, &c.base]).all(|&v| sane(v)) && c.lo <= c.hi)
         && acts.columns.iter().filter(|c| c.tier == TIER_WHEEL).all(|c| c.lo.abs().max(c.hi.abs()) > 0.0)
         && acts.wheel_supply.values().all(|&v| sane(v) && v >= 0.0)
         && vectors.iter().flatten().all(|&v| sane(v))
 }
 
-/// The LP shared by every stage. Rows, for each component `i`:
-///
-/// - torque: `Σ torque_ij x_j + t_coef_i · s_t - tp_i + tn_i = b_i`
-/// - force:  `Σ force_ij x_j + f_coef_i · s_f - fp_i + fn_i = 0`
-///
-/// `tp - tn` is the residual torque of stage 0 (`T_eng + Σ torque x` with
-/// `b = -T_eng`); `fp - fn` the stray force of stage 2. Each stage only
-/// changes bounds and costs.
-struct Model {
-    h: Highs,
-    x: Vec<ColIdx>,
-    /// `a_j >= |base_j + x_j|`, the size of the setting, for gimbal and
-    /// wheel columns (stage 3's cost; a wheel's `base` is 0).
-    abs: Vec<Option<ColIdx>>,
-    s_t: ColIdx,
-    s_f: ColIdx,
-    tp: [ColIdx; 3],
-    tn: [ColIdx; 3],
-    fp: [ColIdx; 3],
-    fn_: [ColIdx; 3],
-    t_rows: [RowIdx; 3],
-    f_rows: [RowIdx; 3],
-}
+const T_ROWS: [usize; 3] = [0, 1, 2];
+const F_ROWS: [usize; 3] = [3, 4, 5];
+/// `Σ (fp + fn) - budget = 0`: stage 2's limit on stray force.
+const BUDGET_ROW: usize = 6;
 
-fn row(h: &mut Highs, lo: f64, hi: f64, coeffs: &[(ColIdx, f64)]) -> RowIdx {
-    let kept: Vec<(ColIdx, f64)> = coeffs.iter().copied().filter(|(_, v)| v.abs() > TINY).collect();
-    h.add_row(lo, hi, &kept)
+/// The LP shared by every stage. Each actuator column's setting `d = base +
+/// x` is split into `p - n`, `p, n >= 0`, so that `p + n` is its size
+/// (stage 3's cost, and a wheel's draw on its supply). Rows, for each
+/// component `i`:
+///
+/// - torque: `Σ torque_ij (p_j - n_j) + t_coef_i · s_t - tp_i + tn_i
+///   = -T_eng_i + Σ torque_ij base_j`
+/// - force:  `Σ force_ij (p_j - n_j) + f_coef_i · s_f - fp_i + fn_i
+///   = Σ force_ij base_j`
+///
+/// and then `Σ (fp + fn) - budget = 0` (stage 2's limit on stray force)
+/// and, for each wheel short of power, `Σ (p_j + n_j) / rated_j - use = 0`
+/// with `use` at most its supply (POW-22).
+///
+/// `tp - tn` is the residual torque of stage 0; `fp - fn` the stray force of
+/// stage 2. Each stage only changes bounds and costs.
+struct Model {
+    lp: Lp,
+    p: Vec<usize>,
+    n: Vec<usize>,
+    /// Each column's bounds on `p` and `n`.
+    bounds: Vec<[(f64, f64); 2]>,
+    s_t: usize,
+    s_f: usize,
+    tp: [usize; 3],
+    tn: [usize; 3],
+    fp: [usize; 3],
+    fn_: [usize; 3],
+    budget: usize,
 }
 
 impl Model {
-    /// The model with `s_t`, `s_f`, the residuals and the nozzles at zero:
+    /// The model with `s_t`, `s_f`, the stray force and the nozzles at zero:
     /// ready for stage 0. `t_coef` and `f_coef` are `-demand` (or minus a
-    /// direction for authority).
-    fn new(acts: &Actuators, engine_torque: [f64; 3], t_coef: [f64; 3], f_coef: [f64; 3], with_abs: bool) -> Model {
-        let mut h = Highs::new();
-        let x: Vec<ColIdx> = acts.columns.iter().map(|c| h.add_column(0.0, c.lo, c.hi)).collect();
-        let abs: Vec<Option<ColIdx>> = acts
-            .columns
-            .iter()
-            .zip(&x)
-            .map(|(c, &xj)| {
-                // A wheel limited by its supply needs them for its row.
-                let limited = c.tier == TIER_WHEEL && acts.wheel_supply.contains_key(&c.part);
-                // `a >= |base + x|`: the setting's size, not its change, so
-                // a gimbal is centred, not merely held, when nothing asks.
-                ((with_abs && c.tier != TIER_RCS) || limited).then(|| {
-                    let a = h.add_column(0.0, 0.0, (c.lo + c.base).abs().max((c.hi + c.base).abs()));
-                    row(&mut h, c.base, INFINITY, &[(a, 1.0), (xj, -1.0)]);
-                    row(&mut h, -c.base, INFINITY, &[(a, 1.0), (xj, 1.0)]);
-                    a
-                })
-            })
-            .collect();
-        // A wheel short of power: its axes together within its supply
-        // (POW-22), `Σ |x_j| / rated_j <= supply`.
-        for (part, supply) in &acts.wheel_supply {
-            let coeffs: Vec<(ColIdx, f64)> = acts
-                .columns
-                .iter()
-                .zip(&abs)
-                .filter(|(c, _)| c.tier == TIER_WHEEL && c.part == *part)
-                .filter_map(|(c, a)| Some(((*a)?, 1.0 / c.lo.abs().max(c.hi.abs()))))
-                .collect();
-            if !coeffs.is_empty() {
-                row(&mut h, -INFINITY, *supply, &coeffs);
+    /// direction for authority). `every_wheel`: a supply row for every
+    /// wheel, unlimited where it has no supply, so that the model's shape
+    /// does not change as wheels' stores empty and fill.
+    fn new(acts: &Actuators, engine_torque: [f64; 3], t_coef: [f64; 3], f_coef: [f64; 3], every_wheel: bool) -> Model {
+        // A wheel short of power (POW-22) has a row of its own:
+        // `Σ (p_j + n_j) / rated_j - use = 0`, `use <= supply`.
+        let mut limited: Vec<(PartId, f64)> = Vec::new();
+        for c in acts.columns.iter().filter(|c| c.tier == TIER_WHEEL) {
+            let supply = acts.wheel_supply.get(&c.part).copied();
+            if (every_wheel || supply.is_some()) && !limited.iter().any(|(p, _)| *p == c.part) {
+                limited.push((c.part, supply.unwrap_or(INF)));
             }
         }
-        let s_t = h.add_column(0.0, 0.0, 0.0);
-        let s_f = h.add_column(0.0, 0.0, 0.0);
-        let tp = [0; 3].map(|_| h.add_column(1.0, 0.0, INFINITY));
-        let tn = [0; 3].map(|_| h.add_column(1.0, 0.0, INFINITY));
-        let fp = [0; 3].map(|_| h.add_column(0.0, 0.0, 0.0));
-        let fn_ = [0; 3].map(|_| h.add_column(0.0, 0.0, 0.0));
-        let t_rows = [0, 1, 2].map(|i| {
-            let mut coeffs: Vec<(ColIdx, f64)> = acts.columns.iter().zip(&x).map(|(c, &xj)| (xj, c.torque[i])).collect();
-            coeffs.extend([(s_t, t_coef[i]), (tp[i], -1.0), (tn[i], 1.0)]);
-            row(&mut h, -engine_torque[i], -engine_torque[i], &coeffs)
-        });
-        let f_rows = [0, 1, 2].map(|i| {
-            let mut coeffs: Vec<(ColIdx, f64)> = acts.columns.iter().zip(&x).map(|(c, &xj)| (xj, c.force[i])).collect();
-            coeffs.extend([(s_f, f_coef[i]), (fp[i], -1.0), (fn_[i], 1.0)]);
-            row(&mut h, 0.0, 0.0, &coeffs)
-        });
-        for (c, &xj) in acts.columns.iter().zip(&x) {
-            if c.tier == TIER_RCS {
-                h.set_col_bounds(xj, 0.0, 0.0);
-            }
+        let mut lp = Lp::new(BUDGET_ROW + 1 + limited.len());
+        for i in 0..3 {
+            let base_t: f64 = acts.columns.iter().map(|c| c.torque[i] * c.base).sum();
+            let base_f: f64 = acts.columns.iter().map(|c| c.force[i] * c.base).sum();
+            lp.set_rhs(T_ROWS[i], base_t - engine_torque[i]);
+            lp.set_rhs(F_ROWS[i], base_f);
         }
-        h.set_sense(Sense::Minimize);
-        Model { h, x, abs, s_t, s_f, tp, tn, fp, fn_, t_rows, f_rows }
+        let (mut p, mut n, mut bounds) = (Vec::new(), Vec::new(), Vec::new());
+        for c in &acts.columns {
+            let (lo, hi) = (c.lo + c.base, c.hi + c.base);
+            let b = [(lo.max(0.0), hi.max(0.0)), ((-hi).max(0.0), (-lo).max(0.0))];
+            let supply_row = limited.iter().position(|(part, _)| c.tier == TIER_WHEEL && *part == c.part).map(|k| BUDGET_ROW + 1 + k);
+            for (sign, (lo, hi), out) in [(1.0, b[0], &mut p), (-1.0, b[1], &mut n)] {
+                let mut coeffs: Vec<(usize, f64)> = (0..3).flat_map(|i| [(T_ROWS[i], sign * c.torque[i]), (F_ROWS[i], sign * c.force[i])]).collect();
+                if let Some(row) = supply_row {
+                    coeffs.push((row, 1.0 / c.lo.abs().max(c.hi.abs())));
+                }
+                // Nozzles start shut (stage 0 has no RCS).
+                let (lo, hi) = if c.tier == TIER_RCS { (0.0, 0.0) } else { (lo, hi) };
+                let j = lp.add_col(0.0, lo, hi, &coeffs);
+                // Every stage looks first at what stage 3 finds cheapest,
+                // so that it has less to undo.
+                lp.set_weight(j, 1.0 / (1.0 + price(c)));
+                out.push(j);
+            }
+            bounds.push(b);
+        }
+        for (k, (_, supply)) in limited.iter().enumerate() {
+            lp.add_col(0.0, 0.0, *supply, &[(BUDGET_ROW + 1 + k, -1.0)]);
+        }
+        let s_t = lp.add_col(0.0, 0.0, 0.0, &T_ROWS.map(|r| (r, t_coef[r])));
+        let s_f = lp.add_col(0.0, 0.0, 0.0, &[0, 1, 2].map(|i| (F_ROWS[i], f_coef[i])));
+        let tp = T_ROWS.map(|r| lp.add_col(1.0, 0.0, INF, &[(r, -1.0)]));
+        let tn = T_ROWS.map(|r| lp.add_col(1.0, 0.0, INF, &[(r, 1.0)]));
+        let fp = F_ROWS.map(|r| lp.add_col(0.0, 0.0, 0.0, &[(r, -1.0), (BUDGET_ROW, 1.0)]));
+        let fn_ = F_ROWS.map(|r| lp.add_col(0.0, 0.0, 0.0, &[(r, 1.0), (BUDGET_ROW, 1.0)]));
+        let budget = lp.add_col(0.0, 0.0, INF, &[(BUDGET_ROW, -1.0)]);
+        Model { lp, p, n, bounds, s_t, s_f, tp, tn, fp, fn_, budget }
     }
 
-    fn solve(&mut self, stage: &str) -> Option<Vec<f64>> {
-        match self.h.try_solve() {
-            Ok(v) => Some(v),
+    fn solve(&mut self, stage: &str) -> Option<()> {
+        match self.lp.solve() {
+            Ok(()) => Some(()),
             Err(e) => {
                 log::warn!(target: "attitude", "allocator stage {stage}: {e:?}");
                 None
@@ -181,46 +186,57 @@ impl Model {
     }
 
     /// Stage 0 (CTL-15): gimbals and wheels bring the engines' torque as
-    /// near zero as they can. Afterwards the whole torque is held at what
-    /// is left plus `s_t` times the demand, the nozzles are free and the
-    /// residual columns are fixed at zero. Returns what is left, `e0`.
-    fn cancel(&mut self, acts: &Actuators, engine_torque: [f64; 3]) -> Option<[f64; 3]> {
-        let v = self.solve("cancel")?;
-        let e0 = [0, 1, 2].map(|i| v[self.tp[i].raw() as usize] - v[self.tn[i].raw() as usize]);
-        for i in 0..3 {
-            let b = e0[i] - engine_torque[i];
-            self.h.set_row_bounds(self.t_rows[i], b, b);
-            for c in [self.tp[i], self.tn[i]] {
-                self.h.set_col_cost(c, 0.0);
-                self.h.set_col_bounds(c, 0.0, 0.0);
-            }
+    /// near zero as they can. Afterwards what is left is held (the residual
+    /// columns fixed where they ended), so the whole torque is that plus
+    /// `s_t` times the demand, and the nozzles are free.
+    fn cancel(&mut self, acts: &Actuators) -> Option<()> {
+        self.solve("cancel")?;
+        for c in self.tp.into_iter().chain(self.tn) {
+            let v = self.lp.value(c);
+            self.lp.set_cost(c, 0.0);
+            self.lp.set_bounds(c, v, v);
         }
-        for (c, &xj) in acts.columns.iter().zip(&self.x) {
+        for (j, c) in acts.columns.iter().enumerate() {
             if c.tier == TIER_RCS {
-                self.h.set_col_bounds(xj, c.lo, c.hi);
+                let [(plo, phi), (nlo, nhi)] = self.bounds[j];
+                self.lp.set_bounds(self.p[j], plo, phi);
+                self.lp.set_bounds(self.n[j], nlo, nhi);
             }
         }
-        Some(e0)
+        Some(())
     }
 
     /// Maximise `col` from zero up to `hi`; returns its value.
-    fn maximise(&mut self, col: ColIdx, hi: f64, stage: &str) -> Option<f64> {
-        self.h.set_col_bounds(col, 0.0, hi);
-        self.h.set_col_cost(col, -1.0);
-        let v = self.solve(stage)?;
-        self.h.set_col_cost(col, 0.0);
-        Some(v[col.raw() as usize].clamp(0.0, hi))
+    fn maximise(&mut self, col: usize, hi: f64, stage: &str) -> Option<f64> {
+        self.maximise_from(col, hi, stage, None)
+    }
+
+    /// [`Model::maximise`], starting from the first of `starts` that is
+    /// feasible (any start: from the basis the last solve left).
+    fn maximise_from(&mut self, col: usize, hi: f64, stage: &str, starts: Option<&[&Basis]>) -> Option<f64> {
+        self.lp.set_bounds(col, 0.0, hi);
+        self.lp.set_cost(col, -1.0);
+        let solved = match starts {
+            Some(starts) => self.lp.solve_from(starts),
+            None => self.lp.solve(),
+        };
+        self.lp.set_cost(col, 0.0);
+        if let Err(e) = solved {
+            log::warn!(target: "attitude", "allocator stage {stage}: {e:?}");
+            return None;
+        }
+        Some(self.lp.value(col).clamp(0.0, hi))
     }
 
     /// Hold `col` at the value a stage found, less the solver's tolerance.
-    fn hold(&mut self, col: ColIdx, value: f64) {
-        self.h.set_col_bounds(col, (value - SLACK).max(0.0), value);
+    fn hold(&mut self, col: usize, value: f64) {
+        self.lp.set_bounds(col, (value - SLACK).max(0.0), value);
     }
 
     /// Let the stray force go free (stage 1: rotation first).
     fn free_force(&mut self) {
-        for c in self.fp.iter().chain(&self.fn_) {
-            self.h.set_col_bounds(*c, 0.0, INFINITY);
+        for c in self.fp.into_iter().chain(self.fn_) {
+            self.lp.set_bounds(c, 0.0, INF);
         }
     }
 
@@ -228,21 +244,24 @@ impl Model {
     /// asked for with no more stray force than that.
     fn force(&mut self, scale: f64) -> Option<()> {
         self.free_force();
-        for c in self.fp.iter().chain(&self.fn_) {
-            self.h.set_col_cost(*c, 1.0);
+        for c in self.fp.into_iter().chain(self.fn_) {
+            self.lp.set_cost(c, 1.0);
         }
-        self.h.set_col_bounds(self.s_f, 0.0, 1.0);
-        let v = self.solve("stray force")?;
-        let stray: f64 = self.fp.iter().chain(&self.fn_).map(|c| v[c.raw() as usize]).sum();
-        let mut budget: Vec<(ColIdx, f64)> = Vec::new();
-        for c in self.fp.iter().chain(&self.fn_) {
-            self.h.set_col_cost(*c, 0.0);
-            budget.push((*c, 1.0));
+        self.lp.set_bounds(self.s_f, 0.0, 1.0);
+        self.solve("stray force")?;
+        let stray: f64 = self.fp.iter().chain(&self.fn_).map(|&c| self.lp.value(c)).sum();
+        for c in self.fp.into_iter().chain(self.fn_) {
+            self.lp.set_cost(c, 0.0);
         }
-        row(&mut self.h, 0.0, stray + SLACK * (scale + stray), &budget);
+        self.lp.set_bounds(self.budget, 0.0, stray + SLACK * (scale + stray));
         let s_f = self.maximise(self.s_f, 1.0, "force")?;
         self.hold(self.s_f, s_f);
         Some(())
+    }
+
+    /// Column `j`'s variable: its setting less its `base`.
+    fn variable(&self, acts: &Actuators, j: usize) -> f64 {
+        self.lp.value(self.p[j]) - self.lp.value(self.n[j]) - acts.columns[j].base
     }
 }
 
@@ -298,8 +317,8 @@ pub fn allocate(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) -> A
 
 fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) -> Option<Allocation> {
     let neg = |v: [f64; 3]| v.map(|x| -x);
-    let mut m = Model::new(acts, engine_torque, neg(demand.torque), neg(demand.force), true);
-    m.cancel(acts, engine_torque)?;
+    let mut m = Model::new(acts, engine_torque, neg(demand.torque), neg(demand.force), false);
+    m.cancel(acts)?;
 
     // Stage 1: rotation first, stray force left free for now.
     m.free_force();
@@ -310,16 +329,14 @@ fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) 
     let force_scale = 1.0 + norm(demand.force) + acts.columns.iter().map(|c| norm(c.force) * c.lo.abs().max(c.hi.abs())).sum::<f64>();
     m.force(force_scale)?;
 
-    // Stage 3: the cheapest way (CTL-18).
+    // Stage 3: the cheapest way (CTL-18), on each setting's size.
     for (j, c) in acts.columns.iter().enumerate() {
-        match c.tier {
-            TIER_GIMBAL => m.h.set_col_cost(m.abs[j]?, GIMBAL_CENTRING),
-            TIER_WHEEL => m.h.set_col_cost(m.abs[j]?, WHEEL_COST * norm(c.torque)),
-            _ => m.h.set_col_cost(m.x[j], RCS_COST * (norm(c.torque) + norm(c.force))),
-        }
+        let cost = price(c);
+        m.lp.set_cost(m.p[j], cost);
+        m.lp.set_cost(m.n[j], cost);
     }
-    let v = m.solve("cost")?;
-    Some(settings(acts, |j| v[m.x[j].raw() as usize]))
+    m.solve("cost")?;
+    Some(settings(acts, |j| m.variable(acts, j)))
 }
 
 /// The vessel's attitude authority (CTL-5): from what is left once gimbals
@@ -330,31 +347,137 @@ fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) 
 /// across it and no torque beyond that leftover. Only RCS gives force
 /// (CTL-19). Zero where nothing can act.
 pub fn authority(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3]) -> Authority {
+    authority_from(acts, engine_torque, axes, &[]).0
+}
+
+/// [`authority`], each of its twelve programs started from the basis of
+/// the same program in `previous` where that is feasible, else from the
+/// vertex the cancelling ended on; and the twelve bases it ended on.
+fn authority_from(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3], previous: &[Basis]) -> (Authority, Vec<Basis>) {
     let mut out = Authority::default();
     if acts.columns.is_empty() {
-        return out;
+        return (out, Vec::new());
     }
     if !sane_problem(acts, &[engine_torque, axes[0], axes[1], axes[2]]) {
         log::warn!(target: "attitude", "authority refused a problem with numbers out of range");
-        return out;
+        return (out, Vec::new());
     }
-    let mut m = Model::new(acts, engine_torque, [0.0; 3], [0.0; 3], false);
-    if m.cancel(acts, engine_torque).is_none() {
-        return out;
+    let mut m = Model::new(acts, engine_torque, [0.0; 3], [0.0; 3], true);
+    if m.cancel(acts).is_none() {
+        return (out, Vec::new());
     }
+    let cancelled: Basis = m.lp.basis();
+    let mut bases = Vec::with_capacity(12);
     for a in 0..3 {
         for (sign, torque, force) in [(1.0, &mut out.torque_pos[a], &mut out.force_pos[a]), (-1.0, &mut out.torque_neg[a], &mut out.force_neg[a])] {
             for i in 0..3 {
-                m.h.set_coefficient(m.t_rows[i], m.s_t, -sign * axes[a][i]);
-                m.h.set_coefficient(m.f_rows[i], m.s_f, -sign * axes[a][i]);
+                m.lp.set_coef(T_ROWS[i], m.s_t, -sign * axes[a][i]);
+                m.lp.set_coef(F_ROWS[i], m.s_f, -sign * axes[a][i]);
             }
-            *torque = m.maximise(m.s_t, INFINITY, "torque authority").unwrap_or(0.0);
-            m.h.set_col_bounds(m.s_t, 0.0, 0.0);
-            *force = m.maximise(m.s_f, INFINITY, "force authority").unwrap_or(0.0);
-            m.h.set_col_bounds(m.s_f, 0.0, 0.0);
+            for (col, value, stage) in [(m.s_t, torque, "torque authority"), (m.s_f, force, "force authority")] {
+                let starts: Vec<&Basis> = previous.get(bases.len()).into_iter().chain([&cancelled]).collect();
+                *value = m.maximise_from(col, INF, stage, Some(&starts)).unwrap_or(0.0);
+                bases.push(m.lp.basis());
+                m.lp.set_bounds(col, 0.0, 0.0);
+            }
         }
     }
-    out
+    (out, bases)
+}
+
+/// How far a number behind a vessel's authority may move before the
+/// authority is worked out again: the 2 % its topic is resent for.
+const AUTHORITY_DRIFT: f64 = 0.02;
+
+/// One column of [`AuthorityInputs`]: part, kind, torque, force, and the
+/// bounds of its whole setting (`base` added back, so a gimbal moving
+/// within its range does not move them).
+type InputColumn = (PartId, Kind, [f64; 3], [f64; 3], f64, f64);
+
+/// What a vessel's authority is worked out from: [`authority`]'s inputs,
+/// as the problem sees them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthorityInputs {
+    columns: Vec<InputColumn>,
+    supply: Vec<(PartId, f64)>,
+    /// The engines' torque as the problem sees it: less what the gimbals'
+    /// deflections give (`Σ torque · base`).
+    engine: [f64; 3],
+    axes: [[f64; 3]; 3],
+}
+
+impl AuthorityInputs {
+    pub fn new(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3]) -> AuthorityInputs {
+        let mut engine = engine_torque;
+        for c in &acts.columns {
+            for (e, t) in engine.iter_mut().zip(c.torque) {
+                *e -= t * c.base;
+            }
+        }
+        AuthorityInputs {
+            columns: acts.columns.iter().map(|c| (c.part, c.kind, c.torque, c.force, c.lo + c.base, c.hi + c.base)).collect(),
+            supply: acts.wheel_supply.iter().map(|(p, s)| (*p, *s)).collect(),
+            engine,
+            axes: *axes,
+        }
+    }
+
+    /// The same actuators and axes, and no number moved by more than
+    /// [`AUTHORITY_DRIFT`] of its size. A torque or force is measured against
+    /// the largest any column gives, too (a nozzle firing nearly through the
+    /// centre of mass gives almost none, and its share of the authority is
+    /// as small), and the engines' torque against the most torque any one
+    /// column can give.
+    fn near(&self, now: &AuthorityInputs) -> bool {
+        let largest = |f: fn(&InputColumn) -> [f64; 3]| self.columns.iter().chain(&now.columns).map(|c| norm(f(c))).fold(0.0f64, f64::max);
+        let (torque_floor, force_floor) = (0.01 * largest(|c| c.2), 0.01 * largest(|c| c.3));
+        let reach = self.columns.iter().chain(&now.columns).map(|c| norm(c.2) * c.4.abs().max(c.5.abs())).fold(0.0f64, f64::max);
+        self.columns.len() == now.columns.len()
+            && self.columns.iter().zip(&now.columns).all(|(a, b)| {
+                a.0 == b.0
+                    && a.1 == b.1
+                    && near3(a.2, b.2, torque_floor)
+                    && near3(a.3, b.3, force_floor)
+                    && near(a.4, b.4, 0.0)
+                    && near(a.5, b.5, 0.0)
+            })
+            && self.supply.len() == now.supply.len()
+            && self.supply.iter().zip(&now.supply).all(|(a, b)| a.0 == b.0 && near(a.1, b.1, 0.0))
+            && near3(self.engine, now.engine, reach)
+            && (0..3).all(|a| near3(self.axes[a], now.axes[a], 1.0))
+    }
+}
+
+fn near(a: f64, b: f64, floor: f64) -> bool {
+    (a - b).abs() <= AUTHORITY_DRIFT * a.abs().max(b.abs()).max(floor)
+}
+
+fn near3(a: [f64; 3], b: [f64; 3], floor: f64) -> bool {
+    norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]]) <= AUTHORITY_DRIFT * norm(a).max(norm(b)).max(floor)
+}
+
+/// An authority, what it was worked out from, and the bases its programs
+/// ended on (to start from when it is worked out again). Frame state, never
+/// saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptAuthority {
+    pub authority: Authority,
+    inputs: AuthorityInputs,
+    bases: Vec<Basis>,
+}
+
+impl KeptAuthority {
+    /// The authority for `inputs` (made from the same `acts`, `engine_torque`
+    /// and `axes`), from `previous`'s bases where they serve.
+    pub fn work_out(acts: &Actuators, engine_torque: [f64; 3], axes: &[[f64; 3]; 3], inputs: AuthorityInputs, previous: Option<&KeptAuthority>) -> KeptAuthority {
+        let (authority, bases) = authority_from(acts, engine_torque, axes, previous.map_or(&[], |p| &p.bases));
+        KeptAuthority { authority, inputs, bases }
+    }
+
+    /// Whether this authority stands for `now` ([`AuthorityInputs::near`]).
+    pub fn stands_for(&self, now: &AuthorityInputs) -> bool {
+        self.inputs.near(now)
+    }
 }
 
 #[cfg(test)]

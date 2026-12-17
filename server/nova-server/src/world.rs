@@ -585,6 +585,8 @@ pub struct Attitude {
     /// The answer booked for the step being advanced.
     pub applied: Allocation,
     pub authority: Authority,
+    /// `authority` with what it was worked out from, kept until that moves.
+    pub authority_kept: Option<crate::attitude::allocate::KeptAuthority>,
     pub integral: [f64; 3],
     /// The vessel's `revision` the answers above were worked out for: a
     /// change of structure drops them.
@@ -608,6 +610,7 @@ impl Attitude {
             sent: _,
             applied: _,
             authority: _,
+            authority_kept: _,
             integral: _,
             revision: _,
             controlled_from: _,

@@ -7,7 +7,10 @@
 //! and its booking change):
 //!
 //! - **control_vessel**: mass properties, actuators, authority, prediction,
-//!   SAS and the allocation, on a copy of the vessel as the core holds it.
+//!   SAS and the allocation, on a copy of the vessel as the core holds it,
+//!   carrying the authority it kept itself from the frame before (so the
+//!   frames that work authority out again are counted). Budget: p99 under
+//!   1 ms on the 40-part craft and under 0.3 ms on the fixture.
 //! - **booking**: the frame's cost when KSP says it applied the newest
 //!   answer (the vessel's group is re-solved before the world advances),
 //!   less the cost of the same frame when it says it applied none (nothing
@@ -226,6 +229,7 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
     let mut control = Vec::new();
     let mut with = Vec::new();
     let mut without = Vec::new();
+    let mut kept = None;
     for i in 0..FRAMES {
         // The frame that books: everything sent so far is applied.
         let applied = rig.seq;
@@ -233,15 +237,20 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
         rig.fly(vec![unpacked(v)], Some(input(i + 50)), applied);
         with.push(t.elapsed().as_secs_f64());
 
-        // control_vessel alone, on a copy of the vessel as it stands.
+        // control_vessel alone, on a copy of the vessel as it stands, with
+        // the authority it worked out itself the frame before: what it
+        // keeps from frame to frame is its own, so the frames on which it
+        // works authority out again are counted.
         let w = rig.core.world();
         let mut copy = w.vessels[&v].clone();
+        copy.attitude.authority_kept = kept.take();
         let (roster, kg, ut) = (w.roster.clone(), w.kerbal_mass_kg, w.ut);
         let inp = attitude::clamp_input([0.5, -0.3, 0.2, 0.4, -0.2, 0.1]);
         let t = Instant::now();
         let a = attitude::control_vessel(&mut copy, &roster, kg, Some(&inp), ut, DT, 1);
         control.push(t.elapsed().as_secs_f64());
         assert!(a.is_some());
+        kept = copy.attitude.authority_kept.take();
 
         // The same frame as if nothing had been applied: no change booked.
         let t = Instant::now();
@@ -307,6 +316,8 @@ fn main() {
     println!();
     let small = measure("attitude fixture", "attitude", None);
     let big = measure("bench-big", "bench-big", Some(big_craft()));
-    let over = [small.0 .1, small.1 .1, big.0 .1, big.1 .1].iter().any(|p| *p > 1e-3);
-    println!("\n{}", if over { "OVER BUDGET: p99 above 1 ms" } else { "within budget: every p99 under 1 ms" });
+    let control_over = small.0 .1 > 0.3e-3 || big.0 .1 > 1e-3;
+    println!("\ncontrol_vessel: {}", if control_over { "OVER BUDGET (p99 0.3 ms fixture, 1 ms 40 parts)" } else { "within budget (p99 0.3 ms fixture, 1 ms 40 parts)" });
+    let booking_over = small.1 .1 > 1e-3 || big.1 .1 > 1e-3;
+    println!("booking: {}", if booking_over { "OVER BUDGET: p99 above 1 ms" } else { "within budget: p99 under 1 ms" });
 }

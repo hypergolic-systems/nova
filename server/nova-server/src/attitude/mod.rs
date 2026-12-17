@@ -8,6 +8,7 @@ use crate::world::{Kerbal, PartId, Vessel};
 
 pub mod actuators;
 pub mod allocate;
+pub mod lp;
 pub mod mass;
 pub mod sas;
 
@@ -123,8 +124,11 @@ fn share(fraction: f64, pos: f64, neg: f64) -> f64 {
 /// attitude is predicted before SAS acts on it.
 ///
 /// Its authority is stored in `attitude.authority` (zero when it is not
-/// controlled). `None`: the vessel is not controlled (out of control, or not
-/// flown with SAS off), and every actuator is to be idle. With no time
+/// controlled). It is worked out again only when the actuators it comes
+/// from have moved by more than 2 % since it last was
+/// ([`allocate::KeptAuthority::stands_for`], `attitude.authority_kept`).
+/// `None`: the vessel is not controlled (out of control, or not flown with
+/// SAS off), and every actuator is to be idle. With no time
 /// passed (`dt` 0) the newest answer stands.
 #[allow(clippy::too_many_arguments)]
 pub fn control_vessel(
@@ -138,6 +142,7 @@ pub fn control_vessel(
 ) -> Option<Allocation> {
     if !vessel.in_control(roster) || (input.is_none() && !vessel.attitude.sas) {
         vessel.attitude.authority = Authority::default();
+        vessel.attitude.authority_kept = None;
         return None;
     }
     // A new control point turns the control axes: the loop's memory is of
@@ -151,7 +156,14 @@ pub fn control_vessel(
     let acts = actuators::actuators(vessel, ut, &mass, roster);
     let engine = actuators::engine_torque(vessel, &mass);
     let axes = actuators::control_axes(vessel, roster);
-    let authority = allocate::authority(&acts, engine, &axes);
+    // Worked out again only when what it is worked out from has moved
+    // (CTL-5; the 2 % its topic is resent for), from where it was last.
+    let inputs = allocate::AuthorityInputs::new(&acts, engine, &axes);
+    let kept = &mut vessel.attitude.authority_kept;
+    if !kept.as_ref().is_some_and(|k| k.stands_for(&inputs)) {
+        *kept = Some(allocate::KeptAuthority::work_out(&acts, engine, &axes, inputs, kept.as_ref()));
+    }
+    let authority = kept.as_ref().map(|k| k.authority).unwrap_or_default();
     vessel.attitude.authority = authority;
     if !(dt.is_finite() && dt > 0.0) {
         return Some(vessel.attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default());
