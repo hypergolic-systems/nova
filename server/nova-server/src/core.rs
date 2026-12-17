@@ -1647,6 +1647,19 @@ impl Core {
         self.solve_dirty();
         self.world.settle(&self.bodies);
         let ut = self.world.ut;
+        // Every vessel to materialise carries its model, built at once if
+        // it has none of its shape as it is now (aero Decision 11).
+        self.aero.retain(&self.bubble);
+        self.aero_pending.retain(|v| self.bubble.contains(v));
+        let stale: Vec<VesselId> = self
+            .bubble
+            .iter()
+            .copied()
+            .filter(|id| self.world.vessels.get(id).is_some_and(|v| !self.aero.is_current(v)))
+            .collect();
+        if !stale.is_empty() {
+            self.aero.build_now(self.sims.pool(), &self.world, &stale, ut);
+        }
         let mut reconcile = cp::Reconcile {
             epoch: self.epoch,
             ut,
@@ -1669,7 +1682,9 @@ impl Core {
                     throttle: v.throttle,
                     outputs: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, None),
                     kind: kind_to_proto(v.kind) as i32,
+                    aero: self.aero.get(v.id).map(|(model, serial)| crate::aero::model_to_proto(v, serial, model)),
                 });
+                self.aero_pending.remove(&v.id);
                 self.out_full.insert(v.id);
             } else {
                 reconcile.ghosts.push(cp::GhostVessel {
@@ -2569,6 +2584,12 @@ impl Core {
                 event_results,
             })),
         ));
+        // Then each model built since it was last sent, ascending id.
+        for id in std::mem::take(&mut self.aero_pending) {
+            let (Some(v), Some((model, serial))) = (self.world.vessels.get(&id), self.aero.get(id)) else { continue };
+            let model = crate::aero::model_to_proto(v, serial, model);
+            self.send_control(cp::server_to_client::Kind::SetAeroModel(cp::SetAeroModel { model: Some(model) }));
+        }
         // After the answer: a scene change the frame's events caused.
         self.finish_flight();
         self.send_warp_limit();
@@ -4656,7 +4677,18 @@ impl Core {
         log::info!(target: "control", "separation {id}: vessel {vessel} at part {part}; the piece is vessel {new}");
         if self.control.is_some() && self.world.scene == Scene::Flight {
             self.pending_separations.push(PendingSeparation { id, original: vessel, new, pose });
-            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result }));
+            // Both vessels' models, built at once whatever the interval
+            // (aero Decision 11): what has been built before is kept.
+            let ut = self.world.ut;
+            self.aero.build_now(self.sims.pool(), &self.world, &[vessel, new], ut);
+            let mut aero = Vec::with_capacity(2);
+            for of in [vessel, new] {
+                self.aero_pending.remove(&of);
+                if let (Some(v), Some((model, serial))) = (self.world.vessels.get(&of), self.aero.get(of)) {
+                    aero.push(crate::aero::model_to_proto(v, serial, model));
+                }
+            }
+            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result, aero }));
         }
     }
 

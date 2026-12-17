@@ -472,6 +472,8 @@ impl ScriptedClient {
                     .collect();
                 self.atmosphere_directives += 1;
             }
+            // The scripted client does not fly on the models yet.
+            Some(Kind::SetAeroModel(_)) => {}
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

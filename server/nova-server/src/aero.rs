@@ -20,7 +20,9 @@ use std::sync::Arc;
 use nova_aero::build::{build_keeping, build_on, AeroPart, Alone, VesselShape, WingPlanform};
 use nova_aero::eval::Air;
 use nova_aero::geometry::{PartShape, Pose};
-use nova_aero::model::{Canopy, Model};
+use nova_aero::curve::{MachCurve, MACH_KNOTS};
+use nova_aero::frame::V3;
+use nova_aero::model::{BodyCoeffs, Canopy, Model, PartModel, WingCoeffs};
 use nova_aero::stability::{analyse, Analysis, Condition, MassPoint};
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
@@ -112,6 +114,229 @@ pub fn atmosphere_from_proto(p: &cp::BodyAtmosphere) -> Option<Atmosphere> {
 // Models: the world and the editor's document as the build sees them, and
 // each materialised vessel's model, built on the worker pool.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Models on the control channel (`AeroModel`: Reconcile, Separate,
+// SetAeroModel).
+// ---------------------------------------------------------------------------
+
+fn v3_to_proto(v: V3) -> Option<cp::Vec3d> {
+    Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] })
+}
+
+fn curve_to_proto(c: &MachCurve) -> Vec<f64> {
+    c.0.to_vec()
+}
+
+fn body_to_proto(b: &BodyCoeffs) -> cp::BodyAero {
+    cp::BodyAero {
+        axis: v3_to_proto(b.axis),
+        flat_normal: v3_to_proto(b.flat_normal),
+        flatness: b.flatness,
+        reference_length_m: b.reference_length_m,
+        skin_m2: curve_to_proto(&b.skin_m2),
+        axial_forward_m2: curve_to_proto(&b.axial_forward_m2),
+        axial_backward_m2: curve_to_proto(&b.axial_backward_m2),
+        base_m2: curve_to_proto(&b.base_m2),
+        axial_point: v3_to_proto(b.axial_point),
+        potential_forward_m2: b.potential_forward_m2,
+        potential_forward_point: v3_to_proto(b.potential_forward_point),
+        potential_backward_m2: b.potential_backward_m2,
+        potential_backward_point: v3_to_proto(b.potential_backward_point),
+        crossflow_m2: b.crossflow_m2,
+        crossflow_point: v3_to_proto(b.crossflow_point),
+        crossflow_diameter_m: b.crossflow_diameter_m,
+        moment_forward_m3: curve_to_proto(&b.moment_forward_m3),
+        moment_backward_m3: curve_to_proto(&b.moment_backward_m3),
+        roll_damping_m: b.roll_damping_m,
+    }
+}
+
+fn wing_to_proto(w: &WingCoeffs) -> cp::WingAero {
+    cp::WingAero {
+        normal: v3_to_proto(w.normal),
+        chord: v3_to_proto(w.chord),
+        span: v3_to_proto(w.span),
+        area_m2: w.area_m2,
+        mac_m: w.mac_m,
+        aspect_ratio: w.aspect_ratio,
+        downwash_factor: w.downwash_factor,
+        exposure: w.exposure,
+        lift_slope_per_rad: curve_to_proto(&w.lift_slope_per_rad),
+        stall_angle_rad: curve_to_proto(&w.stall_angle_rad),
+        wave_drag: curve_to_proto(&w.wave_drag),
+        induced_factor: curve_to_proto(&w.induced_factor),
+        ac_subsonic: v3_to_proto(w.ac_subsonic),
+        ac_supersonic: v3_to_proto(w.ac_supersonic),
+        k_le: curve_to_proto(&w.k_le),
+    }
+}
+
+/// A vessel's model as the control channel carries it (`AeroModel`): every
+/// vector in the parts' own axes, unswapped (Decision 7), each part with
+/// its rest pose; the area distribution, which is the editor's, is not
+/// sent. Takes the vessel, not only its id, for what the model is flown
+/// with beside it.
+pub fn model_to_proto(v: &Vessel, serial: u64, model: &Model) -> cp::AeroModel {
+    cp::AeroModel {
+        vessel: v.id,
+        serial,
+        reference_length_m: model.reference_length_m,
+        parts: model
+            .parts
+            .iter()
+            .zip(&model.poses)
+            .map(|(p, pose)| {
+                let [x, y, z, w] = pose.rotation;
+                cp::PartAero {
+                    part: p.id,
+                    body: Some(body_to_proto(&p.body)),
+                    alone: Some(body_to_proto(&p.alone)),
+                    wing: p.wing.as_ref().map(wing_to_proto),
+                    canopy: p.canopy.as_ref().map(|c| cp::Canopy {
+                        area_m2: c.area_m2,
+                        drag_coefficient: c.drag_coefficient,
+                        point: v3_to_proto(c.point),
+                    }),
+                    exposed_faces_m2: p.exposed_faces_m2.to_vec(),
+                    wetted_m2: p.wetted_m2,
+                    shielded: p.shielded,
+                    position: v3_to_proto(pose.position),
+                    rotation: Some(cp::Quatd { x, y, z, w }),
+                }
+            })
+            .collect(),
+        axis: v3_to_proto(model.axis),
+        nose_m: model.nose_m,
+        span_m: model.span_m,
+        unshaped: model.unshaped.clone(),
+    }
+}
+
+fn finite(x: f64) -> Option<f64> {
+    x.is_finite().then_some(x)
+}
+
+fn v3_from_proto(v: &Option<cp::Vec3d>) -> Option<V3> {
+    let v = v.as_ref()?;
+    Some([finite(v.x)?, finite(v.y)?, finite(v.z)?])
+}
+
+fn curve_from_values(c: &[f64]) -> Option<MachCurve> {
+    let values: [f64; MACH_KNOTS.len()] = c.try_into().ok()?;
+    values.iter().all(|x| x.is_finite()).then_some(MachCurve(values))
+}
+
+fn body_from_proto(b: &Option<cp::BodyAero>) -> Option<BodyCoeffs> {
+    let b = b.as_ref()?;
+    Some(BodyCoeffs {
+        axis: v3_from_proto(&b.axis)?,
+        flat_normal: v3_from_proto(&b.flat_normal)?,
+        flatness: finite(b.flatness)?,
+        reference_length_m: finite(b.reference_length_m)?,
+        skin_m2: curve_from_values(&b.skin_m2)?,
+        axial_forward_m2: curve_from_values(&b.axial_forward_m2)?,
+        axial_backward_m2: curve_from_values(&b.axial_backward_m2)?,
+        base_m2: curve_from_values(&b.base_m2)?,
+        axial_point: v3_from_proto(&b.axial_point)?,
+        potential_forward_m2: finite(b.potential_forward_m2)?,
+        potential_forward_point: v3_from_proto(&b.potential_forward_point)?,
+        potential_backward_m2: finite(b.potential_backward_m2)?,
+        potential_backward_point: v3_from_proto(&b.potential_backward_point)?,
+        crossflow_m2: finite(b.crossflow_m2)?,
+        crossflow_point: v3_from_proto(&b.crossflow_point)?,
+        crossflow_diameter_m: finite(b.crossflow_diameter_m)?,
+        moment_forward_m3: curve_from_values(&b.moment_forward_m3)?,
+        moment_backward_m3: curve_from_values(&b.moment_backward_m3)?,
+        roll_damping_m: finite(b.roll_damping_m)?,
+    })
+}
+
+fn wing_from_proto(w: &cp::WingAero) -> Option<WingCoeffs> {
+    Some(WingCoeffs {
+        normal: v3_from_proto(&w.normal)?,
+        chord: v3_from_proto(&w.chord)?,
+        span: v3_from_proto(&w.span)?,
+        area_m2: finite(w.area_m2)?,
+        mac_m: finite(w.mac_m)?,
+        aspect_ratio: finite(w.aspect_ratio)?,
+        downwash_factor: finite(w.downwash_factor)?,
+        exposure: finite(w.exposure)?,
+        lift_slope_per_rad: curve_from_values(&w.lift_slope_per_rad)?,
+        stall_angle_rad: curve_from_values(&w.stall_angle_rad)?,
+        wave_drag: curve_from_values(&w.wave_drag)?,
+        induced_factor: curve_from_values(&w.induced_factor)?,
+        k_le: curve_from_values(&w.k_le)?,
+        ac_subsonic: v3_from_proto(&w.ac_subsonic)?,
+        ac_supersonic: v3_from_proto(&w.ac_supersonic)?,
+    })
+}
+
+/// How far a rest pose's rotation may be from unit length (the server
+/// sends it normalised in f64).
+const UNIT_TOLERANCE: f64 = 1e-6;
+
+/// A model from the control channel, as [`model_to_proto`] made it (with
+/// no area distribution); `None` for anything a model cannot be: a curve
+/// of other than one value per Mach knot, `exposed_faces_m2` of neither
+/// none nor six values, a rotation that is missing, not finite or not of
+/// unit length, a missing coefficient or any number that is not finite.
+/// Never panics, whatever the message holds.
+pub fn model_from_proto(p: &cp::AeroModel) -> Option<Model> {
+    let mut parts = Vec::with_capacity(p.parts.len());
+    let mut poses = Vec::with_capacity(p.parts.len());
+    for part in &p.parts {
+        let exposed_faces_m2 = match part.exposed_faces_m2.len() {
+            0 => [0.0; 6],
+            6 => {
+                let faces: [f64; 6] = part.exposed_faces_m2.as_slice().try_into().ok()?;
+                if !faces.iter().all(|x| x.is_finite()) {
+                    return None;
+                }
+                faces
+            }
+            _ => return None,
+        };
+        let q = part.rotation.as_ref()?;
+        let rotation = [finite(q.x)?, finite(q.y)?, finite(q.z)?, finite(q.w)?];
+        let length = rotation.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if (length - 1.0).abs() > UNIT_TOLERANCE {
+            return None;
+        }
+        poses.push(Pose { position: v3_from_proto(&part.position)?, rotation });
+        parts.push(PartModel {
+            id: part.part,
+            body: body_from_proto(&part.body)?,
+            alone: body_from_proto(&part.alone)?,
+            wing: match &part.wing {
+                None => None,
+                Some(w) => Some(wing_from_proto(w)?),
+            },
+            canopy: match &part.canopy {
+                None => None,
+                Some(c) => Some(Canopy {
+                    area_m2: finite(c.area_m2)?,
+                    drag_coefficient: finite(c.drag_coefficient)?,
+                    point: v3_from_proto(&c.point)?,
+                }),
+            },
+            exposed_faces_m2,
+            wetted_m2: finite(part.wetted_m2)?,
+            shielded: part.shielded,
+        });
+    }
+    Some(Model {
+        reference_length_m: finite(p.reference_length_m)?,
+        axis: v3_from_proto(&p.axis)?,
+        nose_m: finite(p.nose_m)?,
+        span_m: finite(p.span_m)?,
+        parts,
+        poses,
+        area: Vec::new(),
+        unshaped: p.unshaped.clone(),
+    })
+}
+
 
 /// A part by itself is the same for every part of one definition in one
 /// shape state (`nova_aero::build::alone` depends on the shape only): the
@@ -497,6 +722,13 @@ impl AeroModels {
     /// this server process.
     pub fn get(&self, v: VesselId) -> Option<(&Arc<Model>, u64)> {
         self.built.get(&v).map(|b| (&b.model, b.serial))
+    }
+
+    /// Whether `v`'s model is of its shape as it is now: built, and from
+    /// its current [`AeroKey`]. A `Reconcile` builds every vessel it
+    /// carries that is not, whatever the interval.
+    pub fn is_current(&self, v: &Vessel) -> bool {
+        self.built.get(&v.id).is_some_and(|b| b.key == aero_key(v))
     }
 
     /// Drop these vessels' models: the next [`Self::due`] finds them never

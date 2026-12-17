@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 22;
+  PROTOCOL_VERSION_CURRENT = 23;
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +126,7 @@ message ServerToClient {
     EditorShapes editor_shapes = 23;
     SendMeshes send_meshes = 24;
     SetAtmospheres set_atmospheres = 25;
+    SetAeroModel set_aero_model = 26;
   }
 }
 
@@ -1329,6 +1330,81 @@ message BodyAtmosphere {
   double adiabatic_index = 6;
 }
 
+// ---------------------------------------------------------------------------
+// Aerodynamic models
+// ---------------------------------------------------------------------------
+
+// A vessel's aerodynamic model (specs/architecture.md §5.8, D28; aero.md).
+// The evaluation is server/nova-aero/src/eval.rs, normative; KSP runs a
+// line-by-line port (plugins/Nova.Client/Aero/AeroEval.cs). Every vector
+// and point is in KSP's own part axes as AttachNode.position has them
+// (Y up the stack), NOT swapped as Kinematics, PartPose and the actuator
+// fields are. A model is built when the vessel's shape changes, at most
+// once per 1.6 s of UT; Reconcile and Separate carry their vessels'
+// models built at once (aero plan Decision 11).
+//
+// The client adopts a Separate's models when it carries the directive out
+// and a Reconcile's when it applies the world, so that models and
+// structure change in the order the server sent them; a SetAeroModel on
+// arrival. A model whose serial is not above the one the client holds for
+// that vessel is ignored.
+message AeroModel {
+  uint32 vessel = 1;
+  uint64 serial = 2;               // increases with every model this server process builds or takes
+  double reference_length_m = 3;   // the body's Reynolds length for a part in this vessel
+  repeated PartAero parts = 4;
+  Vec3d axis = 5;                  // the main axis toward the nose, the first part's axes
+  double nose_m = 6;
+  double span_m = 7;
+  repeated uint32 unshaped = 8;    // parts with no shape, in part order
+}
+
+message PartAero {
+  uint32 part = 1;
+  BodyAero body = 2;               // its share of this vessel's body
+  BodyAero alone = 3;              // alone in the airflow (Decision 11)
+  WingAero wing = 4;               // unset: not a wing
+  Canopy canopy = 5;               // unset: no parachute
+  repeated double exposed_faces_m2 = 6;  // +x,-x,+y,-y,+z,-z, part axes; six or none
+  double wetted_m2 = 7;
+  bool shielded = 8;
+  Vec3d position = 9;              // rest pose relative to the vessel's first part
+  Quatd rotation = 10;
+}
+
+// Each `repeated double` curve holds one value per Mach knot of
+// nova_aero::curve::MACH_KNOTS, in that order: 0, 0.3, 0.5, 0.6, 0.7, 0.8,
+// 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7,
+// 10, 15, 25 (25 values).
+message BodyAero {
+  Vec3d axis = 1; Vec3d flat_normal = 2; double flatness = 3; double reference_length_m = 4;
+  repeated double skin_m2 = 5;
+  repeated double axial_forward_m2 = 6;
+  repeated double axial_backward_m2 = 7;
+  repeated double base_m2 = 8;
+  Vec3d axial_point = 9;
+  double potential_forward_m2 = 10; Vec3d potential_forward_point = 11;
+  double potential_backward_m2 = 12; Vec3d potential_backward_point = 13;
+  double crossflow_m2 = 14; Vec3d crossflow_point = 15; double crossflow_diameter_m = 16;
+  repeated double moment_forward_m3 = 17; repeated double moment_backward_m3 = 18; double roll_damping_m = 19;
+}
+
+message WingAero {
+  Vec3d normal = 1; Vec3d chord = 2; Vec3d span = 3;
+  double area_m2 = 4; double mac_m = 5; double aspect_ratio = 6; double downwash_factor = 7; double exposure = 8;
+  repeated double lift_slope_per_rad = 9; repeated double stall_angle_rad = 10;
+  repeated double wave_drag = 11; repeated double induced_factor = 12;
+  Vec3d ac_subsonic = 13; Vec3d ac_supersonic = 14;
+  repeated double k_le = 15;
+}
+
+message Canopy { double area_m2 = 1; double drag_coefficient = 2; Vec3d point = 3; }
+
+// Directive: a vessel's model, rebuilt since it was last sent (its shape
+// changed). Adopted on arrival, unless the client holds one of a higher
+// serial for the vessel.
+message SetAeroModel { AeroModel model = 1; }
+
 // A key of a curve against altitude, as KSP's FloatCurve keys: between two
 // keys the cubic Hermite with the left key's out-tangent and the right
 // key's in-tangent (per metre of altitude).
@@ -1470,6 +1546,10 @@ message DesiredVessel {
   // FrameOutput restates the vessel in full all the same.
   repeated PartOutput outputs = 7;
   VesselKind kind = 8;
+  // The vessel's aerodynamic model, always set: the client adopts it when
+  // it applies this Reconcile, unless it holds one of a higher serial for
+  // the vessel.
+  AeroModel aero = 9;
 }
 
 // A vessel of the world that is not materialised: no parts, no modules.
@@ -1581,6 +1661,11 @@ message Separate {
   double impulse = 4;
   // The vessels that now exist: `vessel` first, then the new one.
   repeated VesselIdentity result = 5;
+  // Their aerodynamic models, built at once whatever the rebuild interval:
+  // `vessel`'s, then the new one's. The client adopts them when it carries
+  // the directive out, so that models and structure change in the order
+  // the server sent them.
+  repeated AeroModel aero = 6;
 }
 
 // The server has chosen the vessel the player flies. It is the server's

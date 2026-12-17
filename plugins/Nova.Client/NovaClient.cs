@@ -299,6 +299,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.SetAtmospheres:
           Aero.Atmospheres.Set(message.SetAtmospheres);
           break;
+        case P.ServerToClient.KindOneofCase.SetAeroModel:
+          // Models are not flown on yet: stock's aerodynamics stays on.
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;

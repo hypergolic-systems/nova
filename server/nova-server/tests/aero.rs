@@ -13,7 +13,7 @@ use nova_aero::model::Model;
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_scripted_client::editor::Editor;
-use nova_server::aero::{aero_key, doc_shape, vessel_shape, REBUILD_INTERVAL_S};
+use nova_server::aero::{aero_key, doc_shape, model_from_proto, model_to_proto, vessel_shape, REBUILD_INTERVAL_S};
 use nova_server::catalog::{Catalog, DeployDef, PartDef};
 use nova_server::core::{Config, Core, Input};
 use nova_server::meshes::ShapeKey;
@@ -152,7 +152,8 @@ fn stock_gamedata() -> Option<PathBuf> {
 }
 
 /// AERO-4: staging a decoupler makes two vessels; each has a model of its
-/// own parts once the interval since the last build has passed.
+/// own parts at once, whatever the interval (the `Separate` carries them),
+/// and every model built has been sent.
 #[test]
 fn staging_rebuilds_both_vessels() {
     let mut s = session("staging", Catalog::builtin().clone());
@@ -178,7 +179,7 @@ fn staging_rebuilds_both_vessels() {
         assert_eq!(model.parts.len(), vessel.parts.len());
     }
     assert!(serial(&s, v).unwrap() > first, "the vessel that lost its booster was rebuilt");
-    assert!(s.core.aero_pending().contains(&v) && s.core.aero_pending().contains(&new));
+    assert!(s.core.aero_pending().is_empty(), "every model built has been sent");
 }
 
 /// AERO-4, Decision 11: a panel that ends unfolding changes the vessel's
@@ -262,6 +263,218 @@ fn a_revert_or_quickload_takes_the_models_already_built() {
     frame(&mut s, 0.02);
     let (loaded, _) = s.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("a model after the quickload");
     assert!(Arc::ptr_eq(&launched, &loaded), "the quickload took the model kept, not a new build");
+}
+
+// ---- Models on the control channel ------------------------------------------
+
+/// Every control message the session has had, in order.
+fn sent(s: &Session) -> Vec<cp::server_to_client::Kind> {
+    s.outs.iter().flat_map(|o| &o.control).filter_map(|(_, m)| m.kind.clone()).collect()
+}
+
+fn reconciles(s: &Session) -> Vec<cp::Reconcile> {
+    sent(s)
+        .into_iter()
+        .filter_map(|k| match k {
+            cp::server_to_client::Kind::Reconcile(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn set_aero_models(s: &Session) -> Vec<cp::AeroModel> {
+    sent(s)
+        .into_iter()
+        .filter_map(|k| match k {
+            cp::server_to_client::Kind::SetAeroModel(m) => m.model,
+            _ => None,
+        })
+        .collect()
+}
+
+/// AERO-3: what the control channel carries is the model the server
+/// built, all of it but the editor's area distribution: the dart's, and
+/// each fixture part's alone (its wings and canopies among them).
+#[test]
+fn models_round_trip_through_the_protocol() {
+    let mut s = session("round-trip", dart_catalog());
+    build_dart(&mut s);
+    let v = launch(&mut s, "");
+    frame(&mut s, 0.0);
+    let vessel = s.core.world().vessels[&v].clone();
+    let (dart, serial) = s.core.aero_models().get(v).map(|(m, n)| (Model::clone(m), n)).expect("the dart's model");
+    let mut models = vec![dart];
+    let names: Vec<String> = s.core.catalog().parts().map(|d| d.name.clone()).collect();
+    for name in names {
+        common::session::build(&mut s, &name, &[(name.as_str(), None)]);
+        models.push(build(&doc_shape(&s.doc())));
+    }
+    assert!(models.iter().any(|m| m.parts.iter().any(|p| p.wing.is_some())), "a wing is carried");
+    assert!(models.iter().any(|m| m.parts.iter().any(|p| p.canopy.is_some())), "a canopy is carried");
+    for m in &models {
+        let p = model_to_proto(&vessel, serial, m);
+        assert_eq!((p.vessel, p.serial), (v, serial));
+        assert_eq!(p.parts.iter().map(|x| x.part).collect::<Vec<_>>(), m.parts.iter().map(|x| x.id).collect::<Vec<_>>());
+        assert_eq!(model_from_proto(&p), Some(Model { area: Vec::new(), ..m.clone() }));
+    }
+
+    // What a model cannot be is refused, never a panic.
+    let good = model_to_proto(&vessel, serial, &models[0]);
+    let refused = |what: &str, change: &dyn Fn(&mut cp::AeroModel)| {
+        let mut p = good.clone();
+        change(&mut p);
+        assert_eq!(model_from_proto(&p), None, "{what}");
+    };
+    refused("a short curve", &|p| {
+        p.parts[0].body.as_mut().unwrap().skin_m2.pop();
+    });
+    refused("a long curve", &|p| {
+        p.parts[0].alone.as_mut().unwrap().moment_forward_m3.push(0.0);
+    });
+    refused("an empty curve", &|p| p.parts[0].body.as_mut().unwrap().base_m2.clear());
+    let fin = good.parts.iter().position(|x| x.wing.is_some()).expect("the dart's fins");
+    refused("a wing's short curve", &|p| {
+        p.parts[fin].wing.as_mut().unwrap().k_le.pop();
+    });
+    refused("five exposed faces", &|p| {
+        p.parts[0].exposed_faces_m2.pop();
+    });
+    refused("seven exposed faces", &|p| p.parts[0].exposed_faces_m2.push(1.0));
+    refused("a rotation of length 2", &|p| p.parts[0].rotation = Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 2.0 }));
+    refused("a zero rotation", &|p| p.parts[0].rotation = Some(cp::Quatd::default()));
+    refused("no rotation", &|p| p.parts[0].rotation = None);
+    refused("a NaN rotation", &|p| p.parts[0].rotation = Some(cp::Quatd { x: f64::NAN, y: 0.0, z: 0.0, w: 1.0 }));
+    refused("an infinite rotation", &|p| p.parts[0].rotation = Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: f64::INFINITY }));
+    refused("a NaN reference length", &|p| p.reference_length_m = f64::NAN);
+    refused("an infinite span", &|p| p.span_m = f64::INFINITY);
+    refused("a NaN axis", &|p| p.axis = Some(cp::Vec3d { x: f64::NAN, y: 1.0, z: 0.0 }));
+    refused("a NaN in a curve", &|p| p.parts[0].body.as_mut().unwrap().skin_m2[3] = f64::NAN);
+    refused("a NaN point", &|p| p.parts[0].body.as_mut().unwrap().crossflow_point = Some(cp::Vec3d { x: 0.0, y: f64::NAN, z: 0.0 }));
+    refused("a NaN position", &|p| p.parts[0].position = Some(cp::Vec3d { x: f64::NEG_INFINITY, y: 0.0, z: 0.0 }));
+    refused("a NaN exposed face", &|p| p.parts[0].exposed_faces_m2[2] = f64::NAN);
+    refused("a NaN wetted area", &|p| p.parts[0].wetted_m2 = f64::NAN);
+    refused("a NaN wing area", &|p| p.parts[fin].wing.as_mut().unwrap().area_m2 = f64::NAN);
+    refused("no body", &|p| p.parts[0].body = None);
+    refused("no alone", &|p| p.parts[0].alone = None);
+    refused("a canopy with a NaN area", &|p| {
+        p.parts[0].canopy = Some(cp::Canopy { area_m2: f64::NAN, drag_coefficient: 1.0, point: Some(cp::Vec3d::default()) })
+    });
+    // No exposed faces at all reads as none exposed.
+    let mut none = good.clone();
+    none.parts[0].exposed_faces_m2.clear();
+    assert_eq!(model_from_proto(&none).expect("no faces is a model").parts[0].exposed_faces_m2, [0.0; 6]);
+}
+
+/// AERO-3: a `Reconcile` gives every vessel it materialises its model,
+/// each of that vessel's parts, in order.
+#[test]
+fn reconcile_carries_a_model_for_every_materialised_vessel() {
+    let mut s = session("reconcile", dart_catalog());
+    build_dart(&mut s);
+    let dart = launch(&mut s, "");
+    frame(&mut s, 0.0);
+    let other = s
+        .command(cp::command::Op::DevPlace(cp::DevPlace {
+            craft: "probe".into(),
+            name: "Neighbour".into(),
+            place: Some(cp::dev_place::Place::Surface(cp::SurfacePlace { site: "LaunchPad".into(), ..Default::default() })),
+            activate: false,
+        }))
+        .vessel;
+    assert_ne!(other, 0, "placed");
+    frame(&mut s, 0.02);
+    frame(&mut s, 0.04);
+    assert!(s.core.bubble().contains(&dart) && s.core.bubble().contains(&other), "both are materialised");
+    let r = reconciles(&s).into_iter().rev().find(|r| r.vessels.len() == 2).expect("a Reconcile materialising both");
+    for d in &r.vessels {
+        let model = d.aero.as_ref().unwrap_or_else(|| panic!("vessel {} carries a model", d.vessel));
+        assert_eq!(model.vessel, d.vessel);
+        let parts: Vec<u32> = model.parts.iter().map(|p| p.part).collect();
+        assert_eq!(parts, s.core.world().vessels[&d.vessel].part_ids(), "vessel {}'s parts", d.vessel);
+        assert!(model_from_proto(model).is_some(), "a model the client can read");
+    }
+    // Every Reconcile in flight carries one for each vessel it materialises.
+    for r in reconciles(&s) {
+        assert!(r.vessels.iter().all(|d| d.aero.as_ref().is_some_and(|m| m.vessel == d.vessel)));
+    }
+}
+
+/// AERO-4: a model rebuilt because the vessel's shape changed (the dart's
+/// panel has unfolded) is sent once, after the interval, as a
+/// `SetAeroModel` whose serial is above the one the `Reconcile` carried.
+#[test]
+fn a_rebuild_is_sent_as_set_aero_model_with_a_higher_serial() {
+    let mut s = session("set-aero", dart_catalog());
+    build_dart(&mut s);
+    let v = launch(&mut s, "");
+    frame(&mut s, 0.0);
+    let first = reconciles(&s)
+        .iter()
+        .rev()
+        .find_map(|r| r.vessels.iter().find(|d| d.vessel == v).and_then(|d| d.aero.clone()))
+        .expect("the launch's Reconcile carries the dart's model");
+    let panel = s.core.world().vessels[&v].parts.iter().find(|p| p.name == "solarPanel").unwrap().id;
+    frame(&mut s, 0.2);
+    s.ui(tp::command::Op::SetSolarDeployed(tp::SetSolarDeployed { parts: vec![panel], extended: true }));
+    let mut ut = 0.2;
+    while ut < 1.0 {
+        ut += 0.02;
+        frame(&mut s, ut);
+    }
+    assert!(set_aero_models(&s).is_empty(), "nothing is sent within the interval");
+    while ut < 2.0 * REBUILD_INTERVAL_S {
+        ut += 0.02;
+        frame(&mut s, ut);
+    }
+    let sent = set_aero_models(&s);
+    assert_eq!(sent.len(), 1, "one rebuild, sent once");
+    assert_eq!(sent[0].vessel, v);
+    assert!(sent[0].serial > first.serial, "{} after {}", sent[0].serial, first.serial);
+    assert_eq!(Some(sent[0].serial), serial(&s, v), "the model the server holds");
+    assert_ne!(model_from_proto(&sent[0]), model_from_proto(&first), "the unfolded panel's model");
+}
+
+/// AERO-4: a quickload's `Reconcile` gives each vessel the model it had
+/// before, taken from those kept, under a new serial.
+#[test]
+fn a_quickload_sends_the_models_it_kept() {
+    let mut s = session("quickload-sends", dart_catalog());
+    build_dart(&mut s);
+    let v = launch(&mut s, "");
+    frame(&mut s, 0.0);
+    let model_of = |r: &cp::Reconcile| r.vessels.iter().find(|d| d.vessel == v).and_then(|d| d.aero.clone());
+    let before = reconciles(&s).iter().rev().find_map(model_of).expect("the launch's model");
+    let id = s.next;
+    s.next += 1;
+    let out = s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+    let snapshot = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
+            _ => None,
+        })
+        .expect("a snapshot asked for");
+    let seq = s.next as u64;
+    s.next += 1;
+    let epoch = s.core.epoch();
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
+        seq,
+        epoch,
+        ut: 0.02,
+        warp_rate: 1.0,
+        separations_applied: u32::MAX,
+        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
+        ..Default::default()
+    }));
+    let reconciled = reconciles(&s).len();
+    s.command(cp::command::Op::Quickload(cp::Quickload {}));
+    let after = reconciles(&s)[reconciled..].iter().find_map(model_of).expect("the quickload's Reconcile carries the model");
+    assert!(after.serial > before.serial, "a new serial: {} after {}", after.serial, before.serial);
+    assert_eq!(cp::AeroModel { serial: 0, ..after }, cp::AeroModel { serial: 0, ..before }, "the same model");
+    assert!(set_aero_models(&s).is_empty(), "nothing left to send after");
+    frame(&mut s, 0.04);
+    assert!(set_aero_models(&s).is_empty(), "nothing left to send after");
 }
 
 /// AERO-5: aerodynamics acts only on vessels under physics, so models are

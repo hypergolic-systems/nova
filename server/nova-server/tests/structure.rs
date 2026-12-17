@@ -516,6 +516,45 @@ fn a_decoupler_that_is_its_vessels_root_separates_nothing() {
     assert_eq!(rig.vessel(new).root(), parts[4]);
 }
 
+/// AERO-4 (aero plan Decision 11, Review Focus 5): a separation inside the
+/// rebuild interval still gives both vessels their models, in the
+/// directive itself: `vessel`'s first, then the new one's, each of exactly
+/// that vessel's parts, built after the split. (The two-stage craft's
+/// parts have no placements, so its shape is degenerate; which models are
+/// sent does not depend on it.)
+#[test]
+fn separate_carries_both_models_inside_the_rebuild_window() {
+    let mut rig = Rig::new("aero-window", "two-stage");
+    let v = rig.vessel;
+    let (_, launched) = rig.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("built at launch");
+    while rig.ut < 0.1 - 1e-9 {
+        rig.frame(&[], vec![]);
+    }
+    assert!(rig.ut < nova_server::aero::REBUILD_INTERVAL_S, "inside the interval since the launch's build");
+    // The booster engine, then the decoupler.
+    assert!(separations(&[&rig.stage()]).is_empty());
+    let out = rig.stage();
+    let d = separations(&[&out]).pop().expect("a Separate");
+    let new = d.result[1].vessel;
+    let vessels: Vec<u32> = d.aero.iter().map(|m| m.vessel).collect();
+    assert_eq!(vessels, vec![v, new], "`vessel`'s model, then the new one's");
+    for m in &d.aero {
+        let parts: Vec<u32> = m.parts.iter().map(|p| p.part).collect();
+        assert_eq!(parts, rig.vessel(m.vessel).part_ids(), "vessel {}'s model is of its own parts", m.vessel);
+        assert!(m.serial > launched, "built after the split: {} after {launched}", m.serial);
+        assert_eq!(rig.core.aero_models().get(m.vessel).map(|(_, n)| n), Some(m.serial), "the model the server holds");
+        assert!(nova_server::aero::model_from_proto(m).is_some());
+    }
+    assert!(rig.core.aero_pending().is_empty(), "both models went with the directive");
+    // The frames after send nothing more for them.
+    let mut set = 0;
+    for _ in 0..100 {
+        let out = rig.frame(&[], vec![]);
+        set += out.control.iter().filter(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::SetAeroModel(_)))).count();
+    }
+    assert_eq!(set, 0, "nothing to rebuild: the Separate's models are of the shapes as they are");
+}
+
 // ---- Physics-decided: explicit results, no guessing ---------------------------
 
 #[test]
