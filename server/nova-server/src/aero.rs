@@ -17,14 +17,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nova_aero::build::{alone, build_with, AeroPart, Alone, VesselShape, WingPlanform};
+use nova_aero::build::{alone, build, build_with, AeroPart, Alone, VesselShape, WingPlanform};
 use nova_aero::eval::Air;
 use nova_aero::geometry::{PartShape, Pose};
 use nova_aero::model::{Canopy, Model};
+use nova_aero::stability::{analyse, Analysis, Condition, MassPoint};
 use nova_proto::control as cp;
+use nova_proto::topics as tp;
 use nova_sim::{Atmosphere, FloatCurve, FloatCurveKey};
 
-use crate::catalog::{PartDef, Placement};
+use crate::catalog::{Catalog, PartDef, Placement};
 use crate::craft::CraftDoc;
 use crate::meshes::ShapeKey;
 use crate::pool::Pool;
@@ -142,7 +144,9 @@ pub fn shape_key(p: &Part) -> ShapeKey {
 }
 
 /// The state a part of the document flies in when launched: folded, if it
-/// unfolds at all (`World::launch_craft`: POW-12, THERM-3, COMM-3).
+/// unfolds at all. `World::launch_craft` folds exactly the parts
+/// [`PartDef::deployable`] names (POW-12, THERM-3, COMM-3), so the editor
+/// sees the shape flight starts with (AERO-15).
 fn doc_shape_key(def: &PartDef) -> ShapeKey {
     if def.deployable() {
         ShapeKey::Folded
@@ -248,7 +252,7 @@ pub fn doc_shape(doc: &CraftDoc) -> VesselShape {
             take(p.id, p.parent, def, origin.then(&rest_pose(&p.placement)), shape).part
         })
         .collect();
-    let controlled = craft.iter().any(|p| p.def.as_ref().is_some_and(|d| d.command));
+    let controlled = crate::catalog::has_command_part(craft.iter().map(|p| p.def.as_deref()));
     VesselShape { parts, controlled }
 }
 
@@ -394,6 +398,139 @@ impl AeroModels {
     pub fn clear(&mut self) {
         self.built.clear();
     }
+}
+
+// ---------------------------------------------------------------------------
+// The editor's analysis (AERO-19; specs/topic-protocol.md §5.13).
+// ---------------------------------------------------------------------------
+
+/// The condition the editor's analysis is at until a UI sets another
+/// (plan Decision 13): Mach 0.5, 1,000 m, 5°.
+pub fn default_condition() -> tp::AeroCondition {
+    tp::AeroCondition { mach: 0.5, altitude_m: 1000.0, alpha_deg: 5.0 }
+}
+
+/// The highest Mach number a condition may ask for: the Mach curves'
+/// last knot (plan Decision 4).
+pub const MAX_MACH: f64 = 25.0;
+
+/// Whether a condition can be worked out over `body` (its name and air,
+/// if it has a body): `Err` says why not, for the player. The Mach number
+/// within 0 to [`MAX_MACH`], the altitude from the surface to the top of
+/// the atmosphere, the angle of attack within ±90°.
+pub fn check_condition(c: &tp::AeroCondition, body: Option<(&str, Option<&Atmosphere>)>) -> Result<(), String> {
+    if !(0.0..=MAX_MACH).contains(&c.mach) {
+        return Err(format!("Mach {} is outside 0 to {MAX_MACH}", c.mach));
+    }
+    match body {
+        Some((name, Some(a))) if !(0.0..=a.depth_m).contains(&c.altitude_m) => {
+            return Err(format!("{} m is outside the atmosphere of {name}, 0 to {} m", c.altitude_m, a.depth_m));
+        }
+        _ if !(c.altitude_m >= 0.0 && c.altitude_m.is_finite()) => {
+            return Err(format!("{} m is below the surface", c.altitude_m));
+        }
+        _ => {}
+    }
+    if !(-90.0..=90.0).contains(&c.alpha_deg) {
+        return Err(format!("an angle of attack of {}° is outside −90° to 90°", c.alpha_deg));
+    }
+    Ok(())
+}
+
+/// Each part's mass at its rest position, in the frame of the vessel's
+/// first part: the frame [`vessel_shape`] and [`doc_shape`] build in.
+pub fn mass_points(v: &Vessel, ut: f64) -> Vec<MassPoint> {
+    let origin = v.parts.first().map_or(Pose::IDENTITY, |p| rest_pose(&p.placement)).inverse();
+    v.parts
+        .iter()
+        .map(|p| MassPoint { part: p.id, mass_kg: p.mass(ut).value, position: origin.then(&rest_pose(&p.placement)).position })
+        .collect()
+}
+
+/// The editor's aerodynamic analysis of `doc` at `condition` (AERO-19),
+/// in the air of `site_body` (the launch site's): the air is the server's
+/// own ([`air`], Nova's data, D28), the model the one the launched vessel
+/// flies on ([`doc_shape`], AERO-15), the masses each stage's from the
+/// preview's burn ([`crate::preview::stage_masses`]), gravity the body's
+/// at that altitude. A craft with no part with a shape, a site on a body
+/// with no air, or a craft the burn cannot launch gives no figures and a
+/// `problem` saying so; parts with no shape are named in
+/// `unshaped_parts`, and the rest has its figures.
+pub fn editor_analysis(doc: &CraftDoc, catalog: &Catalog, bodies: &nova_sim::Ephemeris, site_body: Option<u32>, condition: &tp::AeroCondition) -> tp::EditorAero {
+    let mut out = tp::EditorAero { revision: doc.revision, condition: Some(*condition), ..Default::default() };
+    let shape = doc_shape(doc);
+    let figures = || -> Result<(Analysis, Vec<u32>), String> {
+        if shape.parts.is_empty() {
+            return Err("the craft has no parts".into());
+        }
+        if shape.parts.iter().all(|p| p.shape.is_none()) {
+            return Err("no part of the craft has a shape".into());
+        }
+        let body = site_body.and_then(|id| bodies.bodies().iter().find(|b| b.id.0 == id)).ok_or("there is no launch site")?;
+        let atmosphere = body.atmosphere.as_ref().ok_or_else(|| format!("{} has no atmosphere", body.name))?;
+        let stages = crate::preview::stage_masses(doc, catalog)?;
+        let model = build(&shape);
+        let r = body.radius + condition.altitude_m;
+        let at = Condition {
+            mach: condition.mach,
+            alpha_deg: condition.alpha_deg,
+            air: air(Some(atmosphere), condition.altitude_m),
+            gravity_m_s2: body.mu / (r * r),
+        };
+        Ok((analyse(&model, &stages, &at), model.unshaped.clone()))
+    };
+    let stall_of_body = !shape.parts.iter().any(|p| p.wing.is_some());
+    match figures() {
+        Err(why) => out.problem = why,
+        Ok((a, unshaped)) => {
+            out.unshaped_parts = unshaped;
+            out.lift_n = a.lift_n;
+            out.drag_n = a.drag_n;
+            out.lift_over_drag = a.lift_over_drag;
+            out.drag_area = a.drag_area_vs_mach.iter().map(|&(mach, drag_area_m2)| tp::MachPoint { mach, drag_area_m2 }).collect();
+            out.area = a.area.iter().map(|&(x_m, area_m2)| tp::AreaPoint { x_m, area_m2 }).collect();
+            out.stalls = a.stall_angle_deg.is_some();
+            out.stall_angle_deg = a.stall_angle_deg.unwrap_or(0.0);
+            out.stall_of_body = stall_of_body;
+            out.margins = a
+                .margins
+                .iter()
+                .map(|m| tp::StageMargin {
+                    stage: m.stage,
+                    com_start_m: m.com_start_m,
+                    com_end_m: m.com_end_m,
+                    cop_m: m.cop_m,
+                    margin_start: m.margin_start,
+                    margin_end: m.margin_end,
+                })
+                .collect();
+            let d = a.derivatives;
+            out.derivatives = Some(tp::AeroDerivatives {
+                cl_alpha: d.cl_alpha,
+                cd_alpha: d.cd_alpha,
+                cm_alpha: d.cm_alpha,
+                cy_beta: d.cy_beta,
+                croll_beta: d.croll_beta,
+                cn_beta: d.cn_beta,
+                cm_q: d.cm_q,
+                croll_p: d.croll_p,
+                cn_r: d.cn_r,
+                cz_q: d.cz_q,
+                cy_p: d.cy_p,
+                cn_p: d.cn_p,
+                cy_r: d.cy_r,
+                croll_r: d.croll_r,
+                cl_mach: d.cl_mach,
+                cd_mach: d.cd_mach,
+                cm_mach: d.cm_mach,
+            });
+            out.modes = a.modes.iter().map(|m| tp::AeroMode { name: m.name.to_string(), real: m.real, imag: m.imag }).collect();
+            out.reference = Some(tp::AeroReference { area_m2: a.reference.area_m2, chord_m: a.reference.chord_m, span_m: a.reference.span_m });
+            out.trimmed = a.trimmed;
+            out.trim_alpha_deg = a.trim_alpha_deg;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

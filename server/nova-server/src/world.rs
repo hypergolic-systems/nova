@@ -587,7 +587,7 @@ impl Vessel {
     }
 
     pub fn controllable(&self) -> bool {
-        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command))
+        catalog::has_command_part(self.parts.iter().map(|p| p.def()))
     }
 
     pub fn root(&self) -> PartId {
@@ -1190,14 +1190,12 @@ impl World {
                 files: Vec::new(),
                 thermometer: pd.thermometer_watts.map(|_| crate::science::Thermometer::default()),
                 // A fresh flight starts with every panel, folding radiator
-                // and deployable antenna folded (POW-12, THERM-3, COMM-3).
-                deploy: pd
-                    .solar
-                    .as_ref()
-                    .and_then(|s| s.deploy.as_ref())
-                    .or(pd.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
-                    .map(|_| Deploy::folded(ut)),
-                antenna_deploy: pd.antenna.as_ref().and_then(|a| a.deploy.as_ref()).map(|_| Deploy::folded(ut)),
+                // and deployable antenna folded (POW-12, THERM-3, COMM-3):
+                // every part `PartDef::deployable` names, which is the
+                // shape the editor's aerodynamics gives it
+                // (`aero::doc_shape`, AERO-15).
+                deploy: pd.panel_deploy().map(|_| Deploy::folded(ut)),
+                antenna_deploy: pd.antenna_deploy().map(|_| Deploy::folded(ut)),
                 antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
                 antenna_tripped: false,
                 antenna_originating: false,

@@ -135,6 +135,48 @@ struct PendingSave {
     origin: Origin,
 }
 
+/// The launch site the editor's craft is analysed at (its body's air and
+/// gravity): the one a craft launched from the editor goes to.
+const EDITOR_SITE: &str = "LaunchPad";
+
+/// EDITOR_AERO as last worked out, and what it is of: the document, the
+/// condition and the site's body. The document is kept without its parts'
+/// definitions, which are compared by identity: a definition is replaced,
+/// never changed in place, when the catalogue changes (a part's shape
+/// reported by KSP).
+#[derive(Debug)]
+struct EditorAeroOf {
+    doc: CraftDoc,
+    defs: Vec<Option<std::sync::Arc<catalog::PartDef>>>,
+    condition: tp::AeroCondition,
+    site: Option<u32>,
+    frame: tp::EditorAero,
+}
+
+impl EditorAeroOf {
+    fn bare(doc: &CraftDoc) -> CraftDoc {
+        let mut bare = doc.clone();
+        for p in &mut bare.parts {
+            p.def = None;
+        }
+        bare
+    }
+
+    fn new(doc: &CraftDoc, condition: tp::AeroCondition, site: Option<u32>, frame: tp::EditorAero) -> EditorAeroOf {
+        EditorAeroOf { doc: Self::bare(doc), defs: doc.parts.iter().map(|p| p.def.clone()).collect(), condition, site, frame }
+    }
+
+    fn is_of(&self, doc: &CraftDoc, condition: &tp::AeroCondition, site: Option<u32>) -> bool {
+        let same_defs = self.defs.len() == doc.parts.len()
+            && self.defs.iter().zip(&doc.parts).all(|(a, p)| match (a, &p.def) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            });
+        same_defs && self.condition == *condition && self.site == site && self.doc == Self::bare(doc)
+    }
+}
+
 /// A separation the server has made and the client has not yet said it
 /// carried out (proto/nova_control.proto, Separate): the client's frames
 /// still describe `original` as one vessel.
@@ -558,6 +600,11 @@ pub struct Core {
     /// Each materialised vessel's aerodynamic model (aero.md AERO-3,
     /// AERO-4): derived, never saved.
     aero: crate::aero::AeroModels,
+    /// The condition the editor's aerodynamic analysis is at
+    /// (`SetAeroCondition`): of this server session, not saved.
+    aero_condition: tp::AeroCondition,
+    /// EDITOR_AERO as last worked out (`refresh_editor_aero`).
+    editor_aero: Option<EditorAeroOf>,
     /// The vessels whose model has been built since it was last sent.
     aero_pending: BTreeSet<VesselId>,
 
@@ -655,6 +702,8 @@ impl Core {
             launch_setup: None,
             last_payloads: BTreeMap::new(),
             aero: crate::aero::AeroModels::default(),
+            aero_condition: crate::aero::default_condition(),
+            editor_aero: None,
             aero_pending: BTreeSet::new(),
             out: Output::default(),
         }
@@ -1055,6 +1104,53 @@ impl Core {
         self.send_control(cp::server_to_client::Kind::Notice(cp::Notice { text }));
     }
 
+    /// The launch site's body, which the editor's craft is analysed over.
+    fn site_body(&self) -> Option<&nova_sim::Body> {
+        let site = self.catalog.site(EDITOR_SITE)?;
+        self.bodies.bodies().iter().find(|b| b.id.0 == site.body)
+    }
+
+    /// Whether a UI watches a world topic of this kind.
+    fn watches(&self, kind: tp::TopicKind) -> bool {
+        self.topic_conns.values().filter(|c| c.welcomed).flat_map(|c| c.subs.values()).any(|(k, _)| *k == kind)
+    }
+
+    /// The editor's aerodynamic analysis (`aero::editor_analysis`), worked
+    /// out again when a UI watches it and the open document, the
+    /// condition or the site's body is not what it is of: on a change,
+    /// never per frame (AERO-19). `true` if it changed, or went with the
+    /// document.
+    fn refresh_editor_aero(&mut self) -> bool {
+        let Some(doc) = &self.world.editor else {
+            return self.editor_aero.take().is_some();
+        };
+        if !self.watches(tp::TopicKind::EditorAero) {
+            return false;
+        }
+        let site = self.site_body().map(|b| b.id.0);
+        if self.editor_aero.as_ref().is_some_and(|a| a.is_of(doc, &self.aero_condition, site)) {
+            return false;
+        }
+        let frame = crate::aero::editor_analysis(doc, &self.catalog, &self.bodies, site, &self.aero_condition);
+        self.editor_aero = Some(EditorAeroOf::new(doc, self.aero_condition, site, frame));
+        true
+    }
+
+    /// Set the condition the editor's analysis is at (topic-protocol.md
+    /// §5.13).
+    fn op_set_aero_condition(&mut self, c: &tp::SetAeroCondition) -> Outcome {
+        let Some(condition) = c.condition else {
+            return Outcome::new(cp::Status::InvalidArgument, "the command gives no condition");
+        };
+        let body = self.site_body().map(|b| (b.name.as_str(), b.atmosphere.as_ref()));
+        if let Err(why) = crate::aero::check_condition(&condition, body) {
+            return Outcome::new(cp::Status::InvalidArgument, why);
+        }
+        self.aero_condition = condition;
+        self.pending.editor_aero = true;
+        Outcome::ok()
+    }
+
     /// The editor's previews, worked out again when the open document is
     /// not the one they are of (`preview::Preview::of`): on a change, never
     /// per frame.
@@ -1120,6 +1216,9 @@ impl Core {
         if pending.is_empty() && results.is_empty() {
             return;
         }
+        if pending.editor || pending.editor_aero || pending.reset {
+            pending.editor_aero = self.refresh_editor_aero();
+        }
         if pending.editor {
             self.refresh_preview();
             // The dialog over the editor shows the document as it is now.
@@ -1147,6 +1246,7 @@ impl Core {
             craft_files: &self.craft_files,
             launch_setup: self.launch_setup.as_ref(),
             preview: self.preview.as_ref(),
+            editor_aero: self.editor_aero.as_ref().map(|a| &a.frame),
             staging: &staging,
             comms: &self.comms,
             science_packets: &self.science_packets,
@@ -4400,6 +4500,9 @@ impl Core {
                 if kind == tp::TopicKind::EditorCraft {
                     self.refresh_preview();
                 }
+                if kind == tp::TopicKind::EditorAero {
+                    self.refresh_editor_aero();
+                }
                 let staging = if kind == tp::TopicKind::VesselStaging {
                     let burning = self.burning(topic.id);
                     self.figures_at.insert(topic.id, (self.now, burning));
@@ -4419,6 +4522,7 @@ impl Core {
             craft_files: &self.craft_files,
             launch_setup: self.launch_setup.as_ref(),
             preview: self.preview.as_ref(),
+            editor_aero: self.editor_aero.as_ref().map(|a| &a.frame),
             staging: &staging,
             comms: &self.comms,
             science_packets: &self.science_packets,
@@ -4503,6 +4607,7 @@ impl Core {
                 None => self.op_clear_launch_draft(),
             },
             Op::LaunchMission(m) => self.op_launch_mission(&m.draft.unwrap_or_default()),
+            Op::SetAeroCondition(c) => self.op_set_aero_condition(&c),
         };
         self.reply(origin, outcome);
     }

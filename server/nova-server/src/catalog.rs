@@ -583,10 +583,27 @@ impl PartDef {
     /// that unfolds): its shape is `Folded` or `Extended`, never `Fixed`
     /// (aero Decision 12).
     pub fn deployable(&self) -> bool {
-        self.solar.as_ref().is_some_and(|s| s.deploy.is_some())
-            || self.radiator.as_ref().is_some_and(|r| r.deploy.is_some())
-            || self.antenna.as_ref().is_some_and(|a| a.deploy.is_some())
+        self.panel_deploy().is_some() || self.antenna_deploy().is_some()
     }
+
+    /// The deploy animation of its solar panel or folding radiator.
+    pub fn panel_deploy(&self) -> Option<&DeployDef> {
+        self.solar.as_ref().and_then(|s| s.deploy.as_ref()).or(self.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
+    }
+
+    /// The deploy animation of its antenna.
+    pub fn antenna_deploy(&self) -> Option<&DeployDef> {
+        self.antenna.as_ref().and_then(|a| a.deploy.as_ref())
+    }
+
+}
+
+/// Whether parts with these definitions make a craft the player can
+/// control: one of them is a command part. The one rule for a vessel
+/// ([`crate::world::Vessel::controllable`]) and for the editor's document
+/// (the voxel budget of its aerodynamic model, [`crate::aero::doc_shape`]).
+pub fn has_command_part<'a>(defs: impl IntoIterator<Item = Option<&'a PartDef>>) -> bool {
+    defs.into_iter().any(|d| d.is_some_and(|d| d.command))
 }
 
 /// A fuel cell on a two-level controller: it starts when the vessel's

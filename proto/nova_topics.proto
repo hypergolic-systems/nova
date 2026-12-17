@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 26;
+  PROTOCOL_VERSION_CURRENT = 27;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +112,7 @@ enum TopicKind {
   TOPIC_KIND_CATALOG = 6;       // payload: Catalog
   TOPIC_KIND_CRAFT_FILES = 7;   // payload: CraftFiles
   TOPIC_KIND_LAUNCH_SETUP = 8;  // payload: LaunchSetup
+  TOPIC_KIND_EDITOR_AERO = 9;   // payload: EditorAero
   // Vessel scope: id is a vessel id.
   TOPIC_KIND_VESSEL_STRUCTURE = 20;  // payload: VesselStructure
   TOPIC_KIND_VESSEL_TANKS = 21;      // payload: VesselTanks (keyed by part id)
@@ -156,6 +157,7 @@ message TopicData {
     Catalog catalog = 15;
     CraftFiles craft_files = 16;
     LaunchSetup launch_setup = 17;
+    EditorAero editor_aero = 18;
     VesselStructure structure = 20;
     VesselTanks tanks = 21;
     VesselPower power = 22;
@@ -945,6 +947,131 @@ message CraftFileSummary {
   double adapter_diameter = 10;
 }
 
+// ---------------------------------------------------------------------------
+// The editor's aerodynamics (specs/topic-protocol.md §5.13;
+// specs/design/aero.md AERO-19)
+// ---------------------------------------------------------------------------
+
+// A flight condition: Mach number, metres above the launch site's body's
+// radius, and angle of attack in degrees (no sideslip).
+message AeroCondition {
+  double mach = 1;
+  double altitude_m = 2;
+  double alpha_deg = 3;
+}
+
+// EDITOR_AERO: the aerodynamic analysis of the craft open in the editor
+// at the session's condition (SetAeroCondition), in the air of the launch
+// site's body. World scope (id 0). Absent (UNKNOWN) while no document is
+// open. Never a delta: resent whole when the document's revision or the
+// condition changes, never for the same revision and condition twice.
+//
+// Lengths are metres from the nose along the craft's main axis; forces
+// newtons; areas square metres; angles degrees; derivatives per radian
+// (rates non-dimensional), on `reference`.
+message EditorAero {
+  uint64 revision = 1;              // the document revision it is of
+  AeroCondition condition = 2;
+  // At the condition's α, about the first stage's centre of mass at
+  // ignition.
+  double lift_n = 3;
+  double drag_n = 4;
+  double lift_over_drag = 5;        // 0 where there is no drag
+  repeated MachPoint drag_area = 6; // CdA against Mach, α 0
+  repeated AreaPoint area = 7;      // the area distribution, nose first
+  // The α of greatest lift, 0° to 90°; `stalls` false (and the angle 0)
+  // where the lift still rises at 90°. With no wing (`stall_of_body`) it
+  // is the body's crossflow peak, not a wing's stall.
+  double stall_angle_deg = 8;
+  bool stalls = 9;
+  // First stage first; the centre of pressure is at α 0.
+  repeated StageMargin margins = 10;
+  // At `trim_alpha_deg`, as the modes are.
+  AeroDerivatives derivatives = 11;
+  repeated AeroMode modes = 12;
+  AeroReference reference = 13;
+  string problem = 14;              // why there are no figures; "" if there are
+  repeated uint32 unshaped_parts = 15;  // parts with no shape: left out of the body
+  // Whether level flight trims at an α within ±30° (the first stage's
+  // weight at ignition carried by lift); the α the derivatives and modes
+  // are at: the trim's, else the condition's.
+  bool trimmed = 16;
+  double trim_alpha_deg = 17;
+  bool stall_of_body = 18;
+}
+
+message MachPoint {
+  double mach = 1;
+  double drag_area_m2 = 2;
+}
+
+message AreaPoint {
+  double x_m = 1;
+  double area_m2 = 2;
+}
+
+// A stage's centre of mass when it fires and when its propellant is spent,
+// the centre of pressure, and the static margins (cop − com) / length:
+// positive is stable (AERO-14). `stage` is EditorCraft's stage id; 0 for
+// a craft with no stages.
+message StageMargin {
+  uint32 stage = 1;
+  double com_start_m = 2;
+  double com_end_m = 3;
+  double cop_m = 4;
+  double margin_start = 5;
+  double margin_end = 6;
+}
+
+// Against α and β (per radian), against the rates p̂ = pb/2V, q̂ = qc/2V,
+// r̂ = rb/2V, and against Mach (per unit Mach). cz_q is the body-axis
+// normal force (down) against q̂.
+message AeroDerivatives {
+  double cl_alpha = 1;
+  double cd_alpha = 2;
+  double cm_alpha = 3;
+  double cy_beta = 4;
+  double croll_beta = 5;
+  double cn_beta = 6;
+  double cm_q = 7;
+  double croll_p = 8;
+  double cn_r = 9;
+  double cz_q = 10;
+  double cy_p = 11;
+  double cn_p = 12;
+  double cy_r = 13;
+  double croll_r = 14;
+  double cl_mach = 15;
+  double cd_mach = 16;
+  double cm_mach = 17;
+}
+
+// A linear mode about the trimmed flight: an eigenvalue in s⁻¹ (one of a
+// complex pair, imag > 0). Stable where real < 0.
+message AeroMode {
+  string name = 1;
+  double real = 2;
+  double imag = 3;
+}
+
+// The area, chord and span the coefficients are on: the wings' (area, mean
+// aerodynamic chord, span); with no wing, the largest section and the
+// craft's length twice.
+message AeroReference {
+  double area_m2 = 1;
+  double chord_m = 2;
+  double span_m = 3;
+}
+
+// Set the condition EDITOR_AERO is worked out at, for this server session
+// (not saved; default Mach 0.5, 1,000 m, 5°). INVALID_ARGUMENT, and nothing
+// changed: no condition, a Mach number outside 0 to 25, an altitude below
+// 0 or above the launch site's body's atmosphere, an angle of attack
+// outside −90° to 90°. The frame precedes the result.
+message SetAeroCondition {
+  AeroCondition condition = 1;
+}
+
 // LAUNCH_SETUP: the launch being set up in the Launch dialog (design
 // docs/superpowers/specs/2026-12-16-launch-dialog-payloads-design.md §4-§6).
 // World scope (id 0). Absent until a SetLaunchDraft; resent whole when the
@@ -1195,6 +1322,8 @@ message Command {
     // The Launch dialog: the launch being set up, and launching it.
     SetLaunchDraft set_launch_draft = 68;
     LaunchMission launch_mission = 69;
+    // The condition EDITOR_AERO is worked out at.
+    SetAeroCondition set_aero_condition = 70;
   }
 }
 

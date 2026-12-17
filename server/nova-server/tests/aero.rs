@@ -7,7 +7,7 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use common::session::{Session, KSP, UI};
+use common::session::{build_dart, dart_catalog, Session, KSP, UI};
 use nova_aero::build::build;
 use nova_aero::model::Model;
 use nova_proto::control as cp;
@@ -70,30 +70,6 @@ fn by_index(model: &Model) -> Model {
     m
 }
 
-/// Builds the dart in the editor: a nose cone on a probe core, on a tank
-/// and an engine, with two fins on the tank's sides, as KSP's editor
-/// places them (fixtures/make_models.py: each part's origin at its middle).
-fn build_dart(s: &mut Session) {
-    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
-    s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
-    let mut e = Editor::new("Dart");
-    let probe = e.pick("probeCore");
-    let nose = e.add("fixtureNoseCone", probe);
-    e.place(nose, [0.0, 0.4, 0.0], None);
-    let tank = e.add("boosterTank", probe);
-    e.place(tank, [0.0, -1.7, 0.0], None);
-    let engine = e.add("boosterEngine", tank);
-    e.place(engine, [0.0, -3.8, 0.0], None);
-    // A fin's span is along its −X: one as it is on the −X side, one
-    // turned half round Y on the +X side.
-    let left = e.add("fixtureFin", tank);
-    e.place(left, [-0.625, -2.7, 0.0], None);
-    let right = e.add("fixtureFin", tank);
-    e.place(right, [0.625, -2.7, 0.0], None);
-    e.rotate(right, [0.0, 1.0, 0.0, 0.0]);
-    s.report(&mut e);
-}
-
 /// AERO-15: the editor's model of a document and the model of the vessel
 /// it launches are the same, part for part; the vessel's is the one the
 /// server built for it.
@@ -118,12 +94,22 @@ fn editor_equals_flight(s: &mut Session) {
     assert_eq!(by_index(built), by_index(&editor), "AERO-15: editor and flight");
 }
 
-/// AERO-15: a document and the vessel launched from it have the same model.
-/// With a stock install, the slice on its shipped definitions too.
+/// AERO-15: a document and the vessel launched from it have the same model,
+/// a panel that unfolds folded in both (AERO-4). With a stock install, the
+/// slice on its shipped definitions too.
 #[test]
 fn a_launched_vessel_gets_a_model_and_the_editor_the_same_one() {
-    let mut s = session("dart", Catalog::builtin().clone());
+    let mut s = session("dart", dart_catalog());
     build_dart(&mut s);
+    // The panel's folded shape is not its fixed one: the document and the
+    // vessel both take the folded.
+    let doc = s.core.world().editor.clone().unwrap();
+    let panel = doc.parts.iter().find(|p| p.name == "solarPanel").unwrap();
+    let def = panel.def.as_ref().unwrap();
+    assert_ne!(def.shape(ShapeKey::Folded), def.shape(ShapeKey::Fixed));
+    let shape = doc_shape(&doc);
+    let index = doc.parts.iter().filter(|p| !p.loose).position(|p| p.id == panel.id).unwrap();
+    assert_eq!(shape.parts[index].shape.as_ref(), def.shape(ShapeKey::Folded), "the document's panel is folded");
     editor_equals_flight(&mut s);
     // The fins are wings, and each part has its share of the body.
     let v = s.core.world().active_vessel;
@@ -231,8 +217,9 @@ fn a_panel_that_ends_unfolding_is_rebuilt_once_the_interval_has_passed() {
     assert_eq!(serial(&s, v), Some(rebuilt), "nothing changed since: no rebuild");
 }
 
-/// Models are built for materialised vessels only: not for a vessel on
-/// rails far away, and none outside flight.
+/// AERO-5: aerodynamics acts only on vessels under physics, so models are
+/// built for materialised vessels only: not for a vessel on rails far
+/// away, and none outside flight.
 #[test]
 fn nothing_is_built_for_ghosts() {
     let mut s = session("ghosts", Catalog::builtin().clone());

@@ -89,7 +89,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
-| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6), `LAUNCH_SETUP` (§5.12) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
+| World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6), `LAUNCH_SETUP` (§5.12), `EDITOR_AERO` (§5.13) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
 | Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11) | `VESSEL_SUMMARY` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
@@ -422,6 +422,40 @@ LaunchSlot {
 |---|---|---|
 | `SetLaunchDraft { draft }` | Sets the launch being set up; with no `draft`, clears it, and `LAUNCH_SETUP` goes absent (the dialog sends this as it closes). With a launcher other than the draft's, each slot the draft leaves empty is filled with the craft last launched in it from that launcher in this server session (PAY-21; not saved). The frame precedes the result. | `INVALID_ARGUMENT`: more than 1024 payloads. |
 | `LaunchMission { draft }` | Launches the mission: the launcher with a payload craft in each slot, composed into one vessel (`design/payloads.md` PAY-9), named `name` or `default_name`, on the launch pad, its crew chosen as `Launch` chooses it; the game goes to flight. From the space centre a launcher craft file becomes the editor's document, as `OpenCraft` would open it, so that `RevertToEditor` opens it (PAY-16). | `UNAVAILABLE`: not in the space centre or the editor. `REFUSED`, with `problem`'s reason: it cannot be launched; nothing changes. |
+
+### 5.13 The editor's aerodynamics: `EDITOR_AERO`
+
+`TopicRef { kind: EDITOR_AERO, id: 0 }`: world scope. The aerodynamic analysis of the craft open in the editor (`design/aero.md` AERO-19) at a flight condition the player chooses, in the air of the launch site's body. `TopicAbsent { UNKNOWN }` while no document is open, as `EDITOR_CRAFT` is. Never a delta: resent whole when the document's `revision` changes or the condition does, and never twice for the same revision and condition (a save, which changes only `unsaved`, sends nothing here). It is worked out on those changes, never per frame.
+
+```
+AeroCondition { mach, altitude_m, alpha_deg }   // altitude above the body's radius; no sideslip
+EditorAero {
+  revision                 // the EditorCraft.revision it is of
+  condition                // the condition it is at
+  lift_n, drag_n, lift_over_drag   // at the condition's α; L/D 0 where there is no drag
+  drag_area: [MachPoint { mach, drag_area_m2 }]   // drag over dynamic pressure at α 0, at each Mach knot
+  area: [AreaPoint { x_m, area_m2 }]              // cross-section along the craft, nose first
+  stall_angle_deg, stalls, stall_of_body          // the α of greatest lift, 0° to 90°
+  margins: [StageMargin { stage, com_start_m, com_end_m, cop_m, margin_start, margin_end }]
+  trimmed, trim_alpha_deg  // level flight at the condition; the α the derivatives and modes are at
+  derivatives: AeroDerivatives
+  modes: [AeroMode { name, real, imag }]
+  reference: AeroReference { area_m2, chord_m, span_m }
+  problem                  // why there are no figures; "" if there are (display text)
+  unshaped_parts: [part id]   // parts with no shape, left out of the body
+}
+```
+
+- **The same as flight** (AERO-15). The model is the one the craft flies on once launched: its parts as they are launched (a panel, folding radiator or antenna that unfolds is folded), its shape the parts' meshes. The air is the server's for the launch site's body at `altitude_m` (density, speed of sound, temperature), gravity the body's there. Lift and drag are taken about the first stage's centre of mass at ignition.
+- **Lengths** are metres from the nose along the craft's main axis. Forces are newtons, areas square metres, angles degrees.
+- **Margins** (AERO-14): one per stage of `EditorCraft.stages` that fires, in firing order (`stage` its id; a craft with no stage has one, stage 0, of the craft as launched). The centre of mass when the stage has fired (after what it drops) and when its propellant is spent, as the editor's burn (§5.4, *Previews*) finds them; the centre of pressure at the condition's Mach number and α 0; the margin `(cop − com) / length`, positive where the craft is stable.
+- **Stall.** `stalls` is false, and the angle 0, where the lift still rises at 90°. With no wing on the craft (`stall_of_body`), the angle is where the body's own lift peaks, not a wing's stall.
+- **Trim, derivatives and modes.** `trimmed` says whether some α within ±30° makes lift carrying the first stage's weight at ignition; `trim_alpha_deg` is that α, or the condition's where there is none. The derivatives (against α and β per radian, against the non-dimensional rates `p̂ = pb/2V`, `q̂ = qc/2V`, `r̂ = rb/2V`, and against Mach) and the linear modes (eigenvalues in s⁻¹, one of each complex pair; stable where `real < 0`) are at that α, on `reference`: the wings' area, mean chord and span, or with no wing the largest section and the craft's length.
+- **No figures** (`problem`, every figure zero and every list empty): the craft has no parts; no part of it has a shape; the launch site's body has no atmosphere ("Eve has no atmosphere" names the body); the craft cannot be launched (the reason `EditorCraft.problem` gives). A part with no shape is listed in `unshaped_parts` and the rest has its figures.
+
+| Command | Effect | Refusals |
+|---|---|---|
+| `SetAeroCondition { condition }` | Sets the condition the analysis is at, for this server session: not part of the document or its file, not saved. The default is Mach 0.5, 1,000 m, 5°. The frame precedes the result; a condition that is already set sends no frame. | `INVALID_ARGUMENT`, and nothing changed: no condition; a Mach number outside 0 to 25; an altitude below 0 or above the top of the launch site's body's atmosphere; an angle of attack outside −90° to 90°. The message says which, in the player's terms ("Mach 30 is outside 0 to 25"). |
 
 ## 6. Time-varying values
 

@@ -284,3 +284,50 @@ pub fn build_on_nodes(s: &mut Session, name: &str, parts: &[(&str, Option<(usize
     }
     ids
 }
+
+
+/// The fixture catalogue with its solar panel made one that unfolds in
+/// half a second, folded a shape of its own: the panel at half its size
+/// (a part that changes shape, aero Decision 12, AERO-4).
+pub fn dart_catalog() -> Catalog {
+    use nova_server::catalog::{DeployDef, PartDef};
+    use nova_server::meshes::ShapeKey;
+    use std::sync::Arc;
+    let mut catalog = Catalog::builtin().clone();
+    let mut panel = PartDef::clone(catalog.part("solarPanel").unwrap());
+    panel.solar.as_mut().unwrap().deploy = Some(DeployDef { animation: "deploy".into(), retractable: true, seconds: Some(0.5) });
+    let mut folded = PartDef::clone(&panel).shape(ShapeKey::Fixed).expect("the panel has a shape").as_ref().clone();
+    for v in &mut folded.vertices {
+        *v = v.map(|c| c * 0.5);
+    }
+    panel.shapes.insert(ShapeKey::Folded, Arc::new(folded));
+    catalog.insert_part_for_test(Arc::new(panel));
+    catalog
+}
+
+/// Builds the dart in the editor: a nose cone on a probe core, on a tank
+/// and an engine, with two fins on the tank's sides and a solar panel on
+/// its front, as KSP's editor places them (fixtures/make_models.py: each
+/// part's origin at its middle). On [`dart_catalog`] the panel unfolds.
+pub fn build_dart(s: &mut Session) {
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
+    let mut e = Editor::new("Dart");
+    let probe = e.pick("probeCore");
+    let nose = e.add("fixtureNoseCone", probe);
+    e.place(nose, [0.0, 0.4, 0.0], None);
+    let tank = e.add("boosterTank", probe);
+    e.place(tank, [0.0, -1.7, 0.0], None);
+    let engine = e.add("boosterEngine", tank);
+    e.place(engine, [0.0, -3.8, 0.0], None);
+    // A fin's span is along its −X: one as it is on the −X side, one
+    // turned half round Y on the +X side.
+    let left = e.add("fixtureFin", tank);
+    e.place(left, [-0.625, -2.7, 0.0], None);
+    let right = e.add("fixtureFin", tank);
+    e.place(right, [0.625, -2.7, 0.0], None);
+    e.rotate(right, [0.0, 1.0, 0.0, 0.0]);
+    let panel = e.add("solarPanel", tank);
+    e.place(panel, [0.0, -1.2, 0.625], None);
+    s.report(&mut e);
+}

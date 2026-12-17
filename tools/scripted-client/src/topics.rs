@@ -60,6 +60,8 @@ pub struct TopicProbe {
     pub craft_files: Option<tp::CraftFiles>,
     /// The launch being set up, as last sent.
     pub launch_setup: Option<tp::LaunchSetup>,
+    /// The editor's aerodynamic analysis (EDITOR_AERO).
+    pub editor_aero: Option<tp::EditorAero>,
     /// How many VesselOrbit frames have arrived for each vessel.
     pub orbit_frames: BTreeMap<u32, u32>,
 
@@ -133,6 +135,7 @@ impl TopicProbe {
                 catalog: None,
                 craft_files: None,
                 launch_setup: None,
+                editor_aero: None,
                 orbit_frames: BTreeMap::new(),
                 results: BTreeMap::new(),
                 messages: Vec::new(),
@@ -373,6 +376,7 @@ impl TopicProbe {
             Some(topic_data::Payload::Catalog(c)) => self.catalog = Some(c.clone()),
             Some(topic_data::Payload::CraftFiles(c)) => self.craft_files = Some(c.clone()),
             Some(topic_data::Payload::LaunchSetup(l)) => self.launch_setup = Some(l.clone()),
+            Some(topic_data::Payload::EditorAero(a)) => self.editor_aero = Some(a.clone()),
             None => return,
         }
         self.states.insert(key, TopicState::Live);
