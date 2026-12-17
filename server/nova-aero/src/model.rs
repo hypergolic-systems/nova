@@ -8,7 +8,8 @@ use crate::body::body_coeffs;
 use crate::curve::MachCurve;
 use crate::geometry::{PartShape, Pose, MAX_TRIANGLES_PER_VESSEL, V3};
 use crate::sections::sections;
-use crate::voxel::{exposure, voxelise, Grid, VoxelPart};
+use crate::voxel::{exposure, voxelise, Exposure, Grid, VoxelPart};
+use crate::wing::wing_coeffs;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -146,9 +147,44 @@ impl BodyCoeffs {
     }
 }
 
-/// A wing's coefficients (Task 5).
+/// A wing panel's coefficients (AERO-10..AERO-12; study §5.A–§5.E, built by
+/// [`crate::wing::wing_coeffs`]). Vectors and points are in the part's own
+/// axes. Every curve is a coefficient on the panel's area: the evaluator
+/// takes lift as `CL·q·area_m2` and drag as `CD·q·area_m2`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct WingCoeffs;
+pub struct WingCoeffs {
+    /// The panel's normal (its lifting direction at positive α).
+    pub normal: V3,
+    /// Along the chord, toward the leading edge.
+    pub chord: V3,
+    /// Along the span, root to tip.
+    pub span: V3,
+    pub area_m2: f64,
+    /// The mean aerodynamic chord, the length the profile drag's Reynolds
+    /// number is taken on.
+    pub mac_m: f64,
+    /// The half-wing's aspect ratio, reflected across the body (Decision 9).
+    pub aspect_ratio: f64,
+    /// The share of the angle of attack the wings ahead leave (Decision 10).
+    pub downwash_factor: f64,
+    /// The share of the panel the air reaches (Decision 10).
+    pub exposure: f64,
+    /// The subsonic lift slope `CLα`, per radian.
+    pub lift_slope_per_rad: MachCurve,
+    /// The angle of attack the panel stalls past, radians.
+    pub stall_angle_rad: MachCurve,
+    /// The zero-lift wave drag coefficient.
+    pub wave_drag: MachCurve,
+    /// The induced drag factor: `CDi = induced_factor·CL²`.
+    pub induced_factor: MachCurve,
+    /// FAR's supersonic leading-edge factor on the shock-expansion normal
+    /// force.
+    pub k_le: MachCurve,
+    /// The aerodynamic centre below the transonic blend (quarter MAC) and
+    /// above it (half MAC).
+    pub ac_subsonic: V3,
+    pub ac_supersonic: V3,
+}
 
 /// One part's model.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +227,7 @@ pub struct Model {
 struct Body {
     grid: Grid,
     coeffs: Vec<BodyCoeffs>,
+    exposures: Vec<Exposure>,
     length_m: f64,
     axis: V3,
     area: Vec<(f64, f64)>,
@@ -217,6 +254,7 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
     Body {
         grid,
         coeffs,
+        exposures,
         length_m: s.length_m,
         axis,
         area,
@@ -228,11 +266,20 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
 /// depends on the shape only, so a server may keep it for each part and
 /// shape state across rebuilds and hand it to [`build_with`].
 pub fn alone(shape: &PartShape) -> BodyCoeffs {
+    alone_and_wetted(shape).0
+}
+
+/// [`alone`], with the part's wetted area by itself (the measure of a
+/// wing's exposure, Decision 10).
+fn alone_and_wetted(shape: &PartShape) -> (BodyCoeffs, f64) {
     let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS);
-    body.coeffs
+    let wetted = body.exposures.first().map_or(0.0, |e| e.wetted_m2);
+    let coeffs = body
+        .coeffs
         .into_iter()
         .next()
-        .unwrap_or_else(BodyCoeffs::none)
+        .unwrap_or_else(BodyCoeffs::none);
+    (coeffs, wetted)
 }
 
 /// The vessel's model (Decisions 3, 8, 11, 19): its parts voxelised
@@ -244,10 +291,16 @@ pub fn alone(shape: &PartShape) -> BodyCoeffs {
 /// after it, is left out. A part left out, one with no shape (or an empty
 /// one), and one the voxeliser leaves out ([`Grid::left_out`]) is named in
 /// [`Model::unshaped`] and has no body (`body` and `alone` are
-/// [`BodyCoeffs::none`]; it keeps its canopy, and in Task 5 its wing).
+/// [`BodyCoeffs::none`]; it keeps its canopy and its wing, whole).
 /// Each shaped part's `alone` is [`alone`] of its shape, worked out once
 /// for each distinct shape (parts sharing one `Arc`, as symmetric copies
 /// do, share it).
+///
+/// A part with a `[wing]` is voxelised as any part, and has its wing's
+/// coefficients besides ([`crate::wing::wing_coeffs`]): they depend on the
+/// vessel (half-wings, downwash, exposure), so they are built every time;
+/// a shaped wing's wetted area alone, for its exposure, is measured as its
+/// `alone` is, even where `known` gives the coefficients.
 pub fn build(vessel: &VesselShape) -> Model {
     build_with(vessel, &|_| None)
 }
@@ -307,18 +360,33 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<BodyCoef
 
     // Each distinct shape's `alone`, once; looked up by the `Arc`'s address
     // only, so the order of the map plays no part in the result.
-    let mut alone_of: BTreeMap<*const PartShape, BodyCoeffs> = BTreeMap::new();
+    let mut alone_of: BTreeMap<*const PartShape, (BodyCoeffs, f64)> = BTreeMap::new();
+    let mut alone_wetted = vec![0.0; vessel.parts.len()];
     let mut parts = Vec::with_capacity(vessel.parts.len());
     let mut unshaped = Vec::new();
     for (i, (part, coeffs)) in vessel.parts.iter().zip(body.coeffs).enumerate() {
         let (exposed_faces_m2, wetted_m2) = faces[i];
         let (body, alone_coeffs) = if shaped[i] {
-            let alone_coeffs = match (known(i), &part.shape) {
-                (Some(c), _) => c,
-                (None, Some(shape)) => alone_of
+            let is_wing = part.wing.is_some();
+            let mut by_itself = |shape: &Arc<PartShape>| {
+                alone_of
                     .entry(Arc::as_ptr(shape))
-                    .or_insert_with(|| alone(shape))
-                    .clone(),
+                    .or_insert_with(|| alone_and_wetted(shape))
+                    .clone()
+            };
+            let alone_coeffs = match (known(i), &part.shape) {
+                (Some(c), Some(shape)) if is_wing => {
+                    alone_wetted[i] = by_itself(shape).1;
+                    c
+                }
+                (Some(c), _) => c,
+                (None, Some(shape)) => {
+                    let (c, wetted) = by_itself(shape);
+                    if is_wing {
+                        alone_wetted[i] = wetted;
+                    }
+                    c
+                }
                 (None, None) => BodyCoeffs::none(),
             };
             (coeffs.into_part(&part.pose), alone_coeffs)
@@ -336,6 +404,10 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<BodyCoef
             wetted_m2,
             shielded: shaped[i] && wetted_m2 <= 0.0,
         });
+    }
+    let wings = wing_coeffs(vessel, body.axis, &body.exposures, &alone_wetted);
+    for (p, w) in parts.iter_mut().zip(wings) {
+        p.wing = w;
     }
     Model {
         reference_length_m: body.length_m,
@@ -821,6 +893,58 @@ mod tests {
         assert!(!model.parts[0].shielded);
         assert_eq!(model.parts[0].body, BodyCoeffs::none());
         assert_eq!(model.parts[0].alone, BodyCoeffs::none());
+    }
+
+    /// AERO-3 with AERO-10: a wing inside a fairing has no exposure, and
+    /// keeps the rest of its coefficients; one on the outside of the same
+    /// body has nearly all of its own.
+    #[test]
+    fn a_wing_inside_a_fairing_has_no_exposure() {
+        let fin = WingPlanform {
+            span_m: 0.6,
+            root_chord_m: 0.5,
+            tip_chord_m: 0.5,
+            sweep_deg: 0.0,
+            incidence_deg: 0.0,
+            root_offset_m: [0.0; 3],
+            mirrored: false,
+        };
+        let wing_at = |x: f64| AeroPart {
+            wing: Some(fin.clone()),
+            ..part(
+                2,
+                Some(plate(0.6, 0.5, 0.04)),
+                at(0.0).then(&Pose {
+                    position: [x, 0.0, 0.0],
+                    ..Pose::IDENTITY
+                }),
+            )
+        };
+        let inside = build(&vessel(vec![
+            part(1, Some(cylinder(1.0, 6.0, 64)), at(0.0)),
+            wing_at(0.3),
+        ]));
+        let w = inside.parts[1].wing.as_ref().expect("a wing");
+        assert_eq!(w.exposure, 0.0);
+        assert!(w.lift_slope_per_rad.at(0.0) > 0.0);
+        assert!(inside.parts[1].shielded);
+        let outside = build(&vessel(vec![
+            part(1, Some(cylinder(1.0, 6.0, 64)), at(0.0)),
+            wing_at(-1.0),
+        ]));
+        let w = outside.parts[1].wing.as_ref().expect("a wing");
+        eprintln!("outside: exposure {}", w.exposure);
+        assert!(w.exposure > 0.8 && w.exposure <= 1.0, "{}", w.exposure);
+        // A wing with no shape keeps its lift whole (Review Focus 1).
+        let unshaped = build(&vessel(vec![
+            part(1, Some(cylinder(1.0, 6.0, 64)), at(0.0)),
+            AeroPart {
+                shape: None,
+                ..wing_at(-1.0)
+            },
+        ]));
+        assert_eq!(unshaped.unshaped, vec![2]);
+        assert_eq!(unshaped.parts[1].wing.as_ref().unwrap().exposure, 1.0);
     }
 
     /// A 50-part vessel of 4 distinct shapes (`cargo test --release -p

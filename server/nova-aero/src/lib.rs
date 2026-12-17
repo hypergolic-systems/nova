@@ -10,6 +10,7 @@
 //!   the outside air); what of each part the flow touches.
 //! - [`sections`]: the area distribution along a vessel; its wave, pressure and base drag.
 //! - [`body`]: each part's share of the body model, from the sections.
+//! - [`wing`]: wing panels from their planforms: lift slope, stall, drag, interaction.
 //! - [`model`]: a vessel's aerodynamic model and its build.
 
 pub mod body;
@@ -19,3 +20,4 @@ pub mod geometry;
 pub mod model;
 pub mod sections;
 pub mod voxel;
+pub mod wing;
