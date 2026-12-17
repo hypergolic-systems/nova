@@ -215,7 +215,7 @@ What the Nova module does in KSP, and what crosses the protocol. "Server → cli
 | `decoupler-radial`, `decoupler-omni` | Separates as a stack decoupler does, with a direction and one or two joints | `Separate`; the impulse direction | – |
 | `engine-plate` | Applies the node set the craft chose; scales the shroud | variant / node set in the vessel definition | attach nodes per set in `ReportInstall` |
 | `variants` | Calls stock's `ModulePartVariants.SetVariant` (kept, with its editor UI off) from the vessel definition | variant name per part in the structure | which variants exist, with nodes |
-| `parachute` | Runs deployment and animation; decides *when* (pressure, altitude, speed: KSP physics); its drag is the canopy's in the server's aerodynamic model (`design/aero.md` AERO-15) | armed / cut, min pressure and deploy altitude settings | events: semi-deployed, deployed, cut, destroyed |
+| `parachute` | Runs deployment and animation; decides *when* (pressure, altitude, speed: KSP physics); its drag is the canopy's in the server's aerodynamic model (`design/aero.md` AERO-16) | armed / cut, min pressure and deploy altitude settings | events: semi-deployed, deployed, cut, destroyed |
 | `deploy` | Samples the animation at the server's fraction | a `Ramp` per deployable (position, rate, bounds) | breakage (`PartDestroyed` or a "deployable broken" event) |
 | `solar-deploy` | As `deploy`, plus aims the pivot at the sun (pure rendering) | deploy ramp | sun exposure fraction where part shadowing matters |
 | `control-surface` | Rotates the surface's transform to the deflection it is sent; its forces are the server's aerodynamic model's (`architecture.md` §5.8) | deflection per surface; flap and spoiler settings, authority | – |
@@ -415,26 +415,26 @@ power_w = 40
 [parachute]                       # NEW. (5 + the kerbal's)
 min_pressure_atm = 0.04
 deploy_altitude_m = 1000
-canopy_area_m2 = 50               # deployed (design/aero.md AERO-15)
+canopy_area_m2 = 50               # deployed (design/aero.md AERO-16)
 drag_coefficient = 0.8
 semi_deployed_fraction = 0.02     # share of the full drag while semi-deployed
-max_deploy_q_pa = 5000            # deployed above this dynamic pressure, it tears (AERO-16)
+max_deploy_q_pa = 5000            # deployed above this dynamic pressure, it tears (AERO-17)
 
-[wing]                            # NEW. Wings, fins, control surfaces (design/aero.md AERO-9..AERO-12)
+[wing]                            # NEW. Wings, fins, control surfaces (design/aero.md AERO-10..AERO-13)
 span_m = 4                        # of this part's panel, root to tip
 root_chord_m = 2
 tip_chord_m = 1
 sweep_deg = 25                    # of the quarter-chord line
 incidence_deg = 0
 thickness_ratio = 0.08
-max_load_pa = 20000               # aerodynamic load per area of wing it breaks at (AERO-16)
+max_load_pa = 20000               # aerodynamic load per area of wing it breaks at (AERO-17)
 [wing.control]                    # a control surface: the moving share of the panel
 chord_fraction = 0.3
 range_deg = 15
 flap_positions_deg = []           # a flap's settings; empty for none
 spoiler = false
 
-[aero]                            # NEW, optional. Any part's aerodynamic strength (AERO-16)
+[aero]                            # NEW, optional. Any part's aerodynamic strength (AERO-17)
 max_force_n = 200000
 
 [[variant]]                       # NEW. Only variants that change simulation facts. (12 change mass, 7 cost)
@@ -478,7 +478,7 @@ Decided by the owner, 2026-12-10:
 | 14 | **The pod and core batteries** (§7): were the old per-class sizes deliberate? | Yes, by the old repository's commits (§7). |
 | 15 | **The parts the old design removed** (§1): still removed? | Hide them in the client until jets and separators have a design. |
 | 16 | **Ablator.** Server store drained by a client report, or KSP-side part state the server only saves? | Server store, client reports mass lost per frame while ablating. |
-| 17 | **Parachute drag**: *answered* by `design/aero.md` AERO-15: the canopy's area and drag coefficient in the definition, in the server's aerodynamic model; deployment state and timing on the server. | – |
+| 17 | **Parachute drag**: *answered* by `design/aero.md` AERO-16: the canopy's area and drag coefficient in the definition, in the server's aerodynamic model; deployment state and timing on the server. | – |
 | 18 | **Career data** (`TechRequired`, `entryCost`, `cost`). Server definitions, or reported by KSP? | Reported by KSP (§2) until Nova has its own tech tree. |
 | 19 | **ReStock Plus definitions on an install without it**: each is a "part not loaded" warning. | Downgrade "part not loaded" from a warning for definitions under a directory named for a mod that is not installed, or ship them apart. |
 | 20 | **Variants with `ModulePartVariants` stripped.** Parts that switch model objects by variant (the Swivel's shroud, truss mount and bare variants among them) may show every variant at once if the prefab is left with every object active. | – (§8.3 keeps `ModulePartVariants` as the mechanism that swaps meshes.) |

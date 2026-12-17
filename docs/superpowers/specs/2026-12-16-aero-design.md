@@ -30,7 +30,7 @@ evaluation each physics frame), drawn across Nova's process boundary:
                                      ─► aerodynamic model: per part, coefficient  ──► evaluate in KSP's flow at
  Nova definitions ([wing],           tables against Mach, α, β (and Re), with        each part, with control
  [parachute], [aero])      ───────►  the point each acts at                         deflections; AddForce
-                                     ─► editor analysis (AERO-18)                     ─► loads past strength break
+                                     ─► editor analysis (AERO-19)                     ─► loads past strength break
                                                                                          the part (a break-up event)
 ```
 
@@ -63,7 +63,7 @@ aerodynamics soonest. Rejected because:
 
 **Aerodynamics on rails** (aerobraking and aerocapture under warp from the
 same model) is not a requirement: with no physics, a craft that would tumble
-or break up in the air would aerobrake whole on rails. AERO-4 leaves a vessel
+or break up in the air would aerobrake whole on rails. AERO-5 leaves a vessel
 on rails without drag; `architecture.md` §13 item 4 stays open.
 
 ## FAR as reference, not dependency
@@ -75,8 +75,16 @@ words and equations with `file:line` citations into FAR at commit
 `79eb411b`, and no code. FAR is also the **oracle**: a harness install with
 FAR and ModuleManager flies and analyses the same craft as Nova, and Nova's
 coefficients are checked against FAR's (as `stock-census` checks Nova's
-delta-v against stock's). Where Nova departs from FAR on purpose, the
-departure is a design decision written down, not a tolerance widened.
+delta-v against stock's). FAR is also the **gameplay reference**: KSP's
+parts are made to look good, not to satisfy the area rule, and craft are
+built like LEGO, so the air treats a craft as if it were well faired
+(AERO-1), and FAR's magnitudes are tuned for that. Where FAR's
+arithmetic shapes what a player feels, Nova keeps it, even where a textbook
+would differ; Nova departs from FAR only for clear bugs with no gameplay
+purpose (a discontinuity, a jump, a NaN, a sign that makes physics push the
+wrong way, a result that depends on evaluation order or on how the craft
+lies in the voxel grid). Each departure is a design decision written down
+(the implementation plan's audit), not a tolerance widened.
 
 ## FAR's algorithms
 
@@ -122,14 +130,16 @@ FAR runs two models side by side (study, "Overall architecture"):
 The study also lists what reads as wrong in FAR (§10.2–§10.4), among them
 subsonic body skin friction about N times too small (N the slice count), a
 transonic blend whose weight has the wrong sign, a sign-reversed rotation
-term, and doubled sweep corrections. Each is a test case for Nova's model,
-not something to reproduce: where Nova and FAR disagree on one of these, the
-oracle comparison records it as FAR's.
+term, and doubled sweep corrections. Each is judged by what a player feels:
+the small subsonic friction, the transonic blend and the doubled sweep
+correction shape FAR's flight and are kept; the reversed rotation term,
+which drives a rotation instead of damping it, is fixed. The plan's audit
+gives the verdict on every one.
 
 ## The model
 
-Nova keeps FAR's structure and builds its physics from the literature FAR
-cites, not from FAR's code (study §10.5):
+Nova keeps FAR's structure and FAR's tuning (above), writing its own code
+from the study's statement of FAR's arithmetic:
 
 - **Shape.** Voxelisation of the vessel from the parts' meshes (KSP's model
   files, assembled as KSP reports) and poses, on a budget of voxels per
@@ -138,37 +148,41 @@ cites, not from FAR's code (study §10.5):
   with partial fill at the surface and each part's exposed area measured on
   its triangles. Ownership of a voxel by part, so that each
   part's exposed area is known; a part with no exposed face is shielded
-  (AERO-2). Opened cargo bays and shed fairings change the reported
+  (AERO-3). Opened cargo bays and shed fairings change the reported
   assembly of their parts (their states), not a rule.
 - **Sections.** The main axis, slices, area, centroid and flatness per
-  slice, smoothing and the second derivative of the area as in FAR.
-- **Drag.** Skin friction as Cf(Re, M) × form factor × wetted area per
-  part, from the textbook laws (AERO-5); pressure and base drag (AERO-6);
-  wave drag at the actual Mach number from the area distribution (the
-  near-field slender-body pressure, or the von Kármán integral where the
-  shape is slender enough), not a Mach-1 value scaled by 1/β (AERO-7). The
-  critical Mach number from fineness as FAR has it, as a first cut.
+  slice, smoothing and the second derivative of the area as in FAR. The
+  smoothing (a Gaussian of 1.5 % of the length) is what makes joints and
+  small steps cheap (AERO-1).
+- **Drag.** Skin friction as FAR has it: its laminar and turbulent laws on
+  a reference-temperature Reynolds number, the form factor, the wetted area,
+  and its small share below Mach 1 (AERO-6); pressure and base drag with
+  FAR's clamps on small area changes (AERO-7); the sonic drag from the
+  near-field slender-body pressure at Mach 1.2 and its fall as 1/β toward
+  Newtonian drag, as FAR computes them (AERO-8). The critical Mach number
+  from fineness as FAR has it.
 - **Body lift.** Slender-body normal force and viscous crossflow per slice,
-  with flatness (AERO-8); moments with textbook non-dimensional damping.
-- **Wings.** From `[wing]` (span, root and tip chord, sweep, incidence,
-  thickness; `part-data.md` §9.2), not guessed from the mesh: the
-  DATCOM/Helmbold lift slope, the supersonic lift, stall with hysteresis
-  (AERO-10), induced drag with an Oswald factor (AERO-11). A wing is also
+  with flatness (AERO-9); moments and damping as FAR has them.
+- **Wings.** From `[wing]` (span, root and tip chord, sweep, incidence;
+  `part-data.md` §9.2), not guessed from the mesh: FAR's wing model, the
+  DATCOM/Helmbold lift slope, the shock-expansion supersonic lift on FAR's
+  4.8 % section, stall with hysteresis
+  (AERO-11), induced drag with an Oswald factor (AERO-12). A wing is also
   a body: its voxels give its share of skin friction and volume wave drag,
   and its definition gives lift. A whole wing's aspect ratio is found from
   the panels' joints in the vessel's structure (the part tree, which the
   server has), not by raycasts.
 - **Interaction.** Downwash and shielding between wings from their
-  positions in the vessel's frame (AERO-11), worked out in the build.
+  positions in the vessel's frame (AERO-12), worked out in the build.
 - **Coefficients.** For each part, tables against Mach, α and β, with the
   Reynolds dependence of skin friction kept as a separate factor, and the
   point each force acts at; a model is a set of these and nothing else, so
   the evaluator is small (a table look-up and a sum).
-- **Stability (AERO-13, AERO-18).** The static model evaluated by the
+- **Stability (AERO-14, AERO-19).** The static model evaluated by the
   server: trim, the centre of pressure, the static margin over the stages,
   derivatives by central differences, and the linear longitudinal and
   lateral modes from them.
-- **Loads (AERO-16).** Each part's load against its strength (definition),
+- **Loads (AERO-17).** Each part's load against its strength (definition),
   evaluated with the forces; a part past it breaks off.
 
 ## Protocol
@@ -219,7 +233,7 @@ cites, not from FAR's code (study §10.5):
   stop drag on parts Nova does not simulate).
 - Stock's part-thermal model reads drag cube areas (`part.exposedArea`,
   `radiativeArea`, the convection area in `FlightIntegrator`). Until heating
-  is decided (AERO-17), the client writes those areas from the server's
+  is decided (AERO-18), the client writes those areas from the server's
   model (each part's wetted and exposed area) so that stock's heating sees
   the same shape as Nova's drag.
 - Each physics frame, for each simulated part: the velocity of the part
@@ -236,12 +250,12 @@ cites, not from FAR's code (study §10.5):
   the evaluator is shared with the scripted client, which it is):
   voxelisation, the area distribution, drag, body lift, wings, the model and
   its evaluator, the stability analysis.
-- Rebuilt when a vessel's shape changes (AERO-3); the build is a worker
+- Rebuilt when a vessel's shape changes (AERO-4); the build is a worker
   pool task, keyed by vessel like a resource group's advance, merged in id
   order.
-- The editor's analysis (AERO-18) is a preview like delta-v: recomputed when
+- The editor's analysis (AERO-19) is a preview like delta-v: recomputed when
   the document's revision changes, served on `EDITOR_CRAFT` (or a topic of
-  its own), never per frame. In flight, AERO-19's figures are computed by
+  its own), never per frame. In flight, AERO-20's figures are computed by
   the server from the frame's kinematics and the model, on a vessel topic.
 - Rebuilds are rate-limited as FAR's are (study §1.6): a shape change marks
   the vessel, and the build runs at most once per interval of simulated time.
@@ -252,20 +266,25 @@ cites, not from FAR's code (study §10.5):
 
 ## Validation
 
-- **Analytic shapes**, no FAR needed: a Sears-Haack body's wave drag against
-  its closed form; a flat plate's skin friction against the laminar
-  (Blasius) and turbulent (Schlichting) laws; an elliptic wing's lift slope
-  and induced drag against lifting-line theory; a cylinder's area
+- **Analytic shapes**, no FAR needed, where FAR's arithmetic is the
+  textbook's: a flat plate's skin friction against FAR's laws; an unswept
+  wing's lift slope against lifting-line theory; a cylinder's area
   distribution against πr². These are invariants as `solver-spec.md` §8
   asks: properties, not example outcomes.
+- **Forgiveness** (AERO-1): a stack with a slightly narrower tank in
+  it has nearly the drag of a smooth one; the same stack with a flat top
+  instead of a nose cone has at least twice it.
 - **Invariants of the model**: a craft symmetric about a plane makes no side
   force or rolling moment at zero sideslip; adding a part entirely inside a
-  fairing changes nothing (AERO-2); three tanks stacked equal one long tank;
+  fairing changes nothing (AERO-3); three tanks stacked equal one long tank;
   coefficients are continuous across Mach 1 and across stall entry; the
   model is the same bytes on any number of workers.
-- **Against FAR**, on a harness install with FAR: per craft, CdA against
-  Mach, CLα, the static margin, and the area distribution. Departures are
-  designed (above) or bugs.
+- **Against FAR**, on a harness install with FAR: FAR is the magnitude
+  reference on stock craft. Per craft (a rocket and a simple spaceplane),
+  CdA against Mach, CLα, the centre of pressure and the static margin agree
+  with FAR's within a gameplay tolerance (drag within a quarter, lift slope
+  within a fifth, the centre of pressure within a twentieth of the length).
+  A figure outside it is a bug in Nova or a departure the owner decides.
 - **In flight**: a KSP-in-the-loop scenario flies a craft on Nova's model and
   checks its deceleration against the model evaluated by the server for the
   reported state; the scripted client flies the same craft through the
@@ -277,15 +296,15 @@ cites, not from FAR's code (study §10.5):
 |---|---|---|
 | 1 | Part meshes: KSP's assembly reported, its `.mu` files read by the server; the atmosphere in `BodyDef`; vessel voxelisation and area distribution; drag and body lift; the editor's analysis (drag against Mach, area distribution, centre of pressure, static margin). Stock's aerodynamics still flies. | none |
 | 2 | Wings from `[wing]` definitions (lift slope, stall, induced drag, interaction); the model sent to KSP and evaluated there, stock's drag and lift off; the scripted client on the same model; parachutes from `[parachute]`. | yes |
-| 3 | Control surfaces through the server's attitude allocation; flaps and spoilers as server settings; aerodynamic loads breaking parts; AERO-19's flight figures. | yes |
-| Later | Heating from the same flow (AERO-17), if decided. | |
+| 3 | Control surfaces through the server's attitude allocation; flaps and spoilers as server settings; aerodynamic loads breaking parts; AERO-20's flight figures. | yes |
+| Later | Heating from the same flow (AERO-18), if decided. | |
 
 Phase 1 is all Rust, testable with no KSP, and checked against FAR before
 anything that flies depends on it.
 
 ## Open questions
 
-1. Heating (AERO-17): the server's flow, or KSP's thermal model fed the
+1. Heating (AERO-18): the server's flow, or KSP's thermal model fed the
    server's areas?
 2. Shape budget: how many triangles a part may have (meshes are read
    whole), and what voxel count per vessel (FAR's: 250,000 for a controllable vessel,
@@ -294,6 +313,6 @@ anything that flies depends on it.
 3. Shapes for parts changing shape continuously (a robotic hinge):
    recomputing per change, or excluded.
 4. Whether a part's aerodynamic strength is written into each unit when it
-   is built (AERO-16, `game-design.md` §5.2).
-5. Topics for AERO-18 and AERO-19 (`topic-protocol.md`), and their
+   is built (AERO-17, `game-design.md` §5.2).
+5. Topics for AERO-19 and AERO-20 (`topic-protocol.md`), and their
    presentation (`ui-design.md`).

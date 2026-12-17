@@ -37,7 +37,7 @@ Radiators, the heat bus, RTG and ion-engine heat: [`design/thermal.md`](design/t
 Mostly settled in [`architecture.md`](architecture.md); a spec states it in the player's terms. Started in [`design/vessels.md`](design/vessels.md), which so far holds only break-up and what the player flies next (VES-1).
 - Settled: the tracking station is stock's; Nova's UI never tracks moving 3D positions. A layer over it (hover cards) is a design issue.
 - Settled: a background vessel's resources may lag the clock only while no UI is subscribed to them and nothing else is changing them, and an event that should stop time warp is never passed.
-- Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or model drag? (`architecture.md` §13 item 4, `design/aero.md` AERO-4.) Drag on rails would come from the server's aerodynamic model, but an unstable craft that would break up under physics would then aerobrake whole on rails; it is not a requirement.
+- Open: a background vessel in an atmosphere: follow its orbit to impact (provisional), destroy it below about 1 kPa as stock does, or model drag? (`architecture.md` §13 item 4, `design/aero.md` AERO-5.) Drag on rails would come from the server's aerodynamic model, but an unstable craft that would break up under physics would then aerobrake whole on rails; it is not a requirement.
 - Open: which vessels are materialised: by distance from the active vessel, 2.3 km in and 2.5 km out? (`architecture.md` D22.)
 - Open: which events are critical enough to stop warp? (`architecture.md` §13 item 10.)
 - Open: background simulation on the workers, run ahead of the clock to a proven horizon? (`architecture.md` §13 item 10.)
