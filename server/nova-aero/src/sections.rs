@@ -5,8 +5,9 @@
 //! The vessel's voxels are cut into slices one cell thick across its main
 //! axis, nose first. Each slice has its area, centroid and flatness, and its
 //! share among the parts (Decision 8). Wave drag is the von Kármán
-//! slender-body integral over the smoothed area distribution: of the normal
-//! cuts at Mach 1, of the oblique Mach-plane cuts above it.
+//! slender-body integral over the faired (AERO-1) and smoothed area
+//! distribution: of the normal cuts at Mach 1, of the oblique Mach-plane cuts
+//! above it.
 //!
 //! Everything here reads only the grid's fields (`fill` through
 //! [`Grid::solid`], `owner`, `surface`), never the triangles it was filled from.
@@ -76,6 +77,12 @@ pub struct Sections {
     pub x0: f64,
     /// Each slice's cross-sectional area, m².
     pub area: Vec<f64>,
+    /// The area as the air sees it for axial drag, the craft faired
+    /// ([`faired_area`], AERO-1): every dip below both the area ahead and
+    /// the area behind filled. Wave, pressure, base and Newtonian drag and
+    /// the critical Mach are built on it; the centroids, flatness, shares
+    /// and every term across the axis stay on [`Sections::area`].
+    pub faired: Vec<f64>,
     /// The area smoothed (two Gaussian passes of σ = 0.015 L, the end values
     /// held outside both ends).
     pub smoothed: Vec<f64>,
@@ -230,6 +237,35 @@ fn kernel_for(length: f64, dx: f64) -> Vec<f64> {
     kernel(SIGMA_OF_LENGTH * length / dx)
 }
 
+/// The area distribution as the air sees it for axial drag, the craft
+/// treated as if it were well faired (AERO-1): `A_f(i) = min(max_{j≤i}
+/// A(j), max_{j≥i} A(j))`. A dip below both the area ahead and the area
+/// behind (a narrower tank between two wider ones) is filled, as a fairing
+/// at the full diameter would fill it; bumps, noses and bases are left as
+/// they are.
+pub fn faired_area(area: &[f64]) -> Vec<f64> {
+    let n = area.len();
+    let mut ahead = Vec::with_capacity(n);
+    let mut m = f64::NEG_INFINITY;
+    for &a in area {
+        m = m.max(a);
+        ahead.push(m);
+    }
+    let mut out = vec![0.0; n];
+    let mut m = f64::NEG_INFINITY;
+    for i in (0..n).rev() {
+        m = m.max(area[i]);
+        out[i] = ahead[i].min(m);
+    }
+    out
+}
+
+/// The faired area ([`Sections::faired`]) smoothed as [`sections`] smooths
+/// the area: the smoothed faired area, its A′ and A″.
+fn faired_smooth(s: &Sections) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    far_smooth(&s.faired, &kernel_for(s.length_m, s.dx), s.dx)
+}
+
 /// FAR's smoothing of an area distribution (study §2.2 step 4): two passes
 /// of `k` on the area, central differences, one pass on A″, each holding the
 /// end values outside both ends. Returns the smoothed area, A′ and A″.
@@ -259,6 +295,7 @@ pub fn sections(grid: &Grid, parts: &[Exposure]) -> Sections {
             dx,
             x0: 0.0,
             area: Vec::new(),
+            faired: Vec::new(),
             smoothed: Vec::new(),
             d1: Vec::new(),
             d2: Vec::new(),
@@ -377,6 +414,7 @@ pub fn sections(grid: &Grid, parts: &[Exposure]) -> Sections {
         forward: true,
         dx,
         x0: grid.origin[axis] + (sp.hi as f64 + 0.5) * dx,
+        faired: faired_area(&area),
         area,
         smoothed,
         d1,
@@ -432,8 +470,9 @@ fn principal(iuu: f64, iuv: f64, ivv: f64) -> (f64, (f64, f64)) {
 /// line), shared linearly between the two nearest bins; a bin's volume over
 /// `dx` is the projected area of that cut. The last slice is held behind the
 /// body (the wake), for as many slices again or until its oblique cuts are
-/// whole. Each roll angle's distribution is smoothed as [`sections`] smooths
-/// the area (FAR's forgiveness for joints, [`SIGMA_OF_LENGTH`]), and its drag
+/// whole. Each roll angle's distribution is faired ([`faired_area`], AERO-1)
+/// and smoothed as [`sections`] smooths the area (FAR's forgiveness for
+/// joints, [`SIGMA_OF_LENGTH`]), and its drag
 /// is the discrete integral
 /// `D/q = −(dx²/2π) Σ_i Σ_j A″_i A″_j K(|i−j|)` with `K` the cell average of
 /// `ln|x − ξ|`. A cut ahead of the nose counts to slice 0, one behind the
@@ -553,7 +592,8 @@ fn wave_drag_by_roll(grid: &Grid, s: &Sections, mach: f64, forward: bool) -> Vec
             dist[(b - first) as usize] += cum;
         }
 
-        let (_, _, d2) = far_smooth(&dist, &k, dx);
+        // AERO-1: the cut faired before it is smoothed.
+        let (_, _, d2) = far_smooth(&faired_area(&dist), &k, dx);
         let contributions = von_karman(&d2, dx);
         let mut per_slice = vec![0.0; n];
         for (e, c) in contributions.iter().enumerate() {
@@ -592,7 +632,8 @@ fn von_karman(d2: &[f64], dx: f64) -> Vec<f64> {
 
 /// The Mach number at which the drag rise begins (study §3.6): a base value
 /// from the fineness ratio, times a roughness factor from the largest slopes
-/// and curvatures of the smoothed area. 1 for a body with no area.
+/// and curvatures of the smoothed faired area (AERO-1). 1 for a body with no
+/// area.
 pub fn critical_mach(s: &Sections) -> f64 {
     let a_max = s.max_area_m2;
     if a_max.is_nan() || a_max <= 0.0 {
@@ -613,7 +654,8 @@ pub fn critical_mach(s: &Sections) -> f64 {
         0.925
     };
     let max_abs = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    let rough = 0.5 * max_abs(&s.d1) + 0.3 * max_abs(&s.d2);
+    let (_, d1, d2) = faired_smooth(s);
+    let rough = 0.5 * max_abs(&d1) + 0.3 * max_abs(&d2);
     let c = 0.5 + (a_max - 0.5 * rough) / (2.0 * a_max + 5.0 * rough);
     let factor = (c + 3.5 * (1.0 - c) / (4.0 + fr)).min(1.0);
     base * factor
@@ -675,8 +717,8 @@ pub fn wave_curve(grid: &Grid, s: &Sections, forward: bool) -> (MachCurve, Vec<M
     (total, slices)
 }
 
-/// Each slice's Newtonian drag area (study §3.3): the frustum from the
-/// previous slice's equivalent radius `r₁` (toward the flow) to its own `r₂`
+/// Each slice's Newtonian drag area (study §3.3) on the faired area
+/// (AERO-1): the frustum from the previous slice's equivalent radius `r₁` (toward the flow) to its own `r₂`
 /// gives `2π Δr³ (r₁ + r₂) / (dx² + Δr²)` where the area grows away from the
 /// flow, 0 elsewhere. Forward the flow meets slice 0 first; backward the
 /// last.
@@ -685,13 +727,13 @@ pub fn newtonian_m2(s: &Sections, forward: bool) -> Vec<f64> {
     (0..n)
         .map(|i| {
             let prev = if forward {
-                i.checked_sub(1).map_or(0.0, |j| s.area[j])
+                i.checked_sub(1).map_or(0.0, |j| s.faired[j])
             } else if i + 1 < n {
-                s.area[i + 1]
+                s.faired[i + 1]
             } else {
                 0.0
             };
-            frustum_drag(prev, s.area[i], s.dx)
+            frustum_drag(prev, s.faired[i], s.dx)
         })
         .collect()
 }
@@ -723,7 +765,7 @@ fn fineness(s: &Sections) -> f64 {
 /// against Mach without the base term, and the base term; positive is drag,
 /// `forward = false` is flow from the tail. FAR's subsonic and base drag
 /// (study §3.5, audit rows 9 and 10) around Task 3's wave drag (audit row
-/// 7), on the smoothed area (FAR's forgiveness, AERO-1):
+/// 7), on the faired area smoothed (FAR's forgiveness, AERO-1):
 ///
 /// - pressure: FAR's subsonic `0.325·H·φ·λ` (`H` the slice's Newtonian
 ///   drag, `φ = (|H/2|/|ΔA|)⁴` its separation proxy divided by `F²`, `λ =
@@ -746,9 +788,10 @@ pub fn pressure_curves(
     forward: bool,
 ) -> (Vec<MachCurve>, Vec<MachCurve>) {
     let n = s.area.len();
-    if n == 0 || s.smoothed.len() != n || s.flatness.len() != n {
+    if n == 0 || s.faired.len() != n || s.flatness.len() != n {
         return (vec![MachCurve::zero(); n], vec![MachCurve::zero(); n]);
     }
+    let (smoothed, _, _) = faired_smooth(s);
     let (_, wave) = wave_curve(grid, s, forward);
     let m_crit = critical_mach(s);
     let lambda = 1.0 / (1.0 + fineness(s) / 2.0);
@@ -760,7 +803,7 @@ pub fn pressure_curves(
         if j < 0 || j as usize >= n {
             0.0
         } else {
-            s.smoothed[body(j as usize)].max(0.0)
+            smoothed[body(j as usize)].max(0.0)
         }
     };
     let mut pressure = vec![MachCurve::zero(); n];
@@ -827,6 +870,11 @@ mod tests {
 
     /// One part per shape, each at its pose.
     fn build(parts: &[(PartShape, Pose)]) -> (Grid, Sections) {
+        build_on(parts, VESSEL)
+    }
+
+    /// [`build`] on a budget of `budget` cells.
+    fn build_on(parts: &[(PartShape, Pose)], budget: u32) -> (Grid, Sections) {
         let voxel_parts: Vec<VoxelPart> = parts
             .iter()
             .enumerate()
@@ -836,7 +884,7 @@ mod tests {
                 shape,
             })
             .collect();
-        let grid = voxelise(&voxel_parts, VESSEL);
+        let grid = voxelise(&voxel_parts, budget);
         let s = sections(&grid, &exposure(&grid, parts.len()));
         (grid, s)
     }
@@ -1273,7 +1321,7 @@ mod tests {
 
     /// Audit row 7, AERO-7: a closed body's pressure drag (with its base)
     /// is drag, never thrust, at every Mach and from either end; its base
-    /// term is drag slice by slice.
+    /// term is drag slice by slice. On a coarse grid (4,000 cells), for time.
     #[test]
     fn the_pressure_drag_of_a_closed_body_is_not_negative() {
         let bodies: Vec<(&str, Vec<(PartShape, Pose)>)> = vec![
@@ -1289,7 +1337,7 @@ mod tests {
             ("stack", stack(0.55, true)),
         ];
         for (name, parts) in bodies {
-            let (grid, s) = build(&parts);
+            let (grid, s) = build_on(&parts, 4_000);
             for forward in [true, false] {
                 let (pressure, base) = pressure_curves(&grid, &s, forward);
                 assert_eq!(pressure.len(), s.area.len());
@@ -1310,12 +1358,9 @@ mod tests {
     /// under the same nose: their pressure drag (with base) at Mach 0.5 and
     /// Mach 1 within 10 %.
     ///
-    /// Ignored, not tuned (Decision 0): at Mach 1 the stepped stack has
-    /// 21 % more, nearly all of it Task 3's wave drag (audit row 7: 0.963 m²
-    /// against 1.195 m²; the base 0.248 against 0.269); at Mach 0.5 it has
-    /// 8 % more. The finding is the controller's and the owner's.
+    /// The waist is a dip in the area that a fairing at the full diameter
+    /// would fill, so the axial drag sees it filled ([`faired_area`]).
     #[test]
-    #[ignore = "AERO-1 at Mach 1: Task 3's wave drag makes the 1.1 m step cost 21 %; for the owner (Decision 0), not tuned"]
     fn a_step_between_parts_of_similar_size_costs_little() {
         let (g_even, s_even) = build(&stack(0.625, true));
         let (g_step, s_step) = build(&stack(0.55, true));
@@ -1332,6 +1377,57 @@ mod tests {
                 close(step, even, 0.10),
                 "Mach {m}: even {even}, stepped {step}"
             );
+        }
+    }
+
+    /// AERO-1: a payload wider than its stack, with no fairing, costs much.
+    /// A 2.5 m payload under a cone of fineness 2 on three 1.25 m tanks,
+    /// against the three tanks under their own cone: at least 1.5 times
+    /// the pressure drag (with base) at Mach 1.
+    #[test]
+    fn an_unfaired_payload_wider_than_its_stack_costs_much() {
+        let r = 1.25;
+        let mut payload = stack(0.625, false);
+        payload.push((cylinder(r, 2.0, 64), at(7.0)));
+        payload.push((frustum(r, 0.0, 8.0, 8.0 + 4.0 * r, 64), Pose::IDENTITY));
+        let (g_stack, s_stack) = build(&stack(0.625, true));
+        let (g_payload, s_payload) = build(&payload);
+        let stack_drag = pressure_drag(&g_stack, &s_stack, 1.0, true);
+        let payload_drag = pressure_drag(&g_payload, &s_payload, 1.0, true);
+        eprintln!(
+            "Mach 1: stack {stack_drag}, payload {payload_drag}, ratio {}",
+            payload_drag / stack_drag
+        );
+        assert!(
+            payload_drag >= 1.5 * stack_drag,
+            "stack {stack_drag}, payload {payload_drag}"
+        );
+    }
+
+    /// AERO-1: the faired area fills every dip below both the area ahead
+    /// and the area behind, and leaves bumps, noses and bases alone.
+    #[test]
+    fn faired_area_fills_dips_only() {
+        // A waist between two wider tanks is filled to the lower side.
+        assert_eq!(
+            faired_area(&[0.0, 2.0, 2.0, 1.0, 1.0, 3.0, 3.0, 0.0]),
+            vec![0.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 0.0]
+        );
+        // A bump, a nose and a base are left alone.
+        let bump = [1.0, 1.0, 3.0, 1.0, 1.0];
+        assert_eq!(faired_area(&bump), bump.to_vec());
+        let nose_and_base = [0.0, 0.5, 1.0, 2.0, 2.0, 1.0, 0.0];
+        assert_eq!(faired_area(&nose_and_base), nose_and_base.to_vec());
+        // Nested dips fill to the lower of the two rims around each.
+        assert_eq!(
+            faired_area(&[3.0, 1.0, 2.0, 0.5, 2.5, 0.0]),
+            vec![3.0, 2.5, 2.5, 2.5, 2.5, 0.0]
+        );
+        assert!(faired_area(&[]).is_empty());
+        // Never below the area.
+        let a = [0.3, 0.1, 0.7, 0.2, 0.9, 0.4, 0.6, 0.0];
+        for (f, a) in faired_area(&a).iter().zip(&a) {
+            assert!(f >= a);
         }
     }
 
@@ -1396,17 +1492,7 @@ mod tests {
             (frustum(0.4, r, -1.5, 0.0, 64), Pose::IDENTITY),
         ];
         let drag = |budget: u32| {
-            let voxel_parts: Vec<VoxelPart> = parts
-                .iter()
-                .enumerate()
-                .map(|(index, (shape, pose))| VoxelPart {
-                    index,
-                    pose: *pose,
-                    shape,
-                })
-                .collect();
-            let grid = voxelise(&voxel_parts, budget);
-            let s = sections(&grid, &exposure(&grid, parts.len()));
+            let (grid, s) = build_on(&parts, budget);
             let (pressure, base) = pressure_curves(&grid, &s, true);
             let p: f64 = pressure.iter().map(|c| c.at(0.5)).sum();
             let b: f64 = base.iter().map(|c| c.at(0.5)).sum();
