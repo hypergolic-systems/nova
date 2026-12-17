@@ -1512,13 +1512,17 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
     ctx.check(tank_now.tanks == quarter && !opened.unsaved && opened.saved_file == renamed, "a quarter full, as saved; and not unsaved")?;
     let expected_mass = mass_of(&opened);
 
-    ctx.step("launch: KSP's mass is the server's, and both are dry mass plus the starting amounts");
+    ctx.step("launch: KSP's mass is the server's, and both are dry mass plus the starting amounts plus the crew seated");
     let id = launch(ctx)?;
     let vessels = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&vessels, id)?.clone();
     let (mass, server_mass) = (f(&v["mass"]), f(&v["server_mass"]));
+    // The launch pre-fills the pod's titled seat; each kerbal is the
+    // design's 45 kg (data/Crew/kerbal.toml), and KSP adds none of its own.
+    let crew = ksp_crew(ctx)?.len();
+    let expected_mass = expected_mass + crew as f64 * KERBAL_MASS_KG;
     ctx.metric("quarter_full_mass_kg", format!("{mass:.2}"));
-    ctx.check((mass - server_mass).abs() < 0.5 && (server_mass - expected_mass).abs() < 0.5, format!("KSP has {mass:.1} kg, the server {server_mass:.1} kg, the document said {expected_mass:.1} kg ({dry:.1} dry + {:.1})", expected_mass - dry))?;
+    ctx.check((mass - server_mass).abs() < 0.5 && (server_mass - expected_mass).abs() < 0.5, format!("KSP has {mass:.1} kg, the server {server_mass:.1} kg, the document said {expected_mass:.1} kg ({dry:.1} dry + {:.1} starting amounts + {crew} kerbal(s))", expected_mass - dry - crew as f64 * KERBAL_MASS_KG))?;
     let flown = v["parts"].as_array().cloned().unwrap_or_default();
     let flight_id = |name: &str| flown.iter().find(|p| p["name"] == name).map(|p| f(&p["id"]) as u32).unwrap_or(0);
     let (tank_part, engine_part) = (flight_id("fuelTank"), flight_id("liquidEngine2.v2"));
@@ -2028,6 +2032,9 @@ fn wait_mesh(ctx: &mut Ctx, part: u32, want: impl Fn(f64, f64) -> bool) -> Resul
 }
 
 // ---- nova-editor-crew --------------------------------------------------------
+
+/// A kerbal's mass, from the design (data/Crew/kerbal.toml).
+const KERBAL_MASS_KG: f64 = 45.0;
 
 const JEB: &str = "Jebediah Kerman";
 const BILL: &str = "Bill Kerman";
