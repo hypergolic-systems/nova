@@ -87,7 +87,7 @@ fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default() }
+    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -130,6 +130,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
             tanks: None,
             antenna_relay: false,
             shape: Default::default(),
+            seat_titles: crate::craft::default_seat_titles(def), source: (0, 0),
         });
         previous = Some(def);
     }
@@ -195,8 +196,12 @@ pub fn add_known(catalog: &mut Catalog) {
             ],
         ),
     ];
-    for (name, title, parts) in fixtures {
+    for (name, title, mut parts) in fixtures {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
+            // Each part is new: its seats are titled from their consoles.
+            for p in &mut parts {
+                p.seat_titles = catalog.part(&p.part).map(|d| crate::craft::default_seat_titles(d)).unwrap_or_default();
+            }
             catalog.insert_craft(CraftDef { name: name.to_string(), title: title.to_string(), parts, root_height: 0.0 });
         }
     }

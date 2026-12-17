@@ -68,6 +68,15 @@ export interface MockCraftPart {
   /** The dimensions the player has set (SetPartShape), by key; the rest
    *  are its definition's defaults. */
   shape?: Record<string, number>;
+  /** A crewed part: each seat's console, in seat order ('' a plain seat). */
+  seats?: string[];
+  /** Each seat's title (SetSeatTitle); '' untitled. One per seat. */
+  seatTitles?: string[];
+}
+
+/** A new part's seat titles, from their consoles (CREW-13). */
+export function defaultSeatTitles(consoles: readonly string[]): string[] {
+  return consoles.map((c) => (c === 'flight' || c === 'remote' ? 'Pilot' : c === 'engineering' ? 'Engineer' : ''));
 }
 
 export type ShapeKind = 'payload' | 'adapter';
@@ -586,6 +595,26 @@ export class MockCraft {
     if (JSON.stringify(configs.map(([p]) => p.tanks ?? null)) !== before) this.revision += 1;
   }
 
+  /** Title one seat of a part (SetSeatTitle): trimmed, and "Passenger"
+   *  (any case) or empty leaves it untitled. */
+  setSeatTitle(part: number, seat: number, title: string): CraftError | undefined {
+    const p = this.part(part);
+    if (!p) return unknown(NO_PART);
+    if (p.undefinedPart) return refused(`${p.title} has no Nova definition`);
+    const seats = p.seats ?? [];
+    if (seats.length === 0) return refused(`${p.title} has no seats`);
+    if (seat >= seats.length) return invalid(`${p.title} has ${seats.length} ${seats.length === 1 ? 'seat' : 'seats'}`);
+    let t = title.trim();
+    if (t.toLowerCase() === 'passenger') t = '';
+    if ([...t].length > 64) return invalid('a seat title has at most 64 characters');
+    const titles = [...(p.seatTitles ?? seats.map(() => ''))];
+    if (titles[seat] === t) return undefined;
+    titles[seat] = t;
+    p.seatTitles = titles;
+    this.revision += 1;
+    return undefined;
+  }
+
   /** Set dimensions of a procedural part (SetPartShape): merged into what
    *  it has, every key one of its dimensions and every value within its
    *  range, or nothing changes. Its mass is its `mass_kg`. */
@@ -689,6 +718,7 @@ export class MockCraft {
         ratedPower: rated.get(p.id) ?? [],
         batteryCapacity: p.battery,
         shape: { ...(p.shape ?? {}) },
+        seatTitles: [...(p.seatTitles ?? [])],
       })),
       stages: this.stages.map((s, i) => ({
         id: s.id,
@@ -1015,6 +1045,8 @@ interface MockDef {
   battery?: number;
   /** A procedural part: the kind of its shape (SHAPES). */
   shape?: ShapeKind;
+  /** Its seats' consoles, in seat order ('' a plain seat). */
+  seats?: string[];
 }
 /** PowerDeviceKind, as numbers (nova_topics.proto). */
 const K = { LOAD: 1, SOLAR_PANEL: 3, FUEL_CELL: 4, CRYOCOOLER: 5, LIGHT: 7, RTG: 8, REACTION_WHEEL: 9, ION_ENGINE: 10, RADIATOR_PUMP: 11, LANDING_LEG: 12 } as const;
@@ -1027,7 +1059,10 @@ const CATALOGUE: Record<string, MockDef> = {
   // Avionics, battery and reaction wheel as data/Parts gives them (POW-19,
   // POW-22).
   probe: d('avionics.probe-cores', 'Probodobodyne OKTO', 'command', 100, { power: [[K.LOAD, -5], [K.REACTION_WHEEL, -15]], battery: 360_000 }),
-  pod: d('crew.command', 'Mk1 Command Pod', 'command', 800, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -250]], battery: 900_000 }),
+  pod: d('crew.command', 'Mk1 Command Pod', 'command', 800, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -250]], battery: 900_000, seats: ['flight'] }),
+  // Flight controls, an engineering console and a plain seat (crew seats
+  // design §1).
+  pod3: d('crew.command', 'Mk1-3 Command Pod', 'command', 2600, { power: [[K.LOAD, -75], [K.REACTION_WHEEL, -500]], battery: 1_800_000, seats: ['flight', 'engineering', ''] }),
   tank: d('tanks.1-25m', 'FL-T400 Fuel Tank', 'plain', 250, { tanks: [t('RP-1', 800), t('Liquid Oxygen', 1200)] }),
   bigTank: d('tanks.2-5m', 'Rockomax X200-32 Fuel Tank', 'plain', 2000, { tanks: [t('RP-1', 6400), t('Liquid Oxygen', 9600)] }),
   // Cryogenic, with its hydrogen under an active cooler, and not full:
@@ -1103,6 +1138,7 @@ function catalogueParts() {
         shape: def.shape
           ? { kind: def.shape, dims: SHAPES[def.shape].map(([key, min, max, defaultValue]) => ({ key, min, max, defaultValue })) }
           : undefined,
+        seats: (def.seats ?? []).map((console) => ({ console, remoteCommandBytesPerS: 0 })),
       };
     });
 }
@@ -1138,6 +1174,8 @@ class Builder {
       power: power.map(([kind, watts]) => ({ kind, watts })),
       battery,
       shapeKind: CATALOGUE[def].shape,
+      seats: CATALOGUE[def].seats ? [...CATALOGUE[def].seats] : undefined,
+      seatTitles: CATALOGUE[def].seats ? defaultSeatTitles(CATALOGUE[def].seats) : undefined,
     });
     return id;
   }
@@ -1397,7 +1435,7 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
       // A payload craft: its one Payload Adapter under its engine, 2.5 m,
       // where a launcher's 2.5 m decoupler takes it.
       const b = new Builder('Mun Lander II');
-      const core = b.add('probe');
+      const core = b.add('pod3');
       const tank = b.add('tank', core);
       const engine = b.add('terrier', tank);
       const adapter = b.add('NovaPayloadAdapter', engine);

@@ -171,7 +171,7 @@ fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent
     c.handle(2.0, subscribe(4, TopicKind::VesselStructure, b));
     c.handle(2.0, subscribe(5, TopicKind::VesselTanks, b));
     c.handle(2.0, subscribe(6, TopicKind::VesselTanks, a));
-    let mass_before: f64 = c.world().vessels.values().map(|x| x.mass(1.0)).sum();
+    let mass_before: f64 = c.world().vessels.values().map(|x| x.mass(1.0, 0.0)).sum();
 
     let out = c.handle(
         2.1,
@@ -189,7 +189,7 @@ fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent
     assert_eq!(world.vessels.len(), 1);
     assert_eq!(world.active_vessel, a, "the active vessel was absorbed: its successor is active");
     assert_eq!(world.vessels[&a].part(port_b).unwrap().parent, port_a);
-    assert!((world.vessels[&a].mass(1.0) - mass_before).abs() < 1e-9, "docking conserves mass");
+    assert!((world.vessels[&a].mass(1.0, 0.0) - mass_before).abs() < 1e-9, "docking conserves mass");
 
     // One message; §7's row for "Vessels docked".
     assert_eq!(out.topics.len(), 1);

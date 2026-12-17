@@ -461,6 +461,11 @@ namespace Nova.Client {
         // session (the setting is stock's own; nothing here saves it).
         GameSettings.DELTAV_CALCULATIONS_ENABLED = false;
         GameSettings.DELTAV_APP_ENABLED = false;
+        // A seated kerbal's mass is the server's (45 kg, in the part mass
+        // KSP is sent); stock would add its own 45 kg per kerbal in
+        // Part.FixedUpdate. Off for this session, like the delta-v
+        // settings; the inventory and EVA resource terms are Patches 27-29.
+        PhysicsGlobals.KerbalCrewMass = 0f;
         installAccepted = true;
       });
     }

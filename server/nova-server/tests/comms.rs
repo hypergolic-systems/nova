@@ -418,6 +418,7 @@ fn craft_of(name: &str, parts: &[(&str, bool)]) -> CraftDef {
                 tanks: None,
                 antenna_relay: *relay,
                 shape: Default::default(),
+                seat_titles: Vec::new(), source: (0, 0),
             })
             .collect(),
         root_height: 0.0,
@@ -1043,10 +1044,10 @@ fn cmd_5_eng_12_an_empty_store_takes_the_probes_authority_and_its_engines_take_n
     def.engine = cat.part("boosterEngine").unwrap().engine.clone();
     engine.def = Some(Arc::new(def.clone()));
     engine.ignited = true;
-    assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 0.0);
+    assert_eq!(nova_server::world::engine_demand(vessel, &engine, &w.roster, ut), 0.0);
     def.engine.as_mut().unwrap().solid = true;
     engine.def = Some(Arc::new(def));
-    assert_eq!(nova_server::world::engine_demand(vessel, &engine, ut), 1.0, "a solid motor is no command");
+    assert_eq!(nova_server::world::engine_demand(vessel, &engine, &w.roster, ut), 1.0, "a solid motor is no command");
 }
 
 
@@ -1094,4 +1095,334 @@ fn sci_7_8_a_complete_file_goes_home_over_the_link_and_the_archive_keeps_it() {
     assert!(rig.core.world().vessels[&v].parts[2].thermometer.as_ref().unwrap().atm_enabled);
     let res = rig.ui_cmd(tp::command::Op::SetExperimentEnabled(tp::SetExperimentEnabled { part: thermo, experiment: "goo".into(), enabled: true }));
     assert_eq!(res.status, CommandStatus::UnknownTarget as i32);
+}
+
+// ---- Remote Consoles (CMD-9, COMM-19) --------------------------------
+
+const JEB: &str = "Jebediah Kerman";
+const BILL: &str = "Bill Kerman";
+
+/// Two places on the far side of Kerbin from home, a kilometre apart:
+/// Kerbin stands between them and home, and nothing between them.
+fn far_side(cat: &Catalog) -> ([f64; 3], [f64; 3]) {
+    let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+    let d = ksc_dir(cat, &bodies, 0.0);
+    let a = [-d[0] * 1_200_000.0, -d[1] * 1_200_000.0, -d[2] * 1_200_000.0];
+    // A step at right angles to `d`.
+    let side = if d[2].abs() < 0.9 { [d[1], -d[0], 0.0] } else { [0.0, d[2], -d[1]] };
+    let n = (side[0] * side[0] + side[1] * side[1] + side[2] * side[2]).sqrt();
+    (a, [a[0] + side[0] / n * 1_000.0, a[1] + side[1] / n * 1_000.0, a[2] + side[2] / n * 1_000.0])
+}
+
+/// Seat `who` at the crew pod's Remote Console (its second seat).
+fn seat_remote(world: &mut World, v: VesselId, who: &str) {
+    let pod = world.vessels.get_mut(&v).unwrap().parts.iter_mut().find(|p| p.name == "crewPod").unwrap();
+    pod.crew = vec![None, Some(who.to_string())];
+}
+
+/// Empty the vessel's primary store.
+fn empty_store(world: &mut World, v: VesselId) {
+    let p = world.vessels.get_mut(&v).unwrap().primary_probe_mut().unwrap();
+    p.commands.as_mut().unwrap().level = nova_server::world::Level::constant(world.ut, 0.0);
+}
+
+/// The vessel's active jobs on the stored commands' topic: (broadcasts,
+/// receives).
+fn command_jobs(rig: &Rig, v: VesselId) -> (usize, usize) {
+    let mut out = (0, 0);
+    for j in rig.core.comms().jobs().iter().filter(|j| j.status() == JobStatus::Active) {
+        match j {
+            CommsJob::Broadcast { source: EndpointId::Vessel(s), topic, .. } if *s == v && topic == "StoredCommands" => out.0 += 1,
+            CommsJob::Receive { receiver: EndpointId::Vessel(r), topic, .. } if *r == v && topic == "StoredCommands" => out.1 += 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+fn console_world(name: &str, who: &str) -> (Catalog, World, VesselId, VesselId) {
+    let cat = test_catalog();
+    let (a, b) = far_side(&cat);
+    let mut world = World::new(name);
+    world.roster = nova_server::world::starting_roster();
+    // The pod has no power of its own: the RTG runs its antenna (COMM-6).
+    let c = place_vessel(&mut world, &cat, &craft_of("Console", &[("crewPod", false), ("testRtg200", false), ("dish100w", false)]), a);
+    let p = place_vessel(&mut world, &cat, &craft_of("Probe", &[("cmdCore", false), ("dish100w", false)]), b);
+    seat_remote(&mut world, c, who);
+    empty_store(&mut world, p);
+    world.scene = Scene::Flight;
+    world.active_vessel = c;
+    (cat, world, c, p)
+}
+
+/// CMD-9: a pilot at a Remote Console generates commands at
+/// its rate; with home out of reach, a probe in reach of the console fills
+/// its store from the console's broadcast, up to its own ceiling.
+#[test]
+fn a_manned_remote_console_fills_a_distant_probes_store() {
+    let (cat, world, c, p) = console_world("remote", JEB);
+    let mut rig = Rig::with_catalog("remote", cat);
+    rig.load_world("remote", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, c);
+    rig.subscribe(SUB_COMMS_2, TopicKind::VesselComms, p);
+    rig.frame(0.0);
+    rig.step_to(5.0, 0.5);
+
+    assert!(!rig.comms[&p].has_path, "home is out of reach");
+    let console = &rig.comms[&c];
+    assert_eq!(console.remote_budget, 200.0, "the seat's rate");
+    assert_eq!(console.remote_onboard, 0.0, "the pod has no store of its own");
+    assert_eq!(console.remote_broadcast_offered, 200.0, "all of it is broadcast");
+    let s = store(&rig, p);
+    // What arrives is what the console delivers, no more than it offers
+    // and no more than the probe's ceiling (CMD-2).
+    assert!(s.refill > 0.0 && s.refill <= 100.0 + 1e-9, "refill {}", s.refill);
+    assert!((console.remote_broadcast_delivered - s.refill).abs() < 1e-9, "{} delivered, {} received", console.remote_broadcast_delivered, s.refill);
+    assert!(console.remote_broadcast_delivered <= console.remote_broadcast_offered);
+    assert!(held(&s, 5.0) > 0.0, "the store rises");
+    assert!(rig.comms[&p].authority, "and gives the probe its authority back");
+    assert_eq!(command_jobs(&rig, c), (1, 0), "one broadcast, nothing received");
+}
+
+/// CMD-9: a kerbal who cannot fly at the console, or none,
+/// generates nothing: no broadcast.
+#[test]
+fn an_unmanned_remote_console_broadcasts_nothing() {
+    let (cat, world, c, p) = console_world("unmanned", BILL);
+    let mut rig = Rig::with_catalog("unmanned", cat);
+    rig.load_world("unmanned", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, c);
+    rig.subscribe(SUB_COMMS_2, TopicKind::VesselComms, p);
+    rig.frame(0.0);
+    rig.step_to(2.0, 0.5);
+    let console = &rig.comms[&c];
+    assert_eq!((console.remote_budget, console.remote_broadcast_offered, console.remote_broadcast_delivered), (0.0, 0.0, 0.0));
+    assert_eq!(command_jobs(&rig, c).0, 0, "no broadcast");
+    assert_eq!(store(&rig, p).refill, 0.0);
+    assert_eq!(held(&store(&rig, p), 2.0), 0.0);
+}
+
+/// CMD-9: a vessel with a console and a core of its own
+/// fills its store directly, with no link at all, up to the core's
+/// ceiling; only the rest is offered to the network.
+#[test]
+fn the_console_fills_its_own_core_first_with_no_link() {
+    let cat = test_catalog();
+    let (a, _) = far_side(&cat);
+    let mut world = World::new("own");
+    world.roster = nova_server::world::starting_roster();
+    // No antenna.
+    let v = place_vessel(&mut world, &cat, &craft_of("Lander", &[("crewPod", false), ("cmdCore", false)]), a);
+    seat_remote(&mut world, v, JEB);
+    empty_store(&mut world, v);
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("own", cat);
+    rig.load_world("own", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+
+    let comms = &rig.comms[&v];
+    assert!(!comms.has_path);
+    assert_eq!(comms.remote_budget, 200.0);
+    assert_eq!(comms.remote_onboard, 100.0, "min(budget, the core's ceiling)");
+    assert_eq!(comms.remote_broadcast_offered, 100.0, "the remainder");
+    assert_eq!(comms.remote_broadcast_delivered, 0.0, "nobody to hear it");
+    let s = store(&rig, v);
+    assert_eq!(s.refill, 0.0, "nothing over the network");
+    assert!((s.held.as_ref().unwrap().rate - (100.0 - 0.5)).abs() < 1e-9, "on board, less decay: {}", s.held.as_ref().unwrap().rate);
+    assert_eq!(command_jobs(&rig, v), (1, 0), "its need is met on board: no receive job");
+    rig.step_to(1.0, 0.25);
+    assert!((held(&store(&rig, v), 1.0) - 99.5).abs() < 1e-6, "{}", held(&store(&rig, v), 1.0));
+    assert_eq!(rig.comms[&v].authority_source, "store", "the console gives authority only through the core's store");
+}
+
+/// CMD-9: with its own store full the console's budget goes
+/// to the broadcast (all but what keeps the store full against its decay)
+/// and the vessel has no receive job; when the store is drawn down the
+/// on-board share returns and the broadcast shrinks, and when it is full
+/// again they move back.
+#[test]
+fn a_full_own_store_keeps_its_decay_and_broadcasts_the_rest() {
+    let (cat, mut world, c, p) = console_world("full", JEB);
+    // The console's vessel gets a core of its own, full.
+    let craft = craft_of("Console", &[("crewPod", false), ("cmdCore", false), ("testRtg200", false), ("dish100w", false)]);
+    let pos = world.vessels[&c].kinematics.position;
+    world.vessels.remove(&c);
+    let c = place_vessel(&mut world, &cat, &craft, pos);
+    seat_remote(&mut world, c, JEB);
+    world.active_vessel = c;
+    let mut rig = Rig::with_catalog("full", cat);
+    rig.load_world("full", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, c);
+    rig.subscribe(SUB_COMMS_2, TopicKind::VesselComms, p);
+    rig.frame(0.0);
+    rig.frame(0.1);
+
+    let decay = 0.5;
+    let comms = &rig.comms[&c];
+    assert_eq!(held(&store(&rig, c), 0.1), 2000.0, "full");
+    assert_eq!(comms.remote_onboard, decay, "only what keeps it full");
+    assert_eq!(comms.remote_broadcast_offered, 200.0 - decay);
+    assert_eq!(store(&rig, c).held.as_ref().unwrap().rate, 0.0, "and it stays full");
+    assert_eq!(command_jobs(&rig, c), (1, 0), "no receive job: its need is met");
+    assert!(store(&rig, p).refill > 0.0, "the probe hears the broadcast");
+
+    // A whole throttle change draws it down by 50 bytes (CMD-4): the store
+    // takes its ceiling on board again and the broadcast shrinks.
+    rig.frame_throttle(0.12, 1.0);
+    let comms = &rig.comms[&c];
+    assert_eq!(comms.remote_onboard, 100.0);
+    assert_eq!(comms.remote_broadcast_offered, 100.0);
+    assert_eq!(command_jobs(&rig, c), (1, 0));
+    // Refilled at 99.5 bytes a second, it is full again in about half a
+    // second and the budget moves back to the broadcast.
+    rig.step_to(1.0, 0.02);
+    let comms = &rig.comms[&c];
+    assert_eq!(held(&store(&rig, c), 1.0), 2000.0);
+    assert_eq!(comms.remote_onboard, decay);
+    assert_eq!(comms.remote_broadcast_offered, 200.0 - decay);
+}
+
+/// CMD-9, CMD-4: a store a console fills flips between taking its ceiling
+/// on board and only its decay at every spend and refill, which changes its
+/// broadcast's target and the probe's receive cap each time. The network's
+/// jobs are changed in place, not piled up: over many cycles their number
+/// stays what it was after the first.
+#[test]
+fn console_churn_leaves_the_networks_jobs_bounded() {
+    let (cat, mut world, c, p) = console_world("churn", JEB);
+    let craft = craft_of("Console", &[("crewPod", false), ("cmdCore", false), ("testRtg200", false), ("dish100w", false)]);
+    let pos = world.vessels[&c].kinematics.position;
+    world.vessels.remove(&c);
+    let c = place_vessel(&mut world, &cat, &craft, pos);
+    seat_remote(&mut world, c, JEB);
+    world.active_vessel = c;
+    let mut rig = Rig::with_catalog("churn", cat);
+    rig.load_world("churn", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, c);
+    rig.subscribe(SUB_COMMS_2, TopicKind::VesselComms, p);
+    rig.frame(0.0);
+    rig.frame(0.1);
+    assert_eq!(rig.comms[&c].authority_source, "store", "throttle changes spend the store");
+
+    let mut ut = 0.1;
+    let mut after_first = None;
+    for cycle in 0..8 {
+        // A whole throttle change draws the store down (CMD-4) ...
+        ut += 0.02;
+        rig.frame_throttle(ut, if cycle % 2 == 0 { 1.0 } else { 0.0 });
+        assert_eq!(rig.comms[&c].remote_onboard, 100.0, "cycle {cycle}: filling on board");
+        // ... and it is full again within a second.
+        let end = ut + 1.0;
+        while ut < end {
+            ut += 0.02;
+            rig.frame_throttle(ut, if cycle % 2 == 0 { 1.0 } else { 0.0 });
+        }
+        assert_eq!(rig.comms[&c].remote_onboard, 0.5, "cycle {cycle}: full, only its decay");
+        assert_eq!(command_jobs(&rig, c), (1, 0));
+        let n = rig.core.comms().jobs().len();
+        match after_first {
+            None => after_first = Some(n),
+            Some(first) => assert_eq!(n, first, "cycle {cycle}: the network's jobs pile up"),
+        }
+    }
+}
+
+/// CMD-9: a Remote Console never gives authority by itself:
+/// a pod with a pilot at its Remote Console only, and no core, has none.
+#[test]
+fn a_console_without_a_core_gives_no_authority() {
+    let (cat, world, c, _) = console_world("nocore", JEB);
+    let mut rig = Rig::with_catalog("nocore", cat);
+    rig.load_world("nocore", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, c);
+    rig.frame(0.0);
+    rig.frame(0.5);
+    assert_eq!(rig.comms[&c].authority_source, "");
+    assert!(!rig.comms[&c].authority);
+    assert_eq!(rig.comms[&c].remote_budget, 200.0, "it still generates commands for others");
+}
+
+/// CMD-5: authority returns as soon as commands arrive: an empty store
+/// that is filling gives the vessel authority at once.
+#[test]
+fn an_empty_store_that_is_filling_gives_authority() {
+    let cat = test_catalog();
+    let (a, _) = far_side(&cat);
+    let mut world = World::new("filling");
+    world.roster = nova_server::world::starting_roster();
+    let v = place_vessel(&mut world, &cat, &craft_of("Lander", &[("crewPod", false), ("cmdCore", false)]), a);
+    seat_remote(&mut world, v, JEB);
+    empty_store(&mut world, v);
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("filling", cat);
+    rig.load_world("filling", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+    let s = store(&rig, v);
+    assert_eq!(held(&s, 0.0), 0.0, "still empty");
+    assert!(s.held.as_ref().unwrap().rate > 0.0, "and filling");
+    assert!(rig.comms[&v].authority, "authority at once (CMD-5)");
+    assert_eq!(rig.comms[&v].authority_source, "store");
+}
+
+/// CMD-9: a console whose budget is no more than its own
+/// store's decay keeps the whole budget on board, full or not, while the
+/// network fills the rest of the store. Its store reaching full must not
+/// leave a bound in the past that stops an advance landing on the
+/// network's later events: a file sent home in the same long advance is
+/// received when its packet completes, not at the advance's end (SCI-7).
+#[test]
+fn a_console_within_its_stores_decay_leaves_later_network_events_landing() {
+    let mut cat = test_catalog();
+    let mut pod = PartDef::clone(cat.part("crewPod").unwrap());
+    pod.name = "slowPod".into();
+    pod.seats[1].remote_command_bytes_per_s = 0.4; // under cmdCore's decay of 0.5
+    cat.insert_part_for_test(Arc::new(pod));
+    let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+    let d = ksc_dir(&cat, &bodies, 0.0);
+    let mut world = World::new("slow");
+    world.roster = nova_server::world::starting_roster();
+    let pos = [d[0] * 1_200_000.0, d[1] * 1_200_000.0, d[2] * 1_200_000.0];
+    let v = place_vessel(&mut world, &cat, &craft_of("Slow", &[("slowPod", false), ("cmdCore", false), ("sciCore", false), ("dish100w", false)]), pos);
+    {
+        let vessel = world.vessels.get_mut(&v).unwrap();
+        vessel.parts[0].crew = vec![None, Some(JEB.to_string())];
+        // Nearly full: it reaches full early in the advance.
+        vessel.primary_probe_mut().unwrap().commands.as_mut().unwrap().level = nova_server::world::Level::constant(0.0, 1999.0);
+        vessel.parts[2].files.push(nova_server::science::ScienceFile {
+            subject: "atm-profile@Kerbin:troposphere".into(),
+            experiment: "atm-profile".into(),
+            body: "Kerbin".into(),
+            variant: "troposphere".into(),
+            fidelity: 1.0,
+            produced_at: 0.0,
+            instrument: "2HOT Thermometer".into(),
+            min_alt: 1_000.0,
+            max_alt: 18_000.0,
+            complete: true,
+            bytes: 1_000.0,
+        });
+    }
+    world.scene = Scene::Flight;
+    world.active_vessel = v;
+    let mut rig = Rig::with_catalog("slow", cat);
+    rig.load_world("slow", &world);
+    rig.subscribe(SUB_COMMS, TopicKind::VesselComms, v);
+    rig.frame(0.0);
+    let comms = &rig.comms[&v];
+    assert_eq!((comms.remote_budget, comms.remote_onboard, comms.remote_broadcast_offered), (0.4, 0.4, 0.0), "all of it on board");
+    assert_eq!(command_jobs(&rig, v), (0, 1), "the network fills the rest");
+
+    // One long advance.
+    rig.frame(30.0);
+    let w = rig.core.world();
+    let r = w.archive.get("atm-profile@Kerbin:troposphere").expect("received at home");
+    assert!(r.received_at < 30.0, "received when its packet completed, not at the advance's end: {}", r.received_at);
+    let l = w.vessels[&v].primary_probe().unwrap().commands.unwrap();
+    assert_eq!(l.at(30.0), 2000.0, "full");
+    assert_eq!(l.level.rate, 0.0, "and at its bound, not past it");
+    assert!(l.bound().is_none());
 }

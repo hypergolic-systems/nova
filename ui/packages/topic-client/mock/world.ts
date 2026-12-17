@@ -82,6 +82,101 @@ export interface LaunchDraft {
   launcher: string;
   payloads: string[];
   name: string;
+  /** Who sits where, read only with `setCrew` (else the pre-fill). */
+  crew?: SeatPick[];
+  setCrew?: boolean;
+}
+
+/** A kerbal in a seat (SeatPick): slot 0 the launcher, n payload slot n-1;
+ *  the part's id in that craft's document. */
+export interface SeatPick {
+  slot: number;
+  part: number;
+  seat: number;
+  kerbal: string;
+}
+
+/** A seat of the vehicle being launched (crew.rs `SeatRow`). */
+interface MockSeatRow {
+  slot: number;
+  part: number;
+  seat: number;
+  partTitle: string;
+  payload: string;
+  title: string;
+  console: string;
+}
+
+interface MockKerbal {
+  name: string;
+  trait: string;
+  veteran: boolean;
+}
+
+/** The roster of a new game (world.rs `starting_roster`). The mock flies
+ *  nobody, so all four are always available. */
+const ROSTER: readonly MockKerbal[] = [
+  { name: 'Jebediah Kerman', trait: 'Pilot', veteran: true },
+  { name: 'Bill Kerman', trait: 'Engineer', veteran: true },
+  { name: 'Bob Kerman', trait: 'Scientist', veteran: true },
+  { name: 'Valentina Kerman', trait: 'Pilot', veteran: true },
+];
+const PRESET_TRAITS = ['Pilot', 'Engineer', 'Scientist'];
+/** The trait a seat's title names, in any case (crew.rs `preset`). */
+const preset = (title: string): string | undefined => PRESET_TRAITS.find((t) => t.toLowerCase() === title.toLowerCase());
+/** A noun with its indefinite article (crew.rs `a_or_an`). */
+const aOrAn = (noun: string): string => `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
+
+/** Every seat of a craft about to go up, titled first (crew.rs `seat_rows`). */
+function seatRows(crafts: readonly { slot: number; craft: MockCraft; payload: string }[]): MockSeatRow[] {
+  const rows: MockSeatRow[] = [];
+  for (const { slot, craft, payload } of crafts) {
+    for (const p of craft.craftParts()) {
+      (p.seats ?? []).forEach((console, seat) => {
+        rows.push({ slot, part: p.id, seat, partTitle: p.title, payload, title: p.seatTitles?.[seat] ?? '', console });
+      });
+    }
+  }
+  return [...rows.filter((r) => r.title !== ''), ...rows.filter((r) => r.title === '')];
+}
+
+/** The server's choice of crew (crew.rs `prefill`). */
+function prefill(rows: readonly MockSeatRow[], available: readonly MockKerbal[]): string[] {
+  const seated = rows.map(() => '');
+  const taken = new Set<string>();
+  rows.forEach((r, i) => {
+    const t = preset(r.title);
+    if (!t) return;
+    const k = available.find((k) => k.trait === t && !taken.has(k.name));
+    if (k) { taken.add(k.name); seated[i] = k.name; }
+  });
+  rows.forEach((r, i) => {
+    if (r.title === '' || preset(r.title)) return;
+    const k = available.find((k) => !taken.has(k.name));
+    if (k) { taken.add(k.name); seated[i] = k.name; }
+  });
+  return seated;
+}
+
+/** Who the picks put in each row's seat (crew.rs `placed`). */
+function placed(rows: readonly MockSeatRow[], picks: readonly SeatPick[]): string[] {
+  const seated = rows.map(() => '');
+  for (const p of picks) {
+    const i = rows.findIndex((r) => r.slot === p.slot && r.part === p.part && r.seat === p.seat);
+    if (i >= 0) seated[i] = p.kerbal;
+  }
+  return seated;
+}
+
+/** What is odd about a kerbal in a seat (crew.rs `warnings`). */
+function seatWarnings(row: MockSeatRow, name: string): string[] {
+  const k = ROSTER.find((k) => k.name === name);
+  if (!k) return [];
+  const out: string[] = [];
+  const t = preset(row.title);
+  if (t && t !== k.trait) out.push(`${k.name} is ${aOrAn(k.trait)}, not ${aOrAn(row.title)}`);
+  if (row.console === 'flight' && k.trait !== 'Pilot') out.push(`${k.name} cannot fly: this seat is the flight controls`);
+  return out;
 }
 
 /** A slot of a launcher and the checks of the craft chosen for it
@@ -104,6 +199,8 @@ interface Mission {
   launcherTitle: string;
   slots: MockSlot[];
   defaultName: string;
+  /** Its seats, titled first; none while it cannot be put together. */
+  seats: MockSeatRow[];
   /** The craft that would go up, or why none can. */
   craft: MockCraft | string;
 }
@@ -478,7 +575,7 @@ export class MockWorld {
   restage(vessel: number, run: (s: MockStaging, part: (id: number) => StagedPart | undefined) => CraftError | undefined): CraftError | undefined {
     const v = this.vessels.get(vessel);
     if (!v) return { status: 'unknown-target', message: 'that vessel no longer exists' };
-    if (!controllable(v)) return { status: 'refused', message: `${v.name} has no command part: its staging cannot be changed` };
+    if (!controllable(v)) return { status: 'refused', message: `${v.name} has no core and no pilot at its controls: its staging cannot be changed` };
     const err = run(v.staging, (id) => {
       const p = v.parts.find((x) => x.id === id);
       return p ? { title: p.title, stageable: stageable(p) } : undefined;
@@ -679,8 +776,52 @@ export class MockWorld {
       while (payloads.length < last.length) payloads.push('');
       last.forEach((name, i) => { if (!payloads[i]) payloads[i] = name; });
     }
-    this.launchDraft = { launcher: draft.launcher, payloads, name: draft.name };
+    const next: LaunchDraft = { launcher: draft.launcher, payloads, name: draft.name, crew: [...(draft.crew ?? [])], setCrew: draft.setCrew ?? false };
+    this.keepCrew(next);
+    this.launchDraft = next;
     this.changes.push({ kind: 'launch-setup' });
+    return undefined;
+  }
+
+  /** The player's picks carried into a new draft (core.rs `keep_crew`):
+   *  another launcher, the pre-fill again; a slot whose payload changed
+   *  loses its picks and its seats are pre-filled from who is left. */
+  private keepCrew(draft: LaunchDraft): void {
+    const old = this.launchDraft;
+    if (!old || old.launcher !== draft.launcher) {
+      draft.crew = [];
+      draft.setCrew = false;
+      return;
+    }
+    if (!draft.setCrew) return;
+    const changed = new Set<number>();
+    for (let i = 0; i < Math.max(old.payloads.length, draft.payloads.length); i++) {
+      if (old.payloads[i] !== draft.payloads[i]) changed.add(i + 1);
+    }
+    const rows = this.mission({ ...draft, crew: [], setCrew: false }).seats;
+    draft.crew = (draft.crew ?? []).filter((p) => !changed.has(p.slot) && rows.some((r) => r.slot === p.slot && r.part === p.part && r.seat === p.seat));
+    if (changed.size === 0) return;
+    const taken = new Set(draft.crew.map((p) => p.kerbal));
+    const fresh = rows.filter((r) => changed.has(r.slot));
+    prefill(fresh, ROSTER.filter((k) => !taken.has(k.name))).forEach((kerbal, i) => {
+      if (kerbal) draft.crew!.push({ slot: fresh[i].slot, part: fresh[i].part, seat: fresh[i].seat, kerbal });
+    });
+  }
+
+  /** Who sits where in a draft: the picks, or the pre-fill. */
+  private seated(draft: LaunchDraft, rows: readonly MockSeatRow[]): string[] {
+    return draft.setCrew ? placed(rows, draft.crew ?? []) : prefill(rows, ROSTER);
+  }
+
+  /** The first reason the picks cannot go up (crew.rs `resolve`). */
+  private crewProblem(seated: readonly string[]): string | undefined {
+    const seen = new Set<string>();
+    for (const name of seated) {
+      if (!name) continue;
+      if (!ROSTER.some((k) => k.name === name)) return `there is no kerbal called ${name}`;
+      if (seen.has(name)) return `${name} is in two seats`;
+      seen.add(name);
+    }
     return undefined;
   }
 
@@ -688,7 +829,7 @@ export class MockWorld {
    *  checks, and the craft that would go up or the first reason it cannot,
    *  in the server's words. */
   mission(draft: LaunchDraft): Mission {
-    const m: Mission = { launcherTitle: '', slots: [], defaultName: '', craft: '' };
+    const m: Mission = { launcherTitle: '', slots: [], defaultName: '', seats: [], craft: '' };
     let launcher: MockCraft;
     if (draft.launcher === '') {
       if (!this.craft) return { ...m, craft: 'no craft is open in the editor' };
@@ -705,6 +846,7 @@ export class MockWorld {
     let problem: string | undefined;
     const chosen: string[] = [];
     const payloads: MockCraft[] = [];
+    const sources: { slot: number; craft: MockCraft; payload: string }[] = [];
     stands.forEach((stand, i) => {
       const name = draft.payloads[i] ?? '';
       // The mock has no attach nodes: every Payload sits on top of a node
@@ -737,19 +879,26 @@ export class MockWorld {
       slot.massKg = loadedMass(stripped);
       slot.interfaceMismatch = nodeSize(slot.adapterDiameter) !== nodeSize(slot.nodeDiameter);
       payloads.push(stripped);
+      sources.push({ slot: i + 1, craft: stripped, payload: file.name });
     });
     m.defaultName = chosen.length === 1 ? `${chosen[0]} on ${m.launcherTitle}` : m.launcherTitle;
     const name = draft.name.trim() === '' ? m.defaultName : draft.name;
     if (problem) m.craft = problem;
-    else if (stands.length > 0) m.craft = MockCraft.compose(launcher, payloads, name);
-    else if (launcher.payloadAdapters().length > 0) {
+    else if (stands.length > 0) {
+      m.craft = MockCraft.compose(launcher, payloads, name);
+      m.seats = seatRows([{ slot: 0, craft: launcher, payload: '' }, ...sources]);
+    } else if (launcher.payloadAdapters().length > 0) {
       // A payload craft goes up alone, without its adapter.
       const alone = launcher.stripAdapter();
-      if (typeof alone !== 'string') alone.name = name;
+      if (typeof alone !== 'string') {
+        alone.name = name;
+        m.seats = seatRows([{ slot: 0, craft: alone, payload: '' }]);
+      }
       m.craft = alone;
     } else {
       m.craft = launcher.copy();
       m.craft.name = name;
+      m.seats = seatRows([{ slot: 0, craft: launcher, payload: '' }]);
     }
     return m;
   }
@@ -761,8 +910,12 @@ export class MockWorld {
     const m = this.mission(draft);
     const composed = typeof m.craft === 'string' ? undefined : m.craft;
     const preview = composed?.preview();
+    const seated = this.seated(draft, m.seats);
+    const crewProblem = composed ? this.crewProblem(seated) : undefined;
     return {
-      draft: { ...draft, payloads: [...draft.payloads] },
+      draft: { ...draft, payloads: [...draft.payloads], crew: (draft.crew ?? []).map((p) => ({ ...p })), setCrew: draft.setCrew ?? false },
+      seats: m.seats.map((r, i) => ({ ...r, kerbal: seated[i], warnings: seatWarnings(r, seated[i]) })),
+      available: ROSTER.map((k) => ({ ...k })),
       launcherTitle: m.launcherTitle,
       slots: m.slots,
       defaultName: m.defaultName,
@@ -770,8 +923,8 @@ export class MockWorld {
         ? preview.stages.map((p, i) => ({ id: i + 1, parts: [], looseParts: 0, preview: p }))
         : [],
       mass: composed ? loadedMass(composed) : 0,
-      launchable: composed !== undefined,
-      problem: typeof m.craft === 'string' ? m.craft : '',
+      launchable: composed !== undefined && !crewProblem,
+      problem: typeof m.craft === 'string' ? m.craft : crewProblem ?? '',
     };
   }
 
@@ -780,6 +933,8 @@ export class MockWorld {
   launchMission(draft: LaunchDraft): string | undefined {
     const m = this.mission(draft);
     if (typeof m.craft === 'string') return m.craft;
+    const crewProblem = this.crewProblem(this.seated(draft, m.seats));
+    if (crewProblem) return crewProblem;
     this.launched.push({ name: m.craft.name, parts: m.craft.craftParts().length, launcher: draft.launcher, payloads: [...draft.payloads] });
     this.lastPayloads.set(this.launcherKey(draft.launcher), draft.payloads.slice(0, m.slots.length));
     this.launchDraft = undefined;

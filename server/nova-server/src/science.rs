@@ -216,7 +216,7 @@ mod tests {
         let mut c = Catalog::builtin().clone();
         c.insert_part_for_test(Arc::new(PartDef { name: "core".into(), title: "Core".into(), dry_mass: 100.0, command: true, data_storage_bytes: Some(bytes), ..Default::default() }));
         c.insert_part_for_test(Arc::new(PartDef { name: "thermo".into(), title: "2HOT Thermometer".into(), dry_mass: 5.0, thermometer_watts: Some(10.0), ..Default::default() }));
-        let part = |name: &str, parent: Option<usize>| CraftPart { part: name.into(), parent, stage: None, feeds: vec![], placement: Default::default(), tanks: None, antenna_relay: false, shape: Default::default() };
+        let part = |name: &str, parent: Option<usize>| CraftPart { part: name.into(), parent, stage: None, feeds: vec![], placement: Default::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) };
         let craft = CraftDef { name: "p".into(), title: "Sonde".into(), root_height: 0.0, parts: vec![part("core", None), part("thermo", Some(0))] };
         let mut w = World::new("t");
         let kin = Kinematics { body: 1, position: [601_000.0, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Flying };

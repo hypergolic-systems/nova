@@ -78,9 +78,35 @@ describe('the Launch dialog from the space centre', () => {
     const setup = s.host.world.launchSetupPayload()!;
     expect(dialog()!.querySelectorAll('[aria-label=Stages] li')).toHaveLength(setup.stages.length);
 
+    // Crew (CREW-14): the lander's seats under its pod,
+    // titled first, pre-filled by the server.
     button('Crew').click();
-    await until('the crew tab', () => clean(dialog()!.textContent).includes('Crew is assigned automatically.'));
+    const pilot = 'Pilot, Mun Lander II · Mk1-3 Command Pod';
+    const passenger = 'Passenger, Mun Lander II · Mk1-3 Command Pod';
+    await until('the crew tab', () => select(pilot) !== null);
+    expect(clean(dialog()!.textContent)).toContain('Mun Lander II · Mk1-3 Command Pod');
+    expect([select(pilot)!.value, select('Engineer, Mun Lander II · Mk1-3 Command Pod')!.value, select(passenger)!.value])
+      .toEqual(['Jebediah Kerman', 'Bill Kerman', '']);
+    // A kerbal seated elsewhere is not offered; once the pilot's seat is
+    // emptied, Jebediah can go in the passenger seat, and the picks are the
+    // player's from now on.
+    expect([...select(passenger)!.options].map((o) => o.value)).toEqual(['', 'Bob Kerman', 'Valentina Kerman']);
+    choose(pilot, '');
+    await until('the pilot\'s seat emptied', () => select(pilot)?.value === '' && s.host.world.launchDraft?.setCrew === true);
+    choose(passenger, 'Jebediah Kerman');
+    await until('the passenger', () => select(passenger)?.value === 'Jebediah Kerman');
+    expect(s.host.world.launchDraft!.crew!.filter((p) => p.kerbal).map((p) => [p.seat, p.kerbal])).toEqual([[1, 'Bill Kerman'], [2, 'Jebediah Kerman']]);
+    // Warned, never refused: Bob is no pilot at the flight controls.
+    choose(pilot, 'Bob Kerman');
+    await until('the warning', () => clean(dialog()!.textContent).includes('Bob Kerman is a Scientist, not a Pilot'));
+    expect(clean(dialog()!.textContent)).toContain('Bob Kerman cannot fly: this seat is the flight controls');
+    await until('still launchable', () => !button('Launch mission').disabled);
+    choose(pilot, '');
+    await until('no warning', () => !clean(dialog()!.textContent).includes('Bob Kerman cannot fly'));
+    // The pilot's seat now offers Jebediah no longer, Valentina still.
+    expect([...select(pilot)!.options].map((o) => o.value)).toEqual(['', 'Bob Kerman', 'Valentina Kerman']);
 
+    await until('launchable', () => !button('Launch mission').disabled);
     button('Launch mission').click();
     await until('closed', () => s.closed() === 1);
     expect(s.host.world.launched).toEqual([expect.objectContaining({ launcher: 'Kerbal X', payloads: ['Mun Lander II'], name: 'Mun Lander II on Kerbal X' })]);

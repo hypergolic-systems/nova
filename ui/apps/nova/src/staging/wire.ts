@@ -58,6 +58,7 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
       hasAntenna: p.hasAntenna,
       antennaRelay: p.antennaRelay,
       shape: { ...p.shape },
+      seatTitles: [...p.seatTitles],
     })),
     stages: w.stages.map(stageFromWire),
     looseParts: w.looseParts,

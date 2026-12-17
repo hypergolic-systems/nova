@@ -275,12 +275,16 @@ pub struct Ledger {
     pub capacity: f64,
     /// Bytes a second the network delivers now (CMD-2).
     pub refill: f64,
+    /// Bytes a second a Remote Console on the same vessel puts in directly,
+    /// off the network (CMD-9). Derived, never saved:
+    /// `Core::sync_command_jobs` works it out.
+    pub onboard: f64,
     pub decay: f64,
 }
 
 impl Ledger {
     pub fn full(ut: f64, capacity: f64, decay: f64) -> Ledger {
-        let mut l = Ledger { level: Level::constant(ut, capacity), capacity, refill: 0.0, decay };
+        let mut l = Ledger { level: Level::constant(ut, capacity), capacity, refill: 0.0, onboard: 0.0, decay };
         l.rebase(ut);
         l
     }
@@ -290,10 +294,11 @@ impl Ledger {
     }
 
     /// Start a new segment at `ut` from what it holds then: changing at
-    /// refill less decay, unless it is at a bound it would pass.
+    /// what arrives (over the network and on board) less decay, unless it
+    /// is at a bound it would pass.
     pub fn rebase(&mut self, ut: f64) {
         let value = self.at(ut);
-        let net = self.refill - self.decay;
+        let net = self.refill + self.onboard - self.decay;
         let rate = if (value >= self.capacity && net > 0.0) || (value <= 0.0 && net < 0.0) { 0.0 } else { net };
         self.level = Level { ut, value, rate };
     }
@@ -308,6 +313,19 @@ impl Ledger {
         } else {
             None
         }
+    }
+
+    /// If its present segment has reached a bound by `ut` (or reads a
+    /// hair short of it), put it at that bound from `ut`, so that it never
+    /// runs on past one (CMD-3). Whether it did.
+    pub fn settle(&mut self, ut: f64) -> bool {
+        if !self.bound().is_some_and(|t| t <= ut + 1e-9) {
+            return false;
+        }
+        let value = if self.level.rate > 0.0 { self.capacity } else { 0.0 };
+        self.level = Level { ut, value, rate: 0.0 };
+        self.rebase(ut);
+        true
     }
 
     /// Spend `bytes` at `ut`, all of them or, short, what there is
@@ -362,9 +380,13 @@ pub struct Part {
     pub rtg_heat: Option<Level>,
     /// Probe cores with a store of commands (command.md).
     pub commands: Option<Ledger>,
-    /// The kerbals in its seats, by name, in seat order (crew.md CREW-3).
-    /// They go where the part goes.
-    pub crew: Vec<String>,
+    /// The kerbals in its seats, by name: one entry per seat of its
+    /// definition, in seat order, `None` for an empty seat (crew.md CREW-3,
+    /// CREW-8). They go where the part goes.
+    pub crew: Vec<Option<String>>,
+    /// Each seat's title, as the craft gave it: one per seat of its
+    /// definition, in seat order; empty is untitled, a Passenger (CREW-13).
+    pub seat_titles: Vec<String>,
     /// A data storage's files (science.md SCI-2).
     pub files: Vec<crate::science::ScienceFile>,
     /// A thermometer (SCI-4).
@@ -434,9 +456,11 @@ impl Part {
         self.def().and_then(|d| d.engine.as_ref()).map_or(0.0, |e| e.max_thrust * self.thrust_fraction)
     }
 
-    /// Wet mass in kg as a ramp anchored at `ut`.
-    pub fn mass(&self, ut: f64) -> Level {
-        let mut value = self.def().map_or(0.0, |d| d.dry_mass);
+    /// Mass in kg as a ramp anchored at `ut`: dry, what its tanks hold, and
+    /// `kerbal_kg` for each kerbal in its seats (crew.md CREW-16). The one
+    /// place crew mass is added.
+    pub fn mass(&self, ut: f64, kerbal_kg: f64) -> Level {
+        let mut value = self.def().map_or(0.0, |d| d.dry_mass) + self.crew.iter().flatten().count() as f64 * kerbal_kg;
         let mut rate = 0.0;
         for t in &self.tanks {
             value += t.level.at(ut, t.capacity) * t.density;
@@ -483,11 +507,11 @@ pub struct Orbit {
 /// crew, docking ports and the player's own choice exist.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum VesselKind {
-    /// It has a command part and no crew.
+    /// It can be controlled and has no crew.
     Probe,
-    /// Crewed. Nothing makes one yet.
+    /// Crewed.
     Ship,
-    /// Nothing on it can be commanded.
+    /// No crew, and nothing on it can be controlled.
     Debris,
 }
 
@@ -555,6 +579,44 @@ pub struct Vessel {
     /// Why the resource simulation of this vessel has stopped, if it has
     /// (solver-spec §6.6). Nothing flows on a vessel in this state.
     pub fault: Option<String>,
+    /// Burn it as flown: its liquid engines follow the throttle whether or
+    /// not it has authority ([`engine_demand`]). Set only on the copy a
+    /// preview burns (STAGE-29: authority never enters the figures); every
+    /// vessel of a game has it false. Never saved; a piece keeps its
+    /// parent's.
+    pub assume_flown: bool,
+}
+
+/// Whether a kerbal who can fly sits in one of this part's seats at
+/// `console`; `crew` is its seats' occupants, in seat order.
+pub fn pilot_at(def: &PartDef, crew: &[Option<String>], roster: &[Kerbal], console: catalog::Console) -> bool {
+    flown_seats(def, crew, roster).any(|seat| seat.console == Some(console))
+}
+
+/// This part's seats a kerbal who can fly sits in; `crew` is its seats'
+/// occupants, in seat order.
+fn flown_seats<'a>(def: &'a PartDef, crew: &'a [Option<String>], roster: &'a [Kerbal]) -> impl Iterator<Item = &'a catalog::SeatDef> {
+    def.seats.iter().zip(crew).filter(|(_, name)| name.as_ref().is_some_and(|n| roster.iter().any(|k| &k.name == n && k.can_fly()))).map(|(seat, _)| seat)
+}
+
+/// Whether the part is a core: a command part with no seats, commanded
+/// with a store or without one.
+pub fn is_core(def: &PartDef) -> bool {
+    def.command && def.seats.is_empty()
+}
+
+/// Whether the part is something to command from: a command part, or one
+/// with a seat at a console.
+pub fn has_command_hardware(def: &PartDef) -> bool {
+    def.command || def.seats.iter().any(|s| s.console.is_some())
+}
+
+/// Whether parts crewed so could have authority: a kerbal who can fly at
+/// Flight Controls, or a core (CMD-10). The one rule behind
+/// [`Vessel::controllable`] and the Launch dialog's warning
+/// ([`crate::crew::authority_warning`]).
+pub fn controllable<'a>(mut parts: impl Iterator<Item = (&'a PartDef, &'a [Option<String>])>, roster: &[Kerbal]) -> bool {
+    parts.any(|(def, crew)| pilot_at(def, crew, roster, catalog::Console::Flight) || is_core(def))
 }
 
 impl Vessel {
@@ -566,7 +628,6 @@ impl Vessel {
         self.parts.iter_mut().find(|p| p.id == id)
     }
 
-    /// Whether it has a command part: the player can fly it.
     /// The probe core whose store of commands is the vessel's: the one
     /// with the largest store (CMD-6). `None`: no core has one.
     pub fn primary_probe(&self) -> Option<&Part> {
@@ -581,14 +642,69 @@ impl Vessel {
         self.part_mut(id)
     }
 
-    /// Whether the vessel can be commanded at `ut`: it has no store of
-    /// commands to run out of, or its store is not empty (CMD-5).
-    pub fn authority(&self, ut: f64) -> bool {
-        self.primary_probe().and_then(|p| p.commands).is_none_or(|l| l.at(ut) > 0.0)
+    /// Its parts' definitions with the crew in their seats: what the
+    /// command rules ([`pilot_at`], [`is_core`], [`controllable`]) read.
+    fn crewed_parts(&self) -> impl Iterator<Item = (&PartDef, &[Option<String>])> {
+        self.parts.iter().filter_map(|p| p.def().map(|d| (d, p.crew.as_slice())))
     }
 
-    pub fn controllable(&self) -> bool {
-        self.parts.iter().any(|p| p.def().is_some_and(|d| d.command))
+    /// Whether a kerbal who can fly sits in a seat at `console`.
+    pub fn pilot_at(&self, roster: &[Kerbal], console: catalog::Console) -> bool {
+        self.crewed_parts().any(|(def, crew)| pilot_at(def, crew, roster, console))
+    }
+
+    /// Its cores: command parts with no seats, commanded with a store or
+    /// without one.
+    fn cores(&self) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter(|p| p.def().is_some_and(is_core))
+    }
+
+    /// Whether it has anything to command it from: a command part, or a
+    /// seat at a console. Wreckage and a dropped stage have neither.
+    pub fn has_command_hardware(&self) -> bool {
+        self.parts.iter().any(|p| p.def().is_some_and(has_command_hardware))
+    }
+
+    /// Where the vessel's authority comes from at `ut` (CMD-5, crew seats
+    /// design §4): a pilot at Flight Controls; else its primary store, if
+    /// it holds commands; else a core with no seats and no store.
+    pub fn authority_source(&self, roster: &[Kerbal], ut: f64) -> AuthoritySource {
+        if self.pilot_at(roster, catalog::Console::Flight) {
+            return AuthoritySource::Pilot;
+        }
+        // A store holds commands, or they are arriving: authority returns
+        // as soon as they do (CMD-5).
+        if self.primary_probe().and_then(|p| p.commands).is_some_and(|l| l.at(ut) > 0.0 || l.level.rate > 0.0) {
+            return AuthoritySource::Store;
+        }
+        if self.cores().any(|p| p.commands.is_none()) {
+            AuthoritySource::Unlimited
+        } else {
+            AuthoritySource::None
+        }
+    }
+
+    /// Whether the vessel can be commanded at `ut` (CMD-5).
+    pub fn authority(&self, roster: &[Kerbal], ut: f64) -> bool {
+        self.authority_source(roster, ut) != AuthoritySource::None
+    }
+
+    /// What its Remote Consoles generate, bytes a second (crew seats
+    /// design §5): the sum of the remote seats a kerbal who can fly sits
+    /// at. It gives no authority by itself.
+    pub fn remote_budget(&self, roster: &[Kerbal]) -> f64 {
+        self.crewed_parts()
+            .flat_map(|(def, crew)| flown_seats(def, crew, roster))
+            .filter(|seat| seat.console == Some(catalog::Console::Remote))
+            .map(|seat| seat.remote_command_bytes_per_s)
+            .sum()
+    }
+
+    /// Whether it could have authority: a kerbal who can fly at Flight
+    /// Controls, or a core (CMD-10). An empty crewed pod
+    /// cannot be controlled.
+    pub fn controllable(&self, roster: &[Kerbal]) -> bool {
+        controllable(self.crewed_parts(), roster)
     }
 
     pub fn root(&self) -> PartId {
@@ -596,10 +712,10 @@ impl Vessel {
     }
 
     /// What kind of vessel its parts make it.
-    pub fn classify(&self) -> VesselKind {
+    pub fn classify(&self, roster: &[Kerbal]) -> VesselKind {
         if self.crew_count() > 0 {
             VesselKind::Ship
-        } else if self.controllable() {
+        } else if self.controllable(roster) {
             VesselKind::Probe
         } else {
             VesselKind::Debris
@@ -608,7 +724,7 @@ impl Vessel {
 
     /// Kerbals aboard (crew.md CREW-3).
     pub fn crew_count(&self) -> usize {
-        self.parts.iter().map(|p| p.crew.len()).sum()
+        self.parts.iter().map(|p| p.crew.iter().flatten().count()).sum()
     }
 
     /// On rails: the server has its trajectory (an orbit, or a place on
@@ -706,9 +822,9 @@ impl Vessel {
         self.parts.iter().map(|p| p.id).collect()
     }
 
-    /// Total wet mass at `ut`, kg.
-    pub fn mass(&self, ut: f64) -> f64 {
-        self.parts.iter().map(|p| p.mass(ut).value).sum()
+    /// Total mass at `ut`, kg, its crew included ([`Part::mass`]).
+    pub fn mass(&self, ut: f64, kerbal_kg: f64) -> f64 {
+        self.parts.iter().map(|p| p.mass(ut, kerbal_kg).value).sum()
     }
 
     /// The number of a remaining stage: how many stages are still to fire
@@ -929,14 +1045,18 @@ pub fn tank_feeds_stage(tank_stage: i32, feeds: &[i32], consumer_stage: i32) -> 
 /// that has been staged follows its vessel's throttle. A solid motor burns
 /// at full from the moment it is staged until its propellant is gone,
 /// whatever the throttle says and whichever vessel it ends up on.
-pub fn engine_demand(vessel: &Vessel, part: &Part, ut: f64) -> f64 {
+pub fn engine_demand(vessel: &Vessel, part: &Part, roster: &[Kerbal], ut: f64) -> f64 {
     if !part.ignited || part.shut_down {
         return 0.0;
     }
     match part.def().and_then(|d| d.engine.as_ref()) {
         Some(e) if e.solid => 1.0,
-        // A probe that has run out of commands cannot throttle (ENG-12, CMD-5).
-        Some(_) if !vessel.authority(ut) => 0.0,
+        // A vessel with no authority cannot throttle (ENG-12, CMD-5),
+        // except in a preview's burn, which is of the craft as flown
+        // (STAGE-29). Wreckage and a dropped stage have nothing to command
+        // them from: their engines stay ignited at the throttle they had
+        // (ENG-9).
+        Some(_) if !vessel.assume_flown && vessel.has_command_hardware() && !vessel.authority(roster, ut) => 0.0,
         Some(_) => vessel.throttle.clamp(0.0, 1.0),
         None => 0.0,
     }
@@ -957,12 +1077,12 @@ pub enum EngineState {
 
 /// An engine's state, from [`engine_demand`] and the thrust the solver
 /// gives it: the one rule for it.
-pub fn engine_state(vessel: &Vessel, part: &Part, ut: f64) -> EngineState {
+pub fn engine_state(vessel: &Vessel, part: &Part, roster: &[Kerbal], ut: f64) -> EngineState {
     if !part.ignited || part.shut_down {
         EngineState::Off
     } else if part.thrust_fraction > 0.0 {
         EngineState::Burning
-    } else if engine_demand(vessel, part, ut) > 0.0 {
+    } else if engine_demand(vessel, part, roster, ut) > 0.0 {
         EngineState::FlamedOut
     } else {
         EngineState::Idle
@@ -1034,6 +1154,32 @@ pub enum Fate {
     Dead,
 }
 
+/// Where a vessel's authority comes from (CMD-5).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AuthoritySource {
+    /// A kerbal who can fly, at Flight Controls: the player's inputs
+    /// spend nothing.
+    Pilot,
+    /// The primary store, which holds commands: inputs spend it (CMD-4).
+    Store,
+    /// A core with no seats and no store: commanded without limit.
+    Unlimited,
+    /// None: the vessel cannot be commanded.
+    None,
+}
+
+impl AuthoritySource {
+    /// The name VESSEL_COMMS gives it: "" for none.
+    pub fn key(self) -> &'static str {
+        match self {
+            AuthoritySource::Pilot => "pilot",
+            AuthoritySource::Store => "store",
+            AuthoritySource::Unlimited => "unlimited",
+            AuthoritySource::None => "",
+        }
+    }
+}
+
 /// One of the space programme's kerbals (crew.md CREW-1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kerbal {
@@ -1046,6 +1192,11 @@ pub struct Kerbal {
 }
 
 impl Kerbal {
+    /// Whether this kerbal can fly a vessel from Flight Controls (CREW-9): a living pilot.
+    pub fn can_fly(&self) -> bool {
+        self.r#trait == Trait::Pilot && self.fate == Fate::Alive
+    }
+
     fn new(name: &str, t: Trait, gender: i32) -> Kerbal {
         Kerbal { name: name.to_string(), r#trait: t, gender, veteran: true, fate: Fate::Alive }
     }
@@ -1081,6 +1232,10 @@ pub struct World {
     /// What has been received at home, the best of each subject
     /// (science.md SCI-8).
     pub archive: BTreeMap<String, crate::science::ArchiveRecord>,
+    /// What one kerbal weighs, kg: the catalogue's
+    /// ([`crate::catalog::Catalog::kerbal_mass_kg`]), set by whoever builds
+    /// the world from one. Not saved: it is data, not state.
+    pub kerbal_mass_kg: f64,
 }
 
 impl World {
@@ -1096,7 +1251,13 @@ impl World {
             editor: None,
             roster: Vec::new(),
             archive: BTreeMap::new(),
+            kerbal_mass_kg: 0.0,
         }
+    }
+
+    /// A vessel's mass now, kg, its crew included; 0 for no such vessel.
+    pub fn vessel_mass(&self, vessel: VesselId) -> f64 {
+        self.vessels.get(&vessel).map_or(0.0, |v| v.mass(self.ut, self.kerbal_mass_kg))
     }
 
     fn mint_vessel_id(&mut self) -> VesselId {
@@ -1187,7 +1348,8 @@ impl World {
                 rtg_heat: pd.rtg_heat.as_ref().map(|_| Level::constant(ut, 0.0)),
                 // Full at launch (CMD-7).
                 commands: pd.probe.as_ref().map(|p| Ledger::full(ut, p.capacity_bytes, p.decay_bytes_per_s)),
-                crew: Vec::new(),
+                crew: vec![None; pd.seats.len()],
+                seat_titles: cp.launch_seat_titles(pd),
                 files: Vec::new(),
                 thermometer: pd.thermometer_watts.map(|_| crate::science::Thermometer::default()),
                 // A fresh flight starts with every panel, folding radiator
@@ -1236,10 +1398,11 @@ impl World {
                 sunlit: true,
                 bus_gauge: Gauge::Nominal,
                 fault: None,
+                assume_flown: false,
             },
         );
         if let Some(v) = self.vessels.get_mut(&id) {
-            v.kind = v.classify();
+            v.kind = v.classify(&self.roster);
         }
         Ok(id)
     }
@@ -1333,16 +1496,17 @@ impl World {
                 dirty: true,
                 sunlit: v.sunlit,
                 fault: None,
+                assume_flown: v.assume_flown,
             };
             new.normalise_keeping(false);
-            new.kind = new.classify();
+            new.kind = new.classify(&self.roster);
             self.vessels.insert(id, new);
         }
         if let Some(v) = self.vessels.get_mut(&vessel) {
             v.revision += 1;
             v.dirty = true;
             v.normalise();
-            v.kind = v.classify();
+            v.kind = v.classify(&self.roster);
         }
         Ok(new_ids)
     }
@@ -1368,7 +1532,7 @@ impl World {
     /// identity of a vessel whose root part is destroyed.
     pub fn destroy_part(&mut self, vessel: VesselId, part: PartId) -> Result<bool, WorldError> {
         let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        let aboard = v.part(part).ok_or(WorldError::UnknownPart(part))?.crew.clone();
+        let aboard: Vec<String> = v.part(part).ok_or(WorldError::UnknownPart(part))?.crew.iter().flatten().cloned().collect();
         if !v.parts.iter().any(|p| p.parent == part) {
             // Its kerbals die with it (CREW-5).
             self.crew_die(&aboard);
@@ -1391,7 +1555,7 @@ impl World {
         v.revision += 1;
         v.dirty = true;
         v.normalise();
-        v.kind = v.classify();
+        v.kind = v.classify(&self.roster);
         Ok(true)
     }
 
@@ -1432,7 +1596,7 @@ impl World {
         va.revision += 1;
         va.dirty = true;
         va.normalise();
-        va.kind = va.classify();
+        va.kind = va.classify(&self.roster);
         if self.active_vessel == b {
             self.active_vessel = a;
         }
@@ -1441,48 +1605,42 @@ impl World {
 
     /// Living kerbals in no part's seats (CREW-2).
     pub fn available_crew(&self) -> Vec<&Kerbal> {
-        let aboard: BTreeSet<&str> = self.vessels.values().flat_map(|v| &v.parts).flat_map(|p| &p.crew).map(String::as_str).collect();
+        let aboard: BTreeSet<&str> = self.vessels.values().flat_map(|v| &v.parts).flat_map(|p| p.crew.iter().flatten()).map(String::as_str).collect();
         self.roster.iter().filter(|k| k.fate == Fate::Alive && !aboard.contains(k.name.as_str())).collect()
     }
 
-    /// Seat kerbals in a vessel just launched (CREW-2): the ones named, in
-    /// order, in the seats of its command parts and then its other crewed
-    /// parts, in part order; with none named, every seat of its command
-    /// parts from the kerbals available, in roster order.
-    pub fn seat_crew(&mut self, vessel: VesselId, names: &[String]) -> Result<(), WorldError> {
-        let available: Vec<String> = self.available_crew().iter().map(|k| k.name.clone()).collect();
+    /// Seat kerbals in a vessel just launched (CREW-2): each `(part,
+    /// seat, name)` puts the kerbal in that seat of the vessel's part at
+    /// that index of the craft it was launched from (its parts are in craft
+    /// order). Who goes where is chosen before ([`crate::crew`]); each must
+    /// be available and in one seat. Nothing changes unless all are seated.
+    pub fn seat_crew(&mut self, vessel: VesselId, seated: &[(usize, u32, String)]) -> Result<(), WorldError> {
+        let available: BTreeSet<String> = self.available_crew().iter().map(|k| k.name.clone()).collect();
         let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        let seats = |command_only: bool| -> Vec<(usize, u32)> {
-            v.parts
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.def().is_some_and(|d| d.crew_capacity > 0 && (!command_only || d.command)))
-                .flat_map(|(i, p)| std::iter::repeat_n(i, p.def().map_or(0, |d| d.crew_capacity) as usize).zip(0..))
-                .collect()
-        };
-        let chosen: Vec<String> = if names.is_empty() {
-            available.iter().take(seats(true).len()).cloned().collect()
-        } else {
-            for n in names {
-                if !self.roster.iter().any(|k| &k.name == n) {
-                    return Err(WorldError::Invalid(format!("there is no kerbal called {n}")));
-                }
-                if !available.contains(n) {
-                    return Err(WorldError::Invalid(format!("{n} cannot fly: not available")));
-                }
+        let mut names = BTreeSet::new();
+        for (part, seat, name) in seated {
+            let seats = v.parts.get(*part).and_then(|p| p.def()).map_or(0, |d| d.seats.len());
+            if *seat as usize >= seats {
+                let title = v.parts.get(*part).and_then(|p| p.def()).map_or("part", |d| d.title.as_str());
+                return Err(WorldError::Invalid(format!("{}'s {title} has no seat {}", v.name, seat + 1)));
             }
-            names.to_vec()
-        };
-        let mut order = seats(true);
-        order.extend(seats(false).into_iter().filter(|s| !seats(true).contains(s)));
-        if chosen.len() > order.len() {
-            return Err(WorldError::Invalid(format!("{} has {} seats for {} kerbals", v.name, order.len(), chosen.len())));
+            if !available.contains(name) {
+                return Err(WorldError::Invalid(format!("{name} is not available")));
+            }
+            if !names.insert(name) {
+                return Err(WorldError::Invalid(format!("{name} is in two seats")));
+            }
         }
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        for (name, (pi, _)) in chosen.into_iter().zip(order) {
-            v.parts[pi].crew.push(name);
+        for (part, seat, name) in seated {
+            let crew = &mut v.parts[*part].crew;
+            let seat = *seat as usize;
+            if crew.len() <= seat {
+                crew.resize(seat + 1, None);
+            }
+            crew[seat] = Some(name.clone());
         }
-        v.kind = v.classify();
+        v.kind = v.classify(&self.roster);
         Ok(())
     }
 
@@ -1535,15 +1693,15 @@ pub fn choose_active(world: &World, pieces: &BTreeSet<VesselId>, nearby: &BTreeM
     let piece = world
         .vessels
         .values()
-        .filter(|v| pieces.contains(&v.id) && v.controllable())
+        .filter(|v| pieces.contains(&v.id) && v.controllable(&world.roster))
         // max_by keeps the last of equals: the lower id is the greater.
-        .max_by(|a, b| a.mass(ut).total_cmp(&b.mass(ut)).then(b.id.cmp(&a.id)));
+        .max_by(|a, b| a.mass(ut, world.kerbal_mass_kg).total_cmp(&b.mass(ut, world.kerbal_mass_kg)).then(b.id.cmp(&a.id)));
     if let Some(v) = piece {
         return v.id;
     }
     nearby
         .iter()
-        .filter(|(id, d)| d.is_finite() && world.vessels.get(id).is_some_and(|v| v.controllable()))
+        .filter(|(id, d)| d.is_finite() && world.vessels.get(id).is_some_and(|v| v.controllable(&world.roster)))
         .min_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
         .map_or(0, |(id, _)| *id)
 }
@@ -1859,6 +2017,49 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_command_pod_has_no_authority_and_is_debris() {
+        // CMD-5: a crewed command part gives no authority by itself.
+        let catalog = Catalog::builtin();
+        let craft = crate::catalog::CraftDef {
+            name: "pod".into(),
+            title: "Pod".into(),
+            root_height: 0.0,
+            parts: vec![crate::catalog::CraftPart {
+                part: "crewPod".into(),
+                parent: None,
+                stage: None,
+                feeds: vec![],
+                placement: Default::default(),
+                tanks: None,
+                antenna_relay: false,
+                shape: Default::default(),
+                seat_titles: Vec::new(), source: (0, 0),
+            }],
+        };
+        let mut w = World::new("t");
+        w.roster = starting_roster();
+        let v = w.launch_craft(catalog, &craft, kin()).unwrap();
+        let vessel = &w.vessels[&v];
+        assert_eq!(vessel.parts[0].crew, vec![None, None], "one empty entry per seat");
+        assert_eq!(vessel.authority_source(&w.roster, w.ut), AuthoritySource::None);
+        assert!(!vessel.authority(&w.roster, w.ut));
+        assert!(!vessel.controllable(&w.roster));
+        assert_eq!(vessel.classify(&w.roster), VesselKind::Debris);
+        assert_eq!(vessel.kind, VesselKind::Debris);
+
+        // A pilot at Flight Controls: authority without limit of a store.
+        w.vessels.get_mut(&v).unwrap().parts[0].crew[0] = Some("Jebediah Kerman".into());
+        let vessel = &w.vessels[&v];
+        assert_eq!(vessel.authority_source(&w.roster, w.ut), AuthoritySource::Pilot);
+        assert!(vessel.controllable(&w.roster) && vessel.pilot_at(&w.roster, catalog::Console::Flight));
+        assert!(!vessel.pilot_at(&w.roster, catalog::Console::Remote));
+        assert_eq!(vessel.classify(&w.roster), VesselKind::Ship);
+        // A pilot who has died flies nothing.
+        w.crew_die(&["Jebediah Kerman".to_string()]);
+        assert_eq!(w.vessels[&v].authority_source(&w.roster, w.ut), AuthoritySource::None);
+    }
+
+    #[test]
     fn the_next_active_vessel_is_a_controllable_piece_then_the_nearest_controllable_vessel_and_never_wreckage() {
         let k = Kinematics { body: 1, position: [700_000.0, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Orbiting };
         let mut w = World::new("t");
@@ -1871,8 +2072,8 @@ mod tests {
         let ids = w.vessels[&core].part_ids();
         let wreck = w.split(core, &[(ids[2..].to_vec(), None)]).unwrap()[0];
         let (a, b) = (w.launch("probe", k).unwrap(), w.launch("probe", k).unwrap());
-        let mass = |w: &World, id: VesselId| w.vessels[&id].mass(w.ut);
-        assert!(w.vessels[&core].controllable() && !w.vessels[&wreck].controllable());
+        let mass = |w: &World, id: VesselId| w.vessel_mass(id);
+        assert!(w.vessels[&core].controllable(&w.roster) && !w.vessels[&wreck].controllable(&w.roster));
         assert!(mass(&w, wreck) > mass(&w, core) && mass(&w, core) > mass(&w, a) && mass(&w, a) == mass(&w, b));
         assert_eq!((w.vessels[&core].kind, w.vessels[&wreck].kind), (VesselKind::Probe, VesselKind::Debris));
 
@@ -1897,7 +2098,7 @@ mod tests {
     fn split_conserves_parts_and_mass_and_keeps_the_root_side_identity() {
         let (mut w, v) = launched();
         let before_parts = all_parts(&w);
-        let before_mass = w.vessels[&v].mass(0.0);
+        let before_mass = w.vessels[&v].mass(0.0, 0.0);
         let root = w.vessels[&v].root();
         let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
         let set = subtree(&w.vessels[&v], decoupler);
@@ -1909,7 +2110,7 @@ mod tests {
         assert_eq!(w.vessels[&v].root(), root);
         assert_eq!(w.vessels[&v].revision, 2);
         assert_eq!(w.vessels[&new[0]].root(), decoupler);
-        let after_mass: f64 = w.vessels.values().map(|x| x.mass(0.0)).sum();
+        let after_mass: f64 = w.vessels.values().map(|x| x.mass(0.0, 0.0)).sum();
         assert!((after_mass - before_mass).abs() < 1e-9);
         // Stages follow their parts.
         assert_eq!(w.vessels[&v].stages.len(), 1);

@@ -262,6 +262,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     .is_some_and(|d| d.engine.is_some())
                     .then_some(pb::EngineState { active: p.ignited, shut_down: p.shut_down }),
                 activated: p.fired,
+                seat_titles: p.seat_titles.clone(),
                 ..Default::default()
             })
             .collect(),
@@ -391,7 +392,9 @@ pub fn crew_to_proto(world: &World) -> Vec<pb::Kerbal> {
     for v in world.vessels.values() {
         for p in &v.parts {
             for (i, name) in p.crew.iter().enumerate() {
-                seat.insert(name.as_str(), (v.id, p.id, i as i32));
+                if let Some(name) = name {
+                    seat.insert(name.as_str(), (v.id, p.id, i as i32));
+                }
             }
         }
     }
@@ -423,7 +426,9 @@ pub fn encode(world: &World) -> Vec<u8> {
     to_proto(world).encode_to_vec()
 }
 
-fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vessel, SaveError> {
+/// A vessel, and whether the save said what kind it is (if not, it is
+/// classified once its crew is seated).
+fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Vessel, bool), SaveError> {
     let structure = pv.structure.as_ref().ok_or_else(|| SaveError::Invalid("vessel without structure".into()))?;
     let id = structure.persistent_id;
     if id == 0 {
@@ -524,6 +529,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             }
             None => None,
         };
+        let seats = def.as_deref().map_or(0, |d| d.seats.len());
+        let seat_titles = def.as_deref().map(|d| crate::craft::normalise_seat_titles(d, st.map_or(&[][..], |s| &s.seat_titles))).unwrap_or_default();
         let thermometer = def.as_deref().and_then(|d| d.thermometer_watts).map(|_| crate::science::Thermometer {
             atm_enabled: st.and_then(|s| s.thermometer.as_ref()).is_some_and(|t| t.atm_enabled),
             last: None,
@@ -532,7 +539,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             Some(probe) => {
                 let saved = st.and_then(|s| s.probe.as_ref());
                 let bytes = finite(saved.map_or(probe.capacity_bytes, |s| s.command_baseline_bytes), "stored commands")?.clamp(0.0, probe.capacity_bytes);
-                let mut l = crate::world::Ledger { level: Level::constant(ut, bytes), capacity: probe.capacity_bytes, refill: 0.0, decay: probe.decay_bytes_per_s };
+                let mut l = crate::world::Ledger { level: Level::constant(ut, bytes), capacity: probe.capacity_bytes, refill: 0.0, onboard: 0.0, decay: probe.decay_bytes_per_s };
                 l.rebase(ut);
                 Some(l)
             }
@@ -583,7 +590,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
             manifold,
             rtg_heat,
             commands,
-            crew: Vec::new(),
+            crew: vec![None; seats],
+            seat_titles,
             files: st.and_then(|s| s.data_storage.as_ref()).map(|d| d.files.iter().map(file_from_proto).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default(),
             thermometer,
             rtg_since,
@@ -690,11 +698,15 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<Vess
         dirty: true,
         sunlit: true,
         fault: None,
+        assume_flown: false,
     };
-    vessel.kind = kind_from_i32(state.vessel_type).unwrap_or_else(|| vessel.classify());
+    let saved_kind = kind_from_i32(state.vessel_type);
+    if let Some(kind) = saved_kind {
+        vessel.kind = kind;
+    }
     // Never an id one of its stages has.
     vessel.next_stage_id = flight.next_stage_id.max(vessel.stages.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1));
-    Ok(vessel)
+    Ok((vessel, saved_kind.is_some()))
 }
 
 /// A vessel's stages as saved: parts it does not have are dropped, and a
@@ -736,8 +748,12 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     world.ut = ut;
     world.scene = scene_from_i32(game.scene);
     let mut part_ids = BTreeSet::new();
+    let mut unclassified = Vec::new();
     for pv in &file.vessels {
-        let v = vessel_from_proto(catalog, pv, ut)?;
+        let (v, kind_saved) = vessel_from_proto(catalog, pv, ut)?;
+        if !kind_saved {
+            unclassified.push(v.id);
+        }
         for p in &v.parts {
             if !part_ids.insert(p.id) {
                 return invalid(format!("part id {} is used twice", p.id));
@@ -779,11 +795,24 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
         }
     }
     seated.sort_by_key(|s| (s.0, s.1, s.2));
-    for (vessel, part, _, name) in seated {
+    for (vessel, part, seat, name) in seated {
         let Some(p) = world.vessels.get_mut(&vessel).and_then(|v| v.part_mut(part)) else {
             return invalid(format!("{name} is in part {part} of vessel {vessel}, which the save does not have"));
         };
-        p.crew.push(name);
+        let seats = p.def().map_or(0, |d| d.seats.len());
+        let Some(slot) = usize::try_from(seat).ok().filter(|s| *s < seats).and_then(|s| p.crew.get_mut(s)) else {
+            return invalid(format!("{name} is in seat {seat} of part {part}, which has {seats} seats"));
+        };
+        if slot.is_some() {
+            return invalid(format!("{name} is in seat {seat} of part {part}, which someone else is in"));
+        }
+        *slot = Some(name);
+    }
+    // A vessel whose kind the save does not give, from its parts and crew.
+    for id in unclassified {
+        if let Some(v) = world.vessels.get_mut(&id) {
+            v.kind = v.classify(&world.roster);
+        }
     }
     if let Some(d) = &file.editor_craft {
         let doc = CraftDoc::from_proto(catalog, d).map_err(SaveError::Invalid)?;

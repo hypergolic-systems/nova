@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 18;
+  PROTOCOL_VERSION_CURRENT = 19;
 }
 
 // ---------------------------------------------------------------------------
@@ -642,7 +642,17 @@ message Launch {
   // tests and development.
   string craft = 1;
   string site = 2;   // "LaunchPad" or "Runway"
-  repeated string crew = 3;
+  // Who sits where (CREW-2, CREW-14); empty: the server's pre-fill.
+  repeated LaunchSeatPick crew = 3;
+}
+// A kerbal in one seat, as nova_topics.proto's SeatPick: `slot` 0 (a craft
+// launched here has no payloads), `part` the part's id in the editor's
+// document, or its index + 1 in a fixture craft, `seat` its seat index.
+message LaunchSeatPick {
+  uint32 slot = 1;
+  uint32 part = 2;
+  uint32 seat = 3;
+  string kerbal = 4;
 }
 message RevertToLaunch {}
 message RevertToEditor {}

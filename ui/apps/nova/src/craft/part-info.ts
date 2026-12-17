@@ -48,6 +48,10 @@ export interface PartDef {
     kind: string;
     dims: { key: string; min: number; max: number; defaultValue: number }[];
   };
+  /** Its seats, in seat order (CREW-8); empty for none.
+   *  `console` is '' for a plain seat; `remoteBytesPerS` what a pilot at
+   *  a Remote Console sends. */
+  seats: { console: string; remoteBytesPerS: number }[];
   /** Communications antenna radio figures (COMM-2, COMM-18). */
   antenna?: {
     txPowerW: number;
@@ -82,6 +86,7 @@ export function partDefFromWire(w: PartInfoWire): PartDef {
     shape: w.shape
       ? { kind: w.shape.kind, dims: w.shape.dims.map((d) => ({ key: d.key, min: d.min, max: d.max, defaultValue: d.defaultValue })) }
       : undefined,
+    seats: w.seats.map((x) => ({ console: x.console, remoteBytesPerS: x.remoteCommandBytesPerS })),
     antenna: w.antenna
       ? {
           txPowerW: w.antenna.txPowerW,

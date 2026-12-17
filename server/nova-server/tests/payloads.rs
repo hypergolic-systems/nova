@@ -363,7 +363,7 @@ fn to_space_centre(s: &mut Session) {
 }
 
 fn draft(launcher: &str, payloads: &[&str]) -> tp::LaunchDraft {
-    tp::LaunchDraft { launcher: launcher.into(), payloads: payloads.iter().map(|p| p.to_string()).collect(), name: String::new() }
+    tp::LaunchDraft { launcher: launcher.into(), payloads: payloads.iter().map(|p| p.to_string()).collect(), ..Default::default() }
 }
 
 fn launch_mission(s: &mut Session, launcher: &str, payloads: &[&str]) -> tp::CommandResult {
@@ -574,7 +574,7 @@ fn the_composed_figures_are_the_editors_preview_of_the_composed_craft() {
 
     // No second rule: the same burn of the same composed craft.
     let composed = compose::compose(&catalog, &launcher, &[payload], &setup.default_name).expect("it composes");
-    let (stages, mass) = preview::craft_stages(&catalog, &composed).expect("its figures");
+    let (stages, mass) = preview::craft_stages(&catalog, &composed, &[]).expect("its figures");
     let got: Vec<preview::StagePreview> = setup
         .stages
         .iter()
@@ -677,4 +677,116 @@ fn clearing_the_draft_ends_the_setup() {
     assert!(setup_absent(&s), "a document change works nothing out");
     let sent_setup = s.outs[outs..].iter().flat_map(|o| o.topics.iter()).flat_map(|(_, m)| m.events.iter()).any(|e| matches!(&e.kind, Some(tp::server_event::Kind::Data(d)) if matches!(d.payload, Some(tp::topic_data::Payload::LaunchSetup(_)))));
     assert!(!sent_setup);
+}
+
+// ---- The crew of a mission (CREW-2, CREW-14) ---------------------------------
+
+/// Saved as craft file "LC": a crew pod with a tank and an engine under
+/// it, a decoupler on its top and a Payload on the decoupler.
+fn save_crewed_launcher(s: &mut Session) -> Vec<u32> {
+    let ids = build_on_nodes(
+        s,
+        "LC",
+        &[
+            ("crewPod", None),
+            ("boosterTank", Some((0, "bottom", "top"))),
+            ("boosterEngine", Some((1, "bottom", "top"))),
+            ("decoupler", Some((0, "top", "bottom"))),
+            (PAYLOAD, Some((3, "top", "bottom"))),
+        ],
+    );
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "LC".into() }));
+    ids
+}
+
+/// Saved as craft file "PC": a crew pod on a Payload Adapter.
+fn save_crewed_payload(s: &mut Session) {
+    build_on_nodes(s, "PC", &[("crewPod", None), (ADAPTER, Some((0, "bottom", "top")))]);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "PC".into() }));
+}
+
+/// Rows of the setup as (slot, part, seat, payload, kerbal).
+fn crew_rows(setup: &tp::LaunchSetup) -> Vec<(u32, u32, u32, String, String)> {
+    setup.seats.iter().map(|r| (r.slot, r.part, r.seat, r.payload.clone(), r.kerbal.clone())).collect()
+}
+
+fn pick(slot: u32, part: u32, seat: u32, kerbal: &str) -> tp::SeatPick {
+    tp::SeatPick { slot, part, seat, kerbal: kerbal.into() }
+}
+
+#[test]
+fn a_payloads_seats_are_in_the_crew_tab_under_its_name() {
+    // CREW-14, rows: the composed vehicle's seats, launcher's then the
+    // payload's, each payload's under its title; a file's parts are named
+    // 1.. in file order.
+    let mut s = mission_session("crew-payload");
+    save_crewed_launcher(&mut s);
+    save_crewed_payload(&mut s);
+    to_space_centre(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("LC", &["PC"])) }));
+    let setup = last_setup(&s);
+    assert!(setup.launchable, "{}", setup.problem);
+    let pilot = |n: &str| n.to_string();
+    assert_eq!(crew_rows(&setup), vec![
+        (0, 1, 0, String::new(), pilot("Jebediah Kerman")),
+        (0, 1, 1, String::new(), pilot("Valentina Kerman")),
+        (1, 1, 0, "PC".to_string(), String::new()),
+        (1, 1, 1, "PC".to_string(), String::new()),
+    ]);
+    assert!(setup.seats.iter().all(|r| r.part_title == "Fixture Crew Pod" && r.title == "Pilot"), "{:?}", setup.seats);
+    assert_eq!(setup.seats.iter().map(|r| r.console.as_str()).collect::<Vec<_>>(), ["flight", "remote", "flight", "remote"]);
+
+    // The player puts Valentina at the payload's flight controls; it goes up so.
+    let mut d = draft("LC", &["PC"]);
+    d.set_crew = true;
+    d.crew = vec![pick(0, 1, 0, "Jebediah Kerman"), pick(1, 1, 0, "Valentina Kerman")];
+    let r = s.ui_result(Op::LaunchMission(tp::LaunchMission { draft: Some(d) }));
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let world = s.core.world();
+    let v = &world.vessels[&world.active_vessel];
+    let pods: Vec<Vec<Option<String>>> = v.parts.iter().filter(|p| p.name == "crewPod").map(|p| p.crew.clone()).collect();
+    assert_eq!(pods, vec![vec![Some("Jebediah Kerman".into()), None], vec![Some("Valentina Kerman".into()), None]]);
+}
+
+#[test]
+fn changing_a_payload_keeps_launcher_picks_and_drops_the_old_payloads() {
+    // CREW-14: the player's picks are kept where the seat still exists;
+    // a new payload's seats are pre-filled from the kerbals left.
+    let mut s = mission_session("crew-change");
+    save_crewed_launcher(&mut s);
+    save_crewed_payload(&mut s);
+    save_payload(&mut s);
+    to_space_centre(&mut s);
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(draft("LC", &["PC"])) }));
+    // Valentina at the launcher's controls, its remote console left empty;
+    // Jebediah and Bob in the payload.
+    let mut d = draft("LC", &["PC"]);
+    d.set_crew = true;
+    d.crew = vec![pick(0, 1, 0, "Valentina Kerman"), pick(1, 1, 0, "Jebediah Kerman"), pick(1, 1, 1, "Bob Kerman")];
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(d.clone()) }));
+    assert_eq!(last_setup(&s).draft.unwrap().crew, d.crew);
+
+    // Another payload, with no seats: the launcher's pick stays, the old
+    // payload's go.
+    d.payloads = vec!["P".into()];
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(d.clone()) }));
+    let setup = last_setup(&s);
+    assert!(setup.launchable, "{}", setup.problem);
+    assert_eq!(setup.draft.clone().unwrap().crew, vec![pick(0, 1, 0, "Valentina Kerman")]);
+    assert_eq!(crew_rows(&setup), vec![(0, 1, 0, String::new(), "Valentina Kerman".to_string()), (0, 1, 1, String::new(), String::new())]);
+
+    // The crewed payload again: its seats pre-filled from who is left
+    // (Jebediah at its flight controls; no pilot left for its remote
+    // console), the launcher's seats as the player left them.
+    let mut d = setup.draft.unwrap();
+    d.payloads = vec!["PC".into()];
+    s.ui(Op::SetLaunchDraft(tp::SetLaunchDraft { draft: Some(d) }));
+    let setup = last_setup(&s);
+    assert_eq!(setup.draft.clone().unwrap().crew, vec![pick(0, 1, 0, "Valentina Kerman"), pick(1, 1, 0, "Jebediah Kerman")]);
+    assert_eq!(crew_rows(&setup), vec![
+        (0, 1, 0, String::new(), "Valentina Kerman".to_string()),
+        (0, 1, 1, String::new(), String::new()),
+        (1, 1, 0, "PC".to_string(), "Jebediah Kerman".to_string()),
+        (1, 1, 1, "PC".to_string(), String::new()),
+    ]);
 }

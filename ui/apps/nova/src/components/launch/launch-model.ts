@@ -6,13 +6,20 @@
 //
 // Pure: no Svelte, no transport. Wire types only as far as their fields.
 
-import type { LaunchDraft as LaunchDraftWire, LaunchSlot } from '@nova/topic-client/proto';
+import type { LaunchSeat, LaunchSlot, RosterKerbal } from '@nova/topic-client/proto';
 import { fmtDeltaV, fmtTwr, type CraftFileEntry } from '../../staging/model';
+import { seatConsole, seatTitle, traitGlyph, type SeatConsole } from '../crew/seats';
 
 /** What the dialog reads of a LaunchSlot. */
 export type SlotView = Pick<LaunchSlot, 'slot' | 'position' | 'diameter' | 'length' | 'ratingKg' | 'craft' | 'massKg' | 'adapterDiameter' | 'interfaceMismatch' | 'nodeDiameter'> & {
   outside: { part: string; metres: number }[];
 };
+
+/** What the dialog reads of a LaunchSeat. */
+export type SeatView = Pick<LaunchSeat, 'slot' | 'part' | 'seat' | 'partTitle' | 'payload' | 'title' | 'console' | 'kerbal' | 'warnings'>;
+
+/** What the dialog reads of a RosterKerbal. */
+export type KerbalView = Pick<RosterKerbal, 'name' | 'trait' | 'veteran'>;
 
 /** What the dialog reads of a LaunchSetup. */
 export interface SetupView {
@@ -21,9 +28,30 @@ export interface SetupView {
   stages: { preview?: { deltaV: number; twr: number } }[];
   /** kg. */
   mass: number;
+  /** One per seat, titled first, as the server orders them. */
+  seats: SeatView[];
+  /** Who can be picked: alive and in no vessel, in roster order. */
+  available: KerbalView[];
 }
 
-export type Draft = Pick<LaunchDraftWire, 'launcher' | 'payloads' | 'name'>;
+/** A kerbal in a seat, as LaunchDraft.crew names one. */
+export interface SeatPickView {
+  slot: number;
+  part: number;
+  seat: number;
+  /** '' for nobody. */
+  kerbal: string;
+}
+
+/** The draft the dialog sends (LaunchDraft). `crew` is read only with
+ *  `setCrew`: until the player picks, the server's pre-fill stands. */
+export interface Draft {
+  launcher: string;
+  payloads: string[];
+  name: string;
+  crew?: SeatPickView[];
+  setCrew?: boolean;
+}
 
 /** A length in metres as a dimension is written: as many decimals as it
  *  has, up to three, and at least one ("2.5", "0.625", "5.0"). */
@@ -127,11 +155,110 @@ export function draftWithPayload(draft: Draft, slot: number, craft: string): Dra
   const payloads = [...draft.payloads];
   while (payloads.length <= slot) payloads.push('');
   payloads[slot] = craft;
-  return { launcher: draft.launcher, payloads, name: draft.name };
+  return { ...copy(draft), payloads };
 }
 
 export function draftWithName(draft: Draft, name: string): Draft {
-  return { launcher: draft.launcher, payloads: [...draft.payloads], name };
+  return { ...copy(draft), name };
+}
+
+/** A draft that shares nothing with `draft`. The server drops the picks
+ *  of a slot whose payload changed and pre-fills its seats again. */
+function copy(draft: Draft): Draft {
+  const out: Draft = { launcher: draft.launcher, payloads: [...draft.payloads], name: draft.name };
+  if (draft.crew) out.crew = draft.crew.map((p) => ({ ...p }));
+  if (draft.setCrew !== undefined) out.setCrew = draft.setCrew;
+  return out;
+}
+
+// ---- The Crew tab (CREW-14) ------------------------------------
+
+export interface CrewRow {
+  slot: number;
+  part: number;
+  seat: number;
+  partTitle: string;
+  /** The payload craft's title; '' for the launcher's seats. */
+  payload: string;
+  /** As the player reads it: an untitled seat is "Passenger". */
+  title: string;
+  console: SeatConsole;
+  /** '' for nobody. */
+  kerbal: string;
+  warnings: string[];
+}
+
+/** One row per seat, in the server's order (titled seats first). */
+export function crewRows(setup: SetupView): CrewRow[] {
+  return setup.seats.map((s) => ({
+    slot: s.slot,
+    part: s.part,
+    seat: s.seat,
+    partTitle: s.partTitle,
+    payload: s.payload,
+    title: seatTitle(s.title),
+    console: seatConsole(s.console),
+    kerbal: s.kerbal,
+    warnings: [...s.warnings],
+  }));
+}
+
+const sameSeat = (a: Pick<CrewRow, 'slot' | 'part' | 'seat'>, b: Pick<CrewRow, 'slot' | 'part' | 'seat'>): boolean =>
+  a.slot === b.slot && a.part === b.part && a.seat === b.seat;
+
+export interface KerbalChoice {
+  /** '' for an empty seat. */
+  name: string;
+  trait: string;
+  /** "Jebediah Kerman · P", or "— empty —". */
+  label: string;
+}
+
+/** What a seat's picker offers: empty first, then the available kerbals no
+ *  other seat holds, and the seat's own kerbal wherever they are. */
+export function crewChoices(setup: SetupView, row: CrewRow): KerbalChoice[] {
+  const elsewhere = new Set(setup.seats.filter((s) => !sameSeat(s, row) && s.kerbal).map((s) => s.kerbal));
+  const out: KerbalChoice[] = [{ name: '', trait: '', label: '— empty —' }];
+  for (const k of setup.available) {
+    if (!elsewhere.has(k.name)) out.push({ name: k.name, trait: k.trait, label: `${k.name} · ${traitGlyph(k.trait)}` });
+  }
+  if (row.kerbal && !out.some((c) => c.name === row.kerbal)) out.push({ name: row.kerbal, trait: '', label: row.kerbal });
+  return out;
+}
+
+export interface CrewGroup {
+  /** "Mk1-3 Command Pod", or "Mun Lander II · Mk2 Lander Can" for a
+   *  payload's part. */
+  heading: string;
+  rows: CrewRow[];
+}
+
+/** The rows under their parts: each run of rows of one part under one
+ *  heading. Titled seats come first, so a part with titled and untitled
+ *  seats is headed twice. */
+export function crewGroups(rows: readonly CrewRow[]): CrewGroup[] {
+  const out: CrewGroup[] = [];
+  let last: CrewRow | undefined;
+  for (const r of rows) {
+    if (!last || last.slot !== r.slot || last.part !== r.part) {
+      out.push({ heading: r.payload ? `${r.payload} · ${r.partTitle}` : r.partTitle, rows: [] });
+    }
+    out[out.length - 1].rows.push(r);
+    last = r;
+  }
+  return out;
+}
+
+/** The draft with `kerbal` in `row`'s seat: the player has chosen, so every
+ *  seat's kerbal is sent, and a kerbal who sat elsewhere leaves that seat. */
+export function draftWithCrew(draft: Draft, setup: SetupView, row: CrewRow, kerbal: string): Draft {
+  const crew = setup.seats.map((s) => ({
+    slot: s.slot,
+    part: s.part,
+    seat: s.seat,
+    kerbal: sameSeat(s, row) ? kerbal : kerbal && s.kerbal === kerbal ? '' : s.kerbal,
+  }));
+  return { ...copy(draft), crew, setCrew: true };
 }
 
 // ---- A procedural part's dimensions (PartInfo.shape) ------------------------
