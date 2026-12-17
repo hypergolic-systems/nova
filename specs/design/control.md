@@ -30,7 +30,7 @@ This spec names no part. Each actuator's figures (a gimbal's range, a wheel's to
 
 **CTL-9.** In hold, SAS holds the attitude the vessel had when SAS was switched on. While the player turns the vessel on any axis, SAS lets go of that axis and steadies the others; when the player lets go of every axis, SAS holds the attitude the vessel has then.
 
-**CTL-10.** SAS asks for torque as the player does (§4), in addition to the player's input. From a disturbance the vessel has the attitude authority to take out, it settles back on its attitude without lasting oscillation when its answers reach the vessel one physics step late, and stays stable when they reach it as much as four steps late. It suits a light probe and a heavy lander alike: how hard it acts follows the vessel's mass, its distribution and its attitude authority now. A torque it does not foresee (air, the ground, a collision) it takes out as any other disturbance.
+**CTL-10.** SAS asks for torque as the player does (§4), in addition to the player's input. From a disturbance the vessel has the attitude authority to take out, it settles back on its attitude without lasting oscillation when its answers reach the vessel one physics step late, and stays stable when they reach it as much as four steps late. It suits a light probe and a heavy lander alike: how hard it acts follows the vessel's mass, its distribution and its attitude authority now. A torque it does not foresee (the ground, a collision) it takes out as any other disturbance.
 
 **CTL-11.** RCS is switched on and off by the player, vessel by vessel, and is saved with the vessel. While it is off no RCS thruster fires, and RCS counts for nothing in the vessel's attitude authority (CTL-5).
 
@@ -48,7 +48,7 @@ This spec names no part. Each actuator's figures (a gimbal's range, a wheel's to
 
 **CTL-17.** When what is asked for is beyond the vessel's attitude authority it is scaled down along its own direction, so a saturated turn does not swing the vessel off the axis asked for: the torque given is parallel to the torque asked for, and the force given parallel to the force asked for. Rotation comes first: the most of the torque asked for that can be given, then, with that given, the most of the force asked for.
 
-**CTL-18.** Among the ways of giving what is asked for, the cheapest: gimbals first, which cost nothing; then wheels, which cost power; then RCS, which costs propellant. Wheels work only for what gimbals cannot give, and RCS fires only for what gimbals and wheels cannot give.
+**CTL-18.** After the engines' own torque is cancelled (CTL-15), among the ways of giving what is asked for, the cheapest: gimbals first, which cost nothing; then wheels, which cost power; then RCS, which costs propellant. Wheels work only for what gimbals cannot give, and RCS fires only for what gimbals and wheels cannot give.
 
 **CTL-19.** Gimbals give torque only. The sideways push of a swivelled nozzle is not counted as force given or as stray force; only RCS translates the vessel.
 

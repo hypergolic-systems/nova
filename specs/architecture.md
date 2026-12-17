@@ -23,7 +23,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
      |                                      comms, science, saves)
      v
    Unity: rendering, rigid bodies,
-   aerodynamics, input, editor assembly
+   contact forces, input, editor assembly
 ```
 
 ## 2. Decisions
@@ -139,7 +139,7 @@ Each physics frame the client sends one `FrameInput` and applies the most recent
 
 **Attitude (D23, D27).** For each vessel it controls (`design/control.md` CTL-1 to CTL-3) the server runs SAS and shares the demand among the vessel's gimbals, wheels and RCS nozzles in the same frame, and sends each actuator's setting. Gimbal deflection is in the gimbal transform's axes, RCS throttles one per nozzle in the order KSP reported the nozzles (`ReportPartGeometry`), wheel torque about the vessel's axes; KSP applies them as they are and computes nothing.
 
-- **Prediction.** KSP applies an answer in the first physics step after it arrives, which may be one step or several after the frame it answers (on load, in physics warp, on a remote server). From the frame's kinematics, the answers still in flight (those sent after `applied`) and the vessel's mass properties (masses from the simulation, inertia from the reported poses and the other parts' rest poses), the server steps the vessel's rotation forward to the step the new answer will be applied in, and computes for that state. The delay is learned from `applied`. Torques it does not model (aerodynamic, contact) are not predicted; SAS takes them out as disturbances.
+- **Prediction.** KSP applies an answer in the first physics step after it arrives, which may be one step or several after the frame it answers (on load, in physics warp, on a remote server). From the frame's kinematics, the answers still in flight (those sent after `applied`) and the vessel's mass properties (masses from the simulation, inertia from the reported poses and the other parts' rest poses), the server steps the vessel's rotation forward to the step the new answer will be applied in, and computes for that state. The delay is learned from `applied`. The prediction steps every force and torque the server computes (D27: thrust, actuators, gravity, aerodynamics); only contact torques (the ground, collisions, joints) are not predicted, and SAS takes them out as disturbances.
 - **Booking.** Before advancing the world to a frame's UT, the server sets each RCS part's and each wheel's demand for the step just ended from the answer the frame says was applied, from the previous frame's UT. Propellant and charge are drawn in the resource simulation for what was applied, over the step it was applied in, whatever the delay; never as a debit outside the solver. A tank or wheel store that runs dry within a step gives what it has, and the next answer drops the actuators it no longer supplies. Answers in flight are forgotten when a vessel's structure changes and on a new epoch; a vessel on rails is applied nothing.
 
 **Epoch.** Every load, quickload, revert and new game puts the server's world on a new timeline with a new epoch, carried by `Reconcile` (and by the topic channel's clock). A `FrameInput` from an earlier epoch was in flight when the world was replaced: it is answered with an empty output marked `stale` and otherwise ignored. This is what makes a non-blocking exchange safe across a load.
@@ -389,9 +389,9 @@ The craft being edited is a document on the server (it is part of the world, so 
 
 ## 10. What the KSP mod keeps, replaces and drops
 
-**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics and joints, aerodynamics, the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova draws nothing over it. The mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (the Dragonglass topic `NovaVesselPointer`), for a layer over it (a design issue).
+**Keeps from stock:** orbit and patch rendering in map view (fed by the server), rigid-body physics, joints, collisions and contact forces, and the integration of every force on a vessel (D27), the part loader and prefabs, editor assembly, map view and cameras, and the tracking station: its list, filters, map, selection and its Fly, Recover and Terminate buttons work on ghost vessels and are not replaced (owner's decision, 2026-12-10). Nova draws nothing over it. The mod tells the UI which vessel is hovered (map icon or list row, with a screen rectangle taken once when the hover starts) and which is selected, by the server's id (the Dragonglass topic `NovaVesselPointer`), for a layer over it (a design issue).
 
-**Replaces:** all behaviour modules (with presentation-only modules), staging data, action groups, crew management, R&D and career scenarios, save and load UI.
+**Replaces:** gravity and aerodynamics (the server's forces, D27), all behaviour modules (with presentation-only modules), staging data, action groups, crew management, R&D and career scenarios, save and load UI.
 
 **Drops from the old mod:** `Nova.Core` as the runtime engine (it becomes the porting reference), the in-KSP solvers and OR-Tools, the always-loaded patches (`FlightGlobals` persistence, `Vessel.Update` / `LateUpdate` replacements), hand-rolled save builders and loaders, in-place quickload state patching, and the five separate vessel builders.
 
