@@ -75,12 +75,14 @@ struct Panel {
     ac_supersonic: V3,
 }
 
-/// A planform's panel, or `None` for one that makes no wing (a length that
-/// is not finite and positive, an angle that is not finite, a sweep of 90°
-/// or more).
+/// A planform's panel, or `None` for one that makes no wing (a span or
+/// root chord that is not finite and positive, a tip chord that is not
+/// finite and at least 0, an angle that is not finite, a sweep of 90° or
+/// more). A tip chord of 0 is a pointed tip (a delta, a pointed fin).
 fn panel(w: &WingPlanform) -> Option<Panel> {
-    let lengths = [w.span_m, w.root_chord_m, w.tip_chord_m];
+    let lengths = [w.span_m, w.root_chord_m];
     if !lengths.iter().all(|x| x.is_finite() && *x > 0.0)
+        || !(w.tip_chord_m.is_finite() && w.tip_chord_m >= 0.0)
         || !w.sweep_deg.is_finite()
         || w.sweep_deg.abs() >= 90.0
         || !w.incidence_deg.is_finite()
@@ -111,9 +113,10 @@ fn panel(w: &WingPlanform) -> Option<Panel> {
     let tan_le_signed = tan_half + 2.0 / (ar / 2.0) * k;
     let cos_le = 1.0 / (1.0 + tan_le_signed * tan_le_signed).sqrt();
     let tan_le = tan_le_signed.abs();
-    // The mean aerodynamic chord's station, its quarter-chord point, and
-    // the half-chord point the supersonic centre is at (the geometry's own
-    // sweep: aft is −chord).
+    // The mean aerodynamic chord's station and its quarter-chord point (the
+    // geometry's own sweep: aft is −chord). Above Mach 1.4 FAR puts the
+    // centre 0.10 MAC ahead of the mid-chord, at 40 % of the chord
+    // (`FARWingAerodynamicModel.cs` 766, 770; study §5.E.1).
     let y_mac = b / 3.0 * (1.0 + 2.0 * taper) / (1.0 + taper);
     let root_mid = w.root_offset_m;
     let quarter = add(
@@ -135,7 +138,7 @@ fn panel(w: &WingPlanform) -> Option<Panel> {
         root_mid,
         tip_mid,
         ac_subsonic: quarter,
-        ac_supersonic: add(quarter, scale(chord, -mac_m / 4.0)),
+        ac_supersonic: add(quarter, scale(chord, -0.15 * mac_m)),
     })
 }
 
@@ -316,7 +319,8 @@ pub fn half_wings(parts: &[AeroPart]) -> Vec<Vec<usize>> {
 /// A half-wing as the downwash sees it, in the vessel's axes.
 struct HalfWing {
     aspect_ratio: f64,
-    span_m: f64,
+    /// Root to tip; half the tip-to-tip span of a whole wing.
+    semispan_m: f64,
     lift_slope: f64,
     /// The area-weighted subsonic aerodynamic centre.
     ac: V3,
@@ -345,16 +349,26 @@ fn overlap(points: &[V3], dir: V3, lo: f64, hi: f64) -> f64 {
 /// a part with no shape).
 ///
 /// Per panel, FAR's wing model (study §5.A–§5.D, under Decision 0): its
-/// half-wing's aspect ratio `2b²/S` clamped to [0.25, 30]; the lift slope,
-/// stall angle, wave drag, induced factor and leading-edge factor against
-/// Mach; the aerodynamic centre at the quarter of the mean aerodynamic
-/// chord subsonic and its half supersonic, at its spanwise station.
+/// half-wing's aspect ratio clamped to [0.25, 30]; the lift slope, stall
+/// angle, wave drag, induced factor and leading-edge factor against Mach;
+/// the aerodynamic centre at the quarter of the mean aerodynamic chord
+/// subsonic and at 40 % of it supersonic (FAR's), at its spanwise station.
+///
+/// A half-wing's span `b` is the extent of its panels' root and tip
+/// mid-chord points along its span direction (so panels joined chordwise
+/// add area, not span), and its aspect ratio `2b²/S`, reflected across the
+/// body (Decision 9). A group whose panels span both ways (a panel's span
+/// direction against the first's: the two halves joined to each other
+/// across the centreline) is a whole wing: `b` is tip to tip and its
+/// aspect ratio `b²/S`.
 ///
 /// Downwash (Decision 10, audit row 26): for each other half-wing U whose
 /// centre is more than 0.1 m ahead of this one's W along `model_axis`,
-/// `dε/dα += 2·CLα_U(0)/(π·AR_U) · o / (1 + (2h/b_U)²)`, `o` the share of
-/// W's span inside U's along U's span line, `h` the distance of W's centre
-/// from U's plane; `downwash_factor = clamp(1 − Σ dε/dα, 0, 1)`. Exposure
+/// `dε/dα += 2·CLα_U(0)/(π·AR_U) · o / (1 + (2h/b_U)²) · |n_W·n_U|`, `o`
+/// the share of W's span inside U's along U's span line, `h` the distance
+/// of W's centre from U's plane, `b_U` U's semispan, and the last factor
+/// the share of the air U turns that is across W (none for a fin standing
+/// across a wing); `downwash_factor = clamp(1 − Σ dε/dα, 0, 1)`. Exposure
 /// (Decision 10): `clamp(exposed wetted / alone wetted, 0, 1)`, and 1 where
 /// the part has no wetted area alone to judge by (no shape: the wing keeps
 /// its lift, Review Focus 1).
@@ -373,21 +387,21 @@ pub fn wing_coeffs(
     let mut group_of = vec![usize::MAX; parts.len()];
     let mut halves = Vec::with_capacity(groups.len());
     for (g, members) in groups.iter().enumerate() {
-        let (mut area, mut span_m) = (0.0, 0.0);
+        let (mut area, mut longest) = (0.0, 0.0f64);
         for &i in members {
             group_of[i] = g;
             let p = panels[i].as_ref().expect("grouped panels are wings");
             area += p.area_m2;
-            span_m += p.span_m;
+            longest = longest.max(p.span_m);
         }
-        let aspect_ratio = (2.0 * span_m * span_m / area).clamp(MIN_ASPECT_RATIO, MAX_ASPECT_RATIO);
         let first = &parts[members[0]];
         let first_panel = panels[members[0]].as_ref().expect("a wing");
         let (n0, s0) = (
             first.pose.rotate(first_panel.normal),
             first.pose.rotate(first_panel.span),
         );
-        let (mut ac, mut normal, mut span, mut slope) = ([0.0; 3], [0.0; 3], [0.0; 3], 0.0);
+        let (mut ac, mut normal, mut span) = ([0.0; 3], [0.0; 3], [0.0; 3]);
+        let mut whole = false;
         let mut ends = Vec::with_capacity(2 * members.len());
         for &i in members {
             let (part, p) = (&parts[i], panels[i].as_ref().expect("a wing"));
@@ -396,18 +410,38 @@ pub fn wing_coeffs(
             let n = part.pose.rotate(p.normal);
             normal = add(normal, scale(n, w * dot(n, n0).signum()));
             let s = part.pose.rotate(p.span);
-            span = add(span, scale(s, w * dot(s, s0).signum()));
-            slope += w * lift_slope(aspect_ratio, p.tan_half, 0.0);
+            let along = dot(s, s0);
+            whole |= along < 0.0;
+            span = add(span, scale(s, w * along.signum()));
             ends.push(part.pose.apply(p.root_mid));
             ends.push(part.pose.apply(p.tip_mid));
         }
+        let (normal, span) = (unit(normal), unit(span));
+        let along: Vec<f64> = ends.iter().map(|p| dot(*p, span)).collect();
+        let extent = along.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - along.iter().copied().fold(f64::INFINITY, f64::min);
+        // A group at no finite place has its longest panel's span.
+        let b = if extent.is_finite() && extent > 0.0 {
+            extent
+        } else {
+            longest
+        };
+        let (semispan_m, reflected) = if whole { (b / 2.0, 1.0) } else { (b, 2.0) };
+        let aspect_ratio = (reflected * b * b / area).clamp(MIN_ASPECT_RATIO, MAX_ASPECT_RATIO);
+        let slope = members
+            .iter()
+            .map(|&i| {
+                let p = panels[i].as_ref().expect("a wing");
+                p.area_m2 / area * lift_slope(aspect_ratio, p.tan_half, 0.0)
+            })
+            .sum();
         halves.push(HalfWing {
             aspect_ratio,
-            span_m,
+            semispan_m,
             lift_slope: slope,
             ac,
-            normal: unit(normal),
-            span: unit(span),
+            normal,
+            span,
             ends,
         });
     }
@@ -428,8 +462,9 @@ pub fn wing_coeffs(
                 let hi = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let o = overlap(&w.ends, u.span, lo, hi);
                 let h = dot(sub(w.ac, u.ac), u.normal).abs();
-                let r = 2.0 * h / u.span_m;
-                let d = 2.0 * u.lift_slope / (PI * u.aspect_ratio) * o / (1.0 + r * r);
+                let r = 2.0 * h / u.semispan_m;
+                let across = dot(w.normal, u.normal).abs();
+                let d = 2.0 * u.lift_slope / (PI * u.aspect_ratio) * o / (1.0 + r * r) * across;
                 // A half-wing at no finite place turns no air.
                 if d.is_finite() {
                     sum += d;
@@ -477,6 +512,7 @@ pub fn wing_coeffs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::curve::MACH_KNOTS;
     use crate::geometry::Pose;
     use crate::model::WingPlanform;
 
@@ -571,8 +607,14 @@ mod tests {
     #[test]
     fn lift_slope_rises_toward_mach_1() {
         let w = of_aspect_ratio(6.0, 0.0);
-        assert!(w.lift_slope_per_rad.at(0.8) > w.lift_slope_per_rad.at(0.0));
-        assert!(w.lift_slope_per_rad.at(0.9) >= w.lift_slope_per_rad.at(0.8));
+        let below: Vec<f64> = MACH_KNOTS
+            .iter()
+            .filter(|m| **m <= 0.9)
+            .map(|m| w.lift_slope_per_rad.at(*m))
+            .collect();
+        assert!(below.windows(2).all(|p| p[1] > p[0]), "{below:?}");
+        // Frozen above Mach 0.9.
+        assert_eq!(w.lift_slope_per_rad.at(0.9), w.lift_slope_per_rad.at(3.0));
     }
 
     /// AERO-10: a swept wing has a lower lift slope.
@@ -611,6 +653,19 @@ mod tests {
             assert_eq!(w.downwash_factor, 1.0, "the wing is ahead of the tail");
             t.downwash_factor
         };
+        // A vertical fin there: the air the wing turns is along it.
+        let (sn, cs) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
+        let upright = Pose {
+            position: [0.0, -5.0, 0.0],
+            rotation: [0.0, sn, 0.0, cs],
+        };
+        let c = coeffs(vec![
+            body_part(1),
+            wing_part(2, 1, Pose::IDENTITY, wing()),
+            wing_part(3, 1, upright, tail()),
+        ]);
+        let fin = c[2].as_ref().unwrap().downwash_factor;
+        assert!((fin - 1.0).abs() < 1e-12, "a vertical fin: {fin}");
         let near = factor([0.0, -5.0, 0.0]);
         assert!(near < 0.8, "in the plane: {near}");
         let far = factor([0.0, -5.0, 50.0]);
@@ -646,6 +701,32 @@ mod tests {
         assert_eq!(half_wings(&parts), vec![vec![1], vec![2]]);
         let c = coeffs(parts);
         assert!((c[1].as_ref().unwrap().aspect_ratio - 4.0).abs() < 1e-12);
+        // Two panels joined chordwise add area, not span.
+        let behind = wing_part(3, 2, at([0.0, -1.0, 0.0]), panel());
+        let parts = vec![
+            body_part(1),
+            wing_part(2, 1, Pose::IDENTITY, panel()),
+            behind,
+        ];
+        assert_eq!(half_wings(&parts), vec![vec![1, 2]]);
+        let c = coeffs(parts);
+        assert!((c[1].as_ref().unwrap().aspect_ratio - 2.0 * 2.0 * 2.0 / 4.0).abs() < 1e-12);
+        // Two halves joined to each other across the centreline are a whole
+        // wing, tip to tip: b²/S, as each half reflected.
+        let mut right = panel();
+        right.mirrored = true;
+        let parts = vec![
+            body_part(1),
+            wing_part(2, 1, Pose::IDENTITY, panel()),
+            wing_part(3, 2, Pose::IDENTITY, right),
+        ];
+        assert_eq!(half_wings(&parts), vec![vec![1, 2]]);
+        let c = coeffs(parts);
+        assert!((c[1].as_ref().unwrap().aspect_ratio - 4.0 * 4.0 / 4.0).abs() < 1e-12);
+        assert_eq!(
+            c[1].as_ref().unwrap().aspect_ratio,
+            lone(panel()).aspect_ratio
+        );
         // Panels not joined to each other (both on the body) stay apart.
         let apart = vec![
             body_part(1),
@@ -675,7 +756,7 @@ mod tests {
     #[test]
     fn wing_curves_are_finite_for_any_planform_and_the_fits_meet() {
         for sweep in [-79.0, -45.0, -10.0, 0.0, 10.0, 35.0, 60.0, 79.0] {
-            for taper in [0.05, 0.45, 1.0, 2.0] {
+            for taper in [0.0, 0.05, 0.45, 1.0, 2.0] {
                 for span in [0.1, 1.0, 20.0] {
                     let w = lone(planform(span, 1.0, taper, sweep));
                     for c in [
@@ -755,12 +836,78 @@ mod tests {
         for (got, want) in c.ac_subsonic.iter().zip(want) {
             assert!((got - want).abs() < 1e-12, "{:?}", c.ac_subsonic);
         }
-        assert!((c.ac_subsonic[1] - c.ac_supersonic[1] - mac / 4.0).abs() < 1e-12);
+        // FAR's supersonic centre: 40 % of the chord, 0.15 MAC behind the
+        // quarter.
+        assert!((c.ac_subsonic[1] - c.ac_supersonic[1] - 0.15 * mac).abs() < 1e-12);
         w.mirrored = true;
         w.incidence_deg = 90.0;
         let m = lone(w);
         assert_eq!(m.span, [1.0, 0.0, 0.0]);
         assert!((m.ac_subsonic[0] - (0.1 + y_mac)).abs() < 1e-12);
         assert!((m.chord[2] - 1.0).abs() < 1e-12 && (m.normal[1] + 1.0).abs() < 1e-12);
+    }
+
+    /// A symmetric pair: left and right panels, and a tail pair behind
+    /// them, at poses mirrored across the vessel's X = 0 plane (the right
+    /// ones turned 180° about the axis, as a symmetric copy is), have
+    /// equal coefficients in their own axes and mirrored centres in the
+    /// vessel's; a right panel drawn mirrored (`mirrored`, spanning +X)
+    /// has the same coefficients with its span and centres reflected.
+    #[test]
+    fn a_symmetric_pair_has_equal_coefficients_and_mirrored_centres() {
+        // Turned 180° about the axis, a panel's incidence is turned too (its
+        // leading edge goes down), so the turned pair has none; the
+        // mirrored one below has some.
+        let mut wing = planform(3.0, 2.0, 0.8, 30.0);
+        let tail = planform(1.5, 1.0, 0.5, 20.0);
+        let turned = |position: V3| Pose {
+            position,
+            rotation: [0.0, 1.0, 0.0, 0.0],
+        };
+        let parts = vec![
+            body_part(1),
+            wing_part(2, 1, at([-0.5, 0.0, 0.0]), wing.clone()),
+            wing_part(3, 1, turned([0.5, 0.0, 0.0]), wing.clone()),
+            wing_part(4, 1, at([-0.5, -6.0, 0.3]), tail.clone()),
+            wing_part(5, 1, turned([0.5, -6.0, 0.3]), tail.clone()),
+        ];
+        let poses: Vec<Pose> = parts.iter().map(|p| p.pose).collect();
+        let c = coeffs(parts);
+        for (l, r) in [(1, 2), (3, 4)] {
+            let (left, right) = (c[l].as_ref().unwrap(), c[r].as_ref().unwrap());
+            assert_eq!(left, right, "panels {l} and {r}");
+            for (a, b) in [
+                (left.ac_subsonic, right.ac_subsonic),
+                (left.ac_supersonic, right.ac_supersonic),
+            ] {
+                let (a, b) = (poses[l].apply(a), poses[r].apply(b));
+                assert!((a[0] + b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12);
+            }
+        }
+        assert!(c[3].as_ref().unwrap().downwash_factor < 1.0);
+        // The right panels drawn mirrored instead.
+        wing.incidence_deg = 2.0;
+        let mut right_wing = wing.clone();
+        right_wing.mirrored = true;
+        let mut right_tail = tail.clone();
+        right_tail.mirrored = true;
+        let c = coeffs(vec![
+            body_part(1),
+            wing_part(2, 1, at([-0.5, 0.0, 0.0]), wing),
+            wing_part(3, 1, at([0.5, 0.0, 0.0]), right_wing),
+            wing_part(4, 1, at([-0.5, -6.0, 0.3]), tail),
+            wing_part(5, 1, at([0.5, -6.0, 0.3]), right_tail),
+        ]);
+        let reflect = |v: V3| [-v[0], v[1], v[2]];
+        for (l, r) in [(1, 2), (3, 4)] {
+            let (left, right) = (c[l].as_ref().unwrap(), c[r].as_ref().unwrap());
+            let reflected = WingCoeffs {
+                span: reflect(left.span),
+                ac_subsonic: reflect(left.ac_subsonic),
+                ac_supersonic: reflect(left.ac_supersonic),
+                ..left.clone()
+            };
+            assert_eq!(&reflected, right, "panels {l} and {r}");
+        }
     }
 }

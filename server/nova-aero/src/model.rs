@@ -261,25 +261,32 @@ fn body_of(parts: &[Option<(&PartShape, Pose)>], budget: u32) -> Body {
     }
 }
 
-/// A part's body by itself (Decision 11): voxelised alone at
-/// [`BUDGET_DEBRIS`] in its own axes, along its own longest extent. It
-/// depends on the shape only, so a server may keep it for each part and
-/// shape state across rebuilds and hand it to [`build_with`].
-pub fn alone(shape: &PartShape) -> BodyCoeffs {
-    alone_and_wetted(shape).0
+/// A part by itself (Decision 11): what [`alone`] gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alone {
+    /// Its body by itself, [`PartModel::alone`].
+    pub body: BodyCoeffs,
+    /// Its wetted area by itself, the measure of a wing's exposure in a
+    /// vessel (Decision 10).
+    pub wetted_m2: f64,
 }
 
-/// [`alone`], with the part's wetted area by itself (the measure of a
-/// wing's exposure, Decision 10).
-fn alone_and_wetted(shape: &PartShape) -> (BodyCoeffs, f64) {
+/// A part by itself (Decision 11): voxelised alone at [`BUDGET_DEBRIS`] in
+/// its own axes, along its own longest extent. It depends on the shape
+/// only, so a server may keep it for each part and shape state across
+/// rebuilds and hand it to [`build_with`].
+pub fn alone(shape: &PartShape) -> Alone {
     let body = body_of(&[Some((shape, Pose::IDENTITY))], BUDGET_DEBRIS);
-    let wetted = body.exposures.first().map_or(0.0, |e| e.wetted_m2);
+    let wetted_m2 = body.exposures.first().map_or(0.0, |e| e.wetted_m2);
     let coeffs = body
         .coeffs
         .into_iter()
         .next()
         .unwrap_or_else(BodyCoeffs::none);
-    (coeffs, wetted)
+    Alone {
+        body: coeffs,
+        wetted_m2,
+    }
 }
 
 /// The vessel's model (Decisions 3, 8, 11, 19): its parts voxelised
@@ -298,18 +305,18 @@ fn alone_and_wetted(shape: &PartShape) -> (BodyCoeffs, f64) {
 ///
 /// A part with a `[wing]` is voxelised as any part, and has its wing's
 /// coefficients besides ([`crate::wing::wing_coeffs`]): they depend on the
-/// vessel (half-wings, downwash, exposure), so they are built every time;
-/// a shaped wing's wetted area alone, for its exposure, is measured as its
-/// `alone` is, even where `known` gives the coefficients.
+/// vessel (half-wings, downwash, exposure), so they are built every time,
+/// from the part's wetted area in the vessel and in [`Alone`].
 pub fn build(vessel: &VesselShape) -> Model {
     build_with(vessel, &|_| None)
 }
 
-/// [`build`], with the `alone` coefficients of the parts `known` gives
-/// (by index in [`VesselShape::parts`]) taken as given: they must be
-/// [`alone`] of that part's shape. Those it does not give are worked out
-/// as [`build`] works them out.
-pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<BodyCoeffs>) -> Model {
+/// [`build`], with each part `known` gives (by index in
+/// [`VesselShape::parts`]) by itself taken as given: it must be [`alone`]
+/// of that part's shape. Those it does not give are worked out as
+/// [`build`] works them out; with every part given, nothing is voxelised
+/// but the vessel.
+pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<Alone>) -> Model {
     let mut triangles = 0usize;
     let mut over = false;
     let taken: Vec<Option<(&PartShape, Pose)>> = vessel
@@ -360,36 +367,26 @@ pub fn build_with(vessel: &VesselShape, known: &dyn Fn(usize) -> Option<BodyCoef
 
     // Each distinct shape's `alone`, once; looked up by the `Arc`'s address
     // only, so the order of the map plays no part in the result.
-    let mut alone_of: BTreeMap<*const PartShape, (BodyCoeffs, f64)> = BTreeMap::new();
+    let mut alone_of: BTreeMap<*const PartShape, Alone> = BTreeMap::new();
     let mut alone_wetted = vec![0.0; vessel.parts.len()];
     let mut parts = Vec::with_capacity(vessel.parts.len());
     let mut unshaped = Vec::new();
     for (i, (part, coeffs)) in vessel.parts.iter().zip(body.coeffs).enumerate() {
         let (exposed_faces_m2, wetted_m2) = faces[i];
         let (body, alone_coeffs) = if shaped[i] {
-            let is_wing = part.wing.is_some();
-            let mut by_itself = |shape: &Arc<PartShape>| {
-                alone_of
+            let by_itself = match (known(i), &part.shape) {
+                (Some(a), _) => a,
+                (None, Some(shape)) => alone_of
                     .entry(Arc::as_ptr(shape))
-                    .or_insert_with(|| alone_and_wetted(shape))
-                    .clone()
+                    .or_insert_with(|| alone(shape))
+                    .clone(),
+                (None, None) => Alone {
+                    body: BodyCoeffs::none(),
+                    wetted_m2: 0.0,
+                },
             };
-            let alone_coeffs = match (known(i), &part.shape) {
-                (Some(c), Some(shape)) if is_wing => {
-                    alone_wetted[i] = by_itself(shape).1;
-                    c
-                }
-                (Some(c), _) => c,
-                (None, Some(shape)) => {
-                    let (c, wetted) = by_itself(shape);
-                    if is_wing {
-                        alone_wetted[i] = wetted;
-                    }
-                    c
-                }
-                (None, None) => BodyCoeffs::none(),
-            };
-            (coeffs.into_part(&part.pose), alone_coeffs)
+            alone_wetted[i] = by_itself.wetted_m2;
+            (coeffs.into_part(&part.pose), by_itself.body)
         } else {
             unshaped.push(part.id);
             (BodyCoeffs::none(), BodyCoeffs::none())
@@ -818,11 +815,15 @@ mod tests {
                 about_y(90.0 + 180.0 * k as f64, [side * (r + 0.3), 0.0, 0.0]),
             );
             p.shape = Some(fin.clone());
+            p.wing = Some(fin_wing());
             parts.push(p);
         }
         let v = vessel(parts);
         let built = build(&v);
-        let given: Vec<BodyCoeffs> = v
+        // The wings' exposure comes from the parts given.
+        let w = built.parts[3].wing.as_ref().expect("a wing");
+        assert!(w.exposure > 0.5 && w.exposure <= 1.0, "{}", w.exposure);
+        let given: Vec<Alone> = v
             .parts
             .iter()
             .map(|p| alone(p.shape.as_deref().unwrap()))
@@ -836,6 +837,20 @@ mod tests {
         assert_eq!(built.parts[1].alone, built.parts[2].alone);
         assert_eq!(built.parts[3].alone, built.parts[4].alone);
         assert_ne!(built.parts[1].alone, BodyCoeffs::none());
+    }
+
+    /// The planform of the box fin `cuboid([0.3, 0.4, 0.02])`: its root at
+    /// +X, spanning −X.
+    fn fin_wing() -> WingPlanform {
+        WingPlanform {
+            span_m: 0.6,
+            root_chord_m: 0.8,
+            tip_chord_m: 0.8,
+            sweep_deg: 0.0,
+            incidence_deg: 0.0,
+            root_offset_m: [0.3, 0.0, 0.0],
+            mirrored: false,
+        }
     }
 
     /// A part under a rotated pose has its axis and flat normal in its own
@@ -876,7 +891,7 @@ mod tests {
                 b.flat_normal
             );
             // The same as the plate unturned, in its own axes.
-            assert_eq!(model.parts[0].alone, alone(&cuboid([0.05, 2.0, 0.5])));
+            assert_eq!(model.parts[0].alone, alone(&cuboid([0.05, 2.0, 0.5])).body);
         }
     }
 
@@ -933,7 +948,6 @@ mod tests {
             wing_at(-1.0),
         ]));
         let w = outside.parts[1].wing.as_ref().expect("a wing");
-        eprintln!("outside: exposure {}", w.exposure);
         assert!(w.exposure > 0.8 && w.exposure <= 1.0, "{}", w.exposure);
         // A wing with no shape keeps its lift whole (Review Focus 1).
         let unshaped = build(&vessel(vec![
@@ -950,7 +964,7 @@ mod tests {
     /// A 50-part vessel of 4 distinct shapes (`cargo test --release -p
     /// nova-aero fifty_parts -- --ignored --nocapture`): its build with
     /// every part's shape its own, as before `alone` was shared, with the
-    /// shapes shared, and with every `alone` given.
+    /// shapes shared, and with every `alone` given. Its 24 fins are wings.
     #[test]
     #[ignore]
     fn the_build_of_fifty_parts_is_timed() {
@@ -996,6 +1010,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (s, pose))| AeroPart {
                     shape: Some(s.clone()),
+                    wing: Arc::ptr_eq(s, &fin).then(fin_wing),
                     ..part(i as u32 + 1, None, *pose)
                 })
                 .collect(),
@@ -1010,7 +1025,19 @@ mod tests {
         let t = Instant::now();
         let b = build(&shared);
         let after = t.elapsed();
-        let given: Vec<BodyCoeffs> = b.parts.iter().map(|p| p.alone.clone()).collect();
+        let mut by_shape: BTreeMap<*const PartShape, Alone> = BTreeMap::new();
+        let given: Vec<Alone> = shared
+            .parts
+            .iter()
+            .map(|p| {
+                let s = p.shape.as_ref().unwrap();
+                by_shape
+                    .entry(Arc::as_ptr(s))
+                    .or_insert_with(|| alone(s))
+                    .clone()
+            })
+            .collect();
+        assert_eq!(b.parts.iter().filter(|p| p.wing.is_some()).count(), 24);
         let t = Instant::now();
         let c = build_with(&shared, &|i| Some(given[i].clone()));
         let cached = t.elapsed();
