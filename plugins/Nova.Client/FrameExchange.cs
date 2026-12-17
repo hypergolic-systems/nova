@@ -27,6 +27,10 @@ namespace Nova.Client {
     uint epoch;
     ulong seq;
     ulong lastOutputSeq;
+    // The newest FrameOutput taken before this physics step's forces were
+    // applied (FixedEarly): what NovaPartModule applies in the step, which
+    // the frame that ends it reports as FrameInput.applied.
+    ulong appliedSeq;
     bool pauseReported;
     float sceneRequestedAt;
 
@@ -38,6 +42,14 @@ namespace Nova.Client {
     static readonly Dictionary<uint, P.PartOutput> outputs = new Dictionary<uint, P.PartOutput>();
 
     public static P.PartOutput Output(uint part) => outputs.TryGetValue(part, out var o) ? o : null;
+
+    // The last SAS and RCS switches and control point the server sent for
+    // each vessel (VesselOutput.control), mirrored into KSP by MirrorControl.
+    readonly Dictionary<uint, P.VesselControlState> controlStates = new Dictionary<uint, P.VesselControlState>();
+
+    // TEST HOOKS ONLY (op=input): the player's input to send instead of
+    // stock's, in the wire's axes, until cleared.
+    P.Controls inputOverride;
 
     struct PendingEvent {
       public P.Event Event;
@@ -75,6 +87,7 @@ namespace Nova.Client {
       separationNotes.Clear();
       limbo.Clear();
       outputs.Clear();
+      controlStates.Clear();
     }
 
     // ---- Sending ----------------------------------------------------------
@@ -93,32 +106,25 @@ namespace Nova.Client {
         WarpRate = Planetarium.fetch.timeScale * Time.timeScale,
         Paused = paused,
         SeparationsApplied = separationsApplied,
+        Applied = appliedSeq,
       };
       frame.SeparationNotes.AddRange(separationNotes);
       separationNotes.Clear();
       if (flight) {
         foreach (LiveVessel lv in live.Values) {
           if (lv.Vessel == null || lv.Vessel.state == Vessel.State.DEAD) continue;
-          frame.Vessels.Add(new P.VesselInput {
+          var vi = new P.VesselInput {
             Vessel = lv.Id,
             Kinematics = Frames.Of(lv.Vessel, true),
             StaticPressureKpa = lv.Vessel.staticPressurekPa,
             Packed = lv.Vessel.packed,
-          });
+          };
+          Poses(lv, vi);
+          frame.Vessels.Add(vi);
         }
         Vessel active = FlightGlobals.ActiveVessel;
         LiveVessel activeLive = active != null ? Find(active) : null;
-        if (activeLive != null) {
-          FlightCtrlState input = FlightInputHandler.state;
-          frame.Controls = new P.Controls {
-            Vessel = activeLive.Id,
-            Throttle = input.mainThrottle,
-            Pitch = input.pitch,
-            Yaw = input.yaw,
-            Roll = input.roll,
-            RcsTranslation = new P.Vec3d { X = input.X, Y = input.Y, Z = input.Z },
-          };
-        }
+        if (activeLive != null) frame.Controls = Controls(activeLive.Id);
         foreach (uint id in pendingSnapshots) frame.Snapshots.Add(Snapshot(id));
         pendingSnapshots.Clear();
       } else {
@@ -139,6 +145,93 @@ namespace Nova.Client {
       stats.AddLag(frame.Seq - 1 - lastOutputSeq);
       stats.Frames++;
       connection.Send(new P.ClientToServer { Frame = frame });
+    }
+
+    // The player's input for the active vessel (specs/design/control.md
+    // CTL-6): stock's raw input state, before fly-by-wire, less its trims
+    // (Nova has no trim yet). Pitch, yaw and roll are stock's own. KSP's
+    // translation state is turned into the control point's protocol axes
+    // (proto/nova_control.proto Controls; the control point is the vessel's
+    // reference transform, MirrorControl). Read from FlightInputHandler and
+    // ModuleRCS: stock pushes the vessel the way opposite to
+    // ReferenceTransform.rotation * (X, Z, Y), and the keys give
+    //   TRANSLATE_RIGHT X = -1, toward the reference's Unity +x;
+    //   TRANSLATE_UP    Y = +1, toward its Unity -z (KSP's dorsal side);
+    //   TRANSLATE_FWD   Z = -1, toward its Unity +y (the nose).
+    // The wire's x, y, z are along the reference's protocol +x, +y, +z,
+    // which are Unity's +x, +z, +y: so x = -X, y = -Y, z = -Z. The
+    // protocol's +y (Unity's +z) is KSP's ventral side: the up key is y < 0.
+    P.Controls Controls(uint vessel) {
+      FlightCtrlState input = FlightInputHandler.state;
+      var controls = new P.Controls { Vessel = vessel, Throttle = input.mainThrottle };
+      if (inputOverride != null) {
+        controls.Pitch = inputOverride.Pitch;
+        controls.Yaw = inputOverride.Yaw;
+        controls.Roll = inputOverride.Roll;
+        controls.RcsTranslation = inputOverride.RcsTranslation;
+        return controls;
+      }
+      controls.Pitch = input.pitch - input.pitchTrim;
+      controls.Yaw = input.yaw - input.yawTrim;
+      controls.Roll = input.roll - input.rollTrim;
+      controls.RcsTranslation = new P.Vec3d { X = -input.X, Y = -input.Y, Z = -input.Z };
+      return controls;
+    }
+
+    // The flexed poses of a vessel's actuator parts and of its control point
+    // (specs/design/control.md CTL-21; VesselInput.poses): position and
+    // rotation in the root part's axes, protocol convention, as
+    // world::relative_pose gives a rest pose. Not for a packed vessel,
+    // whose parts sit at rest.
+    void Poses(LiveVessel lv, P.VesselInput vi) {
+      Vessel v = lv.Vessel;
+      if (!v.loaded || v.packed || v.rootPart == null) return;
+      Transform root = v.rootPart.transform;
+      Quaternion toRoot = Quaternion.Inverse(root.rotation);
+      uint controlPoint = controlStates.TryGetValue(lv.Id, out P.VesselControlState c) ? c.ControlPoint : 0;
+      List<Part> parts = v.parts;
+      for (int i = 0; i < parts.Count; i++) {
+        Part part = parts[i];
+        uint id = part.persistentId;
+        bool wanted = id == controlPoint;
+        if (!wanted && NovaPartModule.Loaded.TryGetValue(id, out NovaPartModule nova)) {
+          // A reaction wheel is known by the torque it is sent.
+          P.PartOutput output = Output(id);
+          P.Vec3d wheel = output != null ? output.WheelTorque : null;
+          wanted = nova.HasActuator || wheel != null && (wheel.X != 0.0 || wheel.Y != 0.0 || wheel.Z != 0.0);
+        }
+        if (!wanted) continue;
+        Vector3 at = root.InverseTransformPoint(part.transform.position);
+        vi.Poses.Add(new P.PartPose {
+          Part = id,
+          Position = new P.Vec3d { X = at.x, Y = at.z, Z = at.y },
+          Rotation = Frames.ToProto(Frames.FromUnity(toRoot * part.transform.rotation)),
+        });
+      }
+    }
+
+    // KSP follows the server's switches and control point for every vessel
+    // it holds (VesselOutput.control), every physics frame, so that stock's
+    // lamps, navball and input axes agree with the server's. The switches
+    // are written straight into the vessel's action group states, which is
+    // what stock's lamps read; ToggleGroup and SetGroup, which are the
+    // player's way in and are patched into commands (Patches.cs 30-31), are
+    // not called. The control point is the part's control transform
+    // (NovaPartModule.ControlTransform) as the vessel's reference.
+    void MirrorControl() {
+      if (controlStates.Count == 0) return;
+      foreach (LiveVessel lv in live.Values) {
+        Vessel v = lv.Vessel;
+        if (v == null || v.state == Vessel.State.DEAD || !controlStates.TryGetValue(lv.Id, out P.VesselControlState c)) continue;
+        if (v.ActionGroups[KSPActionGroup.SAS] != c.Sas) v.ActionGroups[KSPActionGroup.SAS] = c.Sas;
+        if (v.ActionGroups[KSPActionGroup.RCS] != c.Rcs) v.ActionGroups[KSPActionGroup.RCS] = c.Rcs;
+        if (c.ControlPoint == 0 || !v.loaded || !NovaPartModule.Loaded.TryGetValue(c.ControlPoint, out NovaPartModule nova)) continue;
+        Part part = nova.part;
+        if (part == null || part.vessel != v) continue;
+        Transform reference = nova.ControlTransform();
+        if (part.GetReferenceTransform() != reference) part.SetReferenceTransform(reference);
+        if (v.GetReferenceTransformPart() != part) v.SetReferenceTransform(part);
+      }
     }
 
     // The kinematic state only KSP has, for a save (architecture §8). The
@@ -190,6 +283,7 @@ namespace Nova.Client {
           outputs[part.Part] = part;
           stats.PartOutputs++;
         }
+        if (vessel.Control != null) controlStates[vessel.Vessel] = vessel.Control;
       }
     }
 

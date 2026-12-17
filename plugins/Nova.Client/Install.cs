@@ -252,6 +252,78 @@ namespace Nova.Client {
       return g;
     }
 
+    // A vector of a part's own axes into protocol axes: Y and Z swapped
+    // (Frames.cs), so the stack axis is +Z.
+    static P.Vec3d Swapped(Vector3 v) => new P.Vec3d { X = v.x, Y = v.z, Z = v.y };
+
+    // Whether `t` shows in its part's model: it and every object above it
+    // up to the part switched on. A prefab is inactive as a whole, so
+    // activeInHierarchy says nothing there; this asks the same of a prefab
+    // and of a part in flight.
+    static bool Shows(Transform t, Transform part) {
+      for (; t != null && t != part; t = t.parent)
+        if (!t.gameObject.activeSelf) return false;
+      return t == part;
+    }
+
+    // A part's RCS nozzles: the model transforms of that name that show, in
+    // KSP's FindModelTransforms order. The one rule for which nozzles there
+    // are, used for the report (the order of rcs_nozzles, and so of
+    // PartOutput.rcs_thrust) and by NovaPartModule when it applies them.
+    public static Transform[] RcsNozzles(Part part, string name) {
+      if (string.IsNullOrEmpty(name)) return new Transform[0];
+      var shown = new List<Transform>();
+      foreach (Transform t in part.FindModelTransforms(name))
+        if (t != null && Shows(t, part.transform)) shown.Add(t);
+      return shown.ToArray();
+    }
+
+    // Which way an RCS nozzle's exhaust leaves, as stock's ModuleRCS has
+    // it: the transform's up axis, or its forward axis where the module
+    // says useZaxis. Its thrust is the other way.
+    public static Vector3 RcsExhaust(Transform nozzle, bool useZ) => useZ ? nozzle.forward : nozzle.up;
+
+    // A part's actuators as the server needs them (specs/design/control.md
+    // CTL-20, CTL-21; proto/nova_control.proto PartGeometry), in the part's
+    // own axes, protocol convention:
+    // - RCS nozzles (RcsNozzles): where each is and where its exhaust goes;
+    // - thrust transforms: where each is and where its exhaust goes (the
+    //   transform's forward axis; NovaPartModule pushes along -forward);
+    // - the gimbal transform (the first of its name): its pivot and its own
+    //   x (right) and y (up) axes, which NovaPartModule turns it about;
+    // - the control reference: a docking port's control transform, else
+    //   the part itself (stock's ModuleCommand's default control point is
+    //   the part's own transform), as a rotation relative to the part.
+    // Adds to `geometry`, made if null and the part has any of them.
+    static void Actuators(Part prefab, P.SimulatedPart simulated, bool rcsUseZ, string controlTransform, ref P.PartGeometry geometry) {
+      Transform part = prefab.transform;
+      Transform[] nozzles = RcsNozzles(prefab, simulated.RcsTransform);
+      Transform[] thrusts = string.IsNullOrEmpty(simulated.ThrustTransform) ? new Transform[0] : prefab.FindModelTransforms(simulated.ThrustTransform);
+      Transform[] gimbals = string.IsNullOrEmpty(simulated.GimbalTransform) ? new Transform[0] : prefab.FindModelTransforms(simulated.GimbalTransform);
+      bool control = simulated.Command || controlTransform.Length > 0;
+      if (nozzles.Length == 0 && thrusts.Length == 0 && gimbals.Length == 0 && !control) return;
+      if (geometry == null) geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d() };
+      P.Nozzle Nozzle(Transform t, Vector3 exhaust) => new P.Nozzle {
+        Position = Swapped(part.InverseTransformPoint(t.position)),
+        Direction = Swapped(part.InverseTransformDirection(exhaust).normalized),
+      };
+      foreach (Transform t in nozzles) geometry.RcsNozzles.Add(Nozzle(t, RcsExhaust(t, rcsUseZ)));
+      foreach (Transform t in thrusts) if (t != null) geometry.Thrusts.Add(Nozzle(t, t.forward));
+      if (gimbals.Length > 0 && gimbals[0] != null) {
+        Transform g = gimbals[0];
+        geometry.HasGimbal = true;
+        geometry.GimbalPivot = Swapped(part.InverseTransformPoint(g.position));
+        geometry.GimbalX = Swapped(part.InverseTransformDirection(g.right).normalized);
+        geometry.GimbalY = Swapped(part.InverseTransformDirection(g.up).normalized);
+        if (gimbals.Length > 1)
+          Log.Info(simulated.Name + " has " + gimbals.Length + " gimbal transforms named " + simulated.GimbalTransform + "; the first is reported, and all turn alike");
+      }
+      geometry.HasControl = control;
+      Quaternion reference = Quaternion.identity;
+      if (controlTransform.Length > 0) reference = Quaternion.Inverse(part.rotation) * prefab.FindModelTransform(controlTransform).rotation;
+      geometry.ControlRotation = Frames.ToProto(Frames.FromUnity(reference));
+    }
+
     // Take stock behaviour off the prefabs of the parts the server
     // simulates: every stock module and every stock resource goes, and one
     // NovaPartModule goes on. From then on no instance of the part runs any
@@ -260,9 +332,14 @@ namespace Nova.Client {
     //
     // Nova's own parts (GameData/Nova/Parts) carry the Nova module in their
     // configs, and there is nothing to take off them.
-    // What the server asked to have measured on the solar panels' models,
-    // answered with ReportPartGeometry once the parts are taken over.
+    // What the server asked to have measured on the parts' models (solar
+    // panels, deployable antennas, actuators), answered with
+    // ReportPartGeometry once the parts are taken over.
     public static readonly List<P.PartGeometry> Geometry = new List<P.PartGeometry>();
+    // Each part's measurement, kept for a second report on reconnecting,
+    // when the prefabs have been taken over already and stock's modules
+    // (useZaxis, a docking port's control transform) are gone.
+    static readonly Dictionary<string, P.PartGeometry> measured = new Dictionary<string, P.PartGeometry>();
 
     public static void TakeOver(IEnumerable<P.SimulatedPart> parts) {
       Geometry.Clear();
@@ -279,28 +356,42 @@ namespace Nova.Client {
         // report on reconnecting) has it already.
         if (prefab.FindModuleImplementing<NovaPartModule>() != null) {
           if (!Simulated.Contains(info.name)) Simulated.Add(info.name);
+          if (measured.TryGetValue(simulated.Name, out P.PartGeometry again)) Geometry.Add(again);
           if (prefab.FindModuleImplementing<NovaShapeModule>() != null) own.Add(info.name);
           continue;
         }
-        // Measured before anything comes off: the model as it loaded.
-        string clip = "";
-        if (simulated.Solar != null) {
-          Geometry.Add(Solar(prefab, simulated.Name, simulated.Solar, out clip));
-        } else if (!string.IsNullOrEmpty(simulated.AntennaDeployAnimation)) {
-          double seconds = ResolveDeployClip(prefab, simulated.AntennaDeployAnimation, out clip);
-          Geometry.Add(new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d(), DeploySeconds = seconds });
-        }
-
-        // Presentation only: a part with variants (ModulePartVariants) has
-        // every variant's meshes in its model, and the module is what
-        // switches them on and off. Without it they would all show (an
-        // engine with several shrouds and bells in one place), so the base
-        // variant's are set now, once. Choosing a variant is not Nova's yet.
+        // A part with variants (ModulePartVariants) has every variant's
+        // meshes in its model, and the module is what switches them on and
+        // off. Without it they would all show (an engine with several
+        // shrouds and bells in one place), so the base variant's are set
+        // now, once, before anything is measured: which RCS nozzles are
+        // there is the base variant's. Choosing a variant is not Nova's yet.
         ModulePartVariants variants = prefab.FindModuleImplementing<ModulePartVariants>();
         if (variants != null && variants.variantList != null && variants.variantList.Count > 0) {
           PartVariant chosen = prefab.baseVariant != null && variants.variantList.Contains(prefab.baseVariant)
             ? prefab.baseVariant : variants.variantList[0];
           chosen.UpdateModel(prefab.transform.Find("model") ?? prefab.transform);
+        }
+
+        // Measured before stock's modules come off: the model as it loaded,
+        // with the base variant, and what those modules say of it.
+        string clip = "";
+        P.PartGeometry geometry = null;
+        if (simulated.Solar != null) {
+          geometry = Solar(prefab, simulated.Name, simulated.Solar, out clip);
+        } else if (!string.IsNullOrEmpty(simulated.AntennaDeployAnimation)) {
+          double seconds = ResolveDeployClip(prefab, simulated.AntennaDeployAnimation, out clip);
+          geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d(), DeploySeconds = seconds };
+        }
+        ModuleRCS rcsModule = prefab.FindModuleImplementing<ModuleRCS>();
+        bool rcsUseZ = rcsModule != null && rcsModule.useZaxis;
+        ModuleDockingNode dock = prefab.FindModuleImplementing<ModuleDockingNode>();
+        string controlTransform = dock != null && !string.IsNullOrEmpty(dock.controlTransformName) && prefab.FindModelTransform(dock.controlTransformName) != null
+          ? dock.controlTransformName : "";
+        Actuators(prefab, simulated, rcsUseZ, controlTransform, ref geometry);
+        if (geometry != null) {
+          Geometry.Add(geometry);
+          measured[simulated.Name] = geometry;
         }
 
         // Presentation only: the engine shroud is the stock module's to
@@ -325,6 +416,10 @@ namespace Nova.Client {
         node.AddValue("name", nameof(NovaPartModule));
         var nova = (NovaPartModule)prefab.AddModule(node, true);
         nova.thrustTransformName = simulated.ThrustTransform ?? "";
+        nova.rcsTransformName = simulated.RcsTransform ?? "";
+        nova.rcsUseZ = rcsUseZ;
+        nova.gimbalTransformName = simulated.GimbalTransform ?? "";
+        nova.controlTransformName = controlTransform;
         nova.command = simulated.Command;
         nova.deployAnimation = clip;
         // Stock staging has nothing to stage on this part.

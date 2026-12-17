@@ -27,6 +27,20 @@ namespace Nova.Client {
         // C# in KSP, as DevEval evaluates it (DevTools.cs).
         case "eval": return HookEval(args);
         case "vessels": return HookVessels();
+        // The player's input as the wire carries it (Controls: pitch, yaw,
+        // roll; x, y, z along the control point's protocol +x, +y, +z),
+        // sent instead of stock's until `clear=true`.
+        case "input": {
+          if (Text(args, "clear", "false").ToLowerInvariant() == "true") {
+            inputOverride = null;
+            return true;
+          }
+          inputOverride = new P.Controls {
+            Pitch = Number(args, "pitch", 0), Yaw = Number(args, "yaw", 0), Roll = Number(args, "roll", 0),
+            RcsTranslation = new P.Vec3d { X = Number(args, "x", 0), Y = Number(args, "y", 0), Z = Number(args, "z", 0) },
+          };
+          return true;
+        }
         case "new_game": NewGame(Text(args, "title", "Harness")); return true;
         case "launch":
           launchRequestedAt = Time.realtimeSinceStartup;
@@ -273,6 +287,12 @@ namespace Nova.Client {
         case "stock_patch": return HookStockPatch(args);
         default: throw new ArgumentException("unknown nova op '" + op + "'");
       }
+    }
+
+    static List<object> Objects(double[] values) {
+      var list = new List<object>();
+      if (values != null) foreach (double x in values) list.Add(x);
+      return list;
     }
 
     static double Number(Dictionary<string, object> args, string name, double fallback) =>
@@ -792,6 +812,13 @@ namespace Nova.Client {
           entry["altitude"] = v.altitude;
           // How far the root part's stack axis is from straight up.
           entry["tilt_deg"] = v.rootPart != null ? Vector3.Angle(v.rootPart.transform.up, (Vector3)v.upAxis) : -1f;
+          // The switches as KSP holds them (mirrored from the server), and
+          // the control point the server named.
+          entry["sas"] = v.ActionGroups[KSPActionGroup.SAS];
+          entry["rcs"] = v.ActionGroups[KSPActionGroup.RCS];
+          entry["control_point"] = controlStates.TryGetValue(lv.Id, out P.VesselControlState control) ? control.ControlPoint : 0;
+          Part reference = v.GetReferenceTransformPart();
+          entry["reference_part"] = reference != null ? reference.persistentId : 0;
           double kspMass = 0, serverMass = 0, thrust = 0, applied = 0;
           bool serverComplete = true;
           var parts = new List<object>();
@@ -825,6 +852,12 @@ namespace Nova.Client {
                 ["applied_thrust"] = nova != null ? nova.AppliedThrust : 0.0,
                 // Where the deploy animation is posed, 0..1; -1 if none.
                 ["deploy"] = nova != null ? nova.DeployPosed : -1.0,
+                // Attitude control's settings, as the server last sent them.
+                ["gimbal"] = output != null && output.Gimbal != null ? new List<object> { output.Gimbal.X, output.Gimbal.Y } : new List<object> { 0.0, 0.0 },
+                ["rcs_throttles"] = Objects(output != null ? output.RcsThrottles : null),
+                ["rcs_thrust"] = Objects(output != null ? output.RcsThrusts : null),
+                ["wheel_torque"] = output != null && output.WheelTorque != null
+                  ? new List<object> { output.WheelTorque.X, output.WheelTorque.Y, output.WheelTorque.Z } : new List<object> { 0.0, 0.0, 0.0 },
                 ["modules"] = modules,
                 ["resources"] = part.Resources.Count,
                 ["state"] = part.State.ToString(),

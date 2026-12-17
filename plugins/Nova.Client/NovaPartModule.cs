@@ -14,6 +14,9 @@ namespace Nova.Client {
   //   physics frame; the answer is the server's mass ramp at the current UT.
   // - Thrust: the server's newtons, applied along the engine's thrust
   //   transforms.
+  // - Attitude control (specs/design/control.md §4): the gimbal posed at
+  //   the server's deflection, each RCS nozzle's newtons, a reaction
+  //   wheel's torque. Applied as they are sent; nothing is worked out here.
   // - Control: a command part reports itself as a control source, which is
   //   what stock derives "controllable" from.
   //
@@ -22,6 +25,15 @@ namespace Nova.Client {
   // (Install.TakeOver); Unity copies them to every instance.
   public class NovaPartModule : PartModule, IPartMassModifier {
     public string thrustTransformName = "";
+    // RCS: the nozzles' model transform, and whether their exhaust leaves
+    // along its forward axis rather than its up axis (stock's useZaxis).
+    public string rcsTransformName = "";
+    public bool rcsUseZ;
+    // An engine's gimbal: the model transform it swings.
+    public string gimbalTransformName = "";
+    // A docking port's control transform; empty: the part itself is the
+    // control reference.
+    public string controlTransformName = "";
     public bool command;
     // A panel that unfolds: the clip that unfolds it (Install.Solar).
     public string deployAnimation = "";
@@ -29,6 +41,17 @@ namespace Nova.Client {
     Animation deployAnim;
 
     Transform[] thrustTransforms;
+    Transform[] rcsNozzles;
+    Transform[] gimbalTransforms;
+    Quaternion[] gimbalRest;
+
+    // Whether the part carries an actuator whose pose the server reads
+    // (proto/nova_control.proto VesselInput.poses): thrust, RCS or a
+    // gimbal. A reaction wheel is known by the torque it is sent
+    // (NovaClient.SendFrame).
+    public bool HasActuator =>
+      thrustTransforms != null && thrustTransforms.Length > 0 || rcsNozzles != null && rcsNozzles.Length > 0 ||
+      gimbalTransforms != null && gimbalTransforms.Length > 0;
 
     // Loaded parts by server id, for the client and the test hooks.
     public static readonly Dictionary<uint, NovaPartModule> Loaded = new Dictionary<uint, NovaPartModule>();
@@ -49,6 +72,20 @@ namespace Nova.Client {
       if (!HighLogic.LoadedSceneIsFlight) return;
       Register();
       if (!string.IsNullOrEmpty(thrustTransformName)) thrustTransforms = part.FindModelTransforms(thrustTransformName);
+      // The same nozzles, in the same order, as were reported (Install).
+      rcsNozzles = Install.RcsNozzles(part, rcsTransformName);
+      if (!string.IsNullOrEmpty(gimbalTransformName)) {
+        gimbalTransforms = part.FindModelTransforms(gimbalTransformName);
+        gimbalRest = new Quaternion[gimbalTransforms.Length];
+        for (int i = 0; i < gimbalTransforms.Length; i++) gimbalRest[i] = gimbalTransforms[i].localRotation;
+      }
+    }
+
+    // The transform the vessel is controlled from when this part is its
+    // control point: a docking port's control transform, else the part.
+    public Transform ControlTransform() {
+      Transform t = string.IsNullOrEmpty(controlTransformName) ? null : part.FindModelTransform(controlTransformName);
+      return t != null ? t : part.transform;
     }
 
     void Register() {
@@ -100,17 +137,68 @@ namespace Nova.Client {
       Register();
       if (command) part.isControlSource = Vessel.ControlLevel.FULL;
       AppliedThrust = 0;
-      if (thrustTransforms == null || thrustTransforms.Length == 0 || part.packed || part.rb == null) return;
       P.PartOutput output = NovaClient.Output(part.persistentId);
-      if (output == null || output.Thrust <= 0.0) return;
+      // First the gimbal, so that the thrust below acts along the
+      // deflected thrust transforms.
+      PoseGimbal(output);
+      if (output == null || part.packed || part.rb == null) return;
       // KSP's force unit is the kilonewton (masses are tonnes).
-      double each = output.Thrust / 1000.0 / thrustTransforms.Length;
-      for (int i = 0; i < thrustTransforms.Length; i++) {
-        Transform t = thrustTransforms[i];
-        part.AddForceAtPosition(-t.forward * (float)each, t.position);
+      if (thrustTransforms != null && thrustTransforms.Length > 0 && output.Thrust > 0.0) {
+        double each = output.Thrust / 1000.0 / thrustTransforms.Length;
+        for (int i = 0; i < thrustTransforms.Length; i++) {
+          Transform t = thrustTransforms[i];
+          part.AddForceAtPosition(-t.forward * (float)each, t.position);
+        }
+        AppliedThrust = output.Thrust;
       }
-      AppliedThrust = output.Thrust;
+      // RCS: each nozzle's newtons, opposite its exhaust, at the nozzle.
+      double[] rcsThrust = output.RcsThrusts;
+      int n = Math.Min(rcsNozzles != null ? rcsNozzles.Length : 0, rcsThrust != null ? rcsThrust.Length : 0);
+      for (int i = 0; i < n; i++) {
+        double newtons = rcsThrust[i];
+        if (!(newtons > 0.0) || double.IsInfinity(newtons)) continue;
+        Transform t = rcsNozzles[i];
+        part.AddForceAtPosition(-Install.RcsExhaust(t, rcsUseZ) * (float)(newtons / 1000.0), t.position);
+      }
+      ApplyWheelTorque(output.WheelTorque);
     }
+
+    // The gimbal's deflection, posed on its transforms: x and y radians,
+    // right-hand turns about the transform's own x (right) and y (up) axes
+    // in protocol axes (as Install reported them), x first and y about the
+    // axis that turn carries round. Unity's axes are the protocol's with Y
+    // and Z swapped, a reflection, which turns a right-hand turn into a
+    // left-hand one: a turn of θ about an axis on the protocol's side is
+    // Quaternion.AngleAxis(-θ) about the same axis on Unity's (the rule
+    // behind Frames.Swap). Centred with no output.
+    void PoseGimbal(P.PartOutput output) {
+      if (gimbalTransforms == null) return;
+      float x = 0f, y = 0f;
+      if (output != null && output.Gimbal != null && IsNumber(output.Gimbal.X) && IsNumber(output.Gimbal.Y)) {
+        x = (float)(output.Gimbal.X * 180.0 / Math.PI);
+        y = (float)(output.Gimbal.Y * 180.0 / Math.PI);
+      }
+      Quaternion turn = Quaternion.AngleAxis(-x, Vector3.right) * Quaternion.AngleAxis(-y, Vector3.up);
+      for (int i = 0; i < gimbalTransforms.Length; i++)
+        if (gimbalTransforms[i] != null) gimbalTransforms[i].localRotation = gimbalRest[i] * turn;
+    }
+
+    // A reaction wheel's torque, N m in the root part's axes, protocol
+    // convention, onto this part's rigid body in kN m. Torque is an axial
+    // vector: across the reflection between the protocol's axes and
+    // Unity's it changes sign as well as swapping Y and Z, as an angular
+    // velocity does (Frames.Of): Unity's is -(x, z, y) in the root's axes,
+    // turned by the root's rotation into the world.
+    void ApplyWheelTorque(P.Vec3d torque) {
+      if (torque == null || !IsNumber(torque.X) || !IsNumber(torque.Y) || !IsNumber(torque.Z)) return;
+      if (torque.X == 0.0 && torque.Y == 0.0 && torque.Z == 0.0) return;
+      Part root = part.vessel.rootPart;
+      if (root == null) return;
+      var inRoot = new Vector3d(-torque.X, -torque.Z, -torque.Y) / 1000.0;
+      part.AddTorque(root.transform.rotation * (Vector3)inRoot);
+    }
+
+    static bool IsNumber(double x) => !double.IsNaN(x) && !double.IsInfinity(x);
 
     public float GetModuleMass(float defaultMass, ModifierStagingSituation sit) {
       if (!HighLogic.LoadedSceneIsFlight || part == null) return 0f;

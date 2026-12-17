@@ -346,6 +346,12 @@ namespace Nova.Client {
 
     public void Stage() => Send("stage", new P.Command { Stage = new P.Stage() });
 
+    // The player's SAS and RCS switches (specs/design/control.md CTL-7,
+    // CTL-11): the server's. KSP's lamps change when the server's answer
+    // says the switch changed (VesselOutput.control, MirrorControl).
+    public void ToggleSas(uint vessel) => Send("toggle_sas", new P.Command { ToggleSas = new P.ToggleSas { Vessel = vessel } });
+    public void ToggleRcs(uint vessel) => Send("toggle_rcs", new P.Command { ToggleRcs = new P.ToggleRcs { Vessel = vessel } });
+
     public void Quicksave() =>
       Send("quicksave", new P.Command { Quicksave = new P.Quicksave() },
         r => Tell(r.Status == P.Status.StatusOk ? "Quicksaved" : "Quicksave failed: " + r.Message));
@@ -445,7 +451,7 @@ namespace Nova.Client {
           var geometry = new P.ReportPartGeometry();
           geometry.Parts.AddRange(Install.Geometry);
           Send("report_part_geometry", new P.Command { ReportPartGeometry = geometry }, r => {
-            if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the solar panels' geometry: " + r.Message);
+            if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the parts' geometry: " + r.Message);
           });
         }
         // The editor lists craft files from these folders and logs an error
@@ -728,6 +734,8 @@ namespace Nova.Client {
     void FixedEarly() {
       long start = Stopwatch.GetTimestamp();
       Drain();
+      // What the part modules apply in this step is the newest output now.
+      appliedSeq = lastOutputSeq;
       earlyUt = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : double.NaN;
       if (HighLogic.LoadedSceneIsFlight) {
         // In the order the server sent them: directives up to the one the
@@ -736,6 +744,7 @@ namespace Nova.Client {
         Converge(true);
         RunSeparations();
         FollowActive();
+        MirrorControl();
       }
       earlyCost = Stopwatch.GetTimestamp() - start;
     }
