@@ -114,7 +114,7 @@ fn a_launched_vessel_gets_a_model_and_the_editor_the_same_one() {
     // The fins are wings, and each part has its share of the body.
     let v = s.core.world().active_vessel;
     let (model, _) = s.core.aero_models().get(v).unwrap();
-    assert_eq!(model.parts.iter().filter(|p| p.wing.is_some()).count(), 2);
+    assert_eq!(model.parts.iter().filter(|p| p.wing.is_some()).count(), 4, "the dart's four fins");
     assert!(model.reference_length_m > 4.0, "{}", model.reference_length_m);
 
     let Some(gamedata) = stock_gamedata() else { return };

@@ -963,8 +963,11 @@ message AeroCondition {
 // EDITOR_AERO: the aerodynamic analysis of the craft open in the editor
 // at the session's condition (SetAeroCondition), in the air of the launch
 // site's body. World scope (id 0). Absent (UNKNOWN) while no document is
-// open. Never a delta: resent whole when the document's revision or the
-// condition changes, never for the same revision and condition twice.
+// open. Never a delta: resent whole when the document or the condition
+// changes, never twice for the same document and condition. It may be
+// resent under the same `revision` (a new or opened document starts its
+// revisions again; a part's shape reported by KSP; the launch site's
+// body): do not drop a frame because its revision is the one already held.
 //
 // Lengths are metres from the nose along the craft's main axis; forces
 // newtons; areas square metres; angles degrees; derivatives per radian

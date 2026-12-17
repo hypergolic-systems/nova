@@ -2578,6 +2578,20 @@ fn set_aero_condition_recomputes_and_refuses_nonsense() {
     let sent = aero_frames(&s.outs).len();
     s.ui(condition(0.9, 1000.0, 5.0));
     assert_eq!(aero_frames(&s.outs).len(), sent, "the same condition again sends nothing");
+
+    // Mach 0: still air, finite figures (no force, no NaN).
+    s.ui(condition(0.0, 1000.0, 5.0));
+    let still = last_aero(&s);
+    assert_eq!(still.condition.unwrap().mach, 0.0);
+    assert_eq!(still.problem, "");
+    let d = still.derivatives.unwrap();
+    let mut numbers = vec![still.lift_n, still.drag_n, still.lift_over_drag, still.stall_angle_deg, still.trim_alpha_deg];
+    numbers.extend(still.drag_area.iter().flat_map(|p| [p.mach, p.drag_area_m2]));
+    numbers.extend(still.margins.iter().flat_map(|m| [m.com_start_m, m.com_end_m, m.cop_m, m.margin_start, m.margin_end]));
+    numbers.extend(still.modes.iter().flat_map(|m| [m.real, m.imag]));
+    numbers.extend([d.cl_alpha, d.cd_alpha, d.cm_alpha, d.cy_beta, d.croll_beta, d.cn_beta, d.cm_q, d.croll_p, d.cn_r, d.cz_q, d.cy_p, d.cn_p, d.cy_r, d.croll_r, d.cl_mach, d.cd_mach, d.cm_mach]);
+    assert!(numbers.iter().all(|x| x.is_finite()), "{still:?}");
+    assert_eq!((still.lift_n, still.drag_n), (0.0, 0.0), "no speed, no force");
 }
 
 /// Review Focus 1, AERO-3: a part with no shape is left out of the body
@@ -2609,9 +2623,12 @@ fn editor_aero_names_parts_without_a_shape() {
     assert_eq!((a.drag_n, a.margins.len()), (0.0, 0));
 }
 
-/// AERO-14, AERO-19: a rocket with a nose cone and fins at its tail has
-/// its centre of pressure behind its centre of mass at every stage, as it
-/// fires and as it burns out.
+/// AERO-14, AERO-19: a rocket with a nose cone, ballast forward and four
+/// fins round its tail is statically stable in pitch and in yaw: its
+/// centre of pressure is well behind its centre of mass (a margin of at
+/// least 5 % of its length) at every stage, as it fires and as it burns
+/// out, and a turn away from the airflow in pitch or yaw makes a moment
+/// turning it back.
 #[test]
 fn a_finned_rocket_is_stable_in_the_editor() {
     let mut s = Session::new("aero-dart", common::session::dart_catalog());
@@ -2621,8 +2638,11 @@ fn a_finned_rocket_is_stable_in_the_editor() {
     assert_eq!(a.problem, "");
     assert!(!a.margins.is_empty());
     for m in &a.margins {
-        assert!(m.margin_start > 0.0 && m.cop_m > m.com_start_m, "stage {}: {m:?}", m.stage);
+        assert!(m.margin_start > 0.05 && m.margin_end > 0.05, "stage {}: {m:?}", m.stage);
+        assert!(m.cop_m > m.com_start_m && m.cop_m > m.com_end_m, "stage {}: {m:?}", m.stage);
     }
+    let d = a.derivatives.unwrap();
+    assert!(d.cm_alpha < 0.0 && d.cn_beta > 0.0, "stable in pitch and yaw: {d:?}");
     let stages: Vec<u32> = s.doc().stages.iter().map(|x| x.id).collect();
     assert_eq!(a.margins.iter().map(|m| m.stage).collect::<Vec<_>>(), stages, "a margin per stage, in firing order");
 }
@@ -2682,4 +2702,29 @@ fn the_editor_and_flight_see_the_same_aerodynamics() {
     assert!(drag > 0.0 && lift != 0.0, "lift {lift}, drag {drag}");
     assert!(close(a.lift_n, lift), "lift: editor {} flight {lift}", a.lift_n);
     assert!(close(a.drag_n, drag), "drag: editor {} flight {drag}", a.drag_n);
+}
+
+/// STAGE-29: the previews are of the document open now. Two craft files
+/// opened one after the other both start at revision 1; the second's
+/// delta-v is its own, not the first's.
+#[test]
+fn an_opened_craft_has_its_own_preview_whatever_its_revision() {
+    let mut s = Session::new("preview-open", Catalog::builtin().clone());
+    subscribe_craft(&mut s);
+    build(&mut s, "A", &[("probeCore", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "A".into() }));
+    build(&mut s, "B", &[("probeCore", None), ("cryoTank", Some(0)), ("vacEngine", Some(1))]);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "B".into() }));
+    let delta_v = |s: &Session| -> Vec<f64> { last_craft(s).stages.iter().map(|st| st.preview.unwrap_or_default().delta_v).collect() };
+    let own = |s: &Session| -> Vec<f64> { nova_server::preview::Preview::of(&s.doc(), s.core.catalog()).stages.iter().map(|st| st.delta_v).collect() };
+
+    s.ui(Op::OpenCraft(tp::OpenCraft { name: "A".into() }));
+    assert_eq!(s.doc().revision, 1);
+    let a = delta_v(&s);
+    assert_eq!(a, own(&s));
+    s.ui(Op::OpenCraft(tp::OpenCraft { name: "B".into() }));
+    assert_eq!(s.doc().revision, 1);
+    let b = delta_v(&s);
+    assert_eq!(b, own(&s), "B's preview, not A's");
+    assert!(a != b && b.iter().all(|dv| *dv > 0.0), "A {a:?}, B {b:?}");
 }

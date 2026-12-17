@@ -139,21 +139,19 @@ struct PendingSave {
 /// gravity): the one a craft launched from the editor goes to.
 const EDITOR_SITE: &str = "LaunchPad";
 
-/// EDITOR_AERO as last worked out, and what it is of: the document, the
-/// condition and the site's body. The document is kept without its parts'
-/// definitions, which are compared by identity: a definition is replaced,
-/// never changed in place, when the catalogue changes (a part's shape
-/// reported by KSP).
+/// Which document something worked out from the editor's document is of
+/// (the previews, EDITOR_AERO). Not its revision alone: a new or opened
+/// document starts its revisions again. The document is kept without its
+/// parts' definitions, which are compared by identity: a definition is
+/// replaced, never changed in place, when the catalogue changes (a part's
+/// shape reported by KSP).
 #[derive(Debug)]
-struct EditorAeroOf {
+struct DocOf {
     doc: CraftDoc,
     defs: Vec<Option<std::sync::Arc<catalog::PartDef>>>,
-    condition: tp::AeroCondition,
-    site: Option<u32>,
-    frame: tp::EditorAero,
 }
 
-impl EditorAeroOf {
+impl DocOf {
     fn bare(doc: &CraftDoc) -> CraftDoc {
         let mut bare = doc.clone();
         for p in &mut bare.parts {
@@ -162,18 +160,34 @@ impl EditorAeroOf {
         bare
     }
 
-    fn new(doc: &CraftDoc, condition: tp::AeroCondition, site: Option<u32>, frame: tp::EditorAero) -> EditorAeroOf {
-        EditorAeroOf { doc: Self::bare(doc), defs: doc.parts.iter().map(|p| p.def.clone()).collect(), condition, site, frame }
+    fn new(doc: &CraftDoc) -> DocOf {
+        DocOf { doc: Self::bare(doc), defs: doc.parts.iter().map(|p| p.def.clone()).collect() }
     }
 
-    fn is_of(&self, doc: &CraftDoc, condition: &tp::AeroCondition, site: Option<u32>) -> bool {
-        let same_defs = self.defs.len() == doc.parts.len()
+    fn is(&self, doc: &CraftDoc) -> bool {
+        self.defs.len() == doc.parts.len()
             && self.defs.iter().zip(&doc.parts).all(|(a, p)| match (a, &p.def) {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
-            });
-        same_defs && self.condition == *condition && self.site == site && self.doc == Self::bare(doc)
+            })
+            && self.doc == Self::bare(doc)
+    }
+}
+
+/// EDITOR_AERO as last worked out, and what it is of: the document, the
+/// condition and the site's body.
+#[derive(Debug)]
+struct EditorAeroOf {
+    of: DocOf,
+    condition: tp::AeroCondition,
+    site: Option<u32>,
+    frame: tp::EditorAero,
+}
+
+impl EditorAeroOf {
+    fn is_of(&self, doc: &CraftDoc, condition: &tp::AeroCondition, site: Option<u32>) -> bool {
+        self.condition == *condition && self.site == site && self.of.is(doc)
     }
 }
 
@@ -542,6 +556,8 @@ pub struct Core {
     history: craft::History,
     /// The editor's previews of the open document (`refresh_preview`).
     preview: Option<crate::preview::Preview>,
+    /// The document `preview` is of.
+    preview_of: Option<DocOf>,
     /// The meshes asked of KSP with `SendMeshes` since its install report,
     /// by part, state and placement: each is asked for once
     /// (`op_report_part_geometry`).
@@ -685,6 +701,7 @@ impl Core {
             in_game: false,
             history: craft::History::default(),
             preview: None,
+            preview_of: None,
             asked_meshes: BTreeSet::new(),
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
@@ -1132,7 +1149,7 @@ impl Core {
             return false;
         }
         let frame = crate::aero::editor_analysis(doc, &self.catalog, &self.bodies, site, &self.aero_condition);
-        self.editor_aero = Some(EditorAeroOf::new(doc, self.aero_condition, site, frame));
+        self.editor_aero = Some(EditorAeroOf { of: DocOf::new(doc), condition: self.aero_condition, site, frame });
         true
     }
 
@@ -1159,10 +1176,11 @@ impl Core {
             self.preview = None;
             return;
         };
-        if self.preview.as_ref().is_some_and(|p| p.revision == doc.revision) {
+        if self.preview.is_some() && self.preview_of.as_ref().is_some_and(|of| of.is(doc)) {
             return;
         }
         self.preview = Some(crate::preview::Preview::of(doc, &self.catalog));
+        self.preview_of = Some(DocOf::new(doc));
     }
 
     /// The figures of the stages still to fire of `vessels`
