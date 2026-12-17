@@ -23,8 +23,9 @@ evaluation each physics frame), drawn across Nova's process boundary:
 ```
  KSP (once per install)              nova-server (on every change of shape)          KSP (every physics frame)
  ─────────────────────               ─────────────────────────────────────          ─────────────────────────
- part shapes, per variant  ───────►  voxelise the vessel from its parts' shapes
- and per state                       and poses; area distribution; shielding;
+ which meshes make each    ───────►  read those meshes from KSP's .mu files;
+ part, and where, per                voxelise the vessel from its parts' meshes
+ variant and state                   and poses; area distribution; shielding;
  (ReportPartGeometry)                wetted areas; wings from definitions
                                      ─► aerodynamic model: per part, coefficient  ──► evaluate in KSP's flow at
  Nova definitions ([wing],           tables against Mach, α, β (and Re), with        each part, with control
@@ -130,12 +131,15 @@ oracle comparison records it as FAR's.
 Nova keeps FAR's structure and builds its physics from the literature FAR
 cites, not from FAR's code (study §10.5):
 
-- **Shape.** Voxelisation of the vessel from the parts' reported shapes and
-  poses, on a budget of voxels per vessel (FAR's figures as the starting
-  point), with fill per face. Ownership of a voxel by part, so that each
+- **Shape.** Voxelisation of the vessel from the parts' meshes (KSP's model
+  files, assembled as KSP reports) and poses, on a budget of voxels per
+  vessel (FAR's figures as the starting point): the triangles rasterised as a
+  surface shell, the outside air flooded in from the edges, the rest solid,
+  with partial fill at the surface and each part's exposed area measured on
+  its triangles. Ownership of a voxel by part, so that each
   part's exposed area is known; a part with no exposed face is shielded
-  (AERO-2). Opened cargo bays and shed fairings change the reported shape
-  of their parts (their states), not a rule.
+  (AERO-2). Opened cargo bays and shed fairings change the reported
+  assembly of their parts (their states), not a rule.
 - **Sections.** The main axis, slices, area, centroid and flatness per
   slice, smoothing and the second derivative of the area as in FAR.
 - **Drag.** Skin friction as Cf(Re, M) × form factor × wetted area per
@@ -172,17 +176,24 @@ cites, not from FAR's code (study §10.5):
 - **`InstallCheck`** names, for each simulated part, that its shape is
   wanted (with its variants and its shape-changing states: deploy
   animations at their ends, cargo bay doors, a fairing's panels).
-- **`ReportPartGeometry`** gains `PartShape`: per variant and state, the
-  outer surface as a triangle mesh in the part's axes, simplified on the
-  client to a budget of triangles per part. As FAR does (study §1.1), the
-  colliders where they match the renderers' bounds, else the renderers'
-  meshes; skinned meshes in the state's pose; inactive objects (other
-  variants) and jettisoned shrouds left out. It is sent in several
-  messages when the whole exceeds the control channel's 16 MiB frame limit.
-  A shape is a fact KSP owns, like an attach node: the client measures, it
-  does not decide.
-- **Extracted shapes** for running with no KSP, written by the extract tool
-  beside the attach nodes and checked for staleness the same way.
+- **`ReportPartGeometry`** gains `PartMeshes`: per variant and state, which
+  meshes make the part and where each sits in it. A mesh is named by its
+  model file (its GameData URL), the object inside that model and the
+  component (a renderer, a skinned renderer, a mesh, box, sphere or capsule
+  collider), with the map from the mesh's space to the part's axes, so
+  `rescaleFactor`, `MODEL` nodes, ModuleManager's edits, variants and
+  animation poses are as KSP loaded them. Every active mesh is reported,
+  colliders and renderers alike; inactive objects (other variants) and
+  jettisoned shrouds are left out. A mesh with no file (made at run time, or
+  skinned and baked in the state's pose) is sent as triangles. Which
+  meshes make the part and where is a fact KSP owns, like an attach node:
+  the client reports, it does not decide.
+- **The meshes are read by the server** from KSP's `.mu` files in GameData,
+  whole (no simplification). It chooses colliders or renderers per part by
+  FAR's rule (study §1.1.3). A file it cannot read it asks KSP for, and KSP
+  sends that mesh's triangles. With no KSP the server assembles each part
+  from its `PART` config (`MODEL` nodes, `rescaleFactor`, the base variant)
+  and reads the same files.
 - **`BodyDef`** gains the atmosphere: pressure and temperature against
   altitude (KSP's curves, sampled), the gas's molar mass and ratio of
   specific heats.
@@ -264,7 +275,7 @@ cites, not from FAR's code (study §10.5):
 
 | Phase | Delivers | Flight changes |
 |---|---|---|
-| 1 | Part shapes reported and extracted; the atmosphere in `BodyDef`; vessel voxelisation and area distribution; drag and body lift; the editor's analysis (drag against Mach, area distribution, centre of pressure, static margin). Stock's aerodynamics still flies. | none |
+| 1 | Part meshes: KSP's assembly reported, its `.mu` files read by the server; the atmosphere in `BodyDef`; vessel voxelisation and area distribution; drag and body lift; the editor's analysis (drag against Mach, area distribution, centre of pressure, static margin). Stock's aerodynamics still flies. | none |
 | 2 | Wings from `[wing]` definitions (lift slope, stall, induced drag, interaction); the model sent to KSP and evaluated there, stock's drag and lift off; the scripted client on the same model; parachutes from `[parachute]`. | yes |
 | 3 | Control surfaces through the server's attitude allocation; flaps and spoilers as server settings; aerodynamic loads breaking parts; AERO-19's flight figures. | yes |
 | Later | Heating from the same flow (AERO-17), if decided. | |
@@ -276,8 +287,8 @@ anything that flies depends on it.
 
 1. Heating (AERO-17): the server's flow, or KSP's thermal model fed the
    server's areas?
-2. Shape budget: how many triangles per part survive simplification, and
-   what voxel count per vessel (FAR's: 250,000 for a controllable vessel,
+2. Shape budget: how many triangles a part may have (meshes are read
+   whole), and what voxel count per vessel (FAR's: 250,000 for a controllable vessel,
    study §1.2) keeps a rebuild of a thousand-part station under the time a
    staging event can wait?
 3. Shapes for parts changing shape continuously (a robotic hinge):

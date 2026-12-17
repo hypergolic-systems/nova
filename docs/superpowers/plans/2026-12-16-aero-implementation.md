@@ -2,11 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The server builds each vessel's aerodynamic model from the shapes KSP reports and Nova's definitions, serves the editor's analysis from it, and KSP flies on it with stock's drag and lift off (the design's Phases 1 and 2).
+**Goal:** The server builds each vessel's aerodynamic model from its parts' meshes (KSP's own `.mu` model files, assembled as KSP reports) and Nova's definitions, serves the editor's analysis from it, and KSP flies on it with stock's drag and lift off (the design's Phases 1 and 2).
 
-**Architecture:** A pure, deterministic crate `server/nova-aero` voxelises a vessel from its parts' convex pieces, takes the area distribution, and builds per-part coefficients (Mach curves combined with closed-form angle laws), wings from `[wing]`, parachutes from `[parachute]`; it also holds the evaluator and the static stability analysis. `nova-server` adapts its world and craft document to the crate, builds models on the worker pool when a vessel's shape changes, serves the editor's analysis on a topic of its own, and sends models to KSP in `Reconcile`, `Separate` and `SetAeroModel`. KSP measures part shapes once per install, and each physics frame evaluates the model with a C# port of the evaluator and applies the forces, with stock's aerodynamic forces patched off for simulated parts. The scripted client flies on the Rust evaluator.
+**Architecture:** A crate `server/ksp-mu` reads KSP's `.mu` model files (std only). A pure, deterministic crate `server/nova-aero` voxelises a vessel from its parts' triangle meshes (a conservative surface shell and a flood of the outside air, as FAR does), takes the area distribution, and builds per-part coefficients (Mach curves combined with closed-form angle laws), wings from `[wing]`, parachutes from `[parachute]`; it also holds the evaluator and the static stability analysis. `nova-server` assembles each part's mesh from what KSP reports (which meshes, from which files, where in the part; with no KSP, from the `PART` config's `MODEL` nodes), adapts its world and craft document to the crate, builds models on the worker pool when a vessel's shape changes, serves the editor's analysis on a topic of its own, and sends models to KSP in `Reconcile`, `Separate` and `SetAeroModel`. KSP reports each simulated part's mesh assembly once per install, and each physics frame evaluates the model with a C# port of the evaluator and applies the forces, with stock's aerodynamic forces patched off for simulated parts. The scripted client flies on the Rust evaluator.
 
-**Tech Stack:** Rust 2021 (workspace crates, prost), C# .NET Framework 4.8 (Harmony, protobuf-net) for the client, a net8.0 console for checking the C# evaluator, the KSP harness (Rust) for KSP-in-the-loop.
+**Tech Stack:** Rust 2021 (workspace crates, prost; `nalgebra` 0.35 for the stability analysis's eigenvalues; `parry3d-f64` 0.31 as a test oracle only), C# .NET Framework 4.8 (Harmony, protobuf-net) for the client, Python (`parts/nova_parts/mu.py`, through `uv`) to write the test fixtures' `.mu` files, a net8.0 console for checking the C# evaluator, the KSP harness (Rust) for KSP-in-the-loop.
+
+**Amended 2026-12-16** (owner's decision, after Tasks 1–2 were built): the server reads KSP's `.mu` meshes itself instead of KSP sending convex pieces. Decisions 1, 2, 3, 12, 16, 17 and 18–20 below state the new approach; Tasks 3a and 3b are new, Tasks 9, 10 and 10a replace the old 9 and 10; Tasks 12, 13, 19 and 20 are adjusted. Tasks 1 and 2 as written above describe what was built first; Task 3b rewrites part of it.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-aero-design.md` (the design; its Phases table is the scope), with `specs/design/aero.md` (rules AERO-1..19), `specs/architecture.md` D27 and §5.8, `specs/part-data.md` §9.2, and the physics reference `docs/superpowers/specs/2026-12-16-aero-far-study.md` (cited below as "study §n"; implement textbook physics, never the defects its §10.2–§10.4 lists).
 
@@ -16,9 +18,10 @@ Run every command from `/home/alx/dev/nova/.worktrees/aero` (branch `aero`).
 
 Each is binding on every task. One line of reason each.
 
-1. **Crate layout.** `server/nova-aero` (lib, no dependencies outside `std`; modules `geometry`, `voxel`, `sections`, `body`, `wing`, `model`, `eval`, `stability`, `cases`). The server's adapter is `server/nova-server/src/aero.rs`. The client's C# is `plugins/Nova.Client/Aero/` (`AeroEval.cs` pure C# with no Unity or protobuf types; `AeroProto.cs` converts from protobuf; `PartShapes.cs` measures; `AeroForces.cs` applies). *Reason:* the evaluator is shared by the server, the scripted client and (ported) KSP, so it lives in a crate with nothing the C# port cannot mirror.
-2. **Part shapes on the wire are convex pieces given by support points.** Per part and shape state: a list of pieces, one per collider (or per renderer mesh where FAR's rule rejects the colliders, study §1.1.3), each the vertices of that mesh that are extreme along any of 162 fixed directions (icosphere, subdivision 2), at most 162 points, as packed `float` triples in the part's axes. The server turns each piece into a 162-plane k-DOP (`n_k·x ≤ h_k`). *Reason:* KSP's own colliders are convex pieces (PhysX requires convex mesh colliders on non-kinematic rigid bodies), so their union is the shape KSP's physics already uses; support points need no hull or decimation algorithm on either side, bound each piece to ~2 KB, and a k-DOP voxelises by intersecting half-space intervals along a line. A concave renderer mesh (an engine bell's inside) becomes its hull: accepted.
-3. **Voxel budget and grid.** FAR's: 250,000 cells for a vessel with a command part, 20,000 otherwise and for each part's "alone" build. Cubic cells, edge `cbrt(bounding-box volume / budget)`, grid padded by one empty cell on every side, aligned with the vessel frame (the root part's rest axes). A cell's fill is its volume fraction: each piece is scanned along the grid axis in which it is thinnest, on a 4×4 lattice of lines per cell, exact along the line. *Reason:* FAR's figures are the design's starting point (open question 2); scanning along the thin axis keeps thin panels (wings) from vanishing between sample lines.
+1. **Crate layout and dependencies.** `server/ksp-mu` (lib, std only: KSP's `.mu` format, read with `from_le_bytes`; no crate for the format exists). `server/nova-aero` (lib; modules `geometry`, `voxel`, `sections`, `body`, `wing`, `model`, `eval`, `stability`, `cases`). Inside `nova-aero` the **evaluator side** (`eval`, `flow`, `curve`, `model`) uses `std` and those four modules only, because Task 16 ports it line by line to C#; a test (`the_evaluator_uses_only_std`, Task 6) reads their sources with `include_str!` and fails on any `use` of a crate other than `std`, `core`, `crate`, `super`. The **build side** (`geometry`, `voxel`, `sections`, `body`, `wing`, `stability`) may use crates: `nalgebra` (Decision 17) in `stability` only. `parry3d-f64` is a dev-dependency (Decision 18). No `rayon` (it is in `Cargo.lock` through another crate): fan-out stays on `pool.rs`. The aerodynamics itself (DATCOM, slender-body, Ackeret, the FloatCurve Hermite evaluation of Task 11) is Nova's own code: no maintained crate covers it. The server's adapter is `server/nova-server/src/aero.rs`, its mesh assembly `server/nova-server/src/meshes.rs`. The client's C# is `plugins/Nova.Client/Aero/` (`AeroEval.cs` pure C# with no Unity or protobuf types; `AeroProto.cs` converts from protobuf; `PartMeshes.cs` reports the mesh assembly; `AeroForces.cs` applies). *Reason:* the evaluator is shared by the server, the scripted client and (ported) KSP, so its surface stays what C# can mirror; the build runs only on the server and may use what helps there.
+2. **The server reads KSP's meshes; KSP reports only how they are assembled.** A part's shape is triangles from KSP's own `.mu` files in GameData, read by `ksp-mu`. Which meshes make the part and where each sits is KSP's report, per simulated part and per shape state (`FIXED`; `FOLDED` and `EXTENDED` for a deploy animation): for each mesh, the model file's GameData URL (as `GameDatabase` names it, without `.mu`), the path to its object inside that model (child indices from the model's root object, file order), which component (a renderer's mesh, a skinned renderer's, a mesh, box, sphere or capsule collider, and its index among components of that kind on the object), and the 3×4 affine map from the mesh's own space to the part's axes (so `rescaleFactor`, a `MODEL` node's position, rotation, scale and `parent`, ModuleManager's edits to them, the base variant's `GAMEOBJECTS` and the deploy animation's pose are all KSP's, as loaded). A mesh with no file (made at run time by a mod, or a skinned mesh, which KSP bakes in the state's pose) is sent as triangles in the part's axes, in the same message. With no KSP the server assembles the same list itself from the `PART` config (Task 9: `MODEL` nodes, or the first model in the config's directory; `rescaleFactor`; base variant; `ModuleJettison` shrouds off; `FIXED` only). *Reason:* the meshes are KSP's files, so sending them is waste; the assembly is what only KSP knows once ModuleManager, variants and animations have had their say; the report is a few hundred bytes a part, and the server keeps full meshes (no decimation, no hulls), so thin and concave shapes (wings, engine bells, cargo bays) keep their area.
+   - **Colliders or renderers: FAR's rule (study §1.1.3), decided by the server.** KSP reports every active mesh, colliders and renderers alike, each with its kind; the server (`meshes::choose`) computes both bounds in the part's axes and uses the colliders when the renderers' footprint `Rx·Rz < 1.6·Cx·Cz`, height `Ry < 1.2·Cy` and centres `|R_c − C_c| < 0.3 m`, else the renderers. Renderer bounds: every `MeshFilter` mesh with a `MeshRenderer`, every skinned mesh, every mesh collider's mesh, objects on layer 1 (TransparentFX) left out; collider bounds: mesh, box, sphere and capsule colliders that are not triggers. Collider geometry: a mesh collider's own mesh (what PhysX collides with: KSP's loader forces every mesh collider convex, `PartReader.cs` 437–493), a box as its 12 triangles, a sphere and a capsule tessellated (icosphere level 2; the capsule as two hemispheres and a 32-segment tube). *Reason the server decides:* one rule in one place for both paths (with no KSP the server has only the files), applied to exact triangles; the client reports facts and decides nothing. *Departures from FAR:* sphere and capsule colliders count (FAR ignores them; they are what KSP's physics uses); a mesh collider is its own mesh, not the renderer mesh on the same transform (FAR's reason, that Unity's collider mesh lacks triangles, does not hold for the file). Per-part overrides (FAR's `forceUseMeshes`) and the fairing and drill special cases are not built (Task 20 files it).
+3. **Voxel budget and grid.** FAR's: 250,000 cells for a vessel with a command part, 20,000 otherwise and for each part's "alone" build. Cubic cells, edge `cbrt(bounding-box volume / budget)` grown by 1 % steps until the padded grid fits, grid padded by one empty cell on every side, aligned with the vessel frame (the root part's rest axes). Voxelisation is FAR's shell and flood on a triangle soup (study §1.3; Task 3b): every triangle is clipped exactly into the cells it crosses (the *shell*: conservative, so an opening narrower than a cell never lets the air through); the outside air is a 6-connected flood from the padding over cells that are not shell; *solid* is everything the air does not reach. Interior cells have fill 1; a shell cell that touches no exterior cell has fill 1 (the air cannot reach it, so a part inside a fairing changes nothing); a shell cell next to the exterior has its volume fraction from a 4×4 lattice of lines per cell along each axis (inside by crossing parity, re-anchored at every non-shell cell), the mean of the three axes. Exposed surface is measured from the triangles themselves: a triangle's piece in a shell cell counts its exact area when the air is found within three cells along its normal's dominant axis. *Reason:* FAR's figures are the design's starting point (open question 2); a shell and flood is robust to render meshes that are not watertight, and measuring area from the triangles keeps a wing thinner than a cell at its whole area by construction.
 4. **Table resolution.** Mach curves at 25 fixed knots, `MACH_KNOTS = [0, 0.3, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7, 10, 15, 25]`, interpolated linearly, held at the end values outside. α and β are **not** tabulated: each term's dependence on the flow direction is its closed-form law (slender-body `sin 2α cos(α/2)`, crossflow `sin²α`, axial `cos²α`, wing `sin α cos α` with stall), evaluated over the whole sphere. Reynolds is a separate factor (the skin-friction law at the frame's Reynolds number). *Reason:* the build's integrals depend on Mach (wave drag from oblique cuts), the angle laws are analytic, and a 2-D angle table per part would cost megabytes per vessel and lose accuracy near α = 0. This departs from the design doc's "tables against Mach, α, β" in form only; the evaluator stays a look-up and a sum.
 5. **α beyond the table** does not arise: every flow direction on the sphere is evaluated by the angle laws; Mach above 25 holds the last knot; flow slower than 0.1 m/s or air with density 0 gives no force.
 6. **Stock's aerodynamics off, per part.** Harmony prefixes on `FlightIntegrator.ApplyAeroDrag(Part, Rigidbody, ForceMode)` and `FlightIntegrator.ApplyAeroLift(Part, Rigidbody, ForceMode)` that skip the original for a part whose `NovaPartModule` holds a model; postfixes on `FlightIntegrator.CalculateAreaExposed(Part)` and `FlightIntegrator.CalculateAreaRadiative(Part)` that return the model's areas for such a part; a postfix on `FlightIntegrator.UpdateAerodynamics(Part)` that sets `part.rb.angularDrag = 0` and `part.ShieldedFromAirstream` from the model. *Reason:* `PhysicsGlobals.ApplyDrag` is global and would also stop drag on parts Nova does not simulate; skipping only the two `Apply*` calls leaves stock computing `dynamicPressurekPa`, `mach` and the rest that its thermal model reads (`~/dev/ksp-src/Assembly-CSharp/FlightIntegrator.cs` lines 5899, 5938, 5981, 6547, 6607).
@@ -27,12 +30,15 @@ Each is binding on every task. One line of reason each.
 9. **Wings.** Planform from `[wing]`: the panel lies in the part's X–Y plane, span along the part's −X (times −1 when the prefab's surface node points along −X, study §5.A.2), leading edge toward +Y, normal +Z rotated about the span by the incidence, root mid-chord at `root_offset_m` (default the origin). Panels joined in the part tree whose normals are parallel (|n·n′| ≥ 0.98) form one half-wing; its aspect ratio is `2b²/S` (reflected across the body), clamped to [0.25, 30]. *Reason:* the part tree is the server's (design: "not by raycasts"); a half-wing reflected in the body is the image-plane model, and it gives a lone fin its proper aspect ratio too.
 10. **Wing interaction (AERO-11).** Downwash is a per-wing factor fixed at build: for each other half-wing U whose aerodynamic centre is ahead of W's by more than 0.1 m along the vessel axis, `dε/dα += 2·CLα_U(0)/(π·AR_U) · o / (1 + (2h/b_U)²)` (o: the share of W's span inside U's, projected on U's span line; h: distance of W's AC from U's plane); `downwash_factor = clamp(1 − Σ dε/dα, 0, 1)`. Shielding: a wing's lift is scaled by `exposure = clamp(exposed wetted area / alone wetted area, 0, 1)`.
 11. **Rebuilds.** A vessel's model is rebuilt when its *aero key* (structure revision, and each deployable part's settled shape state) changes, at most once per 1.6 s of UT (FAR's 80 ticks); `Separate` and `Reconcile` build their vessels at once, unthrottled. Between a client-reported break-up and the new model, a part whose vessel is not the model's flies on its `alone` coefficients.
-12. **Variants and states.** Shapes are measured for the base variant only (Nova does not choose variants yet). A part with a deploy animation is measured at both ends (`FOLDED`, `EXTENDED`); the model uses the state the part last settled in; interpolation while moving is not built (a porting issue, Task 20).
+12. **Variants and states.** Assemblies are reported for the base variant only (Nova does not choose variants yet). A part with a deploy animation is reported at both ends (`FOLDED` at normalized time 0, `EXTENDED` at 1); the model uses the state the part last settled in; interpolation while moving is not built (a porting issue, Task 20). With no KSP the server has the model's rest pose only, as `FIXED`, and uses it for any state with no report.
 13. **Editor analysis** is a topic of its own, `EDITOR_AERO` (payload `EditorAero`), with a topic command `SetAeroCondition`; recomputed when the document's revision or the condition changes, never per frame. Default condition Mach 0.5, altitude 1,000 m, α 5°, over the launch site's body.
 14. **Parachutes** are a term of the model (`Canopy`), not a shape. Server state: stowed, armed (its stage fired), semi-deployed (air at `min_pressure_atm` or more), fully deployed (below `deploy_altitude_m`, opening over `deploy_s`), cut (torn above `max_deploy_q_pa`). `PartOutput.chute` carries the drag share as a `Ramp`. The client draws the canopy by posing animations the definition names (`semi_animation`, `full_animation`, `canopy_transform`), as `deploy_animation` already is for panels.
 15. **Checking the C# port.** `cargo test -p nova-aero` writes and checks `server/nova-aero/tests/cases.txt` (models, flows, expected forces); `plugins/Nova.AeroCases` (net8.0 console compiling `plugins/Nova.Client/Aero/AeroEval.cs`) reads it and must agree to 1e-9 relative; `just aero-cases` runs it and CI runs it in the plugins job.
-16. **Test-only parts.** The server's fixtures gain a nose cone, a fin and a parachute (hand-written shapes in a fixture shapes file). The KSP harness flies a stand-in definition for stock's `parachuteSingle` kept in `tools/ksp-harness/fixtures/aero/` with `stand_in = true`, never in `data/`. No definition for a stock wing, fin or parachute is added to `data/` (that is the owner's design; Task 20 files it).
-17. **Stability's eigenvalues** come from the characteristic polynomial (Faddeev–LeVerrier) and a fixed-iteration Durand–Kerner root finder: no linear-algebra crate, deterministic.
+16. **Test-only parts.** The server's fixtures gain a nose cone, a fin and a parachute; every fixture part gets a small `.mu` model (boxes, cylinders, frusta and a thin fin matching its attach nodes), written by a checked-in script with Nova's own `.mu` writer (`parts/nova_parts/mu.py`), named by a `MODEL` node in its `PART` config, and compiled into the server with the configs (Task 9). The KSP harness flies a stand-in definition for stock's `parachuteSingle` kept in `tools/ksp-harness/fixtures/aero/` with `stand_in = true`, never in `data/`. No definition for a stock wing, fin or parachute is added to `data/` (that is the owner's design; Task 20 files it).
+17. **Stability's eigenvalues** come from `nalgebra` 0.35 (`nalgebra = { version = "0.35", default-features = false, features = ["std"] }` in `nova-aero`, used in `stability.rs` only): `nalgebra::Schur::try_new(m: Matrix4<f64>, f64::EPSILON, 1000)` then `.complex_eigenvalues()` (a `Vector4<nalgebra::Complex<f64>>`; both checked in nalgebra 0.35.0's `src/linalg/schur.rs`, and run: a matrix of NaN gives `None`, no panic, no hang). A matrix with a non-finite entry, or `try_new` giving `None`, gives no modes (`Analysis.modes` empty). *Reason:* the QR iteration is sequential f64 arithmetic with a fixed iteration bound, so the same matrix gives the same bits on any number of workers; it is better conditioned than a characteristic polynomial. (`parry3d-f64` 0.31 is built on `glam`, not `nalgebra`: nalgebra is a dependency of its own here, checked with `cargo tree`.)
+18. **`parry3d-f64` is a test oracle, not part of the build.** `parry3d-f64 = { version = "0.31", features = ["enhanced-determinism"] }` is a dev-dependency of `nova-aero`. Task 3b's tests check the voxeliser against `parry3d_f64::transformation::voxelization::VoxelizedVolume::with_voxel_size(points, indices, cell, FillMode::FloodFill { detect_cavities: false }, false)` (voxel `(i, j, k)` centred at `min(points) + cell·(i, j, k)`, `voxel(i, j, k) -> VoxelValue`) and its shell against `parry3d_f64::query::details::intersection_test_aabb_triangle(&Aabb, &Triangle)` (all checked in 0.31.1's source and run). *Reason it is not used in the build:* its `VoxelizedVolume` has no per-part owner, no partial fill, no areas, no padding, no budget and a private origin, so the voxeliser is Nova's either way; exact clipping of a triangle into cells (needed for areas) already decides which cells it crosses, so the SAT test would be a second rule; its convex hull has `unwrap`s inside and nothing needs a hull now (mesh colliders are used as they are, Decision 2); and a std-only build keeps the determinism argument to Nova's own loops. Not used either: `meshopt` (the server reads whole meshes; voxelising costs per triangle and stock meshes are small, so a per-part cap, Decision 19, replaces simplification).
+19. **Limits on meshes.** Per part and state: at most `MAX_TRIANGLES_PER_PART` triangles (start at 262,144; Task 3a's stock test prints the largest stock part's count, and the constant must be at least twice that), at most `MAX_MESHES_PER_PART = 256` placements, every vertex finite with `|coord| ≤ MAX_COORD_M = 1000` in the part's axes after its placement, every index in range, every matrix entry finite with a determinant of magnitude in [1e-9, 1e9]. Over a limit is refused with a message naming the part's title (from KSP) or a warning naming the file and part (from files); never a panic. Triangles of zero area are dropped. Per vessel: the build sums parts' triangles and a vessel over `MAX_TRIANGLES_PER_VESSEL = 8,388,608` is built from the parts that fit, in part order, and the rest are named in `Model.unshaped`. `ksp-mu` bounds every count it reads by the bytes left in the file and nests objects at most 256 deep.
+20. **I/O stays outside the core.** `.mu` files are read by `meshes::MeshLibrary` (a cache of parsed models by URL), at startup in `Catalog::from_dirs` (which already reads GameData) and in `net.rs` when a `ReportPartGeometry` arrives, before the core sees it (as `KspLog` is handled there): each file reference is replaced by the triangles it names, in the part's axes; a reference the library cannot read stays a reference, and the core asks KSP for those meshes' triangles with a `SendMeshes` directive. The core only ever holds triangles. With no `--gamedata` the library is the compiled-in fixture models.
 
 ## Global Constraints
 
@@ -40,7 +46,7 @@ From `CLAUDE.md`, binding on every task:
 
 - The server core is synchronous and deterministic: no IO, no wall clock; the same inputs give the same outputs, the same bytes on any number of worker threads. Nothing a peer sends may make it panic.
 - Work fanned out goes through `pool.rs` (`Pool::map`), results merged in id order; a task gets `&mut` to its own item only.
-- Each fact has one source: shapes, attach nodes, bounds and the atmosphere are KSP's (reported, or extracted from a KSP earlier); everything simulated is Nova's TOML. Never derive Nova data from stock `MODULE` nodes or work it out in C#.
+- Each fact has one source: a part's meshes are KSP's `.mu` files; which meshes make it and where they sit, attach nodes, bounds and the atmosphere are KSP's report (offline: the `PART` config for the assembly, a file extracted from KSP for attach nodes); everything simulated is Nova's TOML. Never derive Nova data from stock `MODULE` nodes or work it out in C#. (Reading `ModulePartVariants` and `ModuleJettison` in Task 9 mirrors how KSP and `Install.TakeOver` assemble the model; it is not Nova data.)
 - Definitions: TOML, units in key names (`_m`, `_m2`, `_deg`, `_pa`, `_atm`, `_s`, `_n`), read strictly; the format is documented once in `server/nova-server/src/defs.rs`. An attribute the server does not act on yet is listed in `defs::UNUSED_ATTRIBUTES`; teaching it means taking it off the list.
 - Edit `.proto` files, never generated code. Bump `PROTOCOL_VERSION_CURRENT` in `nova_control.proto` (now 18) or `nova_topics.proto` (now 26) in the same commit as any change to that file; run `just ui-proto` after `nova_topics.proto` changes and `just client-build` after `nova_control.proto` changes.
 - No PAW controls, no `[KSPField(isPersistant)]`; part modules render from current server state and hold no gameplay state.
@@ -54,10 +60,10 @@ From `CLAUDE.md`, binding on every task:
 
 The inputs no task's main tests exercise that are most likely to bite. Each has a test in the task named.
 
-1. **A part with no shape** (KSP did not report one, nothing was extracted): it is left out of the voxels, makes no body force, keeps its wing/canopy terms, and the editor names it in `unshaped_parts`; nothing panics (Task 4 `a_part_with_no_shape_makes_no_body_force`, Task 13 `editor_aero_names_parts_without_a_shape`).
+1. **A part with no shape** (KSP reported no mesh, the files could not be read and KSP did not send the triangles, or the vessel's triangle limit was reached): it is left out of the voxels, makes no body force, keeps its wing/canopy terms, and the editor names it in `unshaped_parts`; nothing panics (Task 4 `a_part_with_no_shape_makes_no_body_force`, Task 13 `editor_aero_names_parts_without_a_shape`).
 2. **Still air and vacuum:** zero velocity, density 0, temperature 0 give exactly zero force and no NaN (Task 6 `still_air_and_vacuum_give_zero_force_and_no_nan`; C# the same cases in Task 16).
 3. **Flow exactly along or across the axis** (α = 0°, 90°, 180°, and β = ±90°): finite, continuous forces (Task 6 `forces_are_continuous_through_alpha_0_90_180`).
-4. **Hostile shapes from a peer:** NaN or huge coordinates, a million points, thousands of pieces, a flat or one-point piece: refused with a message naming the part, or (degenerate) thickened, never a panic (Task 1 `degenerate_pieces_are_thickened_not_dropped`, Task 9 `report_part_geometry_refuses_bad_shapes`).
+4. **Hostile meshes:** from a peer, NaN or huge coordinates or matrix entries, a singular matrix, indices out of range, millions of triangles, thousands of placements, a file URL with `..` or an absolute path, a model path that names no object; from disk, a truncated or corrupt `.mu`, counts larger than the file, objects nested a million deep: refused or bounded with a message naming the part or file, never a panic, never a read outside GameData (Task 3a `corrupt_files_are_errors_not_panics`, Task 3b `hostile_meshes_are_refused_or_bounded`, Task 10 `report_part_geometry_refuses_bad_meshes`). Degenerate geometry (a flat sheet, a single triangle, all triangles of zero area) is voxelised as it is or makes the part unshaped, never a panic (Task 3b `an_open_sheet_is_voxelised_and_counts_its_area_once`).
 5. **A separation inside the rebuild window:** both resulting vessels get models in the `Separate` itself, whatever the rate limit (Task 14 `separate_carries_both_models_inside_the_rebuild_window`).
 
 ---
@@ -65,6 +71,8 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
 ## Phase 1: shapes, the body model and the editor's analysis (flight unchanged)
 
 ### Task 1: `nova-aero` crate, geometry and flow laws
+
+> Built (`780f306..277c8e6`). Its convex pieces (`Piece`, `directions`, support points, `MIN_THICKNESS_M`, `MAX_POINTS`, `MAX_PIECES`) are replaced by triangle meshes in Task 3b; `V3`, `Pose`, `flow` and `curve` stay.
 
 **Files:**
 - Create: `server/nova-aero/Cargo.toml`, `server/nova-aero/src/lib.rs`, `server/nova-aero/src/geometry.rs`, `server/nova-aero/src/flow.rs`, `server/nova-aero/src/curve.rs`
@@ -90,6 +98,8 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
 - [ ] **Step 5: Commit.** `git add server/nova-aero && git commit -m "feat(aero): nova-aero crate: convex pieces, poses, flow laws, Mach curves"` (message ending with the co-author line).
 
 ### Task 2: Voxeliser
+
+> Built (`277c8e6..ce0f2a1`; the fix measured exposed surface at scan-line crossings, `Grid.surface: Vec<Crossing>`). Task 3b replaces its fill from k-DOPs with the shell-and-flood voxeliser on triangles, keeping `Grid`, `Grid::solid`, `Crossing`, `exposure` and the invariants of these tests.
 
 **Files:**
 - Create: `server/nova-aero/src/voxel.rs`
@@ -133,6 +143,142 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
 - [ ] **Step 4: Run.** `cargo test -p nova-aero` → PASS.
 - [ ] **Step 5: Commit.** `feat(aero): area distribution, oblique cuts and slender-body wave drag`.
 
+### Task 3a: `ksp-mu`, KSP's model files
+
+**Files:**
+- Create: `server/ksp-mu/Cargo.toml` (as `server/ksp-cfg/Cargo.toml`: workspace version, edition, license; no dependencies), `server/ksp-mu/src/lib.rs`, `server/ksp-mu/tests/fixtures/make.py`, `server/ksp-mu/tests/fixtures/*.mu` (written by `make.py`, checked in), `server/ksp-mu/tests/fixtures.rs`, `server/ksp-mu/tests/stock.rs`
+- Modify: nothing else (the workspace takes `server/*`)
+
+**Interfaces:**
+- The format's reference is KSP's own loader, `~/dev/ksp-src/Assembly-CSharp/PartReader.cs` (file versions 0 to 5 all occur in stock: a header `int32 76543`, `int32 version`, a string; then the root object; strings are .NET `BinaryReader` strings, a 7-bit length then UTF-8), with Nova's writer `parts/nova_parts/mu.py` (version 4) as a second reading of it. Entries carry no lengths, so every entry type `PartReader` knows is parsed, including those not kept (materials in each version's form, textures, animations, lights, cameras, particle emitters, wheel colliders), and an unknown entry type is an error.
+- Produces:
+  ```rust
+  pub struct Model { pub version: i32, pub objects: Vec<Object> }   // objects[0] is the root; a parent before its children, file order
+  pub struct Object {
+      pub name: String,
+      pub parent: Option<u32>,
+      pub children: Vec<u32>,              // file order: KSP's sibling order
+      pub position: [f32; 3], pub rotation: [f32; 4], pub scale: [f32; 3],   // local; rotation x, y, z, w as Unity's Quaternion
+      pub tag: String, pub layer: i32,     // TagAndLayer; "" and 0 without one
+      pub mesh: Option<Mesh>,              // MeshFilter
+      pub renderer: bool,                  // a MeshRenderer is on the object
+      pub skinned: Option<Skinned>,        // SkinnedMeshRenderer
+      pub colliders: Vec<Collider>,        // file order
+  }
+  pub struct Mesh { pub vertices: Vec<[f32; 3]>, pub triangles: Vec<[u32; 3]> }   // every submesh's triangles, in order; mesh space
+  pub struct Skinned { pub mesh: Mesh, pub bones: Vec<String> }
+  pub struct Collider { pub trigger: bool, pub shape: ColliderShape }
+  pub enum ColliderShape {
+      Mesh(Mesh),                                   // MeshCollider and MeshCollider2 (KSP makes every one convex)
+      Box { center: [f32; 3], size: [f32; 3] },
+      Sphere { center: [f32; 3], radius: f32 },
+      Capsule { center: [f32; 3], radius: f32, height: f32, direction: i32 },
+      Wheel,                                        // read and kept as a marker; never a shape
+  }
+  pub struct MuError { pub offset: usize, pub message: String }    // impl Display, std::error::Error
+  pub fn read(bytes: &[u8]) -> Result<Model, MuError>;
+  impl Model {
+      /// The object at `path`, child indices from the root (empty: the root).
+      pub fn object(&self, path: &[u32]) -> Option<(u32, &Object)>;
+      /// The path of object `index` (inverse of `object`).
+      pub fn path(&self, index: u32) -> Vec<u32>;
+      /// The 3×4 affine map from object `index`'s space to the root object's
+      /// space, the root's own transform left out (KSP replaces it when it
+      /// places the model, PartLoader.CompileModel). f64, rows of [R·S | t].
+      pub fn to_root(&self, index: u32) -> [[f64; 4]; 3];
+      /// The first object named `name` in a depth-first walk in file order
+      /// (what `Transform.Find`/`PartVariant.FindChild` reach for a plain
+      /// name); for a `/`-separated path, child by child from `from`.
+      pub fn find(&self, from: u32, path: &str) -> Option<u32>;
+  }
+  ```
+- Bounds (Decision 19): every count (vertices, indices, submeshes, bones, materials, keyframes, string lengths) is checked against the bytes left before anything is allocated; objects nest at most 256 deep; an index into a mesh's vertices that is out of range is an error naming the object; nothing panics on any input.
+
+- [ ] **Step 1: Write the fixtures and the failing tests.** `make.py` (run with `uv run --project parts python server/ksp-mu/tests/fixtures/make.py`; header comment: test data written with Nova's writer, run again to regenerate) writes `hierarchy.mu`: a root with two children, one of them with a child of its own (positions, rotations about two axes, a non-uniform scale and a negative one), a box mesh with a `MeshRenderer` and two submeshes, a `TagAndLayer` of layer 1, one of each collider (`MeshCollider2` non-convex in the file, `BoxCollider2`, `SphereCollider2`, `CapsuleCollider2`, one a trigger), a material and an animation (to be skipped). In `tests/fixtures.rs`: `reads_what_nova_s_writer_wrote` (every name, transform, triangle, collider field and the tree equal what `make.py` wrote, the values written out in the test). `paths_and_transforms_compose` (`object(path(i)) == i` for every object; `to_root` of the grandchild equals the product of the two local transforms, written out by hand, to 1e-12; the root's transform does not enter it). `find_reaches_what_unity_would` (a plain name finds the first in file order; `"a/b"` goes child by child). `corrupt_files_are_errors_not_panics` (Review Focus 4: every truncation of `hierarchy.mu` is `Err`; every single byte of it set to 0xFF in turn is `Ok` or `Err`; a vertex count of 2³¹ in a 100-byte file is `Err`; objects nested 100,000 deep, built in the test, are `Err`; the wrong magic is `Err`). `a_skinned_renderer_is_read` (mu.py writes none: the bytes of a one-triangle `SkinnedMeshRenderer` entry built in the test after `PartReader.cs`'s reading of it). In `tests/stock.rs` (the install as `server/ksp-cfg/tests/stock.rs` finds it; skip and say so without one): `every_stock_model_reads` (every `.mu` under `Squad` and `SquadExpansion` reads `Ok`; on a full stock install that is 551 and 151 files; prints the versions seen, the largest file's triangle count over all its meshes and colliders, and its name). `every_stock_mesh_index_is_in_range`.
+- [ ] **Step 2: Run.** `cargo test -p ksp-mu` → does not compile.
+- [ ] **Step 3: Implement** `read` as a cursor over the bytes (`from_le_bytes`), one function per entry type as `PartReader.cs` has them, each version's differences where it has them (`fileVersion >= 1`, `>= 3`, `>= 4`, `<= 1`).
+- [ ] **Step 4: Run.** `cargo test -p ksp-mu` → PASS; `KSP_GAMEDATA=/home/alx/dev/nova/game/GameData cargo test -p ksp-mu --test stock -- --nocapture` → PASS, reading every stock file (the worktree has no `game` link: give the install by the variable). Record in the commit message the largest triangle count it printed.
+- [ ] **Step 5: Commit.** `feat(ksp-mu): read KSP's .mu model files: objects, meshes, colliders`.
+
+### Task 3b: Triangle meshes and the shell-and-flood voxeliser
+
+Waits for Task 3 (it changes the helper of `sections.rs`'s tests). Replaces Task 1's convex pieces and Task 2's fill with triangle meshes (Decisions 2, 3, 18, 19); `Grid`, `Grid::solid`, `Crossing`, `Exposure`, `exposure` and `voxelise`'s signature stay, and so does every invariant of Task 2's and Task 3's tests.
+
+**Files:**
+- Modify: `server/nova-aero/src/geometry.rs` (remove `Piece`, `directions`, the support points, `MIN_THICKNESS_M`, `MAX_POINTS`, `MAX_PIECES` and their tests; add the mesh types; `test_shapes` returns meshes), `server/nova-aero/src/voxel.rs` (the fill, the shell, the surface), `server/nova-aero/src/sections.rs` (its tests' helper only: shapes are `PartShape`s from `test_shapes`; no assertion changes), `server/nova-aero/src/lib.rs` (module docs), `server/nova-aero/Cargo.toml` (`[dev-dependencies] parry3d-f64 = { version = "0.31", features = ["enhanced-determinism"] }`; description: "from triangle meshes")
+
+**Interfaces:**
+- Consumes: Task 1 (`V3`, helpers, `Pose`), Task 2 (`Grid`, `Crossing`, `Exposure`, `VoxelPart`).
+- Produces (in `geometry`):
+  ```rust
+  pub const MAX_COORD_M: f64 = 1000.0;
+  pub const MAX_TRIANGLES_PER_PART: usize = 262_144;      // Decision 19; ≥ 2 × the largest stock part (Task 9 checks)
+  pub const MAX_TRIANGLES_PER_VESSEL: usize = 8_388_608;
+  /// x' = m·[x, 1]: rows of [linear | translation].
+  #[derive(Clone, Copy, Debug, PartialEq)] pub struct Affine { pub m: [[f64; 4]; 3] }
+  impl Affine {
+      pub const IDENTITY: Affine;
+      pub fn apply(&self, p: V3) -> V3; pub fn linear(&self, v: V3) -> V3;
+      pub fn then(&self, child: &Affine) -> Affine;       // self ∘ child
+      pub fn det(&self) -> f64;
+      pub fn is_valid(&self) -> bool;                      // every entry finite, |det| in [1e-9, 1e9]
+      pub fn from_pose(p: &Pose) -> Affine;
+      pub fn from_trs(position: V3, rotation: [f64; 4], scale: V3) -> Affine;   // Unity's TRS
+  }
+  #[derive(Clone, Debug, PartialEq)] pub struct ShapeError(pub String);   // impl Display
+  /// A part's surface as a triangle soup, in its own axes. Not required to be
+  /// closed, consistently wound or free of duplicates.
+  #[derive(Clone, Debug, Default, PartialEq)]
+  pub struct PartShape { pub vertices: Vec<V3>, pub triangles: Vec<[u32; 3]> }
+  impl PartShape {
+      /// Checks every vertex (finite, |c| ≤ MAX_COORD_M), every index and the
+      /// count (≤ MAX_TRIANGLES_PER_PART); drops triangles of zero area.
+      pub fn new(vertices: Vec<V3>, triangles: Vec<[u32; 3]>) -> Result<PartShape, ShapeError>;
+      /// Appends `other` placed by `placement` (refused if it is not valid);
+      /// a placement with det < 0 reverses each triangle's winding. The same
+      /// checks as `new` on the result.
+      pub fn append(&mut self, other: &PartShape, placement: &Affine) -> Result<(), ShapeError>;
+      pub fn is_empty(&self) -> bool;
+      pub fn area_m2(&self) -> f64;
+      pub fn bounds(&self) -> Option<(V3, V3)>;
+      /// The triangle's unit normal by its winding, (b − a) × (c − a) as Unity's cross.
+      pub fn normal(&self, triangle: usize) -> V3;
+  }
+  /// Collider primitives as triangles (Decision 2), in the collider's own space.
+  pub fn box_mesh(center: V3, size: V3) -> PartShape;                    // 12 triangles
+  pub fn sphere_mesh(center: V3, radius: f64) -> PartShape;              // icosphere level 2, 320 triangles
+  pub fn capsule_mesh(center: V3, radius: f64, height: f64, direction: usize) -> PartShape;  // two hemispheres and a 32-segment tube; height ≥ 2r as Unity clamps it
+  pub mod test_shapes {   // each a closed, outward-wound mesh unless it says otherwise
+      pub fn sphere(r: f64) -> PartShape;                                   // icosphere level 4
+      pub fn cylinder(r: f64, length: f64, segments: usize) -> PartShape;   // with its ends; +Y, centred
+      pub fn cuboid(half: V3) -> PartShape;
+      pub fn frustum(r_bottom: f64, r_top: f64, y_bottom: f64, y_top: f64, segments: usize) -> PartShape;
+      pub fn plate(span: f64, chord: f64, thickness: f64) -> PartShape;     // root at the origin, span along −X, chord along Y, thickness along Z, as Task 1's
+      pub fn sears_haack(length: f64, r_max: f64, slices: usize) -> PartShape;   // one closed body of revolution, 24 segments, nose at +Y
+      pub fn sheet(span: f64, chord: f64) -> PartShape;                     // an open one-sided rectangle laid as `plate` (normal +Z)
+      pub fn mirrored_x(shape: &PartShape) -> PartShape;                    // x → −x, winding reversed
+      pub fn joined(shapes: &[(PartShape, Pose)]) -> PartShape;             // several in one part
+  }
+  ```
+- Produces (in `voxel`; the public items as Task 2 has them):
+  - `VoxelPart<'a> { index, pose, shape: &'a PartShape }` (the new `PartShape`).
+  - `voxelise(parts: &[VoxelPart], budget: u32) -> Grid` (Decision 3):
+    1. Every part's vertices placed by its pose in the vessel frame. Grid sizing as now (bounds of every vertex; cell `cbrt(volume / budget)` grown by 1 % until `dims` with one cell of padding fits; a degenerate extent falls back as now; no vertices at all gives the one-cell exterior grid).
+    2. *Shell.* Each triangle, in part then triangle order, is clipped exactly (Sutherland–Hodgman against the cell planes along x, then y, then z) into the cells it crosses; each piece is a *fragment* `(cell, part, area, triangle)`. A point on a cell plane belongs to the cell above it; fragments on the grid's outer planes are clamped into the cells inside the padding, so the padding is never shell. A cell with a fragment is shell.
+    3. *Exterior.* A 6-connected flood from the padding over cells that are not shell (`exterior`). Interior: neither.
+    4. *Fill.* Exterior 0; interior 1; a shell cell with no exterior neighbour (6-connected) 1; a shell cell with one: along each axis in turn, the 4×4 lattice of lines per cell (offsets (k + ½)/4) through it; along each line the triangles' crossings, sorted by `(t, part, triangle)`; each maximal run of shell cells along the line is bounded by cells of known state (exterior or not); inside within the run is crossing parity from the state before it; a run whose parity does not end in the state after it (an open sheet, a seam, coincident faces) is solved from both ends and a point is inside only where both say so. The cell's fill is the mean over the three axes of `inside length / cell / 16` summed over its lines, clamped to [0, 1]. A line meets a triangle by edge functions on the two coordinates across the line, each edge evaluated with its end points in a fixed (lexicographic) order and negated for the other direction, so that two triangles sharing an edge give exactly opposite values, and a line through an edge or vertex counts for exactly one of them (the top-left rule).
+    5. *Owner.* A shell cell: the part with the largest fragment area in it (ties to the lower index). An interior cell or a shell cell whose fill was set to 1 with no fragment of its own: the owner of the nearest shell cell, by a 6-connected breadth-first walk from every shell cell at once, cells taken in increasing index order at each distance, ties to the lower owner.
+    6. *Surface.* A fragment is exposed when, walking from its cell along its triangle normal's dominant axis (largest |n|, ties to the lower axis) in each direction over at most three shell cells, the first cell that is not shell is exterior. Its `Crossing` is `(cell, part, area_m2: the fragment's exact area, normal: the triangle's unit normal, turned to face the exterior when only one direction reaches it, as wound when both do)`. `surface` is in part, triangle, fragment order. An open sheet counts its area once (one triangle, one side): stock's wings and fins are closed meshes.
+  - `Grid::solid(cell)`: 0 for an exterior cell, `fill` otherwise (interior and enclosed shell cells are 1, so a cavity inside the shape and a part inside a fairing are cross-section; Task 2's meaning, unchanged for its tests).
+  - `exposure` unchanged.
+- Determinism: no hash maps; every loop in a fixed order (parts, triangles, cells by index, lines by axis then cell then lattice position); sorts are total (`f64::total_cmp`, then part, then triangle). One vessel is one pool task (Task 12), so the same input is the same bytes on any number of workers.
+
+- [ ] **Step 1: Rewrite the tests first.** In `voxel.rs`, Task 2's eight tests with their tolerances and assertions as they are, on the new `test_shapes` (`a_sphere_voxelises_to_its_volume_and_area`, `a_cylinder_and_a_box_have_their_wetted_areas`, `a_thin_plate_does_not_vanish`, `a_thin_wing_on_a_large_vessel_is_exposed`, `a_part_inside_another_is_shielded` (bit for bit), `parts_that_touch_present_no_faces_to_each_other`, `voxelising_is_deterministic`, `the_budget_bounds_the_cells`), and new: `agrees_with_parry_s_voxeliser_on_closed_meshes` (Decision 18: a sphere, a box and a cylinder at budget 20,000; parry's `VoxelizedVolume::with_voxel_size` given the mesh plus two extra unindexed points at `lo − cell/2` and `hi + cell/2` so that its voxel `(i, j, k)` is centred on this grid's cell `(i, j, k)`; every cell parry marks `PrimitiveInsideSurface` is not exterior and has fill 1 here; every cell parry marks `PrimitiveOutsideSurface` with no `PrimitiveOnSurface` cell in its 26 neighbours is exterior here). `the_shell_is_the_cells_the_triangles_meet` (for 200 triangles of a sphere and of a tilted box: every cell holding a fragment of a triangle is one parry's `intersection_test_aabb_triangle` says it meets with the cell grown by 1e-9·cell, and every cell it says it meets with the cell shrunk by 1e-9·cell holds a fragment of it; fragment areas of each triangle sum to its area within 1e-12 relative). `a_seam_narrower_than_a_cell_does_not_leak` (a box built from six separate face meshes with gaps of 0.4 cell along its edges, a small cylinder inside: the box's inside is not exterior; the cylinder's exposure is zero). `a_mirrored_part_is_its_mirror_image` (`mirrored_x` of an asymmetric shape: equal volume and wetted area to 1e-9 relative; `faces_m2` with +x and −x exchanged). `an_open_sheet_is_voxelised_and_counts_its_area_once` (Review Focus 4: `sheet(4, 1)`: wetted 4 within 1 %, no cell exterior that the sheet crosses, no panic; a single triangle the same). `hostile_meshes_are_refused_or_bounded` (Review Focus 4: `PartShape::new` with a NaN, a coordinate of 1e6, an index out of range, `MAX_TRIANGLES_PER_PART + 1` triangles: `Err`; `append` with a matrix of determinant 0 or a NaN entry: `Err`; a shape whose every triangle has zero area: `is_empty`; a part of 1e-12 m across voxelises without panic; a sphere of `MAX_TRIANGLES_PER_PART` triangles voxelises at budget 250,000 and the test prints how long it took). `wetted_area_is_the_triangles_area` (a closed cube alone: Σ exposed `area_m2` equals the mesh's area to 1e-9 relative). In `geometry.rs`: `affines_compose_invert_and_mirror` and `collider_primitives_are_closed_and_sized` (box area exact; sphere and capsule within 2 % of their closed forms). In `sections.rs`: change only the helper that builds `VoxelPart`s (it takes `(PartShape, Pose)` pairs; `mirrored_x` comes from `test_shapes`).
+- [ ] **Step 2: Run.** `cargo test -p nova-aero` → does not compile.
+- [ ] **Step 3: Implement** per the Interfaces. Process one axis at a time for the fill's lines (crossings bucketed by line) to bound memory.
+- [ ] **Step 4: Run.** `cargo test -p nova-aero` → PASS (Tasks 1–3 and these); `cargo test -p nova-aero --release -- --nocapture hostile` and report the time for the largest sphere; `just test` → PASS.
+- [ ] **Step 5: Commit.** `feat(aero): voxelise triangle meshes: exact shell, flood, partial fill, exposed area from the triangles`.
+
 ### Task 4: The body model
 
 **Files:**
@@ -149,7 +295,7 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
   - `#[derive(Clone, Debug, PartialEq)] pub struct BodyCoeffs { pub axis: V3, pub flat_normal: V3, pub flatness: f64, pub reference_length_m: f64, pub skin_m2: f64, pub form_factor: f64, pub axial_forward_m2: MachCurve, pub axial_backward_m2: MachCurve, pub base_m2: MachCurve, pub axial_point: V3, pub potential_forward_m2: f64, pub potential_forward_point: V3, pub potential_backward_m2: f64, pub potential_backward_point: V3, pub crossflow_m2: f64, pub crossflow_point: V3 }` — all in the part's axes; `BodyCoeffs::none()` for a part with no share.
   - `#[derive(Clone, Debug, PartialEq)] pub struct PartModel { pub id: u32, pub body: BodyCoeffs, pub alone: BodyCoeffs, pub wing: Option<WingCoeffs>, pub canopy: Option<Canopy>, pub exposed_faces_m2: [f64; 6], pub wetted_m2: f64, pub shielded: bool }` (`WingCoeffs` is declared in Task 5; until then `wing` is always `None` — declare `pub struct WingCoeffs;` as a placeholder here and replace it in Task 5).
   - `#[derive(Clone, Debug, PartialEq)] pub struct Model { pub reference_length_m: f64, pub axis: V3, pub parts: Vec<PartModel>, pub area: Vec<(f64, f64)>, pub unshaped: Vec<u32> }` (`parts` in input order; `area`: (distance from the nose, smoothed area) per slice; `unshaped`: ids of parts with no shape).
-  - `pub fn build(vessel: &VesselShape) -> Model` — voxelise (budget by `controlled`), sections, per-part body coefficients; each part's `alone` from `build` of that part by itself at `BUDGET_DEBRIS` (its axis then its own longest).
+  - `pub fn build(vessel: &VesselShape) -> Model` — voxelise (budget by `controlled`), sections, per-part body coefficients; parts taken in order until `MAX_TRIANGLES_PER_VESSEL` (Decision 19), those after it left out and named in `unshaped`; each part's `alone` from `build` of that part by itself at `BUDGET_DEBRIS` (its axis then its own longest).
 - Produces (in `body`): `pub fn body_coeffs(grid, sections, exposures) -> Vec<BodyCoeffs>` (vessel axes; `build` rotates into part axes). Per slice i, for part p with weight w = share:
   - skin: `skin_m2 += w · S_wet,i` with `S_wet,i` the slice's exposed wetted area (no division by the slice count: study §10.2 item 1); `form_factor = 1 + 60/FR³ + 0.0025·FR` (FR = L / equivalent diameter of A_max), one value per vessel.
   - axial forward pressure (positive drag area): subsonic `0.325·H_i·φ_i·λ` (φ = sin⁸θ of the slice's cone angle, λ = 1/(1 + FR/2); study §3.3, §3.5) held to `M_crit`, the per-slice wave contribution from `wave_curve` on top; backward the same with the distribution reversed.
@@ -201,7 +347,7 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
   - `cases::write() -> String` and the file format, one case per line: `case <name> <flat part…> | <ρ a T> | <v 3> <ω 3> <exhaust> <chute> <alone> <L> <stall_before> <steady> | <n> (<point 3> <force 3>)×n <stall_after>`, all numbers in Rust's shortest round-trip `{:?}` form. Cases: a cylinder, a cylinder with a base, a fin at α −10..100° in 10° steps, a stalled fin coming back, a canopy, still air, vacuum, at Mach 0.3, 0.95, 1.0, 1.05, 2, 8, 30; about 60 cases.
 - Test file `tests/cases.rs`: `the_checked_in_cases_are_current` (fails, printing the command to regenerate, if `cases::write()` differs from the file; regenerate with `NOVA_AERO_WRITE_CASES=1 cargo test -p nova-aero --test cases`).
 
-- [ ] **Step 1: Write the failing tests** (in `eval.rs`): `lift_is_proportional_to_dynamic_pressure` (AERO-9's example: a wing of 10 m² at 4°: lift at q 10 kPa is twice that at 5 kPa, same Mach and Re, to 1e-12). `still_air_and_vacuum_give_zero_force_and_no_nan` (Review Focus 2). `forces_are_continuous_through_alpha_0_90_180` (Review Focus 3: a cylinder and a fin, α stepped by 0.01° across 0°, 90°, 180°, and β ±90°: every component finite, no jump larger than 1 % of the force's magnitude at 1° away). `coefficients_are_continuous_across_mach_1` (step 0.001 across Mach 1: relative change < 1 %). `stall_is_continuous_on_entry_and_recovers_only_below_by_a_margin` (AERO-10: rising α: CL continuous across α_stall to 1e-3 of CL_max; falling α: still stalled at α_stall − 1°, recovered at α_stall − 2.4°). `a_symmetric_vessel_makes_no_side_force_or_roll_at_zero_sideslip` (cylinder with four fins, any α in 0..60°: side force and rolling moment < 1e-9 of |F|). `a_firing_engine_halves_nothing_but_lowers_base_drag` (AERO-6: drag with exhaust 1 < with exhaust 0; the difference equals the base term). `canopy_drag_is_q_times_area_times_cd_times_share` (AERO-15: exact). `a_part_flown_alone_uses_its_alone_coefficients`. `flat_round_trips` (`from_flat(to_flat(p)) == p` for every case's part).
+- [ ] **Step 1: Write the failing tests** (in `eval.rs`): `lift_is_proportional_to_dynamic_pressure` (AERO-9's example: a wing of 10 m² at 4°: lift at q 10 kPa is twice that at 5 kPa, same Mach and Re, to 1e-12). `still_air_and_vacuum_give_zero_force_and_no_nan` (Review Focus 2). `forces_are_continuous_through_alpha_0_90_180` (Review Focus 3: a cylinder and a fin, α stepped by 0.01° across 0°, 90°, 180°, and β ±90°: every component finite, no jump larger than 1 % of the force's magnitude at 1° away). `coefficients_are_continuous_across_mach_1` (step 0.001 across Mach 1: relative change < 1 %). `stall_is_continuous_on_entry_and_recovers_only_below_by_a_margin` (AERO-10: rising α: CL continuous across α_stall to 1e-3 of CL_max; falling α: still stalled at α_stall − 1°, recovered at α_stall − 2.4°). `a_symmetric_vessel_makes_no_side_force_or_roll_at_zero_sideslip` (cylinder with four fins, any α in 0..60°: side force and rolling moment < 1e-9 of |F|). `a_firing_engine_halves_nothing_but_lowers_base_drag` (AERO-6: drag with exhaust 1 < with exhaust 0; the difference equals the base term). `canopy_drag_is_q_times_area_times_cd_times_share` (AERO-15: exact). `a_part_flown_alone_uses_its_alone_coefficients`. `flat_round_trips` (`from_flat(to_flat(p)) == p` for every case's part). `the_evaluator_uses_only_std` (Decision 1: the sources of `eval.rs`, `flow.rs`, `curve.rs` and `model.rs`, read with `include_str!`, have no `use` or path of a crate other than `std`, `core`, `crate`, `super`).
 - [ ] **Step 2: Run.** `cargo test -p nova-aero` → FAIL.
 - [ ] **Step 3: Implement** `eval.rs` and `cases.rs`; generate `tests/cases.txt` with the env var.
 - [ ] **Step 4: Run.** `cargo test -p nova-aero` → PASS (including `the_checked_in_cases_are_current`).
@@ -211,6 +357,7 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
 
 **Files:**
 - Create: `server/nova-aero/src/stability.rs`
+- Modify: `server/nova-aero/Cargo.toml` (`nalgebra`, Decision 17)
 
 **Interfaces:**
 - Consumes: `Model`, `evaluate`, `Air`.
@@ -225,10 +372,10 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
   - `pub struct Analysis { pub lift_n: f64, pub drag_n: f64, pub lift_over_drag: f64, pub drag_area_vs_mach: Vec<(f64, f64)>, pub area: Vec<(f64, f64)>, pub stall_angle_deg: Option<f64>, pub margins: Vec<StageMargin>, pub derivatives: Derivatives, pub modes: Vec<Mode>, pub reference: Reference }`
   - `pub fn analyse(model: &Model, stages: &[StageMasses], condition: &Condition) -> Analysis` — lift and drag at the condition with the first stage's start masses' CoM, steady stall; drag area at α 0 for each `MACH_KNOTS` entry; CoP at the condition's Mach as `x_cop = −(dM/dα)/(dN/dα)` about the nose at α = 0 (±1°); stall angle: the α of greatest lift on a sweep 0..90° by 0.5° (None if lift still rises at 90°); modes from the linear longitudinal `[w, u, q, θ]` and lateral `[v, p, r, φ]` matrices built textbook-style from the derivatives, point-mass inertia from the first stage's start masses, `u0 = M·a`; eigenvalues per Decision 17; names "short period", "phugoid" (the two complex pairs of the longitudinal set, faster first), "dutch roll" (the lateral complex pair), "roll" and "spiral" (the lateral reals, larger magnitude first); otherwise "longitudinal"/"lateral".
 
-- [ ] **Step 1: Write the failing tests.** `fins_at_the_tail_are_stable_and_at_the_nose_unstable` (AERO-13: a cylinder 6 m with four fins at its tail: every margin > 0 and `cm_alpha < 0`; the fins at its nose: margins < 0). `the_margin_moves_with_the_centre_of_mass` (AERO-13: a stage whose end CoM is further back than its start: `margin_end < margin_start`). `stall_angle_is_lower_for_a_higher_aspect_ratio_wing` (AERO-10 with AERO-18). `eigenvalues_of_known_matrices` (a diagonal 4×4 and a rotation-like block with ±2i: found to 1e-9). `a_stable_rocket_has_damped_modes` (the tail-finned cylinder: every mode's real part < 0). `analysis_is_deterministic`.
+- [ ] **Step 1: Write the failing tests.** `fins_at_the_tail_are_stable_and_at_the_nose_unstable` (AERO-13: a cylinder 6 m with four fins at its tail: every margin > 0 and `cm_alpha < 0`; the fins at its nose: margins < 0). `the_margin_moves_with_the_centre_of_mass` (AERO-13: a stage whose end CoM is further back than its start: `margin_end < margin_start`). `stall_angle_is_lower_for_a_higher_aspect_ratio_wing` (AERO-10 with AERO-18). `eigenvalues_of_known_matrices` (Decision 17: a diagonal 4×4 and a rotation-like block with ±2i: found to 1e-9; a matrix with a NaN gives no modes and no panic). `a_stable_rocket_has_damped_modes` (the tail-finned cylinder: every mode's real part < 0). `analysis_is_deterministic`.
 - [ ] **Step 2: Run.** `cargo test -p nova-aero stability` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run.** `cargo test -p nova-aero` → PASS; `just test` → PASS.
+- [ ] **Step 3: Implement.** Add `nalgebra` to `server/nova-aero/Cargo.toml` as Decision 17 gives it; use it in `stability.rs` only.
+- [ ] **Step 4: Run.** `cargo test -p nova-aero` → PASS; `just test` → PASS; `cargo tree -p nova-aero -e normal` shows `nalgebra` and no `rayon`.
 - [ ] **Step 5: Commit.** `feat(aero): static stability analysis: centre of pressure, margins, derivatives, modes`.
 
 ### Task 8: `[wing]`, `[parachute]` and `[aero]` in the definitions
@@ -284,69 +431,129 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
 - [ ] **Step 4: Run.** `just server-test` → PASS. Fix tests that count fixture parts only where they hard-code a number (they should count dynamically since `db3eebc`).
 - [ ] **Step 5: Commit.** `feat(defs): [wing], [parachute] and [aero] tables; aero fixture parts`.
 
-### Task 9: Part shapes: protocol, definition files, catalogue
+### Task 9: Part meshes on the server: the mesh library, the assembly from configs, the catalogue
+
+No protocol change: this is the path with no KSP (Decision 2), and the library Task 10 resolves KSP's reports through.
 
 **Files:**
-- Modify: `proto/nova_control.proto` (bump `PROTOCOL_VERSION_CURRENT` to 19), `server/nova-server/src/defs.rs` (`[[part_shape]]` file kind: reader and `write_part_shapes`), `server/nova-server/src/catalog.rs` (shapes per part), `server/nova-server/src/core.rs` (`op_report_install` asks for shapes; `op_report_part_geometry` takes them), `server/nova-server/src/shape.rs` (`aero_pieces` for procedural parts)
-- Create: `server/nova-server/fixtures/GameData/Nova/Data/shapes.toml` (hand-written shapes of the fixture parts: boxes and frusta matching their attach nodes; header comment saying they are test data, not measured), `server/nova-server/Cargo.toml` gains `nova-aero = { path = "../nova-aero" }`
-- Test: `server/nova-server/tests/definitions.rs`, `server/nova-server/tests/core.rs`
+- Create: `server/nova-server/src/meshes.rs`, `server/nova-server/fixtures/make_models.py`, `server/nova-server/fixtures/GameData/NovaFixture/Models/<part>.mu` (one per fixture part, seventeen with Task 8's three; written by the script, checked in), `server/nova-server/tests/meshes.rs`
+- Modify: `server/nova-server/Cargo.toml` (`nova-aero = { path = "../nova-aero" }`, `ksp-mu = { path = "../ksp-mu" }`), `server/nova-server/src/lib.rs`, `server/nova-server/src/catalog.rs` (`PartDef.shapes`; `from_dirs` assembles; the compiled-in fixture models as `include_bytes!` beside the configs' `include_str!`; `set_part_meshes`), every fixture `PART` config under `fixtures/GameData/NovaFixture/Parts/` (a `MODEL` node naming its model and `rescaleFactor = 1`), `server/nova-server/src/shape.rs` (`aero_mesh`)
+
+**Interfaces:**
+- Consumes: `ksp_mu::{read, Model, Object, ColliderShape}` (Task 3a); `nova_aero::geometry::{PartShape, Affine, box_mesh, sphere_mesh, capsule_mesh, MAX_*}` (Task 3b); `ksp_cfg::Node`.
+- Produces (in `meshes.rs`):
+  ```rust
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum ShapeKey { Fixed, Folded, Extended }
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)] pub enum MeshKind { Renderer, Skinned, MeshCollider, BoxCollider, SphereCollider, CapsuleCollider }
+  #[derive(Clone, Debug, PartialEq)] pub enum MeshSource {
+      File { model: String, path: Vec<u32>, component: u32 },   // GameData URL without ".mu"; child indices; n-th component of the kind
+      Triangles(nova_aero::PartShape),                          // already in the part's axes
+  }
+  #[derive(Clone, Debug, PartialEq)] pub struct Placement {
+      pub kind: MeshKind, pub source: MeshSource,
+      pub to_part: nova_aero::Affine,     // mesh space → part axes; IDENTITY for Triangles
+      pub layer: i32, pub trigger: bool,
+      pub object: String,                 // the object's name, for messages
+  }
+  #[derive(Clone, Debug, PartialEq)] pub struct Resolved { pub kind: MeshKind, pub layer: i32, pub trigger: bool, pub shape: nova_aero::PartShape }   // part axes
+  pub struct MeshLibrary { /* gamedata root or the compiled-in fixture models; cache: BTreeMap<String, Result<Arc<ksp_mu::Model>, String>> */ }
+  impl MeshLibrary {
+      pub fn new(gamedata: Option<&Path>) -> MeshLibrary;          // None: the compiled-in fixture models only
+      /// `<gamedata>/<url>.mu`, parsed once. Refuses a URL that is empty, absolute, holds `..`, `\` or NUL, or leaves GameData once joined.
+      pub fn model(&mut self, url: &str) -> Result<Arc<ksp_mu::Model>, String>;
+      /// The placement's triangles in the part's axes (Decision 19's checks; box, sphere and capsule colliders tessellated).
+      pub fn resolve(&mut self, p: &Placement) -> Result<Resolved, String>;
+  }
+  /// How KSP builds the part's model from its PART config, FIXED state (Decision 2).
+  pub fn assemble_from_config(part: &ksp_cfg::Node, config_dir_url: &str, dir_models: &[String], library: &mut MeshLibrary) -> (Vec<Placement>, Vec<String>);   // placements, warnings
+  /// FAR's choice of colliders or renderers (Decision 2); the union of the chosen meshes' triangles.
+  pub fn choose(meshes: &[Resolved]) -> nova_aero::PartShape;
+  ```
+- The assembly (mirrors `PartLoader.CompileModel`, `PartLoader.ParsePart` and `Install.TakeOver`; cite the lines in comments):
+  - `scaleFactor` = `rescaleFactor`, default 1.25. A `model` object under the part with uniform scale `scaleFactor`.
+  - With `MODEL` nodes, each in order: the `.mu` at `model`; its root object goes under the object `parent` names (Unity's `Transform.Find` from the `model` object: `/`-separated names, child by child), else under `model`; its local transform is `position` (default 0), `rotation` = Unity's `Quaternion.Euler(x, y, z)` of the given degrees (about Z, then X, then Y: `q = q_y·q_x·q_z`), `scale` (default 1); the file's own root transform is not used (`NestToParent` resets it). A `model` the library cannot read is a warning naming the part, and is left out.
+  - With none: the model in the config's own directory. KSP takes the first `GameDatabase` loaded from it, which depends on the file system's order; the server takes the only `.mu` there, or the first by byte order of name and a warning naming the part. At the origin, identity rotation, scale `scaleFactor`. (`mesh =` is ignored by KSP 1.12, `PartLoader.cs` ~2120, and here.)
+  - The base variant (`MODULE { name = ModulePartVariants }`: the `VARIANT` named by `baseVariant`, else the first): each `GAMEOBJECTS` `name = true|false` sets the active state of the first object of that name (depth-first, file order, from `model`, as `PartVariant.FindChild`). `MODULE { name = ModuleJettison }`: every object named in `jettisonName` (comma list) inactive (`Install.TakeOver` takes every shroud off). An inactive object leaves out itself and everything below it.
+  - Each kept object gives: a `MeshFilter` with a renderer → `Renderer`; a `MeshFilter` without one → nothing (FAR's `ignoreIfNoRenderer`); a skinned renderer → `Skinned` (its mesh at the object, the bind pose taken as the rest pose); each collider but a wheel → its kind, `component` its index among the object's colliders of that kind. `to_part` = the chain of local transforms from the part down to the object.
+- `choose`: Decision 2's rule on the resolved bounds; triggers and layer-1 objects out as it says.
+- Catalogue: `PartDef.shapes: BTreeMap<ShapeKey, Arc<nova_aero::PartShape>>` (empty: the part has no shape); `Catalog::from_dirs` builds every defined part's `Fixed` shape from its config through one `MeshLibrary` on `--gamedata` (warnings into the catalogue's warnings); with no `--gamedata` the fixture configs and fixture models. `pub fn set_part_meshes(&mut self, name: &str, key: ShapeKey, meshes: &[Resolved]) -> bool` (Task 10: what KSP reported replaces the config's; `false` for a part not defined). `pub fn shape(&self, name: &str, key: ShapeKey) -> Option<&Arc<PartShape>>`: the key's, else `Fixed`'s.
+- `shape::aero_mesh(shape: &ShapeDef, dims: &BTreeMap<String, f64>) -> nova_aero::PartShape` (the arguments as `shape::nodes` takes them): the Payload's cylinder and tapers as closed frusta, the Adapter's ring as a short closed tube, 48 segments, in part axes; a procedural part's catalogue shape is never used.
+- Fixture models (`make_models.py`, run with `uv run --project parts python server/nova-server/fixtures/make_models.py`; header: test data, not measured): for each fixture part a closed mesh with a `MeshRenderer` and one `BoxCollider2` or `MeshCollider2` shaped like it, sized so that the parts sit where `crafts.rs` places them (tanks and engines as cylinders and frusta of their stack's radius; the probe core a short cylinder; the decoupler a thin disc; the solar panel and radiator a thin box with their panel; Task 8's nose cone a cone on a short cylinder, fin a closed 0.06-thick tapered plate as its `[wing]` says, chute a short cylinder). The Python writes nothing else into the tree.
+
+- [ ] **Step 1: Write the failing tests** in `tests/meshes.rs`: `a_model_node_places_its_model` (a config written in the test with two `MODEL` nodes, one with `position`, `rotation = 0, 90, 0`, `scale = 2, 1, 1` and `parent`, and `rescaleFactor = 2`, over the fixture models: every vertex where the rule above puts it, to 1e-6). `the_model_in_the_directory_is_used_without_model_nodes` (and the warning with two). `the_base_variant_and_shrouds_are_applied` (a config with a `ModulePartVariants` whose base variant turns one object off and a `ModuleJettison` naming another: neither is in the assembly). `far_s_rule_chooses_colliders_that_cover_the_renderers_and_renderers_otherwise` (Decision 2: a box collider covering a cylinder renderer → colliders; a collider a third of its height → renderers; a trigger collider is not counted). `urls_cannot_leave_gamedata` (Review Focus 4: `../x`, `/etc/passwd`, `a\b`, `a\0b`: `Err`, no file read). `every_fixture_part_has_a_shape` (the compiled-in catalogue: every fixture part's `Fixed` shape is not empty and its bounds touch its attach nodes within 1 cm). With a stock install (as `ksp-cfg`'s tests find it; skipped without): `every_defined_stock_part_assembles` (every part with a definition in `data/Parts/Stock` gets a non-empty shape; prints the largest part's triangle count, which must be ≤ `MAX_TRIANGLES_PER_PART / 2`, Decision 19); `the_slice_parts_have_their_size` (`fuelTank`'s shape spans ±0.625 m in x and z within 2 %).
+- [ ] **Step 2: Run.** `just server-test` → FAIL.
+- [ ] **Step 3: Implement**, write `make_models.py` and run it; add the models and `MODEL` nodes; list the models in `catalog.rs`'s compiled-in files.
+- [ ] **Step 4: Run.** `just server-test` → PASS; `KSP_GAMEDATA=/home/alx/dev/nova/game/GameData cargo test -p nova-server --test meshes -- --nocapture` → PASS with the stock checks run. `just server-dev-stock` starts (its `--gamedata` is the hand-written `stock-shaped` configs, which have no models: the slice's parts have no shape there, a warning each, and the game goes on; Review Focus 1).
+- [ ] **Step 5: Commit.** `feat(server): part meshes from KSP's model files, assembled from the PART config when no KSP has reported`.
+
+### Task 10: Part meshes on the protocol
+
+**Files:**
+- Modify: `proto/nova_control.proto` (bump `PROTOCOL_VERSION_CURRENT` to 19), `server/nova-server/src/net.rs` (resolve file references before the core, Decision 20), `server/nova-server/src/core.rs` (`op_report_install` asks for meshes; `op_report_part_geometry` takes them; `SendMeshes`), `server/nova-server/src/meshes.rs` (`from_proto`, `resolve_report`)
+- Test: `server/nova-server/tests/core.rs`, `server/nova-server/tests/meshes.rs`
 
 **Interfaces:**
 - Proto (control channel):
   ```proto
   enum ShapeState { SHAPE_STATE_UNSPECIFIED = 0; SHAPE_STATE_FIXED = 1; SHAPE_STATE_FOLDED = 2; SHAPE_STATE_EXTENDED = 3; }
   message ShapeRequest {
-    // Measure the part's shape (PartShape). If set, at both ends of this
-    // animation (FOLDED at its start, EXTENDED at its end); else FIXED.
+    // Report the part's mesh assembly (PartMeshes). If set, at both ends of
+    // this animation (FOLDED at its start, EXTENDED at its end); else FIXED.
     string deploy_animation = 1;
   }
   // SimulatedPart gains:  ShapeRequest shape = 6;
-  message ConvexPiece { repeated float points = 1; }  // x,y,z triples, part axes, metres
-  message PartShape {
-    string name = 1;      // AvailablePart.name
-    string variant = 2;   // the base variant's name; empty for none
-    ShapeState state = 3;
-    repeated ConvexPiece pieces = 4;
+  enum MeshKind { MESH_KIND_UNSPECIFIED = 0; MESH_KIND_RENDERER = 1; MESH_KIND_SKINNED = 2; MESH_KIND_MESH_COLLIDER = 3; MESH_KIND_BOX_COLLIDER = 4; MESH_KIND_SPHERE_COLLIDER = 5; MESH_KIND_CAPSULE_COLLIDER = 6; }
+  message MeshPlacement {
+    MeshKind kind = 1;
+    string model = 2;            // GameDatabase URL of the .mu (relative to GameData, no extension); empty with `triangles`
+    repeated uint32 path = 3;    // child indices from the model's root object, file order
+    uint32 component = 4;        // its index among the object's components of `kind`
+    repeated double to_part = 5; // 12: rows of the 3x4 affine map from the mesh's space to the part's axes; empty with `triangles`
+    MeshTriangles triangles = 6; // a mesh with no file (run-time, or skinned and baked in the state's pose): in the part's axes
+    int32 layer = 7;
+    bool trigger = 8;
+    string object = 9;           // the object's name, for messages
   }
-  // ReportPartGeometry gains: repeated PartShape shapes = 2;
+  message MeshTriangles { repeated float vertices = 1; repeated uint32 indices = 2; }   // x,y,z triples; three indices a triangle
+  message PartMeshes {
+    string name = 1;             // AvailablePart.name
+    string variant = 2;          // the base variant's name; empty for none
+    ShapeState state = 3;
+    repeated MeshPlacement meshes = 4;   // every active mesh and collider, renderers and colliders alike (the server chooses, Decision 2)
+  }
+  // ReportPartGeometry gains: repeated PartMeshes meshes = 2;
+  // ServerToClient gains:     SendMeshes send_meshes = 24;
+  message SendMeshes { repeated MeshWanted wanted = 1; }
+  message MeshWanted { string part = 1; ShapeState state = 2; uint32 mesh = 3; }   // `mesh`: index into that PartMeshes' meshes
   ```
-  Document in the proto: shapes may come in several `ReportPartGeometry` messages (each replaces what was said before for the part and state it names); limits `MAX_PIECES`, `MAX_POINTS`, `MAX_COORD_M` from `nova_aero::geometry`.
-- Definition file kind (document in `defs.rs`):
-  ```toml
-  [[part_shape]]
-  part = "fuelTank"
-  state = "fixed"          # fixed | folded | extended
-  pieces = [
-    [[0.0, 0.9, 0.625], ...],   # one list of points per convex piece, part axes, metres
-  ]
-  ```
-  `pub fn write_part_shapes(header: &str, shapes: &BTreeMap<String, BTreeMap<ShapeKey, Vec<Vec<[f64; 3]>>>>) -> String` and `ReadDefinitions.part_shapes` of the same type, where `pub enum ShapeKey { Fixed, Folded, Extended }` (in `defs.rs`, `Ord`).
-- Catalogue: `PartDef.shapes: BTreeMap<ShapeKey, Arc<nova_aero::PartShape>>`; precedence as attach nodes (reported > extracted/definition files); `pub fn set_part_shape(&mut self, name: &str, key: ShapeKey, shape: nova_aero::PartShape) -> bool` (as `set_solar_geometry`). The `ShapeRequest` sent for a part with `solar`, `antenna` or `radiator` deploy animation names that animation; every other simulated part gets an empty request.
-- `shape::aero_pieces(...) -> Vec<Vec<[f64; 3]>>`, taking the shape definition and the part's configured dimensions as `shape::nodes` takes them — the payload's cylinder and tapers as frusta, the adapter's ring as a short cylinder.
+  Document in the proto: a report may come in several `ReportPartGeometry` messages, each replacing what was said before for the part and state it names; the limits of Decision 19 (from `nova_aero::geometry`); that the server reads the files itself and asks with `SendMeshes` for the meshes it could not read, which the client answers with a `ReportPartGeometry` whose placements carry `triangles` (the whole `PartMeshes` again, those placements with triangles).
+- `meshes::from_proto(p: &cp::PartMeshes) -> Result<(ShapeKey, Vec<Placement>), String>` — checks Decision 19 (counts, finite values, matrix validity, indices); the message names the part's title.
+- `meshes::resolve_report(library: &mut MeshLibrary, report: &mut cp::ReportPartGeometry)` — in `net.rs`, before the core: every file placement it can resolve becomes a `triangles` placement in the part's axes (the core sees only triangles); one it cannot stays a file reference.
+- In the core: `op_report_install`'s `InstallCheck` gives every simulated part a `ShapeRequest` (the solar panel's, antenna's or radiator's deploy animation where it has one); `op_report_part_geometry` takes `meshes`: a `PartMeshes` with any placement still a file reference keeps the catalogue's shape for that part and state and the core sends one `SendMeshes` per report for all of them; otherwise `choose` and `Catalog::set_part_meshes`. A refused `PartMeshes` refuses the command (`INVALID_ARGUMENT`) with the catalogue unchanged.
 
-- [ ] **Step 1: Write the failing tests.** In `tests/definitions.rs`: `part_shapes_read_and_write_back` (`read(write_part_shapes(x)) == x`). `a_shape_for_a_part_ksp_did_not_load_is_a_warning` (as attach nodes). In `tests/core.rs`: `install_check_asks_for_every_simulated_part_s_shape` (each `SimulatedPart` has `shape`; the solar fixture's names its deploy animation). `reported_shapes_replace_extracted_ones`. `report_part_geometry_refuses_bad_shapes` (Review Focus 4: NaN, a coordinate of 1e6, 600 points in a piece, 100 pieces: status `INVALID_ARGUMENT`, message naming the part's title; the catalogue unchanged; no panic).
+- [ ] **Step 1: Write the failing tests.** In `tests/core.rs`: `install_check_asks_for_every_simulated_part_s_meshes` (each `SimulatedPart` has `shape`; the solar fixture's names its deploy animation). `reported_meshes_replace_the_config_s` (a report for `boosterTank` of a box: the catalogue's shape is that box). `meshes_the_server_cannot_read_are_asked_for` (a placement naming a model the library lacks: a `SendMeshes` naming that part, state and index; answered with triangles, the shape is taken). `report_part_geometry_refuses_bad_meshes` (Review Focus 4: NaN, a vertex of 1e6, a `to_part` of 11 numbers or determinant 0, an index out of range, `MAX_TRIANGLES_PER_PART + 1` triangles, `MAX_MESHES_PER_PART + 1` placements: `INVALID_ARGUMENT`, a message naming the part's title, the catalogue unchanged, no panic). In `tests/meshes.rs`: `resolve_report_turns_files_into_triangles` (a report naming a fixture model and path: after `resolve_report` the placement has triangles equal to `resolve` of it; a URL with `..` stays a reference and is never read).
 - [ ] **Step 2: Run.** `just server-test` → FAIL.
-- [ ] **Step 3: Implement.** `catalog.rs` lists `shapes.toml` among the compiled-in fixture files.
-- [ ] **Step 4: Run.** `just server-test` → PASS; `just client-build` → PASS (the client ignores the new fields until Task 10).
-- [ ] **Step 5: Commit.** `feat(protocol): part shapes reported by KSP, read from definition files, kept in the catalogue`.
+- [ ] **Step 3: Implement.** `net.rs` holds one `MeshLibrary` on the server's `--gamedata` for the process.
+- [ ] **Step 4: Run.** `just server-test` → PASS; `just client-build` → PASS (the client ignores the new fields until Task 10a).
+- [ ] **Step 5: Commit.** `feat(protocol): KSP reports each part's mesh assembly; the server reads the meshes and asks for those it cannot`.
 
-### Task 10: KSP measures part shapes; extracted shapes for runs with no KSP
+### Task 10a: KSP reports the mesh assembly
 
 **Files:**
-- Create: `plugins/Nova.Client/Aero/PartShapes.cs`
-- Modify: `plugins/Nova.Client/Install.cs` (measure in `TakeOver`, before modules come off), `plugins/Nova.Client/NovaClient.cs` (send shapes in `ReportPartGeometry` chunks under 8 MiB each), `plugins/Nova.Client/TestHooks.cs` (op `part_shapes`: the shapes as reported, for the harness), `tools/ksp-harness/src/nova.rs` (scenario `nova-extract-shapes`; a staleness check in `nova-launch` beside the attach nodes'), `justfile` (recipe `extract-part-shapes`, as `extract-attach-nodes`)
-- Create (generated): `server/nova-server/fixtures/extracted/part-shapes.toml`
+- Create: `plugins/Nova.Client/Aero/PartMeshes.cs`
+- Modify: `plugins/Nova.Client/Nova.Client.csproj` (if it lists files), `plugins/Nova.Client/Install.cs` (report in `TakeOver`, after the base variant is applied and the shrouds are off, before the modules come off), `plugins/Nova.Client/NovaClient.cs` (send `meshes` in `ReportPartGeometry` messages under 8 MiB each; answer `SendMeshes`), `plugins/Nova.Client/TestHooks.cs` (op `part_meshes`: the report as sent, for the harness), `tools/ksp-harness/src/nova.rs` (a check in `nova-launch`)
 
 **Interfaces:**
-- Consumes: Task 9's proto and `defs::write_part_shapes`.
-- `PartShapes.Measure(Part prefab, string deployAnimation) -> List<P.PartShape>` — per study §1.1.3: take the prefab's enabled, non-trigger colliders (Box: 8 corners; Sphere: the 162 support points of the sphere; Capsule: two spheres' support points; Mesh: the collider mesh's vertices), each into the part's axes (`prefab.transform.InverseTransformPoint` of the world position); if the colliders' combined bounds differ from the renderers' bounds by more than 10 % of the renderers' extent on any axis, use each active `MeshFilter`/`SkinnedMeshRenderer` mesh instead. Inactive objects and jettisoned shrouds (already deactivated by `TakeOver`) are left out. Each piece is reduced to its support points along the 162 icosphere directions (C# generates the same subdivision; the directions need not match the server's bit for bit, Decision 2), deduplicated. With `deployAnimation`: sample the clip at normalized time 0 (`FOLDED`) and 1 (`EXTENDED`), measure each, and restore time 0.
-- `just extract-part-shapes parts="simulated" out=...` boots the harness clone and writes `server/nova-server/fixtures/extracted/part-shapes.toml` through `defs::write_part_shapes` with the header "GENERATED by `just extract-part-shapes`. Do not edit: run that again."; the file must read back equal (as the attach nodes' extraction checks).
+- Consumes: Task 10's proto; `meshes::assemble_from_config`, `MeshLibrary` (the harness links `nova-server`).
+- `PartMeshes.Index()` — once per KSP session: for every model in `GameDatabase.Instance.databaseModel` (each `GameObject` named by its URL), walk its objects in sibling order and map each `MeshFilter.sharedMesh`, `SkinnedMeshRenderer.sharedMesh` and `MeshCollider.sharedMesh` to `(url, path of child indices, component index)`; box, sphere and capsule colliders by `(url, path, index)` through their transform. A prefab's clone shares these `Mesh` objects (`Object.Instantiate` keeps `sharedMesh`), so a prefab mesh is found by identity.
+- `PartMeshes.Report(Part prefab, string deployAnimation) -> List<P.PartMeshes>` — for the prefab as it is (base variant applied, shrouds off): every enabled `MeshFilter` with a `MeshRenderer`, `SkinnedMeshRenderer` and `Collider` (mesh, box, sphere, capsule; wheels left out) whose object is active in the hierarchy (a prefab is inactive: test `activeSelf` up to the part, as `Install.Bounds` does), each with `kind`, the index's `(model, path, component)`, `to_part = prefab.transform.worldToLocalMatrix * t.localToWorldMatrix` (12 numbers, rows), `layer`, `trigger`, `object`. A mesh not in the index (made at run time) is sent as `triangles` in the part's axes; a skinned mesh is always sent as `triangles` from `SkinnedMeshRenderer.BakeMesh` in the state's pose, transformed by the renderer's position and rotation only (baking applies scale: study §1.1.5). A box collider with no file is sent as its 12 triangles; a sphere or capsule collider with no file is left out and logged. With `deployAnimation`: the clip (resolved as `Install.ResolveDeployClip` does) is sampled with `AnimationClip.SampleAnimation(animation.gameObject, 0)` for `FOLDED` and `(…, clip.length)` for `EXTENDED`, each reported, then sampled at 0 again; if sampling an inactive prefab moves nothing (check a transform the clip animates), do it on a temporary `Instantiate` of the prefab, destroyed after.
+- `SendMeshes`: for each wanted mesh, the same report with that placement's `triangles` filled from the prefab's mesh (`Mesh.vertices`, `Mesh.triangles` of every submesh), transformed to the part's axes.
 
-- [ ] **Step 1: Write the failing check.** In `nova-launch` (tools/ksp-harness/src/nova.rs), beside "the attach nodes checked in … are the ones this KSP reported": `the part shapes checked in are the ones this KSP reported` (the hook's shapes equal the file's for every simulated part, points compared to 1e-5 m).
-- [ ] **Step 2: Implement** `PartShapes.cs`, the install changes, the hook, the scenario and the recipe.
-- [ ] **Step 3: Build and extract.** `just client-build` → PASS. `just extract-part-shapes` → writes the file (seven slice parts). Inspect it: each of the seven parts has at least one piece; `fuelTank`'s points span about ±0.625 m in x and z.
-- [ ] **Step 4: Run.** `just harness-nova nova-launch` → PASS (the new check included). `just server-test` → PASS (`just server-dev-stock` reads the new file through `--definitions server/nova-server/fixtures/extracted`).
-- [ ] **Step 5: Commit.** `feat(client): measure part shapes from colliders; extracted shapes for servers with no KSP` (include the generated file).
+- [ ] **Step 1: Write the failing check.** In `nova-launch` (`tools/ksp-harness/src/nova.rs`), beside the attach nodes' check: `the server's assembly from configs agrees with KSP's report for the slice's parts` — for each of the seven parts, the hook's `FIXED` report against `meshes::assemble_from_config` on the clone's GameData: the same placements by `(kind, model, path, component)` (a skinned or run-time mesh compared by its resolved triangles to 1e-4 m instead), `to_part` equal to 1e-5, and `choose` of both resolved giving shapes whose vertices agree to 1e-4 m. Also that the server's catalogue after the report holds a non-empty shape for each (through the debug channel's `inspect` or the core's status).
+- [ ] **Step 2: Implement** `PartMeshes.cs`, the install change, the `SendMeshes` answer, the hook and the check.
+- [ ] **Step 3: Build.** `just client-build` → PASS.
+- [ ] **Step 4: Run.** `just harness-nova nova-launch` → PASS; `just harness-nova-full` → PASS (every defined stock part reported; the server's log has no refused mesh). Where the check finds a difference, it is a rule of Task 9's assembly that does not match KSP's: fix the rule (it mirrors KSP), never the check.
+- [ ] **Step 5: Commit.** `feat(client): report each part's mesh assembly; meshes with no file as triangles`.
 
 ### Task 11: The atmosphere in the body table
 
@@ -376,13 +583,13 @@ The inputs no task's main tests exercise that are most likely to bite. Each has 
 - Consumes: `nova_aero::{VesselShape, AeroPart, WingPlanform, Canopy, build, Model}`; `PartDef.shapes`, `.wing`, `.parachute`, `.surface_node`.
 - Produces:
   - `pub fn vessel_shape(vessel: &world::Vessel) -> nova_aero::VesselShape` — poses from each part's `placement` (`org_pos`, `org_rot`) taken relative to the first part (as `PartStructure` says); each part's shape by `ShapeKey`: `Fixed`, or for a part with `deploy`, `Extended` if it last settled extended else `Folded` (Decision 12); `WingPlanform` from `WingDef` with `mirrored` from `surface_node.orientation[0] < 0`; `Canopy` from `ParachuteDef` at the part's origin; `controlled = vessel.controllable()`.
-  - `pub fn doc_shape(doc: &craft::CraftDoc) -> nova_aero::VesselShape` — the same from the document's craft parts (loose parts left out); a procedural part's shape from `shape::aero_pieces`. **AERO-14: `vessel_shape` of a vessel launched from a document and `doc_shape` of that document give `build` results that are equal.**
+  - `pub fn doc_shape(doc: &craft::CraftDoc) -> nova_aero::VesselShape` — the same from the document's craft parts (loose parts left out); a procedural part's shape from `shape::aero_mesh` with its configured dimensions; every other part's from `Catalog::shape`. **AERO-14: `vessel_shape` of a vessel launched from a document and `doc_shape` of that document give `build` results that are equal.**
   - `#[derive(Clone, Debug, PartialEq, Eq, Hash)] pub struct AeroKey { pub revision: u64, pub states: Vec<(PartId, ShapeKey)> }`; `pub fn aero_key(v: &Vessel) -> AeroKey`.
   - `pub struct AeroModels { built: BTreeMap<VesselId, Built> }` with `struct Built { key: AeroKey, ut: f64, serial: u64, model: Arc<nova_aero::Model> }`; `pub const REBUILD_INTERVAL_S: f64 = 1.6;` `pub fn due(&self, world: &World, materialised: &BTreeSet<VesselId>, ut: f64) -> Vec<VesselId>` (materialised vessels whose key differs and whose last build is ≥ the interval ago, or never built; ascending id); `pub fn build_now(&mut self, pool: &Pool, world: &World, vessels: &[VesselId], ut: f64) -> Vec<VesselId>` (builds on the pool with `Pool::map` over the shapes, merges in id order, returns those built); `pub fn get(&self, v: VesselId) -> Option<(&Arc<Model>, u64)>` (the model and its serial, a counter increasing with every build in this server process); `pub fn forget(&mut self, gone: impl Iterator<Item = VesselId>)`.
   - `pub fn model_to_proto(v: VesselId, serial: u64, model: &nova_aero::Model) -> cp::AeroModel` and `pub fn model_from_proto(p: &cp::AeroModel) -> Option<nova_aero::Model>` are added in Task 14 (the proto messages do not exist yet).
 - In `core.rs`: after a frame's events are applied, `due` then `build_now`; the newly built set is kept in `pending` for Task 14 to send. Not saved: models are derived.
 
-- [ ] **Step 1: Write the failing tests** in `tests/aero.rs` (the core in-process with the stock-shaped slice definitions and the extracted shapes, as `tests/common::slice_definitions`): `a_launched_vessel_gets_a_model_and_the_editor_the_same_one` (AERO-14: `build(doc_shape)` == `build(vessel_shape)` for the slice). `staging_rebuilds_both_vessels` (AERO-3). `a_panel_that_ends_unfolding_is_rebuilt_once_the_interval_has_passed` (AERO-3, Decision 11: no rebuild inside 1.6 s of UT, one after). `nothing_is_built_for_ghosts`. In `tests/threads.rs`: `aero_models_are_the_same_bytes_on_any_number_of_workers` (eight vessels placed with `DevPlace`, built on `Pool::new(1)` and `Pool::new(4)`: `format!("{:?}")` of every model equal).
+- [ ] **Step 1: Write the failing tests** in `tests/aero.rs` (the core in-process on the compiled-in fixture catalogue, whose parts have models since Task 9; a fixture craft of the probe core, a tank, an engine and Task 8's nose cone and fins): `a_launched_vessel_gets_a_model_and_the_editor_the_same_one` (AERO-14: `build(doc_shape)` == `build(vessel_shape)`; and, with a stock install, the same for the slice on `tests/common::slice_definitions` with `--gamedata` the install, skipped without one). `staging_rebuilds_both_vessels` (AERO-3). `a_panel_that_ends_unfolding_is_rebuilt_once_the_interval_has_passed` (AERO-3, Decision 11: no rebuild inside 1.6 s of UT, one after). `nothing_is_built_for_ghosts`. In `tests/threads.rs`: `aero_models_are_the_same_bytes_on_any_number_of_workers` (eight vessels placed with `DevPlace`, built on `Pool::new(1)` and `Pool::new(4)`: `format!("{:?}")` of every model equal).
 - [ ] **Step 2: Run.** `just server-test` → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** `just server-test` → PASS.
@@ -484,7 +691,7 @@ Phase 1 ends here: models are built and the editor's analysis is served; KSP sti
   message Canopy { double area_m2 = 1; double drag_coefficient = 2; Vec3d point = 3; }
   // DesiredVessel gains: AeroModel aero = 9;
   // Separate gains:      repeated AeroModel aero = 6;   // `vessel`'s, then the new one's
-  message SetAeroModel { AeroModel model = 1; }  // ServerToClient: set_aero_model = 24
+  message SetAeroModel { AeroModel model = 1; }  // ServerToClient: set_aero_model = 25 (24 is Task 10's SendMeshes)
   ```
   Document the evaluation (a pointer to `server/nova-aero/src/eval.rs` as the normative definition) and the rule of Decision 11 in the proto comments.
 - `model_from_proto(model_to_proto(m)) == m` for every model (curves of the wrong length or non-finite numbers give `None`).
@@ -565,7 +772,7 @@ Phase 1 ends here: models are built and the editor's analysis is served; KSP sti
 
 **Files:**
 - Create: `tools/ksp-harness/src/nova_aero.rs` (scenarios `nova-aero-drag`, `nova-aero-chute`), `tools/ksp-harness/fixtures/aero/parachuteSingle.toml` (stand-in definition, Decision 16: `stand_in = true`, `dry_mass_kg = 100`, the `[parachute]` of Task 8's example with stock's animation names `semiDeploySmall`, `fullyDeploySmall`, `canopy`)
-- Modify: `tools/ksp-harness/src/main.rs` or scenario registry, `server/nova-server/src/crafts.rs` (fixture craft `drop`: `probeCoreOcto.v2` with `parachuteSingle` on top, stacked from attach nodes), `justfile` (`harness-nova-aero`: a clone with `nova_parts` plus `parachuteSingle`, the seven definitions plus the stand-in, run both scenarios). Do not add `parachuteSingle` to the extracted files: `nova-launch` requires them to hold exactly the slice's parts, and `drop` is only flown where KSP reports its nodes (`crafts::stack` gives `None`, and the craft is left out, where it cannot be stacked)
+- Modify: `tools/ksp-harness/src/main.rs` or scenario registry, `server/nova-server/src/crafts.rs` (fixture craft `drop`: `probeCoreOcto.v2` with `parachuteSingle` on top, stacked from attach nodes), `justfile` (`harness-nova-aero`: a clone with `nova_parts` plus `parachuteSingle`, the seven definitions plus the stand-in, run both scenarios). Do not add `parachuteSingle` to the extracted attach nodes: `nova-launch` requires them to hold exactly the slice's parts, and `drop` is only flown where KSP reports its nodes (`crafts::stack` gives `None`, and the craft is left out, where it cannot be stacked)
 
 **Interfaces:**
 - Consumes: the `aero` and `vessels` test hooks, `nova_aero::evaluate_part`, `aero::model_from_proto` (the harness links `nova-server`; fetch the model through `nova op=aero` returning it as base64 protobuf, or through the debug channel's `inspect vessel`).
@@ -578,7 +785,7 @@ Phase 1 ends here: models are built and the editor's analysis is served; KSP sti
 ### Task 20: Documentation and porting issues
 
 **Files:**
-- Modify: `CLAUDE.md` (a working rule "Aerodynamics is the server's" in the style of the others: the crate, the adapter, Decisions 2, 4, 6, 11, 14 in a sentence each; the fixtures count (seventeen parts); the new recipes `aero-cases`, `extract-part-shapes`, `harness-nova-aero`; layout lines for `server/nova-aero`, `plugins/Nova.Client/Aero`, `plugins/Nova.AeroCases`), `specs/architecture.md` §5.8 only where it now says something the code does differently (state intent; do not record status)
+- Modify: `CLAUDE.md` (a working rule "Aerodynamics is the server's" in the style of the others: the crate, the adapter, Decisions 2, 4, 6, 11, 14 in a sentence each; the fixtures count (seventeen parts); the new recipes `aero-cases`, `harness-nova-aero`; the server reading KSP's `.mu` files (Decisions 2, 20: KSP reports the assembly, `SendMeshes` for files the server cannot read, so a laptop server whose GameData lacks the models still works); layout lines for `server/ksp-mu`, `server/nova-aero`, `server/nova-server/src/meshes.rs`, `plugins/Nova.Client/Aero`, `plugins/Nova.AeroCases`), `specs/architecture.md` §5.8 only where it now says something the code does differently (state intent; do not record status)
 
 - [ ] **Step 1: Update `CLAUDE.md`.**
 - [ ] **Step 2: File the porting issues** with `gh issue create --label porting --title "<RULE>: <gap>" --body-file <file>`, each body in the form:
@@ -597,7 +804,8 @@ Phase 1 ends here: models are built and the editor's analysis is served; KSP sti
   - **AERO-19** flight figures (no vessel topic serves q, Mach, α, β, L/D, margin, loads).
   - **AERO-17** heating from the server's flow (stock's thermal model is fed the model's areas only).
   - **AERO-3** a part between two shapes flies on its folded or extended model, not interpolated (architecture §5.8 "Until a new model arrives"); shapes for cargo bays and fairings (no such part has a definition).
-  - **AERO-3** shapes are measured for the base variant only (architecture §5.8 "under each variant").
+  - **AERO-3** mesh assemblies are reported for the base variant only (architecture §5.8 "under each variant").
+  - **AERO-2** FAR's per-part geometry overrides (`forceUseMeshes`, `forceUseColliders`, `ignoreForMainAxis`) and its fairing and drill cases have no counterpart (Decision 2: one rule for every part).
   - **AERO-18** presentation: `EDITOR_AERO` has no view in the UI (`specs/ui-design.md` has none; design open question 5).
   - **AERO-9** and **AERO-15**: no part in `data/` has a `[wing]` or `[parachute]` definition (the stock wings, fins, nose cones and parachutes of `tools/stock-census/README.md`'s Aero and Utility rows are the owner's to design).
   - The design's FAR oracle comparison (CdA against Mach, CLα, margin, area distribution on a harness install with FAR), titled "AERO-7: no comparison against FAR".
