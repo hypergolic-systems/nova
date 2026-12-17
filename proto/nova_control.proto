@@ -454,7 +454,8 @@ message PartOutput {
   // own x (`x`) and y (`y`) axes as ReportPartGeometry gave them; `z` is 0.
   Vec3d gimbal = 5;
   // RCS: one throttle per nozzle, 0..1, in the order ReportPartGeometry
-  // reported them; empty for an idle part.
+  // reported them; empty for an idle part. For effects: the force to apply
+  // is `rcs_thrust`.
   repeated double rcs_throttles = 6;
   // A reaction wheel's torque, N m, in the root part's axes (protocol
   // convention), to apply to the part's rigid body.
@@ -463,6 +464,11 @@ message PartOutput {
   // (clamp to 0..1). The client poses the part's deploy animation at this
   // fraction of its length; in the editor it shows such a panel extended.
   Ramp deploy = 8;
+  // RCS: each nozzle's thrust, newtons, in the order of `rcs_throttles`
+  // (its throttle times the part's thrust per nozzle). The client applies
+  // this, opposite the nozzle's exhaust, as it applies `thrust` for an
+  // engine; the server burns propellant for exactly this.
+  repeated double rcs_thrust = 9;
 }
 
 // ---------------------------------------------------------------------------

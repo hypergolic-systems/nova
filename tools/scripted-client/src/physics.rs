@@ -208,14 +208,13 @@ pub struct Gimbal {
     pub y: V3,
 }
 
-/// What KSP measures of one part's actuators (`ReportPartGeometry`). The
-/// RCS thrust per nozzle stands in for what KSP reads from the part's
-/// thruster module.
+/// What KSP measures of one part's actuators (`ReportPartGeometry`). How
+/// hard each pushes is the server's to say (`PartOutput.thrust`,
+/// `rcs_thrust`).
 #[derive(Clone, Debug)]
 pub struct Actuator {
     pub part: &'static str,
     pub rcs_nozzles: Vec<Nozzle>,
-    pub rcs_thrust_n: f64,
     pub thrusts: Vec<Nozzle>,
     pub gimbal: Option<Gimbal>,
     /// A reaction wheel: no geometry, only its pose is reported.
@@ -223,7 +222,7 @@ pub struct Actuator {
 }
 
 /// The fixture parts' actuators: an RCS block with a nozzle at its centre
-/// each way along each of its axes, 1000 N each (its definition); the
+/// each way along each of its axes; the
 /// gimballed engine's one thrust transform a metre below its origin, its
 /// gimbal half way; the wheel probe core.
 pub fn actuators() -> Vec<Actuator> {
@@ -232,7 +231,6 @@ pub fn actuators() -> Vec<Actuator> {
         Actuator {
             part: "rcsBlock",
             rcs_nozzles: six.iter().map(|d| Nozzle { position: [0.0; 3], direction: *d }).collect(),
-            rcs_thrust_n: 1000.0,
             thrusts: vec![],
             gimbal: None,
             wheel: false,
@@ -240,12 +238,11 @@ pub fn actuators() -> Vec<Actuator> {
         Actuator {
             part: "gimbalEngine",
             rcs_nozzles: vec![],
-            rcs_thrust_n: 0.0,
             thrusts: vec![Nozzle { position: [0.0, 0.0, -1.0], direction: [0.0, 0.0, -1.0] }],
             gimbal: Some(Gimbal { pivot: [0.0, 0.0, -0.5], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] }),
             wheel: false,
         },
-        Actuator { part: "wheelCore", rcs_nozzles: vec![], rcs_thrust_n: 0.0, thrusts: vec![], gimbal: None, wheel: true },
+        Actuator { part: "wheelCore", rcs_nozzles: vec![], thrusts: vec![], gimbal: None, wheel: true },
     ]
 }
 

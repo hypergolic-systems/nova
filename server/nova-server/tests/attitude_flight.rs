@@ -174,14 +174,6 @@ fn gimbal_burn_straight() {
     // off and no input, its gimbal stands off centre to cancel its own
     // lean, and the vessel burns straight. RCS is on, and never fires to
     // cancel.
-    //
-    // The allocator takes a gimbal's torque as linear in its deflection,
-    // about the thrust axis (design: "The allocator"); the client turns the
-    // thrust exactly. At this engine's deflection (about 2.2 degrees) what
-    // that misses is of the order of the deflection squared, about a
-    // thousandth of the lean, and nothing takes it out with SAS off: the
-    // vessel drifts by it, about a degree in ten seconds of this burn. Five
-    // seconds keep that drift under the bound with margin.
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
     toggle_rcs(&mut c, v);
@@ -191,7 +183,7 @@ fn gimbal_burn_straight() {
     let engine = part_named(&c, v, "gimbalEngine")[0];
     let tank = part_named(&c, v, "monoTank")[0];
     let hydrazine = part_mass(&c, tank);
-    c.run_for(5.0).unwrap();
+    c.run_for(10.0).unwrap();
     assert!(c.outputs[&engine].thrust > 0.0, "the engine burns");
     let g = c.outputs[&engine].gimbal.unwrap_or_default();
     assert!(g.x.hypot(g.y) > 1e-3, "the gimbal is off centre: {g:?}");

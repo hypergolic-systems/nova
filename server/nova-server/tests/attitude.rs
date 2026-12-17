@@ -543,6 +543,16 @@ fn ctl_input_beyond_wheel_fires_rcs() {
     assert!(authority.torque_pos[0] > wheel_rated);
     assert!(rig.nozzles(v).iter().any(|t| *t > 0.0), "{:?}", rig.nozzles(v));
     assert!(rig.nozzles(v).iter().all(|t| (0.0..=1.0).contains(t)));
+    // ENG-19: each nozzle's thrust is sent in newtons, its throttle times
+    // the block's thrust per nozzle, as an engine's thrust is.
+    let per_nozzle = nova_server::catalog::part_def("rcsBlock").unwrap().rcs.as_ref().unwrap().thrust_n;
+    for p in rig.part_named(v, "rcsBlock") {
+        let o = rig.output(p);
+        assert_eq!(o.rcs_thrust.len(), o.rcs_throttles.len());
+        for (n, t) in o.rcs_thrust.iter().zip(&o.rcs_throttles) {
+            assert!((n - t * per_nozzle).abs() <= 1e-9 * per_nozzle, "{n} N at throttle {t}");
+        }
+    }
     // RCS off (CTL-11): the wheel alone, at its rating.
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: false }));
     rig.fly(0.74, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));

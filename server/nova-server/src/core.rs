@@ -339,6 +339,10 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
         Some(s) => (cp::Vec3d { x: s.gimbal[0], y: s.gimbal[1], z: 0.0 }, s.rcs, cp::Vec3d { x: s.wheel[0], y: s.wheel[1], z: s.wheel[2] }),
         None => (cp::Vec3d::default(), Vec::new(), cp::Vec3d::default()),
     };
+    // Newtons per nozzle, as an engine's thrust is sent: KSP never reads
+    // Nova's numbers.
+    let per_nozzle = p.def().and_then(|d| d.rcs.as_ref()).map_or(0.0, |r| r.thrust_n);
+    let rcs_thrust = rcs_throttles.iter().map(|t| t * per_nozzle).collect();
     cp::PartOutput {
         part: p.id,
         mass: Some(cp::Ramp { ut: mass.ut, value: mass.value, rate: mass.rate }),
@@ -346,6 +350,7 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
         thrust: p.thrust(),
         gimbal: Some(gimbal),
         rcs_throttles,
+        rcs_thrust,
         wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
     }

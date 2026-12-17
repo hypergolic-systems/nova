@@ -67,15 +67,17 @@ pub fn same_setting(a: Option<&PartSetting>, b: Option<&PartSetting>) -> bool {
     }
 }
 
-/// The value `alloc` gives a column; 0 for a part or nozzle it does not set.
+/// The value `alloc` gives a column's variable: its setting less the
+/// column's `base` (a gimbal's deflection is counted from the one the
+/// column is linearised about); 0 for a part or nozzle it does not set (a
+/// gimbal it does not set is centred).
 fn column_value(alloc: &Allocation, column: &actuators::Column) -> f64 {
-    let Some(s) = alloc.parts.get(&column.part) else { return 0.0 };
-    let v = match column.kind {
+    let setting = alloc.parts.get(&column.part).and_then(|s| match column.kind {
         actuators::Kind::Gimbal { axis } => s.gimbal.get(axis).copied(),
         actuators::Kind::Wheel { axis } => s.wheel.get(axis).copied(),
         actuators::Kind::Nozzle { index } => s.rcs.get(index).copied(),
-    };
-    v.filter(|x| x.is_finite()).unwrap_or(0.0)
+    });
+    setting.filter(|x| x.is_finite()).unwrap_or(0.0) - column.base
 }
 
 /// The whole torque `alloc` gives the vessel `acts` is of, root axes: every

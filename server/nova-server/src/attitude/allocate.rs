@@ -244,7 +244,8 @@ impl Model {
 }
 
 /// The settings for every actuator in `acts` at `values` (one per column,
-/// clamped to its bounds), every part with a column present. A wheel's
+/// clamped to its bounds, a gimbal's counted from its `base`), every part
+/// with a column present. A wheel's
 /// torque is N m about the control axes, as its columns are.
 fn settings(acts: &Actuators, values: impl Fn(usize) -> f64) -> Allocation {
     let mut out = Allocation::default();
@@ -256,7 +257,11 @@ fn settings(acts: &Actuators, values: impl Fn(usize) -> f64) -> Allocation {
         let v = if v.abs() <= 1e-12 * c.lo.abs().max(c.hi.abs()) { 0.0 } else { v };
         let s = out.parts.entry(c.part).or_insert_with(PartSetting::default);
         match c.kind {
-            Kind::Gimbal { axis } => s.gimbal[axis.min(1)] = v,
+            // The variable is the change from the deflection last sent.
+            Kind::Gimbal { axis } => {
+                let d = c.base + v;
+                s.gimbal[axis.min(1)] = if d.abs() <= 1e-12 * c.lo.abs().max(c.hi.abs()) { 0.0 } else { d + 0.0 };
+            }
             Kind::Wheel { axis } => s.wheel[axis.min(2)] = v,
             Kind::Nozzle { index } => {
                 if s.rcs.len() <= index {
@@ -271,7 +276,7 @@ fn settings(acts: &Actuators, values: impl Fn(usize) -> f64) -> Allocation {
 
 /// Every actuator idle: gimbals centred, wheels at rest, nozzles shut.
 fn idle(acts: &Actuators) -> Allocation {
-    settings(acts, |_| 0.0)
+    settings(acts, |j| -acts.columns[j].base)
 }
 
 /// How hard each actuator works to give `demand` (CTL-14 to CTL-20), the
@@ -411,13 +416,13 @@ mod tests {
     }
 
     fn gimbal(part: u32, axis: usize, torque: [f64; 3], range: f64) -> Column {
-        Column { part, kind: Kind::Gimbal { axis }, torque, force: [0.0; 3], lo: -range, hi: range, tier: TIER_GIMBAL }
+        Column { part, kind: Kind::Gimbal { axis }, torque, force: [0.0; 3], lo: -range, hi: range, base: 0.0, tier: TIER_GIMBAL }
     }
     fn wheels(part: u32, rated: f64, axes: &[[f64; 3]; 3]) -> Vec<Column> {
-        (0..3).map(|axis| Column { part, kind: Kind::Wheel { axis }, torque: axes[axis], force: [0.0; 3], lo: -rated, hi: rated, tier: TIER_WHEEL }).collect()
+        (0..3).map(|axis| Column { part, kind: Kind::Wheel { axis }, torque: axes[axis], force: [0.0; 3], lo: -rated, hi: rated, base: 0.0, tier: TIER_WHEEL }).collect()
     }
     fn nozzle(part: u32, index: usize, at: [f64; 3], thrust: [f64; 3]) -> Column {
-        Column { part, kind: Kind::Nozzle { index }, torque: cross(at, thrust), force: thrust, lo: 0.0, hi: 1.0, tier: TIER_RCS }
+        Column { part, kind: Kind::Nozzle { index }, torque: cross(at, thrust), force: thrust, lo: 0.0, hi: 1.0, base: 0.0, tier: TIER_RCS }
     }
 
     /// Four RCS blocks around the stack axis at radius 1 m, each with four

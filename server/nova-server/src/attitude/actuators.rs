@@ -9,6 +9,7 @@
 
 use super::mass::{pose_of, MassProps};
 use super::Pose;
+use crate::catalog::GimbalGeometry;
 use crate::world::{quat_mul, quat_rotate, quat_unit, rcs_has_propellant, Kerbal, Part, PartId, Vessel};
 
 /// What a column's variable sets.
@@ -31,6 +32,10 @@ pub const TIER_RCS: u8 = 2;
 
 /// One variable of the allocator: per unit of it, `torque` about the
 /// centre of mass and `force`, in root axes; it lies in `lo..=hi` (CTL-20).
+/// The setting it stands for is `base` plus the variable: a gimbal's
+/// column is linearised about the deflection last sent for it, and its
+/// variable is the change from there (its bounds shifted to keep the whole
+/// deflection within range); every other column's `base` is 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
     pub part: PartId,
@@ -39,6 +44,7 @@ pub struct Column {
     pub force: [f64; 3],
     pub lo: f64,
     pub hi: f64,
+    pub base: f64,
     /// [`TIER_GIMBAL`], [`TIER_WHEEL`] or [`TIER_RCS`].
     pub tier: u8,
 }
@@ -111,11 +117,44 @@ pub fn control_axes(vessel: &Vessel, roster: &[Kerbal]) -> [[f64; 3]; 3] {
     identity.map(|axis| quat_rotate(q, axis))
 }
 
+/// The rotation by rotation vector `v` (about it, by its length, rad).
+fn exp(v: [f64; 3]) -> [f64; 4] {
+    let angle = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !(angle > 1e-15) || !angle.is_finite() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let s = (angle / 2.0).sin() / angle;
+    [v[0] * s, v[1] * s, v[2] * s, (angle / 2.0).cos()]
+}
+
+/// A gimballed engine's range, rad, and the deflection last sent for it
+/// (the newest answer in flight, `attitude.sent`; centred if none), within
+/// that range. `None` for an engine with no gimbal or no measure of one.
+fn gimbal_state(vessel: &Vessel, part: &Part) -> Option<(f64, [f64; 2], GimbalGeometry)> {
+    let def = part.def()?;
+    let range = def.engine.as_ref()?.gimbal.as_ref()?.range_deg.to_radians();
+    let geometry = def.geometry.gimbal?;
+    if !(range > 0.0 && range.is_finite()) {
+        return None;
+    }
+    let sent = vessel.attitude.sent.back().and_then(|(_, a)| a.parts.get(&part.id)).map_or([0.0; 2], |s| s.gimbal);
+    Some((range, sent.map(|d| if d.is_finite() { d.clamp(-range, range) } else { 0.0 }), geometry))
+}
+
+/// The turn a gimbal at deflection `d` gives its thrust, part axes: about
+/// its x by `d[0]`, then (the y it carries round) by `d[1]`. KSP turns the
+/// gimbal transform the same way.
+fn deflection(g: &GimbalGeometry, d: [f64; 2]) -> [f64; 4] {
+    let (Some(x), Some(y)) = (unit(g.x), unit(g.y)) else { return [0.0, 0.0, 0.0, 1.0] };
+    quat_mul(exp(scale(x, d[0])), exp(scale(y, d[1])))
+}
+
 /// An engine's thrust lines now, in root axes: for each reported thrust
-/// transform, where its force acts and the force, the engine's thrust
-/// shared equally, opposite the exhaust. Empty for an engine that is off,
-/// shut down or giving no thrust (ENG-17), or whose thrust transforms KSP
-/// has not reported.
+/// transform, turned about the gimbal's pivot by the deflection last sent,
+/// where its force acts and the force, the engine's thrust shared equally,
+/// opposite the exhaust. Empty for an engine that is off, shut down or
+/// giving no thrust (ENG-17), or whose thrust transforms KSP has not
+/// reported.
 fn thrust_lines(vessel: &Vessel, part: &Part) -> Vec<([f64; 3], [f64; 3])> {
     let Some(def) = part.def() else { return Vec::new() };
     let thrust = part.thrust();
@@ -123,17 +162,25 @@ fn thrust_lines(vessel: &Vessel, part: &Part) -> Vec<([f64; 3], [f64; 3])> {
         return Vec::new();
     }
     let Some(pose) = pose_of(vessel, part.id) else { return Vec::new() };
+    let (turn, pivot) = match gimbal_state(vessel, part) {
+        Some((_, d, g)) => (deflection(&g, d), g.pivot),
+        None => ([0.0, 0.0, 0.0, 1.0], [0.0; 3]),
+    };
     let each = thrust / def.geometry.thrusts.len() as f64;
     def.geometry
         .thrusts
         .iter()
-        .filter_map(|n| Some((point(&pose, n.position), scale(unit(direction(&pose, n.direction))?, -each))))
+        .filter_map(|n| {
+            let at = add(pivot, quat_rotate(turn, sub(n.position, pivot)));
+            let exhaust = quat_rotate(turn, n.direction);
+            Some((point(&pose, at), scale(unit(direction(&pose, exhaust))?, -each)))
+        })
         .collect()
 }
 
 /// The torque of the engines' own thrust about the centre of mass, root
 /// axes (CTL-15): every burning engine's thrust along its thrust lines as
-/// they are now (CTL-21).
+/// they are now (CTL-21), each gimbal at the deflection last sent.
 pub fn engine_torque(vessel: &Vessel, mass: &MassProps) -> [f64; 3] {
     let mut torque = [0.0; 3];
     for part in &vessel.parts {
@@ -166,12 +213,15 @@ fn wheel_supply(part: &Part, ut: f64) -> Option<f64> {
 /// Every actuator of `vessel` able to act at `ut`, as columns about
 /// `mass.com` (CTL-20).
 ///
-/// - A gimbal: two columns, radians about its x and y, within its full
-///   range (ENG-17), while its engine gives thrust. Its torque is the
-///   rate at which the thrust's torque changes as the thrust lines turn
-///   about that axis at the pivot, at zero deflection (a positive
-///   deflection is a right-hand turn about the reported axis). It gives no
-///   force (CTL-19).
+/// - A gimbal: two columns, radians about its x and y, the change from
+///   the deflection last sent (`base`), within its full range (ENG-17),
+///   while its engine gives thrust. Its torque is the rate at which the
+///   thrust's torque changes as the thrust lines turn about that axis at
+///   the pivot, at the deflection last sent (a positive deflection is a
+///   right-hand turn about the reported axis; y is carried round by the
+///   turn about x). Linearised there rather than at the centre, a gimbal
+///   far off centre cancels its engine exactly within a few answers. It
+///   gives no force (CTL-19).
 /// - A reaction wheel: three columns, N m about the control axes
 ///   ([`control_axes`]), within its rated torque on each; with its store
 ///   empty, its axes together within what the bus keeps up (POW-22,
@@ -187,12 +237,12 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
         let Some(def) = part.def() else { continue };
         let Some(pose) = pose_of(vessel, part.id) else { continue };
 
-        if let (Some(gimbal), Some(geometry)) = (def.engine.as_ref().and_then(|e| e.gimbal.as_ref()), def.geometry.gimbal.as_ref()) {
+        if let Some((range, base, geometry)) = gimbal_state(vessel, part) {
             let lines = thrust_lines(vessel, part);
-            let range = gimbal.range_deg.to_radians();
-            if !lines.is_empty() && range > 0.0 && range.is_finite() {
+            if !lines.is_empty() {
                 let pivot = point(&pose, geometry.pivot);
-                for (axis, local) in [geometry.x, geometry.y].into_iter().enumerate() {
+                let carried_y = quat_rotate(exp(scale(unit(geometry.x).unwrap_or([0.0; 3]), base[0])), geometry.y);
+                for (axis, local) in [geometry.x, carried_y].into_iter().enumerate() {
                     let Some(a) = unit(direction(&pose, local)) else { continue };
                     // d/dθ of (p - com) × F with p turning about the pivot
                     // and F turning: (a × (p - pivot)) × F + (p - com) × (a × F).
@@ -201,7 +251,8 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
                         let turned = cross(sub(*at, mass.com), cross(a, *force));
                         add(sum, add(moved, turned))
                     });
-                    columns.push(Column { part: part.id, kind: Kind::Gimbal { axis }, torque, force: [0.0; 3], lo: -range, hi: range, tier: TIER_GIMBAL });
+                    let base = base[axis];
+                    columns.push(Column { part: part.id, kind: Kind::Gimbal { axis }, torque, force: [0.0; 3], lo: -range - base, hi: range - base, base, tier: TIER_GIMBAL });
                 }
             }
         }
@@ -211,7 +262,7 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
             for (axis, torque) in axes.iter().enumerate() {
                 let rated = wheel.torque_nm[axis];
                 if rated > 0.0 && rated.is_finite() {
-                    columns.push(Column { part: part.id, kind: Kind::Wheel { axis }, torque: *torque, force: [0.0; 3], lo: -rated, hi: rated, tier: TIER_WHEEL });
+                    columns.push(Column { part: part.id, kind: Kind::Wheel { axis }, torque: *torque, force: [0.0; 3], lo: -rated, hi: rated, base: 0.0, tier: TIER_WHEEL });
                     any = true;
                 }
             }
@@ -226,7 +277,7 @@ pub fn actuators(vessel: &Vessel, ut: f64, mass: &MassProps, roster: &[Kerbal]) 
                     let Some(exhaust) = unit(direction(&pose, nozzle.direction)) else { continue };
                     let force = scale(exhaust, -rcs.thrust_n);
                     let torque = cross(sub(point(&pose, nozzle.position), mass.com), force);
-                    columns.push(Column { part: part.id, kind: Kind::Nozzle { index }, torque, force, lo: 0.0, hi: 1.0, tier: TIER_RCS });
+                    columns.push(Column { part: part.id, kind: Kind::Nozzle { index }, torque, force, lo: 0.0, hi: 1.0, base: 0.0, tier: TIER_RCS });
                 }
             }
         }
@@ -488,6 +539,38 @@ mod tests {
         w.vessels.get_mut(&v).unwrap().parts[0].shut_down = true;
         let a = actuators(&w.vessels[&v], 0.0, &at_com([0.0; 3]), &w.roster);
         assert!(a.columns.is_empty(), "{a:?}");
+    }
+
+    #[test]
+    fn eng_17_a_gimbal_far_off_centre_cancels_its_engine_exactly() {
+        // ENG-17, CTL-15: an engine whose thrust misses the centre of mass
+        // by enough that its gimbal stands about 8.5 degrees off centre to
+        // cancel it. Each answer is worked out about the deflection last
+        // sent, so the exact torque at the deflection sent (thrust turned,
+        // not linearised) shrinks to nothing within a few frames.
+        let geometry = GimbalGeometry { pivot: [0.0, 0.0, -0.5], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] };
+        let nozzle = Nozzle { position: [0.0, 0.0, -1.0], direction: [0.0, 0.0, -1.0] };
+        let (mut w, v) = craft(vec![(engine("e", vec![nozzle], Some((15.0, geometry))), [0.0; 3], IDENTITY)]);
+        burn(&mut w, v, 0.15);
+        let mass = at_com([0.3, 0.0, 1.0]);
+        let magnitude = |t: [f64; 3]| (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        let lean = magnitude(engine_torque(&w.vessels[&v], &mass));
+        assert!(lean > 5000.0, "{lean}");
+        let mut residuals = Vec::new();
+        for seq in 1..=5 {
+            let vessel = &w.vessels[&v];
+            let acts = actuators(vessel, 0.0, &mass, &w.roster);
+            let alloc = crate::attitude::allocate::allocate(&acts, engine_torque(vessel, &mass), &Default::default());
+            let g = alloc.parts[&vessel.parts[0].id].gimbal;
+            assert!(g.iter().all(|a| a.abs() <= 15f64.to_radians() + 1e-12), "{g:?}");
+            w.vessels.get_mut(&v).unwrap().attitude.sent.push_back((seq, alloc));
+            // The engine's torque at the deflection just sent, exactly.
+            residuals.push(magnitude(engine_torque(&w.vessels[&v], &mass)));
+        }
+        let g = w.vessels[&v].attitude.sent.back().unwrap().1.parts[&w.vessels[&v].parts[0].id].gimbal;
+        assert!(g[1].abs() > 5f64.to_radians(), "a large deflection: {g:?}");
+        assert!(residuals[0] > 1.0, "linearised about the centre, the first answer misses: {residuals:?}");
+        assert!(*residuals.last().unwrap() < 0.01, "{residuals:?}");
     }
 
     fn wheel_core() -> PartDef {

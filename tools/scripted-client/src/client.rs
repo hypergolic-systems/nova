@@ -37,7 +37,7 @@ pub struct SimPart {
 pub struct Setting {
     /// Radians about the gimbal's x and y.
     pub gimbal: [f64; 2],
-    /// 0..1 per nozzle, in the order reported.
+    /// Newtons per nozzle, in the order reported.
     pub rcs: Vec<f64>,
     /// N m, root axes.
     pub wheel: V3,
@@ -47,7 +47,7 @@ impl Setting {
     fn of(o: &cp::PartOutput) -> Setting {
         let g = o.gimbal.unwrap_or_default();
         let w = o.wheel_torque.unwrap_or_default();
-        Setting { gimbal: [g.x, g.y], rcs: o.rcs_throttles.clone(), wheel: [w.x, w.y, w.z] }
+        Setting { gimbal: [g.x, g.y], rcs: o.rcs_thrust.clone(), wheel: [w.x, w.y, w.z] }
     }
 }
 
@@ -745,7 +745,8 @@ impl ScriptedClient {
     /// What turns `v` and pushes it besides its engines' thrust, from the
     /// settings applied now: its mass, inertia about its centre of mass,
     /// and the torque and RCS force on it, root axes. Wheels give their
-    /// torque; each RCS nozzle pushes opposite its exhaust at its throttle;
+    /// torque; each RCS nozzle pushes opposite its exhaust with the thrust
+    /// the server sent for it;
     /// each engine's thrust acts along its thrust lines turned by its
     /// gimbal's deflection about the pivot. `None` until the server has
     /// stated every part's mass.
@@ -767,9 +768,9 @@ impl ScriptedClient {
             if a.wheel {
                 torque = physics::add(torque, setting.wheel.map(|x| if x.is_finite() { x } else { 0.0 }));
             }
-            for (n, throttle) in a.rcs_nozzles.iter().zip(&setting.rcs) {
-                let throttle = if throttle.is_finite() { throttle.clamp(0.0, 1.0) } else { 0.0 };
-                let f = physics::scale(physics::unit(physics::quat_rotate(rotation, n.direction)), -a.rcs_thrust_n * throttle);
+            for (n, thrust) in a.rcs_nozzles.iter().zip(&setting.rcs) {
+                let thrust = if thrust.is_finite() { thrust.max(0.0) } else { 0.0 };
+                let f = physics::scale(physics::unit(physics::quat_rotate(rotation, n.direction)), -thrust);
                 torque = physics::add(torque, moment(point(n.position), f));
                 force = physics::add(force, f);
             }
