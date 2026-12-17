@@ -1,7 +1,10 @@
 //! Mass properties of a vessel from its parts' poses (specs/design/control.md
-//! CTL-21): each part a uniform box of its bounding box at its current mass,
+//! CTL-21): each part's current mass at its origin, where KSP's physics puts
+//! it, with the inertia of a uniform box the size of its bounding box;
 //! placed by its flexed pose where KSP reported one. Root axes, protocol
-//! axes (a part's stack axis +Z).
+//! axes (a part's stack axis +Z). Stock puts a rigid body's centre of mass
+//! at its part's transform plus `Part.CoMOffset`, which some stock parts
+//! set and KSP does not report: it is taken as zero.
 
 use super::Pose;
 use crate::world::{quat_rotate, relative_pose, PartId, Vessel};
@@ -38,24 +41,24 @@ fn matrix(q: [f64; 4]) -> [[f64; 3]; 3] {
     [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
 }
 
-/// A part's box in its own protocol axes: centre and full edge lengths. The
+/// A part's box in its own protocol axes: full edge lengths. The
 /// catalogue's bounds are `(min, max)` in KSP's part axes, whose Y and Z the
 /// protocol swaps.
-fn part_box(bounds: Option<([f64; 3], [f64; 3])>) -> ([f64; 3], [f64; 3]) {
+fn part_box(bounds: Option<([f64; 3], [f64; 3])>) -> [f64; 3] {
     match bounds {
-        Some((min, max)) => {
-            let c = [(min[0] + max[0]) / 2.0, (min[2] + max[2]) / 2.0, (min[1] + max[1]) / 2.0];
-            let s = [max[0] - min[0], max[2] - min[2], max[1] - min[1]];
-            (c, s)
-        }
-        None => ([0.0; 3], [DEFAULT_SIZE; 3]),
+        Some((min, max)) => [max[0] - min[0], max[2] - min[2], max[1] - min[1]],
+        None => [DEFAULT_SIZE; 3],
     }
 }
 
 /// The vessel's mass properties at `ut`; `kerbal_kg` is a kerbal's mass
 /// ([`crate::world::Part::mass`]). A vessel with no mass gives zeros.
 pub fn mass_props(vessel: &Vessel, ut: f64, kerbal_kg: f64) -> MassProps {
-    // Each part: (mass, box centre in root axes, its own box inertia in root axes).
+    // Each part: (mass, its origin in root axes, its own box inertia in root
+    // axes). Not the box's centre: an engine's box hangs well below its
+    // origin, and KSP turns the vessel about where its rigid bodies' masses
+    // are; a centre of mass off by the difference turns a vessel the
+    // allocator meant only to translate.
     let mut items = Vec::with_capacity(vessel.parts.len());
     for part in &vessel.parts {
         let m = part.mass(ut, kerbal_kg).value;
@@ -63,10 +66,9 @@ pub fn mass_props(vessel: &Vessel, ut: f64, kerbal_kg: f64) -> MassProps {
             continue;
         }
         let Some(pose) = pose_of(vessel, part.id) else { continue };
-        let (c, s) = part_box(part.def().and_then(|d| d.bounds));
+        let s = part_box(part.def().and_then(|d| d.bounds));
         let r = matrix(crate::world::quat_unit(pose.rotation));
-        let offset = quat_rotate(crate::world::quat_unit(pose.rotation), c);
-        let centre = [pose.position[0] + offset[0], pose.position[1] + offset[1], pose.position[2] + offset[2]];
+        let centre = pose.position;
         let d = [
             m / 12.0 * (s[1] * s[1] + s[2] * s[2]),
             m / 12.0 * (s[0] * s[0] + s[2] * s[2]),
@@ -179,9 +181,11 @@ mod tests {
     #[test]
     fn ctl_21_bounds_are_ksp_axes_swapped_to_protocol() {
         // A tall box in KSP's Y (2 m), 1 m in X and Z, centred 0.5 m up.
+        // Its mass is at its origin, as KSP's rigid body has it, not at the
+        // box's centre.
         let (w, v) = craft(&[(12.0, [0.0; 3])], Some(([-0.5, -0.5, -0.5], [0.5, 1.5, 0.5])));
         let p = mass_props(&w.vessels[&v], 0.0, 0.0);
-        assert!(close(p.com[2], 0.5) && p.com[1] == 0.0, "{:?}", p.com);
+        assert_eq!(p.com, [0.0; 3]);
         // Long axis is protocol Z: Izz = 1*(1+1), Ixx = Iyy = 1*(1+4).
         assert!(close(p.inertia[2][2], 2.0) && close(p.inertia[0][0], 5.0) && close(p.inertia[1][1], 5.0), "{:?}", p.inertia);
     }
