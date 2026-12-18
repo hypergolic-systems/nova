@@ -10,7 +10,7 @@ namespace Nova.Client {
   // Reconcile (specs/architecture.md §7): compare the server's desired world
   // with the live scene.
   //
-  //   same id, same structure hash   keep the part tree, apply kinematics
+  //   same id, same structure hash   keep the part tree (the stream places it)
   //   same id, different hash        tear down and materialise
   //   live, not desired              tear down
   //   desired, not live              materialise
@@ -29,8 +29,8 @@ namespace Nova.Client {
         Id = desired.Vessel,
         Vessel = vessel,
         Hash = desired.StructureHash,
+        Revision = desired.StructureRevision,
         Situation = desired.Kinematics != null ? desired.Kinematics.Situation : P.Situation.SituationFlying,
-        Packed = vessel != null && vessel.packed,
       };
       S.VesselStructure structure = desired.Definition != null ? desired.Definition.Structure : null;
       if (structure != null) {
@@ -49,13 +49,13 @@ namespace Nova.Client {
       TakeOutputs(world);
       TakeAeroModels(world);
       live.Clear();
-      limbo.Clear();
       foreach (P.DesiredVessel desired in world.Vessels) {
         if (!FlightGlobals.FindVessel(desired.Vessel, out Vessel vessel) || vessel == null) {
           Log.Error("vessel " + desired.Vessel + " was not materialised: KSP has no vessel with that id");
           continue;
         }
         HoldAsMaterialised(vessel);
+        HoldAsPuppet(vessel);
         live[desired.Vessel] = Describe(desired, vessel);
       }
       AdoptGhosts(world);
@@ -64,7 +64,6 @@ namespace Nova.Client {
       FlightDriver.CanRevertToPostInit = true;
       FlightDriver.CanRevertToPrelaunch = false;
       adoptedAt = Time.realtimeSinceStartup;
-      firstUnpackAt = 0f;
       Log.Info("flight scene ready on epoch " + world.Epoch + ": " + live.Count + " vessel(s) materialised, " +
         (adoptedAt - sceneRequestedAt).ToString("F2") + " s after the scene was asked for");
     }
@@ -106,17 +105,13 @@ namespace Nova.Client {
       int kept = 0, rebuilt = 0, materialised = 0, tornDown = 0, partsReused = 0, partsBuilt = 0;
       bool newTimeline = world.Epoch != epoch;
       if (newTimeline) {
-        // KSP is the time master except here: a new timeline starts at the
-        // server's UT. The bodies are moved to it at once, so that the
-        // conversions below are made in this UT's frames.
+        // A new timeline starts at the server's UT. The bodies are moved to
+        // it at once, so that the vessels are placed in this UT's frames;
+        // the playout carries the clock on from the new timeline's first
+        // snapshot.
         Planetarium.SetUniversalTime(world.Ut);
         Planetarium.fetch.UpdateCBs();
         ResetTimeline(world.Epoch);
-        // Stock carries a fast vessel's motion in the velocity of the world
-        // frame itself (Krakensbane), and moves the world by one step of it
-        // at the start of the next physics frame. The step owed from before
-        // the load belongs to the timeline that is gone.
-        if (FloatingOrigin.fetch != null) FloatingOrigin.fetch.outOfFrameAdditional = Vector3d.zero;
       }
       TakeOutputs(world);
       TakeAeroModels(world);
@@ -151,9 +146,10 @@ namespace Nova.Client {
 
       foreach (P.DesiredVessel desired in world.Vessels) {
         if (live.TryGetValue(desired.Vessel, out LiveVessel lv)) {
-          // On the same timeline a kept vessel is where KSP has it: its
-          // kinematics are KSP's. A new timeline places it.
-          if (newTimeline) Place(lv, desired, world.Ut);
+          // On the same timeline the stream goes on placing a kept vessel.
+          // A new timeline places it here until its first snapshot.
+          lv.Revision = desired.StructureRevision;
+          if (newTimeline) Place(lv, desired);
           kept++;
           partsReused += lv.Parts.Count;
           continue;
@@ -161,6 +157,7 @@ namespace Nova.Client {
         try {
           Vessel vessel = Materialiser.Spawn(desired, world.Ut, world.Crews);
           HoldAsMaterialised(vessel);
+          HoldAsPuppet(vessel);
           lv = Describe(desired, vessel);
           live[lv.Id] = lv;
           partsBuilt += lv.Parts.Count;
@@ -189,16 +186,7 @@ namespace Nova.Client {
       ReconcileGhosts(world, newTimeline);
       placed.Clear();
       foreach (LiveVessel lv in live.Values)
-        if (lv.Vessel != null) placed.Add(Sample(lv.Id, lv.Vessel, false));
-      capturePlacedAtFrameEnd = true;
-      // This runs at the start of a physics frame. If Planetarium has yet
-      // to take its step in this frame, it will add one to the clock: step
-      // back, so that it arrives at the server's UT with the vessels where
-      // they were put for that UT.
-      if (newTimeline && planetariumStepsAfterEarly)
-        Planetarium.SetUniversalTime(world.Ut - Planetarium.fetch.fixedDeltaTime * Planetarium.fetch.timeScale);
-      // The clock was moved by hand in this frame: not one to learn from.
-      if (newTimeline) earlyUt = double.NaN;
+        if (lv.Vessel != null) placed.Add(Sample(lv.Id, lv.Vessel));
 
       stats.Kept += kept; stats.Rebuilt += rebuilt; stats.Materialised += materialised; stats.TornDown += tornDown;
       stats.PartsReused += partsReused; stats.PartsBuilt += partsBuilt;
@@ -228,58 +216,21 @@ namespace Nova.Client {
       vessel.Die();
     }
 
-    // Keep: the part tree stays; the vessel is put where the server says it
-    // was at `ut`, which is now.
-    void Place(LiveVessel lv, P.DesiredVessel desired, double ut) {
+    // Keep, on a new timeline: the part tree stays, and the puppet is put
+    // where the desired world says it is at its UT, until the stream
+    // places it.
+    void Place(LiveVessel lv, P.DesiredVessel desired) {
       Vessel v = lv.Vessel;
       P.Kinematics k = desired.Kinematics;
-      if (k == null) return;
-      Frames.Placement place = Frames.ToWorld(k);
+      if (k == null || FlightGlobals.Bodies == null || k.Body >= FlightGlobals.Bodies.Count) return;
+      CelestialBody body = FlightGlobals.Bodies[(int)k.Body];
       Vessel.Situations situation = Frames.Situation(k.Situation);
-      bool landed = situation == Vessel.Situations.LANDED || situation == Vessel.Situations.PRELAUNCH;
-      bool splashed = situation == Vessel.Situations.SPLASHED;
       lv.Situation = k.Situation;
       v.situation = situation;
-      v.Landed = landed;
-      v.Splashed = splashed;
-      if (place.Body != v.mainBody) Log.Warn("vessel " + lv.Id + " is to be placed at " + place.Body.bodyName + " but is at " + v.mainBody.bodyName + ": not supported yet");
-
-      if (v.loaded && !v.packed && !landed && !splashed) {
-        // In flight and under physics: move the rigid bodies themselves, as
-        // one rigid whole at rest pose, with the velocity field of a body
-        // turning at the saved rate about the root.
-        v.SetRotation(place.Rotation, false);
-        v.SetPosition(place.Position, true);
-        // The saved velocity is the centre of mass's (Frames.Of).
-        if (!Frames.CentreOfMass(v, out Vector3d centre, out Vector3d _)) centre = place.Position;
-        foreach (Part part in v.parts) {
-          if (part.rb == null) continue;
-          part.rb.velocity = place.VelocityAt(part.transform.TransformPoint(part.rb.centerOfMass), centre);
-          part.rb.angularVelocity = place.Spin;
-        }
-        return;
-      }
-
-      // On the ground, or on rails: stock holds such a vessel by its
-      // surface coordinates or its orbit and lets physics have it back when
-      // the ground under it is ready.
-      if (v.loaded && !v.packed) v.GoOnRails();
-      lv.Packed = v.packed;
-      if (landed || splashed) {
-        place.Body.GetLatLonAlt(place.Position, out double latitude, out double longitude, out double altitude);
-        v.latitude = latitude;
-        v.longitude = longitude;
-        v.altitude = altitude;
-        v.srfRelRotation = Quaternion.Inverse(place.Body.bodyTransform.rotation) * place.Rotation;
-        v.SetRotation(place.Rotation, false);
-        v.SetPosition(place.Position, true);
-        v.orbitDriver.updateMode = OrbitDriver.UpdateMode.IDLE;
-      } else {
-        v.orbit.UpdateFromFixedVectors(Frames.Vec(k.Position), Frames.Vec(k.Velocity), place.Body, ut);
-        v.orbitDriver.updateMode = OrbitDriver.UpdateMode.UPDATE;
-        v.orbitDriver.updateFromParameters();
-        v.SetRotation(place.Rotation, true);
-      }
+      v.Landed = situation == Vessel.Situations.LANDED || situation == Vessel.Situations.PRELAUNCH;
+      v.Splashed = situation == Vessel.Situations.SPLASHED;
+      HoldAsPuppet(v);
+      PlaceAt(v, body, Frames.Vec(k.Position), Frames.Vec(k.Velocity), Frames.FromProto(k.Rotation), Planetarium.GetUniversalTime());
     }
   }
 }

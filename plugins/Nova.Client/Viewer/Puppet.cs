@@ -1,0 +1,385 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using Nova.Client.Viewer;
+using UnityEngine;
+using P = Nova.Protocol.Control;
+using R = Nova.Protocol.Realtime;
+
+namespace Nova.Client {
+
+  // Runs the viewer first in every frame (DefaultExecutionOrder −10000,
+  // before stock's own Updates): the scene's structure brought up to date
+  // from the control channel, then every puppet placed and KSP's UT set
+  // from the real-time channel's playout, then the player's input sent.
+  // Added to NovaClient's own object, which lives for the whole game.
+  [DefaultExecutionOrder(-10000)]
+  sealed class ViewerDriver : MonoBehaviour {
+    void Update() {
+      NovaClient nova = NovaClient.Instance;
+      if (nova != null) nova.ViewerUpdate();
+    }
+
+    void LateUpdate() {
+      NovaClient nova = NovaClient.Instance;
+      if (nova != null) nova.ViewerLate();
+    }
+  }
+
+  // KSP as a viewer (specs/architecture.md §5.11, D31; design 2026-12-17
+  // server physics §5.7; the viewer notes, docs/research/2026-12-17-ksp-as-
+  // networked-viewer.md): every materialised vessel is a puppet, held
+  // packed with stock's own placement and orbit updates off, placed each
+  // frame from the server's stream; the flown one predicted ahead of it
+  // (Prediction); KSP's UT set to the playout's, so the bodies, the map
+  // view and the navball follow the server's clock.
+  //
+  // The frame rule: a pose is in the server's inertial frame at its own UT.
+  // It is turned to body-fixed at that UT, then back by the meridian KSP
+  // draws the body at, and mapped into Unity's world by Frames (the axis
+  // swap and Planetarium's inverse rotation), relative to body.position,
+  // which is read fresh each frame: so floating-origin shifts and
+  // Krakensbane cannot leave a puppet behind, and the ground under it is
+  // where the server's is whatever the two clocks say.
+  //
+  // Pause and warp are the server's (SetPaused, SetWarp; Patches.cs 38-39):
+  // stock's warp keys and buttons ask, and stock's warp display follows the
+  // rate the snapshots carry. While KSP is paused nothing is sent or drawn;
+  // when it resumes the clocks restart (Playout.Restart): the server's time
+  // stood while the wall ran on.
+  public sealed partial class NovaClient {
+    Realtime realtime;
+    readonly Playout playout = new Playout();
+    Prediction prediction;
+    readonly List<Arrival> arrivals = new List<Arrival>();
+    readonly List<uint> drawnIds = new List<uint>();
+    long restartsSeen;
+    bool viewerPaused;
+    // The warp rate stock's display was last set to from the snapshots.
+    double warpShown = 1;
+    // Set while stock's warp is moved to follow the server's.
+    public bool FollowingWarp { get; private set; }
+
+    // TEST HOOKS ONLY (op=input): the player's input to send instead of
+    // stock's (pitch, yaw, roll, x, y, z in the wire's axes), until cleared.
+    double[] inputOverride;
+
+    // What each puppet was last placed at, for op=placement.
+    sealed class Placed {
+      public uint Body;
+      public double Ut;
+      public Vector3d Inertial;
+      public PoseMode Mode;
+    }
+    readonly Dictionary<uint, Placed> lastPlaced = new Dictionary<uint, Placed>();
+    // Read back from stock in LateUpdate (op=placement).
+    readonly Dictionary<uint, Dictionary<string, object>> readBack = new Dictionary<uint, Dictionary<string, object>>();
+
+    // The real-time channel for this Welcome: the same host as the control
+    // connection, its port and key from the Welcome.
+    void OpenRealtime(P.Welcome w) {
+      if (w.RealtimePort == 0) {
+        Log.Warn("the server gave no real-time channel: nothing will move");
+        return;
+      }
+      if (realtime == null) {
+        realtime = new Realtime(new IPEndPoint(connection.RemoteAddress, (int)w.RealtimePort), w.SessionKey, epoch);
+        prediction = new Prediction(playout, realtime.Sent, MuOf);
+      } else {
+        realtime.NewSession(w.SessionKey, epoch);
+      }
+      Log.Info("real-time channel to " + connection.RemoteAddress + ":" + w.RealtimePort);
+    }
+
+    void CloseRealtime() {
+      if (realtime != null) realtime.Dispose();
+      realtime = null;
+    }
+
+    // A body's μ by the snapshots' index (KSP's own, as the install
+    // reported); negative for one KSP does not have.
+    static double MuOf(uint body) =>
+      FlightGlobals.Bodies != null && body < FlightGlobals.Bodies.Count ? FlightGlobals.Bodies[(int)body].gravParameter : -1;
+
+    // A new timeline (ResetTimeline): the playout and the samples sent are
+    // the old one's.
+    void ViewerTimeline(uint e) {
+      playout.SetEpoch(e);
+      if (realtime != null) realtime.Epoch = e;
+      lastPlaced.Clear();
+    }
+
+    // ---- Each frame ---------------------------------------------------------
+
+    internal void ViewerUpdate() {
+      // The control channel first: directives and PartUpdates that came
+      // before the snapshots placed now.
+      Drain();
+      if (!Active || realtime == null) return;
+      bool flight = HighLogic.LoadedSceneIsFlight;
+      if (flight) {
+        RunDirectives();
+        Converge();
+        RunDirectives();
+        FollowActive();
+        MirrorControl();
+      }
+      double now = Clock.Now();
+      arrivals.Clear();
+      realtime.Drain(arrivals);
+      bool paused = flight && FlightDriver.Pause;
+      if (paused) {
+        // Nothing is ticked, sent or drawn.
+        viewerPaused = true;
+        return;
+      }
+      if (viewerPaused) {
+        viewerPaused = false;
+        RestartClocks();
+      }
+      if (!HighLogic.LoadedSceneHasPlanetarium || sceneLoading || !desiredApplied) {
+        foreach (Arrival a in arrivals) playout.Observe(a.Snapshot, a.At);
+        realtime.Ping();
+        return;
+      }
+
+      foreach (KeyValuePair<uint, P.VesselControlState> kv in controlStates) prediction.Sas[kv.Key] = kv.Value.Sas;
+      drawnIds.Clear();
+      if (flight) foreach (LiveVessel lv in live.Values) if (lv.Vessel != null) drawnIds.Add(lv.Id);
+      uint flown = flight ? serverActive : 0;
+      Dictionary<uint, Drawn> drawn = playout.Frame(now, arrivals, drawnIds, prediction, flown);
+      if (playout.Restarts != restartsSeen) {
+        restartsSeen = playout.Restarts;
+        realtime.Forget();
+        prediction.Restart();
+      }
+
+      // KSP's UT is the playout's.
+      double ut = playout.UtAt(playout.Tau);
+      if (Num.IsFinite(ut)) {
+        Planetarium.SetUniversalTime(ut);
+        // Outside flight stock does not turn the bodies; in flight they
+        // are drawn at this UT.
+        if (flight) Planetarium.fetch.UpdateCBs();
+      }
+      R.Snapshot newest = playout.Newest;
+      if (newest != null) FollowWarp(newest.WarpRate);
+
+      if (flight) {
+        OrbitPhysicsManager.HoldVesselUnpack(2);
+        foreach (LiveVessel lv in live.Values) {
+          if (lv.Vessel == null || lv.Vessel.state == Vessel.State.DEAD) continue;
+          HoldAsPuppet(lv.Vessel);
+          if (drawn.TryGetValue(lv.Id, out Drawn d) && d.Revision == lv.Revision) Place(lv, d);
+        }
+      }
+      SendInput(now, flown);
+    }
+
+    // The server's clock starts again after holding: what was measured of
+    // it, and the samples sent for it, are of another clock.
+    void RestartClocks() {
+      playout.Restart();
+      restartsSeen = playout.Restarts;
+      if (realtime != null) realtime.Forget();
+      if (prediction != null) prediction.Restart();
+    }
+
+    // Stock's own handling of a vessel kept off a puppet, every frame:
+    // packed (on rails), its orbit and its placement on rails not stock's.
+    static void HoldAsPuppet(Vessel v) {
+      if (v.loaded && !v.packed) v.GoOnRails();
+      if (v.precalc != null) {
+        v.precalc.updateOrbit = false;
+        v.precalc.railsSetPosRot = false;
+      }
+    }
+
+    // The meridian KSP draws `body` at now, radians.
+    static double DrawnMeridian(CelestialBody body) =>
+      body.rotates && body.rotationPeriod != 0.0 ? body.rotationAngle * Math.PI / 180.0 : Frames.MeridianAngle(body, Planetarium.GetUniversalTime());
+
+    // Put a puppet where the frame rule says `d` is.
+    void Place(LiveVessel lv, Drawn d) {
+      Vessel v = lv.Vessel;
+      if (FlightGlobals.Bodies == null || d.Body >= FlightGlobals.Bodies.Count) return;
+      CelestialBody body = FlightGlobals.Bodies[(int)d.Body];
+      Vector3d inertial = new Vector3d(d.Pose.Position.X, d.Pose.Position.Y, d.Pose.Position.Z);
+      Vector3d velocity = new Vector3d(d.Pose.Velocity.X, d.Pose.Velocity.Y, d.Pose.Velocity.Z);
+      Quat q = d.Pose.Rotation;
+      PlaceAt(v, body, inertial, velocity, new Frames.Quat(q.X, q.Y, q.Z, q.W), d.Ut);
+      lastPlaced[lv.Id] = new Placed { Body = d.Body, Ut = d.Ut, Inertial = inertial, Mode = d.Mode };
+      stats.Placements++;
+    }
+
+    // Place `v` at an inertial position, velocity and attitude of the
+    // server's frame at `ut`: body-fixed at `ut`, turned to the meridian
+    // KSP draws, into the world from body.position. Its orbit is set from
+    // the same state, so that the map view, the navball and stock's
+    // situation follow; its surface coordinates likewise.
+    static void PlaceAt(Vessel v, CelestialBody body, Vector3d inertial, Vector3d velocity, Frames.Quat rotation, double ut) {
+      double turn = DrawnMeridian(body) - Frames.MeridianAngle(body, ut);
+      Vector3d rel = Frames.DirectionToWorld(Frames.RotateZ(inertial, turn));
+      Vector3d world = body.position + rel;
+      Quaternion rot = Frames.RotationToWorld(Frames.Quat.AboutZ(turn) * rotation);
+      v.SetRotation(rot, false);
+      v.SetPosition(world, true);
+      Vector3d vel = Frames.DirectionToWorld(Frames.RotateZ(velocity, turn));
+      if (v.orbitDriver != null) {
+        v.orbit.UpdateFromStateVectors(rel.xzy, vel.xzy, body, Planetarium.GetUniversalTime());
+        v.orbitDriver.pos = rel;
+        v.orbitDriver.vel = vel;
+      }
+      body.GetLatLonAlt(world, out double latitude, out double longitude, out double altitude);
+      v.latitude = latitude;
+      v.longitude = longitude;
+      v.altitude = altitude;
+      v.srfRelRotation = Quaternion.Inverse(body.bodyTransform.rotation) * rot;
+    }
+
+    // ---- Input ---------------------------------------------------------------
+
+    // The player's controls for the flown vessel, tagged with the tick they
+    // are for and sent with the three before them (architecture §5.1); a
+    // packet with none where nothing is flown.
+    void SendInput(double now, uint flown) {
+      ulong? tick = Realtime.Tag(playout, now);
+      if (flown == 0 || tick == null || !HighLogic.LoadedSceneIsFlight || !live.ContainsKey(flown)) {
+        realtime.Ping();
+        return;
+      }
+      realtime.Send(ReadInput(tick.Value, flown));
+    }
+
+    // The player's input for the active vessel (specs/design/control.md
+    // CTL-6): stock's raw input state, before fly-by-wire, less its trims
+    // (Nova has no trim yet). Pitch, yaw and roll are stock's own. KSP's
+    // translation state is turned into the control point's protocol axes
+    // (proto/nova_realtime.proto ControlSample; the control point is the
+    // vessel's reference transform, MirrorControl). Read from
+    // FlightInputHandler and ModuleRCS: stock pushes the vessel the way
+    // opposite to ReferenceTransform.rotation * (X, Z, Y), and the keys give
+    //   TRANSLATE_RIGHT X = -1, toward the reference's Unity +x;
+    //   TRANSLATE_UP    Y = +1, toward its Unity -z (KSP's dorsal side);
+    //   TRANSLATE_FWD   Z = -1, toward its Unity +y (the nose).
+    // The wire's x, y, z are along the reference's protocol +x, +y, +z,
+    // which are Unity's +x, +z, +y: so x = -X, y = -Y, z = -Z. The
+    // protocol's +y (Unity's +z) is KSP's ventral side: the up key is y < 0.
+    R.ControlSample ReadInput(ulong tick, uint vessel) {
+      FlightCtrlState input = FlightInputHandler.state;
+      var s = new R.ControlSample { Tick = tick, Vessel = vessel, Throttle = input.mainThrottle };
+      if (inputOverride != null) {
+        s.Pitch = (float)inputOverride[0];
+        s.Yaw = (float)inputOverride[1];
+        s.Roll = (float)inputOverride[2];
+        s.X = (float)inputOverride[3];
+        s.Y = (float)inputOverride[4];
+        s.Z = (float)inputOverride[5];
+        return s;
+      }
+      s.Pitch = input.pitch - input.pitchTrim;
+      s.Yaw = input.yaw - input.yawTrim;
+      s.Roll = input.roll - input.rollTrim;
+      s.X = -input.X;
+      s.Y = -input.Y;
+      s.Z = -input.Z;
+      return s;
+    }
+
+    // ---- Pause and warp: the server's -------------------------------------------
+
+    // The player paused or resumed (FlightDriver.SetPause, Patches.cs 38):
+    // the server's clock is asked to stop or run.
+    bool askedPaused;
+    internal void AskPaused(bool paused) {
+      askedPaused = paused;
+      Send("set_paused", new P.Command { SetPaused = new P.SetPaused { Paused = paused } });
+    }
+
+    // A new scene: stock's warp starts at 1x, and a pause asked for in the
+    // scene left (its menu's way out) is over.
+    void ViewerSceneReady() {
+      warpShown = 1;
+      if (askedPaused && !FlightDriver.Pause) AskPaused(false);
+    }
+
+    // The player asked stock for a warp rate (TimeWarp.setRate, Patches.cs
+    // 39): the server is asked; stock's display follows the snapshots.
+    internal void AskWarp(double rate) =>
+      Send("set_warp", new P.Command { SetWarp = new P.SetWarp { Rate = rate } },
+        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot warp: " + r.Message); });
+
+    static readonly System.Reflection.MethodInfo StockSetRate =
+      HarmonyLib.AccessTools.Method(typeof(TimeWarp), "setRate", new[] { typeof(int), typeof(bool), typeof(bool), typeof(bool), typeof(bool) });
+
+    // Stock's warp display set to the server's rate: physics warp up to
+    // 4x, rails warp above, the nearest of stock's rates at or below it.
+    void FollowWarp(double rate) {
+      if (rate == warpShown || TimeWarp.fetch == null || !(rate > 0)) return;
+      warpShown = rate;
+      TimeWarp tw = TimeWarp.fetch;
+      bool physics = rate > 1 && rate <= 4.0 + 1e-9;
+      float[] rates = physics ? tw.physicsWarpRates : tw.warpRates;
+      int index = 0;
+      for (int i = 0; i < rates.Length; i++) if (rates[i] <= rate + 1e-6) index = i;
+      FollowingWarp = true;
+      try {
+        tw.Mode = physics ? TimeWarp.Modes.LOW : TimeWarp.Modes.HIGH;
+        StockSetRate.Invoke(tw, new object[] { index, true, false, true, false });
+      } catch (Exception e) {
+        Log.Warn("could not show the server's warp of " + rate + "x: " + e.Message);
+      } finally {
+        FollowingWarp = false;
+      }
+    }
+
+    // ---- Read back (op=placement) ----------------------------------------------
+
+    // After everything else ran this frame (stock's vessel code, the
+    // camera, the floating origin): where stock has each puppet's root
+    // part, as latitude, longitude and altitude, against where the pose it
+    // was placed from is at its UT (Frames.Surface): the frame rule
+    // checked end to end (Task 16's nova-placement).
+    internal void ViewerLate() {
+      if (!Active || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return;
+      Observe();
+      foreach (LiveVessel lv in live.Values) {
+        Vessel v = lv.Vessel;
+        if (v == null || v.state == Vessel.State.DEAD || v.rootPart == null || !lastPlaced.TryGetValue(lv.Id, out Placed p)) continue;
+        if (FlightGlobals.Bodies == null || p.Body >= FlightGlobals.Bodies.Count) continue;
+        CelestialBody body = FlightGlobals.Bodies[(int)p.Body];
+        Vector3d at = v.rootPart.transform.position;
+        double lat = body.GetLatitude(at), lon = body.GetLongitude(at), alt = body.GetAltitude(at);
+        Frames.Surface(body, p.Inertial, p.Ut, out double tLat, out double tLon, out double tAlt);
+        // The distance between the two on the body, metres.
+        Vector3d a = body.GetRelSurfacePosition(lat, lon, alt), b = body.GetRelSurfacePosition(tLat, tLon, tAlt);
+        readBack[lv.Id] = new Dictionary<string, object> {
+          ["vessel"] = lv.Id,
+          ["ut"] = p.Ut,
+          ["scene_ut"] = Planetarium.GetUniversalTime(),
+          ["mode"] = p.Mode.ToString(),
+          ["latitude"] = lat, ["longitude"] = lon, ["altitude"] = alt,
+          ["server_latitude"] = tLat, ["server_longitude"] = tLon, ["server_altitude"] = tAlt,
+          ["error_m"] = (a - b).magnitude,
+          ["packed"] = v.packed,
+          ["frame"] = Time.frameCount,
+        };
+      }
+    }
+
+    object HookPlacement() {
+      var list = new List<object>();
+      foreach (Dictionary<string, object> r in readBack.Values) list.Add(r);
+      return new Dictionary<string, object> {
+        ["vessels"] = list,
+        ["placements"] = stats.Placements,
+        ["delay_ms"] = playout.Delay * 1e3,
+        ["lead_ms"] = playout.Lead * 1e3,
+        ["restarts"] = playout.Restarts,
+        ["received"] = playout.Received,
+        ["malformed"] = realtime != null ? realtime.Malformed : 0,
+        ["flown_fallback"] = prediction != null && serverActive != 0 ? prediction.Fallback(serverActive) : null,
+      };
+    }
+  }
+}

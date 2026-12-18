@@ -77,10 +77,11 @@ namespace Nova.Client {
   //         makes the change, at the instant of the crossing, and sends the
   //         orbit on the other side (SetOrbit). A vessel under physics is
   //         left to stock: where it is, is KSP's to say.
-  //    17.  Vessel.CheckKill, for a ghost: stock destroys a vessel on rails
-  //         that is in more than a kilopascal of atmosphere. What becomes of
-  //         a vessel in the background is the server's to decide (it
-  //         destroys one that reaches the surface).
+  //    17.  Vessel.CheckKill, for any vessel of the server's (a ghost or a
+  //         puppet): stock destroys a vessel on rails that is in more than a
+  //         kilopascal of atmosphere, and every puppet is on rails. What
+  //         becomes of a vessel is the server's to decide (it destroys one
+  //         that reaches the ground too fast).
   //    18-19. SpaceTracking.OnVesselDeleteConfirm / OnRecoverConfirm: the
   //         tracking station's Terminate and Recover, once the player has
   //         confirmed. They become the Terminate and Recover commands; the
@@ -216,6 +217,19 @@ namespace Nova.Client {
   //         rigid body has no angular drag, stock's stand-in for the
   //         damping the model makes. A physicsless part shares its
   //         parent's body, whose own pass sets that.
+  //
+  // J. The clock is the server's (specs/architecture.md §6, D30).
+  //    38.  FlightDriver.SetPause: the pause menu (Esc) and everything else
+  //         that pauses the flight. The server is asked to stop or run its
+  //         clock (SetPaused); stock pauses as before, so its menu shows.
+  //         While paused the viewer sends and draws nothing, and restarts
+  //         its clocks when the game resumes (Viewer/Puppet.cs).
+  //    39.  TimeWarp.setRate (private): the one funnel under stock's warp
+  //         keys, its warp buttons and its automatic changes of rate, in
+  //         every scene. The rate asked for becomes SetWarp and stock's
+  //         rate stays as it is; stock's display is moved to the rate the
+  //         snapshots carry by the viewer (FollowWarp), the only caller let
+  //         through.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -394,7 +408,29 @@ namespace Nova.Client {
 
     [HarmonyPatch(typeof(Vessel), nameof(Vessel.CheckKill))]
     static class CheckKill {
-      static bool Prefix(Vessel __instance) => !(InCharge && NovaClient.Instance.IsGhost(__instance));
+      static bool Prefix(Vessel __instance) => !(InCharge && NovaClient.Instance.Knows(__instance));
+    }
+
+    // J. The clock is the server's.
+    [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.SetPause))]
+    static class SetPause {
+      static void Prefix(bool pauseState) {
+        if (InCharge && FlightDriver.Pause != pauseState) NovaClient.Instance.AskPaused(pauseState);
+      }
+    }
+
+    [HarmonyPatch(typeof(TimeWarp), "setRate", new[] { typeof(int), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
+    static class WarpRate {
+      static bool Prefix(TimeWarp __instance, int rateIdx, ref bool __result) {
+        if (!InCharge || NovaClient.Instance.FollowingWarp) return true;
+        float[] rates = __instance.Mode == TimeWarp.Modes.LOW ? __instance.physicsWarpRates : __instance.warpRates;
+        if (rates != null && rates.Length > 0) {
+          int i = Math.Max(0, Math.Min(rates.Length - 1, rateIdx));
+          NovaClient.Instance.AskWarp(rates[i]);
+        }
+        __result = false;
+        return false;
+      }
     }
 
     [HarmonyPatch(typeof(SpaceTracking), "OnVesselDeleteConfirm")]

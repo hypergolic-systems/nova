@@ -39,6 +39,10 @@ namespace Nova.ViewerCases {
       Run("interpolation, each truth tick from its neighbours", () => Cases.LeaveOneOut(stream));
       Run("the recorded stream played out at 60 frames a second", () => Cases.Replay(stream));
       Run("samples tagged to arrive before their tick", () => Cases.Tags(stream));
+      Run("the flown vessel predicted as the server later had it", () => Cases.Predicted(stream));
+      Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
+      Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
+      Run("a pause restarts the clocks", Cases.Pause);
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
       Run("a new timeline within one frame holds nothing of the old", Cases.EpochInFrame);
@@ -74,14 +78,17 @@ namespace Nova.ViewerCases {
   }
 
   // The recorded stream (tools/scripted-client/src/recording.rs): records
-  // of a kind byte (1 received, 2 truth, 3 sent), an f64 time and a u32
-  // length, little-endian, then the protobuf.
+  // of a kind byte (1 received, 2 truth, 3 sent, 4 a body), an f64 time and
+  // a u32 length, little-endian, then the protobuf (for a body, its index
+  // as a u32 and its μ as an f64).
   sealed class Stream {
     public readonly List<Arrival> Received = new List<Arrival>();
     // Every snapshot the server sent, by tick.
     public readonly SortedDictionary<ulong, Snapshot> Truth = new SortedDictionary<ulong, Snapshot>();
     public readonly List<KeyValuePair<double, ClientPacket>> Sent = new List<KeyValuePair<double, ClientPacket>>();
     public uint Vessel;
+    // Each body's μ the client knew, by index.
+    public readonly Dictionary<uint, double> Mu = new Dictionary<uint, double>();
 
     public static Stream Read(string path) {
       byte[] b = File.ReadAllBytes(path);
@@ -109,6 +116,11 @@ namespace Nova.ViewerCases {
           }
           case 3: {
             using (var m = new MemoryStream(bytes)) s.Sent.Add(new KeyValuePair<double, ClientPacket>(at, ProtoBuf.Serializer.Deserialize<ClientPacket>(m)));
+            break;
+          }
+          case 4: {
+            if (n != 12) throw new InvalidDataException("a body record of " + n + " bytes");
+            s.Mu[BitConverter.ToUInt32(bytes, 0)] = BitConverter.ToDouble(bytes, 4);
             break;
           }
           default: throw new InvalidDataException("a record of kind " + kind);
@@ -267,6 +279,149 @@ namespace Nova.ViewerCases {
       if (checkedN < 50) return F("only {0} packets echoed", checkedN);
       if (late > checkedN / 100) return F("{0} of {1} late", late, checkedN);
       return rustOff == 0 ? null : F("{0} tags more than a tick from the Rust's", rustOff);
+    }
+
+    // Architecture §5.11, design §8 (prediction within 0.01°): the recorded
+    // client predicted again, in C#. The stream's received snapshots and
+    // sent packets are taken in the order they happened; after each packet
+    // (a frame) the flown vessel is predicted to the tick boundary at or
+    // before the prediction clock (wall + baseline + lead), from the newest
+    // snapshot and the samples sent, as the Rust test did; every such
+    // prediction is compared with the server's snapshot of that tick. Bound:
+    // 0.01° and 5 cm. While the newest model is supply-limited (issue #222:
+    // the wheel's store ran dry in the recording) nothing is predicted; the
+    // recording passes through that and out again, and prediction comes
+    // back.
+    public static string Predicted(Stream st) {
+      var p = new Playout();
+      var sent = new SortedList<ulong, ControlSample>();
+      var pr = new Prediction(p, sent, b => st.Mu.TryGetValue(b, out double m) ? m : -1);
+      if (!st.Mu.ContainsKey(1)) return "the recording names no body";
+      int next = 0, compared = 0, limited = 0, after = 0, contact = 0;
+      double worstDeg = 0, worstM = 0;
+      foreach (KeyValuePair<double, ClientPacket> e in st.Sent) {
+        while (next < st.Received.Count && st.Received[next].At <= e.Key) { p.Observe(st.Received[next].Snapshot, st.Received[next].At); next++; }
+        foreach (ControlSample c in e.Value.Samples) sent[c.Tick] = c;
+        if (!p.HasBaseline || p.Newest == null) continue;
+        ulong tick = (ulong)Math.Floor((e.Value.ClientTime + p.Baseline + p.Lead) / Dt);
+        if (tick <= p.Newest.Tick) continue;
+        bool ok = pr.PredictTick(st.Vessel, tick, out Pose pose);
+        ResponseModel model = p.Newest.Response;
+        if (model != null && model.SupplyLimited) {
+          limited++;
+          if (ok) return "predicted from a supply-limited model at tick " + tick;
+        }
+        if (model != null && model.Contact) contact++;
+        if (!ok || !st.Truth.TryGetValue(tick, out Snapshot t)) continue;
+        if (limited > 0) after++;
+        Pose truth = Playout.PoseOf(Stream.Motion(t, st.Vessel));
+        worstDeg = Math.Max(worstDeg, pose.Rotation.AngleTo(truth.Rotation) * 180 / Math.PI);
+        worstM = Math.Max(worstM, (pose.Position - truth.Position).Length);
+        compared++;
+      }
+      Console.WriteLine(F("     {0} predictions compared: worst {1:E2}°, {2:E2} m; {3} frames supply-limited, {4} predictions after", compared, worstDeg, worstM, limited, after));
+      if (contact > 0) return "in orbit, the vessel touched something";
+      if (compared < 100) return F("only {0} predictions compared", compared);
+      if (limited == 0) return "the recording never ran a supply dry";
+      if (after < 30) return F("prediction came back only {0} times after the supply ran dry", after);
+      if (worstDeg > 0.01) return F("{0}° off", worstDeg);
+      return worstM <= 0.05 ? null : F("{0} m off", worstM);
+    }
+
+    // A flown vessel in orbit (Kerbin's μ, made up here) whose model turns
+    // it 50 N m per unit of pitch, its stick at 1 in the model.
+    static Snapshot Flown(bool contact, bool supplyLimited, float pitch) {
+      Snapshot s = Snap(10, 1, new VesselMotion {
+        Vessel = 5, StructureRevision = 1, Body = 1,
+        Position = new Vec3d { X = 700000 }, Velocity = new Vec3d { Y = 2200 },
+        Acceleration = new Vec3f(), Rotation = new Quatd { W = 1 }, AngularVelocity = new Vec3f(),
+      });
+      s.Response = new ResponseModel {
+        Vessel = 5, Mass = 1000, Inertia = new Vec3f { X = 100, Y = 100, Z = 100 }, InertiaAxes = new Quatf { W = 1 },
+        CentreOfMass = new Vec3f(), Force = new Vec3f(), Torque = new Vec3f(),
+        Contact = contact, SupplyLimited = supplyLimited,
+        Controls = new ControlSample { Pitch = pitch, Vessel = 5 },
+      };
+      s.Response.DTorqueDControls.Add(new Vec3f { X = 50 });
+      return s;
+    }
+
+    const double KerbinMu = 3.5316e12;
+
+    // Design §5.7, issue #222: the flown vessel is drawn from the playout
+    // while its model says it touches something or an actuator's supply
+    // limits it, and, with SAS on, while a sample crosses zero on a
+    // rotation axis against the model's controls; otherwise it is
+    // predicted, the samples sent for the ticks after the snapshot in
+    // force.
+    public static string PredictionFallback() {
+      string Try(bool contact, bool limited, bool sas, float sample, out Pose pose) {
+        var p = new Playout();
+        p.Observe(Flown(contact, limited, 1), 0);
+        var sent = new SortedList<ulong, ControlSample> { { 11, new ControlSample { Tick = 11, Pitch = sample, Vessel = 5 } } };
+        var pr = new Prediction(p, sent, b => KerbinMu);
+        pr.Sas[5] = sas;
+        return pr.PredictTick(5, 12, out pose) ? null : pr.Fallback(5) ?? "sas";
+      }
+      if (Try(true, false, false, 1, out _) == null) return "predicted in contact";
+      if (Try(false, true, false, 1, out _) == null) return "predicted while supply-limited";
+      if (Try(false, false, true, -1, out _) == null) return "predicted with SAS on and the stick crossing zero";
+      if (Try(false, false, true, 0, out _) == null) return "predicted with SAS on and the stick let go";
+      if (Try(false, false, true, 0.5f, out Pose same) != null) return "not predicted with SAS on and the stick on the same side";
+      if (Try(false, false, false, -1, out Pose free) != null) return "not predicted with SAS off";
+      if (!(free.AngularVelocity.X < 0)) return F("the sample sent did not turn it: {0}", free.AngularVelocity);
+      // Two ticks of 50 N m · (−1 − 1) on 100 kg m², from rest: −0.02 rad/s.
+      if (Math.Abs(free.AngularVelocity.X + 2 * Dt * 100 / 100) > 1e-9) return F("spun to {0}, not −0.04 rad/s", free.AngularVelocity.X);
+      // The model's own stick for the tick before the sample: +1 then −1.
+      return null;
+    }
+
+    // Through frames: the flown vessel is drawn Predicted ahead of the
+    // playout's clock (by the lead and the delay), the other vessel from
+    // the playout; in contact the flown one is played out too.
+    public static string PredictedFrame() {
+      foreach (bool contact in new[] { false, true }) {
+        var p = new Playout();
+        var sent = new SortedList<ulong, ControlSample>();
+        var pr = new Prediction(p, sent, b => KerbinMu);
+        Dictionary<uint, Drawn> d = null;
+        for (ulong tick = 1; tick <= 60; tick++) {
+          Snapshot s = Flown(contact, false, 0);
+          s.Tick = tick; s.ServerTime = tick * Dt; s.Ut = 1000 + tick * Dt;
+          s.Vessels[0].Position = new Vec3d { X = 700000, Y = 2200 * tick * Dt };
+          s.Vessels.Add(Moving(7, tick * Dt, 0));
+          d = p.Frame(tick * Dt + 0.05, new[] { new Arrival(s, tick * Dt + 0.05) }, new uint[] { 5, 7 }, pr, 5);
+        }
+        PoseMode want = contact ? PoseMode.Extrapolated : PoseMode.Predicted;
+        if (d[5].Mode != want && !(contact && d[5].Mode == PoseMode.Interpolated)) return F("flown vessel drawn {0} (contact {1})", d[5].Mode, contact);
+        if (!contact && !(d[5].Tau > d[7].Tau)) return "the prediction is not ahead of the playout";
+        if (d[7].Mode == PoseMode.Predicted) return "another vessel predicted";
+      }
+      return null;
+    }
+
+    // Architecture §6: across a pause the server sends nothing and its time
+    // stands. After it the tags are again a lead ahead of the server, not a
+    // pause's length further: at once when the client resumed it (Restart),
+    // after a second of arrivals when someone else did; a snapshot held up
+    // on the way, a burst behind it, restarts nothing.
+    public static string Pause() {
+      var p = new Playout();
+      for (ulong tick = 1; tick <= 100; tick++) p.Observe(Snap(tick, 1), tick * Dt + 0.03);
+      double Ahead(double wall, ulong tick) => (double)Realtime.Tag(p, wall).Value - tick;
+      double before = Ahead(100 * Dt + 0.03, 100);
+      for (ulong tick = 101; tick <= 160; tick++) p.Observe(Snap(tick, 1), tick * Dt + 5.03);
+      double after = Ahead(160 * Dt + 5.03, 160);
+      if (p.Restarts != 1) return F("{0} restarts after someone else's pause", p.Restarts);
+      if (Math.Abs(after - before) > 1) return F("tags {0} ticks ahead before the pause, {1} after", before, after);
+      for (ulong tick = 161; tick <= 185; tick++) p.Observe(Snap(tick, 1), 185 * Dt + 5.53);
+      for (ulong tick = 186; tick <= 300; tick++) p.Observe(Snap(tick, 1), tick * Dt + 5.03);
+      if (p.Restarts != 1) return "a late burst restarted the clocks";
+      p.Restart();
+      if (p.HasBaseline) return "a restart kept the baseline";
+      p.Observe(Snap(301, 1), 301 * Dt + 9.03);
+      double resumed = Ahead(301 * Dt + 9.03, 301);
+      return Math.Abs(resumed - before) <= 1 ? null : F("tags {0} ticks ahead before, {1} after a resume", before, resumed);
     }
 
     // ---- Made-up streams ----------------------------------------------------

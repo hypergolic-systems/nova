@@ -37,7 +37,8 @@ namespace Nova.Client {
     }
 
     // A materialised vessel is torn down by the server's say, not when
-    // stock finds it far away; packing and unpacking stay stock's.
+    // stock finds it far away; it is held packed as a puppet
+    // (Viewer/Puppet.cs, HoldAsPuppet).
     static void HoldAsMaterialised(Vessel vessel) {
       var ranges = new VesselRanges(vessel.vesselRanges);
       foreach (VesselRanges.Situation s in new[] { ranges.escaping, ranges.flying, ranges.landed, ranges.orbit, ranges.prelaunch, ranges.splashed, ranges.subOrbital }) {
@@ -123,17 +124,12 @@ namespace Nova.Client {
       FlightGlobals.fetch.SetVesselTarget(vessel, true);
     }
 
-    // The server's orbit for a vessel the scene holds, replacing KSP's own.
+    // The server's orbit for a ghost, replacing KSP's own. A materialised
+    // vessel is placed from the stream instead, its orbit with it.
     void OnSetOrbit(P.SetOrbit set) {
       stats.SetOrbits++;
-      if (set.Orbit == null) return;
-      Vessel v = null;
-      if (ghosts.TryGetValue(set.Vessel, out Vessel ghost)) v = ghost;
-      else if (live.TryGetValue(set.Vessel, out LiveVessel lv)) v = lv.Vessel;
-      if (v == null || v.state == Vessel.State.DEAD || v.orbitDriver == null) return;
-      // A vessel physics holds, or one standing on the ground, has no orbit
-      // to set: by the time this arrived it had come off rails again.
-      if (!v.packed || v.LandedOrSplashed) return;
+      if (set.Orbit == null || !ghosts.TryGetValue(set.Vessel, out Vessel v)) return;
+      if (v == null || v.state == Vessel.State.DEAD || v.orbitDriver == null || v.LandedOrSplashed) return;
       P.Orbit o = set.Orbit;
       CelestialBody before = v.orbitDriver.referenceBody;
       CelestialBody body = FlightGlobals.Bodies[(int)o.Body];
@@ -147,41 +143,18 @@ namespace Nova.Client {
       }
     }
 
-    // ---- What the server tells the player, and holds time warp to ---------
+    // ---- What the server tells the player --------------------------------
 
     readonly List<object> notices = new List<object>();
+    // Why the server holds its own warp below what the player asked for
+    // (proto/nova_control.proto, WarpLimit). The server lowers its own
+    // rate; stock's display follows the snapshots (Viewer/Puppet.cs).
     P.WarpLimit warpLimit;
-    int warpLowered;
 
     void OnNotice(P.Notice notice) {
       Log.Info("notice: " + notice.Text);
       notices.Add(new Dictionary<string, object> { ["text"] = notice.Text, ["ut"] = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0, ["scene"] = HighLogic.LoadedScene.ToString() });
       if (HighLogic.LoadedSceneIsGame) ScreenMessages.PostScreenMessage(notice.Text, 8f, ScreenMessageStyle.UPPER_CENTER);
-    }
-
-    // The greatest warp rate at which an event of a materialised vessel is
-    // passed (proto/nova_control.proto, WarpLimit).
-    const double EventRate = 50.0;
-
-    // Hold stock's time warp to the server's limit. An event is approached
-    // as stock's own warp-to approaches a time: the rate allowed is the one
-    // that would reach it in a second, so it steps down as the
-    // event nears and passes it at no more than EventRate.
-    void EnforceWarpLimit() {
-      if (warpLimit == null || TimeWarp.fetch == null || !HighLogic.LoadedSceneHasPlanetarium) return;
-      if (TimeWarp.WarpMode != TimeWarp.Modes.HIGH || TimeWarp.CurrentRateIndex <= 0) return;
-      float[] rates = TimeWarp.fetch.warpRates;
-      double rate = rates[TimeWarp.CurrentRateIndex];
-      double allowed = double.PositiveInfinity;
-      if (warpLimit.MaxRate > 0) allowed = warpLimit.MaxRate;
-      double remaining = warpLimit.Ut - Planetarium.GetUniversalTime();
-      if (warpLimit.Ut > 0 && remaining > 0) allowed = Math.Min(allowed, Math.Max(EventRate, remaining));
-      if (rate <= allowed) return;
-      int index = TimeWarp.CurrentRateIndex;
-      while (index > 0 && rates[index] > allowed) index--;
-      TimeWarp.SetRate(index, true, false);
-      warpLowered++;
-      Log.Info("time warp lowered from " + rate + "x to " + rates[index] + "x: " + warpLimit.Reason);
     }
   }
 }

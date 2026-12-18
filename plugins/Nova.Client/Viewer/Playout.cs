@@ -37,6 +37,16 @@ namespace Nova.Client.Viewer {
   //   baseline says a sample reaches the server, from the snapshots' echo
   //   of the newest client packet: the 99th percentile over 3 s, plus 1 ms,
   //   plus one input interval.
+  // - A clock that held (a pause: the server sends nothing while its clock
+  //   stands, and its time stands with it): the client that resumes calls
+  //   Restart; a pause it did not ask for is found when every arrival for
+  //   a second has an offset below the baseline by more than the snap, and
+  //   the statistics restart from them (Restarts counts both). Without it
+  //   the baseline, forgotten at 1 ms a second, would keep the tags and the
+  //   prediction a pause's length ahead. A snapshot merely late (a burst
+  //   follows it) is not a pause.
+  // - The flown vessel, given a Prediction, is drawn from it where it holds
+  //   and from the playout where it does not, the corrections the same.
   //
   // Times are seconds: `wall` on the client's monotonic clock (Clock.Now,
   // the receive thread's stamps), τ in server time (tick × 0.02 s). Not
@@ -55,6 +65,8 @@ namespace Nova.Client.Viewer {
     Capped,
     // Older than anything held: the oldest snapshot as it is.
     Held,
+    // The flown vessel, ahead of the stream (Prediction).
+    Predicted,
   }
 
   public struct Drawn {
@@ -62,6 +74,11 @@ namespace Nova.Client.Viewer {
     public PoseMode Mode;
     // The server time the pose is for, and the UT there.
     public double Tau, Ut;
+    // The structure revision of the motion it was drawn from: a client
+    // holding another structure for the vessel does not place it so.
+    public ulong Revision;
+    // The body its position is relative to (VesselMotion.body).
+    public uint Body;
   }
 
   // A snapshot and when it arrived, on the client's clock.
@@ -85,6 +102,9 @@ namespace Nova.Client.Viewer {
     public double HalfLife = 0.06;
     // How much of the past is kept to draw from, server seconds.
     public double Keep = 2.0;
+    // How long every arrival must be a pause's worth late before the
+    // statistics restart from them, seconds.
+    public double LowFor = 1.0;
   }
 
   public sealed class Playout {
@@ -111,11 +131,15 @@ namespace Nova.Client.Viewer {
     double playOffset;
     bool hasWall;
     double lastWall;
+    // Since when every arrival's offset has been below the baseline by more
+    // than the snap, and the highest of them.
+    bool low;
+    double lowSince, lowHigh;
     readonly Dictionary<uint, Correction> corrections = new Dictionary<uint, Correction>();
 
     // Statistics.
     public double Interval = PlayoutSettings.Dt, Spread, Lead, Delay;
-    public long Received, Stale, Duplicates, OutOfOrder, Snaps;
+    public long Received, Stale, Duplicates, OutOfOrder, Snaps, Restarts;
 
     public Playout(PlayoutSettings settings = null) {
       Settings = settings ?? new PlayoutSettings();
@@ -141,6 +165,20 @@ namespace Nova.Client.Viewer {
       epoch = e;
       buffer.Clear();
       corrections.Clear();
+    }
+
+    // The server's clock starts again after holding (the client resumed
+    // it): what was measured of it before is of another clock. The caller
+    // drops the samples it sent for it (Realtime.Sent) when Restarts moves.
+    public void Restart() {
+      hasBaseline = false;
+      arrivals.Clear();
+      echoes.Clear();
+      lastEcho = double.NaN;
+      low = false;
+      Lead = Settings.LeadUnknown;
+      Spread = 0;
+      Restarts++;
     }
 
     // A snapshot that arrived at `wall`, taken in (no frame drawn). False
@@ -169,6 +207,18 @@ namespace Nova.Client.Viewer {
       if (s.Epoch > epoch) NewEpoch(s.Epoch);
       Received++;
       double o = s.ServerTime - wall;
+      // The server's clock held: every offset since is lower by the pause.
+      if (hasBaseline && o < baseline - Settings.Snap) {
+        if (!low) { low = true; lowSince = wall; lowHigh = o; }
+        lowHigh = Math.Max(lowHigh, o);
+        if (wall - lowSince >= Settings.LowFor) {
+          double high = lowHigh;
+          Restart();
+          baseline = high; baselineAt = wall; hasBaseline = true;
+        }
+      } else {
+        low = false;
+      }
       if (!hasBaseline) {
         baseline = o; baselineAt = wall; hasBaseline = true;
       } else {
@@ -292,7 +342,8 @@ namespace Nova.Client.Viewer {
         double dt = (tau - ls.ServerTime) * Rate(ls);
         PoseMode mode = PoseMode.Extrapolated;
         if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
-        drawn = new Drawn { Pose = Carry(Find(ls, vessel), dt), Mode = mode, Tau = tau, Ut = ls.Ut + dt };
+        VesselMotion lm = Find(ls, vessel);
+        drawn = new Drawn { Pose = Carry(lm, dt), Mode = mode, Tau = tau, Ut = ls.Ut + dt, Revision = lm.StructureRevision, Body = lm.Body };
         return true;
       }
       // The latest snapshot at or before τ that has the vessel, and the
@@ -305,7 +356,8 @@ namespace Nova.Client.Viewer {
       }
       if (a < 0) {
         Snapshot fs = buffer[c];
-        drawn = new Drawn { Pose = PoseOf(Find(fs, vessel)), Mode = PoseMode.Held, Tau = tau, Ut = fs.Ut };
+        VesselMotion fm = Find(fs, vessel);
+        drawn = new Drawn { Pose = PoseOf(fm), Mode = PoseMode.Held, Tau = tau, Ut = fs.Ut, Revision = fm.StructureRevision, Body = fm.Body };
         return true;
       }
       Snapshot sa = buffer[a], sc = buffer[c];
@@ -316,7 +368,7 @@ namespace Nova.Client.Viewer {
         double dt = (tau - sa.ServerTime) * Rate(sa);
         PoseMode mode = PoseMode.Extrapolated;
         if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
-        drawn = new Drawn { Pose = Carry(ma, dt), Mode = mode, Tau = tau, Ut = sa.Ut + dt };
+        drawn = new Drawn { Pose = Carry(ma, dt), Mode = mode, Tau = tau, Ut = sa.Ut + dt, Revision = ma.StructureRevision, Body = ma.Body };
         return true;
       }
       double s = (tau - sa.ServerTime) / (sc.ServerTime - sa.ServerTime);
@@ -332,8 +384,26 @@ namespace Nova.Client.Viewer {
         Mode = PoseMode.Interpolated,
         Tau = tau,
         Ut = sa.Ut + s * h,
+        Revision = ma.StructureRevision,
+        Body = ma.Body,
       };
       return true;
+    }
+
+    // The UT at server time `tau`: between the snapshots around it, as the
+    // clock ran between them; past the newest, on at its rate for at most
+    // the extrapolation cap; before the oldest, the oldest's. NaN with no
+    // snapshot. KSP's UT follows it (architecture §5.11).
+    public double UtAt(double tau) {
+      if (buffer.Count == 0 || double.IsNaN(tau)) return double.NaN;
+      Snapshot last = buffer[buffer.Count - 1];
+      if (tau >= last.ServerTime) return last.Ut + Math.Min(tau - last.ServerTime, Settings.MaxExtrapolate) * Rate(last);
+      if (tau <= buffer[0].ServerTime) return buffer[0].Ut;
+      int c = 1;
+      while (buffer[c].ServerTime < tau) c++;
+      Snapshot a = buffer[c - 1], b = buffer[c];
+      double s = (tau - a.ServerTime) / (b.ServerTime - a.ServerTime);
+      return a.Ut + s * (b.Ut - a.Ut);
     }
 
     // Whether a snapshot just taken in breaks `vessel`'s motion at or
@@ -356,7 +426,10 @@ namespace Nova.Client.Viewer {
     // (each stamped when it arrived) taken in, the clock moved, and the
     // pose each of `vessels` is drawn at. A vessel no snapshot held has is
     // left out.
-    public Dictionary<uint, Drawn> Frame(double wall, IList<Arrival> got, IList<uint> vessels) {
+    public Dictionary<uint, Drawn> Frame(double wall, IList<Arrival> got, IList<uint> vessels) => Frame(wall, got, vessels, null, 0);
+
+    // As Frame, the vessel `flown` drawn from `prediction` where it holds.
+    public Dictionary<uint, Drawn> Frame(double wall, IList<Arrival> got, IList<uint> vessels, Prediction prediction, uint flown) {
       var result = new Dictionary<uint, Drawn>();
       double before = hasWall ? lastWall : double.NaN;
       var fresh = new List<Snapshot>();
@@ -372,20 +445,25 @@ namespace Nova.Client.Viewer {
       if (double.IsNaN(tau)) return result;
       Tau = tau;
       double dw = double.IsNaN(before) ? 0 : Math.Max(0, wall - before);
+      double ptau = prediction != null ? prediction.Clock(wall, dw) : double.NaN;
+      bool Raw(uint id, out Drawn d) {
+        if (prediction != null && id == flown && prediction.PredictAt(id, ptau, out d)) return true;
+        return Sample(id, tau, out d);
+      }
       // What the data held before this frame's draws at τ, for the vessels
       // whose last pose drawn new data could contradict.
       var old = new Dictionary<uint, Drawn>();
       foreach (uint id in vessels) {
-        if (corrections.TryGetValue(id, out Correction c) && c.Open && Sample(id, tau, out Drawn d)) old[id] = d;
+        if (corrections.TryGetValue(id, out Correction c) && c.Open && Raw(id, out Drawn d)) old[id] = d;
       }
       var held = new List<Snapshot>();
       foreach (Snapshot s in fresh) if (Insert(s)) held.Add(s);
       double k = Math.Exp(-Math.Log(2) * dw / Settings.HalfLife);
       foreach (uint id in vessels) {
-        if (!Sample(id, tau, out Drawn raw)) continue;
+        if (!Raw(id, out Drawn raw)) continue;
         if (!corrections.TryGetValue(id, out Correction c)) corrections[id] = c = new Correction();
         bool cut = false;
-        foreach (Snapshot s in held) if (CutAtOrBefore(s, id, tau)) { cut = true; break; }
+        foreach (Snapshot s in held) if (CutAtOrBefore(s, id, raw.Tau)) { cut = true; break; }
         if (cut) {
           c.Position = Vec3.Zero; c.Rotation = Vec3.Zero;
         } else if (old.TryGetValue(id, out Drawn b)) {

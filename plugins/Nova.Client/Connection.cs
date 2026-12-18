@@ -54,6 +54,10 @@ namespace Nova.Client {
       writer.Start();
     }
 
+    // The server's address on the control connection: its real-time
+    // channel is on the same host (Welcome.realtime_port).
+    public System.Net.IPAddress RemoteAddress => ((System.Net.IPEndPoint)tcp.Client.RemoteEndPoint).Address;
+
     public void Send(ClientToServer message) {
       if (failure != null || closing) return;
       try { outbox.Add(message); } catch (InvalidOperationException) { }

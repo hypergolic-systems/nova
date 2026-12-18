@@ -157,6 +157,14 @@ namespace Nova.Client.Viewer {
       SendPacket(sample.Tick);
     }
 
+    // A packet with no sample: the server learns where to send snapshots
+    // from it, and its echo measures the lead while nothing is flown.
+    public void Ping() => SendPacket();
+
+    // The samples sent are for no tick the server will run: its clock held
+    // (Playout.Restarts moved), or the client paused it.
+    public void Forget() => Sent.Clear();
+
     void SendPacket(ulong? newest = null) {
       byte[] bytes = Packet(SessionKey, epoch, Sent, newest, Clock.Now());
       try { socket.Send(bytes); } catch (SocketException) { } catch (ObjectDisposedException) { }

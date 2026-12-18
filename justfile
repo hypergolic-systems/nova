@@ -353,6 +353,12 @@ client-proto:
     rm -f plugins/Nova.Client/Generated/*.cs
     dotnet tool restore
     dotnet protogen --csharp_out=plugins/Nova.Client/Generated --proto_path=proto '+oneof=enum' nova.proto nova_control.proto nova_realtime.proto
+    # protogen (3.2 and 3.4 alike) gives each proto3 `optional` field, a
+    # oneof of its own, a Case property over a field it never declares
+    # (`__pbn___<name>`): those properties and their enums go. Presence is
+    # read with ShouldSerialize<Name>().
+    sed -i.orig -E '/OneofCase\)__pbn___[A-Za-z0-9_]+\.Discriminator;/,/^        }$/d' plugins/Nova.Client/Generated/*.cs
+    rm -f plugins/Nova.Client/Generated/*.orig
 
 client-build config="Release": client-proto
     dotnet build plugins/Nova.Client/Nova.Client.csproj -c {{config}}

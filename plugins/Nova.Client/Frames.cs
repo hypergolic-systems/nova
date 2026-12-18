@@ -157,16 +157,6 @@ namespace Nova.Client {
       };
     }
 
-    // The state vector that follows a vessel's orbit: its centre of mass,
-    // as KSP's own orbit for it has it at this UT (which KSP derived from
-    // its rigid bodies up to the moment it went on rails).
-    public static void OrbitState(Vessel vessel, P.OnRails into) {
-      double ut = Planetarium.GetUniversalTime();
-      OrbitState(vessel.orbit, ut, out Vector3d position, out Vector3d velocity);
-      into.OrbitPosition = Vec(position);
-      into.OrbitVelocity = Vec(velocity);
-    }
-
     // Where a stock orbit is at `ut`, in the protocol's frame. Orbit's own
     // vectors are in the frame that turns with the planetarium, axes
     // swapped: the same conversion as for a world vector.

@@ -27,20 +27,24 @@ namespace Nova.Client {
         // C# in KSP, as DevEval evaluates it (DevTools.cs).
         case "eval": return HookEval(args);
         case "vessels": return HookVessels();
-        // The player's input as the wire carries it (Controls: pitch, yaw,
-        // roll; x, y, z along the control point's protocol +x, +y, +z),
-        // sent instead of stock's until `clear=true`.
+        // The player's input as the wire carries it (ControlSample: pitch,
+        // yaw, roll; x, y, z along the control point's protocol +x, +y,
+        // +z), sent instead of stock's until `clear=true`.
         case "input": {
           if (Text(args, "clear", "false").ToLowerInvariant() == "true") {
             inputOverride = null;
             return true;
           }
-          inputOverride = new P.Controls {
-            Pitch = Number(args, "pitch", 0), Yaw = Number(args, "yaw", 0), Roll = Number(args, "roll", 0),
-            RcsTranslation = new P.Vec3d { X = Number(args, "x", 0), Y = Number(args, "y", 0), Z = Number(args, "z", 0) },
+          inputOverride = new[] {
+            Number(args, "pitch", 0), Number(args, "yaw", 0), Number(args, "roll", 0),
+            Number(args, "x", 0), Number(args, "y", 0), Number(args, "z", 0),
           };
           return true;
         }
+        // Each puppet as stock has it after the frame (latitude, longitude,
+        // altitude of its root part, read in LateUpdate) against where the
+        // pose it was placed from is at its UT, and the viewer's clocks.
+        case "placement": return HookPlacement();
         case "new_game": NewGame(Text(args, "title", "Harness")); return true;
         case "launch":
           launchRequestedAt = Time.realtimeSinceStartup;
@@ -50,7 +54,6 @@ namespace Nova.Client {
         case "quicksave": Quicksave(); return true;
         case "quickload": Quickload(); return true;
         case "revert": RevertToLaunch(); return true;
-        case "reset_measurements": stats.ResetMeasurements(); return true;
         case "watch":
           watches.Add(Convert.ToDouble(args["ut"], System.Globalization.CultureInfo.InvariantCulture));
           return true;
@@ -767,15 +770,11 @@ namespace Nova.Client {
         });
       return nodes;
     }
-    // Each vessel as read back from KSP straight after the last reconcile,
-    // and again at the end of that physics frame, which is the state the
-    // first FrameInput of the new timeline reports.
+    // Each vessel as read back from KSP straight after the last reconcile.
     readonly List<object> placed = new List<object>();
-    readonly List<object> placedAtFrameEnd = new List<object>();
-    bool capturePlacedAtFrameEnd;
 
-    static Dictionary<string, object> Sample(uint id, Vessel v, bool frameEnd) {
-      P.Kinematics k = Frames.Of(v, frameEnd);
+    static Dictionary<string, object> Sample(uint id, Vessel v) {
+      P.Kinematics k = Frames.Of(v);
       double mass = 0;
       if (v.loaded) foreach (Part part in v.parts) mass += (part.mass + part.resourceMass) * 1000.0;
       return new Dictionary<string, object> {
@@ -795,15 +794,9 @@ namespace Nova.Client {
       };
     }
 
-    // Called at the end of every physics frame in flight.
+    // Called at the end of every frame in flight (ViewerLate).
     void Observe() {
       double ut = Planetarium.GetUniversalTime();
-      if (capturePlacedAtFrameEnd) {
-        capturePlacedAtFrameEnd = false;
-        placedAtFrameEnd.Clear();
-        foreach (LiveVessel each in live.Values)
-          if (each.Vessel != null) placedAtFrameEnd.Add(Sample(each.Id, each.Vessel, true));
-      }
 
       foreach (KeyValuePair<uint, NovaPartModule> kv in NovaPartModule.Loaded) {
         double thrust = kv.Value.AppliedThrust;
@@ -817,7 +810,7 @@ namespace Nova.Client {
       if (lv == null) return;
       for (int i = watches.Count - 1; i >= 0; i--) {
         if (ut < watches[i]) continue;
-        Dictionary<string, object> sample = Sample(lv.Id, v, true);
+        Dictionary<string, object> sample = Sample(lv.Id, v);
         sample["wanted_ut"] = watches[i];
         samples.Add(sample);
         watches.RemoveAt(i);
@@ -859,10 +852,7 @@ namespace Nova.Client {
         ["ghosts_made"] = stats.GhostsMade,
         ["ghosts_removed"] = stats.GhostsRemoved,
         ["set_orbits"] = stats.SetOrbits,
-        ["on_rails_events"] = stats.OnRails,
-        ["off_rails_events"] = stats.OffRails,
         ["warp_limits"] = stats.WarpLimits,
-        ["warp_lowered"] = warpLowered,
         ["warp_limit_ut"] = warpLimit != null ? warpLimit.Ut : 0.0,
         ["warp_limit_rate"] = warpLimit != null ? warpLimit.MaxRate : 0.0,
         ["warp_limit_reason"] = warpLimit != null ? warpLimit.Reason : "",
@@ -876,30 +866,21 @@ namespace Nova.Client {
         ["warnings"] = Log.Warnings,
         ["errors"] = Log.Errors,
         ["ut"] = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0,
-        ["frames"] = stats.Frames,
-        ["stale_frames"] = stats.StaleFrames,
-        ["last_output_seq"] = (double)lastOutputSeq,
-        ["seq"] = (double)seq,
+        ["stale_updates"] = stats.StaleUpdates,
         ["part_outputs"] = stats.PartOutputs,
         ["outputs_held"] = outputs.Count,
-        ["event_failures"] = stats.EventFailures,
-        ["events_awaiting"] = awaiting.Count,
-        ["splits"] = stats.Splits,
-        ["superseded"] = stats.Superseded,
         ["separations_received"] = stats.SeparationsReceived,
         ["separations_executed"] = stats.SeparationsExecuted,
-        ["separations_applied"] = separationsApplied,
-        ["separations_waiting"] = pendingSeparations.Count,
+        ["destructions_received"] = stats.DestructionsReceived,
+        ["parts_destroyed"] = stats.PartsDestroyed,
+        ["directives_applied"] = directivesApplied,
+        ["directives_waiting"] = pendingDirectives.Count,
+        ["placements"] = stats.Placements,
+        ["warp_shown"] = warpShown,
         ["bytes_sent"] = connection != null ? connection.BytesSent : 0,
         ["bytes_received"] = connection != null ? connection.BytesReceived : 0,
-        ["frame_cost_mean_us"] = stats.CostMeanMicros,
-        ["frame_cost_max_us"] = stats.CostMaxMicros,
-        ["frame_cost_samples"] = stats.CostCount,
-        ["lag_mean_frames"] = stats.LagMean,
-        ["lag_max_frames"] = stats.LagMax,
         ["scene_to_ready_s"] = adoptedAt - sceneRequestedAt,
         ["launch_to_ready_s"] = launchRequestedAt > 0 && adoptedAt > launchRequestedAt ? adoptedAt - launchRequestedAt : -1.0,
-        ["launch_to_physics_s"] = launchRequestedAt > 0 && firstUnpackAt > launchRequestedAt ? firstUnpackAt - launchRequestedAt : -1.0,
         ["reconcile"] = new Dictionary<string, object> {
           ["count"] = stats.Reconciles,
           ["kept"] = stats.Kept,
@@ -922,7 +903,6 @@ namespace Nova.Client {
       Part held = HighLogic.LoadedSceneIsEditor ? EditorLogic.SelectedPart : null;
       result["held_part"] = held != null && held.partInfo != null ? held.partInfo.name : null;
       result["placed"] = new List<object>(placed.ToArray());
-      result["placed_at_frame_end"] = new List<object>(placedAtFrameEnd.ToArray());
       var commands = new Dictionary<string, object>();
       foreach (KeyValuePair<string, Dictionary<string, object>> kv in lastResults) commands[kv.Key] = kv.Value;
       result["commands"] = commands;
@@ -1034,7 +1014,6 @@ namespace Nova.Client {
         // The vessel KSP is flying, by its id; 0 if it is gone.
         ["ksp_active"] = FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.state != Vessel.State.DEAD ? FlightGlobals.ActiveVessel.persistentId : 0,
         ["server_active"] = serverActive,
-        ["limbo"] = limbo.Count,
       };
       return result;
     }

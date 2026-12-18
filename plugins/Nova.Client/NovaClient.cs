@@ -16,7 +16,7 @@ namespace Nova.Client {
   // runs the per-frame exchange. The world is the server's: what this holds
   // is the connection, the last output the server sent for each part, and
   // the correspondence between the server's vessels and the KSP objects
-  // standing for them.
+  // standing for them, which it places from the server's stream.
   //
   // Threads: everything here runs on Unity's main thread except starting
   // the server and connecting, which a worker does once, and the socket
@@ -24,8 +24,9 @@ namespace Nova.Client {
   // main thread only ever puts messages on a queue and takes them off one.
   //
   // The split into files is by concern: this one is lifecycle, messages and
-  // scenes; FrameExchange.cs is the physics frame; Reconciler.cs is §7;
-  // Editor.cs is §9.
+  // scenes; FrameExchange.cs is the parts' state and the structure
+  // directives; Viewer/Puppet.cs is every frame's drawing, the clock and
+  // input (§5.11); Reconciler.cs is §7; Editor.cs is §9.
   [KSPAddon(KSPAddon.Startup.Instantly, true)]
   public sealed partial class NovaClient : MonoBehaviour {
     public static NovaClient Instance { get; private set; }
@@ -79,6 +80,7 @@ namespace Nova.Client {
       definitions = Environment.GetEnvironmentVariable(ServerProcess.DefinitionsEnv);
       if (string.IsNullOrEmpty(definitions)) definitions = Path.Combine(Path.Combine(gameData, "Nova"), "Data");
       Patches.Install();
+      gameObject.AddComponent<ViewerDriver>();
       GameEvents.onLevelWasLoadedGUIReady.Add(OnSceneReady);
       SubscribeEditor();
 
@@ -159,6 +161,7 @@ namespace Nova.Client {
     void OnApplicationQuit() {
       quitting = true;
       UiHandoff.Withdraw();
+      CloseRealtime();
       if (connection != null) {
         ForwardLog(true);
         connection.Send(new P.ClientToServer { Goodbye = new P.Goodbye() });
@@ -245,12 +248,13 @@ namespace Nova.Client {
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
           UiHandoff.Publish(welcome);
+          OpenRealtime(welcome);
           break;
         case P.ServerToClient.KindOneofCase.Reject:
           Fail("nova-server refused the connection: " + message.Reject.Message);
           break;
-        case P.ServerToClient.KindOneofCase.Frame:
-          OnFrameOutput(message.Frame);
+        case P.ServerToClient.KindOneofCase.PartUpdates:
+          OnPartUpdates(message.PartUpdates);
           break;
         case P.ServerToClient.KindOneofCase.Result:
           if (commandCallbacks.TryGetValue(message.Result.Id, out var callback)) {
@@ -264,14 +268,14 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Reconcile:
           OnReconcile(message.Reconcile);
           break;
-        case P.ServerToClient.KindOneofCase.SnapshotRequest:
-          pendingSnapshots.Add(message.SnapshotRequest.Id);
-          break;
         case P.ServerToClient.KindOneofCase.SetOrbit:
           OnSetOrbit(message.SetOrbit);
           break;
         case P.ServerToClient.KindOneofCase.Separate:
           OnSeparate(message.Separate);
+          break;
+        case P.ServerToClient.KindOneofCase.DestroyParts:
+          OnDestroyParts(message.DestroyParts);
           break;
         case P.ServerToClient.KindOneofCase.SetActiveVessel:
           OnSetActiveVessel(message.SetActiveVessel);
@@ -571,15 +575,16 @@ namespace Nova.Client {
     void OnSceneReady(GameScenes scene) {
       sceneLoading = false;
       enteringGame = false;
+      if (Active) ViewerSceneReady();
       // Staging is drawn by Nova's UI in flight, where it is installed
       // (NovaUiPresent, EditorActions.cs).
       if (Active && scene == GameScenes.FLIGHT && NovaUiPresent) HideStockStaging();
     }
 
     // Bring KSP in line with the desired world: change scene if it is for
-    // another one, otherwise reconcile the live scene (in flight, from the
-    // physics frame only).
-    void Converge(bool physicsFrame) {
+    // another one, otherwise reconcile the live scene. Only from Update: a
+    // scene is only ever left from there.
+    void Converge() {
       if (desired == null || desiredApplied || !Active || sceneLoading) return;
       GameScenes want = ToKsp(desiredScene);
       if (want == GameScenes.LOADING) return;
@@ -587,7 +592,6 @@ namespace Nova.Client {
       // The flight scene anew, around a vessel that was not in it.
       bool fresh = want == GameScenes.FLIGHT && desired.FreshScene && loadedFrom != desired && HighLogic.LoadedScene == want;
       if (fresh) {
-        if (physicsFrame) return;
         if (freshAttempted == desired) {
           Log.Error("KSP did not load the flight scene anew; giving up on this desired world");
           desiredApplied = true;
@@ -598,11 +602,6 @@ namespace Nova.Client {
         return;
       }
       if (HighLogic.LoadedScene != want) {
-        // A scene is only ever left from Update. Asked for inside a physics
-        // frame, the load would let the rest of that frame run, in which
-        // stock marks the flight as ready again just before tearing it
-        // down, and its camera then starts up on destroyed objects.
-        if (physicsFrame) return;
         if (sceneAttempted == want) {
           Log.Error("KSP did not stay in scene " + want + " (it is in " + HighLogic.LoadedScene + "); giving up on this desired world");
           desiredApplied = true;
@@ -614,15 +613,8 @@ namespace Nova.Client {
       }
       if (want == GameScenes.FLIGHT) {
         if (!FlightGlobals.ready || FlightGlobals.ActiveVessel == null) return;
-        if (loadedFrom == desired) {
-          Adopt(desired);
-        } else {
-          // Kinematics are applied between physics steps. A paused game has
-          // none: resume it, as stock does on a quickload.
-          if (FlightDriver.Pause) FlightDriver.SetPause(false, false);
-          if (!physicsFrame) return;
-          ReconcileLive(desired);
-        }
+        if (loadedFrom == desired) Adopt(desired);
+        else ReconcileLive(desired);
         // The world names the vessel flown, unless a directive sent after
         // it has named another since.
         serverActive = activeAfterWorld ?? desired.ActiveVessel;
@@ -671,7 +663,6 @@ namespace Nova.Client {
       sceneLoading = true;
       sceneRequestedAt = Time.realtimeSinceStartup;
       live.Clear();
-      limbo.Clear();
       ghosts.Clear();
       ghostsFrom = null;
       loadedFrom = null;
@@ -688,9 +679,9 @@ namespace Nova.Client {
           desiredApplied = true;
           return;
         }
-        // KSP is the time master: the scene starts at KSP's own UT, unless
-        // the world is on a timeline KSP has not been on yet.
-        double ut = world.Epoch == epoch && HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : world.Ut;
+        // The server is the time master: the scene starts at its UT, and
+        // the playout carries KSP's on from there.
+        double ut = world.Ut;
         // Stock does this before every scene it loads vessels into; it is
         // internal to KSP's assembly. Before the Game is built: stock gives
         // a vessel another id as it reads it if the id is in use, and the
@@ -722,99 +713,21 @@ namespace Nova.Client {
 
     // ---- Unity ------------------------------------------------------------
 
-    // The physics frame is split in two with stock's TimingManager: messages
-    // are taken at the very start, so that modules see the newest output,
-    // and the frame is sent at the very end, after Planetarium and the
-    // bodies have moved to this frame's UT. Sent any earlier, a frame would
-    // pair this step's positions with the last step's clock and frames.
-    object timingManager;
-    static readonly PropertyInfo TimingInstance =
-      typeof(TimingManager).GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-
-    void HookPhysicsFrame() {
-      object current = TimingInstance?.GetValue(null, null);
-      if (current == null || ReferenceEquals(current, timingManager)) return;
-      timingManager = current;
-      TimingManager.FixedUpdateAdd(TimingManager.TimingStage.ObscenelyEarly, FixedEarly);
-      TimingManager.FixedUpdateAdd(TimingManager.TimingStage.BetterLateThanNever, FixedLate);
-      Log.Info("hooked the physics frame");
-    }
-
+    // Everything that moves is placed by ViewerDriver, first in the frame
+    // (Viewer/Puppet.cs); the rest of the client's work is here.
     void Update() {
       // Stock opens KSP.log before any mod loads; if it had not, ask again
       // for a while (it may also never open one: its logToFile is off).
       if (!kspLogOff && kspLogTries++ < 600) kspLogOff = LogForwarder.TurnOffKspLog(KspLogDestination());
-      HookPhysicsFrame();
       Drain();
       if (devEvals.Count > 0) RunDevEvals();
       ForwardLog(false);
       ShowFailure();
       ReportInstall();
-      RunSeparations();
-      Converge(false);
+      Converge();
       SyncEditor();
       PollEditorState();
-      EnforceWarpLimit();
       Pointer.Watch(this);
-      // A paused game has no physics frames; say so once, and answer any
-      // snapshot request.
-      if (Active && HighLogic.LoadedSceneIsFlight && FlightDriver.Pause && (!pauseReported || pendingSnapshots.Count > 0)) {
-        SendFrame(true);
-        pauseReported = true;
-      }
-    }
-
-    // Whether Planetarium advances UT between the two halves of the frame.
-    bool planetariumStepsAfterEarly = true;
-    double earlyUt = double.NaN;
-
-    // Start of the physics frame, before any stock FixedUpdate. A reconcile
-    // of the live scene happens here and nowhere else: every force stock
-    // computes in this frame (aerodynamics, gravity) is then computed from
-    // the placed state. Placed at the end of the frame instead, a vessel
-    // would take one step under forces that were worked out for where it
-    // was before, which is enough to set a reloaded rocket tumbling.
-    void FixedEarly() {
-      long start = Stopwatch.GetTimestamp();
-      Drain();
-      // What the part modules apply in this step is the newest output now.
-      appliedSeq = lastOutputSeq;
-      earlyUt = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : double.NaN;
-      if (HighLogic.LoadedSceneIsFlight) {
-        // In the order the server sent them: directives up to the one the
-        // waiting desired world includes, that world, then the rest.
-        RunSeparations();
-        Converge(true);
-        RunSeparations();
-        FollowActive();
-        MirrorControl();
-      }
-      earlyCost = Stopwatch.GetTimestamp() - start;
-    }
-
-    long earlyCost;
-
-    // End of the physics frame, after Planetarium and the bodies have moved
-    // to this frame's UT.
-    void FixedLate() {
-      long start = Stopwatch.GetTimestamp() - earlyCost;
-      earlyCost = 0;
-      if (!double.IsNaN(earlyUt) && HighLogic.LoadedSceneHasPlanetarium && !Planetarium.fetch.pause) {
-        bool after = Planetarium.GetUniversalTime() != earlyUt;
-        if (after != planetariumStepsAfterEarly) {
-          planetariumStepsAfterEarly = after;
-          Log.Info("Planetarium steps " + (after ? "after" : "before") + " the start of the physics frame");
-        }
-      }
-      if (Active) {
-        pauseReported = false;
-        if (HighLogic.LoadedSceneIsFlight) {
-          TrackFlight();
-          Observe();
-        }
-        SendFrame(false);
-      }
-      stats.AddFrameCost(Stopwatch.GetTimestamp() - start);
     }
   }
 

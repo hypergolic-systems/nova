@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Nova.ViewerCases: checks the client's real-time channel and playout
+    Nova.ViewerCases: checks the client's real-time channel, playout and prediction
     (plugins/Nova.Client/Viewer) against a snapshot stream recorded from a
     real nova-server through a lossy network (`just viewer-cases`; the
     stream is written by tools/scripted-client/tests/prediction.rs, format in
@@ -28,6 +28,7 @@
     <Compile Include="../Nova.Client/Viewer/Math.cs" Link="Client/Math.cs" />
     <Compile Include="../Nova.Client/Viewer/Playout.cs" Link="Client/Playout.cs" />
     <Compile Include="../Nova.Client/Viewer/Realtime.cs" Link="Client/Realtime.cs" />
+    <Compile Include="../Nova.Client/Viewer/Prediction.cs" Link="Client/Prediction.cs" />
     <Compile Include="../Nova.Client/Generated/nova_realtime.cs" Link="Client/nova_realtime.cs" />
   </ItemGroup>
 

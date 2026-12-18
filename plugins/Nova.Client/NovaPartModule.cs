@@ -59,14 +59,6 @@ namespace Nova.Client {
     Transform[] gimbalTransforms;
     Quaternion[] gimbalRest;
 
-    // Whether the part carries an actuator whose pose the server reads
-    // (proto/nova_control.proto VesselInput.poses): thrust, RCS or a
-    // gimbal. A reaction wheel is known by the torque it is sent
-    // (NovaClient.SendFrame).
-    public bool HasActuator =>
-      thrustTransforms != null && thrustTransforms.Length > 0 || rcsNozzles != null && rcsNozzles.Length > 0 ||
-      gimbalTransforms != null && gimbalTransforms.Length > 0;
-
     // Loaded parts by server id, for the client and the test hooks.
     public static readonly Dictionary<uint, NovaPartModule> Loaded = new Dictionary<uint, NovaPartModule>();
     uint registeredId;
