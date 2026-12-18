@@ -109,6 +109,9 @@ pub struct Physics {
     shapes: BTreeMap<VesselId, Shape>,
     /// How many times a vessel's parts were built for the physics.
     builds: u64,
+    /// Calls to [`Physics::sync`], one a physics step: the clock requests
+    /// for terrain expire by.
+    syncs: u64,
     /// The vessels whose motion the last step cut (design §5.4): a new
     /// body (a launch, a split, off rails) or an impact. A viewer does not
     /// interpolate across it.
@@ -492,7 +495,11 @@ impl Physics {
         let Some(b) = crate::trajectory::body(bodies, p.body).filter(|b| b.radius.is_finite() && b.radius > 0.0) else {
             return Err(crate::ground::Refusal::Unknown(format!("there is no body {}", p.body)));
         };
-        let grid = crate::ground::check_patch(p)?;
+        let mut grid = crate::ground::check_patch(p)?;
+        // The sea, on a body with one, is ground where it is higher.
+        if b.surface.ocean {
+            grid.raise_to_sea(b.radius);
+        }
         let asked = self.ground.asked.get(&p.request_id).filter(|w| w.disc.body == p.body).map(|w| w.disc);
         let disc = match asked {
             Some(d) => grid.disc_around(p.body, d.centre, b.radius).map(|g| crate::ground::Disc { radius_m: g.radius_m.min(d.radius_m), ..g }),
@@ -575,7 +582,7 @@ impl Physics {
         let (turn, spin) = planet(b, ut);
         let position = v3(k.position);
         let accel = if mass > 0.0 { shape.thrust_n / mass } else { 0.0 } + gravity(b.mu, position).length();
-        crate::ground::need(b.id.0, b.radius, turn, spin, position, v3(k.velocity), bound, accel, horizon_s)
+        crate::ground::need(b.id.0, b.radius, b.surface.highest_m, turn, spin, position, v3(k.velocity), bound, accel, horizon_s)
     }
 
     /// Hold exactly the vessels of `keep` (each in the world and
@@ -587,7 +594,9 @@ impl Physics {
     /// the ground its root where it stands on the turning body.
     ///
     /// The ground (architecture §5.10): every vessel of `keep` whose sweep
-    /// over [`crate::ground::ASK_AHEAD`] horizons reaches ground neither
+    /// over [`crate::ground::ASK_AHEAD`] horizons of `horizon_s` (the round
+    /// trip plus a margin, [`crate::ground::HORIZON_S`] locally) reaches
+    /// ground neither
     /// known nor asked for has it asked for; one whose sweep over one
     /// horizon reaches ground not known is not held (it waits, see
     /// [`Synced::waiting`]), whether it was or not. Patches far from every
@@ -596,9 +605,11 @@ impl Physics {
     /// What cannot be held for want of a collidable part is left for the
     /// core to keep on rails (it stays on them if it is). A vessel with no
     /// mass, or parts whose poses are not numbers, is not held either.
-    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) -> Synced {
-        use crate::ground::{ASK_AHEAD, HORIZON_S};
+    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>, horizon_s: f64) -> Synced {
+        use crate::ground::ASK_AHEAD;
         let mut out = Synced::default();
+        self.syncs += 1;
+        self.ground.expire(self.syncs);
         let stale: Vec<VesselId> = self
             .held
             .iter()
@@ -639,9 +650,9 @@ impl Physics {
             }
             let mass = v.mass(ut, kerbal_kg);
             // Ask ahead of need (design §5.8).
-            if let Some(ahead) = Physics::need(b, &k, &shape, mass, ut, HORIZON_S * ASK_AHEAD) {
+            if let Some(ahead) = Physics::need(b, &k, &shape, mass, ut, horizon_s * ASK_AHEAD) {
                 if !self.ground.known(&ahead, b.radius) && !self.ground.asked_for(&ahead, b.radius) {
-                    out.wanted.push(self.ground.ask(&ahead, b.radius));
+                    out.wanted.push(self.ground.ask(&ahead, b.radius, self.syncs));
                 }
             }
             // Hold where it is what would reach ground the server lacks: on
@@ -649,7 +660,7 @@ impl Physics {
             // where it is with its motion, one on an orbit taken off it
             // first (its body made and let go of at once, so that its
             // root is where the orbit has its centre of mass).
-            let wait = Physics::need(b, &k, &shape, mass, ut, HORIZON_S).is_some_and(|now| !self.ground.known(&now, b.radius));
+            let wait = Physics::need(b, &k, &shape, mass, ut, horizon_s).is_some_and(|now| !self.ground.known(&now, b.radius));
             if wait {
                 if self.held.contains_key(id) || (!v.on_rails() && !was_waiting.contains(id)) {
                     log::info!(target: "physics", "vessel {id} ({}) is held until the ground ahead of it arrives", v.name);
@@ -851,6 +862,18 @@ impl Physics {
                 }
             }
             let touching: BTreeMap<VesselHandle, bool> = report.vessels.iter().map(|r| (r.handle, !r.touching.is_empty())).collect();
+            // On a body with a sea, a vessel touching ground at sea level
+            // under its centre of mass is on the sea.
+            let (turn_after, _) = planet(b, ut + STEP_S);
+            let on_sea = |handle: VesselHandle| -> bool {
+                if !b.surface.ocean {
+                    return false;
+                }
+                let fixed = turn_after.inverse() * w.centre_of_mass(handle);
+                let up = fixed.normalize_or_zero();
+                let from = fixed + up * LIFT_REACH_M;
+                w.cast_ground(from, -up, 2.0 * LIFT_REACH_M).is_some_and(|d| ((from - up * d).length() - b.radius).abs() < crate::ground::SEA_TOUCH_M)
+            };
             for (id, h) in self.held.iter().filter(|(_, h)| h.body == body) {
                 let Some(v) = world.vessels.get_mut(id) else { continue };
                 let s = w.state(h.handle);
@@ -860,7 +883,7 @@ impl Physics {
                     velocity: arr(s.velocity),
                     rotation: [s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w],
                     angular_velocity: arr(s.angular_velocity),
-                    situation: situation(bodies, b, v.kinematics.situation, touching.get(&h.handle).copied().unwrap_or(false), &s, ut + STEP_S),
+                    situation: situation(bodies, b, v.kinematics.situation, touching.get(&h.handle).copied().unwrap_or(false), || on_sea(h.handle), &s, ut + STEP_S),
                 };
                 if !(finite3(k.position) && finite3(k.velocity)) {
                     continue;
@@ -898,11 +921,17 @@ fn kinematics_of(body: u32, s: &RigidState, situation: Situation) -> Kinematics 
 }
 
 /// A vessel's situation after a step: on the ground while it touches
-/// something (still before launch if it was), else flying in the air, else
-/// what its orbit makes it.
-fn situation(bodies: &nova_sim::Ephemeris, b: &nova_sim::Body, was: Situation, touching: bool, s: &RigidState, ut: f64) -> Situation {
+/// something (still before launch if it was; splashed on the sea), else
+/// flying in the air, else what its orbit makes it.
+fn situation(bodies: &nova_sim::Ephemeris, b: &nova_sim::Body, was: Situation, touching: bool, on_sea: impl Fn() -> bool, s: &RigidState, ut: f64) -> Situation {
     if touching {
-        return if was == Situation::Prelaunch { Situation::Prelaunch } else { Situation::Landed };
+        return if was == Situation::Prelaunch {
+            Situation::Prelaunch
+        } else if on_sea() {
+            Situation::Splashed
+        } else {
+            Situation::Landed
+        };
     }
     let altitude = s.position.length() - b.radius;
     if altitude < world::atmosphere_depth(b) {

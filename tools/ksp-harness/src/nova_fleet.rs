@@ -258,6 +258,9 @@ pub(crate) fn ephemeris_of(bodies: &Value) -> Result<Ephemeris> {
                 rotation_period: f(&b["rotation_period"]),
                 initial_rotation: f(&b["initial_rotation"]),
                 tidally_locked: b["tidally_locked"] == true,
+                ocean: b["ocean"] == true,
+                // Until the mod reports it (Phase D): no terrain above the radius.
+                highest_terrain_m: b["highest_terrain_m"].as_f64().unwrap_or(0.0),
                 orbit: (parent >= 0).then(|| {
                     let e = elements_of(&b["orbit"]);
                     cp::Orbit {

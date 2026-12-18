@@ -690,6 +690,12 @@ pub struct Vessel {
     /// vessel of a game has it false. Never saved; a piece keeps its
     /// parent's.
     pub assume_flown: bool,
+    /// Held where it is until the ground ahead of it arrives (architecture
+    /// §5.10): it is still, and nothing on it pushes it: no engine burns
+    /// ([`engine_demand`], a solid motor's included) and no attitude
+    /// actuator is applied. Set by the core from the physics each tick;
+    /// never saved; a piece starts without it.
+    pub held_for_ground: bool,
     /// SAS, RCS and the control point (control.md).
     pub attitude: Attitude,
     /// What its body in the server's physics carries from step to step
@@ -1234,9 +1240,12 @@ pub fn rcs_has_propellant(vessel: &Vessel, part: &Part, ut: f64) -> bool {
 /// The demand an engine puts on its propellants, 0 to 1. A liquid engine
 /// that has been staged follows its vessel's throttle. A solid motor burns
 /// at full from the moment it is staged until its propellant is gone,
-/// whatever the throttle says and whichever vessel it ends up on.
+/// whatever the throttle says and whichever vessel it ends up on, except
+/// while its vessel is held for its ground (none burns then).
 pub fn engine_demand(vessel: &Vessel, part: &Part, roster: &[Kerbal], ut: f64) -> f64 {
-    if !part.ignited || part.shut_down {
+    // A vessel held for its ground is still: nothing burns on it, a solid
+    // motor included, until it is released (architecture §5.10).
+    if !part.ignited || part.shut_down || vessel.held_for_ground {
         return 0.0;
     }
     match part.def().and_then(|d| d.engine.as_ref()) {
@@ -1608,6 +1617,7 @@ impl World {
                 bus_gauge: Gauge::Nominal,
                 fault: None,
                 assume_flown: false,
+                held_for_ground: false,
                 carried: None,
                 attitude: Default::default(),
             },
@@ -1706,6 +1716,7 @@ impl World {
                 sunlit: v.sunlit,
                 fault: None,
                 assume_flown: v.assume_flown,
+                held_for_ground: false,
                 carried: None,
                 // A vessel that separates keeps the switches (CTL-7); SAS
                 // holds what the piece has at its first controlled frame.

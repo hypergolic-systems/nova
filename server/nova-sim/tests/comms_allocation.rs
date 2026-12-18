@@ -24,6 +24,7 @@ fn stationary_world() -> World {
         radius: 100.0,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation { rotates: true, period_seconds: 1.0e12, ..Default::default() },
         orbit: None,
     }];

@@ -10,11 +10,15 @@
 //!
 //! What a vessel needs is its bounds swept along its velocity over the
 //! ground for a horizon, widened by its greatest acceleration: a disc of
-//! the surface under that sweep, unless the sweep stays above the highest
-//! any ground could be. The server asks for that disc over twice the
-//! horizon, so that what it needs has arrived before it needs it, and
-//! holds a vessel whose sweep over one horizon reaches ground it does not
-//! have.
+//! the surface under that sweep, unless the sweep stays above the body's
+//! highest ground (KSP's report, `nova_sim::Surface`). The server asks for
+//! that disc over twice the horizon, so that what it needs has arrived
+//! before it needs it, and holds a vessel whose sweep over one horizon
+//! reaches ground it does not have. A request not answered in
+//! [`ASK_TIMEOUT_STEPS`] is dropped, and asked again if still needed.
+//!
+//! On a body with an ocean the sea is a plane at its radius: the ground of
+//! a patch is the higher of its terrain and the sea.
 
 use std::collections::BTreeMap;
 
@@ -25,9 +29,11 @@ use nova_physics::{Q, V3};
 pub const HORIZON_S: f64 = 0.5;
 /// The ground is asked for over this many horizons ahead.
 pub const ASK_AHEAD: f64 = 2.0;
-/// The highest any body's ground reaches above its radius, m (stock's
-/// highest is Ike's, about 12.7 km): a sweep wholly above this needs none.
-pub const TERRAIN_CEILING_M: f64 = 15_000.0;
+/// A request not answered in this many physics steps (2 s) is dropped.
+pub const ASK_TIMEOUT_STEPS: u64 = 100;
+/// Ground within this of sea level, on a body with an ocean, is the sea,
+/// m: a vessel resting on it is splashed.
+pub const SEA_TOUCH_M: f64 = 0.01;
 /// A disc asked for reaches this much beyond what is needed, m, so that a
 /// vessel moving on is not asking again at once.
 pub const ASK_MARGIN_M: f64 = 50.0;
@@ -86,6 +92,8 @@ pub struct Wanted {
     /// body's radius.
     pub centre_body_fixed: V3,
     pub spacing_m: f64,
+    /// The physics step it was asked at.
+    pub asked_at: u64,
 }
 
 /// A terrain patch as KSP sends it (`TerrainPatch`), body-fixed.
@@ -122,6 +130,34 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Raise every sample to the sea, a sphere of `sea_radius` about the
+    /// body's centre: the ground of a body with an ocean is the higher of
+    /// its terrain and the sea.
+    pub fn raise_to_sea(&mut self, sea_radius: f64) {
+        let up = self.rotation * V3::Y;
+        for iz in 0..self.nz {
+            for ix in 0..self.nx {
+                let p = self.origin + self.rotation * V3::new(ix as f64 * self.spacing_m, 0.0, iz as f64 * self.spacing_m);
+                // |p + h·up| = sea_radius, the root on the sea's near side:
+                // h = −a + √(a² − c), written to keep its digits when a is
+                // large (c = |p|² − R², as (|p| − R)(|p| + R)).
+                let a = p.dot(up);
+                let len = p.length();
+                let c = (len - sea_radius) * (len + sea_radius);
+                let disc = a * a - c;
+                if !(disc >= 0.0) {
+                    continue;
+                }
+                let root = disc.sqrt();
+                let h = if a > 0.0 { -c / (a + root) } else { -a + root };
+                let i = iz * self.nx + ix;
+                if h.is_finite() && h > self.heights[i] {
+                    self.heights[i] = h;
+                }
+            }
+        }
+    }
+
     /// The largest disc around the point under `centre` (unit, body-fixed)
     /// the grid holds, by its extent in its own plane; `None` if the point
     /// is off the grid. The surface's curve under a patch is a few
@@ -203,10 +239,11 @@ pub fn check_scenery(vertices: &[[f64; 3]], triangles: &[u32]) -> Result<(Vec<V3
 /// `position` and `velocity` its root's, world (body-centred, inertial),
 /// `bound_m` the radius about its root that holds its colliders, `accel`
 /// its greatest acceleration, m/s². `turn` and `spin` are the body's
-/// rotation now (body-fixed to inertial) and its angular velocity. `None`:
-/// the sweep stays above [`TERRAIN_CEILING_M`].
+/// rotation now (body-fixed to inertial) and its angular velocity;
+/// `highest_m` how high its ground reaches above `body_radius`. `None`:
+/// the sweep stays above that.
 #[allow(clippy::too_many_arguments)]
-pub fn need(body: u32, body_radius: f64, turn: Q, spin: V3, position: V3, velocity: V3, bound_m: f64, accel: f64, horizon_s: f64) -> Option<Disc> {
+pub fn need(body: u32, body_radius: f64, highest_m: f64, turn: Q, spin: V3, position: V3, velocity: V3, bound_m: f64, accel: f64, horizon_s: f64) -> Option<Disc> {
     let back = turn.inverse();
     let p0 = back * position;
     let over_ground = back * (velocity - spin.cross(position));
@@ -216,7 +253,7 @@ pub fn need(body: u32, body_radius: f64, turn: Q, spin: V3, position: V3, veloci
         return None;
     }
     let lowest = p0.length().min(p1.length()) - widen - body_radius;
-    if lowest > TERRAIN_CEILING_M {
+    if lowest > highest_m.max(0.0) {
         return None;
     }
     let centre = ((p0 + p1) * 0.5).normalize_or_zero();
@@ -261,8 +298,9 @@ impl Ground {
         self.asked.values().any(|w| w.disc.holds(disc, body_radius))
     }
 
-    /// Ask for the ground over `need` and a margin beyond it.
-    pub fn ask(&mut self, need: &Disc, body_radius: f64) -> Wanted {
+    /// Ask, at physics step `step`, for the ground over `need` and a
+    /// margin beyond it.
+    pub fn ask(&mut self, need: &Disc, body_radius: f64, step: u64) -> Wanted {
         self.next_request = self.next_request.wrapping_add(1).max(1);
         let radius_m = need.radius_m + ASK_MARGIN_M;
         let w = Wanted {
@@ -270,10 +308,20 @@ impl Ground {
             disc: Disc { radius_m, ..*need },
             centre_body_fixed: need.centre * body_radius,
             spacing_m: (2.0 * radius_m / ASK_SIDE).max(NEAR_SPACING_M),
+            asked_at: step,
         };
         self.asked.insert(w.request_id, w.clone());
         self.generation += 1;
         w
+    }
+
+    /// Drop the requests not answered by physics step `step`.
+    pub fn expire(&mut self, step: u64) {
+        let before = self.asked.len();
+        self.asked.retain(|_, w| step.saturating_sub(w.asked_at) < ASK_TIMEOUT_STEPS);
+        if self.asked.len() != before {
+            self.generation += 1;
+        }
     }
 
     /// Forget every request (a new client: it never had them).

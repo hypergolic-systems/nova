@@ -27,6 +27,7 @@ fn solo_kerbin_ephem() -> Ephemeris {
         radius: KERBIN_RADIUS,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation {
             rotates: true,
             period_seconds: KERBIN_ROT_S,
@@ -47,6 +48,7 @@ fn sun_kerbin_ephem() -> Ephemeris {
             radius: 0.0,
             soi_radius: f64::INFINITY,
             atmosphere: None,
+            surface: Default::default(),
             rotation: BodyRotation::default(),
             orbit: None,
         },
@@ -58,6 +60,7 @@ fn sun_kerbin_ephem() -> Ephemeris {
             radius: KERBIN_RADIUS,
             soi_radius: f64::INFINITY,
             atmosphere: None,
+            surface: Default::default(),
             rotation: BodyRotation {
                 rotates: true,
                 period_seconds: KERBIN_ROT_S,

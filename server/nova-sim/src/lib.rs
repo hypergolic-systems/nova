@@ -36,7 +36,7 @@ pub use components::{
     Accumulator, Battery, Command, Comms, Component, Engine, FuelCell, Part, Propellant,
     SolarPanel, TankSpec, TankVolume,
 };
-pub use ephem::{Body, BodyId, BodyRotation, Ephemeris};
+pub use ephem::{Body, BodyId, BodyRotation, Ephemeris, Surface};
 pub use math::Vec3d;
 pub use orbit::OrbitalElements;
 pub use resource::{Resource, ResourceDomain};

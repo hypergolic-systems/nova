@@ -33,7 +33,7 @@ Open: is atmospheric performance later made more realistic than the Isp curve al
 
 ## 4. Solid motors
 
-**ENG-13.** A solid motor ignites when it is staged, ignores the throttle, and burns at full until its propellant is gone, including after it has been dropped. It cannot be shut down.
+**ENG-13.** A solid motor ignites when it is staged, ignores the throttle, and burns at full until its propellant is gone, including after it has been dropped. It cannot be shut down. While its vessel is held waiting for the ground under it ([`../architecture.md`](../architecture.md) §5.10) it does not burn: the vessel is still, and the burn goes on when it is released.
 
 **ENG-14.** A solid motor carries its own propellant, cast into the part. It is not a tank volume (TANK-3): no tank feeds it, it feeds nothing else, and the player cannot give it anything else to burn. Its thrust, specific impulse, propellant and gimbal (most have none) are its definition's like any engine's; its burn time follows from them by ENG-8 and is not a figure of its own.
 Open: can the player launch a solid motor with less than its full propellant, or empty it, in the editor?

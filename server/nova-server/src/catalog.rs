@@ -1720,6 +1720,10 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             return Err(format!("{} is {}", what("initial rotation"), b.initial_rotation));
         }
         let rotates = b.rotates && b.rotation_period.is_finite() && b.rotation_period != 0.0;
+        let highest = b.highest_terrain_m;
+        if !(highest.is_finite() && highest >= 0.0 && highest < b.radius) {
+            return Err(format!("{} is {highest}", what("highest terrain")));
+        }
         bodies.push(nova_sim::Body {
             id: nova_sim::BodyId(b.index),
             name: b.name.clone(),
@@ -1729,6 +1733,7 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
             // KSP's report has no air: it is Nova's ([`with_air`]).
             atmosphere: None,
+            surface: nova_sim::Surface { ocean: b.ocean, highest_m: highest },
             rotation: nova_sim::BodyRotation {
                 rotates,
                 period_seconds: if rotates { b.rotation_period } else { 0.0 },

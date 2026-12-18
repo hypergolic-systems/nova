@@ -18,6 +18,7 @@ fn root_body(id: u32, name: &str, radius: f64) -> Body {
         radius,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation::default(),
         orbit: None,
     }

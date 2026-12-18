@@ -269,6 +269,7 @@ fn stationary_pair_next_event_ut_lands_at_horizon_cap() {
         radius: 100.0,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation {
             rotates: true,
             period_seconds: 1.0e12, // effectively stationary
@@ -365,6 +366,7 @@ fn invalidate_clears_horizon_cache_so_re_solve_recomputes() {
         radius: 100.0,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation { rotates: true, period_seconds: 1.0e12, ..Default::default() },
         orbit: None,
     }];

@@ -1522,12 +1522,10 @@ fn vessel_waits_for_ground() {
     assert!(hi - lo < 0.01 && lo > 120.0, "it stands on its ground: {lo} to {hi} m");
 }
 
-/// A launch site's scenery from KSP is not the ground: it replaces the
-/// server's stand-in pad, and a launch waits for its pad's patch.
-#[test]
-fn a_launch_waits_for_its_pads_patch() {
-    let mut rig = Rig::new("launch-waits");
-    rig.answer_terrain = false;
+/// KSP's scenery for the launch pad: a 10 m square slab, 2 m thick, its top
+/// at the site's altitude. It replaces the server's stand-in pad, and is
+/// not ground.
+fn ksp_pad_scenery(rig: &mut Rig) {
     let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
     let body = kerbin(&rig.core);
     // A 10 m square slab at the site, as KSP might send its pad.
@@ -1548,6 +1546,17 @@ fn a_launch_waits_for_its_pads_patch() {
     let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
     let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles }));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+}
+
+/// A launch site's scenery from KSP is not the ground: it replaces the
+/// server's stand-in pad, and a launch waits for its pad's patch.
+#[test]
+fn a_launch_waits_for_its_pads_patch() {
+    let mut rig = Rig::new("launch-waits");
+    rig.answer_terrain = false;
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    let body = kerbin(&rig.core);
+    ksp_pad_scenery(&mut rig);
     let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
     let out = rig.tick_out();
     let wanted = wanted_in(&out);
@@ -1638,24 +1647,40 @@ fn driven_off_the_pad_onto_unknown_ground_it_waits() {
 /// they wait.
 #[test]
 fn a_refused_vessel_is_not_rebuilt_every_tick() {
-    let mut rig = Rig::new("cheap-refusal");
+    use nova_server::catalog::{CraftDef, PartDef};
+    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
+    let mut part = PartDef::clone(catalog.part("probeCore").unwrap());
+    part.name = "hullless".into();
+    part.colliders.clear();
+    catalog.insert_part_for_test(std::sync::Arc::new(part));
+    let mut craft = CraftDef::clone(catalog.craft("probe").unwrap());
+    craft.name = "hullless".into();
+    craft.parts[0].part = "hullless".into();
+    catalog.insert_craft_for_test(craft);
+    let mut rig = Rig::open(data_dir("cheap-refusal"), catalog);
     rig.answer_terrain = false;
-    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 120.0 };
-    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
-    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    // The dart 200 m north of the pad, off its square, on ground the
+    // server does not have; the hull-less probe on the pad, flown.
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: site.latitude + 200.0 / 600_000.0, longitude: site.longitude, altitude: site.altitude };
+    let waits = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: false }));
+    let hullless = rig.command(cp::command::Op::Launch(cp::Launch { craft: "hullless".into(), ..Default::default() }));
     rig.tick();
-    assert!(!rig.core.physics().holds(v));
+    rig.tick();
+    assert!(rig.core.physics().waiting(waits) && !rig.core.physics().holds(waits), "the dart waits for its ground");
+    assert!(!rig.core.physics().holds(hullless) && rig.core.world().vessels[&hullless].on_rails(), "the probe stays on rails");
     let builds = rig.core.physics().builds();
     for _ in 0..200 {
         rig.tick();
     }
-    assert_eq!(rig.core.physics().builds(), builds, "no build while it waits");
+    assert_eq!(rig.core.physics().builds(), builds, "no build while they are refused");
 }
 
 /// The backstop (architecture §5.10): KSP finds a vessel deep below its
 /// ground; the server destroys it whole, as a high-speed penetration, and
-/// tells KSP with `DestroyParts`; its crew die (VES-1). A vessel that does
-/// not exist is an unknown target.
+/// tells KSP with `DestroyParts`; its crew die (VES-1). A vessel not in the
+/// server's physics is refused (it is where the server put it); one that
+/// does not exist is an unknown target.
 #[test]
 fn below_terrain_destroys() {
     use nova_server::catalog::{CraftDef, CraftPart};
@@ -1679,6 +1704,10 @@ fn below_terrain_destroys() {
     catalog.insert_craft_for_test(craft);
     let mut rig = Rig::open(data_dir("below"), catalog);
     let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "crewed-dart".into(), ..Default::default() }));
+    // Not yet in the server's physics: where the server put it.
+    let r = rig.command_result(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: v }));
+    assert_eq!(r.status, cp::Status::Refused as i32, "{}", r.message);
+    assert!(rig.core.world().vessels.contains_key(&v));
     for _ in 0..10 {
         rig.tick();
     }
@@ -1763,4 +1792,125 @@ fn malformed_patch_refused() {
     let r = rig.send_patch(good);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     assert_eq!(rig.core.physics().terrain_patches(), 1);
+}
+
+/// Architecture §5.10, D33: a body's sea is a plane at its radius. A
+/// vessel set down over the sea, whose patch carries the sea floor far
+/// below, comes to rest at sea level, splashed.
+#[test]
+fn splashdown_floats_on_the_sea_plane() {
+    let mut rig = Rig::new("splashdown");
+    rig.ground_m = -500.0;
+    // How far the dart's root stands above the ground it rests on.
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    let body = kerbin(&rig.core);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    for _ in 0..50 {
+        rig.tick();
+    }
+    let stands = norm(rig.kinematics(v).position) - body.radius - site.altitude;
+    assert!(stands > 0.0);
+    assert!(body.surface.ocean, "Kerbin has a sea");
+    // 30 cm above the sea, still over the ground, a quarter of the way
+    // round from the pad.
+    set_over_ground(&mut rig, v, 1.0, stands + 0.3, [0.0, 0.0, 0.0]);
+    for _ in 0..250 {
+        rig.tick();
+        assert!(rig.core.world().vessels.contains_key(&v), "not crashed");
+    }
+    let height = norm(rig.kinematics(v).position) - body.radius;
+    println!("on the sea: the root {height:.4} m above sea level, {stands:.4} m standing on the pad");
+    assert!((height - stands).abs() < 0.05, "at rest on the sea: {height} m, standing {stands} m");
+    assert_eq!(rig.kinematics(v).situation, nova_server::world::Situation::Splashed);
+    let before = height;
+    for _ in 0..50 {
+        rig.tick();
+    }
+    let height = norm(rig.kinematics(v).position) - body.radius;
+    assert!((height - before).abs() < 0.005, "afloat, not sinking: {before} to {height} m");
+}
+
+/// Architecture §5.10: the server asks for terrain only where a vessel
+/// could reach below its body's highest ground (KSP's report; Kerbin's
+/// about 6.8 km): at 8 km nothing is asked and the vessel flies on; at
+/// 5 km the ground under it is asked for.
+#[test]
+fn asks_only_below_the_bodys_highest_ground() {
+    for (altitude, asks) in [(8_000.0, false), (5_000.0, true)] {
+        let mut rig = Rig::new(&format!("highest-{altitude}"));
+        rig.answer_terrain = false;
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+        rig.tick();
+        assert!(kerbin(&rig.core).surface.highest_m < 8_000.0 && kerbin(&rig.core).surface.highest_m > 5_000.0);
+        set_over_ground(&mut rig, v, 1.0, altitude, [0.0, 0.0, 0.0]);
+        let mut wanted = Vec::new();
+        for _ in 0..10 {
+            wanted.extend(wanted_in(&rig.tick_out()));
+        }
+        assert_eq!(!wanted.is_empty(), asks, "{altitude} m: {wanted:?}");
+        assert_eq!(rig.core.physics().holds(v), !asks, "{altitude} m: flying in the physics only above the highest ground");
+    }
+}
+
+/// A request KSP never answers does not hold a vessel for ever: it is
+/// dropped after `ASK_TIMEOUT_STEPS` and asked again, with a new id.
+#[test]
+fn an_unanswered_request_is_asked_again() {
+    use nova_server::ground::ASK_TIMEOUT_STEPS;
+    let mut rig = Rig::new("asked-again");
+    rig.answer_terrain = false;
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 120.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    let mut asks: Vec<(u64, cp::TerrainWanted)> = Vec::new();
+    for tick in 0..(2 * ASK_TIMEOUT_STEPS + 10) {
+        for w in wanted_in(&rig.tick_out()) {
+            asks.push((tick, w));
+        }
+    }
+    let ticks: Vec<u64> = asks.iter().map(|(t, _)| *t).collect();
+    assert_eq!(ticks, vec![0, ASK_TIMEOUT_STEPS, 2 * ASK_TIMEOUT_STEPS], "asked at once and again each time it lapsed");
+    assert!(asks.windows(2).all(|w| w[1].1.request_id > w[0].1.request_id), "each a new request");
+    // The last answered: released.
+    let last = asks.last().unwrap().1.clone();
+    let r = rig.send_patch(flat_patch(&last, 120.0));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    rig.tick();
+    assert!(rig.core.physics().holds(v));
+}
+
+/// Architecture §5.10: a vessel held for its ground is still: nothing on
+/// it burns. A solid motor staged on a launch that waits for its pad's
+/// patch does not burn (a solid motor, which ignores the throttle, burns
+/// from its staging on except while its vessel is held), and nothing is
+/// booked; once the ground arrives it burns.
+#[test]
+fn nothing_burns_while_a_vessel_waits_for_ground() {
+    let mut rig = Rig::open(data_dir("waits-unburnt"), stack_catalog());
+    rig.answer_terrain = false;
+    ksp_pad_scenery(&mut rig);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "srb-stack".into(), ..Default::default() }));
+    let out = rig.tick_out();
+    let wanted = wanted_in(&out);
+    assert!(rig.core.physics().waiting(v));
+    rig.frame(Some(controls(1.0, 0.0)), vec![]);
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    let motor = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "solidBooster").expect("the motor").id;
+    assert!(rig.core.world().vessels[&v].part(motor).unwrap().ignited, "staged");
+    let mass = |rig: &Rig| rig.core.world().vessel_mass(v);
+    let m0 = mass(&rig);
+    for _ in 0..50 {
+        rig.tick();
+        assert!(rig.core.physics().waiting(v));
+    }
+    println!("waiting with its motor staged: {:.6} kg of {m0:.1} kg gone in 1 s", m0 - mass(&rig));
+    assert!((m0 - mass(&rig)).abs() < 0.01, "nothing burnt: {} kg gone", m0 - mass(&rig));
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    let r = rig.send_patch(flat_patch(&wanted[0], site.altitude - 2.0));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let m1 = mass(&rig);
+    for _ in 0..50 {
+        rig.tick();
+    }
+    assert!(m1 - mass(&rig) > 1.0, "it burns once released: {} kg", m1 - mass(&rig));
 }

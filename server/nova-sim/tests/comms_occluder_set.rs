@@ -29,6 +29,7 @@ fn placeholder(id: BodyId, name: &str, parent: Option<BodyId>) -> Body {
         radius: 1.0,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation::default(),
         orbit: None,
     }

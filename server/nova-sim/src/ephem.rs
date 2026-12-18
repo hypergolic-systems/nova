@@ -21,8 +21,19 @@ pub struct Body {
     pub soi_radius: f64,
     pub atmosphere: Option<Atmosphere>,
     pub rotation: BodyRotation,
+    /// Its ground's shape as KSP has it (architecture D33).
+    pub surface: Surface,
     /// Orbit relative to `parent`. `None` for the root.
     pub orbit: Option<OrbitalElements>,
+}
+
+/// A body's surface as KSP has it, until the server makes its own planets
+/// (architecture D33): whether it has a sea, whose level is the body's
+/// radius, and how far its highest ground reaches above the radius, m.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Surface {
+    pub ocean: bool,
+    pub highest_m: f64,
 }
 
 #[derive(Copy, Clone, Debug, Default)]

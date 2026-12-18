@@ -31,6 +31,7 @@ fn world_with_root_body(radius: f64, sidereal_s: f64) -> World {
         radius,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation {
             rotates: true,
             period_seconds: sidereal_s,
@@ -171,6 +172,7 @@ fn ksc_position_magnitude_equals_kerbin_radius_plus_altitude() {
         radius: 600_000.0,
         soi_radius: f64::INFINITY,
         atmosphere: None,
+        surface: Default::default(),
         rotation: BodyRotation {
             rotates: true,
             period_seconds: 21_549.425,

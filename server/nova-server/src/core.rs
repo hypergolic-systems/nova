@@ -2709,7 +2709,7 @@ impl Core {
         // What physics cannot hold (nothing to collide with) stays on rails
         // (D30); what would reach ground the server does not have yet waits
         // for it where it is, and the ground ahead is asked for (D33).
-        let synced = self.physics.sync(&mut self.world, &self.bodies, &held);
+        let synced = self.physics.sync(&mut self.world, &self.bodies, &held, crate::ground::HORIZON_S);
         for w in &synced.wanted {
             let c = w.centre_body_fixed;
             self.send_control(cp::server_to_client::Kind::TerrainWanted(cp::TerrainWanted {
@@ -2724,6 +2724,7 @@ impl Core {
         for id in &synced.refused {
             self.put_on_rails(*id);
         }
+        self.hold_for_ground(&synced.waiting.iter().copied().collect());
         for id in synced.entered {
             self.osculating.remove(&id);
             self.pending.orbit.insert(id);
@@ -2759,6 +2760,29 @@ impl Core {
         self.solve_dirty();
         // Models due at the step's end, for the next.
         self.build_aero();
+    }
+
+    /// Mark exactly the vessels of `waiting` as held for their ground
+    /// (architecture §5.10): nothing on them pushes them, so a vessel that
+    /// starts waiting has its attitude actuators let go (as on rails) and
+    /// its demands solved again (no engine burns, [`world::engine_demand`]).
+    fn hold_for_ground(&mut self, waiting: &BTreeSet<VesselId>) {
+        for (id, v) in self.world.vessels.iter_mut() {
+            let now = waiting.contains(id);
+            if v.held_for_ground == now {
+                continue;
+            }
+            v.held_for_ground = now;
+            v.dirty = true;
+            if now {
+                v.attitude.applied = Allocation::default();
+                v.attitude.authority = Authority::default();
+                for part in std::mem::take(&mut v.attitude.told).parts.into_keys() {
+                    self.told.remove(&part);
+                    self.out_parts.entry(*id).or_default().insert(part);
+                }
+            }
+        }
     }
 
     /// Advance the resource simulations to `ut` and move the clock there.
@@ -4720,6 +4744,12 @@ impl Core {
         let Some(v) = self.world.vessels.get(&vessel) else {
             return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
         };
+        // Only what the server's physics moves can have gone through the
+        // ground: a vessel on rails, or held for its ground, is where the
+        // server put it.
+        if !self.physics.holds(vessel) {
+            return Outcome::new(cp::Status::Refused, format!("{} is not in the server's physics", v.name));
+        }
         let parts = v.part_ids();
         log::warn!(target: "physics", "vessel {vessel} ({}) is below its ground: destroyed", v.name);
         self.destroy_parts(vessel, &parts);
@@ -4923,6 +4953,8 @@ impl Core {
         }
         let to = to.min(MAX_UT);
         if rails || self.control.is_none() {
+            // Out of the physics, nothing waits for its ground.
+            self.hold_for_ground(&BTreeSet::new());
             self.advance_without_ksp(to);
         } else {
             self.physics_tick(to);

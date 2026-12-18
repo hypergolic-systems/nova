@@ -742,6 +742,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         sunlit: true,
         fault: None,
         assume_flown: false,
+        held_for_ground: false,
         carried: None,
         attitude: crate::world::Attitude {
             sas: control.sas,

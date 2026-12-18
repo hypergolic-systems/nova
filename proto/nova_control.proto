@@ -63,7 +63,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 29;
+  PROTOCOL_VERSION_CURRENT = 30;
 }
 
 // ---------------------------------------------------------------------------
@@ -694,11 +694,16 @@ message DevOverloadJoint {
 // could arrive: for each vessel in its physics, the vessel's bounds swept
 // along its velocity over the ground and widened by its greatest
 // acceleration, over a horizon of the round trip plus a margin. Where that
-// reaches below the highest the ground could be and the server knows no
-// ground, it asks (TerrainWanted), ahead of need; a vessel that would reach
-// ground the server does not have yet is held where it is, turning with the
-// body, until it arrives (a launch waits for its pad's patch). In flight far
-// above the ground nothing is asked.
+// reaches below the body's highest ground (BodyDef.highest_terrain_m) and
+// the server knows no ground, it asks (TerrainWanted), ahead of need; a
+// request not answered within 2 s is dropped and asked again if still
+// needed. A vessel that would reach ground the server does not have yet is
+// held where it is, turning with the body, until it arrives (a launch waits
+// for its pad's patch); nothing on it burns meanwhile. In flight above the
+// body's highest ground nothing is asked. On a body with an ocean the sea
+// is a plane at its radius, and the ground of a patch is the higher of its
+// heights and the sea (whether a point is under the sea is known only from
+// a patch: the client sends the sea floor like any terrain).
 //
 // Body-fixed axes are the body's own, turning with it: the protocol's frame
 // (+Z north) at the body's rotation angle zero, so that a point at latitude
@@ -718,7 +723,8 @@ message TerrainWanted {
 }
 
 // The ground's height on a grid, from the body's surface (KSP: its PQS
-// terrain, the sea floor under water). The grid's frame is `origin`
+// terrain, the sea floor under water; the sea itself is the server's, a
+// plane at the body's radius on a body with an ocean). The grid's frame is `origin`
 // (body-fixed, metres) turned by `rotation` (grid axes to body-fixed): its
 // +Y is up, sample (ix, iz) is at (ix * spacing_m, heights[iz * nx + ix],
 // iz * spacing_m) in it. `request_id` is the TerrainWanted it answers, or 0
@@ -755,7 +761,9 @@ message Scenery {
 
 // KSP finds `vessel` substantially below its own ground. The server destroys
 // it, every part, as a high-speed penetration (DestroyParts; its crew die).
-// STATUS_UNKNOWN_TARGET for a vessel that does not exist.
+// STATUS_UNKNOWN_TARGET for a vessel that does not exist; STATUS_REFUSED for
+// one not in the server's physics (on rails, or held for its ground: it is
+// where the server put it).
 message BelowTerrain {
   uint32 vessel = 1;
 }
@@ -1474,6 +1482,13 @@ message BodyDef {
   double initial_rotation = 9;
   bool tidally_locked = 10;
   Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
+  // The surface, until the server makes its own planets (D33): whether the
+  // body has a sea (CelestialBody.ocean; its level is the radius), and how
+  // far its highest ground reaches above the radius, metres (its PQS
+  // radiusMax less its radius; 0 for a body with no terrain). The server
+  // asks for terrain only where a vessel could reach below that height.
+  bool ocean = 12;
+  double highest_terrain_m = 13;
   // No air: each body's atmosphere is Nova's (data/Bodies, read by the
   // server), never KSP's, and is sent back to the client with
   // SetAtmospheres.
