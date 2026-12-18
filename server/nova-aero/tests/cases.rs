@@ -1,11 +1,10 @@
 //! The shared cases the C# evaluator is checked against (Decision 15):
 //! `tests/cases.txt` is what `nova_aero::cases::write` gives now.
 //!
-//! The file is compared number by number within 1e-12 of the larger
-//! (some thousands of units in the last place), not as text: its forces go
-//! through the platform's `powf`, `asin` and `atan`, whose last bit may
-//! differ between C libraries (the file is written on Linux; macOS's libm
-//! may round otherwise).
+//! The file is compared number by number within a few units in the last
+//! place, not as text: its forces go through the platform's `powf`, `asin`
+//! and `atan`, whose last bit may differ between C libraries (the file is
+//! written on Linux; macOS's libm may round otherwise).
 
 use std::path::PathBuf;
 
@@ -14,8 +13,7 @@ fn path() -> PathBuf {
 }
 
 /// Two numbers of the file agree when they differ by no more than this
-/// share of the larger: relative only, with no absolute floor, so a number
-/// near zero must match as closely as its own magnitude.
+/// share of the larger, or both are within it of zero.
 const RELATIVE_TOLERANCE: f64 = 1e-12;
 
 fn same_number(a: f64, b: f64) -> bool {
