@@ -133,7 +133,17 @@ fn a_model_node_places_its_model() {
     // The fin under the panel, at its MODEL node's transform.
     expect(fin.objects[0].mesh.as_ref().unwrap(), &|p| panel_in_part(fin_in_panel(p)), &resolved[3].shape);
     let ksp_mu::ColliderShape::Mesh(collider) = &fin.objects[0].colliders[0].shape else { panic!("the fin's collider is a mesh") };
-    expect(collider, &|p| panel_in_part(fin_in_panel(p)), &resolved[4].shape);
+    // The collider is placed there too and taken as its convex hull (KSP
+    // makes every mesh collider convex): each of the hull's vertices is a
+    // placed vertex of the collider, and the two span the same box.
+    let placed: Vec<V3> = collider.vertices.iter().map(|a| panel_in_part(fin_in_panel(v(*a)))).collect();
+    let hull = &resolved[4].shape;
+    for b in &hull.vertices {
+        assert!(placed.iter().any(|a| close3(*a, *b, 1e-6)), "{b:?} is no vertex of the collider");
+    }
+    let placed_shape = PartShape { vertices: placed, triangles: collider.triangles.clone() };
+    let ((lo, hi), (hlo, hhi)) = (placed_shape.bounds().unwrap(), hull.bounds().unwrap());
+    assert!(close3(lo, hlo, 1e-6) && close3(hi, hhi, 1e-6), "{lo:?}..{hi:?} against {hlo:?}..{hhi:?}");
     // The box collider, scaled with the part.
     let ksp_mu::ColliderShape::Box { center, size } = radiator.objects[0].colliders[0].shape else { panic!("a box") };
     let (lo, hi) = resolved[1].shape.bounds().unwrap();
@@ -758,5 +768,78 @@ fn a_parachute_s_canopy_is_not_its_shape() {
     let (lo, hi) = c.shape("fixtureChute", ShapeKey::Fixed).expect("the pack's shape").bounds().unwrap();
     for i in 0..3 {
         assert!(lo[i] > -canopy_radius / 2.0 && hi[i] < canopy_radius / 2.0, "{lo:?}..{hi:?} holds no canopy");
+    }
+}
+
+/// The largest cross-section of `shape` across Y, voxelised alone on a
+/// controlled vessel's budget, over the disc its Y-wise bounds span.
+fn fill_of_disc(shape: &PartShape) -> f64 {
+    use nova_aero::voxel::{exposure, voxelise, VoxelPart};
+    let grid = voxelise(&[VoxelPart { index: 0, pose: nova_aero::geometry::Pose::IDENTITY, shape }], 250_000);
+    let s = nova_aero::sections::sections(&grid, &exposure(&grid, 1), 1);
+    let (lo, hi) = shape.bounds().unwrap();
+    let r = ((hi[0] - lo[0]).max(hi[2] - lo[2])) / 2.0;
+    s.max_area_m2 / (std::f64::consts::PI * r * r)
+}
+
+/// AERO-3: a mesh collider is the convex solid it bounds, as KSP (which
+/// makes every one convex) and PhysX take it. A twelve-sided wall with no
+/// end caps, given as a collider, voxelises solid: its section fills the
+/// twelve-gon inscribed in its disc (0.955 of it), not a shell the air
+/// floods through its open ends.
+#[test]
+fn an_open_mesh_collider_is_the_solid_it_bounds() {
+    let (r, len, sides) = (0.625f64, 1.875, 12usize);
+    let mut wall = PartShape::default();
+    let at = |k: usize, y: f64| {
+        let a = 2.0 * std::f64::consts::PI * (k % sides) as f64 / sides as f64;
+        [r * a.cos(), y, r * a.sin()]
+    };
+    for k in 0..sides {
+        let v = wall.vertices.len() as u32;
+        wall.vertices.extend([at(k, 0.0), at(k + 1, 0.0), at(k + 1, len), at(k, len)]);
+        wall.triangles.extend([[v, v + 2, v + 1], [v, v + 3, v + 2]]);
+    }
+    let placement = Placement {
+        kind: MeshKind::MeshCollider,
+        source: MeshSource::Triangles(wall.clone()),
+        to_part: nova_aero::geometry::Affine::IDENTITY,
+        layer: 0,
+        trigger: false,
+        object: "wall".into(),
+    };
+    let collider = nova_server::meshes::resolve_given(&placement).unwrap();
+    let twelve_gon = 0.5 * sides as f64 * (2.0 * std::f64::consts::PI / sides as f64).sin() / std::f64::consts::PI;
+    let fill = fill_of_disc(&collider.shape);
+    assert!((fill - twelve_gon).abs() < 0.03, "collider fills {fill} of its disc, against {twelve_gon}");
+    // A renderer is taken as it is: the open wall is a shell.
+    let shell = nova_server::meshes::resolve_given(&Placement { kind: MeshKind::Renderer, ..placement }).unwrap();
+    assert!(fill_of_disc(&shell.shape) < 0.2);
+}
+
+/// AERO-3: stock's parts whose shape is a mesh collider open at its ends
+/// (the Mk1 pod, the S3-3600 and S3-7200 tanks) fill their disc as their
+/// renderers do.
+#[test]
+fn stock_open_colliders_fill_their_disc_as_their_renderers_do() {
+    let Some(gamedata) = stock_gamedata() else { return };
+    let mut library = MeshLibrary::new(Some(&gamedata));
+    for (dir, file) in [
+        ("Squad/Parts/Command/mk1pod_v2", "mk1Pod_v2.cfg"),
+        ("Squad/Parts/FuelTank/Size3Tanks", "medium.cfg"),
+        ("Squad/Parts/FuelTank/Size3Tanks", "large.cfg"),
+    ] {
+        let text = std::fs::read_to_string(gamedata.join(dir).join(file)).unwrap();
+        let part = ksp_cfg::parse(&text).root.node("PART").unwrap().clone();
+        let (placements, _) = assemble_from_config(&part, dir, &library.models_in(dir), &mut library, None);
+        let resolved = resolve_all(&mut library, &placements);
+        let shape = choose(&resolved).unwrap();
+        let mut renderers = PartShape::default();
+        for r in resolved.iter().filter(|r| r.kind == MeshKind::Renderer) {
+            renderers.append(&r.shape, &nova_aero::geometry::Affine::IDENTITY).unwrap();
+        }
+        let (ours, theirs) = (fill_of_disc(&shape), fill_of_disc(&renderers));
+        println!("{file}: the shape fills {ours} of its disc, the renderers {theirs}");
+        assert!(ours >= 0.9 * theirs && ours > 0.5, "{file}: {ours} against the renderers' {theirs}");
     }
 }

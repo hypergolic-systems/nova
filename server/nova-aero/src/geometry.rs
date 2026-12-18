@@ -348,6 +348,36 @@ impl PartShape {
         self.triangles[triangle].map(|i| self.vertices[i as usize])
     }
 
+    /// The convex hull of the triangles' vertices, wound outward: how KSP
+    /// and PhysX take a mesh collider (KSP makes every one convex), so that
+    /// a collider that is only a wall, open at its ends, is the solid it
+    /// bounds. The shape as it is when its vertices span no volume (fewer
+    /// than four, or all in a plane), when the hull comes out with an edge
+    /// not shared by exactly two of its faces, or when it would have more
+    /// triangles than the shape it came from may have.
+    ///
+    /// Incremental, the points taken in a fixed order (a sorted, deduplicated
+    /// copy), so the same vertices give the same hull, bit for bit. A point
+    /// within `1e-9` of the shape's extent of a face's plane is not outside
+    /// it.
+    pub fn convex_hull(&self) -> PartShape {
+        let mut points: Vec<V3> = self
+            .triangles
+            .iter()
+            .flatten()
+            .map(|&i| self.vertices[i as usize])
+            .collect();
+        points.sort_by(|a, b| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| x.total_cmp(y))
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        points.dedup();
+        hull_of(&points).unwrap_or_else(|| self.clone())
+    }
+
     /// A shape from vertices and triangles this crate made: valid by
     /// construction.
     fn made(vertices: Vec<V3>, triangles: Vec<[usize; 3]>) -> PartShape {
@@ -601,6 +631,149 @@ pub mod test_shapes {
     }
 }
 
+/// The convex hull of `points` (sorted, distinct), or `None` where it is
+/// not a closed solid ([`PartShape::convex_hull`]).
+fn hull_of(points: &[V3]) -> Option<PartShape> {
+    if points.len() < 4 || points.len() > u32::MAX as usize {
+        return None;
+    }
+    let extent = points
+        .iter()
+        .flat_map(|p| p.iter())
+        .fold(0.0f64, |m, c| m.max(c.abs()));
+    let eps = 1e-9 * extent.max(1e-9);
+    // The first simplex: the first point, the one farthest from it, the one
+    // farthest from their line, the one farthest from their plane.
+    let farthest = |key: &dyn Fn(V3) -> f64| -> (usize, f64) {
+        let mut best = (0, f64::NEG_INFINITY);
+        for (i, p) in points.iter().enumerate() {
+            let k = key(*p);
+            if k > best.1 {
+                best = (i, k);
+            }
+        }
+        best
+    };
+    let a = 0;
+    let (b, d) = farthest(&|p| norm(sub(p, points[a])));
+    if !(d > eps) {
+        return None;
+    }
+    let ab = sub(points[b], points[a]);
+    let (c, d) = farthest(&|p| norm(cross(ab, sub(p, points[a]))) / norm(ab));
+    if !(d > eps) {
+        return None;
+    }
+    let n = unit(cross(ab, sub(points[c], points[a])));
+    let (e, d) = farthest(&|p| dot(n, sub(p, points[a])).abs());
+    if !(d > eps) {
+        return None;
+    }
+    // Faces wound so that their normal points away from the simplex.
+    struct Face {
+        v: [usize; 3],
+        n: V3,
+        off: f64,
+    }
+    let face = |v: [usize; 3]| -> Option<Face> {
+        let n = cross(
+            sub(points[v[1]], points[v[0]]),
+            sub(points[v[2]], points[v[0]]),
+        );
+        let len = norm(n);
+        if !(len > 0.0 && len.is_finite()) {
+            return None;
+        }
+        let n = scale(n, 1.0 / len);
+        Some(Face {
+            v,
+            n,
+            off: dot(n, points[v[0]]),
+        })
+    };
+    let above = |f: &Face, p: V3| dot(f.n, p) - f.off;
+    let mut faces: Vec<Face> = Vec::new();
+    let inside = scale(
+        add(add(points[a], points[b]), add(points[c], points[e])),
+        0.25,
+    );
+    for v in [[a, b, c], [a, b, e], [a, c, e], [b, c, e]] {
+        let f = face(v)?;
+        faces.push(if above(&f, inside) > 0.0 {
+            face([v[0], v[2], v[1]])?
+        } else {
+            f
+        });
+    }
+    for (i, &p) in points.iter().enumerate() {
+        if [a, b, c, e].contains(&i) {
+            continue;
+        }
+        let visible: Vec<bool> = faces.iter().map(|f| above(f, p) > eps).collect();
+        if !visible.iter().any(|&v| v) {
+            continue;
+        }
+        // The horizon: the visible faces' edges whose other face is not
+        // visible, each kept in its face's winding.
+        let mut edges = std::collections::BTreeSet::new();
+        for (f, _) in faces.iter().zip(&visible).filter(|(_, &v)| v) {
+            for k in 0..3 {
+                edges.insert((f.v[k], f.v[(k + 1) % 3]));
+            }
+        }
+        let mut kept: Vec<Face> = Vec::with_capacity(faces.len());
+        let mut horizon = Vec::new();
+        for (f, v) in faces.into_iter().zip(visible) {
+            if v {
+                for k in 0..3 {
+                    let (x, y) = (f.v[k], f.v[(k + 1) % 3]);
+                    if !edges.contains(&(y, x)) {
+                        horizon.push((x, y));
+                    }
+                }
+            } else {
+                kept.push(f);
+            }
+        }
+        for (x, y) in horizon {
+            kept.push(face([x, y, i])?);
+        }
+        faces = kept;
+        if faces.len() > MAX_TRIANGLES_PER_PART {
+            return None;
+        }
+    }
+    // A closed hull: every edge in two faces, once each way.
+    let mut edges = std::collections::BTreeMap::new();
+    for f in &faces {
+        for k in 0..3 {
+            *edges.entry((f.v[k], f.v[(k + 1) % 3])).or_insert(0u32) += 1;
+        }
+    }
+    if edges
+        .iter()
+        .any(|(&(x, y), &count)| count != 1 || edges.get(&(y, x)) != Some(&1))
+    {
+        return None;
+    }
+    // Only the points the faces use, in order.
+    let mut index = vec![u32::MAX; points.len()];
+    let mut vertices = Vec::new();
+    for f in &faces {
+        for &v in &f.v {
+            if index[v] == u32::MAX {
+                index[v] = vertices.len() as u32;
+                vertices.push(points[v]);
+            }
+        }
+    }
+    let triangles = faces.iter().map(|f| f.v.map(|v| index[v])).collect();
+    Some(PartShape {
+        vertices,
+        triangles,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_shapes::*;
@@ -633,6 +806,138 @@ mod tests {
             }
             Affine { m }
         }
+    }
+
+    /// The volume a closed, outward-wound shape encloses (the divergence
+    /// theorem over its triangles).
+    fn enclosed_volume(s: &PartShape) -> f64 {
+        (0..s.triangles.len())
+            .map(|t| {
+                let [a, b, c] = s.corners(t);
+                dot(a, cross(b, c)) / 6.0
+            })
+            .sum()
+    }
+
+    /// Every directed edge once, and its reverse once: a closed surface.
+    fn each_edge_twice(s: &PartShape) -> bool {
+        let mut edges = BTreeMap::new();
+        for t in &s.triangles {
+            for k in 0..3 {
+                *edges.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
+            }
+        }
+        edges
+            .iter()
+            .all(|(&(a, b), &n)| n == 1 && edges.get(&(b, a)) == Some(&1))
+    }
+
+    /// AERO-3, the shape the air sees: a mesh collider is the convex solid
+    /// it bounds, as KSP and PhysX take it. The hull of a cube's corners
+    /// with points inside it is the unit cube, closed and wound outward;
+    /// of a twelve-sided wall with no end caps (stock's tank colliders),
+    /// the prism it bounds.
+    #[test]
+    fn a_convex_hull_is_the_solid_its_points_bound() {
+        let mut rng = Rng(7);
+        let mut cube = box_mesh([0.5; 3], [1.0; 3]);
+        let base = cube.vertices.len() as u32;
+        for _ in 0..50 {
+            cube.vertices.push([
+                0.5 + 0.4 * rng.next(),
+                0.5 + 0.4 * rng.next(),
+                0.5 + 0.4 * rng.next(),
+            ]);
+        }
+        cube.triangles
+            .extend((0..48).map(|k| [base + k, base + k + 1, base + k + 2]));
+        let h = cube.convex_hull();
+        assert!(each_edge_twice(&h));
+        assert!(
+            (enclosed_volume(&h) - 1.0).abs() < 1e-12,
+            "{}",
+            enclosed_volume(&h)
+        );
+        assert!(h.vertices.len() == 8, "{}", h.vertices.len());
+
+        // A wall: twelve quads around Y, no caps.
+        let (r, len, sides) = (0.625, 1.875, 12);
+        let mut wall = PartShape::default();
+        for k in 0..sides {
+            let ang = |k: usize| 2.0 * PI * (k % sides) as f64 / sides as f64;
+            let at = |k: usize, y: f64| [r * ang(k).cos(), y, r * ang(k).sin()];
+            let v = wall.vertices.len() as u32;
+            wall.vertices
+                .extend([at(k, 0.0), at(k + 1, 0.0), at(k + 1, len), at(k, len)]);
+            wall.triangles
+                .extend([[v, v + 2, v + 1], [v, v + 3, v + 2]]);
+        }
+        assert!(!each_edge_twice(&wall));
+        let h = wall.convex_hull();
+        assert!(each_edge_twice(&h));
+        let prism = 0.5 * sides as f64 * r * r * (2.0 * PI / sides as f64).sin() * len;
+        assert!(
+            (enclosed_volume(&h) - prism).abs() < 1e-9 * prism,
+            "{} vs {prism}",
+            enclosed_volume(&h)
+        );
+    }
+
+    /// The hull of a cloud of points has parry's volume, and the same
+    /// vertices in another order give the same hull, bit for bit.
+    #[test]
+    fn a_convex_hull_has_parry_s_volume_and_does_not_depend_on_order() {
+        use parry3d_f64::math::Vector;
+        let mut rng = Rng(42);
+        for n in [4usize, 10, 100, 1000] {
+            let points: Vec<V3> = (0..n)
+                .map(|_| [rng.next() * 3.0, rng.next(), rng.next() * 0.5])
+                .collect();
+            let shape = PartShape {
+                vertices: points.clone(),
+                triangles: (0..n as u32)
+                    .map(|i| [i, (i + 1) % n as u32, (i + 2) % n as u32])
+                    .collect(),
+            };
+            let h = shape.convex_hull();
+            assert!(each_edge_twice(&h), "{n} points");
+            let pv: Vec<Vector> = points
+                .iter()
+                .map(|p| Vector::new(p[0], p[1], p[2]))
+                .collect();
+            let (v, t) = parry3d_f64::transformation::convex_hull(&pv);
+            let theirs = PartShape {
+                vertices: v.iter().map(|p| [p.x, p.y, p.z]).collect(),
+                triangles: t,
+            };
+            let (ours, parry) = (enclosed_volume(&h), enclosed_volume(&theirs));
+            assert!(
+                (ours - parry).abs() <= 1e-9 * parry.abs(),
+                "{n} points: {ours} vs {parry}"
+            );
+            let mut reversed = shape.clone();
+            reversed.vertices.reverse();
+            for t in &mut reversed.triangles {
+                *t = t.map(|i| n as u32 - 1 - i);
+            }
+            assert_eq!(reversed.convex_hull(), h);
+        }
+    }
+
+    /// Points in a plane bound no solid: the shape is kept as it is.
+    #[test]
+    fn a_flat_shape_has_no_hull_of_its_own() {
+        let plate = PartShape {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        assert_eq!(plate.convex_hull(), plate);
+        assert_eq!(PartShape::default().convex_hull(), PartShape::default());
     }
 
     fn close(a: V3, b: V3, tol: f64) -> bool {
