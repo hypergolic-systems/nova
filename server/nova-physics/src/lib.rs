@@ -13,6 +13,8 @@
 //! Pure and deterministic: no IO, no clock; the same calls give the same
 //! bytes (Rapier and parry with `enhanced-determinism`, vendored).
 
+mod compliance;
+mod loads;
 mod vessel;
 mod world;
 
@@ -30,6 +32,10 @@ pub struct Params {
     pub dt: f64,
     /// Rapier's solver iterations (Nova: 8; 4 leave a tall stack rocking).
     pub solver_iterations: usize,
+    /// The ground's stiffness per square metre of contact patch, N/m per m²
+    /// (a Winkler foundation): how a vessel's contact force is shared among
+    /// its touching parts, never how it moves (`compliance::K_GROUND`).
+    pub ground_stiffness_n_m3: f64,
 }
 
 impl Default for Params {
@@ -37,6 +43,7 @@ impl Default for Params {
         Params {
             dt: 0.02,
             solver_iterations: 8,
+            ground_stiffness_n_m3: compliance::K_GROUND,
         }
     }
 }
@@ -125,6 +132,39 @@ pub struct VesselReport {
     /// rate by more than `CUT_DW_RAD_S`) beyond what the known forces
     /// explain. A viewer does not interpolate across it.
     pub cut: bool,
+    /// One per part with a joint, in part order.
+    pub joints: Vec<JointGauge>,
+    /// Parts whose joint to their parent broke in this step: its load,
+    /// smoothed over `BREAK_TAU_S`, passed its strength. Each joint is
+    /// reported once; the vessel stays whole until it is rebuilt.
+    pub broken: Vec<usize>,
+    /// Parts destroyed in this step: their first contact with anything
+    /// outside the vessel was faster than their crash tolerance. Each part
+    /// is reported once.
+    pub crashed: Vec<usize>,
+}
+
+/// What a joint carries as a share of its strength, smoothed over
+/// `GAUGE_TAU_S`: `force` the larger of tension and shear (compression
+/// never breaks a joint), `torque` the larger of bending and torsion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointGauge {
+    pub part: usize,
+    pub force: f32,
+    pub torque: f32,
+}
+
+/// A joint's load in the last step, unsmoothed: the wrench the parent puts
+/// on the child's side, along and across the joint's axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointLoad {
+    pub part: usize,
+    /// Along the axis, toward the parent; negative is compression.
+    pub axial_n: f64,
+    pub shear_n: f64,
+    pub bending_n_m: f64,
+    /// About the axis.
+    pub torsion_n_m: f64,
 }
 
 /// A velocity change in one step, beyond the known forces', that cuts the
@@ -134,3 +174,8 @@ pub const CUT_DV_M_S: f64 = 1.0;
 pub const CUT_DW_RAD_S: f64 = 0.5;
 /// Seconds over which gravity eases in on a vessel spawned on the ground.
 pub const GRAVITY_EASE_S: f64 = 1.0;
+/// A joint breaks when its load, smoothed over this (s), passes its
+/// strength: a one-step contact spike cannot break it alone.
+pub const BREAK_TAU_S: f64 = 0.04;
+/// The gauges' smoothing, s: what a player is shown.
+pub const GAUGE_TAU_S: f64 = 0.1;

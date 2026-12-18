@@ -3,6 +3,7 @@
 //! before the step, which parts touch), which joint loads are worked out
 //! from.
 
+use crate::loads::{Contact, Inertial, JointModel};
 use crate::{PartLoad, PartSpec, V3};
 use rapier3d_f64::prelude::*;
 
@@ -11,6 +12,25 @@ pub(crate) struct Part {
     /// The hulls' mass properties at unit density in the part's frame;
     /// `None`: no hull, the part is a point mass at its origin.
     pub unit: Option<MassProperties>,
+    /// Every vertex of its hulls, in the root's frame (contact patches).
+    pub hull_root: Vec<V3>,
+    /// The joint to its parent.
+    pub joint: Option<JointModel>,
+    /// Its mass, centre of mass and inertia (the joint-load pass).
+    pub inertial: Inertial,
+    /// Where it touches the world after the last step.
+    pub contacts: Vec<Contact>,
+    /// The solver acted on a contact of it in the last step (any point of a
+    /// contact pair Rapier solved, touching or still closing): its first
+    /// contact, for crash tolerance.
+    pub engaged: bool,
+    /// The joint's two shares of strength, smoothed for the gauge and for
+    /// breaking.
+    pub shown: (f64, f64),
+    pub held: (f64, f64),
+    /// Reported broken, or destroyed: never reported again.
+    pub broken: bool,
+    pub crashed: bool,
 }
 
 impl Part {
@@ -27,6 +47,18 @@ impl Part {
                 mp.transform_by(&Pose::from_parts(at, rot))
             }
             None => MassProperties::new(at, mass_kg, Vector::ZERO),
+        }
+    }
+}
+
+impl Part {
+    /// Its mass, centre of mass and inertia now, in the root's frame.
+    pub fn inertial(&self) -> Inertial {
+        let mp = self.mass_properties(self.spec.mass_kg);
+        Inertial {
+            mass: mp.mass(),
+            com: mp.local_com,
+            inertia: mp.reconstruct_inertia_matrix(),
         }
     }
 }
@@ -51,6 +83,11 @@ pub(crate) struct Before {
     /// step.
     pub dv: V3,
     pub dw: V3,
+    /// The centre of mass before the step (impact speeds).
+    pub com: V3,
+    /// The body's pose before the step: the loads' points are where they
+    /// were applied on it.
+    pub pose: rapier3d_f64::math::Pose,
 }
 
 pub(crate) struct Vessel {
@@ -73,6 +110,11 @@ pub(crate) struct Vessel {
     /// in the one before (velocity Verlet's second half-kick, `World::step`).
     pub last_gravity: Option<V3>,
     pub prev_gravity: Option<V3>,
+    /// The velocity velocity Verlet added at the step's start: an
+    /// acceleration of all mass alike, like gravity.
+    pub verlet_dv: V3,
+    /// Every joint's load in the last step.
+    pub loads_out: Vec<crate::JointLoad>,
 }
 
 impl Vessel {
@@ -84,6 +126,11 @@ impl Vessel {
             .fold(MassProperties::default(), |acc, (p, m)| {
                 acc + p.mass_properties(m)
             })
+    }
+
+    /// Gravity is still easing in (it was below full in the last step).
+    pub fn easing(&self, dt: f64) -> bool {
+        self.on_ground && (self.age as f64) * dt < crate::GRAVITY_EASE_S
     }
 
     /// The fraction of gravity felt `age` steps after spawning.
