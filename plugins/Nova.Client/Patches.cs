@@ -173,21 +173,38 @@ namespace Nova.Client {
   //
   // I. The air's forces are the server's model (aero.md AERO-2;
   //    specs/architecture.md §5.8, D28), applied by NovaPartModule. For a
-  //    part a model holds (Aero.Models), stock's drag and lift are off.
+  //    part a model holds (Aero.Models), stock's drag and lift are off, and
+  //    so is the air's heating, which is the server's (AERO-18, D27) and not
+  //    built: such a part feels no heat from the air at all.
   //    PhysicsGlobals.ApplyDrag is global and would also stop them on the
-  //    parts Nova does not simulate; skipping only the two Apply calls
-  //    leaves stock computing the dynamic pressure, Mach and the rest its
-  //    part-thermal model reads (stock's stands in for the server's heating,
-  //    AERO-18, which is not built).
+  //    parts Nova does not simulate, and PhysicsGlobals.ThermalConvectionEnabled
+  //    is global too; only the calls for such a part are switched off. Stock's
+  //    other thermal behaviour (conduction, radiation, the sun's and the
+  //    body's flux, heat a part makes) goes on.
   //    Stock's lifting surface, control surface, drag modifier and
   //    parachute modules are gone with every module (Install.TakeOver).
   //    33-34. FlightIntegrator.ApplyAeroDrag / ApplyAeroLift: the drag-cube
   //         drag and the body lift, for such a part, are not applied.
-  //    35-36. FlightIntegrator.CalculateAreaExposed / CalculateAreaRadiative,
-  //         postfixes: stock's heating reads these areas from the drag
-  //         cubes; for such a part they are the model's (its faces exposed
-  //         toward the flow, and its wetted area), so that stock's heating
-  //         sees the shape Nova's drag does.
+  //    35.  FlightIntegrator.CalculateAreaRadiative, a postfix: stock's
+  //         radiation and skin mass read this area from the drag cubes; for
+  //         such a part it is the model's wetted area.
+  //    36.  FlightIntegrator.SetSkinProperties, a postfix: stock heats a part
+  //         from the air in two ways, both set up here each thermal step
+  //         (FlightIntegrator.cs 5202-5526, read in the loop at 2429).
+  //         Convection: a convection area from the flow (5286) gives a
+  //         coefficient against the shock's temperature (PrecalcConvection
+  //         5548-5549), and UpdateConvection's flux (5602) goes into the skin
+  //         (2976-2977). Radiation from the shock: the skin facing the flow
+  //         sees a background temperature drawn toward the shock's by the
+  //         part's convectionTempMultiplier (PrecalcRadiation 5617, used in
+  //         UpdateRadiation 5832-5837). For such a part the postfix takes
+  //         stock's own branch for a part with no air about it (5510-5525:
+  //         one skin, no convection area, so PrecalcConvection and
+  //         UpdateConvection return at once and the flux stays the zero
+  //         set at 2632) and sets the multiplier to zero, so its skin sees
+  //         the ambient background and not the shock. Stock's occlusion
+  //         pass sets the multiplier again each frame (7036-7064) before
+  //         this runs; nothing else reads it.
   //    37.  FlightIntegrator.UpdateAerodynamics, a postfix: such a part is
   //         shielded from the airstream as the model says (stock's own
   //         shielding came from the cargo bay and fairing modules), and its
@@ -552,34 +569,24 @@ namespace Nova.Client {
       static bool Prefix(Part part) => Model(part) == null;
     }
 
-    // The faces of the part exposed toward where the air comes from. Stock's
-    // dragVectorDirLocal is -InverseTransformDirection(dragVectorDir), the
-    // direction the air goes past the part (downstream), in the part's axes,
-    // as of the last physics step (this runs before it is updated): the
-    // windward faces are those facing the other way, along the part's
-    // motion. The model's faces are +x, -x, +y, -y, +z, -z of the part's
-    // own axes. At most the wetted area.
-    [HarmonyPatch(typeof(FlightIntegrator), "CalculateAreaExposed")]
-    static class CalculateAreaExposed {
-      static void Postfix(Part part, ref double __result) {
-        Aero.Models.Held held = Model(part);
-        if (held == null) return;
-        double[] faces = held.Model.ExposedFacesM2;
-        UnityEngine.Vector3 u = -part.dragVectorDirLocal;
-        double area = 0.0;
-        for (int axis = 0; axis < 3; axis++) {
-          double c = u[axis];
-          area += c > 0.0 ? faces[2 * axis] * c : -faces[2 * axis + 1] * c;
-        }
-        __result = Math.Min(area, held.Model.WettedM2);
-      }
-    }
-
     [HarmonyPatch(typeof(FlightIntegrator), "CalculateAreaRadiative")]
     static class CalculateAreaRadiative {
       static void Postfix(Part part, ref double __result) {
         Aero.Models.Held held = Model(part);
         if (held != null) __result = held.Model.WettedM2;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightIntegrator), nameof(FlightIntegrator.SetSkinProperties))]
+    static class SetSkinProperties {
+      static void Postfix(FlightIntegrator __instance, PartThermalData ptd) {
+        if (Model(ptd.part) == null) return;
+        Part part = ptd.part;
+        if (ptd.exposed) __instance.UnifySkinTemp(ptd);
+        ptd.exposed = false;
+        ptd.convectionArea = part.skinExposedArea = part.skinUnexposedMassMult = 0.0;
+        part.skinExposedAreaFrac = part.skinExposedMassMult = 1.0;
+        ptd.convectionTempMultiplier = 0.0;
       }
     }
 

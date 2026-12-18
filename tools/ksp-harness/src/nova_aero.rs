@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 pub const ALL: &[Scenario] = &[
     Scenario {
         name: "nova-aero-drag",
-        about: "the slice climbs under SAS and coasts: every part's force in KSP is the Rust evaluator's on the same model, flow and air; the vessel's acceleration less gravity is the sum of those forces over the server's mass (stock adds none); the air is Nova's (AERO-2, AERO-5)",
+        about: "the slice climbs under SAS and coasts: every part's force in KSP is the Rust evaluator's on the same model, flow and air; the vessel's acceleration less gravity is the sum of those forces over the server's mass (stock adds none); the air is Nova's (AERO-2, AERO-5); stock's air heats no part (AERO-18)",
         run: drag,
     },
     Scenario {
@@ -222,6 +222,22 @@ fn surface_motion(ctx: &mut Ctx) -> Result<(f64, f64, f64)> {
     Ok((x[0], x[1], x[2]))
 }
 
+/// The largest convective flux stock put into any part of the active vessel
+/// in the last thermal step, kW (every part of it is simulated), and stock's
+/// convective coefficient for the vessel, which is not zero while the air
+/// would heat it.
+fn convection(ctx: &mut Ctx) -> Result<(f64, f64)> {
+    let x = eval_numbers(
+        ctx,
+        "var v = FlightGlobals.ActiveVessel; double w = 0; foreach (var p in v.parts) w = System.Math.Max(w, System.Math.Abs(p.thermalConvectionFlux)); new double[] { w, v.convectiveCoefficient }",
+    )?;
+    if x.len() != 2 {
+        bail!("the evaluator gave {x:?} for the vessel's convection");
+    }
+    finite_all(&x, "the vessel's convection")?;
+    Ok((x[0], x[1]))
+}
+
 fn wait_until<T>(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&mut Ctx) -> Result<Option<T>>) -> Result<T> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
@@ -273,9 +289,13 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     ctx.step("coasting: KSP's forces against the Rust evaluator's, the vessel's acceleration against their sum (AERO-2, AERO-5)");
     let start = f(&ctx.driver.status()?["ut"]) + 1.0;
     let (mut worst_force, mut worst_air, mut worst_accel, mut parts_seen): (f64, f64, f64, usize) = (0.0, 0.0, 0.0, 0);
+    let (mut worst_convection, mut least_coefficient): (f64, f64) = (0.0, f64::INFINITY);
     for i in 0..5 {
         until_ut(ctx, start + i as f64)?;
         let (hook, m) = aero_and_motion(ctx)?;
+        let heat = convection(ctx)?;
+        worst_convection = worst(worst_convection, heat.0);
+        least_coefficient = least_coefficient.min(heat.1);
         off = worst(off, degrees_between(m.rotation, held.rotation));
         let vessels = nova(ctx, "vessels", json!({}))?;
         let sv = vessel(&vessels, id)?;
@@ -352,6 +372,10 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     ctx.check(worst_accel <= ACCELERATION_TOLERANCE, format!("(b) the vessel's acceleration less gravity is the aerodynamic force over the server's mass within {} % ({:.3e} % at worst): stock adds no force of its own", ACCELERATION_TOLERANCE * 100.0, worst_accel * 100.0))?;
     ctx.check(worst_air <= AIR_TOLERANCE, format!("(c) each part's air is Nova's at its altitude, to {AIR_TOLERANCE:e} ({worst_air:.3e} at worst)"))?;
     ctx.check(off < SAS_BOUND_DEG, format!("(d) SAS kept it within {SAS_BOUND_DEG}° of where it took hold through the climb and the coast ({off:.3}° at most)"))?;
+    ctx.check(
+        least_coefficient > 0.0 && worst_convection == 0.0,
+        format!("(e) the air heats no part: stock's convective flux is zero on every part ({worst_convection:e} kW at most) where stock's convective coefficient is {least_coefficient:.3e} kW/m²K at least (AERO-18 is the server's)"),
+    )?;
     finish(ctx, log_from, warnings)
 }
 

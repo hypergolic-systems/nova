@@ -238,13 +238,10 @@ from the study's statement of FAR's arithmetic:
   cubes) is not applied to them. Which patch does it is for the
   implementation plan (`PhysicsGlobals.ApplyDrag` is global and would also
   stop drag on parts Nova does not simulate).
-- Stock's part-thermal model reads drag cube areas (`part.exposedArea`,
-  `radiativeArea`, the convection area in `FlightIntegrator`). Until heating
-  is decided (AERO-18), the client writes those areas from the server's
-  model (each part's wetted and exposed area) so that stock's heating sees
-  the same shape as Nova's drag. Stock's heating keeps reading KSP's own
-  atmosphere (the same curves, with stock's day and latitude temperature
-  offsets) until AERO-18 is decided.
+- Stock's part-thermal model gives a simulated part no heat from the air
+  (no convection, no radiation from the shock): heating is the server's
+  (AERO-18). Stock's other thermal behaviour stays, with the part's
+  radiative area the model's wetted area.
 - Each physics frame, for each simulated part: the velocity of the part
   relative to the air (KSP's surface velocity at the part), the density,
   speed of sound and viscosity of the air there (the server's atmosphere at
