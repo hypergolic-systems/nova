@@ -881,6 +881,16 @@ pub fn assemble_from_config(
     (placements, warnings)
 }
 
+// ---- Colliders ------------------------------------------------------------------
+
+/// A part's colliders for the physics (design §5.2): each collider mesh
+/// that is not a trigger (mesh, box, sphere and capsule colliders), as
+/// its own triangles in the part's axes, whatever FAR's choice for the air
+/// is ([`choose`]). Empty meshes are left out.
+pub fn colliders(meshes: &[Resolved]) -> Vec<PartShape> {
+    meshes.iter().filter(|m| m.kind.is_collider() && !m.trigger && !m.shape.is_empty()).map(|m| m.shape.clone()).collect()
+}
+
 // ---- FAR's choice --------------------------------------------------------------
 
 fn union_bounds<'a>(shapes: impl Iterator<Item = &'a PartShape>) -> Option<(V3, V3)> {

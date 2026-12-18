@@ -2759,6 +2759,20 @@ impl Core {
         let dt = to - self.world.ut;
         self.build_aero();
         let held = self.in_physics();
+        // The ground the server knows: every launch site's pad, whatever
+        // brought a vessel there (a launch, a load, a switch).
+        if !held.is_empty() {
+            for site in self.catalog.sites() {
+                self.physics.add_site_pad(&self.bodies, site);
+            }
+        }
+        // What physics cannot hold (nothing to collide with, or ground it
+        // does not know under it) stays on rails (D30, D33).
+        let refused = self.physics.sync(&mut self.world, &self.bodies, &held);
+        for id in &refused {
+            self.put_on_rails(*id);
+        }
+        let held: BTreeSet<VesselId> = held.into_iter().filter(|id| !refused.contains(id)).collect();
         let mut input = [0.0; 6];
         if held.contains(&self.world.active_vessel) {
             input = self.input;
@@ -2768,7 +2782,6 @@ impl Core {
         self.update_chutes(&held);
         self.control_attitude(&held, &input, dt);
         self.solve_dirty();
-        self.physics.sync(&mut self.world, &self.bodies, &held);
         let ut = self.world.ut;
         self.advance_to(to);
         self.propagate();
@@ -3241,10 +3254,13 @@ impl Core {
                 let Some(s) = situation_from_proto(e.situation) else {
                     return fail(Outcome::new(cp::Status::InvalidArgument, "unknown situation"));
                 };
+                let held = self.physics.holds(e.vessel);
                 match self.world.vessels.get_mut(&e.vessel) {
                     Some(v) => {
-                        // A vessel on rails has the situation its rails give it.
-                        if !v.on_rails() && v.kinematics.situation != s {
+                        // A vessel on rails has the situation its rails give
+                        // it, and one the server's physics holds the one its
+                        // physics gives it (D30): KSP's word is not taken.
+                        if !held && !v.on_rails() && v.kinematics.situation != s {
                             v.kinematics.situation = s;
                             self.pending.summary.insert(e.vessel);
                             self.pending.orbit.insert(e.vessel);

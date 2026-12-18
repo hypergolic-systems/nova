@@ -124,9 +124,11 @@ fn stack_y(craft: &nova_server::catalog::CraftDef) -> Vec<f64> {
 
 /// The stock-shaped install has no model files: each of its parts has no
 /// shape for the air, a warning each, and the game goes on (plan Review
-/// Focus 1). Every other warning is one these tests are about.
+/// Focus 1); and a vessel of them has nothing to collide with, so it stays
+/// on rails, with a warning (design §5.2). Every other warning is one
+/// these tests are about.
 fn shapeless(warning: &str) -> bool {
-    warning.contains("has no shape for the air")
+    warning.contains("has no shape for the air") || warning.contains("has no part with a collider")
 }
 
 /// The warnings that are not [`shapeless`] ones.

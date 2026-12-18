@@ -35,23 +35,37 @@ fn data_dir(name: &str) -> PathBuf {
 }
 
 /// What KSP reports of the actuators the tests fire: the booster's thrust
-/// transform at its base, exhausting down its stack (protocol axes).
+/// transform at its base, exhausting down its stack, and an RCS block's
+/// nozzle each way along each of its axes (protocol axes).
 fn geometry() -> cp::ReportPartGeometry {
     let v = |x: f64, y: f64, z: f64| Some(cp::Vec3d { x, y, z });
+    let six = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
     cp::ReportPartGeometry {
-        parts: vec![cp::PartGeometry {
-            name: "boosterEngine".into(),
-            thrusts: vec![cp::Nozzle { position: v(0.0, 0.0, -0.5), direction: v(0.0, 0.0, -1.0) }],
-            ..Default::default()
-        }],
+        parts: vec![
+            cp::PartGeometry {
+                name: "boosterEngine".into(),
+                thrusts: vec![cp::Nozzle { position: v(0.0, 0.0, -0.5), direction: v(0.0, 0.0, -1.0) }],
+                ..Default::default()
+            },
+            cp::PartGeometry { name: "rcsBlock".into(), rcs_nozzles: six.iter().map(|d| cp::Nozzle { position: v(0.0, 0.0, 0.0), direction: v(d[0], d[1], d[2]) }).collect(), ..Default::default() },
+        ],
         meshes: vec![],
     }
 }
 
+/// The fixture's RCS blocks: thrust per nozzle, N, and Isp, s (rcsBlock.toml).
+const RCS_THRUST_N: f64 = 1000.0;
+const RCS_ISP_S: f64 = 230.0;
+
 impl Rig {
     fn new(name: &str) -> Rig {
+        Rig::open(data_dir(name), nova_server::catalog::Catalog::builtin().clone())
+    }
+
+    /// A core on `data_dir` as it is (a new server on an old data directory).
+    fn open(data_dir: PathBuf, catalog: nova_server::catalog::Catalog) -> Rig {
         let config = Config {
-            data_dir: data_dir(name),
+            data_dir,
             dev: true,
             dev_commands: true,
             token: String::new(),
@@ -60,7 +74,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, nova_server::catalog::Catalog::builtin().clone()), now: 0.0, seq: 0, next_command: 1 };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, seq: 0, next_command: 1 };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -114,6 +128,38 @@ impl Rig {
         assert_eq!(self.core.tick(), before + 1, "the clock runs");
     }
 
+    /// The centre of mass's velocity, world.
+    fn com_velocity(&self, v: u32) -> ([f64; 3], [f64; 3]) {
+        let k = self.kinematics(v);
+        let com = self.core.physics().centre_of_mass(v).expect("held");
+        let d = sub(com, k.position);
+        let w = k.angular_velocity;
+        let lever = [w[1] * d[2] - w[2] * d[1], w[2] * d[0] - w[0] * d[2], w[0] * d[1] - w[1] * d[0]];
+        ([k.velocity[0] + lever[0], k.velocity[1] + lever[1], k.velocity[2] + lever[2]], com)
+    }
+
+    /// Hydrazine on board, kg.
+    fn hydrazine(&self, v: u32) -> f64 {
+        let w = self.core.world();
+        let density = self.core.catalog().resource("Hydrazine").unwrap().density;
+        w.vessels[&v].parts.iter().flat_map(|p| &p.tanks).filter(|t| t.resource == "Hydrazine").map(|t| t.level.at(w.ut, t.capacity)).sum::<f64>() * density
+    }
+
+    /// The forces and torques the vessel's actuators gave in the step just
+    /// taken (what the server applies: the answer and the solver's share),
+    /// world axes by the attitude `rotation` it began with.
+    fn applied(&self, v: u32, rotation: [f64; 4]) -> Vec<nova_server::attitude::actuators::Load> {
+        let w = self.core.world();
+        let vessel = &w.vessels[&v];
+        let axes = nova_server::attitude::actuators::control_axes(vessel, &w.roster);
+        let q = nova_physics::Q::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
+        let turn = |a: [f64; 3]| {
+            let r = q * nova_physics::V3::from_array(a);
+            [r.x, r.y, r.z]
+        };
+        nova_server::attitude::actuators::applied_loads(vessel, &axes).into_iter().map(|l| nova_server::attitude::actuators::Load { force: turn(l.force), torque: turn(l.torque), ..l }).collect()
+    }
+
     fn kinematics(&self, v: u32) -> nova_server::world::Kinematics {
         self.core.world().vessels[&v].kinematics
     }
@@ -147,6 +193,10 @@ fn norm(a: [f64; 3]) -> f64 {
 fn gravity(mu: f64, at: [f64; 3]) -> [f64; 3] {
     let r = norm(at);
     at.map(|x| -x * mu / (r * r * r))
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn kerbin(core: &Core) -> nova_sim::Body {
@@ -327,7 +377,185 @@ fn aero_drag_matches_evaluator() {
         let a: [f64; 3] = std::array::from_fn(|i| (v1[i] - v0[i]) / 0.02 - g[i]);
         let error = norm(sub(a, expected)) / norm(expected);
         worst = worst.max(error);
+        // Independently of the evaluator: the body is slowed against its
+        // motion through the air, v − Ω × r, more along it than across (a
+        // body with no wing, broadside, makes some lift but less drag).
+        let through = sub(v0.clone().try_into().unwrap(), [-omega * com[1], omega * com[0], 0.0]);
+        let along = dot(a, through) / norm(through);
+        let across = (norm(a).powi(2) - along * along).max(0.0).sqrt();
+        assert!(along < 0.0 && -along > across, "the air slows it: {a:?} against {through:?}");
     }
     println!("aerodynamic acceleration against the evaluator: worst error {:.5} %", 100.0 * worst);
     assert!(worst < 1e-3, "{worst}");
+}
+
+/// ENG-19, CTL-22: RCS translating a vessel in orbit for a second. The
+/// thrust its nozzles gave each step (throttle times the solver's share)
+/// is exactly the hydrazine booked times the nozzles' exhaust velocity,
+/// and the impulse its body took beyond gravity is the sum of their
+/// forces.
+#[test]
+fn rcs_impulse_is_what_the_hydrazine_booked_gives() {
+    let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+    let (mut rig, v) = Rig::in_orbit("rcs-impulse", "attitude", orbit);
+    rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
+    let body = kerbin(&rig.core);
+    let mut thrust_impulse = 0.0;
+    let (mut given, mut received) = ([0.0; 3], [0.0; 3]);
+    let start = rig.hydrazine(v);
+    for i in 0..50 {
+        // A different translation every few steps.
+        let axis = [1.0, -0.6, 0.3].map(|x: f64| x * if (i / 7) % 2 == 0 { 1.0 } else { -0.5 });
+        rig.frame(Some(cp::Controls { vessel: 0, throttle: 0.0, rcs_translation: Some(cp::Vec3d { x: axis[0], y: axis[1], z: axis[2] }), ..Default::default() }), vec![]);
+        let k0 = rig.kinematics(v);
+        let (v0, com) = rig.com_velocity(v);
+        let m0 = rig.core.world().vessel_mass(v);
+        rig.tick();
+        let (v1, _) = rig.com_velocity(v);
+        let g = gravity(body.mu, com);
+        for (j, x) in received.iter_mut().enumerate() {
+            *x += m0 * (v1[j] - v0[j] - g[j] * 0.02);
+        }
+        for l in rig.applied(v, k0.rotation) {
+            thrust_impulse += norm(l.force) * 0.02;
+            for (j, x) in given.iter_mut().enumerate() {
+                *x += l.force[j] * 0.02;
+            }
+        }
+    }
+    let booked = start - rig.hydrazine(v);
+    let expected = booked * RCS_ISP_S * G0;
+    assert!(booked > 0.0 && thrust_impulse > 10.0 * RCS_THRUST_N * 0.02, "the nozzles fired");
+    let error = (thrust_impulse - expected).abs() / expected;
+    let body_error = norm(sub(received, given)) / norm(given);
+    println!("RCS: {thrust_impulse:.3} N s given against {expected:.3} N s booked ({:.2e}); body {:.2e}", error, body_error);
+    assert!(error < 1e-6, "{thrust_impulse} N s given, {expected} N s booked");
+    assert!(body_error < 1e-3, "the body took {received:?} N s of {given:?}");
+}
+
+/// POW-22, CTL-22: a wheel pitching a vessel in orbit. The torque it gave
+/// each step is what was booked against it (its draw, in its ratings, is
+/// the torque's share of its rating), and the angular momentum its body
+/// took is the sum of those torques.
+#[test]
+fn wheel_torque_is_what_the_body_receives_and_what_is_booked() {
+    let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+    let (mut rig, v) = Rig::in_orbit("wheel-torque", "attitude", orbit);
+    let wheel = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "wheelCore").unwrap().id;
+    let rated = rig.core.catalog().part("wheelCore").unwrap().wheel.as_ref().unwrap().torque_nm;
+    let (mut given, mut l0) = ([0.0; 3], None);
+    for i in 0..20 {
+        let pitch = if i < 10 { 0.8 } else { -0.3 };
+        rig.frame(Some(controls(0.0, pitch)), vec![]);
+        let k0 = rig.kinematics(v);
+        l0.get_or_insert(rig.core.physics().angular_momentum(v).unwrap());
+        rig.tick();
+        let loads = rig.applied(v, k0.rotation);
+        let torque = loads.iter().filter(|l| l.part == wheel).fold([0.0; 3], |a, l| [a[0] + l.torque[0], a[1] + l.torque[1], a[2] + l.torque[2]]);
+        assert!(norm(torque) > 0.0, "the wheel turns it");
+        for (j, x) in given.iter_mut().enumerate() {
+            *x += torque[j] * 0.02;
+        }
+        // What was booked: the torque's share of the rating on each
+        // control axis (the axes in the world by the same rotation).
+        let w = rig.core.world();
+        let axes = nova_server::attitude::actuators::control_axes(&w.vessels[&v], &w.roster);
+        let q = nova_physics::Q::from_xyzw(k0.rotation[0], k0.rotation[1], k0.rotation[2], k0.rotation[3]);
+        let share: f64 = (0..3)
+            .map(|a| {
+                let axis = q * nova_physics::V3::from_array(axes[a]);
+                dot(torque, [axis.x, axis.y, axis.z]).abs() / rated[a]
+            })
+            .sum();
+        let drew = w.vessels[&v].part(wheel).unwrap().devices.wheel;
+        assert!((share - drew).abs() < 1e-9, "step {i}: gave {share} of its rating, booked {drew}");
+    }
+    let l1 = rig.core.physics().angular_momentum(v).unwrap();
+    let took = sub(l1, l0.unwrap());
+    let error = norm(sub(took, given)) / norm(given);
+    println!("wheel: angular momentum taken {took:?} against {given:?} given: {error:.2e}");
+    assert!(error < 1e-3, "{took:?} against {given:?}");
+}
+
+/// D30: a vessel the server's physics holds has the situation its
+/// physics gives it; KSP's SituationChanged is not taken.
+#[test]
+fn ksp_s_situation_is_not_taken_for_a_held_vessel() {
+    let mut rig = Rig::new("situation");
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    rig.tick();
+    assert!(rig.core.physics().holds(v));
+    rig.frame(None, vec![cp::event::Kind::SituationChanged(cp::SituationChanged { vessel: v, situation: cp::Situation::Orbiting as i32 })]);
+    assert!(rig.core.world().vessels[&v].landed(), "{:?}", rig.kinematics(v).situation);
+    rig.tick();
+    assert!(rig.core.world().vessels[&v].landed(), "{:?}", rig.kinematics(v).situation);
+}
+
+/// D33 (the ground the server knows): a vessel on its pad, saved, and
+/// loaded by a new server that has launched nothing, stands on the pad
+/// still: its height holds within a centimetre over 5 s.
+#[test]
+fn reloaded_vessel_on_pad_stands() {
+    let dir = data_dir("reload");
+    let v = {
+        let mut rig = Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone());
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+        for _ in 0..60 {
+            rig.tick();
+        }
+        let out = rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 900, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
+        let snapshot = out
+            .control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
+                _ => None,
+            })
+            .expect("a snapshot asked for");
+        rig.seq += 1;
+        rig.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq: rig.seq, epoch: rig.core.epoch(), snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }], ..Default::default() }));
+        v
+    };
+    let mut rig = Rig::open(dir, nova_server::catalog::Catalog::builtin().clone());
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert!(rig.core.world().vessels.contains_key(&v));
+    rig.tick();
+    assert!(rig.core.physics().holds(v), "held: the pad is known");
+    let mut heights = Vec::new();
+    for _ in 0..250 {
+        rig.tick();
+        heights.push(norm(rig.kinematics(v).position));
+        assert!(rig.core.world().vessels[&v].landed());
+    }
+    let (lo, hi) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    println!("reloaded on the pad: {:.6} m from lowest to highest over 5 s", hi - lo);
+    assert!(hi - lo < 0.01, "{}", hi - lo);
+}
+
+/// Design §5.2, D33: a vessel with nothing to collide with is not put in
+/// the physics, where it would fall through the ground: it stays on rails,
+/// where it stands, turning with the body.
+#[test]
+fn vessel_without_hulls_stays_on_rails() {
+    use nova_server::catalog::{Catalog, CraftDef, PartDef};
+    let mut catalog = Catalog::builtin().clone();
+    let mut part = PartDef::clone(catalog.part("probeCore").unwrap());
+    part.name = "hullless".into();
+    part.colliders.clear();
+    catalog.insert_part_for_test(std::sync::Arc::new(part));
+    let mut craft = CraftDef::clone(catalog.craft("probe").unwrap());
+    craft.name = "hullless".into();
+    craft.parts[0].part = "hullless".into();
+    catalog.insert_craft_for_test(craft);
+    let mut rig = Rig::open(data_dir("hullless"), catalog);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "hullless".into(), ..Default::default() }));
+    rig.tick();
+    let held = |rig: &Rig| rig.core.physics().holds(v);
+    assert!(!held(&rig));
+    let fix = rig.core.world().vessels[&v].surface.expect("on rails on the ground");
+    for _ in 0..100 {
+        rig.tick();
+        assert!(!held(&rig) && rig.core.world().vessels[&v].on_rails());
+    }
+    assert_eq!(rig.core.world().vessels[&v].surface, Some(fix), "where it stands");
 }

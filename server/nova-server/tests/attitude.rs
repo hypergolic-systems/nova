@@ -1074,6 +1074,8 @@ fn short_catalog() -> nova_server::catalog::Catalog {
         load_watts: AVIONICS,
         generator_watts: AVIONICS + 100.0,
         wheel: Some(WheelDef { torque_nm: [1000.0; 3], power_w: WHEEL_POWER }),
+        // The fixture probe core's colliders: something to collide with.
+        colliders: c.part("wheelCore").unwrap().colliders.clone(),
         ..Default::default()
     }));
     c.insert_craft_for_test(CraftDef {

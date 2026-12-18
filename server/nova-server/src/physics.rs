@@ -126,17 +126,17 @@ fn part_pose(v: &Vessel, part: PartId) -> Option<(V3, Q)> {
     finite3(r.offset).then(|| (v3(r.offset), quat(r.rotation)))
 }
 
-/// The part's collider: one convex hull of every point of its shape, in
-/// its own protocol axes. None for a part with no shape, or a procedural
-/// one (never flown).
+/// The part's colliders (design §5.2): one convex hull of each of its
+/// collider meshes in the state it is in ([`crate::catalog::PartDef::colliders`],
+/// not FAR's choice for the air), in its own protocol axes. None for a part
+/// with no collider mesh, or a procedural one (never flown).
 fn hulls(p: &Part) -> Vec<Vec<V3>> {
     let Some(def) = p.def().filter(|d| d.shape.is_none()) else { return Vec::new() };
-    let Some(shape) = def.shape(crate::aero::shape_key(p)) else { return Vec::new() };
-    let points: Vec<V3> = shape.vertices.iter().filter(|v| finite3(**v)).map(|v| v3(swap(*v))).collect();
-    if points.len() < 4 {
-        return Vec::new();
-    }
-    vec![points]
+    def.colliders(crate::aero::shape_key(p))
+        .iter()
+        .map(|shape| shape.vertices.iter().filter(|v| finite3(**v)).map(|v| v3(swap(*v))).collect::<Vec<V3>>())
+        .filter(|points| points.len() >= 4)
+        .collect()
 }
 
 /// The joint between a part and its parent: on the part's own attach node
@@ -224,6 +224,13 @@ impl Physics {
         Some(arr(self.worlds.get(&h.body)?.centre_of_mass(h.handle)))
     }
 
+    /// A vessel's angular momentum about its centre of mass, world axes,
+    /// N m s.
+    pub fn angular_momentum(&self, vessel: VesselId) -> Option<[f64; 3]> {
+        let h = self.held.get(&vessel)?;
+        Some(arr(self.worlds.get(&h.body)?.angular_momentum(h.handle)))
+    }
+
     /// Let go of every vessel (a replaced world): each is built again from
     /// the world's kinematics when it is next held. Ground stays.
     pub fn clear(&mut self) {
@@ -294,9 +301,13 @@ impl Physics {
 
     /// Hold exactly the vessels of `keep` (each in the world, materialised,
     /// not on rails): a vessel that left is let go, a new one (or one whose
-    /// structure or body changed) is built from its kinematics. A vessel
-    /// with no mass, or parts whose poses are not numbers, is not held.
-    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) {
+    /// structure or body changed) is built from its kinematics. Returns the
+    /// vessels that cannot be held, for the core to keep on rails: one
+    /// with no collidable part, and one on the ground with no ground known
+    /// under it (it would fall through). A vessel with no mass, or parts
+    /// whose poses are not numbers, is not held either.
+    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) -> Vec<VesselId> {
+        let mut refused = Vec::new();
         let stale: Vec<VesselId> = self
             .held
             .iter()
@@ -330,6 +341,16 @@ impl Physics {
                 rotation: quat(k.rotation),
                 angular_velocity: v3(k.angular_velocity),
             };
+            if parts.iter().all(|p| p.hulls.is_empty()) {
+                log::warn!(target: "physics", "vessel {id} ({}) has no part with a collider: it stays on rails", v.name);
+                refused.push(*id);
+                continue;
+            }
+            if v.landed() && self.pad_under(b, state.position, ut).is_none() {
+                log::warn!(target: "physics", "vessel {id} ({}) stands where the server knows no ground: it stays on rails", v.name);
+                refused.push(*id);
+                continue;
+            }
             // A craft on its launch pad stands on it by its colliders.
             if k.situation == Situation::Prelaunch {
                 if let Some(lift) = self.pad_lift(b, &state, &parts, ut) {
@@ -341,6 +362,24 @@ impl Physics {
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
             self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), wings: BTreeMap::new() });
         }
+        refused
+    }
+
+    /// The pad under a point (world, body-centred) at `ut`: within its
+    /// square and 100 m of its top. `None`: no ground known there.
+    fn pad_under(&self, b: &nova_sim::Body, position: V3, ut: f64) -> Option<Pad> {
+        let (turn, _) = planet(b, ut);
+        let fixed = turn.inverse() * position;
+        self.pads
+            .values()
+            .map(|(_, p)| *p)
+            .filter(|p| p.body == b.id.0)
+            .filter(|p| {
+                let along = fixed.dot(v3(p.up));
+                let across = (fixed - v3(p.up) * along).length();
+                across <= PAD_HALF_M && (along - p.top_m).abs() < 100.0
+            })
+            .min_by(|a, c| (fixed.dot(v3(a.up)) - a.top_m).abs().total_cmp(&(fixed.dot(v3(c.up)) - c.top_m).abs()))
     }
 
     /// How far to move a craft standing at `state` so that its lowest
@@ -348,18 +387,7 @@ impl Physics {
     /// stands on: `None` with no pad under it or no collider.
     fn pad_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<V3> {
         let (turn, _) = planet(b, ut);
-        let fixed = turn.inverse() * state.position;
-        let pad = self
-            .pads
-            .values()
-            .map(|(_, p)| p)
-            .filter(|p| p.body == b.id.0)
-            .filter(|p| {
-                let along = fixed.dot(v3(p.up));
-                let across = (fixed - v3(p.up) * along).length();
-                across <= PAD_HALF_M && (along - p.top_m).abs() < 100.0
-            })
-            .min_by(|a, c| (fixed.dot(v3(a.up)) - a.top_m).abs().total_cmp(&(fixed.dot(v3(c.up)) - c.top_m).abs()))?;
+        let pad = self.pad_under(b, state.position, ut)?;
         let up = turn * v3(pad.up);
         let lowest = parts
             .iter()
@@ -525,4 +553,35 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Catalog;
+    use crate::meshes::{MeshKind, Resolved, ShapeKey};
+    use nova_aero::geometry::box_mesh;
+
+    /// Design §5.2: a part's hulls are its collider meshes', one each, not
+    /// FAR's choice for the air: a part whose renderers are far larger
+    /// than its colliders collides as its colliders.
+    #[test]
+    fn hulls_are_the_colliders_not_the_renderers() {
+        let mut catalog = Catalog::builtin().clone();
+        let mesh = |kind, size: f64, at: f64| Resolved { kind, layer: 0, trigger: false, shape: box_mesh([at, 0.0, 0.0], [size; 3]) };
+        let trigger = Resolved { trigger: true, ..mesh(MeshKind::BoxCollider, 3.0, 0.0) };
+        let meshes = [mesh(MeshKind::Renderer, 2.0, 0.0), mesh(MeshKind::BoxCollider, 0.5, 0.0), mesh(MeshKind::MeshCollider, 0.5, 1.0), trigger];
+        assert!(catalog.set_part_meshes("probeCore", ShapeKey::Fixed, &meshes).unwrap());
+        let mut world = World::new("t");
+        let k = Kinematics { body: 1, position: [700_000.0, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Orbiting };
+        let v = world.launch_from(&catalog, "probe", k).unwrap();
+        let hulls = hulls(&world.vessels[&v].parts[0]);
+        assert_eq!(hulls.len(), 2, "one hull per collider, the trigger left out");
+        for (hull, centre) in hulls.iter().zip([0.0, 1.0]) {
+            for p in hull {
+                // KSP's x is the protocol's x.
+                assert!((p.x - centre).abs() <= 0.25 + 1e-9 && p.y.abs() <= 0.25 + 1e-9 && p.z.abs() <= 0.25 + 1e-9, "{p:?}");
+            }
+        }
+    }
 }

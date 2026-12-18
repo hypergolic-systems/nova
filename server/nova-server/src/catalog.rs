@@ -501,6 +501,11 @@ pub struct PartDef {
     /// ([`Catalog::shape`]). A procedural part's
     /// shape is its dimensions' ([`crate::shape::aero_mesh`]), never this.
     pub shapes: BTreeMap<ShapeKey, Arc<PartShape>>,
+    /// The part's colliders for the physics, by state, each in its own axes
+    /// ([`crate::meshes::colliders`]): from the same report or config as
+    /// `shapes`, independent of FAR's choice for the air. An empty entry:
+    /// no collider in that state (the part does not collide).
+    pub colliders: BTreeMap<ShapeKey, Arc<Vec<PartShape>>>,
     /// What the part stands: its joints' strength and its crash tolerance
     /// (`[structure]`; architecture.md D34).
     pub structure: StructureDef,
@@ -739,6 +744,12 @@ impl PartDef {
         self.shapes.get(&key).or_else(|| self.shapes.get(&ShapeKey::Fixed)).filter(|s| !s.is_empty())
     }
 
+    /// Its colliders in a state: that state's, else (no report for that
+    /// state) its `Fixed` ones. Empty: it does not collide.
+    pub fn colliders(&self, key: ShapeKey) -> &[PartShape] {
+        self.colliders.get(&key).or_else(|| self.colliders.get(&ShapeKey::Fixed)).map_or(&[], |c| c.as_slice())
+    }
+
     /// It has a deploy animation (a panel, a folding radiator, an antenna
     /// that unfolds): its shape is `Folded` or `Extended`, never `Fixed`
     /// (aero Decision 12).
@@ -954,10 +965,12 @@ pub struct Catalog {
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
     /// Each defined part's `Fixed` shape as its `PART` config assembles
     /// ([`crate::meshes::assemble_from_config`]), and what was wrong with it.
-    config_shapes: BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>)>,
+    config_shapes: BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>, Arc<Vec<PartShape>>)>,
     /// The shapes KSP reported, by part and state ([`Self::set_part_meshes`]);
     /// an empty one: KSP has no mesh for the part in that state.
     reported_shapes: BTreeMap<String, BTreeMap<ShapeKey, Arc<PartShape>>>,
+    /// The colliders KSP reported, by part and state.
+    reported_colliders: BTreeMap<String, BTreeMap<ShapeKey, Arc<Vec<PartShape>>>>,
     /// What KSP's models say of actuators (`ReportPartGeometry`), by part.
     actuator_geometry: BTreeMap<String, ActuatorGeometry>,
 
@@ -1019,7 +1032,10 @@ impl Catalog {
         let Some(part) = self.parts.get(name) else { return Ok(false) };
         let shape = Arc::new(crate::meshes::choose(meshes).map_err(|e| format!("{}: {e}", part.title))?);
         self.reported_shapes.entry(name.to_string()).or_default().insert(key, shape.clone());
+        let colliders = Arc::new(crate::meshes::colliders(meshes));
+        self.reported_colliders.entry(name.to_string()).or_default().insert(key, colliders.clone());
         let mut part = PartDef::clone(part);
+        part.colliders.insert(key, colliders);
         if key == ShapeKey::Fixed {
             // KSP's word replaces the config's, warnings and all.
             part.shapes.remove(&ShapeKey::Fixed);
@@ -1125,6 +1141,11 @@ impl Catalog {
 
     /// The site with this name, or the first one: an unknown name launches
     /// from the default site.
+    /// Every launch site, in the order KSP reported them.
+    pub fn sites(&self) -> &[LaunchSite] {
+        &self.sites
+    }
+
     pub fn site(&self, name: &str) -> Option<&LaunchSite> {
         self.sites.iter().find(|s| s.name == name).or(self.sites.first())
     }
@@ -1308,9 +1329,15 @@ impl Catalog {
                 }
             }
             part.shapes = self.reported_shapes.get(&def.name).cloned().unwrap_or_default();
+            part.colliders = self.reported_colliders.get(&def.name).cloned().unwrap_or_default();
+            if let std::collections::btree_map::Entry::Vacant(fixed) = part.colliders.entry(ShapeKey::Fixed) {
+                if let Some((_, _, colliders)) = self.config_shapes.get(&def.name) {
+                    fixed.insert(colliders.clone());
+                }
+            }
             // What KSP reported of the part's fixed state replaces its config's.
             if let std::collections::btree_map::Entry::Vacant(fixed) = part.shapes.entry(ShapeKey::Fixed) {
-                if let Some((shape, warnings)) = self.config_shapes.get(&def.name) {
+                if let Some((shape, warnings, _)) = self.config_shapes.get(&def.name) {
                     shape_warnings.extend(warnings.iter().cloned());
                     if let Some(shape) = shape {
                         fixed.insert(shape.clone());
@@ -1421,10 +1448,11 @@ fn config_parts(files: &[ksp_cfg::File]) -> BTreeMap<String, ConfigPart> {
 
 /// The `Fixed` shape of each defined part that has a `PART` config, as the
 /// config assembles ([`crate::meshes::assemble_from_config`]), with the
-/// warnings that name what could not be placed: each names the config file
-/// and the part. A procedural part (one with a `[shape]`) is left out: its
-/// shape is its dimensions'.
-fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut MeshLibrary) -> BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>)> {
+/// warnings that name what could not be placed (each names the config
+/// file and the part), and its colliders ([`crate::meshes::colliders`]).
+/// A procedural part (one with a `[shape]`) is left out: its shape is its
+/// dimensions'.
+fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut MeshLibrary) -> BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>, Arc<Vec<PartShape>>)> {
     // The first config of each name, as `config_parts` takes it.
     let mut nodes: BTreeMap<String, (&ksp_cfg::File, &ksp_cfg::Node)> = BTreeMap::new();
     for f in files {
@@ -1461,7 +1489,8 @@ fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut
         } else {
             reasons.into_iter().map(|w| format!("{}: {w}", file.path)).collect()
         };
-        out.insert(def.name.clone(), ((!shape.is_empty()).then(|| Arc::new(shape)), warnings));
+        let colliders = Arc::new(crate::meshes::colliders(&resolved));
+        out.insert(def.name.clone(), ((!shape.is_empty()).then(|| Arc::new(shape)), warnings, colliders));
     }
     out
 }

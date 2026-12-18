@@ -179,7 +179,14 @@ impl World {
         }
     }
 
-    pub fn centre_of_mass(&self, h: VesselHandle) -> V3 {
+    /// The vessel's angular momentum about its centre of mass, world axes.
+    /// Panics on a handle not in this world.
+    pub fn angular_momentum(&self, h: VesselHandle) -> V3 {
+        let b = &self.rapier.bodies[self.vessel(h).body];
+        b.mass_properties().effective_angular_inertia() * b.angvel()
+    }
+
+        pub fn centre_of_mass(&self, h: VesselHandle) -> V3 {
         self.rapier.bodies[self.vessel(h).body].center_of_mass()
     }
 
