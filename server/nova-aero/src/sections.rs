@@ -969,6 +969,12 @@ const ABRUPT_SLOPE_TO: f64 = 1.15;
 /// changes smoothly as it is made taller (by under 0.03 of the critical
 /// Mach for each 0.1 m on a 1.25 m stack).
 const SHOULDER_REACH_DIAMETERS: (f64, f64) = (0.5, 2.5);
+/// The most samples the shoulders are read on, the slices cut into fewer
+/// where there would be more: a body thinner than a few slices across
+/// (σ under a quarter of a slice) and thousands of slices long. Its window
+/// then spans two samples, wider than `2σ`, and its slopes read the gentler;
+/// its faces are read as faces all the same (σ is under a slice).
+const MAX_SHOULDER_SAMPLES: usize = 1 << 16;
 /// A rise in a slice under this share of the largest area is no rise, for
 /// telling a face from a slope: the voxels' own noise.
 const FLAT_RISE: f64 = 0.002;
@@ -1032,18 +1038,23 @@ fn smooth_box(v: &[f64], width: usize) -> Vec<f64> {
 /// forgiveness (AERO-1): a dip between wider parts is filled and is no
 /// shoulder.
 ///
-/// Where `σ` spans under two slices, a rise the voxels hold in one or two
-/// slices with no rise on either side is taken as a face, and given the
-/// slope the fit gives a sharp step of its height on a fine grid,
-/// `1.5·Δr/(2σ)`, however the voxels split it: fully where `σ` is under one
-/// slice, blended out by two.
+/// Where `σ` spans under two slices (fully under one, blended out by two),
+/// each run of rising slices is also given the slope a fine grid would fit
+/// it, from its rise in radius and its length: the spread of its rises,
+/// less the spread the voxels give a sharp step. A run no longer than the
+/// fit's reach for a step reads as a step, `1.5·Δr/(2σ)`; a longer one, up
+/// to `2σ`, at its mean slope, fading out over two slices more. The
+/// estimate errs short, so a rise the slices cannot resolve reads as the
+/// steeper of what it may be.
 ///
 /// The limit is the slice. Where `σ` spans fewer than about two slices (a
 /// body of fineness over about 7 on 60,000 cells, over about 2.5 on the
-/// debris budget's 20,000) the fitted slope of a surface moves with the
-/// cell size by a few per cent: a face or a fairing reads the same, but a
-/// shoulder whose surface lies on the band ([`ABRUPT_SLOPE_FROM`] to
-/// [`ABRUPT_SLOPE_TO`]) can read up to about 0.08 off.
+/// debris budget's 20,000) a face reads whole and a gentle fairing reads
+/// nothing, as on a fine grid; but a rise shorter than about `2σ` and two
+/// slices (a frustum under about 0.6 m on a 1.25 m body at 20,000 cells)
+/// cannot be told from a step and may read as one, and a shoulder whose
+/// fitted slope lies on the band ([`ABRUPT_SLOPE_FROM`] to
+/// [`ABRUPT_SLOPE_TO`]) moves with the cell size by up to about 0.08.
 ///
 /// The diameter and the share are of the largest area of the whole
 /// cross-section, wings and fins included where they are in the sections:
@@ -1055,7 +1066,11 @@ pub fn largest_step_up(s: &Sections, forward: bool) -> f64 {
     }
     let diameter = 2.0 * (a_max / PI).sqrt();
     let sigma = SHOULDER_SIGMA_DIAMETERS * diameter;
-    let per_slice = ((16.0 * s.dx / sigma).ceil() as usize).clamp(4, 64);
+    // Enough samples that the window spans 32, within
+    // [`MAX_SHOULDER_SAMPLES`] over the body.
+    let per_slice = ((16.0 * s.dx / sigma).ceil() as usize)
+        .clamp(4, 64)
+        .min((MAX_SHOULDER_SAMPLES / s.faired.len()).max(1));
     // The slices as they are, each cut into samples (an end slice's face is
     // not placed inside it, which would make a pointed tip a face).
     let along: Vec<f64> = if forward {
@@ -1120,7 +1135,17 @@ pub fn largest_step_up(s: &Sections, forward: bool) -> f64 {
             }
         })
         .collect();
-    // Faces: a rise held in one or two slices with none on either side.
+    // Near-faces: each run of rising slices (with none on either side) is
+    // given the slope a fine grid would fit it, from its rise in radius and
+    // its length along the body: the spread of its rises in area, less the
+    // spread the voxels give a sharp step (a quarter of a slice squared, a
+    // step split between two slices), as a uniform rise's (`√12` of its
+    // standard deviation). A rise shorter than the fit's reach for a sharp
+    // step (`2σ/1.5`) fits as a step, `1.5·Δr/(2σ)`; a longer one at its
+    // mean slope `Δr/ℓ`. It is a near-face only while it is no longer than
+    // `2σ`, fading out over two slices more: a longer run is a slope the
+    // fit reads itself. Continuous in the run's length, however the voxels
+    // cut it.
     let ns = along.len();
     let flat = |j: usize| {
         j >= ns || along[j] - if j == 0 { 0.0 } else { along[j - 1] } <= FLAT_RISE * a_max
@@ -1136,15 +1161,22 @@ pub fn largest_step_up(s: &Sections, forward: bool) -> f64 {
         while j < ns && !flat(j) {
             j += 1;
         }
-        if j - start <= 2 {
-            let before = if start == 0 { 0.0 } else { along[start - 1] };
-            let dr = (along[j - 1] / PI).sqrt() - (before / PI).sqrt();
-            let slope = 1.5 * dr / (2.0 * sigma);
-            face[start..j].iter_mut().for_each(|f| *f = slope);
-        }
+        let rise = |k: usize| along[k] - if k == 0 { 0.0 } else { along[k - 1] };
+        let total: f64 = (start..j).map(rise).sum();
+        let mean = (start..j).map(|k| k as f64 * rise(k)).sum::<f64>() / total;
+        let var = (start..j)
+            .map(|k| (k as f64 - mean).powi(2) * rise(k))
+            .sum::<f64>()
+            / total;
+        let length = s.dx * (12.0 * (var - 0.25).max(0.0)).sqrt();
+        let before = if start == 0 { 0.0 } else { along[start - 1] };
+        let dr = (along[j - 1] / PI).sqrt() - (before / PI).sqrt();
+        let slope = dr / length.max(2.0 * sigma / 1.5);
+        let near = ((2.0 * sigma + 2.0 * s.dx - length) / (2.0 * s.dx)).clamp(0.0, 1.0);
+        face[start..j].iter_mut().for_each(|f| *f = near * slope);
     }
-    // The faces' slope only where the window spans under two slices, and
-    // fully under one: where it spans more, the fit reads a face itself.
+    // The near-faces' slope only where the window spans under two slices,
+    // and fully under one: where it spans more, the fit reads them itself.
     let coarse = (2.0 - sigma / s.dx).clamp(0.0, 1.0);
     // The fit at its steepest within a slice of the rise: a step the
     // voxels split between two slices is two rises a slice apart, each the
@@ -2369,6 +2401,107 @@ mod tests {
         let reading = largest_step_up(&stair, true);
         eprintln!("a cone of two diameters in 16 steps: {reading}");
         assert!(reading <= STEP_FORGIVEN, "{reading}");
+    }
+
+    /// A slender stack (fineness about 25): a 1.25 m part 30 m long, a
+    /// frustum `l` m long narrowing to a 0.625 m part `narrow` m long, under
+    /// a cone two of its diameters long.
+    fn slender_step(l: f64, narrow_len: f64) -> Vec<(PartShape, Pose)> {
+        let (wide, narrow) = (0.625, 0.3125);
+        let mut parts = vec![(cylinder(wide, 30.0, 64), at(15.0))];
+        let mut y = 30.0;
+        if l > 0.0 {
+            parts.push((frustum(wide, narrow, y, y + l, 64), Pose::IDENTITY));
+            y += l;
+        }
+        parts.push((cylinder(narrow, narrow_len, 64), at(y + narrow_len / 2.0)));
+        y += narrow_len;
+        parts.push((
+            frustum(narrow, 0.0, y, y + 4.0 * narrow, 64),
+            Pose::IDENTITY,
+        ));
+        parts
+    }
+
+    /// Decision 0, AERO-1: a step up on a slender body (fineness about 25,
+    /// the shape of a dropped booster, built on the debris budget) made a
+    /// frustum of growing length `l`, 0 to 0.4 m: on every budget (20k,
+    /// 60k, 250k) the critical Mach never falls as `l` grows, but for 0.01
+    /// of the voxels' noise; it is never later than 250k's by more than the
+    /// band's tolerance (8 %); and it is within that tolerance of 250k
+    /// either way wherever `l` is longer than `2σ` and two of the coarser
+    /// grid's slices. Shorter, the coarser grid cannot tell the frustum from
+    /// a step (two or three slices split it as they split a step) and may
+    /// read it as the step, the steeper of the two. With the part ahead 0.5, 1 and 3 m long, so that the
+    /// slices fall differently.
+    #[test]
+    fn a_shorter_frustum_is_never_a_gentler_step() {
+        let ls: Vec<f64> = (0..=20).map(|k| 0.02 * k as f64).collect();
+        for narrow_len in [0.5, 1.0, 3.0] {
+            let at_budget = |budget: u32| -> Vec<(f64, f64)> {
+                ls.iter()
+                    .map(|&l| {
+                        let (_, s) = build_on(&slender_step(l, narrow_len), budget);
+                        (critical_mach(&s, true), s.dx)
+                    })
+                    .collect()
+            };
+            let fine = at_budget(250_000);
+            for budget in [20_000, 60_000, 250_000] {
+                let m = if budget == 250_000 {
+                    fine.clone()
+                } else {
+                    at_budget(budget)
+                };
+                eprintln!(
+                    "part ahead {narrow_len} m, {budget}: {:?}",
+                    m.iter()
+                        .map(|x| (x.0 * 1000.0).round() / 1000.0)
+                        .collect::<Vec<_>>()
+                );
+                for k in 0..m.len() {
+                    if k > 0 {
+                        assert!(
+                            m[k].0 >= m[k - 1].0 - 0.01,
+                            "{narrow_len} m, {budget}, l {}: {m:?}",
+                            ls[k]
+                        );
+                    }
+                    // σ is 0.125 m.
+                    let resolved = ls[k] >= 0.25 + 2.0 * m[k].1;
+                    let (coarse, fine) = (m[k].0, fine[k].0);
+                    assert!(
+                        coarse <= fine * 1.08,
+                        "{narrow_len} m, {budget}, l {}: {coarse} against {fine}",
+                        ls[k]
+                    );
+                    if resolved {
+                        assert!(
+                            close(coarse, fine, 0.08),
+                            "{narrow_len} m, {budget}, l {}: {coarse} against {fine}",
+                            ls[k]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A rod far thinner than its slices are many (5 cm across, 100 m
+    /// long: about 10,000 slices, σ half a slice) is read on at most
+    /// [`MAX_SHOULDER_SAMPLES`] samples, and its flat front face still
+    /// reads whole.
+    #[test]
+    fn a_long_thin_rod_is_read_on_a_bounded_number_of_samples() {
+        let (_, s) = build(&[(cylinder(0.025, 100.0, 16), Pose::IDENTITY)]);
+        assert!(
+            s.faired.len() * 32 > MAX_SHOULDER_SAMPLES,
+            "{} slices",
+            s.faired.len()
+        );
+        let reading = largest_step_up(&s, true);
+        eprintln!("{} slices: reads {reading}", s.faired.len());
+        assert!(reading > 0.95, "{reading}");
     }
 
     /// A test shape at scale `k`.
