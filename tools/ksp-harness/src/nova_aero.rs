@@ -222,20 +222,33 @@ fn surface_motion(ctx: &mut Ctx) -> Result<(f64, f64, f64)> {
     Ok((x[0], x[1], x[2]))
 }
 
-/// The largest convective flux stock put into any part of the active vessel
-/// in the last thermal step, kW (every part of it is simulated), and stock's
-/// convective coefficient for the vessel, which is not zero while the air
-/// would heat it.
-fn convection(ctx: &mut Ctx) -> Result<(f64, f64)> {
+/// What stock's convection does to the active vessel (every part of it is
+/// simulated): the largest convective flux it put into any part in the last
+/// thermal step, kW; the largest `ptd.convectionTempMultiplier` of any part
+/// (the shock's share of the background its skin sees, which the patch
+/// holds at zero); stock's convective coefficient for the vessel, which is
+/// not zero while the air would heat it, W/m²K (FlightIntegrator.cs 5549
+/// multiplies it by a part's area and 0.001 to give kW/K); and
+/// whether stock's convection is on at all (`PhysicsGlobals
+/// .ThermalConvectionEnabled`, 1 or 0), so that no figure is zero only
+/// because it is off.
+struct Convection {
+    flux_kw: f64,
+    temp_multiplier: f64,
+    coefficient_w_m2k: f64,
+    enabled: bool,
+}
+
+fn convection(ctx: &mut Ctx) -> Result<Convection> {
     let x = eval_numbers(
         ctx,
-        "var v = FlightGlobals.ActiveVessel; double w = 0; foreach (var p in v.parts) w = System.Math.Max(w, System.Math.Abs(p.thermalConvectionFlux)); new double[] { w, v.convectiveCoefficient }",
+        "var v = FlightGlobals.ActiveVessel; double w = 0, t = 0; foreach (var p in v.parts) { w = System.Math.Max(w, System.Math.Abs(p.thermalConvectionFlux)); if (p.ptd != null) t = System.Math.Max(t, System.Math.Abs(p.ptd.convectionTempMultiplier)); } new double[] { w, t, v.convectiveCoefficient, PhysicsGlobals.ThermalConvectionEnabled ? 1 : 0 }",
     )?;
-    if x.len() != 2 {
+    if x.len() != 4 {
         bail!("the evaluator gave {x:?} for the vessel's convection");
     }
     finite_all(&x, "the vessel's convection")?;
-    Ok((x[0], x[1]))
+    Ok(Convection { flux_kw: x[0], temp_multiplier: x[1], coefficient_w_m2k: x[2], enabled: x[3] == 1.0 })
 }
 
 fn wait_until<T>(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&mut Ctx) -> Result<Option<T>>) -> Result<T> {
@@ -289,13 +302,15 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     ctx.step("coasting: KSP's forces against the Rust evaluator's, the vessel's acceleration against their sum (AERO-2, AERO-5)");
     let start = f(&ctx.driver.status()?["ut"]) + 1.0;
     let (mut worst_force, mut worst_air, mut worst_accel, mut parts_seen): (f64, f64, f64, usize) = (0.0, 0.0, 0.0, 0);
-    let (mut worst_convection, mut least_coefficient): (f64, f64) = (0.0, f64::INFINITY);
+    let (mut worst_convection, mut worst_multiplier, mut least_coefficient, mut convection_on): (f64, f64, f64, bool) = (0.0, 0.0, f64::INFINITY, true);
     for i in 0..5 {
         until_ut(ctx, start + i as f64)?;
         let (hook, m) = aero_and_motion(ctx)?;
         let heat = convection(ctx)?;
-        worst_convection = worst(worst_convection, heat.0);
-        least_coefficient = least_coefficient.min(heat.1);
+        worst_convection = worst(worst_convection, heat.flux_kw);
+        worst_multiplier = worst(worst_multiplier, heat.temp_multiplier);
+        least_coefficient = least_coefficient.min(heat.coefficient_w_m2k);
+        convection_on &= heat.enabled;
         off = worst(off, degrees_between(m.rotation, held.rotation));
         let vessels = nova(ctx, "vessels", json!({}))?;
         let sv = vessel(&vessels, id)?;
@@ -373,8 +388,8 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     ctx.check(worst_air <= AIR_TOLERANCE, format!("(c) each part's air is Nova's at its altitude, to {AIR_TOLERANCE:e} ({worst_air:.3e} at worst)"))?;
     ctx.check(off < SAS_BOUND_DEG, format!("(d) SAS kept it within {SAS_BOUND_DEG}° of where it took hold through the climb and the coast ({off:.3}° at most)"))?;
     ctx.check(
-        least_coefficient > 0.0 && worst_convection == 0.0,
-        format!("(e) the air heats no part: stock's convective flux is zero on every part ({worst_convection:e} kW at most) where stock's convective coefficient is {least_coefficient:.3e} kW/m²K at least (AERO-18 is the server's)"),
+        convection_on && least_coefficient > 0.0 && worst_convection == 0.0 && worst_multiplier == 0.0,
+        format!("(e) the air heats no part: with stock's convection on ({convection_on}), its convective flux is zero on every part ({worst_convection:e} kW at most) and so is the shock's share of each skin's background ({worst_multiplier:e} at most) where stock's convective coefficient is {least_coefficient:.3e} W/m²K at least (AERO-18 is the server's)"),
     )?;
     finish(ctx, log_from, warnings)
 }

@@ -55,7 +55,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-editor-preview",
-        about: "the editor's previews (STAGE-29, POW-28): the slice craft built in the editor has a power budget and a delta-v and thrust-to-weight on each stage from the server; launched, then placed as the same document in a high orbit (DevPlace) and flown there in vacuum, with SAS off, at full throttle, staged as each stage's tanks run dry, the delta-v KSP's own thrust and mass give each burning stage is the preview's within 1 %",
+        about: "the editor's previews (STAGE-29, POW-28): the slice craft built in the editor has a power budget and a delta-v and thrust-to-weight on each stage from the server; the same document placed in a high orbit (DevPlace) and flown there in vacuum, with SAS off, at full throttle, staged as each stage's tanks run dry, the delta-v KSP's own thrust and mass give each burning stage is the preview's within 1 %",
         run: preview,
     },
     Scenario {
@@ -1594,17 +1594,26 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     new_game(ctx)?;
     // Said once, when KSP reported its install.
     let lines = crate::nova::server_log_since(ctx, 0)?;
-    // "KSP described <taken> deployable part(s) of <reported>": the eight
-    // solar panels are among the deployable parts, and every part KSP
-    // reported geometry for was taken.
-    let described = lines.iter().find(|l| l.contains("KSP described") && l.contains("deployable part(s)")).cloned();
-    let counts = described.as_deref().and_then(|l| {
+    // "KSP described <taken> deployable part(s) of <reported>", said for a
+    // report that describes parts: <reported> counts every part KSP gave
+    // geometry for (actuators too: RCS, wheels, gimbals), <taken> the
+    // deployable ones among them. The eight solar panels are deployable.
+    let parse = |l: &str| -> Option<(usize, usize)> {
         let rest = &l[l.find("KSP described ")? + "KSP described ".len()..];
         let taken: usize = rest.split_whitespace().next()?.parse().ok()?;
         let of: usize = rest[rest.find(" of ")? + 4..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
         Some((taken, of))
-    });
-    ctx.check(counts.is_some_and(|(taken, of)| taken == of && taken >= 8), format!("KSP measured the deployable parts' models, the eight panels among them, for the server ({described:?})"))?;
+    };
+    let described = lines
+        .iter()
+        .filter(|l| l.contains("KSP described") && l.contains("deployable part(s)"))
+        .find(|l| parse(l).is_some_and(|(_, of)| of > 0))
+        .cloned();
+    let counts = described.as_deref().and_then(parse);
+    ctx.check(
+        counts.is_some_and(|(taken, of)| taken >= 8 && taken <= of),
+        format!("KSP measured every deployable part's model, the eight panels among them, for the server ({described:?})"),
+    )?;
 
     ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell, two SP-W 3x2 and an OX-4L");
     enter_editor(ctx)?;
@@ -1816,8 +1825,14 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
     )?;
     let _ = (core, upper_tank, lower_tank);
 
-    ctx.step("launch it, then put the same document in a high orbit and fly it there");
-    launch(ctx)?;
+    ctx.step("put the document in a high orbit and fly it there");
+    // No launch: the vessel measured is the document placed by DevPlace,
+    // which needs no launch site. The editor is left by Nova's toolbar's
+    // exit, for the space centre.
+    synced(ctx)?;
+    ui_command(ctx, editor_action(tp::EditorActionKind::Exit, 0), "the toolbar's exit is passed on")?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
     // What is compared is resource flow and mass: KSP's thrust over KSP's
     // mass against the preview's burn on the solver. Burnt in vacuum, far
     // above the air, the measure depends on no force but thrust and on no
