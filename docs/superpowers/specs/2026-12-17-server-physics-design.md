@@ -364,6 +364,10 @@ prediction in Rust for tests.
   finest-level ground. A quad is evicted only when no vessel's region needs
   it. Because quads are a fixed lattice, a quad once received is never asked
   for again while kept.
+- **Saved** (owner, 2026-12-18): the quads kept for vessels on or near the
+  ground go into the save with the world, and come back with it on a load,
+  quickload or revert, so a landed vessel's ground is there the moment it is
+  loaded and its physics starts settled, with no wait for KSP to send it.
 - **Scenery**: launch sites' and KSC's static colliders (the pad, runway,
   buildings) as triangle meshes in body-fixed coordinates, sent once per site
   at install or on first approach.
