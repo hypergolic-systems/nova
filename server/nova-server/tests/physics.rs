@@ -668,40 +668,69 @@ fn rails_round_trip_keeps_state() {
 /// the run that was never saved.
 #[test]
 fn quicksave_quickload_restores_motion() {
-    let ascent = |name: &str| {
-        let mut rig = Rig::new(name);
-        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
-        for _ in 0..60 {
-            rig.tick();
-        }
-        rig.command(cp::command::Op::Stage(cp::Stage {}));
-        rig.frame(Some(controls(1.0, 0.05)), vec![]);
-        for _ in 0..150 {
-            rig.tick();
-        }
-        assert!(!rig.core.world().vessels[&v].landed(), "off the pad");
-        (rig, v)
-    };
-    let record = |rig: &mut Rig, v: u32| {
-        (0..100)
-            .map(|_| {
-                rig.tick();
-                let k = rig.kinematics(v);
-                let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
-                (rig.core.ut().to_bits(), bits(&k.position), bits(&k.velocity), bits(&k.rotation), bits(&k.angular_velocity), rig.core.world().vessel_mass(v).to_bits())
-            })
-            .collect::<Vec<_>>()
-    };
-    let (mut never, v) = ascent("qs-never");
+    let (mut never, v) = ascent(Rig::new("qs-never"));
     let unsaved = record(&mut never, v);
-    let (mut rig, v) = ascent("qs-saved");
+    let (mut rig, v) = ascent(Rig::new("qs-saved"));
     rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     let saved = record(&mut rig, v);
     rig.command(cp::command::Op::Quickload(cp::Quickload {}));
     rig.frame(Some(controls(1.0, 0.05)), vec![]);
     let loaded = record(&mut rig, v);
-    let first = |a: &[_], b: &[_]| a.iter().zip(b).position(|(x, y)| x != y);
-    assert_eq!(first(&saved, &unsaved), None, "saving changed nothing");
-    assert_eq!(first(&loaded, &unsaved), None, "the loaded run is the run that was never saved");
+    assert_eq!(first_difference(&saved, &unsaved), None, "saving changed nothing");
+    assert_eq!(first_difference(&loaded, &unsaved), None, "the loaded run is the run that was never saved");
+}
+
+/// Architecture §8, §6: the same, loaded by a new server (a new session,
+/// its clock at tick 0, behind the saved game's): it counts UT on as the
+/// saved game did, and the next 100 ticks are the unsaved run's, bit for
+/// bit.
+#[test]
+fn a_new_server_loading_a_quicksave_steps_on_as_the_saved_game() {
+    let (mut never, v) = ascent(Rig::new("qs-fresh-never"));
+    let unsaved = record(&mut never, v);
+    let dir = data_dir("qs-fresh");
+    let (mut rig, v) = ascent(Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone()));
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    drop(rig);
+    let mut rig = Rig::open(dir, nova_server::catalog::Catalog::builtin().clone());
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert!(rig.core.tick() < 300, "a fresh clock, behind the saved game's anchor: {}", rig.core.tick());
+    rig.frame(Some(controls(1.0, 0.05)), vec![]);
+    let loaded = record(&mut rig, v);
+    assert_eq!(first_difference(&loaded, &unsaved), None, "the new server's run is the run that was never saved");
+}
+
+/// The dart launched, staged at full throttle with a little pitch, and
+/// flown 3 s: mid-ascent, off the pad.
+fn ascent(mut rig: Rig) -> (Rig, u32) {
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    for _ in 0..60 {
+        rig.tick();
+    }
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    rig.frame(Some(controls(1.0, 0.05)), vec![]);
+    for _ in 0..150 {
+        rig.tick();
+    }
+    assert!(!rig.core.world().vessels[&v].landed(), "off the pad");
+    (rig, v)
+}
+
+type Step = (u64, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, u64);
+
+/// The next 100 ticks' UT, motion and mass, as bits.
+fn record(rig: &mut Rig, v: u32) -> Vec<Step> {
+    (0..100)
+        .map(|_| {
+            rig.tick();
+            let k = rig.kinematics(v);
+            let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+            (rig.core.ut().to_bits(), bits(&k.position), bits(&k.velocity), bits(&k.rotation), bits(&k.angular_velocity), rig.core.world().vessel_mass(v).to_bits())
+        })
+        .collect()
+}
+
+fn first_difference(a: &[Step], b: &[Step]) -> Option<usize> {
+    a.iter().zip(b).position(|(x, y)| x != y)
 }
 

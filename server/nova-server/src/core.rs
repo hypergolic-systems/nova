@@ -288,7 +288,9 @@ struct Clock {
     /// Ticks run (server time is this times [`TICK_STEP`]).
     tick: u64,
     /// UT at tick `anchor_tick`, from which each tick's UT is worked out
-    /// at the current rate, as a product, so that it never drifts.
+    /// at the current rate, as a product, so that it never drifts. Ticks
+    /// since the anchor are `tick.wrapping_sub(anchor_tick)`: after a load
+    /// the anchor may be a tick this server never ran.
     anchor_ut: f64,
     anchor_tick: u64,
 }
@@ -1874,9 +1876,11 @@ impl Core {
         // where it is at this rate (the same steps give the same bits).
         let (anchor, ticks) = self.world.clock_anchor;
         let step = if self.clock.rate > MAX_PHYSICS_WARP { TICK_STEP * self.clock.rate } else { TICK_STEP };
-        if ticks <= self.clock.tick && anchor + ticks as f64 * step == self.world.ut {
+        // (Ticks are counted modulo 2^64: a fresh server, its tick behind
+        // the save's anchor, counts on as the saved one did.)
+        if anchor + ticks as f64 * step == self.world.ut {
             self.clock.anchor_ut = anchor;
-            self.clock.anchor_tick = self.clock.tick - ticks;
+            self.clock.anchor_tick = self.clock.tick.wrapping_sub(ticks);
         } else {
             self.clock.anchor_ut = self.world.ut;
             self.clock.anchor_tick = self.clock.tick;
@@ -4919,11 +4923,11 @@ impl Core {
         }
         let rails = self.clock.rate > MAX_PHYSICS_WARP;
         let step = if rails { TICK_STEP * self.clock.rate } else { TICK_STEP };
-        let mut to = self.clock.anchor_ut + (self.clock.tick - self.clock.anchor_tick) as f64 * step;
+        let mut to = self.clock.anchor_ut + self.clock.tick.wrapping_sub(self.clock.anchor_tick) as f64 * step;
         if !(to > self.world.ut) {
             // The world was moved without the clock (it cannot go back).
             self.clock.anchor_ut = self.world.ut;
-            self.clock.anchor_tick = self.clock.tick - 1;
+            self.clock.anchor_tick = self.clock.tick.wrapping_sub(1);
             to = self.world.ut + step;
         }
         let to = to.min(MAX_UT);
@@ -4933,7 +4937,7 @@ impl Core {
             self.physics_tick(to);
         }
         if self.world.ut == to {
-            self.world.clock_anchor = (self.clock.anchor_ut, self.clock.tick - self.clock.anchor_tick);
+            self.world.clock_anchor = (self.clock.anchor_ut, self.clock.tick.wrapping_sub(self.clock.anchor_tick));
         }
         self.update_warp();
         // The UI extrapolates the clock at its rate from where it was last
