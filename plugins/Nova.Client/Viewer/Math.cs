@@ -82,6 +82,14 @@ namespace Nova.Client.Viewer {
       return p0 * (2 * s3 - 3 * s2 + 1) + v0 * (h * (s3 - 2 * s2 + s)) + p1 * (-2 * s3 + 3 * s2) + v1 * (h * (s3 - s2));
     }
 
+    // The Hermite's rate of change with time (the span h a time): the
+    // velocity that goes with Hermite's position.
+    public static Vec3 HermiteVelocity(Vec3 p0, Vec3 v0, Vec3 p1, Vec3 v1, double h, double s) {
+      double s2 = s * s;
+      Vec3 dp = p0 * (6 * s2 - 6 * s) + v0 * (h * (3 * s2 - 4 * s + 1)) + p1 * (-6 * s2 + 6 * s) + v1 * (h * (3 * s2 - 2 * s));
+      return h != 0 ? dp * (1.0 / h) : v0 * (1 - s) + v1 * s;
+    }
+
     // Cubic Hermite on the inertial rotation vector relative to q0, the
     // inertial spins w0, w1 as tangents: exact for a constant spin.
     public static Quat HermiteRotation(Quat q0, Vec3 w0, Quat q1, Vec3 w1, double h, double s) {

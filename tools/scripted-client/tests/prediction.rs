@@ -73,7 +73,24 @@ fn run(rtt: f64, record: Option<&std::path::Path>) -> Option<Outcome> {
     let proxy = Proxy::start(server_rt, Profile { rtt, jitter: rtt * 0.03, loss: 0.01, seed: 7 }, Some(truth_tx)).unwrap();
     c.frame_period = 1.0 / 60.0;
     c.route_realtime(proxy.addr);
+    // The recording starts with the first snapshot through the network:
+    // those the server sent before it took the new route come the direct
+    // way, a round trip sooner, and are of another network. The proxy hands
+    // on every snapshot it takes, undelayed; the first of them is held for
+    // the truth.
+    let mut early_truth = Vec::new();
     if record.is_some() {
+        let first = loop {
+            c.step().unwrap();
+            if let Ok((taken, bytes)) = truth_rx.try_recv() {
+                let tick = rp::Snapshot::decode(bytes.as_slice()).map_or(0, |s| s.tick);
+                early_truth.push((taken, bytes));
+                break tick;
+            }
+        };
+        while c.viewer.newest().is_none_or(|s| s.tick < first) {
+            c.step().unwrap();
+        }
         c.recording = Some(Recording::default());
     }
     // Settle: the baseline, the jitter and the lead are measured.
@@ -112,7 +129,7 @@ fn run(rtt: f64, record: Option<&std::path::Path>) -> Option<Outcome> {
     let mut truth: BTreeMap<u64, (Pose, bool)> = BTreeMap::new();
     let mut recording = c.recording.take();
     let wall = c.wall();
-    for (taken, bytes) in truth_rx.try_iter() {
+    for (taken, bytes) in early_truth.into_iter().chain(truth_rx.try_iter()) {
         let Ok(s) = rp::Snapshot::decode(bytes.as_slice()) else { continue };
         if let Some(m) = s.vessels.iter().find(|m| m.vessel == v) {
             let contact = s.response.as_ref().is_some_and(|r| r.contact);

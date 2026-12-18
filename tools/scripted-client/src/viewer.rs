@@ -37,7 +37,8 @@
 //!   the playout instead.
 //! - **Corrections**: when new data moves a pose that was drawn from an
 //!   extrapolation or a prediction, the difference is carried as an offset
-//!   decaying with a 60 ms half-life; nothing else is corrected.
+//!   decaying with a 60 ms half-life; nothing else is corrected, and
+//!   nothing is carried across a cut (drawn as the jump it is).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -335,7 +336,7 @@ impl Viewer {
     /// A snapshot that arrived at `wall` (stamped on arrival), taken in.
     pub fn observe(&mut self, s: rp::Snapshot, wall: f64) {
         if let Some(s) = self.stats(s, wall) {
-            self.insert(s);
+            let _ = self.insert(s);
         }
     }
 
@@ -382,14 +383,14 @@ impl Viewer {
 
     /// Hold a snapshot, in tick order; the samples the server has passed
     /// are let go (a few kept).
-    fn insert(&mut self, s: rp::Snapshot) {
+    fn insert(&mut self, s: rp::Snapshot) -> bool {
         let applied = s.last_input_tick.max(s.tick.saturating_sub(1000));
         if self.newest().is_none_or(|n| s.tick > n.tick) {
             self.sent = self.sent.split_off(&applied.saturating_sub(4));
         }
         let i = self.buffer.partition_point(|b| b.tick < s.tick);
         if self.buffer.get(i).is_some_and(|b| b.tick == s.tick) {
-            return;
+            return false;
         }
         self.buffer.insert(i, s);
         // A second of the past is enough to draw from.
@@ -407,6 +408,26 @@ impl Viewer {
         if iv != f64::MAX {
             self.interval = iv;
         }
+        true
+    }
+
+    /// Whether `fresh` (just held) breaks `vessel`'s motion at or before
+    /// `tau`: a cut, or a structure revision other than the snapshot's
+    /// before it.
+    fn cut_at_or_before(&self, fresh: &rp::Snapshot, vessel: u32, tau: f64) -> bool {
+        if fresh.server_time > tau {
+            return false;
+        }
+        let Some(m) = fresh.vessels.iter().find(|m| m.vessel == vessel) else { return false };
+        if m.cut {
+            return true;
+        }
+        self.buffer
+            .iter()
+            .filter(|b| b.tick < fresh.tick)
+            .rev()
+            .find_map(|b| b.vessels.iter().find(|x| x.vessel == vessel))
+            .is_some_and(|before| before.structure_revision != m.structure_revision)
     }
 
     /// The tick a sample read at `wall` is for; `None` before any snapshot.
@@ -580,7 +601,9 @@ impl Viewer {
     /// that contradicts a pose drawn from an extrapolation or a prediction
     /// is carried as a correction that decays (60 ms half-life); an
     /// interpolated pose meets the next segment smoothly and is never
-    /// corrected.
+    /// corrected, and a cut is drawn as a jump, never carried as a
+    /// correction. Of a frame's arrivals only the newest timeline's are
+    /// held.
     pub fn frame(&mut self, wall: f64, arrivals: Vec<(rp::Snapshot, f64)>, vessels: &[(u32, bool, f64)]) -> BTreeMap<u32, Drawn> {
         let before_clock = self.last_wall;
         let mut fresh = Vec::new();
@@ -589,6 +612,9 @@ impl Viewer {
                 fresh.push(s);
             }
         }
+        // A later arrival of this frame may have begun a new timeline: what
+        // came before it of the old one is not held.
+        fresh.retain(|s| s.epoch == self.epoch);
         let Some(taus) = self.clocks(wall) else { return BTreeMap::new() };
         let dw = before_clock.map_or(0.0, |l| (wall - l).max(0.0));
         let before: BTreeMap<u32, Drawn> = vessels
@@ -596,15 +622,23 @@ impl Viewer {
             .filter(|(id, _, _)| self.corrections.get(id).is_some_and(|c| c.2))
             .filter_map(|&(id, flown, mu)| self.raw(id, flown, taus, mu).map(|d| (id, d)))
             .collect();
+        let mut held = Vec::new();
         for s in fresh {
-            self.insert(s);
+            if self.insert(s.clone()) {
+                held.push(s);
+            }
         }
         let k = (-(2f64.ln()) * dw / self.settings.half_life).exp();
         let mut out = BTreeMap::new();
         for &(id, flown, mu) in vessels {
             let Some(raw) = self.raw(id, flown, taus, mu) else { continue };
+            // A cut is drawn as the jump it is, never carried as a correction.
+            let cut = held.iter().any(|s| self.cut_at_or_before(s, id, raw.tau));
             let c = self.corrections.entry(id).or_insert((V3::ZERO, V3::ZERO, false));
-            if let Some(b) = before.get(&id) {
+            if cut {
+                c.0 = V3::ZERO;
+                c.1 = V3::ZERO;
+            } else if let Some(b) = before.get(&id) {
                 c.0 += b.pose.position - raw.pose.position;
                 c.1 += log(b.pose.rotation * raw.pose.rotation.inverse());
             }
@@ -676,6 +710,60 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    /// A frame that drains a snapshot of one epoch and then one of the next
+    /// holds only the new timeline's (nothing interpolated across a
+    /// quickload).
+    #[test]
+    fn a_new_timeline_within_one_frame_holds_nothing_of_the_old() {
+        let snap = |tick: u64, epoch: u32, x: f64| rp::Snapshot {
+            tick,
+            server_time: tick as f64 * DT,
+            epoch,
+            warp_rate: 1.0,
+            vessels: vec![rp::VesselMotion { vessel: 1, position: Some(rp::Vec3d { x, y: 0.0, z: 0.0 }), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut v = Viewer::default();
+        v.frame(0.5, vec![(snap(10, 5, 0.0), 0.5)], &[(1, false, 0.0)]);
+        v.frame(0.52, vec![(snap(11, 5, 1.0), 0.52), (snap(12, 6, 777.0), 0.52)], &[(1, false, 0.0)]);
+        assert_eq!(v.buffer.len(), 1);
+        assert_eq!(v.buffer[0].epoch, 6);
+    }
+
+    /// A cut that arrives while the vessel is drawn by extrapolation is
+    /// drawn as the jump it is: no correction carried across it.
+    #[test]
+    fn no_correction_is_carried_across_a_cut() {
+        let snap = |tick: u64, x: f64, cut: bool| rp::Snapshot {
+            tick,
+            server_time: tick as f64 * DT,
+            epoch: 1,
+            warp_rate: 1.0,
+            vessels: vec![rp::VesselMotion {
+                vessel: 1,
+                position: Some(rp::Vec3d { x: x + 100.0 * tick as f64 * DT, y: 0.0, z: 0.0 }),
+                velocity: Some(rp::Vec3d { x: 100.0, y: 0.0, z: 0.0 }),
+                cut,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut v = Viewer::default();
+        let w0 = 10.0;
+        v.frame(w0 + DT, vec![(snap(1, 0.0, false), w0 + DT)], &[(1, false, 0.0)]);
+        let mut wall = w0 + 2.0 * DT;
+        v.frame(wall, vec![(snap(2, 0.0, false), wall)], &[(1, false, 0.0)]);
+        let mut tau = 0.0;
+        while tau < 3.2 * DT {
+            wall += 0.004;
+            tau = v.frame(wall, vec![], &[(1, false, 0.0)])[&1].tau;
+        }
+        wall += 0.004;
+        let drawn = v.frame(wall, vec![(snap(3, -10.0, true), wall), (snap(4, -10.0, false), wall)], &[(1, false, 0.0)])[&1];
+        let (raw, _) = v.playout(1, drawn.tau).unwrap();
+        assert!((drawn.pose.position - raw.position).length() < 1e-9, "a correction carried across the cut");
     }
 
     /// Design §5.7: in contact, or with SAS on and a sample crossing zero

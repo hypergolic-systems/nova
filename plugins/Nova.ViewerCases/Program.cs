@@ -41,6 +41,8 @@ namespace Nova.ViewerCases {
       Run("samples tagged to arrive before their tick", () => Cases.Tags(stream));
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
+      Run("a new timeline within one frame holds nothing of the old", Cases.EpochInFrame);
+      Run("an interpolated velocity is the interpolated position's rate", Cases.Velocity);
       Run("extrapolation capped at 0.5 s", Cases.ExtrapolationCap);
       Run("the clock slews at most 2 % and snaps past 250 ms", Cases.ClockSnap);
       Run("bad datagrams and snapshots are dropped", Cases.Malformed);
@@ -113,17 +115,6 @@ namespace Nova.ViewerCases {
         }
       }
       s.Received.Sort((x, y) => x.At.CompareTo(y.At));
-      // The recording starts as the client turns to the lossy network; a
-      // few snapshots the server had already sent come the direct way, a
-      // round trip sooner. They are of another network (and would set the
-      // earliest-arrival baseline the network never matches): the stream
-      // is what came through the network, from the first snapshot it
-      // carried (the truth's first).
-      if (s.Truth.Count > 0) {
-        ulong first = 0;
-        foreach (ulong t in s.Truth.Keys) { first = t; break; }
-        s.Received.RemoveAll(a => a.Snapshot.Tick < first);
-      }
       foreach (Snapshot t in s.Truth.Values) {
         if (t.Response != null) { s.Vessel = t.Response.Vessel; break; }
       }
@@ -201,8 +192,10 @@ namespace Nova.ViewerCases {
     //
     // Pacing: how unevenly the playout clock advances, per frame: |Δτ −
     // Δwall| between consecutive frames, in ms (the viewer spike's
-    // analyser's "pace"). Bound: under 0.35 ms (the 2 % slew at 60 fps is
-    // 0.33 ms), with no snap after the first frame.
+    // analyser's "pace"). Bound: under 0.35 ms, with no snap after the
+    // first frame. At 60 fps the 2 % slew clamp alone allows 0.333 ms, so
+    // this mainly checks that the clamp holds and the clock never snaps;
+    // that the clock does converge is the drawn frames' being interpolated.
     //
     // Drawn error: each frame drawn by interpolation after the first second
     // (the statistics' warm-up), against the truth at its τ (Stream.TruthAt,
@@ -357,13 +350,51 @@ namespace Nova.ViewerCases {
       return Math.Abs(d.Pose.Position.X - 100 * 1.5 * Dt) < 1e-9 ? null : F("blended across a new structure: x = {0}", d.Pose.Position.X);
     }
 
+    // Review Focus 3 (a quickload's new timeline): one frame drains a
+    // snapshot of epoch 5 and then one of epoch 6; only the new epoch's is
+    // held, so nothing is interpolated across the quickload.
+    public static string EpochInFrame() {
+      var p = new Playout();
+      var v = new uint[] { 1 };
+      p.Frame(0.5, new[] { new Arrival(Snap(10, 5, Moving(1, 10 * Dt, 0)), 0.5) }, v);
+      Snapshot old = Snap(11, 5, Moving(1, 11 * Dt, 0)), now = Snap(12, 6, Moving(1, 12 * Dt, 777));
+      p.Frame(0.52, new[] { new Arrival(old, 0.52), new Arrival(now, 0.52) }, v);
+      if (p.Epoch != 6) return "not on the new epoch";
+      if (p.Count != 1 || p.Newest.Epoch != 6) return F("{0} snapshots held, the newest of epoch {1}", p.Count, p.Newest.Epoch);
+      if (!p.Sample(1, 11.5 * Dt, out Drawn d) || d.Mode != PoseMode.Held || Math.Abs(d.Pose.Position.X - (777 + 100 * 12 * Dt)) > 1e-9) return "drawn from the old timeline";
+      return null;
+    }
+
+    // An interpolated pose's velocity is the derivative of its position
+    // (prediction is seeded from it): for a constant acceleration, exactly
+    // the true velocity at every fraction of the span.
+    public static string Velocity() {
+      VesselMotion At(double t) => new VesselMotion {
+        Vessel = 1, StructureRevision = 1,
+        Position = new Vec3d { X = 3 * t * t, Y = 700000 }, Velocity = new Vec3d { X = 6 * t },
+        Acceleration = new Vec3f { X = 6 }, Rotation = new Quatd { W = 1 }, AngularVelocity = new Vec3f(),
+      };
+      Playout p = Fed(Snap(1, 1, At(Dt)), Snap(2, 1, At(2 * Dt)));
+      for (double f = 0; f < 1; f += 0.25) {
+        double t = (1 + f) * Dt;
+        if (!p.Sample(1, t, out Drawn d) || d.Mode != PoseMode.Interpolated) return "not interpolated";
+        if (Math.Abs(d.Pose.Velocity.X - 6 * t) > 1e-9) return F("velocity {0} at t = {1}, not {2}", d.Pose.Velocity.X, t, 6 * t);
+      }
+      return null;
+    }
+
     // Global Constraints: extrapolation capped at 0.5 s past the newest
     // snapshot.
     public static string ExtrapolationCap() {
       Playout p = Fed(Snap(1, 1, Moving(1, Dt, 0)), Snap(2, 1, Moving(1, 2 * Dt, 0)));
       if (!p.Sample(1, 2 * Dt + 0.3, out Drawn d) || d.Mode != PoseMode.Extrapolated || Math.Abs(d.Pose.Position.X - 100 * (2 * Dt + 0.3)) > 1e-9) return "not extrapolated within the cap";
       if (!p.Sample(1, 2 * Dt + 5, out d) || d.Mode != PoseMode.Capped) return "not capped";
-      return Math.Abs(d.Pose.Position.X - 100 * (2 * Dt + 0.5)) < 1e-9 ? null : F("capped at x = {0}", d.Pose.Position.X);
+      if (Math.Abs(d.Pose.Position.X - 100 * (2 * Dt + 0.5)) > 1e-9) return F("capped at x = {0}", d.Pose.Position.X);
+      // The motion before a cut carried on is capped alike: a cut 3 s after
+      // the snapshot before it.
+      Playout q = Fed(Snap(1, 1, Moving(1, Dt, 0)), Snap(151, 1, Moving(1, 151 * Dt, 0, cut: true)));
+      if (!q.Sample(1, 120 * Dt, out d) || d.Mode != PoseMode.Capped) return "the pre-cut carry not capped";
+      return Math.Abs(d.Pose.Position.X - 100 * (Dt + 0.5)) < 1e-9 ? null : F("the pre-cut carry capped at x = {0}", d.Pose.Position.X);
     }
 
     // Global Constraints: the playout clock is pulled toward its target at

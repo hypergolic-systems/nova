@@ -202,10 +202,12 @@ namespace Nova.Client.Viewer {
       return xs[Math.Min(xs.Count - 1, (int)(xs.Count * 0.99))];
     }
 
-    void Insert(Snapshot s) {
+    // Hold a snapshot of the current timeline in tick order; false if it
+    // was not held (a duplicate of a tick held).
+    bool Insert(Snapshot s) {
       int i = buffer.Count;
       while (i > 0 && buffer[i - 1].Tick > s.Tick) i--;
-      if (i > 0 && buffer[i - 1].Tick == s.Tick) { Duplicates++; return; }
+      if (i > 0 && buffer[i - 1].Tick == s.Tick) { Duplicates++; return false; }
       if (i < buffer.Count) OutOfOrder++;
       buffer.Insert(i, s);
       double newest = buffer[buffer.Count - 1].ServerTime;
@@ -218,6 +220,7 @@ namespace Nova.Client.Viewer {
         if (d > 1e-6 && d < iv) iv = d;
       }
       if (iv != double.MaxValue) Interval = iv;
+      return true;
     }
 
     // Move the clock to `wall`: the render time, or NaN before any
@@ -308,9 +311,12 @@ namespace Nova.Client.Viewer {
       Snapshot sa = buffer[a], sc = buffer[c];
       VesselMotion ma = Find(sa, vessel), mc = Find(sc, vessel);
       if (mc.Cut || ma.StructureRevision != mc.StructureRevision) {
-        // Not across a discontinuity: the motion before it, carried on.
+        // Not across a discontinuity: the motion before it, carried on, as
+        // far as any extrapolation goes.
         double dt = (tau - sa.ServerTime) * Rate(sa);
-        drawn = new Drawn { Pose = Carry(ma, dt), Mode = PoseMode.Extrapolated, Tau = tau, Ut = sa.Ut + dt };
+        PoseMode mode = PoseMode.Extrapolated;
+        if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
+        drawn = new Drawn { Pose = Carry(ma, dt), Mode = mode, Tau = tau, Ut = sa.Ut + dt };
         return true;
       }
       double s = (tau - sa.ServerTime) / (sc.ServerTime - sa.ServerTime);
@@ -319,7 +325,7 @@ namespace Nova.Client.Viewer {
       drawn = new Drawn {
         Pose = new Pose {
           Position = Interp.Hermite(pa.Position, pa.Velocity, pc.Position, pc.Velocity, h, s),
-          Velocity = pa.Velocity * (1 - s) + pc.Velocity * s,
+          Velocity = Interp.HermiteVelocity(pa.Position, pa.Velocity, pc.Position, pc.Velocity, h, s),
           Rotation = Interp.HermiteRotation(pa.Rotation, pa.AngularVelocity, pc.Rotation, pc.AngularVelocity, h, s),
           AngularVelocity = pa.AngularVelocity * (1 - s) + pc.AngularVelocity * s,
         },
@@ -359,6 +365,9 @@ namespace Nova.Client.Viewer {
           if (Stats(a.Snapshot, a.At)) fresh.Add(a.Snapshot);
         }
       }
+      // A later arrival of this frame may have begun a new timeline: what
+      // came before it of the old one is not held.
+      fresh.RemoveAll(s => s.Epoch != epoch);
       double tau = Clock(wall);
       if (double.IsNaN(tau)) return result;
       Tau = tau;
@@ -369,13 +378,14 @@ namespace Nova.Client.Viewer {
       foreach (uint id in vessels) {
         if (corrections.TryGetValue(id, out Correction c) && c.Open && Sample(id, tau, out Drawn d)) old[id] = d;
       }
-      foreach (Snapshot s in fresh) Insert(s);
+      var held = new List<Snapshot>();
+      foreach (Snapshot s in fresh) if (Insert(s)) held.Add(s);
       double k = Math.Exp(-Math.Log(2) * dw / Settings.HalfLife);
       foreach (uint id in vessels) {
         if (!Sample(id, tau, out Drawn raw)) continue;
         if (!corrections.TryGetValue(id, out Correction c)) corrections[id] = c = new Correction();
         bool cut = false;
-        foreach (Snapshot s in fresh) if (buffer.Contains(s) && CutAtOrBefore(s, id, tau)) { cut = true; break; }
+        foreach (Snapshot s in held) if (CutAtOrBefore(s, id, tau)) { cut = true; break; }
         if (cut) {
           c.Position = Vec3.Zero; c.Rotation = Vec3.Zero;
         } else if (old.TryGetValue(id, out Drawn b)) {
