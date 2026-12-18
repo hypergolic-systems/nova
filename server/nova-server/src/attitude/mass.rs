@@ -1,10 +1,10 @@
 //! Mass properties of a vessel from its parts' poses (specs/design/control.md
-//! CTL-21): each part's current mass at its origin, where KSP's physics puts
-//! it, with the inertia of a uniform box the size of its bounding box;
-//! placed by its flexed pose where KSP reported one. Root axes, protocol
-//! axes (a part's stack axis +Z). Stock puts a rigid body's centre of mass
-//! at its part's transform plus `Part.CoMOffset`, which some stock parts
-//! set and KSP does not report: it is taken as zero.
+//! CTL-21): each part's current mass at its origin, with the inertia of a
+//! uniform box the size of its bounding box, each part where the rigid
+//! vessel's rest layout puts it (architecture D30: the server's physics
+//! holds every vessel rigid). Root axes, protocol axes (a part's stack axis
+//! +Z). Stock puts a rigid body's centre of mass at its part's transform
+//! plus `Part.CoMOffset`, which some stock parts set: it is taken as zero.
 
 use super::Pose;
 use crate::world::{quat_rotate, relative_pose, PartId, Vessel};
@@ -24,11 +24,8 @@ impl MassProps {
     pub const ZERO: MassProps = MassProps { mass: 0.0, com: [0.0; 3], inertia: [[0.0; 3]; 3] };
 }
 
-/// The reported flexed pose of a part if KSP gave one, else its rest pose.
+/// A part's pose in the rigid vessel: its rest pose relative to the root.
 pub fn pose_of(vessel: &Vessel, part: PartId) -> Option<Pose> {
-    if let Some(p) = vessel.attitude.poses.get(&part) {
-        return Some(*p);
-    }
     relative_pose(vessel, part).map(|r| Pose { position: r.offset, rotation: r.rotation })
 }
 
@@ -203,17 +200,6 @@ mod tests {
         let m2 = i[0][0] * i[1][1] - i[0][1] * i[1][0];
         let det = i[0][0] * (i[1][1] * i[2][2] - i[1][2] * i[2][1]) - i[0][1] * (i[1][0] * i[2][2] - i[1][2] * i[2][0]) + i[0][2] * (i[1][0] * i[2][1] - i[1][1] * i[2][0]);
         assert!(i[0][0] > 0.0 && m2 > 0.0 && det > 0.0, "{i:?}");
-    }
-
-    #[test]
-    fn ctl_21_a_reported_pose_overrides_the_rest_pose() {
-        let (mut w, v) = craft(&[(100.0, [0.0; 3]), (100.0, [0.0, 2.0, 0.0])], None);
-        let vessel = w.vessels.get_mut(&v).unwrap();
-        let id = vessel.parts[1].id;
-        vessel.attitude.poses.insert(id, Pose { position: [0.0, 0.0, 4.0], rotation: [0.0, 0.0, 0.0, 1.0] });
-        assert_eq!(pose_of(vessel, id).unwrap().position, [0.0, 0.0, 4.0]);
-        let p = mass_props(vessel, 0.0, 0.0);
-        assert!(close(p.com[2], 2.0), "{:?}", p.com);
     }
 
     #[test]

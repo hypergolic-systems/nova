@@ -16,8 +16,8 @@
 //! accelerations are made torques through the whole inertia tensor, so the
 //! same gains suit a 1 t probe and a 30 t lander: what differs between
 //! them is only the inertia and the authority, which the law reads. The
-//! rate loop's time constant is ten steps, so four steps of latency cost
-//! it about a quarter of a radian of phase at its crossover.
+//! rate loop's time constant is ten steps; it acts in the physics step it
+//! is worked out for, with no latency (D23).
 
 use super::mass::MassProps;
 use super::Authority;
@@ -132,7 +132,9 @@ fn omega(q: [f64; 4], l: [f64; 3], inv: &Mat) -> [f64; 3] {
 
 /// The state after each `(duration s, torque N m in root axes)` in order:
 /// rigid rotation, Euler's equations in the inertial frame (the inertia
-/// tensor turned with the vessel). Angular momentum is carried and changed
+/// tensor turned with the vessel). Not part of the server's own loop,
+/// which acts in the step it works out (D23): the stepping a client's
+/// response model and prediction are built from (design §5.4). Angular momentum is carried and changed
 /// only by torque, so a free spin keeps it exactly; the rotation steps by
 /// the midpoint rule. A vessel with no usable inertia keeps its spin and
 /// ignores torque; a state that is not numbers comes back as it was, still.

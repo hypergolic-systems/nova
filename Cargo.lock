@@ -837,6 +837,7 @@ dependencies = [
  "log",
  "nova-aero",
  "nova-highs",
+ "nova-physics",
  "nova-proto",
  "nova-scripted-client",
  "nova-sim",

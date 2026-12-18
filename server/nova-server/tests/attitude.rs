@@ -258,9 +258,22 @@ impl Rig {
         self.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) }));
     }
 
+    /// Put each vessel `vessels` gives kinematics for there, as if
+    /// something had moved it (the server's physics holds every vessel;
+    /// a frame's kinematics are not read): the ticks that follow start
+    /// from it.
+    fn place(&mut self, vessels: &[cp::VesselInput]) {
+        for vi in vessels {
+            if let Some(k) = vi.kinematics.as_ref().and_then(kinematics) {
+                self.core.set_motion_for_test(vi.vessel, k);
+            }
+        }
+    }
+
     fn frame_with(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, snapshots: Vec<cp::Snapshot>) {
         self.seq += 1;
         self.ut = ut;
+        self.place(&vessels);
         self.tick_to(ut);
         self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq: self.seq,
@@ -418,6 +431,22 @@ fn kin(spin: [f64; 3], offset: f64) -> cp::Kinematics {
     }
 }
 
+/// The world's kinematics of a reported state; `None` unless it is all
+/// numbers.
+fn kinematics(k: &cp::Kinematics) -> Option<nova_server::world::Kinematics> {
+    let v = |v: &Option<cp::Vec3d>| v.as_ref().map(|v| [v.x, v.y, v.z]);
+    let q = k.rotation.as_ref().map(|q| [q.x, q.y, q.z, q.w])?;
+    let out = nova_server::world::Kinematics {
+        body: k.body,
+        position: v(&k.position)?,
+        velocity: v(&k.velocity).unwrap_or_default(),
+        rotation: q,
+        angular_velocity: v(&k.angular_velocity).unwrap_or_default(),
+        situation: nova_server::world::Situation::Orbiting,
+    };
+    out.position.iter().chain(&out.velocity).chain(&out.angular_velocity).chain(&out.rotation).all(|x| x.is_finite()).then_some(out)
+}
+
 fn unpacked(vessel: u32, spin: [f64; 3]) -> cp::VesselInput {
     cp::VesselInput { vessel, kinematics: Some(kin(spin, 0.0)), ..Default::default() }
 }
@@ -469,24 +498,31 @@ impl Rig {
         (rig, v)
     }
 
-    /// A frame as KSP sends it from a local server: every answer sent has
-    /// been applied.
+    /// Flight to `ut`: each of `vessels` put where it says (as if KSP's
+    /// physics had it there, [`Rig::place`]), the player's `controls`
+    /// given in a frame, the ticks to `ut` (the input held for each), and
+    /// a frame that brings back what they told KSP.
     fn fly(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: Option<cp::Controls>) {
-        let applied = self.seq;
-        self.fly_applied(ut, vessels, controls, applied);
-    }
-
-    fn fly_applied(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: Option<cp::Controls>, applied: u64) {
-        self.seq += 1;
+        self.place(&vessels);
+        self.raw_frame(controls, vessels.clone());
         self.ut = ut;
         self.tick_to(ut);
+        self.raw_frame(None, vec![]);
+    }
+
+    /// Ask for warp at `rate` (SetWarp).
+    fn warp(&mut self, rate: f64) {
+        self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+    }
+
+    fn raw_frame(&mut self, controls: Option<cp::Controls>, vessels: Vec<cp::VesselInput>) {
+        self.seq += 1;
         self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
             vessels,
             controls,
             separations_applied: u32::MAX,
-            applied,
             ..Default::default()
         }));
         assert!(!self.last_frame.as_ref().expect("a FrameOutput").stale);
@@ -509,15 +545,17 @@ impl Rig {
         self.part_named(v, "rcsBlock").into_iter().flat_map(|p| self.output(p).rcs_throttles).collect()
     }
 
-    /// The whole torque and RCS force the newest answer for `v` gives,
-    /// from the actuator model (root axes).
+    /// The whole torque and RCS force the answer applied to `v` in the
+    /// last step gives, from the actuator model (root axes).
     fn effect(&self, v: u32) -> ([f64; 3], [f64; 3]) {
         use nova_server::attitude::{actuators, mass};
         let w = self.core.world();
         let vessel = &w.vessels[&v];
-        let m = mass::mass_props(vessel, w.ut, w.kerbal_mass_kg);
-        let acts = actuators::actuators(vessel, w.ut, &m, &w.roster);
-        let alloc = vessel.attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default();
+        // As the answer was worked out: at the start of the last step.
+        let ut = w.ut - 0.02;
+        let m = mass::mass_props(vessel, ut, w.kerbal_mass_kg);
+        let acts = actuators::actuators(vessel, ut, &m, &w.roster);
+        let alloc = vessel.attitude.applied.clone();
         let engine = actuators::engine_torque(vessel, &m);
         (nova_server::attitude::allocation_torque(&acts, engine, &alloc), nova_server::attitude::allocation_force(&acts, &alloc))
     }
@@ -660,6 +698,8 @@ fn cmd_5_no_authority_drops_input_sas_holds() {
     rig.fly(60.0, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
     assert_eq!(rig.store(v), 0.0);
     assert!(!rig.core.world().vessels[&v].authority(&rig.core.world().roster, rig.ut));
+    // Stilled, unturned: SAS holds that.
+    rig.place(&[unpacked(v, [0.0; 3])]);
     rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
     // Pitching up, with full pitch-up input: SAS brakes the turn.
     rig.fly(60.02, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
@@ -718,7 +758,7 @@ fn no_actuators_no_nan() {
     rig.fly(0.74, vec![unpacked(v, [0.3, -0.2, 0.1])], Some(input([0.0; 6], 0.0)));
     let att = &rig.core.world().vessels[&v].attitude;
     assert_eq!(att.authority, Default::default());
-    assert!(att.sent.iter().all(|(_, a)| a.parts.is_empty()));
+    assert!(att.applied.parts.is_empty());
     assert!(all_idle(&rig, v));
     let shown = rig.control[&v];
     for a in [shown.torque_pos, shown.torque_neg, shown.force_pos, shown.force_neg] {
@@ -728,9 +768,12 @@ fn no_actuators_no_nan() {
 }
 
 #[test]
-fn hostile_controls_and_poses_ignored() {
-    // Nothing KSP sends may make the server panic or book what was not sent.
+fn hostile_controls_and_reports_ignored() {
+    // Nothing KSP sends may make the server panic or act on what is not
+    // input: the player's axes are clamped and numbers only, and the
+    // kinematics and poses a frame carries are not read (D30).
     let (mut rig, v) = Rig::launched("hostile", "ctl-rcs");
+    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], None);
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
     let core = rig.part_named(v, "wheelCore")[0];
     let pose = |part: u32, p: f64, q: f64| cp::PartPose {
@@ -738,62 +781,29 @@ fn hostile_controls_and_poses_ignored() {
         position: Some(cp::Vec3d { x: p, y: 0.0, z: 0.0 }),
         rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: q }),
     };
-    let mut vi = unpacked(v, [f64::NAN, 0.0, f64::INFINITY]);
+    let mut vi = cp::VesselInput { vessel: v, kinematics: Some(cp::Kinematics { body: 1, position: Some(cp::Vec3d { x: f64::NAN, y: 0.0, z: f64::INFINITY }), ..Default::default() }), ..Default::default() };
     vi.poses = vec![pose(core, f64::NAN, 1.0), pose(core, 0.0, f64::INFINITY), pose(9999, 0.0, 1.0), pose(core, 0.0, 0.0)];
+    let before = rig.core.world().vessels[&v].kinematics;
     let wild = input([f64::NAN, f64::INFINITY, -1e300, f64::NEG_INFINITY, 7.0, f64::NAN], f64::NAN);
-    rig.fly_applied(0.72, vec![vi.clone()], Some(wild.clone()), u64::MAX);
-    rig.fly_applied(0.74, vec![vi], Some(wild), u64::MAX);
+    rig.raw_frame(Some(wild.clone()), vec![vi.clone()]);
+    assert_eq!(rig.core.world().vessels[&v].kinematics, before, "a frame's kinematics are not read");
+    rig.ut = 0.74;
+    rig.tick_to(0.74);
+    rig.raw_frame(Some(wild), vec![vi]);
     let att = rig.core.world().vessels[&v].attitude.clone();
-    assert!(att.poses.is_empty(), "{:?}", att.poses);
-    assert_eq!(att.applied, Default::default(), "an answer from the future is not booked");
-    for (_, a) in &att.sent {
-        for s in a.parts.values() {
-            assert!(s.gimbal.iter().chain(&s.wheel).chain(&s.rcs).all(|x| x.is_finite()));
-        }
+    for s in att.applied.parts.values().chain(att.told.parts.values()) {
+        assert!(s.gimbal.iter().chain(&s.wheel).chain(&s.rcs).all(|x| x.is_finite()));
     }
+    assert!(rig.core.world().vessels[&v].kinematics.position.iter().all(|x| x.is_finite()));
     // Clamped to -1..1: 7 is full up translation, -1e300 full roll down.
     let authority = att.authority;
     let (torque, force) = rig.effect(v);
     assert!(torque.iter().chain(&force).all(|x| x.is_finite()));
     assert!(force[1] <= authority.force_pos[1] * (1.0 + 1e-9));
+    assert!(force[1] > 0.0, "full up translation: {force:?}");
     for t in rig.nozzles(v) {
         assert!((0.0..=1.0).contains(&t));
     }
-
-    // From before a quickload: no answer of the new timeline has that seq.
-    rig.fly(0.76, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
-    let old = rig.seq;
-    rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 100, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-    rig.frame_with(0.78, vec![unpacked(v, [0.0; 3])], vec![cp::Snapshot { id: 1, vessels: vec![] }]);
-    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
-    assert!(rig.core.world().vessels[&v].attitude.sent.is_empty());
-    rig.fly_applied(0.80, vec![unpacked(v, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), old);
-    assert_eq!(rig.core.world().vessels[&v].attitude.applied, Default::default());
-}
-
-#[test]
-fn separation_clears_in_flight() {
-    // Answers in flight when the vessel's structure changes are dropped:
-    // nothing is booked for a part that left on either vessel.
-    let (mut rig, a) = Rig::launched("separation", "ctl-pair");
-    let lower = rig.part_named(a, "wheelCore")[1];
-    // Two answers in flight, none applied.
-    rig.fly_applied(0.72, vec![unpacked(a, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), 0);
-    rig.fly_applied(0.74, vec![unpacked(a, [0.0; 3])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), 0);
-    assert!(rig.core.world().vessels[&a].attitude.sent.iter().any(|(_, al)| al.parts.contains_key(&lower)));
-    let in_flight = rig.seq;
-    assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
-    let b = *rig.core.world().vessels.keys().find(|id| **id != a).expect("the piece");
-    // KSP says it applied the last answer from before the separation.
-    rig.fly_applied(0.76, vec![unpacked(a, [0.0; 3]), unpacked(b, [0.0; 3])], None, in_flight);
-    let w = rig.core.world();
-    for id in [a, b] {
-        let att = &w.vessels[&id].attitude;
-        let ids = w.vessels[&id].part_ids();
-        assert!(att.applied.parts.keys().all(|p| ids.contains(p)), "{id}: {:?}", att.applied);
-        assert!(att.sent.iter().all(|(seq, al)| *seq > in_flight && al.parts.keys().all(|p| ids.contains(p))), "{id}");
-    }
-    assert_eq!(w.vessels[&a].attitude.applied, Default::default());
 }
 
 #[test]
@@ -809,55 +819,32 @@ fn ctl_7_a_vessel_that_separates_keeps_sas_and_rcs() {
         assert!(att.sas && att.rcs, "{id} keeps its switches");
     }
     assert_eq!(rig.core.world().vessels[&b].attitude.hold, None);
-    rig.fly(0.76, vec![unpacked(a, [0.0; 3]), unpacked(b, [0.0; 3])], None);
-    rig.fly(0.78, vec![unpacked(a, [0.0; 3]), unpacked(b, [0.0; 3])], None);
+    rig.fly(0.76, vec![], None);
+    rig.fly(0.78, vec![], None);
     let active = rig.core.world().active_vessel;
     let w = rig.core.world();
     assert!(w.vessels[&active].attitude.sas && w.vessels[&active].attitude.hold.is_some(), "the active piece's SAS holds");
 }
 
 #[test]
-fn packed_vessel_gets_nothing() {
-    // CTL-4: on rails nothing acts and nothing is booked.
+fn on_rails_gets_nothing() {
+    // CTL-4: on rails (rails warp) nothing acts and nothing is booked.
     let (mut rig, v) = Rig::launched("packed", "ctl-rcs");
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
     rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
     rig.fly(0.72, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
-    rig.fly(0.74, vec![unpacked(v, [0.1, 0.0, 0.0])], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    rig.fly(0.74, vec![], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
     assert_ne!(rig.core.world().vessels[&v].attitude.applied, Default::default());
-    let mut packed = unpacked(v, [0.1, 0.0, 0.0]);
-    packed.packed = true;
-    rig.fly(0.76, vec![packed], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    rig.warp(100.0);
+    rig.fly(10.0, vec![], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    rig.warp(1.0);
+    let ut = rig.core.ut();
+    rig.fly(ut + 0.04, vec![], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    assert!(rig.core.world().vessels[&v].on_rails());
     let att = &rig.core.world().vessels[&v].attitude;
-    assert_eq!(att.applied, Default::default(), "booked as nothing from the step it packs");
-    assert!(att.sent.iter().all(|(_, a)| a.parts.is_empty()));
+    assert_eq!(att.applied, Default::default(), "booked as nothing from the step it goes on rails");
+    assert!(att.told.parts.values().all(|s| s.is_idle()));
     assert!(all_idle(&rig, v));
-}
-
-#[test]
-fn a_turn_of_the_control_axes_resends_the_wheel_torque() {
-    // CTL-12, CTL-21: the same pitch asked about control axes that have
-    // turned is a different torque in the root's axes, and KSP is told it.
-    let (mut rig, v) = Rig::launched("axes-turn", "ctl-rcs");
-    let core = rig.part_named(v, "wheelCore")[0];
-    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
-    let before = rig.wheel(core);
-    assert!(before[0] > 0.0 && before[1].abs() < 1e-9, "{before:?}");
-    let setting = |rig: &Rig| rig.core.world().vessels[&v].attitude.sent.back().unwrap().1.parts[&core].wheel;
-    let asked = setting(&rig);
-    // The control point (the probe core) reported turned a quarter about
-    // the root's z: its pitch axis is now the root's y.
-    let h = std::f64::consts::FRAC_1_SQRT_2;
-    let mut turned = unpacked(v, [0.0; 3]);
-    turned.poses = vec![cp::PartPose {
-        part: core,
-        position: Some(cp::Vec3d::default()),
-        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: h, w: h }),
-    }];
-    rig.fly(0.74, vec![turned], Some(input([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
-    assert_eq!(setting(&rig), asked, "the same torque about the control axes");
-    let after = rig.wheel(core);
-    assert!(after[0].abs() < 1e-6 * before[0] && (after[1] - before[0]).abs() < 1e-6 * before[0], "resent about the root's y: {after:?}");
 }
 
 // ---- Accounting (control.md CTL-22; engines.md ENG-19; power.md POW-22) ----
@@ -890,171 +877,148 @@ impl Rig {
         self.core.world().vessels[&v].part(core).unwrap().wheel.clone().expect("a wheel store")
     }
 
-    /// Every answer for `v` sent so far, by sequence.
-    fn record_sent(&self, v: u32, into: &mut BTreeMap<u64, nova_server::attitude::Allocation>) {
-        for (seq, a) in &self.core.world().vessels[&v].attitude.sent {
-            into.insert(*seq, a.clone());
-        }
+    /// One tick of the clock: one physics step of 0.02 s.
+    fn step(&mut self) {
+        let next = self.core.ut() + 0.02;
+        self.ut = next;
+        self.tick_to(next);
     }
 }
 
-/// The answer KSP applied when it says it applied `applied`: the newest
-/// sent at or before it, or what was booked before if there is none.
-fn answer_at(sent: &BTreeMap<u64, nova_server::attitude::Allocation>, applied: u64, before: &nova_server::attitude::Allocation) -> nova_server::attitude::Allocation {
-    sent.range(..=applied).next_back().map(|(_, a)| a.clone()).unwrap_or_else(|| before.clone())
-}
-
-/// Newton seconds the nozzles of `a` give over `dt`.
-fn impulse(a: &nova_server::attitude::Allocation, dt: f64) -> f64 {
-    a.parts.values().flat_map(|s| &s.rcs).map(|t| t * RCS_THRUST * dt).sum()
-}
-
-/// A varying translation, frame by frame.
-fn pattern(i: usize) -> [f64; 6] {
-    let mut axes = [0.0; 6];
-    axes[3 + i % 3] = if i % 2 == 0 { 0.3 + 0.07 * (i % 5) as f64 } else { -0.45 };
-    axes
-}
-
-/// Fly `ctl-rcs` with RCS on for ten seconds on [`pattern`], KSP saying
-/// it applied the answer `lag(i)` frames older than the newest it has.
-/// Returns (hydrazine burned, kg; impulse of what was applied, N s).
-fn burn(name: &str, lag: impl Fn(usize) -> u64) -> (f64, f64) {
-    let (mut rig, v) = Rig::launched(name, "ctl-rcs");
-    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
-    let mut sent = BTreeMap::new();
-    rig.record_sent(v, &mut sent);
-    let mut booked = rig.core.world().vessels[&v].attitude.applied.clone();
-    let before = rig.hydrazine(v);
-    let mut total = 0.0;
-    let mut ut = rig.ut;
-    for i in 0..100 {
-        let next = 0.8 + 0.1 * i as f64;
-        let applied = rig.seq.saturating_sub(lag(i));
-        rig.fly_applied(next, vec![unpacked(v, [0.0; 3])], Some(input(pattern(i), 0.0)), applied);
-        booked = answer_at(&sent, applied, &booked);
-        assert_eq!(rig.core.world().vessels[&v].attitude.applied, booked, "frame {i}");
-        total += impulse(&booked, next - ut);
-        ut = next;
-        rig.record_sent(v, &mut sent);
-    }
-    assert!(total > 0.0);
-    (before - rig.hydrazine(v), total)
+/// A catalogue with `ctl-rcs-dry`: `ctl-rcs` whose monopropellant tank
+/// holds less hydrazine than its nozzles burn in one step.
+fn dry_catalog() -> nova_server::catalog::Catalog {
+    use nova_server::catalog::{CraftDef, PartDef, TankDef};
+    let mut c = catalog();
+    let mut tank = PartDef::clone(c.part("monoTank").unwrap());
+    tank.name = "ctlMonoDrop".into();
+    tank.tanks = vec![TankDef::full("Hydrazine", 0.01, 0)];
+    c.insert_part_for_test(std::sync::Arc::new(tank));
+    let mut craft = CraftDef::clone(c.craft("ctl-rcs").unwrap());
+    craft.name = "ctl-rcs-dry".into();
+    craft.parts[1].part = "ctlMonoDrop".into();
+    craft.parts[1].tanks = None;
+    c.insert_craft_for_test(craft);
+    c
 }
 
 #[test]
-#[ignore = "Task 6: KSP's `applied` is booked after the ticks it applies to"]
-fn eng_19_rcs_propellant_matches_impulse() {
-    // ENG-19, CTL-22: every answer applied the frame after it was sent.
-    let (burned, impulse) = burn("rcs-impulse", |_| 0);
-    let expected = impulse / (RCS_ISP * G0);
-    assert!((burned - expected).abs() <= 1e-6 * expected, "{burned} kg burned, {expected} kg for the impulse");
-}
-
-#[test]
-#[ignore = "Task 6: KSP's `applied` is booked after the ticks it applies to"]
-fn booking_is_exact_under_delay() {
-    // CTL-22: answers applied one to three frames late, the delay varying.
-    let (burned, impulse) = burn("rcs-delay", |i| [2, 0, 1, 2, 2, 1][i % 6]);
-    let expected = impulse / (RCS_ISP * G0);
-    assert!((burned - expected).abs() <= 1e-6 * expected, "{burned} kg burned, {expected} kg for the impulse");
-}
-
-#[test]
-#[ignore = "Task 6: KSP's `applied` is booked after the ticks it applies to"]
 fn rcs_runs_dry_in_step() {
-    // ENG-19: a step longer than the tank lasts burns what it holds and no
-    // more; the next answer fires no nozzle.
-    let (mut rig, v) = Rig::launched("rcs-dry", "ctl-rcs");
+    // ENG-19, CTL-22: a step longer than the tank lasts burns what it holds
+    // and no more; the next answer fires no nozzle.
+    let mut rig = Rig::with_catalog("rcs-dry", dry_catalog());
+    rig.command(cp::command::Op::ReportPartGeometry(geometry()));
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "ctl-rcs-dry".into(), ..Default::default() }));
+    rig.fly(0.7, vec![unpacked(v, [0.0; 3])], None);
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
     let full_x = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    rig.fly(0.8, vec![unpacked(v, [0.0; 3])], Some(input(full_x, 0.0)));
-    assert!(rig.nozzles(v).iter().any(|t| *t > 0.0));
+    rig.raw_frame(Some(input(full_x, 0.0)), vec![]);
     let held = rig.hydrazine(v);
-    let rate: f64 = impulse(&rig.core.world().vessels[&v].attitude.sent.back().unwrap().1, 1.0) / (RCS_ISP * G0);
-    assert!(held / rate < 1000.0, "the tank lasts {} s", held / rate);
-    rig.fly(1000.8, vec![unpacked(v, [0.0; 3])], Some(input(full_x, 0.0)));
+    assert!(held > 0.0);
+    let (k0, m0) = (rig.core.world().vessels[&v].kinematics, rig.core.world().vessel_mass(v));
+    rig.step();
     let w = rig.core.world();
+    let asked: f64 = w.vessels[&v].attitude.applied.parts.values().map(|s| s.rcs.iter().sum::<f64>()).sum();
+    assert!(asked * RCS_THRUST / (RCS_ISP * G0) * 0.02 > held, "the step asks more than the tank holds");
+    assert!(rig.hydrazine(v) < 1e-9, "{}", rig.hydrazine(v));
     for t in w.vessels[&v].parts.iter().flat_map(|p| &p.tanks) {
         assert!(t.level.at(w.ut, t.capacity) >= 0.0 && t.level.value >= 0.0, "{t:?}");
+    }
+    // The impulse beyond gravity (in orbit, the only other force).
+    let k1 = w.vessels[&v].kinematics;
+    let body = rig.core.bodies().bodies().iter().find(|b| b.id.0 == k0.body).unwrap().clone();
+    let r = norm(k0.position);
+    let dv: Vec<f64> = (0..3).map(|i| k1.velocity[i] - k0.velocity[i] + body.mu * k0.position[i] / (r * r * r) * 0.02).collect();
+    let impulse = m0 * (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt();
+    // The nozzles push for the whole step at the share the solver gave as
+    // it began: the step the tank runs dry in pushes by up to a step's
+    // worth of thrust, never more (porting issue #218: the push in the
+    // step a store runs out is not yet cut to what it held).
+    let booked = held * RCS_ISP * G0;
+    let step = asked * RCS_THRUST * 0.02;
+    assert!(impulse >= booked * (1.0 - 1e-3) && impulse <= step * (1.0 + 1e-3), "{impulse} N s for {held} kg burnt ({booked} N s), a step at full {step} N s");
+    rig.step();
+    rig.raw_frame(None, vec![]);
+    let w = rig.core.world();
+    for t in w.vessels[&v].parts.iter().flat_map(|p| &p.tanks) {
         assert_eq!(t.level.rate, 0.0, "nothing drains an empty tank: {t:?}");
     }
-    assert!(rig.hydrazine(v) < 1e-9, "{}", rig.hydrazine(v));
     assert!(rig.nozzles(v).iter().all(|t| *t == 0.0), "{:?}", rig.nozzles(v));
-    let authority = w.vessels[&v].attitude.authority;
-    assert_eq!(authority.force_pos, [0.0; 3]);
+    assert_eq!(w.vessels[&v].attitude.authority.force_pos, [0.0; 3]);
     let rcs = w.vessels[&v].parts.iter().filter(|p| p.name == "rcsBlock").map(|p| p.devices.rcs).collect::<Vec<_>>();
     assert!(rcs.iter().all(|d| *d == 0.0), "{rcs:?}");
 }
 
 #[test]
 fn on_rails_stops_draw() {
-    // CTL-4: a packed vessel's thrusters and wheel draw nothing.
+    // CTL-4: a vessel on rails (rails warp) draws nothing for its
+    // thrusters and wheel.
     let (mut rig, v) = Rig::launched("rails-draw", "ctl-rcs");
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
     let axes = [1.0, 0.0, 0.0, 0.5, 0.0, 0.0];
     rig.fly(0.8, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
-    rig.fly(0.9, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
+    rig.fly(0.9, vec![], Some(input(axes, 0.0)));
     let store = rig.wheel_store(v);
     assert!(store.level.rate < 0.0, "the wheel draws while flown: {store:?}");
-    let mut packed = unpacked(v, [0.0; 3]);
-    packed.packed = true;
-    rig.fly(1.0, vec![packed.clone()], Some(input(axes, 0.0)));
+    rig.warp(100.0);
+    rig.fly(1.0, vec![], Some(input(axes, 0.0)));
+    assert!(rig.core.world().vessels[&v].on_rails());
     let fuel = rig.hydrazine(v);
-    let charge = rig.wheel_store(v).level.at(rig.ut, f64::INFINITY);
-    rig.fly(100.0, vec![packed], Some(input(axes, 0.0)));
+    let ut = rig.core.ut();
+    let charge = rig.wheel_store(v).level.at(ut, f64::INFINITY);
+    rig.fly(ut + 100.0, vec![], Some(input(axes, 0.0)));
     assert_eq!(rig.hydrazine(v), fuel);
-    assert_eq!(rig.wheel_store(v).level.at(rig.ut, f64::INFINITY), charge);
+    assert_eq!(rig.wheel_store(v).level.at(rig.core.ut(), f64::INFINITY), charge);
     assert_eq!(rig.wheel_store(v).level.rate, 0.0);
 }
 
 #[test]
-#[ignore = "Task 6: KSP's `applied` is booked after the ticks it applies to"]
 fn pow_22_wheel_store_drains_and_refills() {
-    // POW-22: full pitch on the wheel alone draws its rating from its own
-    // store; at a tenth the bus recharges it at the rating; let go, it
-    // fills and stops. What the battery gives is the avionics and the
-    // recharge, and the recharge is what the wheel took less what the
-    // store lost.
+    // POW-22, CTL-22: full pitch on the wheel alone draws its rating from
+    // its own store; at a tenth the bus recharges it at the rating; let go,
+    // it fills and stops. What the battery gives is the avionics and the
+    // recharge, and the recharge is what the wheel took, step by step as
+    // each step's answer was applied, less what the store lost.
     let (mut rig, v) = Rig::launched("wheel-store", "ctl-rcs");
     let capacity = WHEEL_POWER * 10.0;
     assert_eq!(rig.wheel_store(v).capacity, capacity);
     assert_eq!(rig.wheel_store(v).level.at(rig.ut, capacity), capacity, "launched full");
-    let start = (rig.ut, rig.battery(v));
+    let start = (rig.core.ut(), rig.battery(v));
     let mut drawn = 0.0;
-    let mut ut = rig.ut;
-    let mut step = |rig: &mut Rig, next: f64, pitch: f64| {
-        rig.fly(next, vec![unpacked(v, [0.0; 3])], Some(input([pitch, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
+    let mut step = |rig: &mut Rig| {
+        rig.step();
         let a = &rig.core.world().vessels[&v].attitude.applied;
         let share: f64 = a.parts.values().map(|s| s.wheel.iter().map(|t| t.abs() / WHEEL_TORQUE).sum::<f64>()).sum();
-        drawn += share * WHEEL_POWER * (next - ut);
-        ut = next;
+        drawn += share * WHEEL_POWER * 0.02;
     };
+    rig.raw_frame(Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), vec![]);
+    let pitched = rig.core.ut();
     let mut fell = None;
-    for i in 1..=150 {
-        step(&mut rig, 0.7 + 0.1 * i as f64, 1.0);
+    for _ in 0..750 {
+        step(&mut rig);
         let s = rig.wheel_store(v);
         if fell.is_none() && s.refilling {
-            fell = Some((rig.ut, s.level.at(rig.ut, capacity)));
+            fell = Some((rig.core.ut(), s.level.at(rig.core.ut(), capacity)));
         }
     }
     let (when, level) = fell.expect("the store fell to a tenth and is recharged");
-    // Nine seconds at the rating take it from full to a tenth: drawn from
-    // 0.8 (the first answer that pitches is applied over the step after
-    // it), seen at the end of the step in which it happens.
-    assert!(when >= 0.8 + 9.0 - 1e-9 && when <= 0.8 + 9.0 + 0.1 + 1e-9, "{when}");
+    // Nine seconds at the rating take it from full to a tenth, from the
+    // first step that pitches; seen at the end of the step it happens in.
+    assert!(when >= pitched + 9.0 - 1e-9 && when <= pitched + 9.0 + 0.02 + 1e-9, "{when}");
     assert!((level - 0.1 * capacity).abs() <= 1e-6 * capacity, "{level}");
     // Recharged at the rating while the wheel draws it: it stays there.
     let s = rig.wheel_store(v);
-    assert!(s.refilling && (s.level.at(rig.ut, capacity) - 0.1 * capacity).abs() <= 1e-6 * capacity, "{s:?}");
-    for i in 1..=120 {
-        step(&mut rig, 15.7 + 0.1 * i as f64, 0.0);
+    assert!(s.refilling && (s.level.at(rig.core.ut(), capacity) - 0.1 * capacity).abs() <= 1e-6 * capacity, "{s:?}");
+    rig.raw_frame(Some(input([0.0; 6], 0.0)), vec![]);
+    for _ in 0..600 {
+        step(&mut rig);
     }
+    let ut = rig.core.ut();
     let s = rig.wheel_store(v);
-    assert!(!s.refilling && (s.level.at(rig.ut, capacity) - capacity).abs() <= 1e-6 * capacity, "full again: {s:?}");
-    let recharge = drawn - (capacity - s.level.at(rig.ut, capacity));
+    assert!(!s.refilling && (s.level.at(ut, capacity) - capacity).abs() <= 1e-6 * capacity, "full again: {s:?}");
+    let recharge = drawn - (capacity - s.level.at(ut, capacity));
     let given = start.1 - rig.battery(v);
-    let expected = AVIONICS * (rig.ut - start.0) + recharge;
+    let expected = AVIONICS * (ut - start.0) + recharge;
     assert!(recharge > 0.0);
     assert!((given - expected).abs() <= 1e-6 * expected, "{given} J from the battery, {expected} J expected");
 }
@@ -1065,7 +1029,9 @@ fn pow_22_an_empty_wheel_store_holds_a_hundredth_before_it_is_charged() {
     // hundredth of its capacity again. Asked for all three axes (three
     // times what the bus recharges it at) it runs out; then asked for that
     // and for less than the bus gives by turns, it neither empties and
-    // fills frame by frame nor changes state but at a crossing.
+    // fills step by step nor changes state but at a crossing. A step's
+    // answer sees the store as the step begins: each step is seen as
+    // (empty after it, level before it).
     let (mut rig, v) = Rig::launched("wheel-hysteresis", "ctl-rcs");
     let capacity = WHEEL_POWER * 10.0;
     let all = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
@@ -1073,9 +1039,12 @@ fn pow_22_an_empty_wheel_store_holds_a_hundredth_before_it_is_charged() {
     let mut seen: Vec<(bool, f64)> = Vec::new();
     for i in 1..=400 {
         let axes = if i < 80 || i % 2 == 0 { all } else { little };
-        rig.fly(0.7 + 0.05 * i as f64, vec![unpacked(v, [0.0; 3])], Some(input(axes, 0.0)));
-        let s = rig.wheel_store(v);
-        seen.push((s.empty, s.level.at(rig.ut, capacity)));
+        rig.raw_frame(Some(input(axes, 0.0)), vec![]);
+        for _ in 0..3 {
+            let before = rig.wheel_store(v).level.at(rig.core.ut(), capacity);
+            rig.step();
+            seen.push((rig.wheel_store(v).empty, before));
+        }
     }
     assert!(seen.iter().any(|(empty, _)| *empty), "the store ran out");
     let changes: Vec<usize> = (1..seen.len()).filter(|&i| seen[i].0 != seen[i - 1].0).collect();
@@ -1088,9 +1057,9 @@ fn pow_22_an_empty_wheel_store_holds_a_hundredth_before_it_is_charged() {
         }
     }
     // Between running out and charging again it fills by a hundredth of
-    // its capacity, which takes more than one frame at its rating.
+    // its capacity, which takes more than one step at its rating.
     for w in changes.windows(2) {
-        assert!(w[1] - w[0] > 1, "changed on consecutive frames at {w:?}");
+        assert!(w[1] - w[0] > 1, "changed on consecutive steps at {w:?}");
     }
 }
 
@@ -1197,7 +1166,7 @@ fn pow_22_wheel_store_empty_three_axes_get_what_is_paid_for() {
     let mut checked = 0;
     // The step in which the store runs dry is booked as RCS running dry
     // is (ENG-19): the solver gives what there is, and the next answer
-    // asks no more. Every step that starts with it empty is checked.
+    // asks no more. Every frame that ends with it empty is checked.
     let mut was_empty = false;
     for i in 1..=200 {
         rig.fly(0.7 + 0.1 * i as f64, vec![unpacked(v, [0.0; 3])], all.clone());
@@ -1213,9 +1182,6 @@ fn pow_22_wheel_store_empty_three_axes_get_what_is_paid_for() {
         let applied: f64 = w.vessels[&v].attitude.applied.parts.get(&part).map_or(0.0, |s| s.wheel.iter().map(|t| t.abs() / 1000.0).sum());
         assert!((p.devices.wheel - applied).abs() <= 1e-9 + 1e-6 * applied, "step {i}: drew {} for {applied}", p.devices.wheel);
         assert!(store.level.rate.abs() <= 1e-6 * WHEEL_POWER, "the store pays nothing: {store:?}");
-        // The next answer is within what the bus keeps up.
-        let next = w.vessels[&v].attitude.sent.back().unwrap().1.parts.get(&part).map_or(0.0, |s| s.wheel.iter().map(|t| t.abs() / 1000.0).sum::<f64>());
-        assert!(next <= p.devices.wheel + 1e-9, "step {i}: asks {next}, the bus keeps up {}", p.devices.wheel);
         checked += 1;
     }
     assert!(checked > 50, "{checked}");
@@ -1229,79 +1195,33 @@ fn sent_parts(rig: &Rig, v: u32) -> Vec<u32> {
     rig.last_frame.as_ref().map_or(Vec::new(), |f| f.vessels.iter().filter(|o| o.vessel == v).flat_map(|o| o.parts.iter().map(|p| p.part)).collect())
 }
 
-/// Fly `ctl-engine` burning at full throttle with SAS off for 60 frames,
-/// the engine reported at its rest pose moved by `flex(i)` metres along x.
+/// Fly `ctl-engine` burning at full throttle with SAS off for 60 steps.
 /// Returns how many frames after the tenth restated a part, and the
-/// engine's gimbal as kept and as KSP holds it.
-fn steady_burn(name: &str, flex: impl Fn(usize) -> f64) -> (usize, [f64; 2], [f64; 2]) {
+/// engine's gimbal as kept as told and as KSP holds it.
+fn steady_burn(name: &str) -> (usize, [f64; 2], [f64; 2]) {
     let (mut rig, v) = Rig::launched(name, "ctl-engine");
     assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
     let engine = rig.part_named(v, "gimbalEngine")[0];
-    let rest = nova_server::world::relative_pose(&rig.core.world().vessels[&v], engine).unwrap();
     let mut restated = 0;
     for i in 0..60 {
-        let mut vi = unpacked(v, [0.0; 3]);
-        let r = rest.rotation;
-        vi.poses = vec![cp::PartPose {
-            part: engine,
-            position: Some(cp::Vec3d { x: rest.offset[0] + flex(i), y: rest.offset[1], z: rest.offset[2] }),
-            rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
-        }];
-        rig.fly(0.72 + 0.02 * i as f64, vec![vi], Some(input([0.0; 6], 1.0)));
+        let vessels = if i == 0 { vec![unpacked(v, [0.0; 3])] } else { vec![] };
+        rig.fly(0.72 + 0.02 * i as f64, vessels, Some(input([0.0; 6], 1.0)));
         if i >= 10 && !sent_parts(&rig, v).is_empty() {
             restated += 1;
         }
     }
-    let kept = rig.core.world().vessels[&v].attitude.sent.back().unwrap().1.parts[&engine].gimbal;
+    let kept = rig.core.world().vessels[&v].attitude.told.parts[&engine].gimbal;
     let g = rig.output(engine).gimbal.unwrap();
     (restated, kept, [g.x, g.y])
 }
 
 #[test]
-fn a_steady_burn_is_not_restated_for_flex() {
-    // CTL-15, CTL-21: the engine off the axis burns with SAS off. The stack
-    // flexing by a micrometre frame to frame moves the cancelling by far
-    // less than the deadbands, and nothing more is sent for it than for a
-    // rigid stack, where only the drain's slow drift is restated now and
-    // then.
-    let (rigid, kept, held) = steady_burn("steady-rigid", |_| 0.0);
-    let (flexing, kept_flexing, held_flexing) = steady_burn("steady-flex", |i| if i % 2 == 0 { 1e-6 } else { -1e-6 });
-    // The drift may cross a deadband a frame earlier or later with flex.
-    assert!(flexing <= rigid + 1, "flex is not sent: {flexing} against {rigid}");
+fn a_steady_burn_holds_its_gimbal_and_tells_ksp_only_what_moved() {
+    // CTL-15, CTL-21: the engine off the axis burns with SAS off; its
+    // gimbal stands off centre, and what is kept as told is what KSP
+    // holds. Only the drain's slow drift past a deadband is restated.
+    let (restated, kept, held) = steady_burn("steady-rigid");
     assert!(held[0].hypot(held[1]) > 1e-3, "the gimbal stands off centre: {held:?}");
-    // What is kept as sent is what KSP was told.
-    assert_eq!((kept, kept_flexing), (held, held_flexing));
-}
-
-#[test]
-#[ignore = "Task 6: KSP's `applied` is booked after the ticks it applies to"]
-fn booking_follows_what_ksp_was_told() {
-    // CTL-22: the allocator's answer jitters within the RCS deadband, KSP
-    // goes on firing what it was last told, and propellant is drawn for
-    // exactly that.
-    let (mut rig, v) = Rig::launched("told-booking", "ctl-rcs");
-    rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
-    rig.fly(0.72, vec![unpacked(v, [0.0; 3])], Some(input([0.0, 0.0, 0.0, 0.3, 0.0, 0.0], 0.0)));
-    let before = rig.hydrazine(v);
-    let mut impulse_held = 0.0;
-    let mut restated = 0;
-    let actuators: Vec<u32> = rig.part_named(v, "rcsBlock").into_iter().chain(rig.part_named(v, "wheelCore")).collect();
-    let mut ut = rig.ut;
-    for i in 0..50 {
-        // What KSP holds, and fires over the step this frame ends.
-        let held: f64 = rig.nozzles(v).iter().sum();
-        let next = 0.82 + 0.1 * i as f64;
-        let jitter = 1e-5 * (i % 3) as f64;
-        rig.fly(next, vec![unpacked(v, [0.0; 3])], Some(input([0.0, 0.0, 0.0, 0.3 + jitter, 0.0, 0.0], 0.0)));
-        impulse_held += held * RCS_THRUST * (next - ut);
-        ut = next;
-        if sent_parts(&rig, v).iter().any(|p| actuators.contains(p)) {
-            restated += 1;
-        }
-    }
-    assert!(impulse_held > 0.0);
-    assert_eq!(restated, 0, "jitter within the deadbands is not sent");
-    let expected = impulse_held / (RCS_ISP * G0);
-    let burned = before - rig.hydrazine(v);
-    assert!((burned - expected).abs() <= 1e-6 * expected, "{burned} kg burned, {expected} kg for what KSP fired");
+    assert_eq!(kept, held);
+    assert!(restated < 50, "the burn is not restated frame by frame: {restated} of 50");
 }

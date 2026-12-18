@@ -242,8 +242,8 @@ fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() 
     // The cryo tank goes: the mono tank, and the engine with the whole
     // booster, were attached to it. Said on its own, that leaves the server
     // to decide what the pieces are; it does not.
-    let before = c.world().clone();
     tick_to(&mut c, &mut 2.0, 1.0);
+    let before = c.world().clone();
     let out = c.handle(
         2.1,
         frame(1, c.epoch(), vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] })]),

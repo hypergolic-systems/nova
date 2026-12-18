@@ -93,6 +93,7 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
 }
 
 #[test]
+#[ignore = "Task 11: the scripted client's flight is its own physics; the server's now moves the vessel (D30)"]
 fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches() {
     let (server, mut c, v) = on_the_pad();
     let cryo = part_named(&c, v, "cryoTank");

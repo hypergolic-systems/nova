@@ -1,0 +1,528 @@
+//! The server's rigid-body physics as the core sees it (architecture D27,
+//! D28, D30; design `docs/superpowers/specs/2026-12-17-server-physics-design.md`
+//! §5.2): `nova_physics` adapted to the world, as `aero.rs` adapts
+//! `nova_aero`. The one place that knows `nova_physics` handles: the core
+//! holds plain data ([`crate::world::Kinematics`]) and this keeps it in
+//! step with the bodies.
+//!
+//! One `nova_physics::World` per body with vessels or ground in it, in the
+//! body's frame (body-centred, non-rotating, +Z north: the protocol's). A
+//! vessel the core puts in physics is one rigid body: each part where the
+//! rest layout puts it ([`crate::world::relative_pose`]), its collider the
+//! convex hull of the meshes its definition's shape chooses
+//! ([`crate::catalog::PartDef::shape`], `meshes::choose`), its mass the
+//! part's mass now. Each step it is moved by what the server works out:
+//! its actuators' forces as the allocation applies them and the resource
+//! solver gives them ([`crate::attitude::actuators::applied_loads`]), the
+//! air on each part by its aerodynamic model in the server's air
+//! (`nova_aero::eval`), and gravity at its centre of mass.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use nova_aero::eval::{evaluate_part, PartFlow, WingState};
+use nova_aero::model::Model;
+use nova_physics::{JointSpec, PartLoad, PartSpec, Params, RigidState, VesselHandle, VesselInput, Q, V3};
+
+use crate::aero::AeroModels;
+use crate::catalog::LaunchSite;
+use crate::world::{self, quat_unit, Kinematics, Part, PartId, Situation, Vessel, VesselId, World};
+
+/// Seconds per physics step (architecture D30): physics warp takes more
+/// steps, never a longer one.
+pub const STEP_S: f64 = 0.02;
+/// A launch site's pad: a square this many metres from its centre to each
+/// edge, and this thick, its top at the site's altitude (stand-in ground
+/// until KSP streams the site's scenery, D33).
+const PAD_HALF_M: f64 = 50.0;
+const PAD_THICK_M: f64 = 4.0;
+/// A vessel launched onto a pad stands this far above it, metres: its
+/// lowest collider point, not its root's height from attach nodes.
+const PAD_CLEARANCE_M: f64 = 0.001;
+
+/// A vessel in the physics.
+struct Held {
+    body: u32,
+    handle: VesselHandle,
+    /// The structure the body was built from: a change rebuilds it.
+    revision: u64,
+    parts: Vec<PartId>,
+    /// Each wing's stall, kept from step to step (`nova_aero::eval`).
+    wings: BTreeMap<u32, WingState>,
+}
+
+/// A launch site's pad, body-fixed.
+#[derive(Clone, Copy, Debug)]
+struct Pad {
+    body: u32,
+    /// Up at the pad, a unit vector in body-fixed axes.
+    up: [f64; 3],
+    /// The pad top's distance from the body's centre, metres.
+    top_m: f64,
+}
+
+/// What a step changed for the core to tell.
+#[derive(Debug, Default)]
+pub struct Stepped {
+    /// Vessels whose situation changed.
+    pub situation: BTreeSet<VesselId>,
+}
+
+/// The physics of every vessel the core holds in it.
+#[derive(Default)]
+pub struct Physics {
+    worlds: BTreeMap<u32, nova_physics::World>,
+    held: BTreeMap<VesselId, Held>,
+    pads: BTreeMap<(u32, String), (u64, Pad)>,
+    next_ground: u64,
+}
+
+fn v3(a: [f64; 3]) -> V3 {
+    V3::new(a[0], a[1], a[2])
+}
+
+fn arr(v: V3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn quat(q: [f64; 4]) -> Q {
+    let q = quat_unit(q);
+    Q::from_xyzw(q[0], q[1], q[2], q[3])
+}
+
+fn finite3(a: [f64; 3]) -> bool {
+    a.iter().all(|x| x.is_finite())
+}
+
+/// A point of KSP's part axes in the protocol's (Y and Z swapped; see
+/// [`crate::world::RelativePose`]). The swap is a reflection, so a
+/// direction or point goes as `(x, z, y)` and an axial vector (a moment, a
+/// rate) as `-(x, z, y)`; each is its own inverse.
+fn swap(p: [f64; 3]) -> [f64; 3] {
+    [p[0], p[2], p[1]]
+}
+
+fn axial_swap(p: [f64; 3]) -> [f64; 3] {
+    [-p[0], -p[2], -p[1]]
+}
+
+/// The body's rotation now: body-fixed axes into the inertial frame, and
+/// its angular velocity.
+fn planet(b: &nova_sim::Body, ut: f64) -> (Q, V3) {
+    (Q::from_rotation_z(world::meridian(b, ut)), V3::new(0.0, 0.0, world::spin(b)))
+}
+
+/// Gravity of a point mass at `at` (body-centred), m/s².
+fn gravity(mu: f64, at: V3) -> V3 {
+    let r = at.length();
+    if !(r > 0.0 && r.is_finite() && mu.is_finite()) {
+        return V3::ZERO;
+    }
+    -at * (mu / (r * r * r))
+}
+
+/// The part's pose in the root's frame (protocol axes).
+fn part_pose(v: &Vessel, part: PartId) -> Option<(V3, Q)> {
+    let r = world::relative_pose(v, part)?;
+    finite3(r.offset).then(|| (v3(r.offset), quat(r.rotation)))
+}
+
+/// The part's collider: one convex hull of every point of its shape, in
+/// its own protocol axes. None for a part with no shape, or a procedural
+/// one (never flown).
+fn hulls(p: &Part) -> Vec<Vec<V3>> {
+    let Some(def) = p.def().filter(|d| d.shape.is_none()) else { return Vec::new() };
+    let Some(shape) = def.shape(crate::aero::shape_key(p)) else { return Vec::new() };
+    let points: Vec<V3> = shape.vertices.iter().filter(|v| finite3(**v)).map(|v| v3(swap(*v))).collect();
+    if points.len() < 4 {
+        return Vec::new();
+    }
+    vec![points]
+}
+
+/// The joint between a part and its parent: on the part's own attach node
+/// that holds it where the craft says (`Placement::attachment`), else
+/// halfway between the two parts' origins along the line joining them.
+/// Strength is the weaker part's (`[structure]`).
+fn joint(v: &Vessel, part: &Part, parent: &Part) -> Option<JointSpec> {
+    let def = part.def()?;
+    let (at_part, rot_part) = part_pose(v, part.id)?;
+    let (at_parent, _) = part_pose(v, parent.id)?;
+    let toward = at_parent - at_part;
+    let toward = if toward.length() > 1e-9 { toward.normalize() } else { rot_part * V3::Z };
+    let attachment = part.placement.attachment.as_ref();
+    let surface = attachment.is_some_and(|a| a.child_node_index < 0 || a.srf_attach_pos.is_some());
+    let node = attachment
+        .filter(|_| !surface)
+        .and_then(|a| usize::try_from(a.child_node_index).ok())
+        .and_then(|i| def.attach_nodes.get(i))
+        .or(if surface { def.surface_node.as_ref() } else { None });
+    let (at, axis, size) = match node {
+        Some(n) if finite3(n.position) && finite3(n.orientation) => {
+            let at = at_part + rot_part * v3(swap(n.position));
+            let o = rot_part * v3(swap(n.orientation));
+            // A node's orientation points along the joint; which way is
+            // taken from where the parent is.
+            let axis = if o.length() > 1e-9 { o.normalize() } else { toward };
+            (at, if axis.dot(toward) < 0.0 { -axis } else { axis }, n.size.clamp(0, 255) as u8)
+        }
+        _ => ((at_part + at_parent) * 0.5, toward, 1),
+    };
+    let strength = |p: &Part| p.def().map(|d| (d.structure.breaking_force_kn, d.structure.breaking_torque_knm));
+    let (f, t) = strength(part)?;
+    let (pf, pt) = strength(parent).unwrap_or((f, t));
+    Some(JointSpec { at, axis, node_size: size, breaking_force_kn: f.min(pf), breaking_torque_knm: t.min(pt), surface })
+}
+
+/// The vessel's parts as the physics takes them, in part order, with their
+/// masses at `ut`.
+fn part_specs(v: &Vessel, ut: f64, kerbal_kg: f64) -> Option<Vec<PartSpec>> {
+    let index: BTreeMap<PartId, usize> = v.parts.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+    let mut out = Vec::with_capacity(v.parts.len());
+    for (i, p) in v.parts.iter().enumerate() {
+        let pose = part_pose(v, p.id)?;
+        let parent = (i > 0).then(|| index.get(&p.parent).copied()).flatten().filter(|&j| j < i);
+        let joint = parent.and_then(|j| joint(v, p, &v.parts[j]));
+        let mass = p.mass(ut, kerbal_kg).value;
+        out.push(PartSpec {
+            id: p.id,
+            parent,
+            pose,
+            hulls: hulls(p),
+            mass_kg: if mass.is_finite() && mass > 0.0 { mass } else { 0.0 },
+            joint,
+            crash_tolerance_m_s: p.def().map_or(f64::INFINITY, |d| d.structure.crash_tolerance_m_s),
+        });
+    }
+    Some(out)
+}
+
+/// Every part's mass at `ut`, kg, in part order.
+fn masses(v: &Vessel, ut: f64, kerbal_kg: f64) -> Vec<f64> {
+    v.parts
+        .iter()
+        .map(|p| {
+            let m = p.mass(ut, kerbal_kg).value;
+            if m.is_finite() && m > 0.0 {
+                m
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+impl Physics {
+    /// Whether `vessel` is in the physics now.
+    pub fn holds(&self, vessel: VesselId) -> bool {
+        self.held.contains_key(&vessel)
+    }
+
+    /// The centre of mass of a vessel held, world (body-centred): where
+    /// gravity acts on it and its aerodynamic moment is taken about.
+    pub fn centre_of_mass(&self, vessel: VesselId) -> Option<[f64; 3]> {
+        let h = self.held.get(&vessel)?;
+        Some(arr(self.worlds.get(&h.body)?.centre_of_mass(h.handle)))
+    }
+
+    /// Let go of every vessel (a replaced world): each is built again from
+    /// the world's kinematics when it is next held. Ground stays.
+    pub fn clear(&mut self) {
+        for (_, h) in std::mem::take(&mut self.held) {
+            if let Some(w) = self.worlds.get_mut(&h.body) {
+                w.remove_vessel(h.handle);
+            }
+        }
+    }
+
+    /// Let go of one vessel; it is built again from its kinematics when it
+    /// is next held.
+    pub fn forget(&mut self, vessel: VesselId) {
+        if let Some(h) = self.held.remove(&vessel) {
+            if let Some(w) = self.worlds.get_mut(&h.body) {
+                w.remove_vessel(h.handle);
+            }
+        }
+    }
+
+    fn world(&mut self, body: u32) -> &mut nova_physics::World {
+        self.worlds.entry(body).or_insert_with(|| nova_physics::World::new(Params { dt: STEP_S, ..Params::default() }))
+    }
+
+    /// The pad of a launch site, once (architecture D33: the ground's shape
+    /// is KSP's to send; until it is, a launch site stands on a flat pad
+    /// at its altitude). A site on a body the server does not know, or
+    /// that is not numbers, has none.
+    pub fn add_site_pad(&mut self, bodies: &nova_sim::Ephemeris, site: &LaunchSite) {
+        let key = (site.body, site.name.clone());
+        if self.pads.contains_key(&key) {
+            return;
+        }
+        let Some(b) = bodies.bodies().iter().find(|b| b.id.0 == site.body) else { return };
+        let (lat, lon) = (site.latitude, site.longitude);
+        if ![lat, lon, site.altitude, b.radius].iter().all(|x| x.is_finite()) {
+            return;
+        }
+        let up = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
+        let east = [-lon.sin(), lon.cos(), 0.0];
+        let north = [-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos()];
+        let top = b.radius + site.altitude;
+        let mut vertices = Vec::new();
+        for depth in [PAD_THICK_M, 0.0] {
+            for e in [-PAD_HALF_M, PAD_HALF_M] {
+                for n in [-PAD_HALF_M, PAD_HALF_M] {
+                    let r = top - depth;
+                    vertices.push(V3::new(
+                        r * up[0] + e * east[0] + n * north[0],
+                        r * up[1] + e * east[1] + n * north[1],
+                        r * up[2] + e * east[2] + n * north[2],
+                    ));
+                }
+            }
+        }
+        // Index = 4·(top) + 2·(east high) + (north high); faces outward.
+        let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
+        let mut triangles = Vec::new();
+        for [a, b, c, d] in quads {
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+        self.next_ground += 1;
+        let id = self.next_ground;
+        self.world(site.body).add_scenery(id, vertices, triangles);
+        self.pads.insert(key, (id, Pad { body: site.body, up, top_m: top }));
+    }
+
+    /// Hold exactly the vessels of `keep` (each in the world, materialised,
+    /// not on rails): a vessel that left is let go, a new one (or one whose
+    /// structure or body changed) is built from its kinematics. A vessel
+    /// with no mass, or parts whose poses are not numbers, is not held.
+    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) {
+        let stale: Vec<VesselId> = self
+            .held
+            .iter()
+            .filter(|(id, h)| {
+                !keep.contains(id) || world.vessels.get(id).is_none_or(|v| v.revision != h.revision || v.kinematics.body != h.body || v.part_ids() != h.parts)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            self.forget(id);
+        }
+        let ut = world.ut;
+        let kerbal_kg = world.kerbal_mass_kg;
+        for id in keep {
+            if self.held.contains_key(id) {
+                continue;
+            }
+            let Some(v) = world.vessels.get_mut(id) else { continue };
+            let Some(b) = crate::trajectory::body(bodies, v.kinematics.body) else { continue };
+            let Some(parts) = part_specs(v, ut, kerbal_kg) else { continue };
+            if !(parts.iter().map(|p| p.mass_kg).sum::<f64>() > 0.0) {
+                continue;
+            }
+            let k = v.kinematics;
+            if !(finite3(k.position) && finite3(k.velocity) && finite3(k.angular_velocity) && k.rotation.iter().all(|x| x.is_finite())) {
+                continue;
+            }
+            let mut state = RigidState {
+                position: v3(k.position),
+                velocity: v3(k.velocity),
+                rotation: quat(k.rotation),
+                angular_velocity: v3(k.angular_velocity),
+            };
+            // A craft on its launch pad stands on it by its colliders.
+            if k.situation == Situation::Prelaunch {
+                if let Some(lift) = self.pad_lift(b, &state, &parts, ut) {
+                    state.position += lift;
+                    v.kinematics.position = arr(state.position);
+                }
+            }
+            let handle = self.world(b.id.0).add_vessel(parts, state, v.landed());
+            log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
+            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), wings: BTreeMap::new() });
+        }
+    }
+
+    /// How far to move a craft standing at `state` so that its lowest
+    /// collider point is [`PAD_CLEARANCE_M`] above the top of the pad it
+    /// stands on: `None` with no pad under it or no collider.
+    fn pad_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<V3> {
+        let (turn, _) = planet(b, ut);
+        let fixed = turn.inverse() * state.position;
+        let pad = self
+            .pads
+            .values()
+            .map(|(_, p)| p)
+            .filter(|p| p.body == b.id.0)
+            .filter(|p| {
+                let along = fixed.dot(v3(p.up));
+                let across = (fixed - v3(p.up) * along).length();
+                across <= PAD_HALF_M && (along - p.top_m).abs() < 100.0
+            })
+            .min_by(|a, c| (fixed.dot(v3(a.up)) - a.top_m).abs().total_cmp(&(fixed.dot(v3(c.up)) - c.top_m).abs()))?;
+        let up = turn * v3(pad.up);
+        let lowest = parts
+            .iter()
+            .flat_map(|p| p.hulls.iter().flatten().map(move |x| state.position + state.rotation * (p.pose.0 + p.pose.1 * *x)))
+            .map(|x| x.dot(up))
+            .min_by(f64::total_cmp)?;
+        let top = (turn * (v3(pad.up) * pad.top_m)).dot(up);
+        Some(up * (top + PAD_CLEARANCE_M - lowest))
+    }
+
+    /// One step of [`STEP_S`] from `ut`: the planets turned to `ut`, every
+    /// vessel held moved by its forces (worked out from the world as it is
+    /// now: the allocation applied, the solver's thrust, each part's
+    /// mass), and its kinematics and situation written back.
+    pub fn step(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, models: &AeroModels, ut: f64) -> Stepped {
+        let mut stepped = Stepped::default();
+        let kerbal_kg = world.kerbal_mass_kg;
+        let roster = world.roster.clone();
+        for (&body, w) in self.worlds.iter_mut() {
+            let Some(b) = crate::trajectory::body(bodies, body) else { continue };
+            let (turn, spin) = planet(b, ut);
+            w.set_planet_rotation(turn, spin);
+            let mut inputs = Vec::new();
+            for (id, h) in self.held.iter_mut().filter(|(_, h)| h.body == body) {
+                let Some(v) = world.vessels.get(id) else { continue };
+                let masses = masses(v, ut, kerbal_kg);
+                if masses.len() == h.parts.len() {
+                    w.set_part_masses(h.handle, &masses);
+                }
+                let state = w.state(h.handle);
+                let com = w.centre_of_mass(h.handle);
+                let index: BTreeMap<PartId, usize> = v.parts.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+                let to_world = |p: [f64; 3]| state.position + state.rotation * v3(p);
+                let mut loads = Vec::new();
+                let axes = crate::attitude::actuators::control_axes(v, &roster);
+                for l in crate::attitude::actuators::applied_loads(v, &axes) {
+                    let Some(&part) = index.get(&l.part) else { continue };
+                    if !(finite3(l.at) && finite3(l.force) && finite3(l.torque)) {
+                        continue;
+                    }
+                    loads.push(PartLoad { part, force: state.rotation * v3(l.force), at: to_world(l.at), torque: state.rotation * v3(l.torque) });
+                }
+                if let Some((model, _)) = models.get(*id).filter(|(m, _)| crate::aero::model_is_of(m, v)) {
+                    loads.extend(air_loads(model, b, v, &state, com, spin, ut, &mut h.wings));
+                }
+                inputs.push(VesselInput { handle: h.handle, loads, gravity: gravity(b.mu, com) });
+            }
+            let report = w.step(&inputs);
+            for r in &report.vessels {
+                if !r.broken.is_empty() || !r.crashed.is_empty() {
+                    log::warn!(target: "physics", "body {body}: a vessel's joints {:?} broke and parts {:?} crashed; not carried out yet", r.broken, r.crashed);
+                }
+            }
+            let touching: BTreeMap<VesselHandle, bool> = report.vessels.iter().map(|r| (r.handle, !r.touching.is_empty())).collect();
+            for (id, h) in self.held.iter().filter(|(_, h)| h.body == body) {
+                let Some(v) = world.vessels.get_mut(id) else { continue };
+                let s = w.state(h.handle);
+                let k = Kinematics {
+                    body,
+                    position: arr(s.position),
+                    velocity: arr(s.velocity),
+                    rotation: [s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w],
+                    angular_velocity: arr(s.angular_velocity),
+                    situation: situation(bodies, b, v.kinematics.situation, touching.get(&h.handle).copied().unwrap_or(false), &s, ut + STEP_S),
+                };
+                if !(finite3(k.position) && finite3(k.velocity)) {
+                    continue;
+                }
+                if k.situation != v.kinematics.situation {
+                    stepped.situation.insert(*id);
+                }
+                v.kinematics = k;
+            }
+        }
+        stepped
+    }
+}
+
+/// A vessel's situation after a step: on the ground while it touches
+/// something (still before launch if it was), else flying in the air, else
+/// what its orbit makes it.
+fn situation(bodies: &nova_sim::Ephemeris, b: &nova_sim::Body, was: Situation, touching: bool, s: &RigidState, ut: f64) -> Situation {
+    if touching {
+        return if was == Situation::Prelaunch { Situation::Prelaunch } else { Situation::Landed };
+    }
+    let altitude = s.position.length() - b.radius;
+    if altitude < world::atmosphere_depth(b) {
+        return Situation::Flying;
+    }
+    match crate::orbit::from_state(b.mu, arr(s.position), arr(s.velocity), ut) {
+        Some(elements) => world::orbit_situation(bodies, &world::Orbit { body: b.id.0, elements }),
+        None => Situation::Flying,
+    }
+}
+
+/// The air's force on each part of `v` (AERO-3, D28): `model` evaluated
+/// part by part as `nova_aero::eval::evaluate` does, in the server's air at
+/// the centre of mass's altitude, the vessel's motion taken relative to
+/// the air, which turns with the body (`spin`). Each engine's exhaust is
+/// its thrust fraction (AERO-7) and each canopy's share its ramp now
+/// (AERO-16). `wings` keeps each wing's stall from step to step.
+#[allow(clippy::too_many_arguments)]
+fn air_loads(model: &Model, b: &nova_sim::Body, v: &Vessel, state: &RigidState, com: V3, spin: V3, ut: f64, wings: &mut BTreeMap<u32, WingState>) -> Vec<PartLoad> {
+    let air = crate::aero::air(b.atmosphere.as_ref(), com.length() - b.radius);
+    if !(air.density_kg_m3 > 0.0) {
+        return Vec::new();
+    }
+    let flow = vessel_flow(state, com, spin);
+    let mut out = Vec::new();
+    let mut no_wing = WingState::default();
+    for (i, (part, pose)) in model.parts.iter().zip(&model.poses).enumerate() {
+        let Some(p) = v.parts.get(i) else { break };
+        let inv = pose.inverse();
+        let origin = add(flow.velocity, cross(flow.angular_velocity, sub(pose.position, flow.com)));
+        let f = PartFlow {
+            velocity: inv.rotate(origin),
+            angular_velocity: inv.rotate(flow.angular_velocity),
+            exhaust: if p.def().is_some_and(|d| d.engine.is_some()) { p.thrust_fraction } else { 0.0 },
+            chute: p.chute_share(ut).map_or(0.0, |l| l.at(ut, 1.0).clamp(0.0, 1.0)),
+            alone: false,
+        };
+        let state_of = if part.wing.is_some() { wings.entry(part.id).or_default() } else { &mut no_wing };
+        for a in evaluate_part(part, &air, &f, model.reference_length_m, state_of, false) {
+            // Model axes (the root's, KSP's) to the root's protocol axes,
+            // then to the world.
+            let at = swap(pose.apply(a.point));
+            let force = swap(pose.rotate(a.force));
+            out.push(PartLoad { part: i, force: state.rotation * v3(force), at: state.position + state.rotation * v3(at), torque: V3::ZERO });
+        }
+    }
+    out
+}
+
+/// A vessel's motion through the air in its model's axes (the root's, in
+/// KSP's axes): the centre of mass's velocity relative to the air, the
+/// rate relative to the air's, and where the centre of mass is.
+pub struct AirFlow {
+    pub velocity: [f64; 3],
+    pub angular_velocity: [f64; 3],
+    pub com: [f64; 3],
+}
+
+/// [`AirFlow`] of a vessel at `state`, its centre of mass at `com`
+/// (world), in air that turns at `spin` with its body.
+pub fn vessel_flow(state: &RigidState, com: V3, spin: V3) -> AirFlow {
+    let back = state.rotation.inverse();
+    let v_com = state.velocity + state.angular_velocity.cross(com - state.position);
+    let v_air = v_com - spin.cross(com);
+    AirFlow {
+        velocity: swap(arr(back * v_air)),
+        angular_velocity: axial_swap(arr(back * (state.angular_velocity - spin))),
+        com: swap(arr(back * (com - state.position))),
+    }
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}

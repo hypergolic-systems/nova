@@ -302,6 +302,7 @@ fn staging_a_decoupler_splits_the_servers_world_at_once_and_the_directive_carrie
 }
 
 #[test]
+#[ignore = "Task 8: the window is of the client's kinematics, which the server no longer reads (D30)"]
 fn until_the_client_has_carried_it_out_the_new_vessel_is_held_where_it_rigidly_is() {
     let mut rig = Rig::new("window", "slice");
     let v = rig.vessel;
@@ -349,6 +350,7 @@ fn until_the_client_has_carried_it_out_the_new_vessel_is_held_where_it_rigidly_i
 }
 
 #[test]
+#[ignore = "Task 8: the window is of the client's kinematics, which the server no longer reads (D30)"]
 fn a_quicksave_in_the_window_saves_both_vessels_where_they_are_still_joined() {
     let mut rig = Rig::new("save-window", "slice");
     let v = rig.vessel;
@@ -1100,6 +1102,16 @@ fn physics_breakage_is_reported_by_the_client_and_applied_as_told() {
 
 /// The vessels with what attitude control works out frame by frame set
 /// aside ([`nova_server::world::Vessel::without_frame_state`]).
+/// The vessels without what changes step by step whatever happens: what
+/// attitude control works out, and where the server's physics has moved
+/// them over a frame's ticks.
 fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
-    vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
+    vessels
+        .iter()
+        .map(|(id, v)| {
+            let mut v = v.without_frame_state();
+            v.kinematics = nova_server::world::Kinematics { position: [0.0; 3], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], ..v.kinematics };
+            (*id, v)
+        })
+        .collect()
 }

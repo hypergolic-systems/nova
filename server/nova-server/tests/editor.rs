@@ -808,6 +808,9 @@ fn renumbered(v: &Vessel) -> Vessel {
             *id -= base;
         }
     }
+    // What attitude control works out step by step names parts by id; the
+    // answers' effect is in the simulation, which is compared.
+    v.attitude = v.attitude.saved();
     v
 }
 

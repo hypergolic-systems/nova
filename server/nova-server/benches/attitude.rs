@@ -6,18 +6,19 @@
 //! input (every frame asks for a different mix, so every frame's answer
 //! and its booking change):
 //!
-//! - **control_vessel**: mass properties, actuators, authority, prediction,
-//!   SAS and the allocation, on a copy of the vessel as the core holds it,
+//! - **control_vessel**: mass properties, actuators, authority, SAS and
+//!   the allocation, on a copy of the vessel as the core holds it,
 //!   carrying the authority it kept itself from the frame before (so the
 //!   frames that work authority out again are counted). Budget: p99 under
 //!   1 ms on the 40-part craft and under 0.3 ms on the fixture.
 //! - **booking**: the vessel's group re-solved after a change of the
-//!   answer KSP applied, alone: on a copy of the world with simulations of
+//!   answer applied, alone: on a copy of the world with simulations of
 //!   its own, brought to the frame's UT first (not timed), then the newest
 //!   answer set as applied and `Sims::sync` timed (CTL-22).
 //!
-//! For context it also prints whole frames (`Core::handle`) with the newest
-//! answer applied and with none applied.
+//! For context it also prints whole steps (a frame with the player's input
+//! and the tick it acts in: control, booking and the physics step), with
+//! input and with none.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -128,7 +129,7 @@ impl Rig {
         rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
         rig.command(cp::command::Op::ReportPartGeometry(geometry()));
         let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
-        rig.fly(vec![unpacked(v)], None, 0);
+        rig.fly(unpacked(v), None);
         rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
         rig.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
         (rig, v)
@@ -159,37 +160,38 @@ impl Rig {
         r.vessel
     }
 
-    /// One frame; `applied` is the newest answer KSP says it applied.
-    fn fly(&mut self, vessels: Vec<cp::VesselInput>, controls: Option<cp::Controls>, applied: u64) {
+    /// One frame with the player's input, and the tick (one physics step)
+    /// it acts in; the vessel held where `place` says.
+    fn fly(&mut self, place: Option<(u32, nova_server::world::Kinematics)>, controls: Option<cp::Controls>) {
+        if let Some((v, k)) = place {
+            self.core.set_motion_for_test(v, k);
+        }
         self.seq += 1;
         self.ut += DT;
         self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut: self.ut,
-            warp_rate: 1.0,
-            vessels,
             controls,
             separations_applied: u32::MAX,
-            applied,
             ..Default::default()
         }));
+        self.feed(Input::Tick);
     }
 }
 
-fn unpacked(vessel: u32) -> cp::VesselInput {
-    cp::VesselInput {
+/// In orbit, unturned and still: where each measured step starts.
+fn unpacked(vessel: u32) -> Option<(u32, nova_server::world::Kinematics)> {
+    Some((
         vessel,
-        kinematics: Some(cp::Kinematics {
+        nova_server::world::Kinematics {
             body: 1,
-            position: Some(cp::Vec3d { x: 700_000.0, y: 0.0, z: 0.0 }),
-            velocity: Some(cp::Vec3d { x: 0.0, y: 2200.0, z: 0.0 }),
-            rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
-            angular_velocity: Some(cp::Vec3d { x: 0.0, y: 0.0, z: 0.0 }),
-            situation: cp::Situation::Orbiting as i32,
-        }),
-        ..Default::default()
-    }
+            position: [700_000.0, 0.0, 0.0],
+            velocity: [0.0, 2200.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angular_velocity: [0.0; 3],
+            situation: nova_server::world::Situation::Orbiting,
+        },
+    ))
 }
 
 /// A different mix of the six axes each frame.
@@ -225,8 +227,7 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
     println!("{label}: {} parts", rig.core.world().vessels[&v].parts.len());
     // Warm up.
     for i in 0..50 {
-        let applied = rig.seq;
-        rig.fly(vec![unpacked(v)], Some(input(i)), applied);
+        rig.fly(unpacked(v), Some(input(i)));
     }
     let mut control = Vec::new();
     let mut with = Vec::new();
@@ -238,10 +239,9 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
     sims.sync(&mut world, rig.core.bodies());
     let mut booking = Vec::new();
     for i in 0..FRAMES {
-        // The frame that books: everything sent so far is applied.
-        let applied = rig.seq;
+        // A step with the player's input: control, booking, physics.
         let t = Instant::now();
-        rig.fly(vec![unpacked(v)], Some(input(i + 50)), applied);
+        rig.fly(unpacked(v), Some(input(i + 50)));
         with.push(t.elapsed().as_secs_f64());
 
         // control_vessel alone, on a copy of the vessel as it stands, with
@@ -254,7 +254,7 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
         let (roster, kg, ut) = (w.roster.clone(), w.kerbal_mass_kg, w.ut);
         let inp = attitude::clamp_input([0.5, -0.3, 0.2, 0.4, -0.2, 0.1]);
         let t = Instant::now();
-        let a = attitude::control_vessel(&mut copy, &roster, kg, Some(&inp), ut, DT, 1, &|_, _| [0.0; 3]);
+        let a = attitude::control_vessel(&mut copy, &roster, kg, Some(&inp), ut, DT, &|_, _| [0.0; 3]);
         control.push(t.elapsed().as_secs_f64());
         assert!(a.is_some());
         kept = copy.attitude.authority_kept.take();
@@ -262,7 +262,7 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
         // Booking alone: the newest answer applied, the group re-solved.
         let bodies = rig.core.bodies();
         sims.advance(&mut world, bodies, rig.core.world().ut);
-        let newest = rig.core.world().vessels[&v].attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default();
+        let newest = rig.core.world().vessels[&v].attitude.applied.clone();
         let bv = world.vessels.get_mut(&v).expect("the vessel");
         bv.attitude.applied = newest;
         bv.dirty = true;
@@ -270,17 +270,17 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
         sims.sync(&mut world, bodies);
         booking.push(t.elapsed().as_secs_f64());
 
-        // The same frame as if nothing had been applied: no change booked.
+        // A step with no input.
         let t = Instant::now();
-        rig.fly(vec![unpacked(v)], Some(input(i + 50)), 0);
+        rig.fly(unpacked(v), None);
         without.push(t.elapsed().as_secs_f64());
     }
     let c = summarise(control);
     let w = summarise(with);
     let wo = summarise(without);
     println!("  control_vessel      median {:>8}  p99 {:>8}", us(c.0), us(c.1));
-    println!("  frame, applied      median {:>8}  p99 {:>8}", us(w.0), us(w.1));
-    println!("  frame, none applied median {:>8}  p99 {:>8}", us(wo.0), us(wo.1));
+    println!("  step, input         median {:>8}  p99 {:>8}", us(w.0), us(w.1));
+    println!("  step, no input      median {:>8}  p99 {:>8}", us(wo.0), us(wo.1));
     let b = summarise(booking);
     println!("  booking             median {:>8}  p99 {:>8}", us(b.0), us(b.1));
     (c, b)
@@ -292,8 +292,7 @@ fn stages(label: &str, craft: &str, extra: Option<CraftDef>) {
     use nova_server::attitude::{actuators, allocate, mass};
     let (mut rig, v) = Rig::new(craft, extra);
     for i in 0..50 {
-        let applied = rig.seq;
-        rig.fly(vec![unpacked(v)], Some(input(i)), applied);
+        rig.fly(unpacked(v), Some(input(i)));
     }
     let w = rig.core.world();
     let vessel = w.vessels[&v].clone();

@@ -612,14 +612,15 @@ fn on_rails_gives_the_orbit_to_the_server_and_off_rails_gives_the_vessel_back_wh
     rig.scene(cp::Scene::Flight);
     let orbit_sub = rig.subscribe(TopicKind::VesselOrbit, v);
 
-    // KSP unpacks it: physics has it. Its reported state is where it is.
+    // KSP unpacks it: the server's physics has it, from where the orbit
+    // has it (D30: what KSP's frames report is not read).
     let speed = (KERBIN_MU / 705_000.0_f64).sqrt();
     let k = kinematics(KERBIN, [705_000.0, 0.0, 0.0], [0.0, speed, 0.0], cp::Situation::Orbiting);
     let input = |k: &cp::Kinematics, packed: bool| vec![cp::VesselInput { vessel: v, kinematics: Some(k.clone()), packed, ..Default::default() }];
     rig.frame_at(500.02, 1.0, input(&k, false), vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]);
     let w = &rig.core.world().vessels[&v];
     assert!(!w.on_rails() && w.orbit.is_none());
-    assert_eq!(w.kinematics.position, [705_000.0, 0.0, 0.0]);
+    assert!((dist(w.kinematics.position, [0.0; 3]) - 700_000.0).abs() < 1e-3, "{:?}", w.kinematics.position);
     let Some(Payload::Orbit(o)) = &rig.latest(orbit_sub).payload else { panic!() };
     assert!(!o.on_rails);
 
@@ -726,10 +727,11 @@ fn a_vessel_is_materialised_when_it_comes_within_range_of_the_active_one_and_a_g
                 assert!(world.ghosts.is_empty());
                 assert!(d_before < BUBBLE_ENTER, "materialised at {d_before} m");
                 assert!(separation(&rig, ut - 5.0) >= BUBBLE_ENTER, "and not before it was in range");
-                // Where its orbit has it, and with its mass and thrust.
+                // Where its orbit has it at the tick that brought it in
+                // range, and with its mass and thrust.
                 let d = &world.vessels[1];
                 let kp = d.kinematics.as_ref().unwrap().position.unwrap();
-                assert!(dist([kp.x, kp.y, kp.z], rig.state(b, ut).0) < 1e-6);
+                assert!(dist([kp.x, kp.y, kp.z], rig.state(b, world.ut).0) < 1e-6);
                 assert!(!d.outputs.is_empty() && d.orbit.is_some());
                 entered = Some(ut);
                 assert!(materialised(&rig, b));

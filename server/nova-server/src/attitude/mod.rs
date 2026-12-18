@@ -61,16 +61,12 @@ impl PartSetting {
 }
 
 /// How far a setting may drift from what KSP was last told before it is
-/// told again. The allocator's answer moves a little every frame as the
-/// vessel flexes and its centre of mass shifts (CTL-15, CTL-21); sending
-/// each of those moves would fill every frame of a steady burn with part
-/// outputs while changing nothing KSP could show. A held setting's error
-/// is one-sided while the centre of mass drifts, and with SAS off nothing
-/// takes it out (CTL-15: the vessel burns straight on the cancelling
-/// alone), so each band is what that bias may cost: a gimbal held 1e-5
-/// rad off turns a 30 kN engine's thrust by 0.3 N, a fraction of a degree
-/// over a long burn of a small craft (`gimbal_burn_straight`); 1e-4 turned
-/// it 3.5 degrees in 10 s. Flex jitters the answer by about 1e-6 rad.
+/// told again. KSP draws the settings (a gimbal's deflection, a plume) and
+/// applies none of them: the server's physics applies the allocator's own
+/// answer every step (CTL-22). The answer moves a little every step as the
+/// centre of mass shifts (CTL-15, CTL-21); sending each of those moves
+/// would fill every frame of a steady burn with part outputs while
+/// changing nothing KSP could show.
 pub const GIMBAL_DEADBAND_RAD: f64 = 1e-5;
 /// A wheel's, as a share of its rated torque (its largest axis).
 pub const WHEEL_DEADBAND_SHARE: f64 = 1e-3;
@@ -158,29 +154,31 @@ fn share(fraction: f64, pos: f64, neg: f64) -> f64 {
     }
 }
 
-/// Attitude control for one vessel this frame (control.md CTL-1 to CTL-6,
-/// CTL-9, CTL-10, CTL-14 to CTL-21).
+/// Attitude control for one vessel over one physics step (control.md CTL-1
+/// to CTL-6, CTL-9, CTL-10, CTL-14 to CTL-21), worked out in the step it
+/// acts in (architecture D23): no answer is in flight and nothing is
+/// predicted.
 ///
 /// `input` is the player's for the vessel being flown (`None` for any
-/// other), `[pitch, yaw, roll, x, y, z]` (translation along +x right, +y ventral, +z forward) each -1..1 as a fraction
-/// of the vessel's authority that way (already zero where CMD-5 drops it).
-/// `dt` is the frame's step; `delay` how many answers sent are still in
-/// flight (the newest `delay` of `attitude.sent`), over which the vessel's
-/// attitude is predicted before SAS acts on it, stepping with each answer
+/// other), `[pitch, yaw, roll, x, y, z]` (translation along +x right, +y
+/// ventral, +z forward) each -1..1 as a fraction of the vessel's authority
+/// that way (already zero where CMD-5 drops it). `dt` is the step.
 /// `external`: every other torque the server computes on the vessel, root
-/// axes, as a function of its state and centre of mass (architecture
-/// §5.1: the aerodynamic moment, [`crate::aero::prediction_torque`];
-/// `&|_, _| [0.0; 3]` for none). With SAS on, what `external` gives at the
-/// predicted state is foreseen, and SAS takes it out (CTL-10,
-/// [`sas::sas_torque`]); with SAS off nothing counters it.
+/// axes, as a function of its state and centre of mass (the aerodynamic
+/// moment, [`crate::aero::prediction_torque`]; `&|_, _| [0.0; 3]` for
+/// none). With SAS on, what `external` gives at the vessel's state now is
+/// foreseen, and SAS takes it out (CTL-10, [`sas::sas_torque`]); with SAS
+/// off nothing counters it. The state is the rigid vessel's
+/// (`vessel.kinematics`): its rotation and the angular velocity its
+/// angular momentum gives.
 ///
 /// Its authority is stored in `attitude.authority` (zero when it is not
 /// controlled). It is worked out again only when the actuators it comes
 /// from have moved by more than 2 % since it last was
 /// ([`allocate::KeptAuthority::stands_for`], `attitude.authority_kept`).
 /// `None`: the vessel is not controlled (out of control, or not flown with
-/// SAS off), and every actuator is to be idle. With no time
-/// passed (`dt` 0) the newest answer stands.
+/// SAS off), and every actuator is to be idle. With no time passed (`dt`
+/// 0) the answer applied stands.
 #[allow(clippy::too_many_arguments)]
 pub fn control_vessel(
     vessel: &mut Vessel,
@@ -189,7 +187,6 @@ pub fn control_vessel(
     input: Option<&[f64; 6]>,
     ut: f64,
     dt: f64,
-    delay: usize,
     external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
 ) -> Option<Allocation> {
     if !vessel.in_control(roster) || (input.is_none() && !vessel.attitude.sas) {
@@ -219,22 +216,15 @@ pub fn control_vessel(
     let authority = kept.as_ref().map(|k| k.authority).unwrap_or_default();
     vessel.attitude.authority = authority;
     if !(dt.is_finite() && dt > 0.0) {
-        return Some(vessel.attitude.sent.back().map(|(_, a)| a.clone()).unwrap_or_default());
+        return Some(vessel.attitude.applied.clone());
     }
 
-    // Where the vessel will be when this answer reaches it.
-    let in_flight: Vec<(f64, [f64; 3])> = {
-        let sent = &vessel.attitude.sent;
-        sent.iter().skip(sent.len().saturating_sub(delay)).map(|(_, a)| (dt, allocation_torque(&acts, engine, a))).collect()
-    };
     let now = sas::State { rotation: vessel.kinematics.rotation, angular_velocity: vessel.kinematics.angular_velocity };
-    let predicted = sas::predict(&now, &mass, &in_flight, external);
-
     let input = clamp_input(input.copied().unwrap_or([0.0; 6]));
     let mut torque = if vessel.attitude.sas {
-        let foreseen = external(&predicted, mass.com);
+        let foreseen = external(&now, mass.com);
         let a = &mut vessel.attitude;
-        sas::sas_torque(&mut a.hold, &mut a.integral, &predicted, &input, &mass, &authority, &axes, dt, foreseen)
+        sas::sas_torque(&mut a.hold, &mut a.integral, &now, &input, &mass, &authority, &axes, dt, foreseen)
     } else {
         [0.0; 3]
     };

@@ -23,6 +23,7 @@ ksp-mu = { path = "../ksp-mu" }
 log.workspace = true
 nova-aero = { path = "../nova-aero" }
 nova-highs = { path = "../nova-highs" }
+nova-physics = { path = "../nova-physics" }
 nova-proto = { path = "../nova-proto" }
 nova-sim = { path = "../nova-sim" }
 nova-solver = { path = "../nova-solver" }

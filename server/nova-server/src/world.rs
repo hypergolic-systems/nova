@@ -9,10 +9,10 @@
 //! and saves are built from this mirror, never from the simulation
 //! directly, so a world is plain comparable data.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::attitude::{Allocation, Authority, Pose};
+use crate::attitude::{Allocation, Authority};
 use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef, Placement};
 use crate::craft::CraftDoc;
 pub use crate::staging::{Stage, StageId};
@@ -614,12 +614,13 @@ pub struct Attitude {
     /// The attitude SAS holds, inertial (CTL-9); set when SAS is switched on.
     pub hold: Option<[f64; 4]>,
     // Not saved.
-    /// Reported flexed poses of actuators, in the root's axes.
-    pub poses: BTreeMap<PartId, Pose>,
-    /// Answers sent and not yet applied, by sequence.
-    pub sent: VecDeque<(u64, Allocation)>,
-    /// The answer booked for the step being advanced.
+    /// The answer the server's physics applies in the step being advanced,
+    /// and the resource simulation books for it (control.md CTL-22).
     pub applied: Allocation,
+    /// What KSP was last told of it (it draws the settings and applies
+    /// none): `applied` where that moved past the deadbands
+    /// ([`crate::attitude::to_tell`]).
+    pub told: Allocation,
     pub authority: Authority,
     /// `authority` with what it was worked out from, kept until that moves.
     pub authority_kept: Option<crate::attitude::allocate::KeptAuthority>,
@@ -642,9 +643,8 @@ impl Attitude {
             rcs,
             control_point,
             hold,
-            poses: _,
-            sent: _,
             applied: _,
+            told: _,
             authority: _,
             authority_kept: _,
             integral: _,
