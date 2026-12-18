@@ -41,41 +41,76 @@ pub(crate) fn node_radius(size: u8) -> f64 {
     }
 }
 
-/// KJR's strength for a joint, (force N, torque N·m): KJR's rule
-/// (`breakStrengthPerArea` 1500 times the area to the 1.5,
-/// `breakTorquePerMOI` 6000 times the area's moment to the 1.5,
-/// `useVolumeNotArea`), or the stock `breakingForce`/`breakingTorque` when
-/// larger, times stock's `JointBreak*Factor` (50); kN to N. A stack joint's
-/// section is its node's disc; a surface joint's, the lighter part's
-/// side (its height by its width), as KJR has it.
-pub(crate) fn kjr_strength(j: &JointSpec, lighter_extent: (f64, f64)) -> (f64, f64) {
-    let (area, moi) = if j.surface {
-        let (h, w) = lighter_extent;
-        let a = h * w;
-        (a, a * h.max(w) / 12.0)
-    } else {
-        let r = node_radius(j.node_size);
-        let a = std::f64::consts::PI * r * r;
-        (a, a * r * r / 4.0)
-    };
+/// KJR's strength for a joint, (force N, torque N·m), from its section's
+/// area and moment (KJR's `KJRManager.cs`): `breakStrengthPerArea` 1500
+/// times the area to the 1.5, `breakTorquePerMOI` 6000 times the moment to
+/// the 1.5 (`useVolumeNotArea`), or the stock `breakingForce` and
+/// `breakingTorque` when larger, times stock's `JointBreak*Factor` (50); kN
+/// to N.
+pub(crate) fn kjr_strength(j: &JointSpec, (area, moi): (f64, f64)) -> (f64, f64) {
     let f = (1500.0 * area.powf(1.5)).max(j.breaking_force_kn) * 50.0 * 1000.0;
     let t = (6000.0 * moi.powf(1.5)).max(j.breaking_torque_knm) * 50.0 * 1000.0;
     (f, t)
 }
 
-/// Height (along +Y) and width of a part's hulls, in its own frame.
-fn extent(spec: &PartSpec) -> (f64, f64) {
-    let mut lo = V3::splat(f64::INFINITY);
-    let mut hi = V3::splat(f64::NEG_INFINITY);
-    for p in spec.hulls.iter().flatten() {
-        lo = lo.min(*p);
-        hi = hi.max(*p);
+/// A stack node's section, (area m², moment m⁴): its disc.
+fn disc(size: u8) -> (f64, f64) {
+    let r = node_radius(size);
+    let a = std::f64::consts::PI * r * r;
+    (a, a * r * r / 4.0)
+}
+
+/// A part's extents in the root frame along `x`, `y` and `z` (unit,
+/// orthogonal), from its hulls at its pose; zero without hulls.
+fn extents(spec: &PartSpec, axes: [V3; 3]) -> [f64; 3] {
+    let (at, rot) = spec.pose;
+    let mut out = [0.0; 3];
+    for (k, axis) in axes.iter().enumerate() {
+        let (lo, hi) = spec
+            .hulls
+            .iter()
+            .flatten()
+            .map(|&p| (at + rot * p).dot(*axis))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        if lo.is_finite() && hi.is_finite() {
+            out[k] = hi - lo;
+        }
     }
-    if !(lo.is_finite() && hi.is_finite()) {
-        return (0.0, 0.0);
+    out
+}
+
+/// A joint's section, (area m², moment): a stack node's disc; a surface
+/// attachment's as KJR has it (KSP-RO/Kerbal-Joint-Reinforcement-Continued
+/// `KJRManager.cs` at 7353bf9, lines 659-693; the same in ferram4's
+/// original, lines 455-469): in the frame of the node's normal (y) and the
+/// attached part's main axis made square to it (z), each part's extent
+/// along the normal times the mean of its other two is a side area, the
+/// larger of the two parts' is the section, and its moment is that area
+/// times the larger of its two lengths over 12, KJR's
+/// `momentOfInertia = area * radius / 12` ("a rectangle bending along the
+/// longer length", m³ as KJR has it, not a rectangle's m⁴). A surface node
+/// along the main axis (within 0.9) is a stack's.
+fn joint_section(child: &PartSpec, parent: &PartSpec, j: &JointSpec, axis: V3) -> (f64, f64) {
+    if !j.surface {
+        return disc(j.node_size);
     }
-    let d = hi - lo;
-    (d.y, d.x.max(d.z))
+    let up = child.pose.1 * V3::Y;
+    if up.dot(axis).abs() > 0.9 {
+        return disc(j.node_size);
+    }
+    let z = (up - axis * up.dot(axis)).normalize();
+    let axes = [axis.cross(z), axis, z];
+    let side = |p: &PartSpec| {
+        let e = extents(p, axes);
+        let width = (e[0] + e[2]) / 2.0;
+        (e[1] * width, e[1].max(width))
+    };
+    let (a1, r1) = side(child);
+    let (a2, r2) = side(parent);
+    let (area, r) = if a1 > a2 { (a1, r1) } else { (a2, r2) };
+    (area, area * r / 12.0)
 }
 
 /// Part `i`'s joint to its parent: none for the root, for a parent that
@@ -87,12 +122,8 @@ pub(crate) fn joint_model(parts: &[PartSpec], i: usize) -> Option<JointModel> {
     if !(j.at.is_finite() && j.axis.is_finite()) || j.axis == V3::ZERO {
         return None;
     }
-    let lighter = if spec.mass_kg < parts[parent].mass_kg {
-        spec
-    } else {
-        &parts[parent]
-    };
-    let (f_break, t_break) = kjr_strength(&j, extent(lighter));
+    let axis = j.axis.normalize();
+    let (f_break, t_break) = kjr_strength(&j, joint_section(spec, &parts[parent], &j, axis));
     // Stiffness, only for sharing redundant support: a thin aluminium shell
     // of the joint's diameter (wall 4 mm at 1.25 m, scaling with radius),
     // one diameter long; a surface attachment as a 0.3 m one.
@@ -113,7 +144,7 @@ pub(crate) fn joint_model(parts: &[PartSpec], i: usize) -> Option<JointModel> {
     ];
     Some(JointModel {
         at: j.at,
-        axis: j.axis.normalize(),
+        axis,
         f_break,
         t_break,
         k,
@@ -186,8 +217,9 @@ pub(crate) fn joint_loads(
         f[l.part] -= l.force;
         tq[l.part] -= (l.at - m.com).cross(l.force) + l.torque;
     }
-    // What is left over is the world pushing on the touching parts.
-    if parts.iter().any(|p| !p.contacts.is_empty()) {
+    // What is left over is the world pushing on the parts it touches, or
+    // that the solver stopped short of touching.
+    if parts.iter().any(|p| !p.support().is_empty()) {
         let fc: V3 = f.iter().copied().sum();
         let mc: V3 = tq.iter().copied().sum();
         let shared = split(m, &f, &tq, &parents, parts, k_ground, (fc, mc))
@@ -243,10 +275,10 @@ fn subtree_sums(parents: &[Option<usize>], mut f: Vec<V3>, mut tq: Vec<V3>) -> (
 /// points, each at its points' centroid, the moment left over in the same
 /// shares.
 fn by_count(m: &Motion, parts: &[Part], fc: V3, mc: V3) -> Vec<(V3, V3)> {
-    let points: usize = parts.iter().map(|p| p.contacts.len()).sum();
+    let points: usize = parts.iter().map(|p| p.support().len()).sum();
     let mut out = vec![(V3::ZERO, V3::ZERO); parts.len()];
     let mut placed = V3::ZERO;
-    for (i, c) in parts.iter().map(|p| &p.contacts).enumerate() {
+    for (i, c) in parts.iter().map(Part::support).enumerate() {
         if c.is_empty() {
             continue;
         }
@@ -256,7 +288,7 @@ fn by_count(m: &Motion, parts: &[Part], fc: V3, mc: V3) -> Vec<(V3, V3)> {
         placed += x.cross(fc * k);
     }
     let rest = mc - placed;
-    for (i, c) in parts.iter().map(|p| &p.contacts).enumerate() {
+    for (i, c) in parts.iter().map(Part::support).enumerate() {
         if !c.is_empty() {
             out[i].1 += rest * (c.len() as f64 / points as f64);
         }
@@ -284,7 +316,7 @@ fn split(
     let mut patches = Vec::new();
     let mut patch_part = Vec::new();
     for (i, part) in parts.iter().enumerate() {
-        let pts = &part.contacts;
+        let pts = part.support();
         if pts.is_empty() {
             continue;
         }
@@ -518,6 +550,54 @@ fn convex_hull_2d(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn boxed(id: u32, at: V3, half: V3) -> PartSpec {
+        let mut pts = Vec::new();
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for sz in [-1.0, 1.0] {
+                    pts.push(half * V3::new(sx, sy, sz));
+                }
+            }
+        }
+        PartSpec {
+            id,
+            parent: None,
+            pose: (at, Q::IDENTITY),
+            hulls: vec![pts],
+            mass_kg: 100.0,
+            joint: None,
+            crash_tolerance_m_s: 6.0,
+        }
+    }
+
+    /// KJR's surface section: in the node normal's frame, each part's
+    /// extent along the normal times the mean of its other two; the larger
+    /// part's, with its moment the area times the longer length over 12.
+    #[test]
+    fn surface_section_is_kjr_s() {
+        // A 2 m tall, 1 m wide, 0.4 m deep box on the +X side of a 3 m
+        // cube; the joint's axis from the box toward the cube, -X.
+        let parent = boxed(1, V3::ZERO, V3::splat(1.5));
+        let child = boxed(2, V3::new(1.7, 0.0, 0.0), V3::new(0.2, 1.0, 0.5));
+        let j = JointSpec {
+            at: V3::new(1.5, 0.0, 0.0),
+            axis: -V3::X,
+            node_size: 1,
+            breaking_force_kn: 0.0,
+            breaking_torque_knm: 0.0,
+            surface: true,
+        };
+        let (area, moi) = joint_section(&child, &parent, &j, -V3::X);
+        // The cube's side is the larger: 3 m deep by (3 + 3)/2 wide.
+        assert!((area - 9.0).abs() < 1e-12);
+        assert!((moi - 9.0 * 3.0 / 12.0).abs() < 1e-12);
+        // Alone against a smaller parent, the box's own: 0.4 by (1 + 2)/2.
+        let small = boxed(1, V3::ZERO, V3::splat(0.1));
+        let (area, moi) = joint_section(&child, &small, &j, -V3::X);
+        assert!((area - 0.4 * 1.5).abs() < 1e-12);
+        assert!((moi - 0.6 * 1.5 / 12.0).abs() < 1e-12);
+    }
 
     /// A rectangle's section: area, centroid and second moments in closed
     /// form, from its corners and points inside it.

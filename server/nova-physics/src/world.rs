@@ -103,7 +103,7 @@ impl World {
                     inertia: Default::default(),
                 },
                 contacts: Vec::new(),
-                engaged: false,
+                solved: Vec::new(),
                 shown: (0.0, 0.0),
                 held: (0.0, 0.0),
                 broken: false,
@@ -360,7 +360,7 @@ impl World {
             let Some(v) = self.vessels.get(&t.vessel) else {
                 continue;
             };
-            if t.part >= v.parts.len() || v.parts[t.part].engaged {
+            if t.part >= v.parts.len() || !v.parts[t.part].solved.is_empty() {
                 continue;
             }
             let at = |b: &Before, x: V3| b.linvel + b.angvel.cross(x - b.com);
@@ -384,7 +384,7 @@ impl World {
         for v in self.vessels.values_mut() {
             for p in &mut v.parts {
                 p.contacts.clear();
-                p.engaged = false;
+                p.solved.clear();
             }
         }
         for t in touches {
@@ -393,7 +393,7 @@ impl World {
                 .get_mut(&t.vessel)
                 .and_then(|v| v.parts.get_mut(t.part))
             {
-                p.engaged = true;
+                p.solved.push(t.contact);
                 if t.touching {
                     p.contacts.push(t.contact);
                 }

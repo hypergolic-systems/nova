@@ -243,6 +243,140 @@ fn hard_landing_breaks_and_crashes() {
     assert!(crashed.is_empty(), "a 2 m/s landing destroyed {crashed:?}");
 }
 
+/// The step a hard landing stops the stack is carried by its joints: the
+/// joint above the part that hits is in compression, the stack above it
+/// stopped through it, also when the solver stops the part from its
+/// prediction distance and it ends the step clear of the ground.
+#[test]
+fn impact_compresses_the_joint_above() {
+    let defs = heavy();
+    let mut world = World::new(params());
+    add_flat_ground(&mut world, 1);
+    let speed = 15.0;
+    let state = RigidState {
+        position: V3::new(0.0, stack_depth(&defs) + 0.02, 0.0),
+        velocity: V3::new(0.0, -speed, 0.0),
+        rotation: Q::IDENTITY,
+        angular_velocity: V3::ZERO,
+    };
+    let v = world.add_vessel(stack(&defs), state, false);
+    let bottom = defs.len() - 1;
+    for k in 0..50 {
+        let before = world.state(v).velocity;
+        let r = world.step(&[VesselInput {
+            handle: v,
+            loads: Vec::new(),
+            gravity: V3::new(0.0, -G0, 0.0),
+        }]);
+        if !r.vessels[0].crashed.contains(&bottom) {
+            continue;
+        }
+        // The stack above the engine was stopped through its joint: at
+        // least its weight, and as much as its momentum's change.
+        let dv = world.state(v).velocity.y - before.y;
+        let above: f64 = defs[..bottom].iter().map(|d| d.mass).sum();
+        let stopping = above * (dv / 0.02 + G0);
+        let l = world
+            .joint_loads(v)
+            .into_iter()
+            .find(|l| l.part == bottom)
+            .unwrap();
+        println!(
+            "impact_compresses_the_joint_above: step {k}, Δv {dv:.2} m/s; joint above {} axial {:.2} MN, the stack above stopped by {:.2} MN; touching {:?}",
+            defs[bottom].name,
+            l.axial_n / 1e6,
+            stopping / 1e6,
+            r.vessels[0].touching
+        );
+        assert!(stopping > 0.0);
+        assert!(
+            l.axial_n < 0.0,
+            "the joint above the impact is in tension: {} N",
+            l.axial_n
+        );
+        assert!(
+            (l.axial_n + stopping).abs() < 0.01 * stopping,
+            "axial {} N against {} N",
+            l.axial_n,
+            -stopping
+        );
+        return;
+    }
+    panic!("the engine never hit");
+}
+
+/// The rapier spike's pancake (202 parts, eight radial stacks on surface
+/// joints) let go 15° from upright on flat ground topples, and breaks
+/// joints by the time it hits: tipped, it stands on one radial stack's
+/// engine, whose joints carry the whole craft's weight across them; and
+/// as it lands, the radial stacks above the core hang off their decouplers.
+/// Standing upright for as long, it breaks nothing.
+///
+/// (The spike's `heavy` and `lifter` stacks are marginal: they land on
+/// their widest tanks and the stack above is stopped in one step, which
+/// the 40 ms smoothing holds under the threshold. The lifter's TD-12 takes
+/// 33.6 MN·m for a step, 2.7 times its strength, against the spike's
+/// 40.6 MN·m on analytic cylinders, which broke it.)
+#[test]
+fn topple_breaks_a_joint() {
+    let fall = |tilt_deg: f64| {
+        let (parts, _) = pancake();
+        let mut world = World::new(params());
+        add_flat_ground(&mut world, 1);
+        let rotation = Q::from_rotation_z(tilt_deg.to_radians());
+        let low = parts
+            .iter()
+            .flat_map(|p| {
+                p.hulls[0]
+                    .iter()
+                    .map(move |q| (rotation * (p.pose.0 + *q)).y)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let state = RigidState {
+            position: V3::new(0.0, -low + 0.01, 0.0),
+            velocity: V3::ZERO,
+            rotation,
+            angular_velocity: V3::ZERO,
+        };
+        let v = world.add_vessel(parts, state, false);
+        let (mut broke, mut first_break, mut landed) = (0, None, None);
+        for k in 0..750 {
+            let r = world.step(&[VesselInput {
+                handle: v,
+                loads: Vec::new(),
+                gravity: V3::new(0.0, -G0, 0.0),
+            }]);
+            let rv = &r.vessels[0];
+            let t = (k + 1) as f64 * 0.02;
+            if !rv.broken.is_empty() {
+                first_break.get_or_insert(t);
+            }
+            broke += rv.broken.len();
+            // It has landed once its top is lying down.
+            let s = world.state(v);
+            if (s.rotation * V3::Y).y < 0.1 {
+                landed.get_or_insert(t);
+            }
+        }
+        (broke, first_break, landed)
+    };
+    let (broke, first, landed) = fall(15.0);
+    println!(
+        "topple_breaks_a_joint: from 15°: {broke} joints broken, the first at {first:?} s; lying from {landed:?} s"
+    );
+    assert!(broke > 0, "a 15° topple broke nothing");
+    assert!(landed.is_some(), "the pancake did not topple");
+    assert!(
+        first.unwrap() <= landed.unwrap(),
+        "nothing broke before or at the landing"
+    );
+    let (broke, first, _) = fall(0.0);
+    assert_eq!(
+        broke, 0,
+        "standing broke {broke} joints, the first at {first:?} s"
+    );
+}
+
 /// The rapier spike's crude atmosphere on each part of a stack (1.225 kg/m³,
 /// 5.6 km scale height; cross-flow drag on the side, Cd 1.2 ∝ sin²α; and on
 /// the exposed top, the root's, Cd 0.5), against air turning with the planet

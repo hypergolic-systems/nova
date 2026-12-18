@@ -20,10 +20,11 @@ pub(crate) struct Part {
     pub inertial: Inertial,
     /// Where it touches the world after the last step.
     pub contacts: Vec<Contact>,
-    /// The solver acted on a contact of it in the last step (any point of a
-    /// contact pair Rapier solved, touching or still closing): its first
-    /// contact, for crash tolerance.
-    pub engaged: bool,
+    /// Every point of the contact pairs Rapier solved for it in the last
+    /// step, touching or still closing (a fast part is stopped from the
+    /// prediction distance and may end the step clear): non-empty is its
+    /// first contact for crash tolerance.
+    pub solved: Vec<Contact>,
     /// The joint's two shares of strength, smoothed for the gauge and for
     /// breaking.
     pub shown: (f64, f64),
@@ -52,6 +53,16 @@ impl Part {
 }
 
 impl Part {
+    /// Where the world pushed on it in the last step: its points touching,
+    /// else every point the solver acted on.
+    pub fn support(&self) -> &[Contact] {
+        if self.contacts.is_empty() {
+            &self.solved
+        } else {
+            &self.contacts
+        }
+    }
+
     /// Its mass, centre of mass and inertia now, in the root's frame.
     pub fn inertial(&self) -> Inertial {
         let mp = self.mass_properties(self.spec.mass_kg);
