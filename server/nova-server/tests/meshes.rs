@@ -879,8 +879,8 @@ fn far_table(fr: f64) -> f64 {
 /// a blunt top is a mistake, and costs. Stock's nose cones on their tanks
 /// and its fairing adapters (narrow end forward, under a long cone) begin
 /// their drag rise at FAR's table value for their fineness; a flat-topped
-/// tank, a probe core sitting on one, and the FL-A5 (a turn of about 60°)
-/// well before it. Stacked top to bottom by their meshes' bounds, on a
+/// tank and a probe core sitting on one well before it, an unfaired step to
+/// twice the size and the FL-A5 (a turn of about 60°) before it. Stacked top to bottom by their meshes' bounds, on a
 /// controlled vessel's budget.
 #[test]
 fn stock_nose_cones_and_adapters_are_forgiven_and_blunt_tops_are_not() {
@@ -929,17 +929,20 @@ fn stock_nose_cones_and_adapters_are_forgiven_and_blunt_tops_are_not() {
         println!("{names:?}: {r} of FAR's table");
         assert!(r >= 0.999, "{names:?}: {r}");
     }
-    let blunt: [&[&str]; 6] = [
-        &["fuelTank", "fuelTank"],
-        &["probeCoreOcto2_v2", "fuelTank", "fuelTank"],
-        &["probeCoreOcto_v2", "fuelTank", "fuelTank"],
-        &["probeCoreHex_v2", "fuelTank", "fuelTank"],
-        &["cone:0.625", "fuelTank", "Rockomax32_BW"],
-        &["cone:0.3125", "miniFuelTank", "miniFuelTank", "adapterSmallMiniShort", "fuelTank", "fuelTank"],
+    // A flat top or a probe core on a tank: a whole face. An unfaired step
+    // to twice the size, or the FL-A5 (a turn of about 60° in 0.16 m): three
+    // quarters of one.
+    let blunt: [(&[&str], f64); 6] = [
+        (&["fuelTank", "fuelTank"], 0.8),
+        (&["probeCoreOcto2_v2", "fuelTank", "fuelTank"], 0.8),
+        (&["probeCoreOcto_v2", "fuelTank", "fuelTank"], 0.8),
+        (&["probeCoreHex_v2", "fuelTank", "fuelTank"], 0.8),
+        (&["cone:0.625", "fuelTank", "Rockomax32_BW"], 0.92),
+        (&["cone:0.3125", "miniFuelTank", "miniFuelTank", "adapterSmallMiniShort", "fuelTank", "fuelTank"], 0.92),
     ];
-    for names in blunt {
+    for (names, most) in blunt {
         let r = of_table(names, &mut library);
         println!("{names:?}: {r} of FAR's table");
-        assert!(r <= 0.85, "{names:?}: {r}");
+        assert!(r <= most, "{names:?}: {r}");
     }
 }
