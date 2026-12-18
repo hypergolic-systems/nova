@@ -2928,6 +2928,8 @@ impl Core {
     /// past the deadbands are told to KSP, which draws them; a change of
     /// authority is told to the UI.
     fn control_attitude(&mut self, held: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64) {
+        let masses: BTreeMap<VesselId, attitude::mass::MassProps> =
+            held.iter().filter_map(|id| self.physics.attitude_mass(&self.world, *id, self.world.ut).map(|m| (*id, m))).collect();
         let World { vessels, roster, kerbal_mass_kg, active_vessel, ut, .. } = &mut self.world;
         let (models, bodies) = (&self.aero, &self.bodies);
         let mut told = BTreeMap::new();
@@ -2938,9 +2940,10 @@ impl Core {
                 let input = (*id == *active_vessel).then_some(input);
                 // The moment its model gives in the air where it is, which
                 // SAS takes out (CTL-10).
+                let mass = masses.get(id).copied();
                 match aero_moment(models, bodies, v, *ut) {
-                    Some(moment) => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, &moment),
-                    None => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, &|_, _| [0.0; 3]),
+                    Some(moment) => attitude::control_vessel_with(v, roster, *kerbal_mass_kg, input, *ut, dt, &moment, mass),
+                    None => attitude::control_vessel_with(v, roster, *kerbal_mass_kg, input, *ut, dt, &|_, _| [0.0; 3], mass),
                 }
             } else {
                 v.attitude.authority = Authority::default();
@@ -5476,11 +5479,12 @@ impl Core {
         let authority = v.authority(roster, ut);
         let u0 = if authority { self.input } else { [0.0; 6] };
         let (models, bodies) = (&self.aero, &self.bodies);
+        let mass = self.physics.attitude_mass(&self.world, id, ut);
         let wrench = |u: &[f64; 6]| -> (nova_physics::V3, nova_physics::V3) {
             let mut c = base.clone();
             let alloc = match aero_moment(models, bodies, &c, ut) {
-                Some(moment) => attitude::control_vessel(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &moment),
-                None => attitude::control_vessel(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &|_, _| [0.0; 3]),
+                Some(moment) => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &moment, mass),
+                None => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &|_, _| [0.0; 3], mass),
             };
             c.attitude.applied = alloc.unwrap_or_default();
             let axes = attitude::actuators::control_axes(&c, roster);

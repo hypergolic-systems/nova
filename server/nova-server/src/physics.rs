@@ -364,6 +364,16 @@ impl Physics {
         Some(arr(w.centre_of_mass_velocity(h.handle) * w.mass(h.handle)))
     }
 
+    /// `vessel`'s mass properties as its body has them, its parts' masses
+    /// those of the world at `ut`, in its root's axes: what attitude control
+    /// works with (one source with the motion it controls).
+    pub fn attitude_mass(&self, world: &World, vessel: VesselId, ut: f64) -> Option<crate::attitude::mass::MassProps> {
+        let m = self.rigid(world, vessel, ut)?.mass;
+        let f = m.principal_frame;
+        let props = crate::attitude::mass::from_principal(m.mass, arr(m.local_com), arr(m.principal), [f.x, f.y, f.z, f.w]);
+        (props.mass > 0.0 && props.com.iter().chain(props.inertia.iter().flatten()).all(|x| x.is_finite())).then_some(props)
+    }
+
     /// What `vessel`'s next step starts from ([`Rigid`]), its parts'
     /// masses those of the world at `ut`.
     pub fn rigid(&self, world: &World, vessel: VesselId, ut: f64) -> Option<Rigid> {

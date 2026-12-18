@@ -1,10 +1,12 @@
-//! Mass properties of a vessel from its parts' poses (specs/design/control.md
-//! CTL-21): each part's current mass at its origin, with the inertia of a
-//! uniform box the size of its bounding box, each part where the rigid
-//! vessel's rest layout puts it (architecture D30: the server's physics
-//! holds every vessel rigid). Root axes, protocol axes (a part's stack axis
-//! +Z). Stock puts a rigid body's centre of mass at its part's transform
-//! plus `Part.CoMOffset`, which some stock parts set: it is taken as zero.
+//! Mass properties of a vessel (specs/design/control.md CTL-21). A vessel
+//! the server's physics holds is controlled with its body's own
+//! ([`crate::physics::Physics::attitude_mass`], [`from_principal`]): the
+//! centre of mass the physics turns it about, its parts' masses at their
+//! colliders. Otherwise (no body: off the physics, a scratch copy) they are
+//! worked out here from its parts' poses: each part's current mass at its
+//! origin, with the inertia of a uniform box the size of its bounding box,
+//! each part where the rigid vessel's rest layout puts it. Root axes,
+//! protocol axes (a part's stack axis +Z).
 
 use super::Pose;
 use crate::world::{quat_rotate, relative_pose, PartId, Vessel};
@@ -46,6 +48,20 @@ fn part_box(bounds: Option<([f64; 3], [f64; 3])>) -> [f64; 3] {
         Some((min, max)) => [max[0] - min[0], max[2] - min[2], max[1] - min[1]],
         None => [DEFAULT_SIZE; 3],
     }
+}
+
+/// Mass properties given as principal moments about the centre of mass,
+/// with the rotation taking the principal axes into the root's (as the
+/// server's physics holds a body's): the tensor in the root's axes.
+pub fn from_principal(mass: f64, com: [f64; 3], principal: [f64; 3], frame: [f64; 4]) -> MassProps {
+    let r = matrix(frame);
+    let mut inertia = [[0.0; 3]; 3];
+    for (i, row) in inertia.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = (0..3).map(|k| r[i][k] * principal[k] * r[j][k]).sum();
+        }
+    }
+    MassProps { mass, com, inertia }
 }
 
 /// The vessel's mass properties at `ut`; `kerbal_kg` is a kerbal's mass

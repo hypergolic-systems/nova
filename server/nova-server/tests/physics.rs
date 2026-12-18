@@ -364,6 +364,59 @@ fn sas_holds_attitude_in_crosswind_free_space() {
     assert!(at <= 5.0, "{at}");
 }
 
+/// CTL-15, CTL-21: the gimbal aims the engine's thrust through the centre
+/// of mass the server's physics turns the vessel about. A stock engine's
+/// collider hangs below its origin (the LV-T45's is 1.6 m long, all below
+/// it), and the body's centre of mass is its colliders' at their parts'
+/// masses: here the attitude craft's gimballed engine is reported with a
+/// collider a metre long hung below its origin. With SAS off and no
+/// input, at full thrust for 5 s, it burns straight and does not spin up.
+#[test]
+fn a_gimbal_aims_through_the_bodys_centre_of_mass() {
+    let mut rig = Rig::new("gimbal-com");
+    let mut report = nova_scripted_client::geometry::geometry_report();
+    report.parts.retain(|p| p.name == "gimbalEngine" || p.name == "rcsBlock");
+    // A closed box about KSP's +Y, from 1.5 m to 0.5 m below the origin.
+    let (r, lo, hi) = (0.3f32, -1.5f32, -0.5f32);
+    let mut vertices = Vec::new();
+    for y in [lo, hi] {
+        for (x, z) in [(-r, -r), (r, -r), (r, r), (-r, r)] {
+            vertices.extend([x, y, z]);
+        }
+    }
+    let faces: [[u32; 4]; 6] = [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]];
+    let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    let placement = |kind: cp::MeshKind| cp::MeshPlacement { kind: kind as i32, triangles: Some(cp::MeshTriangles { vertices: vertices.clone(), indices: indices.clone() }), object: "hung".into(), ..Default::default() };
+    report.meshes = vec![cp::PartMeshes { name: "gimbalEngine".into(), variant: String::new(), state: cp::ShapeState::Fixed as i32, meshes: vec![placement(cp::MeshKind::Renderer), placement(cp::MeshKind::MeshCollider)] }];
+    let r = rig.command_result(cp::command::Op::ReportPartGeometry(report));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "attitude".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    for _ in 0..2 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v));
+    let parts_com = nova_server::attitude::mass::mass_props(&rig.core.world().vessels[&v], rig.core.world().ut, 0.0).com;
+    let body_com = rig.core.physics().attitude_mass(rig.core.world(), v, rig.core.world().ut).expect("held").com;
+    assert!(norm(sub(parts_com, body_com)) > 0.05, "the hung collider moves the body's centre of mass off the parts' origins: {parts_com:?} {body_com:?}");
+    let start = rig.kinematics(v).rotation;
+    rig.frame(Some(controls(1.0, 0.0)));
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    let mut spin: f64 = 0.0;
+    for _ in 0..250 {
+        rig.frame(Some(controls(1.0, 0.0)));
+        rig.tick();
+        spin = spin.max(norm(rig.kinematics(v).angular_velocity));
+    }
+    let q = rig.kinematics(v).rotation;
+    let d = (q[0] * start[0] + q[1] * start[1] + q[2] * start[2] + q[3] * start[3]).abs().min(1.0);
+    let turned = (2.0 * d.acos()).to_degrees();
+    println!("5 s at full thrust: turned {turned:.4} degrees, spin at most {spin:.2e} rad/s");
+    assert!(rig.core.world().vessels[&v].parts.iter().any(|p| p.thrust() > 0.0), "the engine burns");
+    assert!(turned < 0.5 && spin < 0.01, "turned {turned} degrees, spun up to {spin} rad/s");
+}
+
 /// The air on a vessel in flight is the server's evaluator's (AERO-3,
 /// D28): at 5 km and 200 m/s through the air, the acceleration of its body
 /// beyond gravity over a step is the force `nova_aero::eval::evaluate`

@@ -854,13 +854,14 @@ fn as_met(before: &nova_server::world::Vessel, after: &nova_server::world::Vesse
     copy
 }
 
-/// The answer `attitude::control_vessel` gives the vessel as the core met
-/// it at the start of the last step, with `external` as the torque SAS
-/// foresees.
+/// The answer attitude control gives the vessel as the core met it at the
+/// start of the last step, with its body's mass properties then (as the
+/// core gives them) and `external` as the torque SAS foresees.
 fn answer_with(s: &Session, before: &nova_server::world::Vessel, after: &nova_server::world::Vessel, dt: f64, external: &dyn Fn(&nova_server::attitude::sas::State, [f64; 3]) -> [f64; 3]) -> nova_server::attitude::Allocation {
     let w = s.core.world();
     let mut copy = as_met(before, after);
-    nova_server::attitude::control_vessel(&mut copy, &w.roster, w.kerbal_mass_kg, Some(&[0.0; 6]), w.ut - dt, dt, external)
+    let mass = s.core.physics().attitude_mass(w, after.id, w.ut - dt);
+    nova_server::attitude::control_vessel_with(&mut copy, &w.roster, w.kerbal_mass_kg, Some(&[0.0; 6]), w.ut - dt, dt, external, mass)
         .expect("a controlled vessel")
 }
 
@@ -878,7 +879,7 @@ fn sas_foresees_the_aerodynamic_moment() {
     let air = nova_server::aero::air(b.atmosphere.as_ref(), altitude);
     assert!(air.density_kg_m3 > 0.0, "in air");
     let ut = w.ut - dt;
-    let com = nova_server::attitude::mass::mass_props(&as_met(&before, &after), ut, w.kerbal_mass_kg).com;
+    let com = s.core.physics().attitude_mass(w, v, ut).expect("held").com;
     let exhaust = after.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
     let chutes = after.parts.iter().filter_map(|p| p.chute_share(ut).map(|l| (p.id, l.at(ut, 1.0)))).collect();
     let aero = nova_server::aero::prediction_torque(model, air, air_velocity(b, &after.kinematics), exhaust, chutes);
@@ -903,7 +904,7 @@ fn moment_now(s: &Session, v: u32, after: &nova_server::world::Vessel) -> [f64; 
     let b = s.core.bodies().bodies().iter().find(|b| b.id.0 == after.kinematics.body).unwrap();
     let p = after.kinematics.position;
     let air = nova_server::aero::air(b.atmosphere.as_ref(), (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - b.radius);
-    let com = nova_server::attitude::mass::mass_props(after, w.ut - 0.02, w.kerbal_mass_kg).com;
+    let com = s.core.physics().attitude_mass(w, v, w.ut - 0.02).expect("held").com;
     let aero = nova_server::aero::prediction_torque(model, air, air_velocity(b, &after.kinematics), Default::default(), Default::default());
     aero(&nova_server::attitude::sas::State { rotation: after.kinematics.rotation, angular_velocity: after.kinematics.angular_velocity }, com)
 }

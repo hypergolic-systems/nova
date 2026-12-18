@@ -189,6 +189,25 @@ pub fn control_vessel(
     dt: f64,
     external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
 ) -> Option<Allocation> {
+    control_vessel_with(vessel, roster, kerbal_kg, input, ut, dt, external, None)
+}
+
+/// As [`control_vessel`], with the vessel's mass properties (root axes)
+/// given: those of the body the server's physics holds it as, so that the
+/// thrust lines the gimbals aim and the torques the allocation counts are
+/// about the centre of mass the physics turns it about (CTL-15, CTL-21).
+/// `None` works them out from its parts ([`mass::mass_props`]).
+#[allow(clippy::too_many_arguments)]
+pub fn control_vessel_with(
+    vessel: &mut Vessel,
+    roster: &[Kerbal],
+    kerbal_kg: f64,
+    input: Option<&[f64; 6]>,
+    ut: f64,
+    dt: f64,
+    external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
+    mass: Option<mass::MassProps>,
+) -> Option<Allocation> {
     if !vessel.in_control(roster) || (input.is_none() && !vessel.attitude.sas) {
         vessel.attitude.authority = Authority::default();
         vessel.attitude.authority_kept = None;
@@ -202,7 +221,7 @@ pub fn control_vessel(
         vessel.attitude.integral = [0.0; 3];
     }
     actuators::note_wheel_stores(vessel, ut);
-    let mass = mass::mass_props(vessel, ut, kerbal_kg);
+    let mass = mass.unwrap_or_else(|| mass::mass_props(vessel, ut, kerbal_kg));
     let acts = actuators::actuators(vessel, ut, &mass, roster);
     let engine = actuators::engine_torque(vessel, &mass);
     let axes = actuators::control_axes(vessel, roster);
