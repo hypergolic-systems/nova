@@ -354,7 +354,7 @@ impl PartShape {
     /// bounds. The shape as it is when its vertices span no volume (fewer
     /// than four, or all in a plane), when the hull comes out with an edge
     /// not shared by exactly two of its faces, or when it would have more
-    /// triangles than the shape it came from may have.
+    /// than [`MAX_HULL_VERTICES`] vertices.
     ///
     /// Incremental, the points taken in a fixed order (a sorted, deduplicated
     /// copy), so the same vertices give the same hull, bit for bit. A point
@@ -631,6 +631,14 @@ pub mod test_shapes {
     }
 }
 
+/// The most vertices a mesh collider's hull may have: PhysX's limit for a
+/// convex mesh, which KSP's colliders are cooked within. It also bounds the
+/// hull's cost (each point is tested against at most `2·255 − 4` faces), so
+/// that a peer's dense mesh cannot stall the core: a collider whose hull
+/// would be larger is kept as its triangles, which for so dense a mesh are
+/// as good as closed.
+pub const MAX_HULL_VERTICES: usize = 255;
+
 /// The convex hull of `points` (sorted, distinct), or `None` where it is
 /// not a closed solid ([`PartShape::convex_hull`]).
 fn hull_of(points: &[V3]) -> Option<PartShape> {
@@ -739,7 +747,7 @@ fn hull_of(points: &[V3]) -> Option<PartShape> {
             kept.push(face([x, y, i])?);
         }
         faces = kept;
-        if faces.len() > MAX_TRIANGLES_PER_PART {
+        if faces.len() > 2 * MAX_HULL_VERTICES - 4 {
             return None;
         }
     }
@@ -922,6 +930,15 @@ mod tests {
             }
             assert_eq!(reversed.convex_hull(), h);
         }
+    }
+
+    /// A dense collider (an icosphere of 2,562 vertices, beyond PhysX's
+    /// 255) is kept as its triangles.
+    #[test]
+    fn a_hull_beyond_physx_s_limit_is_not_made() {
+        let ball = sphere(1.0);
+        assert!(ball.vertices.len() > MAX_HULL_VERTICES);
+        assert_eq!(ball.convex_hull(), ball);
     }
 
     /// Points in a plane bound no solid: the shape is kept as it is.
