@@ -72,10 +72,16 @@ namespace Nova.Client {
     }
 
     void Update() {
+      // FlightGlobals.ActiveVessel throws while KSP loads (no FlightGlobals
+      // yet): ask it only in flight.
+      if (!HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) {
+        Clear();
+        return;
+      }
       Vessel active = FlightGlobals.ActiveVessel;
       TemperatureGaugeSystem stock = TemperatureGaugeSystem.Instance;
       Camera camera = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
-      if (!HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready || active == null || stock == null
+      if (active == null || stock == null
           || stock.temperatureGaugePrefab == null || camera == null || CameraManager.Instance == null
           || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight) {
         Clear();
