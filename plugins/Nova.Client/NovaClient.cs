@@ -241,6 +241,7 @@ namespace Nova.Client {
           welcome = message.Welcome;
           State = Link.Up;
           Aero.Atmospheres.Connected();
+          Aero.Models.Clear();
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
           UiHandoff.Publish(welcome);

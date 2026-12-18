@@ -25,6 +25,9 @@ namespace Nova.Client {
     readonly Errors errors = new Errors();
     readonly HashSet<Assembly> referenced = new HashSet<Assembly>();
     int assembliesSeen;
+    // Keyed by the code's text: the same text runs the method first compiled
+    // for it, so a declaration sent again (`var x = ...;`) re-runs against
+    // the field that first compilation made, not a new one.
     readonly Dictionary<string, CompiledMethod> compiledByCode = new Dictionary<string, CompiledMethod>();
 
     // Evaluator.Evaluate's own sentinel for "no value" (the type object of

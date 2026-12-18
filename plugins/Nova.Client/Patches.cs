@@ -202,9 +202,14 @@ namespace Nova.Client {
   //         one skin, no convection area, so PrecalcConvection and
   //         UpdateConvection return at once and the flux stays the zero
   //         set at 2632) and sets the multiplier to zero, so its skin sees
-  //         the ambient background and not the shock. Stock's occlusion
-  //         pass sets the multiplier again each frame (7036-7064) before
-  //         this runs; nothing else reads it.
+  //         the ambient background and not the shock. Stock sets the
+  //         multiplier again only in its convection occlusion pass
+  //         (UpdateOcclusionConvection, from Update): above Mach 1, each
+  //         time that pass runs (every OcclusionMinStep of UT, one pass in
+  //         three; 1508-1520, 6831-6886, 7036-7064), and once, back to 1,
+  //         when the vessel drops below Mach 1 (6890-6940). This postfix
+  //         runs in every physics frame's thermodynamics (2429), before
+  //         PrecalcRadiation reads it; nothing else reads it.
   //    37.  FlightIntegrator.UpdateAerodynamics, a postfix: such a part is
   //         shielded from the airstream as the model says (stock's own
   //         shielding came from the cargo bay and fairing modules), and its

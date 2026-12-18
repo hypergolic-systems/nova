@@ -41,17 +41,19 @@ namespace Nova.Client.Aero {
 
     // Take `model`, received on timeline `epoch`, unless the vessel holds
     // one of the same or a higher serial. A model the server's
-    // aero::model_from_proto would not read (a part's coefficients, or its
-    // rest pose: a missing, non-finite or non-unit rotation, a position
-    // that is not finite) is not flown: it is logged and dropped whole.
+    // aero::model_from_proto would not read (its reference length, axis,
+    // nose or span; a part's coefficients, or its rest pose: a missing,
+    // non-finite or non-unit rotation, a position that is not finite) is
+    // not flown: it is logged and dropped whole.
     public static void Adopt(P.AeroModel model, uint epoch) {
       if (model == null) return;
       if (vessels.TryGetValue(model.Vessel, out VesselModel held) && held.Model.Serial >= model.Serial) return;
       var key = new KeyValuePair<uint, ulong>(model.Vessel, model.Serial);
       if (refused.Contains(key)) return;
-      if (!Vec3d.Finite(model.ReferenceLengthM)) {
+      string whole = Whole(model);
+      if (whole != null) {
         refused.Add(key);
-        Log.Error("the aerodynamic model " + model.Serial + " of vessel " + model.Vessel + " has a reference length that is not a number; it is not flown");
+        Log.Error("the aerodynamic model " + model.Serial + " of vessel " + model.Vessel + " has " + whole + "; it is not flown");
         return;
       }
       var read = new List<PartModel>(model.Parts.Count);
@@ -71,6 +73,17 @@ namespace Nova.Client.Aero {
         if (parts.TryGetValue(m.Id, out Held h) && h.Serial >= model.Serial) continue;
         parts[m.Id] = new Held { Model = m, Vessel = model.Vessel, Serial = model.Serial, Epoch = epoch, ReferenceLengthM = model.ReferenceLengthM };
       }
+    }
+
+    // As aero::model_from_proto reads the model's own figures: null when
+    // they are good, else what is wrong.
+    static string Whole(P.AeroModel model) {
+      if (!Vec3d.Finite(model.ReferenceLengthM)) return "a reference length that is not a number";
+      P.Vec3d a = model.Axis;
+      if (a == null || !(Vec3d.Finite(a.X) && Vec3d.Finite(a.Y) && Vec3d.Finite(a.Z))) return "no axis, or one that is not a number";
+      if (!Vec3d.Finite(model.NoseM)) return "a nose position that is not a number";
+      if (!Vec3d.Finite(model.SpanM)) return "a span that is not a number";
+      return null;
     }
 
     // As aero::model_from_proto reads a part's pose: null when it is good.
@@ -99,6 +112,14 @@ namespace Nova.Client.Aero {
     // vessels: the rest are torn down or ghosts).
     public static void Keep(ICollection<uint> materialised) {
       Remove(v => !materialised.Contains(v.Model.Vessel), h => !materialised.Contains(h.Vessel));
+    }
+
+    // A new connection to a server: nothing of the last one's is flown,
+    // and its serials and refusals mean nothing to the next.
+    public static void Clear() {
+      parts.Clear();
+      vessels.Clear();
+      refused.Clear();
     }
 
     // A vessel that has ended.
