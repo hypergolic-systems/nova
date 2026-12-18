@@ -81,6 +81,7 @@ namespace Nova.Client {
       if (string.IsNullOrEmpty(definitions)) definitions = Path.Combine(Path.Combine(gameData, "Nova"), "Data");
       Patches.Install();
       gameObject.AddComponent<ViewerDriver>();
+      gameObject.AddComponent<StressGauges>();
       GameEvents.onLevelWasLoadedGUIReady.Add(OnSceneReady);
       SubscribeEditor();
 

@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6), `LAUNCH_SETUP` (§5.12), `EDITOR_AERO` (§5.14) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11), `VESSEL_CONTROL` (§5.13) | `VESSEL_SUMMARY` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11), `VESSEL_CONTROL` (§5.13), `VESSEL_STRESS` (§5.15) | `VESSEL_SUMMARY` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -494,6 +494,20 @@ EditorAero {
 | Command | Effect | Refusals |
 |---|---|---|
 | `SetAeroCondition { condition }` | Sets the condition the analysis is at, for this server session: not part of the document or its file, not saved. The default is Mach 0.5, 1,000 m, 5°. The frame precedes the result; a condition that is already set sends no frame. | `INVALID_ARGUMENT`, and nothing changed: no condition; a Mach number outside 0 to 25; an altitude below 0 or above the top of the launch site's body's atmosphere; an angle of attack outside −90° to 90°. The message says which, in the player's terms ("Mach 30 is outside 0 to 25"). |
+
+### 5.15 A vessel's joint stress: `VESSEL_STRESS`
+
+`TopicRef { kind: VESSEL_STRESS, id: vessel }`. The joints of the vessel that carry a tenth of their strength or more (`design/vessels.md` VES-2), each the joint between a part and its parent, named by the part on the child's side. Never a delta: resent whole when a joint comes over a tenth, drops back under it, or one of its shares moves by more than 0.02. Loads change every physics step, so it is a player-driven quantity (§6.4): at most 20 frames a second of real time while it changes, none while it is steady; a change held back by that is sent all the same, in the next frame.
+
+```
+VesselStress {
+  vessel
+  joints: [JointStress { part, force, torque }]   // in part order; empty while no joint carries a tenth
+}
+```
+
+- **The shares** are of the joint's strength (1: it breaks), smoothed over 0.1 s: `force` the larger of tension and shear, `torque` the larger of bending and torsion. Compression is not counted: it never breaks a joint.
+- They are the same numbers KSP is sent for the bars it draws on the parts (`nova_control.proto`, `PartOutput.gauge`), so the UI and the bars never disagree.
 
 ## 6. Time-varying values
 

@@ -647,6 +647,9 @@ fn scene_from_control(s: i32) -> Option<Scene> {
 /// How often, in seconds of server time, a burning stage's figures are
 /// worked out again (topic-protocol §5.7).
 const FIGURES_REFRESH: f64 = 1.0;
+/// `VESSEL_STRESS` is a player-driven quantity (topic-protocol §6.4,
+/// §5.15): a frame at most every this many seconds of real time.
+const STRESS_INTERVAL: f64 = 1.0 / 20.0;
 
 /// The network topic stored commands travel on (command.md CMD-2).
 pub(crate) const COMMAND_TOPIC: &str = "StoredCommands";
@@ -767,6 +770,9 @@ pub struct Core {
     gauges: BTreeMap<PartId, (f32, f32)>,
     /// The joint gauges the last step gave, by part.
     gauges_now: BTreeMap<PartId, (f32, f32)>,
+    /// Per vessel watched on `VESSEL_STRESS`: when its last frame went
+    /// (server time) and the joints it listed (topic-protocol §5.15).
+    stress_sent: BTreeMap<VesselId, (f64, Vec<(PartId, (f32, f32))>)>,
     /// The UT of the last snapshot.
     last_snapshot_ut: f64,
     /// What each part was last told to do by attitude control, as it was
@@ -942,6 +948,7 @@ impl Core {
             last_velocity: BTreeMap::new(),
             gauges: BTreeMap::new(),
             gauges_now: BTreeMap::new(),
+            stress_sent: BTreeMap::new(),
             last_snapshot_ut: 0.0,
             told: BTreeMap::new(),
             launch_snapshot: None,
@@ -1176,6 +1183,7 @@ impl Core {
         // A datagram changes nothing the parts show (its sample acts at
         // its tick).
         if !realtime {
+            self.tell_gauges();
             self.send_part_updates();
         }
         self.flush_topics();
@@ -1665,6 +1673,42 @@ impl Core {
         })
     }
 
+    /// Owe a `VESSEL_STRESS` frame for every watched vessel whose loaded
+    /// joints differ from its last frame's, once [`STRESS_INTERVAL`] has
+    /// passed since that frame (topic-protocol §5.15): a change held back is
+    /// sent on a later input, the next tick's at the latest.
+    fn refresh_stress(&mut self, pending: &mut topics::Pending) {
+        let watched: BTreeSet<VesselId> = self
+            .topic_conns
+            .values()
+            .filter(|c| c.welcomed)
+            .flat_map(|c| c.subs.values())
+            .filter(|(kind, _)| *kind == tp::TopicKind::VesselStress)
+            .map(|(_, id)| *id)
+            .collect();
+        self.stress_sent.retain(|v, _| watched.contains(v));
+        for id in watched {
+            let Some(v) = self.world.vessels.get(&id) else {
+                self.stress_sent.remove(&id);
+                continue;
+            };
+            let joints = topics::stress_joints(v, &self.gauges);
+            // Sent whole by `frames` anyway (a new timeline, the vessel
+            // come into being, its joints changed).
+            let answered = pending.reset || pending.upserted.contains(&id) || pending.structure.contains(&id);
+            let owed = match self.stress_sent.get(&id) {
+                _ if answered => false,
+                Some((_, sent)) if *sent == joints => continue,
+                Some((at, _)) if self.now - at < STRESS_INTERVAL => continue,
+                _ => true,
+            };
+            if owed {
+                pending.stress.insert(id);
+            }
+            self.stress_sent.insert(id, (self.now, joints));
+        }
+    }
+
     /// Owe a `VESSEL_STAGING` frame for every watched vessel whose burning
     /// stage's figures are stale: an engine started or stopped burning, or
     /// one has burnt for [`FIGURES_REFRESH`] since they were worked out.
@@ -1693,6 +1737,7 @@ impl Core {
     fn flush_topics(&mut self) {
         let mut pending = std::mem::take(&mut self.pending);
         self.refresh_burning_figures(&mut pending);
+        self.refresh_stress(&mut pending);
         let mut results = std::mem::take(&mut self.topic_results);
         if pending.is_empty() && results.is_empty() {
             return;
@@ -1735,6 +1780,7 @@ impl Core {
             staging: &staging,
             comms: &self.comms,
             science_packets: &self.science_packets,
+            gauges: &self.gauges,
         };
         for (&conn, state) in &self.topic_conns {
             let mut events = topics::frames(&view, &clock, state, &pending);
@@ -2719,21 +2765,12 @@ impl Core {
         self.pending.propulsion.insert(target);
     }
 
-    /// What changed in the parts' state since it was last sent, as one
-    /// PartUpdates keyed by the tick (architecture §5.1); nothing if
-    /// nothing did. Then each aerodynamic model built since it was last
-    /// sent, ascending id.
-    fn send_part_updates(&mut self) {
-        let Some(conn) = self.control else { return };
-        if self.control_unwelcomed.contains(&conn) {
-            return;
-        }
-        let ut = self.world.ut;
-        let full = std::mem::take(&mut self.out_full);
-        let mut parts = std::mem::take(&mut self.out_parts);
-        // The joint gauges that moved (design §5.6): shown from 0.1, told
-        // again past the deadband, and unset once when they drop under it.
-        // Only the parts with a gauge shown, or one told: few.
+    /// The joint gauges that moved (design §5.6): shown from 0.1, told
+    /// again past the deadband, and unset once when they drop under it.
+    /// What is told is what KSP's bars show (PartUpdates) and what
+    /// `VESSEL_STRESS` lists. Only the parts with a gauge shown, or one
+    /// told: few.
+    fn tell_gauges(&mut self) {
         let shown: BTreeMap<PartId, (f32, f32)> =
             self.gauges_now.iter().filter(|(_, g)| g.0.max(g.1) >= GAUGE_SHOWN).map(|(p, g)| (*p, *g)).collect();
         let named: BTreeSet<PartId> = shown.keys().chain(self.gauges.keys()).copied().collect();
@@ -2753,9 +2790,23 @@ impl Core {
             };
             // A part no vessel has any more is told nothing.
             if let Some(vessel) = self.world.find_part(part) {
-                parts.entry(vessel).or_default().insert(part);
+                self.out_parts.entry(vessel).or_default().insert(part);
             }
         }
+    }
+
+    /// What changed in the parts' state since it was last sent, as one
+    /// PartUpdates keyed by the tick (architecture §5.1); nothing if
+    /// nothing did. Then each aerodynamic model built since it was last
+    /// sent, ascending id.
+    fn send_part_updates(&mut self) {
+        let Some(conn) = self.control else { return };
+        if self.control_unwelcomed.contains(&conn) {
+            return;
+        }
+        let ut = self.world.ut;
+        let full = std::mem::take(&mut self.out_full);
+        let parts = std::mem::take(&mut self.out_parts);
         let nothing = BTreeSet::new();
         let mut vessels = Vec::new();
         for v in self.world.vessels.values() {
@@ -5666,6 +5717,12 @@ impl Core {
                 if kind == tp::TopicKind::EditorAero {
                     self.refresh_editor_aero();
                 }
+                // The answer is a frame: the next is at most 20 a second on.
+                if kind == tp::TopicKind::VesselStress && !self.stress_sent.contains_key(&topic.id) {
+                    if let Some(v) = self.world.vessels.get(&topic.id) {
+                        self.stress_sent.insert(topic.id, (self.now, topics::stress_joints(v, &self.gauges)));
+                    }
+                }
                 let staging = if kind == tp::TopicKind::VesselStaging {
                     let burning = self.burning(topic.id);
                     self.figures_at.insert(topic.id, (self.now, burning));
@@ -5689,6 +5746,7 @@ impl Core {
             staging: &staging,
             comms: &self.comms,
             science_packets: &self.science_packets,
+            gauges: &self.gauges,
         };
                 let event = topics::snapshot(&view, &clock, s.sub, kind, topic.id);
                 self.out.topics.push((conn, tp::ServerMessage { events: vec![event] }));

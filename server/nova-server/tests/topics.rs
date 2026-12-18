@@ -375,3 +375,287 @@ fn catalog_serves_the_tree_in_order_and_each_parts_leaf() {
         assert!(leaf.contains(&part.group), "{} is in {:?}, which is not a leaf of the tree", part.name, part.group);
     }
 }
+
+// ---- VESSEL_STRESS ----------------------------------------------------------------------
+
+mod stress {
+    //! The core in-process, so that the test sees what each joint carries
+    //! (the step's raw loads and the smoothed gauges) beside what the UI's
+    //! topic and KSP's PartUpdates say of it, on a clock whose real time it
+    //! chooses.
+
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use nova_physics::{Q, V3};
+    use nova_proto::control as cp;
+    use nova_proto::realtime as rp;
+    use nova_proto::topics as tp;
+    use nova_server::catalog::{Catalog, CraftDef, CraftPart, Placement};
+    use nova_server::core::{Config, Core, Input, Output};
+    use tp::server_event::Kind as Ev;
+    use tp::topic_data::Payload;
+
+    const KSP: u64 = 1;
+    const UI: u64 = 2;
+    const SUB: u32 = 7;
+    /// Real seconds a tick takes at 1x.
+    const DT: f64 = 0.02;
+    /// §6.4: a player-driven quantity is sent at most 20 times a second.
+    const MIN_INTERVAL_S: f64 = 1.0 / 20.0;
+    /// Design §5.6: a joint is shown from a tenth of its strength.
+    const SHOWN: f32 = 0.1;
+
+    /// A probe core with a reaction wheel on a full tank and an engine (the
+    /// first stage), at rest poses along the craft's axis.
+    fn catalog() -> Catalog {
+        use nova_proto::save as pb;
+        let parts: [(&str, Option<usize>, Option<usize>, f32); 3] =
+            [("wheelCore", None, None, 0.0), ("boosterTank", Some(0), None, -1.7), ("boosterEngine", Some(1), Some(0), -3.8)];
+        let craft = CraftDef {
+            name: "burner".into(),
+            title: "burner".into(),
+            root_height: 0.0,
+            parts: parts
+                .iter()
+                .map(|&(part, parent, stage, y)| CraftPart {
+                    part: part.into(),
+                    parent,
+                    stage,
+                    feeds: vec![],
+                    placement: Placement { org_pos: Some(pb::Vec3 { x: 0.0, y, z: 0.0 }), org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }), attachment: None },
+                    tanks: None,
+                    antenna_relay: false,
+                    shape: Default::default(),
+                    seat_titles: Vec::new(),
+                    source: (0, 0),
+                })
+                .collect(),
+        };
+        let mut catalog = Catalog::builtin().clone();
+        catalog.insert_craft_for_test(craft);
+        catalog
+    }
+
+    /// A joint as the UI or KSP holds it: (force, torque).
+    type Held = BTreeMap<u32, (f32, f32)>;
+
+    struct Rig {
+        core: Core,
+        now: f64,
+        next_command: u32,
+        vessel: u32,
+        /// The gauges KSP holds, from every PartUpdates (design §5.6).
+        ksp: Held,
+        /// The VESSEL_STRESS frames, with the real time each was sent at.
+        frames: Vec<(f64, Held)>,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let dir = std::env::temp_dir().join(format!("nova-topics-stress-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let config = Config {
+                data_dir: dir,
+                dev: true,
+                dev_commands: true,
+                token: String::new(),
+                build: "b".into(),
+                instance: "stress".into(),
+                topics_url: String::new(),
+                log_path: String::new(),
+            };
+            let mut rig = Rig { core: Core::with_catalog(config, catalog()), now: 0.0, next_command: 1, vessel: 0, ksp: Held::new(), frames: Vec::new() };
+            rig.feed(Input::ControlOpened(KSP));
+            rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
+            rig.feed(Input::TopicOpened(UI));
+            rig.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, ..Default::default() }));
+            rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+            rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::geometry_report()));
+            let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+            rig.vessel = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "burner".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+            rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+            rig.tick();
+            rig.tick();
+            assert!(rig.core.physics().holds(rig.vessel), "held by the server's physics");
+            let out = rig.topic(tp::client_message::Kind::Subscribe(tp::Subscribe {
+                sub: SUB,
+                topic: Some(tp::TopicRef { kind: tp::TopicKind::VesselStress as i32, id: rig.vessel }),
+            }));
+            assert!(stress_frames(&out).next().is_some(), "a subscription is answered at once");
+            rig
+        }
+
+        fn feed(&mut self, input: Input) -> Output {
+            self.now += 0.0001;
+            let out = self.core.handle(self.now, input);
+            for (_, m) in &out.control {
+                if let Some(cp::server_to_client::Kind::PartUpdates(u)) = &m.kind {
+                    for p in u.vessels.iter().flat_map(|v| &v.parts) {
+                        match p.gauge {
+                            Some(g) => self.ksp.insert(p.part, (g.force, g.torque)),
+                            None => self.ksp.remove(&p.part),
+                        };
+                    }
+                }
+            }
+            let frames: Vec<Held> = stress_frames(&out).collect();
+            for frame in frames {
+                self.check_frame(&frame);
+                self.frames.push((self.now, frame));
+            }
+            out
+        }
+
+        /// A frame of VESSEL_STRESS, as it is sent.
+        fn check_frame(&self, frame: &Held) {
+            let parts: BTreeSet<u32> = self.core.world().vessels[&self.vessel].part_ids().into_iter().collect();
+            let gauges = self.core.joint_gauges();
+            for (part, &(force, torque)) in frame {
+                assert!(force.max(torque) >= SHOWN, "only joints from a tenth of their strength: {part} {force} {torque}");
+            }
+            // Every joint from a tenth, by the gauges as they are now.
+            let loaded: BTreeSet<u32> = gauges.iter().filter(|(p, g)| parts.contains(p) && g.0.max(g.1) >= SHOWN).map(|(p, _)| *p).collect();
+            assert_eq!(frame.keys().copied().collect::<BTreeSet<_>>(), loaded, "every joint from a tenth, and no other");
+            // The same shares as KSP's bars, to the bit.
+            let ksp: Held = self.ksp.iter().filter(|(p, _)| parts.contains(p)).map(|(p, g)| (*p, *g)).collect();
+            assert_eq!(frame, &ksp, "the shares the gauges carry");
+        }
+
+        fn topic(&mut self, kind: tp::client_message::Kind) -> Output {
+            self.feed(Input::Topic(UI, tp::ClientMessage { kind: Some(kind) }))
+        }
+
+        fn command(&mut self, op: cp::command::Op) -> u32 {
+            let id = self.next_command;
+            self.next_command += 1;
+            let out = self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
+            let r = out
+                .control
+                .iter()
+                .find_map(|(_, m)| match &m.kind {
+                    Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("a result");
+            assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+            r.vessel
+        }
+
+        /// One tick, a tick's real time after the last.
+        fn tick(&mut self) {
+            self.now += DT;
+            self.feed(Input::Tick);
+        }
+
+        fn ticks(&mut self, n: usize) {
+            for _ in 0..n {
+                self.tick();
+            }
+        }
+
+        fn throttle(&mut self, throttle: f32) {
+            let sample = rp::ControlSample { tick: self.core.tick() + 1, throttle, vessel: self.vessel, ..Default::default() };
+            let packet = rp::ClientPacket { client_time: 0.0, session_key: self.core.session_key().unwrap(), epoch: self.core.epoch(), samples: vec![sample] };
+            self.feed(Input::Realtime(packet));
+        }
+
+        /// What the UI holds of the topic now: its last frame.
+        fn shown(&self) -> &Held {
+            &self.frames.last().expect("a frame").1
+        }
+
+        /// The joint above `part`'s load in the last step, raw.
+        fn load(&self, part: u32) -> nova_physics::JointLoad {
+            self.core.physics().joint_loads(self.vessel).into_iter().find(|(p, _)| *p == part).expect("a joint").1
+        }
+    }
+
+    fn stress_frames(out: &Output) -> impl Iterator<Item = Held> + '_ {
+        out.topics.iter().flat_map(|(_, m)| &m.events).filter_map(|e| match &e.kind {
+            Some(Ev::Data(d)) if d.sub == SUB => match &d.payload {
+                Some(Payload::Stress(s)) => {
+                    assert!(!d.delta, "never a delta");
+                    Some(s.joints.iter().map(|j| (j.part, (j.force, j.torque))).collect())
+                }
+                other => panic!("VESSEL_STRESS carries VesselStress: {other:?}"),
+            },
+            _ => None,
+        })
+    }
+
+    /// Design §5.6, specs/topic-protocol.md §5.15 (VES-2): VESSEL_STRESS
+    /// lists every joint at a tenth of its strength or more and no other
+    /// (each frame is checked as it is sent, in `Rig::check_frame`), with
+    /// the very shares KSP's bars are sent; compression is not counted; it
+    /// is sent at most 20 times a second, and a change held back by that is
+    /// sent all the same.
+    #[test]
+    fn stress_topic_only_loaded_joints() {
+        let mut rig = Rig::new();
+        let v = rig.vessel;
+        let parts = rig.core.world().vessels[&v].part_ids();
+        let (tank, engine) = (parts[1], parts[2]);
+        assert!(rig.shown().is_empty(), "a vessel coasting carries nothing: {:?}", rig.shown());
+
+        // Tension: tumbling end over end, the ends pull on the joints.
+        // The engine's joint weakened until it reads about half.
+        let k = rig.core.world().vessels[&v].kinematics;
+        let q = Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]);
+        let across = q * V3::X;
+        rig.core.set_motion_for_test(v, nova_server::world::Kinematics { angular_velocity: [across.x * 0.5, across.y * 0.5, across.z * 0.5], ..k });
+        rig.ticks(30);
+        let light = rig.core.joint_gauges()[&engine];
+        assert!(light.0.max(light.1) < SHOWN, "a light load to start from: {light:?}");
+        let weaken = light.0.max(light.1) as f64 / 0.5;
+        rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: engine, factor: weaken }));
+        let start = rig.frames.len();
+        rig.ticks(150);
+        let held = rig.core.joint_gauges()[&engine];
+        assert!(held.0 > 0.4, "the joint is loaded in tension: {held:?}");
+        assert!(rig.frames[start..].iter().any(|(_, f)| f.contains_key(&engine)), "the loaded joint was sent");
+        // Steady: the last frame is what is so now, and nothing more is sent.
+        assert_eq!(rig.shown().get(&engine), rig.ksp.get(&engine));
+        let sent = rig.frames.len();
+        rig.ticks(50);
+        assert_eq!(rig.frames.len(), sent, "a steady load sends nothing");
+        // The joint's strength, from what it carries and its gauge: the
+        // force share is the larger of tension and shear over it.
+        let l = rig.load(engine);
+        let strength = l.axial_n.max(0.0).max(l.shear_n) / held.0 as f64 / weaken;
+
+        // Stopped, the load goes: the joint leaves the topic.
+        let k = rig.core.world().vessels[&v].kinematics;
+        rig.core.set_motion_for_test(v, nova_server::world::Kinematics { angular_velocity: [0.0; 3], ..k });
+        rig.ticks(50);
+        assert!(rig.shown().is_empty(), "nothing carries a tenth: {:?}", rig.shown());
+
+        // Compression: the engine pushes on the tank. Weakened until the
+        // load it carries is its whole strength, it is still not shown.
+        rig.command(cp::command::Op::Stage(cp::Stage {}));
+        rig.throttle(1.0);
+        rig.ticks(25);
+        let l = rig.load(engine);
+        assert!(l.axial_n < 0.0, "the engine's joint is in compression: {l:?}");
+        let pushing = -l.axial_n;
+        rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: engine, factor: pushing / strength }));
+        let start = rig.frames.len();
+        rig.ticks(50);
+        let l = rig.load(engine);
+        assert!(-l.axial_n > 0.5 * pushing, "counted, the compression would read over half its strength: {l:?}");
+        let g = rig.core.joint_gauges()[&engine];
+        assert!(g.0.max(g.1) < SHOWN, "compression is not counted: {g:?}");
+        assert!(rig.frames[start..].iter().all(|(_, f)| !f.contains_key(&engine) && !f.contains_key(&tank)), "no joint in compression is shown");
+        assert_eq!(rig.core.world().vessels[&v].part_ids().len(), 3, "nor does it break");
+
+        eprintln!(
+            "stress: {} frames, engine's joint {:.0} N strong; closest {:.3} s apart",
+            rig.frames.len(),
+            strength,
+            rig.frames.windows(2).map(|p| p[1].0 - p[0].0).fold(f64::MAX, f64::min)
+        );
+        // The rate: never two frames closer than a twentieth of a second.
+        for pair in rig.frames.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= MIN_INTERVAL_S - 1e-9, "frames {} s apart", pair[1].0 - pair[0].0);
+        }
+    }
+}

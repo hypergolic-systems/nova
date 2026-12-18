@@ -50,6 +50,10 @@ pub struct View<'a> {
     pub comms: &'a crate::comms::CommsNetwork,
     /// The file each vessel is sending home, as its packet (science.md SCI-7).
     pub science_packets: &'a BTreeMap<VesselId, (crate::comms::JobId, String)>,
+    /// The joint gauges KSP has been told (PartUpdates), by the part on
+    /// the child's side: those at a tenth of their strength or more
+    /// (design §5.6). `VESSEL_STRESS` lists the same.
+    pub gauges: &'a BTreeMap<PartId, (f32, f32)>,
 }
 
 /// What [`crate::preview::vessel_stages`] gives for a vessel.
@@ -116,6 +120,9 @@ pub struct Pending {
     /// Vessels whose SAS or RCS switch, or whose authority, changed
     /// (control.md).
     pub control: BTreeSet<VesselId>,
+    /// Vessels whose loaded joints changed, due a `VESSEL_STRESS` frame
+    /// (the core caps the rate).
+    pub stress: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -154,6 +161,7 @@ impl Pending {
             && self.thermal.is_empty()
             && self.science.is_empty()
             && self.control.is_empty()
+            && self.stress.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -871,6 +879,19 @@ fn science_payload(view: &View, v: &Vessel) -> Payload {
     Payload::Science(out)
 }
 
+/// The joints of `v` at a tenth of their strength or more, in part order,
+/// as KSP's bars are told them (`gauges`; topic-protocol §5.15, VES-2).
+pub fn stress_joints(v: &Vessel, gauges: &BTreeMap<PartId, (f32, f32)>) -> Vec<(PartId, (f32, f32))> {
+    v.parts.iter().filter_map(|p| Some((p.id, *gauges.get(&p.id)?))).collect()
+}
+
+fn stress_payload(v: &Vessel, gauges: &BTreeMap<PartId, (f32, f32)>) -> Payload {
+    Payload::Stress(pb::VesselStress {
+        vessel: v.id,
+        joints: stress_joints(v, gauges).into_iter().map(|(part, (force, torque))| pb::JointStress { part, force, torque }).collect(),
+    })
+}
+
 /// The full state of one topic, or its absence.
 pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
     let world = view.world;
@@ -985,6 +1006,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::EditorAero => match view.editor_aero {
             Some(aero) => data(sub, false, Payload::EditorAero(aero.clone())),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselStress => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, stress_payload(v, view.gauges)),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
@@ -1285,6 +1310,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselThermal
             | TopicKind::VesselCrew
             | TopicKind::VesselControl
+            | TopicKind::VesselStress
             | TopicKind::VesselScience => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
@@ -1307,6 +1333,11 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     // Control follows its parts (the control point, whether a
                     // part can still control) and their power (CTL-1).
                     if pending.structure.contains(&id) || pending.control.contains(&id) || pending.power.contains_key(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselStress {
+                    // A structure change is a new set of joints.
+                    if pending.structure.contains(&id) || pending.stress.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselCrew {

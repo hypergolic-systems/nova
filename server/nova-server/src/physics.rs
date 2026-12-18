@@ -332,6 +332,15 @@ impl Physics {
         Some(arr(self.worlds.get(&h.body)?.angular_momentum(h.handle)))
     }
 
+    /// Each joint's load in the last step, unsmoothed, by the part on the
+    /// child's side (what the gauges are smoothed from; tests and
+    /// inspection). Empty for a vessel not held.
+    pub fn joint_loads(&self, vessel: VesselId) -> Vec<(PartId, nova_physics::JointLoad)> {
+        let Some(h) = self.held.get(&vessel) else { return Vec::new() };
+        let Some(w) = self.worlds.get(&h.body) else { return Vec::new() };
+        w.joint_loads(h.handle).into_iter().filter_map(|l| Some((*h.parts.get(l.part)?, l))).collect()
+    }
+
     /// A held vessel's mass, kg, as its body has it.
     pub fn mass(&self, vessel: VesselId) -> Option<f64> {
         let h = self.held.get(&vessel)?;

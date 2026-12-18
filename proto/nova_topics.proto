@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 32;
+  PROTOCOL_VERSION_CURRENT = 33;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +125,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_CREW = 28;       // payload: VesselCrew
   TOPIC_KIND_VESSEL_SCIENCE = 29;    // payload: VesselScience
   TOPIC_KIND_VESSEL_CONTROL = 30;    // payload: VesselControl
+  TOPIC_KIND_VESSEL_STRESS = 31;     // payload: VesselStress
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -170,6 +171,7 @@ message TopicData {
     VesselCrew crew = 28;
     VesselScience science = 29;
     VesselControl control = 30;
+    VesselStress stress = 31;
   }
 }
 
@@ -1925,6 +1927,27 @@ message CoolerHeat {
   uint32 tank = 2;
   double heat = 3;       // heat it puts on the bus now
   double wanted = 4;     // what it would at the stage it is set to
+}
+
+// VESSEL_STRESS: the joints of a vessel that carry a tenth of their strength
+// or more (VES-2), each the joint between a part and its parent. Never a
+// delta: resent whole when a joint comes over a tenth, drops back under it,
+// or its shares move by more than 0.02, at most 20 times a second of real
+// time (specs/topic-protocol.md §5.15). The shares are the ones KSP is sent
+// for its bars (nova_control.proto, PartOutput.gauge).
+message VesselStress {
+  uint32 vessel = 1;
+  // In part order; none while no joint carries a tenth of its strength.
+  repeated JointStress joints = 2;
+}
+
+message JointStress {
+  uint32 part = 1;   // the part on the child's side of the joint
+  // Each a share of the joint's strength, smoothed over 0.1 s (1: it
+  // breaks): force the larger of tension and shear (compression is not
+  // counted), torque the larger of bending and torsion.
+  float force = 2;
+  float torque = 3;
 }
 
 // VESSEL_CREW: who is aboard, part by part (specs/design/crew.md CREW-7).
