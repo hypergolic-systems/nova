@@ -870,6 +870,22 @@ fn rails_warp_tick_moves_ut_by_rate() {
     }
 }
 
+/// Architecture §6, D30: a new timeline starts at real time. Warping at
+/// 100x, a quicksave and its quickload come back at 1x, as stock's do.
+#[test]
+fn a_new_timeline_starts_at_real_time() {
+    let (mut c, _, _) = session("clock-new-timeline", &["probe"]);
+    let mut now = 1.0;
+    ok(&c.handle(now, command(30, cp::command::Op::Quicksave(cp::Quicksave {}))));
+    ok(&c.handle(now, command(31, cp::command::Op::SetWarp(cp::SetWarp { rate: 100.0 }))));
+    tick(&mut c, &mut now);
+    assert_eq!(c.warp_rate(), 100.0);
+    ok(&c.handle(now, command(32, cp::command::Op::Quickload(cp::Quickload {}))));
+    tick(&mut c, &mut now);
+    assert_eq!(c.warp_rate(), 1.0, "the quickload's timeline runs at real time");
+    assert_eq!(c.ticks_per_second(), Some(50.0));
+}
+
 #[test]
 fn warp_command_clamped_by_warp_limit() {
     let (mut c, _, _) = session("clock-limit", &[]);

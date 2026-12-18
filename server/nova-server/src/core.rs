@@ -1698,8 +1698,10 @@ impl Core {
 
     /// Owe a `VESSEL_STRESS` frame for every watched vessel whose loaded
     /// joints differ from its last frame's, once [`STRESS_INTERVAL`] has
-    /// passed since that frame (topic-protocol §5.15): a change held back is
-    /// sent on a later input, the next tick's at the latest.
+    /// passed since that frame (topic-protocol §5.15). A change held back is
+    /// sent with the first input after the interval: while the clock ticks,
+    /// a tick's; while it holds (paused, or a lockstep clock waiting), not
+    /// until some input comes, which is when the core next runs.
     fn refresh_stress(&mut self, pending: &mut topics::Pending) {
         let watched: BTreeSet<VesselId> = self
             .topic_conns
@@ -2065,6 +2067,10 @@ impl Core {
         self.end_flight = None;
         self.warp_limit = (0.0, 0.0);
         self.lagging = false;
+        // A new timeline (a new game, a load, a quickload, a revert) starts
+        // at real time, as stock's does: the warp the player had asked for
+        // was of the world that is gone.
+        self.clock.nominal = 1.0;
         // Trajectories are not saved: they follow from each orbit.
         let ut = self.world.ut;
         for v in self.world.vessels.values_mut() {
