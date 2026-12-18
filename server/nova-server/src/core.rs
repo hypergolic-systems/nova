@@ -783,6 +783,11 @@ pub struct Core {
     /// Encoded worlds to rewind to. Held in memory for this session only.
     launch_snapshot: Option<Vec<u8>>,
     prelaunch_snapshot: Option<Vec<u8>>,
+    /// The ground under the launched vessel while it stood where it was
+    /// launched (architecture §5.10): a revert to the launch brings it
+    /// back with the vessel, which then stands on it at once (the
+    /// snapshot is taken before KSP sends it).
+    launch_terrain: BTreeMap<(u32, crate::ground::QuadKey), std::sync::Arc<crate::ground::TerrainQuad>>,
     /// The open document's history as it was at that launch: a revert to
     /// the editor gives the document back with it.
     prelaunch_history: craft::History,
@@ -953,6 +958,7 @@ impl Core {
             told: BTreeMap::new(),
             launch_snapshot: None,
             prelaunch_snapshot: None,
+            launch_terrain: BTreeMap::new(),
             prelaunch_history: craft::History::default(),
             in_game: false,
             history: craft::History::default(),
@@ -1997,7 +2003,13 @@ impl Core {
     /// Replace the world with one from another timeline: load, quickload,
     /// revert, new game.
     fn replace_world(&mut self, world: World) {
+        // The ground is the same on every timeline: what this one kept
+        // stays, with what the new one brings.
+        let kept = std::mem::take(&mut self.world.terrain);
         self.world = world;
+        for (k, q) in kept {
+            self.world.terrain.entry(k).or_insert(q);
+        }
         self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
         self.in_game = true;
         self.history.clear();
@@ -2148,6 +2160,9 @@ impl Core {
             Ok(mut world) => {
                 if let Some(scene) = scene {
                     world.scene = scene;
+                }
+                for (k, q) in &self.launch_terrain {
+                    world.terrain.entry(*k).or_insert_with(|| q.clone());
                 }
                 self.replace_world(world);
                 self.save_persistent();
@@ -2982,14 +2997,18 @@ impl Core {
         // for it where it is, and the ground ahead is asked for (D33).
         let synced = self.physics.sync(&mut self.world, &self.bodies, &held, crate::ground::HORIZON_S);
         for w in &synced.wanted {
-            let c = w.centre_body_fixed;
             self.send_control(cp::server_to_client::Kind::TerrainWanted(cp::TerrainWanted {
                 request_id: w.request_id,
-                body: w.disc.body,
-                centre_body_fixed: Some(cp::Vec3d { x: c.x, y: c.y, z: c.z }),
-                radius_m: w.disc.radius_m,
-                spacing_m: w.spacing_m,
+                body: w.body,
+                quads: w.quads.iter().map(|k| cp::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }).collect(),
             }));
+        }
+        // While the launched vessel stands where it was launched, its
+        // ground is kept for a revert to the launch.
+        if self.launch_snapshot.is_some() && self.world.vessels.get(&self.world.active_vessel).is_some_and(|v| v.kinematics.situation == Situation::Prelaunch) {
+            for (k, q) in &self.world.terrain {
+                self.launch_terrain.entry(*k).or_insert_with(|| q.clone());
+            }
         }
         let refused: BTreeSet<VesselId> = synced.refused.iter().chain(&synced.waiting).copied().collect();
         for id in &synced.refused {
@@ -3408,7 +3427,7 @@ impl Core {
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::DevOverloadJoint(o) => self.op_dev_overload_joint(&o),
             Op::DevSetMotion(m) => self.op_dev_set_motion(&m),
-            Op::TerrainPatch(p) => self.op_terrain_patch(&p),
+            Op::TerrainQuads(t) => self.op_terrain_quads(&t),
             Op::Scenery(s) => self.op_scenery(&s),
             Op::BelowTerrain(b) => self.op_below_terrain(b.vessel),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
@@ -4073,6 +4092,7 @@ impl Core {
         self.world.active_vessel = id;
         self.world.scene = Scene::Flight;
         self.launch_snapshot = Some(save::encode(&self.world));
+        self.launch_terrain.clear();
         self.pending.upserted.insert(id);
         self.pending.session = true;
         self.reset_bubble();
@@ -5004,20 +5024,17 @@ impl Core {
         }
     }
 
-    fn op_terrain_patch(&mut self, p: &cp::TerrainPatch) -> Outcome {
-        let v = |v: &Option<cp::Vec3d>| v.as_ref().map_or([f64::NAN; 3], |v| [v.x, v.y, v.z]);
-        let q = p.rotation.as_ref().map_or([f64::NAN; 4], |q| [q.x, q.y, q.z, q.w]);
-        let patch = crate::ground::PatchIn {
-            request_id: p.request_id,
-            body: p.body,
-            origin: v(&p.origin),
-            rotation: q,
-            nx: p.nx,
-            nz: p.nz,
-            spacing_m: p.spacing_m,
-            heights: p.heights.clone(),
-        };
-        match self.physics.terrain_patch(&self.bodies, &patch) {
+    fn op_terrain_quads(&mut self, t: &cp::TerrainQuads) -> Outcome {
+        let quads: Vec<crate::ground::QuadIn> = t
+            .quads
+            .iter()
+            .map(|q| crate::ground::QuadIn {
+                key: q.key.as_ref().map(|k| crate::ground::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }),
+                vertices: q.vertices.iter().map(|v| [v.x, v.y, v.z]).collect(),
+                triangles: q.triangles.clone(),
+            })
+            .collect();
+        match self.physics.terrain_quads(&mut self.world, &self.bodies, t.body, &quads) {
             Ok(()) => Outcome::ok(),
             Err(r) => Core::ground_refused(r),
         }

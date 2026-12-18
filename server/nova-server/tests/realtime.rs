@@ -21,7 +21,7 @@ use nova_server::core::{Config, Core, Input, Output};
 use prost::Message as _;
 
 mod common;
-use common::flat_patch;
+use common::flat_quads;
 
 const KSP: u64 = 1;
 const KERBIN: u32 = 1;
@@ -140,10 +140,10 @@ impl Rig {
         for (_, m) in &out.control {
             match &m.kind {
                 Some(cp::server_to_client::Kind::TerrainWanted(w)) => {
-                    let patch = flat_patch(w, 0.0);
+                    let quads = flat_quads(w, self.core.bodies(), 0.0);
                     let id = self.next_command;
                     self.next_command += 1;
-                    let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainPatch(patch)) })) }));
+                    let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainQuads(quads)) })) }));
                     self.received += out.control.iter().filter(|(c, _)| *c == KSP).count() as u64;
                     self.snapshots.extend(out.realtime);
                 }

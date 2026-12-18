@@ -53,7 +53,9 @@ namespace Nova.ViewerCases {
       Run("bad datagrams and snapshots are dropped", Cases.Malformed);
       Run("stale epochs, duplicates and out of order", Cases.Order);
       Run("the socket: arrivals stamped, strangers and garbage ignored, packets as specified", Cases.Socket);
-      Run("a terrain patch's samples lie on the surface along the grid's up", TerrainCases.Grid);
+      Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
+      Run("stock's triangulation of a quad", TerrainCases.Triangles);
+      Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
       if (failures > 0) {
         Console.Error.WriteLine(failures + " case(s) failed");
         return 1;

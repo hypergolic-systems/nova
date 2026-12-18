@@ -86,6 +86,24 @@ message SaveFile {
   // when the clock has not ticked since UT was set.
   double clock_anchor_ut = 11;
   uint64 clock_anchor_ticks = 12;
+  // nova-server: the ground kept for the vessels (architecture §5.10), each
+  // quad once, so that a vessel on the ground stands on it at once after a
+  // load.
+  repeated GroundQuad terrain = 13;
+}
+
+// One quad of a body's ground as KSP sent it (nova_control.proto,
+// TerrainQuad): its place in the body's quad lattice, its vertices
+// (body-fixed, metres, x y z in turn) and its triangles (three indices
+// each).
+message GroundQuad {
+  uint32 body = 1;
+  uint32 face = 2;
+  uint32 level = 3;
+  uint32 x = 4;
+  uint32 y = 5;
+  repeated double vertices = 6;
+  repeated uint32 triangles = 7;
 }
 
 // --- The editor's craft document (nova-server; architecture §9) ---

@@ -5,7 +5,7 @@
 //! same keys as Nova's data (`data/Bodies/Kerbin.toml`).
 
 use crate::atmosphere::{Atmosphere, FloatCurve, FloatCurveKey};
-use crate::ephem::{Body, BodyId, BodyRotation, Ephemeris, Surface};
+use crate::ephem::{Body, BodyId, BodyRotation, Ephemeris, QuadLattice, Surface};
 use crate::orbit::OrbitalElements;
 use crate::world_context::WorldContext;
 
@@ -118,7 +118,7 @@ pub fn kerbol_bodies() -> Vec<Body> {
             radius: 600_000.0,
             soi_radius: 84_159_286.0,
             atmosphere: Some(kerbin_atmosphere()),
-            surface: Surface { ocean: true, highest_m: 6_767.0 },
+            surface: Surface { ocean: true, highest_m: 6_767.0, lattice: Some(QuadLattice::cube(9)) },
             rotation: BodyRotation { rotates: true, period_seconds: 21_549.425, ..Default::default() },
             orbit: Some(OrbitalElements::circular(13_599_840_256.0)),
         },
@@ -130,7 +130,7 @@ pub fn kerbol_bodies() -> Vec<Body> {
             radius: 200_000.0,
             soi_radius: 2_429_559.1,
             atmosphere: None,
-            surface: Surface { ocean: false, highest_m: 7_061.0 },
+            surface: Surface { ocean: false, highest_m: 7_061.0, lattice: Some(QuadLattice::cube(9)) },
             rotation: BodyRotation {
                 rotates: true,
                 period_seconds: 138_984.38,
@@ -147,7 +147,7 @@ pub fn kerbol_bodies() -> Vec<Body> {
             radius: 60_000.0,
             soi_radius: 2_247_428.4,
             atmosphere: None,
-            surface: Surface { ocean: false, highest_m: 5_725.0 },
+            surface: Surface { ocean: false, highest_m: 5_725.0, lattice: Some(QuadLattice::cube(9)) },
             rotation: BodyRotation { rotates: true, period_seconds: 40_400.0, ..Default::default() },
             orbit: Some(OrbitalElements {
                 semi_major_axis: 47_000_000.0,
@@ -167,7 +167,7 @@ pub fn kerbol_bodies() -> Vec<Body> {
             radius: 320_000.0,
             soi_radius: 47_921_949.0,
             atmosphere: None, // simplified — real Duna has thin atmo
-            surface: Surface { ocean: false, highest_m: 8_264.0 },
+            surface: Surface { ocean: false, highest_m: 8_264.0, lattice: Some(QuadLattice::cube(9)) },
             rotation: BodyRotation { rotates: true, period_seconds: 65_517.859, ..Default::default() },
             orbit: Some(OrbitalElements {
                 semi_major_axis: 20_726_155_264.0,

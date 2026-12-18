@@ -29,11 +29,59 @@ pub struct Body {
 
 /// A body's surface as KSP has it, until the server makes its own planets
 /// (architecture D33): whether it has a sea, whose level is the body's
-/// radius, and how far its highest ground reaches above the radius, m.
+/// radius, how far its highest ground reaches above the radius, m, and how
+/// its ground is divided into quads (none: no terrain).
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Surface {
     pub ocean: bool,
     pub highest_m: f64,
+    pub lattice: Option<QuadLattice>,
+}
+
+/// How a body's ground is divided into quads, as stock's PQS lays them
+/// (`nova_control.proto`, QuadLattice): six faces of a cube of half-side 1
+/// about the centre, each split in four at every level down to
+/// `max_level`. Body-fixed axes, unit vectors.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct QuadLattice {
+    pub max_level: u32,
+    pub faces: [LatticeFace; 6],
+}
+
+/// One face of a [`QuadLattice`]: its centre on the cube, and the
+/// directions its quads' x and y run along.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LatticeFace {
+    pub centre: [f64; 3],
+    pub axis_x: [f64; 3],
+    pub axis_z: [f64; 3],
+}
+
+impl QuadLattice {
+    /// A cube lattice of `max_level` levels, faces in stock's order (+X,
+    /// −X, then stock's +Y and −Y, which are the protocol's +Z and −Z, then
+    /// stock's +Z and −Z, the protocol's +Y and −Y), each face's `axis_z`
+    /// its `axis_x` crossed with its centre. For tests and the scripted
+    /// client; KSP reports its own.
+    pub fn cube(max_level: u32) -> QuadLattice {
+        let face = |centre: [f64; 3], axis_x: [f64; 3]| {
+            let c = centre;
+            let a = axis_x;
+            let axis_z = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+            LatticeFace { centre, axis_x, axis_z }
+        };
+        QuadLattice {
+            max_level,
+            faces: [
+                face([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                face([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+                face([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]),
+                face([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+                face([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+            ],
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, Default)]

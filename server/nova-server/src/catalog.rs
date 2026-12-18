@@ -1731,6 +1731,29 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
         if !(highest.is_finite() && highest >= 0.0 && highest < b.radius) {
             return Err(format!("{} is {highest}", what("highest terrain")));
         }
+        // How its ground is divided into quads: six faces of unit vectors
+        // (architecture §5.10); none for a body with no terrain.
+        let lattice = match &b.lattice {
+            None => None,
+            Some(l) => {
+                let unit = |v: &Option<cp::Vec3d>, field: &str| -> Result<[f64; 3], String> {
+                    let v = v.as_ref().map(|v| [v.x, v.y, v.z]).ok_or_else(|| format!("{} has no {field}", what("quad lattice")))?;
+                    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                    if !((n - 1.0).abs() < 1e-6) {
+                        return Err(format!("{}'s {field} is not a unit vector: {v:?}", what("quad lattice")));
+                    }
+                    Ok(v)
+                };
+                if l.faces.len() != 6 || l.max_level > crate::ground::MAX_LEVEL {
+                    return Err(format!("{} has {} faces and {} levels (6, at most {})", what("quad lattice"), l.faces.len(), l.max_level, crate::ground::MAX_LEVEL));
+                }
+                let mut faces = [nova_sim::LatticeFace { centre: [0.0; 3], axis_x: [0.0; 3], axis_z: [0.0; 3] }; 6];
+                for (f, out) in l.faces.iter().zip(faces.iter_mut()) {
+                    *out = nova_sim::LatticeFace { centre: unit(&f.centre, "face centre")?, axis_x: unit(&f.axis_x, "face x axis")?, axis_z: unit(&f.axis_z, "face z axis")? };
+                }
+                Some(nova_sim::QuadLattice { max_level: l.max_level, faces })
+            }
+        };
         bodies.push(nova_sim::Body {
             id: nova_sim::BodyId(b.index),
             name: b.name.clone(),
@@ -1740,7 +1763,7 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
             // KSP's report has no air: it is Nova's ([`with_air`]).
             atmosphere: None,
-            surface: nova_sim::Surface { ocean, highest_m: highest },
+            surface: nova_sim::Surface { ocean, highest_m: highest, lattice },
             rotation: nova_sim::BodyRotation {
                 rotates,
                 period_seconds: if rotates { b.rotation_period } else { 0.0 },

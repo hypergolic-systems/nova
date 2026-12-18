@@ -70,6 +70,7 @@ fn body(index: u32, name: &str, parent: i32, mu: f64, radius: f64, period: f64, 
         // Stock's: Kerbin's sea and its highest ground.
         ocean: Some(name == "Kerbin"),
         highest_terrain_m: Some(if name == "Kerbin" { 6_767.0 } else { 0.0 }),
+        lattice: (name == "Kerbin").then(|| nova_scripted_client::ground::lattice_to_proto(&nova_sim::QuadLattice::cube(9))),
     }
 }
 

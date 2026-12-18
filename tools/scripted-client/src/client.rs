@@ -520,8 +520,8 @@ impl ScriptedClient {
             Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
             Some(Kind::TerrainWanted(w)) => {
                 if self.answer_terrain {
-                    if let Some(p) = crate::ground::patch(&w, &self.bodies, &self.sites) {
-                        self.send_unwaited(command::Op::TerrainPatch(p), "terrain")?;
+                    if let Some(q) = crate::ground::quads(&w, &self.bodies, &self.sites) {
+                        self.send_unwaited(command::Op::TerrainQuads(q), "terrain")?;
                     }
                 }
                 self.terrain_wanted.push(w);

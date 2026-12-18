@@ -1,83 +1,143 @@
 using System;
+using System.Collections.Generic;
 using Nova.Client.Viewer;
 
 namespace Nova.ViewerCases {
 
-  // The grid a terrain patch is sampled on (plugins/Nova.Client/Viewer/
-  // TerrainGrid.cs) against made-up surfaces: every sample, placed as the
-  // protocol places it (origin + rotation · (ix·s, h, iz·s)), lies on the
-  // surface; the rotation's columns are the grid's axes and right-handed.
+  // The quad lattice (plugins/Nova.Client/Viewer/QuadLattice.cs) the client
+  // builds stock's quads on, against stock's rule on made-up faces: a key's
+  // path and place on the cube, which quad a direction is in, quads meeting
+  // at their seams, stock's triangulation, and a ray from the centre meeting
+  // a quad. That KSP's quads are stock's own is checked in KSP
+  // (TestHooks's terrain_quads).
   static class TerrainCases {
-    // The worst distance of a sample, placed as the server places it, from
-    // the surface along its own direction, m; heights from `height`.
-    static double Worst(TerrainGrid g, Func<Vec3, double> surface, Func<int, double> height) {
-      Quat r = g.Rotation;
-      double worst = 0;
-      for (int i = 0; i < g.Count; i++) {
-        double h = height(i);
-        Vec3 at = g.Origin + r.Rotate(new Vec3((i % g.N) * g.Spacing, h, (i / g.N) * g.Spacing));
-        double off = Math.Abs(at.Length - surface(at * (1.0 / at.Length)));
-        if (!(off <= worst)) worst = off;
-      }
-      return worst;
+    // A face of a made-up lattice: its root rotation as columns (x, up, z).
+    sealed class Face {
+      public Vec3 X, Up, Z;
+      public Vec3 Rotate(Vec3 v) => X * v.X + Up * v.Y + Z * v.Z;
     }
 
-    static string OnSurface(string name, Vec3 centre, double radius, double spacing, Func<Vec3, double> surface, bool wide = true) {
-      TerrainGrid g = TerrainGrid.For(centre, radius, spacing);
-      if (g == null) return name + ": no grid";
-      // Seeded as Terrain.cs seeds it: the previous sample's height, the
-      // first from the centre's.
-      var heights = new double[g.Count];
-      double seed = surface(centre * (1.0 / centre.Length)) - centre.Length;
-      long calls = 0; Func<Vec3, double> counted = q => { calls++; return surface(q); };
-      for (int i = 0; i < g.Count; i++) seed = heights[i] = g.Height(i, counted, seed);
-      Console.WriteLine(Program.F("     {0}: {1:0.00} surface evaluations a sample", name, (double)calls / g.Count));
-      double worst = Worst(g, surface, i => heights[i]);
-      if (!(worst < 1e-3)) return Program.F("{0}: a sample {1:G4} m off the surface", name, worst);
-      if (!wide) return null;
-      // The same surface measured along the body's radius instead: on a wide
-      // patch the case tells the two apart.
-      double radial = Worst(g, surface, i => { Vec3 p = g.Foot(i); return surface(p * (1.0 / p.Length)) - p.Length; });
-      if (!(radial > 0.1)) return Program.F("{0}: radial heights are only {1:G4} m off, the case cannot tell them apart", name, radial);
+    static Face[] Faces() {
+      var faces = new Face[6];
+      for (int f = 0; f < 6; f++) {
+        Vec3 up = QuadLattice.RootAxes[f];
+        Vec3 x = Math.Abs(up.X) > 0.5 ? new Vec3(0, 0, up.X) : new Vec3(up.Y + up.Z, 0, 0);
+        faces[f] = new Face { X = x, Up = up, Z = x.Cross(up) };
+      }
+      return faces;
+    }
+
+    const double Radius = 600e3;
+
+    // Vertex k of a quad as stock places it on the cube: its plane position
+    // plus its root's rotation of the cache vertex, scaled.
+    static Vec3 OnCube(Face face, QuadKey key, int n, int k) {
+      Vec3 place = QuadLattice.PlanePosition(face.Up, face.Rotate, key);
+      QuadLattice.CacheVertex(n, k, out float x, out float z);
+      return place + face.Rotate(new Vec3(x, 0, z) * QuadLattice.Scale(key.Level));
+    }
+
+    public static string Lattice() {
+      Face[] faces = Faces();
+      Vec3[] ax = new Vec3[6], az = new Vec3[6];
+      for (int f = 0; f < 6; f++) { ax[f] = faces[f].X; az[f] = faces[f].Z; }
+      var rng = new Random(7);
+      const int level = 9, n = QuadLattice.StockSide;
+      for (int c = 0; c < 200; c++) {
+        var key = new QuadKey((uint)rng.Next(6), level, (uint)rng.Next(1 << level), (uint)rng.Next(1 << level));
+        // The path takes x's and y's bits, most significant first.
+        uint px = 0, py = 0;
+        foreach (int i in QuadLattice.Path(key)) { px = px * 2 + (uint)(i % 2); py = py * 2 + (uint)(i / 2); }
+        if (px != key.X || py != key.Y) return "the path of " + key + " is not its x and y";
+        // Stock's sum from the root is the quad's centre on the cube.
+        double side = 2.0 / (1 << level);
+        Face face = faces[key.Face];
+        Vec3 want = face.Up + face.X * (-1 + (key.X + 0.5) * side) + face.Z * (-1 + (key.Y + 0.5) * side);
+        Vec3 place = QuadLattice.PlanePosition(face.Up, face.Rotate, key);
+        if (!((place - want).Length < 1e-12)) return "the place of " + key + " is " + (place - want).Length + " off its centre";
+        // Its centre, and each of its interior vertices, are in it.
+        if (!QuadLattice.QuadOf(place * (1.0 / place.Length), ax, az, level, out QuadKey back) || !Same(back, key)) return "the centre of " + key + " is in " + back;
+        for (int k = 0; k < n * n; k++) {
+          int i = k % n, j = k / n;
+          if (i == 0 || j == 0 || i == n - 1 || j == n - 1) continue;
+          Vec3 v = OnCube(face, key, n, k);
+          if (!QuadLattice.QuadOf(v * (1.0 / v.Length), ax, az, level, out back) || !Same(back, key)) return "vertex " + k + " of " + key + " is in " + back;
+        }
+        // Its neighbour along x shares its edge: vertex (0, j) here is
+        // (n − 1, j) there (the cache runs against the face's axes), on
+        // the sphere within a millimetre at Kerbin's radius (the cache is
+        // single precision).
+        if (key.X + 1 < (1u << level)) {
+          var next = new QuadKey(key.Face, level, key.X + 1, key.Y);
+          for (int j = 0; j < n; j++) {
+            Vec3 a = OnCube(face, key, n, j * n), b = OnCube(face, next, n, j * n + n - 1);
+            double apart = (a * (1.0 / a.Length) - b * (1.0 / b.Length)).Length * Radius;
+            if (!(apart < 1e-3)) return Program.F("{0} and {1} are {2:G3} m apart at their seam", key, next, apart);
+          }
+        }
+      }
       return null;
     }
 
-    public static string Grid() {
-      // The axes: east, up, east × up as the rotation's columns, right-handed.
-      foreach (Vec3 c in new[] { new Vec3(600e3, 0, 0), new Vec3(1, 2, 3) * (600e3 / Math.Sqrt(14)), new Vec3(0, 0, 600e3), new Vec3(-3e5, 4e5, -1e5) }) {
-        TerrainGrid g = TerrainGrid.For(c, 300, 1);
-        Quat r = g.Rotation;
-        double err = (r.Rotate(new Vec3(1, 0, 0)) - g.East).Length + (r.Rotate(new Vec3(0, 1, 0)) - g.Up).Length + (r.Rotate(new Vec3(0, 0, 1)) - g.Back).Length;
-        if (!(err < 1e-12)) return Program.F("the rotation is not the grid's axes at {0}: {1:G4}", c, err);
-        if (!((g.Up - c * (1.0 / c.Length)).Length < 1e-12)) return "up is not out of the body at the centre";
-        if (!(Math.Abs(g.East.Cross(g.Up).Dot(g.Back) - 1) < 1e-12)) return "the axes are not right-handed";
-        // The disc is on the grid: its centre is the grid's middle.
-        Vec3 middle = g.Foot(0) + (g.East + g.Back) * ((g.N - 1) * g.Spacing / 2);
-        if (!((middle - c).Length < 1e-6)) return "the disc's centre is not the grid's middle";
-      }
-      if (TerrainGrid.For(Vec3.Zero, 10, 1) != null || TerrainGrid.For(new Vec3(1, 0, 0), double.NaN, 1) != null || TerrainGrid.For(new Vec3(1, 0, 0), 10, 0) != null)
-        return "a request that is not a disc gave a grid";
+    static bool Same(QuadKey a, QuadKey b) => a.Face == b.Face && a.Level == b.Level && a.X == b.X && a.Y == b.Y;
 
-      // A sphere above the body's radius, on a patch as wide as the server
-      // asks for (257 a side, 1 km apart) on a small body: heights measured
-      // along the grid's up, not the radius.
-      const double R = 200e3;
-      Vec3 at = new Vec3(0.3, -0.5, 0.8);
-      at = at * (R / at.Length);
-      string f = OnSurface("a sphere 5 km up", at, 128e3, 1000, q => R + 5000);
-      if (f != null) return f;
-      f = OnSurface("a sphere 5 km up, near a vessel", at, 150, 1, q => R + 5000, wide: false);
-      if (f != null) return f;
-      // A slope: the surface rises with latitude.
-      f = OnSurface("a slope", at, 20e3, 200, q => R + 2000 + 3000 * q.Z);
-      if (f != null) return f;
-      // A bump 3 km high, 10 km across, off the patch's centre.
-      Vec3 peak = (at * (1.0 / R) + new Vec3(0.02, 0.01, 0)) ;
-      peak = peak * (1.0 / peak.Length);
-      return OnSurface("a bump", at, 30e3, 250, q => {
-        double a = Math.Acos(Num.Clamp(q.Dot(peak), -1, 1)) * R;
-        return R + 1000 + 3000 * Math.Exp(-(a * a) / (5e3 * 5e3));
-      });
+    // Stock's triangulation: two triangles a cell, all wound one way, each
+    // inner edge shared by two triangles running it opposite ways and each
+    // edge of the quad's rim by one.
+    public static string Triangles() {
+      int n = QuadLattice.StockSide;
+      int[] t = QuadLattice.Triangles(n);
+      if (t.Length != (n - 1) * (n - 1) * 6) return "not two triangles a cell";
+      var edges = new Dictionary<(int, int), int>();
+      double first = 0;
+      for (int i = 0; i < t.Length; i += 3) {
+        // In the cache's plane (x, z): every triangle wound the same way.
+        double area = 0;
+        for (int e = 0; e < 3; e++) {
+          int a = t[i + e], b = t[i + (e + 1) % 3];
+          QuadLattice.CacheVertex(n, a, out float ax, out float az);
+          QuadLattice.CacheVertex(n, b, out float bx, out float bz);
+          area += (double)ax * bz - (double)bx * az;
+          edges[(a, b)] = edges.TryGetValue((a, b), out int c) ? c + 1 : 1;
+        }
+        if (i == 0) first = area;
+        if (!(area * first > 0)) return "triangle " + i / 3 + " is wound the other way";
+      }
+      int rim = 0;
+      foreach (var kv in edges) {
+        if (kv.Value != 1) return "an edge run twice the same way";
+        if (!edges.ContainsKey((kv.Key.Item2, kv.Key.Item1))) rim++;
+      }
+      if (rim != 4 * (n - 1)) return rim + " edges on the rim";
+      return null;
+    }
+
+    // A ray from the centre meets a quad on a bumpy surface at each of its
+    // vertices, at the plane of the triangle it passes through between
+    // them, and nowhere outside it.
+    public static string Ray() {
+      Face face = Faces()[2];
+      int n = QuadLattice.StockSide;
+      var key = new QuadKey(2, 9, 300, 17);
+      Func<Vec3, double> surface = d => Radius + 50 * Math.Sin(d.X * 4000) + 30 * Math.Cos(d.Z * 3000);
+      var v = new Vec3[n * n];
+      for (int k = 0; k < n * n; k++) { Vec3 c = OnCube(face, key, n, k); Vec3 d = c * (1.0 / c.Length); v[k] = d * surface(d); }
+      int[] t = QuadLattice.Triangles(n);
+      Vec3 centre = (v[0] + v[n * n - 1]) * 0.5;
+      for (int k = 0; k < n * n; k++) {
+        // A hair inside the quad from each vertex, toward its middle.
+        Vec3 d = v[k] + (centre - v[k]) * 1e-9;
+        double r = QuadLattice.RadiusAlong(d * (1.0 / d.Length), v, t);
+        if (!(Math.Abs(r - d.Length) < 1e-3)) return Program.F("at vertex {0}: {1} against {2}", k, r, d.Length);
+      }
+      for (int i = 0; i + 2 < t.Length; i += 3) {
+        Vec3 mid = (v[t[i]] + v[t[i + 1]] + v[t[i + 2]]) * (1.0 / 3.0);
+        double r = QuadLattice.RadiusAlong(mid * (1.0 / mid.Length), v, t);
+        if (!(Math.Abs(r - mid.Length) < 1e-3)) return Program.F("in triangle {0}: {1} against {2}", i / 3, r, mid.Length);
+      }
+      Vec3 outside = v[0] + (v[0] - centre) * 0.1;
+      if (!double.IsNaN(QuadLattice.RadiusAlong(outside * (1.0 / outside.Length), v, t))) return "met outside the quad";
+      return null;
     }
   }
 }

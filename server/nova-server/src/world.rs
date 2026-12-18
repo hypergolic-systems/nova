@@ -1461,6 +1461,11 @@ pub struct World {
     /// number of ticks' steps (architecture §6). Kept by the core as it
     /// ticks and saved, so that a load counts on as the saved game did.
     pub clock_anchor: (f64, u64),
+    /// The ground kept for the vessels (architecture §5.10): each body's
+    /// quads KSP sent, by lattice key, as it sent them; kept while a
+    /// vessel needs them and saved with the world, so that a vessel on the
+    /// ground is on it again at once after a load.
+    pub terrain: BTreeMap<(u32, crate::ground::QuadKey), std::sync::Arc<crate::ground::TerrainQuad>>,
 }
 
 impl World {
@@ -1478,6 +1483,7 @@ impl World {
             archive: BTreeMap::new(),
             kerbal_mass_kg: 0.0,
             clock_anchor: (0.0, 0),
+            terrain: BTreeMap::new(),
         }
     }
 

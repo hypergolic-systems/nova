@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 /// Friction and restitution of every collider (the spike's).
 const FRICTION: f64 = 0.8;
 const RESTITUTION: f64 = 0.0;
+/// How far the planet's centre of mass may be from the middle of its
+/// vessels before it is moved there, m ([`World::centre_planet`]): 10 km
+/// off, a resting vessel's ground is off by 2 µm/s.
+const PLANET_CENTRE_SLACK_M: f64 = 1000.0;
 /// A contact point counts as touching within this distance, m.
 const TOUCH_M: f64 = 0.01;
 /// `user_data` of a vessel's collider: this bit, the vessel's handle and
@@ -41,8 +45,8 @@ impl World {
         rapier.integration_parameters.num_solver_iterations = params.solver_iterations;
         // Rapier clamps every body to 400 m/s by default; orbits are faster.
         rapier.integration_parameters.normalized_max_linear_velocity = f64::MAX;
-        // The planet's centre is its centre of mass (its colliders carry
-        // none), so its surface moves at ω × r.
+        // The planet: its centre of mass is put where its vessels are
+        // ([`World::step`]), not at its centre.
         let planet = rapier.insert_body(RigidBodyBuilder::kinematic_position_based());
         World {
             params,
@@ -407,6 +411,37 @@ impl World {
         b.set_next_kinematic_position(Pose::from_parts(V3::ZERO, next.normalize()));
     }
 
+    /// Put the planet's centre of mass (it has no mass to speak of: a
+    /// kinematic body's only use for one is the point its velocity is
+    /// taken at) among its vessels, if it is more than
+    /// [`PLANET_CENTRE_SLACK_M`] from their middle. Rapier moves a kinematic
+    /// body over a step by the straight line its centre of mass travels
+    /// and a turn about it: at the centre of mass the ground's velocity is
+    /// exactly how it moves over the step, and a point `d` from it is off
+    /// by the turn's curvature, ω²·d·dt/2 (at the planet's centre, 600 km
+    /// from its surface, 0.5 mm/s at Kerbin's rate: a vessel at rest on it
+    /// crept at 2 mm/s and its support was off by 2 % of its weight). With
+    /// no vessels it stays where it was.
+    fn centre_planet(&mut self) {
+        let turn = *self.rapier.bodies[self.planet].rotation();
+        let (mut sum, mut n) = (V3::ZERO, 0.0);
+        for v in self.vessels.values() {
+            let at = turn.inverse() * self.rapier.bodies[v.body].center_of_mass();
+            if at.is_finite() {
+                sum += at;
+                n += 1.0;
+            }
+        }
+        if n == 0.0 {
+            return;
+        }
+        let middle = sum / n;
+        let b = &mut self.rapier.bodies[self.planet];
+        if (b.mass_properties().local_mprops.local_com - middle).length() > PLANET_CENTRE_SLACK_M {
+            b.set_additional_mass_properties(MassProperties::new(middle, 1.0, V3::ONE), false);
+        }
+    }
+
     /// Static scenery as a triangle mesh in body-fixed axes. A mesh Rapier
     /// cannot take (no triangles, an index out of range) is not added. An
     /// `id` already in use is replaced.
@@ -435,43 +470,43 @@ impl World {
         self.insert_ground(id, builder.position(Pose::from_translation(centre)));
     }
 
-    /// Terrain as a grid of heights: `nx` by `nz` points `spacing_m` apart,
-    /// `heights[iz * nx + ix]` along the local +Y of `origin_body_fixed`,
-    /// whose position is the grid's (0, 0) corner and whose +X and +Z the
-    /// grid's. A grid with fewer than 2 points a side, or heights that do
-    /// not fill it, is not added.
-    pub fn add_heightfield(
-        &mut self,
-        id: u64,
-        origin_body_fixed: (V3, Q),
-        heights: Vec<f64>,
-        nx: usize,
-        nz: usize,
-        spacing_m: f64,
-    ) {
+    /// A piece of terrain (one of a body's PQS quads, design §5.8) as a
+    /// triangle mesh in body-fixed axes. Each triangle is turned to face
+    /// away from the body's centre, and contacts on the mesh's internal
+    /// edges are taken along its faces (parry's `FIX_INTERNAL_EDGES`), so
+    /// that what slides over the ground does not catch where two of its
+    /// triangles meet. A mesh Rapier cannot take (no triangles, an index out
+    /// of range, a vertex that is not a number) is not added. An `id`
+    /// already in use is replaced.
+    pub fn add_terrain(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
         self.remove_ground(id);
-        if nx < 2
-            || nz < 2
-            || heights.len() != nx * nz
-            || spacing_m.is_nan()
-            || spacing_m <= 0.0
-            || heights.iter().any(|h| !h.is_finite())
+        if triangles.is_empty()
+            || vertices.is_empty()
+            || vertices.iter().any(|v| !v.is_finite())
+            || triangles.iter().flatten().any(|&i| i as usize >= vertices.len())
         {
             return;
         }
-        // Parry's grid: rows along z, columns along x, column-major,
-        // centred on its origin.
-        let mut data = vec![0.0; nx * nz];
-        for iz in 0..nz {
-            for ix in 0..nx {
-                data[iz + ix * nz] = heights[iz * nx + ix];
-            }
-        }
-        let (wx, wz) = ((nx - 1) as f64 * spacing_m, (nz - 1) as f64 * spacing_m);
-        let centre = Pose::from_parts(origin_body_fixed.0, origin_body_fixed.1)
-            * Pose::from_translation(V3::new(wx / 2.0, 0.0, wz / 2.0));
-        let shape = SharedShape::heightfield(parry_array(nz, nx, data), V3::new(wx, 1.0, wz));
-        self.insert_ground(id, ColliderBuilder::new(shape).position(centre));
+        let outward: Vec<[u32; 3]> = triangles
+            .into_iter()
+            .map(|[a, b, c]| {
+                let (pa, pb, pc) = (vertices[a as usize], vertices[b as usize], vertices[c as usize]);
+                let normal = (pb - pa).cross(pc - pa);
+                if normal.dot(pa + pb + pc) < 0.0 {
+                    [a, c, b]
+                } else {
+                    [a, b, c]
+                }
+            })
+            .collect();
+        // About its own centre, as scenery is (see `add_scenery`).
+        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
+        let local = vertices.into_iter().map(|v| v - centre).collect();
+        let flags = TriMeshFlags::ORIENTED | TriMeshFlags::FIX_INTERNAL_EDGES;
+        let Ok(builder) = ColliderBuilder::trimesh_with_flags(local, outward, flags) else {
+            return;
+        };
+        self.insert_ground(id, builder.position(Pose::from_translation(centre)));
     }
 
     /// Where a ray from `from` along the unit `direction`, both in the
@@ -514,6 +549,7 @@ impl World {
     /// lacks, are ignored.
     pub fn step(&mut self, inputs: &[VesselInput]) -> StepReport {
         let dt = self.params.dt;
+        self.centre_planet();
         for v in self.vessels.values_mut() {
             let b = &mut self.rapier.bodies[v.body];
             b.reset_forces(true);
@@ -861,14 +897,6 @@ fn progressive(parts: &[Part], over: &[(usize, f64)]) -> Vec<usize> {
         })
         .map(|&(j, _)| j)
         .collect()
-}
-
-fn parry_array(
-    nrows: usize,
-    ncols: usize,
-    data: Vec<f64>,
-) -> rapier3d_f64::parry::utils::Array2<f64> {
-    rapier3d_f64::parry::utils::Array2::new(nrows, ncols, data)
 }
 
 /// The contact filter: vessels kept apart do not collide; everything else

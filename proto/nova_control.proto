@@ -65,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 34;
+  PROTOCOL_VERSION_CURRENT = 35;
 }
 
 // ---------------------------------------------------------------------------
@@ -504,7 +504,7 @@ message Command {
     DevSetMotion dev_set_motion = 52;
     // The ground (architecture §5.10): what KSP sends of it, and a vessel
     // it finds below it.
-    TerrainPatch terrain_patch = 60;
+    TerrainQuads terrain_quads = 60;
     Scenery scenery = 61;
     BelowTerrain below_terrain = 62;
     // Crew, for shape only.
@@ -664,62 +664,93 @@ message DevSetMotion {
 // The server's physics needs the ground a vessel can touch before more of it
 // could arrive: for each vessel in its physics, the vessel's bounds swept
 // along its velocity over the ground and widened by its greatest
-// acceleration, over a horizon of the round trip plus a margin. Where that
-// reaches below the body's highest ground (BodyDef.highest_terrain_m) and
-// the server knows no ground, it asks (TerrainWanted), ahead of need; a
-// request not answered within 2 s is dropped and asked again if still
-// needed. A vessel that would reach ground the server does not have yet is
-// held where it is, turning with the body, until it arrives (a launch waits
-// for its pad's patch); nothing on it burns meanwhile. In flight above the
-// body's highest ground nothing is asked. On a body with an ocean the sea
-// is a plane at its radius, and the ground of a patch is the higher of its
-// heights and the sea (whether a point is under the sea is known only from
-// a patch: the client sends the sea floor like any terrain).
+// acceleration, over a horizon of the round trip plus a margin. The ground
+// is the triangles KSP draws and collides with: its PQS quads at the body's
+// finest subdivision (BodyDef.lattice). Where the sweep reaches below the
+// body's highest ground (BodyDef.highest_terrain_m) the server needs every
+// quad of the lattice under it; the quads it does not hold and has not
+// asked for it asks for (TerrainWanted), ahead of need. A request not
+// answered within 2 s is dropped and asked again if still needed. A quad is
+// kept while any vessel's sweep, widened by a margin, covers it, whatever
+// the camera does; a quad kept is never asked for again. A vessel that
+// would reach ground the server does not have yet is held where it is,
+// turning with the body, until it arrives (a launch waits for its pad's
+// quads); nothing on it burns meanwhile. In flight above the body's highest
+// ground nothing is asked. On a body with an ocean the sea is at its
+// radius, and the ground is the higher of the quads and the sea (a vertex
+// under the sea is raised to it; whether a point is under the sea is known
+// only from the quads: the client sends the sea floor like any terrain).
 //
 // Body-fixed axes are the body's own, turning with it: the protocol's frame
 // (+Z north) at the body's rotation angle zero, so that a point at latitude
 // `lat`, longitude `lon` and distance `r` from the centre is
 // r * (cos lat cos lon, cos lat sin lon, sin lat).
 
-// The server needs the ground's height over a disc of the body's surface:
-// every point within `radius_m` (along the surface) of the point under
-// `centre_body_fixed`. The client answers with one TerrainPatch carrying
-// `request_id`, sampled at `spacing_m`, covering the disc.
+// A body's quad lattice, as stock's PQS lays its quads (PQS.CreateQuads,
+// PQ.Subdivide): six faces of a cube of half-side 1 about the body's centre,
+// each split in four at every level down to `max_level`, the deepest stock
+// subdivides to (the terrain detail setting's). Face `f`'s quad (level L,
+// x, y), 0 <= x, y < 2^L, has its centre on the cube at
+// `centre + axis_x * u + axis_z * v` with u = (2x + 1) / 2^L - 1 and
+// v = (2y + 1) / 2^L - 1, and is 2 / 2^L a side; its points on the body are
+// those of the square seen from the body's centre. Body-fixed axes, unit
+// vectors: `axis_x` and `axis_z` are stock's face rotation applied to its
+// local +X and +Z.
+message QuadLattice {
+  uint32 max_level = 1;
+  repeated LatticeFace faces = 2;  // six, in stock's order (PQS.QI)
+}
+
+message LatticeFace {
+  Vec3d centre = 1;
+  Vec3d axis_x = 2;
+  Vec3d axis_z = 3;
+}
+
+// One quad of a body's lattice.
+message QuadKey {
+  uint32 face = 1;   // 0 to 5
+  uint32 level = 2;  // the lattice's max_level
+  uint32 x = 3;
+  uint32 y = 4;
+}
+
+// The server needs these quads of a body's lattice. The client answers with
+// TerrainQuads carrying `request_id` and every quad asked for.
 message TerrainWanted {
   uint32 request_id = 1;  // never zero, increasing
   uint32 body = 2;
-  Vec3d centre_body_fixed = 3;  // metres; on the body's radius
-  double radius_m = 4;
-  double spacing_m = 5;
+  repeated QuadKey quads = 3;
 }
 
-// The ground's height on a grid, from the body's surface (KSP: its PQS
-// terrain, the sea floor under water; the sea itself is the server's, a
-// plane at the body's radius on a body with an ocean). The grid's frame is `origin`
-// (body-fixed, metres) turned by `rotation` (grid axes to body-fixed): its
-// +Y is up, sample (ix, iz) is at (ix * spacing_m, heights[iz * nx + ix],
-// iz * spacing_m) in it. `request_id` is the TerrainWanted it answers, or 0
-// for a patch nobody asked for; a later patch for the same request replaces
-// it. Refused (STATUS_INVALID_ARGUMENT, nothing kept) when it is not a grid:
-// fewer than 2 or more than 1025 samples a side, `heights` not nx * nz long,
-// a spacing not above 0 or above 1000 m, a height or coordinate that is not
-// a number or is beyond 100 km; STATUS_UNKNOWN_TARGET for a body the server
-// does not know.
-message TerrainPatch {
+// Quads of a body's ground as KSP builds them (PQS.BuildQuad): for each, its
+// vertices, body-fixed, metres, and the triangles stock draws and collides
+// with between them, three indices each (its full triangulation, with no
+// stitching to a coarser neighbour: every quad the server holds is of the
+// finest level). The sea floor is sent as it is; the sea is the server's.
+// `request_id` is the TerrainWanted it answers, or 0 for quads nobody asked
+// for. Refused (STATUS_INVALID_ARGUMENT, nothing kept) when a quad is not of
+// the body's lattice at its finest level, has fewer than 3 or more than 4096
+// vertices, `triangles` not a multiple of 3 long or indexing past its
+// vertices, no triangles, or a vertex that is not a number or is more than
+// 100 km from the body's radius; STATUS_UNKNOWN_TARGET for a body the server
+// does not know or that has no lattice.
+message TerrainQuads {
   uint32 request_id = 1;
   uint32 body = 2;
-  Vec3d origin = 3;
-  Quatd rotation = 4;
-  uint32 nx = 5;
-  uint32 nz = 6;
-  double spacing_m = 7;
-  repeated double heights = 8;  // metres
+  repeated TerrainQuad quads = 3;
+}
+
+message TerrainQuad {
+  QuadKey key = 1;
+  repeated Vec3d vertices = 2;
+  repeated uint32 triangles = 3;
 }
 
 // A launch site's static colliders (the pad, the runway, buildings) as one
 // triangle mesh in the site's body's body-fixed axes, metres; sent once per
 // site. It replaces what the server had for the site. Scenery is not the
-// ground: the ground under and around it comes as TerrainPatch. Refused
+// ground: the ground under and around it comes as TerrainQuads. Refused
 // (STATUS_INVALID_ARGUMENT, nothing kept) for a coordinate that is not a
 // number, `triangles` not a multiple of 3 long or indexing past `vertices`,
 // no triangles, or more than 2^20 vertices or 2^21 triangles;
@@ -1363,6 +1394,9 @@ message BodyDef {
   // refused.
   optional bool ocean = 12;
   optional double highest_terrain_m = 13;
+  // How the body's ground is divided into quads (KSP: its PQS); unset for a
+  // body with no terrain, where the server asks for none.
+  QuadLattice lattice = 14;
   // No air: each body's atmosphere is Nova's (data/Bodies, read by the
   // server), never KSP's.
 }

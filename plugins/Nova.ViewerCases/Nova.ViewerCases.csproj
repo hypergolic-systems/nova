@@ -30,7 +30,7 @@
     <Compile Include="../Nova.Client/Viewer/Realtime.cs" Link="Client/Realtime.cs" />
     <Compile Include="../Nova.Client/Viewer/Prediction.cs" Link="Client/Prediction.cs" />
     <Compile Include="../Nova.Client/Viewer/Warp.cs" Link="Client/Warp.cs" />
-    <Compile Include="../Nova.Client/Viewer/TerrainGrid.cs" Link="Client/TerrainGrid.cs" />
+    <Compile Include="../Nova.Client/Viewer/QuadLattice.cs" Link="Client/QuadLattice.cs" />
     <Compile Include="../Nova.Client/Generated/nova_realtime.cs" Link="Client/nova_realtime.cs" />
   </ItemGroup>
 

@@ -196,6 +196,8 @@ namespace Nova.Client {
           // the ground (Terrain.cs).
           Ocean = body.ocean,
           HighestTerrainM = NovaClient.HighestTerrain(body),
+          // How its ground is divided into quads (StockQuads.cs).
+          Lattice = StockQuads.LatticeOf(body),
           // No air: each body's atmosphere is Nova's (data/Bodies), never KSP's.
         };
         if (def.Parent >= 0) {

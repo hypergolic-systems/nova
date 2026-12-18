@@ -346,6 +346,19 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         editor_craft: world.editor.as_ref().map(CraftDoc::to_proto),
         clock_anchor_ut: world.clock_anchor.0,
         clock_anchor_ticks: world.clock_anchor.1,
+        terrain: world
+            .terrain
+            .iter()
+            .map(|((body, k), q)| pb::GroundQuad {
+                body: *body,
+                face: k.face,
+                level: k.level,
+                x: k.x,
+                y: k.y,
+                vertices: q.vertices.iter().flatten().copied().collect(),
+                triangles: q.triangles.iter().flatten().copied().collect(),
+            })
+            .collect(),
         crew: crew_to_proto(world),
         science_archive: Some(pb::ScienceArchive {
             records: world
@@ -824,6 +837,20 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     world.ut = ut;
     world.clock_anchor = (finite(file.clock_anchor_ut, "clock anchor")?, file.clock_anchor_ticks);
     world.scene = scene_from_i32(game.scene);
+    // The ground kept: each quad a mesh (whether it is of its body's
+    // lattice the physics' checks do not ask again: it was checked when
+    // KSP sent it).
+    for g in &file.terrain {
+        let key = crate::ground::QuadKey { face: g.face, level: g.level, x: g.x, y: g.y };
+        if g.vertices.len() % 3 != 0 || g.triangles.len() % 3 != 0 || g.vertices.iter().any(|x| !x.is_finite()) || g.triangles.iter().any(|&i| i as usize >= g.vertices.len() / 3) {
+            return invalid(format!("the ground's quad {key:?} of body {} is not a mesh", g.body));
+        }
+        let quad = crate::ground::TerrainQuad {
+            vertices: g.vertices.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect(),
+            triangles: g.triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+        };
+        world.terrain.insert((g.body, key), std::sync::Arc::new(quad));
+    }
     let mut part_ids = BTreeSet::new();
     let mut unclassified = Vec::new();
     for pv in &file.vessels {

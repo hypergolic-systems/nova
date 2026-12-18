@@ -232,6 +232,9 @@ namespace Nova.Client {
         // `lon` (degrees) also the surface there both ways: as a patch
         // samples it and as stock's TerrainAltitude has it.
         case "terrain": return HookTerrain(args);
+        // Every finest-level quad stock has built against the same quad
+        // built as the server is sent it (StockQuads.cs).
+        case "terrain_quads": return HookTerrainQuads();
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
         case "tracking": return HookTracking();
@@ -367,14 +370,12 @@ namespace Nova.Client {
         ["wanted"] = t.Wanted,
         ["answered"] = t.Answered,
         ["unanswerable"] = t.Unanswerable,
-        ["superseded"] = t.Superseded,
         ["queued"] = terrainJobs.Count,
         ["spread_over_frames"] = t.SpreadOverFrames,
-        ["samples"] = t.Samples,
-        ["evaluations"] = t.Evaluations,
+        ["quads"] = t.Quads,
         ["last_ms"] = t.LastMs,
         ["last_frames"] = t.LastFrames,
-        ["last_samples"] = t.LastSamples,
+        ["last_quads"] = t.LastQuads,
         ["longest_frame_ms"] = t.LongestFrameMs,
         ["scenery_looks"] = t.SceneryLooks,
         ["scenery_sent"] = t.ScenerySent,
@@ -391,12 +392,59 @@ namespace Nova.Client {
         double lat = Convert.ToDouble(latArg, inv), lon = Convert.ToDouble(lonArg, inv);
         double la = lat * Math.PI / 180.0, lo = lon * Math.PI / 180.0;
         var dir = new Viewer.Vec3(Math.Cos(la) * Math.Cos(lo), Math.Cos(la) * Math.Sin(lo), Math.Sin(la));
-        answer["sampled_m"] = SurfaceRadius(body, dir) - body.Radius;
+        answer["pqs_m"] = SurfaceRadius(body, dir) - body.Radius;
+        answer["ground_m"] = GroundRadius(body, dir) - body.Radius;
         answer["stock_m"] = body.TerrainAltitude(lat, lon, true);
         answer["highest_terrain_m"] = HighestTerrain(body);
         answer["radius_max_m"] = body.pqsController != null ? body.pqsController.radiusMax - body.pqsController.radius : 0.0;
       }
       return answer;
+    }
+
+    // Each finest-level quad stock has built (and not subdivided) on any
+    // body, against the one StockQuads builds under the same key: whether
+    // its place on the cube and its matrix are stock's to the bit, and how
+    // far its vertices are from stock's: the quad's shape (each vertex from
+    // its first, in the quad's own frame, where stock keeps them), and each
+    // vertex where stock's quad origin (PQ.positionPlanet) puts it.
+    object HookTerrainQuads() {
+      int compared = 0, placeExact = 0, matrixExact = 0;
+      double shape = 0.0, absolute = 0.0, radial = 0.0;
+      var keys = new List<object>();
+      foreach (PQ q in UnityEngine.Object.FindObjectsOfType<PQ>()) {
+        PQS pqs = q.sphereRoot;
+        if (pqs == null || q.quadRoot == null || !q.isBuilt || q.isSubdivided || q.verts == null || q.subdivision != StockQuads.MaxLevel(pqs)) continue;
+        int face = Array.IndexOf(pqs.quads, q.quadRoot);
+        if (face < 0) continue;
+        Vector3d ax = q.quadRoot.planeRotation * Vector3d.right, az = q.quadRoot.planeRotation * Vector3d.forward;
+        double cells = 1 << q.subdivision;
+        uint x = (uint)Math.Floor((Vector3d.Dot(q.positionPlanePosition, ax) + 1.0) / 2.0 * cells);
+        uint y = (uint)Math.Floor((Vector3d.Dot(q.positionPlanePosition, az) + 1.0) / 2.0 * cells);
+        var key = new Viewer.QuadKey((uint)face, (uint)q.subdivision, x, y);
+        Vector3d[] mine = StockQuads.VerticesOf(pqs, key, out string why);
+        if (mine == null) throw new InvalidOperationException("quad " + key + " cannot be built: " + why);
+        StockQuads.Place(pqs, key, out Vector3d place, out Matrix4x4 matrix);
+        compared++;
+        if (place == q.positionPlanePosition) placeExact++;
+        if (matrix == q.quadMatrix) matrixExact++;
+        for (int k = 0; k < mine.Length && k < q.verts.Length; k++) {
+          Vector3d theirs = (Vector3d)q.verts[k] - (Vector3d)q.verts[0];
+          shape = Math.Max(shape, ((mine[k] - mine[0]) - theirs).magnitude);
+          Vector3d at = q.positionPlanet + (Vector3d)q.verts[k];
+          absolute = Math.Max(absolute, (mine[k] - at).magnitude);
+          radial = Math.Max(radial, Math.Abs(mine[k].magnitude - at.magnitude));
+        }
+        if (keys.Count < 8) keys.Add(pqs.name + " " + key);
+      }
+      return new Dictionary<string, object> {
+        ["compared"] = compared,
+        ["place_exact"] = placeExact,
+        ["matrix_exact"] = matrixExact,
+        ["shape_m"] = shape,
+        ["absolute_m"] = absolute,
+        ["radial_m"] = radial,
+        ["some"] = keys,
+      };
     }
 
     // Every vessel KSP holds, whatever the server knows of it: the scene's

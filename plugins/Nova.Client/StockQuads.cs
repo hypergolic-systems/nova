@@ -1,0 +1,176 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using Nova.Client.Viewer;
+using UnityEngine;
+using P = Nova.Protocol.Control;
+
+namespace Nova.Client {
+
+  // Stock's terrain quads, built as stock builds them (specs/architecture.md
+  // §5.10, D33; the steps are Viewer/QuadLattice.cs's), anywhere on a body,
+  // whether or not the camera has built them:
+  //
+  // - the body's lattice: its PQS's deepest subdivision, by stock's own rule
+  //   from the terrain detail preset (PQS.StartSphere), and its six root
+  //   quads' rotations (PQS.CreateQuads, PQ.SetupQuad: FromToRotation(up,
+  //   axis), single precision; the live roots' when the sphere has them);
+  // - a quad's place on the cube, added up from its root as PQ.Subdivide
+  //   adds it (QuaternionD · Vector3d, the same sums in the same order),
+  //   and its matrix, Matrix4x4.TRS of that place, the root's rotation and
+  //   its scale (PQ.SetupQuad), in single precision as stock's is;
+  // - each vertex: the matrix applied to the cache's vertex (PQS.cacheVerts),
+  //   its direction (Vector3d.normalized), and its height from the PQS's
+  //   mods as PQS.BuildQuad runs them: OnQuadPreBuild for the quad first
+  //   (some mods, the flattened areas and decals round the space centre,
+  //   act only on the quads near them), then OnVertexBuildHeight for each
+  //   vertex, from the PQS's radius, with no scatter.
+  //
+  // What stock then keeps is the same vertex in single precision about the
+  // quad's own origin: a quad here is stock's to that precision (centimetres
+  // on Kerbin's radius; TestHooks's terrain_quads measures it against the
+  // quads stock has built).
+  //
+  // Body-fixed axes are the protocol's: the PQS's own with Y and Z swapped.
+  static class StockQuads {
+    // What a PQS's lattice is, worked out once per sphere.
+    sealed class Lattice {
+      public int MaxLevel;
+      public QuaternionD[] Rotations = new QuaternionD[6];
+      public Vec3[] AxisX = new Vec3[6], AxisZ = new Vec3[6];
+      public Action<PQS.VertexBuildData, bool> VertexHeight;
+      public Action<PQ> PreBuild;
+    }
+    static readonly Dictionary<PQS, Lattice> lattices = new Dictionary<PQS, Lattice>();
+    static PQ scratch;
+
+    static readonly MethodInfo VertexHeightMethod = typeof(PQS).GetMethod("Mod_OnVertexBuildHeight", BindingFlags.NonPublic | BindingFlags.Instance);
+    static readonly MethodInfo PreBuildMethod = typeof(PQS).GetMethod("Mod_OnQuadPreBuild", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    // The deepest subdivision of a PQS, as PQS.StartSphere sets it: the
+    // terrain detail preset's, with stock's bounds on it.
+    public static int MaxLevel(PQS pqs) {
+      int min = pqs.minLevel, max = pqs.maxLevel;
+      if (PQSCache.PresetList != null) {
+        PQSCache.PQSSpherePreset preset = PQSCache.PresetList.GetPreset(pqs.gameObject.name);
+        if (preset != null) {
+          min = preset.minSubdivision;
+          max = preset.maxSubdivision;
+        }
+      }
+      min = Math.Min(min, max - 1);
+      min = Math.Max(min, 2);
+      return Math.Max(max, min + 1);
+    }
+
+    static Lattice Of(PQS pqs) {
+      if (lattices.TryGetValue(pqs, out Lattice l)) return l;
+      l = new Lattice { MaxLevel = MaxLevel(pqs) };
+      for (int f = 0; f < 6; f++) {
+        PQ root = pqs.quads != null && pqs.quads.Length == 6 ? pqs.quads[f] : null;
+        Vector3d axis = new Vector3d(QuadLattice.RootAxes[f].X, QuadLattice.RootAxes[f].Y, QuadLattice.RootAxes[f].Z);
+        l.Rotations[f] = root != null ? root.planeRotation : (QuaternionD)Quaternion.FromToRotation(Vector3.up, axis.normalized);
+        l.AxisX[f] = V(l.Rotations[f] * Vector3d.right);
+        l.AxisZ[f] = V(l.Rotations[f] * Vector3d.forward);
+      }
+      if (VertexHeightMethod != null) l.VertexHeight = (Action<PQS.VertexBuildData, bool>)Delegate.CreateDelegate(typeof(Action<PQS.VertexBuildData, bool>), pqs, VertexHeightMethod, false);
+      if (PreBuildMethod != null) l.PreBuild = (Action<PQ>)Delegate.CreateDelegate(typeof(Action<PQ>), pqs, PreBuildMethod, false);
+      lattices[pqs] = l;
+      return l;
+    }
+
+    static Vec3 V(Vector3d v) => new Vec3(v.x, v.y, v.z);
+    static Vector3d D(Vec3 v) => new Vector3d(v.X, v.Y, v.Z);
+    static P.Vec3d Swap(Vec3 v) => new P.Vec3d { X = v.X, Y = v.Z, Z = v.Y };
+
+    // The body's lattice for the install report (BodyDef.lattice), in the
+    // protocol's body-fixed axes; null for a body with no terrain.
+    public static P.QuadLattice LatticeOf(CelestialBody body) {
+      PQS pqs = body.pqsController;
+      if (pqs == null) return null;
+      Lattice l = Of(pqs);
+      var out_ = new P.QuadLattice { MaxLevel = (uint)l.MaxLevel };
+      for (int f = 0; f < 6; f++) out_.Faces.Add(new P.LatticeFace { Centre = Swap(QuadLattice.RootAxes[f]), AxisX = Swap(l.AxisX[f]), AxisZ = Swap(l.AxisZ[f]) });
+      return out_;
+    }
+
+    // The finest quad a body-fixed direction is in.
+    public static bool KeyOf(CelestialBody body, Vec3 bodyFixed, out QuadKey key) {
+      key = default(QuadKey);
+      PQS pqs = body.pqsController;
+      if (pqs == null) return false;
+      Lattice l = Of(pqs);
+      return QuadLattice.QuadOf(new Vec3(bodyFixed.X, bodyFixed.Z, bodyFixed.Y), l.AxisX, l.AxisZ, l.MaxLevel, out key);
+    }
+
+    // The quad's place on the cube and its matrix, as stock's PQ has them.
+    public static bool Place(PQS pqs, QuadKey key, out Vector3d planePosition, out Matrix4x4 matrix) {
+      Lattice l = Of(pqs);
+      QuaternionD rot = l.Rotations[key.Face % 6];
+      Vector3d root = D(QuadLattice.RootAxes[key.Face % 6]).normalized;
+      planePosition = D(QuadLattice.PlanePosition(V(root), v => V(rot * D(v)), key));
+      Vector3d scale = Vector3d.one * QuadLattice.Scale(key.Level);
+      matrix = Matrix4x4.TRS(planePosition, rot, scale);
+      return QuadLattice.IsFinest(key, l.MaxLevel);
+    }
+
+    // The quad's vertices in the PQS's own frame, m from the centre; null
+    // (with why) for a key not of the finest level, or a vertex that is not
+    // a number.
+    public static Vector3d[] VerticesOf(PQS pqs, QuadKey key, out string why) {
+      why = null;
+      Lattice l = Of(pqs);
+      if (l.VertexHeight == null || l.PreBuild == null) { why = "stock's PQS has no Mod_OnVertexBuildHeight or Mod_OnQuadPreBuild"; return null; }
+      if (!Place(pqs, key, out Vector3d planePosition, out Matrix4x4 matrix)) { why = "not a quad of the finest level, " + l.MaxLevel; return null; }
+      if (scratch == null) {
+        var go = new GameObject("Nova terrain quad");
+        UnityEngine.Object.DontDestroyOnLoad(go);
+        go.SetActive(false);
+        scratch = go.AddComponent<PQ>();
+      }
+      scratch.sphereRoot = pqs;
+      scratch.subdivision = (int)key.Level;
+      scratch.positionPlanePosition = planePosition;
+      scratch.positionPlanetRelative = planePosition.normalized;
+      scratch.plane = (PQS.QuadPlane)(key.Face % 6);
+      l.PreBuild(scratch);
+      int n = PQS.cacheSideVertCount;
+      Vector3[] cache = PQS.cacheVerts != null && PQS.cacheVerts.Length == n * n ? PQS.cacheVerts : null;
+      var data = new PQS.VertexBuildData { buildQuad = scratch, allowScatter = false, gnomonicPlane = scratch.plane };
+      var vertices = new Vector3d[n * n];
+      for (int k = 0; k < n * n; k++) {
+        Vector3 c;
+        if (cache != null) c = cache[k];
+        else {
+          QuadLattice.CacheVertex(n, k, out float x, out float z);
+          c = new Vector3(x, 0f, z);
+        }
+        data.globalV = matrix.MultiplyPoint3x4(c);
+        data.directionFromCenter = data.globalV.normalized;
+        data.vertHeight = pqs.radius;
+        data.vertIndex = k;
+        l.VertexHeight(data, false);
+        Vector3d v = data.directionFromCenter * data.vertHeight;
+        if (!QuadLattice.Finite(V(v))) { why = "vertex " + k + " is not a number"; return null; }
+        vertices[k] = v;
+      }
+      return vertices;
+    }
+
+    // The quad as the server takes it (TerrainQuad), body-fixed; null (with
+    // why) where it cannot be built.
+    public static P.TerrainQuad Build(CelestialBody body, QuadKey key, out string why) {
+      why = null;
+      PQS pqs = body.pqsController;
+      if (pqs == null) { why = body.bodyName + " has no terrain"; return null; }
+      Vector3d[] vertices = VerticesOf(pqs, key, out why);
+      if (vertices == null) return null;
+      var quad = new P.TerrainQuad { Key = new P.QuadKey { Face = key.Face, Level = key.Level, X = key.X, Y = key.Y } };
+      foreach (Vector3d v in vertices) quad.Vertices.Add(Swap(V(v)));
+      int[] t = QuadLattice.Triangles(PQS.cacheSideVertCount);
+      quad.Triangles = new uint[t.Length];
+      for (int i = 0; i < t.Length; i++) quad.Triangles[i] = (uint)t[i];
+      return quad;
+    }
+  }
+}

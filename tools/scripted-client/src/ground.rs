@@ -7,16 +7,17 @@
 //! site's altitude, and beyond it a sea floor [`SEA_FLOOR_M`] under the
 //! water, so that the sea (the server's, at the body's radius) is the
 //! surface there; on a body with none it is the plateau and, elsewhere,
-//! ground at the body's radius. Heights follow the sphere: a patch's grid is
-//! a plane tangent at its centre, and each sample is lowered by how far the
-//! plane stands off the sphere there.
+//! ground at the body's radius. It is answered as KSP answers: each quad
+//! of the body's lattice asked for, built as stock builds one
+//! (`nova_server::ground::build_quad`: stock's vertices along the lattice's
+//! directions, each on the synthetic ground, and stock's triangles).
 //!
 //! Each launch site's scenery ([`site_scenery`]) is a square slab, its top
 //! at the site's altitude, [`PAD_HALF_M`] each way and [`PAD_DEPTH_M`]
 //! thick, sunk into the plateau: a flight starts from a pad that came over
 //! the protocol, as KSP sends its launch site's colliders.
 
-use nova_physics::{Q, V3};
+use nova_physics::V3;
 use nova_proto::control as cp;
 use nova_server::catalog::LaunchSite;
 
@@ -52,47 +53,26 @@ pub fn height(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
     }
 }
 
-/// KSP's answer to `w`: a grid tangent at the disc's centre, east along +X
-/// and up along +Y, at the spacing asked, each sample the synthetic
-/// ground's height (as the plane stands off the sphere there). `None` for a
-/// body that is not in `bodies` or a disc that is not one.
-pub fn patch(w: &cp::TerrainWanted, bodies: &nova_sim::Ephemeris, sites: &[LaunchSite]) -> Option<cp::TerrainPatch> {
+/// KSP's answer to `w`: every quad asked for, built on the synthetic
+/// ground. `None` for a body that is not in `bodies` or has no lattice.
+pub fn quads(w: &cp::TerrainWanted, bodies: &nova_sim::Ephemeris, sites: &[LaunchSite]) -> Option<cp::TerrainQuads> {
     let body = bodies.bodies().iter().find(|b| b.id.0 == w.body)?;
-    let c = w.centre_body_fixed.as_ref().map(|c| V3::new(c.x, c.y, c.z))?;
-    if !(c.length() > 0.0 && w.spacing_m > 0.0 && w.radius_m > 0.0) {
-        return None;
-    }
-    let up_c = c.normalize();
-    let east = V3::Z.cross(up_c).try_normalize().unwrap_or(V3::Y);
-    let back = east.cross(up_c);
-    // Grid +Y up, then +X turned about up onto east (+Z is then east × up).
-    let lift = Q::from_rotation_arc(V3::Y, up_c);
-    let x = lift * V3::X;
-    let angle = x.cross(east).dot(up_c).atan2(x.dot(east));
-    let rotation = (Q::from_axis_angle(up_c, angle) * lift).normalize();
-    let n = ((2.0 * w.radius_m / w.spacing_m).ceil() as u32 + 1).clamp(2, 1025);
-    let half = (n - 1) as f64 * w.spacing_m / 2.0;
-    let origin = c - east * half - back * half;
-    let grid_x = rotation * V3::X;
-    let grid_z = rotation * V3::Z;
-    let mut heights = Vec::with_capacity((n * n) as usize);
-    for iz in 0..n {
-        for ix in 0..n {
-            let on_plane = origin + grid_x * (ix as f64 * w.spacing_m) + grid_z * (iz as f64 * w.spacing_m);
-            let off_sphere = on_plane.length() - body.radius;
-            heights.push(height(body, sites, on_plane.normalize()) - off_sphere);
-        }
-    }
-    Some(cp::TerrainPatch {
-        request_id: w.request_id,
-        body: w.body,
-        origin: Some(cp::Vec3d { x: origin.x, y: origin.y, z: origin.z }),
-        rotation: Some(cp::Quatd { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w }),
-        nx: n,
-        nz: n,
-        spacing_m: w.spacing_m,
-        heights,
-    })
+    let lattice = body.surface.lattice.as_ref()?;
+    let radius_at = |d: V3| body.radius + height(body, sites, d);
+    let quads = w
+        .quads
+        .iter()
+        .map(|k| {
+            let key = nova_server::ground::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y };
+            let q = nova_server::ground::build_quad(lattice, key, &radius_at);
+            cp::TerrainQuad {
+                key: Some(k.clone()),
+                vertices: q.vertices.iter().map(|v| cp::Vec3d { x: v[0], y: v[1], z: v[2] }).collect(),
+                triangles: q.triangles.iter().flatten().copied().collect(),
+            }
+        })
+        .collect();
+    Some(cp::TerrainQuads { request_id: w.request_id, body: w.body, quads })
 }
 
 /// A launch site's pad as KSP sends its colliders (`Scenery`): a square
@@ -118,6 +98,12 @@ pub fn site_scenery(body: &nova_sim::Body, site: &LaunchSite) -> cp::Scenery {
         triangles.extend([a, b, c, a, c, d]);
     }
     cp::Scenery { site: site.name.clone(), vertices, triangles }
+}
+
+/// A body's quad lattice as KSP reports it (`BodyDef.lattice`).
+pub fn lattice_to_proto(l: &nova_sim::QuadLattice) -> cp::QuadLattice {
+    let v = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    cp::QuadLattice { max_level: l.max_level, faces: l.faces.iter().map(|f| cp::LatticeFace { centre: v(f.centre), axis_x: v(f.axis_x), axis_z: v(f.axis_z) }).collect() }
 }
 
 /// The body table as KSP reports it in `ReportInstall`, from `bodies`:
@@ -150,6 +136,7 @@ pub fn body_table(bodies: &nova_sim::Ephemeris) -> Vec<cp::BodyDef> {
             }),
             ocean: Some(b.surface.ocean),
             highest_terrain_m: Some(b.surface.highest_m),
+            lattice: b.surface.lattice.as_ref().map(lattice_to_proto),
         })
         .collect()
 }
@@ -162,27 +149,28 @@ mod tests {
         nova_sim::fixtures::kerbol_bodies().into_iter().find(|b| b.id.0 == 1).unwrap()
     }
 
-    /// Every sample of a patch lies on the synthetic ground: its radius in
-    /// the body's frame is the radius plus the ground's height there.
+    /// Every vertex of a quad the scripted client sends lies on the
+    /// synthetic ground, and the server takes the quad as one of the body's.
     #[test]
-    fn a_patch_follows_the_sphere() {
+    fn quads_lie_on_the_ground() {
         let ephemeris = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
         let sites = nova_server::catalog::Catalog::builtin().sites().to_vec();
         let k = kerbin();
+        let lattice = k.surface.lattice.unwrap();
         let s = &sites[0];
-        for (offset, radius) in [(0.0, 400.0), (0.0005, 2000.0), (0.01, 1500.0)] {
-            let c = up(s.latitude + offset, s.longitude) * k.radius;
-            let w = cp::TerrainWanted { request_id: 1, body: 1, centre_body_fixed: Some(cp::Vec3d { x: c.x, y: c.y, z: c.z }), radius_m: radius, spacing_m: 8.0 };
-            let p = patch(&w, &ephemeris, &sites).unwrap();
-            let o = p.origin.unwrap();
-            let r = p.rotation.unwrap();
-            let (origin, rot) = (V3::new(o.x, o.y, o.z), Q::from_xyzw(r.x, r.y, r.z, r.w));
-            for (i, h) in p.heights.iter().enumerate().step_by(97) {
-                let (ix, iz) = ((i as u32 % p.nx) as f64, (i as u32 / p.nx) as f64);
-                let at = origin + rot * V3::new(ix * p.spacing_m, *h, iz * p.spacing_m);
+        for offset in [0.0, 0.0005, 0.01] {
+            let key = nova_server::ground::quad_of(&lattice, up(s.latitude + offset, s.longitude)).unwrap();
+            let w = cp::TerrainWanted { request_id: 1, body: 1, quads: vec![cp::QuadKey { face: key.face, level: key.level, x: key.x, y: key.y }] };
+            let t = quads(&w, &ephemeris, &sites).unwrap();
+            assert_eq!(t.quads.len(), 1);
+            let q = &t.quads[0];
+            for v in &q.vertices {
+                let at = V3::new(v.x, v.y, v.z);
                 let want = k.radius + height(&k, &sites, at.normalize());
-                assert!((at.length() - want).abs() < 1e-3, "{} against {want}", at.length());
+                assert!((at.length() - want).abs() < 1e-6, "{} against {want}", at.length());
             }
+            let quad_in = nova_server::ground::QuadIn { key: Some(key), vertices: q.vertices.iter().map(|v| [v.x, v.y, v.z]).collect(), triangles: q.triangles.clone() };
+            assert!(nova_server::ground::check_quad(&lattice, k.radius, &quad_in).is_ok());
         }
     }
 
@@ -200,5 +188,6 @@ mod tests {
         assert!(height(&k, &sites, up(s.latitude + 0.5, s.longitude)) < 0.0);
         let table = body_table(&nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()));
         assert!(table.iter().all(|b| b.ocean.is_some() && b.highest_terrain_m.is_some()));
+        assert!(table.iter().filter(|b| b.highest_terrain_m.unwrap() > 0.0).all(|b| b.lattice.is_some()), "a body with terrain has a lattice");
     }
 }

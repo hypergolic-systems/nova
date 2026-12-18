@@ -12,12 +12,16 @@ namespace Nova.Client {
   // §5.10, D33; design 2026-12-17 server physics §5.8; proto/nova_control
   // .proto, "The ground"):
   //
-  // - TerrainWanted is answered with a TerrainPatch: the body's PQS surface
-  //   on the grid the request describes (Viewer/TerrainGrid.cs: tangent at
-  //   the disc's centre, each height along the grid's up). A request is
-  //   sampled a share at a time, at most SampleBudgetMs of each frame, and
-  //   sent when whole; one that took more than a frame says so in the log.
-  //   A queued request a newer one covers is dropped.
+  // - TerrainWanted is answered with TerrainQuads: each quad of the body's
+  //   lattice asked for, built as stock's PQS builds it (PQS.BuildQuad, the
+  //   steps in Viewer/QuadLattice.cs): its place on the cube-sphere added up
+  //   as PQ.Subdivide adds it, stock's float matrix and cache vertices, and
+  //   each vertex's height from the PQS's own mods, run as BuildQuad runs
+  //   them (OnQuadPreBuild for the quad, then OnVertexBuildHeight a vertex),
+  //   so that a quad is the one stock draws there whether or not the camera
+  //   has built it. A request is built a quad at a time, at most
+  //   BuildBudgetMs of each frame, and sent when whole; a vertex that is not
+  //   a number refuses the request (logged), never sends it.
   // - Each launch site's static colliders (the pad, the runway, the
   //   buildings: KSC's scenery, not the terrain) go as one Scenery mesh:
   //   looked for once a second while a vessel or the camera is near the
@@ -26,18 +30,11 @@ namespace Nova.Client {
   //   entered near it, and sent whenever the set differs from the last sent
   //   (a later Scenery replaces the earlier one).
   // - BelowTerrain: a vessel of the server's that the newest snapshot puts
-  //   wholly more than BelowTerrainM under its PQS surface, in two
+  //   wholly more than BelowTerrainM under its ground (the quads, built
+  //   as for the server and kept for a while), in two
   //   snapshots running, has gone through the ground; the server destroys
   //   it (KSP is the backstop). Judged from the server's own state at its
   //   tick, never from what is drawn (extrapolated or predicted).
-  //
-  // The height is PQS.GetSurfaceHeight, the function stock's own terrain
-  // altitude (CelestialBody.TerrainAltitude) and its quad builder use: the
-  // same mods, in the same order, as built every vertex KSP draws. The
-  // drawn surface is that function at the quads' vertices with flat
-  // triangles between them; a sample is exact at its point. PQS works from
-  // its mods' setup, not from any quad built near the camera, so a patch
-  // can be sampled anywhere on the body.
   //
   // Body-fixed axes are the protocol's: +Z north, the prime meridian on +X,
   // a point at latitude φ and longitude λ along (cos φ cos λ, cos φ sin λ,
@@ -45,8 +42,8 @@ namespace Nova.Client {
   // The PQS's own local axes are those with Y and Z swapped
   // (CelestialBody.GetRelSurfaceNVector).
   public sealed partial class NovaClient {
-    // The most of a frame spent sampling terrain, ms.
-    const double SampleBudgetMs = 6.0;
+    // The most of a frame spent building terrain quads, ms.
+    const double BuildBudgetMs = 6.0;
     // How far below the ground a vessel must be to be reported, m.
     const double BelowTerrainM = 2.0;
     // A vessel reported below the ground is not reported again sooner, s
@@ -62,14 +59,12 @@ namespace Nova.Client {
     // are on it too and are left out.
     const int SceneryLayer = 15;
 
-    // A request being sampled.
+    // A request being built.
     sealed class TerrainJob {
       public P.TerrainWanted Wanted;
       public CelestialBody Body;
-      public TerrainGrid Grid;
-      public double[] Heights;
+      public P.TerrainQuads Answer;
       public int Next;
-      public double Seed;
       public int Frames;
       public double Ms;
     }
@@ -97,13 +92,14 @@ namespace Nova.Client {
     readonly Dictionary<uint, float> belowReported = new Dictionary<uint, float>();
     readonly Dictionary<uint, ulong> belowAtTick = new Dictionary<uint, ulong>();
     ulong belowJudgedTick;
+    uint belowEpoch;
 
     // For the test hooks.
     internal sealed class TerrainStats {
-      public int Wanted, Answered, Unanswerable, Superseded, SpreadOverFrames, ScenerySent, SceneryLooks, BelowTerrainSent;
-      public long Samples, Evaluations;
+      public int Wanted, Answered, Unanswerable, SpreadOverFrames, ScenerySent, SceneryLooks, BelowTerrainSent;
+      public long Quads;
       public double LastMs;
-      public int LastFrames, LastSamples;
+      public int LastFrames, LastQuads;
       public double LongestFrameMs;
       public string LastScenery = "";
     }
@@ -118,83 +114,62 @@ namespace Nova.Client {
       belowReported.Clear();
       belowAtTick.Clear();
       belowJudgedTick = 0;
+      belowEpoch = 0;
+      groundQuads.Clear();
     }
 
     void OnTerrainWanted(P.TerrainWanted w) {
       terrainStats.Wanted++;
-      TerrainJob job = TerrainJobFor(w);
-      if (job == null) {
+      CelestialBody body = FlightGlobals.Bodies != null && w.Body < FlightGlobals.Bodies.Count ? FlightGlobals.Bodies[(int)w.Body] : null;
+      if (body == null || body.pqsController == null) {
         terrainStats.Unanswerable++;
-        Log.Warn("terrain request " + w.RequestId + " cannot be answered: body " + w.Body + ", radius " + w.RadiusM + " m, spacing " + w.SpacingM + " m");
+        Log.Warn("terrain request " + w.RequestId + " cannot be answered: body " + w.Body + " has no terrain");
         return;
       }
-      // A queued request whose disc this one holds is not sampled: the
-      // newer answer covers it.
-      int before = terrainJobs.Count;
-      terrainJobs.RemoveAll(old => old.Wanted.Body == w.Body && Holds(w, old.Wanted, job.Body.Radius));
-      terrainStats.Superseded += before - terrainJobs.Count;
-      terrainJobs.Add(job);
-    }
-
-    // Whether the disc `outer` asks for holds the disc of `inner` (along the
-    // surface, at the body's radius).
-    static bool Holds(P.TerrainWanted outer, P.TerrainWanted inner, double radius) {
-      Vector3d a = Frames.Vec(outer.CentreBodyFixed).normalized, b = Frames.Vec(inner.CentreBodyFixed).normalized;
-      double apart = radius * Math.Atan2(Vector3d.Cross(a, b).magnitude, Vector3d.Dot(a, b));
-      return apart + inner.RadiusM <= outer.RadiusM;
-    }
-
-    static TerrainJob TerrainJobFor(P.TerrainWanted w) {
-      if (FlightGlobals.Bodies == null || w.Body >= FlightGlobals.Bodies.Count || w.CentreBodyFixed == null) return null;
-      Vec3 centre = V(Frames.Vec(w.CentreBodyFixed));
-      TerrainGrid grid = TerrainGrid.For(centre, w.RadiusM, w.SpacingM);
-      if (grid == null) return null;
-      CelestialBody body = FlightGlobals.Bodies[(int)w.Body];
-      double c = centre.Length;
-      return new TerrainJob {
-        Wanted = w,
-        Body = body,
-        Grid = grid,
-        Heights = new double[grid.Count],
-        Seed = SurfaceRadius(body, centre * (1.0 / c)) - c,
-      };
+      terrainJobs.Add(new TerrainJob { Wanted = w, Body = body, Answer = new P.TerrainQuads { RequestId = w.RequestId, Body = w.Body } });
     }
 
     static Vec3 V(Vector3d v) => new Vec3(v.x, v.y, v.z);
     static Vector3d D(Vec3 v) => new Vector3d(v.X, v.Y, v.Z);
 
     // The radius of the body's surface (PQS terrain, the sea floor under
-    // water) along a body-fixed unit direction, m from its centre.
+    // water) along a body-fixed unit direction, m from its centre: the
+    // function the quads' vertices are taken from.
     static double SurfaceRadius(CelestialBody body, Vec3 bodyFixed) {
       PQS pqs = body.pqsController;
       if (pqs == null) return body.Radius;
       return pqs.GetSurfaceHeight(new Vector3d(bodyFixed.X, bodyFixed.Z, bodyFixed.Y));
     }
 
-    // Each frame: sample what is asked, within the budget, and send each
+    // Each frame: build what is asked, within the budget, and send each
     // request that is whole; then the scenery and the backstop.
     void TerrainUpdate() {
       if (State != Link.Up || !HighLogic.LoadedSceneHasPlanetarium) return;
       var clock = Stopwatch.StartNew();
-      while (terrainJobs.Count > 0) {
+      while (terrainJobs.Count > 0 && clock.Elapsed.TotalMilliseconds < BuildBudgetMs) {
         TerrainJob job = terrainJobs[0];
         job.Frames++;
         double startedAt = clock.Elapsed.TotalMilliseconds;
-        CelestialBody body = job.Body;
-        Func<Vec3, double> surface = q => { terrainStats.Evaluations++; return SurfaceRadius(body, q); };
-        int total = job.Grid.Count;
-        while (job.Next < total) {
-          // Each sample from the one before (rows run east, so the seed is
-          // the neighbour's but at a row's start).
-          job.Seed = job.Heights[job.Next] = job.Grid.Height(job.Next, surface, job.Seed);
-          job.Next++;
-          // The clock is read once every 32 samples.
-          if ((job.Next & 31) == 0 && clock.Elapsed.TotalMilliseconds > SampleBudgetMs) break;
+        bool failed = false;
+        while (job.Next < job.Wanted.Quads.Count && clock.Elapsed.TotalMilliseconds < BuildBudgetMs) {
+          P.QuadKey k = job.Wanted.Quads[job.Next++];
+          P.TerrainQuad quad = StockQuads.Build(job.Body, new QuadKey(k.Face, k.Level, k.X, k.Y), out string why);
+          if (quad == null) {
+            Log.Warn("terrain request " + job.Wanted.RequestId + ": quad (" + k.Face + ", " + k.Level + ", " + k.X + ", " + k.Y + ") of " + job.Body.bodyName + " cannot be built: " + why + "; the request is not answered");
+            failed = true;
+            break;
+          }
+          job.Answer.Quads.Add(quad);
         }
         job.Ms += clock.Elapsed.TotalMilliseconds - startedAt;
-        if (job.Next < total) break;
+        if (failed) {
+          terrainStats.Unanswerable++;
+          terrainJobs.RemoveAt(0);
+          continue;
+        }
+        if (job.Next < job.Wanted.Quads.Count) break;
         terrainJobs.RemoveAt(0);
-        SendPatch(job);
+        SendQuads(job);
       }
       double spent = clock.Elapsed.TotalMilliseconds;
       if (spent > terrainStats.LongestFrameMs) terrainStats.LongestFrameMs = spent;
@@ -204,30 +179,17 @@ namespace Nova.Client {
       }
     }
 
-    void SendPatch(TerrainJob job) {
-      TerrainGrid g = job.Grid;
-      Quat r = g.Rotation;
-      var patch = new P.TerrainPatch {
-        RequestId = job.Wanted.RequestId,
-        Body = job.Wanted.Body,
-        Origin = Frames.Vec(D(g.Origin)),
-        Rotation = new P.Quatd { X = r.X, Y = r.Y, Z = r.Z, W = r.W },
-        Nx = (uint)g.N,
-        Nz = (uint)g.N,
-        SpacingM = g.Spacing,
-      };
-      patch.Heights = job.Heights;
+    void SendQuads(TerrainJob job) {
       terrainStats.Answered++;
-      terrainStats.Samples += job.Heights.Length;
+      terrainStats.Quads += job.Answer.Quads.Count;
       terrainStats.LastMs = job.Ms;
       terrainStats.LastFrames = job.Frames;
-      terrainStats.LastSamples = job.Heights.Length;
+      terrainStats.LastQuads = job.Answer.Quads.Count;
       if (job.Frames > 1) {
         terrainStats.SpreadOverFrames++;
-        Log.Info("terrain request " + job.Wanted.RequestId + ": " + job.Heights.Length + " samples (" + g.N + " a side, " +
-          g.Spacing.ToString("0.###") + " m) over " + job.Frames + " frames, " + job.Ms.ToString("0") + " ms of sampling");
+        Log.Info("terrain request " + job.Wanted.RequestId + ": " + job.Answer.Quads.Count + " quads over " + job.Frames + " frames, " + job.Ms.ToString("0") + " ms of building");
       }
-      Send("terrain_patch", new P.Command { TerrainPatch = patch });
+      Send("terrain_quads", new P.Command { TerrainQuads = job.Answer });
     }
 
     // A world point in the body's fixed axes, m from its centre, as KSP
@@ -378,7 +340,14 @@ namespace Nova.Client {
     // under it in this snapshot and the one judged before is reported.
     void CheckBelowTerrain() {
       R.Snapshot snap = playout.Newest;
-      if (snap == null || snap.Tick == belowJudgedTick || snap.Epoch != epoch) return;
+      if (snap == null || snap.Epoch != epoch) return;
+      // A new timeline: nothing judged on the last one carries over.
+      if (belowEpoch != epoch) {
+        belowEpoch = epoch;
+        belowJudgedTick = 0;
+        belowAtTick.Clear();
+      }
+      if (snap.Tick == belowJudgedTick) return;
       ulong previous = belowJudgedTick;
       belowJudgedTick = snap.Tick;
       float now = Time.realtimeSinceStartup;
@@ -405,11 +374,11 @@ namespace Nova.Client {
       }
     }
 
-    // How far the vessel's highest part is above the PQS surface, m, with
+    // How far the vessel's highest part is above its ground (the quads), m, with
     // its root at the snapshot's pose `m` at `ut`. Each part's place on the
     // vessel is taken from how KSP holds the part tree (rigid: the drawn
     // offset from the root, in the root's axes).
-    static double HighestClearance(CelestialBody body, Vessel v, R.VesselMotion m, double ut) {
+    double HighestClearance(CelestialBody body, Vessel v, R.VesselMotion m, double ut) {
       Transform root = v.rootPart.transform;
       Frames.Quat drawn = Frames.RotationToInertial(root.rotation);
       Quat back = new Quat(drawn.X, drawn.Y, drawn.Z, drawn.W).Conj;
@@ -423,10 +392,38 @@ namespace Nova.Client {
         Vec3 fixedAxes = V(Frames.RotateZ(D(inertial), turn));
         double r = fixedAxes.Length;
         if (!(r > 0.0)) continue;
-        best = Math.Max(best, r - SurfaceRadius(body, fixedAxes * (1.0 / r)));
+        best = Math.Max(best, r - GroundRadius(body, fixedAxes * (1.0 / r)));
         if (best > -BelowTerrainM) break;
       }
       return best;
+    }
+
+    // The ground's quads the backstop has built, by body and key, the
+    // oldest let go past GroundQuadsKept.
+    const int GroundQuadsKept = 64;
+    readonly Dictionary<(uint, uint, uint, uint, uint), (Vec3[] Vertices, int[] Triangles)> groundQuads = new Dictionary<(uint, uint, uint, uint, uint), (Vec3[], int[])>();
+    readonly Queue<(uint, uint, uint, uint, uint)> groundQuadOrder = new Queue<(uint, uint, uint, uint, uint)>();
+
+    // The radius of the ground along a body-fixed unit direction: where it
+    // meets the quad it is in, as built for the server; the PQS's own
+    // height where that quad cannot be built.
+    double GroundRadius(CelestialBody body, Vec3 bodyFixed) {
+      if (!StockQuads.KeyOf(body, bodyFixed, out QuadKey key)) return SurfaceRadius(body, bodyFixed);
+      var id = ((uint)body.flightGlobalsIndex, key.Face, key.Level, key.X, key.Y);
+      if (!groundQuads.TryGetValue(id, out var quad)) {
+        P.TerrainQuad built = StockQuads.Build(body, key, out string _);
+        if (built == null) return SurfaceRadius(body, bodyFixed);
+        var vertices = new Vec3[built.Vertices.Count];
+        for (int i = 0; i < vertices.Length; i++) vertices[i] = new Vec3(built.Vertices[i].X, built.Vertices[i].Y, built.Vertices[i].Z);
+        var triangles = new int[built.Triangles.Length];
+        for (int i = 0; i < triangles.Length; i++) triangles[i] = (int)built.Triangles[i];
+        quad = (vertices, triangles);
+        groundQuads[id] = quad;
+        groundQuadOrder.Enqueue(id);
+        while (groundQuadOrder.Count > GroundQuadsKept) groundQuads.Remove(groundQuadOrder.Dequeue());
+      }
+      double r = QuadLattice.RadiusAlong(bodyFixed, quad.Vertices, quad.Triangles);
+      return double.IsNaN(r) ? SurfaceRadius(body, bodyFixed) : r;
     }
 
     // ---- The install ---------------------------------------------------------
